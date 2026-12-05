@@ -1,0 +1,70 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-admission-lane",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "At most one schema migration of a table is active, decided by the admission's own committed INSERT OR IGNORE of schema_migrations.active_lane_key = table_id under a UNIQUE index of the one Raft-replicated schema_migrations partition (today a check-then-insert: migration-pipeline.js:166-175 and migration-coordinator-lifecycle-methods.js:118-126 read, then INSERT_MIGRATION inserts unconditionally, so two concurrent admissions both proceed and the loser's ALTER reaches every partition). A count other than one is resolved only by an authoritative read of the lane holder into OWN, SAME-REQUEST, typed CONFLICT or typed UNKNOWN. Before any physical step the migration is bound, by committed writes on the table's tables row, to the exact catalog version it was planned from (its source bytes, carrying the previous migration's stamp) and to the table's transition record, which split and merge then cannot take, and its partition set is read from committed partitions. An impossible change is refused before the claim. The lane is released only in the same statement as COMPLETED (after the observed catalog decision) or FAILED from PENDING. A schema_migrations table without the lane is refused at startup, typed. Claim ceiling: no DROP TABLE path exists; a manual split of a system partition and the snapshot-install schema check are measured, not assumed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-admission-lane/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-lane-two-one-admitted-loser-no-alter",
+        "w-lane-release-only-safe-terminal",
+        "w-lane-lost-answer-decision-recorded",
+        "w-lane-retried-claim-reads-own",
+        "w-lane-same-request-idempotent",
+        "w-lane-source-bound-no-physical-step",
+        "w-lane-spec-against-source-refused",
+        "w-lane-topology-split-refused-while-held",
+        "w-lane-topology-bind-refused-while-split",
+        "w-lane-topology-interleaved-one-proceeds",
+        "w-lane-distinct-tables-and-one-partition-controls-green",
+        "claim-on-three-real-replicas-decided-at-apply",
+        "schema-migrations-split-refused",
+        "incompatible-schema-refused-typed",
+        "mutant-pre-read-uniqueness-red",
+        "mutant-release-separate-statement-red",
+        "mutant-lane-key-migration-id-red",
+        "mutant-zero-count-admits-red",
+        "mutant-bind-skipped-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-rulings",
+      "statement": "Ruling 2: 'Migration admission: a nullable unique migration lane key is approved, with genuine distributed uniqueness and release only after safe terminal settlement. No in-place upgrade support is required for this development version. Incompatible existing schemas must be explicitly refused.' Ruling 4: 'Migration failure after physical effects: prefer forward recovery; no unconditional rollback. Retain the migration identity, lane and unresolved obligations until safe settlement. Bound attempts and expose permanently blocked conditions. Cancellation or compensation only where proven safe.' Ruling 5: 'The underlying migration stays asynchronous: return an explicit pending result and migration id. Public SQL interfaces must not imply completed DDL before the schema is actually available. One migration engine.' Set 4: the lane before any physical effect; distributed uniqueness, not per SQLite file; idempotent repeats; source and generation bound; recovery resumes the identity; no release while physical effects are unresolved; split and merge cannot invalidate the prepared partition set."
+    },
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from test/migration/migration-admission-lane.test.js, red on 2ca21c0c5 with total 54, pass 23, fail 31, every failure a property assertion (TWO, RELEASE, LOST-ANSWER, RETRIED-CLAIM, SAME-REQUEST, SOURCE-BOUND, SPEC-AGAINST-SOURCE, SCHEMA; DISTINCT-TABLES and ONE-PARTITION green). A red by any other mechanism is non-measuring."
+    },
+    {
+      "id": "no-check-then-act",
+      "statement": "No admission decision rests on a read made before the claim; the only reads are the holder read after a count other than one and the bind's certified committed writes. No in-memory or cache state authorizes a claim, a bind or a physical step."
+    },
+    {
+      "id": "existing-owners",
+      "statement": "The lane follows replica_operations' nullable UNIQUE lane keys with OR-IGNORE insert and typed dispositions; the bind occupies the table's transition record through the managed-workflow record store as a new record kind (a named interaction contract between that store and the migration coordinator); the startup refusal is openCurrentSystemTable's exact-shape owner; the outcome owner is unchanged."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "Deleted: both admission pre-reads, findActiveMigrationByTableId, hasActiveMigrationForTable, SELECT_MIGRATIONS_BY_TABLE, the partition-list cache filter and its read fallback in initiateMigration, and the tests pinning them. No in-place upgrade, no ADD COLUMN of the lane, no tolerance of a pre-lane table."
+    },
+    {
+      "id": "supersession",
+      "statement": "No sealed property on migration admission exists (rg over solve/quests/*/quest.json and scripts/quest-evidence, 2026-12-05). This Quest is the 'admission lane claim (ruling 2) and its authoritative source read' named in the scope ceiling of migration-physical-step-after-supersession and closes its receipt ceiling C4 (cutover-lost-answer-recovered-from-catalog under exclusive admission). It changes no allowed transition of migration-advance-cas-and-exactly-once-steps (constraint no-weakened-requirement): FAILED remains only from PENDING and COMPLETED only from CUTOVER_PENDING; the transition statement gains the lane value."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "src/bootstrap/system-table-workflow-schema-definitions.js; src/migration/{migration-pipeline,migration-coordinator,migration-coordinator-lifecycle-methods,migration-coordinator-stage-methods,migration-constants}.js; src/partition/partition-service-table-bootstrap.js and system-table-schema-shared-constants.js (schema refusal); the managed-workflow record store's record-kind contract (L2); the migration tests and harness doubles. Out of scope: DROP TABLE (no path exists), pgwire SQLSTATE mapping of the new codes, advancement without an external event."
+    },
+    {
+      "id": "owner-direction-2026-12-05-set4",
+      "statement": "Owner direction of 2026-12-05 (about 15:35Z), instruction 4: 'Prioritize migration admission as a necessary correctness dependency of the migration repair. Approve the unique admission lane already authorized under ruling 2. Establish actual distributed uniqueness and ensure that unsuccessful admissions cannot perform physical ALTER effects. Bind the migration to its exact source schema and generation. Retain the lane until safe terminal settlement. Verify concurrent admissions, lost answers, recovery, cancellation and topology interactions. Do not publish the migration repair until this dependency is satisfied.' 'The unique key must provide the required distributed uniqueness, rather than merely enforce uniqueness within individual SQLite partitions.' The migration repair (Quest migration-physical-step-after-supersession) and this Quest are published together or not at all."
+    }
+  ],
+  "sealedAt": "2ca21c0c53f95afeeaeffb5c0bc2e52578766150"
+}

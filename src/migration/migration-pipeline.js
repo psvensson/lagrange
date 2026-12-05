@@ -163,17 +163,6 @@ class MigrationPipeline {
     }
     assertWritableMigrationTarget(tableRef, tableMetadata);
 
-    const activeMigration =
-      await this.migrationCoordinator.findActiveMigrationByTableId(
-        tableMetadata.table_id,
-      );
-    if (activeMigration) {
-      throw new Error(
-        `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}` +
-        `${activeMigration.migration_id}`,
-      );
-    }
-
     const migrationId = await this.migrationCoordinator.initiateMigration(
       tableMetadata.table_id,
       alterSpec,

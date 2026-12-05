@@ -48,7 +48,7 @@ documentClass: generated
 - [managed-workflow-record-bytes.js](managed-workflow-record-bytes.js) - The compared bytes of a split or merge workflow record: what a `tables` row's transition columns hold exactly (the... (importers: many)
 - [managed-workflow-record-changes.js](managed-workflow-record-changes.js) - The change functions of a split or merge workflow's durable record (managed-workflow-record-store.js, owner decision... (importers: many)
 - [managed-workflow-record-coordinator.js](managed-workflow-record-coordinator.js) - Owner contract: Owner: the in-memory registry of the split and merge workflows - a PROJECTION of each workflow's... (importers: few)
-- [managed-workflow-record-store.js](managed-workflow-record-store.js) - Owner contract: Owner: every write of a split or merge workflow's durable record - the table's `tables` row... (importers: many)
+- [managed-workflow-record-store.js](managed-workflow-record-store.js) - Owner contract: Owner: every write of a split or merge workflow's durable record, and of a schema migration's... (importers: many)
 - [managed-workflow-registration-inputs.js](managed-workflow-registration-inputs.js) - Owner contract: Owner: whether a split's or merge's registration may still land on the record it is compared... (importers: few)
 - [managed-workflow-topology-binding-contract.js](managed-workflow-topology-binding-contract.js) - Validate that a topology adapter receives a sqlQueryEngine object exposing every required method at construction time. (importers: few)
 - [merge-ack-constants.js](merge-ack-constants.js) - Typed participant acknowledgement constants for merge executors. (importers: hub)

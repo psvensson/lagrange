@@ -15,6 +15,7 @@ quests:
   - artifact-payload-absence-owner-fact-read
   - migration-advance-cas-and-exactly-once-steps
   - migration-physical-step-after-supersession
+  - migration-admission-lane
 authorizes:
   - architecture
   - docs

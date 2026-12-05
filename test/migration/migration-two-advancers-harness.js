@@ -11,7 +11,9 @@
  *  - writeSchedule.afterWrite(sql, params): runs after an autocommit write or
  *    a COMMIT has applied, so a schedule gates on the store's own writes;
  *  - options.partitionHook(nodeId, args, execute): a node's partition delivery;
- *  - options.writeHook(nodeId, args, executeWrite): a node's control-plane write.
+ *  - options.writeHook(nodeId, args, executeWrite): a node's control-plane write;
+ *  - options.readHook(nodeId, args, executeRead): a node's control-plane read
+ *    through its engine.
  */
 
 import {mock} from 'node:test';
@@ -25,14 +27,15 @@ import {
   SCHEMA_MIGRATION_PARTITIONS_SCHEMA,
   SCHEMA_MIGRATIONS_SCHEMA,
 } from '../../src/bootstrap/system-table-workflow-schema-definitions.js';
-import {
-  generateCreateIndexSQL,
-  generateCreateTableSQL,
-} from '../../src/bootstrap/system-table-schema-sql.js';
+import {generateCreateIndexSQL} from '../../src/bootstrap/system-table-schema-sql.js';
+import {renderTableDefinitionSql} from '../../src/query/sql-table-definition.js';
 import {INITIAL_PARTITION_IDS} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {seedPartitionRow, seedTableRow} from
   '../../src/bootstrap/seed-foundation-rows.js';
+import {CDCIntegrationService} from '../../src/cdc/cdc-integration-service.js';
+import {createControlPlaneRuntimeBundle} from
+  '../../src/control-plane/control-plane-runtime-bundle.js';
 import {MigrationCoordinator} from '../../src/migration/migration-coordinator.js';
 import {MigrationPipeline} from '../../src/migration/migration-pipeline.js';
 import {SQLParser} from '../../src/query/sql-parser.js';
@@ -58,14 +61,17 @@ const USER_SCHEMA = Object.freeze({tableName: 'users', columns: [
 const USER_PARTITIONS = ['users-p1', 'users-p2'];
 const SELECT = /^\s*SELECT\b/iu;
 const ALTER = /^\s*ALTER\s+TABLE/iu;
-const WRITE_TABLE = /^\s*(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/iu;
+const WRITE_TABLE = /^\s*(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM)\s+(\w+)/iu;
 const TRANSACTION_CONTROL = /^\s*(BEGIN|COMMIT|ROLLBACK)\s*$/iu;
 const SILENT_LOGGER = Object.freeze({debug() {}, error() {}, info() {}, warn() {}});
 const SETTLED_REPLAY = 'applied-outcome-retained';
 
+// A replica's table exactly as a partition creates it (its DDL owner,
+// partition-service-table-bootstrap.js createTableAndIndexes): a table-level
+// primary key the schema declares without tableConstraints is not rendered.
 function createDb(schema) {
   const db = new Database(':memory:');
-  db.exec(generateCreateTableSQL(schema));
+  db.exec(renderTableDefinitionSql(schema.tableName, schema));
   for (const sql of generateCreateIndexSQL(schema)) db.exec(sql);
   return db;
 }
@@ -239,6 +245,11 @@ function composeCluster(options = {}) {
   executeWrite('INSERT INTO tables (table_id, table_name, schema_definition, ' +
     'partition_key, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
   ['users', 'users', JSON.stringify(USER_SCHEMA), 'id', SEED_MS, SEED_MS]);
+  for (const partitionId of USER_PARTITIONS) {
+    executeWrite('INSERT INTO partitions (partition_id, table_id, table_name, ' +
+      'partition_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    [partitionId, 'users', 'users', 1, SEED_MS, SEED_MS]);
+  }
   const nodeOf = (nodeId) => {
     const engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
@@ -246,16 +257,38 @@ function composeCluster(options = {}) {
     const write = (...args) => (options.writeHook ?
       options.writeHook(nodeId, args, executeWrite) :
       executeWrite(...args));
+    const executeRead = (...args) => engine.executeQuery(...args);
+    const read = (...args) => (options.readHook ?
+      options.readHook(nodeId, args, executeRead) :
+      executeRead(...args));
+    const executeQuery = (sql, params, queryOptions) => (SELECT.test(sql) ?
+      read(sql, params, queryOptions) :
+      write(sql, params, queryOptions));
+    // The production control-plane gateway over a production CDC service
+    // whose SQL runs through this node's control-plane reads and writes.
+    const cdc = new CDCIntegrationService({nodeId, sqlQueryEngine: {executeQuery}});
+    cdc.initialize();
+    cdc.logger = SILENT_LOGGER;
+    const gateway = createControlPlaneRuntimeBundle({nodeId,
+      getCdcIntegrationService: () => cdc, getMessageRouter: () => null})
+      .controlPlaneSystemTableGateway;
     const sqlCore = {
-      executeQuery: (sql, params, queryOptions) => (SELECT.test(sql) ?
-        engine.executeQuery(sql, params, queryOptions) :
-        write(sql, params, queryOptions)),
+      executeQuery,
+      getControlPlaneSystemTableGateway: () => gateway,
       queryExecutor: {executeOnPartition: (...args) => (options.partitionHook ?
         options.partitionHook(nodeId, args, user.executeOnPartition) :
         user.executeOnPartition(...args))},
     };
     const coordinator = new MigrationCoordinator({logger: SILENT_LOGGER,
       sqlCore, systemTableCache: systemCache});
+    // The authoritative read of a table's record: the tables leader replica.
+    // (No record owner at HEAD 2ca21c0c5, where the witnesses are measured red
+    // on their properties, not on this setup.)
+    if (coordinator.migrationRecordOwner) {
+      coordinator.migrationRecordOwner().readAuthoritativeWorkflowRecord =
+        async (tableId) => plane.replicaOf(NODE_A, INITIAL_PARTITION_IDS.tables)
+          .prepare('SELECT * FROM tables WHERE table_id = ?').get(tableId) ?? null;
+    }
     const pipeline = new MigrationPipeline({logger: SILENT_LOGGER,
       migrationCoordinator: coordinator});
     return {coordinator, pipeline};

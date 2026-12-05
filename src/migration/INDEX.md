@@ -9,8 +9,8 @@ documentClass: generated
 
 - [migration-composition.js](migration-composition.js) - Build migration workflow owners for one SQL query engine. (importers: few)
 - [migration-constants.js](migration-constants.js) - No leading comment; first export: MIGRATION_STATUS. (importers: hub)
-- [migration-coordinator-lifecycle-methods.js](migration-coordinator-lifecycle-methods.js) - No leading comment; first export: createMigrationCoordinatorLifecycleMethods. (importers: one)
-- [migration-coordinator-stage-methods.js](migration-coordinator-stage-methods.js) - No leading comment; first export: createMigrationCoordinatorStageMethods. (importers: one)
-- [migration-coordinator.js](migration-coordinator.js) - No leading comment; first export: MIGRATION_STAGE_REASON. (importers: many)
+- [migration-coordinator-lifecycle-methods.js](migration-coordinator-lifecycle-methods.js) - Claim the table's lane: the INSERT of the row with the lane, the one decision (no read precedes it), decided by... (importers: one)
+- [migration-coordinator-stage-methods.js](migration-coordinator-stage-methods.js) - Bind a PENDING migration before any physical step, by two committed writes on its table's `tables` row: the... (importers: one)
+- [migration-coordinator.js](migration-coordinator.js) - The change's columns against the bound source's, before the claim: ADD of a column the source has, DROP / RENAME /... (importers: many)
 - [migration-pipeline.js](migration-pipeline.js) - No leading comment; first export: MigrationPipeline. (importers: many)
 - [migration-recovery-trigger.js](migration-recovery-trigger.js) - No leading comment; first export: MIGRATION_RECOVERY_DEFAULT. (importers: few)

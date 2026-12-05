@@ -1029,18 +1029,23 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
     });
     const isUnavailable = (err) => err.code === MIGRATION_ERROR_CODE.STORAGE_UNAVAILABLE;
     await assert.rejects(() => coordinator.resolveTableMetadata('users'), isUnavailable);
-    await assert.rejects(() => coordinator.findActiveMigrationByTableId('t1'), isUnavailable);
-    await assert.rejects(() => coordinator.hasActiveMigrationForTable('t1'), isUnavailable);
     await assert.rejects(() => coordinator.getMigrationById('m1'), isUnavailable);
     await assert.rejects(() => coordinator.getPartitionMigrationRows('m1'), isUnavailable);
     await assert.rejects(() => coordinator.recoverMigrations(), isUnavailable);
 
-    // initiateMigration() partition read must also fail closed when cache misses
+    // initiateMigration()'s committed partitions read, after a claimed and
+    // bound admission, must also fail closed
     const startFailCoord = new MigrationCoordinator({
       sqlCore: {
+        getControlPlaneSystemTableGateway: () => ({
+          updateSystemTableRow: async () => ({success: true, affectedRows: 1}),
+        }),
         async executeQuery(sql) {
           if (sql.includes('FROM partitions')) {
             return {success: false, error: 'partitions leader unavailable'};
+          }
+          if (sql.startsWith('INSERT') || sql.startsWith('UPDATE')) {
+            return {success: true, affectedRows: 1, rows: []};
           }
           if (sql.includes('FROM tables')) {
             return {

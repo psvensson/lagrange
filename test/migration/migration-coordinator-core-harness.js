@@ -6,6 +6,7 @@ import {
 import {
   MIGRATION_STAGE_ORDER,
   MIGRATION_STATUS,
+  MIGRATION_TERMINAL_STATUSES,
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {TABLES} from '../../src/constants/tables.js';
@@ -95,12 +96,12 @@ export function createSqlitePartitionExecution(options = {}) {
 
 // The engine's answer to `UPDATE schema_migrations ... WHERE migration_id = ?
 // AND status = ?`: the applied row count as affectedRows, 0 when the status
-// moved. `beforeUpdate` is a schedule's seam: another advancer's write that
-// lands before this one applies.
+// moved; the lane is written with the status. `beforeUpdate` is a schedule's
+// seam: another advancer's write that lands before this one applies.
 function applyMigrationStatusUpdate(state, params, beforeUpdate) {
   beforeUpdate?.(state, params);
   const row = state.migrations.find(
-    (entry) => entry.migration_id === params[5] && entry.status === params[6],
+    (entry) => entry.migration_id === params[6] && entry.status === params[7],
   );
   if (!row) {
     return {success: true, affectedRows: 0};
@@ -110,7 +111,82 @@ function applyMigrationStatusUpdate(state, params, beforeUpdate) {
   row.error_message = params[2];
   row.updated_at = params[3];
   row.completed_at = params[4];
+  row.active_lane_key = params[5];
   return {success: true, affectedRows: 1};
+}
+
+// The engine's answer to the admission's `INSERT OR IGNORE INTO
+// schema_migrations`: the row is skipped (affectedRows 0) when its primary
+// key or its non-null lane (the UNIQUE active_lane_key) is already held.
+function applyMigrationClaim(state, params) {
+  const lane = params[12];
+  if (state.migrations.some((entry) => entry.migration_id === params[0] ||
+      (lane !== null && entry.active_lane_key === lane))) {
+    return {success: true, affectedRows: 0};
+  }
+  state.migrations.push({
+    migration_id: params[0],
+    table_id: params[1],
+    table_name: params[2],
+    migration_type: params[3],
+    source_schema: params[4],
+    target_schema: params[5],
+    status: params[6],
+    current_stage: params[7],
+    error_message: params[8],
+    created_at: params[9],
+    updated_at: params[10],
+    completed_at: params[11],
+    active_lane_key: lane,
+  });
+  return {success: true, affectedRows: 1};
+}
+
+// The engine's answer to the coordinator's `INSERT OR IGNORE INTO
+// schema_migration_partitions`: the row is skipped (affectedRows 0) when its
+// (migration_id, partition_id) identity is already held.
+function applyPartitionMigrationInsert(state, params) {
+  if (state.partitionMigrations.some((row) => row.migration_id === params[0] &&
+      row.partition_id === params[1])) {
+    return {success: true, affectedRows: 0};
+  }
+  state.partitionMigrations.push({
+    migration_id: params[0],
+    partition_id: params[1],
+    status: params[2],
+    backfill_cursor: params[3],
+    retry_count: params[4],
+    error_message: params[5],
+    updated_at: params[6],
+  });
+  return {success: true, changes: 1};
+}
+
+// The admission lane's statements, answered as the engine answers them: the
+// claim-or-holder read, the claim (INSERT OR IGNORE of the migration row) and
+// the partition-row insert. Null for any other statement. Shared by every
+// control-plane double of the coordinator.
+export function answerLaneSql(state, sql, params) {
+  if (sql === MIGRATION_SQL.SELECT_CLAIM_OR_LANE_HOLDER) {
+    const rows = state.migrations
+      .filter((row) => row.migration_id === params[0] ||
+        row.active_lane_key === params[1])
+      .map((row) => ({...row}));
+    return {success: true, rows};
+  }
+  if (sql === MIGRATION_SQL.INSERT_MIGRATION) {
+    return applyMigrationClaim(state, params);
+  }
+  if (sql === MIGRATION_SQL.INSERT_PARTITION_MIGRATION) {
+    return applyPartitionMigrationInsert(state, params);
+  }
+  return null;
+}
+
+// A seeded migration row holds its table's lane while it is not terminal.
+function seededMigrationRow(row) {
+  return {active_lane_key: MIGRATION_TERMINAL_STATUSES.has(row.status) ?
+    null : row.table_id, ...row};
 }
 
 // The engine's answer to a partition row's step, `UPDATE
@@ -157,6 +233,64 @@ function applyCatalogUpdate(state, params, catalog) {
   return {success: true, affectedRows: row ? 1 : 0};
 }
 
+// The record columns a `tables` row compares (absent: null/null/0).
+function recordColumnsOf(row) {
+  return [row.partition_transition_metadata ?? null,
+    row.partition_transition_state ?? null,
+    Number(row.partition_transition_generation ?? 0)];
+}
+
+// The control-plane gateway's answer to the record store's compare-and-swap
+// `UPDATE tables SET ... WHERE table_id = ? AND <record columns> = ?`:
+// applied only to the row still holding exactly the compared record.
+export function createTablesGateway(state) {
+  return {
+    async updateSystemTableRow(tableName, where, data) {
+      const row = tableName === TABLES.TABLES ? state.tables.find((entry) =>
+        entry.table_id === where.table_id &&
+        JSON.stringify(recordColumnsOf(entry)) === JSON.stringify(recordColumnsOf(where))) :
+        null;
+      if (row) Object.assign(row, data);
+      return {success: true, affectedRows: row ? 1 : 0};
+    },
+  };
+}
+
+// The engine's answer to the bind's certification `UPDATE tables SET
+// updated_at = updated_at WHERE table_id = ? AND schema_definition = ?`.
+function applyCertification(state, params) {
+  const row = state.tables.find((entry) => entry.table_id === params[0] &&
+    entry.schema_definition === params[1]);
+  return {success: true, affectedRows: row ? 1 : 0};
+}
+
+// The authoritative read of a table's record: the double's own row.
+export function readRecordsFrom(coordinator, state) {
+  coordinator.migrationRecordOwner().readAuthoritativeWorkflowRecord =
+    async (recordTableId) => {
+      const row = state.tables.find((entry) => entry.table_id === recordTableId);
+      return row ? {...row} : null;
+    };
+}
+
+// The double's answers to the bind's and recovery's `tables` reads and the
+// certification, or null for any other statement.
+export function answerTableRecordSql(state, sql, params) {
+  if (sql === MIGRATION_SQL.SELECT_TABLE_RECORD) {
+    const table = state.tables.find((row) => row.table_id === params[0]);
+    return {success: true, rows: table ? [{...table}] : []};
+  }
+  if (sql === MIGRATION_SQL.SELECT_MIGRATION_OCCUPIED_TABLES) {
+    return {success: true, rows: state.tables
+      .filter((row) => row.partition_transition_state === params[0])
+      .map((row) => ({...row}))};
+  }
+  if (sql === MIGRATION_SQL.CERTIFY_TABLE_SOURCE) {
+    return applyCertification(state, params);
+  }
+  return null;
+}
+
 export function createCoordinatorHarness(options = {}) {
   const initialSchema = options.initialSchema || createInitialSchema();
   const tableId = options.tableId || 'table-1';
@@ -182,7 +316,7 @@ export function createCoordinatorHarness(options = {}) {
       },
     ],
     migrations: options.migrations ?
-      options.migrations.map((row) => ({...row})) :
+      options.migrations.map(seededMigrationRow) :
       [],
     partitionMigrations: options.partitionMigrations ?
       options.partitionMigrations.map((row) => ({...row})) :
@@ -200,7 +334,9 @@ export function createCoordinatorHarness(options = {}) {
       options.executeOnPartition :
       async () => ({success: true, rows: []});
 
+  const gateway = createTablesGateway(state);
   const sqlCore = {
+    getControlPlaneSystemTableGateway: () => gateway,
     queryExecutor: {
       executeOnPartition: (...args) => partitionExecution(...args),
     },
@@ -215,15 +351,13 @@ export function createCoordinatorHarness(options = {}) {
           state.tables.find((row) => row.table_name === params[0]) || null;
         return {success: true, rows: table ? [{...table}] : []};
       }
-      if (sql === MIGRATION_SQL.SELECT_MIGRATIONS_BY_TABLE) {
-        const rows = state.migrations
-          .filter((row) => row.table_id === params[0])
-          .map((row) => ({
-            migration_id: row.migration_id,
-            status: row.status,
-            current_stage: row.current_stage,
-          }));
-        return {success: true, rows};
+      const tableRecordAnswer = answerTableRecordSql(state, sql, params);
+      if (tableRecordAnswer) {
+        return tableRecordAnswer;
+      }
+      const laneAnswer = answerLaneSql(state, sql, params);
+      if (laneAnswer) {
+        return laneAnswer;
       }
       if (sql === MIGRATION_SQL.SELECT_MIGRATION_BY_ID) {
         const row = state.migrations.find(
@@ -250,35 +384,6 @@ export function createCoordinatorHarness(options = {}) {
           .filter((row) => !terminal.has(String(row.status || '')))
           .map((row) => ({...row}));
         return {success: true, rows};
-      }
-      if (sql === MIGRATION_SQL.INSERT_MIGRATION) {
-        state.migrations.push({
-          migration_id: params[0],
-          table_id: params[1],
-          table_name: params[2],
-          migration_type: params[3],
-          source_schema: params[4],
-          target_schema: params[5],
-          status: params[6],
-          current_stage: params[7],
-          error_message: params[8],
-          created_at: params[9],
-          updated_at: params[10],
-          completed_at: params[11],
-        });
-        return {success: true, changes: 1};
-      }
-      if (sql === MIGRATION_SQL.INSERT_PARTITION_MIGRATION) {
-        state.partitionMigrations.push({
-          migration_id: params[0],
-          partition_id: params[1],
-          status: params[2],
-          backfill_cursor: params[3],
-          retry_count: params[4],
-          error_message: params[5],
-          updated_at: params[6],
-        });
-        return {success: true, changes: 1};
       }
       if (sql === MIGRATION_SQL.UPDATE_MIGRATION_BY_ID) {
         return applyMigrationStatusUpdate(state, params, options.beforeMigrationUpdate);
@@ -315,6 +420,7 @@ export function createCoordinatorHarness(options = {}) {
     logger,
     now,
   });
+  readRecordsFrom(coordinator, state);
 
   return {
     coordinator,

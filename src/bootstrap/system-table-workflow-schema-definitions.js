@@ -188,10 +188,17 @@ const SCHEMA_MIGRATIONS_SCHEMA = {
     {name: 'created_at', type: COLUMN_TYPE.INTEGER, notNull: true},
     {name: 'updated_at', type: COLUMN_TYPE.INTEGER, notNull: true},
     {name: 'completed_at', type: COLUMN_TYPE.INTEGER},
+    // The table's migration lane: table_id while the migration is not
+    // terminal, NULL in the same statement that makes it terminal. Its UNIQUE
+    // index is the one admission decision, made by SQLite at apply on every
+    // replica of this single-partition table.
+    {name: 'active_lane_key', type: COLUMN_TYPE.TEXT},
   ],
   indices: [
     {name: 'idx_schema_migrations_table', columns: ['table_id']},
     {name: 'idx_schema_migrations_status', columns: ['status']},
+    {name: 'idx_schema_migrations_active_lane', columns: ['active_lane_key'],
+      unique: true},
   ],
 };
 
@@ -215,6 +222,15 @@ const SCHEMA_MIGRATION_PARTITIONS_SCHEMA = {
     {
       name: 'idx_schema_migration_partitions_status',
       columns: ['migration_id', 'status'],
+    },
+    // The row identity the partition enforces: the table-level primaryKey
+    // above is not rendered by the partition's DDL owner (no
+    // tableConstraints), so the coordinator's repeated INSERT OR IGNORE of a
+    // partition row is decided by this index at apply.
+    {
+      name: 'idx_schema_migration_partitions_identity',
+      columns: ['migration_id', 'partition_id'],
+      unique: true,
     },
   ],
 };

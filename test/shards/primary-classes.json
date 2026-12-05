@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2586,
+    "unit": 2588,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2970,
-  "digest": "fnv1a32-f18b594f",
+  "censusSize": 2972,
+  "digest": "fnv1a32-7e81bfdb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1320,6 +1320,8 @@
     "test/message-group/system-cache-query-service.test.js": "unit",
     "test/message-group/transport-type-validation.property.test.js": "unit",
     "test/migration/migration-add-column-default-without-backfill.test.js": "unit",
+    "test/migration/migration-admission-lane-three-replica.test.js": "unit",
+    "test/migration/migration-admission-lane.test.js": "unit",
     "test/migration/migration-constants-and-registration.test.js": "unit",
     "test/migration/migration-coordinator-core.test.js": "unit",
     "test/migration/migration-cutover-catalog-compare-and-set.test.js": "unit",

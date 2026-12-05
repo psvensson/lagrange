@@ -75,31 +75,57 @@ const MIGRATION_SQL = Object.freeze({
   SELECT_MIGRATION_BY_ID:
     `SELECT * FROM ${TABLES.SCHEMA_MIGRATIONS} ` +
     'WHERE migration_id = ? LIMIT 1',
-  SELECT_MIGRATIONS_BY_TABLE:
-    `SELECT migration_id, status, current_stage FROM ${TABLES.SCHEMA_MIGRATIONS} ` +
-    'WHERE table_id = ?',
+  // The one read an admission makes, after its claim answered no count of
+  // one: its own row (a claim that committed) and the lane's holder.
+  SELECT_CLAIM_OR_LANE_HOLDER:
+    `SELECT * FROM ${TABLES.SCHEMA_MIGRATIONS} ` +
+    'WHERE migration_id = ? OR active_lane_key = ?',
+  // The table's committed partitions: read after the bind, while the
+  // migration holds the table's transition record (no split or merge can
+  // change the set).
   SELECT_PARTITIONS_BY_TABLE:
     `SELECT partition_id FROM ${TABLES.PARTITIONS} WHERE table_id = ?`,
+  // The table's `tables` row: the base the occupancy's compare-and-set is
+  // compared against (never decides anything itself).
+  SELECT_TABLE_RECORD:
+    `SELECT * FROM ${TABLES.TABLES} WHERE table_id = ?`,
+  // The bind's certification: a committed write that applies only while the
+  // catalog holds the migration's source bytes (count one).
+  CERTIFY_TABLE_SOURCE:
+    `UPDATE ${TABLES.TABLES} SET updated_at = updated_at ` +
+    'WHERE table_id = ? AND schema_definition = ?',
+  // The tables whose transition record a migration occupies.
+  SELECT_MIGRATION_OCCUPIED_TABLES:
+    `SELECT table_id, partition_transition_metadata FROM ${TABLES.TABLES} ` +
+    'WHERE partition_transition_state = ?',
   SELECT_PARTITION_MIGRATIONS:
     `SELECT * FROM ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
     'WHERE migration_id = ? ORDER BY partition_id',
   SELECT_NON_TERMINAL_MIGRATIONS:
     `SELECT * FROM ${TABLES.SCHEMA_MIGRATIONS} ` +
     'WHERE status NOT IN (?, ?)',
+  // The admission's claim of its table's lane: the row and the lane in one
+  // statement. A held lane (or this migration's own committed row) skips the
+  // row on every replica: count 0, decided by the claim's one read.
   INSERT_MIGRATION:
-    `INSERT INTO ${TABLES.SCHEMA_MIGRATIONS} ` +
+    `INSERT OR IGNORE INTO ${TABLES.SCHEMA_MIGRATIONS} ` +
     '(migration_id, table_id, table_name, migration_type, source_schema, target_schema, ' +
-    'status, current_stage, error_message, created_at, updated_at, completed_at) ' +
-    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'status, current_stage, error_message, created_at, updated_at, completed_at, ' +
+    'active_lane_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  // A partition row of a bound migration; a repeat (the admission and the
+  // PENDING stage, two advancers, a recovery) leaves the one row it finds,
+  // decided at apply by the unique idx_schema_migration_partitions_identity.
   INSERT_PARTITION_MIGRATION:
-    `INSERT INTO ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
+    `INSERT OR IGNORE INTO ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
     '(migration_id, partition_id, status, backfill_cursor, retry_count, error_message, updated_at) ' +
     'VALUES (?, ?, ?, ?, ?, ?, ?)',
-  // A stage transition is a compare-and-set on the status it was decided from.
+  // A stage transition is a compare-and-set on the status it was decided
+  // from. It writes the lane with the status: a terminal status releases it
+  // in the same statement (laneValueFor).
   UPDATE_MIGRATION_BY_ID:
     `UPDATE ${TABLES.SCHEMA_MIGRATIONS} ` +
-    'SET status = ?, current_stage = ?, error_message = ?, updated_at = ?, completed_at = ? ' +
-    'WHERE migration_id = ? AND status = ?',
+    'SET status = ?, current_stage = ?, error_message = ?, updated_at = ?, completed_at = ?, ' +
+    'active_lane_key = ? WHERE migration_id = ? AND status = ?',
   // A partition row's step is a compare-and-set on the status it was decided
   // from.
   UPDATE_PARTITION_MIGRATION_BY_PK:
@@ -173,10 +199,38 @@ function unsupportedRowStatusError(migrationId, partitionId, status) {
   return error;
 }
 
+// The lane a migration row holds in `status`: its table's while it is not
+// terminal, none once it is.
+function laneValueFor(status, tableId) {
+  return MIGRATION_TERMINAL_STATUSES.has(String(status)) ? null : String(tableId);
+}
+
+// A value's JSON with object keys sorted: the canonical form two requests'
+// changes are compared in.
+const JSON_MEMBER_SEPARATOR = ',';
+function canonicalJson(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(JSON_MEMBER_SEPARATOR)}]`;
+  }
+  if (value && typeof value === LOCAL_STR_OBJECT) {
+    return `{${Object.keys(value).sort()
+      .map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`)
+      .join(JSON_MEMBER_SEPARATOR)}}`;
+  }
+  return JSON.stringify(value ?? null);
+}
+
+function admissionError(code, message, details = {}) {
+  return Object.assign(new Error(message), {code, ...details});
+}
+
 const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
   createMigrationCoordinatorLifecycleMethods({
+    LOCAL_NUM_ONE,
     LOCAL_NUM_ZERO,
     LOCAL_STR_EMPTY,
+    MIGRATION_COLUMN,
+    MIGRATION_DEFAULT,
     MIGRATION_ERROR_MSG,
     MIGRATION_LOG_MSG,
     MIGRATION_ROW_STATUSES,
@@ -184,9 +238,11 @@ const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
     MIGRATION_TERMINAL_STATUSES,
-    TABLES,
+    admissionError,
+    canonicalJson,
     isStageTransitionSuperseded,
-    resolvePartitionIdList,
+    laneValueFor,
+    readAffectedRowCount,
     unsupportedRowStatusError,
   });
 
@@ -208,11 +264,13 @@ const MIGRATION_COORDINATOR_STAGE_METHODS =
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
+    MIGRATION_TERMINAL_STATUSES,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
     parseJsonSafe,
     readAffectedRowCount,
+    resolvePartitionIdList,
     sleep,
     unsupportedRowStatusError,
   });
@@ -278,23 +336,6 @@ class MigrationCoordinator {
       {},
     );
     return byName.rows[LOCAL_NUM_ZERO] || null;
-  }
-
-  async findActiveMigrationByTableId(tableId) {
-    const result = await this.executeReadSql(
-      MIGRATION_SQL.SELECT_MIGRATIONS_BY_TABLE,
-      [tableId],
-      {},
-    );
-    return result.rows.find((row) => {
-      // schema_migrations.status is NOT NULL.
-      return !MIGRATION_TERMINAL_STATUSES.has(String(row.status));
-    }) || null;
-  }
-
-  async hasActiveMigrationForTable(tableId) {
-    const activeMigration = await this.findActiveMigrationByTableId(tableId);
-    return activeMigration !== null;
   }
 
   async getMigrationById(migrationId) {
@@ -397,6 +438,34 @@ class MigrationCoordinator {
       return false;
     }
     return nextIndex > previousIndex;
+  }
+
+  /**
+   * The change's columns against the bound source's, before the claim: ADD
+   * of a column the source has, DROP / RENAME / ALTER TYPE of one it lacks,
+   * RENAME onto a name it has: refused, typed, final; no row or lane written.
+   * Column existence only: every other refusal (types, keys, indexes,
+   * dialect) is the storage engine's, settled by the migration settlement rule.
+   * @param {string} sourceSchemaDefinition - The bound source bytes.
+   * @param {Object} alterSpec
+   * @return {void}
+   */
+  assertSpecAgainstSource(sourceSchemaDefinition, alterSpec) {
+    const sourceColumns = parseJsonSafe(sourceSchemaDefinition, {})?.columns;
+    const names = new Set((Array.isArray(sourceColumns) ? sourceColumns : [])
+      .map((column) => String(column?.name)));
+    const operation = alterSpec || {};
+    const adds = operation.migrationType === MIGRATION_TYPE.ADD_COLUMN;
+    const renamesOntoExisting =
+      operation.migrationType === MIGRATION_TYPE.RENAME_COLUMN &&
+      names.has(String(operation.newColumnName));
+    if (adds === names.has(String(operation.columnName)) || renamesOntoExisting) {
+      throw admissionError(MIGRATION_ERROR_CODE.SPEC_INVALID_FOR_SOURCE,
+        `${MIGRATION_ERROR_MSG.SPEC_INVALID_FOR_SOURCE_PREFIX}` +
+        `${operation.migrationType} ${operation.columnName}` +
+        `${renamesOntoExisting ? ` -> ${operation.newColumnName}` : LOCAL_STR_EMPTY}`,
+        {retryable: false});
+    }
   }
 
   // The target catalog bytes carry the migration's stamp, replacing the
@@ -522,12 +591,18 @@ class MigrationCoordinator {
         errorMessage,
         updatedAt,
         completedAt,
+        laneValueFor(nextStage, migrationRow[MIGRATION_COLUMN.TABLE_ID]),
         migrationId,
         previousStage,
       ],
     );
     if (readAffectedRowCount(written) !== LOCAL_NUM_ONE) {
       await this.resolveUnappliedStageTransition(migrationId, previousStage, nextStage);
+    }
+    if (MIGRATION_TERMINAL_STATUSES.has(String(nextStage))) {
+      // Terminal: the lane was released in the UPDATE; the table's
+      // transition record is released after it.
+      await this.releaseMigrationRecord(migrationRow);
     }
 
     this.logger.info(MIGRATION_LOG_MSG.STAGE_TRANSITION, {

@@ -2,7 +2,21 @@ import {
   readWaitClock,
   reportWaitBoundSpent,
 } from '../logging/wait-bound-spent.js';
+import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {
+  RECORD_CHANGE_OUTCOME,
+  RECORD_CLEARED,
+  RECORD_UNCHANGED,
+  SCHEMA_MIGRATION_RECORD_STATE,
+  applyRecordChange,
+  refuseRecordChange,
+} from '../partition/managed-workflow-record-store.js';
+import {storedRecordOf, storedTransitionOf} from
+  '../partition/managed-workflow-record-bytes.js';
+import {RecordProjectedWorkflowCoordinator} from
+  '../partition/managed-workflow-record-coordinator.js';
+import {
+  MIGRATION_LOG_CODE,
   MIGRATION_STEP_ENTRY_ID_PREFIX,
   MIGRATION_STEP_OPERATION,
 } from './migration-constants.js';
@@ -31,6 +45,85 @@ function buildMigrationStepEntryId(migrationId, partitionId, operation) {
   return `${MIGRATION_STEP_ENTRY_ID_PREFIX}:${migrationId}:${partitionId}:${operation}`;
 }
 
+// The migration's own record-store owner of its occupancies of the tables'
+// transition records (managed-workflow-record-store.js, record kinds): it
+// decodes and encodes only SCHEMA_MIGRATION_RECORD_STATE, and writes only
+// through the store's compare-and-swap over the engine's control-plane
+// gateway.
+const MIGRATION_RECORD = Object.freeze({
+  OWNER_ID: 'schema-migration',
+  OCCUPIED: 'record-occupied',
+  MUTATION_OPTIONS: Object.freeze({workClass: PRESSURE_WORK_CLASS.READINESS}),
+});
+
+function createMigrationRecordOwner(coordinator) {
+  const owner = {
+    workflowOwnerId: MIGRATION_RECORD.OWNER_ID,
+    logger: coordinator.logger,
+    now: () => coordinator.now(),
+    // Every change passes the row it was read from (readBase) or has its
+    // lineage: the view is never a base.
+    listTableInfos: () => [],
+    getControlPlaneSystemTableGateway: () =>
+      coordinator.sqlCore.getControlPlaneSystemTableGateway(),
+    decodeWorkflowRecord(workflowId, row) {
+      const transition = storedTransitionOf(row);
+      if (transition?.state !== SCHEMA_MIGRATION_RECORD_STATE ||
+          String(transition.metadata.workflowId) !== String(workflowId)) {
+        return null;
+      }
+      return {workflowId: String(workflowId), ownerKey: String(workflowId),
+        tableId: String(row.table_id), status: transition.state,
+        step: transition.state, metadata: {...transition.metadata},
+        participants: new Map()};
+    },
+    encodeWorkflowRecord(next) {
+      return {data: {partition_transition_state: SCHEMA_MIGRATION_RECORD_STATE,
+        partition_transition_metadata: JSON.stringify({workflowId: next.workflowId}),
+        updated_at: coordinator.now()}, options: MIGRATION_RECORD.MUTATION_OPTIONS};
+    },
+    encodeWorkflowRecordClear() {
+      return {data: {partition_transition_state: null,
+        partition_transition_metadata: null, updated_at: coordinator.now()},
+      options: MIGRATION_RECORD.MUTATION_OPTIONS};
+    },
+  };
+  owner.workflowCoordinator = new RecordProjectedWorkflowCoordinator({owner,
+    now: owner.now});
+  return owner;
+}
+
+// The occupancy of an empty record by one migration; its own occupancy is
+// already the postcondition; any other record refuses.
+function occupyChange(migrationId) {
+  return (workflow, stored) => {
+    if (workflow) {
+      return RECORD_UNCHANGED;
+    }
+    if (stored.state !== null || stored.metadata !== null) {
+      return refuseRecordChange(MIGRATION_RECORD.OCCUPIED, {state: stored.state});
+    }
+    return {workflowId: migrationId, status: SCHEMA_MIGRATION_RECORD_STATE,
+      metadata: {workflowId: migrationId}, participants: new Map()};
+  };
+}
+
+// The release of one migration's occupancy (nothing when it holds none).
+function releaseChange(workflow) {
+  return workflow ? RECORD_CLEARED : RECORD_UNCHANGED;
+}
+
+// A bind write whose answer was not observed: the migration stays PENDING,
+// unbound, and carries the cause.
+function bindUnknown(cause) {
+  return {cause, unknown: true};
+}
+
+// A release that threw: its failure, logged as the deferred release's outcome.
+function releaseFailureOf(error) {
+  return error instanceof Error ? error.message : String(error);
+}
+
 // Every retry of a migration step failed: the retry bound is spent.
 function reportMigrationRetrySpent(coordinator, waitSite, spent) {
   reportWaitBoundSpent(coordinator.logger, {...waitSite, ...spent});
@@ -54,11 +147,13 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
+    MIGRATION_TERMINAL_STATUSES,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
     parseJsonSafe,
     readAffectedRowCount,
+    resolvePartitionIdList,
     sleep,
     unsupportedRowStatusError,
   } = deps;
@@ -87,7 +182,160 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     }
   }
 
+  function bindRefusal(code, message, migrationId) {
+    return Object.assign(new Error(message), {code, migrationId, retryable: true});
+  }
+
   class MigrationCoordinatorStageMethods {
+    // This coordinator's record-store owner of its occupancies.
+    migrationRecordOwner() {
+      this.tableRecordOwner ??= createMigrationRecordOwner(this);
+      return this.tableRecordOwner;
+    }
+
+    /**
+     * Bind a PENDING migration before any physical step, by two committed
+     * writes on its table's `tables` row: the certification (the catalog
+     * still holds the source bytes, which carry the previous migration's
+     * stamp: its generation) and then the occupancy of the table's
+     * transition record through the record store (no split or merge holds
+     * or can register it). Called by the admission after its claim and by
+     * the PENDING stage. The lane makes the certified source stable from the
+     * claim on, so a record already holding this migration's occupancy was
+     * certified before it. A certification of zero or a refused occupancy
+     * is FAILED from PENDING (lane and record released) with the typed
+     * refusal; an unknown answer leaves the migration PENDING, unbound.
+     * @param {Object} migrationRow - {migration_id, table_id, source_schema}.
+     * @return {Promise<Object>} {bound: true} | {refusal} | {unknown: true, cause}.
+     */
+    async bindMigration(migrationRow) {
+      const migrationId = String(migrationRow.migration_id);
+      const tableId = String(migrationRow.table_id);
+      const tableRow = (await this.executeReadSql(MIGRATION_SQL.SELECT_TABLE_RECORD,
+        [tableId])).rows[LOCAL_NUM_ZERO] ?? null;
+      if (storedRecordOf(tableRow).workflowId !== migrationId) {
+        let count = null;
+        try {
+          count = readAffectedRowCount(await this.executeSql(
+            MIGRATION_SQL.CERTIFY_TABLE_SOURCE, [tableId, migrationRow.source_schema]));
+        } catch (error) {
+          return bindUnknown(error);
+        }
+        if (count === LOCAL_NUM_ZERO) {
+          return this.refuseBind(migrationRow, MIGRATION_ERROR_CODE.SOURCE_SUPERSEDED,
+            `${MIGRATION_ERROR_MSG.SOURCE_SUPERSEDED_PREFIX}${migrationId}`);
+        }
+        if (count !== LOCAL_NUM_ONE) {
+          return bindUnknown(count);
+        }
+      }
+      const write = await applyRecordChange(this.migrationRecordOwner(), migrationId,
+        occupyChange(migrationId), {tableId, readBase: tableRow});
+      if (write.accepted) {
+        return {bound: true};
+      }
+      if (write.outcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED) {
+        return bindUnknown(write.outcome);
+      }
+      return this.refuseBind(migrationRow, MIGRATION_ERROR_CODE.TOPOLOGY_IN_FLIGHT,
+        `${MIGRATION_ERROR_MSG.TOPOLOGY_IN_FLIGHT_PREFIX}${migrationId} ` +
+        `(${write.refusal?.reason}: ${JSON.stringify(write.refusal?.details)})`);
+    }
+
+    // A bind refused on a committed fact: FAILED from PENDING (no physical
+    // step has run), which releases the lane and the record.
+    async refuseBind(migrationRow, code, message) {
+      const migrationId = String(migrationRow.migration_id);
+      await this.transitionMigrationStage(migrationId, MIGRATION_STATUS.FAILED,
+        MIGRATION_STAGE_REASON.FAILURE,
+        {decidedFromStatus: MIGRATION_STATUS.PENDING, errorMessage: `${code}: ${message}`});
+      return {refusal: bindRefusal(code, message, migrationId)};
+    }
+
+    /**
+     * Release a terminal migration's occupancy of its table's transition
+     * record (after its terminal status: a record held a little longer only
+     * delays a split). Not released now is logged with its code; the next
+     * recovery releases it (recoverMigrationRecords).
+     * @param {Object} migrationRow - {migration_id, table_id}.
+     * @return {Promise<void>}
+     */
+    async releaseMigrationRecord(migrationRow) {
+      const migrationId = String(migrationRow.migration_id);
+      const tableId = String(migrationRow.table_id);
+      const outcome = await this.recordReleaseOutcome(migrationId, tableId);
+      if (outcome !== RECORD_CHANGE_OUTCOME.ACCEPTED &&
+          outcome !== RECORD_CHANGE_OUTCOME.ALREADY_APPLIED) {
+        this.logger.warn(MIGRATION_LOG_MSG.RECORD_RELEASE_DEFERRED, {
+          code: MIGRATION_LOG_CODE.RECORD_RELEASE_DEFERRED,
+          migration_id: migrationId, table_id: tableId, outcome});
+      }
+    }
+
+    // The record-store outcome of one release (its failure, if it threw).
+    async recordReleaseOutcome(migrationId, tableId) {
+      try {
+        const tableRow = (await this.executeReadSql(MIGRATION_SQL.SELECT_TABLE_RECORD,
+          [tableId])).rows[LOCAL_NUM_ZERO] ?? null;
+        return (await applyRecordChange(this.migrationRecordOwner(), migrationId,
+          releaseChange, {tableId, readBase: tableRow})).outcome;
+      } catch (error) {
+        return releaseFailureOf(error);
+      }
+    }
+
+    // Recovery of the records: every occupancy whose migration is terminal
+    // (terminal is permanent) is released.
+    async recoverMigrationRecords() {
+      const occupied = await this.executeReadSql(
+        MIGRATION_SQL.SELECT_MIGRATION_OCCUPIED_TABLES, [SCHEMA_MIGRATION_RECORD_STATE]);
+      for (const row of occupied.rows) {
+        const migrationId = String(parseJsonSafe(row.partition_transition_metadata,
+          {})?.workflowId);
+        const migration = await this.getMigrationById(migrationId);
+        if (MIGRATION_TERMINAL_STATUSES.has(String(migration?.status))) {
+          await this.releaseMigrationRecord({migration_id: migrationId,
+            table_id: row.table_id});
+        }
+      }
+    }
+
+    // The partition rows of a bound migration, from the table's committed
+    // partitions (stable while the migration holds the record); a repeat
+    // leaves the rows it finds.
+    async recordMigrationPartitions(migrationRow) {
+      const partitions = await this.executeReadSql(MIGRATION_SQL.SELECT_PARTITIONS_BY_TABLE,
+        [migrationRow.table_id]);
+      const partitionIds = resolvePartitionIdList(partitions.rows);
+      for (const partitionId of partitionIds) {
+        await this.executeSql(MIGRATION_SQL.INSERT_PARTITION_MIGRATION, [
+          migrationRow.migration_id, partitionId, MIGRATION_STATUS.PENDING, null,
+          LOCAL_NUM_ZERO, null, migrationRow.created_at]);
+      }
+      return partitionIds;
+    }
+
+    // A migration past PENDING has started DUAL_WRITE. A PENDING one starts
+    // it only bound, with its partition rows recorded.
+    async dualWriteStarted(migrationRow, migrationId) {
+      // schema_migrations.status is NOT NULL.
+      if (String(migrationRow[MIGRATION_COLUMN.STATUS]) !== MIGRATION_STATUS.PENDING) {
+        return true;
+      }
+      const binding = await this.bindMigration(migrationRow);
+      if (!binding.bound) {
+        return false;
+      }
+      await this.recordMigrationPartitions(migrationRow);
+      await this.transitionMigrationStage(
+        migrationId,
+        MIGRATION_STATUS.DUAL_WRITE,
+        MIGRATION_STAGE_REASON.DUAL_WRITE_START,
+        {decidedFromStatus: MIGRATION_STATUS.PENDING},
+      );
+      return true;
+    }
+
     async executeDualWriteStage(migrationRow, timeoutBudget) {
       if (!migrationRow) {
         return;
@@ -98,15 +346,10 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         return;
       }
 
-      // schema_migrations.status is NOT NULL.
-      const currentStatus = String(migrationRow[MIGRATION_COLUMN.STATUS]);
-      if (currentStatus === MIGRATION_STATUS.PENDING) {
-        await this.transitionMigrationStage(
-          migrationId,
-          MIGRATION_STATUS.DUAL_WRITE,
-          MIGRATION_STAGE_REASON.DUAL_WRITE_START,
-          {decidedFromStatus: MIGRATION_STATUS.PENDING},
-        );
+      if (!(await this.dualWriteStarted(migrationRow, migrationId))) {
+        // Refused (now FAILED from PENDING) or unknown (still PENDING): no
+        // physical step.
+        return;
       }
 
       const activeMigrationRow = await this.getMigrationById(migrationId);

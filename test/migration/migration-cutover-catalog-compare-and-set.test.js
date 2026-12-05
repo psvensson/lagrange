@@ -44,7 +44,9 @@ import {
   createCoordinatorHarness,
 } from './migration-coordinator-core-harness.js';
 
-const CATALOG_UPDATE = /^\s*UPDATE\s+tables\b/iu;
+// The cutover's catalog compare-and-set (the bind's certification and the
+// transition-record writes also update `tables`, never schema_definition).
+const CATALOG_UPDATE = /^\s*UPDATE\s+tables\s+SET\s+schema_definition\b/iu;
 const TABLES_PARTITION = INITIAL_PARTITION_IDS.tables;
 
 function catalogBytes(cluster) {

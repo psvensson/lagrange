@@ -4,6 +4,7 @@ import {SQLParser} from '../../src/query/sql-parser.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {QUERY_ERROR_MSG} from '../../src/query/query-constants.js';
 import {
+  MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_STATUS,
   MIGRATION_TYPE,
@@ -33,9 +34,6 @@ function createCoordinatorDouble(overrides = {}) {
         table_id: 'table-1',
         table_name: 'users',
       };
-    },
-    async findActiveMigrationByTableId() {
-      return null;
     },
     async initiateMigration() {
       return 'migration-1';
@@ -81,21 +79,21 @@ test('MigrationPipeline delegates supported ALTER TABLE to coordinator', async (
   t.equal(calls[0].alterSpec.defaultValue, 5);
 });
 
-test('MigrationPipeline rejects ALTER TABLE when active migration exists', async (t) => {
+test('MigrationPipeline answers the coordinator\'s typed admission refusal', async (t) => {
+  const refusal = Object.assign(new Error(
+    `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}table-1 (migration-conflict)`),
+  {activeMigrationId: 'migration-conflict', code: MIGRATION_ERROR_CODE.ACTIVE_CONFLICT});
   const pipeline = new MigrationPipeline({
     migrationCoordinator: createCoordinatorDouble({
-      async findActiveMigrationByTableId() {
-        return {migration_id: 'migration-conflict'};
+      async initiateMigration() {
+        throw refusal;
       },
     }),
   });
 
   await t.rejects(
     pipeline.handleAlterTable(createAddColumnAst(), 'session-conflict'),
-    new RegExp(
-      `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}` +
-      'migration-conflict',
-    ),
+    {activeMigrationId: 'migration-conflict', code: MIGRATION_ERROR_CODE.ACTIVE_CONFLICT},
   );
 });
 

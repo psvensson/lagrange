@@ -6,6 +6,7 @@ import {
 import {isSystemTableName} from
   '../bootstrap/system-table-schema-shared-constants.js';
 import {
+  MIGRATION_ADMISSION_CLAIM,
   MIGRATION_ADVANCE_STAGE_NAME,
   MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
@@ -26,19 +27,40 @@ function assertWritableMigrationTable(tableId, tableMetadata = null) {
 
 function createMigrationCoordinatorLifecycleMethods(deps = {}) {
   const {
+    LOCAL_NUM_ONE,
     LOCAL_NUM_ZERO,
     LOCAL_STR_EMPTY,
+    MIGRATION_COLUMN,
+    MIGRATION_DEFAULT,
     MIGRATION_LOG_MSG,
     MIGRATION_ROW_STATUSES,
     MIGRATION_SQL,
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
     MIGRATION_TERMINAL_STATUSES,
-    TABLES,
+    admissionError,
+    canonicalJson,
     isStageTransitionSuperseded,
-    resolvePartitionIdList,
+    laneValueFor,
+    readAffectedRowCount,
     unsupportedRowStatusError,
   } = deps;
+
+  // Every claim was certified ignored and the lane then observed free: no
+  // decision was observed.
+  function admissionUnconfirmed(tableId) {
+    return admissionError(MIGRATION_ERROR_CODE.ADMISSION_UNCONFIRMED,
+      `${MIGRATION_ERROR_MSG.ADMISSION_UNCONFIRMED_PREFIX}${tableId}`, {retryable: true});
+  }
+
+  // The claim may have committed (or may still): the typed unknown naming its
+  // migration id. Recovery advances it if it committed; the same request
+  // retried reads it back as SAME_REQUEST.
+  function admissionOutcomeUnknown(migrationId, cause) {
+    return admissionError(MIGRATION_ERROR_CODE.ADMISSION_OUTCOME_UNKNOWN,
+      `${MIGRATION_ERROR_MSG.ADMISSION_OUTCOME_UNKNOWN_PREFIX}${migrationId}`,
+      {cause, migrationId, retryable: true});
+  }
 
   // The stages of the advance loop: each names itself and lists the statuses
   // this advancer can itself have the migration in while it works there; its
@@ -117,31 +139,28 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       }
       assertWritableMigrationTable(normalizedTableId);
 
-      const activeMigration = await this.findActiveMigrationByTableId(
-        normalizedTableId,
-      );
-      if (activeMigration) {
-        throw new Error(
-          `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}` +
-          `${activeMigration.migration_id}`,
-        );
-      }
-
       const tableMetadata = await this.resolveTableMetadata(normalizedTableId);
       if (!tableMetadata) {
         throw new Error(`Table not found for migration: ${normalizedTableId}`);
       }
       assertWritableMigrationTable(normalizedTableId, tableMetadata);
 
-      // The exact catalog bytes read: the cutover compares against them.
+      // The exact catalog bytes read: the bind certifies them and the cutover
+      // compares against them.
       const sourceSchema = String(tableMetadata.schema_definition || '{}');
+      this.assertSpecAgainstSource(sourceSchema, alterSpec);
       const migrationId = this.generateMigrationId();
       const targetPayload = this.buildTargetSchema(sourceSchema, alterSpec, migrationId);
       const createdAt = this.now();
+      const lanedTableId = String(tableMetadata.table_id);
 
-      await this.executeSql(
-        MIGRATION_SQL.INSERT_MIGRATION,
-        [
+      // The lane is this INSERT: no read of the lane precedes it.
+      const admission = await this.claimMigrationLane({
+        alterSpec: targetPayload.alterSpec,
+        migrationId,
+        sourceSchema,
+        tableId: lanedTableId,
+        params: [
           migrationId,
           tableMetadata.table_id,
           tableMetadata.table_name,
@@ -154,38 +173,24 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
           createdAt,
           createdAt,
           null,
+          laneValueFor(MIGRATION_STATUS.PENDING, lanedTableId),
         ],
-      );
-
-      const partitionRowsFromCache =
-        typeof this.systemTableCache.filter === 'function' ?
-          this.systemTableCache.filter(TABLES.PARTITIONS, (row) =>
-            String(row?.table_id || '') === String(tableMetadata.table_id || ''),
-          ) :
-          [];
-      let partitionIds = resolvePartitionIdList(partitionRowsFromCache);
-      if (partitionIds.length === LOCAL_NUM_ZERO) {
-        const partitionQueryResult = await this.executeReadSql(
-          MIGRATION_SQL.SELECT_PARTITIONS_BY_TABLE,
-          [tableMetadata.table_id],
-        );
-        partitionIds = resolvePartitionIdList(partitionQueryResult.rows);
+      });
+      if (admission.disposition === MIGRATION_ADMISSION_CLAIM.SAME_REQUEST) {
+        // The same request already holds the lane: answered with its id.
+        return admission.migrationId;
       }
 
-      for (const partitionId of partitionIds) {
-        await this.executeSql(
-          MIGRATION_SQL.INSERT_PARTITION_MIGRATION,
-          [
-            migrationId,
-            partitionId,
-            MIGRATION_STATUS.PENDING,
-            null,
-            LOCAL_NUM_ZERO,
-            null,
-            createdAt,
-          ],
-        );
+      const claimedRow = {created_at: createdAt, migration_id: migrationId,
+        source_schema: sourceSchema, table_id: lanedTableId};
+      const binding = await this.bindMigration(claimedRow);
+      if (binding.refusal) {
+        throw binding.refusal;
       }
+      // Unbound (an unknown answer): the PENDING stage binds and records the
+      // partitions.
+      const partitionIds = binding.bound ?
+        await this.recordMigrationPartitions(claimedRow) : [];
 
       await this.workflowCoordinator.registerWorkflow({
         workflowId: migrationId,
@@ -211,6 +216,84 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       });
 
       return migrationId;
+    }
+
+    /**
+     * Claim the table's lane: the INSERT of the row with the lane, the one
+     * decision (no read precedes it), decided by resolveAdmissionClaim; a lane
+     * found held then released is claimed again under the same id, bounded.
+     * @param {Object} claim - {migrationId, tableId, sourceSchema, alterSpec, params}.
+     * @return {Promise<Object>} {disposition, migrationId}; or throws typed.
+     */
+    async claimMigrationLane(claim) {
+      // A bounded re-claim (no timer): the lane was observed released.
+      for (let attempt = LOCAL_NUM_ONE; attempt <= MIGRATION_DEFAULT.ADMISSION_CLAIM_ATTEMPTS;
+        attempt += LOCAL_NUM_ONE) {
+        let count = null;
+        let claimError = null;
+        try {
+          count = readAffectedRowCount(
+            await this.executeSql(MIGRATION_SQL.INSERT_MIGRATION, claim.params));
+        } catch (error) {
+          claimError = error;
+        }
+        const decided = await this.resolveAdmissionClaim(claim, count, claimError);
+        if (decided.disposition !== MIGRATION_ADMISSION_CLAIM.LANE_FREE) {
+          return decided;
+        }
+      }
+      throw admissionUnconfirmed(claim.tableId);
+    }
+
+    /**
+     * Decide one claim's answer. A count of one is the claim's own row. Any
+     * other answer is decided by one read of the migration's own row and the
+     * lane's holder: its own row (an answer lost after the apply, or a
+     * re-delivery that met its own row) is OWN. Otherwise only a certified
+     * zero (applied and ignored: it can never commit later) is decided by the
+     * holder: the same request (table, source bytes, canonical change) is
+     * SAME_REQUEST, any other holder the typed final conflict naming it, no
+     * row LANE_FREE (the holder released meanwhile). A claim not certified
+     * (it threw, or answered another count) may still commit and take the
+     * lane: like an unanswered read, it is the typed unknown naming this
+     * migration id, never a refusal.
+     * @param {Object} claim - See claimMigrationLane.
+     * @param {number|null} count - The claim's certified count (null if it threw).
+     * @param {Error|null} claimError - The claim's failure, if it threw.
+     * @return {Promise<Object>} {disposition, migrationId}
+     */
+    async resolveAdmissionClaim(claim, count, claimError) {
+      if (count === LOCAL_NUM_ONE) {
+        return {disposition: MIGRATION_ADMISSION_CLAIM.OWN, migrationId: claim.migrationId};
+      }
+      let rows = null;
+      try {
+        rows = (await this.executeReadSql(MIGRATION_SQL.SELECT_CLAIM_OR_LANE_HOLDER,
+          [claim.migrationId, claim.tableId], {})).rows;
+      } catch (readError) {
+        throw admissionOutcomeUnknown(claim.migrationId, claimError ?? readError);
+      }
+      if (rows.some((row) => String(row.migration_id) === claim.migrationId)) {
+        return {disposition: MIGRATION_ADMISSION_CLAIM.OWN, migrationId: claim.migrationId};
+      }
+      if (count !== LOCAL_NUM_ZERO) {
+        // Not certified: its entry may still commit after this read.
+        throw admissionOutcomeUnknown(claim.migrationId, claimError);
+      }
+      const holder = rows.find((row) =>
+        String(row[MIGRATION_COLUMN.ACTIVE_LANE_KEY]) === claim.tableId);
+      if (!holder) {
+        return {disposition: MIGRATION_ADMISSION_CLAIM.LANE_FREE, migrationId: claim.migrationId};
+      }
+      const holderId = String(holder.migration_id);
+      if (String(holder.source_schema) === claim.sourceSchema &&
+          canonicalJson(this.resolveAlterSpecFromMigration(holder)) ===
+            canonicalJson(claim.alterSpec)) {
+        return {disposition: MIGRATION_ADMISSION_CLAIM.SAME_REQUEST, migrationId: holderId};
+      }
+      throw admissionError(MIGRATION_ERROR_CODE.ACTIVE_CONFLICT,
+        `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}${claim.tableId} (${holderId})`,
+        {activeMigrationId: holderId, retryable: false});
     }
 
     async advanceMigration(migrationId, options = {}) {
@@ -369,6 +452,7 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     }
 
     async recoverMigrations() {
+      await this.recoverMigrationRecords();
       const result = await this.executeReadSql(
         MIGRATION_SQL.SELECT_NON_TERMINAL_MIGRATIONS,
         [

@@ -44,6 +44,10 @@ const MIGRATION_DEFAULT = Object.freeze({
   RETRY_MAX_DELAY_MS: 5000,
   // ends-on: the partition migration SQL statement returns
   TIMEOUT_BUDGET_MS: 300000,
+  // The claims one admission makes under its migration id: the second only
+  // when the first found the lane held and its holder had released it by the
+  // holder read.
+  ADMISSION_CLAIM_ATTEMPTS: 2,
 });
 
 const MIGRATION_LOG_MSG = Object.freeze({
@@ -56,6 +60,7 @@ const MIGRATION_LOG_MSG = Object.freeze({
   ADVANCE_FAILURE_NOT_RECORDED: 'Schema migration advance failure not recorded',
   STAGE_ATTEMPT_FAILED: 'Schema migration stage attempt failed; the migration is recovered forward',
   ROW_STATUS_UNSUPPORTED: 'Schema migration row status not produced by this version; refused',
+  RECORD_RELEASE_DEFERRED: 'Schema migration transition record not released; recovery releases it',
 });
 
 const MIGRATION_LOG_CODE = Object.freeze({
@@ -66,6 +71,9 @@ const MIGRATION_LOG_CODE = Object.freeze({
   // A stage failed after DUAL_WRITE: recorded as an attempt on the migration,
   // which keeps its status and its table's migration lane until COMPLETED.
   STAGE_ATTEMPT_FAILED: 'MIGRATION_STAGE_ATTEMPT_FAILED',
+  // A terminal migration's occupancy of its table's transition record was
+  // not cleared now: the next recovery clears it.
+  RECORD_RELEASE_DEFERRED: 'MIGRATION_RECORD_RELEASE_DEFERRED',
 });
 
 // The names of the advance loop's stages and of the windows between them, as
@@ -91,6 +99,35 @@ const MIGRATION_ERROR_CODE = Object.freeze({
   // row whose status this version cannot produce (a status of an earlier
   // version) is refused, named, and never advanced.
   ROW_STATUS_UNSUPPORTED: 'MIGRATION_ROW_STATUS_UNSUPPORTED',
+  // The table's lane is held by another migration (named), decided only on
+  // a claim certified ignored (count zero): final.
+  ACTIVE_CONFLICT: 'MIGRATION_ACTIVE_CONFLICT',
+  // Every bounded claim was certified ignored and the lane then observed
+  // released: nothing of this admission holds it; retryable.
+  ADMISSION_UNCONFIRMED: 'MIGRATION_ADMISSION_UNCONFIRMED',
+  // The claim (named by its migration id) may have committed or may still:
+  // its answer was not certified and the read did not show its row, or the
+  // read itself failed. Recovery advances it if it committed; retryable.
+  ADMISSION_OUTCOME_UNKNOWN: 'MIGRATION_ADMISSION_OUTCOME_UNKNOWN',
+  // The change cannot take effect on the bound source's columns: final.
+  SPEC_INVALID_FOR_SOURCE: 'MIGRATION_SPEC_INVALID_FOR_SOURCE',
+  // The catalog no longer holds the bytes the migration was planned from: it
+  // is FAILED from PENDING; retryable (re-plan from the new catalog).
+  SOURCE_SUPERSEDED: 'MIGRATION_SOURCE_SUPERSEDED',
+  // A split or merge holds the table's transition record: the migration is
+  // FAILED from PENDING; retryable.
+  TOPOLOGY_IN_FLIGHT: 'MIGRATION_TOPOLOGY_IN_FLIGHT',
+});
+
+// How one admission's claim of its table's lane was decided.
+const MIGRATION_ADMISSION_CLAIM = Object.freeze({
+  // The claim's own insert, or its re-delivery, holds the lane.
+  OWN: 'own',
+  // The lane is held by the same request (same table, source bytes, change).
+  SAME_REQUEST: 'same-request',
+  // No row holds the lane any more (its holder was released meanwhile): the
+  // claim is made again.
+  LANE_FREE: 'lane-free',
 });
 
 const MIGRATION_ERROR_MSG = Object.freeze({
@@ -98,6 +135,11 @@ const MIGRATION_ERROR_MSG = Object.freeze({
   SYSTEM_TABLE_CACHE_REQUIRED: 'MigrationCoordinator requires systemTableCache',
   MIGRATION_NOT_FOUND: 'Migration not found',
   ACTIVE_MIGRATION_CONFLICT_PREFIX: 'Active migration already exists for table: ',
+  ADMISSION_UNCONFIRMED_PREFIX: 'Migration admission found the lane released twice; not admitted: ',
+  ADMISSION_OUTCOME_UNKNOWN_PREFIX: 'Migration admission outcome unknown (the claim may have committed): ',
+  SPEC_INVALID_FOR_SOURCE_PREFIX: 'Migration change cannot take effect on the source columns: ',
+  SOURCE_SUPERSEDED_PREFIX: 'Migration source is no longer the catalog\'s: ',
+  TOPOLOGY_IN_FLIGHT_PREFIX: 'A split or merge holds the table\'s transition record: ',
   UNSUPPORTED_MIGRATION_TYPE_PREFIX: 'Unsupported migration type: ',
   INVALID_STAGE_TRANSITION_PREFIX: 'Invalid migration stage transition: ',
   RETRY_EXHAUSTED: 'Migration retry budget exhausted',
@@ -128,6 +170,7 @@ const MIGRATION_COLUMN = Object.freeze({
   UPDATED_AT: 'updated_at',
   COMPLETED_AT: 'completed_at',
   PARTITION_ID: 'partition_id',
+  ACTIVE_LANE_KEY: 'active_lane_key',
 });
 
 const MIGRATION_PARTITION_OPERATION = Object.freeze({
@@ -153,6 +196,7 @@ export {
   MIGRATION_LOG_MSG,
   MIGRATION_LOG_CODE,
   MIGRATION_ADVANCE_STAGE_NAME,
+  MIGRATION_ADMISSION_CLAIM,
   MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_CATALOG_STAMP_KEY,

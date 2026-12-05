@@ -12,7 +12,8 @@ import {
   generateCreateIndexSQL,
 } from '../bootstrap/system-table-schema-sql.js';
 import {
-  NODES_SCHEMA_UNSUPPORTED, PARTITIONS_SCHEMA_UNSUPPORTED, SYSTEM_TABLE_SCHEMA_REFUSAL_SOURCE,
+  NODES_SCHEMA_UNSUPPORTED, PARTITIONS_SCHEMA_UNSUPPORTED, SCHEMA_MIGRATIONS_SCHEMA_UNSUPPORTED,
+  SYSTEM_TABLE_SCHEMA_REFUSAL_SOURCE,
 } from '../bootstrap/system-table-schema-shared-constants.js';
 import {
   SYSTEM_TABLE_NAME, PARTITIONS_SCHEMA, getSchemaByTableName,
@@ -93,22 +94,30 @@ export function partitionDescriptorsAreCurrentIn(db) {
     !db.prepare(`SELECT 1 FROM partitions WHERE NOT (${attemptDomain}) LIMIT 1`).get();
 }
 
-function refusePartitionsSchema(source) {
-  throw Object.assign(new Error(`${PARTITIONS_SCHEMA_UNSUPPORTED}: unsupported PARTITIONS schema in ${source}`), {
-    code: PARTITIONS_SCHEMA_UNSUPPORTED, source,
-  });
-}
+// The system tables opened only in their exact current shape (no in-place
+// upgrade): each one's typed refusal, and what that shape requires.
+const EXACT_SHAPE_SYSTEM_TABLES = new Map([
+  [SYSTEM_TABLE_NAME.NODES, Object.freeze({code: NODES_SCHEMA_UNSUPPORTED,
+    label: 'NODES', requires: ''})],
+  [SYSTEM_TABLE_NAME.PARTITIONS, Object.freeze({code: PARTITIONS_SCHEMA_UNSUPPORTED,
+    label: 'PARTITIONS', requires: ''})],
+  [SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS, Object.freeze({
+    code: SCHEMA_MIGRATIONS_SCHEMA_UNSUPPORTED, label: SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS,
+    requires: ' (the current shape holds the migration lane active_lane_key under ' +
+      'the unique idx_schema_migrations_active_lane)'})],
+]);
 
-function refuseNodesSchema(source) {
-  throw Object.assign(new Error(`${NODES_SCHEMA_UNSUPPORTED}: unsupported NODES schema in ${source}`), {
-    code: NODES_SCHEMA_UNSUPPORTED, source,
+function refuseSystemTableSchema(tableName, source) {
+  const {code, label, requires} = EXACT_SHAPE_SYSTEM_TABLES.get(tableName);
+  throw Object.assign(new Error(`${code}: unsupported ${label} schema in ${source}${requires}`), {
+    code, source,
   });
 }
 
 function openCurrentSystemTable(service) {
   const current = getSchemaByTableName(service.tableName);
   const descriptorTable = current === PARTITIONS_SCHEMA;
-  const refuse = descriptorTable ? refusePartitionsSchema : refuseNodesSchema;
+  const refuse = (source) => refuseSystemTableSchema(current.tableName, source);
   const declared = service.schema;
   if (!isDeepStrictEqual(declared, current)) refuse(SYSTEM_TABLE_SCHEMA_REFUSAL_SOURCE.CATALOG);
 
@@ -131,8 +140,7 @@ function openCurrentSystemTable(service) {
 }
 
 function createPartitionServiceTable(service) {
-  if (service.tableName === SYSTEM_TABLE_NAME.NODES ||
-      service.tableName === SYSTEM_TABLE_NAME.PARTITIONS) {
+  if (EXACT_SHAPE_SYSTEM_TABLES.has(service.tableName)) {
     openCurrentSystemTable(service);
   } else {
     createTableAndIndexes(service);

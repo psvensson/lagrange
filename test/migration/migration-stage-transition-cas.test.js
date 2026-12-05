@@ -66,7 +66,7 @@ function otherAdvancerMoves(harness, toStatus, whenNextIs = null) {
   harness.hook.beforeMigrationUpdate = (state, params) => {
     if (moved || (whenNextIs !== null && params[0] !== whenNextIs)) return;
     moved = true;
-    const row = state.migrations.find((entry) => entry.migration_id === params[5]);
+    const row = state.migrations.find((entry) => entry.migration_id === params[6]);
     row.status = toStatus;
     row.current_stage = toStatus;
   };
@@ -98,8 +98,9 @@ test('the stage transition is a compare-and-set on the status it was decided fro
   };
   await harness.coordinator.transitionMigrationStage(harness.migrationId,
     MIGRATION_STATUS.DUAL_WRITE, 'witness', {decidedFromStatus: MIGRATION_STATUS.PENDING});
-  t.equal(updateParams[5], harness.migrationId, 'for this migration');
-  t.equal(updateParams[6], MIGRATION_STATUS.PENDING, 'from the status it was decided from');
+  t.equal(updateParams[5], harness.tableId, 'the lane is written with the status (held)');
+  t.equal(updateParams[6], harness.migrationId, 'for this migration');
+  t.equal(updateParams[7], MIGRATION_STATUS.PENDING, 'from the status it was decided from');
   t.equal(statusOf(harness), MIGRATION_STATUS.DUAL_WRITE, 'applied');
   t.end();
 });
@@ -181,7 +182,7 @@ test('the advance loop stops on a superseded transition without marking the ' +
 function otherAdvancerMovesBeforeAttempt(harness, toStatus) {
   let moved = false;
   harness.hook.beforeMigrationUpdate = (state, params) => {
-    if (moved || params[0] !== params[6]) return;
+    if (moved || params[0] !== params[7]) return;
     moved = true;
     setRow(harness, toStatus);
   };
@@ -387,7 +388,7 @@ test('a failure persisting the failure\'s record is not swallowed: the advance '
     executeOnPartition: async () => ({success: false, error: 'partition apply failed'})});
   harness.hook.beforeMigrationUpdate = (_state, params) => {
     // The attempt record: the same-status UPDATE.
-    if (params[0] === params[6]) throw new Error('control plane unavailable');
+    if (params[0] === params[7]) throw new Error('control plane unavailable');
   };
   const error = await outcomeOf(harness.coordinator.advanceMigration(harness.migrationId));
   t.equal(error?.code, UNRECORDED_CODE, `typed: ${error?.message}`);

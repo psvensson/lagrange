@@ -1,0 +1,107 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-admission-lane",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-lane-two-one-admitted-loser-no-alter",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-TWO': 7/7 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-release-only-safe-terminal",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-RELEASE': 17/17 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs'). The receipt's 'FAILED from PENDING' as the only FAILED release is SUPERSEDED at step 4 by Quest migration-refused-step-settlement, constraint supersedes-sealed-properties (owner set 6 instruction 4): the lane is also released in the same UPDATE as FAILED from DUAL_WRITE on settlement; this witness does not assert against that path and is still green there."
+    },
+    {
+      "id": "w-lane-lost-answer-decision-recorded",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-LOST-ANSWER': 6/6 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-retried-claim-reads-own",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-RETRIED-CLAIM': 5/5 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-same-request-idempotent",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-SAME-REQUEST': 2/2 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-source-bound-no-physical-step",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-SOURCE-BOUND': 6/6 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-spec-against-source-refused",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-SPEC-AGAINST-SOURCE': 2/2 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs')."
+    },
+    {
+      "id": "w-lane-topology-split-refused-while-held",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-TOPOLOGY-1': 9/9 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs'). Red first on the 2ca21c0c5 copy: 5 property assertions (implementation report Findings 2)."
+    },
+    {
+      "id": "w-lane-topology-bind-refused-while-split",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-TOPOLOGY-2': 5/5 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs'). Red first: 3 property assertions."
+    },
+    {
+      "id": "w-lane-topology-interleaved-one-proceeds",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-TOPOLOGY-3': 4/4 assertions green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); red first on 2ca21c0c5 (sealed source-bound-first-divergence, 54/23/31) and on b96a4ae2b source 74/33/41 (implementation report 'Final runs'). Red first: 2 property assertions (both interleavings let both proceed)."
+    },
+    {
+      "id": "w-lane-distinct-tables-and-one-partition-controls-green",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-DISTINCT-TABLES' 3/3 and 'W-LANE-ONE-PARTITION' 2/2 green (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5); controls green on 2ca21c0c5 and on the b96a4ae2b source as required."
+    },
+    {
+      "id": "claim-on-three-real-replicas-decided-at-apply",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane-three-replica.test.js (real 3-replica schema_migrations-p1 on raft-rs; claim INSERT through the production QueryExecutor.executeInsert): 2/2 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (verifier's own heavy.sh run at 70 C, reports/a11-migration-admission-lane-verification-2.md Findings 3 and Q2; implementer 'Corrective round 1' runs: one own, one ACTIVE_CONFLICT naming m-1, outcomes changes 1 at index 5 and changes 0 at index 6, identical on r1-r3); projection-null mutant red 1/2. Also 2/2 on 521fd0856 (my run, lab/migration-receipt-evidence/a12-final-migration-admission-lane-three-replica.test.txt and lab/migration-receipt-evidence/a12-final-summary.txt)."
+    },
+    {
+      "id": "schema-migrations-split-refused",
+      "passed": true,
+      "detail": "Automatic path: test/migration/migration-admission-lane.test.js 'W-LANE-NO-SPLIT' 2/2, the production PartitionSplitMergeManager never selects or executes schema_migrations-p1 (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5)). Manual path, measured once on the final chain state 312e8715e (scratch witness patches/a11-lane-verifier-witnesses/manual-system-partition-split.scratch.test.js through tools/light.sh; output and caller census lab/migration-receipt-evidence/manual-system-partition-split.txt): the production SQLQueryEngine.executeManagedSplit called directly on schema_migrations-p1 over the real ManagedSplitWorkflow is NOT refused, with no lane held and with a migration of users holding its lane: it registers split_preparing (workflow split-schema_migrations-schema_migrations-p1-v2) on schema_migrations' tables row and inserts two child partition rows under table schema_migrations (3 partition rows; child ids and planning are the fixture's stubs), then stalls at the fixture's metadata wait. A second admission of users was still refused MIGRATION_ACTIVE_CONFLICT in both states, but the fixture keeps schema_migrations in one SQLite table, so it cannot show whether a completed split would break lane uniqueness: lane uniqueness could be broken, not shown broken. The direct call is performed but unreachable from production: rg on that tree finds one src caller of executeManagedSplit, the manager's executeSplitCandidate (entrypoint-runtime-admin-composition.js:433), fed only by evaluateSplitCriteria, which refuses every system partition, and by the outstanding-proposal re-drive, which re-drives only an existing durable split record (only a direct call could create one for this partition); no admin, HTTP, pg-wire, CLI or public-api path names executeManagedSplit or managedSplitWorkflow, and the public API exposes no engine; the other callers are tests and examples/call-binding-account-summary (internal in-process access). The renewal verifier rules on it."
+    },
+    {
+      "id": "incompatible-schema-refused-typed",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-SCHEMA: the lane is declared, and an existing table without it ...' 4/4 (per-test count from my run of the file on 521fd0856, where the sealed tests are byte-identical (105/105 with the two appended step-4 tests; output lab/migration-receipt-evidence/a12-final-migration-admission-lane.test.txt; reports/a12-migration-settlement-implementation.md Findings 4)); sealed file 94/94 on dd261284c (approved subject; 7c676a258 = dd261284c plus one log line) (implementer: reports/a11-migration-admission-lane-implementation.md 'Corrective round 1'; verifier: reports/a11-migration-admission-lane-verification-2.md Findings 2 and Q5). Snapshot-install path measured as the claim ceiling requires (implementer Findings 6, MEASURED): buildReplacementServiceOptions carries no schema for schema_migrations, so a snapshot-installed or reopened replica skips the exact-shape check, and a pre-lane image fails at the first claim untyped (SQLITE_ERROR no column active_lane_key). Typed refusal holds at create/open only; the lead did not fix the snapshot path."
+    },
+    {
+      "id": "mutant-pre-read-uniqueness-red",
+      "passed": true,
+      "detail": "Q1 (pre-read uniqueness): sealed file 48/27/21 red (TWO, RELEASE, LOST-ANSWER, RETRIED-CLAIM, SAME-REQUEST, SOURCE-BOUND, DISTINCT-TABLES, SCHEMA, TOPOLOGY-1/2/3), reports/a11-migration-admission-lane-implementation.md 'Mutants' (74-assertion sealed file on the candidate over b96a4ae2b that was snapshotted as verification-1 subject 3440779b); after the F-A corrective the implementer reports Q1-Q5 all red in the 94-assertion sealed file on dd261284c ('Corrective round 1', no counts)."
+    },
+    {
+      "id": "mutant-release-separate-statement-red",
+      "passed": true,
+      "detail": "Q2 (release in a separate statement): sealed file 74/73/1 red (RELEASE), reports/a11-migration-admission-lane-implementation.md 'Mutants' (74-assertion sealed file on the candidate over b96a4ae2b that was snapshotted as verification-1 subject 3440779b); after the F-A corrective the implementer reports Q1-Q5 all red in the 94-assertion sealed file on dd261284c ('Corrective round 1', no counts)."
+    },
+    {
+      "id": "mutant-lane-key-migration-id-red",
+      "passed": true,
+      "detail": "Q3 (lane key = migration id): sealed file 74/64/10 red (TWO, RELEASE, RETRIED-CLAIM, SAME-REQUEST), reports/a11-migration-admission-lane-implementation.md 'Mutants' (74-assertion sealed file on the candidate over b96a4ae2b that was snapshotted as verification-1 subject 3440779b); after the F-A corrective the implementer reports Q1-Q5 all red in the 94-assertion sealed file on dd261284c ('Corrective round 1', no counts)."
+    },
+    {
+      "id": "mutant-zero-count-admits-red",
+      "passed": true,
+      "detail": "Q4 (zero count admits): sealed file 74/71/3 red (TWO, RELEASE, SAME-REQUEST), reports/a11-migration-admission-lane-implementation.md 'Mutants' (74-assertion sealed file on the candidate over b96a4ae2b that was snapshotted as verification-1 subject 3440779b); after the F-A corrective the implementer reports Q1-Q5 all red in the 94-assertion sealed file on dd261284c ('Corrective round 1', no counts)."
+    },
+    {
+      "id": "mutant-bind-skipped-red",
+      "passed": true,
+      "detail": "Q5 (bind skipped): sealed file 74/60/14 red (SOURCE-BOUND, TOPOLOGY-1/2/3), reports/a11-migration-admission-lane-implementation.md 'Mutants' (74-assertion sealed file on the candidate over b96a4ae2b that was snapshotted as verification-1 subject 3440779b); after the F-A corrective the implementer reports Q1-Q5 all red in the 94-assertion sealed file on dd261284c ('Corrective round 1', no counts)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Verification 1 REJECT on 3440779b (F-A, reports/a11-migration-admission-lane-verification-1.md); verification 2 APPROVE, no conditions, for snapshot dd261284c against 3440779b, delta sha256 6c6221204e5c280f (reports/a11-migration-admission-lane-verification-2.md, subagent:a1116ec39e85ed25c, Quest log 2026-12-05T18:24:39Z). Not substantive, recorded: H2 and H8 survived the then-current files (now pinned by W-LANE-APPLIED-CLAIM-NO-COUNT-UNKNOWN in step 4, both red); the release-read liveness gap; F1 widening (closed by step 4); no refusal inside executeManagedSplit. The verification bound to the stacked head is recorded in the Quest log at the move."
+    }
+  ]
+}

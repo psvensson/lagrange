@@ -10,7 +10,8 @@ import {
 } from './managed-workflow-mirror-custody-grants.js';
 /**
  * Owner contract:
- * Owner: every write of a split or merge workflow's durable record - the
+ * Owner: every write of a split or merge workflow's durable record, and of a
+ * schema migration's occupancy of it - the
  * table's `tables` row transition columns (partition_transition_state,
  * partition_transition_metadata, the epoch columns they carry, and the
  * record GENERATION partition_transition_generation). Owner
@@ -63,6 +64,15 @@ import {
  *   refusal decided on an unconfirmed base is confirmed the same way once:
  *   the authoritative record, when it moved past the base, gets the change
  *   re-applied (a refusal never rests on a stale copy alone).
+ * Record kinds: a split's or merge's transition (its owner's states), or a
+ * schema migration's occupancy (SCHEMA_MIGRATION_RECORD_STATE, metadata
+ * {workflowId: the migration id}, no claim fields), held from the
+ * migration's bind until it is terminal. Each kind is decoded only by its
+ * own owner (the others decode it as not theirs); every kind is written
+ * only through applyRecordChange. A record holding any kind refuses a split
+ * or merge registration (its state is not retryable for their admission,
+ * and the registration compares the record as read), and an occupancy is
+ * taken only over an empty record, so one record never holds two kinds.
  * Prohibited: a write whose bytes derive from a record other than the one
  * compared; adopting the local view on a refusal; an unconditional UPDATE of
  * these columns; treating a refused write as landed without the
@@ -138,6 +148,9 @@ const RECORD_CHANGE_REFUSAL = Object.freeze({
 });
 
 const RECORD_UNCHANGED = Symbol('workflow-record-unchanged');
+// The state of a schema migration's occupancy of its table's record (see
+// the owner contract's record kinds).
+const SCHEMA_MIGRATION_RECORD_STATE = 'schema_migration';
 const RECORD_CLEARED = Symbol('workflow-record-cleared');
 const REFUSAL = Symbol('workflow-record-refusal');
 
@@ -771,6 +784,7 @@ export {
   RECORD_CHANGE_REFUSAL,
   RECORD_CLEARED,
   RECORD_UNCHANGED,
+  SCHEMA_MIGRATION_RECORD_STATE,
   applyRecordChange,
   forgetWorkflowRecord,
   isRefusal as isRecordRefusal,

@@ -10,6 +10,12 @@ import {
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {TABLES} from '../../src/constants/tables.js';
+import {
+  answerLaneSql,
+  answerTableRecordSql,
+  createTablesGateway,
+  readRecordsFrom,
+} from './migration-coordinator-core-harness.js';
 
 function createInitialSchema() {
   return {
@@ -81,28 +87,26 @@ function createIntegrationHarness(options = {}) {
     catalogRefusalsRemaining: options.catalogRefusals || 0,
   };
 
+  const gateway = createTablesGateway(state);
   const sqlCore = {
+    getControlPlaneSystemTableGateway: () => gateway,
     queryExecutor: {
       executeOnPartition: async (...args) => sqlite.executeOnPartition(...args),
     },
     async executeQuery(sql, params = []) {
+      const tableRecordAnswer = answerTableRecordSql(state, sql, params);
+      if (tableRecordAnswer) {
+        return tableRecordAnswer;
+      }
       if (sql === MIGRATION_SQL.SELECT_TABLE_BY_ID) {
         return {success: true, rows: state.tables.filter((row) => row.table_id === params[0])};
       }
       if (sql === MIGRATION_SQL.SELECT_TABLE_BY_NAME) {
         return {success: true, rows: state.tables.filter((row) => row.table_name === params[0])};
       }
-      if (sql === MIGRATION_SQL.SELECT_MIGRATIONS_BY_TABLE) {
-        return {
-          success: true,
-          rows: state.migrations
-            .filter((row) => row.table_id === params[0])
-            .map((row) => ({
-              migration_id: row.migration_id,
-              status: row.status,
-              current_stage: row.current_stage,
-            })),
-        };
+      const laneAnswer = answerLaneSql(state, sql, params);
+      if (laneAnswer) {
+        return laneAnswer;
       }
       if (sql === MIGRATION_SQL.SELECT_MIGRATION_BY_ID) {
         return {
@@ -135,39 +139,10 @@ function createIntegrationHarness(options = {}) {
             .map((row) => ({...row})),
         };
       }
-      if (sql === MIGRATION_SQL.INSERT_MIGRATION) {
-        state.migrations.push({
-          migration_id: params[0],
-          table_id: params[1],
-          table_name: params[2],
-          migration_type: params[3],
-          source_schema: params[4],
-          target_schema: params[5],
-          status: params[6],
-          current_stage: params[7],
-          error_message: params[8],
-          created_at: params[9],
-          updated_at: params[10],
-          completed_at: params[11],
-        });
-        return {success: true, changes: 1};
-      }
-      if (sql === MIGRATION_SQL.INSERT_PARTITION_MIGRATION) {
-        state.partitionMigrations.push({
-          migration_id: params[0],
-          partition_id: params[1],
-          status: params[2],
-          backfill_cursor: params[3],
-          retry_count: params[4],
-          error_message: params[5],
-          updated_at: params[6],
-        });
-        return {success: true, changes: 1};
-      }
       if (sql === MIGRATION_SQL.UPDATE_MIGRATION_BY_ID) {
         // The engine's answer to `... WHERE migration_id = ? AND status = ?`.
         const row = state.migrations.find((entry) =>
-          entry.migration_id === params[5] && entry.status === params[6]);
+          entry.migration_id === params[6] && entry.status === params[7]);
         if (!row) {
           return {success: true, affectedRows: 0};
         }
@@ -176,6 +151,7 @@ function createIntegrationHarness(options = {}) {
         row.error_message = params[2];
         row.updated_at = params[3];
         row.completed_at = params[4];
+        row.active_lane_key = params[5];
         return {success: true, affectedRows: 1};
       }
       if (sql === MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK) {
@@ -231,6 +207,7 @@ function createIntegrationHarness(options = {}) {
     },
     now: () => Date.now(),
   });
+  readRecordsFrom(coordinator, state);
 
   return {
     coordinator,

@@ -18,6 +18,15 @@
  * option 1). The migration half is the owner's positive migration witness: the
  * catalog carries the migration's stamp and columns, and COMPLETED follows.
  *
+ * supersedes-sealed-properties (Quest migration-admission-lane): "COMPLETED
+ * after the catalog decision" was read as completed_at >= tables.updated_at.
+ * That proxy stopped being one: the migration's transition-record release
+ * modifies the same `tables` row after COMPLETED and legitimately advances
+ * its updated_at. The anchor is now the observed statement order at the
+ * engine seam (the stamped catalog compare-and-set answers one applied row
+ * before the UPDATE that records COMPLETED is issued) plus the unchanged
+ * durable survival of the stamped catalog and the COMPLETED row.
+ *
  * One seed node is booted through production construction (BootstrapService,
  * its SeedCacheHydrationPhase and the real CDC integration service). The witness
  * engine is the one the phase published to the partitions. Every fact is read
@@ -50,6 +59,8 @@ import {
   MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_STATUS,
 } from '../../src/migration/migration-constants.js';
+import {MIGRATION_SQL} from '../../src/migration/migration-coordinator.js';
+import {readAffectedRowCount} from '../../src/query/application-database-result.js';
 import {TRANSACTION_STATUS} from
   '../../src/query/distributed/distributed-transaction-coordinator.js';
 import {
@@ -93,6 +104,11 @@ const PARTITION_OF = Object.freeze({
   transactions: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS],
   participants: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS],
   writeOperations: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS],
+});
+// The migration's two decisive statements, in the order the engine saw them.
+const DECISION_STEP = Object.freeze({
+  CATALOG_DECIDED: 'stamped catalog compare-and-set applied',
+  COMPLETED_ISSUED: 'COMPLETED record issued',
 });
 const ROUTABLE_WAIT_MS = 15000;
 const POLL_INTERVAL_MS = 50;
@@ -329,8 +345,32 @@ async function readMigration(seed, {migrationId, tableId}) {
     catalogStamp: catalog[MIGRATION_CATALOG_STAMP_KEY] ?? null,
     durableStatus: migrationRow?.status ?? null,
     errorMessage: migrationRow?.error_message ?? null,
-    recordedAfterDecision: Number(migrationRow?.completed_at) >= Number(tableRow?.updated_at),
   };
+}
+
+// The order in which the migration coordinator's engine (its sqlCore) sees
+// the migration's stamped catalog compare-and-set answer one applied row and
+// the UPDATE that records COMPLETED issued. A missing step is missing here.
+function observeDecisionOrder(coordinator, migrationId) {
+  const engine = coordinator.sqlCore;
+  const originalExecuteQuery = engine.executeQuery;
+  const order = [];
+  engine.executeQuery = async function(sql, params = [], ...rest) {
+    if (sql === MIGRATION_SQL.UPDATE_MIGRATION_BY_ID &&
+        params[0] === MIGRATION_STATUS.COMPLETED && params.includes(migrationId)) {
+      order.push(DECISION_STEP.COMPLETED_ISSUED);
+    }
+    const result = await originalExecuteQuery.call(this, sql, params, ...rest);
+    if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE &&
+        JSON.parse(params[0])[MIGRATION_CATALOG_STAMP_KEY] === migrationId &&
+        readAffectedRowCount(result) === 1) {
+      order.push(DECISION_STEP.CATALOG_DECIDED);
+    }
+    return result;
+  };
+  return {order, stop: () => {
+    engine.executeQuery = originalExecuteQuery;
+  }};
 }
 
 function seedRuntimeOwnership(seed) {
@@ -463,7 +503,10 @@ async (t) => {
       await witnessPreKill(seed, {dataDir, markerPath: killMarkerPath, ids,
         transaction: transaction.transactions[0]});
     }
+    const decisionOrder = observeDecisionOrder(seed.seedEngine.migrationCoordinator,
+      ids.migrationId);
     const advanced = await seed.seedEngine.migrationCoordinator.advanceMigration(ids.migrationId);
+    decisionOrder.stop();
     assert.deepEqual({
       seedEngineIsPublished: seed.replicasOf(PARTITION_OF.tables)[0]?.sqlQueryEngine ===
         seed.seedEngine && seed.replicasOf(PARTITION_OF.migrations)[0]?.sqlQueryEngine ===
@@ -471,7 +514,8 @@ async (t) => {
       seedRuntimeOwnership: seedRuntimeOwnership(seed),
       transactions: transaction.transactions,
       effects: transaction.effects,
-      migration: {advancedStatus: advanced?.status ?? null, ...await readMigration(seed, ids)},
+      migration: {advancedStatus: advanced?.status ?? null, ...await readMigration(seed, ids),
+        decisionOrder: decisionOrder.order},
     }, {
       seedEngineIsPublished: true,
       seedRuntimeOwnership: {bootstrapOwner: true, cdcOwner: true, querySurface: true,
@@ -483,7 +527,7 @@ async (t) => {
       migration: {advancedStatus: MIGRATION_STATUS.COMPLETED,
         catalogColumns: ['id', 'payload', ADDED_COLUMN], catalogStamp: ids.migrationId,
         durableStatus: MIGRATION_STATUS.COMPLETED, errorMessage: null,
-        recordedAfterDecision: true},
+        decisionOrder: [DECISION_STEP.CATALOG_DECIDED, DECISION_STEP.COMPLETED_ISSUED]},
     }, 'the explicit transaction\'s sql_transactions row must be persisted with its decision, ' +
       'never skipped; the migration\'s COMPLETED record follows its stamped catalog decision');
 

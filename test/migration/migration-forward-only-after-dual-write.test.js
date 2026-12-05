@@ -18,6 +18,7 @@ import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   MIGRATION_DEFAULT,
+  MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_STATUS,
   MIGRATION_TYPE,
@@ -83,9 +84,11 @@ test('a failure after DUAL_WRITE keeps the migration, its status and its ' +
   } catch (error) {
     conflict = error;
   }
-  t.equal(conflict?.message,
-    `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}${run.migrationId}`,
-    'the table\'s migration lane is held: the next migration is refused');
+  t.same({code: conflict?.code, holder: conflict?.activeMigrationId,
+    message: conflict?.message}, {code: MIGRATION_ERROR_CODE.ACTIVE_CONFLICT,
+    holder: run.migrationId, message: `${MIGRATION_ERROR_MSG.ACTIVE_MIGRATION_CONFLICT_PREFIX}` +
+      `${run.harness.tableId} (${run.migrationId})`},
+  'the table\'s migration lane is held: the next migration is refused typed, naming it');
   run.availability.up = true;
   await run.harness.coordinator.recoverMigrations();
   t.equal(run.migrationRow().status, MIGRATION_STATUS.COMPLETED,
