@@ -1,0 +1,54 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-table-generation-isolation",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A schema migration can never act on a newer generation of a table name, and DROP TABLE of a user table is refused before any catalog, partition or migration write with the typed unsupported-feature refusal. Measured at cfc0daf6f: no product path drops a user table (the SQL engine has no DROP_TABLE case; both dispatches throw 'Unsupported statement type: DROP_TABLE' before any delivery; partition statement admission refuses it; no source writer deletes a tables row), so the schedule 'DROP TABLE during a migration, then re-creation of the name' is not reachable today; and every migration step (physical ALTER delivery, catalog compare-and-set, settlement) is addressed by table id or partition id, which are fresh per created table, never by name. Not pinned today: nothing witnesses either fact, and the refusal answers INTERNAL_ERROR (SQLSTATE XX000) although the q10 compatibility matrix declares 0A000 for DROP TABLE and asserts only the message text. This Quest pins both facts with witnesses, types the unsupported-statement refusal at its one constructor, and records the owner's rule for any future DROP TABLE: it decides through the table's transition record (applyRecordChange in managed-workflow-record-store.js, the canonical table transition authority shared by migration, split and merge) and is refused while a migration, split or merge occupies it; no other migration-versus-drop lock may exist.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-table-generation-isolation/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-drop-refused-while-migrating",
+        "w-drop-if-exists-refused",
+        "w-old-migration-never-reaches-new-generation",
+        "w-new-migration-on-recreated-name-admitted",
+        "mutant-step-by-name-red",
+        "w-unsupported-statement-typed-0A000",
+        "q10-drop-table-code-asserted",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction of 2026-12-05, set 7, section 5 and item 8: 'Reusing the table name must not allow the old migration to act on a newly created table generation. The simplest solution may be to refuse DROP while an active migration owns the table's transition record. Once a safe cancellation or terminal settlement releases it, DROP can proceed. Do not implement another independent migration-versus-drop lock.' and 'Ensure the canonical table transition authority prevents old migration effects from reaching a new table generation.' The unconditional refusal that exists today is stronger than the owner's rule; the rule binds any future DROP TABLE."
+    },
+    {
+      "id": "no-drop-table-implementation",
+      "statement": "DROP TABLE is not implemented by this Quest; supporting it is a feature decision of the owner."
+    },
+    {
+      "id": "one-typed-refusal",
+      "statement": "The unsupported-statement refusal is constructed in one place and carries the existing UNSUPPORTED_SQL_FEATURE code (SQLSTATE 0A000 through the existing pg-wire mapping) for every statement type that reaches it; the sites that build the message today use that one constructor; no per-statement special case, no second mapping, no change to which statements are supported. Every statement type that can reach the refusal is listed with the code it answered before and after."
+    },
+    {
+      "id": "witnesses-through-real-owners",
+      "statement": "The refusal witnesses run through the real SQLQueryEngine and the real PostgresWireAdapter while a migration occupies the table record, and assert 0 partition deliveries, 0 migration statements and an unchanged catalog row and record. The generation witness uses the real migration coordinator; the removal and re-creation of the table row are simulated in the harness double because no product path performs them, and the receipt says so."
+    },
+    {
+      "id": "mutant",
+      "statement": "A scratch mutant that resolves a migration step by table name instead of table id turns the generation witness red; the mutant is not part of the tree."
+    },
+    {
+      "id": "no-second-lock-no-legacy",
+      "statement": "No migration-versus-drop lock, no compatibility path, no alias; one version of each decision."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: the new test file test/migration/migration-table-generation-isolation.test.js, the one source owner of the unsupported-statement refusal and the sites that build that message today under src/query, the q10 matrix test (assert the code), baselines only tightened, this Quest directory and the epic line. Claims: isolation of table generations from migration effects, and the typed refusal. No claim about migration qualification, about DROP TABLE support, or about a migration whose table row disappears (it stays non-terminal; reachable only once a drop exists)."
+    }
+  ],
+  "sealedAt": "cfc0daf6f4a8e8570cbd9c6e53a28b964b4fce79"
+}

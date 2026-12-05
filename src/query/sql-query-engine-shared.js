@@ -24,7 +24,7 @@
  */
 
 import {createHash} from 'node:crypto';
-import {SQLParser} from './sql-parser.js';
+import {SQLParser, createUnsupportedStatementError} from './sql-parser.js';
 import {
   getSchemaByTableName,
   SYSTEM_TABLE_NAME,
@@ -391,6 +391,7 @@ export const SQL_QUERY_ENGINE_SHARED = {
   createControlPlaneRuntimeBundle,
   createEmptyTransactionRecoveryReplaySummary,
   createHash,
+  createUnsupportedStatementError,
   createTimeoutBudgetError,
   executePlan,
   executeStage,

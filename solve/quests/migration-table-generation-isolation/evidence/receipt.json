@@ -1,0 +1,47 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-table-generation-isolation",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-drop-refused-while-migrating",
+      "passed": true,
+      "detail": "test/migration/migration-table-generation-isolation.test.js 'w-drop-refused-while-migrating': a real MigrationCoordinator admits and advances a migration into DUAL_WRITE (record partition_transition_state = schema_migration); DROP TABLE users through the real SQLQueryEngine and the real PostgresWireAdapter is refused with the unsupported-statement refusal; 0 partition deliveries, 0 migration partition steps, 0 migration statements, catalog row (record included) and migration row deep-equal before/after. 11/11 green on candidate. A PIN: also 11/11 green on base cfc0daf6f (the refusal is unconditional today); the typed code is carried by w-unsupported-statement-typed-0A000. Outputs lab/m5-drop-during-migration/p2-cand-migration-table-generation-isolation.txt (88/88), lab/m5-drop-during-migration/p2-base-migration-table-generation-isolation.txt (66 pass / 22 fail, all 22 in the 0A000 witness). Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "w-drop-if-exists-refused",
+      "passed": true,
+      "detail": "test/migration/migration-table-generation-isolation.test.js 'w-drop-if-exists-refused': the same schedule and assertions for DROP TABLE IF EXISTS users. 11/11 green on candidate; a PIN, 11/11 green on base cfc0daf6f. Outputs as w-drop-refused-while-migrating. Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "w-old-migration-never-reaches-new-generation",
+      "passed": true,
+      "detail": "test/migration/migration-table-generation-isolation.test.js 'w-old-migration-never-reaches-new-generation': real MigrationCoordinator; migration in DUAL_WRITE on table-1; the table row is removed and users re-created as table-2 with the same source bytes (SIMULATED on the harness double's rows: no product path drops a table); 4 advances with partitions up: physical steps reach only table-1-p1, every catalog compare-and-set names table-1, table-2's row and record deep-equal, no migration statement names table-2, old migration stays cutover_pending. 6/6 green on candidate; a PIN, 6/6 green on base cfc0daf6f; RED under the scratch mutant (see mutant-step-by-name-red). Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "w-new-migration-on-recreated-name-admitted",
+      "passed": true,
+      "detail": "test/migration/migration-table-generation-isolation.test.js 'w-new-migration-on-recreated-name-admitted': after the simulated re-creation, initiateMigration('users') admits a new migration bound to table-2, lane table-2, occupying table-2's record; the older migration keeps lane table-1. 5/5 green on candidate; a PIN, 5/5 green on base cfc0daf6f. Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "mutant-step-by-name-red",
+      "passed": true,
+      "detail": "Scratch mutant (not in the tree, lab/m5-drop-during-migration/p2-mutant-step-by-name.diff): cutoverCatalog resolves the table by name, (await this.resolveTableMetadata(migrationRow.table_name)).table_id, instead of migrationRow.table_id. On the candidate tree plus mutant, test/migration/migration-table-generation-isolation.test.js is 84 pass / 4 fail: w-old-migration-never-reaches-new-generation red on 'every catalog compare-and-set names the old table id', 'the new generation's catalog row and record are untouched', 'no migration statement names the new table id', 'the old migration stays non-terminal' (the old migration rewrote table-2's catalog and completed). Output lab/m5-drop-during-migration/p2-mutant-step-by-name-run.txt. Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "w-unsupported-statement-typed-0A000",
+      "passed": true,
+      "detail": "test/migration/migration-table-generation-isolation.test.js 'w-unsupported-statement-typed-0A000': every statement type the census found reaching the refusal answers errorCode UNSUPPORTED_SQL_FEATURE, resolveFailureSqlState 0A000 and the 'Unsupported statement type: ' text, 0 deliveries, 0 migration statements: engine DROP TABLE; EXPLAIN DISTRIBUTED of TRUNCATE, CREATE TABLE, ALTER TABLE, CREATE INDEX, DROP TABLE, DROP INDEX, BEGIN, COMMIT, ROLLBACK; sqlite-dialect USE, DESC, LOCK TABLES, UNLOCK TABLES, RENAME TABLE, SET, CALL, REPLACE, ANALYZE, ATTACH; pg-wire DROP TABLE, SHOW TABLES, USE, SET, CALL, REPLACE. 55/55 green on candidate; RED on base cfc0daf6f: 22 failing assertions (DROP TABLE INTERNAL_ERROR/XX000 at engine and pg-wire, the 9 EXPLAIN DISTRIBUTED INTERNAL_ERROR/XX000, sqlite USE/DESC/LOCK/UNLOCK/RENAME/SET/CALL and pg USE/SET/CALL/REPLACE SYNTAX_ERROR/XX000); SHOW TABLES (pg) and sqlite REPLACE/ANALYZE/ATTACH were already typed (green on base, pins). Census before/after per statement and surface: lab/m5-drop-during-migration/p2-census-base.txt, lab/m5-drop-during-migration/p2-census-cand.txt (lab/m5-drop-during-migration/m5-census.mjs). The engine's write-dispatch default (sql-query-engine-statement-execution.js executeWriteMutationStatement) is reached by no statement type: the census recorded only INSERT, UPDATE, DELETE, TRUNCATE there on base and candidate. Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "q10-drop-table-code-asserted",
+      "passed": true,
+      "detail": "test/query/q10-postgres-compatibility-certification-matrix.test.js: the DROP TABLE row's node-pg and pg-pool assertions now require err.code 0A000 and the DROP_TABLE text (isUnsupportedDropTableRefusal), and a psql DROP TABLE must exit non-zero with 0A000. Candidate: node --test 10 tests / 10 pass / 0 fail (lab/m5-drop-during-migration/p2-cand-q10-postgres-compatibility-certification-matrix.txt; the committed docs/postgres-compatibility-matrix.json still matches). RED on base src: the candidate test file run against cfc0daf6f src: 10 tests / 0 pass, the suite before-hook fails with 'The \"isUnsupportedDropTableRefusal\" validation function is expected to return \"true\"' on 'Unsupported statement type: DROP_TABLE' (lab/m5-drop-during-migration/p2-q10-candidate-test-on-base-src.txt). Base file on base src: 10/10/0. Candidate: uncommitted worktree on cfc0daf6f (src/query/sql-parser.js, sql-query-engine-shared.js, sql-query-engine-statement-execution.js; test/migration/migration-table-generation-isolation.test.js new; q10 matrix test). Report reports/m5-table-generation-isolation-implementation.md."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification 1 (subagent a98122d65ca8003ec) of the staged candidate on the publication stack: APPROVE WITH CONDITIONS, no substantive finding; condition K1 (records: four more pg statement types, the Describe surface, the dropped message prefix for all 17 types) recorded in the Quest log. 81-statement census over 8 surfaces, 14 mutants (11 killed, 3 equivalent), witness file 88/88 candidate and 66/22 base. Not pinned in the tree: admission while the bind answer was lost (the verifier's own schedule holds 18/18). Report reports/m5-table-generation-isolation-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}

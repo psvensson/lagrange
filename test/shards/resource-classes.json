@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2948,
+    "ordinary": 2949,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2975,
-  "digest": "fnv1a32-3a3ff476",
+  "censusSize": 2976,
+  "digest": "fnv1a32-225499be",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1334,6 +1334,7 @@
     "test/migration/migration-refused-step-settlement.test.js": "ordinary",
     "test/migration/migration-retry-wait-bound-spent.test.js": "ordinary",
     "test/migration/migration-stage-transition-cas.test.js": "ordinary",
+    "test/migration/migration-table-generation-isolation.test.js": "ordinary",
     "test/migration/migration-two-advancers-one-migration.test.js": "ordinary",
     "test/migration/migration-workflow.integration.test.js": "ordinary",
     "test/migration/sql-query-engine-dual-write-mode.test.js": "ordinary",

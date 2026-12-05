@@ -17,6 +17,7 @@ quests:
   - migration-physical-step-after-supersession
   - migration-admission-lane
   - migration-refused-step-settlement
+  - migration-table-generation-isolation
 authorizes:
   - architecture
   - docs

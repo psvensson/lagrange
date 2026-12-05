@@ -79,7 +79,6 @@ const EXTERNAL_TYPE = Object.freeze({
   ALTER: 'alter',
   DROP: 'drop',
   TRUNCATE: 'truncate',
-  SHOW: 'show',
 });
 
 const INSERT_MODE = Object.freeze({
@@ -106,6 +105,14 @@ function createTypedParseError(code, message) {
     error.details = Object.freeze({sqlState: PG_ERROR_CODE.FEATURE_NOT_SUPPORTED});
   }
   return error;
+}
+
+// The one refusal of a statement type that the front end or the engine does
+// not carry, whichever of them reaches it: UNSUPPORTED_SQL_FEATURE, 0A000 on
+// the wire, for every statement type.
+function createUnsupportedStatementError(statementType) {
+  return createTypedParseError(QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE,
+    QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX + statementType);
 }
 
 function readMutationTarget(ast, targets) {
@@ -588,15 +595,8 @@ class SQLParser {
       return this.convertDrop(ast);
     case EXTERNAL_TYPE.TRUNCATE:
       return this.convertTruncate(ast);
-    case EXTERNAL_TYPE.SHOW:
-      throw createTypedParseError(
-        QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE,
-        QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX + ast.type,
-      );
     default:
-      throw new Error(
-        QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX + ast.type,
-      );
+      throw createUnsupportedStatementError(ast.type);
     }
   }
 
@@ -753,4 +753,5 @@ export {
   SQLParser,
   AST_TYPE,
   EXPR_TYPE,
+  createUnsupportedStatementError,
 };

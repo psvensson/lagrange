@@ -1010,6 +1010,13 @@ async function certifyDimension11And12CancellationAndLifecycle(ctx) {
   });
 }
 
+// The DROP TABLE row's declared refusal: the typed unsupported-statement
+// refusal, 0A000 on the wire (not only its text).
+function isUnsupportedDropTableRefusal(err) {
+  return err.code === PG_COMPAT_SQLSTATE.FEATURE_NOT_SUPPORTED &&
+    /Unsupported statement type: DROP_TABLE/u.test(err.message);
+}
+
 async function certifyNegativeControls(ctx) {
   const {tlsPort, trustPort, recordNegativeControl, countCertItems} = ctx;
   await assert.rejects(
@@ -1084,7 +1091,7 @@ async function certifyNegativeControls(ctx) {
   await withPgClient(createTrustClientConfig(trustPort), async (client) => {
     await assert.rejects(
       () => client.query('DROP TABLE cert_items'),
-      /Unsupported statement type: DROP_TABLE/,
+      isUnsupportedDropTableRefusal,
     );
     await assert.rejects(
       () => client.query('DELETE FROM cert_items WHERE id = 1001 RETURNING id'),
@@ -1097,10 +1104,16 @@ async function certifyNegativeControls(ctx) {
   });
   assert.notEqual(psqlDrop.exitCode, 0);
   assert.match(psqlDrop.stderr, /0A000/);
+  const psqlDropTable = await runPsqlCommand({
+    port: trustPort,
+    sql: 'DROP TABLE cert_items',
+  });
+  assert.notEqual(psqlDropTable.exitCode, 0);
+  assert.match(psqlDropTable.stderr, /0A000/);
   await withPgPool(createTrustClientConfig(trustPort), async (pool) => {
     await assert.rejects(
       () => pool.query('DROP TABLE cert_items'),
-      /Unsupported statement type: DROP_TABLE/,
+      isUnsupportedDropTableRefusal,
     );
     await assert.rejects(
       () => pool.query('DELETE FROM cert_items WHERE id = 1001 RETURNING id'),

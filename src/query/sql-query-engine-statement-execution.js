@@ -46,6 +46,7 @@ const {
   SQLParser,
   WRITE_ACTIVITY_SPLIT_EVALUATION_MIN_INTERVAL_MS,
   buildPressureAdmissionFailure,
+  createUnsupportedStatementError,
   reorderParams,
 } = SQL_QUERY_ENGINE_SHARED;
 
@@ -257,9 +258,7 @@ class SQLQueryEngineStatementExecution extends
     case QUERY_AST_TYPE.TRUNCATE:
       return this.executeTruncate(ast, params, sessionId, options);
     default:
-      throw new Error(
-        `${QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX}${ast.type}`,
-      );
+      throw createUnsupportedStatementError(ast.type);
     }
   }
 
@@ -434,9 +433,7 @@ class SQLQueryEngineStatementExecution extends
           ), ast.type);
 
         default:
-          throw new Error(
-            `${QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX}${ast.type}`,
-          );
+          throw createUnsupportedStatementError(ast.type);
         }
       }
 
@@ -601,11 +598,9 @@ class SQLQueryEngineStatementExecution extends
       },
     );
     if (!distributedPlan) {
-      return {
-        success: false,
-        error: `${QUERY_ERROR_MSG.UNSUPPORTED_STATEMENT_PREFIX}${ast.type}`,
-        errorCode: QUERY_ERROR_CODE.INTERNAL_ERROR,
-      };
+      const refusal = createUnsupportedStatementError(ast.type);
+      return {success: false, error: refusal.message, errorCode: refusal.code,
+        sqlState: refusal.sqlState};
     }
 
     return withExecutedStatementType({
