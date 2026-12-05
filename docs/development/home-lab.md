@@ -796,9 +796,13 @@ The `placement-env=` line shows the base each host was handed.
 
 Test work is parallelized on the lab machines as much as possible (owner,
 2026-10-05). `lab test PROFILE --split` spreads the files by measured cost over
-the ready lab hosts. All five remote hosts are usable - `tv-dator`,
-`carinas-windows`, `adam-laptop`, `adams-gamla` and `lenovo-laptop` - and none
-is excluded; discovery decides each run which of them are ready. Current
+the ready lab hosts. Four remote hosts are eligible - `tv-dator`,
+`carinas-windows`, `adam-laptop` and `adams-gamla`; discovery decides each run
+which of them are ready. `lenovo-laptop` is unreachable (owner ruling
+2026-12-05) and is not eligible for placement: its inventory entry is retained
+unchanged for later rediscovery and qualification, and a run never sends it
+files (an unreachable machine has no capability, so discovery marks it not
+ready). Current
 placement in `scripts/lab/probe.js` may reserve or use the controller according
 to host readiness, expected lock waits, per-file bounds and thermal headroom.
 That capability is not authority to execute locally when the current work is
@@ -955,14 +959,17 @@ one node on each of the five remote lab machines:
 ```bash
 node scripts/lab.js harness run public-path-multinode-baseline \
   --base test/distributed/config/local.json \
-  --nodes tv-dator,carinas-windows,adam-laptop,adams-gamla,lenovo-laptop \
+  --nodes tv-dator,carinas-windows,adam-laptop,adams-gamla,FIFTH_MACHINE \
   --certify "$(git rev-parse HEAD)" --dry-run
 ```
 
-All five remote hosts are usable for it and none is excluded: tv-dator
+It needs five distinct machines, and four remote hosts are eligible now, so
+until `lenovo-laptop` (unreachable, owner ruling 2026-12-05; inventory entry
+retained for rediscovery and qualification) or another machine is qualified
+as the fifth, no certification run can start. The four: tv-dator
 (192.168.86.32), carinas-windows (192.168.86.26, WSL2 Ubuntu in mirrored
-networking), adam-laptop (192.168.86.34), adams-gamla (192.168.86.41) and
-lenovo-laptop (192.168.86.27), each its own kernel with its own boot id. In
+networking), adam-laptop (192.168.86.34) and adams-gamla (192.168.86.41), each its own
+kernel with its own boot id. In
 host-network mode node `i` of the formation listens on REST `8080 + 10*i`,
 admin `8081 + 10*i` and transport `8082 + 10*i` (the harness's per-node port
 block of 10), so a five-node formation uses 8080-8122 on its machines;
