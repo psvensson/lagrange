@@ -5,7 +5,8 @@
 //
 // Daytime pushes and PRs run a fast, bounded Tier 1 daily proof:
 //   1. Direct changed-file tests + 1-hop same-subsystem importers + exact file
-//      observers + the 17-file developer-smoke manifest (daily-change-selection.js).
+//      observers + the 17-file developer-smoke manifest + the safety spine for
+//      every non-inert range (daily-change-selection.js).
 //   2. One live local 3-node MovieLens E2E cluster run exercising distributed
 //      SQL, pgwire, WASI service execution, and partition affinity.
 //
@@ -177,8 +178,9 @@ export function fullCorpusTriggers(changedPaths) {
 /**
  * Whether the push runs its Tier 1 daily change proof or the whole corpus.
  * Under the 3-tier policy (2026-12-04), daytime pushes run bounded direct +
- * developer-smoke tests plus live 3-node MovieLens E2E; full-corpus execution
- * is reserved for Tier 2 nightly, Tier 3 release, or explicit operator opt-in.
+ * developer-smoke and safety-spine tests plus live 3-node MovieLens E2E;
+ * full-corpus execution is reserved for Tier 2 nightly, Tier 3 release, or
+ * explicit operator opt-in.
  * @param {{plan: object, env?: object}} input
  * @return {{mode: string, reasons: string[]}}
  */

@@ -6,7 +6,9 @@
 //      (plus 1-hop same-directory non-barrel parents when direct count is 0).
 //   3. Named-file and spawned-script observers from the subsystem census.
 //   4. The developer-smoke contract manifest (17 core contract tests).
-//   5. Live local 3-node MovieLens E2E execution for every non-inert diff.
+//   5. The safety spine (the one loader, select-change-tests.js) for every
+//      non-inert range; an inert range selects none.
+//   6. Live local 3-node MovieLens E2E execution for every non-inert diff.
 //
 // Tier 2 nightly and Tier 3 release cuts retain the full 2,941-test corpus and
 // subsystem-wide release qualification via change-selection.js.
@@ -27,6 +29,7 @@ import {isTestCensusPath, derivePrimaryClasses} from './test-primary-classificat
 import {PRIMARY_CLASS_CONVERGENCE_PROBE} from './test-primary-classification-constants.js';
 import {loadSealedImporters} from './helper-import-closure.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './change-selection.js';
+import {loadSafetySpine} from '../select-change-tests.js';
 import {
   appendArrayValue,
   createOrderedStringMap,
@@ -46,6 +49,7 @@ import {
   OBSERVATION_DRIFT_LIMIT,
   REASON_CHANGED_TEST,
   REASON_OBSERVER,
+  REASON_SAFETY_SPINE,
   REFUSAL_UNKNOWN_SCOPE,
   REFUSED_IMPORT_GRAPH_PROBLEM,
   REFUSED_UNCLASSIFIED_TEST_PROBLEM,
@@ -65,6 +69,7 @@ const DEVELOPER_SMOKE_MANIFEST_PATH = 'test/manifests/developer-smoke-proof-mani
 
 const arraySlice = Function.call.bind(Array.prototype.slice);
 const arrayJoin = Function.call.bind(Array.prototype.join);
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const jsonParse = JSON.parse.bind(JSON);
 
@@ -212,7 +217,10 @@ function partitionConvergenceProbes(planMap, root) {
     const testPath = keys[index];
     const reasons = sortStrings(orderedStringSetValues(orderedStringMapGet(planMap, testPath)));
     const entry = {path: testPath, reasons};
-    if (primary[testPath] === PRIMARY_CLASS_CONVERGENCE_PROBE) {
+    // A spine test is never left out, whatever its class (as the one
+    // execution plan builder does): the spine is unconditional authority.
+    if (primary[testPath] === PRIMARY_CLASS_CONVERGENCE_PROBE &&
+        !arrayIncludes(reasons, REASON_SAFETY_SPINE)) {
       appendArrayValue(observedElsewhere, entry);
     } else {
       appendArrayValue(tests, entry);
@@ -269,6 +277,10 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
   for (let index = 0; index < smokeTests.length; index += 1) {
     addReason(state.planMap, smokeTests[index], REASON_DEVELOPER_SMOKE);
   }
+  const spineTests = hasNonInert ? loadSafetySpine(root) : [];
+  for (let index = 0; index < spineTests.length; index += 1) {
+    addReason(state.planMap, spineTests[index], REASON_SAFETY_SPINE);
+  }
   const {tests, observedElsewhere} = partitionConvergenceProbes(state.planMap, root);
   return {
     kind: SELECTION_PRECISE,
@@ -280,7 +292,7 @@ function finalizeDailyPlan(root, state, changedPaths, hasNonInert) {
     tests,
     directCount,
     smokeCount: smokeTests.length,
-    spineCount: smokeTests.length,
+    spineCount: spineTests.length,
     selectedCount: directCount,
     runLiveE2e: hasNonInert,
     observedElsewhere,

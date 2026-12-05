@@ -1,0 +1,43 @@
+{
+  "schema": "solve-quest/2",
+  "id": "land-prepares-publication-integrates",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "solve land prepares an approved local candidate without executing tests and holds no global lock across verification; the one publication integration proof establishes the composed candidate's outstanding obligations, including the safety spine; and solved is recorded only from a publication receipt containing the prepared candidate.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/land-prepares-publication-integrates/evidence/receipt.json",
+      "requiredReceipts": [
+        "spine-in-composed-proof",
+        "land-executes-no-tests",
+        "prepared-is-not-integrated",
+        "closure-from-receipt",
+        "lock-per-worktree",
+        "hosted-independent",
+        "policy-revised",
+        "measured-before-after",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05",
+      "statement": "Owner direction of 2026-12-05 (about 12:10Z): \"Every required proof must be executed. No equivalent proof should be executed twice without a demonstrated reason.\" Instruction 2: Solver landing runs a broad npm test proof, holds the landing lock during execution, and causes overlapping obligations to run again during publication: unacceptable. Implementation establishes focused correctness evidence; independent verification establishes candidate approval and sealed acceptance; Solver establishes scope, approval, applicable static checks and immutable local candidate identity; one canonical integration proof establishes outstanding obligations for the composed candidate; publication and independent hosted CI consume their applicable proof; nightly and release retain their broader obligations. A local candidate commit is not a release or publication. Preserve the distinction between local candidate preparation, successfully integrated work and completed Quest claims; revise the existing lifecycle policy explicitly rather than falsely recording unproved integration. If an obligation genuinely must precede local landing, identify the specific contract and reason. Do not hold a global integration lock throughout long-running verification."
+    },
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "Measured on 2026-12-05 at main 419c03a47: solve land runs npm test with the check base at HEAD under a global landing lock (scripts/solve/commands.js) and writes the terminal solved entry in the landing commit; one land ran 1,366 test files (32 spine, 1,353 selected) over five machines in 27 minutes and failed on one file; the push gate and hosted ci then run the Tier 1 plan on the pushed range. Land is the only per-change stage that runs the 32-file safety spine the workflow requires: the Tier 1 plan adds only the 17 developer-smoke files, of which 4 are spine files. The witnesses reproduce on unmodified source: the Tier 1 plan for a one-file src range lacks spine files; land spawns npm test; a second land in another worktree waits on the lock."
+    },
+    {
+      "id": "obligations-preserved-not-dropped",
+      "statement": "The safety spine moves into the composed publication proof for every non-inert range before land stops executing tests (the spine slice is published first); inert ranges select none. No other land obligation is removed: the probe, scope, review digest, altitude, coupled pairs, metadata refresh with the canonical import-graph check and the pre-commit hook stay, because they define the candidate and its generated content. A prepared Quest is open, never terminal: a red gate, a missing receipt or a receipt whose gated, pushed range lacks the candidate cannot yield solved; a new attempt voids the prepared state. Solved is written only by land, run again on a prepared Quest, from the publisher's existing receipt whose published head is an ancestor of or equal to origin/main. No new command, proof id, store, environment variable or skip seam; the deleted proof path leaves no second version. Hosted ci.yml is unchanged and runs its own plan on the exact sha; release and nightly obligations are unchanged."
+    },
+    {
+      "id": "scope-and-governance",
+      "statement": "Only the Solver land command and its lifecycle owner (scripts/solve), the Tier 1 daily selection's spine union (scripts/checks/daily-change-selection.js and what it must import), their tests, the workflow owner docs/steering/workflow-guidelines/solver-quests.md and every document that states what land proves, changed through the rule-set governance route with independent review and a coverage checklist. The lock becomes per worktree with the hook's bound. One independent approval per slice. The mechanical rebase attestation is the separate quest mechanical-rebase-attestation; continuation of failed executions and prerequisite preparation are the separate quests execution-obligation-continuation and selected-obligation-prerequisites. One predecessor land proof on this Quest's own staged candidate is recorded as the demonstrated reason for the last broad land execution."
+    }
+  ],
+  "sealedAt": "e5079009a12f40b24b1279992a57d40330a7d65a"
+}

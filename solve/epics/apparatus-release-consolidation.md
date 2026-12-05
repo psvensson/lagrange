@@ -42,6 +42,7 @@ quests:
   - nightly-lab-verification
   - release-installed-artifact-journey
   - hosted-gate-user-namespace-capability
+  - land-prepares-publication-integrates
 authorizes:
   - scripts
   - test

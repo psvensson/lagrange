@@ -9,10 +9,13 @@ import {
   selectDailyProofPlan,
 } from '../../scripts/checks/daily-change-selection.js';
 import {
+  REASON_SAFETY_SPINE,
   REFUSAL_UNKNOWN_SCOPE,
+  SAFETY_SPINE_PATH,
   SELECTION_PRECISE,
   SELECTION_REFUSED,
 } from '../../scripts/checks/change-selection-constants.js';
+import {loadSafetySpine} from '../../scripts/select-change-tests.js';
 import {
   IMPORT_GRAPH_PATH,
   IMPORT_GRAPH_SEAL_PATH,
@@ -56,6 +59,7 @@ const SYNTHETIC_DEFAULTS = Object.freeze({
   importers: Object.freeze({}),
   convergenceProbes: Object.freeze([]),
   smokeTests: Object.freeze(['test/smoke/core.test.js']),
+  spineTests: Object.freeze(['test/spine/core.test.js']),
   omitImportGraph: false,
 });
 
@@ -81,6 +85,7 @@ function createSyntheticRepo(t, options = {}) {
   writeSyntheticJson(dir, 'test/manifests/developer-smoke-proof-manifest.json', {
     commands: [{id: 'smoke', executable: 'npx', argv: ['tap', ...cfg.smokeTests]}],
   });
+  writeSyntheticJson(dir, SAFETY_SPINE_PATH, {tests: cfg.spineTests});
   if (!cfg.omitImportGraph) writeSealedImportGraph(dir, cfg.importers);
   return dir;
 }
@@ -146,8 +151,9 @@ test('selectDailyProofPlan bounds source edits to direct 1-hop importers + exact
       'test/scripts/direct.test.js',
       'test/scripts/observer-file.test.js',
       'test/smoke/core.test.js',
+      'test/spine/core.test.js',
     ],
-    'selects direct importers + exact file observers + developer smoke, excluding directory census scans and unrelated subsystem tests',
+    'selects direct importers + exact file observers + developer smoke + safety spine, excluding directory census scans and unrelated subsystem tests',
   );
 });
 
@@ -173,7 +179,7 @@ test('selectDailyProofPlan falls back 1 hop to same-directory non-barrel parents
   assert.equal(plan.runLiveE2e, true);
   assert.deepEqual(
     plan.tests.map((entry) => entry.path),
-    ['test/raft/parent.test.js', 'test/smoke/core.test.js'],
+    ['test/raft/parent.test.js', 'test/smoke/core.test.js', 'test/spine/core.test.js'],
     'follows same-dir non-barrel parent inside owner subsystem without following index.js barrel or widening',
   );
 });
@@ -216,7 +222,8 @@ test('selectDailyProofPlan partitions convergence probes into observedElsewhere'
     changedPaths: ['test/convergence/probe.test.js'],
   });
   assert.equal(plan.kind, SELECTION_PRECISE);
-  assert.deepEqual(plan.tests.map((entry) => entry.path), ['test/smoke/core.test.js']);
+  assert.deepEqual(plan.tests.map((entry) => entry.path),
+    ['test/smoke/core.test.js', 'test/spine/core.test.js']);
   assert.deepEqual(
     plan.observedElsewhere.map((entry) => entry.path),
     ['test/convergence/probe.test.js'],
@@ -266,4 +273,111 @@ test('selectDailyProofPlan fails closed on unowned non-inert source paths while 
   });
   assert.equal(releaseSurface.kind, SELECTION_PRECISE);
   assert.equal(releaseSurface.runLiveE2e, true);
+});
+
+const SPINE_FILES = Object.freeze([
+  'test/spine/one.test.js', 'test/spine/two.test.js', 'test/smoke/core.test.js',
+]);
+
+function spineRepo(t, options = {}) {
+  return createSyntheticRepo(t, {
+    classes: {
+      'test/smoke/core.test.js': 'test-infrastructure',
+      'test/spine/one.test.js': 'test-infrastructure',
+      'test/spine/two.test.js': 'test-infrastructure',
+    },
+    spineTests: SPINE_FILES,
+    ...options,
+  });
+}
+
+test('the Tier 1 plan for a one-file source range contains the whole safety spine', (t) => {
+  const dir = spineRepo(t, {
+    classes: {
+      'test/smoke/core.test.js': 'test-infrastructure',
+      'test/spine/one.test.js': 'test-infrastructure',
+      'test/spine/two.test.js': 'test-infrastructure',
+      'test/raft/parent.test.js': 'storage-raft',
+    },
+    importers: {'src/raft/helper.js': ['test/raft/parent.test.js']},
+  });
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.equal(plan.kind, SELECTION_PRECISE);
+  const planned = plan.tests.map((entry) => entry.path);
+  for (const spineFile of SPINE_FILES) {
+    assert.ok(planned.includes(spineFile), `${spineFile} is in the plan`);
+    assert.ok(plan.tests.find((entry) => entry.path === spineFile)
+      .reasons.includes(REASON_SAFETY_SPINE), `${spineFile} carries the spine reason`);
+  }
+  assert.deepEqual(planned, ['test/raft/parent.test.js', 'test/smoke/core.test.js',
+    'test/spine/one.test.js', 'test/spine/two.test.js']);
+  assert.equal(plan.spineCount, SPINE_FILES.length, 'the spine count is the loaded spine');
+  assert.equal(plan.smokeCount, 1, 'the smoke count stays the smoke manifest');
+  assert.equal(plan.selectedCount, 1, 'the selected count is the direct selection only');
+  assert.deepEqual(plan.tests.find((entry) => entry.path === 'test/smoke/core.test.js').reasons,
+    ['developer-smoke', REASON_SAFETY_SPINE], 'a smoke file that is also spine keeps both reasons');
+});
+
+test('the Tier 1 plan takes its spine from the one spine loader, not the smoke manifest', (t) => {
+  const dir = spineRepo(t, {spineTests: ['test/spine/one.test.js']});
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']});
+  assert.equal(plan.spineCount, loadSafetySpine(dir).length);
+  assert.equal(plan.spineCount, 1);
+  assert.equal(plan.smokeCount, 1);
+  assert.deepEqual(plan.tests.map((entry) => entry.path),
+    ['test/smoke/core.test.js', 'test/spine/one.test.js']);
+});
+
+test('inert ranges select no spine and report none', (t) => {
+  const dir = spineRepo(t);
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['docs/development/solver-runbook.md']});
+  assert.equal(plan.inert, true);
+  assert.deepEqual(plan.tests, []);
+  assert.equal(plan.spineCount, 0);
+  assert.equal(plan.runLiveE2e, false);
+});
+
+test('an inert path that a test observes selects that observer but still no spine', (t) => {
+  const dir = spineRepo(t, {
+    classes: {
+      'test/smoke/core.test.js': 'test-infrastructure',
+      'test/spine/one.test.js': 'test-infrastructure',
+      'test/spine/two.test.js': 'test-infrastructure',
+      'test/docs/observer.test.js': 'test-infrastructure',
+    },
+    observations: {'test/docs/observer.test.js': {files: ['docs/development/solver-runbook.md']}},
+    extraFiles: {'docs/development/solver-runbook.md': '# runbook\n'},
+    testSources: {'test/docs/observer.test.js': 'import fs from \'node:fs\';\n' +
+      'fs.readFileSync(\'docs/development/solver-runbook.md\');\n'},
+  });
+  const plan = selectDailyProofPlan({root: dir, changedPaths: ['docs/development/solver-runbook.md']});
+  assert.equal(plan.inert, false, 'an observer was admitted, so this is not the empty inert plan');
+  assert.equal(plan.runLiveE2e, false);
+  assert.equal(plan.spineCount, 0, 'no spine for a range with no non-inert path');
+  const planned = plan.tests.map((entry) => entry.path);
+  assert.ok(planned.includes('test/docs/observer.test.js'));
+  for (const spineFile of ['test/spine/one.test.js', 'test/spine/two.test.js']) {
+    assert.equal(planned.includes(spineFile), false, `${spineFile} is not selected`);
+  }
+});
+
+test('a range mixing an inert and a source path includes the spine; a spine test is never left out as a convergence probe', (t) => {
+  const dir = spineRepo(t, {convergenceProbes: ['test/spine/two.test.js']});
+  const plan = selectDailyProofPlan({root: dir,
+    changedPaths: ['docs/development/solver-runbook.md', 'src/raft/helper.js']});
+  const planned = plan.tests.map((entry) => entry.path);
+  assert.ok(planned.includes('test/spine/one.test.js'));
+  assert.ok(planned.includes('test/spine/two.test.js'),
+    'the spine is unconditional whatever the primary class');
+  assert.deepEqual(plan.observedElsewhere, []);
+});
+
+test('a missing or invalid safety spine refuses the plan loudly instead of dropping it', (t) => {
+  const dir = spineRepo(t);
+  fs.rmSync(path.join(dir, SAFETY_SPINE_PATH));
+  assert.throws(() => selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']}),
+    /ENOENT/u);
+  writeSyntheticJson(dir, SAFETY_SPINE_PATH, {tests: []});
+  assert.throws(() => selectDailyProofPlan({root: dir, changedPaths: ['src/raft/helper.js']}),
+    /safety spine/u);
 });

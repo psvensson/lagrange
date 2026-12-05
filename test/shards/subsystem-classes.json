@@ -28,7 +28,7 @@
   "censusSize": 2951,
   "digest": "fnv1a32-ac0c1bf2",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8ca0c1d9",
+  "observationDigest": "fnv1a32-dd585ffd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -30608,10 +30608,19 @@
     "test/scripts/daily-change-selection.test.js": {
       "files": [
         "docs/development/solver-runbook.md",
+        "package-lock.json",
         "package.json",
         "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/process.js",
+        "scripts/proof-authority.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-machine-factor.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/release/project-hardening-contracts.test.js",
         "test/shards/primary-classes.json"
@@ -30621,6 +30630,11 @@
         "scripts/checks",
         "solve/quests",
         "src/test-helpers"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
       ]
     },
     "test/scripts/dependency-policy-authority.test.js": {

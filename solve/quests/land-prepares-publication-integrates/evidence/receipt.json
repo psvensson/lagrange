@@ -1,0 +1,52 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "land-prepares-publication-integrates",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "spine-in-composed-proof",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "land-executes-no-tests",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "prepared-is-not-integrated",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "closure-from-receipt",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "lock-per-worktree",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "hosted-independent",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "policy-revised",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "measured-before-after",
+      "passed": false,
+      "detail": "Before (2026-12-05): land wall time 258 s and 293 s for two green lands, 27 min for a red one; 1,366 test files executed at one land. After: not yet measured."
+    },
+    {
+      "id": "independent-verification",
+      "passed": false,
+      "detail": "Not yet performed."
+    }
+  ]
+}
