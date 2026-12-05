@@ -1,6 +1,7 @@
 import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {randomUUID} from 'node:crypto';
 import {TABLES} from '../constants/index.js';
+import {readAffectedRowCount} from '../query/application-database-result.js';
 import {DurableWorkflowCoordinator} from '../workflow/durable-workflow-coordinator.js';
 import {OperationLane} from '../workflow/operation-lane.js';
 import {TimeoutPolicy} from '../workflow/timeout-policy.js';
@@ -107,10 +108,11 @@ const MIGRATION_SQL = Object.freeze({
     `INSERT INTO ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
     '(migration_id, partition_id, status, backfill_cursor, retry_count, error_message, updated_at) ' +
     'VALUES (?, ?, ?, ?, ?, ?, ?)',
+  // A stage transition is a compare-and-set on the status it was decided from.
   UPDATE_MIGRATION_BY_ID:
     `UPDATE ${TABLES.SCHEMA_MIGRATIONS} ` +
     'SET status = ?, current_stage = ?, error_message = ?, updated_at = ?, completed_at = ? ' +
-    'WHERE migration_id = ?',
+    'WHERE migration_id = ? AND status = ?',
   UPDATE_PARTITION_MIGRATION_BY_PK:
     `UPDATE ${TABLES.SCHEMA_MIGRATION_PARTITIONS} ` +
     'SET status = ?, backfill_cursor = ?, retry_count = ?, error_message = ?, updated_at = ? ' +
@@ -176,6 +178,12 @@ function resolvePartitionIdList(rows) {
     .filter((partitionId) => partitionId.length > LOCAL_NUM_ZERO);
 }
 
+// Whether an error is the typed outcome of a stage transition that another
+// advancer superseded (the advancer stops; the migration is not FAILED).
+function isStageTransitionSuperseded(error) {
+  return error?.code === MIGRATION_ERROR_CODE.STAGE_TRANSITION_SUPERSEDED;
+}
+
 function mapStageIndex(status) {
   return MIGRATION_STAGE_ORDER.indexOf(status);
 }
@@ -205,6 +213,7 @@ const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
     MIGRATION_STATUS,
     MIGRATION_TERMINAL_STATUSES,
     TABLES,
+    isStageTransitionSuperseded,
     resolvePartitionIdList,
   });
 
@@ -238,6 +247,7 @@ const MIGRATION_COORDINATOR_STAGE_METHODS =
     MIGRATION_TERMINAL_STATUSES,
     MIGRATION_TYPE,
     formatBackfillCursor,
+    isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
     parseBackfillCursor,
@@ -494,15 +504,22 @@ class MigrationCoordinator {
     };
   }
 
+  // A stage transition is a compare-and-set on `options.decidedFromStatus`:
+  // the status the calling advancer decided the transition from, which no
+  // read made here replaces. The monotonic check is made against it; the
+  // UPDATE applies only while the migration is still in it.
   async transitionMigrationStage(migrationId, nextStage, reason, options = {}) {
+    const previousStage = options.decidedFromStatus;
+    if (!previousStage) {
+      throw new Error(
+        `${MIGRATION_ERROR_MSG.DECIDED_FROM_STATUS_REQUIRED}${migrationId} -> ${nextStage}`,
+      );
+    }
     const migrationRow = await this.getMigrationById(migrationId);
     if (!migrationRow) {
       throw new Error(`${MIGRATION_ERROR_MSG.MIGRATION_NOT_FOUND}: ${migrationId}`);
     }
 
-    // migrations.current_stage is NOT NULL
-    // (system-table-workflow-schema-definitions.js).
-    const previousStage = migrationRow[MIGRATION_COLUMN.CURRENT_STAGE];
     if (!this.isMonotonicTransitionAllowed(previousStage, nextStage)) {
       throw new Error(
         `${MIGRATION_ERROR_MSG.INVALID_STAGE_TRANSITION_PREFIX}` +
@@ -537,7 +554,7 @@ class MigrationCoordinator {
       'errorMessage',
     ) ? options.errorMessage : null;
 
-    await this.executeSql(
+    const written = await this.executeSql(
       MIGRATION_SQL.UPDATE_MIGRATION_BY_ID,
       [
         nextStage,
@@ -546,8 +563,12 @@ class MigrationCoordinator {
         updatedAt,
         completedAt,
         migrationId,
+        previousStage,
       ],
     );
+    if (readAffectedRowCount(written) !== LOCAL_NUM_ONE) {
+      await this.resolveUnappliedStageTransition(migrationId, previousStage, nextStage);
+    }
 
     this.logger.info(MIGRATION_LOG_MSG.STAGE_TRANSITION, {
       migration_id: migrationId,
@@ -555,6 +576,22 @@ class MigrationCoordinator {
       next_stage: nextStage,
       reason,
     });
+  }
+
+  // A transition that applied no row (or answered no count, which is not an
+  // observation) is decided by the migration's row: the same transition
+  // already made by another advancer is done; anything else is superseded.
+  async resolveUnappliedStageTransition(migrationId, previousStage, nextStage) {
+    const observed = await this.getMigrationById(migrationId);
+    if (String(observed?.[MIGRATION_COLUMN.STATUS]) === String(nextStage)) {
+      return;
+    }
+    const error = new Error(
+      `${MIGRATION_ERROR_MSG.STAGE_TRANSITION_SUPERSEDED_PREFIX}` +
+      `${migrationId} ${previousStage} -> ${nextStage}`,
+    );
+    error.code = MIGRATION_ERROR_CODE.STAGE_TRANSITION_SUPERSEDED;
+    throw error;
   }
 
   async updatePartitionMigration(migrationId, partitionId, updates = {}) {

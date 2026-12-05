@@ -58,10 +58,31 @@ const MIGRATION_LOG_MSG = Object.freeze({
   PARTITION_RETRY: 'Schema migration partition operation retry',
   CUTOVER_RETRY: 'Schema migration cutover retry',
   MIGRATION_CANCELLED: 'Schema migration cancelled',
+  ADVANCE_FAILURE_NOT_RECORDED: 'Schema migration advance failure not recorded',
+});
+
+// The stable code of the warning that a failure of the advance did not fail
+// the migration because it was outside the failing stage's statuses: moved on
+// by another advancer, or terminal.
+const MIGRATION_LOG_CODE = Object.freeze({
+  ADVANCE_FAILURE_NOT_RECORDED: 'MIGRATION_ADVANCE_FAILURE_NOT_RECORDED',
+});
+
+// The names of the advance loop's stages and of the windows between them, as
+// logged when a failure of the advance is not recorded.
+const MIGRATION_ADVANCE_STAGE_NAME = Object.freeze({
+  NONE: 'none',
+  DUAL_WRITE: 'dual_write',
+  DUAL_WRITE_TO_BACKFILL: 'dual_write_to_backfill',
+  BACKFILL: 'backfill',
+  BACKFILL_TO_CUTOVER: 'backfill_to_cutover',
+  CUTOVER: 'cutover',
 });
 
 const MIGRATION_ERROR_CODE = Object.freeze({
   STORAGE_UNAVAILABLE: 'MIGRATION_STORAGE_UNAVAILABLE',
+  STAGE_TRANSITION_SUPERSEDED: 'MIGRATION_STAGE_TRANSITION_SUPERSEDED',
+  ADVANCE_FAILURE_UNRECORDED: 'MIGRATION_ADVANCE_FAILURE_UNRECORDED',
 });
 
 const MIGRATION_ERROR_MSG = Object.freeze({
@@ -74,6 +95,9 @@ const MIGRATION_ERROR_MSG = Object.freeze({
   NOT_CANCELLABLE_PREFIX: 'Migration cannot be cancelled in stage: ',
   RETRY_EXHAUSTED: 'Migration retry budget exhausted',
   READ_UNAVAILABLE: 'Migration metadata read unavailable',
+  STAGE_TRANSITION_SUPERSEDED_PREFIX: 'Migration stage moved by another advancer: ',
+  ADVANCE_FAILURE_UNRECORDED_PREFIX: 'Migration advance failure could not be recorded: ',
+  DECIDED_FROM_STATUS_REQUIRED: 'A migration stage transition names the status it was decided from: ',
 });
 
 const MIGRATION_COLUMN = Object.freeze({
@@ -98,6 +122,16 @@ const MIGRATION_PARTITION_OPERATION = Object.freeze({
   ALTER_TABLE: 'alter_table',
 });
 
+// The identity of one migration step on one partition: the entry id every
+// delivery of that step proposes under, so a repeat settles to the first
+// committed outcome on the partition's committed-statement outcome owner.
+const MIGRATION_STEP_ENTRY_ID_PREFIX = 'schema-migration';
+
+const MIGRATION_STEP_OPERATION = Object.freeze({
+  ALTER: 'alter',
+  ROLLBACK_ALTER: 'rollback-alter',
+});
+
 export {
   MIGRATION_STATUS,
   MIGRATION_TYPE,
@@ -106,8 +140,12 @@ export {
   MIGRATION_TERMINAL_STATUSES,
   MIGRATION_DEFAULT,
   MIGRATION_LOG_MSG,
+  MIGRATION_LOG_CODE,
+  MIGRATION_ADVANCE_STAGE_NAME,
   MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
   MIGRATION_COLUMN,
   MIGRATION_PARTITION_OPERATION,
+  MIGRATION_STEP_ENTRY_ID_PREFIX,
+  MIGRATION_STEP_OPERATION,
 };

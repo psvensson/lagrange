@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-advance-cas-and-exactly-once-steps",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Any number of nodes may advance one schema migration concurrently and the outcome equals one advancer's: every stage transition is a compare-and-set on the status it was decided from (a terminal status is never overwritten, and a superseded transition stops its advancer without marking the migration FAILED), and every partition ALTER of a migration is proposed under a deterministic entry id so a repeat settles to the first committed outcome instead of failing.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-advance-cas-and-exactly-once-steps/evidence/receipt.json",
+      "requiredReceipts": [
+        "two-advancers-slow-winner-keeps-column",
+        "terminal-status-never-overwritten",
+        "second-proposal-settles-to-first-outcome",
+        "settled-redelivery-before-admission",
+        "remote-migration-entry-id-forwarded",
+        "random-entry-id-mutant-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the executed schedule on e2fd8f8bf source: one ALTER TABLE ADD COLUMN, two nodes advance the same migration, and the winner is slower than the loser's retry budget; the loser's duplicate-column failure marks the live migration FAILED and the catalog ends without the column while every partition physically holds it. The witness is confirmed red in this checkout before any production edit; a red produced by any other mechanism is non-measuring."
+    },
+    {
+      "id": "existing-exactly-once-owner",
+      "statement": "Step idempotence uses the committed-statement outcome owner's entry-key settlement, reached in the order the ordinary statement path already uses (settled redelivery before admission). The deterministic entry id is derived from the migration id, the partition id and the operation. No executor lease, no leader gate, no physical column re-read as a second outcome rule, no string match on an error text, and no change to the outcome owner itself."
+    },
+    {
+      "id": "no-weakened-requirement",
+      "statement": "A DDL step is successful only when its answer says so; the single-row certification rule is not applied to DDL steps (a settled ALTER answers a present count of zero). A stage transition that applied no row is decided by re-reading the migration: the same transition already made by another advancer counts as done, anything else is a typed superseded outcome that the advance loop never converts into FAILED. No allowed transition, retry budget, deadline or status meaning changes."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Only the migration coordinator's stage transition and step execution, the entry id carried through the query executor to the partition service's migration ALTER execution, and the migration branch of the remote query path change; no semantic change for other callers of those paths. Separate quests: admission claim, cutover compare-and-set, advancement without an external event, the committed partition set, failure after a physical change, backfill. Recorded dependency: any future retirement of committed-statement outcome rows must keep a migration step's outcome until its migration is terminal. Witnesses use real PartitionServices on the raft-rs group fixture for settlement and name what the migration-level witnesses substitute."
+    }
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

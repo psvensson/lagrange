@@ -2,6 +2,10 @@ import {
   readWaitClock,
   reportWaitBoundSpent,
 } from '../logging/wait-bound-spent.js';
+import {
+  MIGRATION_STEP_ENTRY_ID_PREFIX,
+  MIGRATION_STEP_OPERATION,
+} from './migration-constants.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const LOCAL_STR_TRANSACTION_ID_TYPE = 'string';
@@ -13,6 +17,13 @@ const MIGRATION_PARTITION_RETRY_WAIT = Object.freeze({
   wait: 'MIGRATION_DEFAULT.MAX_RETRY_COUNT',
   awaited: 'partition migration operation succeeded',
 });
+
+// The one entry id every delivery of a migration step on a partition proposes
+// under: a repeat of the step (another advancer, a retry, a recovery after a
+// crash) settles to the first committed outcome instead of executing again.
+function buildMigrationStepEntryId(migrationId, partitionId, operation) {
+  return `${MIGRATION_STEP_ENTRY_ID_PREFIX}:${migrationId}:${partitionId}:${operation}`;
+}
 
 // Every retry of a migration step failed: the retry bound is spent.
 function reportMigrationRetrySpent(coordinator, waitSite, spent) {
@@ -48,6 +59,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     MIGRATION_TERMINAL_STATUSES,
     MIGRATION_TYPE,
     formatBackfillCursor,
+    isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
     parseBackfillCursor,
@@ -56,6 +68,14 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     resolveDefaultLiteral,
     sleep,
   } = deps;
+
+  // A superseded transition ends the cutover: the migration is no longer this
+  // advancer's to retry.
+  function rethrowSuperseded(error) {
+    if (isStageTransitionSuperseded(error)) {
+      throw error;
+    }
+  }
 
   class MigrationCoordinatorStageMethods {
     async executeDualWriteStage(migrationRow, timeoutBudget) {
@@ -75,6 +95,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           migrationId,
           MIGRATION_STATUS.DUAL_WRITE,
           MIGRATION_STAGE_REASON.DUAL_WRITE_START,
+          {decidedFromStatus: MIGRATION_STATUS.PENDING},
         );
       }
 
@@ -115,6 +136,8 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
                 executionOptions: {
                   migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
                   migrationId,
+                  entryId: buildMigrationStepEntryId(
+                    migrationId, partitionId, MIGRATION_STEP_OPERATION.ALTER),
                 },
               },
             );
@@ -144,6 +167,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           migrationId,
           MIGRATION_STATUS.DUAL_WRITE_COMPLETE,
           MIGRATION_STAGE_REASON.DUAL_WRITE_COMPLETE,
+          {decidedFromStatus: MIGRATION_STATUS.DUAL_WRITE},
         );
       }
     }
@@ -162,6 +186,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           migrationId,
           MIGRATION_STATUS.BACKFILL,
           MIGRATION_STAGE_REASON.BACKFILL_START,
+          {decidedFromStatus: MIGRATION_STATUS.DUAL_WRITE_COMPLETE},
         );
       }
 
@@ -209,6 +234,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           migrationId,
           MIGRATION_STATUS.BACKFILL_COMPLETE,
           MIGRATION_STAGE_REASON.BACKFILL_COMPLETE,
+          {decidedFromStatus: MIGRATION_STATUS.BACKFILL},
         );
       }
     }
@@ -228,6 +254,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           migrationId,
           MIGRATION_STATUS.CUTOVER_PENDING,
           MIGRATION_STAGE_REASON.CUTOVER_PENDING,
+          {decidedFromStatus: MIGRATION_STATUS.BACKFILL_COMPLETE},
         );
       }
 
@@ -244,11 +271,13 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
             MIGRATION_STAGE_REASON.CUTOVER_COMPLETE,
             {
               completedAt: this.now(),
+              decidedFromStatus: MIGRATION_STATUS.CUTOVER_PENDING,
               errorMessage: null,
             },
           );
           return;
         } catch (error) {
+          rethrowSuperseded(error);
           lastError = error;
           if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) {
             break;
@@ -279,6 +308,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         MIGRATION_STATUS.FAILED,
         MIGRATION_STAGE_REASON.FAILURE,
         {
+          decidedFromStatus: MIGRATION_STATUS.CUTOVER_PENDING,
           errorMessage: lastError?.message || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED,
         },
       );
@@ -320,6 +350,8 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
                 executionOptions: {
                   migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
                   migrationId,
+                  entryId: buildMigrationStepEntryId(
+                    migrationId, partitionId, MIGRATION_STEP_OPERATION.ROLLBACK_ALTER),
                 },
               },
             );

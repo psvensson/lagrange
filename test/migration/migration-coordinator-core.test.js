@@ -218,6 +218,7 @@ test('Property 4: Dual-write schema shape acceptance', async (t) => {
             migrationId,
             MIGRATION_STATUS.DUAL_WRITE,
             'test_dual_write_stage',
+            {decidedFromStatus: MIGRATION_STATUS.PENDING},
           );
           await harness.coordinator.executePartitionSql(
             harness.state.partitions[0].partition_id,
@@ -292,6 +293,7 @@ test('Property 5: Dual-write default application and query inclusion', async (t)
             migrationId,
             MIGRATION_STATUS.DUAL_WRITE,
             'test_dual_write_stage',
+            {decidedFromStatus: MIGRATION_STATUS.PENDING},
           );
           await harness.coordinator.executePartitionSql(
             harness.state.partitions[0].partition_id,
@@ -1055,6 +1057,7 @@ test('durable transition persistence records previous/next stage, reason, timest
     migrationId,
     MIGRATION_STATUS.DUAL_WRITE,
     'test_transition_reason',
+    {decidedFromStatus: MIGRATION_STATUS.PENDING},
   );
 
   const workflow =
@@ -1089,6 +1092,7 @@ test('stage transition emits structured migration log entry', async (t) => {
     migrationId,
     MIGRATION_STATUS.DUAL_WRITE,
     'log_test_transition',
+    {decidedFromStatus: MIGRATION_STATUS.PENDING},
   );
 
   const transitionLog = logEntries.find(

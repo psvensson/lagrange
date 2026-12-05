@@ -94,6 +94,26 @@ export function createSqlitePartitionExecution(options = {}) {
   };
 }
 
+// The engine's answer to `UPDATE schema_migrations ... WHERE migration_id = ?
+// AND status = ?`: the applied row count as affectedRows, 0 when the status
+// moved. `beforeUpdate` is a schedule's seam: another advancer's write that
+// lands before this one applies.
+function applyMigrationStatusUpdate(state, params, beforeUpdate) {
+  beforeUpdate?.(state, params);
+  const row = state.migrations.find(
+    (entry) => entry.migration_id === params[5] && entry.status === params[6],
+  );
+  if (!row) {
+    return {success: true, affectedRows: 0};
+  }
+  row.status = params[0];
+  row.current_stage = params[1];
+  row.error_message = params[2];
+  row.updated_at = params[3];
+  row.completed_at = params[4];
+  return {success: true, affectedRows: 1};
+}
+
 export function createCoordinatorHarness(options = {}) {
   const initialSchema = options.initialSchema || createInitialSchema();
   const tableId = options.tableId || 'table-1';
@@ -281,18 +301,7 @@ export function createCoordinatorHarness(options = {}) {
         return {success: true, changes: 1};
       }
       if (sql === MIGRATION_SQL.UPDATE_MIGRATION_BY_ID) {
-        const row = state.migrations.find(
-          (entry) => entry.migration_id === params[5],
-        );
-        if (!row) {
-          return {success: false, error: 'migration missing'};
-        }
-        row.status = params[0];
-        row.current_stage = params[1];
-        row.error_message = params[2];
-        row.updated_at = params[3];
-        row.completed_at = params[4];
-        return {success: true, changes: 1};
+        return applyMigrationStatusUpdate(state, params, options.beforeMigrationUpdate);
       }
       if (sql === MIGRATION_SQL.UPDATE_PARTITION_MIGRATION_BY_PK) {
         const writableRows = getWritablePartitionMigrations(queryOptions);

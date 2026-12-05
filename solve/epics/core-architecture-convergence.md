@@ -13,6 +13,7 @@ quests:
   - transaction-decision-write-certified-single-row
   - reservation-orphan-release-owner-fact-read
   - artifact-payload-absence-owner-fact-read
+  - migration-advance-cas-and-exactly-once-steps
 authorizes:
   - architecture
   - docs
@@ -30,6 +31,7 @@ authorizes:
   - src/diagnostics
   - src/message-group
   - src/node
+  - src/migration
   - src/partition
   - src/policy
   - src/query
@@ -57,6 +59,7 @@ authorizes:
   - test/integration
   - test/message-group
   - test/node
+  - test/migration
   - test/partition
   - test/policy
   - test/query

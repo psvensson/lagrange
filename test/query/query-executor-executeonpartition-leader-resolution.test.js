@@ -628,6 +628,42 @@ test('QueryExecutor - executeOnPartition forwards migration operation metadata',
     t.equal(capturedMessage.migrationId, 'migration-1');
   });
 
+test('QueryExecutor - executeOnPartition delivers a migration step\'s own ' +
+  'entryId unchanged and mints none', async (t) => {
+  const systemCache = createMockSystemCache(['p1']);
+  const messages = [];
+  const messageRouter = {
+    deliver: async (_address, message) => {
+      messages.push(message);
+      return buildDeliveryEnvelope({acknowledged: true}, {success: true, rows: [], changes: 0});
+    },
+  };
+  const executor = new QueryExecutor({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    messageRouter,
+    systemCache,
+  });
+  const alter = 'ALTER TABLE users ADD COLUMN age INTEGER';
+  const migrationStepEntryId = 'schema-migration:migration-1:p1:alter';
+  const stepOptions = {
+    migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
+    migrationId: 'migration-1',
+    entryId: migrationStepEntryId,
+  };
+  await executor.executeOnPartition('p1', alter, [], false, true, false, stepOptions);
+  await executor.executeOnPartition('p1', alter, [], false, true, false, stepOptions);
+  t.same(messages.map((message) => message.entryId),
+    [migrationStepEntryId, migrationStepEntryId],
+    'two deliveries of the step carry the step\'s id, not a minted one');
+  messages.length = 0;
+  await executor.executeOnPartition('p1', alter, [], false, true, false,
+    {migrationOperation: MIGRATION_PARTITION_OPERATION.ALTER_TABLE,
+      migrationId: 'migration-1'});
+  t.match(messages[0].entryId, /^\S+$/u, 'a caller without an id still gets one minted');
+  t.not(messages[0].entryId, migrationStepEntryId, 'and it is not the step\'s');
+  t.end();
+});
+
 test('QueryExecutor - executeOnPartition forwards sessionId through leader redirects',
   async (t) => {
     const capturedMessages = [];

@@ -12,5 +12,5 @@ documentClass: generated
 - [migration-coordinator-lifecycle-methods.js](migration-coordinator-lifecycle-methods.js) - No leading comment; first export: createMigrationCoordinatorLifecycleMethods. (importers: one)
 - [migration-coordinator-stage-methods.js](migration-coordinator-stage-methods.js) - No leading comment; first export: createMigrationCoordinatorStageMethods. (importers: one)
 - [migration-coordinator.js](migration-coordinator.js) - No leading comment; first export: MIGRATION_STAGE_REASON. (importers: many)
-- [migration-pipeline.js](migration-pipeline.js) - No leading comment; first export: MigrationPipeline. (importers: few)
+- [migration-pipeline.js](migration-pipeline.js) - No leading comment; first export: MigrationPipeline. (importers: many)
 - [migration-recovery-trigger.js](migration-recovery-trigger.js) - No leading comment; first export: MIGRATION_RECOVERY_DEFAULT. (importers: few)

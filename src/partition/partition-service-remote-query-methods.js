@@ -300,6 +300,17 @@ function writeRoutingRefusal(service, payload, isWriteOperation) {
     partitionId: service.partitionId};
 }
 
+// The migration ALTER keeps the payload's entry id: the step's deterministic
+// id settles a repeat to the first committed outcome.
+function executeRemoteMigrationAlter(service, payload, sql, params) {
+  return service.executeMigrationAlterQuery(sql, params, {
+    entryId: payload[QUERY_PAYLOAD_FIELD_ENTRY_ID] || null,
+    migrationId: payload[QUERY_PAYLOAD_FIELD_MIGRATION_ID] || null,
+    sessionId: payload.sessionId || null,
+    [STATEMENT_INGRESS_FIELD]: payload[STATEMENT_INGRESS_FIELD] || null,
+  });
+}
+
 // appliedPositionRead: an owner fact's read at the store's applied position.
 async function executeRemoteQuery(service, payload, appliedPositionRead) {
   const sql = payload.sql;
@@ -308,11 +319,7 @@ async function executeRemoteQuery(service, payload, appliedPositionRead) {
     (payload.params || []);
   if (payload[QUERY_PAYLOAD_FIELD_MIGRATION_OPERATION] ===
       PARTITION_SERVICE_MIGRATION_OPERATION.ALTER_TABLE) {
-    return service.executeMigrationAlterQuery(sql, params, {
-      migrationId: payload[QUERY_PAYLOAD_FIELD_MIGRATION_ID] || null,
-      sessionId: payload.sessionId || null,
-      [STATEMENT_INGRESS_FIELD]: payload[STATEMENT_INGRESS_FIELD] || null,
-    });
+    return executeRemoteMigrationAlter(service, payload, sql, params);
   }
   const nowFn = () => service.timeSource.now();
   return service.executeQuery(sql, params, {
@@ -719,16 +726,23 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
     if (!sql) throw new Error(PARTITION_SERVICE_ERROR_MSG.MIGRATION_ALTER_MISSING_SQL);
     const protectedSchema = resolveSystemTableSchemaRefusal(this, options);
     if (protectedSchema !== null) return protectedSchema;
+    const operation = {
+      type: PARTITION_SERVICE_OPERATION.MIGRATION_ALTER_TABLE,
+      sql, params,
+      // As supplied: a step's deterministic id, none for a caller without one.
+      entryId: options.entryId ?? null,
+      migrationId: options.migrationId || null,
+      sessionId: options.sessionId || null,
+    };
+    // The ordinary statement path's order (executeQuery): a re-delivery whose
+    // entry key is settled is answered from its outcome row before admission,
+    // which prepares the statement against a schema the first delivery changed.
+    if (this.isSettledRedelivery(operation)) return this.proposeWrite(operation);
     const admission = admitPartitionStatement(
       this, sql, params, PARTITION_STATEMENT_PATH.MIGRATION);
     if (!admission.admitted) return partitionStatementRefusalAnswer(this, sql, admission);
     this.registerMigrationDefaultFromAlterSql(sql);
-    return this.proposeWrite({
-      type: PARTITION_SERVICE_OPERATION.MIGRATION_ALTER_TABLE,
-      sql, params,
-      migrationId: options.migrationId || null,
-      sessionId: options.sessionId || null,
-    });
+    return this.proposeWrite(operation);
   },
   registerMigrationDefaultFromAlterSql(sql) {
     const parsed = this.parseAddColumnDefaultFromAlterSql(sql);

@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 365,
-    "cdc-metadata": 83,
+    "cdc-metadata": 85,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 173,
     "solver-tooling": 8,
-    "storage-partition": 282,
+    "storage-partition": 283,
     "storage-raft": 172,
     "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2963,
-  "digest": "fnv1a32-781005d8",
+  "censusSize": 2966,
+  "digest": "fnv1a32-f5e566cb",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-605b4bde",
+  "observationDigest": "fnv1a32-a1f994d5",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1345,6 +1345,8 @@
     "test/migration/migration-pipeline.test.js": "cdc-metadata",
     "test/migration/migration-recovery-trigger.test.js": "cdc-metadata",
     "test/migration/migration-retry-wait-bound-spent.test.js": "cdc-metadata",
+    "test/migration/migration-stage-transition-cas.test.js": "cdc-metadata",
+    "test/migration/migration-two-advancers-one-migration.test.js": "cdc-metadata",
     "test/migration/migration-workflow.integration.test.js": "cdc-metadata",
     "test/migration/sql-query-engine-dual-write-mode.test.js": "cdc-metadata",
     "test/model/active-gate/active-gate-convergence.model.test.js": "architecture-governance",
@@ -1508,6 +1510,7 @@
     "test/partition/merge-source-replication.test.js": "storage-partition",
     "test/partition/message-handler-registry-routing.property.test.js": "storage-partition",
     "test/partition/message-handler-registry.test.js": "storage-partition",
+    "test/partition/migration-alter-entry-settlement.test.js": "storage-partition",
     "test/partition/mirror-effect-retention-lifecycle.test.js": "storage-partition",
     "test/partition/participant-decision-canonical-record.test.js": "storage-partition",
     "test/partition/participant-envelope-admission.test.js": "storage-partition",
@@ -15046,6 +15049,19 @@
         "src/logging/wait-bound-spent.js"
       ]
     },
+    "test/migration/migration-two-advancers-one-migration.test.js": {
+      "files": [
+        "src/bootstrap/seed-foundation-rows.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
     "test/migration/sql-query-engine-dual-write-mode.test.js": {
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
@@ -16611,6 +16627,27 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/migration-alter-entry-settlement.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-committed-statement-outcome-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",

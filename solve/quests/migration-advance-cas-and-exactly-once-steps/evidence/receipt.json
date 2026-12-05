@@ -1,0 +1,42 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-advance-cas-and-exactly-once-steps",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "two-advancers-slow-winner-keeps-column",
+      "passed": true,
+      "detail": "Two coordinators advance one ALTER TABLE ADD COLUMN migration. The second arrival wins the first partition ALTER and is slow (3000 ms virtual) on the second. The loser's repeat of the ALTER goes out under the deterministic entry id and settles to the first outcome, so it neither spends its ~700 ms retry budget nor fails the migration. Final state: COMPLETED; catalog and both partitions [id,name,x]; each partition executed the ALTER once. A second schedule in the file (the loser finishes its dual-write loop while the winner is in BACKFILL) also ends COMPLETED. Results: 13/13 on the candidate; 13/5/8 on unmodified e2fd8f8bf (FAILED `duplicate column name: x`, catalog [id,name]). Substitutions: control-plane writes are a synchronous double replicated in arrival order (follower lag not exercised), and user partitions are a settlement model of the outcome owner (the owner itself is measured in migration-alter-entry-settlement). Committed witnesses use two advancers; the independent verifier re-ran three advancers on the final bytes (COMPLETED). A loser's genuine step failure can still regress a partition row and stall the winner until the next recovery trigger (follow-up)."
+    },
+    {
+      "id": "terminal-status-never-overwritten",
+      "passed": true,
+      "detail": "Every stage transition is a compare-and-set on the status it was decided from (`WHERE migration_id = ? AND status = ?`), decided by the engine's applied count (production count 1: seed integration probe, verification 1). A transition that applies no row is done if the row is at the next stage, and otherwise is the typed MIGRATION_STAGE_TRANSITION_SUPERSEDED, never converted to FAILED. A genuine failure fails the migration while it is in the statuses this advancer can itself have set in the failing stage, or in the window after it up to the entered stage's entry status. Past those statuses the failure is declined as proven supersession and logged once as MIGRATION_ADVANCE_FAILURE_NOT_RECORDED (stage, live status, failure text), including when the FAILED write itself is superseded and when the stage's own transition was superseded (live status null). A failure that cannot be recorded (the migration cannot be read or the FAILED write fails) rejects the advance as MIGRATION_ADVANCE_FAILURE_UNRECORDED with the failure as cause, and the next recovery trigger resumes the migration. Pinned: late FAILED over COMPLETED; cancel decided at BACKFILL_COMPLETE over CUTOVER_PENDING; a slow loser's pair; a read failure at either between-stage window while another advancer is ahead (including in cutover); and a single advancer's persistence, backfill and read failures in every stage (CAS file 107/107). Ceiling: a genuine failure after physical ALTERs still ends at terminal FAILED with the column left on the partitions (inherited; forward recovery is a separate quest under the owner's ruling of 2026-12-05)."
+    },
+    {
+      "id": "second-proposal-settles-to-first-outcome",
+      "passed": true,
+      "detail": "Real PartitionServices on raft-rs: a re-proposal under schema-migration:m1:p:alter by the same leader, a follower, a new leader after transfer and the old leader answers the first outcome (changes 0, settledReplay, replayOfLogIndex); the column exists once on every replica with one outcome row; random ids still fail with duplicate column. The same id with different SQL answers the first outcome and executes nothing (verification 1, real owner). migration-alter-entry-settlement 5/5. Ceiling: a pending first proposal and a first proposer that loses leadership were measured only by the designer in scratch."
+    },
+    {
+      "id": "settled-redelivery-before-admission",
+      "passed": true,
+      "detail": "executeMigrationAlterQuery answers a settled entry id before admission prepares the ALTER against the changed schema; a fresh id is still admitted and refused. Mutant settled-after-admission: settlement file 5/2/3. End-to-end probe (verifier): the step id reaches executeMigrationAlterQuery on the production-constructed seed."
+    },
+    {
+      "id": "remote-migration-entry-id-forwarded",
+      "passed": true,
+      "detail": "handleRemoteQuery's migration branch forwards the payload's entry id: the outcome is keyed by it and the second delivery settles. Mutant remote-drops-entry-id: settlement file 5/4/1; the file is unchanged since verification 1."
+    },
+    {
+      "id": "random-entry-id-mutant-red",
+      "passed": true,
+      "detail": "Dropping the deterministic id fails the two-advancer file 13/11/2 and the CAS file 107/106/1 (measured by the verifier on the final bytes). Behaviourally, the slow-winner witness ends FAILED `duplicate column name: x`. Ceiling: the operation component of the id (forward versus rollback) is pinned only by the exact-string assertion; its behavioural consequence was measured in scratch (a cancel after dual-write ends CANCELLED with catalog [id,name] while both partitions keep x). cancelMigration has no production caller."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Verification 1 REJECT (B1-B3). Verification 2 REJECT (B4). Verification 3 REJECT (B5, B6). Verification 4 APPROVE: the verifier (subagent) approved the uncommitted candidate on e2fd8f8bfbd27525de3fba07a48cffdfae4e1635 with `git diff | sha256sum` = c7f03fa21266439478dafd88dc4fee2a359dd805918c30d7fd688ae2390d4311 and untracked tests migration-stage-transition-cas (sha256 be58e7a09cc116ed), migration-two-advancers-one-migration (2584d3e873db46d7) and migration-alter-entry-settlement (3fdeb52108bd3bea). The six exits of markAdvanceFailed are each pinned by a test that a mutant turns red; all 31 named mutants are red; CAS 107/107, core 53/53, two-advancers 13/13, settlement 5/5. The approval binds those bytes; the move onto the landing base is covered by the verifier's focused renewal recorded in the quest log."
+    }
+  ]
+}
