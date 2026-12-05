@@ -7,14 +7,14 @@
 # artifacts and the trend record is pushed to the branch `data/formation-health`
 # (never to main: main requires status checks that a workflow token push cannot
 # satisfy); `npm run health:formation -- --summary --fetch` renders it.
-# Scheduled nightly and runnable on demand. The GCP runner VM is woken keylessly
-# exactly as release.yml does; the demo provisions its five hosts through the
-# harness's GCP provider with the runner's own credentials.
+# Runnable on demand only: the nightly schedule was retired on 2026-12-05 (owner
+# ruling 13) after it failed persistently; RELEASE.md states the coverage gap.
+# The GCP runner VM is woken keylessly exactly as release.yml does; the demo
+# provisions its five hosts through the harness's GCP provider with the
+# runner's own credentials.
 name: formation-health
 
 on:
-  schedule:
-    - cron: "17 3 * * *"
   workflow_dispatch: {}
 
 permissions:

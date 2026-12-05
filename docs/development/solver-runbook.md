@@ -412,7 +412,7 @@ proof/publication owner; a documentation revision does not repair that code.
 
 ## Formation trend record (data branch)
 
-The nightly formation-health record (`trend.ndjson`, one JSON line per scheduled run) lives on the branch
+The nightly formation-health record (`trend.ndjson`, one JSON line per run; the nightly schedule is retired, so new rows come only from manual dispatch) lives on the branch
 `data/formation-health`, pushed by `.github/workflows/formation-health.yml` into its own checkout of that
 branch. Nothing commits it to main: main requires status checks, which a workflow-token push cannot satisfy
 on a personal repository. This section is the successor policy for the storage path that the solved quest
@@ -456,7 +456,7 @@ not edited.
   being protected against deletion and non-fast-forward updates.
 - **Order around the nightly window.** Seed the branch immediately before the change merges, and reconcile
   after the merge. Do none of the three (seed, merge, reconcile) between 03:15Z and the end of that night's
-  run (the cron is `17 3 * * *`; a run takes about 10 to 60 minutes): the old workflow could still be
+  run (the retired cron was `17 3 * * *`; a manual run takes about 10 to 60 minutes): the old workflow could still be
   appending to main, or the new one to the branch, while the copies are compared. Main's last copy is found
   shape-independently (the largest copy any parent of a removing commit still holds), so it holds for rebase,
   squash, merge commits, and main merged into the work then fast-forward published.

@@ -434,6 +434,16 @@ test('recording needs an explicit --trend file and runs nothing without it', (t)
   t.end();
 });
 
+// Owner ruling 13 (2026-12-05): the persistently failing nightly schedule is
+// retired; the workflow stays runnable on demand and its trend is retained.
+test('the formation-health workflow has no schedule trigger and keeps manual dispatch', (t) => {
+  const workflow = fs.readFileSync(FORMATION_HEALTH_WORKFLOW_PATH, 'utf8');
+  t.notMatch(workflow, /^\s*schedule:/mu, 'no schedule trigger');
+  t.notMatch(workflow, /^\s*-?\s*cron:/mu, 'no cron entry');
+  t.match(workflow, /^on:\n {2}workflow_dispatch: \{\}\n/mu, 'manual dispatch is the only trigger');
+  t.end();
+});
+
 // The workflow pushes the record to the data branch only, never to main, and
 // never creates that branch (the owner seeds it once).
 test('the scheduled workflow pushes the trend to the data branch only', (t) => {
