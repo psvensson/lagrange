@@ -91,6 +91,43 @@ quests:
   - tap-default-machine-factor-portability
   - node-ready-lease-renewal-cadence
   - strict-operation-outcomes
+  - replica-operation-insert-confirmation-owner-fact-read
+  - participant-release-duplicate-read-point-predicate-deletion
+  - operation-ledger-repository-read-audit
+  - pgwire-store-unavailable-retryable-sqlstate
+  - split-child-founder-generation-retirement
+  - founding-hold-release-typed-outcome
+  - missed-hold-release-cause-investigation
+  - split-child-refound-accumulation-bound
+  - split-merge-founding-composed-witnesses
+  - placement-owner-constants-comment-and-dead-list-correction
+  - formation-observer-resource-and-pass-timing-retention
+  - placement-window-sampler-test-gaps-and-ssh-load
+  - bench-deployer-forward-formation-attribution
+  - formation-seed-saturation-profile
+  - formation-window-pin-repeatability-and-network-rung
+  - placement-source-window-floor-experiment
+  - placement-owner-wake-relevance-filter
+  - placement-pass-work-proportional-to-change
+  - placement-adaptive-window-occupancy-conditioned-congestion
+  - dispatch-single-driver-per-fresh-placement-row
+  - replica-create-claim-parallel-reads
+  - create-admission-expected-state-order
+  - create-lifecycle-reads-collapse-with-observation-lifetime-contract
+  - growth-promote-event-driven-settle
+  - formation-observational-step-writes-removal
+  - participant-release-hop-trace
+  - control-plane-guarded-write-uncounted-answer-audit
+  - split-execution-failure-permanent-table-block
+  - node-join-convergence-slo-probe-red-diagnosis
+  - topology-guard-deposed-leader-fixture-leader-wait-flake
+  - split-founding-serving-unadoptable-probe-skip
+  - routing-projection-routable-count-trust-witness
+  - provisioning-admission-methods-file-size-extraction
+  - owner-fact-route-dead-authoritative-read-mode-option
+  - reservation-owner-fact-real-raft-visible-and-expiry-arms-witness
+  - gateway-doubles-without-read-witness-census
+  - reservation-release-paths-absence-decision-audit
 authorizes:
   - src
   - test

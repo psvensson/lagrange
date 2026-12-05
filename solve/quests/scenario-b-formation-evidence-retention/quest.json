@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-formation-evidence-retention",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "A Scenario B run retains, bounded, the logs of all nodes from deployment to the end of the last setup phase for every profile class, a change-only ring of the full partition transition metadata, and each founder row identity (replica id, placement entry id, founding intent id, apply index, bootstrap stamp), so a failed split founding can be explained from the record.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-formation-evidence-retention/evidence/receipt.json",
+      "requiredReceipts": [
+        "node-logs-retained-for-every-profile-class",
+        "split-workflow-state-history-retained-bounded",
+        "founder-row-identity-retained",
+        "retention-bytes-bounded-and-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Harness only; no product change and no new endpoint. Owners: docs/benchmarks/cloud/run-comparative-benchmarks.mjs (substrate gate near L468-469), test/distributed/harness/comparative-benchmark-host-preparation.js (split buildResearchSubstrateDeps so node-log collection is independent of the research substrate), test/distributed/harness/real-product-campaign-cleanup.js (collectContainerLogs keeps the head; keep the tail instead, existing 48 MiB per-node cap; the comment at L30-35 describes a tail mode that is not implemented), scenario-b-workload-adapters.js (observePartitionTransitions must stop reducing the metadata; parseOperationStepsHistorySummary keeps replicaId, entry id, founding intent id, apply index, bootstrap stamp), scenario-b-call-cell-telemetry.js (change-only ring, at most 64 entries of at most 16 KiB each). Whether _partition_statement_outcomes is readable through SQL or admin is UNVERIFIED: if not, add no endpoint."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a2-unservable-founders-and-trigger-design.md Part 4 (Track A3 minimal set) and \"Why Scenario A retained node logs and B did not\". Evidence state at registration: MEASURED (absence of retained logs and state history). Report estimate: about 3 x (at most 48 MiB, typically about 6 MB) of logs plus about 1.1 MiB JSON per run, about 30 lines across the four harness files (INFERRED from function sizes). Scenario A r4 logs were 4.6-6.5 MB (MEASURED). A harness change: independent review is required because harnesses interpret proof (solver-quests.md Recording and review)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

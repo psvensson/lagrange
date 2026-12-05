@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-row-key-conflict-wait-decision",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "The owner has decided among a row-key conflict wait, an earlier refusal, and measuring Scenario A with a native FOR UPDATE adapter, with the decision recorded in the owning quest of the row-key conflict and any resulting quests registered.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-row-key-conflict-wait-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "decision-options-evidence-assembled",
+        "owner-decision-recorded",
+        "follow-up-quests-registered-or-no-change"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest. The report routes E to the row-key conflict owner as a finding and does not design it. The owner is the row-key conflict owner sealed by preserve-row-key-conflict-and-read-your-own-writes (the constraint in the scenario-a-deep-stack-throughput-and-latency epic); routing E to locking-read-authoritative-reservations (ruling 25) was a misroute, because that quest is an unsealed proposal implemented on 22 November with no terminal entry and the Lagrange adapter strips FOR UPDATE. The neighbours are the closed quest scenario-a-conflict-footprint-and-retry-cost (read its terminal entry before deciding) and the open unsealed locking-read-authoritative-reservations (constraint owner-and-lineage: do not add broader waiting modes or substitute future optimistic write intents for FOR UPDATE); this quest must not contradict them without an explicit owner supersession. PO-3 is worth 0 at the measured mix because the adapter sends no FOR UPDATE."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-attribution.md findings 1-3; b3-transaction-path-design.md section 7 (E). Evidence state at registration: MEASURED (38 of 137 attempts discarded, 27% of service time). At 5/s offered and 1.28-1.30 s mean service per request the load generator capacity was 1.55/s; the attempts contention is per-district and per-stock rows."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

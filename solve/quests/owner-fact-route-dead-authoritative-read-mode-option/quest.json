@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "owner-fact-route-dead-authoritative-read-mode-option",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "No owner-fact caller passes an option that readOwnerFact overrides, or the option is read by exactly one rule that is documented, so there is one way to call the owner-fact route.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/owner-fact-route-dead-authoritative-read-mode-option/evidence/receipt.json",
+      "requiredReceipts": [
+        "inert-option-census-recorded",
+        "callers-stop-passing-overridden-options",
+        "behaviour-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the owner-fact route callers (rebalance-coordinator-reservation-lifecycle-methods.js and rebalance-coordinator-operation-intent-methods.js near L339-345) and readOwnerFact readOptionsOf. Deletion only; one-version-of-logic. The implementer left it as a lead call."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-implementation.md section on authoritativeReadMode and \"What I did not run\". Evidence state at registration: MEASURED by reading (the option is inert); effect-free to delete (INFERRED). Effect-free either way (INFERRED from source; not run). The repository merge is {...executionOptions, ...readOptions}, so the two keys cannot be overridden by the caller."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

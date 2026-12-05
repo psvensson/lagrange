@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "participant-release-hop-trace",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The hops of the participant release during a formation ADD are traced with the existing release trace hooks and the cost is attributed per hop, so any later change targets a measured hop.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/participant-release-hop-trace/evidence/receipt.json",
+      "requiredReceipts": [
+        "per-hop-trace-of-formation-adds-recorded",
+        "cost-attribution-table",
+        "candidate-changes-named-or-no-change-disposition",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation. Use the existing hooks createReleaseTrace and recordReleaseHop (participant-release-client.js, replica-handler-release-recovery.js). The release is a required TX1 v10 proof: do not propose removing it. No change before measurement."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md finding 13 and the table row \"Participant release\". Evidence state at registration: MEASURED cost (0.86 s per ADD, 30%); hops UNVERIFIED. Target-side anatomy (MEASURED): dispatch to claim 1.0 s, claim to release 0.6 s, participant release 0.87 s, completion 0.4 s."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

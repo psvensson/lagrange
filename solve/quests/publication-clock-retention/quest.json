@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "publication-clock-retention",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Every publication retains its per-stage clocks (the existing pre-push stage timing) in a bounded local record, so the next twenty publications give a measured before and after for each speed change.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/publication-clock-retention/evidence/receipt.json",
+      "requiredReceipts": [
+        "passing-gate-clocks-retained-bounded",
+        "record-read-by-existing-baseline-reduction",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the publisher and the pre-push hook (.githooks/pre-push near L47-52 already prints [pre-push +Ns] per stage). Use the existing report location test-output/push-gate/<sha>/*.report.json; do not add a service. Interim zero-compute capture: npm run publish 2>&1 | tee (a procedure, not a quest)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c1-dev-cycle-baseline.md finding 14; c2-successor-focused-plan.md finding 12 and section 5. Evidence state at registration: MEASURED (passing gates retain no stdout or clocks). Existing per-command clocks exist only for failed gates (commands[].startedAt/finishedAt) and hosted runs (jobs[].steps[])."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "participant-release-duplicate-read-point-predicate-deletion",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The participant release authorization owner decides on the owner fact through the one read-point predicate of the owner-fact contract; its private duplicate copy of the predicate is deleted with no change of refusal behaviour (absent still refuses OPERATOR_REQUIRED).",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/participant-release-duplicate-read-point-predicate-deletion/evidence/receipt.json",
+      "requiredReceipts": [
+        "duplicate-predicate-census-recorded",
+        "refusal-behaviour-unchanged",
+        "one-read-point-predicate",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/node/participant-release-authorization-owner.js (lines near 114-207, fallback leader-REQUIRED via replica-create-admission-owner.js 56-57). Delete the duplicate; add no new predicate, no alias. Participant-release owners are also touched by other open quests (participant-release-*); check overlap first."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-repair-design.md finding 8; a4-stale-absence-consumer-classification.md row 12. Evidence state at registration: MEASURED (read). Report: fail-closed; the local path is guarded; the duplicate predicate remains. No behaviour change is intended."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

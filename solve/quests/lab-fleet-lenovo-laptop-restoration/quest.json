@@ -1,0 +1,30 @@
+{
+  "schema": "solve-quest/2",
+  "id": "lab-fleet-lenovo-laptop-restoration",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The lab fleet declaration lists only reachable hosts or lenovo-laptop is restored and verified with the lab probe, and a host that is unreachable is reported as unreachable, not as another operating system.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/lab-fleet-lenovo-laptop-restoration/evidence/receipt.json",
+      "requiredReceipts": [
+        "host-restored-and-probed-or-declaration-updated",
+        "probe-reports-unreachable-correctly"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Operator step (physical) plus a records edit; the lab probe defect (an ssh failure on a Linux host reported as Windows) is an owner-memory finding and is not re-opened here. No source edit unless the probe defect is confirmed."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md seventh update (lenovo-laptop still unreachable); c3-nightly-status.md finding 11. Evidence state at registration: OBSERVED (unreachable on 2026-12-05). adams-gamla was restarted by the owner and rejoined the corpus; lenovo-laptop did not."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

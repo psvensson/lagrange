@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "create-lifecycle-reads-collapse-with-observation-lifetime-contract",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The services-p1 lifecycle reads before the physical create are collapsed only where no await that can yield to a FAILED writer separates two observations, with one fresh authoritative observation after every such await, and W1 stays green.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/create-lifecycle-reads-collapse-with-observation-lifetime-contract/evidence/receipt.json",
+      "requiredReceipts": [
+        "observation-lifetime-contract-recorded",
+        "w1-witness-stays-green",
+        "round-trips-reduced-measured",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner-boundary contract (observation lifetime): needs a Quest and a transition record. Files: replica-prior-existence.js, replica-handler-create-status-methods.js, replica-handler-create-admission-methods.js near L346-652. Do not re-land 460687979 parts as written."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md R4 and the witness map (W1). Evidence state at registration: INFERRED (up to 2 round trips, about 0.13 s per ADD). Saving estimated up to 12 s per formation (INFERRED; 460687979 claimed 3 redundant reads). The reverted candidate had no measured gain."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

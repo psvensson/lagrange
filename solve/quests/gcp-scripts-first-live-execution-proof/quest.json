@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "gcp-scripts-first-live-execution-proof",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Each UNVERIFIED GCP form used by the scripts is executed once on a disposable VM under an authorized spend envelope, with the observed result recorded per form, and each failing form is repaired or has its own quest.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/gcp-scripts-first-live-execution-proof/evidence/receipt.json",
+      "requiredReceipts": [
+        "spend-authorization-recorded",
+        "each-external-form-executed-once-with-result",
+        "teardown-verified",
+        "failing-forms-registered",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Needs owner GCP spend authorization and an operator step: it cannot be run by an agent without it. Reuse the existing GCP lifetime owner (gcp-bounded-vm-lifetime) and the spend-custody quest (scenario-ab-live-campaign-spend-custody) envelope; no new spend path. The forms: metadata token (Metadata-Flavor: Google; access_token, expires_in), gcloud compute instances create with --service-account and --scopes=storage-ro, docker login -u oauth2accesstoken --password-stdin from a metadata token, a storage-ro token pulling from Artifact Registry (the page states this for default-account VMs; for a user-managed account it is UNVERIFIED), the SA email regex (refuses domain-scoped project ids), the remote curl-python3-docker pipeline (only bash -n checked)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b6-gcp-prep-persist-implementation.md finding 8, the External forms table and Not done. Evidence state at registration: UNVERIFIED (every gcloud, metadata, docker login and IAM form is unexecuted). The report is explicit that nothing was executed against GCP and that quoting was syntax-checked with bash -n only. shellcheck is not installed (see gcp-script-static-lint)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

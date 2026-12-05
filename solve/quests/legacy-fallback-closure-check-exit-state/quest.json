@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "legacy-fallback-closure-check-exit-state",
+  "epic": "core-architecture-convergence",
+  "statement": "The legacy fallback closure check is run at base and at the repaired tree, its exit state is explained (the base value of the 392 sites), and the stale artifact-payload-store classification rows are repaired or recorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/legacy-fallback-closure-check-exit-state/evidence/receipt.json",
+      "requiredReceipts": [
+        "base-and-candidate-exit-states-recorded",
+        "stale-rows-repaired-or-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Measurement first (the checker is read-only); then repair only classification rows that this repair made stale. Do not raise a census count."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-stage2-implementation.md finding 11. Evidence state at registration: MEASURED (exit 1 in the worktree); base state UNKNOWN. The implementer did not run it at base; the verifier of the artifact repair may report the base state (check the verification report before sealing)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

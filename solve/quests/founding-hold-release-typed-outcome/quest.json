@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "founding-hold-release-typed-outcome",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "A held founder bootstrap-dispatch release that does not commit, or that finds its row no longer held PENDING, ends the provisioning attempt immediately with a typed retryable outcome naming the operation and its authoritative step, and is never silently skipped into a metadata wait.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/founding-hold-release-typed-outcome/evidence/receipt.json",
+      "requiredReceipts": [
+        "uncommitted-release-is-typed-deferral",
+        "terminal-row-release-is-generation-not-live",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the caller releaseAndDispatchProvisioningOperations in src/query/sql-query-engine-provisioning-admission-methods.js. The callee (rebalance-coordinator-operation-creation-support.js, hold-release CAS near the report L716-754) is rewritten by strict-operation-outcomes to buildOperationTransitionOutcome(...).committed: consume that outcome after it lands and do not edit the callee. Scope text for the log: this quest leaves the replica-side PENDING lifecycle deadline, the rebalancer step timeouts, every split retry budget and the src/node CREATE admission and replay interaction owned by replica-create-timeout-replay-custody unchanged, and does not alter founding-release admission-input sequencing; it changes only the typed outcome of a release that did not commit."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a2-unservable-founders-and-trigger-design.md Part 3 quest B and decision 5; table rows E6 and E7. Evidence state at registration: TRACED (code-proven; the red test is not yet written). Reproducer plan: real releaseAndDispatchProvisioningOperations with the real coordinator releaseBootstrapTopologyDispatchHold and real repository over the in-memory gateway (test/query/sql-query-engine-test-support.js); stub the CAS gateway to return zero changes, or fail the row by an injected timeout write between materialization and release. Red today: no throw, the replica id lands in metadataWaitReplicaIds, and the call times out waiting for partition service metadata after the budget. The report RECOMMENDS inside the A1 quest if its owner agrees; the A1 quest is already in corrective stage 4, so this is recorded separately. Why the release does not commit is UNKNOWN (see missed-hold-release-cause-investigation). Claim ceiling: Typed outcome only: the cause repair is a separate quest that cannot be sealed until a cause is demonstrated (R04)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops",
+    "owner-interaction"
+  ]
+}

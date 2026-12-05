@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-commit-answer-before-settlement",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "The coordinator answers COMMIT once every participant has applied the recorded COMMIT decision, and writes the participant-row batch and then the COMMITTED status as a bounded continuation it owns, which recovery completes if the coordinator is lost.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-commit-answer-before-settlement/evidence/receipt.json",
+      "requiredReceipts": [
+        "answer-after-participant-apply-before-settlement-witness",
+        "continuation-owned-and-bounded",
+        "coordinator-loss-completed-by-recovery-witness",
+        "no-seal-reversed-record",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the coordinator path in src/query/distributed/distributed-transaction-decision-protocol.js and the settlement persistence. No seal reversed (the report found none). Sequenced after the takeover deferral (recovery-decided-takeover-deferral) so the continuation is not raced by recovery. Must not weaken exactly-once, prepared evidence or the decision guard."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-path-design.md section 6 Q2; b3-transaction-attribution.md finding 13 (1). Evidence state at registration: INFERRED (about 75 ms per committed transaction of about 330 ms). Per write tx on r4 (MEASURED): registration 47.6 ms, then COMMIT 322 ms = FREEZE 37.0 + PREPARE 77.7 + DECISION 40.6 + COMMIT fan-out 128.1 + SETTLEMENT 38.5 ms; the saving is INFERRED."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

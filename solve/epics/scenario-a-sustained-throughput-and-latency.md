@@ -24,6 +24,13 @@ quests:
   - scenario-a-incremental-staging-validation
   - scenario-a-raft-durability-and-scheduling-efficiency
   - scenario-a-composed-performance-qualification
+  - transaction-commit-answer-before-settlement
+  - transaction-rollback-freeze-and-decide-once
+  - transaction-never-prepared-unbound-rollback-proof
+  - transaction-registration-overlap-proof
+  - scenario-a-row-key-conflict-wait-decision
+  - scenario-a-statement-gap-attribution
+  - scenario-a-trial-harness-arm-alternation-and-drift
 authorizes:
   - architecture
   - src/query

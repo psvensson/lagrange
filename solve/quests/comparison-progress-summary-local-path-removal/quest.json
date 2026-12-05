@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "comparison-progress-summary-local-path-removal",
+  "class": "fix",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "No generated benchmark artifact under data/tidb-comparison contains an absolute path or the local user name: paths in comparison history are repository-relative, and the existing contract test covers progress-summary.json.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/comparison-progress-summary-local-path-removal/evidence/receipt.json",
+      "requiredReceipts": [
+        "absolute-path-red-witness-on-progress-summary",
+        "history-paths-repository-relative",
+        "regenerated-files-clean",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/distributed/harness/oltp-comparison-history-store.js (LAB_BENCH_ROOT near L783) and the history.ndjson writer. The existing publication contract test (benchmark publication hygiene) extends to progress-summary.json. Regeneration of the data files is the lead step. Do not edit the raw store records (append-only)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-verification-1.md finding 4 and the file table; PROGRESS.md sixth update. Evidence state at registration: MEASURED (19 absolute paths and the local user name in a generated file on main). Pre-existing on main, not introduced by the benchmark publication candidate. Today pages are clean (0 absolute paths) except this file; the committed scenario-b-q3 JSON and tx1 markdown have their own findings (see published-data-files-local-identity-sweep)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

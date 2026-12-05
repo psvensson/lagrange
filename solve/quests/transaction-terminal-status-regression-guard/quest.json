@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-terminal-status-regression-guard",
+  "class": "fix",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "A progress write of the distributed transaction decision protocol never moves a terminal transaction status backwards: it is conditional on the status it read, so a stale re-driver cannot write COMMITTING over COMMITTED, and a refused write is read and followed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-terminal-status-regression-guard/evidence/receipt.json",
+      "requiredReceipts": [
+        "status-regression-red-witness",
+        "conditional-progress-write-refuses-backwards-move",
+        "legitimate-forward-transitions-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the progress write in src/query/distributed/distributed-transaction-decision-protocol.js (near L566-572) and its persistence (the persistence-methods near L295-300), through the existing conditional-write mechanism of the decision guard. The same edit closes the redundant re-drive status writes: merged because one conditional-write edit in one owner closes both. This is NOT covered by transaction-redundant-progress-writes, (a solved quest, closed 2026-12-01) which removed the ACTIVE participant row, not the terminal status write. Add no new status and no second path."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-q1-takeover-safety-and-deferral-design.md finding 4 (and Part 2 probe P3). Evidence state at registration: MEASURED (probe P3, transient; changes no decision). The report says it changes no decision and self-heals, occurs at G=0 too, and records the P3 probe. Whether a reader acts on the transient status is not traced (UNVERIFIED): a P0 only if one does."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay"
+  ]
+}

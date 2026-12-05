@@ -1,0 +1,38 @@
+{
+  "schema": "solve-quest/2",
+  "id": "live-witness-failure-evidence-retention",
+  "class": "fix",
+  "epic": "service-data-affinity-placement",
+  "statement": "A failed live three-node witness retains, bounded, the lifecycle errorCode and detail, the read-authority witness of the failing read, the services, partitions and replica_operations rows of the involved partitions, the pgwire session node id, and node logs at a level that shows leadership and query-executor fall-through for the failing window.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/live-witness-failure-evidence-retention/evidence/receipt.json",
+      "requiredReceipts": [
+        "failed-statement-errorcode-and-detail-retained",
+        "failing-read-authority-witness-retained",
+        "partition-and-operation-rows-retained-at-failure",
+        "node-log-window-retained",
+        "retention-is-bounded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the live witness examples/service-data-affinity/run-movielens-3node-e2e.js (lines near 62-68, 650-680) and its log collection. Evidence only: no change to product behaviour, no new product endpoint. Bound every retained field in bytes. Keep the hosted CI step time unchanged on success."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-artifact-chunk-row-missing.md section 5. Evidence state at registration: MEASURED (absence of evidence in the retained hosted log). Report section 5 lists what the log cannot tell and the PROPOSED retention items 1-4. The run uses LOG_LEVEL warn and 60-line tails."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

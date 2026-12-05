@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "push-gate-change-proof-test-fresh-worktree-import-graph",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "test/scripts/push-gate-change-proof.test.js arranges its own import graph input (or the generator is a declared prerequisite the test runner prepares), so it passes in a fresh worktree and a missing graph is a typed prerequisite refusal, not five red tests.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/push-gate-change-proof-test-fresh-worktree-import-graph/evidence/receipt.json",
+      "requiredReceipts": [
+        "fresh-worktree-red-reproduction",
+        "test-passes-in-fresh-worktree",
+        "missing-graph-typed-prerequisite-failure",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the test and the proof checkout preparation (scripts/checks/proof-checkout-preparation.js prepares the graph for proof worktrees). Do not make the test skip when the graph is absent. Two further tests in that run were flaky (the report)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c-analysis-job-split-corrective.md finding 5. Evidence state at registration: MEASURED (5 failures in a fresh worktree; identical with .github and .githooks from HEAD). Failing tests 10, 11, 12, 14, 15 in that file; pre-existing, environmental."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

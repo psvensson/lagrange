@@ -10,6 +10,13 @@ doneWhen:
     target: 0
 quests:
   - transaction-redundant-progress-writes
+  - transaction-terminal-status-regression-guard
+  - transaction-recovery-rolled-back-first-error-code
+  - transaction-late-statement-tombstone-trace
+  - transaction-follower-apply-lag-measurement
+  - transaction-po1-supersession-authority-record
+  - transaction-decision-write-raft-replication-witness
+  - transaction-state-persist-failed-retryable-flag
 authorizes:
   - src/query/distributed/distributed-transaction-participant-set.js
   - src/query/distributed/distributed-transaction-statement.js

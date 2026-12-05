@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "placement-adaptive-window-occupancy-conditioned-congestion",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The source window steps down only for pressure that copies cause, so pressure that does not rise with copy occupancy does not hold the floor, by one occupancy-conditioned rule that replaces the floor ELU override, the pair-window floor and the plateau hold; under foreground load whose pressure rises with copies the window still steps down.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/placement-adaptive-window-occupancy-conditioned-congestion/evidence/receipt.json",
+      "requiredReceipts": [
+        "state-machine-property-tests-deterministic",
+        "foreground-load-still-steps-down",
+        "special-cases-deleted",
+        "no-formation-specific-path",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/rebalancer/replica-placement-adaptive-budget.js (floor at L42; congestion rule near L210-220, L450-470, L507-524, L532-539, L565-578). One rule, no formation-specific path and no raised floor for formation only (prohibited). Decide the dead congestionAttributed hook with the same edit (delete it or give it a producer). This is a design: first decide whether the window should bind at all after formation-seed-saturation-profile and placement-source-window-floor-experiment."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md findings 1, 4 and R3; b2-per-operation-anatomy.md finding 10. Evidence state at registration: INFERRED (state machine read; pin MEASURED). The seed is saturated, so ELU at saturation may not measure the marginal cost of a copy and the window may be holding throughput the seed can deliver (INFERRED). Founder-triples natural experiment: 1.6x throughput 3-wide."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "sweep-timer"
+  ]
+}

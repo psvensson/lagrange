@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "ci-workflow-actionlint-availability",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Workflow files are checked by actionlint (or an equivalent that the project names) in the static plan when they change, on the hosted runner and the lab hosts, or the reason it is not worth it is recorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/ci-workflow-actionlint-availability/evidence/receipt.json",
+      "requiredReceipts": [
+        "workflow-lint-runs-when-workflows-change",
+        "red-witness-on-an-invalid-expression",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Use the proof-obligations static audit mechanism, not a new workflow. Installing a tool on the hosted runner or the lab hosts is an infrastructure change: record the choice."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c-analysis-job-split-corrective.md finding 8 and verification list. Evidence state at registration: MEASURED (actionlint not installed). The report ran bash -n and parsed the YAML only; the same gap applies to the hooks (shellcheck, see gcp-script-static-lint)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

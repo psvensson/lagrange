@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "user-table-owner-fact-readability-decision",
+  "epic": "core-architecture-convergence",
+  "statement": "For the two consumers that read user-table partitions on an absence or completeness conclusion (migration backfill scan, sql-query-loop coordination), the decision is recorded and evidenced: either an owner-fact route for user partitions with its contract, or a witnessed proof that a premature or empty answer cannot change a durable outcome.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/user-table-owner-fact-readability-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "two-consumers-consequence-witnessed",
+        "route-or-no-route-decision-recorded",
+        "contract-text-updated",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation and decision quest. Owner: control-plane-owner-fact-read.js request contract (lines near 110-118) and the two consumers (src/migration backfill; src/query/sql-query-loop-parallel-reduce.js 100-170). Do not widen readOwnerFact without a demonstrated wrong outcome. The sql-query-loop claim \"a skipped round self-heals\" is UNVERIFIED and must be witnessed."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md section 6 gap (a), rows 10a and 13. Evidence state at registration: MEASURED (the limit); decision needed. Report row 13: UNVERIFIED. Backfill consequence is cleared by the sibling check (explicit NULLs only)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

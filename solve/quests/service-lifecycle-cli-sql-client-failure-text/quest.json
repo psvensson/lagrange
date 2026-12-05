@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "service-lifecycle-cli-sql-client-failure-text",
+  "class": "fix",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "The CLI lifecycle SQL client preserves the server error text, SQLSTATE and detail on the error it throws, so a bounded retry of a retryable lifecycle failure can classify it from the surfaced error.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/service-lifecycle-cli-sql-client-failure-text/evidence/receipt.json",
+      "requiredReceipts": [
+        "server-message-and-sqlstate-preserved-on-thrown-error",
+        "retry-classifier-sees-retryable-failure",
+        "non-lifecycle-failures-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/cli/service-lifecycle-sql-client.js (lines near 44-69). Keep the single connection lifecycle as is unless the design shows it is required; do not add a second client or a retry loop here (the bounded retry belongs to the publish client seam of the artifact quest)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-stage1-implementation.md finding 8. Evidence state at registration: MEASURED (read of src/cli/service-lifecycle-sql-client.js 44-69). Report: the 3-node witness passes its own session (raw pg errors with server text, as the hosted log shows); the CLI path hides it. No CLI test stages a server error (UNVERIFIED)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops"
+  ]
+}

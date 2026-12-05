@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "routing-projection-routable-count-trust-witness",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Whether the local routing projection can over-report routable replicas for a partition on a real cluster is shown by an executed witness on at least three nodes, with the consequence for the founding gate recorded and a repair quest if it can.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/routing-projection-routable-count-trust-witness/evidence/receipt.json",
+      "requiredReceipts": [
+        "over-report-witness-on-three-node-cluster-or-bounded-argument",
+        "consequence-for-serving-minimum-gate-recorded",
+        "repair-quest-or-no-defect-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation, lab only, odd node counts (3 or 5). Reuse the existing routing projection and a killed-founder scenario; add no second routing source. The A1 repair inherits base trust; this quest does not block it."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a1-repair-verification-3.md section on getRoutablePartitionServiceNodeIds and \"What I could not check\". Evidence state at registration: UNVERIFIED (inherited trust; over-report on a real cluster not shown). Verifier 3: base used the same projection to allow the split; the candidate inherits it (read at the probe after normalizeTargetNodeIds, before the founding read)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

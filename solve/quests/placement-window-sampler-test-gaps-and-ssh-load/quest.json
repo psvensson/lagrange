@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "placement-window-sampler-test-gaps-and-ssh-load",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The placement window sampler tests kill the named survivors, failed samples carry no unbounded or command text in the raw record, and the ssh load of an all-node tick is shown not to disturb formation readiness at seven nodes or is narrowed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/placement-window-sampler-test-gaps-and-ssh-load/evidence/receipt.json",
+      "requiredReceipts": [
+        "named-survivor-mutants-killed",
+        "deployer-stop-on-error-path-tested",
+        "real-sample-with-hanging-curl-leaves-formation-outcome-unchanged",
+        "failed-sample-text-bounded-and-command-free",
+        "ssh-handshake-load-measured-at-seven-nodes",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests and the sampler only. Conditions C1 (assert the four unasserted fields with non-default product-builder values), C2 (a deployer test: a non-exhaustion error after start asserts stop; a test where a sample really occurs while a diagnostics curl hangs and the formation outcome is unchanged), C3 (assert allNodeTicks === 1 after the skipped tick). The ssh item is UNVERIFIED: ControlMaster=no, about 14 simultaneous handshakes at 7 nodes against sshd MaxStartups 10:30:100; a dropped sample is typed UNREACHABLE but a dropped readiness poll is a formation-side effect. The GCP A r4 run had one observer ssh timeout (b2-formation-attribution item 13)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-observation-verification-1.md findings 8-10 and conditions C1-C3. Evidence state at registration: MEASURED (mutation survivors); the ssh risk UNVERIFIED. The verifier lists C1-C3 as should land with the change; they may be closed by the candidate corrective stage (check the candidate before sealing). The retained research record keeping clipped ssh command text is the lead seed item; the verifier reports failed-sample reason strings are unbounded in the product strings it names."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

@@ -41,6 +41,38 @@ quests:
   - integration-proof-scope-and-hosted-ci
   - nightly-lab-verification
   - release-installed-artifact-journey
+  - formation-health-scheduled-workflow-retire-or-rewire
+  - corpus-proof-worktree-pinned-dataset-preparation
+  - corpus-placement-dataset-gap-routing
+  - corpus-worker-stop-command-and-sigterm-custody
+  - post-merge-arm-primary-checkout-assumption
+  - lab-host-checkout-refresh-before-lab-test
+  - precommit-scoped-complexity-and-scripts-ratchet-coverage
+  - github-merge-corpus-and-hook-bypass-closure
+  - foundational-publication-base-qualification-and-reservation
+  - tier1-safety-spine-restoration
+  - tier1-contract-witness-restoration
+  - tier1-directory-observer-restoration
+  - tier1-release-surface-refusal-restoration
+  - solve-land-single-selector-unification
+  - e2e-reach-rule-decision
+  - precommit-metadata-scratch-clone-cost
+  - static-audit-input-precision
+  - publication-clock-retention
+  - ci-duplicate-push-and-pull-request-runs
+  - metadata-refresh-stage-timing
+  - push-gate-retry-continuation-port
+  - nightly-payload-validator-mutation-gaps
+  - nightly-installer-pin-durability-and-credential-relaxation
+  - lab-fleet-lenovo-laptop-restoration
+  - duplication-ratchet-tighten-to-measured
+  - publication-contract-test-gate-run-verification
+  - ci-analysis-job-first-main-run-checklist
+  - ci-workflow-actionlint-availability
+  - push-gate-change-proof-test-fresh-worktree-import-graph
+  - ci-resources-plan-driven-budget-row
+  - precommit-hook-failed-checks-summary
+  - run-runtime-helpers-complexity-extraction
 authorizes:
   - scripts
   - test

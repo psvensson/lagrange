@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "gcp-vm-image-and-startup-package-pinning",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "The GCP VM OS image is a named, pinned image and the startup packages are version-recorded (or pinned), and each campaign record carries the OS image identity and package versions observed on the VMs.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/gcp-vm-image-and-startup-package-pinning/evidence/receipt.json",
+      "requiredReceipts": [
+        "os-image-pinned-or-recorded",
+        "startup-package-versions-recorded-in-campaign-record",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: docs/benchmarks/cloud/provision-gcp.sh (create call and startup script). The owner ruling of 2026-12-05 (set 2 item 4) requires an exact image identity and a restricted network on the benchmark VMs that carry the docker group, so pinning to an exact image is ruled, not open; record the pinned identity and the reason when security updates are taken. Do not weaken the digest-pinned campaign image requirement."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b6-gcp-prep-persist-implementation.md section \"exact image identity\" and the conditions table. Evidence state at registration: MEASURED (stated unpinned in the report). The campaign image is enforced by digest before any remote action; the OS image family and startup apt packages are not pinned and are stated so in the guide."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

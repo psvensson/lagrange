@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "request-cell-journal-absence-read-classification",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The request-cell journal read routing is traced and classified, and either it is shown to answer only from the owner fact or its absence decisions are moved onto the owner fact, with the resulting classification recorded as an OBSERVATION or owner-fact consumer in the committed census.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/request-cell-journal-absence-read-classification/evidence/receipt.json",
+      "requiredReceipts": [
+        "request-cell-read-route-traced",
+        "classification-recorded-in-census",
+        "repair-or-no-repair-disposition",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/runtime/request-cell-invocation-owner.js (lines near 132-137, 180-198, 383-500). This is a classification quest first: trace the executeInternal routing; repair with the existing readOwnerFact only if the route can answer from a follower. Add no read option."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 8. Evidence state at registration: INFERRED (route not traced); the write guard is MEASURED. Report: nothing wrong is written (affectedRows===1 at line 425, CAS at 383 and 400); outcome is a retryable ROUTE_UNAVAILABLE or an ambiguous result."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

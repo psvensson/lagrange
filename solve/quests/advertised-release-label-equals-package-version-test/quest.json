@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "advertised-release-label-equals-package-version-test",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "A test asserts that the advertised current-release label equals the package.json version, so a release that does not move the label fails, and the label of a failed run row is derived from the same one source.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/advertised-release-label-equals-package-version-test/evidence/receipt.json",
+      "requiredReceipts": [
+        "label-version-pin-test-red-on-stale-label",
+        "failed-run-row-label-source-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/distributed/harness comparative-coverage-manifest.js label constants (near L65-66, L183) and the chain acceptance LABEL[LAGRANGE]. Kind b labels (evidence and historical identity: claim key suffix v0.4.2-1b021c220, requiredVersion 0.4.2, milestone row label, fixtures with reportedVersion 0.4.2) must NOT move. Derive from one source; no per-release edit list."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-probe-error-display-and-r3.md stage 2 findings 3 and 5; d-measurements-data-ingest.md finding 3. Evidence state at registration: MEASURED (no test pins the label). After the label edit alone the chain acceptance test went RED (23 tests, 18 fail, first: section Scenario A smoke runs has row Lagrange 0.4.2 (3 nodes)); after moving the one assertion label it is green."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

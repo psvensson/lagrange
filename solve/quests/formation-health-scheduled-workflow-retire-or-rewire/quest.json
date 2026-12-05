@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "formation-health-scheduled-workflow-retire-or-rewire",
+  "epic": "apparatus-release-consolidation",
+  "statement": "No scheduled workflow creates GCP resources without the spend custody of the owner: the old formation-health scheduled workflow is retired or rewired to the nightly lab controller, and the formation-health trend is fed only by measuring runs.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/formation-health-scheduled-workflow-retire-or-rewire/evidence/receipt.json",
+      "requiredReceipts": [
+        "scheduled-gcp-workflow-removed-or-custodied",
+        "no-daily-red-check-from-refusal",
+        "formation-health-trend-feed-source-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: .github/workflows/formation-health.yml and the nightly cutover (nightly-lab-verification, receipt cleanup-and-cutover, which removes the recurring GCP schedule at cutover). This quest is the interim decision: until the cutover, retire or disable the schedule so main is not red daily, or accept the red. The formation-health-verdicts quest (sealed) requires three consecutive scheduled green runs to be done: do not contradict it silently; a changed premise needs a supersession written by the lead. UNVERIFIED: whether disabling the schedule breaks that sealed quest probe."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c3-nightly-status.md finding 5; hosted run 47473025763 on 5dc988f2f (2026-12-05T03:23Z). Evidence state at registration: DEMONSTRATED (20 of 20 scheduled runs failed; cause read in the log). Run 47473025763: Error: refused_missing_operator_approval. data/formation-health last commit 49a324ab0 (2026-12-03) is its trend push; the quest log ends with 22 consecutive schema_admission_blocked. Needs an owner decision (retire or rewire; GCP spend)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

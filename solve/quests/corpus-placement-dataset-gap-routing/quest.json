@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "corpus-placement-dataset-gap-routing",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Corpus placement never assigns a file that needs the pinned dataset to a host that reports the dataset gap, and the duration estimate is calibrated against recorded per-file durations so the estimate and actual agree within a stated bound.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/corpus-placement-dataset-gap-routing/evidence/receipt.json",
+      "requiredReceipts": [
+        "dataset-dependent-file-never-placed-on-gap-host-witness",
+        "capability-from-existing-host-probe",
+        "estimate-calibration-against-recorded-durations",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the lab placement code (scripts/lab placement and the per-file duration source). Use the existing host capability reporting (the movielens-dataset-missing gap); add no second capability registry. Placement balances on one signal per factor (last recorded per-file duration, otherwise lane median, otherwise 10 s; one CPU-sample speed factor; resource class as a divisor): the estimate calibration is a separate edit in the same module and merged here because one placement owner closes both."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md seventh update (process defect to file); c1-dev-cycle-baseline.md finding 12. Evidence state at registration: DEMONSTRATED (the gap exists on a host; placement did not route around it). Estimate vs actual MEASURED in C1 (S2); the dataset routing was OBSERVED in the main corpus run 1 (two files failed on the controller)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

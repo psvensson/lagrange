@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "move-assignment-token-owner-fact-read",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The move-replica assignment token decisions (unknown, terminal, lease validity) are taken only on the owner fact of replica_operations; an unavailable answer is typed retryable and no stale row can refuse a valid token or admit a registration for a terminated move.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/move-assignment-token-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "stale-absent-token-red-witness",
+        "stale-present-terminal-move-witness",
+        "owner-fact-token-read",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/bootstrap/owners/move-replica-assignment-reservation-persistence.js (lines near 170-215) and the lease validation (76-84). Mechanism: the existing repository ownerFact:true route (replica-operation-repository-read-methods.js) which already serves readOwnerFact for replica_operations. Delete the cache-first absence shortcut only where it concludes absence."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 9. Evidence state at registration: MEASURED false refusal; stale-present admission UNVERIFIED. Report: false refusal; the stale-PRESENT admission is UNVERIFIED. Source files named by the A4 table; line numbers are those of the report at 5dc988f2f."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "missed-hold-release-cause-investigation",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The cause of a held founder release that did not commit, in the Scenario B split founding failure, is identified from retained evidence of a repeated run (which of the report candidate paths E1, E2, E5, E6 occurred) and recorded with a repair quest or a no-defect disposition.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/missed-hold-release-cause-investigation/evidence/receipt.json",
+      "requiredReceipts": [
+        "retained-evidence-of-repeated-failure",
+        "candidate-path-discriminated",
+        "repair-quest-or-disposition-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation only; no source edit. Depends on scenario-b-formation-evidence-retention for its evidence (all-node logs and split workflow state history), plus one Scenario B run that reproduces the failure. A repair quest may be sealed only once a cause is demonstrated (R04)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a2-unservable-founders-and-trigger-design.md Part 2 table E1-E11 and decision 6; a1-repair-verification-2.md section 3 and \"What I could not check\". Evidence state at registration: SUSPECTED (candidates E1/E2/E5/E6 not discriminated). The report says the cause is not decidable today and recommends waiting for one Scenario B run with the A3 retention (decision 6). A1 verification 2 repeats that the cause of the missed release was not checked. Uses the existing Managed split execution deferred error field in node logs."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

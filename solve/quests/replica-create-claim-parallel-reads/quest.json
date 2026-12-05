@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "replica-create-claim-parallel-reads",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "claimReplicaCreateDurablePhysicalWorker reads the operation row and the boot fence in parallel, a stale boot never starts a physical create, and the claim checks stay synchronous after both reads.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/replica-create-claim-parallel-reads/evidence/receipt.json",
+      "requiredReceipts": [
+        "takeover-between-reads-still-refuses-witness",
+        "w1-w2a-w2b-witnesses-stay-green",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/node/replica-create-process-owner.js near L162-181. Local repair inside one owner, behind the workflow bounded direct route and independent verification. New red witness: a takeover between the two reads must still refuse. Keep the reverted-commit witnesses W1, W2A, W2B-1, W2B-2 green (test/node/formation-460687979-defects-witness.test.js on branch work/investigate-460687979-20261204, commit 57b3a875bc20; it is not on main)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md R1. Evidence state at registration: INFERRED (about 6 s of 305 s per formation). Expected saving about 1 sequential seed round trip, 60-70 ms per ADD, 93 ADDs: about 6 s (INFERRED: 931 ms over about 13-14 round trips). 460687979 has no measured gain and was reverted (5dc988f2f); do not re-land it as written."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

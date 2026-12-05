@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-follower-apply-lag-measurement",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "The follower apply lag of the three coordinator tables is measured on a real three-node run (p50, p95, max beyond the decision step) and the takeover bound states the measured v.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-follower-apply-lag-measurement/evidence/receipt.json",
+      "requiredReceipts": [
+        "follower-apply-lag-measured-on-three-node-run",
+        "takeover-bound-restated-with-measured-v",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Measurement only, using the existing telemetry export; no production change. Odd node count. On a lab host or the next GCP campaign that already runs."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-q1-takeover-alternatives-note.md (\"Follower apply lag (the 28 ms is a model fit)\"); b3-q1-takeover-grace-verification-2.md (follower replica lag beyond the stamp-to-visible delay v); b3-q1-takeover-safety-and-deferral-design.md \"v beyond the DECISION sub-phase (U)\". Evidence state at registration: UNVERIFIED (modelled by a fit, not measured). The 28 ms in the alternatives note is a fit. The grace verification measured worst case 5290 ms at v = 300 and 5040 ms at v = 50 by simulation (MEASURED in a model). DECISION p50 25 ms, max 214 ms."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

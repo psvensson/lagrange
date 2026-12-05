@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "setup-failure-product-text-closed-vocabulary",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "The displayed setup failure message names the product text of a known set of product-composed failures through an exact-match vocabulary, not a pass-through, so the page loses no distinguishing product text while a product text carrying a table name or path is never copied.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/setup-failure-product-text-closed-vocabulary/evidence/receipt.json",
+      "requiredReceipts": [
+        "exact-match-vocabulary-with-known-product-texts",
+        "unknown-text-still-setup-failed",
+        "no-path-or-table-name-copied-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: benchmark-readiness-denial.js (setupFailureDisplayOf) with an exact-match vocabulary like FIXED_PROBE_MESSAGES; no scrubbing of free text anywhere. Not an owner question: the independent verifier (d2 verification 2 finding 5) judged the loss acceptable (a reader keeps the run id, failure class, SQLSTATE, code and phase; no test or document asserts the old wording). Kept as a P2 improvement for whoever wants the product texts visible again."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-probe-error-display-and-r3.md stage 3 finding 8; message-shape table. Evidence state at registration: MEASURED (19 records; none reaches a derived file today); d2 verification 2 judged the information loss acceptable. None of the 19 observations.setup records reaches a derived file today. Product text can carry a table name or a path."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

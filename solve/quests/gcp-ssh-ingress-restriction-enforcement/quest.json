@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "gcp-ssh-ingress-restriction-enforcement",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "A GCP benchmark campaign verifies, before any remote action, that SSH ingress to the VMs is limited to the operator range (or refuses), instead of relying on an operator obligation.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/gcp-ssh-ingress-restriction-enforcement/evidence/receipt.json",
+      "requiredReceipts": [
+        "ingress-verification-before-remote-action-witness",
+        "refusal-on-open-ssh-rule",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: docs/benchmarks/cloud/provision-gcp.sh (and the guide). The scripts must not create a broad SSH rule. The owner ruling of 2026-12-05 (set 2 item 4) requires a restricted network on the benchmark VMs, so enforcement is ruled in principle; a check that reads the effective firewall rules (read-only gcloud query) is the implementer own design choice and the design records it."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b6-gcp-prep-persist-implementation.md conditions table (c) restricted network. Evidence state at registration: MEASURED (the scripts create no SSH rule); operator obligation only. The stock default-allow-ssh is INFERRED; not executed."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

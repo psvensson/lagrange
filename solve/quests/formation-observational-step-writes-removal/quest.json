@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "formation-observational-step-writes-removal",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The observational SENDING to CREATING and CREATING to SYNCING steps are no longer written; their states are derived from create_admission_state and the services status, and step budgets, restartable create statuses and withheld-repair verdicts are unchanged in meaning.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/formation-observational-step-writes-removal/evidence/receipt.json",
+      "requiredReceipts": [
+        "two-step-writes-removed-witness",
+        "step-budget-and-pending-timeout-semantics-unchanged",
+        "recovery-replay-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the operation workflow owner and the step policy (src/rebalancer/replica-operation-step-policy.js), recovery and step budgets. Owner-boundary contract change: a Quest and a transition record are required. Step budgets carry the PENDING-timeout and held-founder semantics, so the A1/A2 quests overlap. Only after the profile shows ledger fan-out matters."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md R6. Evidence state at registration: INFERRED (about 2 ledger entries per ADD, about 20%). The wall saving is about 0 directly. Seed leads about 16 Raft commits per ADD (INFERRED); each commit fans out as CDC to all three caches."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

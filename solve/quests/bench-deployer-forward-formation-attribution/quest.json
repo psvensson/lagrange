@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "bench-deployer-forward-formation-attribution",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The benchmark lab deployer forwards the existing formation attribution switches to the seed only when the campaign requests them, so a bench formation can be profiled without a product change, and a default run starts nodes with the unchanged environment.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/bench-deployer-forward-formation-attribution/evidence/receipt.json",
+      "requiredReceipts": [
+        "switch-forwarded-when-requested",
+        "default-environment-unchanged",
+        "profile-dir-bounded-and-retained",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/distributed/harness/real-product-deployer-lagrange.js (fixed env near L190-203). Use the existing product switch src/diagnostics/formation-attribution-window.js (LAGRANGE_FORMATION_ATTRIBUTION=1 with LAGRANGE_FORMATION_PROFILE_DIR and LAGRANGE_FORMATION_DEADLINE_MS; seed main-thread inspector profile every 60 s, turn attribution every 10 s). Add no new switch, no default-on profiling and no change to measured runs. The profiler inflates load: records must label profiled runs."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md finding 11 and E1. Evidence state at registration: MEASURED (fixed env in the deployer). The demo path forwards it (examples/service-data-affinity/run-affinity-demo.js near L226, L270-274). LAGRANGE_LOOP_GAP_PROFILE=1 is not a substitute (only windows with a gap of at least 1 s; the seed had none)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

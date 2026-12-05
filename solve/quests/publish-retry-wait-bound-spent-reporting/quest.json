@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "publish-retry-wait-bound-spent-reporting",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "When the artifact publish client retry exhausts its bound, the spent wait is reported through the project bounded-wait reporting convention (or the absence of a logger is recorded as the contract and the final error names the bound), so a spent bound is observable.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/publish-retry-wait-bound-spent-reporting/evidence/receipt.json",
+      "requiredReceipts": [
+        "exhaustion-reports-spent-bound-witness",
+        "final-error-unchanged-in-type",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/service/artifact-payload-publish-retry.js and artifact-payload-publish-client.js. Add no logger dependency to the CLI client unless the existing injection seam carries it; do not change the retry bound (5 attempts, hint else 500 ms, ceiling 5000 ms)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-stage2-implementation.md client retry description. Evidence state at registration: MEASURED (not wired; the client has no logger). Implementer: reportWaitBoundSpent is NOT wired in; the final error is rethrown unchanged."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops"
+  ]
+}

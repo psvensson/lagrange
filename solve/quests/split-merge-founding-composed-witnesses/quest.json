@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "split-merge-founding-composed-witnesses",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Split and merge founding are witnessed through the real workflow construction and the real catch blocks, the two throw sites are separated by tests that fail when either is changed, and a cluster-level scenario with a reaped founder and an injected uncommitted hold release runs on at least three nodes.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/split-merge-founding-composed-witnesses/evidence/receipt.json",
+      "requiredReceipts": [
+        "real-workflow-construction-witness",
+        "two-throw-sites-separated",
+        "catch-blocks-composed-with-the-throw",
+        "three-node-scenario-with-reaped-founder",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests and fixtures only, no src. Reuse the existing single-node integration tests the verifier names (test/integration/managed-split-admission-reliability.integration.test.js, managed-split-writes-after-cutover.integration.test.js) and the distributed configs local-partition-merge.json and local-benchmark-7node-partition-split.json; the three-node scenario is new and must use an odd node count (3 or 5, never 2). Do not substitute the workflow instance where a real one can be built; label every remaining substitution."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a1-repair-verification-2.md sections 6, 7, 10 and \"What I could not check\". Evidence state at registration: MEASURED (the gaps are stated by the verifier). Round 2: the U2 (routable at least minimum) case is NOT open any more: corrective stage 4 added U1-U5 and verification 3 measured U2 closed (a1-repair-verification-3.md finding 1); the real split and merge catch blocks are still not composed in any test (verification 3 \"What I could not check\": the tests call the classifiers directly). The verifier lists: the founding test substitutes the workflow instance with Object.create and calls engine.provisionInitialTablePartition directly (not the split child-provisioning step); the catch blocks are read only; the L175 versus L284 separation was not checked; no scenario injects the GCP missed release; no existing three-node split/merge scenario was found; a U2 witness (one founder killed while two complete) does not exist at cluster level. Cluster steps are named, not run."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "owner-interaction"
+  ]
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-state-persist-failed-retryable-flag",
+  "class": "fix",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "The decision write failure that means \"recording is uncertain, retry or recover\" carries an explicit retryable classification at its owner, so no caller infers retryability from a catch-all path.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-state-persist-failed-retryable-flag/evidence/receipt.json",
+      "requiredReceipts": [
+        "uncertain-record-failure-classified-retryable-red-witness",
+        "in-doubt-path-unchanged",
+        "other-persist-failures-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the typed persistence error in src/query/sql-query-engine-transaction-persistence-methods.js (typedPersistenceError) and its consumers. Confirm by git grep that no consumer branches on the code alone. The lead was asked to confirm the failure meant by the brief; add no new code family."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-decision-write-certified-implementation.md finding 10. Evidence state at registration: MEASURED by reading (no retryable flag found); retryability INFERRED through IN_DOUBT. Test 11 of the B3 witness: uncertain answer with the row unreadable gives TRANSACTION_STATE_PERSIST_FAILED, recordTransactionDecision returns IN_DOUBT, tx.decision stays null."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

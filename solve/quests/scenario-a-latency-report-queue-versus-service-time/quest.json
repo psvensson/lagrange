@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-a-latency-report-queue-versus-service-time",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "A Scenario A record whose offered rate exceeds its measured generator capacity cannot publish end-to-end latency as product latency: the record carries the offered rate, capacity and queue delay, and the admission refuses or labels the cell.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-a-latency-report-queue-versus-service-time/evidence/receipt.json",
+      "requiredReceipts": [
+        "overload-record-labelled-or-refused-witness",
+        "offered-rate-and-capacity-fields-in-record",
+        "published-pages-unchanged-or-corrected",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "First determine (read-only) whether the published Scenario A cells and the admission path already carry this: the sealed benchmark-statistical-capacity-protocol quests (open-loop protocol) are the neighbours; do not duplicate them, and map to them if they already refuse overload. Add no second admission path."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-attribution.md finding 1. Evidence state at registration: MEASURED (r4: queueing 94.8% of end-to-end p50); the published use is UNVERIFIED. Each worker was 99.5-100% busy with 1.28-1.30 s mean service per request; lane wait about 0.005 ms; the retries did not cause the queue."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

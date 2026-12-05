@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "split-child-founder-generation-retirement",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "A pre-cutover split child whose founder generation can no longer serve, through an aborted-split teardown or a pre-cutover loss of quorum, has that generation retired on the operation ledger by a conditional, census-revalidated write committed before its groups are removed, so the next attempt of the same workflow founds a fresh generation and the child becomes routable without operator action.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/split-child-founder-generation-retirement/evidence/receipt.json",
+      "requiredReceipts": [
+        "aborted-child-generation-retired-before-group-removal",
+        "crash-between-retire-and-removal-resumes-once",
+        "partial-quorum-generation-refounds",
+        "unavailable-services-read-never-retires",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owners: src/partition/partition-placement-admission-decision.js (the RETIRE_FOUNDING statement, census-revalidated), src/partition/managed-split-workflow-dissolution-methods.js (commit before group removal; the direct frozen-group retirement stays the only group remover), the precheck consumer in src/query/sql-query-engine-provisioning-admission-methods.js. The split workflow custody, not the ledger or the timeout owner, decides that a generation is dead, and decides only on committed absence or REMOVED rows, never on unreachability. Do not extend a held founder PENDING deadline (owner prohibition, the report decision 4) and add no second input to the timeout owner. Epic note: split-merge-transition-integrity has authorizes: [] and cannot carry source work."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a2-unservable-founders-and-trigger-design.md Part 3 quest A (statement, reproducer, witnesses, files, doneWhen). Evidence state at registration: TRACED (design with reproducer plan; the red test is not yet written). Red-first reproducer plan in the report: real ledger apply over a real SQLite census, ManagedSplitWorkflow with real workflow record changes, teardownAbortedSplitChild and provisionInitialTablePartition with the A1 founding-answer consumer; stubbed replica transport. Reuse test/query/held-split-child-fixture.js from the A1 worktree (not yet on main). Plus four cases: crash between RETIRE commit and group retirement; partial quorum; a services row on an unreachable node does not retire; a stale RETIRE naming an older entry is refused GENERATION_MISMATCH. The report decisions 1-3 (custody decides; commit before removal; a live attempt may retire on committed quorum loss) are RECOMMENDED YES by the report and are not yet owner-ruled. Claim ceiling: The design is PROPOSED; the A1 split repair remains the base. UNVERIFIED: whether the RETIRE apply needs the strict-operation-outcomes repository files."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

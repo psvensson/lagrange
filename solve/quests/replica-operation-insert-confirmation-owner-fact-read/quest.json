@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "replica-operation-insert-confirmation-owner-fact-read",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The replica-operation insert confirmation reads the operation through the owner fact, so a row committed by an earlier attempt is never reported NOT_CONFIRMED because a non-qualified read missed it, and an unavailable owner answer is typed unavailable.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/replica-operation-insert-confirmation-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "stale-confirmation-red-witness",
+        "owner-fact-confirmation-read",
+        "unresolved-reinsertion-obligations-preserved",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/rebalancer/replica-operation-repository-mutation-persistence-methods.js (lines near 223-270). Mechanism: the repository existing ownerFact:true route. Must not weaken the strict-operation-outcomes rule that malformed, unavailable and unresolved reinsertion answers retain recovery obligations."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 17. Evidence state at registration: MEASURED (read); fails closed. Report: fail-closed false failure, no wrong durable state. The same file is modified by the uncommitted strict-operation-outcomes candidate in the primary checkout."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "dispatch-single-driver-per-fresh-placement-row",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "One dispatch driver per fresh placement row: the reconcile rearm of a PENDING storage-increasing operation goes through the dispatch gate, and a CREATE is sent only after both the PENDING to SENDING claim and the reservation commit, so a send never precedes its reservation and no second dispatch is refused by retained-row repair.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/dispatch-single-driver-per-fresh-placement-row/evidence/receipt.json",
+      "requiredReceipts": [
+        "send-never-precedes-reservation-witness",
+        "retained-row-repair-refusal-count-zero",
+        "reservation-in-parallel-with-claim",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the operation workflow dispatch path (operation-workflow-recovery-status-reconcile.js near L254-290, operation-workflow-dispatch-response-reconcile.js near L360, operation-workflow-dispatch-execution.js near L125-202 and L435, operation-workflow-dispatch-reservation-gate.js). Mechanism: the existing dispatchOperation gate (ensureDispatchReservationOrSkip). A correctness gap first (the contract in operation-workflow-dispatch-reservation-gate.js L1-7) and a cost second (about 200 reads and 134 lane turns per formation; wall about 0 to -0.04 s per ADD). Same dispatch files are modified by the uncommitted strict-operation-outcomes candidate in the primary checkout. Nearest existing owner: Task I withheld-dispatch re-drive in this epic."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md findings 5-7 and R2; b2-window-first-look-analysis.md finding 9; b2-formation-attribution.md finding 10. Evidence state at registration: MEASURED (72% of GCP ADDs, 70% on one host); cause INFERRED. Mechanism INFERRED from code: the reconcile driver claims PENDING to SENDING without the reservation gate; the dispatch-service driver goes through the gate (it wins in 24 ADDs, and then the reservation precedes the send). The refusal count is MEASURED on the seed log (64 of 92 walk ADDs one host)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating"
+  ]
+}

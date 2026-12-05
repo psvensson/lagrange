@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-recovery-rolled-back-first-error-code",
+  "class": "fix",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "A client whose transaction was rolled back by recovery before its COMMIT decision write receives an answer that names the recorded rollback, not a participant failure, and the COMMIT still never takes effect.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-recovery-rolled-back-first-error-code/evidence/receipt.json",
+      "requiredReceipts": [
+        "misleading-code-red-witness",
+        "answer-names-recorded-rollback",
+        "decision-and-no-commit-behaviour-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the coordinator branch that follows the recorded decision in src/query/distributed/distributed-transaction-decision-protocol.js. Change only the error class and message; add no state and no retry. Consumers of the old code must be censused (git grep) before changing the code, and any pinned test is updated explicitly."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-q1-takeover-safety-and-deferral-design.md finding 4 (probe P2). Evidence state at registration: MEASURED (probe P2). The report records the late COMMIT write is refused by the guard and the coordinator follows ROLLBACK, no COMMIT is ever sent (P2). The wording of the new answer is a design choice for the owner."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

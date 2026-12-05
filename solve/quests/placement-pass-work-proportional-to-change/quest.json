@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "placement-pass-work-proportional-to-change",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "A placement pass does work proportional to what changed and to what can still be admitted, with output equal to a full pass on random histories, and promotes and removes are still examined when copy windows are full.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/placement-pass-work-proportional-to-change/evidence/receipt.json",
+      "requiredReceipts": [
+        "evaluation-count-bounded-by-changed-plus-candidates",
+        "output-equals-full-pass-on-random-histories",
+        "promote-and-remove-examined-when-copy-windows-full",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/rebalancer/replica-placement-owner.js planAndAdmit (near L714-739, L774-814). No decision cache that can go stale (key by input versions). GROWTH_PROMOTE and REMOVE are not copies and pass isCandidateAdmissibleNow regardless of the window (near L607-618), so an early exit must not drop them. Overlaps replica-placement-admission-owner."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md finding 6 and R2. Evidence state at registration: MEASURED (no early exit; evaluations counted). Mean about 45.8 partitions per pass (65,573 / 1,432) and admissionExamined equals orderedCount in every sample. The saving is UNVERIFIED until c_p is measured."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "sweep-timer"
+  ]
+}

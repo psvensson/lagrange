@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "growth-promote-event-driven-settle",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The GROWTH_PROMOTE membership settle waits on the membership-changed signal until the configuration change commits, bounded by the PROPOSE RPC budget, instead of a fixed 100 ms per step, with committed-voters provenance preserved.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/growth-promote-event-driven-settle/evidence/receipt.json",
+      "requiredReceipts": [
+        "no-second-round-when-conf-change-commits-inside-wait",
+        "committed-voters-provenance-preserved",
+        "new-promote-witness-red-first",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/node/replica-handler-membership-methods.js near L58 and L203-255. Keep hasValidGrowthPromoteCompletionProvenance. No 460687979 witness covers it: a new witness is needed. The reverted commit changed the settle 100 to 600 ms (worth about 0 s on GCP)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-per-operation-anatomy.md finding 8 and R5; b2-formation-attribution.md finding 12. Evidence state at registration: MEASURED (17 of 46 take a second round); the cause INFERRED. Mean 222 ms for 29 one-round promotes, 590 ms for 17 two-round ones (+368 ms, one SYNCING ledger write and one more PROPOSE)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "sweep-timer"
+  ]
+}

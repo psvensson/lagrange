@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "reservation-release-paths-absence-decision-audit",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Every path that releases or expires a storage reservation on an absence or not-found decision is enumerated with its read, its guard and its worst durable outcome (capacity over-commit or none), and each path that can release on a stale or fresh-leader-behind answer has its own repair quest or an executed witness that it cannot.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/reservation-release-paths-absence-decision-audit/evidence/receipt.json",
+      "requiredReceipts": [
+        "all-release-paths-enumerated",
+        "per-path-read-guard-consequence-table",
+        "repair-quests-or-no-defect-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Read-only investigation of the reservation lifecycle (rebalance-coordinator-reservation-lifecycle-methods.js, operation-workflow-terminal-reservation-release.js and the sweeps). Use the A4 consumer-table form. No source edit; any wrong-write finding is reported at once and gets its own quest."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-implementation.md \"Not run\" and section on other release paths; a5-stale-p0-witnesses.md section 3. Evidence state at registration: UNAUDITED (the other release paths were not classified). Capacity over-commit is the INFERRED consequence of the demonstrated release; severity is in the A5 report. The in-flight reservation repair fixes only the reconcile read."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

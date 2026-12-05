@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "lab-host-checkout-refresh-before-lab-test",
+  "epic": "apparatus-release-consolidation",
+  "statement": "lab test runs the exact commit it was asked to run on every host: the host checkout is verified to match (or is brought to) that commit and its dependencies before any test, and a mismatch is a typed refusal.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/lab-host-checkout-refresh-before-lab-test/evidence/receipt.json",
+      "requiredReceipts": [
+        "stale-host-checkout-red-witness",
+        "exact-commit-verified-before-test",
+        "mismatch-typed-refusal",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation first: no report traces the defect. Establish by reading the lab test path (scripts/lab.js) whether a refresh or verification exists; if it does, this quest closes with a record. Add no second sync mechanism; the lab hosts are shared (lab lock, thermal, bandwidth rules)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): the follow-up brief seed list (process and tooling); the lab-fleet-lockfile-differs recipe in the owner memory. Evidence state at registration: SUSPECTED (seed list and a stored recipe; no report section traces it). UNVERIFIED in this programme; the owner memory records that lab hosts have been behind main lockfile and needed a fast-forward recipe."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

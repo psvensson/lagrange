@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "call-activation-lease-owner-fact-read",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The call activation lease owner decides absence only on the owner fact; an unavailable owner answer is typed retryable unavailability, and no stale follower answer can make a lease acquisition fail or be re-inserted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/call-activation-lease-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "lease-absence-red-on-lagging-follower",
+        "owner-fact-lease-read",
+        "unavailable-is-typed-not-failure",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/service/call-activation-lease-owner.js (lines near 98-135) and its seam in src/bootstrap/shared/call-cell-invocation-setup.js (lines near 202-210). Mechanism: existing readOwnerFact; the plain preferLeader read for absence is deleted. Do not remove the preferLeader fall-through for other callers (the call hot path needs it, a4 section 5)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 6; a4-artifact-chunk-row-missing.md finding 6. Evidence state at registration: MEASURED (read); false refusal only. Classification: absent leads to INSERT with a primary key; after an insert error, still-absent leads to a throw; the table has no DELETE, so no wrong row is written (false failure only). The A4 report states three consumers read their local follower with no failure at all. Witness pattern: test/service/artifact-payload-seal-follower-absence.test.js (in-flight quest)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

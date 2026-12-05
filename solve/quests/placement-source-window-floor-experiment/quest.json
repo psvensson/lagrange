@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "placement-source-window-floor-experiment",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Whether the seed source window binds formation time is decided by a research-only run that raises the floor through the already supported sourceWindow option, with a recorded verdict (binds / seed saturated, window right) and no change to production defaults.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/placement-source-window-floor-experiment/evidence/receipt.json",
+      "requiredReceipts": [
+        "research-only-image-with-floor-raised",
+        "window-binds-or-saturated-verdict-recorded",
+        "default-behaviour-unchanged",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation. The smallest step per the report: a research-only build passing the already supported sourceWindow option (for example minLimit 3) at control-plane-setup.js near L436. A formation-only floor in production is PROHIBITED and never landed. Decision rule: the window binds if the cluster stage falls from about 109 s toward 70-80 s with mean event-loop delay under 80 ms; the seed is saturated if ADD duration rises about linearly with concurrency and formation time does not fall."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md finding 4, E3 and R3; b2-per-operation-anatomy.md finding 10. Evidence state at registration: MEASURED (no tunable exists); the effect UNVERIFIED. Natural experiment (MEASURED but weak): post-formation founder triples ran 3-wide at 3.01 s each (n=30), about 1.0 s per ADD against 1.59 s per ADD in the serial walk: about 1.6x throughput at ELU 99.85%. Founders differ from copies, n is small."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

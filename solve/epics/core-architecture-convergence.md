@@ -10,6 +10,28 @@ doneWhen:
     file: solve/oracle/core-architecture-convergence.json
 quests:
   - core-convergence-rs-raft-readiness-baseline
+  - artifact-reclaim-fenced-chunk-delete
+  - migration-backfill-explicit-null-preservation
+  - migration-column-defaults-dead-state-removal
+  - migration-status-read-owner-fact
+  - call-activation-lease-owner-fact-read
+  - call-cell-reduce-owner-fact-read
+  - move-assignment-token-owner-fact-read
+  - request-cell-journal-absence-read-classification
+  - deployment-binding-owner-fact-read
+  - absence-decision-read-census-ratchet
+  - leader-required-site-consequence-audit
+  - lifecycle-removal-paths-stale-read-audit
+  - owner-fact-read-result-byte-budget
+  - user-table-owner-fact-readability-decision
+  - owner-fact-group-fixture-two-open-safety
+  - stale-follower-witnesses-migration-backfill-and-release-settlement
+  - stale-read-witness-shared-replica-router-fixture
+  - publish-client-live-wire-detail-forwarding-witness
+  - public-binding-cell-invocation-seam-lab-run
+  - legacy-fallback-closure-check-exit-state
+  - publish-retry-wait-bound-spent-reporting
+  - examples-publish-drivers-run
 authorizes:
   - architecture
   - docs

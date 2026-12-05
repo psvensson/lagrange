@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "stale-read-witness-shared-replica-router-fixture",
+  "epic": "core-architecture-convergence",
+  "statement": "The stale-read witnesses share one SQLite-replicas-behind-a-router fixture, extracted once, and the duplication ratchet does not grow.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/stale-read-witness-shared-replica-router-fixture/evidence/receipt.json",
+      "requiredReceipts": [
+        "one-shared-fixture-extracted",
+        "witnesses-still-red-or-green-as-before",
+        "duplication-ratchet-not-raised",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests only. Owner: the test fixtures of the A4 (artifact) and A5 (reclaim, migration) witnesses; extract into an existing helper rather than a new file, so no new file needs shard classification. Do this when the witnesses land, not before."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a5-stale-p0-witnesses.md section 4 (hygiene, duplication note). Evidence state at registration: MEASURED (two doubles of close purpose exist). The A5 report imported existing fixtures (createMockSystemCache, createCommittedServeEligibilityOwner, seedTableRow, seedPartitionRow, openLedgerGroupSurface, unavailableRetainedRepairPorts) and wrote its own small replica doubles; the services row literal of about 8 lines resembles other tests."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

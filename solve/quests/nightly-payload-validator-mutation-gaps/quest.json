@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "nightly-payload-validator-mutation-gaps",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Each condition of the nightly payload validators (worker payload, protected phase, corpus report shard checks, host validation) is killed by a test that fails when the condition is removed, except those proved equivalent and listed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/nightly-payload-validator-mutation-gaps/evidence/receipt.json",
+      "requiredReceipts": [
+        "survivor-list-reduced-to-listed-equivalents",
+        "table-driven-validity-cases-per-condition",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests only: the nightly validators (scripts/lab/nightly-worker-config.js, scripts/lab/nightly-execution.js and scripts/checks/nightly-physical.js, as extracted by the nightly commissioning candidate). Table-driven cases per condition; no production change. The Z3 mutant (validated-corpus-proof accepted for a staffed phase) is an equivalent survivor and may be listed."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c3-nightly-commissioning-implementation.md coverage finding (item 3); c3-nightly-commissioning-verification-3.md (four surviving mutants); c3-nightly-commissioning-verification-4.md (Z3 equivalent). Evidence state at registration: MEASURED (54 single-condition mutants: 34 survive after two table additions). Verification 3 had four surviving mutants (18 run, 14 killed); verification 4 22 run, 21 killed, Z3 survives and is equivalent. The implementer reported the 34 survivors as a coverage finding about existing code, the list is in the implementation report (c3-nightly-commissioning-implementation.md stage 7 coverage finding 3). Confirmed (round 2): this quest is the record for those 34 named survivors; nothing else covers them."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

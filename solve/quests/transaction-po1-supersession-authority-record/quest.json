@@ -1,0 +1,30 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-po1-supersession-authority-record",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "The owner ruling that authorizes (or reverses) the live PO-1 participant-set write, and the PO-2 and Stage 2b supersessions, is recorded in the owning quest logs as an owner decision, so no live behaviour rests only on an agent supersession.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-po1-supersession-authority-record/evidence/receipt.json",
+      "requiredReceipts": [
+        "owner-ruling-recorded-in-owning-quest-logs",
+        "supersession-chain-listed-per-quest"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Records only, written by the lead on the owner ruling; no source, no proof change. This quest exists because the transaction attribution flagged the gap and did not relitigate it. The same issue applies to the sealed deep-stack constraint preserve-cas-and-prepared-evidence-authority, which still names PREPARED participant rows (b3-transaction-path-design.md section 9 item 1). Sealed quest records are never edited; the record is a new note entry."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-attribution.md finding 12; solve/quests/transaction-redundant-progress-writes/log.ndjson reconciliation entry of 2026-12-01. Evidence state at registration: MEASURED (the record gap); the ruling is not found. The ruling-25 routing correction for E is recorded in scenario-a-row-key-conflict-wait-decision. transaction-redundant-progress-writes carries a 2026-12-01 reconciliation entry about the unrecorded TX1-owner supersession. Needs an owner decision."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

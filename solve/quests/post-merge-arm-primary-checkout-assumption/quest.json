@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "post-merge-arm-primary-checkout-assumption",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The post-merge arm resolves its root from the named commit (a clean checkout of exactly that commit) and refuses when the invoking checkout is not that commit, so it never runs a stale gate wrapper from another branch or writes its record into another line checkout.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/post-merge-arm-primary-checkout-assumption/evidence/receipt.json",
+      "requiredReceipts": [
+        "wrong-branch-primary-red-witness",
+        "arm-uses-clean-checkout-of-named-commit",
+        "record-written-only-for-named-commit",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: scripts/publish-head.js (post-merge arm near L1061-1076). Reuse the existing proof checkout preparation; add no new root option. The corpus record keeps the exact-SHA identity (identityReuse false)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md sixth update (corpus running from a standalone clean clone). Evidence state at registration: DEMONSTRATED (the main corpus needed a standalone clone to avoid it). The workaround: run from a standalone clean clone /mnt/data/peter/projects/.worktrees/accel-main-corpus-20261205 whose state and log are under its .git/lagrange-local-corpus."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

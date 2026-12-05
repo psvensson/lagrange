@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-gcp-r4-diagnostic-record-disposition",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "The Scenario B GCP r4 diagnostic record has a recorded disposition: ingested into the append-only raw store with its harness identity, or retained as evidence with the reason it is not admitted, and the 600 s versus 240 s formation target is stated once.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-gcp-r4-diagnostic-record-disposition/evidence/receipt.json",
+      "requiredReceipts": [
+        "disposition-recorded",
+        "harness-commit-identity-resolved",
+        "formation-target-statement-single-source",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Records and data: the raw store is append-only; harness commit f5a5647a7 is not on main (UNVERIFIED whether it can be). Do not add a record that cannot be admitted. Where the 240 s target lives is an owner question (DEFAULT_READINESS.formationDeadlineMs is the script source)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d-measurements-data-ingest.md finding 9; PROGRESS.md (Scenario B r4). Evidence state at registration: MEASURED (record exists outside the store). Formation ready after 303,659 ms; admission refused. No node logs were retained for B r4 (see scenario-b-formation-evidence-retention)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-registration-overlap-proof",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "The owner has a proof package for starting the registration concurrently with the first BEGIN for volatile-only participants, awaiting it before any durable participant state, the statement answer and freeze, with a crash table and executable witnesses, and the owner decision recorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-registration-overlap-proof/evidence/receipt.json",
+      "requiredReceipts": [
+        "crash-table-recorded",
+        "executable-witnesses",
+        "owner-decision-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Proof package first, no src. The insert-first rule protects two things: no participant holds state for an id that could later fail its primary-key insert; durable participant state (FOR UPDATE reservations) is named by a durable manifest. Crash table: crash before the insert lands (hold sweep), insert lands but BEGIN fails, a collision after BEGIN. Needs P-B argument. Under PO-1 the durable manifest names no participant before freeze: a participant volatile session is released only by the 60 s hold sweep or a leader change (INFERRED)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-path-design.md section 3.4 (proof package P-C) and section 6 item 5; b3-transaction-attribution.md findings 13 (3) and 14. Evidence state at registration: INFERRED (proof package; about 44 ms per transaction). The ranked list (b3 attribution): (3) registration off the statement path about 44 ms; PO-4 about 44 ms alone and about 0 after the overlap."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay"
+  ]
+}

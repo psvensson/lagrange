@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "tier1-safety-spine-restoration",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The daily plan always includes the 26 cheap safety spine tests (safety-spine.json becomes the 26) with spineCount and smokeCount separate in the receipts, and until the foundational corpus covers them the 6 machinery tests run on trigger ranges.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/tier1-safety-spine-restoration/evidence/receipt.json",
+      "requiredReceipts": [
+        "spine-26-always-in-plan-red-witness",
+        "receipt-spine-and-smoke-counts-separate",
+        "machinery-6-on-trigger-ranges-until-p3",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/shards/safety-spine.json and finalizeDailyPlan in scripts/checks/daily-change-selection.js (near L249-288). Cost +22 file-seconds, +5 s local p50, no target change (MEASURED replay, INFERRED model). The obligation: every non-inert integration runs the cross-cutting core contracts (runner, router, pgwire, readiness, Raft log writer, canonical identity). No selection by import closure alone (src has computed dynamic imports the graph cannot see). Each slice corrects its part of the operative text."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c2-successor-focused-plan.md sections 1.1 and 2 slice P1. Evidence state at registration: MEASURED (replay of 60 ranges) plus INFERRED cost model. Nothing may move to nightly (not commissioned). The 6 machinery tests (test/scripts/select-change-tests, selection-golden-corpus, push-gate-change-proof, change-selection-taxonomy, test-subsystem-classification, check-subsystem) fire on 9 of 60 ranges (at most 162 file-seconds)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

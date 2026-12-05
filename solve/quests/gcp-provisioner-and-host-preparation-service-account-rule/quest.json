@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "gcp-provisioner-and-host-preparation-service-account-rule",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Every GCP VM creation path (provision-gcp.sh, the harness GCPProvisioner) refuses creation without a dedicated service account of the accepted shape and carries only the read-only storage scope, by one shared definition, and no path reads an operator access token.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/gcp-provisioner-and-host-preparation-service-account-rule/evidence/receipt.json",
+      "requiredReceipts": [
+        "creation-path-census-recorded",
+        "harness-provisioner-refuses-without-dedicated-service-account",
+        "one-shared-definition-no-second-copy",
+        "census-pattern-covers-both",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "First a census of VM creation paths (git grep; UNVERIFIED whether the two files create VMs). Reuse the one definition introduced by the B6 candidate (the census forbidden pattern gcloud auth print-access-token, the account shape, scopes); add none. Overlaps scenario-ab-live-campaign-spend-custody on GCPProvisioner.provision (the spend custody requirement)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b6-gcp-prep-persist-implementation.md finding 7 (credential stage); b6-verification-1.md. Evidence state at registration: UNVERIFIED (not examined; whether either creates VMs is unknown). Report: not examined or changed; unknown if either creates VMs. The formation-health scheduled workflow failure (GCPProvisioner.provision() requires explicit spendCustody) shows the harness provisioner is a live creation path."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

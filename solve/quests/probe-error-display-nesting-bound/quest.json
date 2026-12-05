@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "probe-error-display-nesting-bound",
+  "class": "fix",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "probeErrorDisplay is bounded in nesting depth by an explicit limit and returns the closed fallback for a deeper input instead of throwing RangeError.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/probe-error-display-nesting-bound/evidence/receipt.json",
+      "requiredReceipts": [
+        "deep-nesting-red-witness",
+        "bounded-depth-closed-fallback",
+        "existing-vocabulary-cases-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: probeErrorDisplay in benchmark-readiness-denial.js. A single explicit depth limit; no new vocabulary, no scrubbing. Fail-closed is already true; this removes a crash, not a leak."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-verification-1.md finding 5. Evidence state at registration: MEASURED (RangeError at depth 10^4). Verifier adversarial run: 29 inputs plus recursion; output always within the closed vocabulary or null; no input text copied; only defect the RangeError."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "adversarial-js-intrinsics"
+  ]
+}

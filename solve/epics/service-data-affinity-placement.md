@@ -40,6 +40,8 @@ quests:
   - service-partition-access-attribution
   - service-read-locality-policy
   - user-partition-remote-executor-outcome-owner-wakeup
+  - live-witness-failure-evidence-retention
+  - hosted-live-witness-seed-event-loop-stall
 authorizes: []
 legacyStatus: sharpening
 doneWhen:

@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-status-read-owner-fact",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A migration status read that concludes MIGRATION_NOT_FOUND, or that decides a stage transition, uses the owner fact of schema_migrations through the existing readOwnerFact; an unavailable or stale owner answer is typed unavailable and never read as not-found.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-status-read-owner-fact/evidence/receipt.json",
+      "requiredReceipts": [
+        "stale-null-status-is-unavailable-not-not-found",
+        "stale-status-never-drives-a-transition",
+        "owner-fact-read-returns-the-current-row",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: getMigrationById and the status reads in src/migration/migration-coordinator.js (lines near 332-339 and 497-548). Mechanism: the existing readOwnerFact via the gateway port, as managed-split-topology-adapter.js already does; no new read option. The conditional (compare-and-set) write of status transitions belongs to the migration admission design in flight; do not duplicate it here."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 10c, section 3 (ii-b), section 7 item 4. Evidence state at registration: MEASURED (read of the traced path). Classification row 10c: stale status leads to a transition, null leads to MIGRATION_NOT_FOUND. A5 corrected the routing of the ADMISSION read (leader-first for system tables, so staleness needs a leader-read failure); the status-read routing of this row was not re-run by A5 (UNVERIFIED). No test reaches the stale interleaving (a4 sibling finding 7)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction"
+  ]
+}

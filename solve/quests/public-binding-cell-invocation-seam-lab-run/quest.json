@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "public-binding-cell-invocation-seam-lab-run",
+  "epic": "core-architecture-convergence",
+  "statement": "The public binding cell invocation seam integration test is run to completion on a lab host against the repaired artifact store, with its result recorded, and its local-wrapper timeout is explained or fixed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/public-binding-cell-invocation-seam-lab-run/evidence/receipt.json",
+      "requiredReceipts": [
+        "lab-run-to-completion-recorded",
+        "local-wrapper-timeout-cause-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Lab run only; no source edit unless the timeout is a test defect. Thermal and lab-lock rules; one host."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-stage2-implementation.md finding 9 and test table. Evidence state at registration: MEASURED (cannot complete under the local wrapper; base also fails by SIGALRM). h5-compiled-public-hono-journey (2 skipped) and public-seam-durability-scenario (28 skipped) skip in the same environment (the report)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

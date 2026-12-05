@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "corpus-proof-worktree-pinned-dataset-preparation",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A fresh corpus proof worktree has the digest-verified pinned MovieLens dataset prepared on every host the corpus places files on, before any test runs, by the proof checkout preparation owner, and a missing dataset is a typed preparation refusal, not a test failure.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/corpus-proof-worktree-pinned-dataset-preparation/evidence/receipt.json",
+      "requiredReceipts": [
+        "fresh-proof-worktree-dataset-red-witness",
+        "digest-verified-dataset-copied-on-preparation",
+        "missing-dataset-typed-refusal",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the proof checkout preparation (scripts/checks/proof-checkout-preparation.js, L45-51 for the existing invocation) used by npm run publish -- --post-merge and the corpus worker. Mechanism: copy the digest-verified u.data (the existing pinned dataset) as the manual workaround did with a post-checkout hook in the corpus clone; no new dataset source, no network fetch in a gate, no test skip. Measuring the dataset gap per host belongs to corpus-placement-dataset-gap-routing."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md seventh update (run 1 stopped); c2-successor-focused-plan.md finding 1 (base qualification gates publications). Evidence state at registration: DEMONSTRATED (two MovieLens tests failed in main corpus run 1; main went green only with a clone-local workaround). The green main corpus of e2fd8f8bf (corpus-full-v1, 2947 files, five machines, 39 minutes, 2026-12-05 09:56Z) needed a clone-local post-checkout hook that copies the digest-verified pinned dataset into proof worktrees: a workaround OUTSIDE the repository. Every corpus arm from a fresh worktree, including the exact-candidate corpus of a foundational publication, still fails the two MovieLens files on the controller without it (INFERRED from the run-1 failure and the workaround; not re-run)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

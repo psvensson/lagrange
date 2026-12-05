@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "static-audit-input-precision",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Each static audit obligation names the narrowest input set that can change its result, and the dependency graph has one producer per run, so a change fires only the audits it can affect, with a witness that no audit is dropped for a change it could fail.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/static-audit-input-precision/evidence/receipt.json",
+      "requiredReceipts": [
+        "audit-input-narrowing-with-no-dropped-protection-witness",
+        "single-dependency-graph-producer",
+        "measured-before-after-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/manifests/proof-obligations.json (staticAudit entries) and run-static-audits.js; the dependency graph producers (generate-global-owner-debt-inventory.js --refresh-import-graph-only and test:deps). Narrowing proof is a risk: each narrowing needs an adversarial case. The C2 report defers it as second order against the 216 s of pre-push whole-tree ratchets."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c1-dev-cycle-baseline.md findings 8 and 13 (item 4); c2-gate-cutover.md static table; c2-successor-focused-plan.md \"Not now\" C11. Evidence state at registration: MEASURED (all 34 obligations list scripts/**; 26 list src/**); the saving INFERRED. 11 of 23 audits also run unconditionally in CI fast-static; complexity and unused-prod overlap CI ratchets."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "reservation-owner-fact-real-raft-visible-and-expiry-arms-witness",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The visible-operation arm (a live operation keeps its reservation) and the expiry arm are both witnessed on a real raft-rs group with a full replica_operations row, in the stale-leader window.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/reservation-owner-fact-real-raft-visible-and-expiry-arms-witness/evidence/receipt.json",
+      "requiredReceipts": [
+        "visible-operation-arm-real-raft-witness",
+        "expiry-arm-real-raft-witness",
+        "stale-leader-window-still-red-without-the-fix",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests and fixtures only, no src. Extend the existing owner-fact group fixture (test/cdc/cdc-owner-fact-group-fixture.js) with a full replica_operations schema; do not duplicate it. The nearest existing test is reservation-reconcile-premature-orphan-release.test.js (real repository, witnessed gateway double)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-implementation.md visible-operation arm and expiry arm notes; a5-stale-p0-witnesses.md section 3. Evidence state at registration: MEASURED (the arms are not exercised on real raft). The A6 implementer states both arms as UNVERIFIED on real raft (INFERRED safe from the shared method)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "recovery-replay"
+  ]
+}

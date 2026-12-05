@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "e2e-reach-rule-decision",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The owner has decided whether the live E2E may be skipped for diffs that cannot reach the product, by what reach rule, with the decision recorded in the owning quest and the rule witnessed by an adversarial fixture set if accepted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/e2e-reach-rule-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "reach-rule-options-and-measured-skips-assembled",
+        "owner-decision-recorded",
+        "rule-and-fixture-set-registered-if-accepted"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest: the largest remaining saving (24 of 60 skips times E2E time) and a narrowing of proof. Do not implement before the owner decides. If accepted, a separate implementation quest follows with its own witnesses."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c2-successor-focused-plan.md \"Not now\" row C6 + D5; c1-dev-cycle-baseline.md finding 3. Evidence state at registration: MEASURED (24 of 60 ranges would skip; E2E 166-292 s hosted). The time goes to product formation settle (readiness poll 79-160 s) and pgwire/call binding (65-101 s); the DDL retry is not the cost (load step 9.7-14.3 s)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "publication-contract-scanner-ipv6-and-address-forms",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "The publication contract test detects public IPv6 addresses and the odd IPv4 forms in committed generated files, with unit cases per form, without a false positive on the 40 pages and 6 JSON files of the current publication.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/publication-contract-scanner-ipv6-and-address-forms/evidence/receipt.json",
+      "requiredReceipts": [
+        "ipv6-and-odd-ipv4-forms-red-cases",
+        "zero-false-positives-on-current-files",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the publication contract test and its pure function publicIpv4In (test/distributed/harness area, see the d2 candidate). Detector only: it does not close any writer. The report notes ranges conservatively flagged (100.64/10, 198.18/15, multicast, 240/4) are an existing choice."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-verification-2.md condition c and the IPv4 form table. Evidence state at registration: MEASURED (the verifier lists the forms missed). Own scanner of the verifier over 40 pages and 6 JSON: 0 public IPv4, 0 IPv6."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "adversarial-js-intrinsics"
+  ]
+}

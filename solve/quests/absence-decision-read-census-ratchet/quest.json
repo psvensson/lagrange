@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "absence-decision-read-census-ratchet",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Every follower-capable read construction in the named decision modules is either classified in a committed list as an OBSERVATION with a one-line contract reason or counted against a one-way baseline that can only fall, so the next absence-dependent consumer on a follower-capable read fails a checker.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/absence-decision-read-census-ratchet/evidence/receipt.json",
+      "requiredReceipts": [
+        "census-counts-all-follower-capable-read-tokens",
+        "committed-observation-classification-list",
+        "one-way-baseline",
+        "checker-fails-on-new-unclassified-site",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: scripts/checks/leader-required-read-census-ratchet.js (the existing census owner; token pattern at line 36). Widen it to preferLeader/PREFER_LEADER, OWNER_LOCAL_* and OWNER_RPC_PREFERRED* modes, leader mode PREFERRED/ANY, and executeQuery/executeInternal/executeOnPartition system-table reads outside readOwnerFact, in src/migration, src/query/distributed, src/service, src/runtime/call-cell-*, src/control-plane/owners, src/rebalancer and src/bootstrap/shared/*-setup.js. Do not add a new read API, force leader reads on observations or wrap readOwnerFact; do not remove the preferLeader fall-through (it would fail the call hot path, a4 section 5). The baseline is one-way: it may only fall."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md sections 5 and 7 item 5. Evidence state at registration: MEASURED (the gap); the extension is PROPOSED. MEASURED: S0 scoped to leader-REQUIRED reads (c3fb8cc2b, 075a413d8, 807652bae, 1046cba20); preferLeader added 2026-12-01 (4f66facb0) as a read-after-write fix and taken to be sufficient. Land with or soon after the first consumer repairs so the classification list can start from the consumers they fix."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

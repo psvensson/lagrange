@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "setup-failure-display-run-id-token-and-mutant-kills",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "runId and the numeric readiness denial fields are accepted only in their constructed forms (campaign-run id pattern; finite numbers), and test cases kill the four surviving mutants.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/setup-failure-display-run-id-token-and-mutant-kills/evidence/receipt.json",
+      "requiredReceipts": [
+        "run-id-token-rule-red-witness",
+        "four-surviving-mutants-killed",
+        "denial-numbers-finite-only",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: benchmark-readiness-denial.js (setupFailureDisplayOf, readinessDenialOf) and benchmark-setup-failure-display.test.js. The corrective stage 4 of the d2 candidate (role-only component, closed completedStages summary) may already take the numeric fields (condition d): check the candidate before sealing and seal only what remains. All 53 stored run ids match <campaign>-rNNN; CAMPAIGN_ID_PATTERN allows dots, so an operator could name a campaign like an address (negligible)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-verification-2.md finding 1 residuals, finding 6 and conditions a and d. Evidence state at registration: MEASURED (4 surviving mutants; runId copied raw). Mutant inputs named by the verifier: attempts as text with a suffix, deadlineMs as text, a code with a user-like form and one with a slash and no dots."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "adversarial-js-intrinsics"
+  ]
+}

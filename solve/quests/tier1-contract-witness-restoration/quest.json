@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "tier1-contract-witness-restoration",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A change to a declared contract owner runs the contract declared witnesses and each coupled pair witnessTests, through the existing contractWitnesses and expandWitness functions, in the daily plan.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/tier1-contract-witness-restoration/evidence/receipt.json",
+      "requiredReceipts": [
+        "contract-owner-change-runs-declared-witnesses-red-witness",
+        "pair-witness-tests-expanded",
+        "golden-corpus-case-for-5dc988f2f",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: daily-change-selection.js calling the existing change-selection.js contractWitnesses (near L174) and expandWitness (near L216) and the pair witnessTests; no new matcher. Directory-valued witnesses (11 entries across 9 contracts) become explicit lists in the observer slice, not here. Cost +90 file-seconds p50 on 26 of 60 ranges (MEASURED replay)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c2-successor-focused-plan.md sections 1.2 and slice P2. Evidence state at registration: MEASURED (replay) plus INFERRED cost. Witnesses test/node/replica-lifecycle-durable-generation.test.js and test/partition/partition-service-cleanup-token-schema.test.js were absent from the Tier 1 plan for 5dc988f2f."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

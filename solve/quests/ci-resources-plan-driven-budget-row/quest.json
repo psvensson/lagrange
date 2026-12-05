@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "ci-resources-plan-driven-budget-row",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The consolidation budget row \"ci resources not plan driven\" reads 0 (or its recorded target) because every CI job and runner resource is driven by test/manifests/ci-resource-plan.json, and the baseline only falls.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/ci-resources-plan-driven-budget-row/evidence/receipt.json",
+      "requiredReceipts": [
+        "row-value-and-cause-census",
+        "rows-driven-by-plan-or-justified",
+        "baseline-not-raised",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: scripts/checks/apparatus-release-consolidation-budget.js (the row) and test/manifests/ci-resource-plan.json. First establish what the 36 are (the report gives only the value); one-way ratchet. The analysis job added ci.yml/analysis to the plan."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c-analysis-job-split-corrective.md finding 6. Evidence state at registration: MEASURED (reads 36 on the candidate tree and on the clean reference checkout). Same value on this tree and on the clean reference checkout; workflows without concurrency 0 and repository health not coalesced 0."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -25,6 +25,14 @@ quests:
   - scenario-b-primary-profile-realization
   - scenario-b-call-path-cost-attribution
   - scenario-ab-live-campaign-spend-custody
+  - scenario-b-formation-evidence-retention
+  - scenario-b-registry-stale-labels-dead-data
+  - scenario-b-gcp-r4-diagnostic-record-disposition
+  - gcp-scripts-first-live-execution-proof
+  - gcp-provisioner-and-host-preparation-service-account-rule
+  - gcp-vm-image-and-startup-package-pinning
+  - gcp-ssh-ingress-restriction-enforcement
+  - gcp-script-static-lint
 authorizes:
   - architecture
   - wit

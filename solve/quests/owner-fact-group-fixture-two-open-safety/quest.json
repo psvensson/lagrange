@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "owner-fact-group-fixture-two-open-safety",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The owner-fact group fixture supports two groups in one test with an executed witness that opening the second group leaves the first group serving and its configuration and logging singletons intact, or it refuses a second open with a typed error.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/owner-fact-group-fixture-two-open-safety/evidence/receipt.json",
+      "requiredReceipts": [
+        "two-open-witness-green-or-typed-refusal",
+        "first-group-keeps-serving-after-second-open",
+        "existing-callers-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: test/cdc/cdc-owner-fact-group-fixture.js (lines near 141-144 resetInstance calls; port allocator filePortOffsets). The tier-B artifact witnesses need two groups (artifact_payloads-p1 and artifact_payload_chunks-p1). Do not change production singletons for a test need."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-stage1-implementation.md section 4 (two opens in one test). Evidence state at registration: UNVERIFIED (INFERRED safe from source). Report: node and replica ids are per group; the port allocator is process-global per file so no collision is expected (INFERRED). The report names an alternative (tier B on the extracted readStoreRows over the chunks group only)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

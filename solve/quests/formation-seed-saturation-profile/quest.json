@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "formation-seed-saturation-profile",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The share of the seed main-thread time during a formation walk is attributed by frame to placement passes, operation workflow dispatch and admission, Raft persist and send, and logging, from a profiled one-host formation, and the two unaccounted ledger entries per ADD are named.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/formation-seed-saturation-profile/evidence/receipt.json",
+      "requiredReceipts": [
+        "profiled-one-host-formation-recorded",
+        "frame-share-attribution-table",
+        "unaccounted-ledger-entries-named",
+        "falsification-or-confirmation-of-redundant-pass-claim",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation, lab host only (never the workstation), under the lab lock, speed-test substrate ladder step 1. Use LAGRANGE_FORMATION_ATTRIBUTION=1 through the MovieLens demo path (flags for 3 nodes in local or docker mode are UNVERIFIED: read the demo flag parsing first) or, after bench-deployer-forward-formation-attribution, the bench path. Falsifies the redundant-pass claim if ReplicaPlacementOwner.runPass inclusive is below about 10% of walk samples. Use frame shares, not times (the profiler inflates load). Confirm that the seed still sits at window 1."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md findings 5, 7, 10 and E1; b2-per-operation-anatomy.md findings 2, 3, 4, 12 and R7. Evidence state at registration: MEASURED (the saturation); cause UNATTRIBUTED (about 80% of busy time untagged). First look: the pin at window 1 is MEASURED on one host (32 of 32 DECIDED samples), the seed leads all 46 groups. Working conclusion of the report (INFERRED): removing repeat-only passes (19%) frees 4.0 x c_p ms/s; pass removal alone very probably leaves the seed saturated. The per-ADD anatomy: 0.93 s of CREATE admission round trips and 0.86 s participant release per ADD (MEASURED), seed leads about 16 Raft commits per ADD (INFERRED)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

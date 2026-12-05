@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "gateway-doubles-without-read-witness-census",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Every test that builds a real coordinator or repository over a gateway double for replica_operations reads is censused, and each double answers like the real gateway (witnessed, complete) through the one shared helper withAuthoritativeReadDefaults, so a later owner-fact migration cannot silently change what a test asserts.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/gateway-doubles-without-read-witness-census/evidence/receipt.json",
+      "requiredReceipts": [
+        "census-of-unwitnessed-doubles-recorded",
+        "doubles-use-the-shared-helper",
+        "tests-unchanged-in-assertions",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Tests only. Use the existing helper; add no second double. The A6 implementer found only coordinator-reservation-lifecycle.test.js asserts reservation counts of recovery (rg for reservationsExpired and reservationsOrphansReleased), so a test that seeds reservations and does not assert on them cannot change meaning (INFERRED); the census confirms or refutes that."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a6-reservation-owner-fact-implementation.md finding 5 and \"Not run, and why\". Evidence state at registration: MEASURED (the repair broke 4 assertions in 2 files through doubles; the rest not run). A6 report section 4: the change broke 4 assertions through 2 doubles; with base src both files passed 6/6 and 243/243."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ]
+}

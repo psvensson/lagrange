@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "raw-store-published-public-fields-history-decision",
+  "epic": "developer-journey-and-measured-comparisons",
+  "statement": "The owner has decided, and the decision is recorded, whether the history of the published append-only raw store may be rewritten to remove those fields or whether they are accepted as published history, with the audit rule for the append-only store stated to match.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/raw-store-published-public-fields-history-decision/evidence/receipt.json",
+      "requiredReceipts": [
+        "options-and-audit-consequences-assembled",
+        "owner-decision-recorded",
+        "audit-rule-and-follow-up-quests-aligned-with-decision"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest. Do not copy any address, user name or key name into this record: describe by field and store line only. Options: rewrite the history of a published append-only store (the append-only audit and every sha256 of the store in derived files must be re-derived), or accept and close the writers so no future record carries them (raw-store-writers-omit-command-lines-and-public-host-fields). No rewrite without the owner decision."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): d2-verification-2.md table rows C3 and C4; d2-verification-1.md. Evidence state at registration: MEASURED (two fields in the committed store, by line). The d2 verification traced the readers: neither field is read by admission or any page writer (benchmark-claim-admission.js near L680-740; git grep sshHost has 0 code hits). Lines refer to the store at e2fd8f8bf and may move as records are appended."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

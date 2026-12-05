@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "precommit-metadata-scratch-clone-cost",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The pre-commit metadata cost is attributed per stage and the avoidable part (cold scratch materialization and repeated cruise) is removed so that a code or test commit costs a stated bound, or the measurement shows nothing avoidable.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/precommit-metadata-scratch-clone-cost/evidence/receipt.json",
+      "requiredReceipts": [
+        "per-stage-timing-of-precommit-metadata-recorded",
+        "avoidable-stage-removed-or-no-defect-recorded",
+        "refusal-behaviour-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: .githooks/pre-commit and scripts/generate-integration-metadata.js (scratch clone near L69-100). Measure first (the stage split is not measured: the report names the command). Preserve fail-closed refusals of stale metadata. Note: the 5 main commits that still carry inventory.json came from a stale worktree hook (INFERRED), not a regression."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c1-dev-cycle-baseline.md findings 4-6 and ranked cost 6. Evidence state at registration: MEASURED (386-392 s per code/test commit at a 40% quota); the stage split unmeasured. Predecessor hook: at least 3,018 s at 40% CPU with 1.61 GB and 1.69 GB resident (MEASURED). The current hook arrived via 636435811. Hosted refresh 18-29 s of which the cruise is 13.7 s."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "hosted-live-witness-seed-event-loop-stall",
+  "epic": "service-data-affinity-placement",
+  "statement": "The cause of the roughly 30 s seed event-loop stall in the hosted live three-node witness is identified from retained evidence of a repeated run (what work occupied the seed loop), and a follow-up repair quest or a no-defect disposition is recorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/hosted-live-witness-seed-event-loop-stall/evidence/receipt.json",
+      "requiredReceipts": [
+        "stall-reproduced-or-bounded-by-retained-evidence",
+        "loop-occupant-attributed",
+        "repair-quest-or-disposition-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation. Depends on live-witness-failure-evidence-retention for its evidence; use the existing LAGRANGE_LOOP_GAP_PROFILE and formation attribution switches before adding any instrumentation. This quest does not claim the CHUNK_MISSING read repair (artifact quest) and may not weaken the witness."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-artifact-chunk-row-missing.md findings 5 and section 2; PROGRESS.md update fourth and seventh. Evidence state at registration: OBSERVED once (hosted run 47496742058); cause INFERRED. Hosted ci run 47496742058 on 6b3677284 failed once and passed on attempt 2 (PROGRESS.md seventh update): intermittent. The log tails are warn-level and cover 08:08:06-08:09:39 only; leadership lines may be below warn (UNVERIFIED)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

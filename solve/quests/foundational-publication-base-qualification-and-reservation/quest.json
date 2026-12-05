@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "foundational-publication-base-qualification-and-reservation",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A foundational push is refused in seconds when its merge-base has no corpus-full-v1 and is known red (naming the failing files) unless it is itself the repair, is refused as unproven with the post-merge instruction otherwise, and holds a bounded main reservation (60 minutes) that orders pushes and admits nothing.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/foundational-publication-base-qualification-and-reservation/evidence/receipt.json",
+      "requiredReceipts": [
+        "base-proven-green-admits-corpus",
+        "base-known-red-refused-with-named-files",
+        "base-unproven-refused-with-post-merge-instruction",
+        "reservation-holder-record-bounded-and-fresh-check",
+        "fixes-red-repair-admitted",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: decidePushProof in scripts/checks/push-gate-change-proof.js (calls fullCorpusTriggers; base check via the existing proof-authority.js check --json as at publish-head.js near L1061-1076; refusal in --explain, seconds), the publisher reservation (publish-head.js; flock -n on lagrange-sessions/main-reservation.lock in the git common dir; holder record shape of the lab-lock convention; 60 minute bound; red-main-exemption.js registry), solver-quests.md near L214-219 and RELEASE.md L19 (the operative prose contradicts the code). Admitting fails only where the base fails would be new proof authority and is NOT proposed. Existing mechanisms only; no scheduler, daemon or workflow. Foundational publication: each slice publishes alone with its own exact corpus."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c2-successor-focused-plan.md section 3 (base qualification and reservation) and slice P3; c1-dev-cycle-baseline.md finding 7. Evidence state at registration: MEASURED (every foundational push is gated); main now holds corpus-full-v1 at e2fd8f8bf (09:56Z), so the base is green today and the mechanism is a process quest. fullCorpusTriggers is called only by checkHostedQualification and no workflow invokes it; main held no corpus-full-v1 from f41b17189 until e2fd8f8bf recorded one on 2026-12-05 09:56Z (2947 files, five machines, 39 minutes, receipt on origin); the owner has already ruled exact green base qualification with a bounded reservation (decision set 1 item 3; set 2 item 1), so this quest is the mechanism, not a decision. GitHub merges bypass the reservation (residual, see github-merge-corpus-and-hook-bypass-closure)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

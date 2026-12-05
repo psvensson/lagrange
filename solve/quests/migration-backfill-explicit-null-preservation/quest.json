@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-backfill-explicit-null-preservation",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A migration backfill never changes a value that a user wrote after the ALTER, including an explicit NULL, so the final column contents no longer depend on which replica answered the backfill scan.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-backfill-explicit-null-preservation/evidence/receipt.json",
+      "requiredReceipts": [
+        "explicit-null-written-after-alter-survives-backfill",
+        "pre-alter-rows-still-read-the-default",
+        "stale-scan-and-full-scan-give-identical-contents",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the backfill stage in src/migration/migration-coordinator-stage-methods.js (the ADD_COLUMN backfill UPDATE built near lines 602-630). The report shows SQLite already returns the ADD COLUMN default for every row that existed before the ALTER, so the backfill write may be deletable; the design must prove or refute that it is load-bearing for any column kind before choosing between deleting the write and making it conditional. Add no new migration stage or flag."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-sibling-consequence-check.md section 1.3, 1.4 and finding 4. Evidence state at registration: MEASURED (in-memory SQLite check, a4 sibling report). MEASURED by a sub-second node:sqlite check (x:5, y:5, z:5, n:null before the UPDATE; the UPDATE reported changes 4 and rewrote n to 5). Severity wrong-but-benign (no data loss). The same report finds no test with a stale, follower or lagging case in test/migration or the seed-migration-cutover integration test. The migration admission and cutover repair is a separate design in flight (a7-migration-admission-design); this quest touches the same module and must start after it."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay"
+  ]
+}

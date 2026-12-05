@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "github-merge-corpus-and-hook-bypass-closure",
+  "epic": "apparatus-release-consolidation",
+  "statement": "A foundational change cannot reach main without the exact-candidate corpus receipt: either main branch protection requires the receipt (or the publisher route), or the gap is recorded as an accepted residual with the owner decision.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/github-merge-corpus-and-hook-bypass-closure/evidence/receipt.json",
+      "requiredReceipts": [
+        "bypass-path-census",
+        "owner-decision-recorded",
+        "enforcement-or-accepted-residual-recorded"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Decision quest. Options: GitHub branch protection requiring the gate and the corpus receipt status; a required status written by the publisher; accept the residual. Reuse existing authority (proof-authority); add no new proof id or workflow. Needs the owner decision on main branch protection."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c2-successor-focused-plan.md section 3 residual 5; c1-dev-cycle-baseline.md finding 10; owner memory github-merges-bypass-corpus-proof-chain. Evidence state at registration: DEMONSTRATED (PRs #255, #256, #257 etc. merged outside the publisher). The residual is stated by C2: GitHub merges bypass the publisher (and so the reservation), as they already bypass the corpus chain. Hosted ci gate failed on PR #257 with: Foundational changes must qualify and publish the reviewed main candidate through npm run publish."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "transaction-rollback-freeze-and-decide-once",
+  "epic": "scenario-a-sustained-throughput-and-latency",
+  "statement": "A ROLLBACK of a transaction whose participant set is still OPEN freezes the set and records the bound ROLLBACK decision in one guarded write, for the client, timeout and recovery triggers alike, and its settlement follows the commit-answer continuation.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/transaction-rollback-freeze-and-decide-once/evidence/receipt.json",
+      "requiredReceipts": [
+        "single-guarded-write-for-open-rollback-witness",
+        "racing-recovery-freeze-follows-recorded-state",
+        "lost-answer-resolved-by-exact-readback",
+        "pinned-purpose-counts-superseded-explicitly",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: a new freeze-and-decide-rollback step in src/query/distributed/distributed-transaction-decision.js persisted with the OPEN-guard variant; consumers: participants (the binding), redriveAuthoritativeRecovery, the release census. Pinned purpose counts drop one MANIFEST_FREEZE per rollback and need an explicit supersession (test/query/tx-metadata-pgwire-and-result-representation.test.js sections 1 and 2). The report finds no sealed requirement reversed (INFERRED). After the commit-answer quest."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b3-transaction-path-design.md section 2.4 and section 6 Q3; b3-transaction-attribution.md finding 8. Evidence state at registration: INFERRED (about 15-18 ms per committed transaction). Saving about 38-46 ms per rolled-back attempt, about 15-18 ms per committed transaction and 38 fewer node-2 submissions (-5.9%) (INFERRED)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "owner-interaction"
+  ]
+}

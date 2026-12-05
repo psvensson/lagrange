@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "call-cell-reduce-owner-fact-read",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The call-cell reduce coordinator decides slot completeness and partial freshness only on the owner fact; an unavailable answer is typed retryable, and a lagging replica showing an earlier partial of a renewed slot can never pass the gate or publish a snapshot.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/call-cell-reduce-owner-fact-read/evidence/receipt.json",
+      "requiredReceipts": [
+        "stale-partial-gate-witness-measured",
+        "false-reduce-incomplete-red-witness",
+        "owner-fact-slot-reads",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/runtime/call-cell-reduce-coordinator.js (lines near 396-399, 694-745, gate 701-708, unconditional publish 762-771) with its seam in src/bootstrap/shared/call-cell-invocation-setup.js (180-188). Mechanism: existing readOwnerFact. FIRST deliverable is an executed witness of the stale-present case (a lagging replica showing a renewed slot earlier partial within leaseMs): if it measures red the quest is P0 and the repair must also make the publish write conditional; if it measures green the finding is recorded and only the false-refusal repair remains."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md row 7. Evidence state at registration: MEASURED false refusal; stale-partial gate UNVERIFIED (possible P0). The report marks the stale-present consequence UNVERIFIED and does not trace the publish. Reclaim deletes there are already conditional at apply (lines near 536-546). Seed INSERT has a primary key."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "recovery-replay"
+  ]
+}

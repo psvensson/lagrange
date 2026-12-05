@@ -1,0 +1,31 @@
+{
+  "schema": "solve-quest/2",
+  "id": "ci-duplicate-push-and-pull-request-runs",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The hosted gate does not run twice for one exact SHA (push and pull request) unless a stated reason requires it, and duplicated smoke and contract files are counted in the committed census with the duplicates removed or justified.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/ci-duplicate-push-and-pull-request-runs/evidence/receipt.json",
+      "requiredReceipts": [
+        "same-sha-duplicate-run-census",
+        "duplicate-removed-or-justified",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: .github/workflows/ci.yml triggers and the smoke and contract lists. Must not weaken hosted independent integration (the hosted gate stays independent of local evidence). Measure first."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c1-dev-cycle-baseline.md ranked avoidable cost items 8 and 10 (duplicate smoke and contract files). Evidence state at registration: MEASURED as a ranked cost (item 8); the saving UNVERIFIED. C1 ranked avoidable cost 8 (PR and push runs of the same SHA) and 10 (duplicate smoke and contract files). Not measured in detail in the report."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

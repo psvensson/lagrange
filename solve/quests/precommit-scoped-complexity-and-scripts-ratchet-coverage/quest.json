@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "precommit-scoped-complexity-and-scripts-ratchet-coverage",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The whole-tree complexity ratchet analyses scripts/ as the pre-commit scoped check does, so a function over 12 in scripts cannot enter main unseen, and the hook and the ratchet agree on one definition of the scope.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/precommit-scoped-complexity-and-scripts-ratchet-coverage/evidence/receipt.json",
+      "requiredReceipts": [
+        "scripts-function-over-12-red-witness-in-ratchet",
+        "hook-and-ratchet-share-one-scope-definition",
+        "baseline-not-raised",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: scripts/check-complexity.js and its sealed report test-output/analysis/complexity-src-test.json, the hook .githooks/pre-commit (scoped check near L171-176, report-only in the c1 table). The ratchet baseline is one-way: it must not be raised; existing violations in scripts are repaired by behaviour-preserving extraction or recorded as a bounded debt that the checker tightens. The hosted gate and the lab owner of static audits are affected; measure the added cost."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md sixth update (nightly commit refused by the hook scoped complexity check); c1-dev-cycle-baseline.md finding 13 item 9 (inherited red main 8.9 h, entry through 636435811). Evidence state at registration: DEMONSTRATED (the nightly commit was refused for 7 pre-existing functions in 4 scripts files). 7 pre-existing functions over 12 in 4 staged scripts files refused the nightly commit (PROGRESS). The red main of 8.9 h entered through a complexity ratchet (636435811)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema": "solve-quest/2",
+  "id": "topology-guard-deposed-leader-fixture-leader-wait-flake",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The topology guard inventory authority fixture waits for the services-p1 leader change by a bound derived from the host speed (or by an event), so the deposed-leader test does not fail in setup on a slower host, and a genuine failure to elect still fails.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/topology-guard-deposed-leader-fixture-leader-wait-flake/evidence/receipt.json",
+      "requiredReceipts": [
+        "slow-host-setup-failure-reproduced-by-injected-delay",
+        "fixture-wait-not-a-fixed-short-bound",
+        "genuine-no-leader-still-fails",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the fixture topology-guard-inventory-authority-fixture.js (the wait near the cited line). Use the existing wait helpers and the project bounded-wait convention (a named bound with a recorded reason); add no sleep and no retry of the whole test. Cause is INFERRED (one observation); first confirm by reproducing with an injected election delay, not by raising a number."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): PROGRESS.md ninth update (main corpus observations). Evidence state at registration: OBSERVED once (carinas-windows; passed on retry). One failure in the main corpus on carinas-windows, passed on retry (corpus receipt passed-qualified, one file passed on retry)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "retry-loops"
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "solve-quest/2",
+  "id": "formation-window-pin-repeatability-and-network-rung",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The pin of the seed source window is measured on a repeated one-host run and on a three-host run with the window sampler on, and the lab-versus-one-host per-ADD time is recorded.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/formation-window-pin-repeatability-and-network-rung/evidence/receipt.json",
+      "requiredReceipts": [
+        "one-host-repeat-pin-at-least-90-percent",
+        "three-host-run-window-samples-recorded",
+        "per-add-comparison-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Investigation using the unchanged bench path and the in-flight window sampler. Never GCP. The three-host rung must respect the household-bandwidth rule (maximum two lab hosts at once unless the lead reconciles) and thermal discipline. Odd node counts only."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): b2-window-first-look-analysis.md E2, E4 and Reconciliation. Evidence state at registration: OBSERVED once (n=1 on one host). E2 checks n=1 repeatability (at least 90% of samples at limit 1; 169 s total, 109 s cluster stage). E4: the 4 December lab qualification at 5dc988f2f formed in 197.9 s with no window data and no node logs."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

@@ -15,6 +15,21 @@ quests:
   - comparative-benchmark-evidence-repair
   - transaction-path-telemetry-export
   - comparative-benchmark-reader-first-publication
+  - service-lifecycle-cli-sql-client-failure-text
+  - scenario-a-latency-report-queue-versus-service-time
+  - research-session-reduction-ceiling-and-55p03-count
+  - comparison-progress-summary-local-path-removal
+  - published-data-files-local-identity-sweep
+  - setup-failure-product-text-closed-vocabulary
+  - probe-error-display-nesting-bound
+  - advertised-release-label-equals-package-version-test
+  - raw-store-published-public-fields-history-decision
+  - raw-store-writers-omit-command-lines-and-public-host-fields
+  - publication-contract-scanner-ipv6-and-address-forms
+  - benchmark-hosts-public-address-refusal
+  - setup-failure-display-run-id-token-and-mutant-kills
+  - for-update-diagnostic-dry-run-wiring-witness
+  - for-update-diagnostic-55p03-value-witness
 authorizes:
   - Dockerfile
   - README.md

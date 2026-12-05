@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "owner-fact-read-result-byte-budget",
+  "epic": "core-architecture-convergence",
+  "statement": "An owner-fact read whose answer could exceed the transport message limit is either bounded by an explicit result byte budget with typed refusal or consumed in bounded ranges, with the limit stated in the owner-fact contract and one witness at the limit.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/owner-fact-read-result-byte-budget/evidence/receipt.json",
+      "requiredReceipts": [
+        "oversize-answer-witness",
+        "byte-budget-or-range-contract",
+        "contract-text-states-the-limit",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: the owner-fact read contract (src/control-plane/control-plane-owner-fact-read*.js) and its first oversize consumer, the artifact payload chunk read. The in-flight artifact quest forbids changing readOwnerFact for that consumer, so this quest owns any change to it. Decide by measurement first: UNVERIFIED that a real 256-chunk answer fails; measure the actual transport ceiling before designing."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-absence-read-repair-design.md finding 12; a4-absence-read-stage1-implementation.md finding 4; a4-stale-absence-consumer-classification.md section 6 gap (b). Evidence state at registration: UNVERIFIED (computed from sizes, not run). Reports state the single-SELECT size on both today path and the owner-fact path; no run was made."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "transport-delivery"
+  ]
+}

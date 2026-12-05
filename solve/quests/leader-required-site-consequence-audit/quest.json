@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "leader-required-site-consequence-audit",
+  "epic": "core-architecture-convergence",
+  "statement": "The consequence of the fresh-leader gap is traced for every one of the 36 leader-REQUIRED sites and for the operation-supersede path, each classified by worst durable outcome, and every site that can reach a wrong durable effect has its own repair quest or an executed witness showing it cannot.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/leader-required-site-consequence-audit/evidence/receipt.json",
+      "requiredReceipts": [
+        "all-leader-required-sites-enumerated",
+        "per-site-consequence-classification",
+        "fresh-leader-witness-for-each-destructive-site",
+        "follow-up-quests-recorded",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Read-only investigation first, using the existing test/cdc/cdc-owner-fact-group-fixture.js freshLeaderBehindCommit for any executed witness. Sites named by the report: operation-workflow-placement-learner-retirement.js 67-69, replica-cleanup-tombstone-owner.js 237-264 and 477-479, group-retirement-evidence.js 342-344, priority-recovery-superseded-target.js. No source edit in this quest."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a4-stale-absence-consumer-classification.md section 4 (destructive lifecycle decisions) and Not audited list. Evidence state at registration: UNAUDITED. Report: placed in the 36-site ratchet class (the fresh-leader gap, tracked), consequences UNVERIFIED. The reservation orphan release (demonstrated) is already its own in-flight quest (reservation-orphan-release-owner-fact-read) and is excluded."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

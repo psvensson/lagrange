@@ -1,0 +1,33 @@
+{
+  "schema": "solve-quest/2",
+  "id": "placement-owner-constants-comment-and-dead-list-correction",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The placement owner constants comment states that the provisioning owner adopts ALREADY_FOUNDED ids only when the refusal names the asking intent, that an unadoptable ALREADY_FOUNDED is a retryable deferral naming the live operation ids, and that SYSTEM_PARTITION_SEED_FOUNDED stays permanent by partition kind; and the definite-answer list holds no entry that no consumer reads.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/placement-owner-constants-comment-and-dead-list-correction/evidence/receipt.json",
+      "requiredReceipts": [
+        "comment-text-corrected",
+        "no-consumer-census-recorded-for-definite-answer-codes",
+        "list-entry-removed-or-consumer-named",
+        "independent-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: src/rebalancer/replica-placement-owner-constants.js only. Comment and dead list entry; no behaviour change. The report names this as outside the sealed scope of the split repair and says to correct it in the next change that owns the file. Confirm by git grep that no consumer reads ALREADY_FOUNDED from PLACEMENT_DEFINITE_ANSWER_CODES before deleting."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a1-repair-corrective-stage3-design.md Needs a decision items 1 and 2. Evidence state at registration: MEASURED (the report quotes the stale text). The report records both items: the comment is stale; no src consumer of the list classifies job or workflow errors (git grep MEASURED by the report)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ]
+}

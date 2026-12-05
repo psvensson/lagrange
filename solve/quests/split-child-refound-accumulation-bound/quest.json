@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "split-child-refound-accumulation-bound",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "The accumulation of re-found founder generations by a split child whose founders keep failing after admission is bounded by one named owner, and exhaustion is a typed terminal or operator-visible outcome instead of an unbounded sequence of FAILED generations.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/split-child-refound-accumulation-bound/evidence/receipt.json",
+      "requiredReceipts": [
+        "accumulation-reproduced-by-witness",
+        "bound-owner-and-value-decided",
+        "exhaustion-outcome-typed-and-visible",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Design first: the report names the unbounded paths (the split/merge backoff in managed-split-workflow-provisioning-methods.js has a capped delay and no attempt cap; the schema job scheduleRetry in schema-provisioning-job-owner.js has none; ACTIVE ADD rows are not incomplete, so the reaper never reads them: replica-operation-step-policy.js). Any new cap is a new retry budget and needs an explicit owner decision and a transition record; add none without it. Do not weaken the existing deferral for a live foreign generation. Overlaps the generation-retirement quest on the unservable ACTIVE case."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a1-repair-corrective-stage3-design.md C6 (remaining service blocker); a1-repair-verification-2.md section 3 row \"Re-found that fails after admission\". Evidence state at registration: INFERRED (cited code and W8; not run). The C6 text is INFERRED from the cited code and W8 (GENESIS_REFUSED_GROUP_EXISTS) and was written for the A1 Quest log as an unclaimed remaining service blocker. A1 verification 2 marks the same row as service blocker, not that quest claim, and UNVERIFIED beyond the component level (no cluster run)."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "retry-loops",
+    "admission-gating"
+  ]
+}

@@ -1,0 +1,34 @@
+{
+  "schema": "solve-quest/2",
+  "id": "nightly-installer-pin-durability-and-credential-relaxation",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The nightly installer pin is reachable from main after the merge (fetch of the pinned commit is verified from a clean clone), and a fleet with no guests needs no fabricated formation-identity credential or guest-known_hosts.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/nightly-installer-pin-durability-and-credential-relaxation/evidence/receipt.json",
+      "requiredReceipts": [
+        "pin-fetchable-from-main-after-merge-witness",
+        "no-guest-fleet-needs-no-fabricated-credential-witness",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: docs/development/nightly-controller-install.md and scripts/lab/install-nightly-controller.sh (present in the nightly commissioning candidate, not on main; near L409, L136, the seal list). Relaxing a credential check is a security-relevant narrowing: keep the pinned guest SSH identity for fleets with guests; needs an independent review of the control. Cheapest next relaxation per the implementer."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): c3-nightly-status.md finding 10; c3-nightly-commissioning-implementation.md burdens list item 1. Evidence state at registration: INFERRED (pin lives on a PR branch); credential burdens MEASURED. Burden list item 1: formation-identity credential plus guest-known_hosts (installer near L409, L136, seal list). Pin check: git diff 4fbcbc967 HEAD touches only the guide pin line and the quest log."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating"
+  ]
+}

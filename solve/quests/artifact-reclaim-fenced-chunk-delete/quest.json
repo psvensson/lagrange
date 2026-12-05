@@ -1,0 +1,39 @@
+{
+  "schema": "solve-quest/2",
+  "id": "artifact-reclaim-fenced-chunk-delete",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A RECLAIM of an artifact payload deletes chunk rows only on the owner fact of that payload being RECLAIMING, never removes the chunks of a payload that was re-published and sealed, deletes nothing and reports nothing reclaimed when the fence is stale or unavailable, and reports a reclaimed count equal to the rows its row DELETE removed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/artifact-reclaim-fenced-chunk-delete/evidence/receipt.json",
+      "requiredReceipts": [
+        "reclaim-stale-fence-red-witness",
+        "sealed-chunks-survive-lagging-follower",
+        "genuine-reclaim-still-deletes",
+        "reclaimed-count-from-row-delete-changes",
+        "existing-conditional-write-sufficiency-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owner-and-scope",
+      "statement": "Owner: reclaimOneCandidate in src/service/artifact-payload-store.js. Use the existing readOwnerFact through the gateway port for the fence (the mechanism the in-flight artifact-payload-absence-owner-fact-read quest introduces); add no read option, fallback or second read path. The design must first establish whether an existing conditional committed write suffices to make the chunk DELETE conditional on the payload incarnation it fenced, WITHOUT a schema change. An upload-incarnation column on chunk rows is added only on an explicit owner decision (the two tables are separate raft groups, so a one-await gap between fence read and DELETE remains without it)."
+    },
+    {
+      "id": "grounding-and-claim-ceiling",
+      "statement": "Source (acceleration programme 2026-12-05, coordination record lagrange-acceleration-20261205): a5-stale-p0-witnesses.md section 1 and 5; a4-stale-absence-consumer-classification.md sections 2.1, 7. Evidence state at registration: DEMONSTRATED (executed witness, a5). Red-first reproducer: the executed witness test/service/artifact-reclaim-stale-fence-sealed-chunks.test.js written by the A5 agent in worktree accel-a5-stale-p0-witnesses-20261205 (uncommitted when this record was written; 17 tests, 14 pass, 3 fail: the sealed row keeps 0 of 3 chunks, fetch fails artifact_payload_chunk_missing, republish answers alreadySealed). Both controls are green (caught-up follower; genuine RECLAIMING). The second RECLAIM also reports reclaimedCount 1 although its row DELETE matched nothing. Reachable only through the operator PUBLISH SERVICE ARTIFACT reclaim action (service-lifecycle-publish-handler.js); the damage cannot be undone through public commands. NOT executed: the route with no published leader (own replica first), and any real raft write path (the witness uses a write-path double). Claim ceiling: The witness composes the real store, SQLQueryEngine and QueryExecutor over per-replica SQLite doubles with a named leader-failure substitution; it does not claim real-raft behaviour."
+    },
+    {
+      "id": "no-weakening-and-unsealed-registration",
+      "statement": "No requirement is weakened, no ratchet baseline is raised, and no second authority, alias, compatibility path or scenario-specific path is added. Registered open and unsealed under the owner instruction of 2026-12-05 (add follow-up quests for all problems found, pre-existing and minor included); sealing needs a genuinely measuring red probe and happens when the quest is executed, so the receipt names in doneWhen are names only until then. Source or proof changes require independent verification newer than the last attempt."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity"
+  ]
+}
