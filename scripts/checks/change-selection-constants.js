@@ -214,15 +214,18 @@ export const HELPER_IMPORT_GRAPH_HINT =
   '--refresh-import-graph-only';
 
 // The push gate's test stage (scripts/checks/push-gate-change-proof.js): the
-// change proof, or the whole corpus when the proof cannot stand for it.
+// change proof; the operator may add the whole corpus, never substitute it.
 export const PUSH_FULL_CORPUS_ENV = 'LAGRANGE_PUSH_FULL_CORPUS';
 export const PROOF_MODE = Object.freeze({
   CHANGE_PROOF: 'change-proof',
   REFUSED: 'refused',
   FULL_CORPUS: 'full-corpus',
 });
-// A change to any of these makes the change proof self-referential: it would
-// be selected, scheduled or executed by the thing the change altered. Only
+// The proof machinery: a change to any of these makes the change proof
+// self-referential: it would be selected, scheduled, executed or admitted by
+// the thing the change altered. Such a range is proved under its trusted
+// predecessor, the machinery at the range's base (proof-machinery.js), never
+// by an automatic whole corpus (owner direction 2026-12-05, set 4). Only
 // CURATED selection state counts: the generated census manifests change with
 // the tests they classify (which are changed tests, selected as such) and the
 // import-graph seal changes with every JavaScript edit, so they carry no
@@ -232,7 +235,7 @@ export const PROOF_MODE = Object.freeze({
 // (a dependency change refuses, which is the corpus; dev tooling widens; a
 // version bump is packaging metadata) and the hook must not carry a second.
 // A directory rule stays fail-closed - any file under it, a new one included,
-// runs the corpus - but `exempt` names the files there that do not define the
+// is proof machinery - but `exempt` names the files there that do not define the
 // gate, each with the only code that names it: nothing the gate runs names them
 // and a test observes each by name, so its own cone proves it. Beyond those
 // readers, every file under both directories is also read whole, by directory
@@ -243,7 +246,7 @@ export const PROOF_MODE = Object.freeze({
 // (2026-10-03); test/scripts/push-gate-change-proof.test.js fails if a reason
 // stops naming exactly the code that names its file, a gate module names or
 // opens an exempted file, or its observers are lost.
-export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
+export const PROOF_MACHINERY_RULES = Object.freeze([
   {id: 'selection-state', pattern: /^test\/(shards\/(safety-spine|impact-contracts)\.json|manifests\/)/u,
     exempt: Object.freeze({
       'test/manifests/ci-resource-plan.json':
@@ -257,13 +260,13 @@ export const FULL_CORPUS_TRIGGER_RULES = Object.freeze([
   // The execution report's schema owner is written by the runner and read by
   // the gate (proof-receipt-bound-to-validated-execution).
   {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-report|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
-  {id: 'selection-machinery', pattern: /^(?:src\/utils\/canonical-json-data|scripts\/checks\/(change-selection[a-z-]*|daily-change-selection|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|impact-contract-registry|push-gate-change-proof|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*))\.js$/u},
-  // Owner policy (2026-12-04 14:55 CET): restrict synchronous full-corpus triggers
-  // to the push-gate's own import closure, gate manifests/workflows/hooks, and
-  // compiled Rust Raft WASM binaries. Non-closure files (src/raft/** JS, nightly
-  // scripts, distributed harness helpers, duplication tools) prove synchronously
-  // via their exact subsystem change cone + safety spine; nightly and release
-  // runs continue to execute the full corpus.
+  {id: 'selection-machinery', pattern: /^(?:src\/utils\/canonical-json-data|scripts\/checks\/(change-selection[a-z-]*|daily-change-selection|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|impact-contract-registry|push-gate-change-proof|proof-machinery|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*))\.js$/u},
+  // Owner policy (2026-12-04 14:55 CET): the proof machinery is the push-gate's
+  // own import closure, gate manifests/workflows/hooks, and compiled Rust Raft
+  // WASM binaries. Non-closure files (src/raft/** JS, nightly scripts,
+  // distributed harness helpers, duplication tools) prove via their exact
+  // subsystem change cone + safety spine; nightly and release runs continue to
+  // execute the full corpus.
   {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/push-gate-corpus-worktree)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
   {id: 'duplication-policy', pattern: /^scripts\/metric-report-constants\.js$/u},
   {id: 'consensus-safety', pattern: /^vendor\/raft-rs-wasm\//u},

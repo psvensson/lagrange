@@ -7,9 +7,10 @@
 # the model contracts, the import-graph refresh, the golden-capability guard
 # and, last, the CHANGE PROOF - the Tier 1 daily proof hosted CI also runs
 # (`npm run check:daily`), fed the base (the remote sha of the pushed ref,
-# exported below as LAGRANGE_CHECK_BASE), or the WHOLE corpus (test:all) when the change proof
-# cannot stand for it: scripts/checks/push-gate-change-proof.js names the
-# triggers and prints its decision. Until 2026-09-12 the last stage was the
+# exported below as LAGRANGE_CHECK_BASE); a range that changes the proof
+# machinery is proved under its predecessor at that base, and no range needs
+# the whole corpus because of what it touches: scripts/checks/push-gate-change-proof.js
+# prints its decision. Until 2026-09-12 the last stage was the
 # whole corpus on every push; identical bytes were re-proved for 17 minutes
 # a push. The rest of the corpus now runs AFTER the push, gating nothing,
 # locally: the publisher proves what the cone did not, for the pushed commit

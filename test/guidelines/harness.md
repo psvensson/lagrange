@@ -169,7 +169,7 @@ reason code rather than proving a convenient subset.
 | `npm run check` | fast static over the changed paths, then `npm test` |
 | `npm run check:subsystem -- <id>` | one whole subsystem, explicitly |
 | `npm run check:release` | everything |
-| `npm run publish` | the pre-push gate: static stages, then the Tier 1 daily proof (`push-gate-change-proof.js`, also hosted CI's `npm run check:daily`) against the remote base, or `test:all` when the change proof cannot stand for it |
+| `npm run publish` | the pre-push gate: static stages, then the Tier 1 daily proof (`push-gate-change-proof.js`, also hosted CI's `npm run check:daily`) against the remote base, under the predecessor's selection, runner and report validation when the range changes the proof machinery; `test:all` only as the operator's explicit addition |
 
 Only run the complete suite (`npm run check:release`) at:
 - Checkpoints explicitly required by the active Quest or epic's acceptance

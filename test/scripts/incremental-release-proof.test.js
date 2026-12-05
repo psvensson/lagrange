@@ -557,7 +557,7 @@ test('falsifiers at record time: invalid contract, baseSha, ancestor, objectSha,
   });
 });
 
-test('falsifiers at record time: trigger rules, release surface, dependency changes, and >50% cone are refused', () => {
+test('falsifiers at record time: proof-machinery rules, release surface, dependency changes, and >50% cone are refused', () => {
   const cases = [
     ['Dockerfile release surface', (source) => {
       writeFile(source, 'Dockerfile', 'FROM node:22-alpine\n');
@@ -565,7 +565,7 @@ test('falsifiers at record time: trigger rules, release surface, dependency chan
     ['vendor/raft-rs-wasm release prefix', (source) => {
       writeFile(source, 'vendor/raft-rs-wasm/pkg.js', 'export const v = 1;\n');
     }],
-    ['full-corpus trigger rule (test-execution-report.js)', (source) => {
+    ['proof-machinery rule (test-execution-report.js)', (source) => {
       writeFile(source, 'scripts/test-execution-report.js', '// changed runner owner\n');
     }],
     ['package.json dependencies change', (source) => {
@@ -666,7 +666,7 @@ test('falsifiers at check time: tampered receipts fail closed both with import-g
     ['understated affectedCount: 1', (source) => {
       writeFile(source, 'src/partition/sample.js', 'export const partitionValue = 2;\n');
     }, 1, /affectedCount 1 != planned 2/u],
-    ['consensus-safety trigger (vendor/raft-rs-wasm/sample.wasm)', (source) => {
+    ['consensus-safety rule (vendor/raft-rs-wasm/sample.wasm)', (source) => {
       writeFile(source, 'vendor/raft-rs-wasm/sample.wasm', 'wasm-bytes-v2\n');
     }, 2, /requires full-corpus/u],
     ['cone above 50% FULL_CORPUS_SHARE', (source) => {

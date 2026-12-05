@@ -12,10 +12,11 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {
-  FULL_CORPUS_TRIGGER_RULES,
+  PROOF_MACHINERY_RULES,
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
   RANGE_SOURCE,
+  REFUSAL_RELEASE_PROOF_REQUIRED,
   REFUSAL_UNKNOWN_SCOPE,
   SELECTION_PRECISE,
   SELECTION_REFUSED,
@@ -23,13 +24,15 @@ import {
 } from '../../scripts/checks/change-selection-constants.js';
 import {
   decidePushProof,
-  fullCorpusTriggers,
   recordCorpusProof,
   renderDecision,
   runClassifiedCone,
   runDecision,
   runFullCorpus,
 } from '../../scripts/checks/push-gate-change-proof.js';
+import {
+  loadPredecessor, predecessorIn, proofMachineryChanges, retainedObligations,
+} from '../../scripts/checks/proof-machinery.js';
 import {
   OBSERVATION_KIND_FILE,
   SUBSYSTEM_MANIFEST_PATH,
@@ -51,8 +54,8 @@ const POSTPUSH_MANIFEST =
 const PRE_PUSH_HOOK = '.githooks/pre-push';
 const ORDINARY_SOURCE = 'src/cli/admin-cli-render-methods.js';
 const ENV_UNSET = Object.freeze({});
-// One real file per trigger rule, so a rule can never match nothing.
-const TRIGGERING_FILES = Object.freeze([
+// One real file per proof-machinery rule, so a rule can never match nothing.
+const MACHINERY_FILES = Object.freeze([
   'test/shards/safety-spine.json',
   'test/shards/impact-contracts.json',
   'test/manifests/project-hardening-proof-postpush-manifest.json',
@@ -74,6 +77,7 @@ const TRIGGERING_FILES = Object.freeze([
   'scripts/checks/impact-contract-registry.js',
   'src/utils/canonical-json-data.js',
   'scripts/checks/push-gate-change-proof.js',
+  'scripts/checks/proof-machinery.js',
   'scripts/checks/test-primary-classification.js',
   'scripts/checks/impact-proof-cone-constants.js',
   'scripts/checks/test-timeout-declarations.js',
@@ -96,7 +100,7 @@ const TRIGGERING_FILES = Object.freeze([
   '.taprc',
 ]);
 // Generated state travels with ordinary changes: the seal with every JS edit,
-// the census manifests with every changed test. Neither may trip the corpus.
+// the census manifests with every changed test. Neither is proof machinery.
 const ORDINARY_FILES = Object.freeze([
   ORDINARY_SOURCE,
   'test/shards/impact-graph-seal.json',
@@ -170,11 +174,11 @@ test('unknown impact refuses integration even when an operator requests the corp
   }
 });
 
-test('fullCorpusTriggers classifies the selection machinery, runner, curated state and hook while Tier 1 daily push stays bounded unless opted in', () => {
-  for (const file of TRIGGERING_FILES) {
+test('proofMachineryChanges classifies the selection machinery, runner, curated state and hook while Tier 1 daily push stays bounded unless opted in', () => {
+  for (const file of MACHINERY_FILES) {
     assert.ok(fs.existsSync(file), `${file} is a real file`);
-    assert.equal(fullCorpusTriggers([file]).length, 1,
-      `${file} triggers exactly one rule`);
+    assert.equal(proofMachineryChanges([file]).length, 1,
+      `${file} is named by exactly one rule`);
     assert.equal(decide({changedPaths: [ORDINARY_SOURCE, file]}).mode,
       PROOF_MODE.CHANGE_PROOF,
       `Tier 1 daily push stays bounded for ${file} without explicit opt-in`);
@@ -183,22 +187,22 @@ test('fullCorpusTriggers classifies the selection machinery, runner, curated sta
       PROOF_MODE.FULL_CORPUS);
   }
   for (const file of ORDINARY_FILES) {
-    assert.deepEqual(fullCorpusTriggers([file]), [], `${file} is ordinary`);
+    assert.deepEqual(proofMachineryChanges([file]), [], `${file} is ordinary`);
   }
-  const hitRules = new Set(fullCorpusTriggers([...TRIGGERING_FILES])
+  const hitRules = new Set(proofMachineryChanges([...MACHINERY_FILES])
     .map((reason) => reason.split(':')[0]));
-  for (const rule of FULL_CORPUS_TRIGGER_RULES) {
+  for (const rule of PROOF_MACHINERY_RULES) {
     assert.ok(hitRules.has(`changed ${rule.id}`),
       `rule ${rule.id} matches a real file`);
   }
 });
 
-test('gate-closure placement relay stays in fullCorpusTriggers while non-closure nightly, harness and raft JS files do not', () => {
+test('gate-closure placement relay stays proof machinery while non-closure nightly, harness and raft JS files do not', () => {
   assert.equal(
-    fullCorpusTriggers(['scripts/lab/placement-execution-report-relay.js']).length,
+    proofMachineryChanges(['scripts/lab/placement-execution-report-relay.js']).length,
     1);
   assert.equal(
-    fullCorpusTriggers(['vendor/raft-rs-wasm/artifact-digest.json']).length,
+    proofMachineryChanges(['vendor/raft-rs-wasm/artifact-digest.json']).length,
     1);
   for (const owner of [
     'scripts/nightly-lab-admission.js',
@@ -230,7 +234,7 @@ test('gate-closure placement relay stays in fullCorpusTriggers while non-closure
     'scripts/lab/systemd/lagrange-nightly-proof@.service',
     'scripts/lab/systemd/lagrange-nightly-report@.service',
   ]) {
-    assert.deepEqual(fullCorpusTriggers([owner]), [],
+    assert.deepEqual(proofMachineryChanges([owner]), [],
       `${owner} is outside gate closure`);
     assert.equal(decide({changedPaths: [owner]}).mode, PROOF_MODE.CHANGE_PROOF,
       `${owner} is outside gate closure and should prove via its change cone`);
@@ -358,10 +362,11 @@ test('the stage prints the witness count and each plan explanation line, and not
 });
 
 // The gate must not be proved by the thing a change altered: every repository
-// module the gate's entry points import, transitively, must trip a full-corpus
-// trigger. Derived from the sealed import graph - the selector's own authority
-// on who imports whom, dynamic imports included - so the trigger list cannot
-// drift away from the gate's real closure.
+// module the gate's entry points import, transitively, must be classified as
+// proof machinery, so its range is proved under the predecessor. Derived from
+// the sealed import graph - the selector's own authority on who imports whom,
+// dynamic imports included - so the rules cannot drift away from the gate's
+// real closure.
 const GATE_ENTRY_POINTS = Object.freeze([
   'scripts/checks/push-gate-change-proof.js',
   'scripts/select-change-tests.js',
@@ -408,19 +413,19 @@ function gateImportClosure(entryPoints = GATE_ENTRY_POINTS) {
   return [...closure].sort();
 }
 
-test('every module in the gate\'s own import closure trips a full-corpus trigger', () => {
+test('every module in the gate\'s own import closure is classified as proof machinery', () => {
   const closure = gateImportClosure();
   assert.ok(closure.length > GATE_ENTRY_POINTS.length,
     'the closure reaches beyond the entry points');
-  const untriggered = closure.filter((file) =>
-    fullCorpusTriggers([file]).length === 0);
-  assert.deepEqual(untriggered, [],
+  const unclassified = closure.filter((file) =>
+    proofMachineryChanges([file]).length === 0);
+  assert.deepEqual(unclassified, [],
     'a change here would select, schedule or execute its own proof');
 });
 
-// A trigger directory also holds files the gate never reads. The directory
-// rules stay fail-closed - any file under them, a new one included, runs the
-// whole corpus - except a file its rule exempts BY NAME. An exemption holds
+// A machinery directory also holds files the gate never reads. The directory
+// rules stay fail-closed - any file under them, a new one included, is proof
+// machinery - except a file its rule exempts BY NAME. An exemption holds
 // only while nothing the gate runs names or opens the file and a test observes
 // it by name, so the file's own cone carries its proof. The incident: a commit
 // to pre-push-stages.json ran the corpus (~40 minutes) although its 179-test
@@ -428,7 +433,7 @@ test('every module in the gate\'s own import closure trips a full-corpus trigger
 const INCIDENT_FILE = 'test/manifests/pre-push-stages.json';
 // The module that declares the exemptions, and the export that carries them.
 const EXEMPTION_DECLARATION = 'scripts/checks/change-selection-constants.js';
-const EXEMPTION_MAP_EXPORT = 'FULL_CORPUS_TRIGGER_RULES';
+const EXEMPTION_MAP_EXPORT = 'PROOF_MACHINERY_RULES';
 const GATE_DEFINERS = Object.freeze([
   POSTPUSH_MANIFEST,
   'test/manifests/proof-obligations.json',
@@ -458,7 +463,7 @@ const CONSUMER_ROOTS = Object.freeze(['scripts', 'src', '.github', '.githooks',
 const GIT_GREP_NO_MATCH = 1;
 const WITNESS_FILE = path.relative(process.cwd(), fileURLToPath(import.meta.url))
   .split(path.sep).join(path.posix.sep);
-const EXEMPTIONS = Object.freeze(FULL_CORPUS_TRIGGER_RULES.flatMap((rule) =>
+const EXEMPTIONS = Object.freeze(PROOF_MACHINERY_RULES.flatMap((rule) =>
   Object.entries(rule.exempt ?? {}).map(([file, reason]) =>
     ({rule, file, reason}))));
 const EXEMPT_FILES = Object.freeze(EXEMPTIONS.map(({file}) => file));
@@ -520,7 +525,7 @@ function packageScripts() {
 }
 
 // Everything the push gate reads as code, keyed by reader: every tracked file
-// that trips a trigger (the rules' own account of what selects, schedules or
+// that is proof machinery (the rules' own account of what selects, schedules or
 // executes the proof), the package scripts the hook and the manifests run
 // (through `npm run`, transitively), and every module the scripts they name
 // import. JavaScript runs npm through an argv array, so an `npm run` inside it
@@ -538,7 +543,7 @@ function gateReadCode() {
     for (const match of text.matchAll(NPM_RUN_PATTERN)) runs.push(match[1]);
   };
   for (const file of trackedFiles()) {
-    if (fullCorpusTriggers([file]).length === 0) continue;
+    if (proofMachineryChanges([file]).length === 0) continue;
     const text = codeText(file);
     code.set(file, text);
     follow(text, !JS_FILE_PATTERN.test(file));
@@ -699,20 +704,20 @@ test('a change to a file the gate never reads runs the change proof, its observe
   }
 });
 
-test('every gate definer and unexempted file under a trigger directory is named by fullCorpusTriggers', () => {
-  const exemptingRules = FULL_CORPUS_TRIGGER_RULES.filter((rule) =>
+test('every gate definer and unexempted file under a machinery directory is named by proofMachineryChanges', () => {
+  const exemptingRules = PROOF_MACHINERY_RULES.filter((rule) =>
     rule.exempt !== undefined);
   const underExemptingRules = trackedFiles().filter((file) =>
     exemptingRules.some((rule) => rule.pattern.test(file)) &&
     !EXEMPT_FILES.includes(file));
   const files = [...new Set([...GATE_DEFINERS, ...UNLISTED_FILES,
     ...underExemptingRules])];
-  const triggers = fullCorpusTriggers(files);
+  const machinery = proofMachineryChanges(files);
   for (const file of files) {
     assert.ok(!EXEMPT_FILES.includes(file), `${file} is never exempted`);
-    assert.ok(triggers.includes(`changed ${FULL_CORPUS_TRIGGER_RULES
+    assert.ok(machinery.includes(`changed ${PROOF_MACHINERY_RULES
       .find((rule) => rule.pattern.test(file)).id}: ${file}`),
-    `${file} is named as the trigger`);
+    `${file} is named as proof machinery`);
   }
 });
 
@@ -1136,4 +1141,359 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
   });
   assert.equal(inertStatus, 0);
   assert.equal(inertScopes.length, 1);
+});
+
+// A range that changes the proof machinery is proved under its predecessor:
+// the machinery at the base selects, executes and admits over the candidate's
+// checkout, so a changed selector, runner or authority cannot pass itself.
+// Each witness below is the candidate's machinery mutated, run through the
+// gate's decision; the predecessor is this checkout's own machinery, bound to
+// a real candidate checkout with one passing and one failing test file.
+const PASSING_TEST = 'test/fx/passes.test.js';
+const FAILING_TEST = 'test/fx/fails.test.js';
+const MACHINERY_CHANGE = 'scripts/checks/daily-change-selection.js';
+const GIT_IDENTITY = Object.freeze(['-c', 'user.email=gate@example.invalid',
+  '-c', 'user.name=gate']);
+
+const testOf = (assertion, imports = '') => 'import assert from \'node:assert/strict\';\n' +
+  `import {test} from 'node:test';\n${imports}test('witness', () => ${assertion});\n`;
+const FIXTURE_FILES = Object.freeze({
+  'package.json': '{"type":"module"}\n',
+  '.gitignore': 'test-output/\n',
+  [PASSING_TEST]: testOf('assert.equal(1, 1)'),
+  [FAILING_TEST]: testOf('assert.equal(1, 2)'),
+});
+
+function writeFiles(root, files) {
+  for (const [file, text] of Object.entries(files)) {
+    const target = path.join(root, file);
+    if (text === null) {
+      fs.rmSync(target);
+      continue;
+    }
+    fs.mkdirSync(path.dirname(target), {recursive: true});
+    fs.writeFileSync(target, text);
+  }
+}
+
+function commitAll(root, message) {
+  for (const args of [['add', '-A'], [...GIT_IDENTITY, 'commit', '-qm', message]]) {
+    const result = spawnGit(args, {cwd: root, encoding: UTF8});
+    assert.equal(result.status, 0, result.stderr);
+  }
+  return spawnGit(['rev-parse', 'HEAD'], {cwd: root, encoding: UTF8}).stdout.trim();
+}
+
+// A real candidate checkout: `base` committed first, then `files` over it.
+function candidateCheckout(t, files = {}, base = null) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-predecessor-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  assert.equal(spawnGit(['init', '-q'], {cwd: root, encoding: UTF8}).status, 0);
+  writeFiles(root, {...FIXTURE_FILES, ...base});
+  const baseSha = commitAll(root, 'base');
+  writeFiles(root, files);
+  const sha = base === null ? baseSha : commitAll(root, 'candidate');
+  return {root, sha, baseSha};
+}
+
+async function predecessorSelecting(root, tests) {
+  const {predecessor, problem} = await predecessorIn({directory: process.cwd(), root,
+    base: 'base', changedPaths: [MACHINERY_CHANGE]});
+  assert.equal(problem, undefined);
+  return {...predecessor, retained: {required: [], outstanding: []},
+    plan: () => ({kind: SELECTION_PRECISE, refusalCode: null,
+      refusals: [], tests: tests.map((file) => ({path: file}))})};
+}
+
+function machineryGate({root, sha, predecessor, candidateTests, runCone, decision,
+  fullStatus = 0, runLiveE2e = false, liveStatus = 0, runFull = () => fullStatus}) {
+  const lines = [];
+  const scopes = [];
+  const fulls = [];
+  const lives = [];
+  const plan = {kind: SELECTION_PRECISE, refusalCode: null, refusals: [], runLiveE2e,
+    changedPaths: [MACHINERY_CHANGE], tests: candidateTests.map((file) => ({path: file}))};
+  const status = runDecision(plan, decision ?? {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
+    head: () => sha, checkoutRoot: root, reportRoot: root, predecessor,
+    runCone, runDuplication: () => 0,
+    runLiveE2e: () => {
+      lives.push(sha);
+      return liveStatus;
+    },
+    runFull: (options) => {
+      fulls.push(sha);
+      return runFull(options);
+    },
+    record: () => assert.fail('a machinery range records no corpus receipt'),
+    writeScope: (scope) => scopes.push(scope), write: (line) => lines.push(line),
+  });
+  return {status, scopes, fulls, lives, output: lines.join('')};
+}
+
+// The candidate's runner, mutated: it reports success without running a file.
+const lyingRunner = () => 0;
+
+test('a machinery range whose selector selects nothing is refused by the predecessor selection', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [FAILING_TEST]);
+  const gate = machineryGate({root, sha, predecessor, candidateTests: [], runCone: lyingRunner});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /predecessor base: 1 test\(s\) for the predecessor to execute and admit; it selected 1, 0 retained/u);
+  assert.match(gate.output, /does not admit the execution: \S+ .*fails\.test\.js/u);
+  assert.deepEqual(gate.scopes, [], 'a refused range publishes no scope');
+});
+
+test('a machinery range whose runner reports a failed file as passed is refused by the predecessor runner', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  const gate = machineryGate({root, sha, predecessor,
+    candidateTests: [FAILING_TEST, PASSING_TEST], runCone: lyingRunner});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /2 test\(s\) for the predecessor to execute and admit; it selected 1/u);
+  assert.deepEqual(gate.scopes, []);
+});
+
+test('a machinery range whose authority admits an incomplete report is refused by the predecessor authority', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  // An execution that runs the first planned file and exits 0: the report it
+  // leaves is incomplete, which a mutated candidate authority would admit.
+  const partial = (files, options) => predecessor.runFiles(files.slice(0, 1), options);
+  const gate = machineryGate({root, sha, predecessor: {...predecessor, runFiles: partial},
+    candidateTests: [PASSING_TEST, 'test/fx/zz-never-run.test.js'],
+    runCone: (files) => partial(files, {env: process.env})});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /does not admit the execution: \S*planned-file-not-executed\S* .*zz-never-run/u);
+  assert.deepEqual(gate.scopes, []);
+});
+
+test('a machinery range whose runner exits non-zero is refused even when every file passed', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  // Every planned file runs and passes, then the runner itself fails.
+  const crashing = (files, options) => predecessor.runFiles(files, options) || 1;
+  const gate = machineryGate({root, sha, predecessor: {...predecessor, runFiles: crashing},
+    candidateTests: [PASSING_TEST], runCone: lyingRunner});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /does not admit the execution: \S*command-failed\S* predecessor exited 1/u);
+  assert.deepEqual(gate.scopes, []);
+});
+
+test('a machinery range owes the live run when either plan requires it', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const selecting = await predecessorSelecting(root, [PASSING_TEST]);
+  const predecessor = {...selecting, plan: () => ({...selecting.plan(), runLiveE2e: true})};
+  const gate = machineryGate({root, sha, predecessor, candidateTests: [PASSING_TEST],
+    runCone: lyingRunner, runLiveE2e: false});
+  assert.equal(gate.status, 0, gate.output);
+  assert.deepEqual(gate.lives, [sha], 'the base requires the live run: it executes once');
+  assert.equal(gate.scopes[0].plan.runLiveE2e, true, 'the scope states the obligation it met');
+  const red = machineryGate({root, sha, predecessor, candidateTests: [PASSING_TEST],
+    runCone: lyingRunner, runLiveE2e: false, liveStatus: 1});
+  assert.equal(red.status, 1, 'not green without the live run');
+  assert.deepEqual(red.scopes, []);
+});
+
+test('a machinery range is refused by any base refusal, a release-proof requirement included', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const gate = machineryGate({root, sha, candidateTests: [PASSING_TEST], runCone: lyingRunner,
+    predecessor: {...await predecessorSelecting(root, []), plan: () => ({kind: SELECTION_REFUSED,
+      refusalCode: REFUSAL_RELEASE_PROOF_REQUIRED, refusals: ['dependency changed'], tests: []})}});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, new RegExp(`refuses the selection: ${REFUSAL_RELEASE_PROOF_REQUIRED}`, 'u'));
+  assert.deepEqual(gate.scopes, []);
+});
+
+test('a machinery range whose report is for another commit is refused', async (t) => {
+  const {root} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  const gate = machineryGate({root, sha: 'c'.repeat(40), predecessor,
+    candidateTests: [PASSING_TEST], runCone: lyingRunner});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /does not admit the execution: \S+/u);
+  assert.deepEqual(gate.scopes, []);
+});
+
+test('a curated file the candidate deletes still binds the tests it named', (t) => {
+  const spine = 'test/shards/safety-spine.json';
+  const named = 'test/fx/named.test.js';
+  const base = {[spine]: `${JSON.stringify({tests: [named]}, null, 2)}\n`,
+    [named]: testOf('assert.ok(true)')};
+  const kept = candidateCheckout(t, {[spine]: null}, base);
+  assert.deepEqual(retainedObligations({root: kept.root, base: kept.baseSha}),
+    {required: [named], outstanding: []});
+  const both = candidateCheckout(t, {[spine]: null, [named]: null}, base);
+  assert.deepEqual(retainedObligations({root: both.root, base: both.baseSha}),
+    {required: [], outstanding: [`${named} (${spine})`]});
+});
+
+test('a changed path beginning with R does not hide a curated rename', (t) => {
+  const spine = 'test/shards/safety-spine.json';
+  const spineOf = (tests) => `${JSON.stringify({tests}, null, 2)}\n`;
+  const body = (name) => `${testOf('assert.ok(true)')}// ${name}: one body, so Git sees a rename\n`;
+  // Two renames in a row: each record is read from its own status field.
+  const base = {'README.md': 'one\n', [spine]: spineOf(['test/fx/a.test.js', 'test/fx/c.test.js']),
+    'test/fx/a.test.js': body('a'), 'test/fx/c.test.js': body('c')};
+  const moved = candidateCheckout(t, {'README.md': 'two\n', 'test/fx/a.test.js': null,
+    'test/fx/c.test.js': null, 'test/fx/b.test.js': body('a'), 'test/fx/d.test.js': body('c'),
+    [spine]: spineOf(['test/fx/b.test.js', 'test/fx/d.test.js'])}, base);
+  assert.deepEqual(retainedObligations({root: moved.root, base: moved.baseSha}),
+    {required: [], outstanding: []});
+});
+
+test('a retention Git error refuses the predecessor instead of being swallowed', async (t) => {
+  const {root} = candidateCheckout(t);
+  // The base carries the machinery as links to this checkout's, so it extracts and loads.
+  for (const name of ['scripts', 'src']) {
+    fs.symlinkSync(fs.realpathSync(name), path.join(root, name));
+  }
+  const machinery = commitAll(root, 'machinery');
+  fs.symlinkSync(fs.realpathSync('node_modules'), path.join(root, 'node_modules'));
+  // An unborn HEAD: the base extracts and loads, then the candidate range cannot be read.
+  assert.equal(spawnGit(['symbolic-ref', 'HEAD', 'refs/heads/unborn'],
+    {cwd: root, encoding: UTF8}).status, 0);
+  const loaded = await loadPredecessor({root, base: machinery, changedPaths: [MACHINERY_CHANGE]});
+  loaded.predecessor?.remove();
+  assert.match(loaded.problem ?? '', /could not be taken from the base \w+: .*'HEAD'/su);
+});
+
+test('a machinery range is proved once, by the union, and the operator corpus only adds to it', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  const forbidden = () => assert.fail('the candidate runner does not prove its own range');
+  const gate = machineryGate({root, sha, predecessor, candidateTests: [PASSING_TEST],
+    runCone: forbidden});
+  assert.equal(gate.status, 0, gate.output);
+  assert.match(gate.output, /1 test\(s\) for the predecessor to execute and admit; it selected 1/u,
+    'coinciding plans execute each file once');
+  assert.deepEqual(gate.scopes.map((scope) => [scope.fullCorpus,
+    scope.plan.tests.map((entry) => entry.path)]), [[false, [PASSING_TEST]]]);
+  assert.deepEqual(gate.fulls, [], 'no automatic whole corpus');
+  const operator = {mode: PROOF_MODE.FULL_CORPUS, reasons: []};
+  const added = machineryGate({root, sha, predecessor, candidateTests: [PASSING_TEST],
+    runCone: forbidden, decision: operator, fullStatus: 3});
+  assert.match(added.output, /admitted the execution of 1 test\(s\)/u);
+  assert.deepEqual(added.fulls, [sha], 'the requested corpus runs as an addition');
+  assert.equal(added.status, 3, 'and a red addition still fails the gate');
+  const refused = machineryGate({root, sha, predecessor: await predecessorSelecting(root,
+    [FAILING_TEST]), candidateTests: [], runCone: forbidden, decision: operator});
+  assert.equal(refused.status, 1, 'the operator corpus never substitutes for the predecessor');
+  assert.deepEqual(refused.fulls, []);
+});
+
+test('a green operator corpus on a machinery range records no receipt and claims no full scope', async (t) => {
+  const manifest = {type: 'module', scripts: {
+    'test:all': 'node scripts/run-classified-test-files.js --primary unit'}};
+  const {root, sha} = candidateCheckout(t, {'package.json': `${JSON.stringify(manifest)}\n`,
+    [FAILING_TEST]: null}, {});
+  const predecessor = await predecessorSelecting(root, [PASSING_TEST]);
+  const green = machineryGate({root, sha, predecessor, candidateTests: [PASSING_TEST],
+    runCone: lyingRunner, decision: {mode: PROOF_MODE.FULL_CORPUS, reasons: []},
+    runFull: ({env}) => predecessor.runFiles([PASSING_TEST], {env})});
+  assert.equal(green.status, 0, green.output);
+  assert.deepEqual(green.fulls, [sha], 'the whole corpus ran, validated, and passed');
+  assert.deepEqual(green.scopes.map((scope) => scope.fullCorpus), [false],
+    'the scope claims the union it proved, never the corpus');
+});
+
+test('unknown impact refuses a machinery range: no base, no predecessor, or a predecessor refusal', async (t) => {
+  const {root, sha} = candidateCheckout(t);
+  assert.match((await loadPredecessor({root, base: null, changedPaths: []})).problem,
+    /has no base to take it from/u);
+  const missing = await loadPredecessor({root, base: 'f'.repeat(40), changedPaths: []});
+  assert.match(missing.problem, /could not be taken from the base/u);
+  assert.equal(fs.readdirSync(path.join(root, 'test-output', 'predecessor-proof')).length, 0,
+    'a failed extraction leaves nothing behind');
+  const none = machineryGate({root, sha, predecessor: undefined, candidateTests: [PASSING_TEST],
+    runCone: lyingRunner});
+  assert.equal(none.status, 1);
+  assert.match(none.output, /no predecessor was established/u);
+  const predecessor = await predecessorSelecting(root, []);
+  const unknown = machineryGate({root, sha, candidateTests: [PASSING_TEST], runCone: lyingRunner,
+    predecessor: {...predecessor, plan: () => ({kind: SELECTION_REFUSED,
+      refusalCode: REFUSAL_UNKNOWN_SCOPE, refusals: ['SAFE TEST SCOPE UNKNOWN'], tests: []})}});
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.output, new RegExp(`refuses the selection: ${REFUSAL_UNKNOWN_SCOPE}`, 'u'));
+  assert.deepEqual(unknown.scopes, []);
+});
+
+test('the predecessor is taken from the base commit and loads its own machinery', async () => {
+  const head = spawnGit(['rev-parse', 'HEAD'], {encoding: UTF8}).stdout.trim();
+  const {predecessor, problem} = await loadPredecessor({root: process.cwd(), base: head,
+    changedPaths: [MACHINERY_CHANGE]});
+  assert.equal(problem, undefined);
+  try {
+    assert.equal(predecessor.base, head);
+    for (const name of ['plan', 'planTestPaths', 'runFiles']) {
+      assert.equal(typeof predecessor[name], 'function', name);
+    }
+    assert.equal(typeof predecessor.report.executionReportProblems, 'function');
+    assert.notEqual(predecessor.report.executionReportProblems, executionReportProblems,
+      'the base\'s authority, not the candidate\'s');
+  } finally {
+    predecessor.remove();
+  }
+});
+
+test('the predecessor executes the candidate\'s tests against the candidate\'s source, never its own', async (t) => {
+  const product = 'src/fx/value.js';
+  const witness = 'test/fx/value.test.js';
+  const good = {[product]: 'export const value = 1;\n',
+    [witness]: testOf('assert.equal(value, 1)',
+      'import {value} from \'../../src/fx/value.js\';\n')};
+  const {root, sha} = candidateCheckout(t, {[product]: 'export const value = 2;\n'}, good);
+  // The predecessor's own tree holds the unbroken product and the same test:
+  // were its leaf to run there, the broken candidate would stay green.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-predecessor-tree-'));
+  t.after(() => fs.rmSync(directory, {recursive: true, force: true}));
+  writeFiles(directory, {...FIXTURE_FILES, ...good});
+  for (const link of ['scripts', 'node_modules']) {
+    fs.symlinkSync(fs.realpathSync(link), path.join(directory, link));
+  }
+  const {predecessor} = await predecessorIn({directory, root, base: 'base',
+    changedPaths: [MACHINERY_CHANGE]});
+  const gate = machineryGate({root, sha, candidateTests: [], runCone: lyingRunner,
+    predecessor: {...predecessor, retained: {required: [], outstanding: []},
+      plan: () => ({kind: SELECTION_PRECISE, refusalCode: null, refusals: [],
+        tests: [{path: witness}]})}});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /does not admit the execution: \S+ .*value\.test\.js/u);
+});
+
+test('a candidate cannot narrow the obligations its base\'s curated selection state names', async (t) => {
+  const spine = 'test/shards/safety-spine.json';
+  const spineOf = (tests) => `${JSON.stringify({tests}, null, 2)}\n`;
+  const required = 'test/fx/required.test.js';
+  const base = {[spine]: spineOf([PASSING_TEST, required]), [required]: testOf('assert.ok(true)')};
+  // Dropped from the spine and broken: the base still requires it, so it runs.
+  const dropped = candidateCheckout(t, {[spine]: spineOf([PASSING_TEST]),
+    [required]: testOf('assert.ok(false)')}, base);
+  const retained = retainedObligations({root: dropped.root, base: dropped.baseSha});
+  assert.deepEqual(retained, {required: [required], outstanding: []});
+  const predecessor = await predecessorSelecting(dropped.root, [PASSING_TEST]);
+  const gate = machineryGate({root: dropped.root, sha: dropped.sha, runCone: lyingRunner,
+    candidateTests: [PASSING_TEST], predecessor: {...predecessor, retained}});
+  assert.equal(gate.status, 1, gate.output);
+  assert.match(gate.output, /2 test\(s\) for the predecessor .* it selected 1, 1 retained/u);
+  assert.match(gate.output, /does not admit the execution: \S+ .*required\.test\.js/u);
+  // Renamed: the obligation follows the test to its new name.
+  const renamed = 'test/fx/required-renamed.test.js';
+  const moved = candidateCheckout(t, {[spine]: spineOf([PASSING_TEST, renamed]),
+    [required]: null, [renamed]: testOf('assert.ok(true)')}, base);
+  assert.deepEqual(retainedObligations({root: moved.root, base: moved.baseSha}),
+    {required: [], outstanding: []}, 'a test still named under its new path is kept');
+  const unnamed = candidateCheckout(t, {[spine]: spineOf([PASSING_TEST]),
+    [required]: null, [renamed]: testOf('assert.ok(true)')}, base);
+  assert.deepEqual(retainedObligations({root: unnamed.root, base: unnamed.baseSha}),
+    {required: [renamed], outstanding: []}, 'a renamed test dropped from the spine still runs');
+  // Deleted: an outstanding obligation, refused with its resolution route.
+  const deleted = candidateCheckout(t, {[spine]: spineOf([PASSING_TEST]), [required]: null},
+    base);
+  const gone = retainedObligations({root: deleted.root, base: deleted.baseSha});
+  assert.deepEqual(gone, {required: [], outstanding: [`${required} (${spine})`]});
+  const refused = machineryGate({root: deleted.root, sha: deleted.sha, runCone: lyingRunner,
+    candidateTests: [PASSING_TEST], predecessor: {...predecessor, retained: gone}});
+  assert.equal(refused.status, 1);
+  assert.match(refused.output, /deleted by the candidate \(restore it, or carry it under its new name; retiring a required test is an owner decision\): test\/fx\/required\.test\.js/u);
+  assert.deepEqual(refused.scopes, []);
 });

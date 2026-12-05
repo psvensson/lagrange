@@ -21,7 +21,7 @@ import {
 } from './checks/change-selection.js';
 import {
   CHANGE_ADDED, CHANGE_DELETED, CHANGE_MODIFIED, CHANGE_RENAMED,
-  FULL_CORPUS_TRIGGER_RULES, IMPACT_CONTRACTS_PATH,
+  IMPACT_CONTRACTS_PATH,
   JSON_NUMBER_DECIMAL, JSON_NUMBER_EXPONENT_LOWER, JSON_NUMBER_EXPONENT_UPPER,
   JSON_STRING_QUOTE,
   LOCKFILE_PACKAGES_FIELD, LOCKFILE_ROOT_PACKAGE_KEY,
@@ -32,6 +32,7 @@ import {
 } from './checks/change-selection-constants.js';
 import {semanticPaths, vanishedPaths} from './checks/changed-paths.js';
 import {isTestSupportPath} from './checks/helper-import-closure.js';
+import {proofMachineryChanges} from './checks/proof-machinery.js';
 import {isTestCensusPath} from './checks/test-primary-classification.js';
 import {
   CONVERGENCE_PROBES_SHARD_PATH,
@@ -51,7 +52,6 @@ const numberIsSafeInteger = Number.isSafeInteger;
 const objectHasOwn = Object.hasOwn;
 const objectIs = Object.is;
 const objectKeys = Object.keys;
-const regExpTest = Function.call.bind(RegExp.prototype.test);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
 const stringIncludes = Function.call.bind(String.prototype.includes);
 const stringMatchAll = Function.call.bind(String.prototype.matchAll);
@@ -268,21 +268,8 @@ function committedLockfileGraphChanged({baseSha, subjectSha, changedPaths, cwd, 
   return !isDeepStrictEqual(before, after);
 }
 
-function ruleTriggersOn(rule, changedPath) {
-  return regExpTest(rule.pattern, changedPath) &&
-    !(rule.exempt !== undefined && objectHasOwn(rule.exempt, changedPath));
-}
-
 function rangeBlockers({changedPaths, packageFields, lockfileChanged}) {
-  const blockers = [];
-  for (let ruleIndex = 0; ruleIndex < FULL_CORPUS_TRIGGER_RULES.length; ruleIndex += 1) {
-    const rule = FULL_CORPUS_TRIGGER_RULES[ruleIndex];
-    for (let pathIndex = 0; pathIndex < changedPaths.length; pathIndex += 1) {
-      if (ruleTriggersOn(rule, changedPaths[pathIndex])) {
-        appendArrayValue(blockers, `changed ${rule.id}: ${changedPaths[pathIndex]}`);
-      }
-    }
-  }
+  const blockers = proofMachineryChanges(changedPaths);
   for (let index = 0; index < changedPaths.length; index += 1) {
     if (isTestSupportPath(changedPaths[index])) {
       appendArrayValue(blockers,

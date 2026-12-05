@@ -1,0 +1,357 @@
+// The proof machinery and its trusted predecessor (owner direction 2026-12-05,
+// set 4: "a new gate must not authorize itself").
+//
+// A range that changes a module the gate itself depends on (PROOF_MACHINERY_RULES)
+// is not proved by its own selector, runner and authority alone. The machinery at
+// the range's base - the predecessor, extracted from Git - establishes, over the
+// candidate's checkout:
+//   1. selection: the predecessor's Tier 1 plan for the same changed paths, unioned
+//      with the candidate's own plan (its changed and new tests) and with every
+//      test the base's curated selection state names that the candidate's no
+//      longer does (the candidate cannot narrow its own acceptance: a dropped
+//      test still on disk runs; one deleted, and not renamed, is outstanding);
+//   2. execution and accounting: the predecessor's classified runner and its leaf
+//      runner execute that union once and write the execution sections;
+//   3. admission: the predecessor's execution-report validation must find every
+//      planned file executed and passed, at the candidate's exact sha and tree.
+// The files executed are the candidate tree's tests against the candidate tree's
+// source: the predecessor's leaf runs in the candidate checkout, never in its
+// own extraction. Predecessor code reads the candidate's generated census and
+// curated state for its plan; the base's curated state is read from Git. This
+// module, the gate that dispatches to it and the hook stay the candidate's.
+
+import {spawnSync} from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import process from 'node:process';
+import {pathToFileURL} from 'node:url';
+
+import {
+  PROOF_MACHINERY_RULES,
+} from './change-selection-constants.js';
+import {spawnGit} from './git-invocation.js';
+import {gitProcessEnvironment} from './git-process-environment.js';
+
+const regExpTest = Function.call.bind(RegExp.prototype.test);
+const objectHasOwn = Object.hasOwn;
+const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFind = Function.call.bind(Array.prototype.find);
+const arrayJoin = Function.call.bind(Array.prototype.join);
+const arrayMap = Function.call.bind(Array.prototype.map);
+const stringSplit = Function.call.bind(String.prototype.split);
+const stringStartsWith = Function.call.bind(String.prototype.startsWith);
+const stringTrim = Function.call.bind(String.prototype.trim);
+
+const UTF8 = 'utf8';
+const EXIT_SUCCESS = 0;
+const EXIT_FAILURE = 1;
+const LOG_PREFIX = '[push-gate-change-proof]';
+const NEWLINE = '\n';
+// What the predecessor's machinery needs to run: its modules and their package
+// type. Its test files are never taken: the candidate's tests are under proof.
+const PREDECESSOR_PATHS = Object.freeze(['package.json', 'scripts', 'src']);
+const PREDECESSOR_PARENT = Object.freeze(['test-output', 'predecessor-proof']);
+const PREDECESSOR_PREFIX = 'base-';
+const ARCHIVE_FILE = 'predecessor.tar';
+const NODE_MODULES = 'node_modules';
+const GIT_TREE_SUFFIX = '^{tree}';
+const CANDIDATE_REVISION = 'HEAD';
+const CURATED_RULE = 'selection-state';
+const NAMED_TEST = /test\/[\w./-]+?\.test\.js/gu;
+const RENAMED = 'R';
+// A rename or copy record carries two paths after its status field, any other one.
+const TWO_PATHS = /^[CR]\d*$/u;
+const NUL = '\0';
+const LIST_SEPARATOR = ', ';
+const REFUSAL_SEPARATOR = '; ';
+const PATHSPEC_SEPARATOR = '--';
+const GIT_ARCHIVE = Object.freeze(['archive', '--format=tar', '-o']);
+const TAR = 'tar';
+const TAR_EXTRACT = '-xf';
+const TAR_DIRECTORY = '-C';
+const GIT_LIST_TREE = Object.freeze(['ls-tree', '-r', '-z', '--name-only']);
+const GIT_RENAMES = Object.freeze(['diff', '--name-status', '-M', '-z']);
+const GIT_SHOW = 'show';
+const GIT_REV_PARSE = 'rev-parse';
+const REPORT_EXPORTS = Object.freeze(['openExecutionSections', 'describeCheckout',
+  'readExecutionRuns', 'buildExecutionReport', 'writeExecutionReport',
+  'executionReportProblems']);
+const MODULE = Object.freeze({
+  SELECTION: 'scripts/checks/daily-change-selection.js',
+  PLAN: 'scripts/select-change-tests.js',
+  RUNNER: 'scripts/run-classified-test-files.js',
+  REPORT: 'scripts/test-execution-report.js',
+});
+// The classified runner launches this leaf by its repository-relative path; the
+// predecessor's leaf runs instead of the candidate's.
+const LEAF_RUNNER = 'scripts/run-test-files.js';
+const REQUIRED_EXPORTS = Object.freeze([
+  [MODULE.SELECTION, 'selectDailyProofPlan'],
+  [MODULE.PLAN, 'planTestPaths'],
+  [MODULE.RUNNER, 'runClassifiedTestFiles'],
+  ...arrayMap(REPORT_EXPORTS, (name) => [MODULE.REPORT, name]),
+]);
+const REPORT_PRODUCER = Object.freeze({kind: 'push-gate-predecessor', idPrefix: 'pid-'});
+const REPORT_LABEL = 'predecessor';
+const PROBLEM = Object.freeze({
+  NO_BASE: 'a range that changes the proof machinery is proved under its predecessor, ' +
+    'and this range has no base to take it from',
+  NOT_EXTRACTED: 'the predecessor could not be taken from the base',
+  NO_EXPORT: 'the predecessor machinery does not load:',
+  NOT_LOADED: 'the range changes the proof machinery and no predecessor was established',
+  REFUSED: 'the predecessor refuses the selection:',
+  UNEXPECTED_LEAF: 'the predecessor runner launched an unexpected command:',
+  NOT_ADMITTED: 'the predecessor does not admit the execution:',
+  OUTSTANDING: 'required at the base and deleted by the candidate (restore it, or carry ' +
+    'it under its new name; retiring a required test is an owner decision):',
+});
+const TEXT = Object.freeze({
+  MACHINERY: 'proof machinery changed (proved under the predecessor at the base):',
+  PLAN: 'predecessor',
+  UNION: 'test(s) for the predecessor to execute and admit; it selected',
+  RETAINED: 'retained from the base\'s curated obligations',
+  ADMITTED: 'predecessor admitted the execution of',
+});
+
+// A rule names a path unless it exempts that path by name.
+function ruleNames(rule, changedPath) {
+  return regExpTest(rule.pattern, changedPath) &&
+    !(rule.exempt !== undefined && objectHasOwn(rule.exempt, changedPath));
+}
+
+/**
+ * The proof-machinery paths among the changed paths, one line per hit
+ * (`changed <rule>: <path>`). The one definition of what proves the proof.
+ * @param {string[]} changedPaths
+ * @return {string[]}
+ */
+export function proofMachineryChanges(changedPaths) {
+  const hits = [];
+  for (const rule of PROOF_MACHINERY_RULES) {
+    for (const changedPath of changedPaths) {
+      if (ruleNames(rule, changedPath)) hits.push(`changed ${rule.id}: ${changedPath}`);
+    }
+  }
+  return hits;
+}
+
+function predecessorDirectory(root) {
+  const parent = path.join(root, ...PREDECESSOR_PARENT);
+  fs.mkdirSync(parent, {recursive: true});
+  return fs.mkdtempSync(path.join(parent, PREDECESSOR_PREFIX));
+}
+
+function extract(root, base, directory) {
+  const archive = path.join(directory, ARCHIVE_FILE);
+  const archived = spawnGit([...GIT_ARCHIVE, archive, base, PATHSPEC_SEPARATOR,
+    ...PREDECESSOR_PATHS], {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+  if (archived.status !== EXIT_SUCCESS) return String(archived.stderr || archived.error);
+  const unpacked = spawnSync(TAR, [TAR_EXTRACT, archive, TAR_DIRECTORY, directory],
+    {encoding: UTF8});
+  fs.rmSync(archive, {force: true});
+  if (unpacked.status !== EXIT_SUCCESS) return String(unpacked.stderr || unpacked.error);
+  fs.symlinkSync(fs.realpathSync(path.join(root, NODE_MODULES)),
+    path.join(directory, NODE_MODULES));
+  return null;
+}
+
+async function importModules(directory) {
+  const modules = {};
+  for (const relative of Object.values(MODULE)) {
+    try {
+      modules[relative] = await import(pathToFileURL(path.join(directory, relative)).href);
+    } catch (error) {
+      return {modules, missing: [`${relative} (${error.message})`]};
+    }
+  }
+  const missing = arrayFilter(REQUIRED_EXPORTS, ([relative, name]) =>
+    typeof modules[relative][name] !== 'function');
+  return {modules, missing: arrayMap(missing, ([relative, name]) => `${relative} ${name}`)};
+}
+
+// The classified runner spawns its leaf by relative path from the checkout it
+// runs in; the predecessor's leaf runs in that checkout instead. Its stream
+// goes to stderr, so it never reads as the caller's own TAP.
+const STDIN_FD = 0;
+const STDERR_FD = 2;
+const RUNNER_STDIO = Object.freeze([STDIN_FD, STDERR_FD, STDERR_FD]);
+const writeRunner = (text) => process.stderr.write(text);
+function predecessorLeaf(directory) {
+  const leaf = path.join(directory, LEAF_RUNNER);
+  return (command, args, options) => {
+    if (args[0] !== LEAF_RUNNER) throw new Error(`${PROBLEM.UNEXPECTED_LEAF} ${args[0]}`);
+    return spawnSync(command, [leaf, ...args.slice(1)], {...options, stdio: [...RUNNER_STDIO]});
+  };
+}
+
+/**
+ * The predecessor machinery in `directory`, bound to prove the candidate
+ * checkout at `root`: its selection, its runner and leaf, its report owner.
+ * @param {{directory: string, root: string, base: string, changedPaths: string[],
+ *   vanishedPaths: Object}} input
+ * @return {Promise<{predecessor?: Object, problem?: string}>}
+ */
+export async function predecessorIn({directory, root, base, changedPaths, vanishedPaths}) {
+  const {modules, missing} = await importModules(directory);
+  if (missing.length > 0) {
+    return {problem: `${PROBLEM.NO_EXPORT} ${arrayJoin(missing, LIST_SEPARATOR)} (${base})`};
+  }
+  return {predecessor: {
+    base,
+    plan: () => modules[MODULE.SELECTION].selectDailyProofPlan(
+      {root, changedPaths, vanishedPaths}),
+    planTestPaths: modules[MODULE.PLAN].planTestPaths,
+    runFiles: (files, {env}) => modules[MODULE.RUNNER].runClassifiedTestFiles(files,
+      {root, env, spawn: predecessorLeaf(directory), write: writeRunner}),
+    report: modules[MODULE.REPORT],
+  }};
+}
+
+/**
+ * Take the machinery at `base` from Git and load it to prove the candidate
+ * checkout at `root`. Anything that cannot be established is a problem, never
+ * a fallback to the candidate's own machinery.
+ * @param {{root: string, base: string|null, changedPaths: string[],
+ *   vanishedPaths: Object}} input
+ * @return {Promise<{predecessor?: Object, problem?: string}>}
+ */
+export async function loadPredecessor({root, base, changedPaths, vanishedPaths}) {
+  if (!base) return {problem: PROBLEM.NO_BASE};
+  const directory = predecessorDirectory(root);
+  const remove = () => fs.rmSync(directory, {recursive: true, force: true});
+  const failure = extract(root, base, directory);
+  const loaded = failure === null ?
+    await predecessorIn({directory, root, base, changedPaths, vanishedPaths}) :
+    {problem: `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(failure)}`};
+  let retained = null;
+  try {
+    retained = loaded.problem ? null : retainedObligations({root, base});
+  } catch (error) {
+    loaded.problem = `${PROBLEM.NOT_EXTRACTED} ${base}: ${stringTrim(error.message)}`;
+  }
+  if (loaded.problem) {
+    remove();
+    return {problem: loaded.problem};
+  }
+  return {predecessor: {...loaded.predecessor, retained, remove}};
+}
+
+function git(root, args) {
+  const result = spawnGit(args, {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+  if (result.status !== EXIT_SUCCESS) throw new Error(String(result.stderr || result.error));
+  return String(result.stdout);
+}
+
+function namedTests(text) {
+  return new Set(text === null ? [] : text.match(NAMED_TEST) ?? []);
+}
+
+/**
+ * The obligations the base's curated selection state names and the candidate's
+ * no longer does, followed through renames: `required` still exist in the
+ * candidate tree, `outstanding` were deleted.
+ * @param {{root: string, base: string}} input
+ * @return {{required: string[], outstanding: string[]}}
+ */
+export function retainedObligations({root, base}) {
+  const rule = arrayFind(PROOF_MACHINERY_RULES, (entry) => entry.id === CURATED_RULE);
+  const curated = arrayFilter(stringSplit(git(root, [...GIT_LIST_TREE, base]), NUL),
+    (file) => file !== '' && ruleNames(rule, file));
+  const renames = new Map();
+  const status = stringSplit(git(root, [...GIT_RENAMES, base, CANDIDATE_REVISION]), NUL);
+  for (let index = 0; index + 1 < status.length; index += 2) {
+    if (!regExpTest(TWO_PATHS, status[index])) continue;
+    if (stringStartsWith(status[index], RENAMED)) renames.set(status[index + 1], status[index + 2]);
+    index += 1;
+  }
+  const required = new Set();
+  const outstanding = new Set();
+  for (const file of curated) {
+    const current = path.join(root, file);
+    const kept = namedTests(fs.existsSync(current) ? fs.readFileSync(current, UTF8) : null);
+    for (const test of namedTests(git(root, [GIT_SHOW, `${base}:${file}`]))) {
+      const carried = renames.get(test) ?? test;
+      if (kept.has(carried)) continue;
+      if (fs.existsSync(path.join(root, carried))) required.add(carried);
+      else outstanding.add(`${test} (${file})`);
+    }
+  }
+  return {required: [...required].sort(), outstanding: [...outstanding].sort()};
+}
+
+function treeOf(root, sha) {
+  const result = spawnGit([GIT_REV_PARSE, `${sha}${GIT_TREE_SUFFIX}`],
+    {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+  return result.status === EXIT_SUCCESS ? stringTrim(String(result.stdout)) : null;
+}
+
+function refusal(plan) {
+  const refusals = Array.isArray(plan.refusals) ? plan.refusals : [];
+  return refusals.length > 0 || plan.refusalCode ?
+    arrayFilter([plan.refusalCode, ...refusals], Boolean) : null;
+}
+
+// Why the predecessor cannot prove the range before anything runs, or null.
+function blockedBefore(predecessor, plan) {
+  if (!predecessor) return PROBLEM.NOT_LOADED;
+  const refused = refusal(plan);
+  if (refused) return `${PROBLEM.REFUSED} ${arrayJoin(refused, REFUSAL_SEPARATOR)}`;
+  const {outstanding} = predecessor.retained;
+  return outstanding.length > 0 ?
+    `${PROBLEM.OUTSTANDING} ${arrayJoin(outstanding, LIST_SEPARATOR)}` : null;
+}
+
+// The predecessor's runner executes `tests` once; its report owner writes and
+// validates the report. The problems that refuse admission, none when admitted.
+function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha}) {
+  const {report} = predecessor;
+  const sections = report.openExecutionSections(
+    path.join(reportRoot, report.EXECUTION_SECTIONS_PATH));
+  const checkout = report.describeCheckout(checkoutRoot);
+  const status = tests.length === 0 ? EXIT_SUCCESS :
+    predecessor.runFiles(tests, {env: {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections}});
+  const execution = report.buildExecutionReport({
+    candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
+    producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
+    commands: [{label: REPORT_LABEL, argv: process.argv, exitStatus: status}],
+    planned: tests,
+    runs: report.readExecutionRuns(sections),
+  });
+  report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
+  return report.executionReportProblems(execution, {sha,
+    tree: treeOf(checkoutRoot, sha), retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
+    requiredFiles: tests}).problems;
+}
+
+/**
+ * Prove a proof-machinery range under its predecessor: the union of the
+ * predecessor's plan and the candidate's, executed once by the predecessor's
+ * runner and admitted by the predecessor's report validation. `runLiveE2e` is
+ * the predecessor's own live-run obligation, which the gate adds to the candidate's.
+ * @param {{predecessor: Object|undefined, candidateTests: string[],
+ *   checkoutRoot: string, reportRoot: string, sha: string,
+ *   write?: Function}} input
+ * @return {{status: number, tests: string[], runLiveE2e?: boolean}}
+ */
+export function provePredecessor({predecessor, candidateTests, checkoutRoot, reportRoot,
+  sha, write = (line) => process.stdout.write(line)}) {
+  const say = (line) => write(`${LOG_PREFIX} ${line}${NEWLINE}`);
+  const plan = predecessor ? predecessor.plan() : null;
+  const blocked = blockedBefore(predecessor, plan);
+  if (blocked) {
+    say(blocked);
+    return {status: EXIT_FAILURE, tests: []};
+  }
+  const {required} = predecessor.retained;
+  const own = predecessor.planTestPaths(plan);
+  const tests = [...new Set([...candidateTests, ...own, ...required])].sort();
+  say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${own.length}, ` +
+    `${required.length} ${TEXT.RETAINED}`);
+  const problems = executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha});
+  for (const found of problems) say(`${PROBLEM.NOT_ADMITTED} ${found.code} ${found.detail}`);
+  if (problems.length === 0) say(`${TEXT.ADMITTED} ${tests.length} test(s) at ${sha}`);
+  return {status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE, tests,
+    runLiveE2e: plan.runLiveE2e === true};
+}
+
+export {TEXT as PROOF_MACHINERY_TEXT};

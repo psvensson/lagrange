@@ -254,9 +254,41 @@ widening, including the subsystem of a coupled pair's opposite endpoint, is owed
 to nightly and release qualification; the gate output names each coupled pair
 that fired. A registry the impact-contract owner reports problems for, or a
 witness no classified test backs, fails the selection. Independent hosted CI
-proves its own range. Repair unknown impact before integration. Foundational
-changes require a validated full-corpus execution before the push. Qualify this
-gate itself under its predecessor before adopting it.
+proves its own range. Repair unknown impact before integration.
+
+The proof a change requires follows its nature:
+
+| Nature of change | Required proof |
+| --- | --- |
+| Ordinary product change | Applicable integration proof |
+| Test-only refactoring | Changed tests and affected consumers |
+| Test prerequisite preparation | Capability and failure-path witnesses |
+| Test scheduling and placement optimization | Scheduling, isolation and execution-accounting witnesses |
+| Removal of duplicate proof execution | Evidence that every required obligation remains covered |
+| Change to test selection | Independent selection comparison and adversarial omission tests |
+| Change to proof acceptance or receipt validation | Independent adversarial validation through the actual authority |
+| Change whose impact cannot be established | Refuse activation until sufficient proof exists |
+| Nightly and release qualification | Full applicable corpus |
+
+A range that changes the proof machinery is proved under its predecessor, the
+machinery at the range's base: the base's selection is unioned with the
+candidate's plan and with every test the base's curated selection state names
+that the candidate dropped; the base's runner and its leaf execute that union
+once, as the candidate tree's tests against the candidate tree's source; the
+base's report validation admits it. A dropped test the candidate deleted, or a
+refusal by the base, refuses the range, and the live run either plan owes runs.
+The base supplies only that selection, plan, runner with its leaf, and report
+validation. The classification rules, the dispatcher that unions, retains and
+admits, the changed-path and base resolution, the gate entry and the hook stay
+the candidate's own code, so a change to them is guarded by the gate's own
+witnesses, independent review and hosted CI, not by the predecessor. No range
+requires a whole corpus because of what it touches; this supersedes the former
+requirement of a validated full-corpus execution before the push of a
+foundational change. Broad execution before
+activation is required only where the verifier names a concrete obligation that
+cannot be established more narrowly and records that reason before the run
+starts. The operator may add the whole corpus, never substitute it for the
+predecessor's proof.
 
 The five-minute ordinary publication objective measures blocking time. It
 never limits proof. Corpus qualification and release qualification retain

@@ -28,7 +28,7 @@
   "censusSize": 2975,
   "digest": "fnv1a32-bd77cbbe",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-3b5b7e83",
+  "observationDigest": "fnv1a32-6b270f2b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -30228,8 +30228,12 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -30237,7 +30241,9 @@
       "directories": [
         "data",
         "data/releases",
+        "scripts",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ]
     },
@@ -31544,6 +31550,7 @@
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
@@ -31572,11 +31579,11 @@
         "scripts",
         "scripts/checks",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ],
       "env": [
         "APPDATA",
-        "GITHUB_EVENT_NAME",
         "LAGRANGE_LAB_HOME",
         "LAGRANGE_PROOF_REMOTE",
         "XDG_CONFIG_HOME"
@@ -31806,6 +31813,7 @@
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/check-benchmark-history-append-only.js",
         "scripts/checks/comparative-benchmark-recompute.js",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/wait-for-thermal-headroom.js",
@@ -31835,13 +31843,13 @@
         "scripts",
         "scripts/checks",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ],
       "env": [
         "APPDATA",
         "COLUMNS",
         "CORPUS_GATE_SEQUENCE_STATE",
-        "GITHUB_EVENT_NAME",
         "LAGRANGE_LAB_HOME",
         "NODE_OPTIONS",
         "PATH",
@@ -32081,6 +32089,7 @@
         "architecture/contracts/invariants.json",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/nightly-physical.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/run-static-audits.js",
@@ -32358,12 +32367,16 @@
         "architecture/contracts/invariants.json",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/nightly-verifier-modules.js",
         "scripts/checks/run-static-audits.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/nightly-lab-admission.js",
         "scripts/nightly-lab-observation.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/distributed/config/local.json",
@@ -32374,10 +32387,12 @@
         "architecture/models/alloy",
         "data",
         "data/releases",
+        "scripts",
         "scripts/checks",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ],
       "env": [
@@ -32434,9 +32449,13 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/proof-authority.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -32444,7 +32463,9 @@
       "directories": [
         "data",
         "data/releases",
+        "scripts",
         "solve/quests",
+        "src",
         "src/test-helpers",
         "test"
       ]
@@ -32482,11 +32503,11 @@
         ".githooks/pre-push",
         ".gitignore",
         "CHANGELOG.md",
-        "README.md",
         "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/checks/local-corpus-observation.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
@@ -32515,15 +32536,14 @@
         "data/releases",
         "scripts",
         "scripts/checks",
-        "scripts/lab",
         "solve/quests",
+        "src",
         "src/raft",
         "src/test-helpers",
         "test"
       ],
       "env": [
         "APPDATA",
-        "GITHUB_EVENT_NAME",
         "LAGRANGE_LAB_HOME",
         "NODE_OPTIONS",
         "XDG_CONFIG_HOME"
@@ -32533,8 +32553,10 @@
       "files": [
         ".githooks/pre-push",
         ".github/workflows/ci.yml",
+        ".gitignore",
         ".taprc",
         "CHANGELOG.md",
+        "README.md",
         "docs/development/solver-runbook.md",
         "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
@@ -32556,6 +32578,7 @@
         "scripts/checks/nightly-physical.js",
         "scripts/checks/nightly-static-models.js",
         "scripts/checks/nightly-verifier-modules.js",
+        "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/run-static-audits.js",
@@ -32603,6 +32626,7 @@
         "scripts/solve/nightly-admission-status.js",
         "scripts/solve/nightly-corpus-proof.js",
         "scripts/solve/nightly-evidence.js",
+        "scripts/test-execution-report.js",
         "scripts/test-machine-factor.js",
         "src/cli/admin-cli-render-methods.js",
         "src/cli/cli-constants.js",
@@ -32639,7 +32663,6 @@
       ],
       "env": [
         "APPDATA",
-        "GITHUB_EVENT_NAME",
         "LAGRANGE_LAB_HOME",
         "XDG_CONFIG_HOME"
       ]
@@ -32703,8 +32726,12 @@
         "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -32712,7 +32739,9 @@
       "directories": [
         "data",
         "data/releases",
+        "scripts",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ]
     },
@@ -32721,8 +32750,12 @@
         "CHANGELOG.md",
         "package-lock.json",
         "package.json",
+        "scripts/checks/daily-change-selection.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -32730,7 +32763,9 @@
       "directories": [
         "data",
         "data/releases",
+        "scripts",
         "solve/quests",
+        "src",
         "src/test-helpers"
       ]
     },

@@ -247,18 +247,14 @@ npm run publish -- --fixes-red <origin-main-sha> --reason "<why this fixes red>"
 Select the authorized execution route before publication under
 [home-lab workload policy](home-lab.md#workload-capability-and-continuation).
 Independent CI runs on GitHub-hosted machines for PRs and pushes to main.
-Only the local controller initiates lab work. For a change to the proof
-machinery or Raft safety, qualify the reviewed integration commit through the
-local exact-head publication gate. GitHub creates a new SHA on merge, so a
-foundational change must use that local route. Ordinary PRs retain independent
-hosted CI. After a successful push, the publisher can still record the tested
-SHA if a later commit advanced main and the SHA is on its first-parent history.
-The publication result continues to report that the tip advanced.
-Main CI checks that exact receipt for foundational changes. While it is absent,
-CI checks every five seconds for up to sixty seconds of waiting time. A malformed
-receipt or an unavailable store fails immediately. The step has a two-minute
-limit including Git transport. On failure, verify delivery for the tested SHA
-and rerun its CI run. A later commit cannot qualify it.
+Only the local controller initiates lab work. A range that changes the proof
+machinery is proved under its predecessor by the change proof wherever it runs:
+the local exact-head publication gate and hosted `npm run check:daily` each take
+the predecessor from their own range's base, and its runner executes locally,
+without lab placement. Ordinary PRs retain independent hosted CI. After a
+successful push, the publisher can still record the tested SHA if a later commit
+advanced main and the SHA is on its first-parent history. The publication result
+continues to report that the tip advanced.
 
 The publisher publishes a fast-forward of origin/main only: when origin/main
 has moved, rebase or merge it into the work and publish again. A merge, or a
@@ -313,10 +309,11 @@ checks once to `.githooks/pre-commit` with `LAGRANGE_SKIP_PRECOMMIT` refused
 under `SOLVER_AUTHORIZED=1`):
 the focused contracts and audits, and last the change proof - the Tier 1 daily
 proof of `scripts/checks/push-gate-change-proof.js` that hosted CI also runs as
-`npm run check:daily`, fed the remote sha of main as its base - or the
-whole corpus for an unresolved committed range, a
-foundational trigger in `FULL_CORPUS_TRIGGER_RULES`, or an explicit
-`LAGRANGE_PUSH_FULL_CORPUS=1`. Every file in a known plan runs regardless of
+`npm run check:daily`, fed the remote sha of main as its base. A range that
+changes a path in `PROOF_MACHINERY_RULES` is proved under its predecessor
+(`scripts/checks/proof-machinery.js`): the base's selection, runner and report
+validation over the candidate's checkout, never an automatic whole corpus. An
+explicit `LAGRANGE_PUSH_FULL_CORPUS=1` adds the whole corpus. Every file in a known plan runs regardless of
 its size or duration. The stage prints its decision and reasons. Unknown impact refuses integration
 until the selector can establish scope. A release-specific refusal still
 requires its applicable release receipt. The proof authority validates every

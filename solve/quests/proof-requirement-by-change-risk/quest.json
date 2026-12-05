@@ -1,0 +1,55 @@
+{
+  "schema": "solve-quest/2",
+  "id": "proof-requirement-by-change-risk",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "The required proof for a change follows from the nature of the change, by one stated policy that the steering text, the trigger definitions, the publisher, the hosted qualification and the gate's enforcement all express identically. Today they contradict each other: docs/steering/workflow-guidelines/solver-quests.md says 'Foundational changes require a validated full-corpus execution before the push'; docs/development/solver-runbook.md says main CI checks the exact full-corpus receipt for foundational changes; scripts/checks/change-selection-constants.js names FULL_CORPUS_TRIGGER_RULES; scripts/checks/push-gate-change-proof.js runs the whole corpus only on the operator's explicit request and carries a hosted receipt check (--check-hosted-qualification) that no workflow calls; so a change to the test machinery is published with the bounded daily plan selected, executed and admitted by the changed machinery itself. Now: a change to test selection, execution accounting, retry handling, proof acceptance or receipt validation does not automatically require the entire corpus before publication; it requires its focused adversarial witnesses, and its selection, execution accounting and admission are established by the trusted predecessor (the machinery at the range's base) or by an independently established execution path, never only by the candidate's own machinery; a change whose impact cannot be established refuses activation; nightly and release qualification keep the full applicable corpus; a whole-corpus execution before activation is required only where a specific necessary obligation cannot be established more narrowly or an applicable release contract requires it. The safety spine, the interaction witnesses, the live three-node check and independent hosted CI are unchanged. Claim ceiling: this Quest changes when a whole corpus is required and who establishes the proof of a machinery change; it does not change continuation of failed executions, prerequisite preparation, the Solver land lifecycle, or any release contract.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/proof-requirement-by-change-risk/evidence/receipt.json",
+      "requiredReceipts": [
+        "policy-table-in-steering",
+        "machinery-change-no-automatic-corpus",
+        "new-gate-does-not-authorize-itself",
+        "unknown-impact-refuses",
+        "obligations-preserved",
+        "nightly-and-release-full-corpus",
+        "one-authority-no-contradiction",
+        "supersession-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set4",
+      "statement": "Owner direction of 2026-12-05 (about 15:35Z), instruction 2: 'Explicitly revise the foundational full-corpus policy. Test-machinery changes must not automatically require the entire corpus before publication. Preserve applicable integration obligations, independent hosted CI, the safety spine and release-specific qualification. Verify changes to selectors, execution accounting, retry handling and proof authority using focused adversarial witnesses and independent predecessor-controlled or independently established execution evidence. Require broad corpus execution before activation only where a specific necessary obligation cannot be established more narrowly, or an applicable release contract requires it. A new gate must not authorize itself. Unknown impact still refuses activation. Reconcile the steering, trigger definitions, publisher, hosted qualification and enforcement. Do not leave contradictory authorities.' The policy table: ordinary product change: applicable integration proof; test-only refactoring: changed tests and affected consumers; test prerequisite preparation: capability and failure-path witnesses; test scheduling and placement optimization: scheduling, isolation and execution-accounting witnesses; removal of duplicate proof execution: evidence that every required obligation remains covered; change to test selection: independent selection comparison and adversarial omission tests; change to proof acceptance or receipt validation: independent adversarial validation through the actual authority; change whose impact cannot be established: refuse activation until sufficient proof exists; nightly and release qualification: full applicable corpus."
+    },
+    {
+      "id": "no-self-authorization",
+      "statement": "For a range that changes a module the gate itself depends on, a green produced only by the candidate's own selector, runner or authority is not sufficient: a candidate whose selector selects nothing, whose runner reports a failed file as passed, or whose authority admits an incomplete report must still be refused at publication, and that is pinned by adversarial tests through the actual gate. The mechanism is the existing exact-checkout machinery applied to the range's base, or another independently established path that already exists; no second proof authority is created."
+    },
+    {
+      "id": "no-bypass-no-flag",
+      "statement": "No environment variable, flag or label lets a publication skip a required proof. The explicit operator request for a whole corpus remains an addition, never a substitute. Unknown impact refuses."
+    },
+    {
+      "id": "supersedes-sealed-properties",
+      "statement": "Explicitly supersedes, under the owner direction named above: the sentence 'Foundational changes require a validated full-corpus execution before the push' in solver-quests.md and every statement of the same rule in the runbook and guidelines; and the receipt full-corpus-only-when-trigger-rules-fire of Quest execution-obligation-continuation (a whole corpus when a trigger rule fires), which is not implemented. Changed through the rule-set governance route with independent review and a coverage checklist."
+    },
+    {
+      "id": "no-legacy-one-authority",
+      "statement": "What the policy replaces is deleted in the same change: the dormant hosted receipt check that no workflow calls, names that say 'full corpus trigger' for rules that no longer trigger a full corpus, and documents that describe the old rule. One definition of which paths are proof machinery, consumed by the gate, the closure invariant and the documents."
+    },
+    {
+      "id": "activated-under-predecessor-contract",
+      "statement": "Until this revision is published, the existing foundational contract is not silently bypassed: the publication that carries this change is qualified under the predecessor contract, and the record states by what execution."
+    },
+    {
+      "id": "scope",
+      "statement": "scripts/checks/push-gate-change-proof.js, scripts/checks/change-selection-constants.js and what they must import, scripts/publish-head.js only where the publisher states or enforces the rule, the hosted workflow step that expresses it, docs/steering/workflow-guidelines/solver-quests.md, docs/development/solver-runbook.md, test/guidelines/harness.md, their tests. Not: continuation, prerequisites, land lifecycle, release contracts, nightly execution."
+    }
+  ],
+  "sealedAt": "984ab8473e3af7bbf0ead886e54c0dcc96aafc2a"
+}

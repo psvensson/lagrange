@@ -43,6 +43,7 @@ quests:
   - release-installed-artifact-journey
   - hosted-gate-user-namespace-capability
   - land-prepares-publication-integrates
+  - proof-requirement-by-change-risk
 authorizes:
   - scripts
   - test

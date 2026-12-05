@@ -12,14 +12,15 @@
 //      SQL, pgwire, WASI service execution, and partition affinity.
 //
 // Tier 2 nightly runs and Tier 3 release cuts retain the full 2,941-test corpus.
-// Operators can still request the whole corpus explicitly via
-// LAGRANGE_PUSH_FULL_CORPUS=1. Unknown impact refuses integration until repaired.
+// A range that changes the proof machinery is proved under its predecessor
+// (proof-machinery.js), never by an automatic whole corpus. Operators can add
+// the whole corpus via LAGRANGE_PUSH_FULL_CORPUS=1, never substitute it for a
+// required proof. Unknown impact refuses integration until repaired.
 
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
-import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 import {
@@ -30,16 +31,14 @@ import {
   writeProofScope,
 } from '../select-change-tests.js';
 import {
-  appendArrayValue,
+  appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
-  FULL_CORPUS_TRIGGER_RULES,
   PACKAGE_LOCKFILE_PATH,
   PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
   PUSH_FULL_CORPUS_ENV,
   REFUSAL_RELEASE_PROOF_REQUIRED,
-  RANGE_SOURCE,
   SELECTION_REFUSED,
   WORKSPACE_INJECTION_ENV,
 } from './change-selection-constants.js';
@@ -50,7 +49,10 @@ import {
 import {selectDailyProofPlan} from './daily-change-selection.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
-import {CORPUS_FULL_PROOF, OUTCOME, resolveProof, validatedExecution} from '../proof-authority.js';
+import {
+  PROOF_MACHINERY_TEXT, loadPredecessor, proofMachineryChanges, provePredecessor,
+} from './proof-machinery.js';
+import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
@@ -61,8 +63,7 @@ import {
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
-const regExpTest = Function.call.bind(RegExp.prototype.test);
-const objectHasOwn = Object.hasOwn;
+const arrayMap = Function.call.bind(Array.prototype.map);
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -70,12 +71,6 @@ const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const INDENT = '  ';
 const EXPLAIN_FLAG = '--explain';
-const HOSTED_QUALIFICATION_FLAG = '--check-hosted-qualification';
-const HOSTED_PUSH = 'push';
-const HOSTED_PR = 'pull_request';
-const HOSTED_BASE_REQUIRED = 'hosted integration requires a committed PR or push event base';
-const HOSTED_FOUNDATION_PATH = 'Foundational changes must qualify and publish the reviewed ' +
-  'main candidate through npm run publish.';
 const RELEASE_RECEIPT_REQUIRED = 'Release proof is required for this change. ' +
   'Run npm run check:release and record the result.';
 const LOG_PREFIX = '[push-gate-change-proof]';
@@ -114,7 +109,6 @@ const REPORT_LABEL = Object.freeze({FULL: 'full-corpus', CONE: 'cone'});
 const LABEL_REPORT_UNWRITTEN = 'execution report unavailable for qualification:';
 const EMPTY_REASON = 'the authority gave no reason';
 const RECORD_TIMEOUT_MS = 60000;
-const RECEIPT_POLL_MS = 5000;
 const EMPTY_TEXT = '';
 const LABEL_CORPUS_RECEIPT_UNPROVED_TREE =
   'whole-corpus receipt not recorded: this tree is not that commit';
@@ -151,32 +145,6 @@ const TRIGGER = Object.freeze({
   REFUSED: 'selection refused',
 });
 
-// A rule triggers on a path it matches unless it exempts that path by name.
-function ruleTriggersOn(rule, changedPath) {
-  return regExpTest(rule.pattern, changedPath) &&
-    !(rule.exempt !== undefined && objectHasOwn(rule.exempt, changedPath));
-}
-
-/**
- * The full-corpus triggers among the changed paths, one line per hit.
- * @param {string[]} changedPaths
- * @return {string[]}
- */
-export function fullCorpusTriggers(changedPaths) {
-  const hits = [];
-  for (let ruleIndex = 0; ruleIndex < FULL_CORPUS_TRIGGER_RULES.length;
-    ruleIndex += 1) {
-    const rule = FULL_CORPUS_TRIGGER_RULES[ruleIndex];
-    for (let pathIndex = 0; pathIndex < changedPaths.length; pathIndex += 1) {
-      if (ruleTriggersOn(rule, changedPaths[pathIndex])) {
-        appendArrayValue(hits,
-          `changed ${rule.id}: ${changedPaths[pathIndex]}`);
-      }
-    }
-  }
-  return hits;
-}
-
 /**
  * Whether the push runs its Tier 1 daily change proof or the whole corpus.
  * Under the 3-tier policy (2026-12-04), daytime pushes run bounded direct +
@@ -201,34 +169,12 @@ export function decidePushProof({plan, env = process.env}) {
   };
 }
 
-// A PR cannot qualify the future merge SHA. On main an exact receipt can
-// arrive after CI starts. Observe only that ref while its publisher records it.
-export async function checkHostedQualification(event, range, checkout = root, wait = delay) {
-  if (range.source !== RANGE_SOURCE.ENVIRONMENT ||
-      (event !== HOSTED_PR && event !== HOSTED_PUSH)) {
-    throw new Error(HOSTED_BASE_REQUIRED);
-  }
-  const changedPaths = semanticPaths(changedRecords({root: checkout, base: range.base}));
-  const reasons = fullCorpusTriggers(changedPaths);
-  if (reasons.length === 0) return EXIT_SUCCESS;
-  process.stdout.write(`${LOG_PREFIX} ${arrayJoin(reasons, NEWLINE)}${NEWLINE}`);
-  if (event === HOSTED_PR) {
-    process.stderr.write(HOSTED_FOUNDATION_PATH + NEWLINE);
-    return EXIT_FAILURE;
-  }
-  const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, checkout);
-  const subject = {proofId: CORPUS_FULL_PROOF, sha, cwd: checkout};
-  let proof = resolveProof(subject);
-  for (let remaining = RECORD_TIMEOUT_MS; remaining > 0 && proof.outcome === OUTCOME.UNPROVEN;
-    remaining -= RECEIPT_POLL_MS) {
-    await wait(RECEIPT_POLL_MS);
-    proof = resolveProof(subject);
-  }
-  if (proof.outcome === OUTCOME.PROVEN) return EXIT_SUCCESS;
-  process.stderr.write(`${LOG_PREFIX} ${CORPUS_FULL_PROOF} for ${sha} is ${proof.outcome}. ` +
-    `${proof.because || EMPTY_TEXT} ` +
-    `Verify local qualification and receipt delivery, then rerun CI for this SHA.${NEWLINE}`);
-  return EXIT_FAILURE;
+// The proof-machinery paths the range changes, as decision lines; none for
+// any other range.
+function machineryLines(plan) {
+  const machinery = proofMachineryChanges(plan.changedPaths ?? []);
+  return machinery.length === 0 ? [] : [`${LOG_PREFIX} ${PROOF_MACHINERY_TEXT.MACHINERY}`,
+    ...arrayMap(machinery, (line) => `${LOG_PREFIX}${INDENT}${line}`)];
 }
 
 export function renderDecision(range, plan, decision) {
@@ -248,6 +194,7 @@ export function renderDecision(range, plan, decision) {
   for (let index = 0; index < explanation.length; index += 1) {
     appendArrayValue(lines, `${LOG_PREFIX}${INDENT}${explanation[index]}`);
   }
+  appendArrayValues(lines, machineryLines(plan));
   appendArrayValue(lines, `${LOG_PREFIX} ${LABEL_MODE} ${decision.mode}`);
   if (typeof plan.runLiveE2e === 'boolean' && decision.mode === PROOF_MODE.CHANGE_PROOF) {
     appendArrayValue(lines,
@@ -459,6 +406,27 @@ function executeDecisionTests({checkoutRoot, reportRoot, fullCorpus, plan, sha,
     (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
 }
 
+// A proof-machinery range is proved under its predecessor: the union of its
+// plan and this one, executed once and admitted by the base's machinery, and
+// the live run owed when either plan owes it. The operator's whole corpus then
+// runs as an addition that records nothing.
+function executeProof(ops) {
+  const {fullCorpus, plan, sha} = ops;
+  if (proofMachineryChanges(plan.changedPaths ?? []).length === 0) {
+    return {status: executeDecisionTests(ops), scope: {fullCorpus, plan}, records: fullCorpus};
+  }
+  const proved = provePredecessor({predecessor: ops.predecessor,
+    candidateTests: planTestPaths(plan), checkoutRoot: ops.checkoutRoot,
+    reportRoot: ops.reportRoot, sha, write: ops.write});
+  return {
+    status: proved.status === EXIT_SUCCESS && fullCorpus ? executeDecisionTests(ops) :
+      proved.status,
+    scope: {fullCorpus: false, plan: {...plan, runLiveE2e: plan.runLiveE2e === true ||
+      proved.runLiveE2e === true, tests: arrayMap(proved.tests, (file) => ({path: file}))}},
+    records: false,
+  };
+}
+
 /**
  * Run what the decision chose, and record a whole-corpus receipt only when
  * the whole corpus actually ran and passed. Every effect is injectable so the
@@ -486,14 +454,14 @@ export function runDecision(plan, decision, runners = {}) {
   const duplicationStatus = runRequiredDuplicationCheck(
     fullCorpus, plan.changedPaths, ops.runDuplication);
   if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
-  const status = executeDecisionTests({...ops, fullCorpus, plan, sha});
+  const executed = executeProof({...ops, fullCorpus, plan, sha});
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
-  if (status !== EXIT_SUCCESS) return status;
-  const liveE2eStatus = runDecisionLiveE2e(fullCorpus, plan, ops.runLiveE2e);
+  if (executed.status !== EXIT_SUCCESS) return executed.status;
+  const liveE2eStatus = runDecisionLiveE2e(fullCorpus, executed.scope.plan, ops.runLiveE2e);
   if (liveE2eStatus !== EXIT_SUCCESS) return liveE2eStatus;
-  ops.writeScope({head: sha, fullCorpus, plan});
-  if (fullCorpus) ops.record(sha, {reportRoot: ops.reportRoot});
+  ops.writeScope({head: sha, ...executed.scope});
+  if (executed.records) ops.record(sha, {reportRoot: ops.reportRoot});
   return EXIT_SUCCESS;
 }
 
@@ -536,11 +504,10 @@ function headRevision() {
   return resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
 }
 
-function buildPushProofPlan(range, env = process.env) {
+function buildPushProofPlan(range, records, env = process.env) {
   if (env[PUSH_FULL_CORPUS_ENV]) {
     return planChangeProof({base: range.base});
   }
-  const records = changedRecords({root, base: range.base});
   return selectDailyProofPlan({
     root,
     changedPaths: semanticPaths(records),
@@ -551,11 +518,8 @@ function buildPushProofPlan(range, env = process.env) {
 async function main() {
   const explain = arrayIncludes(process.argv, EXPLAIN_FLAG);
   const range = resolvedCheckRange(null, process.env, root);
-  if (arrayIncludes(process.argv, HOSTED_QUALIFICATION_FLAG)) {
-    process.exitCode = await checkHostedQualification(process.env.GITHUB_EVENT_NAME, range);
-    return;
-  }
-  const plan = buildPushProofPlan(range, process.env);
+  const records = changedRecords({root, base: range.base});
+  const plan = buildPushProofPlan(range, records, process.env);
   const decision = decidePushProof({plan, env: process.env});
   process.stdout.write(renderDecision(range, plan, decision));
   // Explanation inspects the decision without running its obligations.
@@ -570,14 +534,29 @@ async function main() {
     process.exitCode = EXIT_FAILURE;
     return;
   }
-  if (plan.inert !== true) {
+  const machinery = proofMachineryChanges(plan.changedPaths ?? []).length > 0;
+  // A machinery range runs what its predecessor selects too, whatever its own plan says.
+  if (plan.inert !== true || machinery) {
     const datasetStatus = provisionDatasetFixtures();
     if (datasetStatus !== EXIT_SUCCESS) {
       process.exitCode = datasetStatus;
       return;
     }
   }
-  process.exitCode = runDecision(plan, decision);
+  const loaded = machinery ?
+    await loadPredecessor({root, base: range.base, changedPaths: semanticPaths(records),
+      vanishedPaths: vanishedPaths(records)}) : {};
+  if (loaded.problem) {
+    process.stdout.write(`${LOG_PREFIX} ${loaded.problem}${NEWLINE}`);
+    clearProofScope();
+    process.exitCode = EXIT_FAILURE;
+    return;
+  }
+  try {
+    process.exitCode = runDecision(plan, decision, {predecessor: loaded.predecessor});
+  } finally {
+    loaded.predecessor?.remove();
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) await main();

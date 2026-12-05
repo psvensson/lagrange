@@ -147,7 +147,7 @@ test('a recorded whole-corpus receipt is what the canary reads back', () => {
 // release proves the shipped logic and the identity masks version authorities
 // and excludes solve/, data/releases/ and CHANGELOG.md. The corpus proves MORE
 // than the shipped logic: release-notes.test.js reads the real CHANGELOG for
-// package.json's version, and neither file is a full-corpus trigger. So a
+// package.json's version, and neither file is proof machinery. So a
 // changelog-only or version-bump commit must NOT inherit its parent's corpus
 // receipt (verifier round 1, blocking).
 test('a whole-corpus receipt never answers for a sibling commit', () => {

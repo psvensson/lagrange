@@ -153,7 +153,7 @@ const CONTRACTS = Object.freeze({
   // No identity reuse: the corpus proves more than the shipped logic. Tests
   // read the bytes the release identity excludes or masks - release-notes
   // asserts a CHANGELOG section for package.json's version - and neither file
-  // is a full-corpus trigger, so a changelog-only or version-bump commit would
+  // is proof machinery, so a changelog-only or version-bump commit would
   // otherwise inherit its parent's corpus receipt and skip a corpus that can
   // be red (verifier round 1).
   [PROOF.CORPUS_FULL]: Object.freeze({

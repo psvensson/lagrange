@@ -15,7 +15,7 @@ import {
   runLocalCorpus,
   validatePublishRequest,
 } from '../../scripts/publish-head.js';
-import {checkHostedQualification, decidePushProof, recordCorpusProof, runDecision}
+import {decidePushProof, recordCorpusProof, runDecision}
   from '../../scripts/checks/push-gate-change-proof.js';
 import {PUSH_FULL_CORPUS_ENV, RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
 import {recordProof} from '../../scripts/proof-authority.js';
@@ -110,55 +110,6 @@ tap.test('publish validates runner and red-main attribution without mutation', (
   t.end();
 });
 
-tap.test('foundational changes require local publication and exact main proof', async (t) => {
-  const {root, parent, remote} = fixture();
-  t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
-  const base = git(root, ['rev-parse', 'HEAD']);
-  const range = {source: RANGE_SOURCE.ENVIRONMENT, base};
-  const neverWait = () => {
-    throw new Error('an authoritative answer must be immediate');
-  };
-  const hosted = (event, wait = neverWait) => checkHostedQualification(event, range, root, wait);
-  fs.writeFileSync(path.join(root, 'README.md'), 'Updated documentation.\n');
-  git(root, ['add', 'README.md']);
-  git(root, ['commit', '-m', 'update documentation']);
-  t.equal(await hosted('pull_request'), 0, 'documentation keeps the normal PR route');
-  t.equal(await hosted('push'), 0, 'ordinary integrations need no corpus proof');
-
-  const relay = 'scripts/lab/placement-execution-report-relay.js';
-  fs.mkdirSync(path.join(root, 'scripts', 'lab'), {recursive: true});
-  fs.writeFileSync(path.join(root, relay), '// run evidence crosses this boundary\n');
-  git(root, ['add', relay]);
-  git(root, ['commit', '-m', 'add a placement evidence relay']);
-  const sha = git(root, ['rev-parse', 'HEAD']);
-  git(root, ['push', 'origin', 'main']);
-  t.equal(await hosted('pull_request'), 1, 'the relay PR cannot qualify its future merge SHA');
-
-  let deliveries = 0;
-  t.equal(await hosted('push', () => {
-    deliveries++;
-    recordProof({proofId: 'corpus-full-v1', sha, cwd: root,
-      report: validExecutionReport({sha, tree: git(root, ['rev-parse', 'HEAD^{tree}'])})});
-  }), 0, 'CI observes an exact validated receipt delivered after its first lookup');
-  t.equal(deliveries, 1, 'one authoritative recheck resolves delivery');
-  t.equal(await hosted('push'), 0, 'a visible receipt resolves immediately');
-
-  git(root, ['commit', '--allow-empty', '-m', 'new exact subject, identical tree']);
-  git(root, ['push', 'origin', 'main']);
-  let waited = 0;
-  t.equal(await hosted('push', (ms) => {
-    waited += ms;
-  }), 1, 'an absent exact receipt expires despite an identical qualified tree');
-  t.equal(waited, 60000, 'wait is bounded by the delivery window');
-  const next = git(root, ['rev-parse', 'HEAD']);
-  git(remote, ['update-ref', CORPUS_REF_ROOT + next, next]);
-  t.equal(await hosted('push'), 1, 'a malformed remote ref fails immediately');
-  git(root, ['remote', 'remove', 'origin']);
-  t.equal(await hosted('push'), 1, 'an unavailable proof store fails immediately');
-  await t.rejects(checkHostedQualification('push', {source: RANGE_SOURCE.WORKTREE}, root),
-    /committed PR or push event base/u, 'a working-tree diff cannot qualify a push');
-});
-
 tap.test('an initial publication cannot inherit authority from a previous gate', (t) => {
   const {root, parent, remote} = fixture();
   t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
@@ -186,7 +137,7 @@ tap.test('an initial publication cannot inherit authority from a previous gate',
   t.end();
 });
 
-function foundationalFixture(t) {
+function wholeCorpusFixture(t) {
   const {root, parent, remote} = fixture();
   t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
   fs.mkdirSync(path.join(root, 'test'));
@@ -241,8 +192,8 @@ function foundationalFixture(t) {
   return {root, remote, sha, before, run};
 }
 
-tap.test('a foundational push validates its report before the remote main ref changes', (t) => {
-  const {root, remote, sha, before, run} = foundationalFixture(t);
+tap.test('a whole-corpus push validates its report before the remote main ref changes', (t) => {
+  const {root, remote, sha, before, run} = wholeCorpusFixture(t);
   for (const control of ['truncated', 'failed-retry']) {
     t.throws(() => publishExactHead(root, {}, {run: run(control), queryCi: false}),
       /pre-push failed/u, control);
@@ -257,7 +208,7 @@ tap.test('a foundational push validates its report before the remote main ref ch
 });
 
 tap.test('a second main advance preserves only the receipt of the proven main head', (t) => {
-  const {root, remote, sha, before, run} = foundationalFixture(t);
+  const {root, remote, sha, before, run} = wholeCorpusFixture(t);
   const publish = () => publishExactHead(root, {}, {run: run('complete'), queryCi: false});
   const rejection = path.join(remote, 'hooks', 'pre-receive');
   fs.writeFileSync(rejection, '#!/bin/sh\nexit 1\n', {mode: 0o755});
