@@ -25,6 +25,7 @@ quests:
   - scenario-b-primary-profile-realization
   - scenario-b-call-path-cost-attribution
   - scenario-ab-live-campaign-spend-custody
+  - scenario-b-lagrange-services-invoked-evidence
 authorizes:
   - architecture
   - wit

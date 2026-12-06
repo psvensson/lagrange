@@ -305,7 +305,7 @@ function buildHarnessDecisionMetadata({
   const overlappingExecutionProven = fanOutGroups.some(
     (group) => group?.overlappingExecutionProven === true,
   );
-  const servicesInvoked = Object.freeze(orderedStageExecutions.map((s) => s.serviceName));
+  const serviceNames = Object.freeze(orderedStageExecutions.map((s) => s.serviceName));
   const stageSpans = orderedStageExecutions;
   const fanOutConcurrent =
     parsed.actualGraphShape === 'fan-out' &&
@@ -334,8 +334,7 @@ function buildHarnessDecisionMetadata({
     packageId: registration.packageId,
     serializedBytes: serializedResponseBytes,
     serializedResponseBytes,
-    serviceNames: servicesInvoked,
-    servicesInvoked,
+    serviceNames,
     stageExecutions: orderedStageExecutions,
     stageSpans,
   };

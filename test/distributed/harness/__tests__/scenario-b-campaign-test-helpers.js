@@ -539,7 +539,6 @@ function buildHttpDecisionWirePayload(decision, httpOptions) {
     decision.execution : {};
   const execution = {...baseExec};
   if (!httpOptions.omitStageSpans) execution.stageSpans = meta.stageSpans || [];
-  if (!httpOptions.omitServicesInvoked) execution.servicesInvoked = meta.servicesInvoked || [];
   if (meta.driverProvenance && !httpOptions.omitDriverProvenance) {
     execution.driverProvenance = meta.driverProvenance;
   }

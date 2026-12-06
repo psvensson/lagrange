@@ -1,0 +1,73 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-lagrange-services-invoked-evidence",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Every committed Lagrange Scenario B request records effectSummary.servicesInvoked as the ordered distinct stage names of the runtime execution-trace stage spans that the adapter already holds, so a request whose product executed every expected stage passes the compiled-service check of admission, and one whose trace shows fewer distinct executed stages is refused. Today the list is always empty. Measured on two lab records by bounded reduction: the O2 witness (product 2e3674e66, 32 of 32 committed and oracle-verified) and the 4 Dec lab control (product 26da12407, 32 of 32 completed). Every request has servicesInvoked length 0. Admission requires servicesInvoked.length to equal the oracle's distinct stage count (scenario-b-claim-admission.js checkCompiledServiceEffectProvenance L606-621, count at L691), so every Lagrange Scenario B request yields compiled-risk-service-missing and no-product-execution-observed, and every Lagrange Scenario B cell is INVALID. Cause, in the adapter (test/distributed/harness/scenario-b-workload-adapters.js at cfc0daf6f): (1) buildLagrangeHttpServiceResponse (L816-850) takes servicesInvoked only from the response body's execution.servicesInvoked (extractHttpServerExecution L690-703). The product's body has no such field: the recorded body execution object holds only fanOutMaxInFlight, service, stageCount and version, for all 8 operation kinds in both records. The only writer of execution.servicesInvoked is the in-process examples harness (examples/scenario-b-risk-decision/scenario-b-service-harness.js L308-338), not the deployed product. (2) The resulting empty array then short-circuits extractColocatedServiceNames (L548-552), whose own fallback reads serviceName, a field the stage spans do not carry. The product-observed evidence is present. In both records every span of every request carries runtime-only fields (lifecycleStates, receiverNodeId, bindingVersionId, clockDomain cross-host-uncertain), and the recorded body carries no spans. So the spans came from the x-lagrange-runtime-execution-trace header (resolveRuntimeHttpTraceEvidence L783-804, stageSpanFromRuntimeBranchTrace L768-781) for every shape, including local-only and sequential. The distinct span stage names equal the oracle's stage count for all 32 requests per record: local-only 1, one-remote-stage 2, sequential 3, fan-out 4, and 4 for each nested kind (6 to 13 spans each). The admission rule is right and is not changed.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-lagrange-services-invoked-evidence/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-services-local-only-recorded",
+        "w-services-one-remote-stage-recorded",
+        "w-services-sequential-recorded",
+        "w-services-fan-out-recorded",
+        "w-services-nested-recorded",
+        "w-services-fewer-executed-stages-refused",
+        "w-services-absent-or-corrupt-trace-empty",
+        "w-services-one-derivation-all-transports",
+        "mutant-services-from-oracle-red",
+        "mutant-services-from-declared-shape-red",
+        "mutant-services-from-body-red",
+        "control-admission-rule-unchanged",
+        "control-comparators-unchanged",
+        "control-published-records-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from red-first witnesses on the sealed base. Through the real adapter (buildLagrangeHttpServiceResponse, then executeColocatedServiceDecision, as createLagrangeHttpRoundRobinInvoker composes them) over a recorded real response, base gives servicesInvoked [] and the compiled-service admission reason. The candidate must give the ordered distinct stage names of the spans, and the request must pass that check. There is one witness for each of the four base shapes (local-only, one-remote-stage, sequential, fan-out) and one for a nested kind (nested-cycle-bounded-dag: 10 spans over 4 distinct stages). The measurement is the H1 Phase 1 and H2 bounded reductions of 2026-12-05 over lab/o2-split-witness/raw-observations.ndjson and the 4 Dec lab-control Scenario B record. Those records are local evidence and are never committed or quoted beyond reduced counts."
+    },
+    {
+      "id": "recorded-response-provenance",
+      "statement": "The recorded real responses are taken from the O2 witness record: the HTTP body row as the product returned it, and the runtime stage spans the adapter derived from the product's header. The raw x-lagrange-runtime-execution-trace header value is not retained in any record (MEASURED: the record keeps only the body row and the derived spans), so the fixture rebuilds it from the recorded spans. It inverts RUNTIME_BINDING_TO_STAGE_NAME for targetBindingName and re-encodes the payload in the product's header format (z1: plus deflate-raw base64 of {branchTraces, fanOutGroups, maxConcurrentObserved, totalAllocatedCalls}, as buildRuntimeExecutionTraceHeaderValue in src/node/runtime-service-request-cell-handler.js writes it). The fixture states that reconstruction in its header comment. It carries no endpoint, connection, host, address or credential field: only body rows, span fields and digests. If the lead requires a byte-exact captured header instead, that needs a live capture and is outside this Quest."
+    },
+    {
+      "id": "one-derivation-from-product-observed-evidence",
+      "statement": "servicesInvoked is derived in exactly one function: the ordered distinct non-empty stageName values of the stage spans that came from the runtime execution trace. It is the same for every Lagrange transport (HTTP round-robin invoker and the in-process colocated serviceInvoker) and every shape. It is never read from the response body, from executionMetadata.servicesInvoked or serviceNames, from body execution.stageCount, from the request's declared shape, from expectedStageCountForShape or from the expected oracle, and it is never defaulted. A span whose binding is unmapped (stageName null) contributes nothing. extractColocatedServiceNames and the body read of servicesInvoked in extractHttpServerExecution are replaced by that one derivation, not kept beside it. No flag, alias, fallback or compatibility path."
+    },
+    {
+      "id": "absent-evidence-stays-absent",
+      "statement": "An absent, empty or corrupt runtime trace gives an explicit empty servicesInvoked list, never a manufactured one. Admission then refuses it with compiled-risk-service-missing; the existing adapter refusal (assertColocatedStageExecs L414-424) may refuse it earlier. A trace with fewer distinct executed stages than the oracle expects gives the shorter list and is refused. The fix must not be able to turn a request into a valid one unless the product's own trace shows every expected stage."
+    },
+    {
+      "id": "mutant-discrimination",
+      "statement": "Each mutant runs once against the witnesses and must be red. (1) The list is filled from the expected oracle's stage keys. (2) It is filled from the request's declared or actual graph shape or from expectedStageCountForShape. (3) It is filled from the body's execution.servicesInvoked or execution.stageCount. w-services-fewer-executed-stages-refused discriminates all three: a recorded fan-out response whose trace keeps the expected span count but shows only 3 distinct executed stages (one branch with an unmapped binding, or one stage repeated), so the correct derivation gives 3 names and admission refuses, while every mutant gives 4 and is accepted."
+    },
+    {
+      "id": "admission-rule-unchanged",
+      "statement": "test/distributed/harness/scenario-b-claim-admission.js and test/distributed/harness/benchmark-claim-admission.js are byte-identical to the base. The compiled-service check keeps requiring servicesInvoked.length equal to the oracle's distinct stage count."
+    },
+    {
+      "id": "comparators-unchanged",
+      "statement": "Comparator adapters are unchanged. MEASURED by reading: the compiled-service check applies only to configurations with requiresCompiledServiceInstall true, which are lagrange-3node, lagrange-5node-rf3 and lagrange-7node-rf3 (scenario-b-configuration-registry.js L186-243, L690-724). checkCompiledServiceEffectProvenance returns early for every other target (L607). These include tidb-tikv, pg-single-primary, pg-sync-standby-ha, pg-plpgsql-*, citus-*, yugabytedb-*, ignite3 and pg+valkey-*, so they never fail on this field. No comparator Scenario B run record is retained locally to measure (UNVERIFIED by record; reading only). The older deterministic paired path (scenario-b-comparators.js L144) fills servicesInvoked from the oracle's stage count. It is not on the comparative runner's path, and this Quest does not touch it; it is reported to the lead as a separate one-line finding."
+    },
+    {
+      "id": "published-records-unchanged",
+      "statement": "No published or committed record changes: nothing under data/tidb-comparison, no raw-observation schema or digest change, no change to test/distributed/harness/raw-observation-record.js. Only records produced after the change carry non-empty lists."
+    },
+    {
+      "id": "scope",
+      "statement": "Authorized paths:\n- test/distributed/harness/scenario-b-workload-adapters.js (the derivation and its two callers only);\n- test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js, extended with the witnesses (preferred); or a new test file test/distributed/harness/__tests__/scenario-b-lagrange-services-invoked-evidence.test.js, in which case its generated classification entries in test/shards/{primary,resource,subsystem}-classes.json are produced by the generator through tools/heavy.sh;\n- one fixture module, test/distributed/harness/__tests__/scenario-b-lagrange-recorded-responses-fixture.js;\n- solve/quests/scenario-b-lagrange-services-invoked-evidence/**.\nNone of these matches PROOF_MACHINERY_RULES (scripts/checks/change-selection-constants.js L249-279), checked at cfc0daf6f. No src/, scripts/, examples/, test/manifests/ or test/shards/{safety-spine,impact-contracts}.json change. If one becomes necessary, stop and tell the lead."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "This Quest makes no claim that any Lagrange Scenario B request, run or cell is valid or admitted. It establishes only that the adapter records the product-observed invoked stages and that admission's compiled-service check then judges them. A cell is claimed valid only after a real run is admitted by the unchanged admission owner. The other admission conditions (sufficiency, profile, claim existence; aggregate-mix has no claim) are untouched and may keep runs unadmitted."
+    }
+  ],
+  "sealedAt": "cfc0daf6f4a8e8570cbd9c6e53a28b964b4fce79"
+}

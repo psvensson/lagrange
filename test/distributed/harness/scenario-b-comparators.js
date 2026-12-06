@@ -141,9 +141,6 @@ export function executeLagrangeScenarioBDecision(dataset, request, options = {})
   return objectFreeze({
     systemId: 'lagrange',
     comparatorMode: 'wasm-colocated-ctx-call',
-    servicesInvoked: objectFreeze(
-      arraySlice(SCENARIO_B_LAGRANGE_SERVICES, 0, oracle.stages.length),
-    ),
     result: oracle,
     latencyMs,
     remoteEdgeBytes,

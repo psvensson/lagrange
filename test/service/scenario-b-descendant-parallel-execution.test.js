@@ -747,7 +747,6 @@ test('W3 known-serial negative control: serial concurrency bound fails overlap a
           execution: {
             ...decision.execution,
             fanOutMaxInFlight: meta.fanOutMaxInFlight,
-            servicesInvoked: meta.servicesInvoked,
             stageSpans: meta.stageSpans,
           },
         },

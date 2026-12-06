@@ -1,8 +1,9 @@
 import {performance} from 'node:perf_hooks';
 import {inflateRawSync} from 'node:zlib';
+import {LIFECYCLE_STATE} from '../../../src/service/request-cell-fanout-contract.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from './benchmark-oltp-state-reconciliation.js';
 import {
-  arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectKeys,
+  arrayEvery, arrayFilter, arrayMap, arraySome, objectFreeze, objectHasOwn, objectKeys,
   stringSlice, stringStartsWith, stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {
@@ -545,10 +546,14 @@ function hasGenuineOverlappingFanOutStageSpans(stageSpans, options = {}) {
   );
 }
 
-function extractColocatedServiceNames(meta, stageExecs) {
-  if (Array.isArray(meta.servicesInvoked)) return meta.servicesInvoked;
-  if (Array.isArray(meta.serviceNames)) return meta.serviceNames;
-  return arrayFilter(arrayMap(stageExecs, (s) => s.serviceName), Boolean);
+// The services the product executed: the ordered distinct stage names of the completed
+// runtime-trace stage spans. Failed, cancelled, unfinished and unmapped branches name nothing;
+// absent, empty or undecodable trace evidence gives an explicit empty list.
+function servicesInvokedFromRuntimeTrace(runtimeTrace) {
+  const branches = Array.isArray(runtimeTrace?.branchTraces) ? runtimeTrace.branchTraces : [];
+  const completed = arrayFilter(branches, (b) => b?.terminalState === LIFECYCLE_STATE.COMPLETED);
+  const stageNames = arrayMap(completed, (b) => stageSpanFromRuntimeBranchTrace(b).stageName);
+  return objectFreeze([...new Set(arrayFilter(stageNames, Boolean))]);
 }
 
 function resolveColocatedDigests(meta) {
@@ -568,7 +573,7 @@ function buildColocatedProvenanceOptions({
   targetId, adapterId, preloadVerified,
 }) {
   const stageSpans = arrayMap(stageExecs, toColocatedStageSpan);
-  const servicesInvoked = extractColocatedServiceNames(meta, stageExecs);
+  const servicesInvoked = servicesInvokedFromRuntimeTrace(meta.bridgeTrace);
   const isConcurrentFanOut = svcResponse.actualGraphShape === 'fan-out' &&
     overlappingExecutionProven && maxConcurrentInFlight >= FANOUT_CONCURRENCY_WIDTH;
   const stmtCount = statementsExecuted > 0 ?
@@ -691,14 +696,10 @@ function extractHttpServerExecution(parsed) {
   const body = parsed || {};
   const execution = body.execution && typeof body.execution === 'object' ? body.execution : {};
   const rawSpans = Array.isArray(execution.stageSpans) ? execution.stageSpans : [];
-  const rawSvcs = Array.isArray(execution.servicesInvoked) ? execution.servicesInvoked : [];
   const rawFanOut = execution.fanOutMaxInFlight;
   return {
     body, execution,
     stageSpans: objectFreeze(arrayMap(rawSpans, toColocatedStageSpan)),
-    servicesInvoked: objectFreeze(
-      arrayFilter(rawSvcs, (s) => typeof s === 'string' && s.length > 0),
-    ),
     fanOutMaxInFlight: typeof rawFanOut === 'number' && Number.isFinite(rawFanOut) ? rawFanOut : 0,
   };
 }
@@ -767,7 +768,8 @@ function extractRuntimeExecutionTraceHeader(responseHeaders) {
 
 function stageSpanFromRuntimeBranchTrace(branch) {
   const b = branch || {};
-  const stageName = RUNTIME_BINDING_TO_STAGE_NAME[b.targetBindingName] ?? b.stageName ?? null;
+  const stageName = objectHasOwn(RUNTIME_BINDING_TO_STAGE_NAME, b.targetBindingName) ?
+    RUNTIME_BINDING_TO_STAGE_NAME[b.targetBindingName] : null;
   const startedAtMs = Number(b.runningAtMs ?? b.startedAtMs);
   const endedAtMs = Number(b.endedAtMs ?? b.completedAtMs);
   return toColocatedStageSpan({
@@ -817,7 +819,7 @@ function buildLagrangeHttpServiceResponse(
   parsed, startedAtMs, endedAtMs, registration, _req = null, responseHeaders = null,
 ) {
   const {
-    body, execution, stageSpans: bodySpans, servicesInvoked, fanOutMaxInFlight: bodyMaxInFlight,
+    body, execution, stageSpans: bodySpans, fanOutMaxInFlight: bodyMaxInFlight,
   } = extractHttpServerExecution(parsed);
   const {error: runtimeTraceError, trace: runtimeTrace} =
     extractRuntimeExecutionTraceHeader(responseHeaders);
@@ -844,7 +846,7 @@ function buildLagrangeHttpServiceResponse(
     executionMode: SCENARIO_B_EXECUTION_MODE.COLOCATED_COMPUTE_SERVICE,
     fanOutConcurrent: overlappingExecutionProven, fanOutMaxInFlight,
     ...(nestedTrace ? {nestedTrace} : {}),
-    overlappingExecutionProven, servicesInvoked,
+    overlappingExecutionProven,
     stageExecutions: stageSpans, stageSpans,
     ...resolveHttpEmulatedProvenance(body, execution),
   });

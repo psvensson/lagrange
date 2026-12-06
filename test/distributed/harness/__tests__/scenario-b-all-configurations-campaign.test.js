@@ -593,7 +593,6 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
           {stageName: 'device', entityId: 'dev-1', slotIndex: 1, startedAtMs: 4, endedAtMs: 11},
           {stageName: 'related-account', entityId: 'rel-1', slotIndex: 2, startedAtMs: 5, endedAtMs: 12},
         ],
-        servicesInvoked: ['account-risk', 'merchant-risk', 'device-risk', 'related-account-risk'],
       },
     }, 0, 15, reg);
     assert.equal(missingFanOutRes.executionMetadata.fanOutMaxInFlight, 0);
@@ -607,7 +606,6 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
       execution: {fanOutMaxInFlight: 3},
     }, 0, 15, reg);
     assert.deepEqual(missingSpansRes.executionMetadata.stageSpans, []);
-    assert.deepEqual(missingSpansRes.executionMetadata.servicesInvoked, []);
     assert.equal(missingSpansRes.executionMetadata.overlappingExecutionProven, false);
 
     const httpNoFanOut = await runScenarioBDriverForTarget({
@@ -638,6 +636,8 @@ describe('Workstream 7 & 8: All 14 Configurations End-to-End Execution & DECISIO
     });
     assert.equal(httpEmu1.output.measurementProvenance.emulatedProduct, true);
     assert.equal(httpEmu1.output.correctness.scenarioBVerification.emulatedProduct, true);
+    // The local HTTP double sends no runtime-trace header: admission sees an empty list.
+    assert.deepEqual(httpEmu1.output.observations.requests[0].effectSummary.servicesInvoked, []);
     const {
       run: emuRun1, header: emuHeader,
     } = buildGenuineObservedLagrangeRecord(httpEmu1.output, 1);

@@ -1,0 +1,82 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-lagrange-services-invoked-evidence",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-services-local-only-recorded",
+      "passed": true,
+      "detail": "recorded O2 witness local-only (1 span) response through buildLagrangeHttpServiceResponse then createScenarioBTargetAdapter.executeDecision (executeColocatedServiceDecision, oracle check): base servicesInvoked [] and checkScenarioB 1 compiled-risk-service-missing; candidate [account] and 0. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-one-remote-stage-recorded",
+      "passed": true,
+      "detail": "recorded O2 witness one-remote-stage (2 spans) response through buildLagrangeHttpServiceResponse then createScenarioBTargetAdapter.executeDecision (executeColocatedServiceDecision, oracle check): base servicesInvoked [] and checkScenarioB 1 compiled-risk-service-missing; candidate [account, merchant] and 0. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-sequential-recorded",
+      "passed": true,
+      "detail": "recorded O2 witness sequential (3 spans) response through buildLagrangeHttpServiceResponse then createScenarioBTargetAdapter.executeDecision (executeColocatedServiceDecision, oracle check): base servicesInvoked [] and checkScenarioB 1 compiled-risk-service-missing; candidate [account, merchant, device] and 0. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-fan-out-recorded",
+      "passed": true,
+      "detail": "recorded O2 witness fan-out (4 spans) response through buildLagrangeHttpServiceResponse then createScenarioBTargetAdapter.executeDecision (executeColocatedServiceDecision, oracle check): base servicesInvoked [] and checkScenarioB 1 compiled-risk-service-missing; candidate [account, device, related-account, merchant] and 0. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-nested-recorded",
+      "passed": true,
+      "detail": "recorded O2 witness nested-cycle-bounded-dag (10 spans, 4 distinct) response through buildLagrangeHttpServiceResponse then createScenarioBTargetAdapter.executeDecision (executeColocatedServiceDecision, oracle check): base servicesInvoked [] and checkScenarioB 1 compiled-risk-service-missing; candidate [account, device, related-account, merchant] and 0. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-fewer-executed-stages-refused",
+      "passed": true,
+      "detail": "recorded fan-out, 4 spans kept, merchant branch changed six ways (repeated binding; unmapped binding; unmapped binding carrying stageName; terminalState failed; cancelled; unfinished): candidate [account, device, related-account] and 1 compiled-risk-service-missing each; all four branches failed: [] and 1. Snapshot 194ced805 gave 4 names and 0 refusals for the stageName, failed, cancelled and unfinished variants. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate Corrective 4: merchant targetBindingName set to constructor, __proto__ or toString gives [account, device, related-account] and 1 refusal on both HTTP and in-process transports (own-key lookup at the binding map); on the Corrective 3 bytes these 12 assertions were red (# tests 57 # pass 45 # fail 12)."
+    },
+    {
+      "id": "w-services-absent-or-corrupt-trace-empty",
+      "passed": true,
+      "detail": "fan-out with body claiming execution.servicesInvoked (4 names) and body stageSpans: absent, empty-branchTraces and corrupt z1 header each give candidate [] and 1 compiled-risk-service-missing (base gave the 4 body names and 0); absent header without body spans rejects COMPILED_RISK_SERVICE_MISSING at the stage-execution check; in-process without bridge trace gives []. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "w-services-one-derivation-all-transports",
+      "passed": true,
+      "detail": "one derivation site: servicesInvokedFromRuntimeTrace is called only by buildColocatedProvenanceOptions (meta.bridgeTrace), which builds executionProvenance for both transports; the HTTP meta no longer carries a list. Same recorded evidence via HTTP and in-process gives identical lists for 5 shapes and the merchant-failed fan-out. scenario-b-lagrange-services-invoked-evidence.test.js: on sealed base adapter # tests 45 # pass 15 # fail 30; on snapshot 194ced805 adapter # tests 45 # pass 34 # fail 11 (completed-only, unmapped-with-stageName, all-failed witnesses); candidate (Corrective 4 bytes) # tests 57 # pass 57 # fail 0. scenario-b-v3-harness-and-telemetry-wiring.test.js is byte-identical to base: # tests 153 # pass 153 # fail 0 on the candidate"
+    },
+    {
+      "id": "mutant-services-from-oracle-red",
+      "passed": true,
+      "detail": "servicesInvoked = objectKeys(oracle.stageDigests), run once on final bytes against scenario-b-lagrange-services-invoked-evidence.test.js: # tests 45 # pass 21 # fail 24; red includes the fewer-stages \"admission refuses\" witnesses (mutants measured on the Corrective 3 bytes, 45-test file; not re-run after Corrective 4)"
+    },
+    {
+      "id": "mutant-services-from-declared-shape-red",
+      "passed": true,
+      "detail": "servicesInvoked = first expectedStageCountForShape(actualGraphShape) stage names, run once on final bytes against scenario-b-lagrange-services-invoked-evidence.test.js: # tests 45 # pass 21 # fail 24; red includes the fewer-stages \"admission refuses\" witnesses (mutants measured on the Corrective 3 bytes, 45-test file; not re-run after Corrective 4)"
+    },
+    {
+      "id": "mutant-services-from-body-red",
+      "passed": true,
+      "detail": "servicesInvoked = stage names of the first body execution.stageCount stage executions, run once on final bytes against scenario-b-lagrange-services-invoked-evidence.test.js: # tests 45 # pass 21 # fail 24; red includes the fewer-stages \"admission refuses\" witnesses; failed-branch mutant (completed filter removed): # tests 45 # pass 36 # fail 9, the failed, cancelled, unfinished and all-failed witnesses red (mutants measured on the Corrective 3 bytes, 45-test file; not re-run after Corrective 4)"
+    },
+    {
+      "id": "control-admission-rule-unchanged",
+      "passed": true,
+      "detail": "git diff --quiet HEAD on scenario-b-claim-admission.js and benchmark-claim-admission.js: identical"
+    },
+    {
+      "id": "control-comparators-unchanged",
+      "passed": true,
+      "detail": "registry identical to HEAD: requiresCompiledServiceInstall only for lagrange, lagrange-5node-rf3, lagrange-7node-rf3; the 12 other targets return before the rule. scenario-b-comparators.js changed only by the lead-authorized deletion of the dead Lagrange model-decision servicesInvoked field (no reader); risk-benchmark guard PASS, dynamic-investigation 5/5/0, primary-profile-realization 5/5/0"
+    },
+    {
+      "id": "control-published-records-unchanged",
+      "passed": true,
+      "detail": "git diff --quiet HEAD -- data/tidb-comparison test/distributed/harness/raw-observation-record.js: identical; no untracked file under data/"
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Two independent verifiers, neither wrote the change. Verification 1 (subagent a1116ec39e85ed25c) of snapshot 194ced805: APPROVE WITH CONDITIONS, one substantive finding (failed, cancelled and unfinished branches were counted), conditions C1 to C4 and D1 to D3. Verification 2 (subagent a98122d65ca8003ec) of snapshot 446d2d676: C1 to C4 and D1 to D3 hold; one new condition K1 (a binding name that is an Object.prototype member was counted as a service). Delta 1 by the same verifier of the final snapshot 0df5dfa27: APPROVE, K1 met. Measured on the final bytes: the Quest's file 57/57 (57/45/12 with the previous adapter); the verifier's own 100-assertion file 100/100; number, object, null, absent and boolean binding names name nothing on both transports; four mutants on the changed line killed; scenario-b-all-configurations-campaign 15/15; ambient-intrinsics, file-size (adapter 1499 of 1500 lines) and eslint rc 0. Measured in verification 2: both lab records (32 committed requests, 172 spans each) give the same distinct count from completed branches as from stage digests; one call site for both transports; no reader of the deleted fields. Reports reports/h2-services-invoked-verification-1.md and -verification-2.md with Delta 1 (acceleration coordination directory)."
+    }
+  ]
+}
