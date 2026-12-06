@@ -22,11 +22,11 @@
     "storage-raft": 173,
     "test-infrastructure": 188,
     "transactions": 19,
-    "transport-messaging": 123,
+    "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2989,
-  "digest": "fnv1a32-a214d58e",
+  "censusSize": 2990,
+  "digest": "fnv1a32-154ab41b",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-41369cc7",
   "classes": {
@@ -2855,6 +2855,7 @@
     "test/transport/bulk-channel-identify-incarnation.test.js": "transport-messaging",
     "test/transport/bulk-registry-bootstrap.test.js": "transport-messaging",
     "test/transport/bulk-transfer-lane-isolation.test.js": "transport-messaging",
+    "test/transport/consensus-heartbeat-wire-codec.test.js": "transport-messaging",
     "test/transport/delivery-semantics.property.test.js": "transport-messaging",
     "test/transport/error-response-correlation-id.property.test.js": "transport-messaging",
     "test/transport/exact-handler-identity-api.test.js": "transport-messaging",

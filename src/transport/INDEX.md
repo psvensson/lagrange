@@ -10,6 +10,7 @@ documentClass: generated
 - [bulk-transfer-channel.js](bulk-transfer-channel.js) - Dedicated per-peer bulk transfer channel (quest raft-snapshot-bulk-transfer, S3): a SECOND WebSocket connection per... (importers: many)
 - [cluster-join-token.js](cluster-join-token.js) - ClusterJoinTokenStore (B1) - CA-Pinned Single-Use / TTL Join Token and Automated CSR Enrollment (`POST... (importers: few)
 - [cluster-trust-provider.js](cluster-trust-provider.js) - ClusterTrustProvider (A3) - Cluster CA & Pluggable External PKI Trust Provider for authenticated and encrypted... (importers: few)
+- [consensus-heartbeat-wire-codec.js](consensus-heartbeat-wire-codec.js) - Canonical compact wire codec for ordinary raft-rs heartbeats inside MessageRouter CONSENSUS_ENVELOPE batch frames. (importers: one)
 - [in-process-connection-environment.js](in-process-connection-environment.js) - The physical environment an in-process MessageRouter connection lives in. (importers: one)
 - [index.js](index.js) - Transport module exports. (importers: one)
 - [inproc-transport.js](inproc-transport.js) - In-process transport for test environments. (importers: hub)

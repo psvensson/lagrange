@@ -24,6 +24,11 @@ import {
   CONSENSUS_SEND_REFUSAL,
 } from '../constants/transport.js';
 import {RAFT_RS_MESSAGE_TYPE} from '../raft/raft-rs-ingress-constants.js';
+import {
+  commitPendingHeartbeatSlots,
+  decodeConsensusBatchEntry,
+  encodeCompactHeartbeatEntry,
+} from './consensus-heartbeat-wire-codec.js';
 import {MESSAGE_ROUTER_SHARED} from './message-router-shared.js';
 import {
   OUTBOUND_QUEUE_BACKPRESSURE_ERROR_CODE,
@@ -89,6 +94,8 @@ function buildConsensusBatchFrame(sourceNodeId, envelopes) {
 // The last field of the canonical frame is its envelopes array. Keep the
 // encoded wrapper and fill it with the same JSON fragments admitted below.
 const CONSENSUS_FRAME_END = ']}';
+const CONSENSUS_ENVELOPES_SUFFIX = ',"envelopes":[';
+const CONSENSUS_HB_EPOCH_PREFIX = ',"hbEpoch":';
 // Separates two admitted entries inside that array; every entry after the
 // first adds exactly these bytes to the frame.
 const CONSENSUS_FRAME_ENTRY_SEPARATOR = ',';
@@ -244,6 +251,11 @@ function flushPendingConsensusBatch(router, batch) {
     }
     return;
   }
+  commitPendingHeartbeatSlots(
+    router.consensusDelivery,
+    batch.ws,
+    batch.pendingHeartbeatSlots,
+  );
   router.consensusDelivery.written += items.length;
   router.consensusDelivery.framesWritten += TRANSPORT_NUM.ONE;
   for (const item of items) {
@@ -320,13 +332,49 @@ function scheduleBatchFlush(router, batch, ordinaryHeartbeat) {
   queueMicrotaskFn(() => flushPendingConsensusBatch(router, batch));
 }
 
+function encodeEntryForBatch(router, connection, batch, entry) {
+  const compact = encodeCompactHeartbeatEntry(
+    router.consensusDelivery,
+    connection,
+    batch?.pendingHeartbeatSlots ?? null,
+    entry,
+  );
+  if (compact !== null) {
+    return compact;
+  }
+  return {
+    compact: false,
+    hbEpoch: null,
+    encodedEntry: JSON.stringify(entry),
+    newSlotKey: null,
+    newSlotId: null,
+  };
+}
+
+function resolveBatchHeaderUpgrade(frameEncoding, batch, encoded) {
+  if (!encoded.compact || (batch !== null && batch.hbEpoch !== null)) {
+    return {
+      hbEpoch: batch === null ? null : batch.hbEpoch,
+      framePrefix: batch === null ? frameEncoding.prefix : batch.framePrefix,
+      extraHeaderBytes: TRANSPORT_NUM.ZERO,
+    };
+  }
+  const hbEpochField = `${CONSENSUS_HB_EPOCH_PREFIX}${JSON.stringify(encoded.hbEpoch)}`;
+  return {
+    hbEpoch: encoded.hbEpoch,
+    framePrefix: `${frameEncoding.prefixBeforeEnvelopes}${hbEpochField}${CONSENSUS_ENVELOPES_SUFFIX}`,
+    extraHeaderBytes: Buffer.byteLength(hbEpochField),
+  };
+}
+
 function enqueueRemoteConsensusEnvelope(router, targetNodeId, connection, entry) {
-  const encodedEntry = JSON.stringify(entry);
-  const entryBytes = Buffer.byteLength(encodedEntry);
   const ordinaryHeartbeat = isOrdinaryHeartbeat(entry.payload);
   let batch = activeBatchForConnection(router, targetNodeId, connection);
+  const encoded = encodeEntryForBatch(router, connection, batch, entry);
+  const entryBytes = Buffer.byteLength(encoded.encodedEntry);
   const {frameEncoding} = router.consensusDelivery;
-  const addedBytes = entryBytes + (batch === null ?
+  const headerUpgrade = resolveBatchHeaderUpgrade(frameEncoding, batch, encoded);
+  const addedBytes = entryBytes + headerUpgrade.extraHeaderBytes + (batch === null ?
     frameEncoding.emptyBytes : CONSENSUS_FRAME_ENTRY_SEPARATOR_BYTES);
   const bufferRefusal = inspectBatchBufferBounds(
     router, targetNodeId, connection, batch, addedBytes);
@@ -348,18 +396,26 @@ function enqueueRemoteConsensusEnvelope(router, targetNodeId, connection, entry)
       connection,
       connectionId: connection.connectionId ?? null,
       ws: connection.ws,
-      framePrefix: frameEncoding.prefix,
+      framePrefix: headerUpgrade.framePrefix,
+      hbEpoch: headerUpgrade.hbEpoch,
+      pendingHeartbeatSlots: new Map(),
       byteLength: TRANSPORT_NUM.ZERO,
       settled: false,
       checkFlush: null,
       items: [],
     };
     router.consensusDelivery.pendingBatches.set(targetNodeId, batch);
+  } else {
+    batch.framePrefix = headerUpgrade.framePrefix;
+    batch.hbEpoch = headerUpgrade.hbEpoch;
+  }
+  if (encoded.newSlotKey !== null) {
+    batch.pendingHeartbeatSlots.set(encoded.newSlotKey, encoded.newSlotId);
   }
   batch.byteLength += addedBytes;
   router.consensusDelivery.pendingBatchBytes += addedBytes;
   return new Promise((resolve) => {
-    batch.items.push({encodedEntry, resolve});
+    batch.items.push({encodedEntry: encoded.encodedEntry, resolve});
     scheduleBatchFlush(router, batch, ordinaryHeartbeat);
   });
 }
@@ -436,6 +492,7 @@ function dropAllPendingConsensusBatches(router) {
       reasonCode: COMPUTED_REASON_CODE,
     });
   }
+  router.consensusDelivery.inboundHeartbeatTables.clear();
 }
 
 // A refusal's error code, when the handler's throw named one.
@@ -498,13 +555,17 @@ function dispatchSingleConsensusEnvelope(router, sourceNodeId, entry, delivery) 
  * @return {void}
  */
 function receiveConsensusEnvelope(router, frame, delivery = null) {
-  const {sourceNodeId, envelopes} = frame ?? {};
+  const {sourceNodeId, envelopes, hbEpoch = null} = frame ?? {};
   if (!Array.isArray(envelopes) || envelopes.length === TRANSPORT_NUM.ZERO) {
     recordReceiptRefusal(
       router, CONSENSUS_RECEIPT_REFUSAL.MALFORMED_ENVELOPE, frame);
     return;
   }
-  for (const entry of envelopes) {
+  const inboundTables = router.consensusDelivery.inboundHeartbeatTables;
+  for (const rawEntry of envelopes) {
+    const entry = decodeConsensusBatchEntry(
+      inboundTables, sourceNodeId, hbEpoch, rawEntry,
+    );
     dispatchSingleConsensusEnvelope(router, sourceNodeId, entry, delivery);
   }
 }
@@ -543,9 +604,11 @@ function consensusDeliveryStats(router) {
 
 function createConsensusDeliveryRecord(sourceNodeId) {
   const emptyFrame = JSON.stringify(buildConsensusBatchFrame(sourceNodeId, []));
+  const prefix = emptyFrame.slice(0, -CONSENSUS_FRAME_END.length);
   return {
     frameEncoding: Object.freeze({
-      prefix: emptyFrame.slice(0, -CONSENSUS_FRAME_END.length),
+      prefix,
+      prefixBeforeEnvelopes: prefix.slice(0, -CONSENSUS_ENVELOPES_SUFFIX.length),
       emptyBytes: Buffer.byteLength(emptyFrame),
     }),
     written: TRANSPORT_NUM.ZERO,
@@ -553,6 +616,9 @@ function createConsensusDeliveryRecord(sourceNodeId) {
     framesWritten: TRANSPORT_NUM.ZERO,
     pendingBatchBytes: TRANSPORT_NUM.ZERO,
     pendingBatches: new Map(),
+    outboundHeartbeatTables: new WeakMap(),
+    nextHeartbeatEpochSeq: TRANSPORT_NUM.ZERO,
+    inboundHeartbeatTables: new Map(),
     sendRefusals: new Map(),
     receiptRefusals: new Map(),
   };

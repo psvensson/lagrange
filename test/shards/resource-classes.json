@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2962,
+    "ordinary": 2963,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2989,
-  "digest": "fnv1a32-05fa6418",
+  "censusSize": 2990,
+  "digest": "fnv1a32-0b3580c3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2835,6 +2835,7 @@
     "test/transport/bulk-channel-identify-incarnation.test.js": "ordinary",
     "test/transport/bulk-registry-bootstrap.test.js": "ordinary",
     "test/transport/bulk-transfer-lane-isolation.test.js": "ordinary",
+    "test/transport/consensus-heartbeat-wire-codec.test.js": "ordinary",
     "test/transport/delivery-semantics.property.test.js": "ordinary",
     "test/transport/error-response-correlation-id.property.test.js": "ordinary",
     "test/transport/exact-handler-identity-api.test.js": "ordinary",
