@@ -2,7 +2,8 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import os from 'node:os';
 
-const CHILD_EVENT = Object.freeze({ERROR: 'error', EXIT: 'exit', DATA: 'data'});
+const CHILD_EVENT = Object.freeze({CLOSE: 'close', ERROR: 'error', EXIT: 'exit', DATA: 'data'});
+const BROKEN_PIPE_ERRORS = Object.freeze(['EPIPE', 'ERR_STREAM_DESTROYED']);
 const STDIO_INHERIT = 'inherit';
 const STDIO_PIPE = 'pipe';
 const STDIO_WITH_INPUT = Object.freeze([STDIO_PIPE, STDIO_INHERIT, STDIO_INHERIT]);
@@ -76,8 +77,16 @@ export function run(command, args, options = {}) {
       error.signal = signal;
       rejectPromise(error);
     });
-    if (hasInput && child.stdin) child.stdin.end(options.stdin);
+    if (hasInput && child.stdin) writeChildStdin(child.stdin, options.stdin, rejectPromise);
   });
+}
+
+function writeChildStdin(stream, input, onError) {
+  stream.on(CHILD_EVENT.ERROR, (error) => {
+    if (!BROKEN_PIPE_ERRORS.includes(error?.code)) onError(error);
+  });
+  if (input !== undefined) stream.end(input);
+  else stream.end();
 }
 
 export function capture(command, args, options = {}) {
@@ -93,12 +102,20 @@ export function capture(command, args, options = {}) {
     });
     let stdout = EMPTY;
     let stderr = EMPTY;
+    let settled = false;
+    let deadline = null;
+    const settle = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      if (deadline) clearTimeout(deadline);
+      fn(value);
+    };
     // An optional deadline: past it the child's whole process group is killed
     // - a shell's hung grandchild would otherwise outlive it and hold the
     // pipes open (verifier round 3) - and the capture fails.
-    const deadline = bounded ? setTimeout(() => {
+    deadline = bounded ? setTimeout(() => {
       killGroup(child);
-      rejectPromise(new Error(`${command} ${TIMED_OUT_TEXT} ${options.timeoutMs} ms`));
+      settle(rejectPromise, new Error(`${command} ${TIMED_OUT_TEXT} ${options.timeoutMs} ms`));
     }, options.timeoutMs) : null;
     child.stdout.on(CHILD_EVENT.DATA, (chunk) => {
       stdout += chunk;
@@ -106,14 +123,15 @@ export function capture(command, args, options = {}) {
     child.stderr.on(CHILD_EVENT.DATA, (chunk) => {
       stderr += chunk;
     });
-    child.on(CHILD_EVENT.ERROR, rejectPromise);
-    child.on(CHILD_EVENT.EXIT, (code) => {
-      if (deadline) clearTimeout(deadline);
-      if (code === 0) return resolvePromise(stdout.trim());
-      rejectPromise(new Error(`${command} failed (${code}): ${stderr.trim()}`));
+    child.on(CHILD_EVENT.ERROR, (error) => settle(rejectPromise, error));
+    // Wait for `close`, not `exit`: Node emits `exit` before buffered stdout
+    // and stderr chunks finish draining, which can silently truncate short
+    // probe replies to empty strings under concurrency.
+    child.on(CHILD_EVENT.CLOSE, (code, signal) => {
+      if (code === 0) return settle(resolvePromise, stdout.trim());
+      settle(rejectPromise, new Error(`${command} failed (${code ?? signal}): ${stderr.trim()}`));
     });
-    if (options.stdin !== undefined) child.stdin.end(options.stdin);
-    else child.stdin.end();
+    writeChildStdin(child.stdin, options.stdin, (error) => settle(rejectPromise, error));
   });
 }
 

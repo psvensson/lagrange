@@ -843,6 +843,27 @@ test('a capture deadline kills the whole process group', async (t) => {
   assert.equal(alive, false, 'the hung grandchild is killed, not left running');
 });
 
+test('capture drains full stdout across concurrent fast-exiting probes with stdin', async () => {
+  // Resolving capture() on child `exit` instead of `close` dropped buffered
+  // stdout chunks (~14% empty replies under 5-way concurrency), causing
+  // probeTestCapability to misread reachable hosts as docker_reachable=null.
+  const script = [
+    'cat >/dev/null',
+    'printf "repo_path=/home/bench/lagrange\\n"',
+    'printf "docker_reachable=yes\\n"',
+    'printf "machine_lock=free\\n"',
+  ].join('\n');
+  const stdin = `${'a'.repeat(4096)}\n`;
+  for (let round = 0; round < 30; round += 1) {
+    const replies = await Promise.all(Array.from({length: 5}, () =>
+      capture('sh', ['-c', script], {stdin, timeoutMs: 10000})));
+    for (const reply of replies) {
+      assert.match(reply, /docker_reachable=yes/u);
+      assert.match(reply, /machine_lock=free/u);
+    }
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Sharing the lab between agents and projects (owner directive 2026-09-23):
 // every lab host has one machine-wide lock and a holder record beside it.
