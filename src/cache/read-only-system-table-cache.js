@@ -251,25 +251,6 @@ class ReadOnlySystemTableCache {
   }
 
   /**
-   * Subscribe to synchronous apply-time cache notifications (read-only channel).
-   * Allows readiness classifiers on joiners to classify source mutations at apply
-   * time identically to seed nodes.
-   * @param {Function} listener
-   */
-  onCacheApplyChange(listener) {
-    return this._cache.onCacheApplyChange(listener);
-  }
-
-  /**
-   * Unsubscribe from synchronous apply-time cache notifications.
-   * @param {Function} listener
-   * @return {boolean}
-   */
-  offCacheApplyChange(listener) {
-    return this._cache.offCacheApplyChange(listener);
-  }
-
-  /**
    * Log a violation when write methods are attempted.
    * This method is called internally when detecting write attempts.
    * @param {string} operation - The attempted operation name.
