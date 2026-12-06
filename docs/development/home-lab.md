@@ -362,7 +362,8 @@ with the product publication owner and keep public GitHub runners off the fleet.
 #### Configure worker isolation and SSH
 
 Use an isolated VM or a commissioned Linux lab host with subordinate UID/GID
-mappings, util-linux, Bubblewrap, the `newuidmap` and `newgidmap` helpers,
+mappings, util-linux 2.38 or later (its `unshare` maps the subordinate range
+with `--map-auto`), Bubblewrap, the `newuidmap` and `newgidmap` helpers,
 OpenSSH, `jq`, ACL support with `setfacl`, and the NFS client with `mount.nfs`.
 Run each entire Bash block on the worker. Set these variables from its approved
 commissioning inputs before running the blocks.
@@ -375,11 +376,17 @@ commissioning inputs before running the blocks.
   and wildcard safe directories out of it.
 - `SUBUID_RANGE` and `SUBGID_RANGE` are unused inclusive `FIRST-LAST` ranges
   of at least 65536 identities each. Obtain both from the worker administrator,
-  who checks the host's subordinate-ID allocations before assigning them.
+  who checks the host's subordinate-ID allocations before assigning them. The
+  block below refuses a range that overlaps an existing allocation, a
+  subordinate-ID name-service source and an existing observer account.
 - `SEALED_WORKER_ROOT` is the absolute path to the reviewed minimal worker
-  filesystem prepared for this host.
+  filesystem prepared for this host as a
+  [sealed worker root](nightly-offline-tools.md#sealed-worker-root), mounted
+  read-only.
 - `EXISTING_LAB_LOCK_DIRECTORY` is the absolute path provided by the lab
   reservation owner for this machine's canonical `machine.lock`.
+- `LAB_LOCK_VIEW` is a separate root-owned directory, mode 0755, holding only
+  an empty root-owned `machine.lock` of mode 0000 as a mount point.
 - `SSH_AUTHORIZED_DIRECTORY` is the existing root-owned directory specified
   by sshd's effective `AuthorizedKeysFile` for `lagrange-observer`.
   `CONTROLLER_IP` is the approved controller's private source IPv4 address
@@ -398,11 +405,16 @@ controller, approved lab endpoints and required dependency services. Candidate
 processes run in a separate network and PID namespace as UID 65532.
 
 Set `lockDev` and `lockIno` in `worker.json` to the decimal strings returned
-by `stat -Lc '%d %i' "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock"`. Use a
-dedicated lock directory containing only the canonical machine lock and holder
-metadata. Confirm that the ordinary publication and benchmark owners use that
-same inode. If the machine currently mixes other files with its locks,
-commission a shared lock directory for all owners during maintenance.
+by `stat -Lc '%d %i' "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock"`. The worker
+reaches that one canonical file through `LAB_LOCK_VIEW`: the block binds the
+view directory and then the canonical file onto its mount point, so every
+owner locks the same inode and the nightly worker keeps its holder record in
+the view directory. The block records the file bind's mount root as `lockRoot`;
+the worker refuses the lock once that root changes, which is what a rename or
+removal of the canonical file shows. Never grant the observer write access to
+the canonical directory or link the lock file: the Lab v3 worker refuses a
+lock whose parent is group- or world-writable or whose link count is not one.
+Confirm that the ordinary publication and benchmark owners use that same inode.
 Keep personal homes and worker credentials outside the bind mounts.
 
 ```bash
@@ -415,9 +427,15 @@ conf=/etc/lagrange-nightly
 [[ "${EXISTING_LAB_LOCK_DIRECTORY:-}" == /* && -f "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock" ]]
 [[ -d "$conf" ]]
 for command in bwrap newuidmap newgidmap setfacl mount.nfs jq; do command -v "$command" >/dev/null; done
+[[ "$(/usr/bin/unshare --help)" == *--map-auto* ]]
+[[ -z "$(grep -E '^[[:space:]]*subid:' /etc/nsswitch.conf)" && -z "$(getent passwd lagrange-observer)" ]]
+[[ "${LAB_LOCK_VIEW:-}" == /* && "$(stat -c '%u %a' "$LAB_LOCK_VIEW")" == "0 755" &&
+   "$(stat -c '%u %a %s' "$LAB_LOCK_VIEW/machine.lock")" == "0 0 0" ]]
 for range in "${SUBUID_RANGE:-}" "${SUBGID_RANGE:-}"; do
   [[ "$range" =~ ^([1-9][0-9]{0,9})-([1-9][0-9]{0,9})$ ]]
   (( BASH_REMATCH[2] <= 4294967294 && BASH_REMATCH[2] - BASH_REMATCH[1] + 1 >= 65536 ))
+  awk -F: -v a="${BASH_REMATCH[1]}" -v b="${BASH_REMATCH[2]}" \
+    'NF >= 3 && $2 <= b && $2 + $3 - 1 >= a {exit 1}' /etc/subuid /etc/subgid
 done
 read -r lock_dev lock_ino < <(stat -Lc '%d %i' "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock")
 jq -e --arg dev "$lock_dev" --arg ino "$lock_ino" '
@@ -431,19 +449,25 @@ sudo usermod --add-subuids "$SUBUID_RANGE" --add-subgids "$SUBGID_RANGE" lagrang
 sudo install -d -o lagrange-observer -g lagrange-observer -m 0700 /var/lib/lagrange-local-corpus/nightly-worker
 sudo install -d -m 0755 /var/lib/lagrange-nightly/worker-root /var/lock/lagrange-lab
 sudo mount --bind "$SEALED_WORKER_ROOT" /var/lib/lagrange-nightly/worker-root
-sudo mount -o remount,bind,ro /var/lib/lagrange-nightly/worker-root
-sudo mount --bind "$EXISTING_LAB_LOCK_DIRECTORY" /var/lock/lagrange-lab
+sudo mount -o remount,bind,ro,nosuid,nodev /var/lib/lagrange-nightly/worker-root
+sudo mount --bind "$LAB_LOCK_VIEW" /var/lock/lagrange-lab
+sudo mount --bind "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock" /var/lock/lagrange-lab/machine.lock
 test "$(stat -Lc '%d:%i' "$EXISTING_LAB_LOCK_DIRECTORY/machine.lock")" = \
   "$(stat -Lc '%d:%i' /var/lock/lagrange-lab/machine.lock)"
+lock_root=$(findmnt -n -o FSROOT --mountpoint "$(realpath /var/lock/lagrange-lab/machine.lock)")
+[[ "$lock_root" == */machine.lock && "$lock_root" != *$'\n'* ]]
 sudo setfacl -m u:lagrange-observer:rwx /var/lock/lagrange-lab
 sudo setfacl -m u:lagrange-observer:rw /var/lock/lagrange-lab/machine.lock
-sudo install -m 0644 "$COMMISSION/worker.json" "$conf/worker.json"
+jq --arg root "$lock_root" '. + {lockRoot: $root}' "$COMMISSION/worker.json" |
+  sudo install -m 0644 /dev/stdin "$conf/worker.json"
 sudo install -m 0644 "$COMMISSION/gitconfig" "$conf/gitconfig"
 )
 ```
 
-Persist both mounts through the host's mount configuration and verify them
-after reboot. Confirm native CPU and SSD sensors are visible to the observer.
+Persist the sealed root, its read-only bind, the view directory bind and the
+lock file bind, in that order, through the host's mount configuration and
+verify them after reboot. Confirm native CPU and SSD sensors are visible to
+the observer.
 
 Install the controller's dedicated worker **public** key using the host's
 root-owned sshd authorized-key directory for `lagrange-observer`. Its complete

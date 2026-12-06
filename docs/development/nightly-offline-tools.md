@@ -191,3 +191,89 @@ printf 'Verified bundle %s\n' "$TRANSFERRED_BUNDLE"
 
 Keep the verified staging directory under operator control until installation.
 Supply the verified directory as the site’s `bundle/`, or package it for digest-pinned delivery by the [controller installer](nightly-controller-install.md).
+
+## Sealed worker root
+
+Each worker's candidate jail mounts `usr` of the sealed worker root read-only
+as its `/usr` and adds only `etc/alternatives` and `etc/java-N-openjdk`
+(`scripts/lab/nightly-worker.js`). Build the root in the same disposable VM as
+the bundle, on the bundle's target OS so its C library satisfies the bundle's
+native modules, from the distribution archive verified against the VM's
+archive keyring. It holds the base system, Git, the Java runtime, the Node
+dependency toolchain and their OS configuration, and nothing else: no homes,
+keys, tokens, shell history, package credentials, devices or sockets. Run as
+root in the VM with `DIST` set to the target release codename and `ROOT` to an
+empty absolute work directory.
+
+```bash
+(
+set -euo pipefail
+[[ "${ROOT:-}" == /* && -n "${DIST:-}" ]]
+apt-get install -y --no-install-recommends debootstrap squashfs-tools
+debootstrap --variant=minbase --arch=amd64 --include=git,default-jre-headless,python3,make,g++ \
+  "$DIST" "$ROOT/tree" http://archive.ubuntu.com/ubuntu
+printf 'deb http://archive.ubuntu.com/ubuntu %s main universe\n' "$DIST" "$DIST-updates" > "$ROOT/tree/etc/apt/sources.list"
+printf 'deb http://security.ubuntu.com/ubuntu %s-security main universe\n' "$DIST" >> "$ROOT/tree/etc/apt/sources.list"
+cp -L /etc/hosts /etc/resolv.conf "$ROOT/tree/etc/"
+mount -t proc proc "$ROOT/tree/proc"
+trap 'umount "$ROOT/tree/proc"' EXIT
+chroot "$ROOT/tree" apt-get update
+chroot "$ROOT/tree" apt-get -y --no-install-recommends dist-upgrade
+umount "$ROOT/tree/proc"
+trap - EXIT
+mkdir -m 0755 "$ROOT/record" "$ROOT/sealed" "$ROOT/sealed/etc"
+sha256sum "$ROOT"/tree/var/lib/apt/lists/*_InRelease | sed "s#$ROOT/tree##" > "$ROOT/record/inrelease.sha256"
+dpkg-query --admindir="$ROOT/tree/var/lib/dpkg" -W -f '${Package}=${Version}\n' | LC_ALL=C sort > "$ROOT/record/packages.txt"
+cp -a "$ROOT/tree/usr" "$ROOT/sealed/"
+cp -a "$ROOT/tree/etc/alternatives" "$ROOT"/tree/etc/java-*-openjdk "$ROOT/sealed/etc/"
+cd "$ROOT/sealed"
+find . \( -name 'id_*' -o -name '*.pem' -o -name '*.key' -o -name authorized_keys -o -name known_hosts \
+  -o -name .git-credentials -o -name .netrc -o -name .npmrc -o -name .pypirc -o -name '*_history' \
+  -o -name 'auth.conf*' \) -print > "$ROOT/record/credential-names.txt"
+grep -rlaE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----|github_pat_|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-' . |
+  LC_ALL=C sort > "$ROOT/record/credential-content.txt" || true
+find . \( -type b -o -type c -o -type p -o -type s \) -print > "$ROOT/record/special-files.txt"
+find . -perm /6000 -printf '%m %p\n' | LC_ALL=C sort > "$ROOT/record/setid.txt"
+find . -type l -lname '/*' -printf '%p -> %l\n' | LC_ALL=C sort > "$ROOT/record/absolute-links.txt"
+find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > "$ROOT/record/worker-root.files.sha256"
+cd "$ROOT"
+mksquashfs sealed record/worker-root.squashfs -all-root -no-xattrs -noappend -mkfs-time 0 -all-time 0 -comp xz
+TZ=UTC unsquashfs -lln record/worker-root.squashfs > record/worker-root.listing
+(cd record && sha256sum worker-root.squashfs > worker-root.squashfs.sha256)
+)
+```
+
+Have the second bundle reviewer review `packages.txt`, `inrelease.sha256`,
+`worker-root.listing`, `worker-root.files.sha256`, `setid.txt` and
+`absolute-links.txt`, require `credential-names.txt`,
+`credential-content.txt` and `special-files.txt` to be empty or each entry to
+be justified, and retain the approved `worker-root.squashfs.sha256` in the
+commissioning record. The content scan reads binary files too. A distribution
+library that embeds published self-test keys, such as GnuTLS, is a hit to
+justify by its exact path and package, not to remove. The listed set-ID files stay inert: the root is mounted
+`nosuid` and candidates run with no new privileges.
+
+On each worker, install the reviewed image read-only and verify it before the
+isolation block, with `IMAGE` set to the transferred image, `APPROVED` to its
+approved SHA-256 and `FILES_SHA256` to the reviewed `worker-root.files.sha256`.
+Use the printed directory as `SEALED_WORKER_ROOT` and persist the mount.
+
+```bash
+(
+set -euo pipefail
+[[ "${IMAGE:-}" == /* && "${APPROVED:-}" =~ ^[0-9a-f]{64}$ && "${FILES_SHA256:-}" == /* ]]
+[[ "$(sha256sum < "$IMAGE" | cut -d' ' -f1)" == "$APPROVED" ]]
+grep -qw squashfs /proc/filesystems
+sealed=/var/lib/lagrange-nightly-sealed
+sudo install -d -o root -g root -m 0755 "$sealed" "$sealed/root"
+sudo install -o root -g root -m 0444 "$IMAGE" "$sealed/worker-root-${APPROVED:0:12}.squashfs"
+sudo mount -t squashfs -o ro,nosuid,nodev,loop "$sealed/worker-root-${APPROVED:0:12}.squashfs" "$sealed/root"
+findmnt -n -o FSTYPE,OPTIONS "$sealed/root"
+! sudo touch "$sealed/root/.write-probe" 2>/dev/null
+[[ "$(stat -c '%u %a' "$sealed/root" "$sealed/root/usr" | sort -u)" == "0 755" ]]
+[[ "$(cd "$sealed/root" && sudo find . -type f -print0 | LC_ALL=C sort -z | sudo xargs -0 sha256sum | sha256sum)" == \
+   "$(sha256sum < "$FILES_SHA256")" ]]
+printf 'Sealed worker root %s\n' "$sealed/root"
+)
+```
+

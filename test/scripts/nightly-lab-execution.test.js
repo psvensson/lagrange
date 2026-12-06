@@ -13,7 +13,7 @@ import {watchNightlyCommand} from '../../scripts/lab/nightly-thermal.js';
 import {checkPhysicalBuildContext, observeGuestCleanup, observePhysicalLease, recoveryVerdict,
   runNightlyPhysical} from '../../scripts/checks/nightly-physical.js';
 import {buildScenarioEntry} from '../../test/distributed/harness/report-writer.js';
-import {freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
+import {assertNightlyDirectory, freezeNightlyAdmission} from '../../scripts/nightly-lab-admission.js';
 import {
   closeNightlyObservation, readNightlyObservation, readProtectedPhase,
   validateNightlyObservation,
@@ -22,7 +22,7 @@ import {
   nightlyDeadline, nightlyPhysicalScenarioConfig, parseNightlyWorkers,
   readNightlyCommissionedInventory,
 } from '../../scripts/lab/nightly-worker-config.js';
-import {parseWorkerRequest, prepareNightlyCorpusFixture} from '../../scripts/lab/nightly-worker.js';
+import {INSPECTION, assertCommissionedLock, assertJailMapping, inspectWorker, observeCommissionedLock, parseWorkerRequest, prepareNightlyCorpusFixture} from '../../scripts/lab/nightly-worker.js';
 import {
   observeNightlyLab, planNightlyPhases, resolveNightlyCorpusProof, runPhase, workerResult,
 } from '../../scripts/lab/nightly-execution.js';
@@ -40,11 +40,97 @@ function phases() {
   return {...Object.fromEntries(PHASES.map((phase) => [phase, ABSENT])), cleanup: NO_WORK};
 }
 
+test('inspection runs the production directory, mapping and fixture checks', () => {
+  assert.ok(Object.isFrozen(INSPECTION));
+  assert.equal(INSPECTION.directory, assertNightlyDirectory);
+  assert.equal(INSPECTION.mapping, assertJailMapping);
+  assert.equal(INSPECTION.fixture, prepareNightlyCorpusFixture);
+});
+
+test('an observed lock file that no bind reaches is refused by the real mount table', () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nightly-unbound-lock-'));
+  const view = path.join(directory, 'machine.lock');
+  fs.writeFileSync(view, '');
+  const stat = fs.lstatSync(view, {bigint: true});
+  const local = {lockDev: String(stat.dev), lockIno: String(stat.ino), lockRoot: view};
+  try {
+    assert.throws(() => observeCommissionedLock(local, view), /^Error: worker-refused$/u);
+  } finally {
+    fs.rmSync(directory, {recursive: true, force: true});
+  }
+});
+
+test('inspection refuses a worker whose jail mapping fails, after the directory check', () => {
+  const calls = [];
+  const check = (name, refusal) => () => {
+    calls.push(name);
+    if (refusal) throw new Error(refusal);
+  };
+  const checks = {thermal: check('thermal'), directory: check('directory'),
+    mapping: check('mapping', 'worker-refused'), fixture: check('fixture')};
+  const refused = inspectWorker({phase: 'corpus'}, '/provisioned', 0, checks);
+  assert.equal(refused.eligible, undefined);
+  assert.deepEqual(refused.verdict, {outcome: 'error', reason: 'worker-refused'});
+  assert.deepEqual(calls, ['thermal', 'directory', 'mapping']);
+  calls.length = 0;
+  const admitted = inspectWorker({phase: 'corpus'}, '/provisioned', 0, {...checks, mapping: check('mapping')});
+  assert.equal(admitted.eligible, true);
+  assert.deepEqual(calls, ['thermal', 'directory', 'mapping', 'fixture']);
+});
+
+test('the lock identity is the commissioned inode, singly linked, reached through the commissioned bind root', () => {
+  const view = '/run/lock/lagrange-lab/machine.lock';
+  const root = '/home/lab user/.lab/machine.lock';
+  const local = {lockDev: '66306', lockIno: '50776417', lockRoot: root};
+  const lock = (nlink, ino = 50776417n) => ({isFile: () => true, dev: 66306n, ino, nlink});
+  // mountinfo escapes a space as \040; the parent ID shows which entry is stacked on which.
+  const entry = (id, parent, entryRoot, point = view) =>
+    `${id} ${parent} 259:2 ${entryRoot.replaceAll(' ', '\\040')} ${point} rw,relatime shared:1 - ext4 /dev/x rw`;
+  const intact = [entry(30, 1, '/', '/'), entry(819, 661, root)].join('\n');
+  const refused = (data, observed = lock(1n)) =>
+    assert.throws(() => assertCommissionedLock(local, observed, data, view), /^Error: worker-refused$/u);
+  assert.doesNotThrow(() => assertCommissionedLock(local, lock(1n), intact, view));
+  // The canonical file was removed and recreated: the bind still shows the old inode.
+  refused(intact, lock(0n));
+  refused(intact, lock(2n));
+  refused(intact, lock(1n, 50776400n));
+  // Renamed inside its directory: same inode, still singly linked, but the bind root names the old file.
+  refused(entry(819, 661, `${root}.old`));
+  refused(entry(819, 661, `${root}//deleted`));
+  // No entry for the view: the bind is gone and the placeholder is a different file anyway.
+  refused(entry(30, 1, '/', '/'));
+  refused(entry(819, 661, root, '/run/lock/lagrange-lab/other.lock'));
+  const uncommissioned = {...local, lockRoot: undefined};
+  assert.throws(() => assertCommissionedLock(uncommissioned, lock(1n), intact, view), /^Error: worker-refused$/u);
+  // A second bind stacked on the first: the effective entry is the one nothing is stacked on.
+  assert.doesNotThrow(() => assertCommissionedLock(local, lock(1n),
+    [entry(820, 819, root), entry(819, 661, `${root}.old`)].join('\n'), view));
+  refused([entry(819, 661, root), entry(820, 819, `${root}.old`)].join('\n'));
+  refused([entry(819, 661, root), entry(820, 661, root)].join('\n'));
+});
+
 test('different wall-clock lengths both close at exactly 06 Stockholm civil time', () => {
   assert.equal(new Date(nightlyDeadline('2026-03-29')).toISOString(), '2026-03-29T04:00:00.000Z');
   assert.equal(new Date(nightlyDeadline('2026-10-25')).toISOString(), '2026-10-25T05:00:00.000Z');
   assert.throws(() => nightlyDeadline('2026-02-31'));
   assert.throws(() => nightlyDeadline('../config'));
+});
+
+test('admission refuses a worker that cannot make the jail\'s subordinate mapping', () => {
+  const calls = [];
+  const unmapped = (command, args, options) => {
+    calls.push({command, args, lockDirectory: options.env.LAB_LOCK_DIR, cwd: options.cwd});
+    return {status: 1};
+  };
+  assert.throws(() => assertJailMapping(unmapped), /^Error: worker-refused$/u);
+  assert.deepEqual(calls, [{
+    command: '/usr/bin/unshare', args: ['--map-auto', '--map-root-user', '/bin/true'],
+    lockDirectory: '/var/lock/lagrange-lab', cwd: '/',
+  }]);
+  // util-linux older than 2.38 rejects the option; a missing helper never starts.
+  assert.throws(() => assertJailMapping(() => ({status: null, error: new Error('ENOENT')})),
+    /^Error: worker-refused$/u);
+  assert.doesNotThrow(() => assertJailMapping(() => ({status: 0})));
 });
 
 test('worker commissioning refuses public hosts, shared guest domains and unrecognized authority', () => {

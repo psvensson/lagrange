@@ -107,6 +107,11 @@ const NEWLINE = '\n';
 const SCRATCH = 'scratch-';
 const JAIL_WRITE = 0o777;
 const REMOVE_SCRATCH = ['/bin/rm', '-rf', '--'];
+const MAPPING_PROBE = ['/bin/true'];
+const MOUNTINFO = '/proc/self/mountinfo';
+const MOUNT_ESCAPE = /\\([0-7]{3})/gu;
+const OCTAL = 8;
+const FIELD = ' ';
 const PURPOSE = 'nightly-';
 const CLOSED = 'close';
 const HELD = 'held';
@@ -144,14 +149,51 @@ function parseWorkerRequest(text) {
   return request;
 }
 
+function mountField(field) {
+  return field.replace(MOUNT_ESCAPE,
+    (escape, code) => String.fromCharCode(Number.parseInt(code, OCTAL)));
+}
+
+const MOUNTINFO_ID_FIELD = 0;
+const MOUNTINFO_PARENT_FIELD = 1;
+const MOUNTINFO_ROOT_FIELD = 3;
+const MOUNTINFO_POINT_FIELD = 4;
+
+// The root of the effective mount at a mount point: of its entries, the one no
+// other entry is stacked on. Absent or ambiguous is null.
+function effectiveMountRoot(mountinfo, mountPoint) {
+  const entries = mountinfo.split(NEWLINE).map((line) => line.split(FIELD))
+    .filter((fields) => fields.length > MOUNTINFO_POINT_FIELD &&
+      mountField(fields[MOUNTINFO_POINT_FIELD]) === mountPoint);
+  const top = entries.filter((entry) =>
+    !entries.some((other) => other[MOUNTINFO_PARENT_FIELD] === entry[MOUNTINFO_ID_FIELD]));
+  return top.length === 1 ? mountField(top[0][MOUNTINFO_ROOT_FIELD]) : null;
+}
+
+// The view reaches the canonical lock through a file bind, so the lock is the
+// commissioned inode only while that inode is singly linked under the name the
+// bind was made from. Removed and recreated, the bind keeps an unlinked inode
+// (its root gains //deleted); renamed and recreated, it keeps the old inode
+// under the new name. Either is a second lock.
+function assertCommissionedLock(local, lock, mountinfo, mountPoint) {
+  if (!lock.isFile() || lock.nlink !== 1n ||
+      String(lock.dev) !== local.lockDev || String(lock.ino) !== local.lockIno ||
+      typeof local.lockRoot !== 'string' || effectiveMountRoot(mountinfo, mountPoint) !== local.lockRoot) {
+    throw new Error(REFUSED);
+  }
+}
+
+function observeCommissionedLock(local, view = path.join(MUTEX_DIRECTORY, MUTEX)) {
+  const lock = fs.lstatSync(view, {bigint: true});
+  assertCommissionedLock(local, lock, fs.readFileSync(MOUNTINFO, TEXT), fs.realpathSync(view));
+  return lock;
+}
+
 function readLocalCommission(request, held) {
   const local = JSON.parse(readNightlyFile(HOST_CONFIGURATION, CONFIG_FILE, 0));
   if (local.name !== request.worker || !Array.isArray(local.roles) ||
       !local.roles.includes(request.phase)) throw new Error(REFUSED);
-  const lock = fs.lstatSync(path.join(MUTEX_DIRECTORY, MUTEX), {bigint: true});
-  if (!lock.isFile() || String(lock.dev) !== local.lockDev || String(lock.ino) !== local.lockIno) {
-    throw new Error(REFUSED);
-  }
+  const lock = observeCommissionedLock(local);
   if (held) {
     const inherited = fs.fstatSync(HELD_FD, {bigint: true});
     if (inherited.dev !== lock.dev || inherited.ino !== lock.ino) throw new Error(REFUSED);
@@ -304,18 +346,34 @@ function corpus(request, checkout, evidenceDirectory, launch) {
   return {runs};
 }
 
+// Every launch maps the observer's subordinate range with `unshare --map-auto`
+// (util-linux 2.38 or later). Admission makes the same mapping once, so a
+// worker that cannot is refused instead of failing each launch.
+function assertJailMapping(run = spawnSync) {
+  const probe = run(UNSHARE, [...UNMAP, ...MAPPING_PROBE],
+    {env: OS_ENV, cwd: SYSTEM_ROOT, stdio: IGNORE});
+  if (probe.status !== 0) throw new Error(REFUSED);
+}
+
+const INSPECTION = Object.freeze({thermal, directory: assertNightlyDirectory,
+  mapping: assertJailMapping, fixture: prepareNightlyCorpusFixture});
+
+// Admission: every check a launch depends on, refused before any work is sent.
+function inspectWorker(request, provisioned, deadline, checks = INSPECTION) {
+  try {
+    checks.thermal(deadline);
+    checks.directory(provisioned, 0);
+    checks.mapping();
+    if (request.phase === CORPUS) checks.fixture(FIXTURE_ROOT, 0);
+    return {schema: RESULT, eligible: true, cleanup: CLEANUP};
+  } catch (error) {
+    return failure(KNOWN_REFUSALS.has(error.message) ? error.message : UNAVAILABLE, CLEANUP);
+  }
+}
+
 async function heldExecution(request, provisioned, deadline) {
   readLocalCommission(request, true);
-  if (request.operation === INSPECT) {
-    try {
-      thermal(deadline);
-      assertNightlyDirectory(provisioned, 0);
-      if (request.phase === CORPUS) prepareNightlyCorpusFixture(FIXTURE_ROOT, 0);
-      return {schema: RESULT, eligible: true, cleanup: CLEANUP};
-    } catch (error) {
-      return failure(KNOWN_REFUSALS.has(error.message) ? error.message : UNAVAILABLE, CLEANUP);
-    }
-  }
+  if (request.operation === INSPECT) return inspectWorker(request, provisioned, deadline);
   assertNightlyDirectory(WORKER_STATE, process.getuid());
   const evidenceDirectory = path.join(WORKER_STATE, request.date + SEPARATOR + request.phase);
   fs.mkdirSync(evidenceDirectory, {mode: PRIVATE});
@@ -493,4 +551,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === SELF) {
   }
 }
 
-export {parseWorkerRequest};
+export {
+  INSPECTION, assertCommissionedLock, assertJailMapping, inspectWorker, observeCommissionedLock,
+  parseWorkerRequest,
+};
