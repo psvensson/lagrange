@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
+import {digest as canonicalDigest} from '../../../../src/utils/canonical-json-data.js';
+
 import * as deployers from '../real-product-cluster-deployers.js';
 import {
   arrayEvery,
@@ -276,15 +278,53 @@ test('placementOf, readPartitions, and observedLeaders throw typed failures with
   ac.abort();
   await assert.rejects(
     readPartitions({sshRun: abortSsh, opts: {}, clientIp: CLIENT, signal: ac.signal}, HOSTS[0]),
-    (error) => error.code === DEPLOYMENT_FAILURE.READINESS_EXHAUSTED && error.aborted === true,
+    (error) => {
+      assert.equal(error.code, DEPLOYMENT_FAILURE.READINESS_EXHAUSTED);
+      assert.equal(error.aborted, true);
+      assert.match(canonicalDigest(error.diagnostic), /^sha256:[0-9a-f]{64}$/u,
+        'aborted readPartitions diagnostic must be canonical JSON data');
+      return true;
+    },
+  );
+  await assert.rejects(
+    readPartitions({
+      sshRun: abortSsh, opts: {}, clientIp: CLIENT, signal: null,
+      deadlineAtMs: 1000, now: () => 1000,
+    }, HOSTS[0]),
+    (error) => {
+      assert.equal(error.code, DEPLOYMENT_FAILURE.READINESS_EXHAUSTED);
+      assert.equal(error.deadlineExpired, true);
+      assert.match(canonicalDigest(error.diagnostic), /^sha256:[0-9a-f]{64}$/u,
+        'deadline-expired readPartitions diagnostic must be canonical JSON data');
+      return true;
+    },
+  );
+  await assert.rejects(
+    observedLeaders({
+      sshRun: abortSsh, opts: {}, clientIp: CLIENT, signal: null,
+      deadlineAtMs: 1000, now: () => 1000,
+    }, HOSTS[0]),
+    (error) => {
+      assert.equal(error.code, DEPLOYMENT_FAILURE.READINESS_EXHAUSTED);
+      assert.equal(error.deadlineExpired, true);
+      assert.match(canonicalDigest(error.diagnostic), /^sha256:[0-9a-f]{64}$/u,
+        'deadline-expired observedLeaders diagnostic must be canonical JSON data');
+      return true;
+    },
   );
   const {sshRun: infraSsh} = createScriptedSsh([
     [/curl/u, new Error('ssh: connect to host 10.0.0.9 port 22: Connection timed out')],
   ]);
   await assert.rejects(
     observedLeaders({sshRun: infraSsh, opts: {}, clientIp: CLIENT, signal: null}, HOSTS[0]),
-    (error) => error.code === DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED &&
-      error.transportError === true && error.observerInfrastructure === true,
+    (error) => {
+      assert.equal(error.code, DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED);
+      assert.equal(error.transportError, true);
+      assert.equal(error.observerInfrastructure, true);
+      assert.match(canonicalDigest(error.diagnostic), /^sha256:[0-9a-f]{64}$/u,
+        'observedLeaders transport diagnostic must be canonical JSON data');
+      return true;
+    },
   );
 });
 
@@ -532,7 +572,7 @@ test('inspectProducts and describeExhaustedDeployment bound timeouts and preserv
   seen.length = 0;
   const expiredCtrl = new AbortController();
   expiredCtrl.abort();
-  await describeExhaustedDeployment({
+  const described = await describeExhaustedDeployment({
     targetId: 'lagrange',
     topology: {description: 'test', clientPath: 'public-pg-wire'},
     sshRun,
@@ -544,6 +584,9 @@ test('inspectProducts and describeExhaustedDeployment bound timeouts and preserv
     failure: new Error('exhausted'),
     now: () => clockMs,
   });
+  assert.equal(described.readiness.evidence.diagnostic, null);
+  assert.match(canonicalDigest(described), /^sha256:[0-9a-f]{64}$/u,
+    'exhausted deployment built from plain Error must be canonical JSON data');
   for (const call of seen) {
     assert.equal(call.callOpts.signal, null);
     assert.equal(call.timeoutMs, DEFAULT_INSPECT_TIMEOUT_MS);

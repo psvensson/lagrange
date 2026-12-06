@@ -5,6 +5,7 @@
  * compact and ensures every HTTP/SQL/docker-inspect call carries bounded
  * per-call timeouts, column projections, and structured error metadata.
  */
+import {types} from 'node:util';
 import {CLUSTER_FACTS_CONSTANTS} from '../../../src/bootstrap/owners/management-v1-constants.js';
 import {
   arrayEvery,
@@ -46,6 +47,7 @@ import {
   shellWord,
 } from './real-product-remote-shell.js';
 
+const isNativeError = types.isNativeError.bind(types);
 const PORT = Object.freeze({REST: 8080, ADMIN: 8081, TRANSPORT: 8082});
 const NODE_ROLE = 'lagrange-node';
 const PG_WIRE_SERVICE_ID = 'sys-postgres-wire';
@@ -555,7 +557,7 @@ async function publicPgWireReady(ctx, seedHost, roles) {
 function partitionField(record, key) {
   if (!record || typeof record !== 'object' || !objectHasOwn(record, key)) {
     throw deploymentFailure(DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED,
-      `partition diagnostics answered without ${key}`, {record});
+      `partition diagnostics answered without ${key}`, {record: record ?? null});
   }
   return record[key];
 }
@@ -567,6 +569,19 @@ function deploymentHostOf(roles, nodeId) {
 
 function mergeAnswerFlag(answer, classified, key) {
   return Boolean(answer?.[key] === true || classified[key]);
+}
+
+function canonicalDiagnosticsAnswer(answer, classified, flags) {
+  if (answer === null || answer === undefined) return null;
+  if (isNativeError(answer)) {
+    return {
+      error: classified.message || errorText(answer),
+      code: typeof answer.code === 'string' ? answer.code : null,
+      exitCode: classified.exitCode ?? null,
+      ...flags,
+    };
+  }
+  return answer;
 }
 
 function partitionDiagnosticsFailure(message, answer) {
@@ -581,7 +596,8 @@ function partitionDiagnosticsFailure(message, answer) {
   };
   const code = flags.aborted || flags.deadlineExpired ?
     DEPLOYMENT_FAILURE.READINESS_EXHAUSTED : DEPLOYMENT_FAILURE.IDENTITY_UNVERIFIED;
-  const failure = deploymentFailure(code, message, {answer, ...flags});
+  const normalizedAnswer = canonicalDiagnosticsAnswer(answer, classified, flags);
+  const failure = deploymentFailure(code, message, {answer: normalizedAnswer, ...flags});
   return Object.assign(failure, flags);
 }
 

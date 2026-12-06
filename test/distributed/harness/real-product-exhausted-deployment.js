@@ -99,7 +99,7 @@ function buildExhaustedReadiness(failure, observedAt) {
     ...optional,
     evidence: {
       failure: failure.message,
-      diagnostic: failure.diagnostic,
+      diagnostic: failure.diagnostic ?? null,
       lastObservation,
       ...optional,
     },
