@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2959,
+    "ordinary": 2961,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2986,
-  "digest": "fnv1a32-5079f9f5",
+  "censusSize": 2988,
+  "digest": "fnv1a32-cd5bc8ac",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1339,6 +1339,8 @@
     "test/migration/migration-table-generation-isolation.test.js": "ordinary",
     "test/migration/migration-two-advancers-one-migration.test.js": "ordinary",
     "test/migration/migration-workflow.integration.test.js": "ordinary",
+    "test/migration/renamed-column-catalog-references.test.js": "ordinary",
+    "test/migration/renamed-column-founder.test.js": "ordinary",
     "test/migration/sql-query-engine-dual-write-mode.test.js": "ordinary",
     "test/model/active-gate/active-gate-convergence.model.test.js": "ordinary",
     "test/model/active-gate/manifest-drift.test.js": "ordinary",

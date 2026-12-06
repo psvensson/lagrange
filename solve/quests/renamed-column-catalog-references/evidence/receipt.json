@@ -1,0 +1,56 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-founded-after-rename-matches-altered",
+      "passed": true,
+      "detail": "Bytes: 'base' = LOCAL BASE edebd48df src; 'round 0' = snapshot 62d7a654d (rejected by verification 1); 'final' = corrective 1 bytes, 2026-12-06 UTC. test/migration/renamed-column-founder.test.js: base 3 tests / 1 pass / 2 fail (02:20:03-02:20:07); round 0: 3/3/0 (02:30:02-02:30:04); final: 3/3/0 (03:26:06-03:26:07). The founded PartitionService executes the rendered DDL and declares, answers and holds what the altered partition does."
+    },
+    {
+      "id": "w-routing-after-rename",
+      "passed": true,
+      "detail": "test/migration/renamed-column-catalog-references.test.js case w-routing-after-rename. Base red (02:19:48): post-cutover partition_key 'id', point read uid=15 and INSERT (name, uid) VALUES (5, 15) reach users-p1, uid 15 held by both partitions. Final green (03:26:05-03:26:06): partition_key 'uid', all routes users-p2, held by users-p2 only. Ceiling: a node still holding the pre-cutover row routes INSERT (name, uid) VALUES (5, 15) to the wrong partition; ('x', 15) fails untyped; the path from change capture into the cache to the planner is UNVERIFIED. MEASURED by the verifier through the real CREATE INDEX path: a CREATE INDEX on the column admitted after the migration's admission leaves the index row naming the old column at COMPLETED while the physical index is on the new one (CREATE INDEX has no exclusion against a running migration; owner: CREATE INDEX admission, drafted Quest index-ddl-holds-table-transition-record, not repaired here). MEASURED by the verifier, not repaired here: false refusals for columns named like CHECK keywords (\"and\", \"null\", \"in\") and for e next to \"größe\". Only this candidate's identifier comparisons fold as SQLite does (ASCII A to Z); the CREATE parser's key flag and the other helpers' folds do not (drafted Quest column-identifier-equality-is-sqlites)."
+    },
+    {
+      "id": "w-unique-after-rename",
+      "passed": true,
+      "detail": "test/migration/renamed-column-catalog-references.test.js case w-unique-after-rename. Base red: admitted with 0 probes. Final green (03:26:05-03:26:06): refused SQLITE_CONSTRAINT_UNIQUE after 1 probe."
+    },
+    {
+      "id": "w-catalog-reference-census",
+      "passed": true,
+      "detail": "test/migration/renamed-column-catalog-references.test.js, 25 census cases. Base (02:19:48): 15 of the then 18 cases red. Round 0 with the final test file (03:01:14-03:01:15): the SQLite-fold case red (RENAME \"ä\" TO x completed with the catalog UNIQUE on x while the partition holds it on \"Ä\"; DROP \"ä\" falsely refused); the 7 corrective-1 cases for keys and UNIQUEs declared in another case, unreadable index rows ('not json', an object, null), [] and ADD were green on round 0 (behaviour right, unwitnessed). Final (03:26:05-03:26:06): all 25 green. Refusals are MIGRATION_SPEC_INVALID_FOR_SOURCE, final, 0 deliveries, no migration row, catalog unchanged; an unavailable index-row read answers MIGRATION_STORAGE_UNAVAILABLE, retryable; an ADD issues 0 index-row reads, a RENAME 1; an in-flight split is the existing TOPOLOGY_IN_FLIGHT bind refusal (A4). Identifier comparisons fold ASCII A to Z only. Ceiling: a node still holding the pre-cutover row routes INSERT (name, uid) VALUES (5, 15) to the wrong partition; ('x', 15) fails untyped; the path from change capture into the cache to the planner is UNVERIFIED. MEASURED by the verifier through the real CREATE INDEX path: a CREATE INDEX on the column admitted after the migration's admission leaves the index row naming the old column at COMPLETED while the physical index is on the new one (CREATE INDEX has no exclusion against a running migration; owner: CREATE INDEX admission, drafted Quest index-ddl-holds-table-transition-record, not repaired here). MEASURED by the verifier, not repaired here: false refusals for columns named like CHECK keywords (\"and\", \"null\", \"in\") and for e next to \"größe\". Only this candidate's identifier comparisons fold as SQLite does (ASCII A to Z); the CREATE parser's key flag and the other helpers' folds do not (drafted Quest column-identifier-equality-is-sqlites)."
+    },
+    {
+      "id": "w-one-target-schema-owner",
+      "passed": true,
+      "detail": "test/migration/renamed-column-catalog-references.test.js: w-one-target-schema-owner and the 4 w-cutover-derived-partition-key cases (lead decisions C1, C3). The stored target carries no partitionKey; the cutover derives the key from the stored target schema with admission's function (derivePartitionKey over resolveDeclaredPrimaryKeyColumns). Round 0 (03:01:14-03:01:15): red; a damaged target (unparseable, no schema, no key columns) completed with a write (catalogWrites 1, lane released) and an older-shape target's partitionKey '' or 'note' was written. Final (03:26:05-03:26:06): green; a damaged target gives 0 catalog writes, CUTOVER_PENDING, transition record still 'schema_migration', lane held, MIGRATION_CUTOVER_TARGET_INVALID on the attempt record with the derivation's cause, logged once per advance (12 advances, 12 logs); an older-shape copy is ignored and the written key is CREATE's ('id,org'). The only catalog write is UPDATE_TABLE_SCHEMA_FROM_SOURCE with its WHERE unchanged. The helpers module's only importer is migration-coordinator.js (grep). Ceiling (lead decision, corrective 2): The verifier's finding 2 is an accepted residual for damaged rows that no production writer stores: a stored target whose schema is a JSON string (written double-encoded, COMPLETED) or whose key names a column the schema lacks (written as partition_key, COMPLETED)."
+    },
+    {
+      "id": "mutant-rename-keeps-primary-key",
+      "passed": true,
+      "detail": "One heavy.sh batch on the final bytes, 03:25:44-03:25:56 UTC, against test/migration/renamed-column-catalog-references.test.js (33 tests): builder's primaryKey rewrite removed: 30 pass / 3 fail. Round 0 batch (02:35:17): 20/1 of 21."
+    },
+    {
+      "id": "mutant-rename-keeps-table-constraints",
+      "passed": true,
+      "detail": "Final bytes, same batch: tableConstraints rewrite removed: 30 pass / 3 fail. Round 0: 19/2 of 21."
+    },
+    {
+      "id": "mutant-cutover-keeps-partition-key",
+      "passed": true,
+      "detail": "Final bytes, same batch: SET partition_key = IFNULL(partition_key, ?): 31 pass / 2 fail. Round 0: 19/2 of 21."
+    },
+    {
+      "id": "mutant-drop-referenced-column-admitted",
+      "passed": true,
+      "detail": "Final bytes, same batch: key and UNIQUE DROP refusals removed: 27 pass / 6 fail. Further mutants, final bytes, same batch, each red: CHECK identifier boundary dropped 32/1; index-row read skipped 23/10; case-sensitive identifier comparison (verifier v06) 30/3 (and 25/8 on round 0 src with the final test); Unicode fold instead of ASCII (C5) 32/1; unreadable index row as not naming (verifier v13) 30/3 (24/9 on round 0 src); index read issued for ADD (verifier v07) 32/1; cutover writes the stored partitionKey copy 32/1; damaged target written with an empty key 30/3; damaged target retried instead of exposed 30/3. A2: the generation mutant on the final bytes 88/84/4, the same 4 assertions as on the pure base (02:35:21)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification by subagent a9b07deea7ea6f39f (did not write the change). Verification 1 of snapshot 62d7a654d41b: REJECT (the cutover wrote the stored target's partition key unchecked: an empty key written and COMPLETED, an absent or null key failing untyped and retrying with the lane held); everything else measured as holding (155 rename, drop and add cases over 10 table shapes; refusals typed and final with 0 deliveries; routing and cross-partition UNIQUE after a key rename; the sealed migration witnesses green). Verification 2 of the corrective, tree b10fd5171: behaviour approved (the rejected defect closed for every damaged target shape constructed: 0 catalog writes, CUTOVER_PENDING, lane held, typed code with its cause; older-shape partition-key copies ignored; the 155 cases match round 0 including the partition key; the ASCII-only fold equals real SQLite in 58 of 60 non-ASCII cases, the other 2 failing on CREATE's existing Unicode fold outside this Quest; 19 of 19 mutants killed by the Quest witness file; sealed witnesses 42, 19, 88 green), with two conditions: the full complexity ratchet (a test harness function one above its baseline) and the lead's decision on two damaged-row shapes without a production writer (recorded as an accepted residual in the claim ceiling; a lead decision, not the verifier's or the owner's). Delta 1 after verification 2, final snapshot: \"Independent verification (Delta 1 after verification 2), 2026-12-06 03:39:44-03:40:30 UTC: APPROVE of commit 36cf9403ca95f3145bbeffbc29c60111546422d2. Only the core harness, receipt and log differ from the verified tree b10fd5171, whose src is identical; createCoordinatorHarness is back at baseline 15, so the full ratchet reports 0 new and 0 worsened; the harness alias has no writer and no undefaulted reader; the Quest witness passes 33/33 and migration-coordinator-core 36/36.\" Report reports/m12-renamed-column-catalog-references-verification-1.md with Verification 2 and Delta 1 (acceleration coordination directory). AFTER THE WITHDRAWAL (publish gate red on test/integration/seed-migration-process-loss.integration.test.js, a missed caller of the changed cutoverCatalog): corrective 3 (one source file) was verified by a second independent verifier, subagent a98122d65ca8003ec (did not write the change, had not seen the Quest), Delta 2 of the final snapshot: APPROVE 43e6e8d1122d2eca6db19e5071027e95d309552f. Corrective 3 makes `cutoverCatalog(migrationRow)` take one argument again and builds the target and the write's values before the try. The typed refusal still leaves the migration CUTOVER_PENDING, never FAILED. The failed integration test is green. My own census of every consumer of every member the whole M12 candidate changes found no other broken consumer. Measured by that verifier: the diff against the earlier snapshot is that one file; the Quest file 33/33; 44 consumer test files once each, all green; the failed integration test 1/1 on the final snapshot and 1/0/1 on the earlier one. Report section 'Delta 2 (corrective 3, second verifier)' of reports/m12-renamed-column-catalog-references-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}

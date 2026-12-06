@@ -148,7 +148,7 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       // The exact catalog bytes read: the bind certifies them and the cutover
       // compares against them.
       const sourceSchema = String(tableMetadata.schema_definition || '{}');
-      this.assertSpecAgainstSource(sourceSchema, alterSpec);
+      await this.assertSpecAgainstSource(sourceSchema, alterSpec, tableMetadata);
       const migrationId = this.generateMigrationId();
       const targetPayload = this.buildTargetSchema(sourceSchema, alterSpec, migrationId);
       const createdAt = this.now();

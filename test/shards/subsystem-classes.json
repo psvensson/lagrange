@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 366,
-    "cdc-metadata": 95,
+    "cdc-metadata": 97,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2986,
-  "digest": "fnv1a32-537f7600",
+  "censusSize": 2988,
+  "digest": "fnv1a32-4c57ed75",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-7ad66a05",
+  "observationDigest": "fnv1a32-41369cc7",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1359,6 +1359,8 @@
     "test/migration/migration-table-generation-isolation.test.js": "cdc-metadata",
     "test/migration/migration-two-advancers-one-migration.test.js": "cdc-metadata",
     "test/migration/migration-workflow.integration.test.js": "cdc-metadata",
+    "test/migration/renamed-column-catalog-references.test.js": "cdc-metadata",
+    "test/migration/renamed-column-founder.test.js": "cdc-metadata",
     "test/migration/sql-query-engine-dual-write-mode.test.js": "cdc-metadata",
     "test/model/active-gate/active-gate-convergence.model.test.js": "architecture-governance",
     "test/model/active-gate/manifest-drift.test.js": "architecture-governance",
@@ -15268,6 +15270,42 @@
         "src/transport/transport-semantic-outcome.js",
         "test/control-plane/serve-eligibility-test-support.js",
         "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
+    "test/migration/renamed-column-catalog-references.test.js": {
+      "files": [
+        "src/bootstrap/seed-foundation-rows.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-runtime-bundle.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-boundary-representation.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/distributed/distributed-write-coordinator.js",
+        "src/query/table-creation-service-schema-derivation.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
+    "test/migration/renamed-column-founder.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/query/table-creation-service-schema-derivation.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/migration/sql-query-engine-dual-write-mode.test.js": {

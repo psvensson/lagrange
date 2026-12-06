@@ -216,7 +216,7 @@ test('w-old-migration-never-reaches-new-generation: an older migration acts ' +
   const catalogWrites = run.migrationStatements
     .filter((entry) => entry.sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE);
   t.ok(catalogWrites.length > 0, 'the cutover was attempted');
-  t.same([...new Set(catalogWrites.map((entry) => entry.params[2]))], ['table-1'],
+  t.same([...new Set(catalogWrites.map((entry) => entry.params.at(-2)))], ['table-1'],
     'every catalog compare-and-set names the old table id');
   t.same(run.tableRow('table-2'), newTableBefore,
     'the new generation\'s catalog row and record are untouched');

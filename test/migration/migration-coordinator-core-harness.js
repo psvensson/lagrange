@@ -210,9 +210,10 @@ function applyPartitionStepUpdate(state, params) {
   return {success: true, affectedRows: 1};
 }
 
-// The engine's answer to the cutover's `UPDATE tables ... WHERE table_id = ?
-// AND schema_definition = ?`: the applied row count as affectedRows, 0 when
-// the catalog no longer holds the source bytes. `catalog.beforeUpdate` is a
+// The engine's answer to the cutover's `UPDATE tables SET schema_definition
+// = ?, partition_key = ?, ... WHERE table_id = ? AND schema_definition = ?`
+// (the WHERE's two values are the last two): the applied row count as
+// affectedRows, 0 when the catalog no longer holds the source bytes. `catalog.beforeUpdate` is a
 // schedule's seam; `catalog.refusals` answers that many writes refused
 // without applying them; `catalog.lostAnswers` applies that many and loses
 // their answers.
@@ -224,10 +225,11 @@ function applyCatalogUpdate(state, params, catalog) {
     return {success: false, error: 'catalog write refused'};
   }
   const row = state.tables.find(
-    (entry) => entry.table_id === params[2] && entry.schema_definition === params[3],
+    (entry) => entry.table_id === params.at(-2) && entry.schema_definition === params.at(-1),
   );
   if (row) {
     row.schema_definition = params[0];
+    row.partition_key = params[1];
   }
   if (catalog.lostAnswers > 0) {
     catalog.lostAnswers -= 1;
@@ -276,9 +278,14 @@ export function readRecordsFrom(coordinator, state) {
     };
 }
 
-// The double's answers to the bind's and recovery's `tables` reads and the
-// certification, or null for any other statement.
+// The double's answers to the bind's and recovery's `tables` reads, the
+// certification and the admission's read of the table's index rows
+// (`state.indices`, none when absent), or null for any other statement.
 export function answerTableRecordSql(state, sql, params) {
+  if (sql === MIGRATION_SQL.SELECT_TABLE_INDEX_COLUMNS) {
+    return {success: true, rows: (state.indices || [])
+      .filter((row) => row.table_id === params[0]).map((row) => ({...row}))};
+  }
   if (sql === MIGRATION_SQL.SELECT_TABLE_RECORD) {
     const table = state.tables.find((row) => row.table_id === params[0]);
     return {success: true, rows: table ? [{...table}] : []};
@@ -325,6 +332,8 @@ export function createCoordinatorHarness(options = {}) {
       options.partitionMigrations.map((row) => ({...row})) :
       [],
     partitions: partitions.map((row) => ({...row})),
+    // Defaulted and copied per read by answerTableRecordSql.
+    indices: options.indices,
     catalogUpdateCount: 0,
   };
   const catalog = {

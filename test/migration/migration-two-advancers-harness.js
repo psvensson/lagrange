@@ -20,6 +20,7 @@ import {mock} from 'node:test';
 import Database from 'better-sqlite3';
 
 import {
+  INDICES_SCHEMA,
   PARTITIONS_SCHEMA,
   TABLES_SCHEMA,
 } from '../../src/bootstrap/system-table-core-schema-definitions.js';
@@ -49,7 +50,8 @@ import {createMockSystemCache} from '../query/sql-query-engine-test-support.js';
 const NODE_A = 'node-a';
 const NODE_B = 'node-b';
 const SEED_MS = 1_000_000;
-const SYSTEM_SCHEMAS = [TABLES_SCHEMA, PARTITIONS_SCHEMA,
+// The catalog's index rows are read by a migration admission.
+const SYSTEM_SCHEMAS = [TABLES_SCHEMA, PARTITIONS_SCHEMA, INDICES_SCHEMA,
   SCHEMA_MIGRATIONS_SCHEMA, SCHEMA_MIGRATION_PARTITIONS_SCHEMA];
 const MIGRATIONS_PARTITION =
   INITIAL_PARTITION_IDS[SCHEMA_MIGRATIONS_SCHEMA.tableName];

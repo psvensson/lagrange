@@ -1053,7 +1053,7 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
               rows: [{
                 table_id: 't1',
                 table_name: 'users',
-                schema_definition: '{"columns":[{"name":"id","type":"TEXT"}]}',
+                schema_definition: '{"columns":[{"name":"id","type":"TEXT","primaryKey":true}]}',
               }],
             };
           }

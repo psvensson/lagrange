@@ -7,6 +7,7 @@ import {DurableWorkflowCoordinator} from '../workflow/durable-workflow-coordinat
 import {OperationLane} from '../workflow/operation-lane.js';
 import {TimeoutPolicy} from '../workflow/timeout-policy.js';
 import {WorkflowStepRunner} from '../workflow/workflow-step-runner.js';
+import {createMigrationCatalogReferences} from './migration-catalog-references.js';
 import {
   createMigrationCoordinatorLifecycleMethods,
 } from './migration-coordinator-lifecycle-methods.js';
@@ -138,10 +139,17 @@ const MIGRATION_SQL = Object.freeze({
     'SET status = ?, retry_count = ?, error_message = ?, updated_at = ? ' +
     'WHERE migration_id = ? AND partition_id = ? AND status = ?',
   // The cutover's one decision: a compare-and-set of the catalog on the
-  // migration's source bytes.
+  // migration's source bytes. It writes the whole record the target builder
+  // built: the schema and the partition key derived from it.
   UPDATE_TABLE_SCHEMA_FROM_SOURCE:
     `UPDATE ${TABLES.TABLES} ` +
-    'SET schema_definition = ?, updated_at = ? WHERE table_id = ? AND schema_definition = ?',
+    'SET schema_definition = ?, partition_key = ?, updated_at = ? ' +
+    'WHERE table_id = ? AND schema_definition = ?',
+  // The index rows of the table an admission is refused on when one names the
+  // renamed or dropped column (a second durable record the cutover cannot
+  // change in step); read by the route of the admission's table read.
+  SELECT_TABLE_INDEX_COLUMNS:
+    `SELECT index_name, column_names, is_global FROM ${TABLES.INDICES} WHERE table_id = ?`,
 });
 
 function sleep(delayMs) {
@@ -244,6 +252,11 @@ function assertTargetRenders(targetSchema, operation) {
   }
 }
 
+const {
+  catalogReferenceRefusal, derivedPartitionKey, indexReferenceBlocking, renamedConstraints,
+  renamedNames, sourceReferenceBlocking, targetPartitionKey,
+} = createMigrationCatalogReferences({admissionError, parseJsonSafe});
+
 const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
   createMigrationCoordinatorLifecycleMethods({
     LOCAL_NUM_ONE,
@@ -285,6 +298,7 @@ const MIGRATION_COORDINATOR_STAGE_METHODS =
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
     MIGRATION_TERMINAL_STATUSES,
+    derivedPartitionKey,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
@@ -466,17 +480,24 @@ class MigrationCoordinator {
   }
 
   /**
-   * The change's columns against the bound source's, before the claim: ADD
-   * of a column the source has, DROP / RENAME / ALTER TYPE of one it lacks,
-   * RENAME onto a name it has: refused, typed, final; no row or lane written.
-   * Column existence only: every other refusal (types, keys, indexes,
-   * dialect) is the storage engine's, settled by the migration settlement rule.
+   * The change against the bound source, before the claim: ADD of a column
+   * the source has, DROP / RENAME / ALTER TYPE of one it lacks, RENAME onto a
+   * name it has; and a RENAME or DROP of a column a catalog part names that
+   * the cutover cannot rewrite in its one compare-and-set (a CHECK text; for
+   * DROP the key or a UNIQUE constraint; an index row of the table), and any
+   * change of a global index's own table: refused, typed, final; no row or
+   * lane written. The index rows are read by the admission's table-read
+   * route; that read unavailable is its retryable refusal. Every other
+   * refusal (types, dialect) is the storage engine's, settled by the migration
+   * settlement rule. A CREATE INDEX racing the ALTER is not excluded here.
    * @param {string} sourceSchemaDefinition - The bound source bytes.
    * @param {Object} alterSpec
-   * @return {void}
+   * @param {Object} tableMetadata - The tables row admission read.
+   * @return {Promise<void>}
    */
-  assertSpecAgainstSource(sourceSchemaDefinition, alterSpec) {
-    const sourceColumns = parseJsonSafe(sourceSchemaDefinition, {})?.columns;
+  async assertSpecAgainstSource(sourceSchemaDefinition, alterSpec, tableMetadata) {
+    const sourceSchema = parseJsonSafe(sourceSchemaDefinition, {}) || {};
+    const sourceColumns = sourceSchema.columns;
     const names = new Set((Array.isArray(sourceColumns) ? sourceColumns : [])
       .map((column) => String(column?.name)));
     const operation = alterSpec || {};
@@ -491,11 +512,31 @@ class MigrationCoordinator {
         `${renamesOntoExisting ? ` -> ${operation.newColumnName}` : LOCAL_STR_EMPTY}`,
         {retryable: false});
     }
+    const reason = sourceReferenceBlocking(sourceSchema, operation) ??
+      await this.readIndexReferenceBlocking(sourceSchema, operation, tableMetadata);
+    if (reason) {
+      throw catalogReferenceRefusal(operation, reason);
+    }
+  }
+
+  // The table's index row naming a renamed or dropped column (the reason
+  // text), or null; read only for a RENAME or DROP.
+  async readIndexReferenceBlocking(sourceSchema, operation, tableMetadata) {
+    if (operation.migrationType !== MIGRATION_TYPE.RENAME_COLUMN &&
+        operation.migrationType !== MIGRATION_TYPE.DROP_COLUMN) {
+      return null;
+    }
+    const read = await this.executeReadSql(MIGRATION_SQL.SELECT_TABLE_INDEX_COLUMNS,
+      [tableMetadata?.table_id], {});
+    return indexReferenceBlocking(read.rows, sourceSchema, operation);
   }
 
   // The target catalog bytes carry the migration's stamp, replacing the
   // predecessor's: a catalog that went back to byte-identical columns (ADD x,
-  // then DROP x) still differs from every earlier version.
+  // then DROP x) still differs from every earlier version. The target is the
+  // whole post-cutover record: the schema and the partition key derived from
+  // its key columns as CREATE TABLE derives it; a RENAME rewrites every name
+  // the schema keeps of the column (admission refuses the rest).
   buildTargetSchema(sourceSchemaDefinition, alterSpec, migrationId) {
     const sourceSchema = parseJsonSafe(sourceSchemaDefinition, {});
     const sourceColumns = Array.isArray(sourceSchema?.columns) ?
@@ -525,6 +566,13 @@ class MigrationCoordinator {
           name: operation.newColumnName,
         };
       });
+      if (Array.isArray(sourceSchema?.primaryKey)) {
+        nextSchema.primaryKey = renamedNames(sourceSchema.primaryKey, operation);
+      }
+      if (Array.isArray(sourceSchema?.tableConstraints)) {
+        nextSchema.tableConstraints =
+          renamedConstraints(sourceSchema.tableConstraints, operation);
+      }
     } else if (operation.migrationType === MIGRATION_TYPE.ALTER_COLUMN_TYPE) {
       nextSchema.columns = nextSchema.columns.map((column) => {
         if (column.name !== operation.columnName) {
@@ -537,9 +585,10 @@ class MigrationCoordinator {
       });
     }
 
-    // Admission builds the target before the lane claim and before any
-    // partition step, so an unrenderable target is refused before either.
+    // Admission builds the target before the lane claim and any partition step,
+    // so an unrenderable or keyless target is refused before either.
     assertTargetRenders(nextSchema, operation);
+    targetPartitionKey(nextSchema, operation);
     return {
       schema: nextSchema,
       alterSpec: cloneJson(operation),

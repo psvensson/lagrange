@@ -24,6 +24,7 @@ quests:
   - runtime-service-activation-store-unavailable-deferral
   - altered-column-metadata-canonical
   - snapshot-generation-names-follower
+  - renamed-column-catalog-references
 authorizes:
   - architecture
   - docs

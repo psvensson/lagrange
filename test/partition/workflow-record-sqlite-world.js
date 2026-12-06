@@ -26,7 +26,7 @@ import {readCommittedStatementOutcome} from '../../src/partition/partition-commi
 import {formAdmittedGroup} from './partition-admitted-group-fixture.js';
 import {resumeFixtureParticipantGroupAdmission} from '../test-helpers/participant-transaction-fixture.js';
 import {CDCIntegrationService} from '../../src/cdc/cdc-integration-service.js';
-import {PARTITIONS_SCHEMA, TABLES_SCHEMA, getInitialPartitionId} from
+import {INDICES_SCHEMA, PARTITIONS_SCHEMA, TABLES_SCHEMA, getInitialPartitionId} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {generateCreateTableSQL} from '../../src/bootstrap/system-table-schema-sql.js';
 
@@ -145,6 +145,8 @@ function openRecordStore({tableId = 'tbl-users', tableName = 'users',
   const db = descriptorLeader ? descriptorLeader.db : new Database(':memory:');
   db.exec(generateCreateTableSQL(TABLES_SCHEMA));
   db.exec(generateCreateTableSQL(PARTITIONS_SCHEMA));
+  // The catalog's index rows (none seeded): a migration admission reads them.
+  db.exec(generateCreateTableSQL(INDICES_SCHEMA));
   const resolvedSchema = (schemaDefinition !== undefined && schemaDefinition !== null) ?
     schemaDefinition : DEFAULT_SCHEMA_DEFINITION;
   db.prepare('INSERT INTO tables (table_id, table_name, schema_definition, ' +

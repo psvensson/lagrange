@@ -152,6 +152,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     MIGRATION_STAGE_REASON,
     MIGRATION_STATUS,
     MIGRATION_TERMINAL_STATUSES,
+    derivedPartitionKey,
     isStageTransitionSuperseded,
     mapStageIndex,
     normalizeInteger,
@@ -165,6 +166,23 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
   // The migration a catalog version names as its producer, or null.
   function readCatalogStamp(schemaDefinition) {
     return parseJsonSafe(schemaDefinition, null)?.[MIGRATION_CATALOG_STAMP_KEY] ?? null;
+  }
+
+  // The record the cutover writes: the stored target schema and the partition
+  // key CREATE's rule derives from it (admission's rule; the stored target
+  // carries no copy). A target yielding none is refused typed, with the
+  // derivation's refusal as its cause, before any write.
+  function cutoverTargetOf(migrationRow) {
+    const schema = parseJsonSafe(migrationRow.target_schema, null)?.schema;
+    try {
+      return {schema, partitionKey: derivedPartitionKey(schema)};
+    } catch (cause) {
+      const error = new Error(`${MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID}: ` +
+        `${MIGRATION_ERROR_MSG.CUTOVER_TARGET_INVALID_PREFIX}` +
+        `${migrationRow.migration_id}: ${cause.message}`, {cause});
+      error.code = MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID;
+      throw error;
+    }
   }
 
   // A superseded transition ends the cutover: the migration is no longer this
@@ -512,7 +530,8 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
 
       // The cutover reads only the migration's immutable fields (table,
       // source and target bytes); every failure from here on is retried and
-      // recorded as an attempt, never FAILED.
+      // recorded as an attempt, never FAILED. A target yielding no partition
+      // key is refused before any write and exposed, not retried.
       let lastError = null;
       const retryStartedAtMs = readWaitClock(this);
       for (let attempt = LOCAL_NUM_ZERO; attempt <= MIGRATION_DEFAULT.MAX_RETRY_COUNT; attempt++) {
@@ -536,6 +555,10 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           return;
         } catch (error) {
           rethrowSuperseded(error);
+          if (error.code === MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID) {
+            await this.exposeCutoverTargetInvalid(migrationRow, error);
+            return;
+          }
           lastError = error;
           if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) {
             break;
@@ -576,21 +599,27 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
 
     // The cutover's one decision: an autocommit compare-and-set of the
     // catalog from the migration's source bytes (exactly as read at
-    // admission) to its target bytes (which carry its stamp). One applied row
-    // is the decision observed; any other answer is decided by the catalog.
+    // admission) to its target record (bytes which carry its stamp, and the
+    // partition key derived from them). One applied row is the decision
+    // observed; any other answer is decided by the catalog.
     async cutoverCatalog(migrationRow) {
-      const targetPayload = parseJsonSafe(migrationRow.target_schema, {});
+      // The target is derived, and the write's values are built, before the
+      // try: a target refused typed propagates unchanged and nothing here is
+      // taken for a lost write answer.
+      const target = cutoverTargetOf(migrationRow);
+      const writeValues = [
+        JSON.stringify(target.schema),
+        target.partitionKey,
+        this.now(),
+        migrationRow.table_id,
+        migrationRow.source_schema,
+      ];
       let written = null;
       let writeError = null;
       try {
         written = await this.executeSql(
           MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE,
-          [
-            JSON.stringify(targetPayload.schema),
-            this.now(),
-            migrationRow.table_id,
-            migrationRow.source_schema,
-          ],
+          writeValues,
         );
       } catch (error) {
         writeError = error;
@@ -641,6 +670,22 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         `${MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH}: ` +
         `${MIGRATION_ERROR_MSG.CUTOVER_SOURCE_MISMATCH_PREFIX}${migrationId}`,
       );
+    }
+
+    // The stored target yields no partition key: nothing was written. Exposed
+    // with its code and cause, in the log and on the migration's attempt
+    // record; never FAILED (the partitions are altered), the lane held; the
+    // next advance derives again.
+    async exposeCutoverTargetInvalid(migrationRow, error) {
+      const migrationId = String(migrationRow.migration_id);
+      this.logger.error(MIGRATION_LOG_MSG.CUTOVER_TARGET_INVALID, {
+        code: MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID,
+        migration_id: migrationId,
+        table_id: migrationRow.table_id,
+        failure: error.message,
+      });
+      await this.recordMigrationAttempt(migrationId, MIGRATION_STATUS.CUTOVER_PENDING,
+        error.message);
     }
 
     // A stage attempt that did not move the migration (a cutover that did

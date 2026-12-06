@@ -57,6 +57,7 @@ const MIGRATION_LOG_MSG = Object.freeze({
   PARTITION_RETRY: 'Schema migration partition operation retry',
   CUTOVER_RETRY: 'Schema migration cutover retry',
   CUTOVER_SOURCE_MISMATCH: 'Schema migration cutover source not in the catalog',
+  CUTOVER_TARGET_INVALID: 'Schema migration cutover target yields no partition key',
   ADVANCE_FAILURE_NOT_RECORDED: 'Schema migration advance failure not recorded',
   STAGE_ATTEMPT_FAILED: 'Schema migration stage attempt failed; the migration is recovered forward',
   ROW_STATUS_UNSUPPORTED: 'Schema migration row status not produced by this version; refused',
@@ -95,6 +96,11 @@ const MIGRATION_ERROR_CODE = Object.freeze({
   // cutover cannot be decided and is exposed (never FAILED), and every later
   // advance compares again.
   CUTOVER_SOURCE_MISMATCH: 'MIGRATION_CUTOVER_SOURCE_MISMATCH',
+  // The stored target schema yields no partition key by CREATE's rule
+  // (unreadable, no schema, no key columns): the cutover writes nothing and is
+  // exposed (never FAILED); the partitions are altered, so the migration keeps
+  // its lane, and every later advance derives again.
+  CUTOVER_TARGET_INVALID: 'MIGRATION_CUTOVER_TARGET_INVALID',
   // Owner ruling 2 (no in-place upgrade): a persisted migration or partition
   // row whose status this version cannot produce (a status of an earlier
   // version) is refused, named, and never advanced.
@@ -154,6 +160,30 @@ const MIGRATION_ERROR_MSG = Object.freeze({
   DECIDED_FROM_STATUS_REQUIRED: 'A migration stage transition names the status it was decided from: ',
   CUTOVER_NOT_APPLIED_PREFIX: 'Migration cutover catalog compare-and-set not applied: ',
   CUTOVER_SOURCE_MISMATCH_PREFIX: 'Migration cutover source bytes are not in the catalog: ',
+  CUTOVER_TARGET_INVALID_PREFIX: 'Migration cutover target schema yields no partition key: ',
+});
+
+// Why a RENAME or DROP is refused at admission: the catalog part that names
+// the column and cannot be rewritten in the cutover's one compare-and-set,
+// and what the user can do instead.
+const MIGRATION_CATALOG_REFERENCE = Object.freeze({
+  KEY: 'it is a primary key (partition key) column; create a new table ' +
+    'without it and copy the rows',
+  UNIQUE: 'it is named by a UNIQUE constraint; create a new table without ' +
+    'the constraint and copy the rows',
+  CHECK: 'it is named in a CHECK expression; create a new table with the ' +
+    'CHECK rewritten and copy the rows',
+  INDEX_PREFIX: 'it is named by index ',
+  INDEX_REMEDY: '; DROP INDEX, alter the column, then CREATE INDEX on the new name',
+  GLOBAL_INDEX_DATASET: 'the table is a global index\'s own table; drop the ' +
+    'index and create it again on the altered base table',
+});
+
+// The table-constraint types a catalog schema_definition records.
+const MIGRATION_TABLE_CONSTRAINT_TYPE = Object.freeze({
+  CHECK: 'CHECK',
+  PRIMARY_KEY: 'PRIMARY_KEY',
+  UNIQUE: 'UNIQUE',
 });
 
 // The key of the catalog stamp: every schema_definition a migration's cutover
@@ -195,7 +225,9 @@ export {
   MIGRATION_ADMISSION_CLAIM,
   MIGRATION_ERROR_CODE,
   MIGRATION_ERROR_MSG,
+  MIGRATION_CATALOG_REFERENCE,
   MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_COLUMN,
   MIGRATION_PARTITION_OPERATION,
+  MIGRATION_TABLE_CONSTRAINT_TYPE,
 };

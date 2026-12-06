@@ -164,16 +164,18 @@ function createIntegrationHarness(options = {}) {
         return {success: true, affectedRows: 1};
       }
       if (sql === MIGRATION_SQL.UPDATE_TABLE_SCHEMA_FROM_SOURCE) {
-        // The engine's answer to `... WHERE table_id = ? AND schema_definition = ?`.
+        // The engine's answer to `... WHERE table_id = ? AND schema_definition = ?`
+        // (the WHERE's two values are the last two).
         state.catalogUpdateCount += 1;
         if (state.catalogRefusalsRemaining > 0) {
           state.catalogRefusalsRemaining -= 1;
           return {success: false, error: 'catalog write refused'};
         }
         const row = state.tables.find((entry) =>
-          entry.table_id === params[2] && entry.schema_definition === params[3]);
+          entry.table_id === params.at(-2) && entry.schema_definition === params.at(-1));
         if (row) {
           row.schema_definition = params[0];
+          row.partition_key = params[1];
         }
         return {success: true, affectedRows: row ? 1 : 0};
       }
