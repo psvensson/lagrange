@@ -111,7 +111,13 @@ case "$1 $2 $3" in
             exit 1
           fi
           printf '%s' "$lifetime" > "$S/instances/$a"
-          printf 'boot-disk' > "$S/disks/$a" ;;
+          printf 'boot-disk' > "$S/disks/$a"
+          if [ -e "$S/extra-disk-$a" ]; then
+            extra_disk="$(cat "$S/extra-disk-$a" 2>/dev/null || true)"
+            if [ -n "$extra_disk" ]; then
+              printf 'extra-disk' > "$S/disks/$extra_disk"
+            fi
+          fi ;;
       esac
     done
     exit 0 ;;
@@ -150,6 +156,11 @@ case "$1 $2 $3" in
       *--format=json*)
         ordinal="\${name##*-}"
         reported_name="$name"
+        if [ -e "$S/foreign-readback-$name" ]; then
+          cat "$S/foreign-readback-$name"
+          printf '\\n'
+          exit 0
+        fi
         if [ -e "$S/wrong-name-$name" ]; then
           reported_name="wrong-$name"
         fi
@@ -177,8 +188,15 @@ case "$1 $2 $3" in
           case "$lifetime" in
             *--boot-disk-auto-delete*) auto_del="true" ;;
           esac
-          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}],"networkInterfaces":%s}\\n' \
-            "$reported_name" "$secs" "$action" "$auto_del" "$name" "$net_json"
+          disks_json="[{\\"boot\\":true,\\"autoDelete\\":$auto_del,\\"source\\":\\"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/$name\\"}]"
+          if [ -e "$S/extra-disk-$name" ]; then
+            extra_disk="$(cat "$S/extra-disk-$name" 2>/dev/null || true)"
+            if [ -n "$extra_disk" ]; then
+              disks_json="[{\\"boot\\":true,\\"autoDelete\\":$auto_del,\\"source\\":\\"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/$name\\"},{\\"boot\\":false,\\"autoDelete\\":false,\\"source\\":\\"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/$extra_disk\\"}]"
+            fi
+          fi
+          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":%s,"networkInterfaces":%s}\\n' \
+            "$reported_name" "$secs" "$action" "$disks_json" "$net_json"
         fi ;;
       *natIP*) [ -e "$S/no-external-$name" ] || echo "34.0.0.\${name##*-}" ;;
       *networkIP*) echo "10.128.0.\${name##*-}" ;;
@@ -270,7 +288,11 @@ function seedGcloudState(stateDir, {instances = [], disks = [], firewall = {}, f
     fs.writeFileSync(path.join(stateDir, 'firewall', name), rule);
   }
   for (const flag of flags) {
-    fs.writeFileSync(path.join(stateDir, flag), '');
+    if (Array.isArray(flag)) {
+      fs.writeFileSync(path.join(stateDir, flag[0]), String(flag[1] ?? ''));
+    } else {
+      fs.writeFileSync(path.join(stateDir, flag), '');
+    }
   }
 }
 

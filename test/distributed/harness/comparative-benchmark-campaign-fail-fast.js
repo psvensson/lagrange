@@ -47,7 +47,12 @@ const FORMATION_FAIL_FAST_STATE_SCHEMA = 'lagrange-formation-fail-fast-state/v1'
 const READINESS_SETUP_FAILURE_CLASS = 'product_error';
 const INFRASTRUCTURE_SETUP_FAILURE_CLASS = 'infrastructure_error';
 const INTERRUPTED_SETUP_FAILURE_CLASS = 'interrupted';
-const LAGRANGE_TARGET_ID = 'lagrange';
+const LAGRANGE_SYSTEM_ID = 'lagrange';
+const LAGRANGE_TARGET_IDS = objectFreeze(new Set([
+  'lagrange',
+  'lagrange-5node-rf3',
+  'lagrange-7node-rf3',
+]));
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && stringTrim(value) !== '';
@@ -170,10 +175,10 @@ function resolveDataHostsFromHeaderOrContext(header, dependencyContext) {
   return [];
 }
 
-function resolveProductIdentityForTarget(targetId, manifest, header, dependencyContext) {
+function resolveProductIdentityForTarget(targetId, system, manifest, header, dependencyContext) {
   const pins = arrayIsArray(header?.productPins) ? header.productPins : [];
   const pin = arrayFind(pins, (entry) => entry?.targetId === targetId) ?? null;
-  const isLagrange = targetId === LAGRANGE_TARGET_ID;
+  const isLagrange = system === LAGRANGE_SYSTEM_ID || LAGRANGE_TARGET_IDS.has(targetId);
   return objectFreeze({
     image: normalizeOptionalText(
       pin?.images?.[0] ?? (isLagrange ? dependencyContext?.lagrangeImage : null),
@@ -240,10 +245,13 @@ function buildCommonFormationDependencyIdentity({
     dependencyContext?.formationWaitSeconds ?? manifest?.plan?.formationWaitSeconds,
   );
   const storageRoot = normalizeOptionalText(dependencyContext?.storageRoot);
+  const system = normalizeOptionalText(run.system);
   return objectFreeze({
     targetId,
-    system: normalizeOptionalText(run.system),
-    product: resolveProductIdentityForTarget(targetId, manifest, header, dependencyContext),
+    system,
+    product: resolveProductIdentityForTarget(
+      targetId, system, manifest, header, dependencyContext,
+    ),
     topology: objectFreeze({
       executionTarget,
       substrate,

@@ -491,10 +491,13 @@ function readAndVerifyBatchEntry(entry, expectedSeconds) {
   } catch (error) {
     return {error: `VM ${expectedInstance} readback JSON invalid: ${error.message}`};
   }
+  const nameViolation = findInstanceNameViolation(instance, expectedInstance, expectedInstance);
+  if (nameViolation) {
+    return {error: nameViolation};
+  }
   const observedDisks = extractObservedDiskNames(instance, expectedInstance);
   const observed = {
-    instance: typeof instance?.name === 'string' && instance.name.trim() !== '' ?
-      instance.name.trim() : expectedInstance,
+    instance: expectedInstance,
     observedDisks,
   };
   const violation = findReadbackViolation(

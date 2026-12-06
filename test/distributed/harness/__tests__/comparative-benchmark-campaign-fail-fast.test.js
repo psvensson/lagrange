@@ -39,6 +39,7 @@ import {
 import {
   COMPARATIVE_CAPACITY_PROFILE,
   COMPARATIVE_RESEARCH_PROFILE,
+  COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   buildComparativeCampaignManifest,
   researchProfileWithSession,
 } from '../comparative-benchmark-campaign-manifest.js';
@@ -945,6 +946,111 @@ describe('campaign-level fail-fast dependency handling', () => {
       ], {cwd: repoRoot, encoding: 'utf8'});
       const plan = JSON.parse(dryRunOut);
       assert.equal(plan.formationFailFastStatePath, statePath);
+    } finally {
+      fs.rmSync(tmpDir, {recursive: true, force: true});
+    }
+  });
+
+  it('7. lagrange-5node-rf3 and lagrange-7node-rf3 bind Lagrange product identity across ' +
+    'campaigns without productPins so a new image/commit is never falsely suppressed', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-ff-multinode-'));
+    const statePath = path.join(tmpDir, 'session-ff.json');
+    try {
+      const headerWithoutPins = {...HEADER, executionTarget: 'gcp'};
+      delete headerWithoutPins.productPins;
+      const baseContext = {
+        executionTarget: 'gcp',
+        substrate: 'vm',
+        dataHosts: [
+          '10.0.0.1', '10.0.0.2', '10.0.0.3', '10.0.0.4', '10.0.0.5', '10.0.0.6', '10.0.0.7',
+        ],
+        formationWaitSeconds: 240,
+        storageRoot: '/var/lib/lagrange-bench',
+        lagrangeImage: 'lagrange:0.4.3-old',
+        lagrangeImageContent: `sha256:${'a'.repeat(64)}`,
+        lagrangeVersion: '0.4.3',
+        lagrangeRevision: 'aaaaaaa1',
+        lagrangeSrcFingerprint: `sha256:${'b'.repeat(64)}`,
+        productCommit: 'a'.repeat(40),
+      };
+      // Verify both lagrange-5node-rf3 and lagrange-7node-rf3 change dependencyKey on every
+      // product field even when header.productPins is absent.
+      for (const targetId of ['lagrange-5node-rf3', 'lagrange-7node-rf3']) {
+        const m = buildComparativeCampaignManifest({
+          campaignId: `camp-id-${targetId}`,
+          profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+          targets: [targetId],
+        });
+        const baseKey = commonFormationDependencyKeyOf(m.runs[0], {
+          manifest: m, header: headerWithoutPins, dependencyContext: baseContext,
+        });
+        const mutations = [
+          {lagrangeImage: 'lagrange:0.4.3-new'},
+          {lagrangeImageContent: `sha256:${'c'.repeat(64)}`},
+          {lagrangeVersion: '0.4.4'},
+          {lagrangeRevision: 'bbbbbbb2'},
+          {lagrangeSrcFingerprint: `sha256:${'d'.repeat(64)}`},
+          {productCommit: 'c'.repeat(40)},
+        ];
+        for (const patch of mutations) {
+          const nextKey = commonFormationDependencyKeyOf(m.runs[0], {
+            manifest: m,
+            header: headerWithoutPins,
+            dependencyContext: {...baseContext, ...patch},
+          });
+          assert.notEqual(
+            nextKey, baseKey,
+            `${targetId} must bind ${Object.keys(patch)[0]} into dependencyKey`,
+          );
+        }
+      }
+
+      // Cross-campaign check: lagrange-7node-rf3 failing on image A must NOT suppress image B.
+      const manifestOld = buildComparativeCampaignManifest({
+        campaignId: 'gcp-7node-old-build',
+        profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+        targets: ['lagrange-7node-rf3'],
+      });
+      const harnessOld = createTestHarness({
+        deployRun: async (run) => {
+          harnessOld.calls.deploy.push({runId: run.runId, targetId: run.targetId});
+          throw buildExhaustedError(run);
+        },
+      });
+      const summaryOld = await runComparativeCampaign({
+        manifest: manifestOld,
+        header: headerWithoutPins,
+        deps: {
+          ...harnessOld.deps,
+          formationFailFastStatePath: statePath,
+          formationDependencyContext: baseContext,
+        },
+      });
+      assert.equal(summaryOld.exitCode, 1);
+      assert.equal(harnessOld.calls.deploy.length, 1);
+
+      const manifestNew = buildComparativeCampaignManifest({
+        campaignId: 'gcp-7node-new-build',
+        profile: COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+        targets: ['lagrange-7node-rf3'],
+      });
+      const harnessNew = createTestHarness();
+      const summaryNew = await runComparativeCampaign({
+        manifest: manifestNew,
+        header: headerWithoutPins,
+        deps: {
+          ...harnessNew.deps,
+          formationFailFastStatePath: statePath,
+          formationDependencyContext: {
+            ...baseContext,
+            lagrangeImage: 'lagrange:0.4.3-new',
+            lagrangeImageContent: `sha256:${'f'.repeat(64)}`,
+            productCommit: 'f'.repeat(40),
+          },
+        },
+      });
+      assert.equal(summaryNew.exitCode, 0);
+      assert.equal(harnessNew.calls.deploy.length, manifestNew.runs.length);
     } finally {
       fs.rmSync(tmpDir, {recursive: true, force: true});
     }

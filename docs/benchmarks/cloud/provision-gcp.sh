@@ -1034,24 +1034,51 @@ TMP_META=""
 READBACK_DIR=""
 CREATE_IN_PROGRESS=1
 CLEANUP_DONE=0
+cleanup_create_tmp_files() {
+  if [ -n "${TMP_META}" ]; then
+    rm -f "${TMP_META}"
+  fi
+  if [ -n "${READBACK_DIR}" ]; then
+    rm -rf "${READBACK_DIR}"
+  fi
+  cleanup_active_tmp_dirs
+}
+on_create_cleanup_signal() {
+  local sig_exit="$1"
+  trap - EXIT INT TERM
+  cleanup_create_tmp_files
+  reconcile_spend_ledger "cleanup-incomplete" "false" \
+    "partial-create cleanup interrupted by signal; resources may still be billed" || true
+  exit "${sig_exit}"
+}
+run_create_cleanup() {
+  if [ "${CLEANUP_DONE}" -ne 0 ]; then
+    return 0
+  fi
+  CLEANUP_DONE=1
+  trap 'on_create_cleanup_signal 130' INT
+  trap 'on_create_cleanup_signal 143' TERM
+  if [ "${CREATE_IN_PROGRESS}" -eq 1 ]; then
+    cleanup_created_prefix
+  fi
+  cleanup_create_tmp_files
+}
 on_create_exit() {
   local status=$?
-  if [ "${CLEANUP_DONE}" -eq 0 ]; then
-    CLEANUP_DONE=1
-    if [ "${CREATE_IN_PROGRESS}" -eq 1 ]; then
-      cleanup_created_prefix
-    fi
-    if [ -n "${TMP_META}" ]; then
-      rm -f "${TMP_META}"
-    fi
-    if [ -n "${READBACK_DIR}" ]; then
-      rm -rf "${READBACK_DIR}"
-    fi
-    cleanup_active_tmp_dirs
-  fi
+  trap - EXIT INT TERM
+  run_create_cleanup
   exit "${status}"
 }
-trap on_create_exit EXIT INT TERM
+on_create_signal() {
+  local sig_exit="$1"
+  trap - EXIT
+  run_create_cleanup
+  trap - INT TERM
+  exit "${sig_exit}"
+}
+trap on_create_exit EXIT
+trap 'on_create_signal 130' INT
+trap 'on_create_signal 143' TERM
 
 echo "[gcp] Creating internal benchmark firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}..."
 gcloud compute firewall-rules create "${FIREWALL_RULE}" \
@@ -1122,6 +1149,7 @@ if [ "${#describe_pids[@]}" -gt 0 ]; then
 fi
 
 readback_entry_args=()
+failed_describe_nodes=()
 for idx in "${!NODES[@]}"; do
   node="${NODES[${idx}]}"
   desc_rc="$(cat "${READBACK_DIR}/${idx}.rc" 2>/dev/null || echo 1)"
@@ -1129,19 +1157,29 @@ for idx in "${!NODES[@]}"; do
     if [ -s "${READBACK_DIR}/${idx}.err" ]; then
       cat "${READBACK_DIR}/${idx}.err" >&2
     fi
-    fail "could not read back created VM ${node} for lifetime verification"
+    failed_describe_nodes+=("${node}")
+    continue
   fi
   readback_entry_args+=(--readback-entry "${node}=${READBACK_DIR}/${idx}.json")
 done
 
-readback_addresses="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
-  --verify-readback-batch \
-  --format addresses \
-  --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
-  --reservation-id "${SPEND_RESERVATION_ID}" \
-  --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
-  "${readback_entry_args[@]}")" ||
+readback_addresses=""
+readback_batch_rc=0
+if [ "${#readback_entry_args[@]}" -gt 0 ]; then
+  readback_addresses="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+    --verify-readback-batch \
+    --format addresses \
+    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+    --reservation-id "${SPEND_RESERVATION_ID}" \
+    --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
+    "${readback_entry_args[@]}")" || readback_batch_rc=$?
+fi
+if [ "${#failed_describe_nodes[@]}" -gt 0 ]; then
+  fail "could not read back created VM ${failed_describe_nodes[0]} for lifetime verification"
+fi
+if [ "${readback_batch_rc}" -ne 0 ]; then
   fail "provider lifetime / bootDisk.autoDelete / address readback verification failed"
+fi
 
 INTERNAL_IPS=()
 EXTERNAL_IPS=()

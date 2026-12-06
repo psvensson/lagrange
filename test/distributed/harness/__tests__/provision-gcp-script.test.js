@@ -978,3 +978,200 @@ exec "${realMock}" "$@"
   assert.equal(ledger.reservations[resId].cleanupVerified, false);
   assert.equal(ledger.prefixes['lagrange-bench'].active, true);
 });
+
+test('create: partial describe failure still records sibling non-prefix disks before rollback', () => {
+  const unrelated = ['unrelated-vm-keep'];
+  const run = runScript({
+    env: {CLUSTER_VM_COUNT: '4'},
+    instances: unrelated,
+    disks: unrelated,
+    firewall: {'unrelated-fw': 'keep'},
+    flags: [
+      ['extra-disk-lagrange-bench-1', 'custom-disk-x'],
+      'fail-describe-instance-lagrange-bench-2',
+    ],
+  });
+  assert.equal(run.status, 1, 'partial describe failure must fail closed');
+  assert.match(
+    run.stderr,
+    /could not read back created VM lagrange-bench-2 for lifetime verification/u,
+  );
+  const ledger = readCampaignSpendLedger(run.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  const observedDisks = ledger.reservations[resId].resources.observedDisks;
+  assert.equal(
+    arraySome(observedDisks, (disk) => disk === 'custom-disk-x'),
+    true,
+    'non-prefix disk on sibling VM must be recorded before failing',
+  );
+  assert.deepEqual(
+    run.disks,
+    unrelated,
+    'rollback must delete recorded non-prefix disk custom-disk-x without touching unrelated disks',
+  );
+  assert.deepEqual(run.instances, unrelated);
+  assert.deepEqual(run.firewall, ['unrelated-fw']);
+});
+
+test('create: mismatched foreign readback JSON never records or deletes unrelated VM or disk', () => {
+  const foreignJson = JSON.stringify({
+    name: 'unrelated-prod-vm',
+    scheduling: {maxRunDuration: {seconds: '25200'}, instanceTerminationAction: 'DELETE'},
+    disks: [
+      {
+        boot: true,
+        autoDelete: true,
+        source: 'https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/unrelated-prod-disk',
+      },
+    ],
+    networkInterfaces: [{networkIP: '10.99.0.1', accessConfigs: [{natIP: '35.99.0.1'}]}],
+  });
+  const run = runScript({
+    env: {CLUSTER_VM_COUNT: '4'},
+    instances: ['unrelated-prod-vm'],
+    disks: ['unrelated-prod-disk'],
+    firewall: {'unrelated-fw': 'keep'},
+    flags: [['foreign-readback-lagrange-bench-2', foreignJson]],
+  });
+  assert.equal(run.status, 1, 'mismatched foreign readback must fail closed');
+  assert.match(
+    run.stderr,
+    /VM lagrange-bench-2 readback instance name \(unrelated-prod-vm\) != expected \(lagrange-bench-2\)/u,
+  );
+  const ledger = readCampaignSpendLedger(run.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  const resources = ledger.reservations[resId].resources;
+  assert.equal(
+    arraySome(resources.observedInstances, (inst) => inst === 'unrelated-prod-vm'),
+    false,
+    'foreign VM name must never be recorded into spend ledger',
+  );
+  assert.equal(
+    arraySome(resources.observedDisks, (disk) => disk === 'unrelated-prod-disk'),
+    false,
+    'foreign VM disk must never be recorded into spend ledger',
+  );
+  assert.deepEqual(run.instances, ['unrelated-prod-vm'], 'unrelated VM must survive rollback');
+  assert.deepEqual(run.disks, ['unrelated-prod-disk'], 'unrelated disk must survive rollback');
+  assert.deepEqual(run.firewall, ['unrelated-fw'], 'unrelated firewall must survive rollback');
+});
+
+test('create interrupted by SIGTERM exits 143 (never 0) and second SIGTERM marks cleanup-incomplete', async () => {
+  const runCreateWithSigterm = async ({sendSecondDuringCleanup}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-create-sigterm-'));
+    const {bin, state, key} = prepareScriptWorkdir({
+      dir,
+      sharedDir: null,
+      instances: [],
+      disks: [],
+      firewall: {},
+      flags: [],
+    });
+    const spendEnv = writeSpendCustodyFixtures(dir, {CLUSTER_VM_COUNT: '4'});
+    const binWrap = path.join(dir, 'bin-wrap');
+    fs.mkdirSync(binWrap, {recursive: true});
+    const realMock = path.join(bin, 'gcloud');
+    const createMarker = path.join(dir, 'create-done');
+    const deleteMarker = path.join(dir, 'cleanup-delete-started');
+    const cleanupSleep = sendSecondDuringCleanup ? 'sleep 3' : 'true';
+    fs.writeFileSync(path.join(binWrap, 'gcloud'), `#!/usr/bin/env bash
+if [ "\${1:-}" = "compute" ] && [ "\${2:-}" = "instances" ] && [ "\${3:-}" = "create" ]; then
+  trap '' TERM
+  "${realMock}" "$@"
+  rc=$?
+  : > "${createMarker}"
+  sleep 0.4
+  exit "$rc"
+fi
+if [ "\${1:-}" = "compute" ] && [ "\${2:-}" = "instances" ] && [ "\${3:-}" = "delete" ]; then
+  : > "${deleteMarker}"
+  ${cleanupSleep}
+fi
+exec "${realMock}" "$@"
+`, {mode: 0o755});
+    const env = {
+      ...process.env,
+      PATH: `${binWrap}:${bin}:${process.env.PATH}`,
+      HOME: dir,
+      GCLOUD_STATE: state,
+      USER: 'probed-user',
+      PROJECT_ID: 'bench-project',
+      ZONE: 'us-central1-a',
+      CLUSTER_PREFIX: 'lagrange-bench',
+      CLUSTER_VM_COUNT: '4',
+      SSH_USER: 'bench',
+      SSH_PUBLIC_KEY_FILE: key,
+      VM_MAX_RUN_DURATION_SECONDS: LIFETIME_SECONDS,
+      ...spendEnv,
+    };
+    const outcome = await new Promise((resolve, reject) => {
+      const child = spawn(BASH, [SCRIPT], {env, stdio: ['ignore', 'pipe', 'pipe']});
+      let stdout = '';
+      let stderr = '';
+      child.stdout.on('data', (chunk) => {
+        stdout += chunk;
+      });
+      child.stderr.on('data', (chunk) => {
+        stderr += chunk;
+      });
+      let sentFirst = false;
+      let sentSecond = false;
+      const poller = setInterval(() => {
+        if (!sentFirst && fs.existsSync(createMarker)) {
+          sentFirst = true;
+          child.kill('SIGTERM');
+        }
+        if (sendSecondDuringCleanup && sentFirst && !sentSecond && fs.existsSync(deleteMarker)) {
+          sentSecond = true;
+          child.kill('SIGTERM');
+        }
+      }, 20);
+      const guard = setTimeout(() => {
+        clearInterval(poller);
+        child.kill('SIGKILL');
+        reject(new Error('create SIGTERM test timed out'));
+      }, 10_000);
+      child.on('error', (err) => {
+        clearInterval(poller);
+        clearTimeout(guard);
+        reject(err);
+      });
+      child.on('close', (code) => {
+        clearInterval(poller);
+        clearTimeout(guard);
+        resolve({code, stdout, stderr});
+      });
+    });
+    const ledger = readCampaignSpendLedger(spendEnv.GCP_SPEND_LEDGER_FILE);
+    const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+    const instances = fs.readdirSync(path.join(state, 'instances')).sort();
+    const disks = fs.readdirSync(path.join(state, 'disks')).sort();
+    fs.rmSync(dir, {recursive: true, force: true});
+    return {
+      ...outcome,
+      reservation: ledger.reservations[resId],
+      prefixActive: ledger.prefixes['lagrange-bench'].active,
+      instances,
+      disks,
+    };
+  };
+
+  // 1. SIGTERM arriving while foreground gcloud instances create finishes with rc=0 MUST exit 143
+  //    (never 0), print no HOSTS export, and roll back created resources cleanly.
+  const first = await runCreateWithSigterm({sendSecondDuringCleanup: false});
+  assert.equal(first.code, 143, `expected exit 143 on SIGTERM, got ${first.code} stderr=${first.stderr}`);
+  assert.equal(stringIncludes(first.stdout, 'export HOSTS='), false);
+  assert.deepEqual(first.instances, []);
+  assert.deepEqual(first.disks, []);
+  assert.equal(first.reservation.state, 'partial-create-cleaned');
+  assert.equal(first.reservation.cleanupVerified, true);
+  assert.equal(first.prefixActive, false);
+
+  // 2. A second SIGTERM arriving during partial-create rollback MUST exit 143 and mark the ledger
+  //    cleanup-incomplete with cleanupVerified=false.
+  const second = await runCreateWithSigterm({sendSecondDuringCleanup: true});
+  assert.equal(second.code, 143, `expected exit 143 on double SIGTERM, got ${second.code} stderr=${second.stderr}`);
+  assert.equal(second.reservation.state, 'cleanup-incomplete');
+  assert.equal(second.reservation.cleanupVerified, false);
+  assert.equal(second.prefixActive, true);
+});
