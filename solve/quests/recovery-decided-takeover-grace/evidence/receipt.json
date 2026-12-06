@@ -1,0 +1,27 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "recovery-decided-takeover-grace",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "live-coordinator-settlement-not-raced",
+      "passed": false,
+      "detail": "Seal measurement: on GCP Scenario A at 5dc988f2f (r4), 47 of 137 attempts were re-driven by other nodes' periodic sweeps while their coordinator was live; unchanged production code makes a decided row eligible on the next tick. Component witness not yet written."
+    },
+    {
+      "id": "abandoned-decided-transaction-completed-within-bound",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "activation-pass-immediate-and-undecided-rows-unchanged",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "independent-verification",
+      "passed": false,
+      "detail": "Not yet performed."
+    }
+  ]
+}

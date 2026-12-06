@@ -1,0 +1,58 @@
+{
+  "schema": "solve-quest/2",
+  "id": "recovery-decided-takeover-deferral",
+  "class": "product",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "A periodic recovery sweep re-drives a decided transaction discovered on its node's replica only after that node's own discovery passes have seen the same unresolved decision open for one named grace counted from their first observation of it, while the activation pass still takes a decided transaction at once and undecided transactions keep their deadline rule, so a live coordinator's settlement is not raced by other nodes, no clock or clock skew decides when takeover starts, and a lost coordinator's decided transaction is completed within one sweep plus the grace plus one re-drive after its decision is visible on the discovering replica.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/recovery-decided-takeover-deferral/evidence/receipt.json",
+      "requiredReceipts": [
+        "live-coordinator-settlement-not-raced",
+        "abandoned-decided-transaction-completed-within-bound",
+        "activation-pass-immediate-and-undecided-rows-unchanged",
+        "takeover-independent-of-clock-skew",
+        "safety-independent-of-grace",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "measured-cause",
+      "statement": "The change starts from the measured GCP Scenario A run at 5dc988f2f (r4): 47 of 137 transaction attempts were re-driven by recovery sweeps on other nodes while their coordinator was live, because a decided row is sweep-eligible on the next periodic tick. The component witnesses reproduce that race through the real recovery discovery and re-drive owners on a controlled clock and are red before any production edit."
+    },
+    {
+      "id": "discovery-schedule-only",
+      "statement": "Only the periodic discovery schedule of decided rows changes. The authoritative re-drive (its owner re-read, fences and stages), the insert-once decision, participant idempotence, the sweep interval, the transaction budget and every other deadline, retry count and clock are unchanged. No new timer, wake, column, lease, coordinator identity, liveness authority or durable state is added. The only inputs are the row's own durable fields (transaction id, decision, status, deadline) and the discovering node's own in-memory count of the discovery passes since the first one that saw that decision open; no timestamp written by another node is compared with this node's clock, and the decision write does not stamp updated_at. The in-memory record is bounded by the open decided rows of the node's replicas, ends when a discovery page covering the row no longer returns it open, and is absent after a restart."
+    },
+    {
+      "id": "activation-and-undecided-unchanged",
+      "statement": "The activation pass (startup and restart) keeps immediate eligibility of decided rows; a restarted node holds no first-observation record and its activation pass takes every decided row it can discover at once. Undecided rows keep the deadline rule and are never committed by recovery."
+    },
+    {
+      "id": "one-named-grace",
+      "statement": "The grace is one named exported constant whose comment states what ends it. Its value is 1000 ms (owner decision 2026-12-05). It is applied as whole discovery passes of the discovering node: the grace divided by the sweep interval, rounded up. The takeover bound after a lost coordinator (decision visibility on the discovering replica, plus up to one sweep interval to the first observation, plus the grace, plus one re-drive) is stated where the existing bound is documented, as expected and not guaranteed; no stronger bound is promised."
+    },
+    {
+      "id": "supersession-recorded-and-dead-code-deleted",
+      "statement": "The unsealed unit assertions that decided rows sweep immediately on a periodic pass, and every assertion of the uncollected stamped candidate of recovery-decided-takeover-grace (the decision write stamping updated_at, the future-stamp rule, wall-clock grace boundaries), are superseded with the reason recorded in the Quest log. Recovery eligibility code that production can no longer reach is deleted rather than kept beside the new rule."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "Component and integration witnesses use real owners with named substitutions. The latency and load saving is an inference from the r4 measurement until a measured run shows the periodic re-drive count of live transactions near zero; this Quest claims no Scenario A latency result."
+    },
+    {
+      "id": "safety-independent-of-grace",
+      "statement": "Transaction safety does not depend on the grace. Component witnesses on the real recovery discovery, re-drive, insert-once decision and persistence owners, with explicit pause points and a controlled clock, run at grace 0, 1000 and 2000 ms and show: (P1) a coordinator paused after its recorded COMMIT for longer than both graces, completed by recovery and then resumed, leaves each participant's COMMIT applied exactly once, the recorded decision unchanged and its client answered COMMIT; (P2) a coordinator paused before its decision write until after the deadline, overtaken by recovery's ROLLBACK, has its COMMIT write refused by the insert-once guard, follows ROLLBACK and sends no COMMIT; (P3) two sweepers and the resumed coordinator, one sweeper paused between its authority read and its first write, apply COMMIT once per participant with the decision unchanged and the row finally COMMITTED. The participant substitution follows the participant apply rules; the receipt names the participant witnesses that pin those rules (partition-participant-transaction-apply, partition-transaction-replicated-apply-v3) and the decision-write refusal witness through the production write path (W-S4)."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "sweep-timer",
+    "owner-interaction",
+    "concurrency-serialization"
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

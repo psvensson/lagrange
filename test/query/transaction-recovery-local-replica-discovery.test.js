@@ -21,6 +21,10 @@ import {buildTransactionDecisionRecord} from
 import {participantSetTextOf} from
   '../../src/query/distributed/distributed-transaction-participant-manifest.js';
 import {
+  RECOVERY_DECIDED_TAKEOVER_GRACE_MS,
+  RECOVERY_SWEEP_DEFAULT_INTERVAL_MS,
+} from '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
+import {
   coordinatorReplicaOf,
   coordinatorTableDb,
   hostedCoordinatorReplicasOf,
@@ -37,6 +41,18 @@ const quietLogger = {debug() {}, info() {}, warn() {}, error() {}};
 
 function idOf(prefix, index) {
   return `${prefix}${String(index).padStart(31 - prefix.length, '0')}x`;
+}
+
+// The periodic passes that first observe a decided row and leave it to its
+// coordinator for the takeover grace (Quest recovery-decided-takeover-deferral):
+// what each swept.
+async function observeDecidedRows(coordinator) {
+  const swept = [];
+  for (let pass = 0; pass < Math.ceil(RECOVERY_DECIDED_TAKEOVER_GRACE_MS /
+    coordinator.recoverySweepIntervalMs); pass += 1) {
+    swept.push((await coordinator.runRecoverySweep()).swept);
+  }
+  return swept;
 }
 
 // A durable sql_transactions row in the shape the coordinator writes:
@@ -228,6 +244,7 @@ test('lagging follower: a row the owner already finished is discovered from a ' 
   const reads = countAuthoritativeReads(gateway);
   const calls = recordParticipantRequests(coordinator);
   const mutationsBefore = gateway.mutations.length;
+  assert.ok((await observeDecidedRows(coordinator)).every((swept) => swept === 0));
   const sweep = await coordinator.runRecoverySweep();
   assert.equal(sweep.swept, 1, 'the stale row is discovered');
   assert.ok(reads.length >= 1 && reads.every((read) => read.params[0] === id),
@@ -263,6 +280,7 @@ test('G3: a row that cannot be restored is reported with its transaction id on '
   const coordinator = engine.transactionCoordinator;
   coordinator.logger = logger;
   const calls = recordParticipantRequests(coordinator);
+  assert.ok((await observeDecidedRows(coordinator)).every((swept) => swept === 0));
   const first = await coordinator.runRecoverySweep();
   const second = await coordinator.runRecoverySweep();
   assert.deepEqual(calls, [{op: 'COMMIT', partition: 't0-p1',
@@ -358,6 +376,7 @@ test('RW4: while the owner cannot be read, a discovered transaction is held: no 
   const coordinator = engine.transactionCoordinator;
   const calls = recordParticipantRequests(coordinator);
   const mutationsBefore = gateway.mutations.length;
+  assert.ok((await observeDecidedRows(coordinator)).every((swept) => swept === 0));
   const sweep = await coordinator.runRecoverySweep();
   assert.deepEqual({swept: sweep.swept, resolved: sweep.resolved,
     writes: gateway.mutations.length - mutationsBefore, calls,
@@ -450,4 +469,133 @@ test('leader term-start barrier, replica readiness and 256-row page cursor over 
     overlap: firstPage.filter((id) => secondPage.includes(id)).length,
     wrappedEqualsFirst: JSON.stringify(wrappedPage) === JSON.stringify(firstPage)},
   {first: 256, second: 4, overlap: 0, wrappedEqualsFirst: true});
+});
+
+// Quest recovery-decided-takeover-deferral: a periodic pass (decidedPasses > 0)
+// hands a decided row over only that many of this node's passes after the
+// first one that saw its decision open; the activation pass (no options)
+// takes it at once.
+const PASSES = Math.ceil(RECOVERY_DECIDED_TAKEOVER_GRACE_MS / RECOVERY_SWEEP_DEFAULT_INTERVAL_MS);
+
+function periodicPassOf(engine, decidedPasses = PASSES) {
+  return () => engine.loadDistributedTransactionRecoveryState({decidedPasses})
+    .transactions.map((row) => row.transaction_id);
+}
+
+function replicaEngineOf(t, rowsByReplica) {
+  const dbs = rowsByReplica.map((rows) => {
+    const db = coordinatorTableDb();
+    t.after(() => db.close());
+    insertCoordinatorRows(db, rows);
+    return db;
+  });
+  const replicas = dbs.map((db, index) => coordinatorReplicaOf(db,
+    {leads: index === 0, replicaId: `sql_transactions-p1-r${index + 1}`}));
+  const gateway = createTransactionPersistenceGateway();
+  t.after(() => gateway.db.close());
+  return {db: dbs[0], replica: replicas[0], engine: engineOf(t, {gateway, replicas})};
+}
+
+// The 1-based periodic pass on which `id` is first handed over.
+function firstHandedOverPass(pass, id, limit) {
+  for (let number = 1; number <= limit; number += 1) {
+    if (pass().includes(id)) return number;
+  }
+  return null;
+}
+
+test('deferral: undecided rows keep the deadline rule on a periodic pass, and the ' +
+  'activation pass takes a decided row at once', (t) => {
+  const live = idOf('dfu', 1);
+  const expired = idOf('dfu', 2);
+  const decided = idOf('dfu', 3);
+  const {engine} = replicaEngineOf(t, [[
+    transactionRow(live, {status: 'PREPARING', deadline: NOW + 1}),
+    transactionRow(expired, {status: 'PREPARING', deadline: NOW}),
+    transactionRow(decided, {status: 'COMMITTING', decided: 'COMMIT'})]]);
+  assert.deepEqual(periodicPassOf(engine)(), [expired]);
+  assert.deepEqual(engine.loadDistributedTransactionRecoveryState().transactions
+    .map((row) => row.transaction_id), [expired, decided]);
+});
+
+test('deferral: a first observation is held only while its row is open: it ends when ' +
+  'a page covering the row no longer returns it', (t) => {
+  const id = idOf('dfe', 1);
+  const {db, replica, engine} = replicaEngineOf(t, [[transactionRow(id,
+    {status: 'COMMITTING', decided: 'COMMIT'})]]);
+  const held = () => engine.recoveryDecidedFirstSeen?.get(replica)?.size;
+  const pass = periodicPassOf(engine);
+  assert.deepEqual(pass(), []);
+  assert.equal(held(), 1, 'first observation recorded');
+  db.prepare(`UPDATE ${TABLES.SQL_TRANSACTIONS} SET status = ? WHERE transaction_id = ?`)
+    .run('COMMITTED', id);
+  assert.deepEqual(pass(), []);
+  assert.equal(held(), 0, 'the terminal row left the index: its observation is gone');
+});
+
+test('deferral: a decided row beyond the first 256-row page keeps its first ' +
+  'observation while passes read the other page', (t) => {
+  const rows = Array.from({length: 258}, (_, index) =>
+    transactionRow(idOf('dfp', index), {status: 'ACTIVE', deadline: NOW + 600_000}));
+  const decidedId = idOf('dfp', 300);
+  rows.push(transactionRow(decidedId, {status: 'COMMITTING', decided: 'COMMIT'}));
+  const {engine} = replicaEngineOf(t, [rows]);
+  // Pass 1 reads page 1, pass 2 page 2 (first observation), pass 3 page 1
+  // (observation kept), pass 4 page 2 (handed over when PASSES <= 2).
+  assert.equal(firstHandedOverPass(periodicPassOf(engine), decidedId, 2 * PASSES + 4),
+    2 + 2 * Math.ceil(PASSES / 2));
+});
+
+test('deferral: the observation is of the exact decision: a post-decision row first ' +
+  'seen without its decision is counted again from the pass that first sees it', (t) => {
+  const id = idOf('dfd', 1);
+  const decided = transactionRow(id, {status: 'COMMITTING', decided: 'COMMIT'});
+  const {db, engine} = replicaEngineOf(t, [[{...decided, decision: null,
+    decision_text: null, decision_digest: null}]]);
+  const pass = periodicPassOf(engine);
+  assert.deepEqual(pass(), []);
+  db.prepare(`UPDATE ${TABLES.SQL_TRANSACTIONS} SET decision = ?, decision_text = ?, ` +
+    'decision_digest = ? WHERE transaction_id = ?')
+    .run(decided.decision, decided.decision_text, decided.decision_digest, id);
+  assert.equal(firstHandedOverPass(pass, id, PASSES + 3), PASSES + 1);
+});
+
+test('deferral: passes are counted per node, not per replica: decided rows on two ' +
+  'replicas are handed over on the same pass', (t) => {
+  const first = idOf('dfa', 1);
+  const second = idOf('dfb', 1);
+  const {engine} = replicaEngineOf(t, [
+    [transactionRow(first, {status: 'COMMITTING', decided: 'COMMIT'})],
+    [transactionRow(second, {status: 'ROLLING_BACK', decided: 'ROLLBACK'})]]);
+  const passes = 2;
+  const pass = periodicPassOf(engine, passes);
+  const seen = [];
+  for (let number = 1; number <= passes + 1; number += 1) seen.push(pass().sort());
+  assert.deepEqual(seen, [[], [], [first, second].sort()]);
+});
+
+test('deferral: a page\'s cleanup drops only the observations of ids it covers: decided ' +
+  'rows at the first and last slot of a full page and on the short next page are each ' +
+  'kept across the other page\'s passes and handed over', (t) => {
+  // 270 open rows: page 1 holds ids 0-255 (its last id is page 2's cursor),
+  // page 2 holds ids 256-269. Passes alternate: page 1 on odd, page 2 on even.
+  const ids = Array.from({length: 270}, (_, index) => idOf('dfc', index));
+  const watched = [ids[0], ids[255], ids[269]];
+  const {replica, engine} = replicaEngineOf(t, [ids.map((id) => watched.includes(id) ?
+    transactionRow(id, {status: 'COMMITTING', decided: 'COMMIT'}) :
+    transactionRow(id, {status: 'ACTIVE', deadline: NOW + 600_000}))]);
+  const passes = 3;
+  const pass = periodicPassOf(engine, passes);
+  const handedOn = new Map();
+  const held = [];
+  for (let number = 1; number <= 7; number += 1) {
+    for (const id of pass()) {
+      if (watched.includes(id) && !handedOn.has(id)) handedOn.set(id, number);
+    }
+    held.push(engine.recoveryDecidedFirstSeen.get(replica).size);
+  }
+  // Page-1 rows are first seen on pass 1, the page-2 row on pass 2; each is
+  // handed over on the first visit of its page at least `passes` passes later.
+  assert.deepEqual(watched.map((id) => handedOn.get(id) ?? null), [5, 5, 6]);
+  assert.deepEqual(held, [2, 3, 3, 3, 3, 3, 3]);
 });

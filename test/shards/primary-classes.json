@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2598,
+    "unit": 2599,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2982,
-  "digest": "fnv1a32-438f20f2",
+  "censusSize": 2983,
+  "digest": "fnv1a32-252a3eaa",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1897,6 +1897,7 @@
     "test/query/transaction-evidence-binding-production.test.js": "unit",
     "test/query/transaction-owned-commit-mode-guard.test.js": "unit",
     "test/query/transaction-participant-set-authority.test.js": "unit",
+    "test/query/transaction-recovery-decided-takeover-deferral.test.js": "unit",
     "test/query/transaction-recovery-decision-validation.test.js": "unit",
     "test/query/transaction-recovery-local-replica-discovery.test.js": "unit",
     "test/query/transaction-recovery-owner-key.test.js": "unit",

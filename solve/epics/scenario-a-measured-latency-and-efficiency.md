@@ -10,6 +10,8 @@ doneWhen:
     target: 0
 quests:
   - transaction-redundant-progress-writes
+  - recovery-decided-takeover-grace
+  - recovery-decided-takeover-deferral
 authorizes:
   - src/query/distributed/distributed-transaction-participant-set.js
   - src/query/distributed/distributed-transaction-statement.js
@@ -38,6 +40,16 @@ authorizes:
   - solve/changes/global-owner-debt-inventory/inventory.json
   - solve/changes/priority-recovery-owner-inventory/inventory.json
   - src/query/INDEX.md
+  - src/query/distributed/distributed-transaction-coordinator-constants.js
+  - src/query/distributed/distributed-transaction-recovery.js
+  - src/query/sql-query-engine-instance-initializer.js
+  - src/query/sql-query-engine-transaction-recovery-methods.js
+  - test/query/transaction-recovery-decided-takeover-deferral.test.js
+  - test/query/transaction-recovery-local-replica-discovery.test.js
+  - test/transaction/transaction-support.test.js
+  - docs/current-capabilities-and-limitations.md
+  - docs/current-capabilities.json
+  - solve/quests/recovery-decided-takeover-grace
   - src/query/distributed/INDEX.md
   - src/workflow/INDEX.md
   - src/partition/INDEX.md

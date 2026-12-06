@@ -44,6 +44,16 @@ const TRANSACTION_RECOVERY_OWNER_KEY = 'transaction-recovery';
 const PARTICIPANT_RETRY_LOG_MSG = 'Distributed transaction participant retry';
 const RECOVERY_SWEEP_LOG_MSG = 'Distributed transaction recovery sweep failed';
 const RECOVERY_SWEEP_DEFAULT_INTERVAL_MS = 1000;
+// How long a periodic recovery sweep leaves a decided transaction it found
+// open to its live coordinator (owner decision 2026-12-05: 1000 ms). The
+// discovering node counts its own discovery passes from the first one that
+// saw this exact decision open and hands the transaction over once the grace,
+// in whole sweep intervals rounded up, has passed. What ends it: the
+// coordinator settles (the row leaves the open status index and the count
+// ends with it) or the passes run out. No clock and no timestamp of another
+// node is read; the activation pass does not wait. Decision-to-settled
+// window, GCP Scenario A 4 December: p99 422 ms, max 617 ms (n = 129).
+const RECOVERY_DECIDED_TAKEOVER_GRACE_MS = 1000;
 const RECOVERY_SWEEP_DEFER_BASE_MS = 1000;
 const RECOVERY_SWEEP_DEFER_MAX_MS = 30000;
 
@@ -112,6 +122,7 @@ export {
   PARTICIPANT_RETRY_DEFAULT,
   PARTICIPANT_RETRY_LOG_MSG,
   PARTICIPANT_STATUS,
+  RECOVERY_DECIDED_TAKEOVER_GRACE_MS,
   RECOVERY_SWEEP_DEFAULT_INTERVAL_MS,
   RECOVERY_SWEEP_DEFER_BASE_MS,
   RECOVERY_SWEEP_DEFER_MAX_MS,

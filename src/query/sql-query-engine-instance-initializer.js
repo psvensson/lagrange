@@ -373,8 +373,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
       readTransactionDecision: async (transactionId) =>
         engine.readDistributedTransactionRow(transactionId),
       epochSource: options.transactionEpochSource,
-      loadRecoveryStateForSweep: async () =>
-        engine.loadDistributedTransactionRecoveryState(),
+      loadRecoveryStateForSweep: async (discoveryOptions) =>
+        engine.loadDistributedTransactionRecoveryState(discoveryOptions),
       retainAdvancedTransactionReadback: (row) =>
         engine.retainAdvancedDistributedTransactionReadback(row),
     });

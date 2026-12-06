@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "recovery-decided-takeover-grace",
+  "class": "product",
+  "epic": "scenario-a-measured-latency-and-efficiency",
+  "statement": "A periodic recovery sweep re-drives a decided transaction discovered on its node's replica only after the decision has stood unsettled for one named grace, while the activation pass still takes a decided transaction at once and undecided transactions keep their deadline rule, so a live coordinator's settlement is not raced by other nodes and a lost coordinator's decided transaction is completed within the grace plus one sweep plus one re-drive.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/recovery-decided-takeover-grace/evidence/receipt.json",
+      "requiredReceipts": [
+        "live-coordinator-settlement-not-raced",
+        "abandoned-decided-transaction-completed-within-bound",
+        "activation-pass-immediate-and-undecided-rows-unchanged",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "measured-cause",
+      "statement": "The change starts from the measured GCP Scenario A run at 5dc988f2f (r4): 47 of 137 transaction attempts were re-driven by recovery sweeps on other nodes while their coordinator was live, because a decided row is sweep-eligible on the next periodic tick. The component witnesses reproduce that race through the real recovery discovery and re-drive owners on a controlled clock and are red before any production edit."
+    },
+    {
+      "id": "discovery-schedule-only",
+      "statement": "Only the periodic discovery schedule of decided rows changes. The authoritative re-drive (its owner re-read, fences and stages), the insert-once decision, participant idempotence, the sweep interval, the transaction budget and every other deadline, retry count and clock are unchanged. No new timer, wake, column, lease, coordinator identity or liveness authority is added: the only inputs are the row's own durable fields and the discovering node's clock, as for the existing deadline rule."
+    },
+    {
+      "id": "activation-and-undecided-unchanged",
+      "statement": "The activation pass (startup and restart) keeps immediate eligibility of decided rows. Undecided rows keep the deadline rule and are never committed by recovery. A decided row with no usable timestamp stays eligible at once: the rule fails toward completion."
+    },
+    {
+      "id": "one-named-grace",
+      "statement": "The grace is one named exported constant whose comment states what ends it. Its value is 2000 ms. The takeover bound after a lost coordinator (grace plus one sweep plus one re-drive) is stated where the existing bound is documented; no stronger bound is promised."
+    },
+    {
+      "id": "supersession-recorded-and-dead-code-deleted",
+      "statement": "The unsealed unit assertion that decided rows sweep immediately on a periodic pass is superseded by this Quest and updated with the reason recorded in the Quest log. Recovery eligibility code that production can no longer reach is deleted rather than kept beside the new rule."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "Component and integration witnesses use real owners with named substitutions. The latency and load saving is an inference from the r4 measurement until a measured run shows the periodic re-drive count of live transactions near zero; this Quest claims no Scenario A latency result."
+    }
+  ],
+  "verificationTemplates": [
+    "recovery-replay",
+    "sweep-timer",
+    "owner-interaction",
+    "concurrency-serialization"
+  ],
+  "sealedAt": "5dc988f2f95d68c487cc8325ce731d83683d7849"
+}

@@ -11,6 +11,8 @@ import {
 import {
   isFullyTerminalTransactionRow,
 } from '../../src/query/distributed/distributed-transaction-recovery-authority.js';
+import {RECOVERY_DECIDED_TAKEOVER_GRACE_MS} from
+  '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
 import {transactionSampleOf} from '../diagnostics/transaction-telemetry-sample-reader.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
@@ -356,7 +358,7 @@ test('R2 CAS: an exact competing immutable decision wins; late generic progress 
       'decision_text', 'decision_digest']) assert.equal(after[field], before[field], field);
   });
 
-test('R2 sweep discovery: live undecided waits for deadline while decided rows sweep immediately',
+test('R2 sweep discovery: live undecided waits for deadline while decided rows sweep after the takeover grace',
   async (t) => {
     const now = 1000;
     const gateway = createTransactionPersistenceGateway();
@@ -430,18 +432,10 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
     );
     assert.equal(isFullyTerminalTransactionRow(terminalCommit, []), false);
     assert.equal(isFullyTerminalTransactionRow(decidedCommit, []), false);
-    assert.equal(isSweepEligibleTransactionRow(liveUndecided, now, []), false);
-    assert.equal(isSweepEligibleTransactionRow(decidedCommit, now, []), true);
-    assert.equal(isSweepEligibleTransactionRow(decidedRollback, now, []), true);
-    assert.equal(isSweepEligibleTransactionRow(terminalCommit, now, []), true);
-    assert.equal(
-      isSweepEligibleTransactionRow(terminalCommit, now, [terminalCommitParticipant]),
-      false,
-    );
-    assert.equal(
-      isSweepEligibleTransactionRow(terminalRollback, now, [terminalRollbackParticipant]),
-      false,
-    );
+    assert.equal(isSweepEligibleTransactionRow(liveUndecided, now), false);
+    assert.equal(isSweepEligibleTransactionRow(decidedCommit, now), true);
+    assert.equal(isSweepEligibleTransactionRow(decidedRollback, now), true);
+    assert.equal(isSweepEligibleTransactionRow(terminalCommit, now), true);
 
     const engine = new SQLQueryEngine({
       controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
@@ -454,8 +448,6 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
       coordinatorReplicaOf(gateway.db, {leads: true})]);
     const coordinator = engine.transactionCoordinator;
     coordinator.now = () => now;
-    coordinator.loadRecoveryStateForSweep = () =>
-      engine.loadDistributedTransactionRecoveryState();
 
     const discovery = engine.loadDistributedTransactionRecoveryState();
     assert.deepEqual(
@@ -470,6 +462,12 @@ test('R2 sweep discovery: live undecided waits for deadline while decided rows s
     coordinator.rollbackParticipant = async (_session, partition, request) =>
       calls.push({op: 'ROLLBACK', partition, ...request});
 
+    // A periodic pass leaves a decided row to its coordinator for the takeover
+    // grace after first observing it (Quest recovery-decided-takeover-deferral).
+    for (let pass = 0; pass < Math.ceil(RECOVERY_DECIDED_TAKEOVER_GRACE_MS /
+      coordinator.recoverySweepIntervalMs); pass += 1) {
+      assert.equal((await coordinator.runRecoverySweep()).swept, 0);
+    }
     const sweep = await coordinator.runRecoverySweep();
     assert.equal(sweep.swept, 2);
     assert.equal(sweep.resolved, 2);

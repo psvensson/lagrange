@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2955,
+    "ordinary": 2956,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2982,
-  "digest": "fnv1a32-fa6d53ba",
+  "censusSize": 2983,
+  "digest": "fnv1a32-662049aa",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1896,6 +1896,7 @@
     "test/query/transaction-evidence-binding-production.test.js": "ordinary",
     "test/query/transaction-owned-commit-mode-guard.test.js": "ordinary",
     "test/query/transaction-participant-set-authority.test.js": "ordinary",
+    "test/query/transaction-recovery-decided-takeover-deferral.test.js": "ordinary",
     "test/query/transaction-recovery-decision-validation.test.js": "ordinary",
     "test/query/transaction-recovery-local-replica-discovery.test.js": "ordinary",
     "test/query/transaction-recovery-owner-key.test.js": "ordinary",

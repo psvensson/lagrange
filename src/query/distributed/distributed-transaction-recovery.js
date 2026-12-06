@@ -25,6 +25,7 @@ import {
 } from '../../control-plane/control-plane-error-classification.js';
 import {
   PARTICIPANT_STATUS,
+  RECOVERY_DECIDED_TAKEOVER_GRACE_MS,
   RECOVERY_SWEEP_DEFER_BASE_MS,
   RECOVERY_SWEEP_DEFER_MAX_MS,
   RECOVERY_SWEEP_LOG_MSG,
@@ -83,24 +84,12 @@ function hasRecordedDecisionOrPostDecisionStatus(row) {
     POST_DECISION_SWEEP_TRANSACTION_STATUS.has(row?.status);
 }
 
-function hasFrozenPreparedParticipants(row, participantRows) {
-  if (row?.participant_set_state !== PARTICIPANT_SET_STATE.FROZEN ||
-      !Array.isArray(participantRows) || participantRows.length === 0) {
-    return false;
-  }
-  return participantRows.every((participant) =>
-    participant?.status === PARTICIPANT_STATUS.PREPARED);
-}
-
-function isSweepEligibleTransactionRow(row, now, participantRows = []) {
+// Discovery reads only open rows and no participant rows: no terminal check.
+function isSweepEligibleTransactionRow(row, now) {
   if (!row || typeof row !== LOCAL_STR_OBJECT) {
     return true;
   }
-  if (isFullyTerminalTransactionRow(row, participantRows)) {
-    return false;
-  }
-  if (hasRecordedDecisionOrPostDecisionStatus(row) ||
-      hasFrozenPreparedParticipants(row, participantRows)) {
+  if (hasRecordedDecisionOrPostDecisionStatus(row)) {
     return true;
   }
   const deadline = Number(row.timeout_deadline);
@@ -349,7 +338,10 @@ const distributedTransactionRecoveryMethods = {
     }
     this.recoverySweepInFlight = true;
     try {
-      await this.discoverRecoveryObligations();
+      // A periodic pass leaves a decided row to its live coordinator for the
+      // takeover grace, counted in this node's own passes.
+      await this.discoverRecoveryObligations({decidedPasses:
+        Math.ceil(RECOVERY_DECIDED_TAKEOVER_GRACE_MS / this.recoverySweepIntervalMs)});
 
       const stuckTransactions = Array.from(
         this.workflowCoordinator.workflowsById.values(),
@@ -459,13 +451,16 @@ const distributedTransactionRecoveryMethods = {
    * as recovery obligations. The activation's first pass and every sweep run
    * it; a load that fails, or a row that cannot be restored, is reported
    * (reportRecoveryDiscoveryRefusal) and never ends the pass for other rows.
+   * @param {{decidedPasses: number}} [options] - Passed to the discovery
+   *   source: the periodic passes a decided row waits after this node first
+   *   observes its decision; absent (the activation pass), none.
    * @return {Promise<void>}
    */
-  async discoverRecoveryObligations() {
+  async discoverRecoveryObligations(options = {}) {
     if (!this.loadRecoveryStateForSweep) return;
     let payload = null;
     try {
-      payload = await this.loadRecoveryStateForSweep();
+      payload = await this.loadRecoveryStateForSweep(options);
     } catch (error) {
       reportRecoveryDiscoveryRefusal(this, error);
     }
@@ -494,6 +489,7 @@ const distributedTransactionRecoveryMethods = {
     }, this.recoverySweepIntervalMs);
     this.recoverySweepTimer.unref();
     // The sweep runs from here on whatever its first discovery pass meets.
+    // That activation pass takes a decided row at once: no grace.
     return this.discoverRecoveryObligations();
   },
 
@@ -772,5 +768,6 @@ const distributedTransactionRecoveryMethods = {
 
 export {
   distributedTransactionRecoveryMethods,
+  hasRecordedDecisionOrPostDecisionStatus,
   isSweepEligibleTransactionRow,
 };

@@ -16,8 +16,6 @@ import {createTransactionPersistenceGateway} from
 
 // Initialize configuration for tests
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
-import {isSweepEligibleTransactionRow} from
-  '../../src/query/distributed/distributed-transaction-recovery.js';
 import {
   coordinatorReplicaOf,
   coordinatorTableDb,
@@ -390,8 +388,7 @@ test('Transaction - getTransactionPartition returns bound partition', async (t) 
 });
 
 test('Transaction recovery settlement predicate requires all participants terminal ' +
-  'in isSweepEligibleTransactionRow and recoverFromSystemTables; status-only discovery ' +
-  'never reads a terminal row',
+  'in recoverFromSystemTables; status-only discovery never reads a terminal row',
 async (t) => {
   // Produce a real owner-built COMMITTED coordinator row + participant row via the
   // canonical coordinator commit path.
@@ -473,12 +470,6 @@ async (t) => {
       autoStartDistributedTransactionRecovery: false,
     });
     t.teardown(() => recoveryEngine.shutdown());
-
-    t.equal(
-      isSweepEligibleTransactionRow(committedTxRow, now, scenario.participants),
-      scenario.expectedEligible,
-      `isSweepEligibleTransactionRow: ${scenario.name}`,
-    );
 
     recoveryEngine.transactionCoordinator.recoverFromSystemTables({
       transactions: [committedTxRow],

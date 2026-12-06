@@ -4,8 +4,10 @@ import {
   buildControlPlaneWorkloadProfile,
   CONTROL_PLANE_WORKLOAD_CLASS,
 } from '../control-plane/control-plane-workload-profile.js';
-import {isSweepEligibleTransactionRow} from
-  './distributed/distributed-transaction-recovery.js';
+import {
+  hasRecordedDecisionOrPostDecisionStatus,
+  isSweepEligibleTransactionRow,
+} from './distributed/distributed-transaction-recovery.js';
 import {
   TERMINAL_TRANSACTION_STATUS,
   TRANSACTION_STATUS,
@@ -55,15 +57,42 @@ function isDiscoverableReplica(replica) {
     isTenureTermStartApplied(replica.raft.readStatus(), replica.leadershipTenure));
 }
 
-// One page of one replica's open rows after its cursor; the cursor wraps to
-// the start when a page ends short.
+// One page of one replica's open rows after its cursor, with the id range it
+// covers: after `after` up to `last`, or to the end when the page ends short
+// (`last` null); the cursor then wraps to the start.
 function readOpenTransactionPage(cursors, replica) {
   const cursor = cursors.get(replica) ?? DISCOVERY_CURSOR_START;
   const rows = replica.db.prepare(OPEN_TRANSACTION_ROWS_SQL)
     .all(...OPEN_TRANSACTION_STATUSES, cursor);
-  cursors.set(replica, rows.length === RECOVERY_DISCOVERY_PAGE_ROWS ?
-    rows[rows.length - 1].transaction_id : DISCOVERY_CURSOR_START);
-  return rows;
+  const last = rows.length === RECOVERY_DISCOVERY_PAGE_ROWS ?
+    rows[rows.length - 1].transaction_id : null;
+  cursors.set(replica, last ?? DISCOVERY_CURSOR_START);
+  return {rows, after: cursor, last};
+}
+
+// The takeover deferral of one replica's page: `firstSeen` maps a transaction
+// id to the decision this node's periodic passes first saw open on the
+// replica and the number of that pass. A decided row is handed over once
+// `passes` more passes have run; the first observation never restarts while
+// the same decision stays open, a different decision is observed anew, and
+// an entry ends when a page covering its id no longer returns the row.
+function deferDecidedRows(firstSeen, page, rows, pass, passes) {
+  const seen = new Map();
+  const handed = rows.filter((row) => {
+    if (!hasRecordedDecisionOrPostDecisionStatus(row)) return true;
+    const decision = row.decision_digest ?? null;
+    const prior = firstSeen.get(row.transaction_id);
+    const since = prior?.decision === decision ? prior.pass : pass;
+    seen.set(row.transaction_id, {decision, pass: since});
+    return pass - since >= passes;
+  });
+  for (const id of firstSeen.keys()) {
+    if (id > page.after && (page.last === null || id <= page.last) && !seen.has(id)) {
+      firstSeen.delete(id);
+    }
+  }
+  for (const [id, entry] of seen) firstSeen.set(id, entry);
+  return handed;
 }
 
 class SQLQueryEngineTransactionRecoveryMethods
@@ -138,22 +167,36 @@ class SQLQueryEngineTransactionRecoveryMethods
   /**
    * Recovery discovery: the open sql_transactions rows of this node's own
    * replicas (leader or follower), one page each, that the sweep may act on
-   * now (decided, or past their deadline). A hint only: every re-drive
-   * re-reads the owner before any stage. A node holding no replica of the
-   * table discovers nothing.
+   * now (decided, or past their deadline). A periodic pass hands a decided
+   * row over only `decidedPasses` passes after this node first observed its
+   * decision (deferDecidedRows). A hint only: every re-drive re-reads the
+   * owner before any stage. A node holding no replica of the table discovers
+   * nothing.
+   * @param {{decidedPasses: number}} [options] - The passes a decided row
+   *   waits; 0 (the activation pass) takes it at once.
    * @return {{transactions: Object[], participants: Object[], writeOperations: Object[]}}
    *   The discovery payload.
    */
-  loadDistributedTransactionRecoveryState() {
+  loadDistributedTransactionRecoveryState({decidedPasses = 0} = {}) {
     const now = this.transactionCoordinator.now();
     this.recoveryDiscoveryCursors ??= new WeakMap();
+    this.recoveryDecidedFirstSeen ??= new WeakMap();
+    if (decidedPasses > 0) this.recoveryDiscoveryPass = (this.recoveryDiscoveryPass ?? 0) + 1;
     const transactions = [];
     for (const replica of resolveEngineLocalSystemTableReplicas(
       this, TABLES.SQL_TRANSACTIONS)) {
       if (!isDiscoverableReplica(replica)) continue;
-      for (const row of readOpenTransactionPage(this.recoveryDiscoveryCursors, replica)) {
-        if (isSweepEligibleTransactionRow(row, now)) transactions.push(row);
+      const page = readOpenTransactionPage(this.recoveryDiscoveryCursors, replica);
+      const rows = page.rows.filter((row) => isSweepEligibleTransactionRow(row, now));
+      if (decidedPasses === 0) {
+        transactions.push(...rows);
+        continue;
       }
+      if (!this.recoveryDecidedFirstSeen.has(replica)) {
+        this.recoveryDecidedFirstSeen.set(replica, new Map());
+      }
+      transactions.push(...deferDecidedRows(this.recoveryDecidedFirstSeen.get(replica),
+        page, rows, this.recoveryDiscoveryPass, decidedPasses));
     }
     return {transactions, participants: [], writeOperations: []};
   }
