@@ -593,10 +593,13 @@ class JoinCleanupHandler {
     }
   }
 
-  /**
-   * Clean up partially initialized services.
-   * @return {Promise<void>}
-   */
+  signalShutdownToQueryAndCdc() {
+    const cdc = this.delegates.getCdcIntegrationService?.() || null;
+    cdc?.markShuttingDown?.();
+    const engine = this.delegates.getSqlQueryEngine?.() || cdc?.sqlQueryEngine || null;
+    engine?.queryExecutor?.markShuttingDown?.();
+  }
+
   async cleanup() {
     const logger = this.delegates.getLogger();
     const messageGroupServices = this.delegates.getMessageGroupServices();
@@ -608,6 +611,8 @@ class JoinCleanupHandler {
       partitionServices: partitionServices.size,
     });
     this.delegates.stopJoiningLifecycleOwners();
+    this.stopPeriodicControlPlaneServices();
+    this.signalShutdownToQueryAndCdc();
     await this.shutdownReadinessAndPublicationServices();
     await this.shutdownRebalanceCoordinator(logger);
     const latencyTopology = this.delegates.getLatencyTopology();
@@ -718,23 +723,16 @@ class JoinCleanupHandler {
     }
   }
 
+  stopPeriodicControlPlaneServices() {
+    const d = this.delegates;
+    this.stopControlPlaneService(d.getHeartbeatService(), d.setHeartbeatService);
+    this.stopControlPlaneService(d.getLeaseService(), d.setLeaseService);
+    this.stopControlPlaneService(d.getEndpointService(), d.setEndpointService);
+    this.stopControlPlaneService(d.getDispatchService(), d.setDispatchService);
+  }
+
   stopControlPlaneServices() {
-    this.stopControlPlaneService(
-      this.delegates.getHeartbeatService(),
-      this.delegates.setHeartbeatService,
-    );
-    this.stopControlPlaneService(
-      this.delegates.getLeaseService(),
-      this.delegates.setLeaseService,
-    );
-    this.stopControlPlaneService(
-      this.delegates.getEndpointService(),
-      this.delegates.setEndpointService,
-    );
-    this.stopControlPlaneService(
-      this.delegates.getDispatchService(),
-      this.delegates.setDispatchService,
-    );
+    this.stopPeriodicControlPlaneServices();
     this.delegates.setControlPlaneSystemTableGateway(null);
   }
 

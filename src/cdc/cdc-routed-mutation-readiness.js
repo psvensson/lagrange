@@ -116,6 +116,17 @@ function resolveLocalSystemTableWriteTarget(service, sql, options) {
   return tableName;
 }
 
+function buildLocalSystemTableWriteOptions(legIdentity, options) {
+  const localWriteOptions = {
+    ...legIdentity,
+    ...splitDescriptorIntentFields(options),
+  };
+  if (Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0) {
+    localWriteOptions.timeoutMs = Math.floor(options.timeoutMs);
+  }
+  return localWriteOptions;
+}
+
 class CDCRoutedMutationReadiness {
   hasActiveSystemTableWriteMirror(tableName) {
     const sqlQueryEngine = this.sqlQueryEngine;
@@ -156,10 +167,13 @@ class CDCRoutedMutationReadiness {
       try {
         const legIdentity =
           localLegWriteIdentity(idempotencyKey, partitionService);
+        const localWriteOptions = buildLocalSystemTableWriteOptions(
+          legIdentity,
+          options,
+        );
         const localResult = await submitRoutedMutationHop(this,
           CDC_TERMINAL_STAGE.LOCAL_LEADER_WRITE,
-          () => partitionService.executeQuery(sql, params,
-            {...legIdentity, ...splitDescriptorIntentFields(options)}),
+          () => partitionService.executeQuery(sql, params, localWriteOptions),
           issued.answer);
         const result = this.normalizeLocalSystemTableWriteResult(localResult);
         if (this.isLocalSystemTableWriteRoutedOn(result, {
@@ -538,7 +552,7 @@ class CDCRoutedMutationReadiness {
             sql,
             params,
             baseQueryOptions.idempotencyKey,
-            baseQueryOptions,
+            queryOptions,
           );
           uncertainty.observe(localWriteResult.priorAnswer);
           if (localWriteResult.handled) {

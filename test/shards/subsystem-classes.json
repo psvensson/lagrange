@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 368,
+    "bootstrap-membership": 369,
     "cdc-metadata": 100,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 3001,
-  "digest": "fnv1a32-5b8602e9",
+  "censusSize": 3002,
+  "digest": "fnv1a32-37bce15c",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-5060d322",
+  "observationDigest": "fnv1a32-106a56ab",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1144,6 +1144,7 @@
     "test/distributed/scenarios/__tests__/rolling-restart-budget-calibration.test.js": "distributed-harness",
     "test/entrypoint-runtime-helpers-join-decision.test.js": "bootstrap-membership",
     "test/entrypoint/application-database-runtime-composition.test.js": "bootstrap-membership",
+    "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js": "bootstrap-membership",
     "test/entrypoint/creation-recovery-process-custody.test.js": "bootstrap-membership",
     "test/entrypoint/early-admin-sql-engine.test.js": "bootstrap-membership",
     "test/entrypoint/embedded-lagrange-input.test.js": "bootstrap-membership",
@@ -12886,6 +12887,14 @@
         "src/query/application-database.js",
         "src/storage/data-directory-manager.js",
         "src/storage/data-directory-process-owner.js"
+      ]
+    },
+    "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js": {
+      "files": [
+        "src/bootstrap/phases/seed-cleanup-handler.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "src/topology/latency-group-manager.js"
       ]
     },
     "test/entrypoint/creation-recovery-process-custody.test.js": {

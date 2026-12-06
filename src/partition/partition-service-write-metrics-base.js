@@ -77,6 +77,8 @@ function buildQueryOperation(sql, params, options) {
     operationId: options.operationId || null,
     idempotencyKey: options.idempotencyKey || null,
     splitMirrorOrigin: options.splitMirrorOrigin || null,
+    ...(Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0 ?
+      {timeoutMs: Math.floor(options.timeoutMs)} : {}),
     ...onwardSplitDescriptorIntent(options),
   };
 }
@@ -191,7 +193,7 @@ function executeReadAtAppliedPosition(service, admission, params, options) {
 // (the admission owner decides; a forwarded write arrives here too); a settled
 // entry key is answered from its outcome row; anything else is proposed.
 function startAdmittedLeaderWrite(service, {entry, entryKey, phaseTimings, applyStartMs,
-  commandDigest}) {
+  commandDigest, timeoutMs}) {
   const admission = admitCommittedCommand(entry, {
     origin: PARTITION_COMMITTED_COMMAND_ORIGIN.WRITE_PATH});
   if (!admission.admitted) {
@@ -203,7 +205,8 @@ function startAdmittedLeaderWrite(service, {entry, entryKey, phaseTimings, apply
     service.recordWritePhaseDuration(phaseTimings, WRITE_PHASE_FIELD_APPLY_WRITE_MS, applyStartMs);
     return settledAnswer;
   }
-  return startAdmittedPartitionWrite(service, {entry, phaseTimings, applyStartMs, commandDigest});
+  return startAdmittedPartitionWrite(service,
+    {entry, phaseTimings, applyStartMs, commandDigest, timeoutMs});
 }
 
 // The error a leader-local propose metric reports: none for an acknowledged write.
@@ -518,7 +521,7 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
     const isLeader = this.role === RaftRole.LEADER;
     if (isLeader) {
       const phaseTimings = {};
-      const result = await this.applyWrite(entry, phaseTimings);
+      const result = await this.applyWrite(entry, phaseTimings, operation.timeoutMs);
       const durationMs = this.timeSource.now() - proposeStartMs;
       try {
         this.logger.info(METRICS_LOG_TAG.PARTITION_RAFT_PROPOSE, {
@@ -721,7 +724,7 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
    * @return {Promise<Object>} Operation result.
    * @private
    */
-  async applyWrite(entry, phaseTimings = null) {
+  async applyWrite(entry, phaseTimings = null, timeoutMs) {
     if (isLocalReplicaExcludedFenced(this)) return excludedMemberFenceRefusalOf(this);
     const applyStartMs = this.timeSource.now();
     entry = buildPartitionWriteEntry({...entry}, {timestamp: entry?.timestamp,
@@ -752,7 +755,7 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
       return pendingOutcome;
     }
     return startAdmittedLeaderWrite(this,
-      {entry, entryKey, phaseTimings, applyStartMs, commandDigest});
+      {entry, entryKey, phaseTimings, applyStartMs, commandDigest, timeoutMs});
   }
   async applyWriteSideEffectPlan({entry, result, sideEffectPlan, commitPromise}) {
     if (commitPromise) {

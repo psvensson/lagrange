@@ -13,6 +13,7 @@ import {
 import {createControlPlaneRuntimeBundle} from
   '../control-plane/control-plane-runtime-bundle.js';
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
+import {CONTROL_PLANE_TIMEOUT_DEFAULT} from '../control-plane/timeout-budget.js';
 import {
   LATENCY_ASSIGNMENT_STATE,
   LATENCY_GROUP_STATE,
@@ -201,6 +202,14 @@ class LatencyGroupManager extends EventEmitter {
     }
   }
 
+  buildControlPlaneMutationOptions() {
+    return {
+      workClass: PRESSURE_WORK_CLASS.INTERACTIVE,
+      deliveryPriority: LOCAL_STR_CRITICAL,
+      queryTimeoutMs: CONTROL_PLANE_TIMEOUT_DEFAULT.SQL_QUERY_TIMEOUT_MS,
+    };
+  }
+
   /**
    * Execute one assignment/reassignment cycle.
    * @param {Object} options
@@ -298,6 +307,9 @@ class LatencyGroupManager extends EventEmitter {
       try {
         await this.runAssignmentCycle({trigger});
       } catch (error) {
+        if (this.state === LATENCY_GROUP_MANAGER_STATE.STOPPED) {
+          return;
+        }
         this.stats.cycleFailureCount += 1;
         this.logger.error(LATENCY_GROUP_MANAGER_LOG_MSG.CYCLE_FAILED, {
           nodeId: this.nodeId,
@@ -492,15 +504,24 @@ class LatencyGroupManager extends EventEmitter {
     const targetGroupId = decision.targetGroupId || null;
     const now = this.now();
 
+    const stoppedAssignment = (createdGroup) => ({
+      changed: false,
+      reason: decision.reason,
+      previousGroupId,
+      targetGroupId,
+      createdGroup,
+      measurements: decision.measurements,
+    });
+    if (this.state === LATENCY_GROUP_MANAGER_STATE.STOPPED) {
+      return stoppedAssignment(false);
+    }
+
     if (decision.createdGroupRow) {
       await this.getControlPlaneSystemTableGateway().submitMutation({
         operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
         tableName: TABLES.LATENCY_GROUPS,
         row: decision.createdGroupRow,
-      }, {
-        workClass: PRESSURE_WORK_CLASS.INTERACTIVE,
-        deliveryPriority: LOCAL_STR_CRITICAL,
-      });
+      }, this.buildControlPlaneMutationOptions());
       this.logger.info(LATENCY_GROUP_MANAGER_LOG_MSG.GROUP_CREATED, {
         nodeId: this.nodeId,
         groupId: decision.createdGroupRow[COLUMN.GROUP_ID],
@@ -512,6 +533,10 @@ class LatencyGroupManager extends EventEmitter {
       });
     }
 
+    if (this.state === LATENCY_GROUP_MANAGER_STATE.STOPPED) {
+      return stoppedAssignment(Boolean(decision.createdGroupRow));
+    }
+
     const isReassignment = previousGroupId &&
       targetGroupId &&
       previousGroupId !== targetGroupId;
@@ -521,6 +546,10 @@ class LatencyGroupManager extends EventEmitter {
         assignmentState: LATENCY_ASSIGNMENT_STATE.REASSIGNING,
         timestamp: now,
       });
+    }
+
+    if (this.state === LATENCY_GROUP_MANAGER_STATE.STOPPED) {
+      return stoppedAssignment(Boolean(decision.createdGroupRow));
     }
 
     await this.persistNodeAssignment({
@@ -571,10 +600,7 @@ class LatencyGroupManager extends EventEmitter {
       tableName: TABLES.NODES,
       whereClause: {[COLUMN.NODE_ID]: this.nodeId},
       data: updateRow,
-    }, {
-      workClass: PRESSURE_WORK_CLASS.INTERACTIVE,
-      deliveryPriority: LOCAL_STR_CRITICAL,
-    });
+    }, this.buildControlPlaneMutationOptions());
   }
 
   /**
@@ -595,6 +621,9 @@ class LatencyGroupManager extends EventEmitter {
     });
 
     for (const groupId of options.affectedGroupIds) {
+      if (this.state === LATENCY_GROUP_MANAGER_STATE.STOPPED) {
+        return;
+      }
       const groupRow = groupById.get(groupId) || null;
       const memberRows = nodeRowsAfterAssignment.filter((nodeRow) => {
         return nodeRow?.[COLUMN.LATENCY_GROUP_ID] === groupId;
@@ -618,10 +647,7 @@ class LatencyGroupManager extends EventEmitter {
           operation: CONTROL_PLANE_MUTATION_OPERATION.UPSERT,
           tableName: TABLES.LATENCY_GROUPS,
           row: normalizedGroupRow,
-        }, {
-          workClass: PRESSURE_WORK_CLASS.INTERACTIVE,
-          deliveryPriority: LOCAL_STR_CRITICAL,
-        });
+        }, this.buildControlPlaneMutationOptions());
       }
 
       await this.groupSelectionService.applyGroupLeadership({

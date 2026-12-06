@@ -208,6 +208,7 @@ class ReplicaHandler extends EventEmitter {
     // Exact unreleased objects, not a second active/routable replica registry.
     this.pendingRuntimeShutdowns = new Map();
     this.shuttingDown = false;
+    this.shutdownAbortController = new AbortController();
     this.shutdownPromise = null;
     this.replicaCreateAdmissionRecoveryBarrier = null;
     this.replicaCreateAdmissionRecoveryTask = null;

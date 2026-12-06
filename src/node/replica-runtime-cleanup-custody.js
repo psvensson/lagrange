@@ -118,6 +118,9 @@ async function fenceFailedReplicaCreateRuntime(handler, replicaId, partitionId,
 function shutdownReplicaHandler(handler, options) {
   if (handler.shutdownPromise) return handler.shutdownPromise;
   handler.shuttingDown = true;
+  handler.shutdownAbortController?.abort(
+    new Error(REPLICA_HANDLER_LOG_MSG.SHUTTING_DOWN),
+  );
   stopRetainedBootstrapWake(handler);
   handler.initialized = false;
   const {promise, resolve, reject} = Promise.withResolvers();

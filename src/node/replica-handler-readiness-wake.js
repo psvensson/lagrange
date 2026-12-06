@@ -3,6 +3,7 @@
 // while waking immediately on Raft consensus events, admission settlement,
 // service lifecycle changes, or SERVICES cache updates.
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {PARTITION_SERVICE_EVENT} from '../partition/partition-service-constants.js';
 
 function startWakeTimer(handler, delayMs, onTimeout) {
@@ -83,13 +84,18 @@ function subscribeServiceEventsWake(service, shouldWakeOnAdmissionSettled, wake)
   };
 }
 
-function waitForReadinessEventOrTimeout(
-  handler,
-  replicaId,
-  service,
-  delayMs,
-  options = {},
-) {
+function isWakeHandlerShuttingDown(handler, signal) {
+  if (handler?.shuttingDown === true) return true;
+  return signal?.aborted === true;
+}
+
+function subscribeShutdownAbortWake(signal, wake) {
+  if (!signal) return null;
+  signal.addEventListener(TRANSPORT_EVENT.ABORT, wake, {once: true});
+  return () => signal.removeEventListener(TRANSPORT_EVENT.ABORT, wake);
+}
+
+function collectWakeSubscriptions(handler, replicaId, service, options, signal, wake) {
   const {
     watchConsensus = true,
     shouldWakeOnConsensus = null,
@@ -97,10 +103,30 @@ function waitForReadinessEventOrTimeout(
     matchesServicesRow = null,
     shouldWakeOnAdmissionSettled = null,
   } = options;
+  return [
+    subscribeShutdownAbortWake(signal, wake),
+    subscribeConsensusWake(handler, replicaId, watchConsensus, shouldWakeOnConsensus, wake),
+    subscribeLocalServiceWake(handler, replicaId, service, wake),
+    subscribeServicesCacheWake(handler, replicaId, watchServicesCache, matchesServicesRow, wake),
+    subscribeServiceEventsWake(service, shouldWakeOnAdmissionSettled, wake),
+  ].filter(Boolean);
+}
+
+function waitForReadinessEventOrTimeout(
+  handler,
+  replicaId,
+  service,
+  delayMs,
+  options = {},
+) {
+  const signal = handler?.shutdownAbortController?.signal || null;
+  if (isWakeHandlerShuttingDown(handler, signal)) {
+    return Promise.resolve();
+  }
   return new Promise((resolve) => {
     let settled = false;
     let timerId = null;
-    const cleanups = [];
+    let cleanups = [];
     const wake = () => {
       if (settled) return;
       settled = true;
@@ -109,18 +135,8 @@ function waitForReadinessEventOrTimeout(
       for (const cleanup of cleanups) cleanup();
       resolve();
     };
-    const stopConsensus = subscribeConsensusWake(
-      handler, replicaId, watchConsensus, shouldWakeOnConsensus, wake);
-    if (stopConsensus) cleanups.push(stopConsensus);
-    const stopLocalService = subscribeLocalServiceWake(
-      handler, replicaId, service, wake);
-    if (stopLocalService) cleanups.push(stopLocalService);
-    const stopCache = subscribeServicesCacheWake(
-      handler, replicaId, watchServicesCache, matchesServicesRow, wake);
-    if (stopCache) cleanups.push(stopCache);
-    const stopService = subscribeServiceEventsWake(
-      service, shouldWakeOnAdmissionSettled, wake);
-    if (stopService) cleanups.push(stopService);
+    cleanups = collectWakeSubscriptions(
+      handler, replicaId, service, options, signal, wake);
     timerId = startWakeTimer(handler, delayMs, wake);
   });
 }

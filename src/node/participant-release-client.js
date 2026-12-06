@@ -22,6 +22,21 @@ const objectFreeze = Object.freeze;
 const objectIs = Object.is;
 const EMPTY_PARTICIPANT_RELEASE_DIAGNOSTIC_OBSERVATION = null;
 const MAX_PLATFORM_TIMER_DELAY_MS = 2_147_483_647;
+const RELEASE_SHUTDOWN_REASON = 'shutdown';
+
+function isReleaseOwnerShuttingDown(owner) {
+  return owner?.shuttingDown === true ||
+    owner?.shutdownAbortController?.signal?.aborted === true;
+}
+
+function shutdownUnavailable(request, nodeId) {
+  return releaseAnswer(OUTCOME.UNAVAILABLE, request, {
+    missingFact: MISSING_FACT.REPLICA_RELEASE_REPLY,
+    owner: nodeId,
+    ...captureReleaseInspectTarget(request, nodeId),
+    reason: RELEASE_SHUTDOWN_REASON,
+  });
+}
 
 function releaseNodeOfAddress(address) {
   try {
@@ -121,43 +136,87 @@ function participantReleaseDeliveryAnswer(delivery, prepared, nodeId) {
     observationUnavailable(prepared.request, nodeId);
 }
 
-async function askParticipantRelease(owner, nodeId, request, trace) {
-  const prepared = prepareParticipantReleaseRequest(owner, nodeId, request);
+function precheckParticipantReleaseRequest(owner, nodeId, request, prepared) {
   if (prepared.answer !== undefined) {
     return prepared.answer;
+  }
+  if (isReleaseOwnerShuttingDown(owner)) {
+    return shutdownUnavailable(prepared.request, nodeId);
   }
   if (prepared.timeoutMs <= 0) {
     return releaseAnswer(OUTCOME.UNAVAILABLE, request,
       {missingFact: MISSING_FACT.RELEASE_DEADLINE, owner: nodeId});
+  }
+  return null;
+}
+
+function buildParticipantReleaseDeliveryOptions(owner, nodeId, timeoutMs) {
+  const options = {
+    targetNodeId: nodeId,
+    deliveryPriority: PARTICIPANT_RELEASE_PRIORITY,
+    timeoutMs,
+  };
+  const signal = owner?.shutdownAbortController?.signal || null;
+  if (signal) options.signal = signal;
+  return options;
+}
+
+function recordDeliveredReleaseHop(trace, action, delivery, nodeId, start, answer) {
+  if (!trace) return;
+  const transport = deliveryTransportOf(delivery);
+  recordReleaseHop(trace, action, {
+    messageId: transport.messageId,
+    nodeId,
+    elapsedMs: readParticipantReleaseDiagnosticClock() - start,
+    outcome: releaseDiagnosticText(answer, ANSWER_FIELD.OUTCOME),
+    missingFact: releaseDiagnosticText(answer, ANSWER_FIELD.MISSING_FACT),
+    deliveryState: transport.deliveryState,
+  });
+}
+
+function handleParticipantReleaseDeliveryError(
+  owner, nodeId, request, prepared, trace, start, error,
+) {
+  const delivery = classifyThrownDeliveryError(error);
+  if (trace) {
+    recordReleaseHop(trace, request.action, {
+      messageId: delivery.messageId ?? null,
+      nodeId,
+      elapsedMs: readParticipantReleaseDiagnosticClock() - start,
+      deliveryState: delivery.deliveryState,
+      reasonCode: delivery.reasonCode,
+    });
+  }
+  if (isReleaseOwnerShuttingDown(owner)) {
+    return shutdownUnavailable(prepared.request, nodeId);
+  }
+  const reason = prepared.observation &&
+    delivery.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ?
+    delivery.reasonCode : String(error?.message ?? error);
+  return observationUnavailable(prepared.request, nodeId, reason);
+}
+
+async function askParticipantRelease(owner, nodeId, request, trace) {
+  const prepared = prepareParticipantReleaseRequest(owner, nodeId, request);
+  const immediate = precheckParticipantReleaseRequest(owner, nodeId, request, prepared);
+  if (immediate !== null) {
+    return immediate;
   }
   const start = trace ? readParticipantReleaseDiagnosticClock() : null;
   try {
     const delivery = await owner.messageRouter.deliver(
       `${nodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
       {...prepared.request, type: PARTICIPANT_RELEASE_TYPE},
-      {targetNodeId: nodeId, deliveryPriority: PARTICIPANT_RELEASE_PRIORITY,
-        timeoutMs: prepared.timeoutMs});
-    const answer = participantReleaseDeliveryAnswer(delivery, prepared, nodeId);
-    if (trace) {
-      const transport = deliveryTransportOf(delivery);
-      recordReleaseHop(trace, request.action, {messageId: transport.messageId, nodeId,
-        elapsedMs: readParticipantReleaseDiagnosticClock() - start,
-        outcome: releaseDiagnosticText(answer, ANSWER_FIELD.OUTCOME),
-        missingFact: releaseDiagnosticText(answer, ANSWER_FIELD.MISSING_FACT),
-        deliveryState: transport.deliveryState});
+      buildParticipantReleaseDeliveryOptions(owner, nodeId, prepared.timeoutMs));
+    if (isReleaseOwnerShuttingDown(owner)) {
+      return shutdownUnavailable(prepared.request, nodeId);
     }
+    const answer = participantReleaseDeliveryAnswer(delivery, prepared, nodeId);
+    recordDeliveredReleaseHop(trace, request.action, delivery, nodeId, start, answer);
     return answer;
   } catch (error) {
-    const delivery = classifyThrownDeliveryError(error);
-    if (trace) {
-      recordReleaseHop(trace, request.action, {messageId: delivery.messageId ?? null,
-        nodeId, elapsedMs: readParticipantReleaseDiagnosticClock() - start,
-        deliveryState: delivery.deliveryState, reasonCode: delivery.reasonCode});
-    }
-    const reason = prepared.observation &&
-      delivery.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ?
-      delivery.reasonCode : String(error?.message ?? error);
-    return observationUnavailable(prepared.request, nodeId, reason);
+    return handleParticipantReleaseDeliveryError(
+      owner, nodeId, request, prepared, trace, start, error);
   }
 }
 

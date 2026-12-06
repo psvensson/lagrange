@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2617,
+    "unit": 2618,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3001,
-  "digest": "fnv1a32-1c5e1fb9",
+  "censusSize": 3002,
+  "digest": "fnv1a32-052b0379",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1125,6 +1125,7 @@
     "test/distributed/scenarios/__tests__/rolling-restart-budget-calibration.test.js": "unit",
     "test/entrypoint-runtime-helpers-join-decision.test.js": "unit",
     "test/entrypoint/application-database-runtime-composition.test.js": "unit",
+    "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js": "unit",
     "test/entrypoint/creation-recovery-process-custody.test.js": "unit",
     "test/entrypoint/early-admin-sql-engine.test.js": "unit",
     "test/entrypoint/embedded-lagrange-input.test.js": "unit",

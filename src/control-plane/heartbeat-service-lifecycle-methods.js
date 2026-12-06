@@ -46,6 +46,8 @@ const SCHEDULED_RECONCILE_NO_SERVICE_MSG =
   'Scheduled membership reconcile tick: no membershipPublicationService';
 const SCHEDULED_RECONCILE_DIAG_MSG =
   'Scheduled membership reconcile tick: owner/leadership state';
+// ends-on: NODES terminal shutdown write and authoritative readback settle
+const NODE_SHUTDOWN_TRANSITION_BUDGET_MS = 3000;
 // A spent heartbeat bound is a failure and is visible: one wait_bound_spent
 // ERROR naming what was awaited and the last observed state.
 const HEARTBEAT_ATTEMPT_WAIT = Object.freeze({
@@ -524,7 +526,10 @@ class HeartbeatServiceLifecycleMethods {
       last_heartbeat: now,
       ready_lease_expires_at: null,
     };
-    const queryTimeoutMs = this.resolveHeartbeatWriteQueryTimeoutMs();
+    const queryTimeoutMs = Math.min(
+      this.resolveHeartbeatWriteQueryTimeoutMs(),
+      NODE_SHUTDOWN_TRANSITION_BUDGET_MS,
+    );
     recordHeartbeatPublicationAttempt({
       diagnostics: this.heartbeatPublicationDiagnostics,
       heartbeatConsecutiveFailures: this.heartbeatConsecutiveFailures,
@@ -532,7 +537,8 @@ class HeartbeatServiceLifecycleMethods {
     });
     // The final mutation carries this process's exact boot incarnation, so a
     // previous incarnation can never stop its replacement; a zero-row or
-    // unknown outcome is resolved by the NODES owner's readback.
+    // unknown outcome is resolved by the NODES owner's readback within the
+    // same shared shutdown transition budget.
     const gateway = this.getControlPlaneSystemTableGateway();
     const transition = await applyNodeTerminalTransition({
       gateway,
@@ -542,9 +548,11 @@ class HeartbeatServiceLifecycleMethods {
         status: shutdownRow.status,
         connection_state: shutdownRow.connection_state,
       },
-      write: (whereClause) => this.writeShutdownRowAtIncarnation(
+      timeoutMs: queryTimeoutMs,
+      now: () => this.now(),
+      write: (whereClause, budget) => this.writeShutdownRowAtIncarnation(
         gateway, whereClause, shutdownRow,
-        {queryTimeoutMs}),
+        {queryTimeoutMs: budget?.writeTimeoutMs ?? queryTimeoutMs}),
     });
     if (!isNodeTerminalTransitionCompleted(transition.outcome)) {
       if (transition.error &&

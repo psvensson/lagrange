@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2974,
+    "ordinary": 2975,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3001,
-  "digest": "fnv1a32-ce4e9245",
+  "censusSize": 3002,
+  "digest": "fnv1a32-cf69cb31",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1124,6 +1124,7 @@
     "test/distributed/scenarios/__tests__/rolling-restart-budget-calibration.test.js": "ordinary",
     "test/entrypoint-runtime-helpers-join-decision.test.js": "ordinary",
     "test/entrypoint/application-database-runtime-composition.test.js": "ordinary",
+    "test/entrypoint/concurrent-shutdown-bounded-teardown.test.js": "ordinary",
     "test/entrypoint/creation-recovery-process-custody.test.js": "ordinary",
     "test/entrypoint/early-admin-sql-engine.test.js": "ordinary",
     "test/entrypoint/embedded-lagrange-input.test.js": "ordinary",

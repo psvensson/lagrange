@@ -12,6 +12,7 @@ import {
  * Requirements: 10.2, 3.1
  */
 import {SERVICE_TYPE} from '../constants/service.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {
   isBootstrapCriticalSystemPartitionId,
@@ -111,41 +112,76 @@ function clearHandlerTimer(handler, timerId) {
   }
 }
 
-async function awaitBoundedReplicaAdmission(handler, work, deadlineAtMs) {
-  const remainingMs = deadlineAtMs - readHandlerNowMs(handler);
-  if (remainingMs <= 0) return false;
+function scheduleHandlerTimer(handler, callback, delayMs) {
+  if (handler?.timeSource?.setTimeout) {
+    return handler.timeSource.setTimeout(callback, delayMs);
+  }
+  return setTimeout(callback, delayMs);
+}
+
+function isAdmissionHandlerShuttingDown(handler, signal) {
+  if (handler?.shuttingDown === true) return true;
+  return signal?.aborted === true;
+}
+
+function createBoundedAdmissionWait(handler, deadlineAtMs, remainingMs, signal) {
   let timerId = null;
   let settled = false;
-  const scheduleTimer = (callback, delayMs) => (
-    handler?.timeSource?.setTimeout ?
-      handler.timeSource.setTimeout(callback, delayMs) :
-      setTimeout(callback, delayMs)
-  );
-  const timeoutPromise = new Promise((resolve) => {
+  let removeAbortListener = null;
+  const promise = new Promise((resolve) => {
+    const finishFalse = () => {
+      if (settled) return;
+      settled = true;
+      clearHandlerTimer(handler, timerId);
+      timerId = null;
+      resolve(false);
+    };
     const onTimeout = () => {
       timerId = null;
       if (settled) return;
       const stillRemainingMs = deadlineAtMs - readHandlerNowMs(handler);
       if (stillRemainingMs > 0) {
-        timerId = scheduleTimer(onTimeout, stillRemainingMs);
+        timerId = scheduleHandlerTimer(handler, onTimeout, stillRemainingMs);
         return;
       }
-      settled = true;
-      resolve(false);
+      finishFalse();
     };
-    timerId = scheduleTimer(onTimeout, remainingMs);
+    if (signal) {
+      signal.addEventListener(TRANSPORT_EVENT.ABORT, finishFalse, {once: true});
+      removeAbortListener = () =>
+        signal.removeEventListener(TRANSPORT_EVENT.ABORT, finishFalse);
+    }
+    timerId = scheduleHandlerTimer(handler, onTimeout, remainingMs);
   });
+  return {
+    promise,
+    dispose() {
+      settled = true;
+      removeAbortListener?.();
+      clearHandlerTimer(handler, timerId);
+      timerId = null;
+    },
+  };
+}
+
+async function awaitBoundedReplicaAdmission(handler, work, deadlineAtMs) {
+  const signal = handler?.shutdownAbortController?.signal || null;
+  if (isAdmissionHandlerShuttingDown(handler, signal)) return false;
+  const remainingMs = deadlineAtMs - readHandlerNowMs(handler);
+  if (remainingMs <= 0) return false;
+  const wait = createBoundedAdmissionWait(handler, deadlineAtMs, remainingMs, signal);
   try {
     const completion = (async () => {
       await work();
       return true;
     })();
-    const completed = await Promise.race([completion, timeoutPromise]);
-    settled = true;
-    return completed && readHandlerNowMs(handler) < deadlineAtMs;
+    completion.catch(() => false);
+    const completed = await Promise.race([completion, wait.promise]);
+    return completed &&
+      handler?.shuttingDown !== true &&
+      readHandlerNowMs(handler) < deadlineAtMs;
   } finally {
-    settled = true;
-    clearHandlerTimer(handler, timerId);
+    wait.dispose();
   }
 }
 
@@ -550,6 +586,7 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
             () => service.driveReplicaAdmission(),
             deadline,
           );
+          this.throwIfShuttingDown();
           const currentService = this.getTrackedService(replicaId);
           if (
             !currentService ||

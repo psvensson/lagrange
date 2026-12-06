@@ -529,6 +529,7 @@ class SeedCleanupHandler {
 
     d.clearNodeReadyRebalanceState();
     d.stopUnifiedLifecycleOwners();
+    this.signalShutdownToQueryAndCdc(d);
     await this.quiesceRebalancers();
     await LatencyTopologySetup.stop(d.getLatencyTopology());
     d.setLatencyTopology(null);
@@ -581,6 +582,16 @@ class SeedCleanupHandler {
     d.stopAndClearControlPlaneServices();
     await d.clearRpcClient();
     await this.shutdownSqlQueryEngine(d);
+  }
+
+  signalShutdownToQueryAndCdc(d) {
+    const cdcIntegrationService = d.getCdcIntegrationService?.() || null;
+    cdcIntegrationService?.markShuttingDown?.();
+    const sqlQueryEngine =
+      d.getSqlQueryEngine?.() ||
+      cdcIntegrationService?.sqlQueryEngine ||
+      null;
+    sqlQueryEngine?.queryExecutor?.markShuttingDown?.();
   }
 
   async shutdownSqlQueryEngine(d) {

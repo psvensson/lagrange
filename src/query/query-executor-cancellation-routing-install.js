@@ -1,4 +1,5 @@
 import {executorShutdownError} from './query-executor-recovery-read-delivery.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {QueryExecutorWriteRetryRouting} from './query-executor-write-retry-routing.js';
 import {
@@ -17,11 +18,29 @@ const {
 
 class QueryExecutorCancellationRouting extends QueryExecutorWriteRetryRouting {
   async delay(delayMs) {
+    const signal = this.partitionReadShutdownController?.signal || null;
+    if (this._shuttingDown === true || signal?.aborted === true) {
+      return;
+    }
     await new Promise((resolve) => {
-      const timer = setTimeout(resolve, delayMs);
+      let settled = false;
+      let timer = null;
+      let onAbort = null;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (onAbort) signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+        resolve();
+      };
+      onAbort = () => {
+        if (timer !== null) clearTimeout(timer);
+        finish();
+      };
+      timer = setTimeout(finish, delayMs);
       if (this.unrefRetryDelayTimers === true) {
         timer.unref?.();
       }
+      signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
     });
   }
 

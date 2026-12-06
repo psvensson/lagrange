@@ -403,9 +403,13 @@ async function executeHandedOffWriteCommit(service, options, handoff) {
     // pending write with the committed entry's index and witness. A proposal
     // queue at capacity refuses it (backpressure) before anything is
     // proposed.
-    commitPromise = service.waitForCommittedWrite(entry.entryId, {
+    const waitOptions = {
       admissionClass: cdcDrainAdmissionClass(service, entry),
-    });
+    };
+    if (Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0) {
+      waitOptions.timeoutMs = Math.floor(options.timeoutMs);
+    }
+    commitPromise = service.waitForCommittedWrite(entry.entryId, waitOptions);
     handoff.registration = service.pendingCommittedWriteOf(entry.entryId);
   } catch (error) {
     service.recordWritePhaseDuration(

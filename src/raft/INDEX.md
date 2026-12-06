@@ -51,7 +51,7 @@ documentClass: generated
 - [raft-rs-leadership-transfer.js](raft-rs-leadership-transfer.js) - The leadership transfer's decisions, from the core's own facts: which voter a transfer names and whether the core... (importers: few)
 - [raft-rs-lifecycle-administration.js](raft-rs-lifecycle-administration.js) - No leading comment; first export: raftRsLifecycleAdministration. (importers: many)
 - [raft-rs-local-log-guard.js](raft-rs-local-log-guard.js) - The local-log precondition guard at the single raft-rs ingress: one pure decision, asked by the runtime owner in its... (importers: few)
-- [raft-rs-membership-administration.js](raft-rs-membership-administration.js) - No leading comment; first export: raftRsMembershipAdministration. (importers: few)
+- [raft-rs-membership-administration.js](raft-rs-membership-administration.js) - No leading comment; first export: raftRsMembershipAdministration. (importers: many)
 - [raft-rs-membership-projection-constants.js](raft-rs-membership-projection-constants.js) - The membership a Lagrange row can carry, and the one direction the projection runs in. (importers: one)
 - [raft-rs-membership-projection.js](raft-rs-membership-projection.js) - Consensus membership under the raft-rs backend, and the one direction Lagrange rows move in. (importers: few)
 - [raft-rs-membership-transition-runtime.js](raft-rs-membership-transition-runtime.js) - No leading comment; first export: proposeMembershipTransition. (importers: few)

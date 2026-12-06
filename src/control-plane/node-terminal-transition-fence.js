@@ -12,6 +12,14 @@ import {
   NODE_LIFECYCLE_AUTHORITATIVE_READ,
   SELECT_NODE_ROW_SQL,
 } from './node-lifecycle-publication.js';
+import {
+  TIMEOUT_BUDGET_DEFAULT,
+  createTimeoutBudget,
+  getRemainingBudgetMs,
+} from './timeout-budget.js';
+
+const TERMINAL_TRANSITION_WRITE_BUDGET_NUMERATOR = 2;
+const TERMINAL_TRANSITION_WRITE_BUDGET_DENOMINATOR = 3;
 
 /**
  * The exact-incarnation fence of a node's own terminal NODES transitions
@@ -64,7 +72,47 @@ function buildNodeIncarnationWhereClause(nodeId, bootIncarnation) {
   };
 }
 
-async function readNodeRow(gateway, nodeId) {
+function normalizePositiveBudgetMs(timeoutMs) {
+  const numeric = Number(timeoutMs);
+  return Number.isFinite(numeric) && numeric > 0 ? Math.floor(numeric) : null;
+}
+
+function buildTerminalTransitionBudget(options) {
+  const totalBudgetMs = normalizePositiveBudgetMs(options?.timeoutMs);
+  if (totalBudgetMs === null) {
+    return null;
+  }
+  const now = options?.now;
+  const timeoutBudget = createTimeoutBudget({
+    configuredBudgetMs: totalBudgetMs,
+    now,
+  });
+  const writeTimeoutMs = Math.max(
+    TIMEOUT_BUDGET_DEFAULT.MINIMUM_OPERATION_BUDGET_MS,
+    Math.floor(
+      (totalBudgetMs * TERMINAL_TRANSITION_WRITE_BUDGET_NUMERATOR) /
+        TERMINAL_TRANSITION_WRITE_BUDGET_DENOMINATOR,
+    ),
+  );
+  return {now, timeoutBudget, writeTimeoutMs};
+}
+
+function buildReadbackOptions(budget) {
+  if (!budget) {
+    return NODE_LIFECYCLE_AUTHORITATIVE_READ;
+  }
+  const remainingMs = Math.max(
+    TIMEOUT_BUDGET_DEFAULT.MINIMUM_OPERATION_BUDGET_MS,
+    getRemainingBudgetMs(budget.timeoutBudget, {now: budget.now}),
+  );
+  return {
+    ...NODE_LIFECYCLE_AUTHORITATIVE_READ,
+    timeoutMs: remainingMs,
+    timeoutBudget: budget.timeoutBudget,
+  };
+}
+
+async function readNodeRow(gateway, nodeId, budget = null) {
   let result = null;
   try {
     result = await readAuthoritativeControlPlaneRows(
@@ -72,7 +120,7 @@ async function readNodeRow(gateway, nodeId) {
       SYSTEM_TABLE_NAME.NODES,
       SELECT_NODE_ROW_SQL,
       [nodeId],
-      NODE_LIFECYCLE_AUTHORITATIVE_READ,
+      buildReadbackOptions(budget),
     );
   } catch (_error) {
     result = null;
@@ -134,10 +182,19 @@ async function applyNodeTerminalTransition(options) {
       error: null,
     });
   }
+  const budget = buildTerminalTransitionBudget(options);
   let result = null;
   let error = null;
   try {
-    result = await write(buildNodeIncarnationWhereClause(nodeId, bootIncarnation));
+    result = await write(
+      buildNodeIncarnationWhereClause(nodeId, bootIncarnation),
+      budget ?
+        Object.freeze({
+          writeTimeoutMs: budget.writeTimeoutMs,
+          timeoutBudget: budget.timeoutBudget,
+        }) :
+        undefined,
+    );
   } catch (writeError) {
     error = writeError;
   }
@@ -147,7 +204,7 @@ async function applyNodeTerminalTransition(options) {
       outcome: NODE_TERMINAL_TRANSITION_OUTCOME.APPLIED, result, error,
     });
   }
-  const read = await readNodeRow(gateway, nodeId);
+  const read = await readNodeRow(gateway, nodeId, budget);
   return Object.freeze({
     outcome: classifyReadback(read, bootIncarnation, destination),
     result,

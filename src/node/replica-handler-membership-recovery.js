@@ -1,6 +1,7 @@
 // Explicit-context functions for ReplicaHandler's permanent member loss
 // recovery orchestration across surviving voters and the replacement target.
 
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {
   PARTITION_MEMBERSHIP_RECOVERY_DEFAULT as DEFAULT_VALUE,
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as ERROR,
@@ -85,9 +86,32 @@ function resolveRecoveryWallDeadlineMs(handler, requestedDeadlineAtMs) {
   return wallNowMs() + budgetMs;
 }
 
-function sleepOf(_handler, delayMs) {
+function isRecoveryHandlerShuttingDown(handler, signal = null) {
+  if (handler?.shuttingDown) return true;
+  return signal?.aborted === true;
+}
+
+function buildRecoveryDeliveryOptions(targetNodeId, timeoutMs, signal) {
+  return {
+    targetNodeId, deliveryPriority: DEFAULT_VALUE.DELIVERY_PRIORITY_CRITICAL,
+    timeoutMs, ...(signal ? {signal} : {}),
+  };
+}
+
+function sleepOf(handler, delayMs) {
+  const signal = handler?.shutdownAbortController?.signal || null;
+  if (isRecoveryHandlerShuttingDown(handler, signal)) return Promise.resolve();
   return new Promise((resolve) => {
-    setTimeout(resolve, delayMs);
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
   });
 }
 
@@ -97,13 +121,7 @@ function isNonEmptyString(value) {
 
 // The frozen refusal of a recovery run; details follow the four fixed fields.
 function memberLossRefusal(partitionId, failureCode, details = {}) {
-  return Object.freeze({
-    success: false,
-    committed: false,
-    partitionId,
-    failureCode,
-    ...details,
-  });
+  return Object.freeze({success: false, committed: false, partitionId, failureCode, ...details});
 }
 
 // A phase either ends the run with its answer or hands the run on.
@@ -118,32 +136,31 @@ function phaseMembership(membership) {
 const PHASE_CONTINUES = Object.freeze({terminal: false});
 
 async function deliverRecoveryHandlerMessage(handler, targetNodeId, payload, timeoutMs) {
+  const signal = handler?.shutdownAbortController?.signal || null;
+  if (isRecoveryHandlerShuttingDown(handler, signal)) return null;
   if (targetNodeId === handler.nodeId) {
-    return handler.handleMessage({
+    return handler.handleMessage({payload, correlationId: DEFAULT_VALUE.LOCAL_CORRELATION_ID});
+  }
+  if (!handler.messageRouter?.deliver) return null;
+  let delivery;
+  try {
+    delivery = await handler.messageRouter.deliver(
+      `${targetNodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
       payload,
-      correlationId: DEFAULT_VALUE.LOCAL_CORRELATION_ID,
-    });
+      buildRecoveryDeliveryOptions(targetNodeId, timeoutMs, signal),
+    );
+  } catch (error) {
+    if (isRecoveryHandlerShuttingDown(handler, signal)) return null;
+    throw error;
   }
-  if (!handler.messageRouter || !handler.messageRouter.deliver) {
-    return null;
-  }
-  const delivery = await handler.messageRouter.deliver(
-    `${targetNodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
-    payload,
-    {
-      targetNodeId,
-      deliveryPriority: DEFAULT_VALUE.DELIVERY_PRIORITY_CRITICAL,
-      timeoutMs,
-    },
-  );
-  if (!isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery))) {
-    return null;
-  }
-  return deliveryAnswerOf(delivery);
+  return isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery)) ?
+    deliveryAnswerOf(delivery) : null;
 }
 
 function isLeaderReadyForMembershipWait(handler, leaderService) {
-  if (handler.shuttingDown) return false;
+  if (isRecoveryHandlerShuttingDown(handler, handler?.shutdownAbortController?.signal)) {
+    return false;
+  }
   if (leaderService.isShutdown) return false;
   return leaderService.raft?.readStatus?.()?.role === RAFT_ROLE.LEADER;
 }
@@ -492,39 +509,34 @@ function shouldFailFastOnCatchUp(request, targetObs, requiredAppliedBoundary) {
     targetObs.appliedIndex < requiredAppliedBoundary;
 }
 
+function isRecoveryTargetAppliedEnough(targetObs, leaderStatus, requiredAppliedBoundary) {
+  return targetObs !== null &&
+    targetObs.appliedIndex >= requiredAppliedBoundary &&
+    targetObs.configurationKey === leaderStatus.configurationKey &&
+    targetObs.membershipGenerationIndex === leaderStatus.membershipGenerationIndex;
+}
+
 async function awaitRecoveryLearnerCatchUp(run) {
   const {handler, request, leaderService, recovery, deadlineAtMs} = run;
   const requiredAppliedBoundary = requiredAppliedBoundaryOf(leaderService, recovery, request);
-
   let caughtUpTargetObservation = null;
   while (wallNowMs() < deadlineAtMs) {
+    if (!isLeaderReadyForMembershipWait(handler, leaderService)) break;
     const [observed, catchUp] = await Promise.all([
-      deliverRecoveryHandlerMessage(
-        handler,
-        recovery.targetNodeId,
-        {
-          type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
-          partitionId: leaderService.partitionId,
-          targetReplicaId: recovery.targetReplicaId,
-          targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
-        },
-        Math.max(DEFAULT_VALUE.MIN_OBSERVE_BUDGET_MS, deadlineAtMs - wallNowMs()),
-      ),
-      turnChainValue(
-        evaluatePartitionLearnerCatchUp(leaderService, {
-          operationId: recovery.decisionId,
-          replicaIdentity: recovery.targetReplicaId,
-        }),
-      ),
+      deliverRecoveryHandlerMessage(handler, recovery.targetNodeId, {
+        type: ReplicaOperationMessageType.OBSERVE_RECOVERY_LEARNER,
+        partitionId: leaderService.partitionId,
+        targetReplicaId: recovery.targetReplicaId,
+        targetReplicaCreatedAt: recovery.targetReplicaCreatedAt,
+      }, Math.max(DEFAULT_VALUE.MIN_OBSERVE_BUDGET_MS, deadlineAtMs - wallNowMs())),
+      turnChainValue(evaluatePartitionLearnerCatchUp(leaderService, {
+        operationId: recovery.decisionId, replicaIdentity: recovery.targetReplicaId,
+      })),
     ]);
     const targetObs = observed?.targetObservation ?? null;
-    const leaderStatus = leaderService.raft.readStatus();
-    const appliedEnough = targetObs !== null &&
-      targetObs.appliedIndex >= requiredAppliedBoundary &&
-      targetObs.configurationKey === leaderStatus.configurationKey &&
-      targetObs.membershipGenerationIndex ===
-        leaderStatus.membershipGenerationIndex;
-    if (appliedEnough && catchUp?.caughtUp === true) {
+    if (isRecoveryTargetAppliedEnough(
+      targetObs, leaderService.raft.readStatus(), requiredAppliedBoundary,
+    ) && catchUp?.caughtUp === true) {
       caughtUpTargetObservation = targetObs;
       break;
     }
@@ -535,7 +547,6 @@ async function awaitRecoveryLearnerCatchUp(run) {
     }
     await sleepOf(handler, DEFAULT_VALUE.POLL_INTERVAL_MS);
   }
-
   if (caughtUpTargetObservation === null) {
     return phaseAnswer(memberLossRefusal(leaderService.partitionId,
       ERROR.TARGET_CATCHUP_INCOMPLETE, {requiredAppliedBoundary}));

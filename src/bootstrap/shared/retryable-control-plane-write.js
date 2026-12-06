@@ -6,6 +6,7 @@ import {
   NUM,
   TIME_MS,
 } from '../../constants/index.js';
+import {TRANSPORT_EVENT} from '../../constants/transport.js';
 import {reportWaitBoundSpent} from '../../logging/wait-bound-spent.js';
 import {
   mintControlPlaneWriteKey,
@@ -19,9 +20,59 @@ const RETRYABLE_CONTROL_PLANE_WRITE_WAIT = Object.freeze({
 });
 const DEFAULT_RETRY_BASE_DELAY_MS = NUM.HUNDRED;
 const DEFAULT_RETRY_MAX_DELAY_MS = TIME_MS.SECOND;
+const CONTROL_PLANE_WRITE_ABORTED_MSG = 'Retryable control-plane write aborted';
 
-async function defaultSleep(delayMs) {
-  await new Promise((resolve) => setTimeout(resolve, delayMs));
+function abortReasonOf(signal) {
+  if (signal?.reason instanceof Error) {
+    return signal.reason;
+  }
+  return new Error(CONTROL_PLANE_WRITE_ABORTED_MSG);
+}
+
+function defaultSleep(delayMs, signal = null) {
+  if (signal?.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => {
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      resolve();
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+  });
+}
+
+function sleepWithAbort(sleep, delayMs, signal) {
+  if (!signal) {
+    return sleep(delayMs);
+  }
+  if (sleep === defaultSleep) {
+    return defaultSleep(delayMs, signal);
+  }
+  if (signal.aborted) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let onAbort = null;
+    const finish = (cb, value) => {
+      if (settled) return;
+      settled = true;
+      if (onAbort) signal.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+      cb(value);
+    };
+    onAbort = () => finish(resolve);
+    signal.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+    Promise.resolve(sleep(delayMs, signal)).then(
+      () => finish(resolve),
+      (error) => finish(reject, error),
+    );
+  });
 }
 
 /**
@@ -52,6 +103,9 @@ function shouldRetryControlPlaneWrite(
   now,
   spent,
 ) {
+  if (spent.options?.signal?.aborted) {
+    return false;
+  }
   if (!isRetryableControlPlaneError(resultOrError)) {
     return false;
   }
@@ -102,7 +156,7 @@ async function delayRetryableControlPlaneWrite(
     });
   }
 
-  await options.sleep(boundedDelayMs);
+  await sleepWithAbort(options.sleep, boundedDelayMs, options.signal || null);
 
   return Math.min(
     maxDelayMs,
@@ -133,31 +187,47 @@ function loopWriteIdentity(options) {
     release: () => releaseControlPlaneWriteIdentity(writeIdentity)};
 }
 
+const DEFAULT_NOW_FN = () => Date.now();
+
+function normalizeRetryMs(value, defaultValue, minValue) {
+  return Number.isFinite(value) && value >= minValue ?
+    Math.floor(value) :
+    defaultValue;
+}
+
+function resolveRetryableWriteConfig(options = {}) {
+  return {
+    now: options.now ?? DEFAULT_NOW_FN,
+    sleep: options.sleep ?? defaultSleep,
+    timeoutMs: normalizeRetryMs(options.timeoutMs, DEFAULT_RETRY_TIMEOUT_MS, 0),
+    baseDelayMs: normalizeRetryMs(options.baseDelayMs, DEFAULT_RETRY_BASE_DELAY_MS, 1),
+    maxDelayMs: normalizeRetryMs(options.maxDelayMs, DEFAULT_RETRY_MAX_DELAY_MS, 1),
+    signal: options.signal || null,
+    onRetry: options.onRetry,
+  };
+}
+
 async function runRetryableControlPlaneWrite(executor, options = {}) {
-  const now = typeof options.now === 'function' ? options.now : Date.now;
-  const sleep =
-    typeof options.sleep === 'function' ? options.sleep : defaultSleep;
-  const timeoutMs = Number.isFinite(options.timeoutMs) &&
-    options.timeoutMs >= 0 ?
-    Math.floor(options.timeoutMs) :
-    DEFAULT_RETRY_TIMEOUT_MS;
-  const baseDelayMs = Number.isFinite(options.baseDelayMs) &&
-    options.baseDelayMs > 0 ?
-    Math.floor(options.baseDelayMs) :
-    DEFAULT_RETRY_BASE_DELAY_MS;
-  const maxDelayMs = Number.isFinite(options.maxDelayMs) &&
-    options.maxDelayMs > 0 ?
-    Math.floor(options.maxDelayMs) :
-    DEFAULT_RETRY_MAX_DELAY_MS;
+  const config = resolveRetryableWriteConfig(options);
+  const {now, timeoutMs, baseDelayMs} = config;
   const deadlineMs = now() + timeoutMs;
   let nextDelayMs = baseDelayMs;
   let attempt = 0;
   const loopIdentity = loopWriteIdentity(options);
-  const retryOptions = {baseDelayMs, maxDelayMs, now,
-    onRetry: options.onRetry, sleep};
+  const retryOptions = {
+    baseDelayMs: config.baseDelayMs,
+    maxDelayMs: config.maxDelayMs,
+    now: config.now,
+    onRetry: config.onRetry,
+    signal: config.signal,
+    sleep: config.sleep,
+  };
 
   try {
     while (true) {
+      if (config.signal?.aborted) {
+        throw abortReasonOf(config.signal);
+      }
       attempt += 1;
       let resultOrError;
       try {

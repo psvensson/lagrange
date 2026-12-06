@@ -52,6 +52,8 @@ import {
   MIN_YIELD_MS,
   MIN_SLEEP_MS,
 } from './logs-table-service-constants.js';
+// ends-on: best-effort shutdown log flush completes or drops remaining backlog
+const SHUTDOWN_FLUSH_BUDGET_MS = 1500;
 import {
   scheduleContinuationFlush,
   writeBatchWithRetry,
@@ -130,6 +132,27 @@ function resolveLogsOperationBudgetMs(options, config) {
  * LogsTableService manages writing log entries to the logs system table.
  * It integrates with LoggingService to flush buffered entries after bootstrap.
  */
+function handleLogsFlushBatchWriteError(
+  service,
+  entriesToWrite,
+  index,
+  batch,
+  writeError,
+) {
+  if (service.shouldDeferWriteError(writeError)) {
+    service.errorCount++;
+    service.deferPendingWrites(entriesToWrite.slice(index), writeError);
+    return true;
+  }
+  service.errorCount += batch.length;
+  if (service.isShuttingDown === true) {
+    service.shutdownFlushAborted = true;
+    return true;
+  }
+  console.warn(LOGGING_ERROR_MSG.WRITE_ENTRY_FAILED, writeError);
+  return false;
+}
+
 class LogsTableService extends EventEmitter {
   static instance = null;
 
@@ -496,13 +519,11 @@ class LogsTableService extends EventEmitter {
             this.errorCount += batch.length;
           }
         } catch (writeError) {
-          if (this.shouldDeferWriteError(writeError)) {
-            this.errorCount++;
-            this.deferPendingWrites(entriesToWrite.slice(index), writeError);
+          if (handleLogsFlushBatchWriteError(
+            this, entriesToWrite, index, batch, writeError,
+          )) {
             break;
           }
-          this.errorCount += batch.length;
-          console.warn(LOGGING_ERROR_MSG.WRITE_ENTRY_FAILED, writeError);
         }
       }
 
@@ -552,12 +573,23 @@ class LogsTableService extends EventEmitter {
     // Pass the configured controlPlaneOperationBudgetMs explicitly so
     // LogsTableService does not fall through to the 5,000ms gateway default
     // (which CDC retry budgeting splits across 6 attempts to a 1,000ms deadline).
+    const queryTimeoutMs = this.isShuttingDown === true ?
+      Math.max(
+        MIN_SLEEP_MS,
+        Math.min(
+          this.operationBudgetMs,
+          Number.isFinite(this.shutdownFlushDeadlineMs) ?
+            Math.max(MIN_SLEEP_MS, this.shutdownFlushDeadlineMs - this.now()) :
+            SHUTDOWN_FLUSH_BUDGET_MS,
+        ),
+      ) :
+      this.operationBudgetMs;
     await this.logsOwner.upsertLogs(rows, {
       workClass: PRESSURE_WORK_CLASS.BACKGROUND,
       workloadClass: CONTROL_PLANE_WORKLOAD_CLASS.LOGS_TABLE_BACKGROUND_WRITE,
       deliveryPriority: LOCAL_STR_BACKGROUND,
       pressureRetryAfterMs: this.retryDelayMs,
-      queryTimeoutMs: this.operationBudgetMs,
+      queryTimeoutMs,
     });
   }
 
@@ -620,6 +652,9 @@ class LogsTableService extends EventEmitter {
    */
   async shutdown() {
     this.isShuttingDown = true;
+    this.shutdownFlushAborted = false;
+    this.shutdownFlushDeadlineMs =
+      this.now() + Math.min(this.operationBudgetMs, SHUTDOWN_FLUSH_BUDGET_MS);
     this.stopFlushTimer();
     this.writeDeferredUntilMs = LOCAL_NUM_ZERO;
     this.flushContinuationDueAtMs = null;
@@ -634,13 +669,21 @@ class LogsTableService extends EventEmitter {
     }
 
     // Final drain when logsOwner is present. Avoid busy-spinning while an
-    // in-flight write is active, and drop deferred writes during shutdown.
+    // in-flight write is active, and drop deferred/failed writes during shutdown.
     while (this.pendingWrites.length > LOCAL_NUM_ZERO || this.isWriting) {
       if (this.isWriting) {
+        if (this.now() >= this.shutdownFlushDeadlineMs) {
+          this.pendingWrites.length = LOCAL_NUM_ZERO;
+          break;
+        }
         await this.sleep(Math.max(MIN_SLEEP_MS, this.flushYieldMs));
         continue;
       }
-      if (this.isWriteDeferred()) {
+      if (
+        this.shutdownFlushAborted === true ||
+        this.isWriteDeferred() ||
+        this.now() >= this.shutdownFlushDeadlineMs
+      ) {
         this.pendingWrites.length = LOCAL_NUM_ZERO;
         break;
       }
@@ -651,6 +694,8 @@ class LogsTableService extends EventEmitter {
       });
     }
 
+    this.shutdownFlushDeadlineMs = null;
+    this.shutdownFlushAborted = false;
     this.initialized = false;
     this.isShuttingDown = false;
     this.removeAllListeners();

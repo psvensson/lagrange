@@ -53,11 +53,16 @@ function assignReplicaHandlerStatusMethods(ReplicaHandler) {
       newStatus,
       additionalData = {},
     ) {
+      this.throwIfShuttingDown();
       const startedAt = Date.now();
       return runRetryableControlPlaneWrite(
-        () => this.updateReplicaStatus(replicaId, newStatus, additionalData),
+        () => {
+          this.throwIfShuttingDown();
+          return this.updateReplicaStatus(replicaId, newStatus, additionalData);
+        },
         {
           timeoutMs: REPLICA_HANDLER_DEFAULT.STATUS_WRITE_RETRY_TIMEOUT_MS,
+          signal: this.shutdownAbortController?.signal || null,
           onRetry: ({
             attempt,
             delayMs,

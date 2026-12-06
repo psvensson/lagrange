@@ -21,6 +21,7 @@ test('a replica status write whose retry budget is spent names the ' +
   const handler = Object.assign(new Handler(), {
     nodeId: 'node-status-owner',
     logger: capture.logger,
+    throwIfShuttingDown() {},
     updateReplicaStatus: async () => failed,
   });
   // Each clock read lands past the 30 s status-write budget, so the first

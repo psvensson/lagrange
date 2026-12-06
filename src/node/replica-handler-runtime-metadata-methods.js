@@ -1,4 +1,5 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const REPLICA_CONTEXT_METADATA_WAIT = Object.freeze({
@@ -103,9 +104,26 @@ function assignReplicaHandlerRuntimeMetadataMethods(
             continue;
           }
         }
+        this.throwIfShuttingDown();
+        const signal = this.shutdownAbortController?.signal || null;
         await new Promise((resolve) => {
-          setTimeout(resolve, METADATA_RESOLUTION_POLL_INTERVAL_MS);
+          let settled = false;
+          let timer = null;
+          let onAbort = null;
+          const finish = () => {
+            if (settled) return;
+            settled = true;
+            if (onAbort) signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+            resolve();
+          };
+          onAbort = () => {
+            if (timer !== null) clearTimeout(timer);
+            finish();
+          };
+          timer = setTimeout(finish, METADATA_RESOLUTION_POLL_INTERVAL_MS);
+          signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
         });
+        this.throwIfShuttingDown();
       }
       reportReplicaContextMetadataSpent(this, {
         partitionId,

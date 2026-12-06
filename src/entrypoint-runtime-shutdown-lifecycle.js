@@ -314,12 +314,9 @@ function createRuntimeShutdown(options) {
         drainDeadlineMs,
       });
       // CL-030: publishNodeShutdownStatus is a CLUSTER-FACING write (NODES row ->
-      // STOPPED/DISCONNECTED, the proactive "I'm leaving" signal). It is ALREADY
-      // internally bounded by reporterTimeoutMs (heartbeatService.reportNodeShutdown
-      // -> callNodeStateReporterWithTimeout), so it is NOT given the aggressive
-      // best-effort time-box — cutting the cluster notification short below its own
-      // designed bound risks slower peer reaction / more churn. Fix A's docker
-      // stop-grace headroom (25s) covers its internal bound.
+      // STOPPED/DISCONNECTED, the proactive "I'm leaving" signal). It is internally
+      // bounded by HeartbeatService.reportNodeShutdown()'s shared write+readback
+      // applyNodeTerminalTransition budget (<= 3s), so it is not double-boxed here.
       await timeShutdownStep(
         options.logger, signal, 'publishNodeShutdownStatus', () =>
           publishNodeShutdownStatus(
