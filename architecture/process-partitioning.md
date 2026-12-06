@@ -134,8 +134,10 @@ through cutover, persisting the current phase in the
 
 A split always produces **exactly two children** — a left and a right range.
 "Grow a table to N partitions" therefore means N−1 successive splits, not one
-N-way operation. Priority control-plane partitions are excluded from splitting
-outright.
+N-way operation. Every system-table partition is excluded from splitting
+outright: `ManagedSplitWorkflow` refuses such a source (typed
+`TABLE_SPLIT_SYSTEM_PARTITION`) whoever asks, and evaluation never proposes
+one.
 
 Evaluation is threshold-driven and fires when **either** dimension is exceeded:
 

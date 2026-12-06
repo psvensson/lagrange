@@ -16,6 +16,7 @@ import {
 } from '../../src/partition/partition-split-merge-manager.js';
 import {KeyRange, KeyRangeManager} from '../../src/partition/key-range-manager.js';
 import {
+  SPLIT_MERGE_LOG_MSG,
   SPLIT_MERGE_REASON,
 } from '../../src/partition/partition-constants.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
@@ -1234,4 +1235,71 @@ test('PartitionSplitMergeManager - loadEvaluationPartitions requires canonical '
     'must reject non-canonical camelCase partitionId aliases',
   );
   camelAliasManager.shutdown();
+});
+
+// Receipt w-redrive-system-record-custody (Quest system-partition-split-
+// refused-at-owner). An outstanding durable split record of a system-table
+// partition (only a direct call before the split owner refused such a source
+// can have written one) is never selected by the re-drive: it is reported
+// once per workflow and stays listed, unwritten and outside the split budget,
+// so an over-threshold user partition is split in the first round. At
+// cfc0daf6f the record was re-driven every evaluation and took the one-split
+// budget (users-p1 deferred).
+test('PartitionSplitMergeManager - w-redrive-system-record-custody: a durable split ' +
+  'record of a system partition is held and reported, never re-driven', async (t) => {
+  const systemSource = 'schema_migrations-p1';
+  const record = Object.freeze({partitionId: systemSource, tableId: 'schema_migrations',
+    workflowId: 'split-schema_migrations-schema_migrations-p1-v2', state: 'split_preparing',
+    attemptCount: 1, nextAttemptAt: null, retryDue: true, hasPersistedSplitPlan: true,
+    blockingReasons: [], localLeader: true});
+  const listed = [];
+  const executed = [];
+  const scheduled = [];
+  const reports = [];
+  const manager = new PartitionSplitMergeManager({
+    executeSplitCandidate: async (partitionId) => {
+      executed.push(partitionId);
+      return {partitionId, success: true};
+    },
+    getPartitionMetrics: async (_partitionId, partition) => ({sizeBytes: partition.size_bytes}),
+    listPartitions: async () => [systemSource, 'users-p1'].map((partitionId) => ({
+      partition_id: partitionId, partition_key_end: null, partition_key_start: null,
+      size_bytes: Number.MAX_SAFE_INTEGER, table_id: partitionId.replace(/-p1$/u, '')})),
+    listOutstandingSplitProposals: async () => {
+      listed.push(record);
+      return [record];
+    },
+    tablePolicyService: {getPolicyForPartition: async () =>
+      ({minReplicaCount: 3, splitStorageThreshold: 1000, targetReplicaCount: 3})},
+  });
+  manager.logger = Object.fromEntries(['debug', 'info', 'warn', 'error'].map((level) =>
+    [level, (message, meta) => {
+      if (meta?.partitionId === systemSource || meta?.scope?.partitionId === systemSource) {
+        reports.push({level, message, workflowId: meta?.workflowId ?? null});
+      }
+    }]));
+  const scheduleDeferred = manager.scheduleDeferredManagedSplitRetry.bind(manager);
+  manager.scheduleDeferredManagedSplitRetry = (partitionId, execution) => {
+    scheduled.push(partitionId);
+    return scheduleDeferred(partitionId, execution);
+  };
+  const rounds = [];
+  for (let round = 0; round < 2; round++) {
+    const before = executed.length;
+    const results = await manager.evaluateAllPartitions();
+    rounds.push({candidates: results.splitCandidates, executed: executed.slice(before),
+      deferred: results.splitDeferred});
+  }
+  manager.shutdown();
+  t.comment(`MEASURED rounds ${JSON.stringify(rounds)} reports ${JSON.stringify(reports)}`);
+  t.notOk(executed.includes(systemSource), 'the system record is never re-driven');
+  t.same(rounds[0].executed, ['users-p1'],
+    'the over-threshold user partition is split in round 1 (the record takes no budget)');
+  t.same(scheduled.filter((partitionId) => partitionId === systemSource), [],
+    'no retry of the system record is scheduled');
+  t.same(reports.filter((report) => report.level !== 'debug'), [{level: 'warn',
+    message: SPLIT_MERGE_LOG_MSG.OUTSTANDING_SPLIT_REFUSED, workflowId: record.workflowId}],
+  'the record is reported once per workflow over two evaluations');
+  t.equal(listed.length, 2, 'the record is listed in both evaluations');
+  t.ok(listed.every((entry) => entry === record), 'the listed record is unchanged');
 });

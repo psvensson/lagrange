@@ -1,0 +1,57 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "system-partition-split-refused-at-owner",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-split-owner-refuses-system-partition",
+      "passed": true,
+      "detail": "test/partition/managed-split-workflow.test.js 'w-split-owner-refuses-system-partition': green on the candidate after the last source edit (file 136/136, 23:29:14Z, lab/m6-system-split-evidence/ in the acceleration coordination directory final-*). A real ManagedSplitWorkflow built by buildWorkflow with no topology adapter and no rebalance coordinator; execute() of 48 sources (schema_migrations-p1, every value of INITIAL_PARTITION_IDS, nodes-p2) each rejects with QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION; getPartitionInfo was never called, no update (transition registration) or insert was issued, no admission evaluated; users-p1 in the same fixture then succeeds. Red first on cfc0daf6f (scratch git-archive tree with the candidate test files; red2-*: 136/128/8): MEASURED 'not refused typed' for schema_migrations-p1, tables-p1, partitions-p1, ... (refusal null), partition reads and updates happened."
+    },
+    {
+      "id": "w-engine-direct-split-refused",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-DIRECT-SPLIT-REFUSED' (appended; sealed bytes before it unchanged, byte prefix compared): green on the candidate (119/119, 23:29:55Z). SQLQueryEngine.executeManagedSplit('schema_migrations-p1') (production method on a receiver built from SQLQueryEnginePartitionRoutingReadiness.prototype) over the real ManagedSplitWorkflow on the record store, no coordinator: with no lane held and with a users migration holding its lane, the call is refused with TABLE_SPLIT_SYSTEM_PARTITION, the splitter submitted no write, schema_migrations' tables row keeps no transition and one partition row (schema_migrations-p1), migration rows and lanes unchanged; the second users admission is MIGRATION_ACTIVE_CONFLICT. Red first on cfc0daf6f (119/111/8): not refused, writes submitted, split_preparing registered, partitions grew."
+    },
+    {
+      "id": "w-redrive-system-record-custody",
+      "passed": true,
+      "detail": "test/partition/partition-split-merge-manager.test.js 'w-redrive-system-record-custody' (appended): green on the candidate (132/132, 23:29:54Z). Production PartitionSplitMergeManager, an outstanding durable split record of schema_migrations-p1 (localLeader, retry due) and an over-threshold users-p1, two evaluations, default split budget 1: schema_migrations-p1 never executed; users-p1 executed in round 1; no deferred retry scheduled for the record; exactly one warn OUTSTANDING_SPLIT_REFUSED naming the workflow over both rounds; the record listed in both evaluations and unchanged (same frozen object). Red first on cfc0daf6f (132/129/3): MEASURED rounds executed ['schema_migrations-p1'] with users-p1 deferred control_plane_backpressure in both rounds."
+    },
+    {
+      "id": "w-lane-no-split-unchanged",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js 'W-LANE-NO-SPLIT' bytes unchanged (append-only edit; byte prefix of the file identical to cfc0daf6f): ok on the candidate (file 119/119) and on cfc0daf6f (file 105/105 base copy)."
+    },
+    {
+      "id": "user-split-controls-green",
+      "passed": true,
+      "detail": "After the last source edit, on the candidate, with the cfc0daf6f base copy of each file run on a cfc0daf6f scratch tree: managed-split-workflow 136/136 (base 134/134; one superseded test removed, one added), partition-split-merge-manager 132/132 (base 126/126), migration-admission-lane 119/119 (base 105/105), managed-split-workflow-terminal-lifecycle 50/50, managed-split-workflow-transition-persistence 70/70, split-merge-hysteresis 129/129, concurrent-load-split-control-plane-isolation 41/41, sql-query-engine-split-ingress-adapter 41/41, managed-merge-workflow 58/58, and 19 further importers of the changed modules (composite-key-organic-split, group-retirement-provisioning-mark, managed-split-epoch-persistence-effects, managed-split-resume-under-write-load, partition-replication-restart-attempt-handoff, routing-key-comparator, split-abort-fence-parity, split-descriptor-redrive-attempt, split-dissolution-durable-proof, split-merge-overlap-guard, split-sibling-workflow-recovery, workflow-fencing-wiring, workflow-record-* x9, test/scripts/check-partition-class-owner) all green with counts identical to base (lab/m6-system-split-evidence/ in the acceleration coordination directory existing-files-summary.txt)."
+    },
+    {
+      "id": "mutant-refusal-only-in-engine",
+      "passed": true,
+      "detail": "Candidate with the refusal removed from ManagedSplitWorkflow.executeInternal and placed in SQLQueryEngine.executeManagedSplit: test/partition/managed-split-workflow.test.js 136/130/6, red at w-split-owner-refuses-system-partition (48 sources not refused, reads and writes happened). (The engine-level witness W-LANE-DIRECT-SPLIT-REFUSED stays green under this mutant, 119/119: it is receipt 1 that pins the owner.)"
+    },
+    {
+      "id": "mutant-refusal-via-binding",
+      "passed": true,
+      "detail": "Candidate with the refusal through this.isSystemTablePartitionId(partitionId) === true and the split binding and adapter method restored to cfc0daf6f bytes: test/partition/managed-split-workflow.test.js 136/129/7, red at w-split-owner-refuses-system-partition (without a coordinator the binding is inert false: nothing refused) and at the adapter test row 'the split adapter has no system-table binding'."
+    },
+    {
+      "id": "mutant-redrive-unfiltered",
+      "passed": true,
+      "detail": "Candidate with the re-drive refusal check removed: test/partition/partition-split-merge-manager.test.js 132/129/3, red at w-redrive-system-record-custody: MEASURED rounds executed ['schema_migrations-p1'], users-p1 deferred control_plane_backpressure; no refusal report."
+    },
+    {
+      "id": "mutant-redrive-drops-record",
+      "passed": true,
+      "detail": "Candidate whose re-drive check returns null without reporting: test/partition/partition-split-merge-manager.test.js 132/131/1, red at w-redrive-system-record-custody 'the record is reported once per workflow over two evaluations' (reports [])."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification 1 (subagent a98122d65ca8003ec) of the candidate snapshot on cfc0daf6f: APPROVE WITH CONDITIONS, no substantive finding; the one condition K1 is records-only and is met by the move finding in the Quest log (the held-and-reported statement narrowed to records in admission_pending or split_preparing seen by the manager's re-drive). Measured by the verifier: the predicate refuses all 46 system tables in the id forms -p1, -p7 and _p_..._m and no user table id; managed-split-workflow 136/136 (base source 136/128/8), partition-split-merge-manager 132/132 (base 132/129/3), migration-admission-lane 119/119 (base 119/111/8); sealed W-LANE-NO-SPLIT green on both; 15 own mutants, 10 killed, 5 survivors that are witness gaps or equivalent in consequence, product bytes correct in every case. Report reports/m6-system-partition-split-refusal-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}

@@ -6,7 +6,11 @@ import {
   SPLIT_MERGE_LOG_MSG,
 } from '../../src/partition/partition-constants.js';
 import {
+  QUERY_ERROR_MSG,
 } from '../../src/query/query-constants.js';
+import {
+  INITIAL_PARTITION_IDS,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
   CONTROL_PLANE_READINESS_DIMENSION,
 } from '../../src/control-plane/control-plane-readiness-constants.js';
@@ -57,17 +61,17 @@ test('managed topology adapters preserve coordinator-backed system-table truth',
         },
       },
     });
-    const adapters = [
-      new ManagedSplitTopologyAdapter({sqlQueryEngine}),
-      new ManagedMergeTopologyAdapter({sqlQueryEngine}),
-    ];
-    for (const adapter of adapters) {
-      t.equal(adapter.isSystemTablePartitionId('nodes-p1'), true);
-      t.equal(adapter.isSystemTablePartitionId('nodes-p2'), true);
-      t.equal(adapter.isSystemTablePartitionId(' nodes-p1 '), true);
-      t.equal(adapter.isSystemTablePartitionId('users-p1'), false);
-    }
-    const missingCoordinator = new ManagedSplitTopologyAdapter({
+    // The split adapter carries no system-table binding: the split owner
+    // refuses a system-table source itself (see the refusal test below).
+    const adapter = new ManagedMergeTopologyAdapter({sqlQueryEngine});
+    t.equal(adapter.isSystemTablePartitionId('nodes-p1'), true);
+    t.equal(adapter.isSystemTablePartitionId('nodes-p2'), true);
+    t.equal(adapter.isSystemTablePartitionId(' nodes-p1 '), true);
+    t.equal(adapter.isSystemTablePartitionId('users-p1'), false);
+    t.equal('isSystemTablePartitionId' in
+      new ManagedSplitTopologyAdapter({sqlQueryEngine}), false,
+    'the split adapter has no system-table binding');
+    const missingCoordinator = new ManagedMergeTopologyAdapter({
       sqlQueryEngine: createStubTopologySqlQueryEngine(),
     });
     t.equal(missingCoordinator.isSystemTablePartitionId('nodes-p1'), false);
@@ -188,52 +192,75 @@ test('ManagedSplitWorkflow persists admission_pending before planning and ' +
   );
 });
 
-test('ManagedSplitWorkflow lowers source quorum to one for critical system ' +
-  'partition split recovery', async (t) => {
-  const publicationsTableRow = {
-    table_id: 'tbl-control-plane-publications',
-    table_name: 'control_plane_publications',
-    partition_key: 'publication_id',
-    active_partition_version: 1,
-    partition_transition_state: null,
-    partition_transition_metadata: null,
-  };
+// Superseded 2026-12-05 (Quest system-partition-split-refused-at-owner, owner
+// direction 2026-12-05 set 7, item 9: "Enforce the system-partition split
+// restriction at the canonical topology owner"): 'ManagedSplitWorkflow lowers
+// source quorum to one for critical system partition split recovery' asserted
+// the critical-system-partition split arm (source quorum of one), reachable
+// only through a split of a system-table partition. The arm is deleted; its
+// anchor is now 'w-split-owner-refuses-system-partition' below.
+
+// Receipt w-split-owner-refuses-system-partition. The split owner refuses a
+// system-table source with the typed TABLE_SPLIT_SYSTEM_PARTITION before any
+// read or write, through the canonical classification alone: this workflow
+// has no topology adapter and no rebalance coordinator. A user partition in
+// the same fixture proceeds. At cfc0daf6f a system-table source proceeded.
+test('w-split-owner-refuses-system-partition: ManagedSplitWorkflow refuses every ' +
+  'system-table source before any read or write', async (t) => {
+  const reads = [];
   const {
     workflow,
+    updateCalls,
+    insertCalls,
     admissionCalls,
   } = buildWorkflow({
-    durableTableRows: [publicationsTableRow],
-    getPartitionInfo: () => ({
-      partition_id: 'control_plane_publications-p1',
-      table_id: 'tbl-control-plane-publications',
-      table_name: 'control_plane_publications',
-      partition_key_start: null,
-      partition_key_end: null,
-      replica_count: 5,
-      leader_node_id: 'node-a',
-      size_bytes: 128,
-    }),
-    calculateQuorumReplicaCount: () => 3,
-    getRoutablePartitionServiceNodeIds: () => ['node-a'],
-    isSystemTablePartitionId: (partitionId) =>
-      partitionId === 'control_plane_publications-p1',
+    // The helper's default source row, with every read recorded.
+    getPartitionInfo: (partitionId) => {
+      reads.push(partitionId);
+      return {
+        partition_id: 'users-p1',
+        table_id: 'tbl-users',
+        table_name: 'users',
+        partition_key_start: null,
+        partition_key_end: null,
+        partition_key_type: 'TEXT',
+        replica_count: 3,
+        leader_node_id: 'node-a',
+        size_bytes: 128,
+      };
+    },
   });
+  t.equal(workflow.topologyAdapter ?? null, null, 'no topology adapter is wired');
+  const systemSources = [
+    INITIAL_PARTITION_IDS.schema_migrations,
+    ...Object.values(INITIAL_PARTITION_IDS),
+    'nodes-p2',
+  ];
+  const outcomes = [];
+  for (const partitionId of systemSources) {
+    let thrown = null;
+    try {
+      await workflow.execute(partitionId);
+    } catch (error) {
+      thrown = error;
+    }
+    outcomes.push({partitionId, refusal: thrown?.message ?? null});
+  }
+  t.equal(typeof QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION, 'string',
+    'the typed split refusal is declared');
+  const notRefused = outcomes.filter((outcome) => outcome.refusal === null ||
+    outcome.refusal !== QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION);
+  t.comment(`MEASURED ${systemSources.length} system sources; not refused typed: ` +
+    `${JSON.stringify(notRefused.slice(0, 5))}`);
+  t.same(notRefused, [], 'every system-table source is refused typed');
+  t.same(reads, [], 'no partition read happened');
+  t.equal(updateCalls.length, 0, 'no transition registration or update happened');
+  t.equal(insertCalls.length, 0, 'no row was inserted');
+  t.equal(admissionCalls.length, 0, 'no admission was evaluated');
 
-  await workflow.execute('control_plane_publications-p1');
-
-  t.equal(admissionCalls.length, 1);
-  t.equal(
-    admissionCalls[0].requiredReplicaCount,
-    3,
-    'target quorum stays unchanged for critical split planning',
-  );
-  t.equal(
-    admissionCalls[0].minimumRoutableSourceCount,
-    1,
-    'critical split admission must require one routable source to avoid ' +
-    'priority-recovery deadlock',
-  );
-  t.same(admissionCalls[0].sourceRoutableNodeIds, ['node-a']);
+  const result = await workflow.execute('users-p1');
+  t.equal(result.success, true, 'a user partition in the same fixture proceeds');
+  t.same(reads[0], 'users-p1', 'the user source is read');
 });
 
 test('ManagedSplitWorkflow accepts and persists async source ' +

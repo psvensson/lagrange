@@ -32,9 +32,6 @@ const NO_PARTITIONS_POSITION = Object.freeze({
 import {readCommittedGroupMemberIds} from './group-retirement-members.js';
 import {observeSystemRows} from './group-retirement-redrive.js';
 import {
-  classifySystemPartition,
-} from '../bootstrap/system-partition-classification.js';
-import {
   CONTROL_PLANE_READINESS_DIMENSION,
 } from '../control-plane/control-plane-readiness-constants.js';
 import {
@@ -166,11 +163,6 @@ class ManagedSplitTopologyAdapter {
 
   repairPartitionRouting(partitionId, options = {}) {
     return repairWorkflowPartitionRouting(this.sqlQueryEngine, partitionId, options);
-  }
-
-  isSystemTablePartitionId(partitionId) {
-    return Boolean(this.sqlQueryEngine.rebalanceCoordinator) &&
-      classifySystemPartition({partitionId}).systemTable;
   }
 
   captureTopologySnapshot(context) {

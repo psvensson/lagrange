@@ -35,7 +35,6 @@ const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_DESCRIPTOR_EPOCH_REJECTED =
   'Managed split partition descriptor epoch rejected stale evidence';
 
-const CRITICAL_SPLIT_MINIMUM_ROUTABLE_SOURCE_COUNT = 1;
 const PARTITION_RANGE_FIELD = Object.freeze({
   START_SNAKE: 'partition_key_start', START_CAMEL: 'partitionKeyStart',
   END_SNAKE: 'partition_key_end', END_CAMEL: 'partitionKeyEnd',
@@ -717,19 +716,6 @@ class ManagedSplitWorkflowProvisioningMethods {
     );
     return persistedWorkflowId ||
       this.createWorkflowId(tableId, partitionId, targetVersion);
-  }
-
-  /**
-   * Obtain a canonical split admission result.
-   * @param {Object} options
-   * @return {Promise<Object>}
-   * @private
-   */
-  resolveSplitMinimumRoutableSourceCount(options = {}) {
-    if (options.isCriticalSystemPartition === true) {
-      return CRITICAL_SPLIT_MINIMUM_ROUTABLE_SOURCE_COUNT;
-    }
-    return options.requiredReplicaCount;
   }
 
   /**

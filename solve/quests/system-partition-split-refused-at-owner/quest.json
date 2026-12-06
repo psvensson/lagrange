@@ -1,0 +1,56 @@
+{
+  "schema": "solve-quest/2",
+  "id": "system-partition-split-refused-at-owner",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A split of a system-table partition is refused at the split owner. ManagedSplitWorkflow.executeInternal, the one function every split admission passes (the direct engine call, policy candidates and re-drives), rejects any source that classifySystemPartition classifies as a system table with the typed TABLE_SPLIT_SYSTEM_PARTITION before any read or write, with or without a rebalance coordinator. Measured at cfc0daf6f: a direct SQLQueryEngine.executeManagedSplit('schema_migrations-p1') over the real workflow registers split_preparing and adds two child partition rows; and the production split manager re-drives an outstanding durable split record of schema_migrations-p1 in every evaluation, taking the one-split budget so that an over-threshold user partition is deferred. The unique migration lane relies on schema_migrations keeping one authoritative partition. After the change the split manager's two selection sites consult the same one predicate: policy evaluation never proposes a system partition (unchanged), and the outstanding-proposal re-drive never selects a durable split record whose source is a system partition: it reports the record once per workflow and leaves it in place as visible custody, without writing, clearing or counting it. The critical-system-partition split arm (source quorum of one), reachable only through such a split, is deleted.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/system-partition-split-refused-at-owner/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-split-owner-refuses-system-partition",
+        "w-engine-direct-split-refused",
+        "w-redrive-system-record-custody",
+        "w-lane-no-split-unchanged",
+        "user-split-controls-green",
+        "mutant-refusal-only-in-engine",
+        "mutant-refusal-via-binding",
+        "mutant-redrive-unfiltered",
+        "mutant-redrive-drops-record",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction of 2026-12-05, set 7, section 5 and item 9: 'The system-partition split restriction is also relevant to correctness: the unique migration lane relies on schema_migrations retaining a single authoritative partition. That assumption deserves enforcement at the actual topology-changing boundary, not just at its normal callers.' 'Enforce the system-partition split restriction at the canonical topology owner.'"
+    },
+    {
+      "id": "one-predicate",
+      "statement": "One exported predicate over the canonical classifySystemPartition decides; the split owner, policy evaluation and the re-drive all use it; no caller-level copy of the classification; the engine keeps no check of its own. The predicate does not depend on a rebalance coordinator being wired."
+    },
+    {
+      "id": "red-first",
+      "statement": "w-split-owner-refuses-system-partition, w-engine-direct-split-refused and w-redrive-system-record-custody are red on cfc0daf6f and green on the candidate; the refusal witness asserts that no partition read, no transition registration and no update happened, for schema_migrations-p1, for every initial system partition id and for one non-first system partition, and that a user partition in the same fixture proceeds."
+    },
+    {
+      "id": "custody",
+      "statement": "The re-drive never writes, clears or counts a refused durable record; the record stays listed; the report is made once per workflow. Cleaning up such a record is out of scope (only a direct in-process call before this change can have created one)."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "The critical split arm and the split-side isSystemTablePartitionId binding are deleted, not left unreachable. Before deleting, every sealed Quest and invariant that names them is checked and the result is recorded; a sealed property is superseded only by name in this record."
+    },
+    {
+      "id": "supersedes-sealed-properties",
+      "statement": "Superseded with a header naming the new anchor and the owner item: test/partition/managed-split-workflow.test.js 'lowers source quorum to one for critical system partition split recovery' (asserts the behaviour this Quest removes; the implementer measured that no Quest seals it; the verifier re-checks). Sealed W-LANE-NO-SPLIT stays byte-identical and green."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: src/partition/managed-split-workflow.js, managed-split-workflow-provisioning-methods.js, managed-split-workflow-topology-bindings.js, managed-split-topology-adapter.js, partition-split-merge-manager-core-methods.js, partition-split-merge-manager-proposal-methods.js, partition-constants.js (the report message), one module for the predicate, src/query/query-constants.js; tests: test/partition/managed-split-workflow.test.js and its helpers, the split manager test file, test/migration/migration-admission-lane.test.js (append only); architecture/process-partitioning.md (the sentence about excluded partitions); baselines only tightened; this Quest directory and the epic line. Claims: no split of a system partition can be admitted after this change; an existing durable split record of a system partition is held and reported. Not claimed: a system-partition split that passed cutover before the change; the merge-side refusal, which still depends on a wired coordinator (reported to the owner, unchanged here); lane uniqueness under a completed split."
+    }
+  ],
+  "sealedAt": "cfc0daf6f4a8e8570cbd9c6e53a28b964b4fce79"
+}

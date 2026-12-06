@@ -19,6 +19,7 @@ quests:
   - migration-refused-step-settlement
   - migration-table-generation-isolation
   - exact-shape-check-on-replica-replacement
+  - system-partition-split-refused-at-owner
 authorizes:
   - architecture
   - docs

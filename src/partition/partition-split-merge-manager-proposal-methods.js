@@ -27,9 +27,14 @@
  *  - at most OUTSTANDING_SPLIT_MAX_ATTEMPTS attempts; then the spent bound
  *    is reported once per workflow and the record stays as the visible
  *    durable state (no silent drop, no endless retry).
+ * A record whose source the split owner refuses (a system-table partition;
+ * only a direct call before that refusal can have written one) is never
+ * selected: it is reported once per workflow and stays as the visible
+ * durable custody, unwritten, uncleared and outside the split budget.
  */
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {QUERY_ERROR_MSG} from '../query/query-constants.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   SPLIT_MERGE_DEFAULT,
@@ -37,6 +42,7 @@ import {
   SPLIT_MERGE_REASON,
 } from './partition-constants.js';
 import {isRetryableManagedSplitTransition} from './managed-split-retry-policy.js';
+import {refusesSplitSource} from './system-partition-split-refusal.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
@@ -78,6 +84,10 @@ function resolveOneOutstandingSplitRedrive(
 ) {
   const partitionId = proposal?.partitionId;
   if (!partitionId || proposal.localLeader !== true) {
+    return null;
+  }
+  if (refusesSplitSource(partitionId)) {
+    manager.reportRefusedOutstandingSplitProposal(proposal);
     return null;
   }
   if (manager.isOutstandingSplitProposalSpent(proposal)) {
@@ -231,6 +241,28 @@ class PartitionSplitMergeManagerProposalMethods {
         tableId: proposal.tableId || null,
         workflowId: proposal.workflowId || null,
       },
+    });
+  }
+
+  /**
+   * Report one outstanding split record whose source the split owner
+   * refuses, once per workflow: the record is held as visible custody.
+   * @param {Object} proposal - Proposal descriptor.
+   * @return {void}
+   * @private
+   */
+  reportRefusedOutstandingSplitProposal(proposal) {
+    const subject = proposal.workflowId || proposal.partitionId;
+    if (this.reportedRefusedSplitSubjects.has(subject)) {
+      return;
+    }
+    this.reportedRefusedSplitSubjects.add(subject);
+    this.logger.warn(SPLIT_MERGE_LOG_MSG.OUTSTANDING_SPLIT_REFUSED, {
+      partitionId: proposal.partitionId,
+      tableId: proposal.tableId || null,
+      workflowId: proposal.workflowId || null,
+      state: proposal.state || null,
+      reason: QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION,
     });
   }
 

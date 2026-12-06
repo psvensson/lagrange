@@ -456,6 +456,8 @@ const SPLIT_MERGE_LOG_MSG = Object.freeze({
   EVALUATED_MERGE_CRITERIA: 'Evaluated merge criteria',
   MERGE_ELIGIBILITY_DECIDED: 'Evaluated adjacent-pair merge eligibility',
   OUTSTANDING_SPLIT_REDRIVEN: 'Re-driving outstanding durable split proposal',
+  OUTSTANDING_SPLIT_REFUSED:
+    'Outstanding durable split proposal of a system-table partition is refused',
   STARTING_SPLIT: 'Starting partition split',
   SPLIT_PLAN_COMPLETED: 'Partition split plan completed',
   SPLIT_PLAN_FAILED: 'Partition split plan failed',

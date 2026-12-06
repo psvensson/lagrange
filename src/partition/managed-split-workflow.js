@@ -60,6 +60,7 @@ import {
   ManagedSplitWorkflowOwnershipMethods,
 } from './managed-split-workflow-ownership-methods.js';
 import {markTargetProvisioningDispatched} from './target-provisioning-mark.js';
+import {refusesSplitSource} from './system-partition-split-refusal.js';
 import {
   registerWorkflowWithClaim,
   resolvePartitionWorkflowRoutingReadinessDimension,
@@ -73,6 +74,18 @@ const LOCAL_STR_COMMA = ',';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 
 const ACTIVE_PARTITION_STATE = 'NORMAL';
+
+/**
+ * The split owner refuses a system-table source before any read or write,
+ * whoever asked (engine call, policy candidate or re-drive).
+ * @param {string} partitionId - Source partition id.
+ * @return {void}
+ */
+function assertSplitSourceAdmissible(partitionId) {
+  if (refusesSplitSource(partitionId)) {
+    throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION);
+  }
+}
 const DEFAULT_RETRY_BASE_DELAY_MS = 5000;
 const DEFAULT_RETRY_MAX_DELAY_MS = 60000;
 // Durable ownership lease for split workflow claims: long enough to
@@ -196,6 +209,7 @@ class ManagedSplitWorkflow {
    * @private
    */
   async executeInternal(partitionId, executionContext = {}) {
+    assertSplitSourceAdmissible(partitionId);
     const partitionInfo = this.getPartitionInfo(partitionId);
     if (!partitionInfo) {
       throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_PARTITION_NOT_FOUND);
@@ -226,8 +240,6 @@ class ManagedSplitWorkflow {
     const replicaCount = desiredTarget.replicationFactor;
     const splitBootstrapReplicaCount =
       this.calculateQuorumReplicaCount(replicaCount);
-    const criticalSystemPartition =
-      this.isSystemTablePartitionId(partitionId) === true;
     const sourceRoutableNodeIds = this.getRoutablePartitionServiceNodeIds(
       partitionId,
     );
@@ -301,10 +313,7 @@ class ManagedSplitWorkflow {
     );
     const executionTimeoutBudget = executionContext.timeoutBudget ||
       createDefaultExecutionTimeoutBudget();
-    const minimumRoutableSourceCount = this.resolveSplitMinimumRoutableSourceCount({
-      requiredReplicaCount: splitBootstrapReplicaCount,
-      isCriticalSystemPartition: criticalSystemPartition,
-    });
+    const minimumRoutableSourceCount = splitBootstrapReplicaCount;
     const repairedSourceRoutableNodeIds =
       await resolveRepairedSourceRoutableNodeIds(
         this,
@@ -393,7 +402,7 @@ class ManagedSplitWorkflow {
         targetVersion,
         requiredReplicaCount: splitBootstrapReplicaCount,
         minimumRoutableSourceCount,
-        isCriticalSystemPartition: criticalSystemPartition,
+        isCriticalSystemPartition: false,
         candidateTargetNodeIds: snapshotCandidateTargetNodeIds,
         sourceRoutableNodeIds: snapshotSourceRoutableNodeIds,
         topologySnapshot: persistedTopologySnapshot,
@@ -421,7 +430,6 @@ class ManagedSplitWorkflow {
         requiredReplicaCount: splitBootstrapReplicaCount,
         minimumRoutableSourceCount,
         sourceRoutableNodeIds: snapshotSourceRoutableNodeIds,
-        isCriticalSystemPartition: criticalSystemPartition,
       });
       const compactAdmission = this.compactAdmissionResult(
         admissionResult,
@@ -431,7 +439,7 @@ class ManagedSplitWorkflow {
           minimumRoutableSourceCount,
           estimatedBytes,
           sourceRoutableNodeIds: snapshotSourceRoutableNodeIds,
-          isCriticalSystemPartition: criticalSystemPartition,
+          isCriticalSystemPartition: false,
         },
       );
       const admissionGateOutcome = await this.resolveExecutionGateOutcome({

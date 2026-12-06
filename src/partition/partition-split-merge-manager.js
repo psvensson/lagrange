@@ -114,6 +114,8 @@ class PartitionSplitMergeManager extends EventEmitter {
     // Split sources this manager proposed on the policy (this process
     // lifetime): their outstanding proposals are re-checked, not re-driven.
     this.policySplitSources = new Set();
+    // Workflows whose refused outstanding split record was reported (once each).
+    this.reportedRefusedSplitSubjects = new Set();
     // Policy clock (merge minimum age against partitions.created_at).
     this.now = typeof options.now === 'function' ?
       options.now :

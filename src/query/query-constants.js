@@ -259,6 +259,8 @@ const QUERY_ERROR_MSG = Object.freeze({
     'source partition row',
   TABLE_SPLIT_PARTITION_NOT_FOUND:
     'Partition split source partition metadata not found',
+  TABLE_SPLIT_SYSTEM_PARTITION:
+    'Managed partition split refused for system-table partition',
   TABLE_SPLIT_TABLE_NOT_FOUND:
     'Partition split table metadata not found',
   TABLE_SPLIT_LEADER_REQUIRED:

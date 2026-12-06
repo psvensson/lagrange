@@ -1209,3 +1209,114 @@ test('W-SETTLE-TOPOLOGY-UNBLOCKED: after a refused migration settles FAILED a ' 
   t.ok(splitHolds(store), 'a split then registers');
   t.end();
 });
+
+// ---------------------------------------------------------------------------
+// Receipt w-engine-direct-split-refused (Quest system-partition-split-refused-
+// at-owner; owner direction 2026-12-05 set 7, item 9). The unique lane is
+// global only while schema_migrations is one partition, and the split owner
+// itself refuses a system-table source: a direct call of the production
+// engine method SQLQueryEngine.executeManagedSplit('schema_migrations-p1')
+// over the real ManagedSplitWorkflow on the record store (no rebalance
+// coordinator) is refused typed and writes nothing, with no lane held and
+// while a migration of users holds its lane. At cfc0daf6f the call
+// registered split_preparing and added two child partitions (measured).
+// ---------------------------------------------------------------------------
+import {SQLQueryEnginePartitionRoutingReadiness} from
+  '../../src/query/sql-query-engine-partition-routing-readiness.js';
+import {QUERY_ERROR_MSG} from '../../src/query/query-constants.js';
+
+const DIRECT_SPLIT_SOURCE = MIGRATIONS_PARTITION;
+
+// The catalog also lists schema_migrations and its one partition.
+function addSchemaMigrationsCatalog(store) {
+  store.db.prepare('INSERT INTO tables (table_id, table_name, schema_definition, ' +
+    'partition_key, partition_count, active_partition_version, created_at, updated_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run('schema_migrations', 'schema_migrations',
+    JSON.stringify(SCHEMA_MIGRATIONS_SCHEMA), 'migration_id', 1, 1, 1, 1);
+  const users = store.partitionRow(SPLIT_SOURCE);
+  const columns = Object.keys(users);
+  const row = {...users, partition_id: DIRECT_SPLIT_SOURCE, table_id: 'schema_migrations',
+    table_name: 'schema_migrations'};
+  store.db.prepare(`INSERT INTO partitions (${columns.join(', ')}) VALUES ` +
+    `(${columns.map(() => '?').join(', ')})`).run(...columns.map((name) => row[name]));
+}
+
+const catalogRow = (store, key) => store.db.prepare(
+  'SELECT * FROM tables WHERE table_id = ? OR table_name = ?').get(key, key) ?? null;
+
+const schemaMigrationsTopology = (store) => ({
+  state: catalogRow(store, 'schema_migrations').partition_transition_state,
+  metadata: catalogRow(store, 'schema_migrations').partition_transition_metadata,
+  partitions: store.db.prepare('SELECT partition_id FROM partitions WHERE table_id = ? ' +
+    'ORDER BY partition_id').all('schema_migrations').map((row) => row.partition_id),
+});
+
+// The production engine method holding the real split owner.
+async function directSplit(store) {
+  const built = buildWorkflow({
+    cdcIntegrationService: store.cdcFor('direct'),
+    getPartitionInfo: (partitionId) => store.partitionRow(partitionId),
+    getTableInfo: (key) => {
+      const row = catalogRow(store, key);
+      return row ? {partition_key_type: 'TEXT', ...row} : null;
+    },
+    groupRetirementScheduler: {clearTimeout() {}, setTimeout: () => null},
+    listTableInfos: () => store.db.prepare('SELECT * FROM tables').all()
+      .map((row) => ({partition_key_type: 'TEXT', ...row})),
+    logger: recordingLogger().logger,
+    now: () => 1000,
+    parsePartitionTransition,
+    waitForTablePartitionMetadata: () => NEVER,
+  });
+  built.workflow.workflowOwnerId = 'owner-direct';
+  built.workflow.readAuthoritativeWorkflowRecord = async () =>
+    catalogRow(store, 'schema_migrations');
+  const engine = Object.create(SQLQueryEnginePartitionRoutingReadiness.prototype);
+  engine.managedSplitWorkflow = built.workflow;
+  const outcome = {settled: false, thrown: null};
+  engine.executeManagedSplit(DIRECT_SPLIT_SOURCE).then(() => {
+    outcome.settled = true;
+  }, (error) => {
+    outcome.settled = true;
+    outcome.thrown = error;
+  });
+  await turns(300);
+  return {outcome, writes: store.writes.filter((write) => write.writer === 'direct').length};
+}
+
+function assertRefusedUnchanged(t, store, node, split, before, label) {
+  t.comment(`MEASURED ${label}: ${JSON.stringify({settled: split.outcome.settled,
+    thrown: split.outcome.thrown?.message ?? null, writes: split.writes,
+    topology: schemaMigrationsTopology(store), rows: node.rows()})}`);
+  t.ok(split.outcome.thrown instanceof Error, `${label}: the direct split is refused`);
+  t.equal(split.outcome.thrown?.message, QUERY_ERROR_MSG.TABLE_SPLIT_SYSTEM_PARTITION,
+    `${label}: with the typed split refusal`);
+  t.equal(split.writes, 0, `${label}: the split owner submitted no write`);
+  t.same(schemaMigrationsTopology(store), before.topology,
+    `${label}: no transition registered and schema_migrations keeps one partition`);
+  t.same(schemaMigrationsTopology(store).partitions, [DIRECT_SPLIT_SOURCE],
+    `${label}: the one partition is schema_migrations-p1`);
+  t.same(node.rows(), before.rows, `${label}: the migration rows and lanes are unchanged`);
+}
+
+test('W-LANE-DIRECT-SPLIT-REFUSED: a direct engine split of schema_migrations-p1 is ' +
+  'refused typed at the split owner, with and without a held lane', async (t) => {
+  const free = openRecordStore({partitions: [{partition_id: SPLIT_SOURCE}]});
+  addSchemaMigrationsCatalog(free);
+  const freeNode = migrationOnRecordStore(free);
+  const freeBefore = {topology: schemaMigrationsTopology(free), rows: freeNode.rows()};
+  assertRefusedUnchanged(t, free, freeNode, await directSplit(free), freeBefore, 'no lane held');
+
+  const held = openRecordStore({partitions: [{partition_id: SPLIT_SOURCE}]});
+  addSchemaMigrationsCatalog(held);
+  const heldNode = migrationOnRecordStore(held);
+  const holder = await outcomeOf(admit(heldNode, 'ALTER TABLE users ADD COLUMN x TEXT'));
+  t.ok(admitted(holder), 'schedule: users migration holds its lane: ' +
+    `${JSON.stringify(describe(holder))}`);
+  const heldBefore = {topology: schemaMigrationsTopology(held), rows: heldNode.rows()};
+  assertRefusedUnchanged(t, held, heldNode, await directSplit(held), heldBefore, 'lane held');
+  const second = await outcomeOf(admit(heldNode, 'ALTER TABLE users ADD COLUMN y TEXT'));
+  t.equal(second.thrown?.code, MIGRATION_ERROR_CODE.ACTIVE_CONFLICT,
+    `the second admission of users is still refused: ${JSON.stringify(describe(second))}`);
+  t.end();
+});

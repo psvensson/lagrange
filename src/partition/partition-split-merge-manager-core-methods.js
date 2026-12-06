@@ -7,6 +7,7 @@ import {
   PressureGovernor,
 } from '../control-plane/pressure-governor.js';
 import {KeyRange} from './key-range-manager.js';
+import {refusesSplitSource} from './system-partition-split-refusal.js';
 import {compareRoutingKeys} from './split-key-comparator.js';
 import {
   PARTITION_BOUNDARY_KEY_TYPE,
@@ -545,8 +546,8 @@ class PartitionSplitMergeManagerCoreMethods {
     // logs-p1) must remain single canonical -p1 partitions on automatic
     // evaluation so single-partition local authoritative observation and
     // unrouted local system-table leader writes preserve their single-partition
-    // invariant.
-    if (classifySystemPartition({partitionId}).systemTable) {
+    // invariant. The split owner refuses the same sources (one predicate).
+    if (refusesSplitSource(partitionId)) {
       return false;
     }
     const storageThreshold =
