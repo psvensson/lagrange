@@ -132,6 +132,11 @@ import {
   validateSubstrateOptions,
 } from '../../../test/distributed/harness/comparative-benchmark-revision-source.js';
 import {GIT_OUTPUT_BOUND, execGit} from '../../../scripts/checks/git-invocation.js';
+import {
+  CONTROLLER_RESERVATION_KIND,
+  CONTROLLER_WINDOW_TOKEN_ENV,
+  acquireControllerReservation,
+} from '../../../scripts/lab/controller-reservation.js';
 import {discoverFleet, fleetRequirement} from '../../../scripts/lab/probe.js';
 import {loadState, selectNodesByRole} from '../../../scripts/lab/state.js';
 
@@ -149,6 +154,7 @@ const SSH_MAX_BUFFER = 64 * 1024 * 1024;
 const MS_PER_MINUTE = 60000;
 const DEFAULT_LOCK_WAIT_MINUTES = 30;
 const HARNESS_ROLE = 'harness';
+const BENCHMARK_RESERVATION_PREFIX = 'benchmark ';
 
 const USAGE = `Usage: node docs/benchmarks/cloud/run-comparative-benchmarks.mjs [options]
 
@@ -619,6 +625,11 @@ function distinctHosts(hosts) {
   return hosts.filter((host, index) => hosts.findIndex((one) => one.name === host.name) === index);
 }
 
+function restoreControllerWindowToken(previousToken) {
+  if (previousToken === undefined) delete process.env[CONTROLLER_WINDOW_TOKEN_ENV];
+  else process.env[CONTROLLER_WINDOW_TOKEN_ENV] = previousToken;
+}
+
 async function runLabCampaign({opts, manifest, dataHostCount}) {
   const state = await loadState({allowMissing: false});
   const {requirement, fleet} = await discoverLabFleet(state);
@@ -628,10 +639,18 @@ async function runLabCampaign({opts, manifest, dataHostCount}) {
   const hosts = selectCampaignLabHosts({opts, state, fleet, dataHostCount, requirement,
     loadGeneratorRequirement});
   const budgetMs = manifest.campaignBudgetMinutes * MS_PER_MINUTE;
-  const sessions = await holdLabBenchmarkHosts({hosts: distinctHosts(hosts),
-    campaignId: manifest.campaignId,
-    waitMs: Number(opts.lockWaitMinutes) * MS_PER_MINUTE, expectedMs: budgetMs});
+  const reservation = acquireControllerReservation({
+    kind: CONTROLLER_RESERVATION_KIND.BENCHMARK,
+    purpose: `${BENCHMARK_RESERVATION_PREFIX}${manifest.campaignId}`,
+    expectedMinutes: manifest.campaignBudgetMinutes,
+  });
+  const previousToken = process.env[CONTROLLER_WINDOW_TOKEN_ENV];
+  process.env[CONTROLLER_WINDOW_TOKEN_ENV] = reservation.token;
+  let sessions = [];
   try {
+    sessions = await holdLabBenchmarkHosts({hosts: distinctHosts(hosts),
+      campaignId: manifest.campaignId,
+      waitMs: Number(opts.lockWaitMinutes) * MS_PER_MINUTE, expectedMs: budgetMs});
     const sshRun = createSshRun(hosts, opts);
     const held = distinctHosts(hosts);
     const thermal = await checkLabThermalHeadroom({hosts: held, sshRun, opts});
@@ -642,7 +661,12 @@ async function runLabCampaign({opts, manifest, dataHostCount}) {
           {})}}]));
     return await runCampaign({opts, manifest, hosts, physicalExtras: extras});
   } finally {
-    await releaseLabBenchmarkHosts(sessions);
+    restoreControllerWindowToken(previousToken);
+    try {
+      await releaseLabBenchmarkHosts(sessions);
+    } finally {
+      reservation.release();
+    }
   }
 }
 

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2620,
+    "unit": 2621,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3004,
-  "digest": "fnv1a32-d88f0e28",
+  "censusSize": 3005,
+  "digest": "fnv1a32-028ff226",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2597,6 +2597,7 @@
     "test/scripts/code-navigability-detectors.test.js": "unit",
     "test/scripts/complexity-ratchet-closure.test.js": "unit",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "unit",
+    "test/scripts/controller-reservation.test.js": "unit",
     "test/scripts/daily-change-selection.test.js": "unit",
     "test/scripts/delta-continuation-acceptance.test.js": "unit",
     "test/scripts/dependency-policy-authority.test.js": "unit",

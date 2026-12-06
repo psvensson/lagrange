@@ -36,8 +36,11 @@ function sensorsJson(cpuCelsius, nvmeCelsius) {
     'nvme-pci-0200': {'Composite': {temp1_input: 20}, 'Sensor 2': {temp3_input: nvmeCelsius}},
   };
 }
+const EMPTY_RESERVATION_DIR = path.join(os.tmpdir(),
+  `lagrange-classified-no-res-${process.pid}`);
 const COOL = Object.freeze({
   thermalSources: Object.freeze({sensors: () => sensorsJson(40, 50)}),
+  reservationOptions: Object.freeze({dir: EMPTY_RESERVATION_DIR}),
 });
 
 test('one classified plan owns concurrency for every test source', () => {
@@ -294,6 +297,7 @@ test('post-import collection replacement cannot erase executable delivery', () =
         const status = runClassifiedTestFiles([input], {
           thermalSources: {sensors: () => ({'coretemp-isa-0000':
             {'Package id 0': {temp1_input: 40}}})},
+          reservationOptions: {dir: ${JSON.stringify(EMPTY_RESERVATION_DIR)}},
           root: process.cwd(),
           spawn(command, args) {
             calls[calls.length] = {command, args};
@@ -535,6 +539,7 @@ function thermalRun(files, {readings, env = {}, sysRoot, sleep} = {}) {
   const status = runClassifiedTestFiles(files, {
     root,
     env,
+    reservationOptions: {dir: EMPTY_RESERVATION_DIR},
     write: (text) => {
       lines.push(text);
       events.push(`line ${text.trimEnd()}`);

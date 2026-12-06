@@ -438,6 +438,7 @@ function labRunnerLog(files, cpuCelsius) {
   const spawned = [];
   const status = runClassifiedTestFiles(files, {
     root: process.cwd(), env: {},
+    reservationOptions: {dir: path.join(os.tmpdir(), `lagrange-place-no-res-${process.pid}`)},
     write: (text) => lines.push(text),
     thermalSources: {sensors: () => thermalJson(cpuCelsius)},
     thermalSleep: () => {},

@@ -3,9 +3,15 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {spawnGit} from './git-invocation.js';
 import {THERMAL_REFUSAL_EXIT} from './wait-for-thermal-headroom.js';
+import {
+  CONTROLLER_RESERVATION_REFUSAL_EXIT,
+  CONTROLLER_RESERVATION_REFUSAL_LINE,
+} from '../lab/controller-reservation.js';
 import {TAP_ASSERTIONS_FAILED, buildExecutionReport, readExecutionReport,
   writeExecutionReport} from '../test-execution-report.js';
 import {continuedReportInput} from '../test-execution-retention.js';
+
+const regExpTest = Function.call.bind(RegExp.prototype.test);
 
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringSplit = Function.call.bind(String.prototype.split);
@@ -53,6 +59,7 @@ const INVALID_CORPUS_DIRECTORY = 'invalid local corpus state directory';
 const FAILURE = Object.freeze({
   INTERRUPTED: 'execution-interrupted', UNAVAILABLE: 'execution-unavailable',
   HOT: 'the machine stayed too hot to run it (thermal-headroom-exhausted)',
+  RESERVED: 'the controller was reserved by a higher-priority job (controller-reservation-active)',
   FILE: 'test-file-failed', NO_VERDICT: 'execution-failed-without-test-verdict'});
 
 /**
@@ -257,12 +264,30 @@ function readLocalCorpusRecord(directory, entry) {
   return record;
 }
 
-function failedExecutionState(gate, failedFile) {
+function readOptionalLog(logPath) {
+  if (typeof logPath !== 'string' || logPath.length === 0) return '';
+  try {
+    return fs.readFileSync(logPath, UTF8);
+  } catch (_error) {
+    return '';
+  }
+}
+
+function hasControllerReservationRefusal(gate, logPath) {
+  const output = `${String(gate?.stdout || '')}${NEWLINE}${String(gate?.stderr || '')}` +
+    `${NEWLINE}${readOptionalLog(logPath)}`;
+  return regExpTest(CONTROLLER_RESERVATION_REFUSAL_LINE, output);
+}
+
+function failedExecutionState(gate, failedFile, logPath = null) {
   let outcome = {state: LOCAL_CORPUS_STATE.LOST, reason: FAILURE.NO_VERDICT};
   if (gate.signal || gate.error) {
     outcome.reason = gate.signal ? FAILURE.INTERRUPTED : FAILURE.UNAVAILABLE;
     outcome.signal = gate.signal ?? null;
     outcome.errorCode = gate.error?.code ?? null;
+  } else if (gate.status === CONTROLLER_RESERVATION_REFUSAL_EXIT &&
+      hasControllerReservationRefusal(gate, logPath)) {
+    outcome.reason = FAILURE.RESERVED;
   } else if (gate.status === THERMAL_REFUSAL_EXIT) {
     outcome.reason = FAILURE.HOT;
   } else if (failedFile) {

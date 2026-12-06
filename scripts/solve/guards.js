@@ -22,6 +22,7 @@ import {
   importGraphResolverStateDigest, javascriptSourceDigest,
   listImportGraphInputFiles, listJavaScriptFiles,
 } from '../global-owner-debt-inventory/helpers.js';
+import {gitWorktreeDir} from './landing-lock.js';
 import {ENTRY_TYPE, EPICS_DIR, QUESTS_DIR, assignmentProblems, validAssignmentPath} from './schema.js';
 
 const TEXT_ENCODING = 'utf8';
@@ -59,13 +60,11 @@ const LIST_SEPARATOR = ', ';
 const ARGUMENT_SEPARATOR = ' ';
 const GIT_ARGUMENTS = Object.freeze({
   HEAD: Object.freeze(['rev-parse', '--verify', 'HEAD^{commit}']),
-  WORKTREE_DIR: Object.freeze(['rev-parse', '--git-dir']),
   DIFF_NAMES: Object.freeze(['diff', '--no-renames', '--name-only', '-z', 'HEAD']),
   STAGED_NAMES: Object.freeze(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']),
   UNTRACKED: Object.freeze(['ls-files', '--others', '--exclude-standard', '-z']),
   INDEXED: Object.freeze(['--literal-pathspecs', 'ls-files', '-z', '--']),
 });
-const GIT_FALLBACK_DIR = '.git';
 const REGISTRY_UNAVAILABLE = 'coupled-pair registry could not be loaded';
 const OUTSIDE_SCOPE_PREFIX = 'paths outside epic ';
 const OUTSIDE_SCOPE_INFIX = ' authorizes: ';
@@ -100,18 +99,6 @@ function git(root, args, options = {}) {
 
 function headSha(root) {
   return git(root, [...GIT_ARGUMENTS.HEAD]).trim();
-}
-
-// The git directory of THIS worktree (`.git`, or `.git/worktrees/<name>` in a
-// linked one): the landing lock is per worktree, never shared across them.
-function gitWorktreeDir(root) {
-  try {
-    const worktree = git(root, [...GIT_ARGUMENTS.WORKTREE_DIR], {allowFailure: true}).trim();
-    if (worktree) return path.resolve(root, worktree);
-  } catch (_error) {
-    return path.join(root, GIT_FALLBACK_DIR);
-  }
-  return path.join(root, GIT_FALLBACK_DIR);
 }
 
 function pathList(output) {

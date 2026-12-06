@@ -533,6 +533,17 @@ test('the local corpus records the whole-corpus receipt only when green', (t) =>
     {state: 'lost', reason: 'the machine stayed too hot to run it (thermal-headroom-exhausted)'},
     'the runner\'s refusal is lost, never red: no verdict was reached');
 
+  fs.writeFileSync(path.join(stateDir, `${HEAD}.log`),
+    'controller-reservation: controller-reservation-active - still reserved by publication: publish abc\n' +
+    '# controller-reservation-active: 5 file(s) not run: a.test.js\n');
+  const reserved = run({gate: THERMAL_REFUSAL_STATUS});
+  assert.equal(reserved.calls.length, 1, 'a controller-reserved refusal records nothing');
+  assert.deepEqual({state: reserved.state.state, reason: reserved.state.reason},
+    {state: 'lost',
+      reason: 'the controller was reserved by a higher-priority job (controller-reservation-active)'},
+    'exit 75 with controller-reservation marker is distinct from thermal exhaustion');
+  fs.rmSync(path.join(stateDir, `${HEAD}.log`), {force: true});
+
   const unrecorded = run({record: 1});
   assert.equal(unrecorded.status, 1, 'a refused proof receipt returns non-zero');
   assert.deepEqual({
@@ -902,7 +913,7 @@ test('the local corpus script is gated by its runner', (t) => {
   const list = path.join(dir, 'files');
   fs.writeFileSync(list, 'test/query/budget-limit-error.test.js\n');
   const env = {...process.env, PATH: `${dir}${path.delimiter}${process.env.PATH}`,
-    LAGRANGE_PLACEMENT: 'local'};
+    LAGRANGE_PLACEMENT: 'local', LAB_LOCK_DIR: path.join(dir, 'lab-locks')};
   delete env.NODE_TEST_CONTEXT;
   const result = spawnSync('sh', ['-c', calls[0][6], 'sh', list, process.execPath],
     {cwd: process.cwd(), env, encoding: 'utf8', timeout: 5 * 60000});
@@ -957,6 +968,7 @@ function publishFixture(t, {gateFails = false, startChild = null} = {}) {
   const cwds = [];
   const publish = (from = root) => publishExactHead(from, {}, {queryCi: false,
     localCorpusDir: stateDir,
+    reservationDir: path.join(parent, 'controller-reservations'),
     write: (line) => lines.push(line),
     wholeCorpus: () => ['a.test.js', 'b.test.js'],
     spawnProcess: (command, args, options) => {

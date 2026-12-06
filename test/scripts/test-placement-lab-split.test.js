@@ -167,16 +167,19 @@ test('a held host carries its holder\'s expected wait, or the longest wait when 
 
 test('the controller has headroom only under the thermal and load owners\' thresholds', () => {
   const ok = () => ({outcome: 'headroom-ok', reading: {reason: 'under the hold thresholds'}});
-  assert.deepEqual(controllerHeadroom({thermal: ok, load: 4, cores: 20}),
+  const noReservation = () => null;
+  assert.deepEqual(
+    controllerHeadroom({thermal: ok, load: 4, cores: 20, reservation: noReservation}),
     {fit: true, reason: null});
-  assert.deepEqual(controllerHeadroom({thermal: ok, load: 18, cores: 20}),
+  assert.deepEqual(
+    controllerHeadroom({thermal: ok, load: 18, cores: 20, reservation: noReservation}),
     {fit: false, reason: 'loaded: one-minute load 18.0 >= 15.0 (20 cores)'});
   assert.deepEqual(controllerHeadroom({thermal: () => ({outcome: 'headroom-exhausted',
-    reading: {reason: 'CPU package 86C >= 75C'}}), load: 1, cores: 20}),
+    reading: {reason: 'CPU package 86C >= 75C'}}), load: 1, cores: 20, reservation: noReservation}),
   {fit: false, reason: 'thermally held: CPU package 86C >= 75C'});
   // The real thermal owner, read once: a hold is not waited out here.
   const started = Date.now();
-  const real = controllerHeadroom({load: 0, cores: 20});
+  const real = controllerHeadroom({load: 0, cores: 20, reservation: noReservation});
   assert.ok(Date.now() - started < 10 * SECOND, 'one reading, no wait');
   assert.equal(typeof real.fit, 'boolean');
 });

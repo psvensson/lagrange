@@ -24,6 +24,7 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
   placementNicePrefix, placementRunnerLaunchLines, remoteLaneJobsCap, run,
   sshControlIsolationArgs} from './process.js';
+import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {loadState, saveState} from './state.js';
 
 const OS = Object.freeze({LINUX: 'linux', MACOS: 'macos', WINDOWS: 'windows', UNKNOWN: 'unknown'});
@@ -2800,15 +2801,18 @@ function splitLanes(plan, candidates, costs) {
 }
 
 /**
- * Whether the controller may take files this run: one reading of the thermal
- * owner (no wait; its skip variable honoured) under its hold thresholds, and
- * the one-minute load under the load owner's threshold for its cores.
- * @param {{env?: Object, thermal?: Function, load?: number, cores?: number}} [input]
+ * Whether the controller may take files this run: no foreign controller reservation,
+ * thermal reading under hold thresholds, and 1-minute load under threshold.
+ * @param {{env?: Object, thermal?: Function, load?: number, cores?: number,
+ *   reservation?: Function}} [input]
  * @return {{fit: boolean, reason: string|null}}
  */
 export function controllerHeadroom({env = process.env,
   thermal = () => waitForThermalHeadroom({attempts: 0, env}),
-  load = os.loadavg()[0], cores = os.cpus().length} = {}) {
+  load = os.loadavg()[0], cores = os.cpus().length,
+  reservation = () => activeForeignReservation({env})} = {}) {
+  const reserved = reservation();
+  if (reserved) return {fit: false, reason: formatReservationReason(reserved)};
   const reading = thermal();
   const threshold = defaultLoadThreshold(cores);
   const reason = reading.outcome === HEADROOM.EXHAUSTED ?
@@ -2818,14 +2822,7 @@ export function controllerHeadroom({env = process.env,
   return reason === null ? CONTROLLER_FIT : {fit: false, reason};
 }
 
-/**
- * Why each machine of the fleet a placement left out was left out, one line
- * each, so a bad split is visible before anything runs.
- * @param {Array<Object>} fleet discoverFleet's result
- * @param {Array<{machine: Object}>} assignments
- * @param {{fit: boolean, reason: string|null}} headroom the controller's
- * @return {string[]}
- */
+// Why each omitted fleet machine was skipped, one line each.
 export function formatLabSkipped(fleet, assignments, headroom = CONTROLLER_FIT) {
   const used = new Set(assignments.map(({machine}) => machine.name));
   return fleet.filter((entry) => !used.has(entry.name)).map((entry) =>
@@ -2986,11 +2983,7 @@ export async function runLabTest({plan, costs = [], commit, checkBase, on = null
   return settleLabShares(shares, {root, write, executionReportFile});
 }
 
-/**
- * The real collaborators of runLabTest for a checkout.
- * @param {{root: string, env?: Object}} input
- * @return {Object}
- */
+// The real collaborators of runLabTest for a checkout.
 export function labTestDeps({root, env = gitProcessEnvironment()}) {
   return {
     discover: (sha) => discoverPlacement(root, env, sha),

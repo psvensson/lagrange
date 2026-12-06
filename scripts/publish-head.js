@@ -21,6 +21,8 @@ import {executeLocalCorpus} from './checks/local-corpus-execution.js';
 import {LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExecutionState,
   corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
   requireGroupTermination, withCorpusMutation} from './checks/local-corpus-observation.js';
+import {CONTROLLER_RESERVATION_KIND, acquireControllerReservation}
+  from './lab/controller-reservation.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -73,11 +75,9 @@ function publishStage(label) {
 }
 function reportPublishFailure(error) {
   process.stderr.write(
-    NEWLINE +
-    PUBLISH_STAGE_PREFIX + publishElapsedSeconds() +
-    PUBLISH_FAILURE_MARKER + currentPublishStage + NEWLINE +
-    PUBLISH_LINE_PREFIX + (error?.message || String(error)) + NEWLINE +
-    PUBLISH_LINE_PREFIX + PUBLISH_NOT_PUSHED_NOTE + NEWLINE);
+    `${NEWLINE}${PUBLISH_STAGE_PREFIX}${publishElapsedSeconds()}${PUBLISH_FAILURE_MARKER}` +
+    `${currentPublishStage}${NEWLINE}${PUBLISH_LINE_PREFIX}${error?.message || String(error)}` +
+    `${NEWLINE}${PUBLISH_LINE_PREFIX}${PUBLISH_NOT_PUSHED_NOTE}${NEWLINE}`);
 }
 // ------------------------------------------------------------------------
 
@@ -194,6 +194,8 @@ const DEPENDENCY_LINK_ERROR =
   'publish: pre-push gate mutated the temporary dependency link';
 const DIRECTORY_LINK_TYPE = 'dir';
 const FILE_LINK_TYPE = 'file';
+const PUBLISH_RESERVATION_PREFIX = 'publish ';
+const PUBLISH_RESERVATION_MINUTES = 15;
 
 function childOptions(options) {
   return {
@@ -429,9 +431,9 @@ function verifyGateCheckoutIntegrity(root, worktree, head, dependencyLinks) {
   return new Error(`${DIRTY_GATE_ERROR}${NEWLINE}${gateStatus}`);
 }
 
-function gateExactHead(run, root, worktree, head, remoteBefore, args) {
+function gateExactHead(run, root, worktree, head, remoteBefore, args, reservationEnv = {}) {
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
-  const gateEnv = firstPublicationGateEnvironment();
+  const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv};
   gateEnv[WORKSPACE_INJECTION_ENV] = GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
@@ -802,7 +804,8 @@ function finishLocalCorpus({root, head, stateDir, run, now, status, attempt, bas
   const failedFile = failedAssertionFile(attempt.runs, head);
   if (status !== 0 || failedFile) {
     const gated = attempt.gated ?? {status, signal: null, error: null};
-    writeLocalCorpusState(stateDir, {...state, ...failedExecutionState(gated, failedFile),
+    const failed = failedExecutionState(gated, failedFile, `${base}${LOCAL_CORPUS_SUFFIX.LOG}`);
+    writeLocalCorpusState(stateDir, {...state, ...failed,
       report, status, finishedAt: now(), cleanupPending: true});
     return status || 1;
   }
@@ -1140,12 +1143,8 @@ export function publishExactHead(root, args = {}, options = {}) {
   const remoteBefore = remoteMainSha(root);
   publishStage(PUBLISH_STAGE_LABEL.VALIDATE_REQUEST +
     head.slice(0, PUBLISH_SHORT_SHA_LENGTH));
-  const runner = validatePublishRequest({
-    runner: args.runner || null,
-    fixesRed: args.fixesRed || null,
-    reason: args.reason || null,
-    remoteSha: remoteBefore,
-  });
+  const runner = validatePublishRequest({runner: args.runner || null,
+    fixesRed: args.fixesRed || null, reason: args.reason || null, remoteSha: remoteBefore});
   assertFastForward(root, remoteBefore, head);
   validateRerunRequest(root, head, args.rerunOutstanding);
   assertWorkspaceDependencySources(root, args,
@@ -1159,25 +1158,27 @@ export function publishExactHead(root, args = {}, options = {}) {
     reportLocalCorpus(localCorpus.dir, writeLine);
   });
   publishStage(PUBLISH_STAGE_LABEL.CREATE_WORKTREE);
-
-  const parent = path.join(root, ...PUBLISH_WORKTREE_PARENT);
-  fs.mkdirSync(parent, {recursive: true});
-  const worktree = fs.mkdtempSync(path.join(parent, PUBLISH_WORKTREE_PREFIX));
+  const reservation = acquireControllerReservation({
+    kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
+    purpose: `${PUBLISH_RESERVATION_PREFIX}${head.slice(0, PUBLISH_SHORT_SHA_LENGTH)}`,
+    sha: head, expectedMinutes: PUBLISH_RESERVATION_MINUTES, dir: options.reservationDir,
+  });
+  let worktree = null;
   let added = false;
   let retained = null;
   try {
-    checkedGit([
-      WORKTREE_COMMAND, WORKTREE_ADD, QUIET_ARGUMENT, DETACH_ARGUMENT, worktree, head,
-    ],
-    {cwd: root});
+    const parent = path.join(root, ...PUBLISH_WORKTREE_PARENT);
+    fs.mkdirSync(parent, {recursive: true});
+    worktree = fs.mkdtempSync(path.join(parent, PUBLISH_WORKTREE_PREFIX));
+    checkedGit([WORKTREE_COMMAND, WORKTREE_ADD, QUIET_ARGUMENT, DETACH_ARGUMENT, worktree, head],
+      {cwd: root});
     added = true;
     publishStage(PUBLISH_STAGE_LABEL.RUN_GATE);
     // An operator's request holds for this gate alone, however it ends.
     const gateEnv = withRerunRequest(root, head, args.rerunOutstanding,
-      () => gateExactHead(run, root, worktree, head, remoteBefore, args));
+      () => gateExactHead(run, root, worktree, head, remoteBefore, args, reservation.env));
     publishStage(PUBLISH_STAGE_LABEL.PUSH);
-    const {ciUrl, remoteAfter} = pushGatedHead(
-      run, root, worktree, head, gateEnv, options.queryCi);
+    const {ciUrl, remoteAfter} = pushGatedHead(run, root, worktree, head, gateEnv, options.queryCi);
     // Daytime publishes supersede any stale prior full-corpus run for an older
     // head, without auto-spawning a detached full-corpus run (owner 3-tier
     // policy 2026-12-04: Tier 2 nightly / explicit --post-merge owns full runs).
@@ -1195,14 +1196,15 @@ export function publishExactHead(root, args = {}, options = {}) {
     fs.writeFileSync(file, `${JSON.stringify(receipt, null, 2)}\n`);
     return {...receipt, receipt: file};
   } catch (error) {
-    retained = retainGateDiagnostics(root, worktree, head);
+    if (worktree) retained = retainGateDiagnostics(root, worktree, head);
     throw error;
   } finally {
+    reservation.release();
     if (retained) process.stderr.write(`${RETAINED_PREFIX}${retained}\n`);
     if (added) {
       checkedGit([WORKTREE_COMMAND, WORKTREE_REMOVE, FORCE_ARGUMENT, worktree],
         {cwd: root, allowFailure: true});
-    } else {
+    } else if (worktree) {
       fs.rmSync(worktree, {recursive: true, force: true});
     }
   }
@@ -1280,10 +1282,6 @@ if (process.argv[1] &&
 }
 
 export {
-  LOCAL_CORPUS_OWED,
-  POST_MERGE_REFUSAL,
-  GATE_WORKSPACE_DIRECTORIES,
-  assertWorkspaceDependencyLinks,
-  linkWorkspaceDependencies,
-  retainGateDiagnostics,
+  LOCAL_CORPUS_OWED, POST_MERGE_REFUSAL, GATE_WORKSPACE_DIRECTORIES,
+  assertWorkspaceDependencyLinks, linkWorkspaceDependencies, retainGateDiagnostics,
 };

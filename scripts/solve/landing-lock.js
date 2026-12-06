@@ -5,10 +5,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {gitWorktreeDir} from './guards.js';
+import {spawnGit} from '../checks/git-invocation.js';
 
 const TEXT_ENCODING = 'utf8';
 const LINE_SEPARATOR = '\n';
+const GIT_WORKTREE_DIR_ARGS = Object.freeze(['rev-parse', '--git-dir']);
+const GIT_FALLBACK_DIR = '.git';
 const LAND_LOCK_FILENAME = 'lagrange-solve-land.lock';
 const LAND_LOCK_STALE_MS = 2 * 60 * 60 * 1000;
 const LAND_LOCK_POLL_MS = 200;
@@ -24,8 +26,19 @@ const STAT_COMM_CLOSE = ')';
 const STAT_STARTTIME_OFFSET = 19;
 const STAT_FIELD_DELIMITER = /\s+/u;
 
+function gitWorktreeDir(root) {
+  try {
+    const result = spawnGit([...GIT_WORKTREE_DIR_ARGS], {cwd: root, encoding: TEXT_ENCODING});
+    const worktree = String(result.stdout || '').trim();
+    if (worktree) return path.resolve(root, worktree);
+  } catch (_error) {
+    return path.join(root, GIT_FALLBACK_DIR);
+  }
+  return path.join(root, GIT_FALLBACK_DIR);
+}
+
 function isPidAlive(pid) {
-  if (!pid || typeof pid !== 'number') return false;
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
@@ -118,7 +131,7 @@ function isPidIdentityVerified(record, live) {
 }
 
 function isLockStale(record, now = Date.now(), inspectFn = inspectPidIdentity) {
-  if (!record || typeof record.pid !== 'number') return true;
+  if (!record || !Number.isInteger(record.pid) || record.pid <= 0) return true;
   const live = inspectFn(record.pid);
   if (isPidIdentityStale(record, live)) return true;
   if (isPidIdentityVerified(record, live)) return false;
@@ -230,6 +243,7 @@ function tryAcquireLandingLock(root, options) {
 }
 
 export {
-  LAND_LOCK_FILENAME, LAND_LOCK_STALE_MS, inspectPidIdentity, isKernelThreadPid, isLockStale,
-  isPidAlive, readPidNamespace, readPidStartTime, tryAcquireLandingLock, tryCreateLandingLock,
+  LAND_LOCK_FILENAME, LAND_LOCK_STALE_MS, gitWorktreeDir, inspectPidIdentity, isKernelThreadPid,
+  isLockStale, isPidAlive, readPidNamespace, readPidStartTime, tryAcquireLandingLock,
+  tryCreateLandingLock,
 };

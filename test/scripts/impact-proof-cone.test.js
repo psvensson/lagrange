@@ -1216,7 +1216,9 @@ test('canonical graph verification refuses stale graph and seal bytes', () => {
     });
     const receiptOutput = `${canonicalReceipt}\n`;
     const passingProducer = fs.readFileSync(producerPath, 'utf8');
-    assert.equal(canonicalImportGraphProblem(rootDirectory), null);
+    const noLoadGate = () => {};
+    assert.equal(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
+      null);
 
     writeFixture(
       rootDirectory,
@@ -1227,7 +1229,7 @@ test('canonical graph verification refuses stale graph and seal bytes', () => {
       'graph.importers = {};\n' +
       `fs.writeFileSync('${graphPath}', JSON.stringify(graph));\n`,
     );
-    assert.match(canonicalImportGraphProblem(rootDirectory),
+    assert.match(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
       /canonical import-graph verification failed.*verified bytes changed/isu);
     fs.writeFileSync(graphPath, graphBytes);
     writeFixture(rootDirectory,
@@ -1242,26 +1244,26 @@ test('canonical graph verification refuses stale graph and seal bytes', () => {
       `seal.snapshotDigest = '${'f'.repeat(64)}';\n` +
       `fs.writeFileSync('${sealPath}', JSON.stringify(seal));\n`,
     );
-    assert.match(canonicalImportGraphProblem(rootDirectory),
+    assert.match(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
       /canonical import-graph verification failed.*verified bytes changed/isu);
     fs.writeFileSync(sealPath, sealBytes);
     writeFixture(rootDirectory,
       'scripts/generate-global-owner-debt-inventory.js', passingProducer);
 
     fs.unlinkSync(producerPath);
-    assert.match(canonicalImportGraphProblem(rootDirectory),
+    assert.match(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
       /canonical import-graph verification failed.*generate-global.*is missing/isu);
 
     writeFixture(rootDirectory, 'producer-stub.js', passingProducer);
     fs.symlinkSync(producerStub, producerPath);
-    assert.match(canonicalImportGraphProblem(rootDirectory),
+    assert.match(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
       /canonical import-graph verification failed.*not a regular file/isu);
     fs.unlinkSync(producerPath);
 
     fs.unlinkSync(importGraphPath(rootDirectory));
     fs.unlinkSync(path.join(
       rootDirectory, 'test/shards/impact-graph-seal.json'));
-    assert.match(canonicalImportGraphProblem(rootDirectory),
+    assert.match(canonicalImportGraphProblem(rootDirectory, undefined, undefined, noLoadGate),
       /canonical import-graph verification failed.*generate-global.*is missing/isu);
   });
 });
@@ -1274,7 +1276,7 @@ test('canonical graph verification hard-kills a non-terminating producer', () =>
       'process.on(\'SIGTERM\', () => {});\nsetInterval(() => {}, 1000);\n',
     );
     const started = Date.now();
-    const problem = canonicalImportGraphProblem(rootDirectory, 100);
+    const problem = canonicalImportGraphProblem(rootDirectory, 100, undefined, () => {});
     assert.ok(Date.now() - started < 1_000);
     assert.match(problem,
       /canonical import-graph verification failed.*timed out twice/isu);

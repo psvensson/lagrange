@@ -32,6 +32,16 @@ function git(cwd, args) {
 const PROOF_AUTHORITY = path.join(path.dirname(fileURLToPath(import.meta.url)),
   '..', '..', 'scripts', 'proof-authority.js');
 const CORPUS_REF_ROOT = 'refs/lagrange-proofs/corpus-full-v1/';
+// Isolate fake-repo publishes in this suite from the host's ~/.lab so parallel
+// test workers on this machine never observe synthetic publication leases.
+const SUITE_LAB_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-head-lab-lock-'));
+const PRIOR_LAB_LOCK_DIR = process.env.LAB_LOCK_DIR;
+process.env.LAB_LOCK_DIR = SUITE_LAB_LOCK_DIR;
+tap.teardown(() => {
+  if (PRIOR_LAB_LOCK_DIR === undefined) delete process.env.LAB_LOCK_DIR;
+  else process.env.LAB_LOCK_DIR = PRIOR_LAB_LOCK_DIR;
+  fs.rmSync(SUITE_LAB_LOCK_DIR, {recursive: true, force: true});
+});
 
 function fixture(hookBody = 'cat >/dev/null\nexit 0') {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-head-'));

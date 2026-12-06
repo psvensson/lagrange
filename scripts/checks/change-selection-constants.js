@@ -277,8 +277,9 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},
   // Placement hands the runner's files to lab machines, so the modules that
   // choose, send and run them execute the proof (test-placement). The load
-  // headroom module's threshold decides which hosts the probe calls ready.
-  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|placement-execution-report-relay)|checks\/wait-for-load-headroom)\.js$/u},
+  // headroom module, controller-reservation owner and its PID staleness owner
+  // decide controller admission and headroom.
+  {id: 'test-placement', pattern: /^scripts\/(lab\/(probe|process|state|placement-execution-report-relay|controller-reservation)|checks\/wait-for-load-headroom|solve\/landing-lock)\.js$/u},
   // The scheduler that launches the proof and hands it its environment.
   {id: 'gate-scheduler', pattern: /^scripts\/(run-project-hardening-acceptance|checks\/acceptance-proof-manifest-(?:runner|constants))\.js$/u},
   {id: 'push-gate', pattern: /^\.githooks\//u,

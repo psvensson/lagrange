@@ -41,6 +41,12 @@ import {
   readThermalHeadroom,
   waitForThermalHeadroom,
 } from './checks/wait-for-thermal-headroom.js';
+import {
+  CONTROLLER_RESERVATION_OUTCOME,
+  CONTROLLER_RESERVATION_REFUSAL,
+  CONTROLLER_RESERVATION_REFUSAL_EXIT,
+  waitForControllerReservationClear,
+} from './lab/controller-reservation.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
@@ -150,9 +156,7 @@ const BATCH_OUTCOME = Object.freeze({
   PASSED: 'passed', FAILED: 'failed', REFUSED: 'refused',
 });
 const RUN_STEP = Object.freeze({CONTINUE: 'continue', STOP: 'stop'});
-const REFUSED_BATCH = Object.freeze({
-  outcome: BATCH_OUTCOME.REFUSED, status: THERMAL_REFUSAL_EXIT,
-});
+const PROCEED_GATE = Object.freeze({decision: GATE_DECISION.PROCEED});
 const MIXED_INPUT_PROBLEM =
   'classified test plan cannot combine filters and stdin';
 const UNEXPECTED_FILTER_ARGUMENT_PREFIX =
@@ -414,10 +418,11 @@ export function planClassifiedTestFiles(
   return buildLanePlan(lanes, copiedResultsRoots, files.length);
 }
 
-function isValidRunnerOptionShape(root, spawn, failFast, env, write, sources) {
+function isValidRunnerOptionShape(root, spawn, failFast, env, write, sources, reservation) {
   const validRoot = typeof root === 'string' && root.length > 0;
   const validCallbacks = typeof spawn === 'function' && typeof write === 'function';
-  const validEnv = Boolean(env) && typeof env === 'object' && Boolean(sources);
+  const validEnv = Boolean(env) && typeof env === 'object' && Boolean(sources) &&
+    Boolean(reservation);
   return validRoot && validCallbacks && typeof failFast === 'boolean' && validEnv;
 }
 
@@ -429,12 +434,13 @@ function runnerOptions(options) {
   if (!ownedOptions) throw new Error(INVALID_OPTIONS_PROBLEM);
   const {root = ROOT, spawn = spawnSync, failFast = false, env = process.env,
     write = (text) => process.stdout.write(text), thermalSources = {},
-    thermalSleep} = ownedOptions;
+    thermalSleep, reservationOptions = {}} = ownedOptions;
   const sources = copyOwnDataRecord(thermalSources);
-  if (!isValidRunnerOptionShape(root, spawn, failFast, env, write, sources)) {
+  const reservation = copyOwnDataRecord(reservationOptions);
+  if (!isValidRunnerOptionShape(root, spawn, failFast, env, write, sources, reservation)) {
     throw new Error(INVALID_OPTIONS_PROBLEM);
   }
-  return {root, spawn, failFast, env, write, sources, sleep: thermalSleep};
+  return {root, spawn, failFast, env, write, sources, sleep: thermalSleep, reservation};
 }
 
 // A host's ceiling on any lane's workers: none unless the runner's own env
@@ -448,13 +454,24 @@ function laneJobsCap(env) {
   return numberParseInt(value, DECIMAL_RADIX);
 }
 
-// The thermal gate before a batch: the one thermal owner is asked, never
-// spawned. A hold waits with the owner's poll (its lines in this stream), an
-// unmeasurable or skipped host is said once and proceeds, and exhausted
-// headroom refuses: the batch must not start hot.
-function createThermalGate({env, write, sources, sleep}) {
+// Batch admission before a local batch: wait bounded for any foreign controller
+// reservation to clear, then ask the one thermal owner. Either exhaustion
+// refuses with its typed diagnostic and exit code before starting any test.
+function createBatchGate({env, write, sources, sleep, reservation}) {
   let announced = false;
   return () => {
+    const window = waitForControllerReservationClear({
+      ...reservation,
+      env,
+      log: (line) => write(`${line}${NEWLINE}`),
+    });
+    if (window.outcome === CONTROLLER_RESERVATION_OUTCOME.REFUSED) {
+      return {
+        decision: GATE_DECISION.REFUSE,
+        refusal: CONTROLLER_RESERVATION_REFUSAL,
+        status: CONTROLLER_RESERVATION_REFUSAL_EXIT,
+      };
+    }
     const result = waitForThermalHeadroom({env, sleep,
       read: () => readThermalHeadroom(sources),
       log: (line) => write(`${line}${NEWLINE}`)});
@@ -462,7 +479,8 @@ function createThermalGate({env, write, sources, sleep}) {
     if (!once || !announced) write(`${formatThermalOutcome(result)}${NEWLINE}`);
     if (once) announced = true;
     return result.outcome === HEADROOM.EXHAUSTED ?
-      GATE_DECISION.REFUSE : GATE_DECISION.PROCEED;
+      {decision: GATE_DECISION.REFUSE, refusal: THERMAL_REFUSAL, status: THERMAL_REFUSAL_EXIT} :
+      PROCEED_GATE;
   };
 }
 
@@ -472,7 +490,7 @@ function laneJobs(lane, cap) {
 }
 
 // The refusal's summary line: every file from the refused batch on, by name.
-function reportNotRun(plan, laneIndex, firstFile, write) {
+function reportNotRun(plan, laneIndex, firstFile, write, refusal) {
   const notRun = [];
   for (let index = laneIndex; index < plan.length; index += 1) {
     const files = plan[index].files;
@@ -482,7 +500,7 @@ function reportNotRun(plan, laneIndex, firstFile, write) {
       appendArrayValue(notRun, files[fileIndex]);
     }
   }
-  write(`# ${THERMAL_REFUSAL}: ${notRun.length} file(s) not run: ` +
+  write(`# ${refusal}: ${notRun.length} file(s) not run: ` +
     `${arrayJoin(notRun, WORD_SEPARATOR)}${NEWLINE}`);
 }
 
@@ -501,9 +519,9 @@ function batchEnv(env, resourceClass) {
 }
 
 // A refused batch starts nothing: every file from it on is reported not run.
-function refuseBatch(write, plan, laneIndex, batchIndex) {
-  reportNotRun(plan, laneIndex, batchIndex * MAX_FILES_PER_RUN, write);
-  return REFUSED_BATCH;
+function refuseBatch(write, plan, laneIndex, batchIndex, gateResult) {
+  reportNotRun(plan, laneIndex, batchIndex * MAX_FILES_PER_RUN, write, gateResult.refusal);
+  return {outcome: BATCH_OUTCOME.REFUSED, status: gateResult.status};
 }
 
 function batchArgs(jobs, files) {
@@ -534,7 +552,7 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
   const run = runnerOptions(options);
   const plan = planClassifiedTestFiles(run.root, inputFiles);
   const cap = laneJobsCap(run.env);
-  const gate = createThermalGate(run);
+  const gate = createBatchGate(run);
   // Every file planned, before any runs: the reader of this stream calls the
   // run complete only when summaries cover it.
   run.write(`${formatPlannedLine(inputFiles.length)}${NEWLINE}`);
@@ -550,11 +568,12 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
     for (let batchIndex = 0;
       batchIndex < laneBatches.length;
       batchIndex += 1) {
-      const batch = gate() === GATE_DECISION.PROCEED ?
+      const admission = gate();
+      const batch = admission.decision === GATE_DECISION.PROCEED ?
         batchResult(run.spawn(process.execPath, batchArgs(jobs, laneBatches[batchIndex]),
           {cwd: run.root, env: batchEnv(run.env, lane.resourceClass), stdio: 'inherit'}),
         laneBatches[batchIndex], run.write) :
-        refuseBatch(run.write, plan, laneIndex, batchIndex);
+        refuseBatch(run.write, plan, laneIndex, batchIndex, admission);
       const settled = settleBatch(firstFailure, batch, run.failFast);
       if (settled.step === RUN_STEP.STOP) return settled.status;
       firstFailure = settled.status;

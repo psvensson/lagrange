@@ -15,6 +15,8 @@ function samples(values) {
   return () => (queue.length > 1 ? queue.shift() : queue[0]);
 }
 
+const NO_RESERVATION = () => null;
+
 tap.test('waits while load is over the threshold, then proceeds', (t) => {
   const slept = [];
   const logged = [];
@@ -26,6 +28,7 @@ tap.test('waits while load is over the threshold, then proceeds', (t) => {
     sleep: (ms) => slept.push(ms),
     log: (line) => logged.push(line),
     env: {},
+    checkReservation: NO_RESERVATION,
   });
   t.same(slept, [5000, 5000], 'two polls while load was 10 and 8');
   t.equal(result.waitedMs, 10000);
@@ -45,6 +48,7 @@ tap.test('gives up after the bounded wait and says so', (t) => {
     sleep: () => {},
     log: (line) => logged.push(line),
     env: {},
+    checkReservation: NO_RESERVATION,
   });
   t.equal(result.waitedMs, 12000, 'the last poll is clipped to the budget');
   t.equal(result.load, 9);
@@ -55,12 +59,12 @@ tap.test('gives up after the bounded wait and says so', (t) => {
 tap.test('proceeds at once under the threshold and honours the skip env', (t) => {
   const slept = [];
   t.same(waitForLoadHeadroomSync({threshold: 6, sample: samples([1]),
-    sleep: (ms) => slept.push(ms), log: () => {}, env: {}}),
+    sleep: (ms) => slept.push(ms), log: () => {}, env: {}, checkReservation: NO_RESERVATION}),
   {waitedMs: 0, load: 1, skipped: false});
   t.same(slept, []);
   t.same(waitForLoadHeadroomSync({threshold: 0, sample: samples([99]),
     sleep: (ms) => slept.push(ms), log: () => {},
-    env: {LAGRANGE_SKIP_LOAD_GATE: '1'}}),
+    env: {LAGRANGE_SKIP_LOAD_GATE: '1'}, checkReservation: NO_RESERVATION}),
   {waitedMs: 0, load: null, skipped: true}, 'skip never samples or sleeps');
   t.equal(defaultLoadThreshold(8), 6, '75% of the cores');
   t.equal(defaultLoadThreshold(1), 1, 'never below one');

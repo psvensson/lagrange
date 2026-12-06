@@ -13,6 +13,11 @@
 
 import os from 'node:os';
 
+import {
+  activeForeignReservation,
+  formatReservationReason,
+} from '../lab/controller-reservation.js';
+
 const SKIP_ENV = 'LAGRANGE_SKIP_LOAD_GATE';
 const ENABLED_ENV_VALUE = '1';
 const HEADROOM_FRACTION = 0.75;
@@ -27,6 +32,9 @@ const WAIT_MESSAGE_SUFFIX = ')\n';
 const GAVE_UP_MESSAGE_PREFIX = 'load-gate: load still ';
 const GAVE_UP_MESSAGE_INFIX = ' after ';
 const GAVE_UP_MESSAGE_SUFFIX = ' ms - running the verify anyway\n';
+const RESERVATION_WAIT_PREFIX = 'load-gate: waiting while controller ';
+const RESERVATION_WAIT_SUFFIX = '\n';
+const RESERVATION_GAVE_UP_PREFIX = 'load-gate: controller still ';
 
 export function defaultLoadThreshold(cpuCount = os.cpus().length) {
   return Math.max(1, cpuCount * HEADROOM_FRACTION);
@@ -45,32 +53,62 @@ function skipRequested(env) {
   return env[SKIP_ENV] === ENABLED_ENV_VALUE;
 }
 
-// Waits until `sample()` is below `threshold` or `maxWaitMs` elapsed. Returns
-// {waitedMs, load, skipped}. Every collaborator is injectable for tests.
-export function waitForLoadHeadroomSync(options = {}) {
-  const {
-    threshold = defaultLoadThreshold(),
-    maxWaitMs = DEFAULT_MAX_WAIT_MS,
-    pollMs = DEFAULT_POLL_MS,
-    sample = sampleOneMinuteLoad,
-    sleep = sleepSync,
-    log = (line) => process.stderr.write(line),
-    env = process.env,
-  } = options;
-  if (skipRequested(env)) return {waitedMs: 0, load: null, skipped: true};
-  let waitedMs = 0;
-  let load = sample();
-  while (load >= threshold && waitedMs < maxWaitMs) {
-    log(`${WAIT_MESSAGE_PREFIX}${threshold.toFixed(LOAD_DIGITS)}` +
-      `${WAIT_MESSAGE_NOW}${load.toFixed(LOAD_DIGITS)}${WAIT_MESSAGE_SUFFIX}`);
-    const step = Math.min(pollMs, maxWaitMs - waitedMs);
-    sleep(step);
-    waitedMs += step;
-    load = sample();
+function logWaitStep(log, reservation, threshold, load) {
+  if (reservation !== null) {
+    log(`${RESERVATION_WAIT_PREFIX}${formatReservationReason(reservation)}` +
+      `${RESERVATION_WAIT_SUFFIX}`);
+    return;
+  }
+  log(`${WAIT_MESSAGE_PREFIX}${threshold.toFixed(LOAD_DIGITS)}` +
+    `${WAIT_MESSAGE_NOW}${load.toFixed(LOAD_DIGITS)}${WAIT_MESSAGE_SUFFIX}`);
+}
+
+function logGaveUp(log, reservation, threshold, load, waitedMs) {
+  if (reservation !== null) {
+    log(`${RESERVATION_GAVE_UP_PREFIX}${formatReservationReason(reservation)}` +
+      `${GAVE_UP_MESSAGE_INFIX}${waitedMs}${GAVE_UP_MESSAGE_SUFFIX}`);
+    return;
   }
   if (load >= threshold) {
     log(`${GAVE_UP_MESSAGE_PREFIX}${load.toFixed(LOAD_DIGITS)}` +
       `${GAVE_UP_MESSAGE_INFIX}${waitedMs}${GAVE_UP_MESSAGE_SUFFIX}`);
   }
+}
+
+const DEFAULT_OPTIONS = Object.freeze({
+  maxWaitMs: DEFAULT_MAX_WAIT_MS,
+  pollMs: DEFAULT_POLL_MS,
+  sample: sampleOneMinuteLoad,
+  sleep: sleepSync,
+  log: (line) => process.stderr.write(line),
+});
+
+function resolveGateOptions(options) {
+  const opts = {...DEFAULT_OPTIONS, env: process.env, ...options};
+  const threshold = opts.threshold ?? defaultLoadThreshold();
+  const checkReservation = opts.checkReservation ??
+    (() => activeForeignReservation({env: opts.env}));
+  return {...opts, threshold, checkReservation};
+}
+
+// Waits until no foreign controller reservation is active and `sample()` is
+// below `threshold`, or `maxWaitMs` elapsed. Returns {waitedMs, load, skipped}.
+// Every collaborator is injectable for tests.
+export function waitForLoadHeadroomSync(options = {}) {
+  const opts = resolveGateOptions(options);
+  if (skipRequested(opts.env)) return {waitedMs: 0, load: null, skipped: true};
+  let waitedMs = 0;
+  let reservation = opts.checkReservation();
+  let load = reservation === null ? opts.sample() : null;
+  while ((reservation !== null || load >= opts.threshold) && waitedMs < opts.maxWaitMs) {
+    logWaitStep(opts.log, reservation, opts.threshold, load);
+    const step = Math.min(opts.pollMs, opts.maxWaitMs - waitedMs);
+    opts.sleep(step);
+    waitedMs += step;
+    reservation = opts.checkReservation();
+    load = reservation === null ? opts.sample() : null;
+  }
+  if (load === null) load = opts.sample();
+  logGaveUp(opts.log, reservation, opts.threshold, load, waitedMs);
   return {waitedMs, load, skipped: false};
 }

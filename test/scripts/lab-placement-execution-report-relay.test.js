@@ -68,20 +68,23 @@ function createRelayFixture(t) {
   fs.symlinkSync(path.join(REPO_ROOT, 'node_modules'), path.join(controller, 'node_modules'));
   const basis = git(remoteNode, 'rev-parse', 'HEAD');
 
-  // Copy the working-tree probe.js into the controller commit so the test
-  // exercises the exact candidate under test before it is committed.
-  fs.copyFileSync(
-    path.join(REPO_ROOT, 'scripts/lab/probe.js'),
-    path.join(controller, 'scripts/lab/probe.js'),
-  );
-  fs.copyFileSync(
-    path.join(REPO_ROOT, 'scripts/lab/placement-execution-report-relay.js'),
-    path.join(controller, 'scripts/lab/placement-execution-report-relay.js'),
-  );
+  // Copy the working-tree probe.js and its sibling closure into the controller
+  // commit so the test exercises the exact candidate before it is committed.
+  const candidateFiles = [
+    'scripts/lab/probe.js',
+    'scripts/lab/placement-execution-report-relay.js',
+    'scripts/lab/controller-reservation.js',
+    'scripts/solve/landing-lock.js',
+    'scripts/checks/wait-for-load-headroom.js',
+    'scripts/run-classified-test-files.js',
+  ];
+  for (const relative of candidateFiles) {
+    fs.copyFileSync(path.join(REPO_ROOT, relative), path.join(controller, relative));
+  }
   fs.writeFileSync(path.join(controller, IMPORT_GRAPH_PRODUCER), PRODUCER_STUB);
   git(controller, 'config', 'user.email', 'relay-test@example.invalid');
   git(controller, 'config', 'user.name', 'Relay Test');
-  git(controller, 'add', 'scripts/lab/placement-execution-report-relay.js');
+  git(controller, 'add', ...candidateFiles);
   git(controller, 'commit', '-qam', 'relay candidate');
   const sha = git(controller, 'rev-parse', 'HEAD');
   const tree = git(controller, 'rev-parse', `${sha}^{tree}`);
