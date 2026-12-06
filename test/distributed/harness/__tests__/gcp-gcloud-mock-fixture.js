@@ -269,6 +269,14 @@ exit 3
 `;
 }
 
+function writeStateFlag(stateDir, flag) {
+  if (Array.isArray(flag)) {
+    fs.writeFileSync(path.join(stateDir, flag[0]), String(flag[1] ?? ''));
+    return;
+  }
+  fs.writeFileSync(path.join(stateDir, flag), '');
+}
+
 function seedGcloudState(stateDir, {instances = [], disks = [], firewall = {}, flags = []} = {}) {
   for (const sub of [
     stateDir,
@@ -288,11 +296,7 @@ function seedGcloudState(stateDir, {instances = [], disks = [], firewall = {}, f
     fs.writeFileSync(path.join(stateDir, 'firewall', name), rule);
   }
   for (const flag of flags) {
-    if (Array.isArray(flag)) {
-      fs.writeFileSync(path.join(stateDir, flag[0]), String(flag[1] ?? ''));
-    } else {
-      fs.writeFileSync(path.join(stateDir, flag), '');
-    }
+    writeStateFlag(stateDir, flag);
   }
 }
 

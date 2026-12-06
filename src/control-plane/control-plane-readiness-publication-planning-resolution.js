@@ -22,6 +22,21 @@ const {
   resolveMembershipPublicationReadScope,
 } = SHARED;
 
+function buildOrReuseDiagnosticPublicationEvidence({
+  service, publicationEvidence, publicationConvergenceForEvidence, evidenceGate,
+  directClosure, providedClosure, providedObs, providedSnapshots, providedInvariants,
+}) {
+  if (providedSnapshots === null && providedClosure === directClosure) return publicationEvidence;
+  return buildCanonicalPublicationRecoveryEvidence({
+    publicationConvergence: publicationConvergenceForEvidence,
+    publicationConvergenceGate: evidenceGate,
+    priorityRecoveryObservation: providedObs,
+    priorityRecoveryDecisionSnapshots: providedSnapshots,
+    priorityRecoveryClosureWitness: providedClosure,
+    priorityRecoveryInvariants: providedInvariants,
+  }, service.publicationEvidenceByConvergence);
+}
+
 function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
   const directPlanningSnapshot = service.buildMembershipPublicationPlanningSnapshot({
     nodeId: context?.nodeId,
@@ -248,53 +263,32 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
   if (!service.publicationEvidenceByConvergence) {
     service.publicationEvidenceByConvergence = new WeakMap();
   }
+  const evidenceGate =
+    publicationConvergenceForEvidence.publicationRecoveryGate ||
+    providedPlanningSnapshot.publicationRecoveryGate ||
+    null;
+  const directClosure = directPlanningSnapshot.priorityRecoveryClosureWitness || null;
+  const providedClosure = providedPlanningSnapshot.priorityRecoveryClosureWitness || null;
+  const providedInvariants = providedPlanningSnapshot.priorityRecoveryInvariants || null;
   const publicationEvidence = buildCanonicalPublicationRecoveryEvidence({
     publicationConvergence: publicationConvergenceForEvidence,
-    publicationConvergenceGate:
-      publicationConvergenceForEvidence.publicationRecoveryGate ||
-      providedPlanningSnapshot.publicationRecoveryGate ||
-      null,
+    publicationConvergenceGate: evidenceGate,
     priorityRecoveryObservation: providedPriorityRecoveryObservation,
     priorityRecoveryDecisionSnapshots:
-      preferDirectReadyGate ?
-        null :
-        providedPriorityRecoveryDecisionSnapshots,
+      preferDirectReadyGate ? null : providedPriorityRecoveryDecisionSnapshots,
     priorityRecoveryClosureWitness:
-      preferDirectReadyGate ?
-        directPlanningSnapshot.priorityRecoveryClosureWitness ||
-          null :
-        providedPlanningSnapshot.priorityRecoveryClosureWitness ||
-      directPlanningSnapshot.priorityRecoveryClosureWitness ||
-      null,
-    priorityRecoveryInvariants:
-      providedPlanningSnapshot.priorityRecoveryInvariants || null,
+      preferDirectReadyGate ? directClosure : (providedClosure || directClosure),
+    priorityRecoveryInvariants: providedInvariants,
   }, service.publicationEvidenceByConvergence);
-  const directClosureWitness =
-    directPlanningSnapshot.priorityRecoveryClosureWitness || null;
-  const providedClosureWitness =
-    providedPlanningSnapshot.priorityRecoveryClosureWitness || null;
-  const diagnosticMatchesCanonical =
-    preferDirectReadyGate &&
-    providedPriorityRecoveryDecisionSnapshots === null &&
-    providedClosureWitness === directClosureWitness;
-  const diagnosticPublicationEvidence =
-    preferDirectReadyGate ?
-      (diagnosticMatchesCanonical ?
-        publicationEvidence :
-        buildCanonicalPublicationRecoveryEvidence({
-          publicationConvergence: publicationConvergenceForEvidence,
-          publicationConvergenceGate:
-            publicationConvergenceForEvidence.publicationRecoveryGate ||
-            providedPlanningSnapshot.publicationRecoveryGate ||
-            null,
-          priorityRecoveryObservation: providedPriorityRecoveryObservation,
-          priorityRecoveryDecisionSnapshots:
-            providedPriorityRecoveryDecisionSnapshots,
-          priorityRecoveryClosureWitness: providedClosureWitness,
-          priorityRecoveryInvariants:
-            providedPlanningSnapshot.priorityRecoveryInvariants || null,
-        }, service.publicationEvidenceByConvergence)) :
-      null;
+  const diagnosticPublicationEvidence = preferDirectReadyGate ?
+    buildOrReuseDiagnosticPublicationEvidence({
+      service, publicationEvidence, publicationConvergenceForEvidence, evidenceGate,
+      directClosure, providedClosure,
+      providedObs: providedPriorityRecoveryObservation,
+      providedSnapshots: providedPriorityRecoveryDecisionSnapshots,
+      providedInvariants,
+    }) :
+    null;
   const publicationConvergenceGate =
     publicationEvidence.publicationConvergenceGate ||
     directPlanningSnapshot.publicationRecoveryGate ||

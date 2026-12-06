@@ -175,54 +175,86 @@ function resolveDataHostsFromHeaderOrContext(header, dependencyContext) {
   return [];
 }
 
-function resolveProductIdentityForTarget(targetId, system, manifest, header, dependencyContext) {
+function firstText(...values) {
+  for (const value of values) {
+    const normalized = normalizeOptionalText(value);
+    if (normalized !== null) return normalized;
+  }
+  return null;
+}
+
+function resolveProductPin(header, targetId) {
   const pins = arrayIsArray(header?.productPins) ? header.productPins : [];
-  const pin = arrayFind(pins, (entry) => entry?.targetId === targetId) ?? null;
-  const isLagrange = system === LAGRANGE_SYSTEM_ID || LAGRANGE_TARGET_IDS.has(targetId);
+  return arrayFind(pins, (entry) => entry?.targetId === targetId) ?? null;
+}
+
+function resolveLagrangeProductIdentity(pin, pinImage, ctx, planProduct) {
   return objectFreeze({
-    image: normalizeOptionalText(
-      pin?.images?.[0] ?? (isLagrange ? dependencyContext?.lagrangeImage : null),
-    ),
-    contentIdentity: normalizeOptionalText(
-      pin?.contentIdentity ?? (isLagrange ? dependencyContext?.lagrangeImageContent : null),
-    ),
-    reportedVersion: normalizeOptionalText(
-      pin?.reportedVersion ?? (isLagrange ? dependencyContext?.lagrangeVersion : null),
-    ),
-    productCommit: normalizeOptionalText(
-      isLagrange ?
-        (dependencyContext?.productCommit ?? manifest?.plan?.product?.declaredCommit ?? null) :
-        null,
-    ),
-    revision: normalizeOptionalText(
-      isLagrange ? dependencyContext?.lagrangeRevision : null,
-    ),
-    sourceFingerprint: normalizeOptionalText(
-      isLagrange ?
-        (dependencyContext?.lagrangeSrcFingerprint ??
-          manifest?.plan?.product?.sourceFingerprintExpected ?? null) :
-        null,
-    ),
+    image: firstText(pinImage, ctx.lagrangeImage),
+    contentIdentity: firstText(pin.contentIdentity, ctx.lagrangeImageContent),
+    reportedVersion: firstText(pin.reportedVersion, ctx.lagrangeVersion),
+    productCommit: firstText(ctx.productCommit, planProduct.declaredCommit),
+    revision: normalizeOptionalText(ctx.lagrangeRevision),
+    sourceFingerprint: firstText(ctx.lagrangeSrcFingerprint, planProduct.sourceFingerprintExpected),
+  });
+}
+
+function resolveProductIdentityForTarget(targetId, system, manifest, header, dependencyContext) {
+  const pin = resolveProductPin(header, targetId) || {};
+  const pinImage = arrayIsArray(pin.images) ? pin.images[0] : null;
+  if (system === LAGRANGE_SYSTEM_ID || LAGRANGE_TARGET_IDS.has(targetId)) {
+    return resolveLagrangeProductIdentity(
+      pin, pinImage, dependencyContext || {}, manifest?.plan?.product || {},
+    );
+  }
+  return objectFreeze({
+    image: normalizeOptionalText(pinImage),
+    contentIdentity: normalizeOptionalText(pin.contentIdentity),
+    reportedVersion: normalizeOptionalText(pin.reportedVersion),
+    productCommit: null,
+    revision: null,
+    sourceFingerprint: null,
   });
 }
 
 function buildFormationDependencyContext({opts, manifest, dataHosts, pinned}) {
+  const safeOpts = opts || {};
+  const safePinned = pinned || {};
+  const plan = manifest?.plan || {};
+  const hosts = arrayIsArray(dataHosts) ? arrayMap(dataHosts, (host) => String(host)) : [];
   return objectFreeze({
-    executionTarget: normalizeOptionalText(opts?.executionTarget),
-    substrate: normalizeOptionalText(opts?.substrate),
-    dataHosts: arrayIsArray(dataHosts) ? arrayMap(dataHosts, (host) => String(host)) : [],
-    formationWaitSeconds: normalizeOptionalNumber(manifest?.plan?.formationWaitSeconds),
-    storageRoot: normalizeOptionalText(opts?.storageRoot),
-    lagrangeImage: normalizeOptionalText(opts?.lagrangeImage),
-    lagrangeImageContent: normalizeOptionalText(
-      pinned?.contentIdentity ?? opts?.lagrangeImageContent,
-    ),
-    lagrangeVersion: normalizeOptionalText(opts?.lagrangeVersion),
-    lagrangeRevision: normalizeOptionalText(opts?.lagrangeRevision),
-    lagrangeSrcFingerprint: normalizeOptionalText(opts?.lagrangeSrcFingerprint),
-    productCommit: normalizeOptionalText(
-      opts?.productCommit ?? manifest?.plan?.product?.declaredCommit,
-    ),
+    executionTarget: normalizeOptionalText(safeOpts.executionTarget),
+    substrate: normalizeOptionalText(safeOpts.substrate),
+    dataHosts: hosts,
+    formationWaitSeconds: normalizeOptionalNumber(plan.formationWaitSeconds),
+    storageRoot: normalizeOptionalText(safeOpts.storageRoot),
+    lagrangeImage: normalizeOptionalText(safeOpts.lagrangeImage),
+    lagrangeImageContent: firstText(safePinned.contentIdentity, safeOpts.lagrangeImageContent),
+    lagrangeVersion: normalizeOptionalText(safeOpts.lagrangeVersion),
+    lagrangeRevision: normalizeOptionalText(safeOpts.lagrangeRevision),
+    lagrangeSrcFingerprint: normalizeOptionalText(safeOpts.lagrangeSrcFingerprint),
+    productCommit: firstText(safeOpts.productCommit, plan.product?.declaredCommit),
+  });
+}
+
+function buildTopologyDependencyIdentity(header, dependencyContext) {
+  const ctx = dependencyContext || {};
+  const dataHosts = resolveDataHostsFromHeaderOrContext(header, dependencyContext);
+  return objectFreeze({
+    executionTarget: firstText(ctx.executionTarget, header?.executionTarget),
+    substrate: firstText(ctx.substrate, header?.substrate?.kind),
+    dataHosts: objectFreeze(dataHosts),
+    dataHostCount: dataHosts.length,
+  });
+}
+
+function buildFormationConfigDependencyIdentity(manifest, dependencyContext) {
+  const ctx = dependencyContext || {};
+  const wait = normalizeOptionalNumber(ctx.formationWaitSeconds) ??
+    normalizeOptionalNumber(manifest?.plan?.formationWaitSeconds);
+  return objectFreeze({
+    formationWaitSeconds: wait,
+    storageRoot: normalizeOptionalText(ctx.storageRoot),
   });
 }
 
@@ -234,17 +266,6 @@ function buildCommonFormationDependencyIdentity({
 }) {
   if (!run || typeof run !== 'object' || !isNonEmptyString(run.targetId)) return null;
   const targetId = stringTrim(run.targetId);
-  const dataHosts = resolveDataHostsFromHeaderOrContext(header, dependencyContext);
-  const executionTarget = normalizeOptionalText(
-    dependencyContext?.executionTarget ?? header?.executionTarget,
-  );
-  const substrate = normalizeOptionalText(
-    dependencyContext?.substrate ?? header?.substrate?.kind,
-  );
-  const formationWaitSeconds = normalizeOptionalNumber(
-    dependencyContext?.formationWaitSeconds ?? manifest?.plan?.formationWaitSeconds,
-  );
-  const storageRoot = normalizeOptionalText(dependencyContext?.storageRoot);
   const system = normalizeOptionalText(run.system);
   return objectFreeze({
     targetId,
@@ -252,16 +273,8 @@ function buildCommonFormationDependencyIdentity({
     product: resolveProductIdentityForTarget(
       targetId, system, manifest, header, dependencyContext,
     ),
-    topology: objectFreeze({
-      executionTarget,
-      substrate,
-      dataHosts: objectFreeze(dataHosts),
-      dataHostCount: dataHosts.length,
-    }),
-    formation: objectFreeze({
-      formationWaitSeconds,
-      storageRoot,
-    }),
+    topology: buildTopologyDependencyIdentity(header, dependencyContext),
+    formation: buildFormationConfigDependencyIdentity(manifest, dependencyContext),
   });
 }
 
@@ -383,6 +396,33 @@ function isGenuineFormationReadinessFailure({
   return !isNonProductFormationCause(error, failure, signal);
 }
 
+function extractObservedProductsFromError(error) {
+  const candidates = [
+    error?.deployment?.identity?.products,
+    error?.attempt?.deployment?.identity?.products,
+  ];
+  for (const list of candidates) {
+    if (arrayIsArray(list)) return list;
+  }
+  return null;
+}
+
+function buildFormationFailureCause({key, identity, campaignId, run, error, failure, observedAt}) {
+  const failureCode = firstText(failure?.code, error?.code);
+  const message = firstText(failure?.message, error?.message) ?? String(error);
+  return objectFreeze({
+    dependencyKey: key,
+    dependencyIdentity: identity,
+    campaignId,
+    targetId: run.targetId,
+    runId: run.runId,
+    failureCode,
+    message,
+    observedAt: normalizeOptionalText(observedAt),
+    observedProducts: extractObservedProductsFromError(error),
+  });
+}
+
 function createCampaignFormationFailFastTracker({
   manifest = null,
   header = null,
@@ -399,44 +439,16 @@ function createCampaignFormationFailFastTracker({
       const key = dependencyKeyFromIdentity(identity);
       return key === null ? null : (mapGet(failuresByKey, key) ?? null);
     },
-    recordIfCommonFormationFailure({
-      run,
-      error,
-      failure,
-      signal = null,
-      formationDeployFailed = false,
-      observedAt = null,
-    }) {
-      if (!isGenuineFormationReadinessFailure({
-        run,
-        error,
-        failure,
-        signal,
-        formationDeployFailed,
-      })) {
-        return null;
-      }
+    recordIfCommonFormationFailure(params) {
+      if (!isGenuineFormationReadinessFailure(params)) return null;
       const identity = buildCommonFormationDependencyIdentity({
-        run, manifest, header, dependencyContext,
+        run: params.run, manifest, header, dependencyContext,
       });
       const key = dependencyKeyFromIdentity(identity);
       if (key === null) return null;
       const existing = mapGet(failuresByKey, key);
       if (existing) return existing;
-      const rawProducts = error?.deployment?.identity?.products ??
-        error?.attempt?.deployment?.identity?.products ?? null;
-      const observedProducts = arrayIsArray(rawProducts) ? rawProducts : null;
-      const cause = objectFreeze({
-        dependencyKey: key,
-        dependencyIdentity: identity,
-        campaignId,
-        targetId: run.targetId,
-        runId: run.runId,
-        failureCode: failure?.code ?? error.code,
-        message: failure?.message ?? String(error?.message ?? error),
-        observedAt: normalizeOptionalText(observedAt),
-        observedProducts,
-      });
+      const cause = buildFormationFailureCause({key, identity, campaignId, ...params});
       mapSet(failuresByKey, key, cause);
       persistSessionFailFastFailures(sessionStatePath, failuresByKey);
       return cause;

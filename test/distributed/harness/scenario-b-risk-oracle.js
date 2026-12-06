@@ -320,49 +320,51 @@ function buildCdcVerificationFields(valkeyPreloadState) {
   };
 }
 
-function buildValkeyVerificationFields(
-  requiresValkeyPreload, expectedValkeyLogicalChecksum, snapshot, valkeyPreloadState,
-) {
-  if (!requiresValkeyPreload) return {};
-  return {
-    expectedValkeyLogicalChecksum,
+function buildValkeyVerificationFields(req, expectedChecksum, snapshot, state) {
+  return req ? {
+    expectedValkeyLogicalChecksum: expectedChecksum,
     observedValkeyLogicalChecksum: snapshot.valkeyLogicalChecksum,
-    valkeyPreloadMode: valkeyPreloadState?.mode ?? null,
-  };
+    valkeyPreloadMode: state?.mode ?? null,
+  } : {};
+}
+
+function isValkeyPreloadVerified(req, client, state, snapshot, expectedChecksum) {
+  return !req || Boolean(
+    client && state?.verified === true && snapshot.valkeyLogicalChecksum === expectedChecksum,
+  );
 }
 
 export async function verifyScenarioBLoadedDataset({
   executeSql, executeSqlPool = null, dataset, valkeyClient = null, valkeyPreloadState = null,
   requiresValkeyPreload = false,
 }) {
-  const {
-    expectedTableRows, expectedLogicalChecksum, expectedValkeyLogicalChecksum,
-  } = computeExpectedDatasetVerification(dataset);
+  const expected = computeExpectedDatasetVerification(dataset);
   const snapshot = await readObservedDatasetSnapshot({
     executeSql, executeSqlPool, valkeyClient,
     requiresValkeyPreload: requiresValkeyPreload || Boolean(valkeyClient),
   });
   const countsMatch = arrayEvery(
     TABLE_TO_DATASET_KEY,
-    ([sqlTable]) => snapshot.tableRows[sqlTable] === expectedTableRows[sqlTable],
+    ([sqlTable]) => snapshot.tableRows[sqlTable] === expected.expectedTableRows[sqlTable],
   );
-  const valkeyMatches = !requiresValkeyPreload || Boolean(
-    valkeyClient && valkeyPreloadState?.verified === true &&
-    snapshot.valkeyLogicalChecksum === expectedValkeyLogicalChecksum,
+  const valkeyMatches = isValkeyPreloadVerified(
+    requiresValkeyPreload, valkeyClient, valkeyPreloadState, snapshot,
+    expected.expectedValkeyLogicalChecksum,
   );
   const isVerified = countsMatch &&
-    snapshot.logicalChecksum === expectedLogicalChecksum && valkeyMatches;
+    snapshot.logicalChecksum === expected.expectedLogicalChecksum && valkeyMatches;
   return objectFreeze({
     status: isVerified ?
       OLTP_DATASET_VERIFICATION_STATUS.VERIFIED : OLTP_DATASET_VERIFICATION_STATUS.MISMATCH,
     method: 'scenario-b-table-row-and-checksum-readback',
     checksumSource: 'observed-storage-readback',
-    expectedLogicalChecksum, observedLogicalChecksum: snapshot.logicalChecksum,
+    expectedLogicalChecksum: expected.expectedLogicalChecksum,
+    observedLogicalChecksum: snapshot.logicalChecksum,
     ...buildValkeyVerificationFields(
-      requiresValkeyPreload, expectedValkeyLogicalChecksum, snapshot, valkeyPreloadState,
+      requiresValkeyPreload, expected.expectedValkeyLogicalChecksum, snapshot, valkeyPreloadState,
     ),
     ...buildCdcVerificationFields(valkeyPreloadState),
-    expectedTableRows, observedTableRows: snapshot.tableRows,
+    expectedTableRows: expected.expectedTableRows, observedTableRows: snapshot.tableRows,
   });
 }
 
