@@ -28,6 +28,7 @@ quests:
   - snapshot-transfer-outcome-reported-to-raft
   - migration-reaches-terminal-without-external-event
   - migration-property-20-budget-floor
+  - lost-joiner-write-pause-bounded
 authorizes:
   - architecture
   - docs

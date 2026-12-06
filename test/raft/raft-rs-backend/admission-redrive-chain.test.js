@@ -25,6 +25,8 @@ import {
   waitFor,
 } from './committed-membership-harness.js';
 import {durableAppliedState} from './committed-membership-oracles.js';
+import {runtimeBuildProvenance} from
+  '../../../src/diagnostics/runtime-build-provenance.js';
 import {TABLES} from '../../../src/constants/index.js';
 import {CDCOperation} from '../../../src/partition/partition-service.js';
 import {retirePartitionRaftPeer} from
@@ -119,8 +121,9 @@ for (const [kind, pend] of Object.entries(PENDING_KINDS)) {
         serviceRow(partitionId, TARGET));
       const operation = committedAddOperation(partitionId, TARGET);
       harness.operations.push(operation);
+      const build = await runtimeBuildProvenance();
       const request = {partitionId, replicaIdentity: TARGET[0],
-        operationId: operation.operation_id};
+        operationId: operation.operation_id, buildDigest: build.digest};
       await leader.handleReplicaAdmissionRequest(request);
       const voters = () => durableAppliedState(dbFile, partitionId).voters;
       const targetPeerId = deriveRaftRsPeerId(TARGET[0]);

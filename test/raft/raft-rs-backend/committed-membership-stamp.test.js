@@ -35,6 +35,8 @@ import {
   logFold,
   reservedIdentities,
 } from './committed-membership-oracles.js';
+import {runtimeBuildProvenance} from
+  '../../../src/diagnostics/runtime-build-provenance.js';
 import {CDCOperation} from '../../../src/partition/partition-service.js';
 import {TABLES} from '../../../src/constants/index.js';
 import {ReplicaOperationField} from
@@ -71,9 +73,10 @@ test('T2: a join is stamped with the committed configuration its leader ' +
     }
     const joinerOperation = committedAddOperation(PARTITION_ID, joiner);
     harness.operations.push(joinerOperation);
+    const build = await runtimeBuildProvenance();
     await harness.leader().handleReplicaAdmissionRequest({
       partitionId: PARTITION_ID, replicaIdentity: joiner[0],
-      operationId: joinerOperation.operation_id});
+      operationId: joinerOperation.operation_id, buildDigest: build.digest});
     const leaderAtSetup = harness.leaderMember();
     const leaderDb = () => harness.dbPathOf(harness.leaderMember());
     const genesisPeerIds = peerIdsOf(

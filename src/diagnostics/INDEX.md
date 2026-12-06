@@ -31,7 +31,7 @@ documentClass: generated
 - [raft-formation-attribution.js](raft-formation-attribution.js) - Raft/formation-diagnostics interaction contract. (importers: few)
 - [resource-cpu-capacity.js](resource-cpu-capacity.js) - No leading comment; first export: effectiveCpuCores. (importers: few)
 - [resource-diagnostics-sampler.js](resource-diagnostics-sampler.js) - Runtime resource diagnostics sampler. (importers: many)
-- [runtime-build-provenance.js](runtime-build-provenance.js) - One immutable boot measurement. (importers: many)
+- [runtime-build-provenance.js](runtime-build-provenance.js) - One immutable boot measurement. (importers: hub)
 - [runtime-content-fingerprint.js](runtime-content-fingerprint.js) - The source/build manifest owner enumerates the executable content of a deployment: source and the installed... (importers: many)
 - [source-fingerprint.js](source-fingerprint.js) - Deterministic content fingerprint of a source tree, shared verbatim by the node entrypoint (src/index.js) and the... (importers: hub)
 - [stop-condition-decision.js](stop-condition-decision.js) - No leading comment; first export: decideStopCondition. (importers: few)

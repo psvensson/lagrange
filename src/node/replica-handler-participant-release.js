@@ -28,6 +28,7 @@ import {REPLICA_HANDLER_PARTICIPANT_RELEASE_DISPATCH_KIND as DISPATCH_KIND} from
 const objectFreeze = Object.freeze;
 const objectHasOwn = Object.hasOwn;
 const RELEASE_NESTED_FIELDS = objectFreeze(['release', 'attempt', 'target', 'origin']);
+const REQUESTER_REPLICA_ID_FIELD = 'requesterReplicaId';
 // The leader fields an observation's status and its captured context must
 // each carry (null allowed) before they can be compared.
 const OBSERVATION_FIELD = objectFreeze({STATUS_LEADER: 'leaderId',
@@ -68,7 +69,9 @@ function attemptScalarsValid(attempt) {
     nonempty(attempt.leaderReplicaId) &&
     validIncarnation(attempt.leaderLifecycleIncarnation) &&
     participantReleaseSafeClockInteger(attempt.deadlineAtMs) &&
-    attempt.deadlineAtMs >= 0;
+    attempt.deadlineAtMs >= 0 &&
+    (!objectHasOwn(attempt, REQUESTER_REPLICA_ID_FIELD) ||
+      attempt.requesterReplicaId === null || nonempty(attempt.requesterReplicaId));
 }
 
 function originScalarsValid(origin) {

@@ -103,7 +103,7 @@ documentClass: generated
 - [partition-mirror-replay-cursor.js](partition-mirror-replay-cursor.js) - Durable split/merge mirror replay cursor: the snapshot barrier index (every Raft log entry up to and including it is... (importers: many)
 - [partition-participant-read-accumulator.js](partition-participant-read-accumulator.js) - Bounded per-session participant read dependency accumulator and read-only session views (exact PK keys and canonical... (importers: one)
 - [partition-participant-read-dependencies.js](partition-participant-read-dependencies.js) - Canonical participant read-dependency durable validationText codec and serializability footprint conflict predicate:... (importers: many)
-- [partition-participant-release-contract.js](partition-participant-release-contract.js) - Canonical release identity and census validation. (importers: many)
+- [partition-participant-release-contract.js](partition-participant-release-contract.js) - Canonical release identity and census validation. (importers: hub)
 - [partition-participant-staged-write-redelivery.js](partition-participant-staged-write-redelivery.js) - A redelivered session write (the same entryId, SQL and params) is answered from the provisional result its first... (importers: one)
 - [partition-participant-transaction-apply.js](partition-participant-transaction-apply.js) - The committed application of a partition's transaction commands (TX1 design revision 10, sections 2.3, 2.4, 3.2, 4,... (importers: few)
 - [partition-participant-transaction-bytes.js](partition-participant-transaction-bytes.js) - The pinned bytes of a participant transaction (TX1 design revision 10, sections 2.1, 2.3, 2.4 and 0.0.13): the one... (importers: hub)

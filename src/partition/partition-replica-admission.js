@@ -64,6 +64,10 @@ import {
 } from './partition-service-raft-membership-administration.js';
 import {PARTITION_MEMBERSHIP_RECOVERY_ERROR} from
   './partition-membership-recovery-constants.js';
+import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
+  '../diagnostics/runtime-build-provenance.js';
+import {PARTICIPANT_CUTOVER_OUTCOME} from
+  './partition-participant-transaction-cutover-constants.js';
 import {
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
@@ -268,31 +272,19 @@ function operationRefusal(row, service, replicaIdentity) {
 
 async function readCommittedConfChangeState(service) {
   const membership = await readPartitionCommittedMembership(service);
-  if (
-    membership === null ||
-    membership.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED
-  ) {
+  if (membership === null ||
+      membership.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) {
     return UNAVAILABLE_CONF_CHANGE_STATE;
   }
-  const includeLearners =
-    service?.learnerFirstAdmission === true ||
+  const includeLearners = service?.learnerFirstAdmission === true ||
     service?.rebalanceCoordinator?.placementAdmissionEnabled === true;
   const peerIds = includeLearners ?
-    [
-      ...(membership.voters || []),
-      ...(membership.votersOutgoing || []),
-      ...(membership.learners || []),
-      ...(membership.learnersNext || []),
-    ] :
+    [...(membership.voters || []), ...(membership.votersOutgoing || []),
+      ...(membership.learners || []), ...(membership.learnersNext || [])] :
     [...(membership.voters || []), ...(membership.votersOutgoing || [])];
-  const voterCount = Array.isArray(membership.voters) ?
-    membership.voters.length :
-    0;
+  const voterCount = Array.isArray(membership.voters) ? membership.voters.length : 0;
   return {
-    available: true,
-    membership,
-    voterCount,
-    peerIds,
+    available: true, membership, voterCount, peerIds,
     identities: membership.identities || {},
   };
 }
@@ -303,31 +295,18 @@ function resolveTargetReplicationFactorForAdmission(service) {
       service?.tablePolicyService?.getReplicationFactor?.(service?.tableName) ??
       DEFAULT_TARGET_REPLICATION_FACTOR,
   );
-  return Number.isFinite(raw) && raw > 0 ?
-    raw :
-    DEFAULT_TARGET_REPLICATION_FACTOR;
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TARGET_REPLICATION_FACTOR;
 }
 
 function shouldAdmitAsLearner(service, row, committedState = null) {
-  if (service?.learnerFirstAdmission === true || row?.as_learner === true) {
-    return true;
-  }
-  if (
-    row?.type === OperationType.ADD &&
-    service?.rebalanceCoordinator?.placementAdmissionEnabled === true
-  ) {
-    const voterCount =
-      committedState?.available === true &&
-      Number.isFinite(committedState.voterCount) ?
-        committedState.voterCount :
-        null;
+  if (service?.learnerFirstAdmission === true || row?.as_learner === true) return true;
+  if (row?.type === OperationType.ADD &&
+      service?.rebalanceCoordinator?.placementAdmissionEnabled === true) {
+    const voterCount = committedState?.available === true &&
+      Number.isFinite(committedState.voterCount) ? committedState.voterCount : null;
     const targetRf = resolveTargetReplicationFactorForAdmission(service);
-    if (
-      Number.isFinite(voterCount) &&
-      voterCount > 0 &&
-      voterCount % 2 === 1 &&
-      voterCount < targetRf
-    ) {
+    if (Number.isFinite(voterCount) && voterCount > 0 &&
+        voterCount % 2 === 1 && voterCount < targetRf) {
       return true;
     }
   }
@@ -383,12 +362,31 @@ function notLeaderAnswer(service) {
  * @param {Object} request - {replicaIdentity, operationId}.
  * @return {Promise<Object>} Frozen answer {outcome, ...}.
  */
-async function admitFromCommittedOperation(service, request) {
-  const {replicaIdentity, operationId} = request;
-  acceptedRequestsOf(service).set(replicaIdentity, {operationId});
-  if (!leads(service)) {
-    return notLeaderAnswer(service);
+async function admissionBuildRefusal(buildDigest) {
+  const build = await runtimeBuildProvenance();
+  if (build.state !== RUNTIME_BUILD_STATE.MEASURED || !nonEmptyString(build.digest)) {
+    return answer(REPLICA_ADMISSION_OUTCOME.AUTHORITY_UNAVAILABLE, {
+      reason: nonEmptyString(build.reason) ? build.reason : AUTHORITY_UNAVAILABLE_REASON,
+      retryAfterMs: AUTHORITY_UNAVAILABLE_RETRY_AFTER_MS});
   }
+  return nonEmptyString(buildDigest) && buildDigest === build.digest ? null :
+    answer(REPLICA_ADMISSION_OUTCOME.REFUSED, {
+      reason: PARTICIPANT_CUTOVER_OUTCOME.BUILD_MISMATCH,
+      failureCode: PARTICIPANT_CUTOVER_OUTCOME.BUILD_MISMATCH});
+}
+
+async function committedConfChangeStateFor(service, row) {
+  return service?.rebalanceCoordinator?.placementAdmissionEnabled === true &&
+      row?.type === OperationType.ADD ?
+    readCommittedConfChangeState(service) : null;
+}
+
+async function admitFromCommittedOperation(service, request) {
+  const {replicaIdentity, operationId, buildDigest} = request;
+  acceptedRequestsOf(service).set(replicaIdentity, {operationId, buildDigest});
+  if (!leads(service)) return notLeaderAnswer(service);
+  const buildRefusal = await admissionBuildRefusal(buildDigest);
+  if (buildRefusal !== null) return settleAnswer(service, replicaIdentity, buildRefusal);
   const read = await readCommittedOperation(service, operationId);
   if (read.unavailable !== undefined) {
     return answer(REPLICA_ADMISSION_OUTCOME.AUTHORITY_UNAVAILABLE, {
@@ -398,25 +396,13 @@ async function admitFromCommittedOperation(service, request) {
   }
   const refusal = operationRefusal(read.row, service, replicaIdentity);
   if (refusal !== null) {
-    return settleAnswer(
-      service,
-      replicaIdentity,
+    return settleAnswer(service, replicaIdentity,
       answer(REPLICA_ADMISSION_OUTCOME.OPERATION_NOT_ADMITTING, {
-        reason: refusal,
-        workflowStep: readStateField(read.row?.workflow_step),
-      }),
-    );
+        reason: refusal, workflowStep: readStateField(read.row?.workflow_step)}));
   }
-  const committedState =
-    service?.rebalanceCoordinator?.placementAdmissionEnabled === true &&
-    read.row?.type === OperationType.ADD ?
-      await readCommittedConfChangeState(service) :
-      null;
-  return settleAnswer(
-    service,
-    replicaIdentity,
-    admissionAnswer(service, replicaIdentity, read.row, committedState),
-  );
+  const committedState = await committedConfChangeStateFor(service, read.row);
+  return settleAnswer(service, replicaIdentity,
+    admissionAnswer(service, replicaIdentity, read.row, committedState));
 }
 
 /**
@@ -433,8 +419,8 @@ function redriveAcceptedAdmissionRequests(service) {
     // Settled: the configuration names it. Nothing to re-drive.
     if (members.has(replicaIdentity)) accepted.delete(replicaIdentity);
   }
-  for (const [replicaIdentity, {operationId}] of [...accepted.entries()]) {
-    admitFromCommittedOperation(service, {replicaIdentity, operationId})
+  for (const [replicaIdentity, {operationId, buildDigest}] of [...accepted.entries()]) {
+    admitFromCommittedOperation(service, {replicaIdentity, operationId, buildDigest})
       .catch((error) => {
         service.logger?.warn?.(REPLICA_ADMISSION_LOG_MSG.REDRIVE_FAILED, {
           partitionId: service.partitionId, replicaIdentity, operationId,
@@ -475,11 +461,14 @@ async function drivePendingReplicaAdmission(service) {
 
 // Where one answer leaves the target's request: admitted, refused by its
 // committed operation, or still pending (re-sent on the learner cadence).
-function requestStateAfter(outcome) {
+function requestStateAfter(outcome, reason = null) {
   if (ADMITTING_ANSWERS.has(outcome)) {
     return REPLICA_ADMISSION_REQUEST_STATE.ADMITTED;
   }
-  return outcome === REPLICA_ADMISSION_OUTCOME.OPERATION_NOT_ADMITTING ?
+  const refused = outcome === REPLICA_ADMISSION_OUTCOME.OPERATION_NOT_ADMITTING ||
+    (outcome === REPLICA_ADMISSION_OUTCOME.REFUSED &&
+      reason === PARTICIPANT_CUTOVER_OUTCOME.BUILD_MISMATCH);
+  return refused ?
     REPLICA_ADMISSION_REQUEST_STATE.REFUSED :
     REPLICA_ADMISSION_REQUEST_STATE.PENDING;
 }
@@ -607,7 +596,8 @@ async function handleReplicaAdmissionRequest(service, payload) {
   } else {
     admission = await admitFromCommittedOperation(service, {
       replicaIdentity: payload.replicaIdentity,
-      operationId: payload.operationId});
+      operationId: payload.operationId,
+      buildDigest: payload.buildDigest ?? null});
   }
   service.logger.info(REPLICA_ADMISSION_LOG_MSG.DECIDED, {
     ...envelope, replicaId: service.replicaId, outcome: admission.outcome,
@@ -710,6 +700,7 @@ async function runReplicaAdmissionDelivery(service, request, signal) {
 // The leader's answer settles (or keeps pending) the current request.
 function recordReplicaAdmissionAnswer(service, request, admission) {
   request.lastOutcome = admission.outcome;
+  request.reason = admission.reason ?? null;
   if (admission.reason === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED) {
     markLocalReplicaExcludedFence(service, {
       partitionId: service.partitionId,
@@ -717,7 +708,7 @@ function recordReplicaAdmissionAnswer(service, request, admission) {
       sourceNodeId: service.nodeId,
     });
   }
-  request.state = requestStateAfter(admission.outcome);
+  request.state = requestStateAfter(admission.outcome, admission.reason);
   if (request.state === REPLICA_ADMISSION_REQUEST_STATE.PENDING) {
     // A usable hint is followed; anything else (no hint, an unaddressed
     // or unreachable leader) reads the committed membership again on the
@@ -749,6 +740,12 @@ async function sendReplicaAdmissionRequest(service, request) {
     return answer(REPLICA_ADMISSION_OUTCOME.TRANSPORT_FAILED,
       {reason: REPLICA_ADMISSION_REASON.LEADER_NOT_DISCOVERED});
   }
+  const build = await runtimeBuildProvenance();
+  if (build.state !== RUNTIME_BUILD_STATE.MEASURED || !nonEmptyString(build.digest)) {
+    return answer(REPLICA_ADMISSION_OUTCOME.AUTHORITY_UNAVAILABLE, {
+      reason: nonEmptyString(build.reason) ? build.reason : AUTHORITY_UNAVAILABLE_REASON,
+      retryAfterMs: AUTHORITY_UNAVAILABLE_RETRY_AFTER_MS});
+  }
   let delivery;
   try {
     delivery = await service.transport.deliver(leader.address, {
@@ -756,6 +753,7 @@ async function sendReplicaAdmissionRequest(service, request) {
       partitionId: service.partitionId,
       replicaIdentity: service.replicaId,
       operationId: request.operationId,
+      buildDigest: build.digest,
     // The bound the promotion-proof delivery names on the same channel:
     // the router's message timeout (MESSAGE_TIMEOUT_MS), stated here.
     }, {

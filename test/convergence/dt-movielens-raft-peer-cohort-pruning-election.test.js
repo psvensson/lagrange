@@ -18,6 +18,8 @@
 // double's claim that the pruned cohort then elects through real
 // vote and append RPCs needs a live-voter rs-raft witness of its own; it is
 // not asserted here.
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {SERVICE_TYPE, TABLES} from '../../src/constants/index.js';
 import {
   CDC_OPERATIONS,
@@ -129,8 +131,10 @@ const OPERATIONS = [R4, R5, REPLACEMENT].map((replicaId) =>
   committedAddOperation(PARTITION_ID, [replicaId, nodeOf(replicaId)]));
 
 async function requestAdmission(partition, replicaId) {
+  const build = await runtimeBuildProvenance();
   await partition.handleReplicaAdmissionRequest({partitionId: PARTITION_ID,
-    replicaIdentity: replicaId, operationId: `add-op-${replicaId}`});
+    replicaIdentity: replicaId, operationId: `add-op-${replicaId}`,
+    buildDigest: build.digest});
   await settleCacheChange();
 }
 

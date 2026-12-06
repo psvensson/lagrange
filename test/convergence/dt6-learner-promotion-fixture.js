@@ -34,6 +34,8 @@
  * leader cache to model the target's deferred status write).
  */
 
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {
   createLoopbackTransport,
 } from '../partition/partition-service-test-support.js';
@@ -158,11 +160,13 @@ async function requestAdmissionFromCommittedOperation(topology, replicaId,
     status: 'syncing',
     workflow_step: COMMITTED_OPERATION_STEP,
   });
+  const build = await runtimeBuildProvenance();
   return topology.leader.handleApplicationMessage({
     type: ADMIT_REPLICA,
     partitionId: PARTITION_ID,
     replicaIdentity: replicaId,
     operationId,
+    buildDigest: build.digest,
   });
 }
 

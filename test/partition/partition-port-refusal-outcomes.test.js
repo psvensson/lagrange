@@ -33,6 +33,8 @@ import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {ConfigurationManager} from
   '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
 import {ENTITY_TYPE} from '../../src/constants/addresses.js';
 import {answerCommittedOperations, committedAddOperation} from
@@ -288,9 +290,11 @@ test('F-h: an admission request records a refused admission as ' +
       const operation = committedAddOperation(partitionId,
         [PEER.replicaIdentity, PEER.nodeId]);
       answerCommittedOperations(service, [operation]);
+      const build = await runtimeBuildProvenance();
       await service.handleReplicaAdmissionRequest({partitionId,
         replicaIdentity: PEER.replicaIdentity,
-        operationId: operation.operation_id});
+        operationId: operation.operation_id,
+        buildDigest: build.digest});
 
       const logged = log.filter((entry) =>
         entry.payload?.admission?.replicaIdentity === PEER.replicaIdentity);

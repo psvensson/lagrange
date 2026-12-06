@@ -88,15 +88,31 @@ function participantReleaseGenerationValid(generation) {
     positiveInteger(generation.admissionGeneration);
 }
 
-function releaseMemberIds(membership) {
-  if (!membership || !Array.isArray(membership.voters) || membership.voters.length === 0 ||
-      !Array.isArray(membership.learners) || membership.votersOutgoing?.length !== 0 ||
-      membership.learnersNext?.length !== 0) return null;
-  const peers = [...membership.voters, ...membership.learners];
+function isStableMembership(membership) {
+  return Boolean(membership && Array.isArray(membership.voters) && membership.voters.length > 0 &&
+    Array.isArray(membership.learners) && membership.votersOutgoing?.length === 0 &&
+    membership.learnersNext?.length === 0);
+}
+
+function releasePeersOf(membership, requesterReplicaId) {
+  const requesterPeer = nonempty(requesterReplicaId) ?
+    membership.learners.find((id) => membership.identities?.[id] === requesterReplicaId) :
+    undefined;
+  return requesterPeer === undefined ?
+    [...membership.voters] : [...membership.voters, requesterPeer];
+}
+
+function releaseMemberIds(membership, requesterReplicaId = null) {
+  if (!isStableMembership(membership)) return null;
+  const peers = releasePeersOf(membership, requesterReplicaId);
   const identities = peers.map((id) => membership.identities?.[id]);
   return peers.length <= COMMITTED_MEMBERSHIP_MAX_PEERS &&
     identities.every(nonempty) && new Set(identities).size === peers.length ?
     identities.sort() : null;
+}
+
+function requesterOf(options) {
+  return options.attempt?.requesterReplicaId ?? null;
 }
 
 function originEqual(left, right) {
@@ -165,7 +181,8 @@ function releaseFactsDefect(release, facts, options = {}) {
   if (facts.partitionId !== release.partitionId ||
       facts.membership.configurationKey !== release.configurationKey ||
       facts.membership.membershipGenerationIndex !== release.membershipGenerationIndex ||
-      facts.confChangePending !== false || releaseMemberIds(facts.membership) === null) {
+      facts.confChangePending !== false ||
+      releaseMemberIds(facts.membership, requesterOf(options)) === null) {
     return OUTCOME.STALE;
   }
   if (facts.buildDigest !== release.targetBuildDigest) return OUTCOME.BUILD_MISMATCH;
@@ -199,7 +216,8 @@ function releaseFactsDefect(release, facts, options = {}) {
 function releaseCensusDefect(release, census, local, options = {}) {
   if (!releaseIdentityValid(release) || !Array.isArray(census) ||
       census.length > COMMITTED_MEMBERSHIP_MAX_PEERS) return OUTCOME.INVALID;
-  const members = releaseMemberIds(local?.membership);
+  const requester = requesterOf(options);
+  const members = releaseMemberIds(local?.membership, requester);
   if (members === null || census.length !== members.length) return OUTCOME.CENSUS_REFUSED;
   const seen = new Set();
   for (const facts of census) {
@@ -224,7 +242,7 @@ function releaseCensusDefect(release, census, local, options = {}) {
         facts.membership.term !== local.membership.term ||
         facts.leaderReplicaId !== local.leaderReplicaId ||
         !sameOrigin || !sameQueryCensus ||
-        JSON.stringify(releaseMemberIds(facts.membership)) !== JSON.stringify(members)) {
+        JSON.stringify(releaseMemberIds(facts.membership, requester)) !== JSON.stringify(members)) {
       return OUTCOME.CENSUS_REFUSED;
     }
     seen.add(replicaId);

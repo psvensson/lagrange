@@ -48,8 +48,20 @@ function localLeader(handler, request) {
     hosted[0] ?? null;
 }
 
-function cohortOf(handler, facts) {
-  const members = releaseMemberIds(facts.membership);
+function freshCreateRequesterOf(request) {
+  return request.trigger === TRIGGER.FRESH_CREATE ?
+    request.createAdmissionIdentity?.replicaId ?? null : null;
+}
+
+function buildCutoverAttempt(service, own, request, requesterReplicaId) {
+  return Object.freeze({leaderReplicaId: service.replicaId,
+    term: own.membership.term, leaderLifecycleIncarnation: own.generation.lifecycleIncarnation,
+    deadlineAtMs: request.deadlineAtMs,
+    ...(requesterReplicaId === null ? {} : {requesterReplicaId})});
+}
+
+function cohortOf(handler, facts, requesterReplicaId = null) {
+  const members = releaseMemberIds(facts.membership, requesterReplicaId);
   if (members === null) return null;
   const routes = members.map((replicaId) => {
     if (replicaId === facts.generation.replicaId) return {replicaId, nodeId: handler.nodeId};
@@ -496,10 +508,9 @@ async function runCutoverAttempt(handler, request, trace) {
     configurationKey: own.membership.configurationKey,
     membershipGenerationIndex: own.membership.membershipGenerationIndex});
   if (release === null) return releaseAnswer(OUTCOME.INVALID, request);
-  const attempt = Object.freeze({leaderReplicaId: service.replicaId,
-    term: own.membership.term, leaderLifecycleIncarnation: own.generation.lifecycleIncarnation,
-    deadlineAtMs: request.deadlineAtMs});
-  const cohort = cohortOf(handler, own);
+  const requesterReplicaId = freshCreateRequesterOf(request);
+  const attempt = buildCutoverAttempt(service, own, request, requesterReplicaId);
+  const cohort = cohortOf(handler, own, requesterReplicaId);
   if (cohort === null) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
       {missingFact: MISSING_FACT.COMMITTED_REPLICA_ROUTES});
@@ -653,10 +664,16 @@ async function runParticipantCutover(handler, request, trace) {
     runs = new Map();
     RUNS.set(handler, runs);
   }
+  const requesterReplicaId = freshCreateRequesterOf(request);
   const current = runs.get(request.partitionId);
   if (current) {
     if (current.targetBuildDigest !== request.targetBuildDigest) {
       return releaseAnswer(OUTCOME.INVALID, request);
+    }
+    if (request.trigger === TRIGGER.FRESH_CREATE &&
+        current.requesterReplicaId !== requesterReplicaId) {
+      return attemptRefusal(request, OUTCOME.UNAVAILABLE,
+        {missingFact: MISSING_FACT.REPLICA_RELEASE_REPLY});
     }
     trace.joinedMessageId = current.trace.messageId;
     trace.joinedHops = current.trace.hops;
@@ -669,6 +686,7 @@ async function runParticipantCutover(handler, request, trace) {
   const running = runCutoverAttempt(handler, request, trace).catch((error) =>
     attemptRefusal(request, OUTCOME.UNAVAILABLE, {reason: String(error?.message ?? error)}));
   const record = {trace, targetBuildDigest: request.targetBuildDigest, originalTrigger,
+    requesterReplicaId,
     startObservation, waiters: new Set(), settled: false, answer: null, promise: null};
   record.promise = running.then((answer) => settleCutoverWaiters(record, answer));
   runs.set(request.partitionId, record);

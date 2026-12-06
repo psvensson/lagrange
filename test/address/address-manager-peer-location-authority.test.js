@@ -35,6 +35,8 @@ import {RAFT_RS_PEER_ADDRESS_REFUSAL} from
 import {test} from '../../src/test-helpers/tap.js';
 import {readdirSync, readFileSync} from 'node:fs';
 
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {AddressManager} from '../../src/address/address-manager.js';
 import {
   CDC_OPERATIONS, SystemTableCache,
@@ -239,9 +241,10 @@ async function leadAndAdmitPeer(partition, peerRow) {
         params[0] === operation.operation_id ? [{...operation}] : []};
     },
   };
+  const build = await runtimeBuildProvenance();
   await partition.handleApplicationMessage({type: ADMIT_REPLICA,
     partitionId: PARTITION_ID, replicaIdentity: peerRow.service_id,
-    operationId: operation.operation_id});
+    operationId: operation.operation_id, buildDigest: build.digest});
   const admitted = await waitForCondition(
     () => partition.raft.readStatus().peers
       .some((peer) => peer.address === peerRow.address),

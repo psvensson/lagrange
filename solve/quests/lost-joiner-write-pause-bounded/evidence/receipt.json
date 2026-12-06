@@ -1,0 +1,96 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-joiner-service-dies",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (1010/1010 writes refused past 4500 ms bound, lastRefusedAt=+5705 ms); green on candidate (~2.6 s total), writes resume within bound with reads uninterrupted."
+    },
+    {
+      "id": "w-joiner-node-lost",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (1027/1028 refused past bound, lastRefusedAt=+5710 ms); green on candidate (~1.5 s total), writes resume within bound."
+    },
+    {
+      "id": "w-joiner-transfer-fails",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (1052/1053 refused past bound, lastRefusedAt=+5703 ms); green on candidate (~1.7 s total), live learner stays hosted at applied 0 while writes resume within bound; kills M1 and M2."
+    },
+    {
+      "id": "w-joiner-restarts",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (1111/1115 refused before restart); green on candidate (~1.8 s total), leader writes resume within bound before restart and restarted learner catches up to leader commitIndex."
+    },
+    {
+      "id": "w-control-partition",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: service-dies schedule on replica_operations-p1. Red on base 5effa451c (1036/1037 refused past bound, lastRefusedAt=+5705 ms); green on candidate (~1.5 s total)."
+    },
+    {
+      "id": "w-reads-never-paused",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: 0 read failures across all lost-joiner schedules plus dedicated paused-leader read verification (10/10 SELECTs succeed while leader is CLOSED)."
+    },
+    {
+      "id": "w-paused-answer-typed",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: paused leader returns {success:false, failureCode:'partition_write_cutover_paused', deferRetry:true, retryAfterMs:100, partitionId} and isRetryableWriteFailureCode returns true."
+    },
+    {
+      "id": "w-slow-learner-kept",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (releaseOperator exhausted deadline); green on candidate (~1.7 s), >=20 writes succeed while hosted learner is gated behind, learner stays configured as committed LEARNER, and catches up when ungated; kills M1 and M2."
+    },
+    {
+      "id": "w-voter-still-blocks",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: lost voter keeps all 3 voters in releaseMemberIds, releaseOnce returns release_fact_unavailable, leader stays CLOSED and refuses writes with partition_write_cutover_paused; kills M3."
+    },
+    {
+      "id": "w-prepared-learner-exactly-once",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (releaseOnce returned release_drain_pending with participantPrepared=1 on items-p1-r4); green on candidate (~248 ms), voters-only release cuts over, ungated learner applies T1 ROLLBACK and T2 COMMIT at identical decisionIndex with identical rows; kills M1 and M2."
+    },
+    {
+      "id": "w-promotion-fenced",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: behind promotion refused CORE_REFUSED, 0 writes admitted under stale configurationKey or membershipGenerationIndex across live promotion, first post-promotion census counts all 4 voters (kills M8), independent configurationKey and membershipGenerationIndex mutation checks re-close admission immediately (kills M4a and M4b), promoted leader starts CLOSED and refuses writes with CUTOVER_PAUSED."
+    },
+    {
+      "id": "w-fresh-create-counts-requester",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: joining FRESH_CREATE release returns cut_over with all 3 voters plus requesting learner in census (4 members) and addresses inspect, pause, and resume actions to requester; kills M5."
+    },
+    {
+      "id": "w-joined-run-excludes-other-identity",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (joined held run and hit release_deadline); green on candidate (~150 ms), FRESH_CREATE arriving during an in-flight OPERATOR or different-identity FRESH_CREATE run receives typed retryable release_fact_unavailable with missingFact=replica_release_reply and retryAfterMs=100; kills M6."
+    },
+    {
+      "id": "w-fresh-requester-dies",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (1071/1071 writes refused past bound); green on candidate (~3.6 s for both service-dies and node-dies schedules), requester receives >=1 action and does not get cut_over while release recovery reopens leader writes within bound via voters-only EXISTING_ORIGIN run."
+    },
+    {
+      "id": "w-build-refused-at-admission",
+      "passed": true,
+      "detail": "test/node/lost-joiner-write-pause-bounded.test.js: red on base 5effa451c (ADMIT_REPLICA without buildDigest answered in_flight); green on candidate (~176 ms), both ADMIT_REPLICA and admitRecoveryLearner carry measured runtimeBuildProvenance().digest and refuse forged or missing buildDigest with release_build_mismatch before proposing any conf change (0 committed membership changes); kills M7a and M7b."
+    },
+    {
+      "id": "owner-ruling-recorded",
+      "passed": true,
+      "detail": "Recorded in log.ndjson before any source change. December 6 mission brief §9 owner ruling: 'Can a learner be left out of the check that reopens writes after a membership change, except when the learner itself asks to be activated, with build checked at its admission? Answer: Yes, with the exact safety bounds in the design report.'"
+    },
+    {
+      "id": "mutants-killed",
+      "passed": true,
+      "detail": "All 10 mutants (M1, M2 hosted-only, M3, M4a configurationKey, M4b membershipGenerationIndex, M5, M6, M7a ADD build check, M7b recovery build check, M8) killed (rc=1) on isolated scratch copies of the final source bytes via tools/light.sh against test/node/lost-joiner-write-pause-bounded.test.js."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification (subagent:df255115-b055-4a90-bf67-f0be68c8a6b5, reports/m19-lost-joiner-write-pause-verification-1.md) approves commit 2f15f181093827cb95f4860714317a59b81534ac (revised option 3, C1+C2): 14/14 red-first witnesses, 18/18 regression suites, 12/12 adversarial mutants killed, 0 static violations."
+    }
+  ]
+}

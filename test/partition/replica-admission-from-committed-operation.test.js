@@ -35,6 +35,8 @@ import {fileURLToPath} from 'node:url';
 import Database from 'better-sqlite3';
 import * as espree from 'espree';
 import {test, beforeEach, afterEach} from '../../src/test-helpers/tap.js';
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
@@ -217,12 +219,14 @@ function createLeader({cacheRows = [], role = RAFT_ROLE.LEADER,
   return {partition, port, gateway};
 }
 
-function admitRequest(overrides = {}) {
+async function admitRequest(overrides = {}) {
+  const build = await runtimeBuildProvenance();
   return {
     type: ADMIT_REPLICA,
     partitionId: PARTITION_ID,
     replicaIdentity: TARGET_REPLICA,
     operationId: OPERATION_ID,
+    buildDigest: build.digest,
     ...overrides,
   };
 }
@@ -235,7 +239,7 @@ async function settle() {
 
 async function ask(partition, overrides = {}) {
   const answer = await partition.handleApplicationMessage(
-    admitRequest(overrides));
+    await admitRequest(overrides));
   await settle();
   return answer;
 }
@@ -573,8 +577,8 @@ test('(g) the target asks its leader with exactly the committed operation ' +
     'the target owns an admission request');
   if (typeof partition.requestReplicaAdmission !== 'function') return;
   await partition.requestReplicaAdmission(OPERATION_ID);
-  t.same(sent[0]?.payload, admitRequest(),
-    'the request names partition, replica identity and operation only');
+  t.same(sent[0]?.payload, await admitRequest(),
+    'the request names partition, replica identity, operation and measured buildDigest');
   t.equal(sent[0]?.address, partitionAddress(LEADER_NODE, LEADER_REPLICA),
     'it goes to the leader its committed-membership stamp names');
   t.equal(partition.replicaAdmissionRequest?.state, 'pending',

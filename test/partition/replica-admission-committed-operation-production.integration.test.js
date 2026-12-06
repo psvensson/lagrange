@@ -16,6 +16,8 @@ import {test} from 'node:test';
 
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
@@ -116,9 +118,11 @@ test('a CREATE target is admitted from its committed operation with the ' +
   const gateway = committedOperationGateway();
   leader.controlPlaneSystemTableGateway = gateway;
 
+  const build = await runtimeBuildProvenance();
   const answer = await leader.handleApplicationMessage({
     type: 'ADMIT_REPLICA', partitionId: PARTITION_ID,
-    replicaIdentity: TARGET, operationId: OPERATION_ID});
+    replicaIdentity: TARGET, operationId: OPERATION_ID,
+    buildDigest: build.digest});
   assert.ok(['proposed', 'in_flight'].includes(answer?.admission?.outcome),
     `the leader admits from the committed operation (${JSON.stringify(answer)})`);
   assert.equal(await waitForCondition(() => targetPeer(leader) !== null,

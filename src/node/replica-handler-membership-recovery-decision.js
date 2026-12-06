@@ -26,6 +26,8 @@ import {replicaIdsOfStamp, validateBootstrapMembershipStamp} from '../raft/raft-
 import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
 import {readRaftRsPeerIdentityReservations} from '../raft/raft-rs-peer-identity.js';
 import {isCatchupLearnerRaftRole} from '../raft/replica-voter-readiness.js';
+import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
+  '../diagnostics/runtime-build-provenance.js';
 import {ReplicaOperationMessageType, ReplicaOperationResponseStatus} from '../rebalancer/replica-operation-constants.js';
 import {OperationType, ReplicaStatus, isTerminalReplicaOperationRecord} from '../rebalancer/replica-operation-progress.js';
 
@@ -654,6 +656,48 @@ function recordRecoveryMemberBindings(handler, service, memberBindings, target) 
   });
 }
 
+async function resolveMeasuredRecoveryBuild(handler, partitionId, targetReplicaId) {
+  const build = await runtimeBuildProvenance();
+  if (build.state === RUNTIME_BUILD_STATE.MEASURED && isNonEmptyString(build.digest)) {
+    return {buildDigest: build.digest, refusal: null};
+  }
+  return {
+    buildDigest: null,
+    refusal: handler.buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+      error: isNonEmptyString(build.reason) ? build.reason : ERROR.TARGET_INVALID,
+      failureCode: ERROR.TARGET_INVALID,
+      partitionId, replicaId: targetReplicaId, nodeId: handler.nodeId,
+      actualTargetNodeBootIncarnation: handler.ownerIncarnation,
+    }),
+  };
+}
+
+async function openOrReuseRecoveryLearner(handler, request) {
+  const {partitionId, targetReplicaId, bootstrapMembership} = request;
+  const existing = handler.getTrackedService(targetReplicaId);
+  if (existing && !existing.isShutdown) {
+    const measured = await resolveMeasuredRecoveryBuild(handler, partitionId, targetReplicaId);
+    return measured.refusal ? {refusal: measured.refusal} :
+      {service: existing, buildDigest: measured.buildDigest, refusal: null};
+  }
+  const validation = validateBootstrapMembershipStamp(bootstrapMembership);
+  const {tableName, tableId} = recoveryLearnerTableNames(request, partitionId);
+  const opening = resolveLearnerOpening(handler, validation, request,
+    {partitionId, targetReplicaId});
+  if (opening.refusal) return {refusal: opening.refusal};
+  const measured = await resolveMeasuredRecoveryBuild(handler, partitionId, targetReplicaId);
+  if (measured.refusal) return {refusal: measured.refusal};
+  const storageOption = buildRecoveryStorageOption(handler, partitionId, targetReplicaId);
+  const service = await constructRecoveryLearnerPartition(
+    handler, request, validation.stamp, storageOption, opening.schema, tableName, tableId,
+  );
+  handler.localServices.set(targetReplicaId, service);
+  handler.setLocalReplica(targetReplicaId, {
+    replicaId: targetReplicaId, partitionId, tableName, status: ReplicaStatus.SYNCING, service,
+  });
+  return {service, buildDigest: measured.buildDigest, refusal: null};
+}
+
 async function handleMaterializeRecoveryLearner(handler, request) {
   if (!request || request.targetNodeId !== handler.nodeId) {
     return handler.buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
@@ -662,8 +706,7 @@ async function handleMaterializeRecoveryLearner(handler, request) {
   }
   const {
     partitionId, targetReplicaId, targetNodeBootIncarnation,
-    targetReplicaCreatedAt, bootstrapMembership, supersededTargetReplicaId,
-    retireSupersededOnly,
+    targetReplicaCreatedAt, supersededTargetReplicaId, retireSupersededOnly,
   } = request;
   if (retireSupersededOnly === true) {
     await retireUnpromotedSupersededService(handler, supersededTargetReplicaId);
@@ -682,40 +725,19 @@ async function handleMaterializeRecoveryLearner(handler, request) {
       supersededTargetReplicaId !== targetReplicaId) {
     await retireUnpromotedSupersededService(handler, supersededTargetReplicaId);
   }
-  let service = handler.getTrackedService(targetReplicaId);
-  if (!service || service.isShutdown) {
-    const validation = validateBootstrapMembershipStamp(bootstrapMembership);
-    const {tableName, tableId} = recoveryLearnerTableNames(request, partitionId);
-    const opening = resolveLearnerOpening(handler, validation, request,
-      {partitionId, targetReplicaId});
-    if (opening.refusal) return opening.refusal;
-    const storageOption = buildRecoveryStorageOption(handler, partitionId, targetReplicaId);
-    service = await constructRecoveryLearnerPartition(
-      handler, request, validation.stamp, storageOption, opening.schema, tableName, tableId,
-    );
-    handler.localServices.set(targetReplicaId, service);
-    handler.setLocalReplica(targetReplicaId, {
-      replicaId: targetReplicaId, partitionId, tableName, status: ReplicaStatus.SYNCING, service,
-    });
-  }
+  const opened = await openOrReuseRecoveryLearner(handler, request);
+  if (opened.refusal) return opened.refusal;
+  const {service, buildDigest} = opened;
   recordRecoveryMemberBindings(handler, service, request.memberBindings,
     {targetReplicaId, targetNodeBootIncarnation, targetReplicaCreatedAt});
   handler.seedLocalPriorityServiceRow?.(
-    service.replicaId,
-    service.partitionId,
-    ReplicaStatus.SYNCING,
-    {markLocalOnly: false},
+    service.replicaId, service.partitionId, ReplicaStatus.SYNCING, {markLocalOnly: false},
   );
-  return handler.buildReplicaOperationResponse(
-    ReplicaOperationResponseStatus.COMPLETED,
-    {
-      partitionId,
-      replicaId: targetReplicaId,
-      nodeId: handler.nodeId,
-      actualTargetNodeBootIncarnation: handler.ownerIncarnation,
-      targetObservation: observeRecoveryTargetReplica(service),
-    },
-  );
+  return handler.buildReplicaOperationResponse(ReplicaOperationResponseStatus.COMPLETED, {
+    partitionId, replicaId: targetReplicaId, nodeId: handler.nodeId,
+    actualTargetNodeBootIncarnation: handler.ownerIncarnation,
+    buildDigest, targetObservation: observeRecoveryTargetReplica(service),
+  });
 }
 
 function observedLearnerNotFound(handler, request) {

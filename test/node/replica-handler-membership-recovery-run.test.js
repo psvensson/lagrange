@@ -6,8 +6,10 @@
 // recovery store; the run, the publication and the partition administration
 // are the product code. It pins today's order; it grants no decision.
 import assert from 'node:assert/strict';
-import {afterEach, test} from 'node:test';
+import {afterEach, before, test} from 'node:test';
 import Database from 'better-sqlite3';
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {executePermanentMemberLossRecovery} from
   '../../src/node/replica-handler-membership-recovery.js';
 import {persistRecoveredServicesRowsAsync} from
@@ -44,6 +46,10 @@ const COMMIT_INDEX = 5;
 const RUN_BUDGET_MS = 300;
 const TARGET_ADDRESS = `${NODE}/partition/${TARGET}`;
 const cleanups = [];
+
+before(async () => {
+  await runtimeBuildProvenance();
+});
 
 afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()();
@@ -148,9 +154,11 @@ function targetObservation(state, appliedIndex) {
     membershipGenerationIndex: state.generation};
 }
 
-function defaultResponder(state, payload) {
+async function defaultResponder(state, payload) {
+  const build = await runtimeBuildProvenance();
   return {status: ReplicaOperationResponseStatus.COMPLETED,
     actualTargetNodeBootIncarnation: 1,
+    buildDigest: build.digest,
     targetObservation: targetObservation(state, state.observedAppliedIndex),
     partitionId: payload.partitionId};
 }

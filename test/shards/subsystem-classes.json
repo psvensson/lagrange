@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 366,
+    "bootstrap-membership": 367,
     "cdc-metadata": 98,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2994,
-  "digest": "fnv1a32-97c23912",
+  "censusSize": 2995,
+  "digest": "fnv1a32-3a9caf3d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-73bbb648",
+  "observationDigest": "fnv1a32-71304682",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1398,6 +1398,7 @@
     "test/node/handler-identity-w-hid-2-3-node-handler-exact-retirement.test.js": "bootstrap-membership",
     "test/node/lifecycle-readiness.test.js": "bootstrap-membership",
     "test/node/local-only-reconcile-activation-boundary.test.js": "bootstrap-membership",
+    "test/node/lost-joiner-write-pause-bounded.test.js": "bootstrap-membership",
     "test/node/message-group-create-admission-recovery.test.js": "bootstrap-membership",
     "test/node/message-group-executor-activation-handler-boundary.test.js": "bootstrap-membership",
     "test/node/message-group-registration-redrive-owner.test.js": "bootstrap-membership",
@@ -3050,6 +3051,7 @@
       "files": [
         "src/address/address-manager.js",
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-committed-peer-address.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -7461,6 +7463,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -7628,6 +7631,7 @@
     "test/convergence/dt6-learner-promotion-progress-proof.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-service-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -7644,6 +7648,7 @@
     "test/convergence/dt6-learner-promotion-proof-channel-wake.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-service-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -15899,6 +15904,39 @@
         "src/node/replica-transport-handler-identity.js"
       ]
     },
+    "test/node/lost-joiner-write-pause-bounded.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-coordinator-settlement-constants.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-bytes.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-participant-transaction-store.js",
+        "src/partition/partition-snapshot-cadence.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/partition/partition-write-kernel.js",
+        "src/query/distributed/distributed-transaction-participant-manifest.js",
+        "src/query/distributed/distributed-transaction-settlement.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/partition/participant-release-tx1-decision-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/node/message-group-create-admission-recovery.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -16089,6 +16127,7 @@
     "test/node/replica-handler-membership-recovery-run.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/node/replica-handler-membership-recovery-publication.js",
         "src/node/replica-handler-membership-recovery.js",
         "src/partition/partition-membership-recovery-store.js",
@@ -17650,6 +17689,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -18336,6 +18376,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-service-raft-membership-administration.js",
         "src/raft/raft-operation-port-constants.js",
@@ -19844,6 +19885,7 @@
     "test/partition/replica-admission-committed-operation-production.integration.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -19889,6 +19931,7 @@
     "test/partition/replica-admission-from-committed-operation.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-replica-admission.js",
         "src/raft/raft-operation-port-constants.js",
@@ -22899,6 +22942,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-service-raft-membership-administration.js",
         "src/partition/partition-service-raft-peer-cache-reconciliation.js",
@@ -23047,6 +23091,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-rs-conf-state-key.js",
@@ -23266,6 +23311,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -23975,6 +24021,7 @@
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/diagnostics/runtime-build-provenance.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",

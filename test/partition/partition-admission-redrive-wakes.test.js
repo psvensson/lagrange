@@ -21,6 +21,8 @@
 // every later admission answered IN_FLIGHT and proposed nothing. This is
 // the one witness that discriminates the re-drive's wiring.
 
+import {runtimeBuildProvenance} from
+  '../../src/diagnostics/runtime-build-provenance.js';
 import {genesisStamp} from '../../src/raft/raft-committed-membership-stamp.js';
 import {SERVICE_TYPE, TABLES} from '../../src/constants/index.js';
 import {
@@ -72,9 +74,10 @@ function answerCommittedOperation(partition) {
 }
 
 async function requestAdmission(partition) {
+  const build = await runtimeBuildProvenance();
   const response = await partition.handleReplicaAdmissionRequest({
     partitionId: PARTITION_ID, replicaIdentity: TARGET,
-    operationId: OPERATION_ID});
+    operationId: OPERATION_ID, buildDigest: build.digest});
   await settle();
   return response.admission.outcome;
 }

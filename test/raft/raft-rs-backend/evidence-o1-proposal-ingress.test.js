@@ -34,6 +34,8 @@ import {
   roleOf,
   settle,
 } from './evidence-o1-model.js';
+import {runtimeBuildProvenance} from
+  '../../../src/diagnostics/runtime-build-provenance.js';
 import {durableLog} from './committed-membership-oracles.js';
 import {
   addressOf,
@@ -249,9 +251,10 @@ async () => {
       TABLES.SERVICES, CDCOperation.INSERT, serviceRow(PARTITION_ID, target));
     const targetOperation = committedAddOperation(PARTITION_ID, target);
     harness.operations.push(targetOperation);
+    const build = await runtimeBuildProvenance();
     const answered = await follower.handleReplicaAdmissionRequest({
       partitionId: PARTITION_ID, replicaIdentity: target[0],
-      operationId: targetOperation.operation_id});
+      operationId: targetOperation.operation_id, buildDigest: build.digest});
     assert.equal(answered.admission.outcome, 'not_leader',
       'setup: the follower answers NOT_LEADER');
     const targetPeerId = deriveRaftRsPeerId(target[0]);

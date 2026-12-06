@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2967,
+    "ordinary": 2968,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2994,
-  "digest": "fnv1a32-d83a38f6",
+  "censusSize": 2995,
+  "digest": "fnv1a32-c1e5c72e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1378,6 +1378,7 @@
     "test/node/handler-identity-w-hid-2-3-node-handler-exact-retirement.test.js": "ordinary",
     "test/node/lifecycle-readiness.test.js": "ordinary",
     "test/node/local-only-reconcile-activation-boundary.test.js": "ordinary",
+    "test/node/lost-joiner-write-pause-bounded.test.js": "ordinary",
     "test/node/message-group-create-admission-recovery.test.js": "ordinary",
     "test/node/message-group-executor-activation-handler-boundary.test.js": "ordinary",
     "test/node/message-group-registration-redrive-owner.test.js": "ordinary",

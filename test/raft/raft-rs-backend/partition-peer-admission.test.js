@@ -39,6 +39,8 @@ import {
   SERVICE_TYPE,
   TABLES,
 } from '../../../src/constants/index.js';
+import {runtimeBuildProvenance} from
+  '../../../src/diagnostics/runtime-build-provenance.js';
 import {RaftRsDurableStore} from '../../../src/raft/raft-rs-durable-store.js';
 import {RAFT_RS_CONF_CHANGE_ENTRY_TYPES} from
   '../../../src/raft/raft-rs-ready-loop-constants.js';
@@ -243,8 +245,9 @@ async () => {
       cache.applySystemTableChange(
         TABLES.SERVICES, CDCOperation.INSERT, serviceRow(JOINER));
     }
+    const provenance = await runtimeBuildProvenance();
     const atFollower = await follower.handleReplicaAdmissionRequest(
-      requestOf(JOINER));
+      {...requestOf(JOINER), buildDigest: provenance.digest});
     await joiner.requestReplicaAdmission(requestOf(JOINER).operationId);
     joiner.startElection();
     const joinerPeerId = joiner.raft.readStatus().peerId;

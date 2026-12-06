@@ -47,8 +47,12 @@ import {
   deliveryTransportOf,
   isDeliveredTransportDeliveryOutcome,
 } from '../transport/transport-semantic-outcome.js';
-import {PARTICIPANT_RELEASE_ROUTE_SUFFIX} from
-  '../partition/partition-participant-transaction-cutover-constants.js';
+import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
+  '../diagnostics/runtime-build-provenance.js';
+import {
+  PARTICIPANT_CUTOVER_OUTCOME,
+  PARTICIPANT_RELEASE_ROUTE_SUFFIX,
+} from '../partition/partition-participant-transaction-cutover-constants.js';
 import {
   handleMaterializeRecoveryLearner,
   handleObserveRecoveryLearner,
@@ -328,6 +332,20 @@ async function refusedMaterialization(run, materialized, superseded) {
   return memberLossRefusal(leaderService.partitionId, matCode, {error: matError});
 }
 
+async function recoveryLearnerBuildRefusal(partitionId, reportedDigest) {
+  const build = await runtimeBuildProvenance();
+  if (build.state !== RUNTIME_BUILD_STATE.MEASURED || !isNonEmptyString(build.digest)) {
+    return memberLossRefusal(partitionId, PARTICIPANT_CUTOVER_OUTCOME.UNAVAILABLE, {
+      error: isNonEmptyString(build.reason) ?
+        build.reason : DEFAULT_VALUE.MATERIALIZE_FAILED_MSG,
+    });
+  }
+  if (!isNonEmptyString(reportedDigest) || reportedDigest !== build.digest) {
+    return memberLossRefusal(partitionId, PARTICIPANT_CUTOVER_OUTCOME.BUILD_MISMATCH);
+  }
+  return null;
+}
+
 // Target ABSENT, source VOTER: materialize the target and admit it as a learner.
 async function admitRecoveryLearner(run) {
   const {handler, leaderService, recovery, deadlineAtMs, materializePayload} = run;
@@ -355,6 +373,13 @@ async function admitRecoveryLearner(run) {
   if (!materialized ||
       materialized.status !== ReplicaOperationResponseStatus.COMPLETED) {
     return phaseAnswer(await refusedMaterialization(run, materialized, superseded));
+  }
+  const buildRefusal = await recoveryLearnerBuildRefusal(
+    leaderService.partitionId,
+    materialized.buildDigest,
+  );
+  if (buildRefusal !== null) {
+    return phaseAnswer(buildRefusal);
   }
   reservePartitionRaftPeerIdentity(leaderService, recovery.targetReplicaId);
   const admission = admitPartitionRaftLearner(leaderService, {
