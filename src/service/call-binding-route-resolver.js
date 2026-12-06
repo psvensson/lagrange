@@ -71,6 +71,16 @@ function resolvedHandlerId(binding) {
     null;
 }
 
+function narrowPreferredHostActuals(request, hostNodeId, selectable) {
+  if (hostNodeId) return selectable;
+  const preferred = request.preferredHostNodeId;
+  if (typeof preferred !== 'string' || preferred.length === 0) {
+    return selectable;
+  }
+  const local = selectable.filter((candidate) => candidate.node_id === preferred);
+  return local.length > 0 ? local : selectable;
+}
+
 function selectHostScopedActual(request, chosenActuals) {
   const hostNodeId = typeof request.hostNodeId === 'string' &&
     request.hostNodeId.length > 0 ?
@@ -91,8 +101,11 @@ function selectHostScopedActual(request, chosenActuals) {
       candidate.service_id === request.expectedReplicaId &&
       (!request.expectedNodeId || candidate.node_id === request.expectedNodeId)) :
     null;
+  const selectionPool = narrowPreferredHostActuals(
+    request, hostNodeId, selectable,
+  );
   return {
-    actual: pinnedActual || selectActual(selectable, request.invocationId),
+    actual: pinnedActual || selectActual(selectionPool, request.invocationId),
     hostNodeId,
   };
 }

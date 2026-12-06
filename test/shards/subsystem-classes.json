@@ -16,7 +16,7 @@
     "query-sql": 254,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 176,
+    "services-runtime": 177,
     "solver-tooling": 8,
     "storage-partition": 285,
     "storage-raft": 173,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2990,
-  "digest": "fnv1a32-154ab41b",
+  "censusSize": 2991,
+  "digest": "fnv1a32-18be3eba",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-41369cc7",
+  "observationDigest": "fnv1a32-a52d33dd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2737,6 +2737,7 @@
     "test/service/call-cell-invoker.test.js": "services-runtime",
     "test/service/call-cell-paged-and-abort-conservation.test.js": "services-runtime",
     "test/service/call-cell-public-outcome.test.js": "services-runtime",
+    "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
@@ -33973,6 +33974,14 @@
     "test/service/call-cell-public-outcome.test.js": {
       "files": [
         "src/service/service-lifecycle-command-contract.js"
+      ]
+    },
+    "test/service/call-cell-reduce-local-preference.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/service/call-binding-route-resolver.js"
       ]
     },
     "test/service/call-cell-statement-adapter.test.js": {

@@ -207,6 +207,8 @@ class CallCellInvoker {
     this._statementAdapter = options.statementAdapter;
     this._reduceCoordinator = options.reduceCoordinator;
     this._partitionTopology = options.partitionTopology;
+    this._localNodeId = typeof options.localNodeId === 'string' && options.localNodeId ?
+      options.localNodeId : null;
     // Optional: without an activation lease owner a shard host with no
     // ready Cell stays the typed HOST_CELL_UNAVAILABLE refusal.
     this._activationLeases =
@@ -612,42 +614,26 @@ class CallCellInvoker {
   }
 
   async _executeReducePhase({
-    argumentsJson,
-    callerServiceId,
-    deadlineMs,
-    invocationId,
-    name,
-    normalizedParams,
-    partials,
-    reduceLeaseSlotId,
-    resolution,
-    securityContext,
-    signal,
+    argumentsJson, callerServiceId, deadlineMs, invocationId, name,
+    normalizedParams, partials, reduceLeaseSlotId, resolution,
+    securityContext, signal,
   }) {
     assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceInvocationId = createCallReduceInvocationId(invocationId);
+    const preferredHostOption = this._localNodeId ? {preferredHostNodeId: this._localNodeId} : {};
     const reduceRoute = this._routeResolver.resolve({
-      bindingVersionId: resolution.bindingVersionId,
-      callerServiceId,
-      invocationId: reduceInvocationId,
-      name,
-      securityContext,
+      bindingVersionId: resolution.bindingVersionId, callerServiceId,
+      invocationId: reduceInvocationId, name, ...preferredHostOption, securityContext,
     });
     await this._reduceCoordinator.acquireReduceLease(
-      invocationId,
-      reduceRoute.replicaId,
-      reduceLeaseSlotId,
+      invocationId, reduceRoute.replicaId, reduceLeaseSlotId,
     );
     assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceDelivery = await this._statementAdapter.invoke({
-      argumentsJson,
-      bindingVersionId: resolution.bindingVersionId,
-      callCell: this._callCellBudgets,
-      callerServiceId,
-      deadlineMs,
-      exportName: REDUCE_EXPORT,
-      invocationId: reduceInvocationId,
-      name,
+      argumentsJson, bindingVersionId: resolution.bindingVersionId,
+      callCell: this._callCellBudgets, callerServiceId, deadlineMs,
+      exportName: REDUCE_EXPORT, invocationId: reduceInvocationId, name,
+      ...preferredHostOption,
       ...(normalizedParams.parametersDigest !== null &&
           normalizedParams.parametersDigest !== undefined ?
         {

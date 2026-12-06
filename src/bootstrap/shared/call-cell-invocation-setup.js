@@ -213,8 +213,10 @@ function attachCallCellInvoker(options = {}) {
       CALL_CELL_INVOCATION_DEFAULT.ACTIVATION_LEASE_MS),
     nowProvider: () => Date.now(),
   });
+  const localNodeId = messageRouterProvider()?.nodeId || null;
   const invoker = new CallCellInvoker({
     activationLeases,
+    localNodeId,
     logger: options.logger,
     activationRetryIntervalMs: tunables.activationRetryIntervalMs,
     activationWaitMs: tunables.activationWaitMs,
