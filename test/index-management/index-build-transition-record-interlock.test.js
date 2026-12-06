@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {TABLES} from '../../src/constants/index.js';
+import {updateSqliteSystemTableRow} from './sqlite-system-table-update-helper.js';
 import {INITIAL_PARTITION_IDS} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {IndexService} from '../../src/index-management/index-service.js';
 import {
@@ -95,23 +96,7 @@ function createTablesGateway() {
       return {success: true, affectedRows: 1};
     },
     async updateSystemTableRow(tableName, whereClause = {}, data = {}) {
-      const setEntries = Object.entries(data);
-      const whereEntries = Object.entries(whereClause);
-      const setSql = setEntries.map(([col]) => `${col} = ?`).join(', ');
-      const whereParts = [];
-      const params = setEntries.map(([, val]) => val);
-      for (const [col, val] of whereEntries) {
-        if (val === null) {
-          whereParts.push(`${col} IS NULL`);
-        } else {
-          whereParts.push(`${col} = ?`);
-          params.push(val);
-        }
-      }
-      const sql = `UPDATE ${tableName} SET ${setSql}` +
-        (whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '');
-      const info = db.prepare(sql).run(...params);
-      return {success: true, affectedRows: info.changes};
+      return updateSqliteSystemTableRow(db, tableName, whereClause, data);
     },
     async deleteSystemTableRow() {
       return {success: true, affectedRows: 1};

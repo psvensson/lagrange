@@ -566,7 +566,9 @@ export {
   describeSubstrate,
   dryRunSubstrate,
   ensureProductImages,
+  mapBoundedSettled,
   recordPendingStorageSubdir,
   resolvePinnedImage,
   roundTripMeasurer,
+  unwrapOrderedResults,
 };

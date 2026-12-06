@@ -27,7 +27,9 @@ import {
 import {
   campaignImagesByRole,
   ensureProductImages,
+  mapBoundedSettled,
   resolvePinnedImage,
+  unwrapOrderedResults,
 } from './comparative-benchmark-host-preparation.js';
 import {versionAtLeast} from './comparative-benchmark-lab-hosts.js';
 import {
@@ -41,7 +43,6 @@ import {
   arrayFilter,
   arrayJoin,
   arrayMap,
-  arrayPush,
   mapGet,
   mapSet,
   objectKeys,
@@ -72,37 +73,6 @@ const LOCKFILE = 'package-lock.json';
 
 function tail(text) {
   return String(text).slice(-OUTPUT_TAIL_CHARS);
-}
-
-async function mapBoundedSettled(items, concurrency, fn, shouldStop = null) {
-  const results = new Array(items.length);
-  if (items.length === 0) return results;
-  const limit = Math.max(1, Math.min(concurrency, items.length));
-  let nextIndex = 0;
-  async function worker() {
-    while (nextIndex < items.length) {
-      if (shouldStop && shouldStop()) return;
-      const index = nextIndex;
-      nextIndex += 1;
-      try {
-        results[index] = {status: 'fulfilled', value: await fn(items[index], index)};
-      } catch (reason) {
-        results[index] = {status: 'rejected', reason};
-      }
-    }
-  }
-  await Promise.all(Array.from({length: limit}, () => worker()));
-  return results;
-}
-
-function unwrapOrderedResults(settled) {
-  const values = [];
-  for (let index = 0; index < settled.length; index += 1) {
-    const entry = settled[index];
-    if (entry?.status === 'rejected') throw entry.reason;
-    if (entry?.status === 'fulfilled') arrayPush(values, entry.value);
-  }
-  return values;
 }
 
 /**
