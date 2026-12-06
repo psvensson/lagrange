@@ -1,0 +1,77 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-compacted-joiner-red-then-converges",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/green-4.txt",
+      "sha256": "9de55b442129a845732dc5992d9cbfa773979930da2fcf862c1da6077f394afd",
+      "detail": "test/raft/snapshot-generation-names-follower.test.js: 4 cases (ALTER none/add-default/rename/drop) pass on the candidate: served, installed_and_recreated, exactly one generation sealed and served, columns/rows/statement outcomes equal the leader's. Red on main 4bf95cbab (red-main-4.txt, sha256 075db0698e4f3b33fef7e6b8cbb7cd6798dd1639e3c4707e4e4f208fd47bfeee): 4 fail with install_rejected/snapshot-receiver-descriptor-mismatch."
+    },
+    {
+      "id": "w-named-follower-reuses-generation",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/green-4.txt",
+      "sha256": "9de55b442129a845732dc5992d9cbfa773979930da2fcf862c1da6077f394afd",
+      "detail": "test/raft/snapshot-generation-names-follower.test.js: pass on main and candidate (regression pin): lagging voter served the compaction generation, 0 sealed; repeated decision selects the same generation, 0 sealed; converges. A seal is counted as a generation that is new or whose descriptor file changed identity, so a re-seal at an existing index counts."
+    },
+    {
+      "id": "w-joiners-at-different-configurations",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/green-4.txt",
+      "sha256": "9de55b442129a845732dc5992d9cbfa773979930da2fcf862c1da6077f394afd",
+      "detail": "test/raft/snapshot-generation-names-follower.test.js: successive joiners each served a generation naming them, 1 seal each; joiners at one configuration share 1 sealed generation; all converge. Red on main: both fail with descriptor-mismatch."
+    },
+    {
+      "id": "w-removed-joiner-not-served",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/green-4.txt",
+      "sha256": "9de55b442129a845732dc5992d9cbfa773979930da2fcf862c1da6077f394afd",
+      "detail": "test/raft/snapshot-generation-names-follower.test.js: outcome follower_not_in_image, socket never requested, at most 1 generation sealed. Red on main: socket_unavailable (generation selected, socket requested)."
+    },
+    {
+      "id": "w-seal-count-bound",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/green-4.txt",
+      "sha256": "9de55b442129a845732dc5992d9cbfa773979930da2fcf862c1da6077f394afd",
+      "detail": "test/raft/snapshot-generation-names-follower.test.js: three repeated decisions seal [1,0,0], then the real serve seals 0 and converges; a generation in flight to a voter survives seals for two later joiners and one cadence tick (compaction to the newer generation plus sweep), is served and installed; the leader then decides a second install for the voter, served from the newer generation with 0 seals; converges. Red on main: 0 seals where 1 expected (both). Scratch: 4 successive joiners keep 2 retained generations."
+    },
+    {
+      "id": "one-predicate-shared",
+      "passed": true,
+      "detail": "snapshotImageNamesReceiver exported from src/raft/snapshot-receiver-admission.js; inspectSnapshotReceiver and the export share namedSnapshotPeer; the dispatcher consumes the export (selection and fresh-seal check) with the follower-catchup arm; selection reads only the descriptor via readCheckpointDescriptor (no payload). Pre-existing lookups with different predicates remain in snapshot-install.js admitsRaftRsInstall and message-group-learner-join.js imageRefusal (untouched)."
+    },
+    {
+      "id": "sealed-guards-unweakened",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/guard-final-snapshot-catchup-dispatch.txt",
+      "sha256": "13337ccd8b6f4bbfca57f14ee916de4b92bb78d479d6abe450577b326d3149ad",
+      "detail": "Unchanged against HEAD; on the final candidate: snapshot-catchup-dispatch 22/22 (sha256 13337ccd8b6f4bbfca57f14ee916de4b92bb78d479d6abe450577b326d3149ad), snapshot-compaction-catchup-integration 18/18 (sha256 ddff70f204a437b8cbc42949c725445718a43b682eadc38258e1f449929a1992), raft-rs-backend partition-snapshot-compaction-catchup 64/64 (sha256 0d3e9b1d51c33ad4a985e05ef1e870c81e5297fe8c5daf2f73ff7cf208d3470f). Seal check recorded in the log before the change."
+    },
+    {
+      "id": "mutants-killed",
+      "passed": true,
+      "evidence": "/tmp/claude-1000/s/401517079773/scratchpad/m13impl/mutants-batch.txt",
+      "sha256": "c03d76a53a3b6b5f56401858ee23c826ae9e7cf342773791abc68c59037db381",
+      "detail": "Final bytes, one heavy.sh batch (02:12:44-02:13:12 UTC), each mutant once, all red, 0 cancelled: m1 boundary-only selection (main's rule) 10/1/9, killed by w-compacted-joiner-red-then-converges x4, w-joiners-at-different-configurations x2, w-removed-joiner-not-served, w-seal-count-bound x2; m2 predicate admits learners only 10/8/2, killed by w-named-follower-reuses-generation and w-seal-count-bound (pin); m3 predicate admits voters only 10/3/7, killed by w-compacted-joiner-red-then-converges x4, w-joiners-at-different-configurations x2, w-seal-count-bound (repeated decisions); m4 fresh seal served unchecked 10/9/1, killed by w-removed-joiner-not-served; m5 create path drops in-process pins 10/9/1, killed by w-seal-count-bound (pin); m6 always seal 10/6/4, killed by w-named-follower-reuses-generation, w-joiners-at-different-configurations (same configuration), w-seal-count-bound (repeated decisions), w-seal-count-bound (pin). Earlier batches on earlier witness bytes: batch 1 stopped (witness hang on a refused dispatch, repaired); batch 2 complete but m6 survived 10/10 (seals counted by index, repaired to descriptor identity)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification by subagent a9b07deea7ea6f39f (did not write the change). Verification 1 of snapshot b776f2fae1a5 against main 4bf95cbab: APPROVE WITH CONDITIONS C1 to C3, all record-only, no source defect. Delta 1 of the final snapshot (the Quest log only): APPROVE (checked 02:34:29Z to 02:34:37Z): the only change from the judged snapshot is three entries appended to the Quest log, no source or test file differs; C1, C2 and C3 are met as worded and every number matches the verifier's measurements, with two small imprecisions in C3 that the verifier accepts ('1 of 7 members catches up' is the 6-joiner case only; 'a release resumes writes in 8 ms' leaves out that the joiner was hosted by the release owners). Measured in verification 1: the dispatcher and the real receiver admission agree on every retained generation (joiner as learner, lagging voter, removed joiner, a second identity on a voter's node, a replaced voter): every generation skipped is one the receiver refuses, every one served is admitted and installed; a dispatched image always takes the established-receiver arm; the follower identity from the address equals the replica id in all served cases; a joiner removed between decision and seal is not served, nothing is pinned, the next decision is answered; one descriptor read (1046 bytes) per selection and no payload read; a corrupt descriptor is skipped and resealed; 2 generations plus pins remain after 6 joiners; in a join storm of 1, 3 and 6 joiners the candidate sends the same number of images as main and installs all of them (main installs none); the witness is 10/10 on the candidate (three identical runs) and 10/1/9 on main; 14 own mutants, 9 killed, 5 equivalent or masked; the other 23 raft snapshot files green once each; scoped checkers, complexity and the cycle check rc 0. Report reports/m13-snapshot-generation-names-follower-verification-1.md (acceleration coordination directory)."
+    }
+  ],
+  "productionFileDigests": {
+    "src/raft/snapshot-catchup.js": "b4def6a805cde7fcb45a300f3a98fff5b62fcbf2222362180ce4577a9e2d9fb0",
+    "src/raft/snapshot-catchup-constants.js": "ec7a5e1a8b83926010aef941c4d7203ce8769f5f944d8f8bdb757ca7d7e8967c",
+    "src/raft/snapshot-checkpoint-store.js": "9df33b3292ccda71f630581bf2d54cf97e003e0b87616c193d63390ff07e51f7",
+    "src/raft/snapshot-receiver-admission.js": "2c98e1a19b761ce2938c88a6f009581100746ba1492437322202da9c5e35ada0"
+  },
+  "testFileDigests": {
+    "test/raft/snapshot-generation-names-follower.test.js": "311c0c40b2c846a788bc64ddf7221d348d5806fe29fbf76c5f3d109f6d90c0aa",
+    "test/raft/snapshot-catchup-dispatch.test.js": "be3545afab8af134ebe363d8dae98a06c4da51c4870ca293265435be611650e3",
+    "test/raft/snapshot-compaction-catchup-integration.test.js": "1f5668bb65113997fa04f430410914d7704118e900b77663a8c9b6272bc8e1b3",
+    "test/raft/raft-rs-backend/partition-snapshot-compaction-catchup.test.js": "8b02d45d567d7b64d58cd8e50445b57b28ba4eede9b2a9c981eed0f59e0e6a06"
+  }
+}

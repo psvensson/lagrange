@@ -127,7 +127,7 @@ documentClass: generated
 - [partition-placement-repair-preparation.js](partition-placement-repair-preparation.js) - No leading comment; first export: requestPlacementRepairPreparation. (importers: few)
 - [partition-placement-retained-repair.js](partition-placement-retained-repair.js) - No leading comment; first export: canonicalRetainedPlacementRepair. (importers: many)
 - [partition-read-statement-owner.js](partition-read-statement-owner.js) - Retain a bounded per-connection LRU of prepared SQL statements through the connection's state owner. (importers: few)
-- [partition-reopen-options.js](partition-reopen-options.js) - A replacement of an existing local replica opens its durable membership record. (importers: few)
+- [partition-reopen-options.js](partition-reopen-options.js) - A replacement of an existing local replica opens its durable membership record. (importers: many)
 - [partition-replica-admission.js](partition-replica-admission.js) - Replica admission from the committed replica operation (quest replica-admission-from-committed-operation; R2 request... (importers: many)
 - [partition-replica-membership-constants.js](partition-replica-membership-constants.js) - What a replica's own committed configuration says about one voter (quest replace-source-removal-owner, amendment-1... (importers: many)
 - [partition-retained-store-observation.js](partition-retained-store-observation.js) - Read-only SQLite mechanics shared by the existing retained application stores. (importers: many)

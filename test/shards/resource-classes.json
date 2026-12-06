@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2957,
+    "ordinary": 2958,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2984,
-  "digest": "fnv1a32-688b73e1",
+  "censusSize": 2985,
+  "digest": "fnv1a32-12f70f84",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2076,6 +2076,7 @@
     "test/raft/snapshot-checkpoint-sqlite-payload.test.js": "ordinary",
     "test/raft/snapshot-compaction-catchup-integration.test.js": "ordinary",
     "test/raft/snapshot-dispatcher-wiring.test.js": "ordinary",
+    "test/raft/snapshot-generation-names-follower.test.js": "ordinary",
     "test/raft/snapshot-install-restart-states.test.js": "ordinary",
     "test/raft/snapshot-install-transition.test.js": "ordinary",
     "test/raft/snapshot-lifecycle-staging.test.js": "ordinary",

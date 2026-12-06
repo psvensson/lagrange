@@ -23,6 +23,7 @@ quests:
   - user-table-replica-never-opens-without-its-table
   - runtime-service-activation-store-unavailable-deferral
   - altered-column-metadata-canonical
+  - snapshot-generation-names-follower
 authorizes:
   - architecture
   - docs

@@ -1,0 +1,71 @@
+{
+  "schema": "solve-quest/2",
+  "id": "snapshot-generation-names-follower",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "The leader's snapshot dispatcher (dispatchSnapshotCatchup, src/raft/snapshot-catchup.js) serves a follower only a checkpoint generation whose raft configuration record names that follower under the receiver's own follower-catchup predicate (the follower's reservation in raftRs.peerReservations and its peer id in confState learners or voters: inspectSnapshotReceiver with allowEstablishedReceiver true, src/raft/snapshot-receiver-admission.js). When no retained generation at or above the leader boundary names the follower, the dispatcher creates one. Measured at base 4bf95cbabf9a2d7773282897f37d064e0ba337df: selectNewestEligibleGeneration filters only by the compaction boundary. A replica admitted after the newest generation was sealed is offered an image that does not name it. The receiver refuses with snapshot-receiver-descriptor-mismatch, and the replica never catches up. Counts: 3 of 3 on a three-voter group with a fourth replica joining after compaction (ALTER add-default, rename, drop); 3 of 3 on a one-voter group; 2 of 2 joiners admitted at successive configurations. The designer measured 27 of 27. After the refusal raft-rs never offers again: 0 further snapshot decisions over 15 heartbeat rounds with the refused joiner reopened from its durable record (matched 0, applied 0, commit 6). A scratch prototype that applies the receiver's predicate inside the dispatcher: converges 3 of 3, 3 of 3 and 2 of 2 with one generation sealed per joiner; reuses the existing generation for an established follower it already names (0 sealed); serves nothing to a joiner removed before its image (1 sealed, 0 served). The existing guards pass under it: snapshot-catchup-dispatch 22 of 22, snapshot-compaction-catchup-integration 18 of 18, raft-rs-backend partition-snapshot-compaction-catchup 64 of 64. The prototype is not the shape to land (see one-predicate).",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/snapshot-generation-names-follower/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-compacted-joiner-red-then-converges",
+        "w-named-follower-reuses-generation",
+        "w-joiners-at-different-configurations",
+        "w-removed-joiner-not-served",
+        "w-seal-count-bound",
+        "one-predicate-shared",
+        "sealed-guards-unweakened",
+        "mutants-killed",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction 2026-12-05 set 7 weights product correctness and recovery at 30 per cent of the work, and item 17 restricts work to demonstrated defects, actual measurements and commercially relevant capabilities. The defect is demonstrated on base 4bf95cbabf9a2d7773282897f37d064e0ba337df through the real dispatcher, the real receiver and a real compacted raft-rs leader (statement). This is a bounded repair. It is not a join redesign, and it opens no follow-up census."
+    },
+    {
+      "id": "one-predicate",
+      "statement": "Dispatcher and receiver share ONE eligibility predicate. Either the dispatcher consumes the receiver's rule, or both consume one predicate exported from src/raft/snapshot-receiver-admission.js (reservation lookup plus confState membership). No second copy of the reservation or confState lookup anywhere in src. The dispatcher evaluates the receiver's follower-catchup arm (allowEstablishedReceiver true). That is the only receiver arm its offer reaches: prepareInstallAdmissionAndMarker passes allowEstablishedReceiver: followerCatchup. The follower identity checked is the identity the receiver checks (the reservation's replicaIdentity). Take it from one existing source, either the decision's unified follower address or the raft peer id through the group's peer-identity registry, and name that source in the attempt record. Selection reads only the descriptor's raft record of each retained generation at or above the boundary, at most RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT (2) of them. It never reads or hashes the payload on the leader's selection path: readCheckpoint hashes the whole payload synchronously, and the scratch prototype that used it is not the shape to land. The receiver's full validation after transfer stays as it is."
+    },
+    {
+      "id": "every-group-kind",
+      "statement": "Census at base (source reading; re-census at the implementation's base and record it): ONE raft-driven dispatcher, dispatchSnapshotCatchup. attachSnapshotCatchupDispatcher attaches it to every partition service at the two construction sites (bootstrap-service-replica-registration-methods.js and node-joining-publication-activation.js), for user tables and system tables alike. The partition cadence is the only caller of snapshot-compaction. It refuses control-plane (system) and in-memory partitions (UNSUPPORTED_PARTITION), so on base two kinds of group compact and reach the dispatcher: user-table partitions, and any replica that installed an image and later leads (compactedSnapshotIndex). Message groups do not reach it: they pass no SNAPSHOT_CATCHUP_NEEDED request to their port and never compact, so no message-group snapshot decision exists. message-group-learner-join seals its own image after the joiner is in the configuration, and it is unwired in production. The rule lives in the one shared dispatcher, so every group kind that reaches it gets the rule. No per-kind arm, and no change to message groups."
+    },
+    {
+      "id": "sealed-amendment",
+      "statement": "Explicit supersession of one sealed clause. Sealed Quest raft-snapshot-compacted-follower-catchup (epic raft-snapshot-transfer-install, sealedAt a9a7b3bd599c1a39d31eb2b6295fb9b8a2102bd2) says the orchestrator 'selects the newest generation with index >= the leader boundary (creating one via S1 creation when none exists)'. This Quest supersedes exactly that clause. The new clause: 'selects the newest generation with index >= the leader boundary whose raft configuration record names the follower under the receiver's follower-catchup predicate (creating one when none exists)'. Everything else in that statement stands, including the below-boundary skip, per-follower single-flight, identity pinning and the follower-side recreate sequence. Seal check before landing: the sealed quest.json is byte-unchanged, and its guards stay green unweakened: test/raft/snapshot-catchup-dispatch.test.js, test/raft/snapshot-compaction-catchup-integration.test.js and test/raft/raft-rs-backend/partition-snapshot-compaction-catchup.test.js (scratch prototype: 22 of 22, 18 of 18, 64 of 64). Record the supersession in this Quest's log."
+    },
+    {
+      "id": "owners-unchanged",
+      "statement": "No change in meaning to snapshot-receiver-admission (predicate, refusal reasons, snapshotReceiverStillAdmitted) or to raft-snapshot-atomic-install (marker, staging, closed-handle custody, boot resolution). In snapshot-receiver-admission.js the only change permitted is the extraction that lets the receiver consume the shared predicate. No install authority change: follower catch-up stays the only install the dispatcher's offer feeds. No CREATE admission, no authority from the recovery decision, and no new install branch."
+    },
+    {
+      "id": "pins",
+      "statement": "The create-if-none path keeps passing inProcessPins for every in-flight generation (listInFlightGenerationIndexes). It also keeps recording the served generation synchronously with selection: no await between select and record. A generation being served to one follower is never swept by a seal made for another. A fresh seal that does not name the follower is neither served nor recorded as in flight."
+    },
+    {
+      "id": "bounded-seals",
+      "statement": "Bounds on sealing:\n- At most one generation is sealed per snapshot decision.\n- A decision for a follower that a retained generation at or above the boundary already names seals nothing.\n- A repeated decision at the same configuration seals nothing.\n- No cadence tick or heartbeat seals.\nMeasured at base: raft-rs emits a snapshot decision once each time a peer enters snapshot state. After a served or a refused image there were 0 further decisions over 10 heartbeat rounds (12 of 12 runs), and 0 over 15 rounds with a refused joiner reopened. INFERRED cause: src has no report_snapshot call. The leader's pendingSnapshotPeers entry is cleared only by a heartbeat response whose commit reaches the pending index (pendingSnapshotAckMessage) or by a runtime reset such as a leader change. So seals are bounded by snapshot decisions, and snapshot decisions are bounded per follower by completed installs and leader changes. The witnesses count seals per decision and bind four counts: 1 per joining configuration; 0 for a follower already named; 0 for a repeat; at most 1, with none served, for a removed joiner."
+    },
+    {
+      "id": "snapshot-status",
+      "statement": "What raft-rs is told when a snapshot is refused or not offered: nothing. Measured once at base: after a refused offer the leader neither re-offers nor resumes appends, the peer stays paused (matched 0) until a leader change, and nothing reports the snapshot status. This Quest does not change that. It makes the first offer one the receiver accepts. A transfer that fails for another reason still leaves the peer paused until a leader change: socket unavailable, transfer aborted, a receiver refusal for history, or a crash mid-install. That residue is outside the claim (scope-and-claim-ceiling). It is not repaired here, and no snapshot-status reporting is added."
+    },
+    {
+      "id": "red-first",
+      "statement": "Witnesses run through the real dispatcher (dispatchSnapshotCatchup), the real follower-side orchestrateSnapshotCatchupInstall, receiver and install, and a real compacted raft-rs leader, on an in-process group of three voters. Observation is through the committed state: applied index reaches commit, and rows and statement outcomes equal the leader's. Never stub the dispatcher, the selection or the receiver.\n(a) w-compacted-joiner-red-then-converges: a fourth replica admitted after the newest generation was sealed. Red on base (descriptor mismatch, stuck). After the fix: installed and converged with one seal, for each ALTER case (add-default, rename, drop) and one case without ALTER.\n(b) w-named-follower-reuses-generation: an established voter lagging behind a compaction. Unchanged: the same existing generation is served, 0 sealed, converges. Green on base and after; this is the regression pin. It also covers a repeated decision at the same configuration, which seals nothing.\n(c) w-joiners-at-different-configurations: two joiners admitted at successive configurations. On base both are refused. After the fix each is served a generation that names it.\n(d) w-removed-joiner-not-served: a joiner removed again before its image is served. On base the boundary generation is offered. After the fix nothing is served, the dispatcher returns a typed outcome, and at most one generation is sealed.\n(e) w-seal-count-bound: the counts of bounded-seals, asserted across (a) to (d)."
+    },
+    {
+      "id": "mutants",
+      "statement": "mutants-killed: each mutant below is run once, and the killing witness is recorded.\n- Revert to boundary-only selection; killed by (a) and (c).\n- Evaluate the learner arm only; killed by (b).\n- Evaluate the voter arm only; killed by (a).\n- Serve a fresh seal without the naming check; killed by (d).\n- Drop the in-flight pins from the create path; killed by a pin witness in which a served generation survives a concurrent seal for another follower.\n- Always seal; killed by (b) and (e)."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Claim ceiling: in-process, three-voter group plus joiners. No lab rung, no GCP and no service milestone. Does not repair three things:\n- the shape divergence of a joiner that replays history from an uncompacted leader. That belongs to the redesigned join Quest, joining-replica-starts-from-leader-image, which stays unsealed;\n- a peer paused after a failed transfer (snapshot-status);\n- message-group joins.\nWritable: src/raft/snapshot-catchup.js, src/raft/snapshot-catchup-constants.js (a typed dispatch outcome), src/raft/snapshot-receiver-admission.js (the extraction only), src/raft/raft-rs-peer-delivery.js only if the decision must carry the follower identity, and the witnesses under test/raft. No baseline raise, timeout increase or hook bypass. Local runs are single test files through tools/light.sh. Independent verification by a subagent before landing: note --verification ... --verifier subagent:<id> --verdict approve."
+    }
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

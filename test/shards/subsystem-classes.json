@@ -19,16 +19,16 @@
     "services-runtime": 175,
     "solver-tooling": 8,
     "storage-partition": 285,
-    "storage-raft": 172,
+    "storage-raft": 173,
     "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2984,
-  "digest": "fnv1a32-927278de",
+  "censusSize": 2985,
+  "digest": "fnv1a32-855d8686",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-15ddf940",
+  "observationDigest": "fnv1a32-4f77ff12",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2096,6 +2096,7 @@
     "test/raft/snapshot-checkpoint-sqlite-payload.test.js": "storage-raft",
     "test/raft/snapshot-compaction-catchup-integration.test.js": "storage-raft",
     "test/raft/snapshot-dispatcher-wiring.test.js": "storage-raft",
+    "test/raft/snapshot-generation-names-follower.test.js": "storage-raft",
     "test/raft/snapshot-install-restart-states.test.js": "storage-raft",
     "test/raft/snapshot-install-transition.test.js": "storage-raft",
     "test/raft/snapshot-lifecycle-staging.test.js": "storage-raft",
@@ -24651,6 +24652,30 @@
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "test/test-helpers/boot-incarnation-fixture.js"
+      ]
+    },
+    "test/raft/snapshot-generation-names-follower.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-committed-statement-outcome-constants.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-service-raft-membership-administration.js",
+        "src/partition/partition-snapshot-cadence.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/raft/snapshot-catchup-constants.js",
+        "src/raft/snapshot-catchup.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/raft/snapshot-lifecycle-staging.test.js": {

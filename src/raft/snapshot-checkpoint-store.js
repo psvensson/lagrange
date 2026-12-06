@@ -329,17 +329,14 @@ function validatePayloadAgainstDescriptor(checkpointDir, descriptor) {
 }
 
 /**
- * Read and validate one sealed checkpoint generation from disk (restart-safe:
- * no in-process state is consulted). The full chain is partial → corrupt
- * descriptor → unsupported → corrupt payload → identity, and any failure is a
- * typed non-progress outcome.
- * @param {Object} options read options
- * @param {string} options.checkpointDir one generation directory
- * @param {Object} [options.expectedIdentity] receiver identity to enforce
+ * Read one sealed generation's descriptor and validate its structure, without
+ * reading the payload: the first links of readCheckpoint's chain (partial →
+ * corrupt descriptor → unsupported). The cost is one descriptor file read and
+ * parse, independent of the payload's size.
+ * @param {string} checkpointDir one generation directory
  * @return {Object} typed validation result ({outcome, reasons, descriptor?})
  */
-function readCheckpoint(options) {
-  const {checkpointDir, expectedIdentity} = options;
+function readCheckpointDescriptor(checkpointDir) {
   const descriptorPath = path.join(
     checkpointDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE);
   if (!fs.existsSync(descriptorPath)) {
@@ -353,21 +350,40 @@ function readCheckpoint(options) {
   if (structural.outcome !== VALIDATION.VALID) {
     return structural;
   }
-  const payload = validatePayloadAgainstDescriptor(checkpointDir, parsed.value);
-  if (payload.outcome !== VALIDATION.VALID) {
-    return payload;
-  }
-  if (expectedIdentity) {
-    const identity = matchCheckpointIdentity(parsed.value, expectedIdentity);
-    if (identity.outcome !== VALIDATION.VALID) {
-      return identity;
-    }
-  }
   return Object.freeze({
     outcome: VALIDATION.VALID,
     reasons: Object.freeze([]),
     descriptor: parsed.value,
   });
+}
+
+/**
+ * Read and validate one sealed checkpoint generation from disk (restart-safe:
+ * no in-process state is consulted). The full chain is partial → corrupt
+ * descriptor → unsupported → corrupt payload → identity, and any failure is a
+ * typed non-progress outcome.
+ * @param {Object} options read options
+ * @param {string} options.checkpointDir one generation directory
+ * @param {Object} [options.expectedIdentity] receiver identity to enforce
+ * @return {Object} typed validation result ({outcome, reasons, descriptor?})
+ */
+function readCheckpoint(options) {
+  const {checkpointDir, expectedIdentity} = options;
+  const read = readCheckpointDescriptor(checkpointDir);
+  if (read.outcome !== VALIDATION.VALID) {
+    return read;
+  }
+  const payload = validatePayloadAgainstDescriptor(checkpointDir, read.descriptor);
+  if (payload.outcome !== VALIDATION.VALID) {
+    return payload;
+  }
+  if (expectedIdentity) {
+    const identity = matchCheckpointIdentity(read.descriptor, expectedIdentity);
+    if (identity.outcome !== VALIDATION.VALID) {
+      return identity;
+    }
+  }
+  return read;
 }
 
 // listCheckpointGenerations moved to snapshot-retention.js (S5, which owns
@@ -377,4 +393,5 @@ export {
   createSqliteStateMachineCheckpoint,
   listCheckpointGenerations,
   readCheckpoint,
+  readCheckpointDescriptor,
 };

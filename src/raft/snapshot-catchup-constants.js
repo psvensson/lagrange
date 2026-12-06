@@ -26,6 +26,9 @@ const RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME = Object.freeze({
   NOT_INSTALL_DECISION: 'not_install_decision',
   FOLLOWER_ADDRESS_INVALID: 'follower_address_invalid',
   CHECKPOINT_CREATION_FAILED: 'checkpoint_creation_failed',
+  // A fresh seal does not name the follower (it left the configuration after
+  // the decision): nothing is served, and the receiver would refuse it.
+  FOLLOWER_NOT_IN_IMAGE: 'follower_not_in_image',
   SOCKET_UNAVAILABLE: 'socket_unavailable',
   TRANSFER_ABORTED: 'transfer_aborted',
 });

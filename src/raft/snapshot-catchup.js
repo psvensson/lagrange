@@ -3,17 +3,22 @@
 // solve/specs/raft-snapshot-transfer-install/compacted-follower-catchup-
 // design.md, S4). Leader side: turn one typed install_snapshot decision
 // (emitted by the consensus catch-up decision owner) into a served snapshot transfer — resolve the
-// follower nodeId from the unified address, select the NEWEST eligible
-// sealed generation (index >= the leader boundary; anything older is an
-// unbounded install-dispatch loop, not benign), create one via S1 creation
-// when none exists (an installed leader re-checkpoints at its own boundary
-// thanks to the S2 fallback), and serve it over an injected channel with
-// per-follower single-flight. Follower side: drive the received generation
+// follower nodeId and replica identity from the unified address, select the
+// NEWEST eligible sealed generation (index >= the leader boundary; anything
+// older is an unbounded install-dispatch loop, not benign) whose raft
+// configuration record names the follower under the receiver's own predicate
+// (quest snapshot-generation-names-follower: an image that does not name the
+// follower is refused by its receiver), create one via S1 creation when none
+// exists (an installed leader re-checkpoints at its own boundary thanks to the
+// S2 fallback), and serve it over an injected channel with per-follower
+// single-flight. Follower side: drive the received generation
 // through the established closed-handle boundary — shutdown, install,
 // recreate via the injected PartitionService factory, and hand the
 // replacement to the caller's registry callback (this module NEVER mutates
 // replica registries itself; production wiring is S6 scope). Every refusal
 // or failure is a typed frozen outcome.
+
+import path from 'node:path';
 
 import {AddressManager} from '../address/address-manager.js';
 import {buildReplacementServiceOptions} from '../partition/partition-reopen-options.js';
@@ -30,10 +35,12 @@ import {
 
 import {
   RAFT_CHECKPOINT_CREATION_OUTCOME,
+  RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
 import {
   createSqliteStateMachineCheckpoint,
   listCheckpointGenerations,
+  readCheckpointDescriptor,
 } from './snapshot-checkpoint-store.js';
 import {
   RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME,
@@ -42,6 +49,7 @@ import {
   RAFT_SNAPSHOT_DEFAULT_CLUSTER_ID,
 } from './snapshot-catchup-constants.js';
 import {requestSnapshotInstall} from './snapshot-install.js';
+import {snapshotImageNamesReceiver} from './snapshot-receiver-admission.js';
 import {RAFT_SNAPSHOT_INSTALL_OUTCOME} from './snapshot-install-constants.js';
 import {
   RAFT_SNAPSHOT_TRANSFER_OUTCOME,
@@ -56,6 +64,10 @@ const INSTALL_ORCHESTRATION = RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME;
 const CATCHUP_TYPEOF = Object.freeze({
   FUNCTION: 'function',
 });
+// A dispatched image only ever feeds a follower-catchup install, whose
+// receiver admits an established voter as well as a learner
+// (snapshot-install.js passes allowEstablishedReceiver for that arm).
+const FOLLOWER_CATCHUP_RECEIVER = true;
 const TRANSFER_ID_PREFIX = 'snapshot-catchup';
 const TRANSFER_ID_SEPARATOR = '-';
 
@@ -173,31 +185,53 @@ function buildSnapshotCatchupIdentityFromCache(options) {
   });
 }
 
+// The follower's nodeId and replica identity. A partition peer's unified
+// address is {committed node}/partition/{replica identity}
+// (raft-rs-committed-peer-address.js): its service id is the identity the
+// receiver looks for in the image.
 function resolveFollowerNodeId(followerAddress) {
   try {
-    return {resolved: true, nodeId:
-      AddressManager.getInstance().parse(followerAddress).nodeId};
+    const address = AddressManager.getInstance().parse(followerAddress);
+    return {resolved: true, nodeId: address.nodeId,
+      replicaIdentity: address.serviceId};
   } catch (error) {
     return {resolved: false, detail: error.message};
   }
 }
 
+// Whether one sealed generation names the follower under the receiver's own
+// predicate. Reads that generation's descriptor only, never its payload.
+function generationNamesFollower(checkpointsRoot, generationIndex, replicaIdentity) {
+  const read = readCheckpointDescriptor(
+    path.join(checkpointsRoot, String(generationIndex)));
+  return read.outcome === RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID &&
+    snapshotImageNamesReceiver(
+      read.descriptor.raftRs, replicaIdentity, FOLLOWER_CATCHUP_RECEIVER);
+}
+
 // Newest sealed generation whose index is at or above the leader boundary
 // (strictly `index >= leaderBoundary`: pre-install generations below the
 // boundary can exist while retention is S5 scope, and serving one dispatches
-// an install the follower immediately outgrows — an unbounded loop).
-function selectNewestEligibleGeneration(checkpointsRoot, leaderBoundary) {
-  const eligible = listCheckpointGenerations(checkpointsRoot)
-    .filter((generationIndex) => generationIndex >= leaderBoundary);
-  return eligible.length > 0 ?
-    {found: true, generationIndex: eligible[eligible.length - 1]} :
-    {found: false};
+// an install the follower immediately outgrows — an unbounded loop) and whose
+// raft configuration record names the follower. Searched newest first,
+// stopping at the first that names it: at most the retained generations at or
+// above the boundary are read, one descriptor each.
+function selectNewestEligibleGeneration(
+  checkpointsRoot, leaderBoundary, replicaIdentity) {
+  const generationIndex = listCheckpointGenerations(checkpointsRoot)
+    .filter((index) => index >= leaderBoundary)
+    .reverse()
+    .find((index) =>
+      generationNamesFollower(checkpointsRoot, index, replicaIdentity));
+  return generationIndex === undefined ?
+    {found: false} :
+    {found: true, generationIndex};
 }
 
 async function resolveServableGeneration(options) {
   const {checkpointsRoot, leaderBoundary, identity, db} = options;
   const existing = selectNewestEligibleGeneration(
-    checkpointsRoot, leaderBoundary);
+    checkpointsRoot, leaderBoundary, options.replicaIdentity);
   if (existing.found) {
     // Recorded synchronously with selection (no await between select and
     // set): the S5 sweep must never observe a served generation unpinned.
@@ -217,8 +251,30 @@ async function resolveServableGeneration(options) {
   if (created.outcome !== RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED) {
     return {ok: false, creation: created};
   }
+  // The fresh seal records the leader's applied configuration. One that does
+  // not name the follower (it left the configuration after the decision) is
+  // neither served nor recorded in flight.
+  if (!snapshotImageNamesReceiver(created.descriptor.raftRs,
+    options.replicaIdentity, FOLLOWER_CATCHUP_RECEIVER)) {
+    return {ok: false,
+      unnamedGenerationIndex: created.descriptor.lastIncludedIndex};
+  }
   options.recordInFlightGeneration(created.descriptor.lastIncludedIndex);
   return {ok: true, generationIndex: created.descriptor.lastIncludedIndex};
+}
+
+// No generation can be served: its creation failed, or the fresh seal does
+// not name the follower.
+function generationRefusal(follower, generation) {
+  return generation.unnamedGenerationIndex === undefined ?
+    dispatchResult(DISPATCH.CHECKPOINT_CREATION_FAILED, {
+      followerNodeId: follower.nodeId,
+      creation: generation.creation,
+    }) :
+    dispatchResult(DISPATCH.FOLLOWER_NOT_IN_IMAGE, {
+      followerNodeId: follower.nodeId,
+      generationIndex: generation.unnamedGenerationIndex,
+    });
 }
 
 /**
@@ -272,14 +328,12 @@ async function dispatchSnapshotCatchup(options) {
       identity,
       db,
       inflightByFollower,
+      replicaIdentity: follower.replicaIdentity,
       recordInFlightGeneration: (generationIndex) =>
         inflightByFollower.set(follower.nodeId, generationIndex),
     });
     if (!generation.ok) {
-      return dispatchResult(DISPATCH.CHECKPOINT_CREATION_FAILED, {
-        followerNodeId: follower.nodeId,
-        creation: generation.creation,
-      });
+      return generationRefusal(follower, generation);
     }
     const socket = await options.socketProvider({
       followerNodeId: follower.nodeId,

@@ -22,6 +22,25 @@ function isSnapshotPeerInConfState(raft, peerId, allowEstablishedReceiver) {
     raft.confState.voters.includes(peerId));
 }
 
+function namedSnapshotPeer(raft, replicaIdentity, allowEstablishedReceiver) {
+  const peer = raft?.peerReservations.find((row) => row.replicaIdentity === replicaIdentity);
+  return peer && isSnapshotPeerInConfState(raft, peer.peerId, allowEstablishedReceiver) ?
+    peer : null;
+}
+
+/** Whether an image's raft record names the receiver: its reservation is in the
+ * image and its peer is a learner (or, for an established receiver, a voter).
+ * The one predicate: this receiver admission and the leader's generation
+ * selection (snapshot-catchup.js) both consume it.
+ * @param {Object} raft - The image descriptor's raftRs record.
+ * @param {string} replicaIdentity - The receiver's replica identity.
+ * @param {boolean} allowEstablishedReceiver - Whether a voter is named too.
+ * @return {boolean} Whether the image names the receiver.
+ */
+function snapshotImageNamesReceiver(raft, replicaIdentity, allowEstablishedReceiver) {
+  return namedSnapshotPeer(raft, replicaIdentity, allowEstablishedReceiver) !== null;
+}
+
 /** Obtain the existing receiver's lifecycle facts from its sole owner.
  * @param {Object} options - Receiver path, validated descriptor and CREATE identity.
  * @return {Object} Immutable owner result, not install permission.
@@ -29,8 +48,8 @@ function isSnapshotPeerInConfState(raft, peerId, allowEstablishedReceiver) {
 function inspectSnapshotReceiver({replicaDbPath, descriptor, replicaIdentity,
   stagedDbPath = null, allowEstablishedReceiver = false}) {
   const raft = descriptor?.raftRs;
-  const peer = raft?.peerReservations.find((row) => row.replicaIdentity === replicaIdentity);
-  if (!peer || !isSnapshotPeerInConfState(raft, peer.peerId, allowEstablishedReceiver)) {
+  const peer = namedSnapshotPeer(raft, replicaIdentity, allowEstablishedReceiver);
+  if (!peer) {
     return INVALID_RECEIVER;
   }
   return inspectReplicaLifecycleForSnapshot({receiverDbPath: replicaDbPath, stagedDbPath,
@@ -67,4 +86,4 @@ function snapshotReceiverStillAdmitted(checkpointsRoot, replicaDbPath, marker) {
   }).outcome === RAFT_OPERATION_OUTCOME.CORE_OK;
 }
 
-export {inspectSnapshotReceiver, snapshotReceiverStillAdmitted};
+export {inspectSnapshotReceiver, snapshotImageNamesReceiver, snapshotReceiverStillAdmitted};
