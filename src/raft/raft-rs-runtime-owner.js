@@ -21,11 +21,8 @@ import {admitRaftRsMessage} from './raft-rs-ingress.js';
 import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
 import {RAFT_RS_INGRESS_REFUSAL, RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
 import {recordInboundStepRefusal, sendMessages} from './raft-rs-peer-delivery.js';
-import {
-  INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope,
-  inboundQueueLength, pendingSnapshotAckMessage, queueInboundEnvelope,
-  stepBatchableInboundResponses,
-} from './raft-rs-inbound-queue.js';
+import {INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope, inboundQueueLength, queueInboundEnvelope, stepBatchableInboundResponses} from './raft-rs-inbound-queue.js';
+import {answerPendingSnapshotResponse, clearStalePendingSnapshots} from './raft-rs-pending-snapshot.js';
 import {openedLastIndex, persistedLastIndexAfter} from './raft-rs-local-log-guard.js';
 import {
   applicationFailureOf, durableProgressOf, durableRecordReadFailure,
@@ -1374,6 +1371,7 @@ function announce(group, expectedGeneration) {
   const observed = settleStatusObservation(group, expectedGeneration, now);
   if (!observed.ok) return observed;
   group.lastStatus = now;
+  clearStalePendingSnapshots(group, now);
   announcePendingGateAndCatchUp(group, now, observed);
   announceAppliedProgress(group, expectedGeneration, observed);
   if (before && now.raftState !== before.raftState) {
@@ -1811,7 +1809,7 @@ function finishBatchedPropose(group, expectedGeneration, firstInvoked, extraBatc
 }
 
 function acknowledgePendingSnapshot(group, expectedGeneration, message) {
-  const ackMessage = pendingSnapshotAckMessage(group, message);
+  const ackMessage = answerPendingSnapshotResponse(group, message);
   if (ackMessage === null) return null;
   const ack = invokeCoreAt(group, expectedGeneration, 'step', ackMessage);
   return !ack.ok && ack.result.outcome !== CORE_REFUSED ? ack.result : null;

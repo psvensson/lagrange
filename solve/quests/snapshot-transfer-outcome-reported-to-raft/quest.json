@@ -1,0 +1,55 @@
+{
+  "schema": "solve-quest/2",
+  "id": "snapshot-transfer-outcome-reported-to-raft",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "When the leader's snapshot transfer to a follower ends, its outcome is reported to raft-rs exactly once, for success and for failure, by ONE owner. A failed or refused transfer is offered again within a bound, instead of leaving the follower paused until the leader changes. Measured at base 4bf95cbabf9a2d7773282897f37d064e0ba337df, in scratch through the real dispatcher, receiver and install on a real compacted raft-rs leader:\n- A refused offer (receiver refusal snapshot-receiver-descriptor-mismatch) gets no second offer: 0 further snapshot decisions over 15 heartbeat rounds, with the refused joiner reopened from its durable record (matched 0, applied 0, commit 6). After a served image, 0 further decisions over 10 rounds in 12 of 12 runs.\n- A dispatch refused for want of a socket (socket_unavailable) on a lagging VOTER gets no second offer: 0 further decisions over 15 heartbeat rounds and 2 more committed writes. Its matched index stays 6 and its applied index 6 while commit reaches 12. The voter stays behind, which reduces the group's fault tolerance.\nBy reading: src never reports a snapshot status to raft-rs. raft-rs RawNode::report_snapshot steps MsgSnapStatus; the WASM core maps message type 11 to MsgSnapStatus in its step (vendor/raft-rs-wasm/src/lib.rs), and RAFT_RS_MESSAGE_TYPE.SNAPSHOT_STATUS = 11 exists in src/raft/raft-rs-ingress-constants.js, but nothing steps it. The leader's progress for the peer stays in snapshot state, which raft-rs never un-pauses on its own. The only exits are:\n- pendingSnapshotAckMessage (src/raft/raft-rs-inbound-queue.js), which converts a heartbeat response whose commit reaches the pending index into an append response, i.e. success only;\n- a runtime reopen (pendingSnapshotPeers.clear in raft-rs-runtime-owner.js);\n- a leader change, where raft-rs resets progress (INFERRED).\nThe aborted-transfer and receiver-crash causes are INFERRED to stall the same way; their witnesses must measure that red on main.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/snapshot-transfer-outcome-reported-to-raft/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-no-socket-reoffered",
+        "w-aborted-transfer-reoffered",
+        "w-history-refusal-bounded",
+        "w-receiver-crash-reoffered",
+        "w-success-reported-once",
+        "w-reoffer-bound-counted",
+        "one-outcome-owner",
+        "mutants-killed",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction set 7: product correctness and recovery (30 per cent); item 17: demonstrated defects only. The defect is demonstrated in the statement. This is a bounded repair of snapshot catch-up liveness, not a redesign of snapshot transfer."
+    },
+    {
+      "id": "one-outcome-owner",
+      "statement": "ONE owner reports a snapshot transfer's outcome to raft-rs, both Finish and Failure, by stepping MsgSnapStatus for the follower's peer id through the existing runtime turn (an operation-port request, as for probePeerProgress). It also clears that peer's pendingSnapshotPeers entry. pendingSnapshotAckMessage is either removed or becomes the success arm of this owner; there must not be two success paths. The report is keyed by the decision the offer answered, so a stale report (another term, or a peer no longer in the configuration) is a typed no-op. Each dispatch outcome maps to one report:\n- SERVED followed by the follower's acknowledgement: Finish;\n- every non-served outcome: Failure. These are socket_unavailable, transfer_aborted, checkpoint_creation_failed, follower_not_in_image, and a receiver refusal reported back.\nalready_in_flight is not an outcome of the offer and reports nothing. Name the mapping in one place."
+    },
+    {
+      "id": "bounded-reoffer",
+      "statement": "After a Failure the leader offers again, but within a bound. raft-rs re-emits a snapshot on its next send to a probing peer, which can be once per heartbeat. The repair therefore binds:\n- the number of offers per follower per window;\n- a persistent refusal (history refusal): it must not become a transfer loop, and it must be observable as a typed state.\nState the bound and measure it, as offers and transfers per follower over a fixed window. Seals stay as bounded by snapshot-generation-names-follower (no seal per re-offer for a follower already named)."
+    },
+    {
+      "id": "builds-on",
+      "statement": "Builds on snapshot-generation-names-follower (the selection predicate and seal bound), and on raft-snapshot-compacted-follower-catchup (dispatcher, single-flight, follower-side recreate). It changes neither the selection, nor snapshot-receiver-admission, nor raft-snapshot-atomic-install (markers, closed-handle custody), nor any install authority. Name any sealed clause amended, with an explicit supersession and a seal check in the log before the change."
+    },
+    {
+      "id": "red-first",
+      "statement": "Witnesses run through the real dispatcher, the real follower-side orchestration, receiver and install, and a real compacted raft-rs leader, on an in-process group of three voters. Each is red on main (the follower stays paused, with no further offer) before the change.\n(1) w-no-socket-reoffered: the first dispatch gets no socket. Re-offered within the bound; converges.\n(2) w-aborted-transfer-reoffered: the channel closes mid-transfer. Re-offered; converges.\n(3) w-history-refusal-bounded: the receiver refuses with snapshot-receiver-history-present. The offers stay within the bound, and the state is typed and observable.\n(4) w-receiver-crash-reoffered: the follower dies mid-install and reopens from its durable record. Re-offered; converges.\n(5) w-success-reported-once: a successful install reports Finish once, and appends resume after the image.\n(6) w-reoffer-bound-counted: the bound is asserted across (1) to (4).\nOracle: the follower's committed state, and the leader's per-peer progress and offer counts."
+    },
+    {
+      "id": "mutants",
+      "statement": "mutants-killed: each mutant is run once, and the killing witness is recorded.\n- Never report; killed by (1), (2) and (4).\n- Report Finish on failure; killed by (1) and (2).\n- Report Failure on success; killed by (5).\n- Re-offer without a bound; killed by (3) and (6).\n- Keep a second success path beside the owner; killed by one-outcome-owner, as a static check plus (5)."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Claim ceiling: in-process three-voter group. No lab rung and no GCP. Does not cover message groups, which have no raft-driven snapshot path, or the join shape redesign (joining-replica-starts-from-leader-image). Writable: src/raft (dispatcher, runtime and operation-port request, inbound queue), src/bootstrap/shared/snapshot-catchup-wiring.js only to pass the reporter, and the witnesses under test/raft. No baseline raise, timeout increase or hook bypass. Local runs are single test files through tools/light.sh. Independent verification by a subagent before landing."
+    }
+  ],
+  "sealedAt": "efec9e09c7fab91c7255842d486a40800856dfbf"
+}

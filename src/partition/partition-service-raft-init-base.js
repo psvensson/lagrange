@@ -388,12 +388,11 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         this.applyCommittedEntry(committed),
       [RAFT_OPERATION_PORT_REQUEST.APPLY_COMMITTED_ENTRY_MODE]:
         RAFT_COMMITTED_ENTRY_APPLY_MODE.SYNCHRONOUS,
-      [RAFT_OPERATION_PORT_REQUEST.SNAPSHOT_CATCHUP_NEEDED]: (decision) => {
-        if (typeof this.onSnapshotCatchupNeeded ===
-            PARTITION_SERVICE_TYPE.FUNCTION) {
-          this.onSnapshotCatchupNeeded(decision);
-        }
-      },
+      // The seam is a function or null (partition-service-core-base.js); the
+      // dispatch's answer settles the runtime's pending snapshot entry
+      // (raft-rs-pending-snapshot.js).
+      [RAFT_OPERATION_PORT_REQUEST.SNAPSHOT_CATCHUP_NEEDED]: (decision) =>
+        this.onSnapshotCatchupNeeded?.(decision) ?? null,
     });
     await this.refuseConsensusHeldAtOpen();
     // Committed-prefix divergence witness (quest raft-committed-prefix-

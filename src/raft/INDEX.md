@@ -64,6 +64,7 @@ documentClass: generated
 - [raft-rs-peer-delivery.js](raft-rs-peer-delivery.js) - A replica group's deliveries to its peers, and the per-sender refusals of what peers delivered to it: observations... (importers: few)
 - [raft-rs-peer-identity-constants.js](raft-rs-peer-identity-constants.js) - The durable reservation of raft-rs peer identities, and what it refuses. (importers: many)
 - [raft-rs-peer-identity.js](raft-rs-peer-identity.js) - The mapping from a logical Lagrange replica to its raft-rs peer identity. (importers: hub)
+- [raft-rs-pending-snapshot.js](raft-rs-pending-snapshot.js) - The leader's one owner of "this follower still needs an image" (quest snapshot-transfer-outcome-reported-to-raft,... (importers: few)
 - [raft-rs-persistence-admission.js](raft-rs-persistence-admission.js) - The runtime's side of the rs-raft store's persistence admission. (importers: few)
 - [raft-rs-preparation-custody.js](raft-rs-preparation-custody.js) - Resource custody is part of lifecycle preparation, never allocation authority. (importers: few)
 - [raft-rs-proposal-codec-constants.js](raft-rs-proposal-codec-constants.js) - The names the rs-raft proposal codec owns. (importers: few)

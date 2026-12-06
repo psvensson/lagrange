@@ -277,6 +277,39 @@ function generationRefusal(follower, generation) {
     });
 }
 
+function socketAcquisitionRefusal(follower, generationIndex, detail) {
+  const extra = detail === undefined ?
+    {followerNodeId: follower.nodeId, generationIndex} :
+    {followerNodeId: follower.nodeId, generationIndex, detail};
+  return Object.freeze({
+    ok: false,
+    result: dispatchResult(DISPATCH.SOCKET_UNAVAILABLE, extra),
+  });
+}
+
+// Acquire the serving channel from the injected provider; a dial rejection
+// (e.g. TCP ECONNREFUSED in createBulkSocketProvider) or falsy channel is the
+// typed SOCKET_UNAVAILABLE refusal so callers never see an untyped catch null.
+async function acquireDispatchSocket(
+  socketProvider, follower, decision, generationIndex,
+) {
+  let socket;
+  try {
+    socket = await socketProvider({
+      followerNodeId: follower.nodeId,
+      followerAddress: decision.followerAddress,
+    });
+  } catch (error) {
+    return socketAcquisitionRefusal(
+      follower, generationIndex,
+      error instanceof Error ? error.message : String(error));
+  }
+  if (!socket) {
+    return socketAcquisitionRefusal(follower, generationIndex);
+  }
+  return Object.freeze({ok: true, socket});
+}
+
 /**
  * Leader-side dispatch of one typed install_snapshot catch-up decision:
  * resolve the follower nodeId, select (or create) the newest eligible
@@ -335,16 +368,12 @@ async function dispatchSnapshotCatchup(options) {
     if (!generation.ok) {
       return generationRefusal(follower, generation);
     }
-    const socket = await options.socketProvider({
-      followerNodeId: follower.nodeId,
-      followerAddress: decision.followerAddress,
-    });
-    if (!socket) {
-      return dispatchResult(DISPATCH.SOCKET_UNAVAILABLE, {
-        followerNodeId: follower.nodeId,
-        generationIndex: generation.generationIndex,
-      });
+    const acquired = await acquireDispatchSocket(
+      options.socketProvider, follower, decision, generation.generationIndex);
+    if (!acquired.ok) {
+      return acquired.result;
     }
+    const {socket} = acquired;
     const transferId = options.transferId || [
       TRANSFER_ID_PREFIX,
       follower.nodeId,

@@ -31,6 +31,9 @@ const RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME = Object.freeze({
   FOLLOWER_NOT_IN_IMAGE: 'follower_not_in_image',
   SOCKET_UNAVAILABLE: 'socket_unavailable',
   TRANSFER_ABORTED: 'transfer_aborted',
+  // Unexpected sync or async error inside a wired dispatch call (distinct from
+  // null, which means no dispatcher is attached).
+  DISPATCH_FAILED: 'dispatch_failed',
 });
 
 // Typed outcomes of one follower-side install orchestration run. Only

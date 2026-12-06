@@ -14,6 +14,10 @@ import {
   RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME,
 } from './snapshot-catchup-constants.js';
 import {
+  notePendingSnapshotHeartbeat,
+  recordPendingSnapshot,
+} from './raft-rs-pending-snapshot.js';
+import {
   INBOUND_STEP_REFUSAL_OBSERVATION_LIMIT,
   PEER_DELIVERY_OBSERVATION_LIMIT,
   PEER_DELIVERY_OUTCOME,
@@ -140,16 +144,15 @@ function resolveSnapshotLeaderBoundary(group, snapshotIndex) {
 
 function notifySnapshotCatchupNeeded(group, address, message) {
   const snapshotIndex = resolveSnapshotIndex(group, message);
-  group.pendingSnapshotPeers?.set(String(message.to), snapshotIndex);
   const leaderBoundary = resolveSnapshotLeaderBoundary(group, snapshotIndex);
   if (typeof group.snapshotCatchupNeeded !== 'function' ||
       leaderBoundary <= 0) {
+    recordPendingSnapshot(group, message, snapshotIndex, null);
     return null;
   }
-  // A notification: the host schedules the catch-up on its own and answers
-  // nothing (every registered notifier is block-bodied); nothing is read
-  // from it.
-  group.snapshotCatchupNeeded(
+  // The host schedules the catch-up on its own; the dispatch's answer, when
+  // it gives one, settles the pending entry (raft-rs-pending-snapshot.js).
+  recordPendingSnapshot(group, message, snapshotIndex,
     buildSnapshotCatchupDecision({
       outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
       followerAddress: address,
@@ -162,6 +165,7 @@ function notifySnapshotCatchupNeeded(group, address, message) {
 }
 
 function deliverToPeer(group, message, failedPeers) {
+  notePendingSnapshotHeartbeat(group, message);
   let address;
   try {
     address = group.resolvePeerAddress(message.to);

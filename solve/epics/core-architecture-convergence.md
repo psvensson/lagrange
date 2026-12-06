@@ -25,6 +25,7 @@ quests:
   - altered-column-metadata-canonical
   - snapshot-generation-names-follower
   - renamed-column-catalog-references
+  - snapshot-transfer-outcome-reported-to-raft
 authorizes:
   - architecture
   - docs

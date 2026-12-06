@@ -35,7 +35,10 @@ import {
   RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME,
   armSnapshotOfferRouter,
 } from '../../raft/snapshot-offer-router.js';
-import {RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME} from '../../raft/snapshot-catchup-constants.js';
+import {
+  RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME,
+  RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME,
+} from '../../raft/snapshot-catchup-constants.js';
 import {
   resolveReplicaCheckpointsRoot,
 } from '../../raft/snapshot-install.js';
@@ -106,12 +109,26 @@ function createBulkSocketProvider(context) {
   };
 }
 
+function reportWiringDispatchFailure(service, error) {
+  const detail = error instanceof Error ? error.message : String(error);
+  resolveWiringLogger().warn(SNAPSHOT_WIRING_LOG_MSG.DISPATCH_FAILED, {
+    partitionId: service.partitionId,
+    error: detail,
+  });
+  return Object.freeze({
+    outcome: RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.DISPATCH_FAILED,
+    detail,
+  });
+}
+
 /**
  * Set the leader-side dispatcher seam on one partition service (Phase A
  * link 2): every typed install_snapshot decision from the snapshot owner becomes one
  * dispatchSnapshotCatchup call. The seam returns the dispatch promise
- * (always resolving to a typed result — dial faults are caught and logged)
- * so guards can await the outcome; the consensus runtime does not consume the callback return value.
+ * (always resolving to a typed result - dial faults return SOCKET_UNAVAILABLE
+ * and unexpected dispatch errors are logged and typed as DISPATCH_FAILED)
+ * so both guards and the consensus runtime's pending snapshot owner
+ * (raft-rs-pending-snapshot.js) can observe the outcome.
  * @param {Object} context wiring context
  * @param {Object} context.service the partition service to wire
  * @param {Object} context.systemTableCache cached system tables
@@ -123,27 +140,26 @@ function attachSnapshotCatchupDispatcher(context) {
   const {service, systemTableCache, messageRouter} = context;
   const socketProvider = createBulkSocketProvider(
     {messageRouter, systemTableCache});
-  service.onSnapshotCatchupNeeded = (decision) =>
-    dispatchSnapshotCatchup({
-      decision,
-      checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
-      identity: buildSnapshotCatchupIdentityFromCache({
-        partitionId: service.partitionId,
-        tableName: service.tableName,
-        systemTableCache,
-      }),
-      db: service.db,
-      socketProvider,
-      // Deliberately NO tokenBucket: sendChunkFrame already paces every
-      // chunk byte (S3); a driver bucket would double-charge (verifier
-      // MUST-CHANGE).
-    }).catch((error) => {
-      resolveWiringLogger().warn(SNAPSHOT_WIRING_LOG_MSG.DISPATCH_FAILED, {
-        partitionId: service.partitionId,
-        error: error?.message,
-      });
-      return null;
-    });
+  service.onSnapshotCatchupNeeded = (decision) => {
+    try {
+      return dispatchSnapshotCatchup({
+        decision,
+        checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
+        identity: buildSnapshotCatchupIdentityFromCache({
+          partitionId: service.partitionId,
+          tableName: service.tableName,
+          systemTableCache,
+        }),
+        db: service.db,
+        socketProvider,
+        // Deliberately NO tokenBucket: sendChunkFrame already paces every
+        // chunk byte (S3); a driver bucket would double-charge (verifier
+        // MUST-CHANGE).
+      }).catch((error) => reportWiringDispatchFailure(service, error));
+    } catch (error) {
+      return Promise.resolve(reportWiringDispatchFailure(service, error));
+    }
+  };
   return service;
 }
 

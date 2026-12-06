@@ -1,6 +1,5 @@
 import {deepFreeze} from './raft-operation-port.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
-import {RAFT_RS_INITIAL_APPLIED} from './raft-rs-group-constants.js';
 import {RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
 import {
   DEFAULT_MAX_INBOUND_QUEUE_BYTES,
@@ -137,22 +136,6 @@ function isBatchableInboundEnvelope(group, envelope) {
   );
 }
 
-function pendingSnapshotAckMessage(group, message) {
-  const from = String(message?.from);
-  const pending = group.pendingSnapshotPeers.get(from);
-  if (pending === undefined ||
-      message?.msgType !== RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE ||
-      BigInt(message.commit || RAFT_RS_INITIAL_APPLIED) < BigInt(pending)) {
-    return null;
-  }
-  group.pendingSnapshotPeers.delete(from);
-  return {
-    msgType: RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE,
-    from: message.from, to: group.peerId, term: message.term,
-    index: message.commit, reject: false,
-  };
-}
-
 function stepBatchableInboundResponses(
   group, firstEnvelope, budget, canContinueBatch, stepEnvelope, onStepped,
 ) {
@@ -176,7 +159,6 @@ export {
   dequeueInboundEnvelope,
   hasHigherTermInboundQueued,
   inboundQueueLength,
-  pendingSnapshotAckMessage,
   queueInboundEnvelope,
   stepBatchableInboundResponses,
 };

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2608,
+    "unit": 2609,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2992,
-  "digest": "fnv1a32-64c6f2c9",
+  "censusSize": 2993,
+  "digest": "fnv1a32-5e6be270",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2086,6 +2086,7 @@
     "test/raft/snapshot-lifecycle-staging.test.js": "unit",
     "test/raft/snapshot-multichunk-transfer.test.js": "unit",
     "test/raft/snapshot-offer-router.test.js": "unit",
+    "test/raft/snapshot-pending-entry-reoffer.test.js": "unit",
     "test/raft/snapshot-proof-gated-compaction.test.js": "unit",
     "test/raft/snapshot-recorded-gaps.test.js": "unit",
     "test/raft/snapshot-retention-sweep.test.js": "unit",

@@ -231,6 +231,10 @@ const RUNTIME_FAULT_REPORT = Object.freeze({
   // A source-named transfer's host placement predicate threw: the transfer is
   // refused as withdrawn (its answer unchanged) and the error is reported.
   TRANSFER_ADMISSION_FAILED: 'transfer-admission-failed',
+  // A snapshot dispatch of a pending follower answered without that
+  // follower's acknowledgement: its typed outcome and the entry's failure
+  // count (raft-rs-pending-snapshot.js; offers back off, so do these lines).
+  SNAPSHOT_OFFER_UNACKNOWLEDGED: 'snapshot-offer-unacknowledged',
 });
 // A Ready already taken holds the core's pending Ready, so its remaining
 // durable writes cannot be refused after an asynchronous send: they wait for

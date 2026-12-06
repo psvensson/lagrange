@@ -19,16 +19,16 @@
     "services-runtime": 177,
     "solver-tooling": 8,
     "storage-partition": 285,
-    "storage-raft": 173,
+    "storage-raft": 174,
     "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2992,
-  "digest": "fnv1a32-7d8bdbf8",
+  "censusSize": 2993,
+  "digest": "fnv1a32-376d6b72",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-52471470",
+  "observationDigest": "fnv1a32-97a6efbf",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2105,6 +2105,7 @@
     "test/raft/snapshot-lifecycle-staging.test.js": "storage-raft",
     "test/raft/snapshot-multichunk-transfer.test.js": "storage-raft",
     "test/raft/snapshot-offer-router.test.js": "storage-raft",
+    "test/raft/snapshot-pending-entry-reoffer.test.js": "storage-raft",
     "test/raft/snapshot-proof-gated-compaction.test.js": "storage-raft",
     "test/raft/snapshot-recorded-gaps.test.js": "storage-raft",
     "test/raft/snapshot-retention-sweep.test.js": "storage-raft",
@@ -24814,6 +24815,28 @@
       "directories": [
         "src",
         "src/raft"
+      ]
+    },
+    "test/raft/snapshot-pending-entry-reoffer.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/shared/snapshot-catchup-wiring.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-service-raft-membership-administration.js",
+        "src/partition/partition-snapshot-cadence.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/raft/snapshot-catchup.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/raft/snapshot-proof-gated-compaction.test.js": {

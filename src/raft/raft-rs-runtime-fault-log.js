@@ -22,6 +22,8 @@ const RAFT_RS_FAULT_LOG_MSG = Object.freeze({
     'raft-rs reseed hold not yet durable',
   [RUNTIME_FAULT_REPORT.TRANSFER_ADMISSION_FAILED]:
     'raft-rs transfer placement predicate failed',
+  [RUNTIME_FAULT_REPORT.SNAPSHOT_OFFER_UNACKNOWLEDGED]:
+    'raft-rs snapshot offer answered without acknowledgement',
 });
 
 // A spent wait bound of the runtime is written as the one wait_bound_spent
