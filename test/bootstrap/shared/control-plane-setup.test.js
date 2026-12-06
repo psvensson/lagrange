@@ -386,6 +386,23 @@ describe('ControlPlaneSetup', () => {
           result.systemMetadataOwners.serviceEndpointsOwner,
         );
         assert.strictEqual(typeof componentArtifactLoader, 'function');
+        const forwardedCalls = [];
+        const originalLoad = result.serviceLifecycleCommandOwner.loadComponentArtifact;
+        result.serviceLifecycleCommandOwner.loadComponentArtifact = async (
+          targetArg, optionsArg,
+        ) => {
+          forwardedCalls.push([targetArg, optionsArg]);
+          return {forwarded: true};
+        };
+        try {
+          const sampleTarget = {artifactDigest: 'sha256:test'};
+          const sampleOptions = {findPreparedBytes: () => null};
+          const loaded = await componentArtifactLoader(sampleTarget, sampleOptions);
+          assert.deepStrictEqual(loaded, {forwarded: true});
+          assert.deepStrictEqual(forwardedCalls, [[sampleTarget, sampleOptions]]);
+        } finally {
+          result.serviceLifecycleCommandOwner.loadComponentArtifact = originalLoad;
+        }
       });
 
     it('should keep lease sweep frozen until activation barrier',

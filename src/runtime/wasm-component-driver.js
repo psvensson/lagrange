@@ -29,12 +29,10 @@ import {
   START_STATUS,
   HEALTH_STATUS,
 } from './runtime-driver.js';
-import {
-  DriverValidationError,
-  DriverLifecycleError,
-} from './runtime-driver-errors.js';
+import {DriverValidationError, DriverLifecycleError} from './runtime-driver-errors.js';
 import {
   bindRequestCellArtifact,
+  createPreparedPayloadLookup,
   isRequestCellDefinition,
   projectRequestCellRuntime,
 } from './request-cell-runtime-contract.js';
@@ -330,7 +328,9 @@ class WasmComponentDriver extends RuntimeDriver {
     const generation = this.#advanceServiceGeneration(serviceId);
     try {
       const runtime = projectRequestCellRuntime(definition);
-      const artifact = await this._artifactLoader(runtime);
+      const artifact = await this._artifactLoader(runtime, {
+        findPreparedBytes: createPreparedPayloadLookup(this._requestCells),
+      });
       if (this._serviceGenerations.get(serviceId) !== generation) {
         throw new Error(WASM_COMPONENT_ERROR.NOT_PREPARED);
       }

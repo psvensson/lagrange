@@ -31,6 +31,8 @@ import {
   ArtifactPayloadStoreError,
   createArtifactPayloadStore,
 } from '../../src/service/artifact-payload-store.js';
+import {loadComponentPayloadThroughStore} from
+  '../../src/service/artifact-payload-loader.js';
 import {chunkRangeStatements} from
   '../../src/service/artifact-payload-store-statements.js';
 import {
@@ -208,7 +210,7 @@ test('an unavailable owner fact is the typed retryable outcome at every ' +
 
 test('a short chunk set is concluded from a READY owner fact only, and ' +
   'batches served by different replicas are unavailable', async (t) => {
-  // 37 bytes at 4 bytes per chunk: 10 chunks, two owner-fact batches.
+  // 37 bytes at 4 bytes per chunk: 10 chunks, 10 single-chunk owner-fact batches.
   const bytes = payloadBytes();
   const sizes = {chunkSizeBytes: CONFLICTING_CHUNK_SIZE};
   const fixture = createPayloadStoreFixture(sizes);
@@ -253,7 +255,7 @@ test('a short chunk set is concluded from a READY owner fact only, and ' +
     mixing = true;
     const error = await mixed.store.getSealedPayload(request.payloadDigest)
       .then(() => null, (thrown) => thrown);
-    t.equal(chunkReads, 2, `${field}: the chunks were read in two batches`);
+    t.equal(chunkReads, 2, `${field}: fails on the second single-chunk batch`);
     t.equal(error?.code, ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
       `${field}: two batches from different read points are unavailable`);
     t.equal(error?.detail.reason,
@@ -290,8 +292,9 @@ async (t) => {
   const sealed = await fixture.store.sealStagedPayload(identity);
   t.equal(sealed.payload.state, ARTIFACT_PAYLOAD_STATE.SEALED);
   t.same(reads.map((read) => read.tableName), [
-    'artifact_payloads', 'artifact_payload_chunks',
-  ], 'seal reads the row and the chunks, then not the row it sealed');
+    'artifact_payloads',
+    ...Array.from({length: identity.chunkCount}, () => 'artifact_payload_chunks'),
+  ], 'seal reads the row and each chunk batch, then not the row it sealed');
 
   const racedReads = [];
   const raced = createPayloadStoreFixture({
@@ -363,20 +366,21 @@ test('begin adopts the row of a concurrent writer when its INSERT changed no ' +
   t.end();
 });
 
-// A payload whose chunk count is a multiple of the batch size must still see a
-// row BEYOND chunk_count: the last range has no upper bound.
-test('the last chunk range is unbounded, also at a chunk count that is a ' +
-  'multiple of the batch size', async (t) => {
-  for (const chunkCount of [1, 8, 9, 16, 64]) {
+// Every payload chunk is read in a single-chunk batch (bounding each
+// control-plane SERVICE_RESPONSE frame to one ~1.33 MiB base64 chunk), and the
+// last range has no upper bound so any extra row BEYOND chunk_count is still
+// seen and refused.
+test('the last chunk range is unbounded and each batch reads one chunk', async (t) => {
+  for (const chunkCount of [1, 2, 8, 9, 13, 16]) {
     const statements = chunkRangeStatements(sha256Of(Buffer.from('p')), chunkCount);
-    t.equal(statements.length, Math.ceil(chunkCount / 8),
-      `${chunkCount} chunks: ceil(n/8) owner-fact reads`);
+    t.equal(statements.length, chunkCount,
+      `${chunkCount} chunks: one owner-fact read per chunk`);
     t.notMatch(statements.at(-1), /chunk_number </u,
       `${chunkCount} chunks: the last range has no upper bound`);
     const bounds = statements.slice(0, -1).map((sql) =>
       /chunk_number >= (\d+) AND chunk_number < (\d+)/u.exec(sql).slice(1).map(Number));
-    t.same(bounds, bounds.map((_pair, index) => [index * 8, (index + 1) * 8]),
-      `${chunkCount} chunks: the bounded ranges are contiguous batches of 8`);
+    t.same(bounds, bounds.map((_pair, index) => [index, index + 1]),
+      `${chunkCount} chunks: the bounded ranges are contiguous single-chunk ranges`);
   }
 
   const sixteenChunkBytes = Buffer.from('0123456789abcdef0123456789abcdef', 'utf8');
@@ -396,23 +400,20 @@ test('the last chunk range is unbounded, also at a chunk count that is a ' +
   t.end();
 });
 
-// The exact chunk range reads of 0 chunks, one batch, an exact multiple of
-// the batch size and a remainder: contiguous batches of 8, the last unbounded.
-test('the chunk range statements of 0 chunks, one batch, an exact multiple ' +
-  'and a remainder', (t) => {
+// The exact chunk range reads of 0 chunks, 1 chunk, and multi-chunk payloads:
+// contiguous single-chunk ranges, with the last range unbounded.
+test('the chunk range statements of 0, 1, and multi-chunk payloads are single-chunk ranges', (t) => {
   const digest = sha256Of(Buffer.from('p'));
   const from = (start) => 'SELECT chunk_number, chunk_digest, chunk_size, ' +
     'chunk_bytes_base64 FROM artifact_payload_chunks WHERE payload_digest = ' +
     `'${digest}' AND chunk_number >= ${start}`;
   const bounded = (start) =>
-    `${from(start)} AND chunk_number < ${start + 8} ORDER BY chunk_number`;
+    `${from(start)} AND chunk_number < ${start + 1} ORDER BY chunk_number`;
   const open = (start) => `${from(start)} ORDER BY chunk_number`;
   t.same(chunkRangeStatements(digest, 0), [], '0 chunks: no read');
-  t.same(chunkRangeStatements(digest, 3), [open(0)], '3 chunks: one batch');
-  t.same(chunkRangeStatements(digest, 16), [bounded(0), open(8)],
-    '16 chunks: an exact multiple of the batch size');
-  t.same(chunkRangeStatements(digest, 19), [bounded(0), bounded(8), open(16)],
-    '19 chunks: a remainder');
+  t.same(chunkRangeStatements(digest, 1), [open(0)], '1 chunk: one unbounded range');
+  t.same(chunkRangeStatements(digest, 3), [bounded(0), bounded(1), open(2)],
+    '3 chunks: two bounded single-chunk ranges and one unbounded final range');
   t.end();
 });
 
@@ -556,8 +557,11 @@ test('a write acknowledged without a count is never taken as applied: seal ' +
   const sealed = await appliedRun.fixture.store.sealStagedPayload(appliedRun.identity);
   t.equal(sealed.payload.state, ARTIFACT_PAYLOAD_STATE.SEALED,
     'an applied seal with no count seals');
-  t.same(sealReads, ['artifact_payloads', 'artifact_payload_chunks',
-    'artifact_payloads'], 'the row was read again on the owner fact');
+  t.same(sealReads, [
+    'artifact_payloads',
+    ...Array.from({length: appliedRun.identity.chunkCount}, () => 'artifact_payload_chunks'),
+    'artifact_payloads',
+  ], 'the row was read again on the owner fact');
 
   // The begin INSERT is acknowledged with no count and did NOT apply.
   const identity = identityOf(payloadBytes());
@@ -648,5 +652,66 @@ test('a chunk retry after a failed INSERT is decided on the chunk row owner ' +
     ARTIFACT_PAYLOAD_ERROR_CODE.CONFLICTING_PAYLOAD,
     'a different chunk under the same number conflicts on the owner fact',
   );
+  t.end();
+});
+
+test('loadComponentPayloadThroughStore reuses verified live materialized bytes ' +
+  'only after the sealed owner-fact check and fails closed on mismatch', async (t) => {
+  const bytes = payloadBytes();
+  const request = buildPutRequest(bytes);
+  const reads = [];
+  const fixture = createPayloadStoreFixture({wrapReader: recordingReader(reads)});
+  await fixture.store.putPayload(request);
+  const owner = {artifactPayloadStore: fixture.store};
+  const target = {artifactDigest: request.artifactDigest};
+
+  reads.length = 0;
+  const reused = await loadComponentPayloadThroughStore(owner, target, {
+    findPreparedBytes: (artifactDigest, payloadDigest) => (
+      artifactDigest === request.artifactDigest &&
+      payloadDigest === request.payloadDigest ?
+        Buffer.from(bytes) :
+        null
+    ),
+  });
+  t.equal(reused.payloadDigest, request.payloadDigest, 'reused payloadDigest matches');
+  t.ok(reused.bytes.equals(bytes), 'reused bytes match');
+  t.same(reads.map((read) => read.tableName), ['artifact_payloads'],
+    'authoritative artifact_payloads owner-fact read ran; zero chunk reads ran');
+
+  reads.length = 0;
+  const wrongSize = Buffer.concat([bytes, Buffer.from('x')]);
+  await expectTypedFailure(
+    t,
+    loadComponentPayloadThroughStore(owner, target, {
+      findPreparedBytes: () => wrongSize,
+    }),
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
+    'wrong-size materialized bytes fail closed without falling back to chunks',
+  );
+  t.same(reads.map((read) => read.tableName), ['artifact_payloads'],
+    'no fallback chunk read after size mismatch');
+
+  reads.length = 0;
+  const corrupted = Buffer.from(bytes);
+  corrupted[0] ^= 0xff;
+  await expectTypedFailure(
+    t,
+    loadComponentPayloadThroughStore(owner, target, {
+      findPreparedBytes: () => corrupted,
+    }),
+    ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_DIGEST_MISMATCH,
+    'corrupted materialized bytes fail closed without falling back to chunks',
+  );
+  t.same(reads.map((read) => read.tableName), ['artifact_payloads'],
+    'no fallback chunk read after digest mismatch');
+
+  reads.length = 0;
+  const fetched = await loadComponentPayloadThroughStore(owner, target, {
+    findPreparedBytes: () => null,
+  });
+  t.ok(fetched.bytes.equals(bytes), 'cold miss fetches verified bytes from chunks');
+  t.ok(reads.some((read) => read.tableName === 'artifact_payload_chunks'),
+    'cold miss reads artifact_payload_chunks');
   t.end();
 });

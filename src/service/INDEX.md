@@ -12,7 +12,7 @@ documentClass: generated
 ## Files
 
 - [artifact-payload-internalization.js](artifact-payload-internalization.js) - INSTALL-time artifact payload internalization (brief... (importers: few)
-- [artifact-payload-loader.js](artifact-payload-loader.js) - Node-local artifact loader chain (brief docs/development/cluster-owned-artifacts-parallel-dispatch-brief.md S1... (importers: few)
+- [artifact-payload-loader.js](artifact-payload-loader.js) - Node-local artifact payload loader: resolves component bytes exclusively from the cluster-owned artifact payload... (importers: few)
 - [artifact-payload-publish-client.js](artifact-payload-publish-client.js) - Canonical client helper for bounded chunked artifact publication over `PUBLISH SERVICE ARTIFACT $1` (begin ->... (importers: many)
 - [artifact-payload-publish-retry.js](artifact-payload-publish-retry.js) - The publish client's one retry: the typed retryable store-unavailable outcome of PUBLISH SERVICE ARTIFACT (the... (importers: few)
 - [artifact-payload-store-contract.js](artifact-payload-store-contract.js) - Constants, typed errors, and pure validation/encoding helpers for the cluster-owned artifact payload store... (importers: many)

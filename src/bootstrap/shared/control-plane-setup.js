@@ -170,7 +170,7 @@ function createAndWireServiceLifecycleCommandOwner(
   }
   if (options.wasmComponentDriver) {
     options.wasmComponentDriver.setArtifactLoader(
-      (target) => commandOwner.loadComponentArtifact(target),
+      (target, loadOptions) => commandOwner.loadComponentArtifact(target, loadOptions),
     );
   }
   return commandOwner;

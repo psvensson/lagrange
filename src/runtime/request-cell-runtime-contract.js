@@ -413,8 +413,22 @@ function bindRequestCellArtifact(runtime, artifact) {
   });
 }
 
+function createPreparedPayloadLookup(requestCells) {
+  return (artifactDigest, payloadDigest) => {
+    for (const cell of requestCells.values()) {
+      if (cell.artifactDigest === artifactDigest &&
+          cell.payloadDigest === payloadDigest &&
+          Buffer.isBuffer(cell.bytes)) {
+        return cell.bytes;
+      }
+    }
+    return null;
+  };
+}
+
 export {
   bindRequestCellArtifact,
+  createPreparedPayloadLookup,
   isRequestCellDefinition,
   projectRequestCellRuntime,
 };

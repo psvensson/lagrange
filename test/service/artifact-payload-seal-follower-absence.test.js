@@ -493,11 +493,15 @@ test('control: the follower lags the last chunk but the leader answers the ' +
 
   t.equal(outcome.sealed?.payload.state, ARTIFACT_PAYLOAD_STATE.SEALED,
     describeOutcome(outcome, trace));
-  t.same(trace.reads, [{
-    address: addressOf(LEADER_NODE, CHUNKS_PARTITION),
-    outcome: `${CHUNK_LAYOUT.length} chunk rows`,
-    qualified: true,
-  }], 'the seal read was a leader-qualified read answered by the leader a');
+  t.same(
+    trace.reads,
+    Array.from({length: CHUNK_LAYOUT.length}, () => ({
+      address: addressOf(LEADER_NODE, CHUNKS_PARTITION),
+      outcome: '1 chunk rows',
+      qualified: true,
+    })),
+    'every single-chunk seal read was a leader-qualified read answered by the leader a',
+  );
   t.end();
 });
 

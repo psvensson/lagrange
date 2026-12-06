@@ -245,12 +245,21 @@ store is such a consumer, for every read it makes: the payload row by digest
 (pending-upload bounds, reclaim candidates), the payload rows by artifact digest
 (find), one chunk row (the chunk retry after a failed insert, a chunk put on a
 sealed payload) and the chunk ranges (seal and fetch completeness, read in
-batches that must all name one serving replica and term). Each is drawn from the
-owner fact of the artifact partitions
+single-chunk batches that must all name one serving replica and term). Each is
+drawn from the owner fact of the artifact partitions
 (`src/service/artifact-payload-store-owner-fact-read.js`); the plain internal SQL
 path carries the store's writes only. An unavailable owner fact is the typed
 retryable `artifact_payload_store_unavailable` outcome, never an absence. At a
-runtime-service activation (the request-cell prepare) that outcome is a typed
+runtime-service activation (the request-cell prepare), after the authoritative
+`findSealedPayloadByArtifactDigest` owner-fact read proves the `SEALED` payload
+identity (`artifactDigest`, `payloadDigest`, `mediaType`, `totalSize`), the
+loader (`src/service/artifact-payload-loader.js`) may reuse an already-prepared
+live cell's immutable bytes from `WasmComponentDriver._requestCells` on the same
+node only when exact size and SHA-256 digest match `payloadDigest` (failing
+closed typed on any mismatch; retention is bounded strictly to live prepared
+cells with no separate cache, cleared on stop/shutdown, and recovered on a cold
+node by single-chunk `getSealedPayload` reads). At activation, an unavailable
+owner fact is a typed
 creation deferral (`deferRetry`, the store code, the owner fact's
 `retryAfterMs`) that publishes no terminal fact (no FAILED services row; the
 row keeps the state it had when the prepare began), and its one retry owner

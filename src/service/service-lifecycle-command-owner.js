@@ -510,7 +510,7 @@ class ServiceLifecycleCommandOwner {
     );
   }
 
-  async loadComponentArtifact(target) {
+  async loadComponentArtifact(target, options = {}) {
     const artifact = await this.catalogOwner.getBindableArtifact(
       target.packageId,
       target.manifestDigest,
@@ -528,8 +528,11 @@ class ServiceLifecycleCommandOwner {
         SERVICE_LIFECYCLE_COMMAND_MESSAGE.ARTIFACT_REJECTED,
       );
     }
-    const payload = await loadComponentPayloadThroughStore(this,
-      {artifactDigest: target.artifactDigest, manifest: artifact.manifest});
+    const payload = await loadComponentPayloadThroughStore(
+      this,
+      {artifactDigest: target.artifactDigest, manifest: artifact.manifest},
+      options,
+    );
     return {
       ...artifact,
       bytes: payload.bytes,

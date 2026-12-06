@@ -2372,6 +2372,7 @@
         "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/partition/partition-service-remote-query-methods.js",
         "src/bootstrap/shared/artifact-payload-store-setup.js",
+        "src/service/artifact-payload-loader.js",
         "src/service/artifact-payload-publish-client.js",
         "src/service/artifact-payload-publish-retry.js",
         "src/service/artifact-payload-store-contract.js",
@@ -2382,6 +2383,7 @@
       ],
       "tests": [
         "test/cdc/cdc-owner-fact-artifact-chunks.test.js",
+        "test/runtime/runtime-service-activation-store-unavailable-deferral.test.js",
         "test/service/artifact-payload-publish-client-retry.test.js",
         "test/service/artifact-payload-seal-follower-absence.test.js",
         "test/service/artifact-payload-store-owner-fact-read.test.js",

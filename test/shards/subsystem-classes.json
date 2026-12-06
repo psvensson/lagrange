@@ -28,7 +28,7 @@
   "censusSize": 3001,
   "digest": "fnv1a32-5b8602e9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-1818e796",
+  "observationDigest": "fnv1a32-15d3dcf7",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -34254,6 +34254,7 @@
       "files": [
         "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/service/artifact-payload-loader.js",
         "src/service/artifact-payload-store-statements.js",
         "src/service/artifact-payload-store.js"
       ]

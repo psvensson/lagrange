@@ -215,7 +215,8 @@ function activationNode({
   });
   const cellRuntime = new WasiComponentCellRuntime();
   const driver = new WasmComponentDriver({
-    artifactLoader: (target) => commandOwner.loadComponentArtifact(target),
+    artifactLoader: (target, loadOptions) =>
+      commandOwner.loadComponentArtifact(target, loadOptions),
     componentRuntime: cellRuntime,
   });
   const registry = new RuntimeDriverRegistry();
@@ -284,7 +285,7 @@ function activationNode({
 }
 
 // One public CREATE: admitted, its scheduled generic create awaited.
-async function dispatchCreate(node) {
+async function dispatchCreate(node, options = {}) {
   const scheduled = [];
   const create = node.handler.createReplicaAsync.bind(node.handler);
   node.handler.createReplicaAsync = (params, entry) => {
@@ -295,8 +296,8 @@ async function dispatchCreate(node) {
   try {
     const admission = await node.handler.handleCreateReplica({
       entityId: node.serviceId,
-      operationId: OPERATION_ID,
-      replicaId: node.replicaId,
+      operationId: options.operationId ?? OPERATION_ID,
+      replicaId: options.replicaId ?? node.replicaId,
     });
     assert.equal(admission.status, 'initiated', 'the CREATE is admitted');
     await new Promise((resolve) => setImmediate(resolve));
@@ -696,5 +697,70 @@ test('measured, not repaired here: what the remote owner of the ADD reads and ' 
   } finally {
     node.projection.owner.shutdown();
     await owner.shutdown();
+  }
+});
+
+test('a second replica sharing the same immutable artifact reuses the live ' +
+  'prepared cell materialization after the owner-fact sealed check, still ' +
+  'honors owner-fact unavailability and absence, and fetches chunks again ' +
+  'once live cells are stopped', async () => {
+  const node = activationNode();
+  const replica1 = `${node.serviceId}-r1`;
+  const replica2 = `${node.serviceId}-r2`;
+  const replica3 = `${node.serviceId}-r3`;
+  const replica4 = `${node.serviceId}-r4`;
+  try {
+    await sealArtifact(node.store, node.artifact);
+
+    const first = await dispatchCreate(node, {
+      operationId: `${OPERATION_ID}-r1`, replicaId: replica1,
+    });
+    assert.equal(first.outcomeType, EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE);
+    assert.ok(readsPerTable(node.store.reads)[CHUNKS_TABLE] >= 1,
+      'cold first replica reads artifact_payload_chunks');
+
+    node.store.reads.length = 0;
+    const second = await dispatchCreate(node, {
+      operationId: `${OPERATION_ID}-r2`, replicaId: replica2,
+    });
+    assert.equal(second.outcomeType, EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE);
+    assert.deepEqual(readsPerTable(node.store.reads), {
+      [CHUNKS_TABLE]: 0,
+      [PAYLOADS_TABLE]: 1,
+    }, 'second replica checks artifact_payloads owner fact and skips chunk transfer');
+
+    node.store.reads.length = 0;
+    node.store.script.push(() => unavailableAnswer(HINT_MS));
+    const deferred = await dispatchCreate(node, {
+      operationId: `${OPERATION_ID}-r3-defer`, replicaId: replica3,
+    });
+    assert.equal(deferred.outcomeType, EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED);
+    assert.equal(deferred.options.deferRetry, true,
+      'owner-fact unavailability on artifact_payloads still defers');
+    assert.equal(deferred.options.errorCode, ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE);
+
+    node.store.reads.length = 0;
+    node.store.fixture.database.prepare('DELETE FROM artifact_payloads').run();
+    const missing = await dispatchCreate(node, {
+      operationId: `${OPERATION_ID}-r3-missing`, replicaId: replica3,
+    });
+    assert.equal(missing.outcomeType, EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED);
+    assert.equal(missing.options.deferRetry, undefined,
+      'missing sealed payload stays permanent even while earlier cells are live');
+    assert.match(missing.options.errorMessage,
+      new RegExp(ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_MISSING, 'u'));
+
+    await node.driver.stop({serviceId: replica1});
+    await node.driver.stop({serviceId: replica2});
+    await sealArtifact(node.store, node.artifact);
+    node.store.reads.length = 0;
+    const coldAgain = await dispatchCreate(node, {
+      operationId: `${OPERATION_ID}-r4`, replicaId: replica4,
+    });
+    assert.equal(coldAgain.outcomeType, EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_ACTIVE);
+    assert.ok(readsPerTable(node.store.reads)[CHUNKS_TABLE] >= 1,
+      'after stopping all live cells, no separate cache retains bytes and chunks are fetched');
+  } finally {
+    await node.driver.shutdown().catch(() => {});
   }
 });

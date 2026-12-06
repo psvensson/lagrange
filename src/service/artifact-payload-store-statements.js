@@ -56,16 +56,23 @@ const SELECT_CHUNK_SQL =
 // that would collapse every chunk row into one per payload. Omitting the
 // key (the caller already holds it) keeps this read on the normal
 // partition read path that returns every row.
-// The chunks of one payload are read as owner facts in chunk_number ranges
-// of CHUNK_READ_BATCH_SIZE rows ($2 inclusive, $3 exclusive); the last range
+// The chunks of one payload are read as owner facts in single-chunk ranges
+// of CHUNK_READ_BATCH_SIZE row(s) ($2 inclusive, $3 exclusive); the last range
 // has no upper bound, so a row beyond chunk_count is still seen.
+// Each chunk is already 1 MiB raw (~1.33 MiB base64 JSON); batching multiple
+// chunks into a single SERVICE_RESPONSE frame over the primary control-plane
+// WebSocket (e.g. 8 chunks = ~10.67 MiB) exceeds the 5,000 ms control-plane
+// query timeout and head-of-line blocks Raft heartbeats, SWIM pings, and ACKs
+// on constrained links (~2 MB/s observed on 2.4 GHz lab Wi-Fi). Single-chunk
+// batches bound each control-plane response to ~1.33 MiB and let control
+// traffic interleave between chunks.
 const CHUNK_RANGE_COLUMNS =
   'SELECT chunk_number, chunk_digest, chunk_size, chunk_bytes_base64 ' +
   `FROM ${CHUNK_TABLE} WHERE payload_digest = $1 AND chunk_number >= $2`;
 const SELECT_CHUNK_RANGE_SQL =
   `${CHUNK_RANGE_COLUMNS} AND chunk_number < $3 ORDER BY chunk_number`;
 const SELECT_CHUNKS_FROM_SQL = `${CHUNK_RANGE_COLUMNS} ORDER BY chunk_number`;
-const CHUNK_READ_BATCH_SIZE = 8;
+const CHUNK_READ_BATCH_SIZE = 1;
 const INSERT_CHUNK_SQL =
   `INSERT INTO ${CHUNK_TABLE} (${CHUNK_COLUMN_LIST}) ` +
   'VALUES ($1, $2, $3, $4, $5)';
