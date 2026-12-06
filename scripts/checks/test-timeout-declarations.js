@@ -87,7 +87,10 @@ const ARITHMETIC_OPERATORS = Object.freeze(new Set([
   OPERATOR_MULTIPLY, OPERATOR_ADD, OPERATOR_SUBTRACT, OPERATOR_DIVIDE,
 ]));
 const AST_METADATA_KEYS = Object.freeze(new Set(['loc', 'range', 'parent']));
-const MACHINE_FACTOR_OWNER = fileURLToPath(new URL('../test-machine-factor.js', import.meta.url));
+const MACHINE_FACTOR_OWNER_RELATIVE = path.join('scripts', 'test-machine-factor.js');
+const DEFAULT_REPO_ROOT = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)), '..', '..',
+);
 const MACHINE_FACTOR_OPERATION = 'scaleByMachineFactor';
 
 // Ambient-intrinsic hardening (system-guidelines): capture at module load so a
@@ -285,15 +288,16 @@ function resolveArithmeticTimeout(valueNode, bindings, context, problems) {
   return folded;
 }
 
-function isMachineFactorCall(node, bindings, fromFile) {
+function isMachineFactorCall(node, bindings, context) {
   if (node.callee?.type !== NODE_TYPE.IDENTIFIER || node.arguments.length !== 1) return false;
   const name = node.callee.name;
   const binding = bindings.imports.get(name);
+  const resolvedFromFile = path.resolve(context.cwd, context.fromFile);
   return binding?.importedName === MACHINE_FACTOR_OPERATION &&
     !bindings.shadowedImports.has(name) &&
     !bindings.ambiguous.has(name) &&
     stringStartsWith(binding.specifier, RELATIVE_SPECIFIER_PREFIX) &&
-    path.resolve(path.dirname(fromFile), binding.specifier) === MACHINE_FACTOR_OWNER;
+    path.resolve(path.dirname(resolvedFromFile), binding.specifier) === context.machineFactorOwner;
 }
 
 function resolveTimeoutValue(valueNode, bindings, context, problems) {
@@ -310,7 +314,9 @@ function resolveTimeoutValue(valueNode, bindings, context, problems) {
     }
     const local = bindings.constants.get(name);
     if (local !== undefined) return local;
-    const imported = resolveImportedConstant(bindings, name, fromFile);
+    const imported = resolveImportedConstant(
+      bindings, name, path.resolve(context.cwd, fromFile),
+    );
     if (imported !== null) return imported;
     problems.push(`${UNRESOLVED_IDENTIFIER_PROBLEM}: ${name} at ${location}`);
     return null;
@@ -325,7 +331,7 @@ function resolveTimeoutValue(valueNode, bindings, context, problems) {
   }
   // Only this imported owner's one-argument operation is evaluated, using
   // exactly the same scaler as the runtime test. Arbitrary calls stay refused.
-  if (valueNode.type === NODE_TYPE.CALL && isMachineFactorCall(valueNode, bindings, fromFile)) {
+  if (valueNode.type === NODE_TYPE.CALL && isMachineFactorCall(valueNode, bindings, context)) {
     const reference = resolveTimeoutValue(valueNode.arguments[0], bindings, context, problems);
     if (reference === null) return null;
     const scaled = scaleByMachineFactor(reference, context.machineFactor);
@@ -341,7 +347,9 @@ function resolveTimeoutValue(valueNode, bindings, context, problems) {
 // declaration is zero or negative. `problems` is non-empty when a
 // declaration exists but could not be resolved — callers must fail closed on
 // it rather than fall back to the default cap.
-export function extractTimeoutDeclarations(source, filePath, {env = process.env} = {}) {
+export function extractTimeoutDeclarations(
+  source, filePath, {cwd = DEFAULT_REPO_ROOT, env = process.env} = {},
+) {
   const problems = [];
   let ast;
   try {
@@ -357,6 +365,8 @@ export function extractTimeoutDeclarations(source, filePath, {env = process.env}
   bindings.imports = collectImportBindings(ast);
   bindings.shadowedImports = collectImportShadows(ast, bindings.imports);
   const machineFactor = resolveTestMachineFactor(env);
+  const resolvedRoot = path.resolve(cwd);
+  const machineFactorOwner = path.resolve(resolvedRoot, MACHINE_FACTOR_OWNER_RELATIVE);
   let largest = 0;
   let hasDeclaration = false;
   walk(ast, (node) => {
@@ -379,9 +389,11 @@ export function extractTimeoutDeclarations(source, filePath, {env = process.env}
           continue;
         }
         const value = resolveTimeoutValue(property.value, bindings, {
+          cwd: resolvedRoot,
           fromFile: filePath,
           location,
           machineFactor,
+          machineFactorOwner,
         }, problems);
         if (value !== null && value > largest) largest = value;
       }

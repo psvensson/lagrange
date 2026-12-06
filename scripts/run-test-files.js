@@ -351,7 +351,7 @@ function prepareTestRun(file, options) {
   // declared budget said otherwise. The per-file kill (--timeout-ms,
   // default 600s) still bounds the whole process.
   if (env.TAP_TIMEOUT === undefined) {
-    const declaredTimeoutSeconds = resolveFileTapTimeoutSeconds(absoluteFile, env);
+    const declaredTimeoutSeconds = resolveFileTapTimeoutSeconds(absoluteFile, env, cwd);
     const resolvedTimeoutSeconds = Math.max(
       declaredTimeoutSeconds ?? 0,
       parsedTimeoutFloorSeconds(env.TAP_TIMEOUT_FLOOR),
@@ -391,7 +391,7 @@ function parsedTimeoutFloorSeconds(value) {
   return Number.isInteger(seconds) && seconds > 0 ? seconds : 0;
 }
 
-function resolveFileTapTimeoutSeconds(absoluteFile, env) {
+function resolveFileTapTimeoutSeconds(absoluteFile, env, cwd) {
   let source;
   try {
     source = readFileSync(absoluteFile, TEXT_ENCODING);
@@ -399,7 +399,7 @@ function resolveFileTapTimeoutSeconds(absoluteFile, env) {
     return null;
   }
   const {milliseconds, hasDeclaration, problems} =
-    extractTimeoutDeclarations(source, absoluteFile, {env});
+    extractTimeoutDeclarations(source, absoluteFile, {cwd, env});
   if (problems.length > 0) {
     throw new Error(
       `${UNRESOLVED_TIMEOUT_ERROR}${PROBLEM_INDENT}` +

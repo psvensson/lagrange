@@ -28,7 +28,7 @@
   "censusSize": 3001,
   "digest": "fnv1a32-5b8602e9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-b6866580",
+  "observationDigest": "fnv1a32-1818e796",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -34205,6 +34205,7 @@
     },
     "test/scripts/test-timeout-declarations.test.js": {
       "files": [
+        "package.json",
         "scripts/run-test-files.js",
         "scripts/test-machine-factor.js"
       ],

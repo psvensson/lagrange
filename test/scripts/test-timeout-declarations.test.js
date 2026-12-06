@@ -327,3 +327,71 @@ test('a lane floor raises a smaller declaration and never cuts a larger one',
       /Command failed/u,
       'the floor must not be observed as a 120s cap on a 300s declaration');
   });
+
+// Under predecessor-proof, the base checkout's run-test-files.js executes test
+// files inside the candidate checkout (`cwd`). The canonical machine-factor
+// owner belongs to that candidate checkout, not the predecessor extraction.
+test('machine-factor owner resolves against the checkout root under test', () => {
+  const candidateRoot = path.resolve(FIXTURE_PARENT, 'candidate-checkout');
+  const testFile = path.join(candidateRoot, 'test', 'bootstrap', 'sample.test.js');
+  const source =
+    'import {scaleByMachineFactor} from \'../../scripts/test-machine-factor.js\';\n' +
+    'const TEST_TIMEOUT_MS = 60000;\n' +
+    'test(\'scaled\', {timeout: scaleByMachineFactor(TEST_TIMEOUT_MS)}, async () => {});\n';
+  assert.deepEqual(extractTimeoutDeclarations(source, testFile, {
+    cwd: candidateRoot,
+    env: {LAGRANGE_TEST_MACHINE_FACTOR: '2'},
+  }), {milliseconds: 120000, hasDeclaration: true, problems: []});
+
+  // Importing a different checkout's scaler (even the runner's own checkout)
+  // must remain refused when evaluating against candidateRoot.
+  const runnerScalerSpecifier = path.relative(
+    path.dirname(testFile), path.resolve('scripts/test-machine-factor.js'),
+  );
+  const wrongOwnerSource =
+    `import {scaleByMachineFactor} from ${JSON.stringify(runnerScalerSpecifier)};\n` +
+    'test(\'wrong\', {timeout: scaleByMachineFactor(60000)}, async () => {});\n';
+  const refused = extractTimeoutDeclarations(wrongOwnerSource, testFile, {
+    cwd: candidateRoot,
+    env: {LAGRANGE_TEST_MACHINE_FACTOR: '2'},
+  });
+  assert.equal(refused.milliseconds, 0);
+  assert.equal(refused.problems.length, 1);
+});
+
+test('run-test-files resolves scaleByMachineFactor when invoked from another checkout', () => {
+  fs.mkdirSync(FIXTURE_PARENT, {recursive: true});
+  const candidateRoot = fs.mkdtempSync(path.join(FIXTURE_PARENT, 'candidate-'));
+  const absoluteRunner = path.resolve(RUNNER);
+  const {
+    TAP_TIMEOUT: _ambientLaneCap,
+    TAP_TIMEOUT_FLOOR: _ambientLaneFloor,
+    ...hermeticEnv
+  } = process.env;
+  try {
+    const ownerSource = path.resolve('scripts/test-machine-factor.js');
+    const ownerDest = path.join(candidateRoot, 'scripts/test-machine-factor.js');
+    const fixture = path.join(candidateRoot, 'cases', 'cross-checkout.test.js');
+    fs.mkdirSync(path.dirname(ownerDest), {recursive: true});
+    fs.mkdirSync(path.dirname(fixture), {recursive: true});
+    fs.copyFileSync(ownerSource, ownerDest);
+    fs.symlinkSync(path.resolve('node_modules'), path.join(candidateRoot, 'node_modules'));
+    fs.writeFileSync(path.join(candidateRoot, 'package.json'), '{"type":"module"}\n');
+    fs.writeFileSync(fixture,
+      'import t from \'tap\';\n' +
+      'import {scaleByMachineFactor} from \'../scripts/test-machine-factor.js\';\n' +
+      'const BASE_MS = 45000;\n' +
+      't.test(\'scaled across checkout\', {timeout: scaleByMachineFactor(BASE_MS)}, (tt) => {\n' +
+      '  tt.equal(process.env.TAP_TIMEOUT, \'90\');\n' +
+      '  tt.equal(t.options.timeout, 90000);\n' +
+      '  tt.end();\n' +
+      '});\n');
+    execFileSync(process.execPath, [absoluteRunner, '--jobs=1', 'cases/cross-checkout.test.js'], {
+      cwd: candidateRoot,
+      encoding: 'utf8',
+      env: {...hermeticEnv, LAGRANGE_TEST_MACHINE_FACTOR: '2'},
+    });
+  } finally {
+    fs.rmSync(candidateRoot, {force: true, recursive: true});
+  }
+});
