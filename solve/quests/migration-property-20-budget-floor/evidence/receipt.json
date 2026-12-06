@@ -1,0 +1,42 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-property-20-budget-floor",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "red-first-latent-counterexample",
+      "passed": true,
+      "detail": "MEASURED on base 5effa451c5a42588f28244a60af5b592d79f53bd (independently verified by subagent:deb3b2ce-fcb3-41f1-bf74-97eb40125b74): pinned fast-check seeds -545338647, 110, and 169 all fail Property 20 at counterexample [100,96] (remaining 4 ms < MINIMUM_OPERATION_BUDGET_MS=5 ms; 35/36 fail)."
+    },
+    {
+      "id": "property-states-floor-rule",
+      "passed": true,
+      "detail": "MEASURED on candidate 6c00e617c (test-only +23/-6 in test/migration/migration-coordinator-core.test.js): reads TIMEOUT_BUDGET_DEFAULT.MINIMUM_OPERATION_BUDGET_MS directly, accepts refusal iff remainingBudgetMs < MINIMUM_OPERATION_BUDGET_MS, checks deterministic boundary examples [100,100], [100,96], [100,95]; passes 36/36 on default seed and pinned seeds -545338647, 110, 169, 1."
+    },
+    {
+      "id": "property-not-vacuous",
+      "passed": true,
+      "detail": "MEASURED by subagent:deb3b2ce-fcb3-41f1-bf74-97eb40125b74 on seed 1: all 3 required non-vacuity mutants in src/control-plane/timeout-budget.js ('<=' instead of '<', '<= 0' old refusal rule, granting > remainingBudgetMs) turn Property 20 RED."
+    },
+    {
+      "id": "product-unchanged",
+      "passed": true,
+      "detail": "MEASURED: git diff 5effa451c..HEAD -- src/ is empty (zero product source changes)."
+    },
+    {
+      "id": "no-other-copy-of-the-expectation",
+      "passed": true,
+      "detail": "MEASURED by subagent:deb3b2ce-fcb3-41f1-bf74-97eb40125b74: zero remaining remainingBudgetMs <= 0 expectations in test/."
+    },
+    {
+      "id": "sealed-results-held",
+      "passed": true,
+      "detail": "MEASURED: test/migration/migration-coordinator-core.test.js passes 36/36 under pinned and default seeds and test/control-plane/timeout-budget.test.js passes 211/211; eslint 0 errors; audit:shards clean."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification (subagent:deb3b2ce-fcb3-41f1-bf74-97eb40125b74, reports/perf-b2-b3-m22-verification-1.md) approves commit c7e502ef10d5ee4c65a1bfdf9ebc2ca24e1e263b: test-only Property 20 floor rule, 3/3 mutants killed, 0 static violations."
+    }
+  ]
+}

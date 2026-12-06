@@ -9,6 +9,7 @@ import {
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {
+  TIMEOUT_BUDGET_DEFAULT,
   createTopLevelOperationBudget,
   getRemainingBudgetMs,
 } from '../../src/control-plane/timeout-budget.js';
@@ -164,6 +165,8 @@ test('Property 18: Monotonic stage transitions', async (t) => {
     'transition validation enforces monotonic ordering with terminal exceptions',
   );
 });
+const {MINIMUM_OPERATION_BUDGET_MS} = TIMEOUT_BUDGET_DEFAULT;
+const MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS = 100;
 test('Property 20: Timeout budget derivation', async (t) => {
   await fc.assert(
     fc.property(
@@ -191,18 +194,28 @@ test('Property 20: Timeout budget derivation', async (t) => {
         const remainingBudgetMs = getRemainingBudgetMs(parentBudget, {
           now: () => nowMs,
         });
-        if (!allocation.allowed || !childBudget) {
-          return remainingBudgetMs <= 0;
+        // The budget owner refuses a child below its minimum operation
+        // budget (architecture overview, Timeout Budget Tree), and only then.
+        const refused = !allocation.allowed || !childBudget;
+        if (refused !== remainingBudgetMs < MINIMUM_OPERATION_BUDGET_MS) {
+          return false;
         }
-        return (
+        return refused || (
           childBudget.configuredBudgetMs <= remainingBudgetMs &&
           childBudget.configuredBudgetMs <= configuredBudgetMs
         );
       },
     ),
-    {numRuns: 10},
+    // The floor's boundary every run: 0, floor - 1 and floor ms remaining.
+    {numRuns: 10, examples: [
+      [MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS, MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS],
+      [MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS,
+        MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS - MINIMUM_OPERATION_BUDGET_MS + 1],
+      [MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS,
+        MINIMUM_BUDGET_EXAMPLE_CONFIGURED_MS - MINIMUM_OPERATION_BUDGET_MS],
+    ]},
   );
-  t.pass('child budget is derived from remaining parent time');
+  t.pass('child budget is derived from remaining parent time, refused below the floor');
 });
 test('Property 4: Dual-write schema shape acceptance', async (t) => {
   await fc.assert(

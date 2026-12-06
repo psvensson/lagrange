@@ -1,0 +1,52 @@
+{
+  "schema": "solve-quest/2",
+  "id": "migration-property-20-budget-floor",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Property 20 of test/migration/migration-coordinator-core.test.js states the budget owner's real rule. Under a parent budget, TimeoutPolicy.allocate refuses exactly when the remaining parent budget is below TIMEOUT_BUDGET_DEFAULT.MINIMUM_OPERATION_BUDGET_MS, read from the product constant; otherwise it grants a child within both the remaining and the configured budget. Every run checks the floor's boundary (0, floor - 1 and floor ms remaining), so main no longer goes red on about one random run in 206. The product is unchanged.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/migration-property-20-budget-floor/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-latent-counterexample",
+        "property-states-floor-rule",
+        "property-not-vacuous",
+        "product-unchanged",
+        "no-other-copy-of-the-expectation",
+        "sealed-results-held",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "MEASURED 2026-12-06, light.sh, on a git archive of efec9e09c, with fast-check's global seed pinned by a scratch preload (fc.configureGlobal). The test file is unchanged. Seed -545338647 (the reported one), 03:23:39Z: Property 20 red, counterexample [100,96], path 5:2:6:0:0:0:3:2:1:0:2:1:6:0:0:0:0, file { total: 36, pass: 35, fail: 1 }. Seeds 110 and 169 are red the same way, with counterexample [100,96]. Seeds 1 and 2 are green, 36/36. Over seeds 1..20000, Property 20's own arbitraries and predicate, run through the real TimeoutPolicy and budget owner with numRuns 10, fail 97 runs: 0.485% per run, about 1 in 206. Uniform sampling would give 0.79%. The property is red exactly when the remaining parent budget is 1..4 ms. The product rule is deliberate. createChildTimeoutBudget (src/control-plane/timeout-budget.js) refuses when grantedBudgetMs < minimumBudgetMs. The default MINIMUM_OPERATION_BUDGET_MS is 5, introduced 2026-03-05 in 8942e8675. Architecture overview invariant 18 (Timeout Budget Tree) says: 'Sub-operations below MINIMUM_OPERATION_BUDGET_MS are rejected'. The owner's own test (test/control-plane/timeout-budget.test.js, 'refuses child operations when remaining budget is too low') refuses at 2 ms. Property 20 was added on 2026-03-08 in 842e368f5, three days after the floor of 5 already existed. Its refusal branch, 'return remainingBudgetMs <= 0', has not changed since."
+    },
+    {
+      "id": "test-only-repair",
+      "statement": "Change only Property 20. The refusal is accepted exactly when the remaining budget is below MINIMUM_OPERATION_BUDGET_MS, read from TIMEOUT_BUDGET_DEFAULT and not copied as a literal. Allocation is required otherwise, within the remaining and the configured budget. Boundary examples (0, floor - 1, floor) are given through fast-check's examples parameter. The generators and numRuns are unchanged. No source change, no change to the floor, no new constant in src."
+    },
+    {
+      "id": "property-not-vacuous",
+      "statement": "Mutants of the product, each once on a scratch copy, must turn the new property red: the refusal at the floor ('<=' instead of '<'; measured red at [100,95] in the draft); refusal only at 0 ms (the old expectation); allocation granting more than the remaining budget. A static check shows the floor is read from the product constant."
+    },
+    {
+      "id": "sealed-results-held",
+      "statement": "Seal check: no sealed Quest names Property 20. The file appears only as a touched file in attempt notes of migration-admission-lane (2ca21c0c5), migration-advance-cas-and-exactly-once-steps (e2fd8f8bf), migration-physical-step-after-supersession (0e6fb0e1f) and migration-refused-step-settlement (7c676a258). Their properties in this file stay green: run the file once under a fixed seed, plus test/control-plane/timeout-budget.test.js once."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "Claimed: Property 20 states the floor rule and is deterministic at the boundary. Not claimed, recorded as findings: the migration-level outcome of a refused partition step (markAdvanceFailed: FAILED from PENDING, otherwise an attempt record; INFERRED by reading). Also not claimed: allocateOrThrow's error carries timeoutClassification but no errorCode TIMEOUT, unlike createTimeoutBudgetError (MEASURED: errorCode null)."
+    },
+    {
+      "id": "independent-verification",
+      "statement": "A proof change requires independent verification newer than the attempt, recorded with verifier subagent:<id> before landing."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity"
+  ],
+  "sealedAt": "e2974a275401f745185c40139aec65a0b744891e"
+}

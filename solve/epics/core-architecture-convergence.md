@@ -27,6 +27,7 @@ quests:
   - renamed-column-catalog-references
   - snapshot-transfer-outcome-reported-to-raft
   - migration-reaches-terminal-without-external-event
+  - migration-property-20-budget-floor
 authorizes:
   - architecture
   - docs
