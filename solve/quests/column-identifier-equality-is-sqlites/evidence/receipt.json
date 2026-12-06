@@ -1,0 +1,51 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-rename-non-ascii-case-keeps-constraint-column",
+      "passed": true,
+      "detail": "test/migration/column-identifier-equality.test.js case w-rename-non-ascii-case-keeps-constraint-column (base 5effa451c already carries M12 corrective 1 ASCII fold, so regression witness green on base and final: rename=completed, drop=completed, catalog columns ['id','x','Ä'] and UNIQUE ('Ä') match altered better-sqlite3 partition and founded table enforces UNIQUE ('Ä') while allowing duplicate x; killed under mutant-unicode-fold-red where catalog recorded UNIQUE ('x') and DROP was falsely refused)."
+    },
+    {
+      "id": "w-create-key-flag-non-ascii",
+      "passed": true,
+      "detail": "test/migration/column-identifier-equality.test.js case w-create-key-flag-non-ascii. Red on base 5effa451c: CREATE TABLE items (\"k\" INTEGER, \"K\" TEXT, note TEXT, PRIMARY KEY (\"K\")) flagged k (primaryKey:true) instead of K (primaryKey:false) and resolveDeclaredPartitionKeyType returned INTEGER. Final green: primaryKey flagged on K only, founded SQLite table has pk=1 on K (pk=0 on k), partition_key='K', resolveDeclaredPartitionKeyType returns TEXT; requireBinaryKeyColumns accepts NOCASE on k when PK is K and refuses NOCASE on k when PK is ASCII case-variant K; ASCII control PRIMARY KEY (\"K\") flags k and resolves INTEGER."
+    },
+    {
+      "id": "w-rename-old-name-any-ascii-case",
+      "passed": true,
+      "detail": "test/migration/column-identifier-equality.test.js case w-rename-old-name-any-ascii-case. Red on base 5effa451c: RENAME COLUMN NOTE TO x refused at admission (MIGRATION_SPEC_INVALID_FOR_SOURCE: rename_column NOTE). Final green: RENAME NOTE TO x, RENAME TENANT TO org, RENAME EMAIL TO mail, RENAME ID TO uid, and DROP NOTE all complete with catalog columns, primaryKey, tableConstraints and partition_key naming only the new column and founded tables matching the altered SQLite partitions; ALTER_COLUMN_TYPE in buildTargetSchema also matches NOTE to note."
+    },
+    {
+      "id": "w-rename-onto-ascii-case-variant-refused-at-admission",
+      "passed": true,
+      "detail": "test/migration/column-identifier-equality.test.js case w-rename-onto-ascii-case-variant-refused-at-admission. Red on base 5effa451c: RENAME COLUMN a TO B over b and ADD COLUMN ID over id were admitted (48 deliveries, 1 migration row, catalog transition state mutated). Final green: both refused at admission with code MIGRATION_SPEC_INVALID_FOR_SOURCE, retryable:false, 0 partition deliveries, 0 migration rows, catalog byte-equal; non-ASCII controls ADD COLUMN \"Ä\" and RENAME a TO \"Ä\" over \"ä\" are admitted and complete matching SQLite."
+    },
+    {
+      "id": "w-settlement-witness-keeps-a-reachable-apply-refusal",
+      "passed": true,
+      "detail": "test/migration/migration-refused-step-settlement-three-replica.test.js. Before update on candidate: ADD COLUMN ID over id refused at admission (MIGRATION_SPEC_INVALID_FOR_SOURCE) as expected. Updated ALTER under sealed-witness-conflict decision to 'ALTER TABLE users ADD COLUMN u TEXT UNIQUE' with supersedes-sealed-properties header quoting the sealed sentence; passes 1/1 on real 3-replica raft-rs partition: 1 delivery under step key, committed statement_failed (SQLITE_ERROR, 'Cannot add a UNIQUE column') at logIndex 6 identical on r1-r3, migration settled FAILED, active_lane_key=null, partition_transition_state=null, columns unchanged ['id','name']."
+    },
+    {
+      "id": "one-identifier-equality",
+      "passed": true,
+      "detail": "src/query/sqlite-identifier.js exports one column-equality function sameSqliteIdentifier(left, right) folding ASCII A-Z only. All six caller sites unified onto it with zero second folds: MigrationCoordinator.assertSpecAgainstSource, MigrationCoordinator.buildTargetSchema (DROP, RENAME, ALTER_COLUMN_TYPE), migration-catalog-references.js (namesColumn, isUniqueColumn, checkTextsOf, renamedNames, checkTextNames; local ASCII_UPPERCASE/foldIdentifier/sameIdentifier deleted), markSinglePrimaryKeyColumn, requireBinaryKeyColumns, resolveColumnTypeFromSchema. Verified against better-sqlite3 across 10 ASCII/non-ASCII pairs and source assertion in test/migration/column-identifier-equality.test.js (red on base 5effa451c, green on final). Pre-edit grep census recorded in log.ndjson; 16 out-of-scope column-name .toLowerCase() sites in src/query recorded per R17."
+    },
+    {
+      "id": "mutant-unicode-fold-red",
+      "passed": true,
+      "detail": "Mutated foldSqliteIdentifier in src/query/sqlite-identifier.js to String(identifier).toLowerCase() and ran test/migration/column-identifier-equality.test.js via light.sh: KILLED (5 tests / 1 pass / 4 fail: w-rename-non-ascii-case-keeps-constraint-column recorded UNIQUE ('x') and refused DROP, w-create-key-flag-non-ascii flagged k and resolved INTEGER, w-rename-onto-ascii-case-variant-refused-at-admission falsely refused ADD COLUMN \"Ä\", one-identifier-equality failed on ('ä','Ä')). Reverted cleanly."
+    },
+    {
+      "id": "mutant-exact-match-in-builder-red",
+      "passed": true,
+      "detail": "Mutated buildTargetSchema in src/migration/migration-coordinator.js back to exact column.name !== operation.columnName for DROP/RENAME/ALTER_COLUMN_TYPE and ran test/migration/column-identifier-equality.test.js via light.sh: KILLED (5 tests / 4 pass / 1 fail: w-rename-old-name-any-ascii-case failed on RENAME NOTE TO x leaving catalog columns ['id','note'] instead of ['id','x']). Reverted cleanly."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification (subagent:3213581b-94e2-4f6f-b1e0-bc5e65fac207, reports/m20-column-id-equality-verification-1.md) approves commit 24ea91c3396288fa47f23921dbba52f3b22b79e1: canonical sameSqliteIdentifier with 29/29 better-sqlite3 parity, 32/32 test files pass, 11/11 mutants killed, migration-coordinator.js <= 800 lines, 0 static violations."
+    }
+  ]
+}

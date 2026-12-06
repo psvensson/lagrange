@@ -1,11 +1,22 @@
 /**
  * Receipt w-settle-three-real-replicas (Quest
- * migration-refused-step-settlement): a migration whose partition ALTER the
+ * migration-refused-step-settlement) and
+ * w-settlement-witness-keeps-a-reachable-apply-refusal (Quest
+ * column-identifier-equality-is-sqlites): a migration whose partition ALTER the
  * real partition refuses at apply is settled FAILED, with its lane released.
- * The ALTER is the case-variant ADD COLUMN `ID` over `id`, which the
- * column-existence spec check admits and SQLite rejects at prepare. The
- * coordinator's step is delivered to the leader of a real 3-replica user-table
- * partition (PartitionService and its raft-rs runtime, formed by
+ *
+ * supersedes-sealed-properties (Quest column-identifier-equality-is-sqlites,
+ * constraint sealed-witness-conflict): the sealed witness at 7c676a258 stated
+ * "The ALTER is the case-variant ADD COLUMN `ID` over `id`, which the
+ * column-existence spec check admits and SQLite rejects at prepare." Under
+ * SQLite's ASCII-folding column equality, ADD COLUMN ID over id is refused at
+ * admission (MIGRATION_SPEC_INVALID_FOR_SOURCE) before any partition step.
+ * New anchor: ADD COLUMN `u TEXT UNIQUE` is admitted from a consistent catalog
+ * and refused by SQLite at apply ('Cannot add a UNIQUE column', SQLITE_ERROR);
+ * the settlement property and every assertion below are unchanged.
+ *
+ * The coordinator's step is delivered to the leader of a real 3-replica
+ * user-table partition (PartitionService and its raft-rs runtime, formed by
  * formAdmittedGroup) through handleRemoteQuery, the production entry of a
  * routed migration ALTER, under the coordinator's own step key. Every replica
  * records the same committed refusal at the same log index, and no replica's
@@ -33,7 +44,7 @@ import {alterSpecOf, createCoordinatorHarness} from './migration-coordinator-cor
 const TABLE_ID = 'table-1';
 const PARTITION_ID = `${TABLE_ID}-p1`;
 const COLUMNS = Object.freeze(['id', 'name']);
-const CASE_VARIANT_SPEC = Object.freeze(alterSpecOf('ALTER TABLE users ADD COLUMN ID TEXT'));
+const APPLY_REFUSED_SPEC = Object.freeze(alterSpecOf('ALTER TABLE users ADD COLUMN u TEXT UNIQUE'));
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -77,7 +88,7 @@ test('w-settle-three-real-replicas: an ALTER a real 3-replica partition refuses 
       }});
     harness.coordinator.buildExponentialBackoffDelay = () => 0;
     const migrationId = await harness.coordinator.initiateMigration(TABLE_ID,
-      CASE_VARIANT_SPEC);
+      APPLY_REFUSED_SPEC);
     const answer = await harness.coordinator.advanceMigration(migrationId);
     const migration = harness.state.migrations.find((entry) =>
       entry.migration_id === migrationId);

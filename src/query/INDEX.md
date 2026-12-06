@@ -133,7 +133,7 @@ documentClass: generated
 - [sql-select-execution-helpers.js](sql-select-execution-helpers.js) - Helper routines for select query execution, FROM-less SELECT evaluation in CoordinatorMergeSession, and wait reporting. (importers: few)
 - [sql-statement-ingress.js](sql-statement-ingress.js) - Client SQL ingress and the system-table write admission. (importers: many)
 - [sql-statement-renderer.js](sql-statement-renderer.js) - The one SQL renderer: every partition statement and every rendered expression (planner diagnostics, CHECK... (importers: many)
-- [sql-table-definition.js](sql-table-definition.js) - The one table-definition authority (design coordinator-sqlite-merge S2.7): the CREATE TABLE text a catalog schema... (importers: many)
+- [sql-table-definition.js](sql-table-definition.js) - The one table-definition authority (design coordinator-sqlite-merge S2.7): the CREATE TABLE text a catalog schema... (importers: hub)
 - [sql-transaction-control-grammar.js](sql-transaction-control-grammar.js) - The transaction-control statement grammar (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT) the SQL parser... (importers: few)
 - [sql-value-codec-constants.js](sql-value-codec-constants.js) - The names the SQL value codec (src/query/sql-value-codec.js) owns: the storage-class tags of its one typed wire... (importers: few)
 - [sql-value-codec.js](sql-value-codec.js) - The one typed wire encoding of SQL values (coordinator-sqlite-merge design section 2.6, decisions D1 and D3). (importers: hub)

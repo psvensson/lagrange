@@ -7,6 +7,7 @@
 // their own. The coordinator passes its own typed admission
 // error and JSON reader, so each exists once.
 import {resolveDeclaredPrimaryKeyColumns} from '../partition/partition-boundary-representation.js';
+import {sameSqliteIdentifier} from '../query/sqlite-identifier.js';
 import {derivePartitionKey} from '../query/table-creation-service-schema-derivation.js';
 import {
   MIGRATION_CATALOG_REFERENCE,
@@ -19,7 +20,6 @@ import {
 const LOCAL_STR_STRING = 'string';
 const LOCAL_NUM_ZERO = 0;
 const LOCAL_NUM_ONE = 1;
-const ASCII_UPPERCASE = /[A-Z]/gu;
 
 /**
  * The census and rewrite helpers over the coordinator's admission error and
@@ -29,18 +29,10 @@ const ASCII_UPPERCASE = /[A-Z]/gu;
  */
 function createMigrationCatalogReferences({admissionError, parseJsonSafe}) {
   // The catalog's references to a column (census of 2026-12-06, Quest
-  // renamed-column-catalog-references). Identifiers compare as SQLite compares
-  // them: folding ASCII A to Z only (every comparison here goes through it).
-  function foldIdentifier(name) {
-    return String(name).replace(ASCII_UPPERCASE, (letter) => letter.toLowerCase());
-  }
-
-  function sameIdentifier(left, right) {
-    return foldIdentifier(left) === foldIdentifier(right);
-  }
-
+  // renamed-column-catalog-references). Every column-name comparison delegates
+  // to sameSqliteIdentifier (SQLite's ASCII A to Z fold).
   function namesColumn(names, columnName) {
-    return Array.isArray(names) && names.some((name) => sameIdentifier(name, columnName));
+    return Array.isArray(names) && names.some((name) => sameSqliteIdentifier(name, columnName));
   }
 
   function constraintsOfType(schema, type) {
@@ -61,24 +53,24 @@ function createMigrationCatalogReferences({admissionError, parseJsonSafe}) {
 
   function isUniqueColumn(schema, columnName) {
     return (schema.columns || []).some((column) =>
-      column?.unique === true && sameIdentifier(column.name, columnName)) ||
+      column?.unique === true && sameSqliteIdentifier(column.name, columnName)) ||
       constraintsOfType(schema, MIGRATION_TABLE_CONSTRAINT_TYPE.UNIQUE)
         .some((constraint) => namesColumn(constraint.columns, columnName));
   }
 
-  // A CHECK text names a column when the name occurs in it (case-insensitively)
-  // with no identifier character on either side: bare, "quoted", `quoted` or
-  // [quoted]. Conservative: an occurrence inside a string literal counts too,
-  // a refusal the user can act on rather than a missed reference.
+  // A CHECK text names a column when the name occurs in it (SQLite ASCII
+  // case-insensitively) with no identifier character on either side: bare,
+  // "quoted", `quoted` or [quoted]. Conservative: an occurrence inside a
+  // string literal counts too, a refusal the user can act on rather than a
+  // missed reference.
   const IDENTIFIER_CHARACTER = /[A-Za-z0-9_$]/u;
   function checkTextNames(checkSql, columnName) {
-    const text = foldIdentifier(checkSql);
-    const name = foldIdentifier(columnName);
-    for (let at = text.indexOf(name); at >= LOCAL_NUM_ZERO;
-      at = text.indexOf(name, at + LOCAL_NUM_ONE)) {
-      const before = text.charAt(at - LOCAL_NUM_ONE);
-      const after = text.charAt(at + name.length);
-      if (!IDENTIFIER_CHARACTER.test(before) && !IDENTIFIER_CHARACTER.test(after)) {
+    const text = String(checkSql);
+    const name = String(columnName);
+    for (let at = LOCAL_NUM_ZERO; at <= text.length - name.length; at += LOCAL_NUM_ONE) {
+      if (sameSqliteIdentifier(text.slice(at, at + name.length), name) &&
+          !IDENTIFIER_CHARACTER.test(text.charAt(at - LOCAL_NUM_ONE)) &&
+          !IDENTIFIER_CHARACTER.test(text.charAt(at + name.length))) {
         return true;
       }
     }
@@ -91,7 +83,8 @@ function createMigrationCatalogReferences({admissionError, parseJsonSafe}) {
     const dropped = operation.migrationType === MIGRATION_TYPE.DROP_COLUMN ?
       operation.columnName : null;
     const columnChecks = (schema.columns || [])
-      .filter((column) => column?.checkSql && !(dropped && sameIdentifier(column.name, dropped)))
+      .filter((column) =>
+        column?.checkSql && !(dropped && sameSqliteIdentifier(column.name, dropped)))
       .map((column) => column.checkSql);
     const tableChecks = constraintsOfType(schema, MIGRATION_TABLE_CONSTRAINT_TYPE.CHECK)
       .map((constraint) => constraint.checkSql).filter(Boolean);
@@ -145,7 +138,7 @@ function createMigrationCatalogReferences({admissionError, parseJsonSafe}) {
 
   // A RENAME's rewrite of a list of column names.
   function renamedNames(names, operation) {
-    return names.map((name) => (sameIdentifier(name, operation.columnName) ?
+    return names.map((name) => (sameSqliteIdentifier(name, operation.columnName) ?
       operation.newColumnName :
       name));
   }

@@ -2,6 +2,7 @@ import {randomUUID} from 'node:crypto';
 import {TABLES} from '../constants/index.js';
 import {readAffectedRowCount} from '../query/application-database-result.js';
 import {renderTableDefinitionSql} from '../query/sql-table-definition.js';
+import {sameSqliteIdentifier} from '../query/sqlite-identifier.js';
 import {buildColumnMetadata} from '../query/table-creation-service-schema-derivation.js';
 import {DurableWorkflowCoordinator} from '../workflow/durable-workflow-coordinator.js';
 import {OperationLane} from '../workflow/operation-lane.js';
@@ -495,15 +496,13 @@ class MigrationCoordinator {
    */
   async assertSpecAgainstSource(sourceSchemaDefinition, alterSpec, tableMetadata) {
     const sourceSchema = parseJsonSafe(sourceSchemaDefinition, {}) || {};
-    const sourceColumns = sourceSchema.columns;
-    const names = new Set((Array.isArray(sourceColumns) ? sourceColumns : [])
-      .map((column) => String(column?.name)));
+    const sourceColumns = Array.isArray(sourceSchema.columns) ? sourceSchema.columns : [];
+    const hasColumn = (name) => sourceColumns.some((c) => sameSqliteIdentifier(c?.name, name));
     const operation = alterSpec || {};
     const adds = operation.migrationType === MIGRATION_TYPE.ADD_COLUMN;
-    const renamesOntoExisting =
-      operation.migrationType === MIGRATION_TYPE.RENAME_COLUMN &&
-      names.has(String(operation.newColumnName));
-    if (adds === names.has(String(operation.columnName)) || renamesOntoExisting) {
+    const renamesOntoExisting = operation.migrationType === MIGRATION_TYPE.RENAME_COLUMN &&
+      hasColumn(operation.newColumnName);
+    if (adds === hasColumn(operation.columnName) || renamesOntoExisting) {
       throw admissionError(MIGRATION_ERROR_CODE.SPEC_INVALID_FOR_SOURCE,
         `${MIGRATION_ERROR_MSG.SPEC_INVALID_FOR_SOURCE_PREFIX}` +
         `${operation.migrationType} ${operation.columnName}` +
@@ -552,11 +551,11 @@ class MigrationCoordinator {
       nextSchema.columns.push(buildColumnMetadata(operation.columnDefinition));
     } else if (operation.migrationType === MIGRATION_TYPE.DROP_COLUMN) {
       nextSchema.columns = nextSchema.columns.filter(
-        (column) => column.name !== operation.columnName,
+        (column) => !sameSqliteIdentifier(column.name, operation.columnName),
       );
     } else if (operation.migrationType === MIGRATION_TYPE.RENAME_COLUMN) {
       nextSchema.columns = nextSchema.columns.map((column) => {
-        if (column.name !== operation.columnName) {
+        if (!sameSqliteIdentifier(column.name, operation.columnName)) {
           return column;
         }
         return {
@@ -573,7 +572,7 @@ class MigrationCoordinator {
       }
     } else if (operation.migrationType === MIGRATION_TYPE.ALTER_COLUMN_TYPE) {
       nextSchema.columns = nextSchema.columns.map((column) => {
-        if (column.name !== operation.columnName) {
+        if (!sameSqliteIdentifier(column.name, operation.columnName)) {
           return column;
         }
         return {

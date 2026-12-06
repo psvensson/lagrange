@@ -29,6 +29,7 @@ quests:
   - migration-reaches-terminal-without-external-event
   - migration-property-20-budget-floor
   - lost-joiner-write-pause-bounded
+  - column-identifier-equality-is-sqlites
 authorizes:
   - architecture
   - docs

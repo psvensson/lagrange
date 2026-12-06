@@ -1,6 +1,7 @@
 const SIMPLE_SQLITE_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const SQLITE_IDENTIFIER_QUOTE = '"';
 const SQLITE_IDENTIFIER_ESCAPED_QUOTE = '""';
+const ASCII_UPPERCASE = /[A-Z]/gu;
 
 // SQLite reserved and clause keywords (sqlite.org/lang_keywords.html, verified
 // against SQLite 3.49.2) that must be double-quoted when used as identifiers.
@@ -33,4 +34,12 @@ function renderSqliteIdentifier(identifier) {
     SQLITE_IDENTIFIER_QUOTE;
 }
 
-export {renderSqliteIdentifier};
+function foldSqliteIdentifier(identifier) {
+  return String(identifier).replace(ASCII_UPPERCASE, (letter) => letter.toLowerCase());
+}
+
+function sameSqliteIdentifier(left, right) {
+  return foldSqliteIdentifier(left) === foldSqliteIdentifier(right);
+}
+
+export {renderSqliteIdentifier, sameSqliteIdentifier};

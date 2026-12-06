@@ -12,6 +12,7 @@ import {
   PARTITION_BOUNDARY_KEY_TYPE,
   SQL_TYPE_NAME,
 } from './partition-boundary-constants.js';
+import {sameSqliteIdentifier} from '../query/sqlite-identifier.js';
 
 export {PARTITION_BOUNDARY_KEY_TYPE};
 
@@ -309,9 +310,8 @@ function resolveColumnTypeFromSchema(schema, targetName) {
   if (!schema || !Array.isArray(schema.columns) || !targetName) {
     return null;
   }
-  const normalizedTarget = targetName.toLowerCase();
   const column = schema.columns.find(
-    (c) => c && typeof c.name === 'string' && c.name.toLowerCase() === normalizedTarget,
+    (c) => c && typeof c.name === 'string' && sameSqliteIdentifier(c.name, targetName),
   );
   if (column?.type) {
     return normalizePartitionBoundaryKeyType(column.type);

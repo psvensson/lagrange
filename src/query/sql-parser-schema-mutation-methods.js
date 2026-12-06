@@ -1,6 +1,7 @@
 import {AST_TYPE, EXPR_TYPE, SQL_STORAGE_CLASS, isBuiltinCollation} from './parser-constants.js';
 import {PG_ERROR_CODE} from '../runtime/pgwire-protocol-constants.js';
 import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from './query-constants.js';
+import {sameSqliteIdentifier} from './sqlite-identifier.js';
 import {renderExpression} from './sql-statement-renderer.js';
 
 const LOCAL_STR_ADD = 'add';
@@ -342,8 +343,7 @@ function markSinglePrimaryKeyColumn(columns, primaryKey) {
   if (!Array.isArray(primaryKey) || primaryKey.length !== 1) {
     return;
   }
-  const target = primaryKey[0].toLowerCase();
-  const col = columns.find((c) => c.name.toLowerCase() === target);
+  const col = columns.find((c) => sameSqliteIdentifier(c.name, primaryKey[0]));
   if (col) {
     col.primaryKey = true;
   }

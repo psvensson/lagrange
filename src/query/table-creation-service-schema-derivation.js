@@ -7,6 +7,7 @@
 
 import {SQL_DEFAULT_COLLATION, isBuiltinCollation} from './parser-constants.js';
 import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from './query-constants.js';
+import {sameSqliteIdentifier} from './sqlite-identifier.js';
 import {renderLiteral} from './sql-statement-renderer.js';
 import {TABLE_CREATION_SERVICE_LITERAL} from './table-creation-service-completion.js';
 
@@ -149,9 +150,9 @@ function buildColumnMetadata(col) {
  * @param {string[]} primaryKey - Partition-key column names.
  */
 function requireBinaryKeyColumns(columns, primaryKey) {
-  const keyNames = new Set(primaryKey.map((name) => String(name).toLowerCase()));
-  if (columns.some((col) => keyNames.has(String(col.name).toLowerCase()) &&
-      col.collation !== SQL_DEFAULT_COLLATION)) {
+  if (columns.some((col) =>
+    primaryKey.some((name) => sameSqliteIdentifier(col.name, name)) &&
+    col.collation !== SQL_DEFAULT_COLLATION)) {
     const error = new Error(NON_BINARY_KEY_COLLATION_MSG);
     error.code = QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE;
     throw error;

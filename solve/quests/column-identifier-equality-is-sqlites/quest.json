@@ -1,0 +1,51 @@
+{
+  "schema": "solve-quest/2",
+  "id": "column-identifier-equality-is-sqlites",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Two column names are the same column exactly when SQLite says so: ASCII letters fold to one case, every other character compares exactly. Measured on main efec9e09c (better-sqlite3), 2026-12-06 02:54 UTC: CREATE TABLE (a, A) and (k, \"K\") are refused 'duplicate column name'; (\"ä\", \"Ä\") and (k, \"K\" KELVIN SIGN) are accepted as two columns. The product compares column names by four different rules today. (1) Exactly (case-sensitive): migration admission's existence and onto-existing checks (MigrationCoordinator.assertSpecAgainstSource, names.has) and the target builder's RENAME map and DROP filter (buildTargetSchema, column.name !== operation.columnName). (2) JavaScript toLowerCase (Unicode fold): the CREATE parser's single-key flag (markSinglePrimaryKeyColumn, sql-parser-schema-mutation-methods.js:331), the key-collation check (requireBinaryKeyColumns, table-creation-service-schema-derivation.js:152), resolveColumnTypeFromSchema, and the candidate catalog-reference helpers of Quest renamed-column-catalog-references (sameIdentifier). (3) SQLite itself at apply. Measured consequences. (a) On the M12 candidate 62d7a654d, verifier scratch zz-m12v1-fold.test.js, 02:54:39 UTC: CREATE TABLE items (id INTEGER PRIMARY KEY, \"ä\" TEXT, \"Ä\" TEXT, UNIQUE (\"Ä\")) then RENAME COLUMN \"ä\" TO x completes. The partition keeps UNIQUE (\"Ä\"); the catalog now records UNIQUE (x); a replica founded from the row enforces UNIQUE on the wrong column. (b) Same run: CREATE TABLE items (\"k\" INTEGER, \"K\" TEXT, note TEXT, PRIMARY KEY (\"K\")) flags column k as the key (markSinglePrimaryKeyColumn's Unicode fold finds k first) while partition_key is the KELVIN column; the rendered table keys on k. (c) Verifier M12 matrix, 02:41:22 UTC (zz-m12v1-matrix.test.js): RENAME COLUMN NOTE TO x on a column declared note is refused MIGRATION_SPEC_INVALID_FOR_SOURCE 'rename_column NOTE', which SQLite accepts. (d) Main efec9e09c, real 3-replica partition (zz-m20-settle-cases.test.js, 02:53:22-02:53:25 UTC): RENAME a TO B on a table with b is admitted, delivered once, refused 'duplicate column name: b' (SQLITE_ERROR, committed statement_failed at logIndex 5), and settled FAILED with the lane released by migration-refused-step-settlement. Correct outcome; the admission let through a change SQLite was certain to refuse. Diagnosis recorded here because it narrows this Quest: the settlement rule has no hole for deterministic ALTER refusals. Its classifier (isDeterministicStatementFailure, partition-committed-statement-outcome.js:395) records SQLITE_CONSTRAINT, SQLITE_ERROR, SQLITE_MISMATCH, SQLITE_RANGE, SQLITE_TOOBIG, the admission refusal code and binding errors as statement_failed; every ALTER schema refusal is SQLITE_ERROR. Measured settled FAILED with the lane released in one advance: RENAME onto a case variant, RENAME and DROP of a column absent from the partition, ADD of a column present on it, ADD u TEXT UNIQUE ('Cannot add a UNIQUE column'). The verifier's earlier report of an indefinite DUAL_WRITE retry came from a core-harness partition double that answers {success:false} without committed/outcome/logIndex, not from the product.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/column-identifier-equality-is-sqlites/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-rename-non-ascii-case-keeps-constraint-column",
+        "w-create-key-flag-non-ascii",
+        "w-rename-old-name-any-ascii-case",
+        "w-rename-onto-ascii-case-variant-refused-at-admission",
+        "w-settlement-witness-keeps-a-reachable-apply-refusal",
+        "one-identifier-equality",
+        "mutant-unicode-fold-red",
+        "mutant-exact-match-in-builder-red",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Reliable migration behaviour, demonstrated defects only: the four measurements (a)-(d) of the statement. (a) is a defect of the candidate of Quest renamed-column-catalog-references; if that Quest's corrective adopts the ASCII rule before it lands, (a) is this Quest's regression witness only."
+    },
+    {
+      "id": "one-identifier-equality",
+      "statement": "One exported function decides whether two column names name the same column, by SQLite's rule (ASCII fold only), in the module that already owns SQLite identifier rendering (src/query/sqlite-identifier.js). Every comparison listed in the statement calls it: migration admission (existence, onto-existing), the target builder (RENAME map, DROP filter), the catalog-reference helpers, markSinglePrimaryKeyColumn, requireBinaryKeyColumns, resolveColumnTypeFromSchema. No second fold anywhere in those paths; a census by grep of toLowerCase/toUpperCase over column names in src/query, src/migration and src/partition/partition-boundary-representation.js is recorded in the log before any edit."
+    },
+    {
+      "id": "red-first",
+      "statement": "Each witness is red on its base for the measured reason: (a) on the base that carries the renamed-column-catalog-references candidate, (b)-(d) on main. w-rename-onto-ascii-case-variant-refused-at-admission asserts MIGRATION_SPEC_INVALID_FOR_SOURCE, final, 0 partition deliveries, no migration row, catalog unchanged. w-rename-old-name-any-ascii-case asserts the RENAME completes and the catalog record (columns, primaryKey, tableConstraints, partition_key) names only the new name; the founded table declares what the altered partition declares."
+    },
+    {
+      "id": "sealed-witness-conflict",
+      "statement": "migration-refused-step-settlement (sealed 7c676a258) witnesses its apply refusal with ADD COLUMN ID over id, which this Quest refuses at admission. That witness's ALTER must change to an apply refusal still reachable from a consistent catalog (measured: ADD COLUMN u TEXT UNIQUE, refused 'Cannot add a UNIQUE column' and settled FAILED on main). This touches a sealed witness: STOP for the lead's or owner's decision before editing it; record the decision quoting the sealed sentence."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "No compatibility for catalog rows already written (owner ruling 2). No alias, no fallback comparison."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: src/query/sqlite-identifier.js, the callers named in one-identifier-equality, the migration and query tests, this Quest directory and the epic line. Claim: every column-name equality in those paths is SQLite's. Not claimed: table and index name comparison; collation of data values; rows already written; GCP or lab."
+    }
+  ],
+  "sealedAt": "98657c4edf91519b6df34946772f60f74f1ecc54"
+}

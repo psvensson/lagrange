@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 367,
-    "cdc-metadata": 98,
+    "cdc-metadata": 99,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2995,
-  "digest": "fnv1a32-3a9caf3d",
+  "censusSize": 2996,
+  "digest": "fnv1a32-84467c9d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-71304682",
+  "observationDigest": "fnv1a32-c5b6e959",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1341,6 +1341,7 @@
     "test/message-group/system-cache-query-service.test.js": "transport-messaging",
     "test/message-group/transport-type-validation.property.test.js": "transport-messaging",
     "test/migration/altered-column-metadata-canonical.test.js": "cdc-metadata",
+    "test/migration/column-identifier-equality.test.js": "cdc-metadata",
     "test/migration/migration-add-column-default-without-backfill.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane-three-replica.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane.test.js": "cdc-metadata",
@@ -15175,6 +15176,17 @@
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/migration/column-identifier-equality.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/migration/migration-catalog-references.js",
+        "src/migration/migration-coordinator.js",
+        "src/partition/partition-boundary-representation.js",
+        "src/query/sql-parser-schema-mutation-methods.js",
+        "src/query/table-creation-service-schema-derivation.js"
       ]
     },
     "test/migration/migration-add-column-default-without-backfill.test.js": {
