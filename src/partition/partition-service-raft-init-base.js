@@ -27,6 +27,7 @@ import {PartitionServiceCoreBase} from './partition-service-core-base.js';
 import {warmHlcFromDurableWitnesses} from './partition-hlc-warmup.js';
 import {
   createPartitionServiceTable,
+  isExactShapeSystemTable,
 } from './partition-service-table-bootstrap.js';
 import {
   resolvePendingSnapshotInstall,
@@ -77,7 +78,6 @@ const {
   PARTITION_SERVICE_TYPE,
   PARTITION_SERVICE_VALUE,
   RaftRole,
-  SYSTEM_TABLE_NAME,
   assertCritical,
   computeReplicaElectionTimeouts,
   fs,
@@ -283,8 +283,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         createCommittedStatementOutcomeTable(this.db, this.partitionId, this.tableName);
         openParticipantTransactionStore(this.db);
         ensureMembershipRecoveryTables(this.db);
-        if (this.schema || this.tableName === SYSTEM_TABLE_NAME.NODES ||
-            this.tableName === SYSTEM_TABLE_NAME.PARTITIONS) {
+        if (this.schema || isExactShapeSystemTable(this.tableName)) {
           this.createTable();
         }
       } catch (error) {

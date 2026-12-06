@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 173,
     "solver-tooling": 8,
-    "storage-partition": 284,
+    "storage-partition": 285,
     "storage-raft": 172,
     "test-infrastructure": 188,
     "transactions": 19,
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2976,
-  "digest": "fnv1a32-9daabd2c",
+  "censusSize": 2977,
+  "digest": "fnv1a32-cec75fbc",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f7ca65e4",
+  "observationDigest": "fnv1a32-2d48aa2c",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1489,6 +1489,7 @@
     "test/partition/default-replica-count.property.test.js": "storage-partition",
     "test/partition/durable-replay-cursor.test.js": "storage-partition",
     "test/partition/durable-voter-visibility-role-write.test.js": "storage-partition",
+    "test/partition/exact-shape-system-table-replacement.test.js": "storage-partition",
     "test/partition/extracted-module-api-equivalence.property.test.js": "storage-partition",
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": "storage-partition",
     "test/partition/group-retirement-epoch-decode.test.js": "storage-partition",
@@ -16555,6 +16556,18 @@
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
         "src/rebalancer/operation-ledger-quorum-concentration.js"
+      ]
+    },
+    "test/partition/exact-shape-system-table-replacement.test.js": {
+      "files": [
+        "src/bootstrap/shared/durable-rejoin-partition-restore-planner.js",
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/shared/snapshot-catchup-wiring.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "test/raft/snapshot-catchup-fixture.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": {

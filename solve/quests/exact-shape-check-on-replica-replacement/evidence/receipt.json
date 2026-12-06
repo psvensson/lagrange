@@ -1,0 +1,52 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "exact-shape-check-on-replica-replacement",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-replacement-exact-shape-refused-typed",
+      "passed": true,
+      "detail": "test/partition/exact-shape-system-table-replacement.test.js 'w-replacement-exact-shape-refused-typed': green on the candidate after the last source edit (file 65/65, run 23:14:54Z, lab/m7-exact-shape-evidence/ in the acceleration coordination directory candidate-new-file.txt). For nodes, partitions and schema_migrations, a real PartitionService founded on a real file, shut down, its table replaced by a previous-shape image, then opened with buildReplacementServiceOptions(first): the options carry the schema, the open is refused with the table's typed code and source sqlite, the opening's db handle is null, the image's columns are unchanged. Red first on cfc0daf6f (scratch tree = git archive of cfc0daf6f plus this file; base-new-file.txt, 57/45/12): schema_migrations 'the replacement carries the schema' not ok, MEASURED replacement 'opened'; nodes and partitions refused sqlite on base too."
+    },
+    {
+      "id": "w-replacement-current-image-opens",
+      "passed": true,
+      "detail": "test/partition/exact-shape-system-table-replacement.test.js 'w-replacement-current-image-opens': green on the candidate (65/65) and on cfc0daf6f: for each of the three tables the replacement over its current image opens and reads the row written before shutdown."
+    },
+    {
+      "id": "w-open-without-schema-refused-typed",
+      "passed": true,
+      "detail": "test/partition/exact-shape-system-table-replacement.test.js 'w-open-without-schema-refused-typed': green on the candidate (65/65): the replacement options without schema over a previous-shape image are refused with the table's typed code and source catalog for nodes, partitions and schema_migrations; the handle is null; the image is unchanged; isExactShapeSystemTable is exported and true for the three. Red first on cfc0daf6f: MEASURED schema_migrations open without schema 'opened' (plus the absent export)."
+    },
+    {
+      "id": "w-every-production-open-carries-schema",
+      "passed": true,
+      "detail": "Census (rg 'new PartitionService(' and every createPartitionService caller in src): three factories (seed-partitions-phase.js:229, bootstrap-service-replica-registration-methods.js:157, node-joining-publication-activation.js:288), fed by: seed queue, replica-handler create (replica-handler-create-methods.js:583), recovery learner (replica-handler-membership-recovery-decision.js:524), snapshot catch-up replacement (snapshot-catchup.js:376), durable-rejoin restore plans (the only PARTITION entries queueJoinServiceReplica receives; the other caller, create-message-group-phase.js:253, queues message groups). Each producer measured through its real code in test/partition/exact-shape-system-table-replacement.test.js, green on candidate and on cfc0daf6f for all three exact-shape tables: (1) seed: SeedPartitionsPhase.phasePartitions queues every replica with schema === getSchemaByTableName (the admission raft-rs-original-allocation-preparation.js:600-619 then sets the same declared schema; read, not run); (2) replica-handler create: ReplicaHandler.prototype.resolveReplicaContext over a SystemTableCache holding the production seed rows (seedTableRow/seedPartitionRow) returns the declared schema; (3) durable-rejoin restore: buildDurableRejoinPartitionRestorePlans returns one plan with the declared schema; (4) recovery learner: handleMaterializeRecoveryLearner passes the declared schema to createPartitionService with the leader's schema sent and absent. Finding 12b settled: resolveTableSchemaForRecovery resolves getSchemaByTableName before the tables-row fallback (which reads schema_json), so the fallback is reached only for non-system tables; no change needed here. (5) replacement: receipt w-replacement-exact-shape-refused-typed."
+    },
+    {
+      "id": "w-install-refusal-visible",
+      "passed": true,
+      "detail": "test/partition/exact-shape-system-table-replacement.test.js 'w-install-refusal-visible': green on the candidate. The production offer-router loop armed by ReplicaHandlerSetup (same fixture as test/raft/snapshot-dispatcher-wiring.test.js) over a schema_migrations-p1 replica: a real sealed generation whose schema_migrations table is not the current shape is served and installed; the factory runs the one check (createPartitionServiceTable) over the installed file with the options the orchestration passed (schema present). MEASURED: exactly one warn naming the partition, from subsystem replica-handler-setup, message 'Snapshot offer ended without a recreated replica', meta {partitionId: schema_migrations-p1, outcome: recreate_failed, detail: 'SCHEMA_MIGRATIONS_SCHEMA_UNSUPPORTED: unsupported schema_migrations schema in sqlite (...)'}; the old service is shut down, the refused replacement is retired, no non-shutdown local service holds the partition, the tracked replica holds no live service. The code and table are carried in detail (the orchestration result carries only error.message; snapshot-catchup.js is outside the authorized paths). Red on cfc0daf6f: 'waitFor timeout: the install outcome is reported' (no observer wired). Not claimed: a real PartitionService open inside the loop."
+    },
+    {
+      "id": "w-lane-schema-unchanged",
+      "passed": true,
+      "detail": "test/migration/migration-admission-lane.test.js unchanged bytes: 105/105 on the candidate (23:12:50Z) and 105/105 on cfc0daf6f; test/topology/node-host-identity.test.js 14/14/0 both; test/raft/raft-rs-backend/committed-membership-census.test.js 9/9/0 both (lab/m7-exact-shape-evidence/ in the acceleration coordination directory existing-files-summary.txt)."
+    },
+    {
+      "id": "mutant-reopen-list-restored",
+      "passed": true,
+      "detail": "Candidate with partition-reopen-options.js restored to the cfc0daf6f bytes ([nodes, partitions] list): test/partition/exact-shape-system-table-replacement.test.js 65/60/5 red (mutant-reopen-list-restored.txt): w-replacement-exact-shape-refused-typed (schema_migrations replacement carries no schema, refused catalog not sqlite), w-replacement-current-image-opens (a current schema_migrations image is refused catalog), w-install-refusal-visible (no schema passed)."
+    },
+    {
+      "id": "mutant-init-list-restored",
+      "passed": true,
+      "detail": "Candidate with partition-service-raft-init-base.js restored to the cfc0daf6f bytes (createTable only for schema or nodes/partitions): test/partition/exact-shape-system-table-replacement.test.js 65/62/3 red (mutant-init-list-restored.txt): w-open-without-schema-refused-typed, MEASURED schema_migrations open without schema 'opened'."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification 1 (subagent a1116ec39e85ed25c) of the candidate snapshot on cfc0daf6f: APPROVE, no condition, no substantive finding. Measured by the verifier: 3 construction sites and 5 producers of their options all carry the schema, incl. the seed admission run through the real SeedPartitionsPhase and RaftRsOriginalAllocationPreparation; a real PartitionService driven through the production snapshot-offer loop is refused SCHEMA_MIGRATIONS_SCHEMA_UNSUPPORTED with the table's columns unchanged and no live service; one map, one predicate, three consumers; the new test file 65/65 on the candidate and 57/45/12 on main; both receipt mutants reproduce; 20 own mutants all killed (15 by the Quest's file, 5 by the verifier's own witness file, kept outside the tree). Not checked by the verifier: a full node boot or recovery, a pending install at boot end to end, the seed admission in cold-recovery mode (read only), 13 of the implementer's 18 existing test files. Report reports/m7-exact-shape-check-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}

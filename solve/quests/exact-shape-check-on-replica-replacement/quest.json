@@ -1,0 +1,55 @@
+{
+  "schema": "solve-quest/2",
+  "id": "exact-shape-check-on-replica-replacement",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "Every path that makes an exact-shape system table usable runs the one existing exact-shape check (openCurrentSystemTable), selected by the one set EXACT_SHAPE_SYSTEM_TABLES. Measured at cfc0daf6f: two other hard-coded [nodes, partitions] lists decide today, in the replacement options of snapshot catch-up (partition-reopen-options.js) and in the createTable condition of partition initialisation (partition-service-raft-init-base.js); neither includes schema_migrations, so a snapshot-installed schema_migrations replica opens a pre-lane image and fails untyped at its first lane claim ('no column named active_lane_key'), while the same file opened with its schema is refused typed SCHEMA_MIGRATIONS_SCHEMA_UNSUPPORTED. After the change a replacement of any exact-shape table carries its schema and is refused typed over a non-current image; an exact-shape table opened without a schema is refused typed, never opened; every production path that opens an exact-shape table is shown to carry its schema; and the typed refusal at snapshot install is visible in the node's log instead of ending in an orchestration result nothing observes.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/exact-shape-check-on-replica-replacement/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-replacement-exact-shape-refused-typed",
+        "w-replacement-current-image-opens",
+        "w-open-without-schema-refused-typed",
+        "w-every-production-open-carries-schema",
+        "w-install-refusal-visible",
+        "w-lane-schema-unchanged",
+        "mutant-reopen-list-restored",
+        "mutant-init-list-restored",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction of 2026-12-05, set 7, section 5 and item 9: 'Apply the same exact system-schema compatibility check to snapshot-installed replicas.' 'Use the same canonical compatibility check'. Owner ruling 2 of set 3 stands: no in-place upgrade support is required for this development version; an incompatible system schema is refused typed."
+    },
+    {
+      "id": "one-set-one-check",
+      "statement": "One exported predicate over EXACT_SHAPE_SYSTEM_TABLES; the two hard-coded lists are deleted; no second implementation of the check, no new error code, no ALTER of an existing table."
+    },
+    {
+      "id": "no-regression-of-any-open-path",
+      "statement": "Because an exact-shape table opened without a schema becomes a typed refusal, EVERY production path that opens one (seed create, replica-handler create, durable-rejoin restore, the recovery learner, snapshot catch-up replacement, any other the census finds) is enumerated and measured through its real code to carry the schema; receipt w-every-production-open-carries-schema lists each path with its measurement. The implementer's own observation that the recovery learner reads tables.schema_json while the column is schema_definition (replica-handler-membership-recovery-decision.js:506) is settled by measurement first: if that path yields no schema for an exact-shape table, repairing it is in scope here (same property) with a red-first witness; if it is harmless, the receipt says why. If a path cannot be made to carry the schema inside the authorized paths, STOP and tell the lead."
+    },
+    {
+      "id": "red-first",
+      "statement": "w-replacement-exact-shape-refused-typed and w-open-without-schema-refused-typed are red on cfc0daf6f for schema_migrations and green on the candidate, through a real PartitionService over a real file; the refused image is not altered and the handle is closed; the control w-replacement-current-image-opens reads a row written before shutdown, for each table of the set."
+    },
+    {
+      "id": "refusal-visible",
+      "statement": "The typed refusal on snapshot install reaches the node log once through the existing route-outcome hook of the snapshot catch-up wiring and the existing logger (one warn naming partition, table and the typed code); no new reporting mechanism. If more than wiring the existing hook is needed, STOP and tell the lead. The replica does not serve after the refusal (measured, not inferred)."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "No compatibility path, no alias; sealed W-LANE-SCHEMA stays byte-identical and green; test/node node-host-identity nodes replacement and committed-membership-census stay green."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: src/partition/partition-service-table-bootstrap.js, partition-service-raft-init-base.js, partition-reopen-options.js; src/bootstrap/shared/snapshot-catchup-wiring.js and the replica-handler setup site that wires it, with their tests; the recovery-learner read only if the measurement of constraint no-regression-of-any-open-path requires it; test/partition/exact-shape-system-table-replacement.test.js (new); baselines only tightened; this Quest directory and the epic line. Claims: the replacement options and a real PartitionService open; every enumerated production open path carries the schema; the install-time refusal is logged. Not claimed: the full receive-and-install orchestration with a pre-lane image end to end; sender-side sealing of a schema_migrations image; upgrade or recovery qualification."
+    }
+  ],
+  "sealedAt": "cfc0daf6f4a8e8570cbd9c6e53a28b964b4fce79"
+}

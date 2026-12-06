@@ -139,8 +139,14 @@ function openCurrentSystemTable(service) {
   }).immediate();
 }
 
+// Whether a table opens only in its exact current shape: the one set every
+// open and replacement path consults.
+function isExactShapeSystemTable(tableName) {
+  return EXACT_SHAPE_SYSTEM_TABLES.has(tableName);
+}
+
 function createPartitionServiceTable(service) {
-  if (EXACT_SHAPE_SYSTEM_TABLES.has(service.tableName)) {
+  if (isExactShapeSystemTable(service.tableName)) {
     openCurrentSystemTable(service);
   } else {
     createTableAndIndexes(service);
@@ -166,5 +172,5 @@ function createTableAndIndexes(service) {
   });
 }
 
-export {createPartitionServiceTable, readPartitionServiceTableSchemaIn,
-  PARTITION_TABLE_OBSERVATION};
+export {createPartitionServiceTable, isExactShapeSystemTable,
+  readPartitionServiceTableSchemaIn, PARTITION_TABLE_OBSERVATION};

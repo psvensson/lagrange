@@ -31,7 +31,11 @@ import {
 import {
   bulkConnectionTransferSocket,
 } from '../../raft/bulk-connection-transfer-socket.js';
-import {armSnapshotOfferRouter} from '../../raft/snapshot-offer-router.js';
+import {
+  RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME,
+  armSnapshotOfferRouter,
+} from '../../raft/snapshot-offer-router.js';
+import {RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME} from '../../raft/snapshot-catchup-constants.js';
 import {
   resolveReplicaCheckpointsRoot,
 } from '../../raft/snapshot-install.js';
@@ -52,6 +56,7 @@ const NON_ROUTABLE_SNAPSHOT_REPLICA_STATUSES = Object.freeze(new Set([
 const SNAPSHOT_WIRING_LOG_MSG = Object.freeze({
   DISPATCH_FAILED: 'Snapshot catch-up dispatch failed',
   OFFER_ORCHESTRATION_FAILED: 'Snapshot offer orchestration failed',
+  OFFER_INSTALL_NOT_RECREATED: 'Snapshot offer ended without a recreated replica',
 });
 
 function resolveWiringLogger() {
@@ -259,7 +264,32 @@ function armSnapshotOfferRouting(context) {
   });
 }
 
+/**
+ * The production observer of the offer router's route-outcome hook: a routed
+ * offer whose install orchestration returns any outcome but a recreated
+ * replica (a typed refusal of the installed image included) is reported once.
+ * A thrown orchestration is already reported by the router's catch.
+ * @param {Object} routeOutcome typed frozen route outcome
+ * @return {void}
+ */
+function reportSnapshotRouteOutcome(routeOutcome) {
+  if (routeOutcome?.outcome !== RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.ROUTED) {
+    return;
+  }
+  routeOutcome.completion.then((result) => {
+    if (result !== null &&
+        result.outcome !== RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME.INSTALLED_AND_RECREATED) {
+      resolveWiringLogger().warn(SNAPSHOT_WIRING_LOG_MSG.OFFER_INSTALL_NOT_RECREATED, {
+        partitionId: routeOutcome.raftGroupId,
+        outcome: result.outcome,
+        detail: result.detail ?? null,
+      });
+    }
+  });
+}
+
 export {
   armSnapshotOfferRouting,
   attachSnapshotCatchupDispatcher,
+  reportSnapshotRouteOutcome,
 };

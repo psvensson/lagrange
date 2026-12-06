@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2949,
+    "ordinary": 2950,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2976,
-  "digest": "fnv1a32-225499be",
+  "censusSize": 2977,
+  "digest": "fnv1a32-9b0fe584",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1469,6 +1469,7 @@
     "test/partition/default-replica-count.property.test.js": "ordinary",
     "test/partition/durable-replay-cursor.test.js": "ordinary",
     "test/partition/durable-voter-visibility-role-write.test.js": "ordinary",
+    "test/partition/exact-shape-system-table-replacement.test.js": "ordinary",
     "test/partition/extracted-module-api-equivalence.property.test.js": "ordinary",
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": "ordinary",
     "test/partition/group-retirement-epoch-decode.test.js": "ordinary",

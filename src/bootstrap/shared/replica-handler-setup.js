@@ -19,7 +19,7 @@ import {LoggingService} from '../../logging/logging-service.js';
 import {DependencyError} from '../bootstrap-errors.js';
 import {SUBSYSTEM} from '../../constants/index.js';
 import {requireIssuedBootIncarnation} from '../boot-incarnation-contract.js';
-import {armSnapshotOfferRouting} from './snapshot-catchup-wiring.js';
+import {armSnapshotOfferRouting, reportSnapshotRouteOutcome} from './snapshot-catchup-wiring.js';
 
 /**
  * Subsystem identifier for logging.
@@ -272,6 +272,7 @@ class ReplicaHandlerSetup {
         registry: messageRouter.bulkChannelRegistry,
         replicaHandler,
         systemTableCache,
+        onRouteOutcome: reportSnapshotRouteOutcome,
       });
     }
 

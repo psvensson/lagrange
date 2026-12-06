@@ -12,7 +12,7 @@ documentClass: generated
 - [cluster-trust-provider.js](cluster-trust-provider.js) - ClusterTrustProvider (A3) - Cluster CA & Pluggable External PKI Trust Provider for authenticated and encrypted... (importers: few)
 - [in-process-connection-environment.js](in-process-connection-environment.js) - The physical environment an in-process MessageRouter connection lives in. (importers: one)
 - [index.js](index.js) - Transport module exports. (importers: one)
-- [inproc-transport.js](inproc-transport.js) - In-process transport for test environments. (importers: many)
+- [inproc-transport.js](inproc-transport.js) - In-process transport for test environments. (importers: hub)
 - [message-router-ack-delivery.js](message-router-ack-delivery.js) - No leading comment; first export: sendMessage. (importers: one)
 - [message-router-admission-controls.js](message-router-admission-controls.js) - Admission and identification controls for the message router: pending-node connection pressure bookkeeping plus the... (importers: one)
 - [message-router-connection-authority.js](message-router-connection-authority.js) - Normalize one boot-incarnation candidate: a positive safe integer is valid, anything else (0, absent, non-numeric)... (importers: one)
