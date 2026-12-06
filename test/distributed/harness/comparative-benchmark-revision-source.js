@@ -203,7 +203,7 @@ function parseSingleSweepPointToken(token, index) {
   return {workers, offeredRatePerSec, scheduledDecisions};
 }
 
-export function parseSweepPointsCliFlag(raw) {
+function parseSweepPointsCliFlag(raw) {
   if (raw === EMPTY || raw === null || raw === undefined) return undefined;
   const tokens = parseCommaList(raw);
   if (tokens.length === 0) {

@@ -488,7 +488,6 @@ export {
   READINESS_SETUP_FAILURE_CLASS,
   RUN_STATE,
   admitPartitionedNotExecutedRuns,
-  buildCommonFormationDependencyIdentity,
   buildFormationDependencyContext,
   buildNotExecutedAfterFormationFailure,
   classifySetupFailureClass,
@@ -499,6 +498,5 @@ export {
   isObserverInfrastructureFailure,
   isTimedOutFailure,
   isTransportFailure,
-  loadSessionFailFastFailures,
   partitionNotExecutedEntries,
 };
