@@ -43,6 +43,7 @@ import {
 } from './real-product-captured-intrinsics.js';
 import {
   DEPLOYMENT_FAILURE,
+  STORAGE_KIND,
   deploymentFailure,
 } from './real-product-deployment-contract.js';
 import {contentIdentityOf, imageStoreOf} from './real-product-identity.js';
@@ -375,7 +376,9 @@ async function describeSubstrate({opts, hosts, facts, sshRun}) {
       machineHostName: fact.hostname, declaredHostIdentity: plan.declaredHostIdentity,
     })),
     declaredHostCount: plan.declaredHostCount,
-    storage: {root: opts.storageRoot, kind: BIND_STORAGE_KIND},
+    storage: opts.storageRoot ?
+      {root: opts.storageRoot, kind: BIND_STORAGE_KIND} :
+      {root: null, kind: STORAGE_KIND.CONTAINER_LAYER},
   });
 }
 

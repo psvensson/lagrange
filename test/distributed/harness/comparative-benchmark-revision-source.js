@@ -7,6 +7,7 @@ import {measureCheckoutSourceFingerprint} from '../../../src/diagnostics/runtime
 import {computeContentRecordsFingerprint, FINGERPRINT_HEX_LENGTH} from
   '../../../src/diagnostics/source-fingerprint.js';
 import {
+  COMPARATIVE_PROFILES_BY_ID,
   COMPARATIVE_RESEARCH_PROFILE,
   researchProfileWithFormationWait,
   researchProfileWithSession,
@@ -139,6 +140,17 @@ export async function resolveCheckoutLagrangeProvenance(repoRoot, opts, manifest
 export class UsageError extends Error {}
 
 const RESEARCH_PROFILE = 'research';
+const SCENARIO_B_RESEARCH_PROFILE = 'scenario-b-research';
+const RESEARCH_PROFILE_NAMES = Object.freeze([RESEARCH_PROFILE, SCENARIO_B_RESEARCH_PROFILE]);
+
+export function isResearchProfileName(profile) {
+  return arrayIncludes(RESEARCH_PROFILE_NAMES, profile);
+}
+
+function resolveResearchBaseProfile(opts) {
+  return opts.profileOverride ?? COMPARATIVE_PROFILES_BY_ID[opts.profile] ??
+    COMPARATIVE_RESEARCH_PROFILE;
+}
 const GCP_TARGET = 'gcp';
 const COMMA = ',';
 const EMPTY = '';
@@ -176,7 +188,10 @@ function hasResearchSessionOrLoadFlags(opts) {
 function applyFormationWaitCliFlag(opts) {
   if (opts.formationWaitRaw === EMPTY) return;
   try {
-    opts.profileOverride = researchProfileWithFormationWait(Number(opts.formationWaitRaw));
+    opts.profileOverride = researchProfileWithFormationWait(
+      resolveResearchBaseProfile(opts),
+      Number(opts.formationWaitRaw),
+    );
   } catch (error) {
     throw new UsageError(`--formation-wait-seconds: ${error.message}`);
   }
@@ -191,7 +206,7 @@ function applyResearchSessionCliFlags(opts) {
   }
   try {
     opts.profileOverride = researchProfileWithSession(
-      opts.profileOverride ?? COMPARATIVE_RESEARCH_PROFILE,
+      resolveResearchBaseProfile(opts),
       {
         trials: parseOptionalNumberFlag(opts.trialsRaw),
         strategies,
@@ -222,10 +237,11 @@ function assertNoConflictingProductExpectations(opts) {
 }
 
 export function validateSubstrateOptions(opts) {
-  if (opts.profile !== RESEARCH_PROFILE) {
+  if (!isResearchProfileName(opts.profile)) {
     if (hasResearchOnlyFlags(opts)) {
       throw new UsageError('--substrate, --single-host, --formation-wait-seconds, ' +
-        '--product-commit, --trials and --strategies are only for --profile research');
+        '--product-commit, --trials and --strategies are only for --profile research ' +
+        'or --profile scenario-b-research');
     }
     return;
   }

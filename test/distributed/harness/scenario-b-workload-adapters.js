@@ -977,7 +977,7 @@ async function connectLagrangeHttpClients(httpTargets, httpClients, createHttpSe
   return httpClients;
 }
 
-function createLagrangeHttpRoundRobinInvoker(httpClients, registration) {
+function createLagrangeHttpRoundRobinInvoker(httpClients, registration, idempotencyPrefix = '') {
   let rr = 0;
   return async (cleanReq) => {
     const hc = httpClients[rr % httpClients.length];
@@ -986,7 +986,7 @@ function createLagrangeHttpRoundRobinInvoker(httpClients, registration) {
     const res = await hc.postJson(
       '/risk/decision',
       buildLagrangeHttpDecisionBody(cleanReq),
-      {'idempotency-key': cleanReq.idempotencyKey},
+      {'idempotency-key': `${idempotencyPrefix}${cleanReq.idempotencyKey}`},
     );
     const endedAtMs = performance.now();
     return buildLagrangeHttpServiceResponse(
@@ -1108,7 +1108,7 @@ async function createScenarioBTargetAdapter(opts) {
     targetId, dataset, createPgClient, createMysqlConnection,
     createValkeyClient, createHttpServiceClient,
     endpoint, valkeyEndpoint, httpEndpoint, httpEndpoints,
-    credentials, databaseName, serviceInvoker,
+    credentials, databaseName, serviceInvoker, trialIdempotencyPrefix = '',
   } = opts;
   const config = getScenarioBConfiguration(targetId);
   const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
@@ -1321,12 +1321,12 @@ async function createScenarioBTargetAdapter(opts) {
         deployedBindings: deployedServicesManifest.deployedBindings,
         executeSql: executeAdminSql, extractRowsArray, httpClients,
         oracleLookup: (probeReq) => evaluateScenarioBRequestOracle(dataset, probeReq),
-        profileId: dataset.profileId,
+        profileId: dataset.profileId, trialIdempotencyPrefix,
         workloadVersion: dataset.workloadVersion || SCENARIO_B_WORKLOAD_VERSION.V1_SHALLOW,
         ...options,
       });
       activeHttpInvoker = createLagrangeHttpRoundRobinInvoker(
-        httpClients, deployedServicesManifest,
+        httpClients, deployedServicesManifest, trialIdempotencyPrefix,
       );
       return ingressReceipt;
     },

@@ -203,7 +203,7 @@ function wrapIngressError(err, code, contextLabel, detail = null) {
 }
 
 async function verifyCallBindingIngressSlot(
-  executeSql, rowsExtractor, spec, slot, maxAttempts, delayMs,
+  executeSql, rowsExtractor, spec, slot, maxAttempts, delayMs, trialIdempotencyPrefix = '',
 ) {
   let callAttempt = 0;
   const probeEntityId = `__ingress_probe_${slot}__`;
@@ -213,7 +213,8 @@ async function verifyCallBindingIngressSlot(
       callAttempt += 1;
       return executeSql('CALL BINDING $1', [JSON.stringify({
         arguments: {[spec.paramName]: probeEntityId},
-        idempotency_key: `ingress-${spec.bindingName}-${slot}-a${callAttempt}`,
+        idempotency_key:
+          `${trialIdempotencyPrefix}ingress-${spec.bindingName}-${slot}-a${callAttempt}`,
         name: spec.bindingName,
         schema_version: CALL_BINDING_SCHEMA_VERSION,
       })]);
@@ -395,7 +396,7 @@ function buildProbeDecisionRequest(probeEntities, profileId, workloadVersion, re
 
 async function verifySingleHttpDecisionClient({
   httpClient, clientIndex, probeEntities, profileId, workloadVersion,
-  oracleLookup, maxAttempts, delayMs,
+  oracleLookup, maxAttempts, delayMs, trialIdempotencyPrefix = '',
 }) {
   let attempt = 0;
   let lastReqId = '';
@@ -404,7 +405,7 @@ async function verifySingleHttpDecisionClient({
   try {
     res = await executeWithProvisioningRetry(() => {
       attempt += 1;
-      lastReqId = `ingress-http-${clientIndex}-a${attempt}`;
+      lastReqId = `${trialIdempotencyPrefix}ingress-http-${clientIndex}-a${attempt}`;
       lastProbeRequest = buildProbeDecisionRequest(
         probeEntities, profileId, workloadVersion, lastReqId,
       );
@@ -460,14 +461,14 @@ function validateIngressInputs(executeSql, httpClients, deployedBindings) {
 }
 
 async function verifyAllCallBindingsIngress(
-  executeSql, rowsExtractor, slotsCount, maxAttempts, delayMs,
+  executeSql, rowsExtractor, slotsCount, maxAttempts, delayMs, trialIdempotencyPrefix = '',
 ) {
   const callBindings = [];
   for (const spec of CALL_INGRESS_SPECS) {
     const slotPromises = [];
     for (let slot = 0; slot < slotsCount; slot += 1) {
       slotPromises.push(verifyCallBindingIngressSlot(
-        executeSql, rowsExtractor, spec, slot, maxAttempts, delayMs,
+        executeSql, rowsExtractor, spec, slot, maxAttempts, delayMs, trialIdempotencyPrefix,
       ));
     }
     const results = await Promise.all(slotPromises);
@@ -488,6 +489,7 @@ async function verifyAllHttpHealthEndpoints(httpClients, maxAttempts, delayMs) {
 
 async function verifyAllHttpDecisionEndpoints({
   httpClients, probeEntities, profileId, workloadVersion, oracleLookup, maxAttempts, delayMs,
+  trialIdempotencyPrefix = '',
 }) {
   const httpDecisions = [];
   for (let i = 0; i < httpClients.length; i += 1) {
@@ -499,6 +501,7 @@ async function verifyAllHttpDecisionEndpoints({
       oracleLookup,
       probeEntities,
       profileId,
+      trialIdempotencyPrefix,
       workloadVersion,
     }));
   }
@@ -515,6 +518,8 @@ function resolveIngressOptions(options) {
     profileId: isNonEmptyString(options.profileId) ? options.profileId : DEFAULT_PROFILE_ID,
     slotsCount: Number.isInteger(options.callIngressSlots) && options.callIngressSlots >= 1 ?
       options.callIngressSlots : DEFAULT_CALL_INGRESS_SLOTS,
+    trialIdempotencyPrefix: typeof options.trialIdempotencyPrefix === 'string' ?
+      options.trialIdempotencyPrefix : '',
     workloadVersion: options.workloadVersion ?? V2_DYNAMIC_WORKLOAD_VERSION,
   };
 }
@@ -530,6 +535,7 @@ async function verifyScenarioBHttpAndCallIngress(options) {
   );
   const callBindings = await verifyAllCallBindingsIngress(
     executeSql, rowsExtractor, cfg.slotsCount, cfg.ingressMaxAttempts, cfg.ingressPollDelayMs,
+    cfg.trialIdempotencyPrefix,
   );
   const probeEntities = await querySeededProbeEntities(
     executeSql, rowsExtractor, cfg.workloadVersion, cfg.ingressMaxAttempts, cfg.ingressPollDelayMs,
@@ -541,6 +547,7 @@ async function verifyScenarioBHttpAndCallIngress(options) {
     oracleLookup: cfg.oracleLookup,
     probeEntities,
     profileId: cfg.profileId,
+    trialIdempotencyPrefix: cfg.trialIdempotencyPrefix,
     workloadVersion: cfg.workloadVersion,
   });
   return Object.freeze({

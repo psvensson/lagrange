@@ -133,6 +133,7 @@ import {
 } from '../../../test/distributed/harness/real-product-identity.js';
 import {
   UsageError,
+  isResearchProfileName,
   productCommitProvenance,
   resolveCheckoutLagrangeProvenance,
   validateProvisionOptions,
@@ -181,12 +182,13 @@ Options:
                                 client's npm cache, verify them, and exit (no campaign)
   --targets <a,b,...>           ${Object.values(COMPARATIVE_TARGET).join(', ')}
                                 (default: ${DEFAULT_TARGETS.join(',')})
-  --profile <smoke|capacity|research>
+  --profile <smoke|capacity|research|scenario-b-research>
                                 smoke (default): one run per arm, not a comparison;
                                 capacity: the counter-balanced paired sweep;
-                                research: one run per target on a fresh deployment,
-                                never admissible, never in the published store;
-                                needs --storage-root and a passed semantic gate
+                                research: Scenario A research run (needs --storage-root
+                                and a passed semantic gate; never admissible);
+                                scenario-b-research: Scenario B fan-out research sweep
+                                on a retained warm cluster (never admissible)
   --substrate <kind>            research only, lab: lab-multi-host (default; three
                                 separate lab hosts, one node each, the load generator
                                 on a fourth machine) or lab-single-host (a first look:
@@ -297,11 +299,11 @@ function validateLoadGeneratorOption(opts) {
 }
 
 function validateResearchProfileOptions(opts) {
-  if (opts.profile !== RESEARCH_PROFILE) return;
+  if (!isResearchProfileName(opts.profile)) return;
   if (opts.targetsRaw !== COMPARATIVE_TARGET.LAGRANGE) {
-    throw new UsageError('--profile research measures one product: --targets lagrange');
+    throw new UsageError(`--profile ${opts.profile} measures one product: --targets lagrange`);
   }
-  if (!opts.storageRoot) {
+  if (opts.profile === RESEARCH_PROFILE && !opts.storageRoot) {
     throw new UsageError('--profile research needs --storage-root: the durability proof of the ' +
       'semantic gate needs storage that survives its container');
   }
@@ -357,11 +359,12 @@ function parseCliArgs(argv, env) {
       index += 1;
     } else throw new UsageError(`unknown or incomplete option ${arg}`);
   }
-  opts.targetsRaw = opts.targetsRaw || (opts.profile === RESEARCH_PROFILE ?
+  const isResearch = isResearchProfileName(opts.profile);
+  opts.targetsRaw = opts.targetsRaw || (isResearch ?
     COMPARATIVE_TARGET.LAGRANGE : DEFAULT_TARGETS.join(','));
   validateCliOptions(opts);
   opts.campaignId = opts.campaignId || generatedCampaignId();
-  opts.rawObservationsPath = opts.rawObservationsPath || (opts.profile === RESEARCH_PROFILE ?
+  opts.rawObservationsPath = opts.rawObservationsPath || (isResearch ?
     `test-output/research-sessions/${opts.campaignId}/raw-observations.ndjson` :
     DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH);
   opts.targets = list(opts.targetsRaw);
@@ -704,7 +707,7 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
     campaignId: manifest.campaignId, manifestDigest: manifest.manifestDigest,
     rawObservationsPath: opts.rawObservationsPath,
     ...(research ? {admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
-      storageRoot: opts.storageRoot, substrate: dryRunSubstrate(opts, hosts),
+      storageRoot: opts.storageRoot || null, substrate: dryRunSubstrate(opts, hosts),
       formationWaitSeconds: manifest.plan.formationWaitSeconds,
       ...(manifest.plan.product ? {product: manifest.plan.product} : {})} : {}),
     ...(budgetPreflight ? {budgetPreflight} : {}),

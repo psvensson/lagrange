@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2607,
+    "unit": 2608,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2991,
-  "digest": "fnv1a32-194a933f",
+  "censusSize": 2992,
+  "digest": "fnv1a32-64c6f2c9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -951,6 +951,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-record-owner.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-semantic-gate.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-workload-call-site.test.js": "unit",
+    "test/distributed/harness/__tests__/comparative-benchmark-scenario-b-research-profile.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-efficiency-claim-projection.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-efficiency-evidence-contract.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-efficiency-measured-cell-admission.test.js": "unit",

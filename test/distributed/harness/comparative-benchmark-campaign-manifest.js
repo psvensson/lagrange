@@ -97,6 +97,8 @@ const SCENARIO_B_SMOKE_WORKLOAD_PROFILE =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_B_SMOKE];
 const SCENARIO_B_CAPACITY_WORKLOAD_PROFILE =
   BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RISK_DECISION];
+const SCENARIO_B_RESEARCH_WORKLOAD_PROFILE =
+  BENCHMARK_WORKLOAD_PROFILE[BENCHMARK_OPERATION_FAMILY.SCENARIO_B_RESEARCH];
 
 const PLAN_KIND = Object.freeze({SMOKE: 'smoke', CAPACITY: 'capacity', RESEARCH: 'research'});
 const SMOKE_EXECUTION_ORDER = 'recorded-not-counterbalanced';
@@ -253,6 +255,26 @@ const COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE = Object.freeze({
   }),
 });
 
+const COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-research-v1',
+  kind: PLAN_KIND.RESEARCH,
+  scenario: SCENARIO_B,
+  comparable: false,
+  runClass: RUN_CLASS.PUBLISHABLE,
+  profileClass: BENCHMARK_PROFILE_CLASS.RESEARCH,
+  offeredRatePerSec: 10,
+  subkind: 'fan-out',
+  workloadSubkind: BENCHMARK_PROFILE_CLASS.RESEARCH,
+  workloadProfileId: SCENARIO_B_RESEARCH_WORKLOAD_PROFILE.id,
+  formationWaitSeconds: DEFAULT_FORMATION_WAIT_SECONDS,
+  campaignBudgetMinutes: 120,
+  slo: Object.freeze({p99Ms: 100, maxErrorRate: 0.01}),
+  workload: Object.freeze({
+    ...SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.workload,
+    targetGraphShape: 'fan-out',
+  }),
+});
+
 function scenarioBProfileForShape(shape, baseProfile = COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE) {
   return Object.freeze({
     ...baseProfile,
@@ -266,12 +288,16 @@ function scenarioBProfileForShape(shape, baseProfile = COMPARATIVE_SCENARIO_B_CA
   });
 }
 
-function researchProfileWithFormationWait(seconds) {
+function researchProfileWithFormationWait(profileOrSeconds, maybeSeconds) {
+  const hasProfile = Boolean(profileOrSeconds && typeof profileOrSeconds === 'object' &&
+    profileOrSeconds.kind === PLAN_KIND.RESEARCH);
+  const baseProfile = hasProfile ? profileOrSeconds : COMPARATIVE_RESEARCH_PROFILE;
+  const seconds = hasProfile ? maybeSeconds : profileOrSeconds;
   if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_FORMATION_WAIT_SECONDS) {
     throw new Error('the formation wait is whole seconds from 1 to ' +
       `${MAX_FORMATION_WAIT_SECONDS}, got ${seconds}`);
   }
-  return Object.freeze({...COMPARATIVE_RESEARCH_PROFILE, formationWaitSeconds: seconds});
+  return Object.freeze({...baseProfile, formationWaitSeconds: seconds});
 }
 
 function researchProfileWithProduct(profile, {declaredCommit, sourceFingerprintExpected}) {
@@ -588,7 +614,7 @@ function appendResearchTargetRuns({runs, campaignId, profile, targetId, groupInd
   const session = normalizeResearchSessionOptions({
     trials: profile.trials,
     strategies: profile.strategies,
-  });
+  }, profile.workload);
   const strategies = session.strategies ?? null;
   const trialCount = session.trials ?? (strategies ? strategies.length : MIN_TRIALS);
   const isSession = trialCount > MIN_TRIALS || strategies !== null;
@@ -853,6 +879,7 @@ const COMPARATIVE_PROFILES_BY_ID = Object.freeze({
   'smoke': COMPARATIVE_SMOKE_PROFILE,
   'capacity': COMPARATIVE_CAPACITY_PROFILE,
   'research': COMPARATIVE_RESEARCH_PROFILE,
+  'scenario-b-research': COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE,
   'scenario-b-smoke': COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   'scenario-b-capacity': COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   'scenario-b-seven-node-pilot': COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
@@ -972,6 +999,7 @@ export {
   COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   COMPARATIVE_SCENARIO_B_LAB_PARTITIONED_V3_PROFILE,
   COMPARATIVE_SCENARIO_B_PRIMARY_V3_PROFILE,
+  COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,

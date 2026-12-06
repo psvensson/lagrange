@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2964,
+    "ordinary": 2965,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2991,
-  "digest": "fnv1a32-584edd91",
+  "censusSize": 2992,
+  "digest": "fnv1a32-6365489f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -950,6 +950,7 @@
     "test/distributed/harness/__tests__/comparative-benchmark-runner-record-owner.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-semantic-gate.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-benchmark-runner-workload-call-site.test.js": "ordinary",
+    "test/distributed/harness/__tests__/comparative-benchmark-scenario-b-research-profile.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-efficiency-claim-projection.test.js": "exclusive",
     "test/distributed/harness/__tests__/comparative-efficiency-evidence-contract.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-efficiency-measured-cell-admission.test.js": "ordinary",

@@ -1325,6 +1325,7 @@ function createTrackedHttpForRun(config, drivers, connection, registry) {
 
 async function createTrackedTargetAdapter({
   resolvedTargetId, config, identity, connection, drivers, endpoint, registry,
+  trialIdempotencyPrefix = '',
 }) {
   const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
   await ensureDefaultDrivers(drivers, isMysql);
@@ -1346,6 +1347,7 @@ async function createTrackedTargetAdapter({
     credentials: connection.credentials,
     databaseName: connection.databaseName,
     serviceInvoker: resolveServiceInvoker(drivers, connection),
+    trialIdempotencyPrefix,
   });
 }
 
@@ -1405,6 +1407,11 @@ async function executeScenarioBMeasurementWindow({
   return {beforeSnapshot, afterSnapshot, measStep, abortedInFlight, windowAlignedTelemetry};
 }
 
+function resolveTrialIdempotencyPrefix(plan) {
+  return Number.isInteger(plan?.repetition) && plan.repetition > 1 ?
+    `trial-r${plan.repetition}-` : '';
+}
+
 async function executeScenarioBRun(runOptions) {
   const {dispatch, connection, setupFailure, plan, evidenceDir} = runOptions;
   const drivers = runOptions.drivers || {};
@@ -1437,9 +1444,11 @@ async function executeScenarioBRun(runOptions) {
   const endpoint = objectFreeze({
     host: connection.endpoint.host, port: connection.endpoint.port,
   });
+  const trialIdempotencyPrefix = resolveTrialIdempotencyPrefix(plan);
   const registry = createBenchmarkConnectionRegistry();
   const adapter = await createTrackedTargetAdapter({
     resolvedTargetId, config, identity, connection, drivers, endpoint, registry,
+    trialIdempotencyPrefix,
   });
 
   try {
