@@ -1,0 +1,76 @@
+{
+  "schema": "solve-quest/2",
+  "id": "runtime-service-remote-owner-deferral-custody",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "When the target of a coordinator-created runtime-service ADD answers with the typed activation deferral (RUNTIME_SERVICE_CREATE_FAILED carrying deferRetry true, errorCode and retryAfterMs) and another node owns the operation, the canonical source owner receives that deferral as evidence and keeps the ADD in the same creation custody as a locally owned ADD: the one executor-failure classification resolves DEFER_RETRY, the transition retry is armed with the deferral's retryAfterMs, the CREATE is re-dispatched by the transition retry resume after it, and the CREATING step timeout does not fail the ADD while deferrals keep arriving inside the existing operation budget. The owner settles a runtime-service ADD FAILED or REMOVED only on a fresh terminal fact of the current create attempt (a non-deferred executor failure of that attempt, or an authoritative exact-target services observation made after that attempt was dispatched), never on a cache-only services row and never on a deferral.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/runtime-service-remote-owner-deferral-custody/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-remote-deferral-custody",
+        "fresh-terminal-fact-only",
+        "local-remote-parity",
+        "partition-and-message-group-unchanged",
+        "no-widening",
+        "sealed-results-held",
+        "mutants-killed",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-side-only",
+      "statement": "Lead ruling 2026-12-06: that a deferral publishes no terminal fact on the target (no FAILED services row, no FAILED journal entry) is inside the sealed claim of runtime-service-activation-store-unavailable-deferral and is repaired there. This Quest changes no file under src/runtime, src/node, src/service, src/query or src/wasm-service. It consumes the non-terminal deferral exactly as that Quest lands it, with no alias for an older shape and no second target-side writer."
+    },
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the remote route as it stands at 4bf95cbab: reconcileRemoteOwnerExecutorOutcome (src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js L663-700) wakes the owner through wakeCoordinatorCreatedRemoteOwner(operation, {handoffMode}) (operation-workflow-owner-handoff-state.js L235-300), whose REPLICA_OPERATION_DISPATCH message carries operation id, wake row and handoff mode only, so deferRetry, retryAfterMs and errorCode are dropped. The owner's wake runs dispatchOperation (replica-dispatch-reconcile-callbacks.js L308-330, ownerTurnPolicy RETAIN) into advanceDispatchCandidateStep (operation-workflow-dispatch-execution.js L408-500), where a runtime-service ADD in CREATING is a create re-arm dispatch phase (operation-workflow-dispatch-rearm-evidence.js L168-181, L223-234). The owner reconciles from getReconciledReplicaStatus (operation-workflow-owner-execution-lane.js L154-209, last fallback getObservedReplicaStatusFromCache without freshness) through applyReconciledReplicaStatus (operation-workflow-recovery-status-reconcile.js L236-339; REMOVED on an ADD fails at L300-308, FAILED fails at L314-322). With no transition retry armed on the owner, reconcileTimeoutOperation (L563-662) fails the ADD at creatingTimeoutMs (60000 by default, rebalancer-constants.js L84). The first divergence is the dropped deferral at the wake."
+    },
+    {
+      "id": "one-classification-one-custody",
+      "statement": "The remote owner decides from the same evidence and table as the local owner: buildExecutorFailureOutcomeErrorLike and EXECUTOR_FAILURE_RECONCILE_STATE_TABLE in operation-workflow-executor-outcome-reconcile-methods.js, deferTransitionRetry, and resumeDeferredTransitionOperation (operation-workflow-transition-retry.js). No second deferral classifier, no new timer or retry map, no re-dispatch outside the transition retry resume, and no re-dispatch before retryAfterMs."
+    },
+    {
+      "id": "evidence-reaches-the-owner",
+      "statement": "The deferral evidence of the outcome (deferRetry, errorCode, retryAfterMs, replicaId and the identity of the create attempt it answers) reaches the owner's lane, either on the existing TARGET_EXECUTOR_OUTCOME handoff or by an owner read of equivalent durable evidence. The target stays observer and transport initiator only and writes no source-owned replica_operations state. If the handoff message gains a field, the deferred-retry queue context (src/control-plane/replica-dispatch-operation-queue-context.js L36-47 and L125-145) keeps it across a merge, and a lost wake never turns into a failure."
+    },
+    {
+      "id": "fresh-terminal-fact-only",
+      "statement": "A runtime services row carries no create-attempt identity (MEASURED at 4bf95cbab: service_type, node_id, status, address and updated_at; src/runtime/service-runtime-state-projection-handoff.js L11-33). For a runtime-service ADD, the FAILED and REMOVED branches of applyReconciledReplicaStatus settle only on a terminal fact whose freshness relative to the current dispatch attempt is established. The cache fallback of getReconciledReplicaStatus may hold or advance the ADD and never fails it. Partition and message-group ADD settlement stays byte-identical."
+    },
+    {
+      "id": "no-widening",
+      "statement": "No change to creatingTimeoutMs, any step timeout, the operation budget, the handoff retry budget or the transition retry grace constants. No broad replay of non-system creates and no blind duplicate CREATE (sealed runtime-service-add-creating-owner-rearm, bounded-rearm-admission). A deferral that persists past the existing budget ends the ADD FAILED with its typed reason; that is a real failure, and cleaning up its target row belongs to runtime-service-failed-add-target-reclaimed."
+    },
+    {
+      "id": "strict-operation-outcomes-overlap",
+      "statement": "MEASURED 2026-12-06, read only. The uncommitted strict-operation-outcomes candidate in the primary checkout sits on branch candidate/reconciliation-20261119 at edbf84c2d. That commit is not an ancestor of main 4bf95cbab; the merge base is 8ed84f88a, and main is 1722 commits ahead of it. None of the candidate's own hunks touch getReconciledReplicaStatus, reconcileRemoteOwnerExecutorOutcome, operation-workflow-coordinator-created-handoff-scheduling.js, the dispatch-rearm evidence or the FAILED and REMOVED branches. Inside applyReconciledReplicaStatus it changes only the two `return this.updateStep` lines, and main already carries both. Its other owner-file hunks are already on main (assertOperationTransitionOutcome, terminalOperationReconcileOutcome, no reconcileOperationProgress, no confirmCommittedTransitionPersistence) or were superseded (the UPDATE_STEP branch is now reconcileExecutorStepNotification). So the candidate needs a rebase before it can land, and the textual overlap with this Quest is limited to the surroundings of applyReconciledReplicaStatus and the executor-outcome reconcile file. This Quest keeps the typed outcomes main already returns. Sequencing against strict-operation-outcomes is the owner's call."
+    },
+    {
+      "id": "sealed-results-held",
+      "statement": "Unchanged and green: canonical-replica-completion-observation (absent, unavailable, contradictory, old-generation and different-replica observations never falsely settle), runtime-service-active-outcome-remote-owner-handoff, runtime-service-handler-executor-outcome-late-binding, runtime-service-add-creating-owner-rearm, runtime-service-creating-owner-wake-progress-admission, runtime-service-handoff-budget-rearm-reentry, terminal-create-runtime-lifecycle-fence (retryable CREATE failures retain their resumable runtime), runtime-service-activation-store-unavailable-deferral (its witness stays green), and the existing test/rebalancer/coordinator-created-operation-progress-remote-handoff.test.js. Record a seal check in log.ndjson before deleting or narrowing any existing arm."
+    },
+    {
+      "id": "red-first-witness",
+      "statement": "New test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js, red on 4bf95cbab plus the landed runtime-service-activation-store-unavailable-deferral before any source change. It uses the real owner, wake ingress and dispatch path, and substitutes only the transport and the target's executor. (w1) A remote-owned runtime-service ADD in CREATING receives the deferred CREATE_FAILED while the exact target services row is non-terminal. It is not FAILED at creatingTimeoutMs plus one recovery tick, its transition retry is armed with the deferral's retryAfterMs, exactly one CREATE is re-dispatched after that delay, and a following CREATE_ACTIVE ends it ACTIVE. (w2) A cache-only FAILED services row for the exact target does not fail the ADD, while a fresh authoritative FAILED of the current attempt does. (w3) The same deferral on a locally owned ADD gives the same custody as in w1. (w4) A partition ADD settles as before on a FAILED observation. If w1 is green on the base, the remote owner already keeps custody: record that the premise is refuted for the lab case and keep only w2."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "The claim is owner-side custody of a deferred runtime-service create, plus settlement on fresh terminal facts. It does not claim: target-side publication (runtime-service-activation-store-unavailable-deferral); cleanup of a really failed target row (runtime-service-failed-add-target-reclaimed); Scenario B setup acceptance or any lab rung, which is a separate service-milestone claim; partition or message-group behavior; or the artifact store and readOwnerFact."
+    },
+    {
+      "id": "independent-verification",
+      "statement": "Every source attempt requires independent verification newer than the attempt, recorded with verifier subagent:<id> before landing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "retry-loops",
+    "recovery-replay",
+    "harness-fidelity"
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

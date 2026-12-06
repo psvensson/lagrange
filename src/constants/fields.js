@@ -14,6 +14,10 @@ const FIELD = Object.freeze({
   OPERATION_TYPE: 'operationType',
   OPERATION_ROW: 'operationRow',
   HANDOFF_MODE: 'handoffMode',
+  // The target's runtime-service CREATE failure (its own executor outcome,
+  // deferred or not, with the target's node id) carried on its
+  // TARGET_EXECUTOR_OUTCOME hand-off to the operation's remote owner.
+  TARGET_RUNTIME_CREATE_FAILURE: 'targetRuntimeCreateFailure',
   PARTITION_ID: 'partitionId',
   REPLICA_ID: 'replicaId',
   REPLICA_IDS: 'replicaIds',

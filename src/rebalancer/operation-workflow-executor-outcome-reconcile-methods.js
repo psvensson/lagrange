@@ -13,6 +13,11 @@ import {
 } from './operation-workflow-executor-outcome-visibility.js';
 import {redriveExecutorOutcomeReconcile} from './operation-workflow-executor-outcome-redrive.js';
 import {isTerminalTransitionOutcomeSettled} from './operation-workflow-terminal-reservation-release.js';
+import {
+  admitTargetRuntimeCreateFailure,
+  buildTargetOutcomeWakeOptions,
+  withRuntimeCreateDeferralReason,
+} from './operation-workflow-target-runtime-create-failure.js';
 
 const {
   EXECUTOR_OUTCOME_ACTION, EXECUTOR_OUTCOME_ACTION_MAP, EXECUTOR_OUTCOME_FIELD,
@@ -110,6 +115,10 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
       selected.timestamp >= previous.timestamp &&
       this.getExecutorOutcomeRetryWorkflowStepRank(selected) >
         this.getExecutorOutcomeRetryWorkflowStepRank(previous);
+  }
+
+  admitTargetRuntimeCreateFailure(failure, operationId) {
+    return admitTargetRuntimeCreateFailure(this, failure, operationId);
   }
 
   redriveExecutorOutcomeReconcile(operationId) {
@@ -615,14 +624,14 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
       );
       if (
         failureState === EXECUTOR_FAILURE_RECONCILE_STATE.DEFER_RETRY &&
-        this.deferTransitionRetry(operationId, errorLike, {
+        this.deferTransitionRetry(operationId, errorLike, withRuntimeCreateDeferralReason({
           boundary: OPERATION_WORKFLOW_OWNER_LITERAL.EXECUTOR_OUTCOME,
           workflowStep: readStateField(operation?.workflowStep),
           partitionId: operation?.partitionId || null,
           updatedAt: operation?.updatedAt,
           createdAt: operation?.createdAt,
           operationSnapshot: operation,
-        })
+        }, outcome, errorLike))
       ) {
         // CL-029 verification finding: the transition retry now owns this
         // operation's convergence from the durable row; a retained FAILED
@@ -678,10 +687,9 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
         outcome,
       );
     if (handoffMode !== COORDINATOR_CREATED_REMOTE_HANDOFF_MODE.NONE) {
-      const woken = await this.wakeCoordinatorCreatedRemoteOwner(
-        operation,
-        {handoffMode},
-      );
+      // The target's own runtime CREATE failure travels with its wake.
+      const woken = await this.wakeCoordinatorCreatedRemoteOwner(operation,
+        buildTargetOutcomeWakeOptions(this, operation, outcome, handoffMode));
       this.logger.debug(
         REBALANCE_COORDINATOR_LOG_MSG.OUTCOME_OPERATION_NOT_LOCAL,
         {

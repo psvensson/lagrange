@@ -93,6 +93,7 @@ quests:
   - strict-operation-outcomes
   - provisioning-founding-answer-consumption
   - runtime-service-failed-add-target-reclaimed
+  - runtime-service-remote-owner-deferral-custody
 authorizes:
   - src
   - test

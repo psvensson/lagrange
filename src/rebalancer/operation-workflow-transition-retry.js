@@ -16,6 +16,8 @@ const {
   getControlPlaneRetryAfterMs,
   isRetryableControlPlaneError,
 } = OPERATION_WORKFLOW_OWNER_SHARED;
+// The snapshot key of the armed retry's last deferral reason.
+const TRANSITION_RETRY_DEFERRAL_REASON = 'lastDeferralReason';
 
 function selectTransitionRetryRetainedOperation(
   owner,
@@ -145,6 +147,33 @@ async function resumeDeferredTransitionOperation(owner, operationId) {
   await owner.reconcileTimeoutOperation(operation, now);
 }
 
+// The armed retry's operation snapshot keeps the typed reason of the deferral
+// that armed it, and only of that one: a retry armed for another cause records
+// its snapshot without it.
+function withLastDeferralReason(operationSnapshot, deferralReason) {
+  if (!operationSnapshot) {
+    return operationSnapshot;
+  }
+  const operation = {...operationSnapshot};
+  delete operation[TRANSITION_RETRY_DEFERRAL_REASON];
+  return typeof deferralReason === 'string' && deferralReason.length > 0 ?
+    {...operation, [TRANSITION_RETRY_DEFERRAL_REASON]: deferralReason} :
+    operation;
+}
+
+/**
+ * The typed reason of the deferral that armed this operation's transition
+ * retry, while that retry entry exists; null otherwise (also after an owner
+ * restart, which keeps no retry entry).
+ * @param {Object} owner - The workflow owner.
+ * @param {string|null} operationId - The operation.
+ * @return {string|null}
+ */
+function readLastDeferralReason(owner, operationId) {
+  return owner.getTransitionRetryOperationSnapshot(operationId)?.[
+    TRANSITION_RETRY_DEFERRAL_REASON] ?? null;
+}
+
 function cannotRegisterTransitionRetry(owner, retryContext) {
   if (owner.isShuttingDown) {
     return true;
@@ -181,9 +210,10 @@ function deferTransitionRetry(
   if (retryOutcome.action === OPERATION_OWNER_RETRY_ACTION.REJECT) {
     return false;
   }
-  owner.recordTransitionRetryOperationSnapshot(
+  owner.recordTransitionRetryOperationSnapshot(withLastDeferralReason(
     retryContext.operationSnapshot || retryContext.operation || null,
-  );
+    retryContext.deferralReason,
+  ));
   const delayMs = retryOutcome.delayMs;
   owner.recordTransitionRetryGrace(operationId, retryContext, delayMs);
   if (retryOutcome.action === OPERATION_OWNER_RETRY_ACTION.REUSE_TIMER) {
@@ -260,5 +290,6 @@ function handleDeferredTransitionRetryFailure(
 export {
   deferTransitionRetry,
   handleDeferredTransitionRetryFailure,
+  readLastDeferralReason,
   resumeDeferredTransitionOperation,
 };

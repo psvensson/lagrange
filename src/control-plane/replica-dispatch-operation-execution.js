@@ -97,7 +97,25 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
       // subject cannot qualify as a complete handoff.
       this.buildOperationFromRow(operationRow);
     }
+    await this.admitOperationDispatchWake(payload, operationId, operationRow);
+  }
 
+  /**
+   * Route one admitted wake. A target's runtime CREATE failure the owner
+   * admits enters its own executor-outcome lane (one classification, one
+   * transition retry), never a dispatch wake that would re-send the CREATE;
+   * every other wake enters the owner-key queue as it always has.
+   * @param {Object} payload - Dispatch payload.
+   * @param {string} operationId - Operation identifier.
+   * @param {Object|null} operationRow - The carried wake row.
+   * @private
+   */
+  async admitOperationDispatchWake(payload, operationId, operationRow) {
+    const failure = payload[ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE];
+    if (failure &&
+        await this.rebalanceCoordinator.admitTargetRuntimeCreateFailure(failure, operationId)) {
+      return;
+    }
     this.operationDispatchQueue.enqueue(
       operationId,
       RECONCILE_REASON.MESSAGE_DISPATCH_REQUEST,

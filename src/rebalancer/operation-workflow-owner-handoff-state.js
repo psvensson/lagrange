@@ -101,6 +101,20 @@ const COORDINATOR_CREATED_OPERATION_ARM_ACTION_BY_STATE = Object.freeze(
   ]),
 );
 
+// The owner wake: the operation, its wake row and hand-off mode, and the
+// target's own runtime CREATE failure when the wake carries one.
+function buildCoordinatorCreatedWakeMessage(operation, handoffMode, targetRuntimeCreateFailure) {
+  return {
+    type: ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH,
+    [ControlPlaneField.OPERATION_ID]: operation.operationId,
+    [ControlPlaneField.OPERATION_ROW]: buildReplicaOperationWakeRow(operation),
+    [ControlPlaneField.HANDOFF_MODE]: handoffMode,
+    ...(targetRuntimeCreateFailure ?
+      {[ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE]: targetRuntimeCreateFailure} :
+      {}),
+  };
+}
+
 function withOwnerHandoffState(Base) {
   return class OwnerHandoffState extends Base {
     /**
@@ -285,15 +299,12 @@ function withOwnerHandoffState(Base) {
         // The wake decision reads the transport outcome only.
         const deliveryEnvelope = await this.messageRouter.deliver(
           target,
-          {
-            type: ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH,
-            [ControlPlaneField.OPERATION_ID]: operation.operationId,
-            [ControlPlaneField.OPERATION_ROW]:
-              buildReplicaOperationWakeRow(operation),
-            [ControlPlaneField.HANDOFF_MODE]:
-              options.handoffMode ||
+          buildCoordinatorCreatedWakeMessage(
+            operation,
+            options.handoffMode ||
               CONTROL_PLANE_OPERATION_HANDOFF_MODE.INITIAL_DISPATCH,
-          },
+            options.targetRuntimeCreateFailure,
+          ),
           deliveryOptions,
         );
         const response = deliveryTransportOf(deliveryEnvelope);

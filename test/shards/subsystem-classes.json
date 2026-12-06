@@ -12,7 +12,7 @@
     "distributed-harness": 246,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 317,
+    "placement-rebalance": 318,
     "query-sql": 254,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2985,
-  "digest": "fnv1a32-855d8686",
+  "censusSize": 2986,
+  "digest": "fnv1a32-537f7600",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4f77ff12",
+  "observationDigest": "fnv1a32-7ad66a05",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2356,6 +2356,7 @@
     "test/rebalancer/runtime-service-entity.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js": "placement-rebalance",
+    "test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-target-claim.test.js": "placement-rebalance",
     "test/rebalancer/safety-check-delegation.property.test.js": "placement-rebalance",
@@ -28531,6 +28532,26 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/config/configuration-manager.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/node-lifecycle-publication.js",
+        "src/control-plane/node-ready-lease-authority.js",
+        "src/control-plane/replica-dispatch-service.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/failed-create-cleanup-token.js",
+        "src/rebalancer/operation-workflow-transition-retry.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "test/control-plane/replica-dispatch-node-state-update-test-support.js",
+        "test/control-plane/replica-dispatch-virtual-timer-test-support.js"
       ]
     },
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": {

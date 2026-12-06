@@ -1,0 +1,47 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "runtime-service-remote-owner-deferral-custody",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "red-first-remote-deferral-custody",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: Corrective 1 (after verification 1 rejected snapshot 097c48fe4258). MEASURED, witness test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js, each side once in one heavy batch on the final bytes, 2026-12-06: local base b1d2e0789 (main 4bf95cbab plus the b5 corrective-3 bytes) 17 tests / 10 pass / 7 fail (03:47:15-03:47:42Z; red w1, w-late, w2, R8/R9L, R3 lost wake, P2/P2L, R7); candidate 17 / 17 / 0 (03:46:43-03:47:14Z). w1 on the candidate: the deferral wake carries targetRuntimeCreateFailure and the ACTIVE wake does not; the owner arms the transition retry grace and its resume sends one CREATE after the 250 ms hint; the ADD ends ACTIVE. w1 on the base: no field, one CREATE re-sent before the hint."
+    },
+    {
+      "id": "fresh-terminal-fact-only",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED w2 and R7: a cache-only FAILED (w2) or REMOVED (R7) exact-target services row does not end a runtime-service ADD on the candidate (CREATING); on the base both end it (FAILED). An authoritative FAILED of the current attempt still fails it. w4b: for a partition operation both cache readers (getReconciledReplicaStatus fallback and getObservedOperationRowTargetProgressStatus) still answer the cache status, FAILED and REMOVED, as on the base. Mutants M3, M6 (a reader re-admits the cache), M06 (the hold applied to partitions) and M09 (REMOVED not held) are red."
+    },
+    {
+      "id": "local-remote-parity",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED on the candidate: w3 (local) and w1 (remote) take the same DEFER_RETRY row, arm the same grace, and the resume re-dispatches one CREATE after the 250 ms retryAfterMs; both end ACTIVE. A non-deferred runtime CREATE failure fails the remote ADD at once with the executor's reason, 0 further CREATEs (R8 with the authoritative FAILED read, R9L with the read unavailable and a cache FAILED row), through the same executor-failure classification as the local owner. A deferral that persists to the end of the CREATING budget ends FAILED with the store-unavailable reason for the remote (P2) and the local (P2L) owner alike, at 1515 ms (remote) and 1529 ms (local) in the witness's shortened budget, 5 paced CREATEs with a minimum gap of 260 ms and 258 ms (base, remote: the timeout text, 196 CREATEs, minimum gap 5 ms; final-bytes batch 03:46:43-03:47:42Z)."
+    },
+    {
+      "id": "partition-and-message-group-unchanged",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED on base and candidate, identical: w4, a partition ADD holds CREATING on a cache-only FAILED row and fails on an authoritative FAILED; A3 and A3b, a carried field on a partition ADD leaves it untouched (CREATING, no failure, no grace, 0 CREATEs); A-REPLACE, a runtime CREATE failure (deferral or permanent) carried on a runtime-service REPLACE leaves it untouched. coordinator-created-operation-progress-remote-handoff.test.js 108/108/0 and coordinator-created-user-partition-remote-outcome.test.js 46/46/0 on the final source bytes (02:33:44-02:33:58Z)."
+    },
+    {
+      "id": "no-widening",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED: the src diff changes no timeout, budget or grace constant and adds no timer, retry map or durable field; the one added datum is the last deferral reason kept on the existing in-memory transition-retry snapshot entry. Admission (R1): only a runtime-service CREATE outcome naming this operation, its replica and its target node, for a locally owned, non-terminal runtime-service ADD in a dispatch-retryable CREATING step, is handed to the owner lane; A1, A3, A3b, A8, A-REPLACE stay untouched and A10 (another operation's id) takes the ordinary wake with 1 CREATE, as on the base. Forwarding (R2): G2, two nodes that each see the other as owner, 0 wakes on base and candidate. Lost failure wake (R3): with the authoritative read, FAILED by the recovery passes after 110 ms, 0 CREATEs; with the read unavailable, CREATING through 2049 ms of recovery passes every 100 ms, 0 CREATEs, then FAILED at the unchanged timeout with the timeout text. Claim ceiling: after an owner restart the retry entry is gone and the timeout text remains (w-restart: CREATING, 0 CREATEs)."
+    },
+    {
+      "id": "sealed-results-held",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED on the final source bytes, each file once (02:33:44-02:33:58Z; no source file changed after): canonical-replica-completion-observation 5/5/0, rebalance-coordinator-owner-path-convergence 68/68/0, replica-operation-observation-contract 22/22/0, coordinator-created-user-partition-remote-outcome 46/46/0, replica-dispatch-add-creating-owner-rearm 21/21/0, replica-dispatch-runtime-target-progress-wake 47/47/0, replica-dispatch-runtime-target-progress-retained-verification 9/9/0, rebalance-coordinator-outcome-routing 81/78/0 (3 skipped), runtime-service-activation-store-unavailable-deferral 11/11/0, coordinator-created-operation-progress-remote-handoff 108/108/0, replica-handler-owner-path-bypass 71/71/0, bootstrap-sequence 51/51/0, node-joining-service-join-lifecycle-resume 69/69/0."
+    },
+    {
+      "id": "mutants-killed",
+      "passed": true,
+      "detail": "Confirmed by independent verification 2 and its delta (see the entry independent-verification). Implementer measurements: MEASURED, one heavy batch on the final bytes, each mutant once (03:47:43-03:55:31Z), all red: M1 the wake drops the failure 17/13/4; M2 an admitted failure also enters the dispatch queue 17/15/2; M3 neither cache reader holds 17/14/3; M4 the carried deferral is classified as a plain failure 17/15/2; M5 the armed retry does not keep the reason 17/15/2; M6 the progress-status reader does not hold 17/15/2; M01 any operation id accepted 17/16/1 (A10); M02 the wake carries any target outcome 17/16/1 (w1); M06 the hold applied to partitions 17/16/1 (w4b); M09 REMOVED not held 17/16/1 (R7); M13 a non-deferred failure admitted as a deferral 17/16/1 (R8/R9L); M17 admission without the ownership check 17/16/1 (G2); M18 admission without the runtime-service ADD check 17/16/1 (A-REPLACE); M19 admission without the target node check 17/16/1 (A1/A3/A3b/A8); M21 the target attaches deferrals only 17/16/1 (R8/R9L). Added by corrective 2 (test-only, after verification 2): tests (B2) and (L3), which kill the verifier's mutants N5 (replica-id check removed) and N4 (the deferral reason not cleared when the retry is re-armed for another cause); the witness file then has 19 tests, 19 green on the candidate."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification by subagent a1c7d8a3fedbf3c12 (did not write the change). Verification 1 of snapshot 097c48fe4258: REJECT (unchecked consumption of the carried field, a forwarding loop, non-deferred failures, the lost typed reason). Verification 2 of the corrective snapshot ddebbde724f1: APPROVE WITH CONDITIONS; all four reject findings closed on every path measured: witness 17/17 on the candidate and 17/10/7 on the base; wrong replica, wrong target node, terminal and SENDING take the ordinary wake; a two-node and a three-node ring give 0 wakes and 0 CREATEs over 5 s; a store that stays unavailable ends with the typed reason after 5 CREATEs at least 256 ms apart; a store recovering after 6 s: ACTIVE after 24 CREATEs (base 834 CREATEs 5 ms apart); the kept reason never reaches the payload, the durable row or the cache row; a remote non-deferred failure ends identical to a local one; 27 sealed and impact files green once each; every function the scoped complexity run prints equals its baseline entry. Conditions: (1) the witness should kill its mutants N5 and N4: met by corrective 2 (two tests); (2) limits to be recorded: recorded in this Quest's move finding; (3) complexity baseline tightened at the move: done by the lead. Delta of the final snapshot: APPROVE for commit 45aefe4d5909508bb2f869ba6ffc82e43729db65: condition 1 of verification 2 is met; conditions 2 and 3 remain the lead's records and baseline tightening at the move. Checks ran 04:45:41-04:47:46Z. Report reports/b6-remote-owner-deferral-verification-1.md with Verification 2 and its delta (acceleration coordination directory)."
+    }
+  ]
+}

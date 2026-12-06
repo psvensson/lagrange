@@ -458,7 +458,6 @@
   "src/control-plane/recovery-protocol-snapshot.js::Function 'buildRecoveryProtocolSnapshot'#1": 15,
   "src/control-plane/rejoin-reconciliation-contract.js::Function 'buildPostRejoinReconciliationSnapshot'#1": 20,
   "src/control-plane/replica-dispatch-operation-execution.js::Async method 'dispatchOperationRow'#1": 51,
-  "src/control-plane/replica-dispatch-operation-execution.js::Async method 'handleReplicaOperationDispatch'#1": 14,
   "src/control-plane/replica-dispatch-priority-recovery-bootstrap.js::Function 'collectPriorityRecoveryDispatchBootstrapReasonCodes'#1": 19,
   "src/control-plane/replica-dispatch-priority-recovery-bootstrap.js::Function 'shouldAllowPriorityRecoveryDispatchBootstrap'#1": 16,
   "src/control-plane/replica-dispatch-readiness-capture.js::Async method 'captureDispatchReadiness'#1": 16,

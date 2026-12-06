@@ -17,6 +17,7 @@ import {
 import {buildElapsedOperationFailureGuard} from
   './operation-workflow-replace-terminal-admission.js';
 import {observedReplaceTargetStatus} from './operation-workflow-replace-surviving-membership.js';
+import {readLastDeferralReason} from './operation-workflow-transition-retry.js';
 import {OPERATION_RECONCILE_OUTCOME, didOperationReconcileAdvanceOrComplete, isOperationReconcileTerminal} from './operation-workflow-reconcile-outcome.js';
 const {
   ACTIVE_REPLACE_SOURCE_RETIREMENT_BLOCKING_STATUSES,
@@ -546,10 +547,21 @@ class OperationWorkflowRecoveryStatusReconcile extends OperationWorkflowRecovery
     }
   }
 
+  // A runtime-service ADD whose armed transition retry was a CREATE deferral
+  // ends with that deferral's typed reason; every other timeout with its text.
+  resolveTimedOutFailureReason(operation, elapsed) {
+    const deferralReason =
+      operation.entityType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
+      operation.type === OperationType.ADD ?
+        readLastDeferralReason(this, operation.operationId) : null;
+    return deferralReason ??
+      `Timeout in ${operation.workflowStep} step ` + `after ${elapsed}ms`;
+  }
+
   async failTimedOutOperation(operation, elapsed, stepMetadata) {
     const outcome = await this.failOperation(
       operation,
-      `Timeout in ${operation.workflowStep} step ` + `after ${elapsed}ms`,
+      this.resolveTimedOutFailureReason(operation, elapsed),
       {...buildElapsedOperationFailureGuard(operation), stepMetadata},
     );
     if (outcome?.createAdmissionWon === true &&

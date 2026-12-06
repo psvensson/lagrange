@@ -224,12 +224,15 @@ class OperationWorkflowRecoveryObservation extends PriorityRecoverySupersededTar
         typeof this.repository?.getObservedReplicaStatusFromCache !== 'function') {
       return RECONCILED_REPLICA_STATUS_OBSERVED_TARGET_UNAVAILABLE;
     }
-    return this.repository.getObservedReplicaStatusFromCache(
+    const cachedStatus = this.repository.getObservedReplicaStatusFromCache(
       operation.replicaId,
       operation.partitionId,
       operation.targetNodeId,
       this.buildObservedTargetReplicaObservationOptions(operation),
     );
+    return this.isRuntimeServiceCacheHeldStatus(operation.entityType, cachedStatus) ?
+      RECONCILED_REPLICA_STATUS_OBSERVED_TARGET_UNAVAILABLE :
+      cachedStatus;
   }
 
   findObservedOperationRowProgressOperationIds(operationRow, cacheOperation) {

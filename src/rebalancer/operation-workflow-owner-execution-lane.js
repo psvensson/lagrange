@@ -24,10 +24,20 @@ const {
   REBALANCE_COORDINATOR_LOG_MSG,
   REBALANCER_SKIP_REASON,
   buildTopologyOperatorWitnessFromWorkflowProgress,
+  ReplicaStatus,
+  UNIFIED_SERVICE_TYPE,
   classifySystemPartition,
   getControlPlaneRetryAfterMs,
   isRetryableControlPlaneError,
 } = OPERATION_WORKFLOW_OWNER_SHARED;
+
+// A runtime services row carries no CREATE attempt identity, so only the
+// exact-target authoritative observation is a fresh terminal fact; the cache
+// fallback may hold or advance a runtime-service operation, never end it.
+const RUNTIME_SERVICE_CACHE_HELD_STATUSES = Object.freeze(new Set([
+  ReplicaStatus.FAILED,
+  ReplicaStatus.REMOVED,
+]));
 
 const LOCAL_PRIORITY_EXACT_TARGET_REPLICA_OBSERVATION_OPTIONS =
   Object.freeze({
@@ -200,12 +210,26 @@ class OperationWorkflowOwnerExecutionLane
         return observation.lifecycleStatus;
       }
     }
-    return this.repository.getObservedReplicaStatusFromCache(
-      replicaId,
-      partitionId,
-      targetNodeId,
+    return this.readReconciledReplicaCacheStatus(
+      [replicaId, partitionId, targetNodeId],
       exactTargetObservationOptions,
+      options.entityType,
     );
+  }
+
+  readReconciledReplicaCacheStatus(target, observationOptions, entityType) {
+    const cachedStatus = this.repository.getObservedReplicaStatusFromCache(
+      ...target,
+      observationOptions,
+    );
+    return this.isRuntimeServiceCacheHeldStatus(entityType, cachedStatus) ?
+      null :
+      cachedStatus;
+  }
+
+  isRuntimeServiceCacheHeldStatus(entityType, cachedStatus) {
+    return entityType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
+      RUNTIME_SERVICE_CACHE_HELD_STATUSES.has(cachedStatus);
   }
 
   // --- Single-flight key construction ---
