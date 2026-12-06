@@ -4,7 +4,7 @@ import {isExplicitNonLeaderRaftRole} from
   '../raft/replica-voter-readiness.js';
 import {OperationType, ReplicaStatus} from './replica-status.js';
 import {ReplicaOperationField} from './replica-operation-constants.js';
-import {isFailedCreateCleanupToken} from
+import {isFailedCreateCleanupToken, withRuntimeFailedRowPrecondition} from
   './failed-create-cleanup-token.js';
 import {normalizeReplicaOperationRecord} from './replica-operation-liveness.js';
 import {
@@ -366,7 +366,7 @@ class MovePlannerMoveCalculationMethods {
               .FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION
           ] = cleanupPrecondition;
         }
-        moves.push(move);
+        moves.push(withRuntimeFailedRowPrecondition(move, replica));
       }
     }
 

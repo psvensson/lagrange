@@ -38,8 +38,10 @@ import {
   AUTHORITATIVE_REPLICA_OBSERVATION_STATE,
   readAuthoritativeReplicaLifecycleObservationState,
 } from './replica-operation-repository-observation-methods.js';
-import {buildFailedCreateCleanupToken} from
-  './failed-create-cleanup-token.js';
+import {
+  CREATE_TARGET_CLEANUP_DECISION,
+  buildFailedCreateCleanupToken,
+} from './failed-create-cleanup-token.js';
 import {assertCanonicalRebalancerEntityIdentity} from
   './rebalancer-entity-identity.js';
 
@@ -52,6 +54,7 @@ const {
   ReplicaOperationMessageType,
   ReplicaStatus,
   SERVICE_TYPE,
+  UNIFIED_SERVICE_TYPE,
   WORKFLOW_STEP,
   getOperationMetadataObject,
   isCompletedReplicaOperationAnswer,
@@ -59,10 +62,6 @@ const {
   resolveOperationHandlerType,
 } = OPERATION_WORKFLOW_OWNER_SHARED;
 
-const CREATE_TARGET_CLEANUP_DECISION = Object.freeze({
-  ELIGIBLE: 'eligible',
-  INELIGIBLE: 'ineligible',
-});
 const CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS = Object.freeze([
   'service_id',
   'replica_id',
@@ -127,6 +126,18 @@ function isPartitionAdd(operation) {
       operation?.entityType === null ||
       operation?.entityType === SERVICE_TYPE.PARTITION);
 }
+
+function isRuntimeServiceAdd(operation) {
+  return operation?.type === OperationType.ADD &&
+    operation?.entityType === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE;
+}
+
+const OUTSIDE_CLAIM_SCOPE_CLEANUP = Object.freeze({
+  decision: CREATE_TARGET_CLEANUP_DECISION.OUTSIDE_CLAIM_SCOPE,
+  observationState: null,
+  lifecyclePrecondition: null,
+  cleanupEligible: false,
+});
 
 const ELAPSED_CREATE_FAILURE_GUARD = Object.freeze({
   requireCreateAdmissionAbsent: true,
@@ -487,6 +498,12 @@ function matchesDelayedFailedCreateTargetPrecondition(
  * @return {Promise<Object>}
  */
 async function decideFailedCreateTargetCleanup(owner, operation) {
+  // A runtime-service target has no cleanup claim to wait for: nothing here
+  // protects it, and the planner's FAILED replica cure retires its row.
+  if (isRuntimeServiceAdd(operation) && isTerminalFailedOperation(operation) &&
+      hasCreateOperationIdentity(operation)) {
+    return OUTSIDE_CLAIM_SCOPE_CLEANUP;
+  }
   if (!isTerminalFailedCreateOperation(operation)) {
     return Object.freeze({
       decision: CREATE_TARGET_CLEANUP_DECISION.INELIGIBLE,

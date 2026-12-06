@@ -55,6 +55,10 @@ const LEARNER_RETIREMENT_FIELDS = Object.freeze([
 const LEARNER_RETIREMENT_VERSION_COLUMNS = Object.freeze(new Set([
   'state_entered_at', 'updated_at',
 ]));
+// A runtime-service cure REMOVE carries the exact row it may stop.
+const REMOVE_PRECONDITION = ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION;
+const REMOVE_PRECONDITION_MOVE_FIELDS = Object.freeze([...MOVE_FIELDS, REMOVE_PRECONDITION]);
+const REMOVE_PRECONDITION_FIELDS = Object.freeze(['service_id', 'status']);
 const KINDS = Object.freeze(new Set(Object.values(KIND)));
 const MOVE_TYPES = Object.freeze(new Set([
   ...Object.values(OperationType),
@@ -149,6 +153,23 @@ function canonicalVoterRetirement(value) {
     isPositiveInteger(scope.replicaCreatedAt) ? ordered(scope, VOTER_RETIREMENT_FIELDS) : null;
 }
 
+// A move, or a runtime-service REMOVE whose precondition names its own
+// replica's expected row; any other move carrying one is invalid.
+function canonicalMoveRecord(kind, value) {
+  const record = copyStrictOwnDataRecord(value);
+  if (record === null || !Object.hasOwn(record, REMOVE_PRECONDITION)) {
+    return canonicalMove(kind, record);
+  }
+  const {[REMOVE_PRECONDITION]: requested, ...rest} = record;
+  const move = canonicalMove(kind, rest);
+  const precondition = copyStrictOwnDataRecord(requested);
+  return kind === KIND.RUNTIME_SERVICE && move?.type === OperationType.REMOVE &&
+    hasExactFields(precondition, REMOVE_PRECONDITION_FIELDS) &&
+    precondition.service_id === move.replicaId && isText(precondition.status) ?
+    ordered({...move, [REMOVE_PRECONDITION]: ordered(precondition, REMOVE_PRECONDITION_FIELDS)},
+      REMOVE_PRECONDITION_MOVE_FIELDS) : null;
+}
+
 function canonicalMove(kind, value) {
   const move = copyStrictOwnDataRecord(value);
   if (move === null || !MOVE_TYPES.has(move.type) || !isMoveShapeValid(kind, move)) return null;
@@ -185,7 +206,7 @@ function areMovesValidForKind(kind, moves) {
 function canonicalMoves(kind, value) {
   const records = copyDenseOwnDataRecordArray(value);
   if (records === null) return null;
-  const moves = records.map((record) => canonicalMove(kind, record));
+  const moves = records.map((record) => canonicalMoveRecord(kind, record));
   return moves.every((move) => move !== null) &&
     areMovesValidForKind(kind, moves) ? Object.freeze(moves) : null;
 }
@@ -277,6 +298,7 @@ function isFullSourceCapacity(placementClass, repair) {
 const MOVE_ALLOWED_KEYS = Object.freeze(new Set([
   ...LEARNER_RETIREMENT_MOVE_FIELDS,
   VOTER_RETIREMENT,
+  REMOVE_PRECONDITION,
   'promoteReplicaIds',
 ]));
 const CANDIDATE_REQUIRED_FIELDS = Object.freeze([
@@ -344,8 +366,20 @@ function moveOf(value) {
     targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null,
     ...(Object.hasOwn(move, VOTER_RETIREMENT) ?
       {[VOTER_RETIREMENT]: move[VOTER_RETIREMENT]} : {}),
+    ...removePreconditionMoveField(move),
     ...(Object.hasOwn(move, LEARNER_RETIREMENT) ?
       {learnerRetirement: move.learnerRetirement} : {})};
+}
+
+/**
+ * The REMOVE precondition a requested move carries, as its statement move
+ * field: {} when it carries none.
+ * @param {Object} move - The requested move.
+ * @return {Object}
+ */
+function removePreconditionMoveField(move) {
+  return move?.[REMOVE_PRECONDITION] === undefined ? {} :
+    {[REMOVE_PRECONDITION]: move[REMOVE_PRECONDITION]};
 }
 
 function isValidCandidateRecord(record) {
@@ -475,8 +509,17 @@ function matchesCommittedSinglePlacementStatement(operation, requested, admitted
     operation.replicaId === replicaId &&
     matchesExplicitCreationBindings(operation, move, {complete: true}) &&
     (operation.targetClaimKey ?? null) === claimKey &&
-    isDeepStrictEqual(operationAdmission?.learnerRetirement, move.learnerRetirement) &&
-    isDeepStrictEqual(operationAdmission?.voterRetirement, move.voterRetirement);
+    matchesAdmittedRemoveScopes(operationAdmission, operation, move);
+}
+
+// The REMOVE scopes and precondition the admitted row carries are exactly
+// the requested move's.
+function matchesAdmittedRemoveScopes(operationAdmission, operation, move) {
+  return isDeepStrictEqual(operationAdmission?.learnerRetirement, move.learnerRetirement) &&
+    isDeepStrictEqual(operationAdmission?.voterRetirement, move.voterRetirement) &&
+    isDeepStrictEqual(operation.stepsHistory?.[0]?.[
+      OPERATION_METADATA_KEY.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION],
+    move[REMOVE_PRECONDITION]);
 }
 
 export {
@@ -487,5 +530,6 @@ export {
   canonicalPlacementStatement,
   canonicalVoterRetirement,
   matchesCommittedSinglePlacementStatement,
+  removePreconditionMoveField,
   resolveSourceCapacityForClass,
 };

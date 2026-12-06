@@ -30,7 +30,7 @@ import {
 } from './replica-placement-owner-constants.js';
 import {
   buildPlacementAdmissionStatement, buildRuntimeServiceAdmissionStatement,
-  matchesCommittedSinglePlacementStatement,
+  matchesCommittedSinglePlacementStatement, removePreconditionMoveField,
 } from './replica-placement-owner-admission-statement.js';
 import {
   COPY_MOVE_TYPES, resolveOwnerMoveCopyLimits,
@@ -658,7 +658,7 @@ const operationCreationSupportMethods = {
         this.resolveFormationLatchEpochForPlacement(PLACEMENT_CLASS.SYSTEM, entityId),
       membershipPublicationEpoch: move.membershipPublicationEpoch ?? null,
       positions: move?.positions || {},
-      move: {
+      move: {...removePreconditionMoveField(move),
         type: normalizedMoveType, targetNodeId: move.nodeId,
         replicaId: operationReplicaId, sourceReplicaId, copySourceNodeId: null,
         targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,

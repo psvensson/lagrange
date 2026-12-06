@@ -313,8 +313,9 @@ const RATCHET_TARGETS = [
     // 2026-12-05: tightened 585/20800 -> 584/20760 on the checker hint after
     // sharing QueuedPartitionScenario between two raft-rs scenario harnesses,
     // then -> 583/20727 after the migration doubles shared their lane answers.
+    // 2026-12-06: tightened 583/20727 -> 583/20725 on the checker hint.
     baselineCloneGroupCount: 583,
-    baselineDuplicatedLineCount: 20727,
+    baselineDuplicatedLineCount: 20725,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

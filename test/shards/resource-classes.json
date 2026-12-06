@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2956,
+    "ordinary": 2957,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2983,
-  "digest": "fnv1a32-662049aa",
+  "censusSize": 2984,
+  "digest": "fnv1a32-688b73e1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2334,6 +2334,7 @@
     "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": "ordinary",
     "test/rebalancer/runtime-service-entity.test.js": "ordinary",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "ordinary",
+    "test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js": "ordinary",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "ordinary",
     "test/rebalancer/runtime-service-target-claim.test.js": "ordinary",
     "test/rebalancer/safety-check-delegation.property.test.js": "ordinary",

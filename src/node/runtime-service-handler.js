@@ -25,6 +25,8 @@ import {
 import {
   ReplicaStatus} from
   '../rebalancer/replica-status.js';
+import {holdsReplicaRemovePrecondition} from '../rebalancer/failed-create-cleanup-token.js';
+import {REPLICA_HANDLER_ERROR_MSG} from './replica-handler-constants.js';
 import {
   buildRuntimeServiceTargetClaimKey, runtimeServiceReplicaBelongsToEntity,
 } from '../rebalancer/runtime-service-replica-identity.js';
@@ -65,6 +67,21 @@ function buildReplicaOperationResponse(status, fields = {}) {
     status,
     ...fields,
   };
+}
+
+// The REMOVE's admission. A cure REMOVE stops only the exact row it was
+// planned for, checked before the bound or generic route admits any stop: a
+// replica a late CREATE made live again is refused, and nothing is stopped.
+function admitRemoval(handler, request, params, replica) {
+  if (!holdsReplicaRemovePrecondition(
+    request[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION],
+    params.replicaId, replica.status)) {
+    return buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+      error: REPLICA_HANDLER_ERROR_MSG.REMOVE_CLEANUP_PRECONDITION_REFUSED,
+      replicaId: params.replicaId, nodeId: handler.nodeId});
+  }
+  return namesCreation(replica) && replica.status !== ReplicaStatus.REMOVED ?
+    admitBoundRemoval(handler, params, replica) : admitGenericRemoval(handler, params, replica);
 }
 
 class RuntimeServiceHandler extends EventEmitter {
@@ -546,10 +563,7 @@ class RuntimeServiceHandler extends EventEmitter {
       return executionRefusal(this,
         RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATION_CONTINUATION_PENDING);
     }
-    if (namesCreation(replica) && replica.status !== ReplicaStatus.REMOVED) {
-      return admitBoundRemoval(this, params, replica);
-    }
-    return admitGenericRemoval(this, params, replica);
+    return admitRemoval(this, request, params, replica);
   }
 
   /**

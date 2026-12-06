@@ -92,6 +92,7 @@ quests:
   - node-ready-lease-renewal-cadence
   - strict-operation-outcomes
   - provisioning-founding-answer-consumption
+  - runtime-service-failed-add-target-reclaimed
 authorizes:
   - src
   - test

@@ -406,6 +406,12 @@ function operationOf(command, statement, move, identity) {
   if (statement.dispatchHold !== null) {
     first[OPERATION_METADATA_KEY.DISPATCH_HOLD] = statement.dispatchHold;
   }
+  // A runtime-service cure REMOVE's precondition, where every REMOVE reads it.
+  const removePrecondition =
+    move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
+  if (removePrecondition !== undefined) {
+    first[OPERATION_METADATA_KEY.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION] = removePrecondition;
+  }
   const promoteIds = promoteReplicaIdsOf(move);
   if (promoteIds !== null) {
     operation.sourceReplicaId = move.sourceReplicaId;

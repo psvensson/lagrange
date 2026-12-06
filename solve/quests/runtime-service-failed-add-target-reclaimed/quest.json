@@ -1,0 +1,71 @@
+{
+  "schema": "solve-quest/2",
+  "id": "runtime-service-failed-add-target-reclaimed",
+  "class": "fix",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "After a runtime-service ADD ends FAILED, the services row of its target no longer holds the target node. The one failed-create cleanup decision of OperationWorkflowOwner classifies the target, and the planner's existing REMOVE route retires the row. The next ADD of the missing cell to that node is then admitted within a bounded number of planner cycles, instead of being refused as target_node_already_occupied for as long as the terminal ADD row stays in replica_operations. A target that is ACTIVE, or that a live operation still owns, is never removed. Partition failed-create cleanup keeps its claim semantics unchanged.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/runtime-service-failed-add-target-reclaimed/evidence/receipt.json",
+      "requiredReceipts": [
+        "red-first-failed-runtime-target-reclaimed",
+        "readd-admitted-after-retirement",
+        "non-terminal-target-row-decided",
+        "live-target-never-removed",
+        "partition-claim-semantics-unchanged",
+        "sealed-results-held",
+        "mutants-killed",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the lab record of campaign b-mix-lagrange r001 on cfc0daf6f. One runtime-service ADD (target on another lab host than its owner) ended FAILED at 00:02:29Z. The runtime-service planner then executed 23 ADD moves to that target node between 00:02:35Z and 00:04:32Z. Each was skipped as target_node_already_occupied, and no REMOVE move was logged (MEASURED, bounded reduction in reports/d1-scenario-b-setup-failures-diagnosis.md P2.2). At 4bf95cbab the first divergence is in the consumer of the cleanup decision (MEASURED by a scratch planner run, 2026-12-06T00:39Z). decideFailedCreateTargetCleanup answers INELIGIBLE for a runtime-service ADD, because its scope is partition ADD/REPLACE (src/rebalancer/operation-workflow-replace-terminal-admission.js L124-129, L445-450, L489-523). refreshFailedCreateTargetCleanupDecisions still puts the target into terminalFailedCreateTargetReplicaIds, because getTerminalFailedCreateOperations has no such scope (src/rebalancer/unified-rebalancer-failed-create-cleanup.js L51-106). The planner treats a target with an empty claim list as owner-protected (historicalFailedCreateClaimProtects, src/rebalancer/move-planner-move-calculation-methods.js L64-72, L328-343) and skips the FAILED_REPLICA REMOVE. With the terminal ADD row present the planner plans only ADD@node; without it, the same inventory also plans REMOVE of the FAILED row."
+    },
+    {
+      "id": "single-cleanup-owner",
+      "statement": "OperationWorkflowOwner.decideFailedCreateTargetCleanup (reached through RebalanceCoordinatorOwnerFacade) stays the one decision on whether a failed create's target may be cleaned up. It gives a typed answer for a create outside the claim-governed scope, distinct from a claim that is not yet available. UnifiedRebalancer and MovePlanner consume that answer and never infer eligibility themselves. No second cleanup path: no services-row delete from the planner, the runtime handler or a cache projection; no timer; no sweep."
+    },
+    {
+      "id": "live-target-never-removed",
+      "statement": "A runtime-service target whose exact services row is ACTIVE, or that a non-terminal operation owns, is never planned for removal. The cleanup REMOVE cannot stop a successor that became ACTIVE after the plan (for example a late CREATE). Show the existing runtime-service REMOVE precondition that holds this, or add the revalidation at the REMOVE owner."
+    },
+    {
+      "id": "non-terminal-target-row",
+      "statement": "MEASURED in the same scratch run: a runtime-service target row in status created or creating gets no REMOVE from the planner, with or without a terminal FAILED ADD. Such a row can remain if the ADD ends FAILED while the target is still non-terminal. After runtime-service-activation-store-unavailable-deferral, a deferred create leaves a non-terminal row; whether that row is created, creating or absent is UNVERIFIED until that Quest lands. Without runtime-service-remote-owner-deferral-custody, the remote owner can time such an ADD out. This Quest either retires that row under the same decision, or records with a witness why it cannot arise."
+    },
+    {
+      "id": "occupancy-and-guard-unchanged",
+      "statement": "Physical occupancy in src/rebalancer/replica-inventory.js L108-112 (occupied while the row exists and is not REMOVED) and the topology guard's target_node_already_occupied refusal stay as they are. The repair removes the row through the REMOVE route; it does not reinterpret occupancy."
+    },
+    {
+      "id": "partition-claim-semantics-unchanged",
+      "statement": "For partition ADD/REPLACE, three sets of semantics stay byte-identical. From the sealed failed-create-cleanup-settlement-separation: exact-generation-cleanup-only, handler-order-and-revalidation and late-create-durable-admission-fence. From the sealed, still-open failed-create-cleanup-claim-normalization: strict-cleanup-token-precondition and participant-lifecycle-claim-normalization. The planner's protection of FAILED_CREATE_SOURCE_STATES and cleanup_token rows. test/rebalancer/terminal-failed-add-target-cleanup.test.js and test/node/fresh-create-resumed-syncing-claim.test.js stay unchanged and green."
+    },
+    {
+      "id": "sealed-results-held",
+      "statement": "Also held: canonical-replica-completion-observation and terminal-create-runtime-lifecycle-fence (retryable CREATE failures retain their resumable runtime, durable REMOVE cleanup unchanged). failed-create-target-authoritative-cleanup is superseded by failed-create-cleanup-settlement-separation, and its log is historical input only. Record a seal check in log.ndjson before deleting or narrowing the protection predicate or any arm of it."
+    },
+    {
+      "id": "red-first-witness",
+      "statement": "New test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js, red on 4bf95cbab before any source change. It uses the real UnifiedRebalancer refresh, the real decideFailedCreateTargetCleanup, the real MovePlanner and the real topology guard, and substitutes only the system-table cache. (w1) A terminal FAILED runtime-service ADD plus its FAILED services row on node N: the next rebalance cycle plans REMOVE of that row. Red on base, which plans only ADD@N. (w2) After that REMOVE completes, the next ADD to N passes the topology guard. (w3) The non-terminal-target-row case, retired or recorded. (w4) An ACTIVE runtime row on N with the same terminal ADD is not removed. (w5) A partition FAILED ADD target without a claim stays protected as before."
+    },
+    {
+      "id": "claim-ceiling",
+      "statement": "The claim is that the target of a terminally failed runtime-service ADD is reclaimed and the next ADD to that node is admitted. It does not claim: why the ADD failed (a deferral reported as FAILED is runtime-service-activation-store-unavailable-deferral; owner-side custody is runtime-service-remote-owner-deferral-custody); Scenario B setup acceptance or any lab rung, which is a separate service-milestone claim; the retention of terminal replica_operations rows; or partition and message-group cleanup."
+    },
+    {
+      "id": "independent-verification",
+      "statement": "Every source attempt requires independent verification newer than the attempt, recorded with verifier subagent:<id> before landing."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "concurrency-serialization",
+    "harness-fidelity"
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

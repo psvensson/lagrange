@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2599,
+    "unit": 2600,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2983,
-  "digest": "fnv1a32-252a3eaa",
+  "censusSize": 2984,
+  "digest": "fnv1a32-ca3ab8a3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2335,6 +2335,7 @@
     "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": "unit",
     "test/rebalancer/runtime-service-entity.test.js": "unit",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "unit",
+    "test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js": "unit",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "unit",
     "test/rebalancer/runtime-service-target-claim.test.js": "unit",
     "test/rebalancer/safety-check-delegation.property.test.js": "unit",

@@ -7,7 +7,10 @@ import {
   ReplicaStatus,
   getOperationMetadataObject,
 } from './replica-status.js';
-import {isFailedCreateCleanupToken} from './failed-create-cleanup-token.js';
+import {
+  CREATE_TARGET_CLEANUP_DECISION,
+  isFailedCreateCleanupToken,
+} from './failed-create-cleanup-token.js';
 import {normalizeReplicaOperationRecord} from
   './replica-operation-liveness.js';
 
@@ -85,6 +88,11 @@ const UNIFIED_REBALANCER_FAILED_CREATE_CLEANUP_METHODS = Object.freeze({
       const decision = await this.rebalanceCoordinator
         .decideFailedCreateTargetCleanup(normalizedOperation);
       if (targetReplicaId.length === 0) continue;
+      // Outside the claim scope the owner protects nothing: the target is
+      // left to the planner's ordinary FAILED replica cure.
+      if (decision?.decision === CREATE_TARGET_CLEANUP_DECISION.OUTSIDE_CLAIM_SCOPE) {
+        continue;
+      }
       terminalTargets.add(targetReplicaId);
       appendTerminalClaim(
         terminalClaims,

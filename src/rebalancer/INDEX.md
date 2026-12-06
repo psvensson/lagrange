@@ -17,7 +17,7 @@ documentClass: generated
 - [entity-size-resolution.js](entity-size-resolution.js) - Entity size resolution for storage admission sizing. (importers: few)
 - [executor-outcome-constants.js](executor-outcome-constants.js) - Typed executor outcome constants for replica operation handlers. (importers: hub)
 - [executor-outcome-emitter.js](executor-outcome-emitter.js) - ExecutorOutcomeEmitter - shared mechanism for executor-side components to report typed outcomes to the workflow... (importers: many)
-- [failed-create-cleanup-token.js](failed-create-cleanup-token.js) - No leading comment; first export: buildFailedCreateCleanupToken. (importers: hub)
+- [failed-create-cleanup-token.js](failed-create-cleanup-token.js) - The cure REMOVE of a FAILED runtime-service row, carrying that exact row (its replica id, status FAILED) as its... (importers: hub)
 - [global-topology-blocking-operation-view.js](global-topology-blocking-operation-view.js) - No leading comment; first export: readGlobalTopologyBlockingInFlightOperations. (importers: one)
 - [growth-promotion-subject.js](growth-promotion-subject.js) - No leading comment; first export: GROWTH_PROMOTION_COHORT_UNRESOLVED. (importers: many)
 - [index.js](index.js) - Rebalancer module exports. (importers: few)
