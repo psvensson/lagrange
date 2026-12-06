@@ -78,8 +78,8 @@ class MessageRouterDeliveryDelegation {
     return deliverConsensusEnvelope(this, targetAddress, envelope);
   }
 
-  receiveConsensusEnvelope(frame, delivery = null) {
-    return receiveConsensusEnvelope(this, frame, delivery);
+  receiveConsensusEnvelope(frame, delivery = null, ws = null) {
+    return receiveConsensusEnvelope(this, frame, delivery, ws);
   }
 
   getConsensusDeliveryStats() {

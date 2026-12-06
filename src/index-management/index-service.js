@@ -25,9 +25,11 @@ import {
 } from './index-constants.js';
 import {QUERY_ERROR_CODE} from '../query/query-constants.js';
 import {createUnavailableError} from './global-index-partition-discovery.js';
+import {resolveTimeSource} from '../time/time-source.js';
 import {indexServiceCdcHandler} from './index-service-cdc-handler.js';
 import {indexServicePartitionMethods} from './index-service-partition-methods.js';
 import {indexServiceGlobalMethods} from './index-service-global-methods.js';
+import {withIndexBuildTransitionRecord} from './index-build-transition-record.js';
 import {
   hydrateGlobalIndexFromRow,
   preloadProductionPartitionMetadata,
@@ -120,6 +122,10 @@ function assignIndexServiceCollaborators(service, options) {
   for (const field of fields) {
     service[field] = options[field] || null;
   }
+  service.nodeId =
+    typeof options.nodeId === 'string' && options.nodeId.length > 0 ?
+      options.nodeId : null;
+  service.timeSource = resolveTimeSource(options);
   service.controlPlaneSystemTableGateway =
     options.controlPlaneSystemTableGateway ||
     options.systemTableGateway ||
@@ -474,30 +480,22 @@ class IndexService {
       );
     }
 
-    await this.validateIndexCreation({tableId, tableName, columnNames, unique});
     this.requirePersistIndexWriteGateway();
-
     const indexId = `idx-${uuidv4()}`;
-    const createdAt = Date.now();
-    const indexMetadata = {
-      indexId,
-      tableId,
-      tableName,
-      indexName,
-      columnNames,
-      indexType,
-      unique,
-      state: INDEX_READABLE_STATE.READY,
-      createdAt,
-    };
-
-    await this.createSQLiteIndex(tableId, tableName, indexName, columnNames, {unique});
-    await this.persistIndexMetadata(indexMetadata);
-
-    this._recordCreatedIndex(indexMetadata);
-
-    this.logger.info(INDEX_LOG_MSG.INDEX_CREATED, {indexId, tableId, indexName});
-    return indexMetadata;
+    return withIndexBuildTransitionRecord(
+      this, {tableId, workflowId: indexId, indexName, isGlobal: false}, async () => {
+        await this.validateIndexCreation({tableId, tableName, columnNames, unique});
+        const indexMetadata = {
+          indexId, tableId, tableName, indexName, columnNames, indexType, unique,
+          state: INDEX_READABLE_STATE.READY, createdAt: Date.now(),
+        };
+        await this.createSQLiteIndex(tableId, tableName, indexName, columnNames, {unique});
+        await this.persistIndexMetadata(indexMetadata);
+        this._recordCreatedIndex(indexMetadata);
+        this.logger.info(INDEX_LOG_MSG.INDEX_CREATED, {indexId, tableId, indexName});
+        return indexMetadata;
+      },
+    );
   }
 
   /**

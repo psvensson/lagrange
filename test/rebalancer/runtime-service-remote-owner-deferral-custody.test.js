@@ -21,6 +21,8 @@ import {
   ControlPlaneMessageType,
 } from '../../src/control-plane/control-plane-constants.js';
 import {EXECUTOR_OUTCOME_TYPE} from '../../src/rebalancer/executor-outcome-constants.js';
+import {expectedCreateAttemptTokenOf} from
+  '../../src/rebalancer/operation-workflow-target-runtime-create-failure.js';
 import {
   REBALANCER_DEFAULT,
   REBALANCE_COORDINATOR_EVENT,
@@ -59,10 +61,11 @@ const TIMEOUT_TEXT = /^Timeout in CREATING step/;
 const FAILURE_FIELD = ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE;
 const PERMANENT_FAILURE = 'Lifecycle prepare failed: boom';
 
-function createAdd({ownerNodeId, createdAt, partition}) {
+function createAdd({ownerNodeId, createdAt, partition, createAdmissionAttemptSeq = 1}) {
   return {
     completedAt: null,
     createdAt,
+    createAdmissionAttemptSeq,
     entityId: partition ? PARTITION_ID : SERVICE_ID,
     entityType: partition ? 'partition' : UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
     errorMessage: null,
@@ -145,6 +148,13 @@ function ownerIngress(owner, nodeId) {
   });
 }
 
+function authenticatedDelivery(senderNodeId, current = true) {
+  return Object.freeze({
+    senderNodeId,
+    isCurrent: () => current,
+  });
+}
+
 function targetCoordinator(scenario) {
   return createTestCoordinator({
     cacheData: {replicaOperations: [scenario.row]},
@@ -157,7 +167,10 @@ function targetCoordinator(scenario) {
         if (payload?.type === ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH) {
           scenario.wakes.push({destination, payload});
           if (!scenario.dropWake) {
-            await scenario.ingress.handleReplicaOperationDispatch(payload);
+            await scenario.ingress.handleReplicaOperationDispatch(
+              payload,
+              authenticatedDelivery(TARGET_NODE_ID, true),
+            );
           }
         }
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'completed'});
@@ -178,9 +191,13 @@ function custodyScenario({
   partition = false,
   createdAt = Date.now(),
   type = OperationType.ADD,
+  createAdmissionAttemptSeq = 1,
 } = {}) {
   const ownerNodeId = local ? TARGET_NODE_ID : OWNER_NODE_ID;
-  const operation = {...createAdd({ownerNodeId, createdAt, partition}), type};
+  const operation = {
+    ...createAdd({ownerNodeId, createdAt, partition, createAdmissionAttemptSeq}),
+    type,
+  };
   const row = buildCanonicalReplicaOperationRow(operation, null);
   const servicesAnswer = {};
   const owner = ownerCoordinator(ownerNodeId, row, servicesAnswer);
@@ -217,10 +234,10 @@ async function shutdown(scenario) {
   }
 }
 
-function emitDeferral(scenario) {
+function emitDeferral(scenario, attemptToken = expectedCreateAttemptTokenOf(scenario.operation)) {
   scenario.target.executorOutcomeEmitter.emitOutcome(
     EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED, OPERATION_ID,
-    WORKFLOW_STEP.FAILED, DEFERRAL_OPTIONS);
+    WORKFLOW_STEP.FAILED, {...DEFERRAL_OPTIONS, createAdmissionAttemptToken: attemptToken});
 }
 
 function emitActive(scenario) {
@@ -489,12 +506,12 @@ function outcome(type, step, extra = {}) {
 
 // One wake straight into the owner's ingress; what the owner then did.
 async function wakeOwner(t, label, {field, partition = false, operationId, row = null,
-  type}) {
+  type, delivery = authenticatedDelivery(TARGET_NODE_ID, true)}) {
   const scenario = custodyScenario({partition, type});
   try {
     const startedAt = Date.now();
     await scenario.ingress.handleReplicaOperationDispatch(wakeWith(field,
-      {operationId, row: row && scenario.row}));
+      {operationId, row: row && scenario.row}), delivery);
     await settle(scenario, () => false);
     await new Promise((resolve) => setTimeout(resolve, HINT_MS + 100));
     await settle(scenario, () => false);
@@ -604,10 +621,130 @@ test('(A-REPLACE) a runtime CREATE failure carried on a runtime-service REPLACE\
   assert.deepEqual(seen, {deferral: UNTOUCHED, permanent: UNTOUCHED});
 });
 
-function emitPermanentFailure(scenario) {
+test('(B6-auth-and-attempt-binding) carried failure is refused on spoofed senderNodeId, ' +
+  'missing/stale delivery, or mismatched createAdmissionAttemptToken, and admitted only when ' +
+  'both authenticated target sender and current attempt token match', async (t) => {
+  // Capture a genuine carried failure emitted through the real ExecutorOutcomeEmitter so we verify
+  // the emitter preserves createAdmissionAttemptToken end-to-end.
+  const probe = custodyScenario({dropWake: true});
+  let validFailure;
+  const attempt1Token = expectedCreateAttemptTokenOf(probe.operation);
+  try {
+    probe.target.executorOutcomeEmitter.emitOutcome(
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
+      OPERATION_ID,
+      WORKFLOW_STEP.FAILED,
+      {
+        replicaId: REPLICA_ID,
+        errorMessage: PERMANENT_FAILURE,
+        createAdmissionAttemptToken: attempt1Token,
+      },
+    );
+    await settle(probe, () => probe.wakes.length > 0);
+    validFailure = probe.wakes[0].payload[FAILURE_FIELD];
+    assert.equal(validFailure.createAdmissionAttemptToken, attempt1Token);
+  } finally {
+    await shutdown(probe);
+  }
+
+  // Real emitter + stale attempt race: both owner and target have already advanced to attempt 2
+  // when attempt 1's failure is emitted. Emitter must preserve attempt 1's token (never fabricate
+  // attempt 2's token from the updated row), and the owner on attempt 2 must reject it.
+  const race = custodyScenario({createAdmissionAttemptSeq: 2});
+  try {
+    const attempt1 = expectedCreateAttemptTokenOf({
+      ...race.operation,
+      createAdmissionAttemptToken: null,
+      createAdmissionAttemptSeq: 1,
+    });
+    const attempt2 = expectedCreateAttemptTokenOf(race.operation);
+    assert.notEqual(attempt1, attempt2);
+    race.target.executorOutcomeEmitter.emitOutcome(
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
+      OPERATION_ID,
+      WORKFLOW_STEP.FAILED,
+      {
+        replicaId: REPLICA_ID,
+        errorMessage: PERMANENT_FAILURE,
+        createAdmissionAttemptToken: attempt1,
+      },
+    );
+    await settle(race, () => race.wakes.length > 0);
+    assert.equal(race.wakes[0].payload[FAILURE_FIELD].createAdmissionAttemptToken, attempt1);
+    await settle(race, () => false);
+    const durable = await race.owner.getOperation(OPERATION_ID);
+    assert.equal(durable.workflowStep, WORKFLOW_STEP.CREATING);
+    assert.equal(race.failures.length, 0);
+  } finally {
+    await shutdown(race);
+  }
+
+  // Missing token on emitted outcome is never fabricated from the target's operation row.
+  const noTokenProbe = custodyScenario({dropWake: true});
+  try {
+    noTokenProbe.target.executorOutcomeEmitter.emitOutcome(
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
+      OPERATION_ID,
+      WORKFLOW_STEP.FAILED,
+      {replicaId: REPLICA_ID, errorMessage: PERMANENT_FAILURE},
+    );
+    await settle(noTokenProbe, () => noTokenProbe.wakes.length > 0);
+    assert.equal(
+      noTokenProbe.wakes[0].payload[FAILURE_FIELD].createAdmissionAttemptToken,
+      undefined,
+    );
+  } finally {
+    await shutdown(noTokenProbe);
+  }
+
+  // 1. Spoofed connection senderNodeId (impostor peer) -> refused (ordinary wake, NOT failed)
+  const spoofedSender = await wakeOwner(t, 'B6 spoofed senderNodeId', {
+    field: validFailure,
+    delivery: authenticatedDelivery('node-impostor', true),
+  });
+  assert.deepEqual(spoofedSender, UNTOUCHED);
+
+  // 2. Missing delivery (unauthenticated/message-group path) -> refused
+  const missingDelivery = await wakeOwner(t, 'B6 missing delivery', {
+    field: validFailure,
+    delivery: null,
+  });
+  assert.deepEqual(missingDelivery, UNTOUCHED);
+
+  // 3. Stale/retired socket delivery (isCurrent() === false) -> refused
+  const staleDelivery = await wakeOwner(t, 'B6 stale delivery', {
+    field: validFailure,
+    delivery: authenticatedDelivery(TARGET_NODE_ID, false),
+  });
+  assert.deepEqual(staleDelivery, UNTOUCHED);
+
+  // 4. Stale / mismatched createAdmissionAttemptToken from prior attempt -> refused
+  const staleAttempt = await wakeOwner(t, 'B6 stale attemptToken', {
+    field: {...validFailure, createAdmissionAttemptToken: 'stale-attempt-token-0'},
+    delivery: authenticatedDelivery(TARGET_NODE_ID, true),
+  });
+  assert.deepEqual(staleAttempt, UNTOUCHED);
+
+  // 5. Missing createAdmissionAttemptToken -> refused
+  const {createAdmissionAttemptToken: _omitted, ...withoutToken} = validFailure;
+  const missingAttempt = await wakeOwner(t, 'B6 missing attemptToken', {
+    field: withoutToken,
+    delivery: authenticatedDelivery(TARGET_NODE_ID, true),
+  });
+  assert.deepEqual(missingAttempt, UNTOUCHED);
+});
+
+function emitPermanentFailure(
+  scenario,
+  attemptToken = expectedCreateAttemptTokenOf(scenario.operation),
+) {
   scenario.target.executorOutcomeEmitter.emitOutcome(
     EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED, OPERATION_ID,
-    WORKFLOW_STEP.FAILED, {replicaId: REPLICA_ID, errorMessage: PERMANENT_FAILURE});
+    WORKFLOW_STEP.FAILED, {
+      replicaId: REPLICA_ID,
+      errorMessage: PERMANENT_FAILURE,
+      createAdmissionAttemptToken: attemptToken,
+    });
 }
 
 function readUnavailableCacheFailed(scenario) {
@@ -684,7 +821,10 @@ function persistentTarget(scenario) {
   router.deliver = (target, payload, ...rest) => {
     const result = deliver(target, payload, ...rest);
     if (isCreateDispatch(payload) && scenario.persist) {
-      setTimeout(() => emitDeferral(scenario), 5);
+      setTimeout(() => emitDeferral(
+        scenario,
+        payload.createAdmissionAttemptToken ?? expectedCreateAttemptTokenOf(scenario.operation),
+      ), 5);
     }
     return result;
   };

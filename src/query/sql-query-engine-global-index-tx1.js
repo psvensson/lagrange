@@ -14,6 +14,12 @@ import {
   computeActiveGlobalIndexSignature,
 } from '../index-management/global-index-catalog-contract.js';
 import {
+  EXPECTED_ROUTING_KEY_COLUMNS_FIELD,
+  EXPECTED_ROUTING_KEY_MATCHES_PK_FIELD,
+  EXPECTED_ROUTING_KEY_UNAVAILABLE_FIELD,
+  resolveRoutingKeyFenceExpectation,
+} from '../partition/partition-routing-key-fence.js';
+import {
   planGlobalIndexWriteOperations,
 } from '../index-management/global-index-lifecycle-coordinator.js';
 
@@ -59,9 +65,13 @@ function buildTxPartitionExecOptions(engine, baseOptions, tableName, forRead) {
   const cleaned = {...baseOptions, tableName};
   delete cleaned.entryId;
   delete cleaned[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD];
+  delete cleaned[EXPECTED_ROUTING_KEY_COLUMNS_FIELD];
+  delete cleaned[EXPECTED_ROUTING_KEY_MATCHES_PK_FIELD];
+  delete cleaned[EXPECTED_ROUTING_KEY_UNAVAILABLE_FIELD];
   if (!forRead && engine.resolveWriteFencePartitionVersion) {
     const tableInfo = engine.getTableInfo ? engine.getTableInfo(tableName) : null;
     cleaned.expectedPartitionVersion = engine.resolveWriteFencePartitionVersion(tableInfo);
+    Object.assign(cleaned, resolveRoutingKeyFenceExpectation(tableInfo));
   }
   return cleaned;
 }

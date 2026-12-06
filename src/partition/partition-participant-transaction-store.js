@@ -63,6 +63,8 @@ const FOOTPRINT_MEMO_KEY = Symbol('participantTableFootprintMemo');
 const EMPTY_FOOTPRINT_METADATA = Object.freeze({
   pkCols: Object.freeze([]),
   allCols: Object.freeze([]),
+  declaredPkCols: Object.freeze([]),
+  declaredAllCols: Object.freeze([]),
   uniqueConstraintCols: Object.freeze([]),
   hasUnscopedSchemaConstraints: false,
   schemaVersion: ZERO,
@@ -622,7 +624,8 @@ function readUniqueIndexColumns(db, indexName) {
 }
 
 function inspectUniqueConstraints(db, tableName, pkCols) {
-  const indexList = db.pragma(`index_list(${tableName})`);
+  const escaped = String(tableName).replaceAll(DOUBLE_QUOTE, ESCAPED_DOUBLE_QUOTE);
+  const indexList = db.pragma(`index_list("${escaped}")`);
   if (!Array.isArray(indexList)) {
     return {uniqueConstraintCols: Object.freeze([]), hasUnscopedSchemaConstraints: false};
   }
@@ -648,19 +651,23 @@ function inspectUniqueConstraints(db, tableName, pkCols) {
 
 function computeTableFootprintMetadata(db, tableName) {
   try {
-    const info = db.pragma(`table_info(${tableName})`);
+    const escaped = String(tableName).replaceAll(DOUBLE_QUOTE, ESCAPED_DOUBLE_QUOTE);
+    const info = db.pragma(`table_info("${escaped}")`);
     if (!Array.isArray(info) || info.length === ZERO) return EMPTY_FOOTPRINT_METADATA;
-    const allCols = Object.freeze(info.map((col) => String(col.name).toLowerCase()));
-    const pkCols = Object.freeze(
-      info.filter((col) => Number(col.pk) > ZERO)
-        .sort((a, b) => Number(a.pk) - Number(b.pk))
-        .map((col) => String(col.name).toLowerCase()),
-    );
+    const declaredAllCols = Object.freeze(info.map((col) => String(col.name)));
+    const allCols = Object.freeze(declaredAllCols.map((name) => name.toLowerCase()));
+    const sortedPkCols = info.filter((col) => Number(col.pk) > ZERO)
+      .sort((a, b) => Number(a.pk) - Number(b.pk))
+      .map((col) => String(col.name));
+    const declaredPkCols = Object.freeze(sortedPkCols);
+    const pkCols = Object.freeze(sortedPkCols.map((name) => name.toLowerCase()));
     const {uniqueConstraintCols, hasUnscopedSchemaConstraints} =
       inspectUniqueConstraints(db, tableName, pkCols);
     return Object.freeze({
       pkCols,
       allCols,
+      declaredPkCols,
+      declaredAllCols,
       uniqueConstraintCols,
       hasUnscopedSchemaConstraints,
     });

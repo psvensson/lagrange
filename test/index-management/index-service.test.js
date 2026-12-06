@@ -23,7 +23,26 @@ import {
 } from './global-index-partition-executor-test-helper.js';
 
 import {createCommittedServeEligibilityOwner} from '../control-plane/serve-eligibility-test-support.js';
+let activeMockTables = new Map();
+let activeMockSqlEngine = null;
+
+function ensureMockTableRow(tableId) {
+  const id = String(tableId);
+  if (!activeMockTables.has(id)) {
+    activeMockTables.set(id, {
+      table_id: id,
+      table_name: id,
+      partition_transition_state: null,
+      partition_transition_metadata: null,
+      partition_transition_generation: 0,
+    });
+  }
+  return activeMockTables.get(id);
+}
+
 beforeEach(() => {
+  activeMockTables = new Map();
+  activeMockSqlEngine = null;
   ConfigurationManager.resetInstance();
   LoggingService.resetInstance();
   const config = ConfigurationManager.getInstance();
@@ -47,9 +66,37 @@ function createMockCDCService() {
   return {
     insertedRows,
     deletedRows,
+    async executeAuthoritativeSystemTableRead(tableName, sql, params = []) {
+      if (tableName === 'tables' && sql.includes('table_id = ?')) {
+        return {success: true, rows: [{...ensureMockTableRow(params[0])}]};
+      }
+      if (tableName === 'tables' && sql.includes('partition_transition_state = ?')) {
+        const rows = [...activeMockTables.values()]
+          .filter((r) => r.partition_transition_state === params[0])
+          .map((r) => ({...r}));
+        return {success: true, rows};
+      }
+      if (activeMockSqlEngine?.executeQuery) {
+        return activeMockSqlEngine.executeQuery(sql, params);
+      }
+      return {success: true, rows: []};
+    },
     async insertSystemTableRow(tableName, data) {
       insertedRows.push({tableName, data});
       return {success: true};
+    },
+    async updateSystemTableRow(tableName, whereClause = {}, data = {}) {
+      if (tableName === 'tables' && whereClause?.table_id) {
+        const row = ensureMockTableRow(whereClause.table_id);
+        for (const [col, expected] of Object.entries(whereClause)) {
+          if ((row[col] ?? null) !== expected) {
+            return {success: true, affectedRows: 0};
+          }
+        }
+        Object.assign(row, data);
+        return {success: true, affectedRows: 1};
+      }
+      return {success: true, affectedRows: 1};
     },
     async deleteSystemTableRow(tableName, whereClause) {
       deletedRows.push({tableName, whereClause});
@@ -65,10 +112,19 @@ function createMockCDCService() {
  * @return {Object} Mock SQL query engine.
  */
 function createMockSqlEngine(indices = [], partitions = []) {
-  return {
+  const engine = {
     executeQuery: async (sql, params) => {
+      if (sql.includes('FROM tables WHERE table_id = ?')) {
+        return {success: true, rows: [{...ensureMockTableRow(params[0])}]};
+      }
+      if (sql.includes('FROM tables WHERE partition_transition_state = ?')) {
+        const rows = [...activeMockTables.values()]
+          .filter((r) => r.partition_transition_state === params[0])
+          .map((r) => ({...r}));
+        return {success: true, rows};
+      }
       if (sql.includes('FROM indices')) {
-        return {rows: indices};
+        return {success: true, rows: indices};
       }
       if (sql.includes('FROM partitions WHERE table_id = ?')) {
         const rows = partitions
@@ -77,17 +133,19 @@ function createMockSqlEngine(indices = [], partitions = []) {
             table_id: p.table_id || p.tableId,
           }))
           .filter((p) => p.table_id === params[0]);
-        return {rows};
+        return {success: true, rows};
       }
       if (sql.includes('FROM partitions WHERE partition_id = ?')) {
         const found = partitions.find((p) =>
           (p.partition_id || p.partitionId) === params[0],
         );
-        return {rows: found ? [found] : []};
+        return {success: true, rows: found ? [found] : []};
       }
-      return {rows: []};
+      return {success: true, rows: []};
     },
   };
+  activeMockSqlEngine = engine;
+  return engine;
 }
 
 test('IndexService - initialization', async (t) => {
@@ -844,12 +902,22 @@ test('SQLQueryEngine - executes CREATE INDEX and DROP INDEX statements end-to-en
       },
     ],
   );
+  const mockCdc = createMockCDCService();
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-    cdcIntegrationService: createMockCDCService(),
+    cdcIntegrationService: mockCdc,
     systemCache: cache,
     messageRouter: createMockMessageRouter(),
   });
+  engine.indexService.controlPlaneSystemTableGateway = {
+    readRows: async (_tableName, sql, params = []) =>
+      createMockSqlEngine().executeQuery(sql, params),
+    insertSystemTableRow: mockCdc.insertSystemTableRow,
+    updateSystemTableRow: mockCdc.updateSystemTableRow,
+    deleteSystemTableRow: mockCdc.deleteSystemTableRow,
+    resolveCdcIntegrationService: () => mockCdc,
+    supportsMutationSubmission: () => true,
+  };
 
   // 1. CREATE INDEX
   const createResult = await engine.executeQuery(
@@ -898,12 +966,22 @@ test('SQLQueryEngine - rejects unsupported CREATE INDEX features fail-closed', a
       },
     ],
   );
+  const mockCdc = createMockCDCService();
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
-    cdcIntegrationService: createMockCDCService(),
+    cdcIntegrationService: mockCdc,
     systemCache: cache,
     messageRouter: createMockMessageRouter(),
   });
+  engine.indexService.controlPlaneSystemTableGateway = {
+    readRows: async (_tableName, sql, params = []) =>
+      createMockSqlEngine().executeQuery(sql, params),
+    insertSystemTableRow: mockCdc.insertSystemTableRow,
+    updateSystemTableRow: mockCdc.updateSystemTableRow,
+    deleteSystemTableRow: mockCdc.deleteSystemTableRow,
+    resolveCdcIntegrationService: () => mockCdc,
+    supportsMutationSubmission: () => true,
+  };
 
   // 1. CONCURRENTLY
   const r1 = await engine.executeQuery(

@@ -341,3 +341,189 @@ test('mixed urgent AppendEntries and compact ordinary heartbeats share one FIFO 
     resetRouter();
   }
 });
+
+test('socket-bound inbound dictionaries survive >512 live peers and reconnect churn without cross-peer eviction', async () => {
+  configureRouter('cluster-node-0');
+  const receiver = new MessageRouter({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId: 'cluster-node-0',
+  });
+  receiver.initialized = true;
+  try {
+    const targetAddress = 'cluster-node-0/partition/g1-r0';
+    const received = [];
+    receiver.register(targetAddress, (env) => {
+      received.push(env.payload);
+      return null;
+    });
+
+    // Establish Peer 1 with a live socket and define slot 0.
+    const peer1Ws = createFakeSocket();
+    attachPeer(receiver, 'cluster-node-1', peer1Ws, 'conn-peer-1');
+    const peer1Delivery = receiver.connectionAuthorityOwner.captureIncomingDelivery(
+      'cluster-node-1', peer1Ws,
+    );
+    assert.ok(peer1Delivery?.isCurrent());
+
+    receiver.receiveConsensusEnvelope({
+      type: ROUTER_MESSAGE_TYPE.CONSENSUS_ENVELOPE,
+      sourceNodeId: 'cluster-node-1',
+      hbEpoch: 'p1-epoch:hb:1',
+      envelopes: [[0, RAFT.HEARTBEAT, '5', '100', targetAddress, 'g1', '1', '0']],
+    }, peer1Delivery, peer1Ws);
+
+    // Churn 600 distinct peers (> MAX_INBOUND_HEARTBEAT_TABLES=512) with live sockets.
+    for (let i = 2; i <= 602; i += 1) {
+      const peerId = `cluster-node-${i}`;
+      const ws = createFakeSocket();
+      const conn = attachPeer(receiver, peerId, ws, `conn-peer-${i}`);
+      const delivery = receiver.connectionAuthorityOwner.captureIncomingDelivery(peerId, ws);
+      receiver.receiveConsensusEnvelope({
+        type: ROUTER_MESSAGE_TYPE.CONSENSUS_ENVELOPE,
+        sourceNodeId: peerId,
+        hbEpoch: `p${i}-epoch:hb:1`,
+        envelopes: [[0, RAFT.HEARTBEAT, '5', String(i), targetAddress, 'g1', String(i), '0']],
+      }, delivery, ws);
+      if (i > 550) {
+        receiver.retireConnection(conn);
+      }
+    }
+
+    // Peer 1's 4-tuple reference MUST still decode cleanly with zero refusals or resets.
+    receiver.receiveConsensusEnvelope({
+      type: ROUTER_MESSAGE_TYPE.CONSENSUS_ENVELOPE,
+      sourceNodeId: 'cluster-node-1',
+      hbEpoch: 'p1-epoch:hb:1',
+      envelopes: [[0, RAFT.HEARTBEAT, '5', '101']],
+    }, peer1Delivery, peer1Ws);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const refusals = receiver.getStats().consensusDelivery.receiptRefusals;
+    assert.equal(refusals[CONSENSUS_RECEIPT_REFUSAL.MALFORMED_ENVELOPE] ?? 0, 0);
+    assert.equal(peer1Ws.readyState, 1, 'live peer 1 socket remains open');
+    assert.equal(received.length, 603);
+    assert.equal(received[602].message.commit, '101');
+  } finally {
+    await receiver.shutdown();
+    resetRouter();
+  }
+});
+
+test('inbound dictionary eviction/miss on a live authenticated primary socket triggers autonomous reset and fresh-epoch recovery, while stale sockets cannot reset primary', async () => {
+  configureRouter('node-a');
+  const sender = new MessageRouter({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId: 'node-a',
+  });
+  const receiver = new MessageRouter({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId: 'node-b',
+  });
+  sender.initialized = true;
+  receiver.initialized = true;
+  try {
+    const targetAddress = 'node-b/partition/g1-r2';
+    const received = [];
+    receiver.register(targetAddress, (env) => {
+      received.push(env.payload);
+      return null;
+    });
+
+    let closeEvents = 0;
+    const recvWs1 = createFakeSocket();
+    recvWs1.on('close', () => {
+      closeEvents += 1;
+    });
+    const recvConn1 = attachPeer(receiver, 'node-a', recvWs1, 'recv-conn-1');
+    const delivery1 = receiver.connectionAuthorityOwner.captureIncomingDelivery('node-a', recvWs1);
+    assert.ok(delivery1?.isCurrent());
+
+    const sendWs1 = createFakeSocket({
+      onSend: (raw) => receiver.receiveConsensusEnvelope(JSON.parse(raw), delivery1, recvWs1),
+    });
+    attachPeer(sender, 'node-b', sendWs1, 'send-conn-1');
+
+    // First heartbeat defines slot 0 on recvWs1.
+    const hb1 = canonicalHeartbeat({groupId: 'g1', term: '6', commit: '20'});
+    assert.ok(isDeliveredTransportDeliveryOutcome(
+      deliveryTransportOf(await sender.deliver(targetAddress, hb1)),
+    ));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(received.length, 1);
+
+    // A stale/retired socket's dictionary miss (delivery.isCurrent() === false) must fail
+    // closed WITHOUT resetting the live primary socket recvWs1.
+    const staleWs = createFakeSocket();
+    const staleDelivery = Object.freeze({
+      senderNodeId: 'node-a',
+      connectionId: 'retired-conn-0',
+      isCurrent: () => false,
+    });
+    receiver.receiveConsensusEnvelope({
+      type: ROUTER_MESSAGE_TYPE.CONSENSUS_ENVELOPE,
+      sourceNodeId: 'node-a',
+      hbEpoch: 'retired:hb:1',
+      envelopes: [[0, RAFT.HEARTBEAT, '6', '20']],
+    }, staleDelivery, staleWs);
+    assert.equal(recvWs1.readyState, 1, 'stale socket miss must not touch live primary socket');
+    assert.equal(closeEvents, 0);
+
+    // Simulate eviction / loss of the active inbound dictionary on live socket recvWs1.
+    receiver.consensusDelivery.inboundHeartbeatTablesBySocket.delete(recvWs1);
+
+    // Next compact 4-tuple ref from sender fails closed AND autonomously resets recvWs1.
+    const hb2 = canonicalHeartbeat({groupId: 'g1', term: '6', commit: '21'});
+    assert.ok(isDeliveredTransportDeliveryOutcome(
+      deliveryTransportOf(await sender.deliver(targetAddress, hb2)),
+    ));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    assert.equal(recvWs1.readyState, 3, 'desynced live inbound socket terminated autonomously');
+    assert.equal(closeEvents, 1);
+    assert.equal(recvConn1.ws, null, 'receiver handleConnectionClose cleared closed socket');
+    assert.equal(
+      receiver.getStats().consensusDelivery.receiptRefusals[
+        CONSENSUS_RECEIPT_REFUSAL.MALFORMED_ENVELOPE
+      ],
+      2,
+    );
+
+    // Peer reconnects with fresh socket pair -> sender allocates fresh hbEpoch & 8-tuple def.
+    const recvWs2 = createFakeSocket();
+    attachPeer(receiver, 'node-a', recvWs2, 'recv-conn-2');
+    const delivery2 = receiver.connectionAuthorityOwner.captureIncomingDelivery('node-a', recvWs2);
+    assert.ok(delivery2?.isCurrent());
+
+    const sendWs2 = createFakeSocket({
+      onSend: (raw) => receiver.receiveConsensusEnvelope(JSON.parse(raw), delivery2, recvWs2),
+    });
+    sender.nodeConnections.get('node-b').ws = sendWs2;
+
+    const hb3 = canonicalHeartbeat({groupId: 'g1', term: '6', commit: '22'});
+    const hb4 = canonicalHeartbeat({groupId: 'g1', term: '6', commit: '23'});
+    assert.ok(isDeliveredTransportDeliveryOutcome(
+      deliveryTransportOf(await sender.deliver(targetAddress, hb3)),
+    ));
+    assert.ok(isDeliveredTransportDeliveryOutcome(
+      deliveryTransportOf(await sender.deliver(targetAddress, hb4)),
+    ));
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const firstReconnectFrame = JSON.parse(sendWs2.rawFrames[0]);
+    const secondReconnectFrame = JSON.parse(sendWs2.rawFrames[1]);
+    assert.equal(firstReconnectFrame.envelopes[0].length, 8, 'reconnected socket re-defines slot');
+    assert.equal(secondReconnectFrame.envelopes[0].length, 4, 'subsequent frame returns to 4-tuple');
+    assert.equal(
+      receiver.getStats().consensusDelivery.receiptRefusals[
+        CONSENSUS_RECEIPT_REFUSAL.MALFORMED_ENVELOPE
+      ],
+      2,
+      'zero additional refusals after autonomous reconnect recovery',
+    );
+    assert.deepEqual(received, [hb1, hb3, hb4]);
+  } finally {
+    await sender.shutdown();
+    await receiver.shutdown();
+    resetRouter();
+  }
+});

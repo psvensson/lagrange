@@ -42,4 +42,4 @@ function sameSqliteIdentifier(left, right) {
   return foldSqliteIdentifier(left) === foldSqliteIdentifier(right);
 }
 
-export {renderSqliteIdentifier, sameSqliteIdentifier};
+export {foldSqliteIdentifier, renderSqliteIdentifier, sameSqliteIdentifier};

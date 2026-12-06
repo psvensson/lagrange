@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 368,
-    "cdc-metadata": 99,
+    "cdc-metadata": 100,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 319,
-    "query-sql": 254,
+    "query-sql": 255,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 177,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2999,
-  "digest": "fnv1a32-ef747426",
+  "censusSize": 3001,
+  "digest": "fnv1a32-5b8602e9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f5ec9fd8",
+  "observationDigest": "fnv1a32-b6866580",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1176,6 +1176,7 @@
     "test/index-management/global-index-tx1-write-rpc-efficiency.test.js": "query-sql",
     "test/index-management/global-secondary-index-lifecycle.test.js": "query-sql",
     "test/index-management/global-secondary-index-routing.test.js": "query-sql",
+    "test/index-management/index-build-transition-record-interlock.test.js": "query-sql",
     "test/index-management/index-maintenance-consistency.property.test.js": "query-sql",
     "test/index-management/index-service-index-catalog-read.test.js": "query-sql",
     "test/index-management/index-service.test.js": "query-sql",
@@ -1366,6 +1367,7 @@
     "test/migration/renamed-column-catalog-references.test.js": "cdc-metadata",
     "test/migration/renamed-column-founder.test.js": "cdc-metadata",
     "test/migration/sql-query-engine-dual-write-mode.test.js": "cdc-metadata",
+    "test/migration/stale-catalog-routing-generation-fence.test.js": "cdc-metadata",
     "test/model/active-gate/active-gate-convergence.model.test.js": "architecture-governance",
     "test/model/active-gate/manifest-drift.test.js": "architecture-governance",
     "test/node/call-cell-partition-fence.test.js": "bootstrap-membership",
@@ -13245,6 +13247,11 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/index-management/index-build-transition-record-interlock.test.js": {
+      "files": [
+        "src/partition/managed-workflow-record-coordinator.js"
       ]
     },
     "test/index-management/index-maintenance-consistency.property.test.js": {
@@ -28899,6 +28906,7 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/failed-create-cleanup-token.js",
+        "src/rebalancer/operation-workflow-target-runtime-create-failure.js",
         "src/rebalancer/operation-workflow-transition-retry.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "test/control-plane/replica-dispatch-node-state-update-test-support.js",

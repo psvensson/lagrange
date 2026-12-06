@@ -25,6 +25,7 @@ import {
 } from '../constants/transport.js';
 import {RAFT_RS_MESSAGE_TYPE} from '../raft/raft-rs-ingress-constants.js';
 import {
+  clearInboundHeartbeatState,
   commitPendingHeartbeatSlots,
   decodeConsensusBatchEntry,
   encodeCompactHeartbeatEntry,
@@ -457,6 +458,10 @@ function deliverConsensusEnvelope(router, targetAddress, envelope) {
 
 function dropPendingConsensusBatchForConnection(router, connection) {
   const nodeId = connection?.nodeId;
+  clearInboundHeartbeatState(router.consensusDelivery, {
+    ws: connection?.ws ?? null,
+    sourceNodeId: nodeId && openConnectionTo(router, nodeId) === null ? nodeId : null,
+  });
   if (!nodeId) {
     return;
   }
@@ -472,6 +477,10 @@ function dropPendingConsensusBatchForConnection(router, connection) {
 }
 
 function dropPendingConsensusBatchForClosedNode(router, nodeId, connection = null) {
+  clearInboundHeartbeatState(router.consensusDelivery, {
+    ws: connection?.ws ?? null,
+    sourceNodeId: openConnectionTo(router, nodeId) === null ? nodeId : null,
+  });
   const batch = router.consensusDelivery.pendingBatches.get(nodeId) ?? null;
   if (batch !== null && (connection === null || batch.connection === connection)) {
     finishPendingConsensusBatch(router, batch, {
@@ -493,6 +502,7 @@ function dropAllPendingConsensusBatches(router) {
     });
   }
   router.consensusDelivery.inboundHeartbeatTables.clear();
+  router.consensusDelivery.inboundHeartbeatTablesBySocket = new WeakMap();
 }
 
 // A refusal's error code, when the handler's throw named one.
@@ -545,28 +555,78 @@ function dispatchSingleConsensusEnvelope(router, sourceNodeId, entry, delivery) 
       router, CONSENSUS_RECEIPT_REFUSAL.HANDLER_FAILED, frameFacts, error));
 }
 
+const HEARTBEAT_DICTIONARY_DESYNC_REASON = 'heartbeat_dictionary_desync_reset';
+
+function findActiveDesyncedConnection(router, delivery, ws) {
+  if (!delivery || !delivery.isCurrent()) {
+    return null;
+  }
+  const active = router.nodeConnections.get(delivery.senderNodeId) ?? null;
+  if (!active || active.retired === true ||
+      active.connectionId !== delivery.connectionId ||
+      !active.ws || (ws !== null && active.ws !== ws)) {
+    return null;
+  }
+  return active;
+}
+
+function resetDesyncedHeartbeatConnection(router, delivery, ws, hbEpoch) {
+  const active = findActiveDesyncedConnection(router, delivery, ws);
+  if (!active) {
+    return;
+  }
+  const senderNodeId = delivery.senderNodeId;
+  const activeWs = active.ws;
+  clearInboundHeartbeatState(router.consensusDelivery, {
+    ws: activeWs,
+    sourceNodeId: senderNodeId,
+  });
+  router.logger.warn(ROUTER_LOG_MSG.CONSENSUS_ENVELOPE_REFUSED, {
+    reason: HEARTBEAT_DICTIONARY_DESYNC_REASON,
+    sourceNodeId: senderNodeId,
+    connectionId: delivery.connectionId,
+    hbEpoch,
+  });
+  router.handleConnectionClose(senderNodeId, delivery.connectionId);
+  try {
+    activeWs.terminate();
+  } catch (_err) {
+    void _err;
+  }
+}
+
 /**
  * Hand a consensus envelope batch frame to the handlers registered at each
  * item's target address in FIFO order, answering nothing; record what could
- * not be handed over.
+ * not be handed over. When a live authenticated primary socket delivers a
+ * compact heartbeat reference whose dictionary entry is missing, fail closed
+ * AND autonomously reset that socket through existing connection lifecycle
+ * authority so the peer reconnects under a fresh `hbEpoch`.
  * @param {Object} router - The receiving MessageRouter.
  * @param {Object} frame - The CONSENSUS_ENVELOPE frame.
  * @param {Object|null} delivery - The connection authority's delivery capture.
+ * @param {Object|null} ws - Live inbound WebSocket (when delivered over transport).
  * @return {void}
  */
-function receiveConsensusEnvelope(router, frame, delivery = null) {
+function receiveConsensusEnvelope(router, frame, delivery = null, ws = null) {
   const {sourceNodeId, envelopes, hbEpoch = null} = frame ?? {};
   if (!Array.isArray(envelopes) || envelopes.length === TRANSPORT_NUM.ZERO) {
     recordReceiptRefusal(
       router, CONSENSUS_RECEIPT_REFUSAL.MALFORMED_ENVELOPE, frame);
     return;
   }
-  const inboundTables = router.consensusDelivery.inboundHeartbeatTables;
+  let hadDictionaryMiss = false;
   for (const rawEntry of envelopes) {
-    const entry = decodeConsensusBatchEntry(
-      inboundTables, sourceNodeId, hbEpoch, rawEntry,
+    const decoded = decodeConsensusBatchEntry(
+      router.consensusDelivery, sourceNodeId, hbEpoch, rawEntry, ws,
     );
-    dispatchSingleConsensusEnvelope(router, sourceNodeId, entry, delivery);
+    if (decoded.dictionaryMiss) {
+      hadDictionaryMiss = true;
+    }
+    dispatchSingleConsensusEnvelope(router, sourceNodeId, decoded.entry, delivery);
+  }
+  if (hadDictionaryMiss) {
+    resetDesyncedHeartbeatConnection(router, delivery, ws, hbEpoch);
   }
 }
 
@@ -619,6 +679,7 @@ function createConsensusDeliveryRecord(sourceNodeId) {
     outboundHeartbeatTables: new WeakMap(),
     nextHeartbeatEpochSeq: TRANSPORT_NUM.ZERO,
     inboundHeartbeatTables: new Map(),
+    inboundHeartbeatTablesBySocket: new WeakMap(),
     sendRefusals: new Map(),
     receiptRefusals: new Map(),
   };

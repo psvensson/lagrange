@@ -74,6 +74,11 @@ function buildExecutorOutcome(
   if (options.deferRetry === true) {
     outcome[EXECUTOR_OUTCOME_FIELD.DEFER_RETRY] = true;
   }
+  if (typeof options.createAdmissionAttemptToken === 'string' &&
+      options.createAdmissionAttemptToken.length > 0) {
+    outcome[EXECUTOR_OUTCOME_FIELD.CREATE_ADMISSION_ATTEMPT_TOKEN] =
+      options.createAdmissionAttemptToken;
+  }
   return Object.freeze(outcome);
 }
 

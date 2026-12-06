@@ -138,7 +138,7 @@ documentClass: generated
 - [sql-value-codec-constants.js](sql-value-codec-constants.js) - The names the SQL value codec (src/query/sql-value-codec.js) owns: the storage-class tags of its one typed wire... (importers: few)
 - [sql-value-codec.js](sql-value-codec.js) - The one typed wire encoding of SQL values (coordinator-sqlite-merge design section 2.6, decisions D1 and D3). (importers: hub)
 - [sql-value-presentation.js](sql-value-presentation.js) - Canonical client presentation owner for SQL values decoded from TypedRowSet or produced by CoordinatorMergeSession... (importers: many)
-- [sqlite-identifier.js](sqlite-identifier.js) - No leading comment; first export: renderSqliteIdentifier. (importers: many)
+- [sqlite-identifier.js](sqlite-identifier.js) - No leading comment; first export: foldSqliteIdentifier. (importers: many)
 - [strategy-constants.js](strategy-constants.js) - Constants for join/data-movement strategy selection. (importers: few)
 - [strategy-selector.js](strategy-selector.js) - Strategy selector for join and data movement. (importers: few)
 - [table-creation-service-class.js](table-creation-service-class.js) - Table Creation Service - Handles CREATE TABLE with automatic partition key. (importers: few)

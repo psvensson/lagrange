@@ -484,16 +484,15 @@ function createRequestCellInvocationOwner(deps) {
     throw buildInvocationAmbiguousError();
   }
 
+  // Fresh invocations attempt the atomic PRIMARY KEY INSERT directly (zero
+  // pre-INSERT SELECT); duplicate, replayed, or legacy-pending rows fall into
+  // readInvocationOperation -> resolveInvocationClaimState on PK conflict.
   async function claimInvocationOperation(
     executor, tenantId, durableKey, command, claimContext,
   ) {
-    const existing = await readInvocationOperation(executor, tenantId, durableKey);
-    if (existing === INVOCATION_OPERATION_NOT_FOUND) {
-      return createInvocationClaim(
-        executor, tenantId, durableKey, command, claimContext,
-      );
-    }
-    return resolveInvocationClaimState(executor, existing, command, claimContext);
+    return createInvocationClaim(
+      executor, tenantId, durableKey, command, claimContext,
+    );
   }
 
   function assertInvocationFenceAvailable(

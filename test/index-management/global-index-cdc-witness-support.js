@@ -228,6 +228,25 @@ async function withIndependentCacheCdcEnvironment(callback) {
     systemPartitions.push(sysPs);
   }
 
+  const tablesPs = partitionServices.get(getInitialReplicaIds(TABLES.TABLES)[0]);
+  const seedNow = Date.now();
+  tablesPs.db.prepare(`
+    INSERT OR IGNORE INTO tables (
+      table_id, table_name, schema_definition, partition_key, table_policies,
+      partition_count, active_partition_version, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    'users',
+    'users',
+    JSON.stringify(USERS_SCHEMA),
+    'id',
+    '{}',
+    usersPartitions.length,
+    1,
+    seedNow,
+    seedNow,
+  );
+
   const usersP0 = await startLeaderPartition(tmpDir, {
     partitionId: 'users_p0',
     tableName: 'users',

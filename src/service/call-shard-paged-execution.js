@@ -593,12 +593,9 @@ async function finalizeShardSlotPartials({
     slotId: request.slotId,
   });
   if (reduceCoordinator?.publishPartial) {
+    const coordArgs = request.coordinationOptions ? [request.coordinationOptions] : [];
     await reduceCoordinator.publishPartial(
-      request.invocationId,
-      request.slotId,
-      replicaId,
-      finalPartialJson,
-      Date.now(),
+      request.invocationId, request.slotId, replicaId, finalPartialJson, Date.now(), ...coordArgs,
     );
   }
 }
@@ -711,8 +708,10 @@ async function executePagedShardSlot(options) {
     const pageMeta = delivery.pageMeta;
     const replicaId = delivery.replicaId ?? request.resolution?.replicaId;
     if (!acquiredLease && reduceCoordinator?.acquireReduceLease) {
+      const coordArgs = request.coordinationOptions ? [request.coordinationOptions] : [];
       await reduceCoordinator.acquireReduceLease(
-        request.invocationId, replicaId, request.slotId);
+        request.invocationId, replicaId, request.slotId, ...coordArgs,
+      );
       acquiredLease = true;
     }
     const committed = await progressTracker.commitPageProgress(

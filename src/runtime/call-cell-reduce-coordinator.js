@@ -18,7 +18,7 @@ import {
   encodeCanonicalPartialValue,
   validateCanonicalPartialValue,
 } from '../service/call-canonical-partial-codec.js';
-import {createEphemeralReduceStore, isEphemeralNestedInvocation}
+import {createEphemeralReduceStore, isAuthorizedEphemeralToken}
   from './call-cell-ephemeral-reduce-store.js';
 import {
   PARTIAL_ENTRY_SHAPE,
@@ -305,8 +305,16 @@ function createCallCellReduceCoordinator(options) {
     }
   }
 
-  async function readSlotRows(invocationId, phase = PHASE.RESOLVE_PARTIALS) {
-    if (ephemeral.has(invocationId)) return ephemeral.readSlotRows(invocationId);
+  function isEphemeralCall(invocationId, options) {
+    return isAuthorizedEphemeralToken(options?.ephemeralToken, invocationId);
+  }
+
+  async function readSlotRows(
+    invocationId, phase = PHASE.RESOLVE_PARTIALS, coordinationOptions,
+  ) {
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
+      return ephemeral.readSlotRows(invocationId);
+    }
     const sql =
       `SELECT slot_id, replica_id, lease_expires_at, partial_json, computed_at FROM ${config.coordinationTable} WHERE invocation_id = ${sqlLiteral(invocationId)}`;
     return resultRows(await executeAttributed(phase, OP.READ, sql));
@@ -398,13 +406,15 @@ function createCallCellReduceCoordinator(options) {
 
   // Seed independent slot and result partitions concurrently (zero pre-SELECT
   // on fresh invocations; interrupted unowned seeds reconcile deterministically).
-  async function seedInvocation(invocationId, expectedSlotIds, admissionMeta) {
+  async function seedInvocation(
+    invocationId, expectedSlotIds, admissionMeta, coordinationOptions,
+  ) {
     if (!isNonEmptyString(invocationId)) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.SEED_REQUIRES_INVOCATION);
     }
     const slotIds = normalizeExpectedSlotIds(expectedSlotIds, config);
     const seededAt = nowMs();
-    if (isEphemeralNestedInvocation(invocationId, admissionMeta)) {
+    if (!admissionMeta && isEphemeralCall(invocationId, coordinationOptions)) {
       return ephemeral.seedInvocation(invocationId, slotIds, seededAt);
     }
     const initialWitness = admissionMeta ? JSON.stringify({admissionMeta}) : SEED_EMPTY_JSON;
@@ -432,17 +442,21 @@ function createCallCellReduceCoordinator(options) {
     return {slotIds};
   }
 
-  async function readResultRow(invocationId, phase = PHASE.READ_RESULT) {
+  async function readResultRow(
+    invocationId, phase = PHASE.READ_RESULT, coordinationOptions,
+  ) {
     if (!isNonEmptyString(invocationId)) return null;
-    if (ephemeral.has(invocationId)) return ephemeral.readResultRow(invocationId);
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
+      return ephemeral.readResultRow(invocationId);
+    }
     const sql = `SELECT result_id, result_json, computed_at, ${RESULT_SNAPSHOT_WITNESS_COLUMN} ` +
       `FROM ${config.resultTable} WHERE result_id = ${sqlLiteral(invocationId)}`;
     return resultRows(await executeAttributed(phase, OP.READ, sql))[0] || null;
   }
 
-  async function updateResultWitness(invocationId, witness) {
+  async function updateResultWitness(invocationId, witness, coordinationOptions) {
     if (!isNonEmptyString(invocationId)) return;
-    if (ephemeral.has(invocationId)) {
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
       ephemeral.updateResultWitness(invocationId, witness, nowMs());
       return;
     }
@@ -471,7 +485,9 @@ function createCallCellReduceCoordinator(options) {
   // Atomic lease claim or same-owner renewal in one guarded Raft UPDATE:
   // preserves partial_json/computed_at when renewing an already-owned slot and
   // clears predecessor partials atomically when taking over an expired slot.
-  async function acquireReduceLease(invocationId, replicaId, slotId) {
+  async function acquireReduceLease(
+    invocationId, replicaId, slotId, coordinationOptions,
+  ) {
     if (!isNonEmptyString(invocationId) || !isValidReplicaId(replicaId)) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.ACQUIRE_REQUIRES_IDS);
     }
@@ -480,7 +496,7 @@ function createCallCellReduceCoordinator(options) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.ACQUIRE_REQUIRES_SLOT);
     }
     const atMs = nowMs();
-    if (ephemeral.has(invocationId)) {
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
       return ephemeral.acquireReduceLease(invocationId, replicaId, requestedSlotId, atMs);
     }
     const leaseExpiresAt = atMs + config.leaseMs;
@@ -512,11 +528,13 @@ function createCallCellReduceCoordinator(options) {
     );
   }
 
-  async function releaseReduceLease(invocationId, replicaId, slotId) {
+  async function releaseReduceLease(
+    invocationId, replicaId, slotId, coordinationOptions,
+  ) {
     const releasedSlotId = normalizeSlotId(slotId);
     if (!isNonEmptyString(invocationId) || !isValidReplicaId(replicaId) ||
         releasedSlotId === null) return;
-    if (ephemeral.has(invocationId)) {
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
       ephemeral.releaseReduceLease(invocationId, replicaId, releasedSlotId);
       return;
     }
@@ -549,7 +567,7 @@ function createCallCellReduceCoordinator(options) {
     const publishedSlotId = normalizeSlotId(slotId);
     assertPublishSlotArgs(
       invocationId, publishedSlotId, replicaId, partialJson, computedAt, options);
-    if (ephemeral.has(invocationId)) {
+    if (isEphemeralCall(invocationId, options)) {
       ephemeral.publishPartial(invocationId, publishedSlotId, replicaId, partialJson, computedAt);
       return;
     }
@@ -669,7 +687,9 @@ function createCallCellReduceCoordinator(options) {
     return resolved;
   }
 
-  async function resolveCompletePartialSet(invocationId, expectedSlotIds, limit, byteLimit) {
+  async function resolveCompletePartialSet(
+    invocationId, expectedSlotIds, limit, byteLimit, coordinationOptions,
+  ) {
     if (!isNonEmptyString(invocationId)) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.RESOLVE_REQUIRES_INVOCATION);
     }
@@ -678,19 +698,24 @@ function createCallCellReduceCoordinator(options) {
     }
     const effectiveByteLimit = resolveEffectiveByteLimit(byteLimit);
     const slotIds = normalizeExpectedSlotIds(expectedSlotIds, config);
+    const ephemeralOptions = coordinationOptions ??
+      (typeof byteLimit === 'object' && byteLimit !== null ? byteLimit : undefined);
     const gate = gateCompletePartialSet(
-      await readSlotRows(invocationId), slotIds, limit, nowMs(), effectiveByteLimit,
+      await readSlotRows(invocationId, PHASE.RESOLVE_PARTIALS, ephemeralOptions),
+      slotIds, limit, nowMs(), effectiveByteLimit,
     );
     if (!gate.complete) throw createReduceIncompleteFailure(gate.reason, invocationId);
     return gate;
   }
 
-  async function publishFinalSnapshot(invocationId, resultJson, witness) {
+  async function publishFinalSnapshot(
+    invocationId, resultJson, witness, coordinationOptions,
+  ) {
     if (!isNonEmptyString(invocationId) || typeof resultJson !== 'string') {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.PUBLISH_SNAPSHOT_REQUIRES);
     }
     const computedAt = nowMs();
-    if (ephemeral.has(invocationId)) {
+    if (isEphemeralCall(invocationId, coordinationOptions)) {
       return ephemeral.publishFinalSnapshot(invocationId, witness, computedAt);
     }
     const witnessJson = JSON.stringify(witness ?? null);

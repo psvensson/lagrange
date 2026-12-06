@@ -288,7 +288,7 @@ class ReplicaDispatchServiceLifecycle extends EventEmitter {
       this.directDispatchServiceAddress =
         this.buildDirectDispatchServiceAddress(this.nodeId);
       if (this.directDispatchServiceAddress) {
-        this.directDispatchServiceHandler = async (envelope = {}) => {
+        this.directDispatchServiceHandler = async (envelope = {}, delivery = null) => {
           const payload = envelope?.payload || {};
           if (
             payload.type !== ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH
@@ -299,7 +299,7 @@ class ReplicaDispatchServiceLifecycle extends EventEmitter {
                 REPLICA_DISPATCH_SERVICE_LITERAL.UNSUPPORTED_DISPATCH_CONTROL_MESSAGE,
             };
           }
-          await this.handleReplicaOperationDispatch(payload);
+          await this.handleReplicaOperationDispatch(payload, delivery);
           return null;
         };
         this.messageRouter.register(

@@ -38,6 +38,9 @@ describe('createRequestCellInvocationOwner journal authority', () => {
     for (const rawResult of corruptResults) {
       const executor = {
         async executeInternal(sql) {
+          if (sql.startsWith('INSERT')) {
+            return {error: 'UNIQUE constraint failed: wasm_operations.operation_id', success: false};
+          }
           assert.match(sql, /^SELECT/u);
           return {
             rows: [{
@@ -139,7 +142,7 @@ describe('createRequestCellInvocationOwner journal authority', () => {
     );
   });
 
-  it('claims a fresh invocation with ONE INSERT directly in in_progress and ONE UPDATE to completed',
+  it('claims a fresh invocation with ONE INSERT directly in in_progress and ONE UPDATE to completed (zero pre-INSERT SELECT)',
     async () => {
       const statements = [];
       const executor = {
@@ -169,23 +172,25 @@ describe('createRequestCellInvocationOwner journal authority', () => {
       assert.equal(outcome.replayed, false);
       assert.deepEqual(outcome.value, {body: 'fresh', status: 200});
 
-      assert.equal(statements.length, 3,
-        'fresh claim executes exactly SELECT + INSERT(in_progress) + UPDATE(completed)');
-      assert.match(statements[0].sql, /^SELECT/u);
-      assert.match(statements[1].sql, /^INSERT INTO wasm_operations/u);
-      assert.equal(statements[1].params[4], WASM_OPERATION_STATE.IN_PROGRESS,
+      assert.equal(statements.length, 2,
+        'fresh claim executes exactly INSERT(in_progress) + UPDATE(completed) with zero SELECT');
+      assert.match(statements[0].sql, /^INSERT INTO wasm_operations/u);
+      assert.equal(statements[0].params[4], WASM_OPERATION_STATE.IN_PROGRESS,
         'INSERT writes state=in_progress directly with zero pending->in_progress UPDATE');
-      assert.match(statements[2].sql, /^UPDATE wasm_operations/u);
-      assert.equal(statements[2].params[0], WASM_OPERATION_STATE.COMPLETED);
-      assert.equal(statements[2].params.at(-1), WASM_OPERATION_STATE.IN_PROGRESS);
+      assert.match(statements[1].sql, /^UPDATE wasm_operations/u);
+      assert.equal(statements[1].params[0], WASM_OPERATION_STATE.COMPLETED);
+      assert.equal(statements[1].params.at(-1), WASM_OPERATION_STATE.IN_PROGRESS);
     });
 
-  it('still recovers legacy PENDING rows via PENDING -> IN_PROGRESS -> COMPLETED', async () => {
+  it('still recovers legacy PENDING rows via PK conflict -> SELECT -> PENDING -> IN_PROGRESS -> COMPLETED', async () => {
     const command = 'invoke:svc-1:intent-legacy-pending';
     const statements = [];
     const executor = {
       async executeInternal(sql, params) {
         statements.push({params: [...params], sql});
+        if (sql.startsWith('INSERT')) {
+          return {error: 'UNIQUE constraint failed: wasm_operations.operation_id', success: false};
+        }
         if (sql.startsWith('SELECT')) {
           return {
             rows: [{
@@ -216,12 +221,14 @@ describe('createRequestCellInvocationOwner journal authority', () => {
       async () => ({ok: 'recovered'}),
     );
     assert.deepEqual(outcome.value, {ok: 'recovered'});
-    assert.equal(statements.length, 3);
-    assert.match(statements[1].sql, /^UPDATE wasm_operations/u);
-    assert.equal(statements[1].params[0], WASM_OPERATION_STATE.IN_PROGRESS);
-    assert.equal(statements[1].params.at(-1), WASM_OPERATION_STATE.PENDING);
+    assert.equal(statements.length, 4);
+    assert.match(statements[0].sql, /^INSERT INTO wasm_operations/u);
+    assert.match(statements[1].sql, /^SELECT/u);
     assert.match(statements[2].sql, /^UPDATE wasm_operations/u);
-    assert.equal(statements[2].params[0], WASM_OPERATION_STATE.COMPLETED);
+    assert.equal(statements[2].params[0], WASM_OPERATION_STATE.IN_PROGRESS);
+    assert.equal(statements[2].params.at(-1), WASM_OPERATION_STATE.PENDING);
+    assert.match(statements[3].sql, /^UPDATE wasm_operations/u);
+    assert.equal(statements[3].params[0], WASM_OPERATION_STATE.COMPLETED);
   });
 
   it('createOperation allows pending (default) and in_progress and rejects invalid initialState',

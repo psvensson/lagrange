@@ -28,6 +28,7 @@ import {
   resolveSchemaColumnDefinition,
 } from './distributed-write-constraint-helpers.js';
 import {resolveDeclaredPrimaryKeyColumns} from '../../partition/partition-boundary-representation.js';
+import {sameSqliteIdentifier} from '../sqlite-identifier.js';
 import {
   LOCKING_READ_ERROR_CODE,
   LOCKING_READ_SQL_STATE,
@@ -549,9 +550,13 @@ class DistributedWriteCoordinator {
     partitionStatements.get(partitionId).ast.values.push(row);
   }
 
-  routeRowToSinglePartitionOrThrow(partitions, partitionStatements, ast, row) {
+  routeRowToSinglePartitionOrThrow(partitions, partitionStatements, ast, row, options = {}) {
     if (partitions.length !== 1) {
-      throw new Error(QUERY_ERROR_MSG.PRIMARY_KEY_REQUIRED);
+      const error = new Error(QUERY_ERROR_MSG.PRIMARY_KEY_REQUIRED);
+      if (options.staleRoutingKeyCandidate === true) {
+        error.staleRoutingKeyCandidate = true;
+      }
+      throw error;
     }
     const partitionId = partitions[0].partition_id || partitions[0].partitionId;
     this.appendInsertRowToPartition(partitionStatements, partitionId, ast, row);
@@ -573,7 +578,8 @@ class DistributedWriteCoordinator {
   routeCompositeInsertRows(ast, params, partitions, primaryKeyColumns,
     partitionStatements, schema = null) {
     const keyIndices = primaryKeyColumns.map((col) =>
-      this.findPrimaryKeyIndex(ast, col));
+      this.findPrimaryKeyIndex(ast, col, schema));
+    const missingDeclaredKey = keyIndices.includes(-1);
     const keyColumnSchemas = primaryKeyColumns.map((col) =>
       resolveSchemaColumnDefinition(schema, col));
     for (const row of ast.values || []) {
@@ -581,7 +587,8 @@ class DistributedWriteCoordinator {
         row, keyIndices, params, keyColumnSchemas);
       if (!keyValues) {
         this.routeRowToSinglePartitionOrThrow(
-          partitions, partitionStatements, ast, row);
+          partitions, partitionStatements, ast, row,
+          {staleRoutingKeyCandidate: missingDeclaredKey});
         continue;
       }
       const partitionId = this.partitionResolver.resolvePartitionForKey(
@@ -620,10 +627,16 @@ class DistributedWriteCoordinator {
 
     if (primaryKeyColumns.length === 1) {
       const primaryKey = primaryKeyColumns[0];
-      const keyIndex = this.findPrimaryKeyIndex(ast, primaryKey);
+      const keyIndex = this.findPrimaryKeyIndex(ast, primaryKey, schema);
       const keyColumnSchema = resolveSchemaColumnDefinition(schema, primaryKey);
 
       for (const row of ast.values || []) {
+        if (keyIndex < 0 || row[keyIndex] === undefined) {
+          this.routeRowToSinglePartitionOrThrow(
+            partitions, partitionStatements, ast, row,
+            {staleRoutingKeyCandidate: keyIndex < 0});
+          continue;
+        }
         const keyValue = this.extractKeyValue(
           row[keyIndex],
           params,
@@ -664,15 +677,18 @@ class DistributedWriteCoordinator {
    * @return {number} Column index.
    * @private
    */
-  findPrimaryKeyIndex(ast, primaryKey) {
-    if (!Array.isArray(ast.columns) || ast.columns.length === 0) {
-      return 0;
+  findPrimaryKeyIndex(ast, primaryKey, schema = null) {
+    if (Array.isArray(ast.columns) && ast.columns.length > 0) {
+      return ast.columns.findIndex(
+        (columnName) => sameSqliteIdentifier(columnName, primaryKey),
+      );
     }
-    const index = ast.columns.findIndex(
-      (columnName) => String(columnName).toLowerCase() ===
-        String(primaryKey).toLowerCase(),
-    );
-    return index >= 0 ? index : 0;
+    if (Array.isArray(schema?.columns) && schema.columns.length > 0) {
+      return schema.columns.findIndex(
+        (col) => typeof col?.name === 'string' && sameSqliteIdentifier(col.name, primaryKey),
+      );
+    }
+    return 0;
   }
 
   /**

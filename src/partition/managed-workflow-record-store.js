@@ -64,15 +64,17 @@ import {
  *   refusal decided on an unconfirmed base is confirmed the same way once:
  *   the authoritative record, when it moved past the base, gets the change
  *   re-applied (a refusal never rests on a stale copy alone).
- * Record kinds: a split's or merge's transition (its owner's states), or a
+ * Record kinds: a split's or merge's transition (its owner's states), a
  * schema migration's occupancy (SCHEMA_MIGRATION_RECORD_STATE, metadata
- * {workflowId: the migration id}, no claim fields), held from the
- * migration's bind until it is terminal. Each kind is decoded only by its
- * own owner (the others decode it as not theirs); every kind is written
- * only through applyRecordChange. A record holding any kind refuses a split
- * or merge registration (its state is not retryable for their admission,
- * and the registration compares the record as read), and an occupancy is
- * taken only over an empty record, so one record never holds two kinds.
+ * {workflowId: the migration id}, no claim fields), or an index build's
+ * occupancy (INDEX_BUILD_RECORD_STATE, metadata {workflowId, indexName,
+ * isGlobal}), held from admission until completion/recovery release. Each
+ * kind is decoded only by its own owner (the others decode it as not theirs);
+ * every kind is written only through applyRecordChange. A record holding any
+ * kind refuses a split or merge registration (its state is not retryable for
+ * their admission, and the registration compares the record as read), and an
+ * occupancy is taken only over an empty record, so one record never holds two
+ * kinds.
  * Prohibited: a write whose bytes derive from a record other than the one
  * compared; adopting the local view on a refusal; an unconditional UPDATE of
  * these columns; treating a refused write as landed without the
@@ -151,6 +153,8 @@ const RECORD_UNCHANGED = Symbol('workflow-record-unchanged');
 // The state of a schema migration's occupancy of its table's record (see
 // the owner contract's record kinds).
 const SCHEMA_MIGRATION_RECORD_STATE = 'schema_migration';
+// The state of a CREATE INDEX build's occupancy of its table's record.
+const INDEX_BUILD_RECORD_STATE = 'index_build';
 const RECORD_CLEARED = Symbol('workflow-record-cleared');
 const REFUSAL = Symbol('workflow-record-refusal');
 
@@ -665,7 +669,7 @@ async function runChange(owner, workflowId, change, options) {
 // else the row the caller read (a registration), else the owner's view row
 // (a read, never content).
 function initialBaseOf(owner, workflowId, options) {
-  if (lineagesOf(owner).has(workflowId)) {
+  if (options?.preferReadBase !== true && lineagesOf(owner).has(workflowId)) {
     return lineagesOf(owner).get(workflowId);
   }
   return Object.hasOwn(options, READ_BASE_OPTION) ? options.readBase :
@@ -784,6 +788,7 @@ export {
   RECORD_CHANGE_REFUSAL,
   RECORD_CLEARED,
   RECORD_UNCHANGED,
+  INDEX_BUILD_RECORD_STATE,
   SCHEMA_MIGRATION_RECORD_STATE,
   applyRecordChange,
   forgetWorkflowRecord,

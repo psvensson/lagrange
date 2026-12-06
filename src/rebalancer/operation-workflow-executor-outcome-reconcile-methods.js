@@ -74,6 +74,7 @@ const EXECUTOR_OUTCOME_RETRY_IDENTITY_FIELDS = Object.freeze([
   EXECUTOR_OUTCOME_FIELD.ERROR_CODE,
   EXECUTOR_OUTCOME_FIELD.RETRY_AFTER_MS,
   EXECUTOR_OUTCOME_FIELD.DEFER_RETRY,
+  EXECUTOR_OUTCOME_FIELD.CREATE_ADMISSION_ATTEMPT_TOKEN,
   EXECUTOR_OUTCOME_FIELD.TIMESTAMP,
 ]);
 
@@ -117,8 +118,8 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
         this.getExecutorOutcomeRetryWorkflowStepRank(previous);
   }
 
-  admitTargetRuntimeCreateFailure(failure, operationId) {
-    return admitTargetRuntimeCreateFailure(this, failure, operationId);
+  admitTargetRuntimeCreateFailure(failure, operationId, delivery = null) {
+    return admitTargetRuntimeCreateFailure(this, failure, operationId, delivery);
   }
 
   redriveExecutorOutcomeReconcile(operationId) {

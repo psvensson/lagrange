@@ -132,6 +132,8 @@ function attachEngineIndexService(engine, options) {
     return options.indexService;
   }
   return new IndexService({
+    nodeId: engine.nodeId,
+    timeSource: options.timeSource || null,
     systemTableCache: engine.systemCache,
     cdcIntegrationService: engine.cdcIntegrationService,
     sqlQueryEngine: engine,

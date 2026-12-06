@@ -55,6 +55,7 @@ import {
   planInvocationShardsWithRetry,
 } from './call-invoker-retry-policy.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {mintEphemeralReduceToken} from '../runtime/call-cell-ephemeral-reduce-store.js';
 
 const CALL_INVOKER_MESSAGE = Object.freeze({
   EMPTY_BATCH_SET:
@@ -105,7 +106,6 @@ const CALL_INVOKER_ACTIVATION_DEFAULT = Object.freeze({
   RETRY_INTERVAL_MS: 250,
   WAIT_MS: 60000,
 });
-const NESTED_CALL_INVOCATION_MARKER = '#call-';
 const SHARD_ADMISSION_WAIT = Object.freeze({
   wait: 'call_invocation_deadline',
   awaited: 'admission of every shard run before the invocation deadline',
@@ -408,6 +408,17 @@ class CallCellInvoker {
       request.resolution.replicaId : delivery.replicaId;
     const partialJson = encodeCanonicalPartialValue(entries);
     if (telemetry) telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
+    const coordinationOptions = request.coordinationOptions;
+    if (coordinationOptions) {
+      await this._reduceCoordinator.acquireReduceLease(
+        request.invocationId, replicaId, request.slotId, coordinationOptions,
+      );
+      await this._reduceCoordinator.publishPartial(
+        request.invocationId, request.slotId, replicaId, partialJson, this._now(),
+        coordinationOptions,
+      );
+      return;
+    }
     await this._reduceCoordinator.acquireReduceLease(
       request.invocationId, replicaId, request.slotId,
     );
@@ -483,7 +494,7 @@ class CallCellInvoker {
         resolveProbePrefix: RESOLVE_PROBE_PREFIX,
         routeResolver: this._routeResolver,
         runCore: (effectiveReq) =>
-          this._invokeWithTelemetry(effectiveReq, telemetry, executionEvidence),
+          this._invokeWithTelemetry(effectiveReq, telemetry, executionEvidence, request),
       });
     } catch (error) {
       if (executionEvidence.started) recordInvocationExecutionStarted(error);
@@ -497,15 +508,11 @@ class CallCellInvoker {
     }
   }
 
-  _resolveCompletePartials(invocationId, slotIds) {
-    if (this._partialByteLimit === undefined) {
-      return this._reduceCoordinator.resolveCompletePartialSet(
-        invocationId, slotIds, this._partialLimit,
-      );
-    }
-    return this._reduceCoordinator.resolveCompletePartialSet(
-      invocationId, slotIds, this._partialLimit, this._partialByteLimit,
-    );
+  _resolveCompletePartials(invocationId, slotIds, coordinationOptions) {
+    const tail = coordinationOptions ? [coordinationOptions] : [];
+    const args = this._partialByteLimit === undefined ?
+      [this._partialLimit, ...tail] : [this._partialLimit, this._partialByteLimit, ...tail];
+    return this._reduceCoordinator.resolveCompletePartialSet(invocationId, slotIds, ...args);
   }
 
   _planInvocationShards(
@@ -614,9 +621,9 @@ class CallCellInvoker {
   }
 
   async _executeReducePhase({
-    argumentsJson, callerServiceId, deadlineMs, invocationId, name,
-    normalizedParams, partials, reduceLeaseSlotId, resolution,
-    securityContext, signal,
+    argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
+    invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
+    resolution, securityContext, signal,
   }) {
     assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceInvocationId = createCallReduceInvocationId(invocationId);
@@ -627,6 +634,7 @@ class CallCellInvoker {
     });
     await this._reduceCoordinator.acquireReduceLease(
       invocationId, reduceRoute.replicaId, reduceLeaseSlotId,
+      ...(coordinationOptions ? [coordinationOptions] : []),
     );
     assertNotExpiredOrAborted(deadlineMs, signal, this._now);
     const reduceDelivery = await this._statementAdapter.invoke({
@@ -659,7 +667,7 @@ class CallCellInvoker {
     return normalizeCallComponentResult(reduceDelivery.componentResult);
   }
 
-  async _invokeWithTelemetry(request, telemetry, executionEvidence) {
+  async _invokeWithTelemetry(request, telemetry, executionEvidence, sourceRequest) {
     const {
       name, argumentsJson, callerServiceId, securityContext, deadlineMs,
       invocationId: suppliedInvocationId,
@@ -672,6 +680,11 @@ class CallCellInvoker {
         callerServiceId, invocationId: `${RESOLVE_PROBE_PREFIX}${name}`, name, securityContext,
       });
     const invocationId = resolveBaseInvocationId(suppliedInvocationId, request);
+    const ephemeralToken = mintEphemeralReduceToken(
+      sourceRequest, invocationId, request._admissionMeta,
+    );
+    const coordinationArgs = ephemeralToken ? [Object.freeze({ephemeralToken})] : [];
+    const coordinationOptions = coordinationArgs[0];
     const {batches, normalizedParams, releaseFence} =
       await planInvocationShardsWithRetry(
         () => this._planInvocationShards(
@@ -686,7 +699,7 @@ class CallCellInvoker {
       effectiveDelegation, batches.length, effectiveShardLimit);
     try {
       const slotIds = batches.map((_, index) => index + 1);
-      if (!String(invocationId).includes(NESTED_CALL_INVOCATION_MARKER)) {
+      if (!ephemeralToken) {
         await this._reclaimExpiredCoordinationIfSupported();
       }
       assertNotExpiredOrAborted(deadlineMs, request.signal, this._now);
@@ -694,6 +707,7 @@ class CallCellInvoker {
       if (!request._skipSeedIfRetry) {
         await this._reduceCoordinator.seedInvocation(
           invocationId, [...slotIds, reduceLeaseSlotId], request._admissionMeta,
+          ...coordinationArgs,
         );
       }
 
@@ -714,6 +728,7 @@ class CallCellInvoker {
           argumentsJson,
           attemptId,
           callerServiceId,
+          ...(coordinationOptions ? {coordinationOptions} : {}),
           deadlineMs,
           invocationId,
           name,
@@ -736,13 +751,13 @@ class CallCellInvoker {
         dispatchOutcome, invocationId, deadlineMs, shardPhaseStartedAt, request.signal,
       );
       const {partials, witness} = await this._resolveCompletePartials(
-        invocationId, slotIds,
+        invocationId, slotIds, coordinationOptions,
       );
       const reduceStartedAt = this._now();
       const resultJson = await this._executeReducePhase({
-        argumentsJson, callerServiceId, deadlineMs, invocationId, name,
-        normalizedParams, partials, reduceLeaseSlotId, resolution,
-        securityContext, signal: request.signal,
+        argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
+        invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
+        resolution, securityContext, signal: request.signal,
       });
       const finalWitness = request._admissionMeta ?
         await this._directCallReplay.recordCompleted(
@@ -750,7 +765,7 @@ class CallCellInvoker {
         ) :
         witness;
       await this._reduceCoordinator.publishFinalSnapshot(
-        invocationId, resultJson, finalWitness,
+        invocationId, resultJson, finalWitness, ...coordinationArgs,
       );
       recordInvokerExecutionCustody({
         batches, delegationUsage: delegationPool?.getTotalUsage(),

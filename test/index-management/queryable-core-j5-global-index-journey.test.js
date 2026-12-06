@@ -905,6 +905,9 @@ test('J5 Step 10: Public SQL CREATE GLOBAL INDEX & DROP INDEX end-to-end wiring'
     table_name: 'orders',
     partition_key: 'order_id',
     primaryKey: 'order_id',
+    partition_transition_state: null,
+    partition_transition_metadata: null,
+    partition_transition_generation: 0,
   });
   cache.applySystemTableChange(TABLES.PARTITIONS, 'UPSERT', {
     partition_id: 'orders_p0',
@@ -925,9 +928,14 @@ test('J5 Step 10: Public SQL CREATE GLOBAL INDEX & DROP INDEX end-to-end wiring'
     },
     async updateSystemTableRow(tableName, whereClause, data) {
       const key = resolveSystemCacheRowKey(tableName, whereClause);
-      const current = cache.get(tableName, key) || {...whereClause};
+      const current = cache.get(tableName, key);
+      if (!current) return {success: true, affectedRows: 0};
+      for (const [col, expected] of Object.entries(whereClause)) {
+        const actual = current[col] ?? null;
+        if (actual !== expected) return {success: true, affectedRows: 0};
+      }
       cache.applySystemTableChange(tableName, 'UPDATE', {...current, ...data});
-      return {success: true};
+      return {success: true, affectedRows: 1};
     },
     async deleteSystemTableRow(tableName, whereClause) {
       const key = resolveSystemCacheRowKey(tableName, whereClause);
@@ -936,8 +944,29 @@ test('J5 Step 10: Public SQL CREATE GLOBAL INDEX & DROP INDEX end-to-end wiring'
       return {success: true};
     },
   };
+  const mockGateway = {
+    async readRows(tableName, sql, params = []) {
+      if (tableName === TABLES.TABLES && sql.includes('table_id = ?')) {
+        const row = cache.get(TABLES.TABLES, params[0]);
+        return {success: true, rows: row ? [row] : [], outcome: 'AUTHORITATIVE'};
+      }
+      if (tableName === TABLES.TABLES && sql.includes('partition_transition_state = ?')) {
+        const rows = cache.getAll(TABLES.TABLES)
+          .filter((r) => r.partition_transition_state === params[0]);
+        return {success: true, rows, outcome: 'AUTHORITATIVE'};
+      }
+      return {success: true, rows: cache.getAll(tableName), outcome: 'AUTHORITATIVE'};
+    },
+    insertSystemTableRow: mockCdcService.insertSystemTableRow,
+    upsertSystemTableRow: mockCdcService.upsertSystemTableRow,
+    updateSystemTableRow: mockCdcService.updateSystemTableRow,
+    deleteSystemTableRow: mockCdcService.deleteSystemTableRow,
+    resolveCdcIntegrationService: () => mockCdcService,
+    supportsMutationSubmission: () => true,
+  };
   const indexService = new IndexService({
     cdcIntegrationService: mockCdcService,
+    controlPlaneSystemTableGateway: mockGateway,
     globalIndexCoordinator: cluster.coordinator,
     systemTableCache: cache,
   });

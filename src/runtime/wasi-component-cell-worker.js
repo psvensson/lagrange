@@ -497,6 +497,7 @@ function buildWorkerInvocationFailure(error, message) {
         reportedError.message,
     },
     id: message.id,
+    totalCpuUsage: process.threadCpuUsage(),
     type: WORKER_MESSAGE.INVOKE_RESULT,
   };
 }
@@ -526,6 +527,7 @@ async function invoke(message) {
   currentEffectBytes = 0;
   currentPolicyError = null;
   lastBridgeError = null;
+  const cpuBefore = process.threadCpuUsage();
   try {
     currentTableReads = indexRequestCellTableReads(
       message.tableReads,
@@ -538,9 +540,13 @@ async function invoke(message) {
       throw currentPolicyError;
     }
     assertNoGuestLifecycleViolation(value);
+    const cpuDelta = process.threadCpuUsage(cpuBefore);
+    const totalCpuUsage = process.threadCpuUsage();
     const result = {
+      cpuDeltaUs: cpuDelta.user + cpuDelta.system,
       effects: currentEffects,
       id: message.id,
+      totalCpuUsage,
       type: WORKER_MESSAGE.INVOKE_RESULT,
       value,
     };
@@ -664,7 +670,10 @@ parentPort.on(WORKER_EVENT.MESSAGE, (message) => {
 async function startWorker() {
   try {
     await instantiateComponent();
-    parentPort.postMessage({type: WORKER_MESSAGE.READY});
+    parentPort.postMessage({
+      cpuUsage: process.threadCpuUsage(),
+      type: WORKER_MESSAGE.READY,
+    });
   } catch (error) {
     parentPort.postMessage({
       error: {

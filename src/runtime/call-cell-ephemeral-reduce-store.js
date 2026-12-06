@@ -16,9 +16,84 @@ const DUPLICATE_SEED_ERROR_CODE = 'SQLITE_CONSTRAINT_PRIMARYKEY';
 const DUPLICATE_SEED_ERROR_MESSAGE =
   'UNIQUE constraint failed: ephemeral call_cell_reduce_slots';
 
+const EPHEMERAL_REQUEST_AUTH_DESCRIPTION = 'callCellEphemeralRequestAuth';
+const EPHEMERAL_REQUEST_AUTH_SYMBOL = Symbol(EPHEMERAL_REQUEST_AUTH_DESCRIPTION);
+
+// Unforgeable private-field capabilities: only the parent RequestCell/CallCell
+// bridge (`request-cell-call-bridge.js`) may brand a nested invoke request with
+// an `EphemeralRequestGrant`, and only `CallCellInvoker` may mint the
+// per-invocation `EphemeralReduceToken` consumed by
+// `call-cell-reduce-coordinator.js`. Wire strings containing `#call-` or plain
+// forged objects can never spoof ephemeral mode.
+class EphemeralRequestGrant {
+  #invocationId;
+
+  constructor(invocationId) {
+    this.#invocationId = invocationId;
+    Object.freeze(this);
+  }
+
+  static matches(grant, invocationId) {
+    return Boolean(grant) && typeof grant === 'object' &&
+      #invocationId in grant && grant.#invocationId === invocationId;
+  }
+}
+
+class EphemeralReduceToken {
+  #invocationId;
+
+  constructor(invocationId) {
+    this.#invocationId = invocationId;
+    this.invocationId = invocationId;
+    Object.freeze(this);
+  }
+
+  static isAuthorized(token, invocationId) {
+    return typeof invocationId === 'string' && invocationId.length > 0 &&
+      Boolean(token) && typeof token === 'object' &&
+      #invocationId in token && token.#invocationId === invocationId;
+  }
+}
+
 function isEphemeralNestedInvocation(invocationId, admissionMeta) {
   return typeof invocationId === 'string' && invocationId.length > 0 &&
     invocationId.includes(NESTED_CALL_INVOCATION_MARKER) && !admissionMeta;
+}
+
+function authorizeEphemeralNestedRequest(invokeRequest, invocationId) {
+  if (!invokeRequest || typeof invokeRequest !== 'object' ||
+      !isEphemeralNestedInvocation(invocationId, null)) {
+    return false;
+  }
+  if (Object.hasOwn(invokeRequest, EPHEMERAL_REQUEST_AUTH_SYMBOL)) {
+    return EphemeralRequestGrant.matches(
+      invokeRequest[EPHEMERAL_REQUEST_AUTH_SYMBOL], invocationId,
+    );
+  }
+  Object.defineProperty(invokeRequest, EPHEMERAL_REQUEST_AUTH_SYMBOL, {
+    configurable: false,
+    enumerable: false,
+    value: new EphemeralRequestGrant(invocationId),
+    writable: false,
+  });
+  return true;
+}
+
+function mintEphemeralReduceToken(invokeRequest, invocationId, admissionMeta) {
+  if (!invokeRequest || typeof invokeRequest !== 'object' ||
+      !isEphemeralNestedInvocation(invocationId, admissionMeta) ||
+      !Object.hasOwn(invokeRequest, EPHEMERAL_REQUEST_AUTH_SYMBOL)) {
+    return null;
+  }
+  const grant = invokeRequest[EPHEMERAL_REQUEST_AUTH_SYMBOL];
+  if (!EphemeralRequestGrant.matches(grant, invocationId)) {
+    return null;
+  }
+  return new EphemeralReduceToken(invocationId);
+}
+
+function isAuthorizedEphemeralToken(token, invocationId) {
+  return EphemeralReduceToken.isAuthorized(token, invocationId);
 }
 
 function createDuplicateSeedError() {
@@ -98,10 +173,6 @@ function createEphemeralReduceStore({
     seedCountSinceSweep = 0;
   }
 
-  function has(invocationId) {
-    return entries.has(invocationId);
-  }
-
   function seedInvocation(invocationId, slotIds, seededAt) {
     const existing = entries.get(invocationId);
     if (existing) return reconcileExistingEntry(existing, slotIds, seededAt);
@@ -142,7 +213,7 @@ function createEphemeralReduceStore({
 
   function updateResultWitness(invocationId, witness, atMs) {
     const entry = entries.get(invocationId);
-    if (!entry) return;
+    if (!entry) throw createFailure(reasons.SLOT_UNAVAILABLE, invocationId);
     entry.resultRow.computed_at = atMs;
     entry.resultRow.source_snapshot_json = JSON.stringify(witness ?? null);
   }
@@ -174,8 +245,10 @@ function createEphemeralReduceStore({
   }
 
   function publishPartial(invocationId, slotId, replicaId, partialJson, computedAt) {
-    const row = entries.get(invocationId)?.slots.get(slotId);
-    if (!row || row.replica_id !== replicaId) return;
+    const entry = entries.get(invocationId);
+    const row = entry?.slots.get(slotId);
+    if (!entry || !row) throw createFailure(reasons.SLOT_UNAVAILABLE, invocationId);
+    if (row.replica_id !== replicaId) return;
     if (Number(row.computed_at) === ZERO_TIMESTAMP ||
         row.partial_json === EMPTY_PARTIAL_JSON ||
         row.partial_json === partialJson) {
@@ -187,6 +260,9 @@ function createEphemeralReduceStore({
   }
 
   function publishFinalSnapshot(invocationId, witness, computedAt) {
+    if (!entries.has(invocationId)) {
+      throw createFailure(reasons.SLOT_UNAVAILABLE, invocationId);
+    }
     entries.delete(invocationId);
     return {computedAt, witness};
   }
@@ -199,7 +275,6 @@ function createEphemeralReduceStore({
 
   return Object.freeze({
     acquireReduceLease,
-    has,
     publishFinalSnapshot,
     publishPartial,
     readResultRow,
@@ -212,6 +287,8 @@ function createEphemeralReduceStore({
 }
 
 export {
+  authorizeEphemeralNestedRequest,
   createEphemeralReduceStore,
-  isEphemeralNestedInvocation,
+  isAuthorizedEphemeralToken,
+  mintEphemeralReduceToken,
 };
