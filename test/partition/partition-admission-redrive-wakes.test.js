@@ -46,6 +46,7 @@ import {
   ControllableConsensusPort,
   createControllablePartitionService,
 } from './partition-service-test-support.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 const PARTITION_ID = 'users-p9';
 const LOCAL = 'users-p9-r1';
@@ -134,6 +135,7 @@ async function openLeader(t, answer, members = [LOCAL]) {
       members.map((member) => [member, NODE_OF[member]]))),
     nodeId: NODE_OF[LOCAL],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
   }, provider);
   partition.systemTableCache = cache;

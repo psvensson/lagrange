@@ -60,6 +60,7 @@ const TEST_STALE_LOCAL_PROMOTION_FOLLOWER_REPLICA_ID =
   'replica-stale-local-follower';
 const TEST_STALE_LOCAL_PROMOTION_LOCAL_REPLICA_ID =
   'replica-stale-local-learner';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 const TEST_STALE_LOCAL_PROMOTION_LOCAL_NODE_ID = 'node-stale-local-learner';
 const TEST_STALE_LOCAL_PROMOTION_REPLICA_COUNT = 3;
 const TEST_STALE_LOCAL_PROMOTION_DB_PATH = ':memory:';
@@ -183,6 +184,7 @@ test('PartitionService - learner promotes one temporary replacement voter above 
     replicaIds: ['replica-4'], // Only self in replicaIds to avoid peer lookup
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true, // Start as learner
     systemTableCache: mockCache,
   }));
@@ -445,6 +447,7 @@ test('PartitionService - learner promotes when voter count would be odd', async 
     replicaIds: ['replica-3'], // Only self in replicaIds to avoid peer lookup
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true, // Start as learner
     systemTableCache: mockCache,
   }));
@@ -511,6 +514,7 @@ test('PartitionService - learner promotion deferred until leader is known', asyn
     replicaIds: ['replica-3'],
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true,
     systemTableCache: mockCache,
   }));
@@ -590,6 +594,7 @@ test(
       replicaIds: ['replica-3'],
       nodeId: 'node-2',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       systemTableCache: mockCache,
       learnerCatchUpCheckIntervalMs: 1000,
@@ -1182,6 +1187,7 @@ test(
       replicaIds: ['replica-1', 'replica-2', 'replica-3'],
       nodeId: 'node-3',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       systemTableCache: mockCache,
     }));
@@ -1238,6 +1244,7 @@ test(
       nodeId: 'node-2',
       transport: createLoopbackTransport(),
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
     }, consensusPort);
 

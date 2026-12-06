@@ -33,6 +33,7 @@ const PARTITION_MEMBERSHIP_RECOVERY_ERROR = Object.freeze({
   'SOURCE_GENERATION_MISMATCH': 'membership_recovery_source_generation_mismatch',
   'TARGET_INVALID': 'membership_recovery_target_invalid',
   'TARGET_CATCHUP_INCOMPLETE': 'membership_recovery_target_catchup_incomplete',
+  'TARGET_SCHEMA_UNAVAILABLE': 'membership_recovery_target_schema_unavailable',
   'INTENT_CONFLICT': 'membership_recovery_intent_conflict',
   'RETIRED_MEMBER_FENCED': ERRORS.MEMBERSHIP_RECOVERY_REMOVED_MEMBER_FENCED,
 });

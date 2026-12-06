@@ -29,6 +29,7 @@ import {
   ControllableConsensusPort,
   createControllablePartitionService,
 } from './partition-service-test-support.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 const PARTITION_ID = 'users-p3';
 const LEADER = 'users-p3-r1';
@@ -90,6 +91,7 @@ test('a REMOVING row retires its peer by one REMOVE_PEER while the row still ' +
     bootstrapMembership: genesisStamp([LEADER, RETIRING], NODE_OF),
     nodeId: NODE_OF[LEADER],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
   }, provider);
   partition.systemTableCache = cache;

@@ -49,6 +49,7 @@ import {
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 import {withTestDbPath} from '../test-helpers/message-group-db-path.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 // The host primitives, captured before any recorder replaces them, so a
 // supplied clock's own delegation is never counted as production reaching
@@ -250,6 +251,7 @@ async function startPartitionReplica(open, label, authorities) {
     replicaId: `${TABLE_ID}-${label}-r1`,
     nodeId: NODE_ID,
     dbPath: IN_MEMORY_DB,
+    schema: IPK_SCHEMA,
     ...authorities,
   }));
   open.push(partition);

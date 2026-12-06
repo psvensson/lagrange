@@ -34,6 +34,12 @@ function readLastAppliedCommandIndependently(dbPath) {
   }
 }
 
+// The users table the replica opens with (it was created by hand after open).
+const USERS_SCHEMA = Object.freeze({columns: [
+  {name: 'id', type: 'INTEGER', primaryKey: true},
+  {name: 'name', type: 'TEXT'},
+]});
+
 test('migration ALTER is routed through dedicated partition Raft operation',
   async (t) => {
     const directory = fs.mkdtempSync(
@@ -49,12 +55,12 @@ test('migration ALTER is routed through dedicated partition Raft operation',
       nodeId: 'node-1',
       systemTableCache: new SystemTableCache(),
       dbPath,
+      schema: USERS_SCHEMA,
     }));
 
     try {
       await partition.initialize();
       partition.role = PARTITION_SERVICE_ROLE.LEADER;
-      partition.db.exec('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
       await resumeFixtureParticipantAdmission(partition);
 
       const alterResult = await partition.handleRemoteQuery({

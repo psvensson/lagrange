@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2950,
+    "ordinary": 2951,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2977,
-  "digest": "fnv1a32-9b0fe584",
+  "censusSize": 2978,
+  "digest": "fnv1a32-9ceb56d0",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1443,6 +1443,7 @@
     "test/node/sub-phase-transition-completeness.property.test.js": "ordinary",
     "test/node/terminal-sub-phase-auto-advance.property.test.js": "ordinary",
     "test/node/timeout-triggered-failures.property.test.js": "ordinary",
+    "test/node/user-table-replica-never-opens-without-its-table.test.js": "ordinary",
     "test/packaging/sea-bundle-smoke.test.js": "ordinary",
     "test/packaging/service-cli-pg-runtime-dependency.test.js": "ordinary",
     "test/packaging/single-executable-behavioral-equivalence.property.test.js": "ordinary",

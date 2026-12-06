@@ -54,6 +54,7 @@ import {
   PRESSURE_WORK_CLASS,
 } from '../../src/control-plane/pressure-governor.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 
 beforeEach(() => {
@@ -81,6 +82,7 @@ test('PartitionService - leader activation dedupes same-term flaps and cancels o
     nodeId: 'node-1',
     transport: createLoopbackTransport(),
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
     leaderActivationStabilizationMs: 20,
   }, consensusPort);
@@ -496,6 +498,7 @@ test(
       replicaIds: ['replica-3'],
       nodeId: 'node-3',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       systemTableCache,
       cdcIntegrationService: mockCdcIntegrationService,
@@ -620,6 +623,7 @@ test('PartitionService - persists initial follower role for multi-replica startu
       ],
       nodeId: 'node-2',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       deferElection: true,
       systemTableCache,
       cdcIntegrationService: mockCdcIntegrationService,
@@ -678,6 +682,7 @@ test(
       replicaIds: ['replica-ready-gate'],
       nodeId: 'node-2',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       systemTableCache,
       cdcIntegrationService: mockCdcIntegrationService,
       bootstrapReadinessState: readinessState,
@@ -853,6 +858,7 @@ test('PartitionService - initial leader publication routes while partitions ' +
     replicaIds: ['fresh-user-partition-r1'],
     nodeId: 'fresh-node',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     systemTableCache,
     cdcIntegrationService: mockCdcIntegrationService,
   }));

@@ -82,6 +82,7 @@ import {
   retireReplicaLifecycle,
 } from '../../src/raft/raft-rs-replica-lifecycle-owner.js';
 import {pendingTurn, settledTurn} from '../../src/raft/raft-rs-turn-answer.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 function createLocalConfigSqlEngine(rowsByKey) {
   return {
@@ -1116,6 +1117,7 @@ test('immutable live native core createdCoreTuning rejects tick-changing in-plac
       bootstrapMembership: genesisStamp(['live-core-timing-r1'], {}),
       nodeId: 'live-core-timing-node',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       deferElection: true,
     });
     await service.initialize();
@@ -1277,6 +1279,7 @@ test('applyPortRaftTimingConfig refuses pending, held-lifecycle, closed, refused
       nodeId: 'timing-turn-verify-node',
       transport: holdingTransport,
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       deferElection: true,
     });
     await heldService.initialize();
@@ -1334,6 +1337,7 @@ test('applyPortRaftTimingConfig refuses pending, held-lifecycle, closed, refused
       bootstrapMembership: genesisStamp(['timing-turn-closed-r1'], {}),
       nodeId: 'timing-turn-verify-node',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       deferElection: true,
     });
     await closedService.initialize();

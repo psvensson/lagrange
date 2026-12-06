@@ -20,6 +20,7 @@ quests:
   - migration-table-generation-isolation
   - exact-shape-check-on-replica-replacement
   - system-partition-split-refused-at-owner
+  - user-table-replica-never-opens-without-its-table
 authorizes:
   - architecture
   - docs

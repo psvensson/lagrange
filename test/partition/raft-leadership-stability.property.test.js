@@ -16,6 +16,7 @@ import {AddressManager} from '../../src/address/address-manager.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {createInProcessMockTransport as createMockTransport} from
   '../test-helpers/replica-handler-identity-fixture.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -93,6 +94,7 @@ test('Property 1: Single replica elects exactly one leader', async (t) => {
           peerAddresses,
           nodeId,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -176,6 +178,7 @@ test('Property 1: At most one leader exists (no split-brain)', async (t) => {
               nodeId,
               transport: mockTransport,
               dbPath: ':memory:',
+              schema: IPK_SCHEMA,
             }));
             partitions.push(partition);
           }
@@ -256,6 +259,7 @@ test('Property 1: Partition status reflects correct leader state', async (t) => 
           peerAddresses,
           nodeId,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -330,6 +334,7 @@ test('Property 2: Leadership remains stable without topology changes', async (t)
           peerAddresses,
           nodeId,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -415,6 +420,7 @@ test('Property 2: Term numbers stabilize after election', async (t) => {
           peerAddresses,
           nodeId,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -489,6 +495,7 @@ test('Property 2: Multi-replica leadership stability', async (t) => {
               nodeId,
               transport: mockTransport,
               dbPath: ':memory:',
+              schema: IPK_SCHEMA,
             }));
             partitions.push(partition);
           }

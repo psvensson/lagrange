@@ -86,6 +86,23 @@ const {
 } = PARTITION_SERVICE_SHARED;
 
 const SERVICE_SHUTDOWN = 'partition_service_shutdown';
+const USER_TABLE_ABSENT_AT_OPEN = 'partition_user_table_absent_at_open';
+const OWN_TABLE_SQL =
+  'SELECT 1 FROM sqlite_schema WHERE type = \'table\' AND name = ? COLLATE NOCASE';
+
+// The backstop at the owner of open: a user table without its own table
+// (after createTable and the pending snapshot install are resolved) is refused
+// typed, never opened without a table, whatever the schema option holds.
+function assertUserTableOpenable(service) {
+  if (service.isSystemTable ||
+      service.db.prepare(OWN_TABLE_SQL).get(service.tableName)) {
+    return;
+  }
+  const error = new Error(`${USER_TABLE_ABSENT_AT_OPEN}: partition ` +
+    `${service.partitionId} of table ${service.tableName} has no table`);
+  error.code = USER_TABLE_ABSENT_AT_OPEN;
+  throw error;
+}
 
 function queueInitialPartitionRoleUpdate(service) {
   if (service.identityRecorded === null) {
@@ -286,6 +303,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         if (this.schema || isExactShapeSystemTable(this.tableName)) {
           this.createTable();
         }
+        assertUserTableOpenable(this);
       } catch (error) {
         this.db.close();
         this.db = null;

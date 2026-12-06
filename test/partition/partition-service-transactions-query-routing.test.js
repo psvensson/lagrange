@@ -53,6 +53,7 @@ import {
 import {
 } from '../../src/control-plane/pressure-governor.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 
 beforeEach(() => {
@@ -117,6 +118,7 @@ test(
       transport,
       systemTableCache,
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
     }));
     // The joiner is created the way a CREATE target is: from the
     // committed-membership stamp its leader served (it asks that leader).
@@ -130,6 +132,7 @@ test(
       transport,
       systemTableCache,
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       bootstrapMembership: committedStampOfAnswer(
         await leader.raft.readCommittedMembership({
@@ -267,6 +270,7 @@ test(
       replicaIds: ['replica-1', 'replica-2', 'replica-3'],
       nodeId: 'node-3',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       systemTableCache: mockCache,
     }));
@@ -477,6 +481,7 @@ test('PartitionService - learner promotes when multiple learners reach odd count
     replicaIds: ['replica-4'],
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true,
     systemTableCache: mockCache,
   }));
@@ -571,6 +576,7 @@ test('PartitionService - learner defers when multiple learners would exceed targ
     replicaIds: ['replica-4'],
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true,
     systemTableCache: mockCache,
   }));
@@ -673,6 +679,7 @@ test('PartitionService - learner deferred when all learners would still be even'
     replicaIds: ['replica-4'],
     nodeId: 'node-2',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     isJoiningExistingGroup: true,
     systemTableCache: mockCache,
   }));
@@ -955,6 +962,7 @@ test(
       replicaIds: ['replica-4'],
       nodeId: 'node-2',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       isJoiningExistingGroup: true,
       systemTableCache: mockCache,
     }));
@@ -1030,6 +1038,7 @@ test('PartitionService - countPendingLearners counts learner replicas', async (t
     replicaIds: ['replica-5'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     systemTableCache: mockCache,
   }));
 
@@ -1101,6 +1110,7 @@ test('PartitionService - countActiveVoters excludes learners, failed replicas, '
     replicaIds: ['replica-7'], // Only self in replicaIds to avoid peer lookup
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     systemTableCache: mockCache,
   }));
 
@@ -1117,6 +1127,7 @@ test('PartitionService - handleRemoteQuery returns redirect for writes on follow
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -1151,6 +1162,7 @@ test('PartitionService - handleRemoteQuery executes reads on follower', async (t
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -1187,6 +1199,7 @@ test(
       replicaIds: ['read-witness-boundary-partition-r1'],
       nodeId: 'node-1',
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
     }));
     await partition.initialize();
     partition.role = RaftRole.LEADER;
@@ -1241,6 +1254,7 @@ test('PartitionService - removal drain waits for a query admitted before its ser
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
   await partition.initialize();
 
@@ -1291,6 +1305,7 @@ test('PartitionService - isWriteQuery detects write operations', async (t) => {
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   t.equal(partition.isWriteQuery('INSERT INTO t VALUES (1)'), true, 'INSERT is write');

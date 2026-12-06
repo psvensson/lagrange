@@ -496,17 +496,11 @@ function observeRecoveryTargetReplica(service) {
   });
 }
 
-function resolveTableSchemaForRecovery(handler, request) {
+function resolveTableSchemaForRecovery(request) {
   if (request.schema) return request.schema;
   const tableName = request.tableName;
   const systemSchema = isNonEmptyString(tableName) ? getSchemaByTableName(tableName) : null;
   if (systemSchema) return systemSchema;
-  const lookupKey = isNonEmptyString(request.tableId) ? request.tableId : tableName;
-  const tableRow = handler.systemTableCache?.get?.(TABLES.TABLES, lookupKey);
-  if (tableRow?.schema_json) {
-    return typeof tableRow.schema_json === 'string' ?
-      JSON.parse(tableRow.schema_json) : tableRow.schema_json;
-  }
   return null;
 }
 
@@ -626,6 +620,26 @@ function recoveryLearnerTableNames(request, partitionId) {
   return {tableName, tableId};
 }
 
+// The learner opens only from a valid stamp and with a schema: the stamp is
+// checked first; a learner whose leader sent no schema (and whose table has
+// no declared one) is refused typed. Either way nothing is registered and no
+// file is opened. Answers {refusal} or {schema}.
+function resolveLearnerOpening(handler, validation, request, target) {
+  if (!validation.valid) {
+    return {refusal: handler.buildReplicaOperationResponse(
+      ReplicaOperationResponseStatus.ERROR, {
+        error: ERROR.TARGET_INVALID, failureCode: ERROR.TARGET_INVALID, nodeId: handler.nodeId,
+      })};
+  }
+  const schema = resolveTableSchemaForRecovery(request);
+  if (schema) return {schema};
+  return {refusal: handler.buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+    error: ERROR.TARGET_SCHEMA_UNAVAILABLE,
+    failureCode: ERROR.TARGET_SCHEMA_UNAVAILABLE,
+    partitionId: target.partitionId, replicaId: target.targetReplicaId, nodeId: handler.nodeId,
+  })};
+}
+
 function recordRecoveryMemberBindings(handler, service, memberBindings, target) {
   if (Array.isArray(memberBindings)) {
     for (const binding of memberBindings) {
@@ -671,16 +685,13 @@ async function handleMaterializeRecoveryLearner(handler, request) {
   let service = handler.getTrackedService(targetReplicaId);
   if (!service || service.isShutdown) {
     const validation = validateBootstrapMembershipStamp(bootstrapMembership);
-    if (!validation.valid) {
-      return handler.buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
-        error: ERROR.TARGET_INVALID, failureCode: ERROR.TARGET_INVALID, nodeId: handler.nodeId,
-      });
-    }
-    const storageOption = buildRecoveryStorageOption(handler, partitionId, targetReplicaId);
-    const schema = resolveTableSchemaForRecovery(handler, request);
     const {tableName, tableId} = recoveryLearnerTableNames(request, partitionId);
+    const opening = resolveLearnerOpening(handler, validation, request,
+      {partitionId, targetReplicaId});
+    if (opening.refusal) return opening.refusal;
+    const storageOption = buildRecoveryStorageOption(handler, partitionId, targetReplicaId);
     service = await constructRecoveryLearnerPartition(
-      handler, request, validation.stamp, storageOption, schema, tableName, tableId,
+      handler, request, validation.stamp, storageOption, opening.schema, tableName, tableId,
     );
     handler.localServices.set(targetReplicaId, service);
     handler.setLocalReplica(targetReplicaId, {

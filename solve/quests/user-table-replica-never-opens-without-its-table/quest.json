@@ -1,0 +1,69 @@
+{
+  "schema": "solve-quest/2",
+  "id": "user-table-replica-never-opens-without-its-table",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A user-table replica is never opened without its table. Measured on cfc0daf6f with the exact-shape candidate (3074ba76d) through the real owners (a real raft-rs group, the real ReplicaHandler, the real replicated apply): a user-table PartitionService with no schema over a file without its table opens and serves; a user-table leader recreated by snapshot catch-up (buildReplacementServiceOptions) carries no schema, so the recovery payload it sends carries none, and the learner materializes with no table (its tables.schema_json fallback reads a column the tables row does not have), commits every catch-up entry as statement_failed 'no such table' while the leader applied it, reports applied index, raft outcome and follower progress equal to the commit index, and holds the partition's writes at partition_write_cutover_paused; a restart then creates an empty table and leaves the divergence permanent. Independent verification 1 of the superseded Quest user-table-learner-opens-with-catalog-schema measured that taking the learner's schema from the catalog row diverges after a migration ALTER for a long-lived leader (findings 2 to 5): the shape a learner needs is the shape at its replay start, which neither the catalog row nor the leader's memory is in general. After the change: at the owner of open (PartitionService initialisation), a user table (not a system table) that has no table of its own after createTable and after a pending snapshot install is resolved is refused typed (partition_user_table_absent_at_open), its handle closed, nothing registered, whatever the schema option holds ({}, {columns: null} and a string included); the recovery learner whose leader sent no schema is refused typed (membership_recovery_target_schema_unavailable) before anything is registered or opened. The learner's schema source stays what main reads (the system table's declared schema, else the leader's request.schema); the dead tables.schema_json read is deleted; no catalog read is added.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/user-table-replica-never-opens-without-its-table/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-user-table-open-without-table-refused-typed",
+        "w-degenerate-schema-refused-typed",
+        "w-own-table-found-by-quoted-and-case-insensitive-name",
+        "w-other-object-of-the-name-refused",
+        "w-system-table-exempt",
+        "w-learner-without-schema-refused-typed",
+        "w-replaced-leader-learner-refused-not-diverged",
+        "w-long-lived-leader-learner-converges",
+        "w-system-table-learner-declared-schema",
+        "mutant-backstop-removed",
+        "mutant-schema-short-circuit-restored",
+        "mutant-nocase-dropped",
+        "mutant-system-exemption-ignored",
+        "mutant-probe-any-object",
+        "mutant-backstop-before-createtable",
+        "mutant-learner-refusal-removed",
+        "fixture-files-green-with-base-counts",
+        "scoped-checkers-rc-0",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction of 2026-12-05, set 7: product correctness and recovery share; item 17, demonstrated defects only. The defect (a replica opened without its table that then commits every write as failed) is demonstrated through real owners; nothing beyond it is claimed or repaired."
+    },
+    {
+      "id": "refusal-at-the-owner-of-open",
+      "statement": "The check runs in PartitionService initialisation after createTable and after the pending snapshot install is resolved, inside the try whose catch closes the handle; it decides on the database alone (a table of the replica's own name, found by quoted and case-insensitive name; a view or index of that name is not the table) and never short-circuits on the schema option; system tables (isSystemTable) are exempt (the exact-shape tables keep the rule of Quest exact-shape-check-on-replica-replacement). One typed code, partition_user_table_absent_at_open; no product switch and no way to turn the check off."
+    },
+    {
+      "id": "learner-source-unchanged",
+      "statement": "The recovery learner's schema source stays what main reads: the system table's declared schema (getSchemaByTableName), else the leader's request.schema; recoveryMaterializePayload keeps sending the leader's schema. The tables.schema_json read (no such column) is deleted. No catalog read and no second schema reader are added. A learner with no schema from those sources answers ERROR membership_recovery_target_schema_unavailable (one new code in PARTITION_MEMBERSHIP_RECOVERY_ERROR) after the stamp check and before any construction: nothing is registered and no database file is opened; the existing refusedMaterialization route returns the code to the recovery caller."
+    },
+    {
+      "id": "builds-on-exact-shape-check",
+      "statement": "Built on Quest exact-shape-check-on-replica-replacement and never contradicting it: isExactShapeSystemTable, the replacement options carrying a schema only for exact-shape tables, and the typed refusal of an exact-shape table opened without a schema stand unchanged. The candidate is based on the local base commit holding that Quest's approved candidate."
+    },
+    {
+      "id": "fixtures",
+      "statement": "Test constructions that open a table-less user replica as a generic raft group are given a schema for their table (test files and test helpers only, the shared existing IPK_SCHEMA or a literal where the test needs its own columns); the 24 test files the census found red under the check are green on the candidate with the base copy's counts. test/partition/partition-service.test.js stays within the 1500-line file-size threshold (no added lines there)."
+    },
+    {
+      "id": "red-first",
+      "statement": "w-user-table-open-without-table-refused-typed, w-degenerate-schema-refused-typed, w-learner-without-schema-refused-typed and w-replaced-leader-learner-refused-not-diverged are red on the base copy and green on the candidate, through a real PartitionService over a real file and, for the learner witnesses, the real handleMaterializeRecoveryLearner (the replaced-leader witness on a real raft-rs group: on base the learner diverges; on the candidate the materialize is refused typed, the learner is never admitted, no replica holds a statement_failed 'no such table' and the leader's writes are not paused). w-long-lived-leader-learner-converges and w-system-table-learner-declared-schema are green on both (controls: the learner still opens from the leader's schema, an exact-shape learner from its declared schema). Each mutant is run once and names the witness it turns red."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "No compatibility path, no alias, no fallback schema. Already-diverged replicas (their committed statement_failed 'no such table' outcomes) are not detected or repaired here."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: src/partition/partition-service-raft-init-base.js (the check only), src/node/replica-handler-membership-recovery-decision.js (the refusal and the deleted schema_json read), src/partition/partition-membership-recovery-constants.js (one code), the witness file test/node/user-table-learner-catalog-schema.test.js (renamed or kept), the fixture test files and helpers of constraint fixtures; baselines only tightened; this Quest directory and the epic line. Claims: no user-table replica opens without its table; a learner whose leader sent no schema is refused typed instead of opening without a table, which turns the measured silent divergence of a learner behind a snapshot-replaced leader into a typed refusal. Not claimed: liveness for that case (the member is not admitted; a refused materialize is retried only where the recovery reconcilers already re-enter, see the hand-back of this Quest's design); the opening shape after a migration ALTER (the separate design; verification report m8-user-table-learner-schema-verification-1, findings 2 to 5); replica create's catalog read (same report, finding 5); detection or repair of replicas that already diverged; any GCP or lab behaviour."
+    }
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

@@ -71,6 +71,7 @@ import {
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {createIdentityTransport} from
   '../test-helpers/replica-handler-identity-fixture.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 
 beforeEach(() => {
@@ -495,6 +496,7 @@ test('PartitionService - queues source writes during split backfill and suppress
       replicaId: 'users-source-r1',
       replicaIds: ['users-source-r1'],
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
     }));
 
     partition.splitReplication = {
@@ -629,6 +631,7 @@ test('PartitionService - backfillSplitSnapshot streams rows and yields between b
       replicaId: 'users-source-r1',
       replicaIds: ['users-source-r1'],
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
     }));
 
     const appliedBatches = [];
@@ -700,6 +703,7 @@ test('PartitionService - key range management', async (t) => {
     replicaId: 'replica-1',
     keyRange: {start: 'a', end: 'm'},
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -724,6 +728,7 @@ test('PartitionService - full key range (null, null)', async (t) => {
     replicaId: 'replica-1',
     keyRange: {start: null, end: null},
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -751,6 +756,7 @@ test('PartitionService - getStatus returns complete status', async (t) => {
     replicaIds: ['replica-1', 'replica-2', 'replica-3'],
     peerAddresses: peerAddresses,
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -776,6 +782,7 @@ test('PartitionService - single replica becomes leader', async (t) => {
     replicaId: 'replica-1',
     replicaIds: ['replica-1'],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -953,6 +960,7 @@ test('PartitionService - handleTransportMessage unwraps message-group query enve
     replicaId: 'replica-1',
     replicaIds: ['replica-1'],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -987,6 +995,7 @@ test('PartitionService - handleTransportMessage rejects unknown message types', 
     replicaId: 'replica-1',
     replicaIds: ['replica-1'],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -1016,6 +1025,7 @@ test('PartitionService - the consensus port is created with its configuration', 
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -1083,6 +1093,7 @@ async (t) => {
     nodeId: 'node-1',
     peerAddresses: ['node-old/partition/replica-2'],
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
   }, consensusPort);
 
@@ -1132,6 +1143,7 @@ test('PartitionService - emits leaderElected event for single replica', async (t
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }));
 
   let leaderEvent = null;
@@ -1157,6 +1169,7 @@ test('PartitionService - single-replica initialization fails closed without raft
     replicaIds: ['replica-1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   }, new MissingCampaignConsensusPort());
 
   try {

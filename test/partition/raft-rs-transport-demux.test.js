@@ -19,6 +19,7 @@ import {
 } from './partition-service-test-support.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -62,6 +63,7 @@ test('PartitionService routes semantic raft-rs transport envelopes to the operat
       nodeId: 'node-r2',
       transport,
       dbPath: ':memory:',
+      schema: IPK_SCHEMA,
       deferElection: true,
     }, consensusPort);
 

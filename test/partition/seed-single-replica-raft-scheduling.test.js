@@ -107,6 +107,7 @@ const INSERT_ROW_SQL =
   'INSERT INTO committed_membership_table (seq) VALUES (?)';
 const SELECT_ROWS_SQL =
   'SELECT seq FROM committed_membership_table ORDER BY seq';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 const QUERY_MESSAGE_TYPE = 'QUERY';
 const FOLLOWER_ROLE = RAFT_ROLE.FOLLOWER;
 const LEADER_ROLE = RAFT_ROLE.LEADER;
@@ -344,6 +345,7 @@ test('PartitionService applyRaftTimingConfig passes rearmTimer: true for ' +
     replicaIds: ['seed-timing-rearm-p1-r1'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
   }));
   try {
@@ -1146,6 +1148,7 @@ test('Finding 3 Witness: passive effectiveRaftTiming / readPortEffectiveRaftTimi
     replicaIds: ['seed-passive-timing-p1-r1', 'seed-passive-timing-p1-r2'],
     nodeId: 'node-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
     timeSource: clock,
   }));

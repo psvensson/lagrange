@@ -14,6 +14,7 @@ import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {AddressManager} from '../../src/address/address-manager.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -77,6 +78,7 @@ test('Property 5: Default replica count is 3', async (t) => {
           replicaIds,
           peerAddresses,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -138,6 +140,7 @@ test('Property 5: Partition reports correct replica count', async (t) => {
           replicaIds,
           peerAddresses,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -204,6 +207,7 @@ test('Property 5: Replica count is odd for Raft quorum', async (t) => {
           replicaIds,
           peerAddresses,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {

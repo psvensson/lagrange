@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2593,
+    "unit": 2594,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2977,
-  "digest": "fnv1a32-a9c0f12e",
+  "censusSize": 2978,
+  "digest": "fnv1a32-6e258656",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1444,6 +1444,7 @@
     "test/node/sub-phase-transition-completeness.property.test.js": "unit",
     "test/node/terminal-sub-phase-auto-advance.property.test.js": "unit",
     "test/node/timeout-triggered-failures.property.test.js": "unit",
+    "test/node/user-table-replica-never-opens-without-its-table.test.js": "unit",
     "test/packaging/sea-bundle-smoke.test.js": "packaging",
     "test/packaging/service-cli-pg-runtime-dependency.test.js": "packaging",
     "test/packaging/single-executable-behavioral-equivalence.property.test.js": "packaging",

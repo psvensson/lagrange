@@ -37,6 +37,7 @@ import {
 } from '../../../src/raft/raft-operation-port-constants.js';
 import {RAFT_OPERATION_PORT_REQUEST} from
   '../../../src/raft/raft-operation-port-request.js';
+import {IPK_SCHEMA} from '../../test-helpers/participant-transaction-fixture.js';
 
 const PARTITION_ID = 'v1a-seed';
 const FOUNDER = 'v1a-seed-a';
@@ -138,6 +139,7 @@ test('V1a: a partition service built without a bootstrap membership cannot ' +
     replicaIds: ['v1a-third-origin-r1'],
     nodeId: 'v1a-node',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
   });
   try {
     await assert.rejects(service.initialize(), (error) => {

@@ -56,7 +56,7 @@ import {
   resumeFixtureParticipantAdmission,
   send,
   txMessage,
-  beginMessage,
+  beginMessage, IPK_SCHEMA,
 } from '../test-helpers/participant-transaction-fixture.js';
 import {acknowledgingCdcSubscriber, settlePendingCdcDeliveries} from
   '../test-helpers/acknowledging-cdc-subscriber.js';
@@ -239,7 +239,7 @@ test('PartitionService - initializes with in-memory database', async (t) => {
     tableId: 'test-table',
     replicaId: 'replica-1',
     nodeId: 'node-1',
-    dbPath: ':memory:',
+    dbPath: ':memory:', schema: IPK_SCHEMA,
   }));
 
   await partition.initialize();
@@ -409,7 +409,7 @@ test('PartitionService - suppresses lifecycle logs and emits stage callbacks', a
       'node-1/partition/stage-partition-1-r3',
     ],
     nodeId: 'node-1',
-    dbPath: ':memory:',
+    dbPath: ':memory:', schema: IPK_SCHEMA,
     suppressLifecycleLogs: true,
     onInitializationStage: (event) => stageEvents.push(event),
   }));
@@ -467,7 +467,7 @@ test(
         'node-3/partition/leader-change-partition-1-r3',
       ],
       nodeId: 'node-1',
-      dbPath: ':memory:',
+      dbPath: ':memory:', schema: IPK_SCHEMA,
       suppressLifecycleLogs: true,
       deferElection: true,
       systemTableCache,
@@ -541,7 +541,7 @@ test(
         `node-stale/partition/${newLeaderReplicaId}`,
       ],
       nodeId: 'node-1',
-      dbPath: ':memory:',
+      dbPath: ':memory:', schema: IPK_SCHEMA,
       suppressLifecycleLogs: true,
       deferElection: true,
       systemTableCache,
@@ -640,7 +640,7 @@ test('PartitionService - leader mutation helper guards owner writes with observe
       replicaId: 'guarded-partition-1-r1',
       replicaIds: ['guarded-partition-1-r1'],
       nodeId: 'node-1',
-      dbPath: ':memory:',
+      dbPath: ':memory:', schema: IPK_SCHEMA,
       suppressLifecycleLogs: true,
       systemTableCache,
       cdcIntegrationService: {

@@ -19,6 +19,7 @@ import {
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();
@@ -169,6 +170,7 @@ test('Property 4: Partitions maintain Raft consensus state', async (t) => {
           replicaId,
           replicaIds: [replicaId],
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {

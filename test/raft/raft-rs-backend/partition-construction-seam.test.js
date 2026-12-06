@@ -30,6 +30,7 @@ const OPERATION_PORT_FACTORY_OWNER =
 // same way). Any further definer is a new production override.
 const MESSAGE_GROUP_OPERATION_PORT_FACTORY_OWNER =
   'src/message-group/message-group-service-state.js';
+import {IPK_SCHEMA} from '../../test-helpers/participant-transaction-fixture.js';
 const OPERATION_PORT_FACTORY_DEFINITION =
   /^\s*(?:async\s+)?createOperationPort\s*\([^)]*\)\s*\{/mu;
 // The request fields only the retired backend read: the durable log it wrote
@@ -98,6 +99,7 @@ function buildPartition() {
     bootstrapMembership: genesisStamp([REPLICA_ID], {}),
     nodeId: 'node-seam-1',
     dbPath: ':memory:',
+    schema: IPK_SCHEMA,
     deferElection: true,
   });
 }

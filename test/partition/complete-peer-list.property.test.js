@@ -14,6 +14,7 @@ import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {AddressManager} from '../../src/address/address-manager.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 import {createInProcessMockTransport as createMockTransport} from
   '../test-helpers/replica-handler-identity-fixture.js';
 
@@ -104,6 +105,7 @@ test('Property 4: PartitionService receives complete peer list', async (t) => {
               nodeId,
               transport: mockTransport,
               dbPath: ':memory:',
+              schema: IPK_SCHEMA,
             }));
             partitions.push(partition);
           }
@@ -188,6 +190,7 @@ test('Property 4: Peer list includes self', async (t) => {
               nodeId,
               transport: mockTransport,
               dbPath: ':memory:',
+              schema: IPK_SCHEMA,
             }));
             partitions.push(partition);
           }
@@ -254,6 +257,7 @@ test('Property 4: Peer list enables Raft group formation', async (t) => {
               nodeId,
               transport: mockTransport,
               dbPath: ':memory:',
+              schema: IPK_SCHEMA,
             }));
             partitions.push(partition);
           }
@@ -331,6 +335,7 @@ test('Property 4: Incomplete peer list prevents premature leadership', async (t)
           nodeId,
           transport: mockTransport,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {
@@ -393,6 +398,7 @@ test('Property 4: Peer addresses use unified format', async (t) => {
           nodeId,
           transport: mockTransport,
           dbPath: ':memory:',
+          schema: IPK_SCHEMA,
         }));
 
         try {

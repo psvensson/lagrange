@@ -23,6 +23,7 @@ import {
   verifyContractBoundaryTypecheck,
 } from '../../scripts/checks/check-contract-authoring-fidelity.js';
 import {buildLocalPartitionService} from './management-v1-local-service-fixture.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 const HARNESS_FIDELITY_DOC =
   'docs/development/verification-templates/harness-fidelity.md';
@@ -178,6 +179,7 @@ test('real partition service interaction proves refusal, recovery and cleanup', 
     replicaIds: [TEST_REPLICA_ID],
     nodeId: TEST_NODE_ID,
     dbPath: TEST_MEMORY_DB,
+    schema: IPK_SCHEMA,
   });
   const realPartition = new PartitionService(partitionOptions);
   await realPartition.initialize();

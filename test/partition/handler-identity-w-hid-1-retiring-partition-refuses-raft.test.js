@@ -37,6 +37,7 @@ import {managedSleep} from '../../src/test-helpers/managed-timers.js';
 import {transportFactsOf} from '../transport/router-envelope-witness-fixture.js';
 import {CONSENSUS_RECEIPT_REFUSAL} from '../../src/constants/transport.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
+import {IPK_SCHEMA} from '../test-helpers/participant-transaction-fixture.js';
 
 const NODE_ID = 'whid1-node';
 const PARTITION_ID = 'whid1-p1';
@@ -78,6 +79,7 @@ test('W-HID-1 a retiring partition refuses the Raft envelope it would drop',
       partitionId: PARTITION_ID, tableId: 'whid1', tableName: 'whid1',
       replicaId: REPLICA_ID, replicaIds: [REPLICA_ID], peerAddresses: [],
       nodeId: NODE_ID, transport: router, dbPath: ':memory:', deferElection: true,
+      schema: IPK_SCHEMA,
     }, port);
     await partition.initialize();
     const address = partition.unifiedAddress;

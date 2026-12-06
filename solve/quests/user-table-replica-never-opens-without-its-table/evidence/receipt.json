@@ -1,0 +1,101 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-user-table-open-without-table-refused-typed",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 1: no schema over an empty file refused with code partition_user_table_absent_at_open, service.db null, no table of the name; control with its schema opens. Green on candidate, red on base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-degenerate-schema-refused-typed",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 2: schema {}, {columns: null} and the string \"items\" each refused typed with no table. Green on candidate, red on base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-own-table-found-by-quoted-and-case-insensitive-name",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js tests 3-4: no-schema opens over a file holding \"order\", \"my-table\" and \"Items\" (table name items) open; a user-table snapshot replacement (no schema) over its image opens and serves row 7. Green on candidate and base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-other-object-of-the-name-refused",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 5: another table only, a view named items, an index named items: each refused typed. Green on candidate, red on base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-system-table-exempt",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 6: services (system, not exact-shape) opens with no schema and no table of its own; isSystemTable true. Green on candidate and base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-learner-without-schema-refused-typed",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js tests 7-8: real handleMaterializeRecoveryLearner on a real ReplicaHandler; schema undefined or null answers ERROR membership_recovery_target_schema_unavailable with no service constructed, nothing registered, no local replica, no db file; an invalid stamp answers TARGET_INVALID first with or without a schema. Test 7 red on base, test 8 green on both (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-replaced-leader-learner-refused-not-diverged",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 9: real raft-rs group, leader recreated by buildReplacementServiceOptions (schema null), its real payload (schema null) materialized: ERROR TARGET_SCHEMA_UNAVAILABLE, nothing registered, no learner file, committed stamp names only the leader, no statement_failed no such table, next write succeeds. On base the materialize answered completed (red) (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-long-lived-leader-learner-converges",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 10 (control): long-lived leader sends its schema; learner materializes completed, admitted, applies to commit, write after admission succeeds, rows and outcomes equal the leader, no no-such-table. Green on candidate and base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "w-system-table-learner-declared-schema",
+      "passed": true,
+      "detail": "test/node/user-table-replica-never-opens-without-its-table.test.js test 11 (control): learner construction options for nodes and services with no request schema carry getSchemaByTableName; a user-table request schema is carried as sent. Green on candidate and base (candidate 11/11/0 (00:43:45 UTC), base copy 11/6/5 (00:43:58 UTC))."
+    },
+    {
+      "id": "mutant-backstop-removed",
+      "passed": true,
+      "detail": "Run once 00:44:40 UTC on a copy: 11/8/3, killed by tests 1, 2, 5."
+    },
+    {
+      "id": "mutant-schema-short-circuit-restored",
+      "passed": true,
+      "detail": "Run once 00:44:44 UTC: 11/10/1, killed by test 2 (w-degenerate-schema-refused-typed)."
+    },
+    {
+      "id": "mutant-nocase-dropped",
+      "passed": true,
+      "detail": "Run once 00:44:47 UTC: 11/10/1, killed by test 3 (w-own-table-found-by-quoted-and-case-insensitive-name, \"Items\")."
+    },
+    {
+      "id": "mutant-system-exemption-ignored",
+      "passed": true,
+      "detail": "Run once 00:44:51 UTC: 11/10/1, killed by test 6 (w-system-table-exempt)."
+    },
+    {
+      "id": "mutant-probe-any-object",
+      "passed": true,
+      "detail": "Run once 00:44:54 UTC (type = 'table' dropped from the probe): 11/10/1, killed by test 5 (w-other-object-of-the-name-refused)."
+    },
+    {
+      "id": "mutant-backstop-before-createtable",
+      "passed": true,
+      "detail": "Run once 00:44:58 UTC: 11/7/4, killed by tests 1 (control open), 4, 9, 10."
+    },
+    {
+      "id": "mutant-learner-refusal-removed",
+      "passed": true,
+      "detail": "Run once 00:44:59 UTC (schema-null learner proceeds to construction): 11/9/2, killed by tests 7 and 9."
+    },
+    {
+      "id": "fixture-files-green-with-base-counts",
+      "passed": true,
+      "detail": "The 24 census files on the candidate 00:45:14-00:46:22 UTC, all rc 0, totals equal to the base copy: 6, 4, 7, 8, 5, 3, 7, 25, 3, 32, 63, 78, 105, 51, 6, 13, 9, 3, 259, 6, 7, 27, 2, 30 (contract-first base copy 5/6: one ENOENT on docs/ absent from the base archive). Learner-path files equal on candidate and base: 12, 4, 65, 1, 2. test/partition/partition-service.test.js 1497 lines, equal to base."
+    },
+    {
+      "id": "scoped-checkers-rc-0",
+      "passed": true,
+      "detail": "00:47:51-00:48:01 UTC: eslint on 25 changed or new JS files rc 0; guideline literals, silent-catch, constant-names, navigability rc 0 (inherited baseline only); check-complexity --scoped and check-cognitive-complexity --scoped rc 0 (initializeUnserialized 29 and cognitive 24, applyRaftTimingConfig 17: equal to base); check-file-size-thresholds rc 0."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification 1 (subagent a9b07deea7ea6f39f) of the candidate snapshot: APPROVE, no condition, no substantive finding: no legitimate open was refused and no table-less user open was admitted. Measured by the verifier: 12 real opens (create with a schema, replacement reopen with and without a schema, a durable file holding a WITHOUT ROWID table, an fts5 virtual table, a name differing only by ASCII case, a quoted name, a GSI-style name, a system table without a schema on an empty file: admitted; an empty file or a file holding only another table: refused partition_user_table_absent_at_open); 7 construction sites all reach the one guard; 14 product-path integration files green; on a real raft-rs group with a replaced leader the learner is refused membership_recovery_target_schema_unavailable three times, only the first writing durable state, nothing opened on the target, the leader's writes accepted, where the base admits the learner with 'no such table' and failed outcomes; the leftover staged record does not block a later correct recovery; the long-lived-leader ALTER schedule gives identical results on candidate and base (6 of 6 converge); witness file 11/11 on the candidate and 11/6/5 on the base; 18 own mutants, 14 killed, 2 equivalent, 2 witness gaps (recorded in the Quest log). Not checked by the verifier: the paused-leader 1000 ms retry route. Report reports/m8r-never-open-without-table-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}
