@@ -216,6 +216,10 @@ export const HELPER_IMPORT_GRAPH_HINT =
 // The push gate's test stage (scripts/checks/push-gate-change-proof.js): the
 // change proof; the operator may add the whole corpus, never substitute it.
 export const PUSH_FULL_CORPUS_ENV = 'LAGRANGE_PUSH_FULL_CORPUS';
+// The digest-pinned dataset the push gate provisions before its tests
+// (scripts/checks/push-gate-change-proof.js); the test-execution sections and
+// keeper bind its digest into a retention key (scripts/test-execution-sections.js).
+export const MOVIELENS_DATA_RELATIVE_PATH = 'data/examples/movielens-100k/u.data';
 export const PROOF_MODE = Object.freeze({
   CHANGE_PROOF: 'change-proof',
   REFUSED: 'refused',
@@ -257,9 +261,9 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
         'named only by the epic budget, scripts/checks/apparatus-release-consolidation-budget.js, and scripts/quest-evidence/proof-authority-integrity.js',
     })},
   // The runner's thermal gate decides whether and when each batch starts.
-  // The execution report's schema owner is written by the runner and read by
-  // the gate (proof-receipt-bound-to-validated-execution).
-  {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-report|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
+  // The execution report, continuation, retention, sections and delta owners
+  // are written by the runner and read by the gate.
+  {id: 'test-runner', pattern: /^scripts\/(run-test-files|run-classified-test-files|test-machine-factor|plan-test-lane|select-change-tests|check-subsystem|test-execution-(?:report|continuation|retention|sections|delta)|checks\/(wait-for-thermal-headroom|census-pre-kill-flush|fallback-branch-census-constants))\.js$/u},
   {id: 'selection-machinery', pattern: /^(?:src\/utils\/canonical-json-data|scripts\/checks\/(change-selection[a-z-]*|daily-change-selection|changed-paths|git-invocation|git-process-environment|change-proof-string-collections|helper-import-closure|impact-contract-registry|push-gate-change-proof|proof-machinery|proof-checkout-preparation|impact-proof-cone-constants|test-timeout-declarations|test-(?:primary|resource|subsystem)-classification[a-z-]*))\.js$/u},
   // Owner policy (2026-12-04 14:55 CET): the proof machinery is the push-gate's
   // own import closure, gate manifests/workflows/hooks, and compiled Rust Raft
@@ -267,7 +271,7 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // distributed harness helpers, duplication tools) prove via their exact
   // subsystem change cone + safety spine; nightly and release runs continue to
   // execute the full corpus.
-  {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/push-gate-corpus-worktree)\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
+  {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-execution))\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
   {id: 'duplication-policy', pattern: /^scripts\/metric-report-constants\.js$/u},
   {id: 'consensus-safety', pattern: /^vendor\/raft-rs-wasm\//u},
   {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},

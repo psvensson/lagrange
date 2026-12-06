@@ -4,7 +4,8 @@ import {spawnSync} from 'node:child_process';
 import {spawnGit} from './git-invocation.js';
 import {THERMAL_REFUSAL_EXIT} from './wait-for-thermal-headroom.js';
 import {TAP_ASSERTIONS_FAILED, buildExecutionReport, readExecutionReport,
-  readExecutionRuns, writeExecutionReport} from '../test-execution-report.js';
+  writeExecutionReport} from '../test-execution-report.js';
+import {continuedReportInput} from '../test-execution-retention.js';
 
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringSplit = Function.call.bind(String.prototype.split);
@@ -49,10 +50,6 @@ const SLEEP_CELL = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELE
 
 const INVALID_CORPUS_RECORD = 'invalid local corpus state record';
 const INVALID_CORPUS_DIRECTORY = 'invalid local corpus state directory';
-const RETAINED_ATTEMPTS = 'retained-attempts';
-const STATE_ERROR = Object.freeze({IDENTITY: 'local-corpus-state-identity-mismatch',
-  ACTIVE: 'local-corpus-attempt-still-running', TYPE: 'local-corpus-state-not-regular',
-  EVIDENCE: 'local-corpus-evidence-not-regular'});
 const FAILURE = Object.freeze({
   INTERRUPTED: 'execution-interrupted', UNAVAILABLE: 'execution-unavailable',
   HOT: 'the machine stayed too hot to run it (thermal-headroom-exhausted)',
@@ -60,31 +57,41 @@ const FAILURE = Object.freeze({
 
 /**
  * The whole-corpus execution report of a local corpus run: the gate's cone
- * report (when the gate proved one) completed by this run's sections. The
- * planned manifest is the cone plus the rest this run was handed; the
- * candidate is the cone's, or this head's tree when the whole corpus ran here.
- * A rest run whose cone report is missing has no candidate: the authority
- * refuses that report as partial, never a whole corpus.
- * @return {{file: string, failedFile: string|null}} the report and observed negative result
+ * report (when the gate proved one, its declared continuation carried) completed
+ * by this run's runs. The planned manifest is the cone plus the rest this run
+ * was handed; the candidate is the cone's, or this head's tree when the whole
+ * corpus ran here. A rest run whose cone report is missing has no candidate:
+ * the authority refuses that report as partial, never a whole corpus. A run
+ * that continues a retained report composes onto it (continuedReportInput).
+ * @return {string} the report file
  */
-function writeLocalCorpusReport({root, base, head, sections, command, coneOwed}) {
-  const coneReport = readExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.CONE_REPORT}`);
-  // A malformed cone report contributes nothing; what it fails to carry the
-  // authority then finds missing.
+function writeLocalCorpusReport({root, base, head, runs, commands, coneOwed, continued = null}) {
+  const input = continued ? continuedReportInput({candidate: continued.report.candidate,
+    producer: localCorpusProducer(), commands, planned: [], runs}, continued, head) :
+    localCorpusReportInput({root, base, head, runs, commands, coneOwed});
+  return writeExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.REPORT}`, buildExecutionReport(input));
+}
+
+function localCorpusProducer() {
+  return {kind: LOCAL_CORPUS_REPORT.PRODUCER_KIND,
+    id: `${LOCAL_CORPUS_REPORT.PRODUCER_ID_PREFIX}${process.pid}`};
+}
+
+// A first local corpus run's report input: the gate's cone report, then this run.
+function localCorpusReportInput({root, base, head, runs, commands, coneOwed}) {
+  const coneReport = readConeReport(base);
   const cone = {commands: listOf(coneReport?.commands), planned: listOf(coneReport?.planned),
     runs: listOf(coneReport?.runs)};
-  const runs = [...cone.runs, ...readExecutionRuns(sections)];
-  const candidate = coneReport ? coneReport.candidate ?? null :
-    (coneOwed ? null : localCorpusCandidate(root, head, runs));
-  const file = writeExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.REPORT}`, buildExecutionReport({
-    candidate,
-    producer: {kind: LOCAL_CORPUS_REPORT.PRODUCER_KIND,
-      id: `${LOCAL_CORPUS_REPORT.PRODUCER_ID_PREFIX}${process.pid}`},
-    commands: [...cone.commands, command],
+  const composed = [...cone.runs, ...runs];
+  return {
+    candidate: coneReport ? coneReport.candidate ?? null :
+      (coneOwed ? null : localCorpusCandidate(root, head, composed)),
+    producer: localCorpusProducer(),
+    commands: [...cone.commands, ...commands],
     planned: [...cone.planned, ...localCorpusRest(base)],
-    runs,
-  }));
-  return {file, failedFile: failedAssertionFile(runs, head)};
+    runs: composed,
+    continuation: coneReport?.continuation ?? null,
+  };
 }
 
 // A failed file process may never have started, or may have timed out.
@@ -107,6 +114,23 @@ function failedAssertionFile(runs, head) {
 
 function listOf(value) {
   return Array.isArray(value) ? value : [];
+}
+
+// A malformed cone report contributes nothing; what it fails to carry the
+// authority then finds missing.
+function readConeReport(base) {
+  return readExecutionReport(`${base}${LOCAL_CORPUS_SUFFIX.CONE_REPORT}`);
+}
+
+/**
+ * What one local corpus run owes: the gate's cone, when it proved one, and the
+ * rest this run was handed. Its report plans exactly this, and its keeper's
+ * retention is bound to it.
+ * @param {string} base
+ * @return {string[]}
+ */
+function localCorpusPlanned(base) {
+  return [...listOf(readConeReport(base)?.planned), ...localCorpusRest(base)];
 }
 
 // The files this run was handed. The gate script reads the same list, so a
@@ -233,44 +257,6 @@ function readLocalCorpusRecord(directory, entry) {
   return record;
 }
 
-// Before a retry replaces the live files, preserve its predecessor's actual
-// bytes together. The same custody rule applies when an old result is pruned.
-// All copies complete first; an error leaves every original in place.
-function retainCorpusAttempt(base, proofId) {
-  const stat = fs.lstatSync(base + LOCAL_CORPUS_SUFFIX.STATE, {throwIfNoEntry: false});
-  if (!stat) return;
-  if (!stat.isFile()) throw new Error(STATE_ERROR.TYPE);
-  const state = JSON.parse(fs.readFileSync(base + LOCAL_CORPUS_SUFFIX.STATE, UTF8));
-  if (state.sha !== path.basename(base)) throw new Error(STATE_ERROR.IDENTITY);
-  if (state.state === LOCAL_CORPUS_STATE.RUNNING) throw new Error(STATE_ERROR.ACTIVE);
-  if (state.state === LOCAL_CORPUS_STATE.GREEN && state.receipt === proofId) return;
-  const root = path.join(path.dirname(base), RETAINED_ATTEMPTS);
-  fs.mkdirSync(root, {recursive: true});
-  const destination = fs.mkdtempSync(path.join(root, `${state.sha}-`));
-  try {
-    for (const suffix of Object.values(LOCAL_CORPUS_SUFFIX)) {
-      if (suffix === LOCAL_CORPUS_SUFFIX.STATE) continue;
-      const target = copyEvidenceFile(base + suffix, destination);
-      if (suffix === LOCAL_CORPUS_SUFFIX.LOG) state.log = target;
-      if (suffix === LOCAL_CORPUS_SUFFIX.REPORT) state.report = target;
-    }
-    fs.writeFileSync(path.join(destination, state.sha + LOCAL_CORPUS_SUFFIX.STATE),
-      JSON.stringify(state) + NEWLINE);
-  } catch (error) {
-    fs.rmSync(destination, {recursive: true, force: true});
-    throw error;
-  }
-}
-
-function copyEvidenceFile(source, directory) {
-  const entry = fs.lstatSync(source, {throwIfNoEntry: false});
-  if (!entry) return null;
-  if (!entry.isFile()) throw new Error(STATE_ERROR.EVIDENCE);
-  const target = path.join(directory, path.basename(source));
-  fs.copyFileSync(source, target, fs.constants.COPYFILE_FICLONE);
-  return target;
-}
-
 function failedExecutionState(gate, failedFile) {
   let outcome = {state: LOCAL_CORPUS_STATE.LOST, reason: FAILURE.NO_VERDICT};
   if (gate.signal || gate.error) {
@@ -287,5 +273,5 @@ function failedExecutionState(gate, failedFile) {
 
 export {LOCAL_CORPUS_REPORT, LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile,
   failedExecutionState,
-  corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
-  requireGroupTermination, retainCorpusAttempt, withCorpusMutation, writeLocalCorpusReport};
+  corpusStateDirectoryExists, localCorpusPlanned, observedGroup, ownsCorpusLeader,
+  readLocalCorpusRecord, requireGroupTermination, withCorpusMutation, writeLocalCorpusReport};

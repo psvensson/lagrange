@@ -66,6 +66,10 @@ import {execGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {prepareProofCheckout} from './proof-checkout-preparation.js';
+import {
+  EXECUTION_SECTIONS_ENV, SECTION_KIND, appendExecutionSection,
+} from '../test-execution-report.js';
+import {invalidateRetainedUnits} from '../test-execution-retention.js';
 
 const TEXT_ENCODING = 'utf8';
 const REF_FLAG = '--ref';
@@ -96,6 +100,15 @@ const GATE_WORKTREE_LEAF = 'tree';
 const EMPTY_INPUT = '';
 const EXIT_USAGE = 2;
 const EXIT_GATE_FAILURE = 1;
+// The gate's own obligations around the command it runs, each recorded with
+// how it ended (recordGateOutcome), so a failure of one is never read as the
+// command's: preparing the exact checkout, starting the command in it, its
+// workspace injection links surviving the command, and the command leaving
+// the checkout unmodified.
+const GATE_OBLIGATION = Object.freeze({
+  PREPARATION: 'checkout-preparation', COMMAND: 'gate-command',
+  LINKS: 'injection-links', INTEGRITY: 'checkout-integrity',
+});
 const GIT_WORKING_TREE_FLAG = '-C';
 const GIT_ROOT_ARGUMENTS = Object.freeze(['rev-parse', '--show-toplevel']);
 const GIT_RESET_ARGUMENTS = Object.freeze(
@@ -336,6 +349,17 @@ function removeWorktreeOnSignal(root, worktreePath) {
   };
 }
 
+// What the gate executed, for a caller recording an execution report through
+// the sections file its environment names (execution-obligation-continuation):
+// each of its own obligations and whether it held, and the status of the
+// command it ran (null when that never ran). Without a sections file, nothing.
+function recordGateOutcome(commandStatus, held) {
+  const sections = process.env[EXECUTION_SECTIONS_ENV];
+  if (!sections) return;
+  appendExecutionSection(sections, {kind: SECTION_KIND.GATE, commandStatus,
+    checks: Array.from(Object.entries(held), ([obligation, ok]) => ({obligation, ok}))});
+}
+
 function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
   const sha = peelToCommit(root, requestedSha);
   const worktreePath = checkoutExactCommit(root, sha);
@@ -343,6 +367,7 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
   // Every end but a pass - a throw included - keeps the publisher's
   // diagnostics: the checkout is the only copy of what a failed gate wrote.
   let passed = false;
+  const held = {};
   try {
     const links = linkWorkspaceDependencies(root, worktreePath);
     // A push from a linked worktree exports that worktree's GIT_DIR into the
@@ -360,8 +385,10 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
     // and a commit whose generated metadata is stale is refused
     // (clean-worktree-generated-import-graph).
     const preparation = prepareProofCheckout(worktreePath, {env});
+    held[GATE_OBLIGATION.PREPARATION] = preparation.ok;
     if (!preparation.ok) {
       process.stderr.write(`${preparation.problem}\n`);
+      recordGateOutcome(null, held);
       return EXIT_GATE_FAILURE;
     }
     const input = refLinesFile ?
@@ -375,27 +402,37 @@ function gateExactSha(root, {sha: requestedSha, refLinesFile, command}) {
       input,
       stdio: ['pipe', 'inherit', 'inherit'],
     });
+    held[GATE_OBLIGATION.COMMAND] = !result.error;
     if (result.error) {
       process.stderr.write(`[push-gate] could not run ${command[0]}: ` +
         `${result.error.message}\n`);
+      recordGateOutcome(null, held);
       return EXIT_GATE_FAILURE;
     }
+    const commandStatus = result.status ?? EXIT_GATE_FAILURE;
     try {
       assertWorkspaceDependencyLinks(links);
+      held[GATE_OBLIGATION.LINKS] = true;
     } catch {
       process.stderr.write(LOCAL_TEXT.GATE_LINKS_BROKEN);
+      held[GATE_OBLIGATION.LINKS] = false;
+      recordGateOutcome(commandStatus, held);
+      invalidateRetainedUnits(root, sha, {excludePath: process.env[EXECUTION_SECTIONS_ENV]});
       return EXIT_GATE_FAILURE;
     }
     for (const link of links) fs.unlinkSync(link.link);
     const status = stringTrim(execGit(
       [GIT_WORKING_TREE_FLAG, worktreePath, ...GIT_STATUS_ARGUMENTS],
       {encoding: TEXT_ENCODING}));
+    held[GATE_OBLIGATION.INTEGRITY] = status.length === 0;
+    recordGateOutcome(commandStatus, held);
     if (status.length > 0) {
       process.stderr.write(`${LOCAL_TEXT.GATE_DIRTY}${status}\n`);
+      invalidateRetainedUnits(root, sha, {excludePath: process.env[EXECUTION_SECTIONS_ENV]});
       return EXIT_GATE_FAILURE;
     }
     passed = result.status === 0;
-    return result.status ?? EXIT_GATE_FAILURE;
+    return commandStatus;
   } finally {
     releaseSignals();
     if (!passed) {

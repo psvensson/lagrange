@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2618,
+    "unit": 2620,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3002,
-  "digest": "fnv1a32-052b0379",
+  "censusSize": 3004,
+  "digest": "fnv1a32-d88f0e28",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2598,6 +2598,7 @@
     "test/scripts/complexity-ratchet-closure.test.js": "unit",
     "test/scripts/content-bound-review-and-interaction-proof.test.js": "unit",
     "test/scripts/daily-change-selection.test.js": "unit",
+    "test/scripts/delta-continuation-acceptance.test.js": "unit",
     "test/scripts/dependency-policy-authority.test.js": "unit",
     "test/scripts/dependency-policy-classification.test.js": "unit",
     "test/scripts/dependency-policy-producer-binding.test.js": "unit",
@@ -2608,6 +2609,7 @@
     "test/scripts/evidence-relocation-acceptance.test.js": "unit",
     "test/scripts/evidence-relocation.test.js": "unit",
     "test/scripts/exact-election-evidence-same-turn-model-contract.test.js": "unit",
+    "test/scripts/execution-obligation-continuation.test.js": "unit",
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "unit",
     "test/scripts/fallback-branch-census.test.js": "unit",
     "test/scripts/formation-health.test.js": "unit",

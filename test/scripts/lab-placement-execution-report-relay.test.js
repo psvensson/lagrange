@@ -177,6 +177,68 @@ test('placed remote shard relays start and end sections under LAGRANGE_EXECUTION
   assert.equal(validation.summary.planned, 1);
 });
 
+test('relayExecutionReportLines accepts valid SECTION_KIND.FILE sections (including retry ' +
+  'attempts) and drops malformed file sections safely', (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-exec-report-file-relay-'));
+  t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+  const sectionsFile = openExecutionSections(path.join(scratch, 'sections.ndjson'));
+  const sha = 'a'.repeat(40);
+  const tree = 'b'.repeat(40);
+  const runId = 'remote-run-interrupted-retry';
+  const start = {
+    kind: SECTION_KIND.START,
+    runId,
+    checkout: {head: sha, tree, clean: true},
+    planned: ['test/a.test.js', 'test/b.test.js', 'test/c.test.js'],
+  };
+  const passA = {
+    kind: SECTION_KIND.FILE,
+    runId,
+    result: {file: 'test/a.test.js', ok: true, assertions: 2,
+      attempts: [{attempt: 1, ok: true, assertions: 2, reasons: []}]},
+  };
+  const failB1 = {
+    kind: SECTION_KIND.FILE,
+    runId,
+    result: {file: 'test/b.test.js', ok: false, assertions: 1,
+      attempts: [{attempt: 1, ok: false, assertions: 1, reasons: ['fail 1']}]},
+  };
+  const failB2 = {
+    kind: SECTION_KIND.FILE,
+    runId,
+    result: {file: 'test/b.test.js', ok: false, assertions: 1,
+      attempts: [
+        {attempt: 1, ok: false, assertions: 1, reasons: ['fail 1']},
+        {attempt: 2, ok: false, assertions: 1, reasons: ['fail 2']},
+      ]},
+  };
+  const lines = [
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(start)}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(passA)}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(failB1)}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(failB2)}`,
+    // Malformed FILE sections must be dropped safely:
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify({kind: SECTION_KIND.FILE, runId})}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify({
+      kind: SECTION_KIND.FILE, runId, result: {file: '', ok: true, attempts: [{}]},
+    })}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify({
+      kind: SECTION_KIND.FILE, runId, result: {file: 'test/c.test.js', ok: 'yes', attempts: [{}]},
+    })}`,
+    `${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify({
+      kind: SECTION_KIND.FILE, runId, result: {file: 'test/c.test.js', ok: true, attempts: []},
+    })}`,
+  ];
+  const appended = relayExecutionReportLines(lines, sectionsFile);
+  assert.equal(appended, 4, 'start + 3 valid file sections accepted; 4 malformed dropped');
+  const [run] = readExecutionRuns(sectionsFile);
+  assert.equal(run.complete, false, 'truncated remote shard has no end section');
+  assert.equal(run.settled.length, 2, 'retry file section upserted in place without duplication');
+  const settledB = run.settled.find((entry) => entry.file === 'test/b.test.js');
+  assert.equal(settledB.ok, false);
+  assert.equal(settledB.attempts.length, 2, 'spent retry budget preserved across remote relay');
+});
+
 test('unset LAGRANGE_EXECUTION_REPORT is a clean no-op with zero relay lines', async (t) => {
   const {controller, env, machine, sha, basis} = createRelayFixture(t);
   const started = startRemoteShard(

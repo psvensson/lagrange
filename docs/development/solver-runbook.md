@@ -315,7 +315,45 @@ changes a path in `PROOF_MACHINERY_RULES` is proved under its predecessor
 validation over the candidate's checkout, never an automatic whole corpus. An
 explicit `LAGRANGE_PUSH_FULL_CORPUS=1` adds the whole corpus. Every file in a known plan runs regardless of
 its size or duration. The stage prints its decision and reasons. Unknown impact refuses integration
-until the selector can establish scope. A release-specific refusal still
+until the selector can establish scope. Every test execution of the gate (the change proof's cone and the whole corpus
+alike) and of the detached local corpus (`--post-merge`) is retained under the git common directory
+(`lagrange-corpus-continuation/<sha>-<key>`, the key binding the environment and
+the planned files): the runner appends each file's verdict as it settles (and again with all
+attempts after each in-run retry, relayed across placed lab shards too), so a
+killed run keeps what it had proved and its spent retry budget. The next execution of the same key re-runs
+only the outstanding files (failed, interrupted, unexecuted), once the
+controller load has quieted, prints one `# finding continued` line per cleared
+file and records them as `clearedBy: continuation` qualification entries. A
+file gets one automatic re-run in total: the runner's in-run retry, an automatic
+round and a later invocation all count against it, and a round never carries the
+in-run retry. A file that has spent it, or more than five failed files, stops
+the automatic re-run with `continuation-investigate` and discards nothing
+(interrupted and unexecuted files carry no verdict and always resume, whatever
+their number). A failed command is its own outstanding obligation: only a test
+execution is settled by its runs' per-file verdicts; any failed non-test
+obligation (checkout preparation, gate command, injection links, checkout
+integrity, static checks) or untyped failure refuses continuation
+(`obligation-outstanding` / `untyped-outcome`) and runs the unit whole, and an
+outer gate link or checkout-integrity failure invalidates retained units for
+that SHA (`replaced-*`). For non-receipt-minting change-proof cones, when a
+corrected candidate differs from the previously retained candidate, exact delta
+continuation (`scripts/test-execution-delta.js`) evaluates the tree-to-tree
+delta through the selection, impact-graph, observation and Git blob digest
+authorities: any touch to proof, continuation, test-infrastructure, support or
+package owners, unknown impact, or prior non-test failure refuses delta reuse
+and runs the full plan; otherwise every affected or previously outstanding test
+runs fresh on the new candidate while unaffected passing tests whose dependency
+digests are unchanged keep their exact prior-commit provenance (and exact-SHA
+proof receipts always refuse delta reports). After a repair,
+`npm run publish -- --rerun-outstanding "<why>"` (alone or with `--post-merge <sha>`)
+is that invocation's request: it records the requesting PID, re-runs exactly
+the outstanding set of any size, prints the reason and records the round as
+explicit, and is withdrawn on exit, throw, or signal (and ignored if its owner
+PID is gone); a head with no retained evidence is refused by name. The
+authority's verdict on the composed report is the status, and it refuses a
+continued file past its automatic re-run budget. A changed environment, 24
+hours of age or a range that changes the continuation's own owners runs the
+unit whole. A release-specific refusal still
 requires its applicable release receipt. The proof authority validates every
 full-corpus report before the gate allows the push. Incomplete runs and files
 that passed only on retry leave the remote main ref at its predecessor.

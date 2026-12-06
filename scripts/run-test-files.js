@@ -21,21 +21,17 @@ import {Parser} from 'tap-parser';
 
 import {extractTimeoutDeclarations} from './checks/test-timeout-declarations.js';
 import {
-  EXECUTION_SECTIONS_ENV, SECTION_KIND, TAP_ASSERTIONS_FAILED, appendExecutionSection,
-  describeCheckout, fileResultRecord,
+  AUTOMATIC_RERUN_MAX_FILES, EXECUTION_SECTIONS_ENV, RETRY_FAILED_ONCE_ENABLED,
+  RETRY_FAILED_ONCE_ENV, TAP_ASSERTIONS_FAILED,
 } from './test-execution-report.js';
+import {executionSections} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 
 const DEFAULT_JOBS = 4;
 const DEFAULT_TIMEOUT_MS = 600000;
 const FAILURE_EXIT_CODE = 1;
 const SUCCESS_EXIT_CODE = 0;
-// Release-certificate policy (2026-08-23): a lane enabling retry runs each
-// failed file once more standalone. A later pass remains an intermittent
-// finding. A second failure stays red. Broad failures exceed the retry cap.
-const RETRY_FAILED_ONCE_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
-const RETRY_FAILED_ONCE_ENABLED = '1';
-const RETRY_FAILED_ONCE_MAX_FILES = 5;
+// The retry policy and its switch: scripts/test-execution-continuation.js.
 const RETRY_FAILED_ONCE_BANNER_SUFFIX =
   ' failed file(s) standalone (census-classified, never hidden)\n';
 const RETRY_FAILED_ONCE_OUTCOME = Object.freeze({
@@ -792,6 +788,7 @@ async function runTestFiles(files, options = {}) {
     while (nextFileIndex < files.length) {
       const index = nextFileIndex++;
       results[index] = await runTestFile(files[index], options);
+      options.onSettled?.(results[index]);
     }
   };
   await Promise.all(Array.from({length: jobs}, worker));
@@ -829,47 +826,29 @@ async function main() {
     process.stderr.write(`${FAILURE_REASON.NO_FILTER_MATCHES}\n`);
     return FAILURE_EXIT_CODE;
   }
+  const report = executionSections(files);
   const runOptions = {
     ...options,
     ledgerFile: path.resolve(process.cwd(), TEST_RESULTS_LEDGER_FILE),
+    onSettled: report.settled,
   };
-  const report = executionSections(files);
   const summary = await runTestFiles(files, runOptions);
   if (summary.reasons.length > 0) {
     process.stderr.write(`${summary.reasons.join(REASON_SEPARATOR)}\n`);
   }
   process.stdout.write(`${formatTestFilesSummary(summary)}\n`);
+  const firstByFile = new Map(summary.results.map((result) => [result.file, result]));
   const retried = new Map();
   const status = summary.ok ? SUCCESS_EXIT_CODE : await retryFailedOnce(summary, runOptions,
     {runFile: async (file, fileOptions) => {
       const result = await runTestFile(file, fileOptions);
       retried.set(file, result);
+      const first = firstByFile.get(file);
+      if (first) report.settled(first, result);
       return result;
     }});
   report.end(summary, retried, status);
   return status;
-}
-
-// The execution report's runner sections (scripts/test-execution-report.js):
-// when the environment names a sections file, this run appends where it ran
-// and what it was given before running anything, and every file's result -
-// each attempt of a retried file, the first failure kept - with its exit
-// status after the last attempt. A run killed in between leaves its start
-// alone: a truncated run the proof authority refuses.
-function executionSections(files, env = process.env) {
-  const file = env[EXECUTION_SECTIONS_ENV];
-  if (!file) return {end: () => {}};
-  const runId = `${process.pid}-${Date.now()}`;
-  appendExecutionSection(file, {kind: SECTION_KIND.START, runId,
-    argv: process.argv.slice(2), checkout: describeCheckout(process.cwd()),
-    planned: [...files]});
-  return {
-    end(summary, retried, exitStatus) {
-      appendExecutionSection(file, {kind: SECTION_KIND.END, runId, exitStatus,
-        results: summary.results.map((result) =>
-          fileResultRecord(result, retried.get(result.file) || null))});
-    },
-  };
 }
 
 // The first attempt's output moves aside before the retry reopens its path,
@@ -958,7 +937,7 @@ async function retryFailedOnce(summary, options = {}, {
   const retryOnce =
     env[RETRY_FAILED_ONCE_ENV] === RETRY_FAILED_ONCE_ENABLED &&
     summary.failed > 0 &&
-    summary.failed <= RETRY_FAILED_ONCE_MAX_FILES &&
+    summary.failed <= AUTOMATIC_RERUN_MAX_FILES &&
     summary.results.length > 0;
   if (!retryOnce) return FAILURE_EXIT_CODE;
   const failedResults = summary.results.filter((result) => !result.ok);

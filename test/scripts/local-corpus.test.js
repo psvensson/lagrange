@@ -414,6 +414,23 @@ const THERMAL_SCRIPT = 'scripts/checks/wait-for-thermal-headroom.js';
 const CORPUS_GATE = 'scripts/checks/push-gate-corpus-worktree.js';
 // The runner's exit for its thermal-headroom-exhausted refusal.
 const THERMAL_REFUSAL_STATUS = 75;
+const QUIET_HOST = Object.freeze({waitedMs: 0, load: 0.1, skipped: false});
+const RETENTION = 'lagrange-corpus-continuation';
+const GATE_CHECKS = Object.freeze(['checkout-preparation', 'gate-command', 'injection-links',
+  'checkout-integrity']);
+
+function gateSection(sections, commandStatus, failing = []) {
+  appendExecutionSection(sections, {kind: 'gate', commandStatus,
+    checks: GATE_CHECKS.map((obligation) => ({obligation, ok: !failing.includes(obligation)}))});
+  return failing.length > 0 ? 1 : commandStatus;
+}
+
+function retainedUnits(repo) {
+  const parent = path.join(repo, '.git', RETENTION);
+  return fs.existsSync(parent) ?
+    fs.readdirSync(parent).filter((entry) => !entry.startsWith('replaced-'))
+      .map((entry) => path.join(parent, entry)) : [];
+}
 
 test('corpus prerequisites preserve command results without overlapping', (t) => {
   const root = scratch(t, 'corpus-gate-sequence-');
@@ -545,6 +562,8 @@ test('a failed file and an interrupted retry retain their own execution evidence
     return result.stdout.trim();
   };
   git('init', '--quiet');
+  git('-c', 'user.name=Corpus Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--quiet', '--allow-empty', '-m', 'parent');
   fs.writeFileSync(path.join(repo, file), [
     'import assert from "node:assert/strict";',
     'import test from "node:test";',
@@ -563,10 +582,13 @@ test('a failed file and an interrupted retry retain their own execution evidence
   const runFile = (subject) => {
     const run = (command, args, options) => {
       assert.equal(args[0], CORPUS_GATE, 'no failed run reaches the proof recorder');
-      return spawnSync(process.execPath, [path.resolve('scripts/run-test-files.js'), subject],
-        {cwd: repo, env: {...options.env, LAGRANGE_RETRY_FAILED_ONCE: '1'}, encoding: 'utf8'});
+      const env = {...options.env};
+      delete env.LAGRANGE_RETRY_FAILED_ONCE;
+      const ran = spawnSync(process.execPath, [path.resolve('scripts/run-test-files.js'), subject],
+        {cwd: repo, env, encoding: 'utf8'});
+      return {...ran, status: gateSection(options.env.LAGRANGE_EXECUTION_REPORT, ran.status)};
     };
-    return runLocalCorpus(repo, head, {stateDir, run});
+    return runLocalCorpus(repo, head, {stateDir, run, waitForLoad: () => QUIET_HOST});
   };
   start();
   assert.equal(runFile(file), 1);
@@ -578,29 +600,38 @@ test('a failed file and an interrupted retry retain their own execution evidence
   assert.equal(failed.file, file);
   const witnessed = 'TAP assertions failed (observed test point)';
   assert.deepEqual(failed.attempts.map(({ok, reasons}) => [ok, reasons.includes(witnessed)]),
-    [[false, true], [false, true]]);
+    [[false, true]]);
+  const [unit] = retainedUnits(repo);
+  const retainedReport = path.join(unit, 'execution-report.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(retainedReport, 'utf8')).runs,
+    JSON.parse(firstReport).runs, 'the keeper retained the red execution');
+  fs.appendFileSync(base + '.log', 'first attempt output\n');
   start();
   assert.equal(fs.existsSync(base + '.report.json'), false);
   assert.equal(fs.existsSync(base + '.sections.ndjson'), false);
-  const archived = path.join(stateDir, 'retained-attempts');
-  const [previous] = fs.readdirSync(archived);
-  const retained = stateOf(path.join(archived, previous), head);
-  assert.equal(retained.failedFile, file);
-  assert.equal(path.dirname(retained.report), path.join(archived, previous));
-  assert.equal(fs.readFileSync(retained.report, 'utf8'), firstReport);
-  assert.notEqual(retained.log, state.log);
-  assert.equal(fs.existsSync(retained.log), true);
+  assert.equal(fs.existsSync(path.join(stateDir, 'retained-attempts')), false,
+    'no second retention of the local corpus\'s own');
+  assert.match(fs.readFileSync(base + '.log', 'utf8'), /first attempt output/u,
+    'a retry appends to the head\'s log, never truncates it');
 
-  const statusAfterSignal = runLocalCorpus(repo, head, {stateDir, run: (command, args) => {
-    assert.equal(args[0], CORPUS_GATE);
-    return spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")']);
-  }});
+  const lists = [];
+  const statusAfterSignal = runLocalCorpus(repo, head, {stateDir,
+    waitForLoad: () => QUIET_HOST, run: (command, args) => {
+      assert.equal(args[0], CORPUS_GATE);
+      lists.push(fs.readFileSync(args.at(-2), 'utf8'));
+      return spawnSync(process.execPath, ['-e', 'process.kill(process.pid, "SIGTERM")']);
+    }});
   assert.equal(statusAfterSignal, 1);
+  assert.deepEqual(lists, [`${file}\n`], 'only the outstanding file is re-run');
   const interrupted = stateOf(stateDir, head);
   assert.deepEqual([interrupted.state, interrupted.reason, interrupted.signal],
     ['lost', 'execution-interrupted', 'SIGTERM']);
-  assert.deepEqual(JSON.parse(fs.readFileSync(interrupted.report)).runs, []);
-  assert.equal(fs.readFileSync(retained.report, 'utf8'), firstReport);
+  const continued = JSON.parse(fs.readFileSync(interrupted.report));
+  assert.deepEqual(continued.runs, JSON.parse(firstReport).runs,
+    'the interrupted round added no run to the retained one');
+  assert.deepEqual(continued.continuation.rounds, [{runs: [], trigger: 'automatic'}]);
+  assert.ok(executionReportProblems(continued, {sha: head,
+    tree: git('rev-parse', `${head}^{tree}`)}).problems.length > 0);
 
   const unavailable = 'unavailable.test.mjs';
   start(unavailable);
@@ -610,7 +641,7 @@ test('a failed file and an interrupted retry retain their own execution evidence
   const [unstarted] = JSON.parse(fs.readFileSync(lost.report)).runs.at(-1).results;
   assert.equal(unstarted.file, unavailable);
   assert.deepEqual(unstarted.attempts.map(({ok, assertions}) => [ok, assertions]),
-    [[false, 0], [false, 0]]);
+    [[false, 0]]);
 
   start(malformed);
   assert.equal(runFile(malformed), 1);
@@ -624,6 +655,7 @@ test('a failed file and an interrupted retry retain their own execution evidence
 
   // An older runner used this same generic reason for cut-short positive
   // streams and failed points. It cannot attribute which one was observed.
+  fs.rmSync(path.join(repo, '.git', RETENTION), {recursive: true, force: true});
   start(file);
   const old = runLocalCorpus(repo, head, {stateDir, run: (command, args, options) => {
     assert.equal(args[0], CORPUS_GATE);
@@ -695,6 +727,159 @@ test('a rest run without the gate\'s cone report is no whole-corpus evidence', (
       results: green(cone), exitStatus: 0}]}));
   assert.deepEqual(runRest(path.join(dir, 'whole')), [],
     'the cone report and the rest together are the whole corpus');
+});
+
+test('the local corpus carries a continued cone and refuses continuation on non-test gate failures', (t) => {
+  const dir = scratch(t, 'local-corpus-continued-');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...args) => String(spawnGit(args, {cwd: repo, encoding: 'utf8',
+    env: gitProcessEnvironment()}).stdout).trim();
+  git('init', '--quiet');
+  git('config', 'user.name', 'Cone Fixture');
+  git('config', 'user.email', 'cone@example.invalid');
+  git('commit', '--quiet', '--allow-empty', '-m', 'parent');
+  fs.writeFileSync(path.join(repo, 'subject.txt'), 'subject\n');
+  git('add', 'subject.txt');
+  git('commit', '--quiet', '-m', 'subject');
+  const head = git('rev-parse', 'HEAD');
+  const tree = git('rev-parse', `${head}^{tree}`);
+  const checkout = {head, tree, clean: true};
+  const cone = ['test/cone-a.test.js', 'test/cone-b.test.js'];
+  const rest = ['test/rest-a.test.js', 'test/rest-b.test.js'];
+  const result = (file, ok) => fileResultRecord({file, ok, assertions: ok ? 2 : 1,
+    ...(ok ? {} : {reasons: ['TAP assertions failed (observed test point)']})});
+  const coneReportFile = path.join(dir, 'gate', 'execution-report.json');
+  fs.mkdirSync(path.dirname(coneReportFile), {recursive: true});
+  const continuedCone = {schema: 'lagrange-test-execution-report/v1',
+    candidate: {sha: head, tree, clean: true, identity: null},
+    producer: {kind: 'push-gate', id: 'pid-1'},
+    commands: [{label: 'cone', argv: [], exitStatus: 1, obligation: 'test-execution',
+      runs: ['cone']}, {label: 'continuation', argv: [], exitStatus: 0,
+      obligation: 'test-execution', runs: ['cone-round']}],
+    planned: cone, reusedProofs: [],
+    runs: [{runId: 'cone', complete: true, checkout, argv: cone, planned: cone,
+      results: [result(cone[0], true), result(cone[1], false)], exitStatus: 1},
+    {runId: 'cone-round', complete: true, checkout, argv: [cone[1]], planned: [cone[1]],
+      results: [result(cone[1], true)], exitStatus: 0}],
+    continuation: {files: [cone[1]], rounds: [{runs: ['cone-round'], trigger: 'automatic'}],
+      of: 'e'.repeat(64)}};
+  fs.writeFileSync(coneReportFile, JSON.stringify(continuedCone));
+  assert.deepEqual(executionReportProblems(continuedCone, {sha: head, tree,
+    retryPolicy: 'admit-qualified'}).problems, [], 'control: the continued cone is admitted');
+  const stateDir = path.join(dir, 'state');
+  const runRest = (red, lists, failingChecksByCall = []) => {
+    startLocalCorpus({root: repo, stateDir, head, files: rest, env: {},
+      coneReport: coneReportFile, spawnProcess: () => ({pid: process.pid, unref: () => {}})});
+    const status = runLocalCorpus(repo, head, {stateDir, now: () => 99,
+      waitForLoad: () => QUIET_HOST,
+      run: (command, args, options) => {
+        if (args[0] !== CORPUS_GATE) return {status: 0};
+        const list = fs.readFileSync(args.at(-2), 'utf8').split('\n').filter(Boolean);
+        const callIndex = lists.length;
+        lists.push(list);
+        const sections = options.env.LAGRANGE_EXECUTION_REPORT;
+        const runId = `rest-${lists.length}`;
+        const cmdStatus = red.some((file) => list.includes(file)) ? 1 : 0;
+        appendExecutionSection(sections, {kind: SECTION_KIND.START, runId,
+          argv: list, planned: list, checkout});
+        appendExecutionSection(sections, {kind: SECTION_KIND.END, runId,
+          exitStatus: cmdStatus,
+          results: list.map((file) => result(file, !red.includes(file)))});
+        const failing = failingChecksByCall[callIndex] ?? [];
+        return {status: gateSection(sections, cmdStatus, failing)};
+      }});
+    const report = JSON.parse(fs.readFileSync(path.join(stateDir, `${head}.report.json`),
+      'utf8'));
+    return {status, report, problems: executionReportProblems(report, {sha: head, tree,
+      retryPolicy: 'admit-qualified'}).problems.map((entry) => entry.code)};
+  };
+
+  const lists = [];
+  const red = runRest([rest[1]], lists);
+  assert.equal(red.status, 1);
+  assert.deepEqual(red.report.continuation, continuedCone.continuation,
+    'the composer carries the cone\'s declared continuation');
+  assert.equal(retainedUnits(repo).length, 1, 'the keeper retained the red local corpus');
+  const continued = runRest([], lists);
+  assert.deepEqual(lists, [rest, [rest[1]]], 'only the outstanding rest file re-runs');
+  assert.deepEqual(continued.problems, [], 'the composed report is admitted');
+  assert.equal(continued.status, 0);
+  assert.equal(stateOf(stateDir, head).state, 'green');
+  assert.deepEqual(continued.report.continuation.files, [cone[1], rest[1]].sort());
+  assert.deepEqual(continued.report.continuation.rounds.map((round) => round.trigger),
+    ['automatic', 'automatic']);
+
+  fs.rmSync(path.join(repo, '.git', RETENTION), {recursive: true, force: true});
+  const whole = runRest([], []);
+  assert.deepEqual(whole.problems, [], 'a green rest beside a continued cone is the whole corpus');
+  assert.equal(whole.status, 0);
+
+  // Verif-3 Finding 1: a failed non-test obligation (checkout-integrity or
+  // injection-links) is NEVER forgiven by a later pass; continuation is refused
+  // (`obligation-outstanding`) and the entire rest unit runs whole!
+  for (const failedObligation of ['checkout-integrity', 'injection-links']) {
+    fs.rmSync(path.join(repo, '.git', RETENTION), {recursive: true, force: true});
+    const wholeLists = [];
+    const dirty = runRest([rest[1]], wholeLists, [[failedObligation]]);
+    assert.equal(dirty.status, 1);
+    assert.deepEqual(dirty.report.commands.slice(2).map((command) =>
+      [command.obligation, command.exitStatus]), [['test-execution', 1],
+      ...GATE_CHECKS.map((obligation) => [obligation, obligation === failedObligation ? 1 : 0])]);
+    const rerunWhole = runRest([], wholeLists, [[failedObligation], []]);
+    assert.deepEqual(wholeLists, [rest, rest],
+      `${failedObligation}: refuses continuation and runs the entire unit whole`);
+    assert.equal(rerunWhole.status, 0);
+    assert.deepEqual(rerunWhole.problems, []);
+  }
+});
+
+test('an untyped gate failure is never continued: the local corpus runs whole', (t) => {
+  const dir = scratch(t, 'local-corpus-untyped-');
+  const repo = path.join(dir, 'repo');
+  fs.mkdirSync(repo);
+  const git = (...args) => String(spawnGit(args, {cwd: repo, encoding: 'utf8',
+    env: gitProcessEnvironment()}).stdout).trim();
+  git('init', '--quiet');
+  git('-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '--quiet',
+    '--allow-empty', '-m', 'parent');
+  git('-c', 'user.name=F', '-c', 'user.email=f@example.invalid', 'commit', '--quiet',
+    '--allow-empty', '-m', 'subject');
+  const head = git('rev-parse', 'HEAD');
+  const checkout = {head, tree: git('rev-parse', `${head}^{tree}`), clean: true};
+  const files = ['test/a.test.js', 'test/b.test.js'];
+  const stateDir = path.join(dir, 'state');
+  const lists = [];
+  const once = (gate) => {
+    startLocalCorpus({root: repo, stateDir, head, files, env: {},
+      spawnProcess: () => ({pid: process.pid, unref: () => {}})});
+    return runLocalCorpus(repo, head, {stateDir, now: () => 99, waitForLoad: () => QUIET_HOST,
+      run: (command, args, options) => {
+        if (args[0] !== CORPUS_GATE) return {status: 0};
+        const list = fs.readFileSync(args.at(-2), 'utf8').split('\n').filter(Boolean);
+        lists.push(list);
+        const sections = options.env.LAGRANGE_EXECUTION_REPORT;
+        const runId = `run-${lists.length}`;
+        const red = lists.length === 1;
+        appendExecutionSection(sections, {kind: SECTION_KIND.START, runId, argv: list,
+          planned: list, checkout});
+        appendExecutionSection(sections, {kind: SECTION_KIND.END, runId, exitStatus: red ? 1 : 0,
+          results: list.map((file) => fileResultRecord({file, ok: !(red && file === files[1]),
+            assertions: 2}))});
+        if (gate === 'typed') gateSection(sections, red ? 1 : 0);
+        if (gate === 'unaccounted') gateSection(sections, 0);
+        return {status: red ? 1 : 0};
+      }});
+  };
+  assert.equal(once('none'), 1);
+  assert.equal(once('typed'), 0);
+  assert.deepEqual(lists, [files, files], 'nothing typed the first failure: the whole unit ran');
+  fs.rmSync(path.join(repo, '.git', RETENTION), {recursive: true, force: true});
+  lists.length = 0;
+  assert.equal(once('unaccounted'), 1);
+  assert.equal(once('typed'), 0);
+  assert.deepEqual(lists, [files, files],
+    'a gate that says its command passed cannot type a red status: the whole unit ran');
 });
 
 // A fake run of the exact corpus script - a one-file list, this node, and an

@@ -22,9 +22,13 @@
  * planned manifest is the producer's (scripts/plan-test-lane.js
  * wholeCorpusFiles); the authority does not recompute it.
  *
+ * A report may carry one CONTINUATION (execution-obligation-continuation) or,
+ * for non-receipt-minting units, one DELTA CONTINUATION (`deltaContinuation`).
+ * Exact-SHA receipts (`allowDelta: false`) always refuse delta reports.
+ *
  * This module is the one owner of the schema, the writer and the validator.
- * It imports only node built-ins and the git invocation helper, so the
- * runner, the producers and the authority can all hold it.
+ * It imports only node built-ins, git invocation, and its leaf continuation
+ * module, so the runner, the producers and the authority can all hold it.
  */
 
 import fs from 'node:fs';
@@ -32,6 +36,15 @@ import path from 'node:path';
 
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
+import {
+  AUTOMATIC_RERUN_MAX_FILES, CLEARED_BY_CONTINUATION, CONTINUATION_COMMAND_LABEL,
+  CONTINUATION_OUTCOME, CONTINUATION_REFUSAL, CONTINUATION_REFUSED_CODE, CONTINUATION_SIDE,
+  CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL, DELTA_NOT_RECEIPTABLE_CODE,
+  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, TEST_EXECUTION_OBLIGATION,
+  automaticRunIds, commandObligations, continuationOf as admittedContinuation,
+  deltaAutomaticRunIds, deltaContinuationPlan, deltaMergedEntries,
+  outstandingOf as outstandingOfRuns, settledResultsOf, spentBudget, upsertSettledResult,
+} from './test-execution-continuation.js';
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
 const EXECUTION_SECTIONS_ENV = 'LAGRANGE_EXECUTION_REPORT';
@@ -50,7 +63,9 @@ const RECEIPT_OUTCOME = Object.freeze({
 });
 
 const TAP_ASSERTIONS_FAILED = 'TAP assertions failed (observed test point)';
-const SECTION_KIND = Object.freeze({START: 'start', END: 'end'});
+// A gate section carries no run: the obligations a gate around a run executed
+// itself, typed apart from its command's status (readGateSections).
+const SECTION_KIND = Object.freeze({START: 'start', FILE: 'file', END: 'end', GATE: 'gate'});
 const GIT_REV_PARSE = 'rev-parse';
 // The fields a report cannot be read without, and how a problem names them.
 const REPORT_FIELD = Object.freeze({
@@ -95,6 +110,8 @@ const EXECUTION_PROBLEM = Object.freeze({
   PASSED_ON_RETRY: 'execution-report-passed-on-retry',
   REUSED_PROOF_UNPROVEN: 'execution-report-reused-proof-unproven',
   REUSED_PROOF_NOT_CITABLE: 'execution-report-reused-proof-not-citable',
+  CONTINUATION_REFUSED: CONTINUATION_REFUSED_CODE,
+  DELTA_NOT_RECEIPTABLE: DELTA_NOT_RECEIPTABLE_CODE,
 });
 
 // Structural validation messages for a proof receipt's execution payload.
@@ -204,9 +221,26 @@ function readSectionLines(file) {
   return sections;
 }
 
+function sectionFields(section, run) {
+  if (section.kind === SECTION_KIND.START) {
+    return {
+      checkout: section.checkout ?? null, argv: section.argv ?? [],
+      planned: section.planned ?? [], envelope: section.envelope ?? null,
+    };
+  }
+  if (section.kind === SECTION_KIND.FILE) {
+    return {settled: upsertSettledResult(run.settled, section.result)};
+  }
+  if (section.kind === SECTION_KIND.END) {
+    return {results: section.results ?? [], exitStatus: section.exitStatus, complete: true};
+  }
+  return {};
+}
+
 /**
  * Pair every runner's start with its end. A start without an end stays,
- * marked incomplete: it is the evidence of a truncated run.
+ * marked incomplete: it is the evidence of a truncated run, and the files it
+ * settled before it was cut short stay with it.
  * @param {string} file
  * @return {Object[]}
  */
@@ -215,27 +249,26 @@ function readExecutionRuns(file) {
   for (const section of readSectionLines(file)) {
     if (typeof section?.runId !== 'string') continue;
     const run = runs.get(section.runId) || {runId: section.runId, complete: false};
-    if (section.kind === SECTION_KIND.START) {
-      Object.assign(run, {checkout: section.checkout ?? null, argv: section.argv ?? [],
-        planned: section.planned ?? []});
-    } else if (section.kind === SECTION_KIND.END) {
-      Object.assign(run, {results: section.results ?? [], exitStatus: section.exitStatus,
-        complete: true});
-    }
+    Object.assign(run, sectionFields(section, run));
     runs.set(section.runId, run);
   }
   return [...runs.values()];
+}
+
+function readGateSections(file) {
+  return readSectionLines(file).filter((section) => section?.kind === SECTION_KIND.GATE);
 }
 
 /**
  * The report a producer writes: its candidate, commands, planned manifest,
  * reused proofs and the runs its sections recorded.
  * @param {{candidate: Object, producer: Object, commands: Object[],
- *   planned: string[], runs: Object[], reusedProofs?: Object[]}} input
+ *   planned: string[], runs: Object[], reusedProofs?: Object[],
+ *   continuation?: Object|null, deltaContinuation?: Object|null}} input
  * @return {Object}
  */
 function buildExecutionReport({candidate, producer, commands, planned, runs,
-  reusedProofs = []}) {
+  reusedProofs = [], continuation = null, deltaContinuation = null}) {
   return {
     schema: EXECUTION_REPORT_SCHEMA,
     candidate,
@@ -244,6 +277,8 @@ function buildExecutionReport({candidate, producer, commands, planned, runs,
     planned: [...planned],
     reusedProofs: [...reusedProofs],
     runs,
+    ...(continuation === null ? {} : {continuation}),
+    ...(deltaContinuation === null ? {} : {deltaContinuation}),
   };
 }
 
@@ -367,29 +402,35 @@ function candidateProblems(candidate, {sha, tree, identity}) {
   return [...problems, ...identityProblems(candidate, identity)];
 }
 
-function commandProblems(commands) {
+function commandProblems(commands, continuation) {
   return commands
-    .filter((command) => command?.exitStatus !== 0)
+    .filter((command) => command?.exitStatus !== 0 && !continuation.forgivenCommands.has(command))
     .map((command) => problem(EXECUTION_PROBLEM.COMMAND_FAILED,
       `${command?.label ?? DETAIL.UNNAMED_COMMAND} exited ${command?.exitStatus}`));
 }
 
 function runCheckoutProblem(run, sha) {
-  const checkout = run.checkout;
+  const checkout = run?.checkout;
   if (checkout?.head === sha && checkout?.clean === true) return [];
   return [problem(EXECUTION_PROBLEM.RUN_OTHER_CHECKOUT,
     `${run.runId} ran in ${checkout?.head ?? DETAIL.UNKNOWN_HEAD} (clean=${checkout?.clean})`)];
 }
 
-function runProblems(runs, sha) {
+// Every run, complete or cut short, forgiven or not, is checked for where it
+// ran: a forgiven run is forgiven its failure, never its identity.
+function runProblems(runs, sha, continuation) {
   const problems = [];
   for (const run of runs) {
+    if (!continuation.allowedPriorRuns.has(run?.runId)) {
+      problems.push(...runCheckoutProblem(run, sha));
+    }
     if (run?.complete !== true) {
-      problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
+      if (!continuation.forgivenRuns.has(run?.runId)) {
+        problems.push(problem(EXECUTION_PROBLEM.RUN_TRUNCATED, String(run?.runId)));
+      }
       continue;
     }
-    problems.push(...runCheckoutProblem(run, sha));
-    if (run.exitStatus !== 0) {
+    if (run.exitStatus !== 0 && !continuation.forgivenRuns.has(run.runId)) {
       problems.push(problem(EXECUTION_PROBLEM.RUN_FAILED,
         `${run.runId} exited ${run.exitStatus}`));
     }
@@ -397,33 +438,98 @@ function runProblems(runs, sha) {
   return problems;
 }
 
-// One file's verdict across every complete run that ran it, independent of
-// the order the runs appear in: ok only when every run's result is ok, the
-// fewest assertions any run counted, and every attempt of every run. A clean
-// run never erases another run's failure, retry or empty pass.
-function mergedResult(file, results) {
-  const counts = results.map((result) => Number(result?.assertions) || 0);
-  return {
-    file,
-    ok: results.every((result) => result?.ok === true),
-    assertions: Math.min(...counts),
-    attempts: results.flatMap((result) => (isList(result?.attempts) ?
-      result.attempts : [{ok: result?.ok === true, assertions: Number(result?.assertions) || 0}])),
-  };
+function attemptsOf(result) {
+  return isList(result?.attempts) ? result.attempts :
+    [{ok: result?.ok === true, assertions: Number(result?.assertions) || 0}];
 }
 
-function resultsByFile(runs) {
+function mergedResult(file, results, continued = [], keepEarlierAttempts = true) {
+  const deciding = continued.length > 0 ? continued.slice(-1) : results;
+  const merged = {
+    file,
+    ok: deciding.every((result) => result?.ok === true),
+    assertions: Math.min(...deciding.map((result) => Number(result?.assertions) || 0)),
+    attempts: (keepEarlierAttempts ? [...results, ...continued] : continued).flatMap(attemptsOf),
+  };
+  return continued.length > 0 && keepEarlierAttempts ?
+    {...merged, clearedBy: CLEARED_BY_CONTINUATION} : merged;
+}
+
+function sidedResults(runs, continuation, inSubject) {
   const collected = new Map();
   for (const run of runs) {
-    if (run?.complete !== true || !isList(run.results)) continue;
-    for (const result of run.results) {
-      const held = collected.get(result?.file) || [];
-      collected.set(result?.file, [...held, result]);
+    const subject = inSubject(run);
+    const side = subject && continuation.active && continuation.runIds.has(run?.runId) ?
+      CONTINUATION_SIDE.LATER : CONTINUATION_SIDE.EARLIER;
+    for (const result of settledResultsOf(run)) {
+      // A run outside the subject checkout never credits a passing result; only
+      // negative verdicts surface so dirty/foreign failures remain diagnosed.
+      if (!subject && result?.ok === true && Number(result?.assertions) > 0) continue;
+      const held = collected.get(result?.file) || {earlier: [], later: []};
+      held[side].push(result);
+      collected.set(result?.file, held);
     }
   }
+  return collected;
+}
+
+function resultsByFile(runs, continuation, inSubject) {
+  if (continuation.active && continuation.delta) {
+    return deltaMergedEntries(runs, continuation, inSubject, mergedResult);
+  }
   const byFile = new Map();
-  for (const [file, results] of collected) byFile.set(file, mergedResult(file, results));
+  for (const [file, {earlier, later}] of sidedResults(runs, continuation, inSubject)) {
+    byFile.set(file, mergedResult(file, earlier, later));
+  }
   return byFile;
+}
+
+// --- continuation (execution-obligation-continuation) ----------------------
+
+function inSubjectCheckout(sha) {
+  return (run) => runCheckoutProblem(run, sha).length === 0;
+}
+
+function outstandingObligations(report, {sha}) {
+  if (report?.deltaContinuation && Array.isArray(report.deltaContinuation.executedFiles)) {
+    const rounds = Array.isArray(report.deltaContinuation.rounds) ?
+      report.deltaContinuation.rounds : [];
+    return outstandingOfRuns({
+      planned: report.deltaContinuation.executedFiles, runs: report.runs,
+      inSubject: inSubjectCheckout(sha),
+      automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true}),
+    });
+  }
+  return outstandingOfRuns({
+    planned: report.planned, runs: report.runs,
+    inSubject: inSubjectCheckout(sha), automatic: automaticRunIds(report.continuation),
+  });
+}
+
+function continuationPlan(report, {sha, tree, planned, allowDelta = false}) {
+  const refuse = (reason) => ({outcome: CONTINUATION_OUTCOME.REFUSED, reason});
+  if (shapeProblems(report).length > 0) return refuse(CONTINUATION_REFUSAL.UNREADABLE);
+  if (candidateProblems(report.candidate, {sha, tree}).length > 0 ||
+      [...report.planned].sort().join(NEWLINE) !== [...planned].sort().join(NEWLINE)) {
+    return refuse(CONTINUATION_REFUSAL.TREE_CHANGED);
+  }
+  const inSubject = inSubjectCheckout(sha);
+  if (report.deltaContinuation !== undefined) {
+    return deltaContinuationPlan(report, {
+      sha, inSubject, allowDelta, outstanding: outstandingObligations,
+    });
+  }
+  const owed = commandObligations(report, {inSubject});
+  if (owed.untyped.length > 0) return refuse(CONTINUATION_REFUSAL.UNTYPED_OUTCOME);
+  if (owed.obligations.length > 0) return refuse(CONTINUATION_REFUSAL.OBLIGATION_OUTSTANDING);
+  const outstanding = outstandingObligations(report, {sha});
+  if (outstanding.files.length === 0) return refuse(CONTINUATION_REFUSAL.COMPLETE);
+  const spent = spentBudget(report, outstanding.failed, inSubject);
+  return {
+    outcome: outstanding.failed.length > AUTOMATIC_RERUN_MAX_FILES || spent.length > 0 ?
+      CONTINUATION_OUTCOME.INVESTIGATE : CONTINUATION_OUTCOME.CONTINUE,
+    ...outstanding, spent,
+  };
 }
 
 function startedFiles(runs) {
@@ -440,7 +546,11 @@ function retriedPass(result) {
 }
 
 function qualificationOf(result) {
-  return {file: result.file, attempts: result.attempts.map((attempt) => ({...attempt}))};
+  return {
+    file: result.file,
+    attempts: result.attempts.map((attempt) => ({...attempt})),
+    ...(result.clearedBy === undefined ? {} : {clearedBy: result.clearedBy}),
+  };
 }
 
 function fileProblems(result, file, policy, qualification) {
@@ -457,11 +567,13 @@ function fileProblems(result, file, policy, qualification) {
   return [problem(EXECUTION_PROBLEM.PASSED_ON_RETRY, file)];
 }
 
-function corpusProblems(report, policy, requiredFiles = []) {
-  const byFile = resultsByFile(report.runs);
+function corpusProblems(report, policy, requiredFiles, continuation, inSubject) {
+  const byFile = resultsByFile(report.runs, continuation, inSubject);
   const planned = new Set(report.planned);
   const required = new Set(requiredFiles ?? []);
-  const files = new Set([...planned, ...startedFiles(report.runs), ...required]);
+  const files = continuation.active && continuation.delta ?
+    new Set([...planned, ...required]) :
+    new Set([...planned, ...startedFiles(report.runs), ...required]);
   const problems = [];
   const qualification = [];
   for (const file of [...files].sort()) {
@@ -471,8 +583,8 @@ function corpusProblems(report, policy, requiredFiles = []) {
   return {problems, qualification};
 }
 
-function summaryOf(report, qualification) {
-  const byFile = resultsByFile(report.runs);
+function summaryOf(report, qualification, continuation, inSubject) {
+  const byFile = resultsByFile(report.runs, continuation, inSubject);
   let assertions = 0;
   for (const result of byFile.values()) assertions += Number(result?.assertions) || 0;
   return {
@@ -480,36 +592,40 @@ function summaryOf(report, qualification) {
     executed: byFile.size,
     assertions,
     runs: report.runs.length,
-    commands: report.commands.map((command) => ({label: command.label,
-      exitStatus: command.exitStatus})),
+    commands: report.commands.filter((command) => !continuation.forgivenCommands.has(command))
+      .map((command) => ({label: command.label, exitStatus: command.exitStatus})),
     reusedProofs: report.reusedProofs.map((proof) => ({...proof})),
     passedOnRetry: qualification.length,
   };
 }
 
 /**
- * Every reason this report cannot support a passing receipt for `sha`.
+ * Every reason this report cannot support a passing verdict for `sha`.
  * Reused proofs are listed, not resolved: the authority resolves them.
+ * Exact-SHA receipts leave `allowDelta` false, refusing any delta report.
  * @param {Object|null} report
  * @param {{sha: string, tree: string|null, identity?: Object|null,
- *   retryPolicy?: string, requiredFiles?: Iterable<string>}} [expectation]
+ *   retryPolicy?: string, requiredFiles?: Iterable<string>, allowDelta?: boolean}} [expectation]
  * @return {{problems: {code: string, detail: string}[],
  *   qualification: Object[], summary: Object|null}}
  */
 function executionReportProblems(report, {sha, tree, identity = null,
-  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = []} = {}) {
+  retryPolicy = RETRY_POLICY.REFUSE, requiredFiles = [], allowDelta = false} = {}) {
   const shape = shapeProblems(report);
   if (shape.length > 0) return {problems: shape, qualification: [], summary: null};
-  const corpus = corpusProblems(report, retryPolicy, requiredFiles);
+  const inSubject = inSubjectCheckout(sha);
+  const continuation = admittedContinuation(report, {inSubject, sha, allowDelta});
+  const corpus = corpusProblems(report, retryPolicy, requiredFiles, continuation, inSubject);
   return {
     problems: [
       ...candidateProblems(report.candidate, {sha, tree, identity}),
-      ...commandProblems(report.commands),
-      ...runProblems(report.runs, sha),
+      ...commandProblems(report.commands, continuation),
+      ...runProblems(report.runs, sha, continuation),
+      ...continuation.problems,
       ...corpus.problems,
     ],
     qualification: corpus.qualification,
-    summary: summaryOf(report, corpus.qualification),
+    summary: summaryOf(report, corpus.qualification, continuation, inSubject),
   };
 }
 
@@ -634,17 +750,27 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
 }
 
 export {
+  AUTOMATIC_RERUN_MAX_FILES,
+  CONTINUATION_COMMAND_LABEL,
+  CONTINUATION_OUTCOME,
+  CONTINUATION_REFUSAL,
+  CONTINUATION_TRIGGER,
+  DELTA_CONTINUATION_COMMAND_LABEL,
   EXECUTION_PROBLEM,
   EXECUTION_REPORT_PATH,
   EXECUTION_REPORT_SCHEMA,
   EXECUTION_SECTIONS_ENV,
   EXECUTION_SECTIONS_PATH,
+  RETRY_FAILED_ONCE_ENABLED,
+  RETRY_FAILED_ONCE_ENV,
   RETRY_POLICY,
   SECTION_KIND,
   TAP_ASSERTIONS_FAILED,
+  TEST_EXECUTION_OBLIGATION,
   appendExecutionSection,
   buildExecutionReport,
   citesContractProof,
+  continuationPlan,
   describeCheckout,
   executionReportProblems,
   fileResultRecord,
@@ -652,8 +778,10 @@ export {
   isHexDigest,
   isNonEmptyString,
   openExecutionSections,
+  outstandingObligations,
   readExecutionReport,
   readExecutionRuns,
+  readGateSections,
   receiptExecutionStructureProblems,
   receiptIdentityProblems,
   writeExecutionReport,

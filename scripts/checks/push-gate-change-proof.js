@@ -15,7 +15,10 @@
 // A range that changes the proof machinery is proved under its predecessor
 // (proof-machinery.js), never by an automatic whole corpus. Operators can add
 // the whole corpus via LAGRANGE_PUSH_FULL_CORPUS=1, never substitute it for a
-// required proof. Unknown impact refuses integration until repaired.
+// required proof. A red execution is retained under the git common directory
+// and continued by scripts/test-execution-retention.js (same-SHA continuation
+// for cones and whole corpus, and corrected-candidate delta continuation for
+// non-receipt-minting cones). Unknown impact refuses integration until repaired.
 
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -34,6 +37,7 @@ import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
+  MOVIELENS_DATA_RELATIVE_PATH,
   PACKAGE_LOCKFILE_PATH,
   PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
@@ -52,13 +56,16 @@ import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   PROOF_MACHINERY_TEXT, loadPredecessor, proofMachineryChanges, provePredecessor,
 } from './proof-machinery.js';
+import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
+import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
+import {waitForLoadHeadroomSync} from './wait-for-load-headroom.js';
 import {CORPUS_FULL_PROOF, validatedExecution} from '../proof-authority.js';
 import {DUPLICATION_CHECKER} from '../metric-report-constants.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {
   EXECUTION_REPORT_PATH, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
-  buildExecutionReport, describeCheckout, openExecutionSections, readExecutionRuns,
-  writeExecutionReport,
+  TEST_EXECUTION_OBLIGATION, buildExecutionReport, describeCheckout, openExecutionSections,
+  readExecutionRuns, writeExecutionReport,
 } from '../test-execution-report.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -90,7 +97,6 @@ const EXIT_SUCCESS = 0;
 // The same digest-pinned dataset prerequisite CI's gate workflow provisions
 // before npm test (.github/workflows/full-gate.yml); the materialised gate
 // checkout has no gitignored data/ tree, so the stage provisions it here.
-const MOVIELENS_DATA_RELATIVE_PATH = 'data/examples/movielens-100k/u.data';
 const MOVIELENS_DIGEST =
   '06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490';
 const MOVIELENS_FETCH_SCRIPT =
@@ -385,6 +391,10 @@ function resolveDecisionRunners(runners) {
     runLiveE2e: runMovielens3NodeE2e,
     record: recordCorpusProof,
     head: headRevision,
+    waitForLoad: waitForLoadHeadroomSync,
+    classifyDelta: classifyDeltaCandidate,
+    now: Date.now,
+    log: (line) => process.stdout.write(line),
     ...runners,
     reportRoot,
     writeScope,
@@ -397,13 +407,19 @@ function runDecisionLiveE2e(fullCorpus, plan, runLiveE2e) {
   return runLiveE2e({env: process.env});
 }
 
-function executeDecisionTests({checkoutRoot, reportRoot, fullCorpus, plan, sha,
-  runFull, runCone}) {
+function executeDecisionTests(ops) {
+  const {checkoutRoot, fullCorpus, plan, runCone} = ops;
   if (!fullCorpus && plan.inert === true && planTestPaths(plan).length === 0) {
     return EXIT_SUCCESS;
   }
-  return reportedGateRun({checkoutRoot, reportRoot, fullCorpus, plan, sha}, (env) =>
-    (fullCorpus ? runFull({env}) : runCone(planTestPaths(plan), {env})));
+  const unit = fullCorpus ?
+    {fullCorpus, allowDelta: false, label: REPORT_LABEL.FULL,
+      planned: wholeCorpusFiles(checkoutRoot), run: (env) => ops.runFull({env}),
+      outputs: checkoutRoot} :
+    {fullCorpus, allowDelta: true, label: REPORT_LABEL.CONE,
+      planned: planTestPaths(plan), run: (env) => runCone(planTestPaths(plan), {env}),
+      outputs: checkoutRoot};
+  return executeWithContinuation(ops, reportedGateRun, unit);
 }
 
 // A proof-machinery range is proved under its predecessor: the union of its
@@ -419,7 +435,9 @@ function executeProof(ops) {
     candidateTests: planTestPaths(plan), checkoutRoot: ops.checkoutRoot,
     reportRoot: ops.reportRoot, sha, write: ops.write});
   return {
-    status: proved.status === EXIT_SUCCESS && fullCorpus ? executeDecisionTests(ops) :
+    status: proved.status === EXIT_SUCCESS && fullCorpus ?
+      reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
+        fullCorpus: true, plan, sha}, (env) => ops.runFull({env})) :
       proved.status,
     scope: {fullCorpus: false, plan: {...plan, runLiveE2e: plan.runLiveE2e === true ||
       proved.runLiveE2e === true, tests: arrayMap(proved.tests, (file) => ({path: file}))}},
@@ -471,24 +489,24 @@ export function runDecision(plan, decision, runners = {}) {
  * anything runs, the command's status, the files the run owes (the whole
  * corpus, or the cone) and every runner section (proof-receipt-bound-to-
  * validated-execution). A cone's report is what the local corpus completes.
- * @param {{reportRoot: string, checkoutRoot?: string, fullCorpus: boolean, plan: Object, sha: string}} input
+ * @param {{reportRoot: string, checkoutRoot?: string, fullCorpus: boolean, plan: Object,
+ *   sha: string, sectionsFile?: string, continued?: Object, deltaContinued?: Object}} input
  * @param {Function} run called with the environment the runner must see
  * @return {number} the run's status
  */
-export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, plan, sha}, run) {
+export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, plan, sha,
+  sectionsFile = path.join(reportRoot, EXECUTION_SECTIONS_PATH), continued = null,
+  deltaContinued = null}, run) {
   const checkout = describeCheckout(checkoutRoot);
-  const sections = openExecutionSections(path.join(reportRoot, EXECUTION_SECTIONS_PATH));
+  const sections = openExecutionSections(sectionsFile);
   const status = run({...process.env, [EXECUTION_SECTIONS_ENV]: sections});
   try {
-    const report = buildExecutionReport({
-      candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean,
-        identity: null},
-      producer: {kind: REPORT_PRODUCER_KIND, id: `${REPORT_PRODUCER_ID_PREFIX}${process.pid}`},
-      commands: [{label: fullCorpus ? REPORT_LABEL.FULL : REPORT_LABEL.CONE,
-        argv: process.argv, exitStatus: status}],
-      planned: fullCorpus ? wholeCorpusFiles(checkoutRoot) : planTestPaths(plan),
-      runs: readExecutionRuns(sections),
-    });
+    const input = gateReportInput({checkout, checkoutRoot, fullCorpus, plan, status,
+      runs: readExecutionRuns(sections)});
+    let composed = input;
+    if (deltaContinued) composed = deltaContinuedReportInput(input, deltaContinued, sha);
+    else if (continued) composed = continuedReportInput(input, continued, sha);
+    const report = buildExecutionReport(composed);
     writeExecutionReport(path.join(reportRoot, EXECUTION_REPORT_PATH), report);
     if (fullCorpus && status === EXIT_SUCCESS) {
       validatedExecution({proofId: CORPUS_FULL_PROOF, sha, report, cwd: checkoutRoot});
@@ -498,6 +516,20 @@ export function reportedGateRun({reportRoot, checkoutRoot = root, fullCorpus, pl
     if (fullCorpus && status === EXIT_SUCCESS) return EXIT_FAILURE;
   }
   return status;
+}
+
+// The report input one gate run writes: its one command is a test execution,
+// its status the runner's, and it names the runs that account for it.
+function gateReportInput({checkout, checkoutRoot, fullCorpus, plan, status, runs}) {
+  return {
+    candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
+    producer: {kind: REPORT_PRODUCER_KIND, id: `${REPORT_PRODUCER_ID_PREFIX}${process.pid}`},
+    commands: [{label: fullCorpus ? REPORT_LABEL.FULL : REPORT_LABEL.CONE, argv: process.argv,
+      exitStatus: status, obligation: TEST_EXECUTION_OBLIGATION,
+      runs: Array.from(runs, (run) => run.runId)}],
+    planned: fullCorpus ? wholeCorpusFiles(checkoutRoot) : planTestPaths(plan),
+    runs,
+  };
 }
 
 function headRevision() {

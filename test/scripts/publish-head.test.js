@@ -15,9 +15,9 @@ import {
   runLocalCorpus,
   validatePublishRequest,
 } from '../../scripts/publish-head.js';
-import {decidePushProof, recordCorpusProof, runDecision}
+import {recordCorpusProof, runDecision}
   from '../../scripts/checks/push-gate-change-proof.js';
-import {PUSH_FULL_CORPUS_ENV, RANGE_SOURCE} from '../../scripts/checks/change-selection-constants.js';
+import {PROOF_MODE} from '../../scripts/checks/change-selection-constants.js';
 import {recordProof} from '../../scripts/proof-authority.js';
 import {execGit, spawnGit} from '../../scripts/checks/git-invocation.js';
 import {
@@ -154,9 +154,7 @@ function wholeCorpusFixture(t) {
   const sha = git(root, ['rev-parse', 'HEAD']);
   const tree = git(root, ['rev-parse', 'HEAD^{tree}']);
   const plan = {kind: 'WIDENED', changedPaths: git(root, ['diff', '--name-only', before, sha]).split('\n')};
-  const decision = decidePushProof({
-    plan, rangeSource: RANGE_SOURCE.PUBLICATION, env: {[PUSH_FULL_CORPUS_ENV]: '1'},
-  });
+  const decision = {mode: PROOF_MODE.FULL_CORPUS, reasons: []};
   const run = (control) => (command, args, options) => {
     if (args[0] === 'scripts/proof-authority.js') {
       return spawnSync(command, [PROOF_AUTHORITY, ...args.slice(1)], options);
@@ -199,6 +197,10 @@ tap.test('a whole-corpus push validates its report before the remote main ref ch
       /pre-push failed/u, control);
     t.equal(git(remote, ['rev-parse', 'refs/heads/main']), before, 'main retains its predecessor');
     t.equal(git(remote, ['for-each-ref', CORPUS_REF_ROOT]), '', 'no receipt was minted');
+    // A red execution is retained for its next run to continue; this test
+    // exercises the whole-run report path, so each control starts without it.
+    fs.rmSync(path.join(root, '.git', 'lagrange-corpus-continuation'),
+      {recursive: true, force: true});
   }
   publishExactHead(root, {}, {run: run('retry-pass'), queryCi: false});
   t.equal(git(remote, ['rev-parse', 'refs/heads/main']), sha);
@@ -707,5 +709,104 @@ tap.test('the post-merge arm runs one local corpus at a time', (t) => {
 tap.test('the post-merge arm is a publisher option that takes one sha', (t) => {
   t.same(parsePublishArgs(['--post-merge', 'a'.repeat(40)]), {postMerge: 'a'.repeat(40)});
   t.throws(() => parsePublishArgs(['--post-merge']), /requires a value/u);
+  t.end();
+});
+
+tap.test('an explicit re-run request reaches the keeper from the publisher', (t) => {
+  t.same(parsePublishArgs(['--rerun-outstanding', 'fixed b']), {rerunOutstanding: 'fixed b'});
+  t.same(parsePublishArgs(['--post-merge', 'a'.repeat(40), '--rerun-outstanding', 'fixed b']),
+    {postMerge: 'a'.repeat(40), rerunOutstanding: 'fixed b'});
+  t.throws(() => parsePublishArgs(['--rerun-outstanding']), /requires a value/u,
+    'a request without a reason is no request');
+  t.throws(() => parsePublishArgs(['--post-merge', 'a'.repeat(40), '--runner', 'github']),
+    /takes no other option than --rerun-outstanding/u);
+  const merged = mergedFixture();
+  const request = (reason) => proveMergedHead(merged.root, merged.merged, {
+    localCorpusDir: merged.stateDir, write: () => {}, rerunOutstanding: reason,
+    wholeCorpus: () => ['a.test.js'], spawnProcess: () => {
+      merged.spawned.push('started');
+      return {pid: process.pid, unref: () => {}};
+    }});
+  t.throws(() => request('fixed b'),
+    new RegExp(`continuation-request-refused: no retained evidence to re-run for ${merged.merged}`,
+      'u'));
+  t.same(merged.spawned, [], 'nothing starts for a refused request');
+  const common = path.resolve(merged.root, git(merged.root, ['rev-parse', '--git-common-dir']));
+  const unit = path.join(common, 'lagrange-corpus-continuation', `${merged.merged}-0123456789abcdef`);
+  fs.mkdirSync(unit, {recursive: true});
+  fs.writeFileSync(path.join(unit, 'state.json'), JSON.stringify({sha: merged.merged}));
+  const stateOfUnit = () => JSON.parse(fs.readFileSync(path.join(unit, 'state.json'), 'utf8'));
+  request('fixed b');
+  t.same(merged.spawned, ['started']);
+  t.equal(stateOfUnit().rerunRequest, undefined, 'nothing is recorded before the worker runs');
+  const seen = [];
+  runLocalCorpus(merged.root, merged.merged, {stateDir: merged.stateDir, now: () => 99,
+    waitForLoad: () => ({waitedMs: 0, load: 0.1, skipped: false}), run: () => {
+      seen.push(stateOfUnit().rerunRequest?.reason);
+      return {status: 1};
+    }});
+  t.same(seen, ['fixed b'], 'the worker\'s own run holds the request');
+  t.equal(stateOfUnit().rerunRequest, undefined, 'withdrawn when the worker ends');
+  fs.rmSync(merged.parent, {recursive: true, force: true});
+  t.end();
+});
+
+tap.test('a refused publish leaves no re-run request behind', (t) => {
+  const {root, parent} = fixture();
+  t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
+  const seen = path.join(parent, 'seen-state.json');
+  fs.writeFileSync(path.join(root, '.githooks', 'pre-push'), '#!/bin/sh\ncat >/dev/null\n' +
+    'cat "$(git rev-parse --git-common-dir)"/lagrange-corpus-continuation/*/state.json > ' +
+    `'${seen}'\nexit 19\n`);
+  git(root, ['commit', '-am', 'install a gate that sees the keeper state, then refuses']);
+  const head = git(root, ['rev-parse', 'HEAD']);
+  t.throws(() => publishExactHead(root, {rerunOutstanding: 'fixed b'}, {queryCi: false}),
+    new RegExp(`no retained evidence to re-run for ${head}`, 'u'));
+  t.equal(fs.existsSync(seen), false, 'refused by name before the gate');
+  const unit = path.join(path.resolve(root, git(root, ['rev-parse', '--git-common-dir'])),
+    'lagrange-corpus-continuation', `${head}-0123456789abcdef`);
+  fs.mkdirSync(unit, {recursive: true});
+  fs.writeFileSync(path.join(unit, 'state.json'), JSON.stringify({sha: head}));
+  t.throws(() => publishExactHead(root, {rerunOutstanding: 'fixed b'}, {queryCi: false}),
+    /pre-push failed/u);
+  t.equal(JSON.parse(fs.readFileSync(seen, 'utf8')).rerunRequest.reason, 'fixed b',
+    'the gate of this invocation saw the request');
+  t.equal(JSON.parse(fs.readFileSync(path.join(unit, 'state.json'), 'utf8')).rerunRequest,
+    undefined, 'the refused publish withdrew it: no later run can fire it');
+  t.end();
+});
+
+// Verif-3 Finding 2: when gateExactHead observes a checkout mutation or broken
+// dependency link (whether the inner hook exited 0 or non-zero), it moves
+// every retained unit for that SHA aside (`replaced-*`) so a dirty-checkout or
+// broken-link run can never be continued to green.
+tap.test('gateExactHead invalidates retained units on dirty checkout or broken link', (t) => {
+  for (const [label, hookBody, errorPattern] of [
+    ['dirty checkout with red hook', 'cat >/dev/null\necho dirty >> tracked.txt\nexit 1',
+      /pre-push failed/u],
+    ['dirty checkout with green hook', 'cat >/dev/null\necho dirty >> tracked.txt\nexit 0',
+      /mutated the exact-HEAD worktree/u],
+    ['broken dependency link with red hook', 'cat >/dev/null\nrm data && mkdir data\nexit 1',
+      /pre-push failed/u],
+    ['broken dependency link with green hook', 'cat >/dev/null\nrm data && mkdir data\nexit 0',
+      /mutated the temporary dependency link/u],
+  ]) {
+    const {root, parent} = fixture();
+    t.teardown(() => fs.rmSync(parent, {recursive: true, force: true}));
+    fs.writeFileSync(path.join(root, '.githooks', 'pre-push'), `#!/bin/sh\n${hookBody}\n`);
+    fs.chmodSync(path.join(root, '.githooks', 'pre-push'), 0o755);
+    git(root, ['commit', '-am', `install hook: ${label}`]);
+    const head = git(root, ['rev-parse', 'HEAD']);
+    const retentionParent = path.join(root, '.git', 'lagrange-corpus-continuation');
+    const unit = path.join(retentionParent, `${head}-0123456789abcdef`);
+    fs.mkdirSync(unit, {recursive: true});
+    fs.writeFileSync(path.join(unit, 'state.json'), JSON.stringify({sha: head, retainedAt: 1}));
+    t.throws(() => publishExactHead(root, {}, {queryCi: false}), errorPattern, label);
+    const entries = fs.readdirSync(retentionParent);
+    t.equal(entries.some((entry) => entry.startsWith(`${head}-`)), false,
+      `${label}: active retained unit must be invalidated`);
+    t.equal(entries.some((entry) => entry.startsWith(`replaced-${head}-`)), true,
+      `${label}: invalidated unit moved aside to replaced-*`);
+  }
   t.end();
 });

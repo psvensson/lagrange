@@ -17,6 +17,7 @@ import {gitProcessEnvironment} from '../../scripts/checks/git-process-environmen
 import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH}
   from '../../scripts/checks/impact-proof-cone-constants.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../../scripts/checks/proof-checkout-preparation.js';
+import {EXECUTION_SECTIONS_ENV, readGateSections} from '../../scripts/test-execution-report.js';
 
 const MATERIALIZER = path.resolve('scripts/checks/push-gate-corpus-worktree.js');
 const PRODUCER = 'scripts/generate-global-owner-debt-inventory.js';
@@ -113,4 +114,72 @@ test('a commit without the producer has nothing to generate, and says so', (t) =
   assert.deepEqual(saw, {graph: false, seal: SEAL_COMMITTED});
   assert.match(output, new RegExp(`import-graph not generated: this commit has no ${PRODUCER}`,
     'u'));
+});
+
+// What the gate executed is typed apart from the command it ran, through the
+// sections file its caller names: a dirtied checkout is the gate's
+// checkout-integrity obligation failing, never the command's, and a gate that
+// never started the command says so.
+test('the gate records each of its own obligations and the command\'s status', (t) => {
+  const outcome = (root, script) => {
+    const sections = path.join(root, '..', `${path.basename(root)}-sections.ndjson`);
+    t.after(() => fs.rmSync(sections, {force: true}));
+    const env = {...gitProcessEnvironment(), [EXECUTION_SECTIONS_ENV]: sections};
+    delete env.NODE_TEST_CONTEXT;
+    const result = spawnSync(process.execPath,
+      [MATERIALIZER, '--gate', 'HEAD', '--run', process.execPath, '-e', script],
+      {cwd: root, encoding: 'utf8', env});
+    const [gateSection] = readGateSections(sections);
+    return [result.status, gateSection.commandStatus,
+      Object.fromEntries(gateSection.checks.map((check) => [check.obligation, check.ok]))];
+  };
+  const held = {'checkout-preparation': true, 'gate-command': true, 'injection-links': true};
+  assert.deepEqual(outcome(fixture(t, WRITES_GRAPH), 'process.exit(3)'),
+    [3, 3, {...held, 'checkout-integrity': true}], 'a red command, its checkout intact');
+  assert.deepEqual(outcome(fixture(t, WRITES_GRAPH),
+    'require("node:fs").writeFileSync(".gitignore", "dirtied\\n")'),
+  [1, 0, {...held, 'checkout-integrity': false}], 'a green command that dirtied the checkout');
+  assert.deepEqual(outcome(fixture(t, 'process.exit(4);\n'), 'process.exit(0)'),
+    [1, null, {'checkout-preparation': false}], 'the command never started');
+});
+
+// Verif-3 Finding 2: on the outer gate path (where LAGRANGE_EXECUTION_REPORT
+// is unset), a checkout-integrity or injection-links failure moves aside any
+// retained continuation unit for that SHA (`replaced-*`) so a dirty-checkout
+// or broken-link run can never be continued to green.
+test('outer gate checkout-integrity and injection-links failures invalidate retained units', (t) => {
+  const runOuterGate = (script, {withDataDir = false} = {}) => {
+    const root = fixture(t, WRITES_GRAPH);
+    if (withDataDir) fs.mkdirSync(path.join(root, 'data'), {recursive: true});
+    const sha = git(root, 'rev-parse', 'HEAD');
+    const retentionParent = path.join(root, '.git', 'lagrange-corpus-continuation');
+    const unitDir = path.join(retentionParent, `${sha}-0123456789abcdef`);
+    fs.mkdirSync(unitDir, {recursive: true});
+    fs.writeFileSync(path.join(unitDir, 'state.json'), JSON.stringify({sha, retainedAt: 1}));
+    const env = gitProcessEnvironment();
+    delete env.NODE_TEST_CONTEXT;
+    delete env[EXECUTION_SECTIONS_ENV];
+    const result = spawnSync(process.execPath,
+      [MATERIALIZER, '--gate', sha, '--run', process.execPath, '-e', script],
+      {cwd: root, encoding: 'utf8', env});
+    const entries = fs.existsSync(retentionParent) ? fs.readdirSync(retentionParent) : [];
+    return {status: result.status, sha, entries};
+  };
+
+  const dirty = runOuterGate('require("node:fs").writeFileSync(".gitignore", "dirtied\\n"); process.exit(1);');
+  assert.equal(dirty.status, 1);
+  assert.equal(dirty.entries.some((entry) => entry.startsWith(`${dirty.sha}-`)), false,
+    'dirty checkout must leave no active retained unit for that SHA');
+  assert.equal(dirty.entries.some((entry) => entry.startsWith(`replaced-${dirty.sha}-`)), true,
+    'invalidated unit is moved aside to replaced-*');
+
+  const brokenLink = runOuterGate(
+    'const fs = require("node:fs"); fs.unlinkSync("data"); fs.mkdirSync("data"); process.exit(1);',
+    {withDataDir: true},
+  );
+  assert.equal(brokenLink.status, 1);
+  assert.equal(brokenLink.entries.some((entry) => entry.startsWith(`${brokenLink.sha}-`)), false,
+    'broken injection link must leave no active retained unit for that SHA');
+  assert.equal(brokenLink.entries.some((entry) => entry.startsWith(`replaced-${brokenLink.sha}-`)),
+    true, 'invalidated unit is moved aside to replaced-*');
 });
