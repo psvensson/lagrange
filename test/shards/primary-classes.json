@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2621,
+    "unit": 2622,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3005,
-  "digest": "fnv1a32-028ff226",
+  "censusSize": 3006,
+  "digest": "fnv1a32-690024db",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2696,6 +2696,7 @@
     "test/scripts/scenario-certification-consumers.test.js": "unit",
     "test/scripts/scenario-refused-outcome-consumers.test.js": "unit",
     "test/scripts/select-change-tests.test.js": "unit",
+    "test/scripts/selected-obligation-prerequisites.test.js": "unit",
     "test/scripts/selection-golden-corpus.test.js": "unit",
     "test/scripts/service-portability-claims-contract.test.js": "unit",
     "test/scripts/service-portability-static-gate.test.js": "unit",

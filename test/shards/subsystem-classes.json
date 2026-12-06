@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 285,
     "storage-raft": 174,
-    "test-infrastructure": 191,
+    "test-infrastructure": 192,
     "transactions": 19,
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 3005,
-  "digest": "fnv1a32-0ec5a639",
+  "censusSize": 3006,
+  "digest": "fnv1a32-65c24ea0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ccb7b8c9",
+  "observationDigest": "fnv1a32-881fc2c4",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2715,6 +2715,7 @@
     "test/scripts/scenario-certification-consumers.test.js": "test-infrastructure",
     "test/scripts/scenario-refused-outcome-consumers.test.js": "test-infrastructure",
     "test/scripts/select-change-tests.test.js": "test-infrastructure",
+    "test/scripts/selected-obligation-prerequisites.test.js": "test-infrastructure",
     "test/scripts/selection-golden-corpus.test.js": "test-infrastructure",
     "test/scripts/service-portability-claims-contract.test.js": "test-infrastructure",
     "test/scripts/service-portability-static-gate.test.js": "test-infrastructure",
@@ -3043,7 +3044,7 @@
         "scripts/checks/change-selection-constants.js",
         "scripts/checks/change-selection.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-authoritative-read-witness.js",
         "src/control-plane/control-plane-system-table-gateway-read-dispatch.js",
@@ -8001,7 +8002,7 @@
       "files": [
         "scripts/checks/change-selection-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "src/control-plane/control-plane-publications-leadership.js",
         "src/control-plane/membership-publication-coordinator-reconcile.js",
         "test/convergence/dt6-control-plane-migration-network.test.js",
@@ -9632,6 +9633,7 @@
       ],
       "directories": [
         "data/tidb-comparison/forensic",
+        "scripts",
         "src",
         "test/distributed/reference-client"
       ],
@@ -9780,6 +9782,7 @@
       ],
       "directories": [
         "data/tidb-comparison/forensic",
+        "scripts",
         "src",
         "test/distributed/reference-client"
       ],
@@ -10037,6 +10040,7 @@
       ],
       "directories": [
         "data/tidb-comparison/forensic",
+        "scripts",
         "src"
       ],
       "env": [
@@ -11174,6 +11178,9 @@
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/harness/cluster-node-owner-operations.js",
         "test/distributed/harness/container-memory-working-set.js"
+      ],
+      "directories": [
+        "scripts"
       ],
       "env": [
         "APPDATA",
@@ -31239,7 +31246,6 @@
         "scripts/checks/git-process-environment.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/run-classified-test-files.js",
-        "scripts/run-test-files.js",
         "scripts/select-change-tests.js"
       ],
       "directories": [
@@ -31273,7 +31279,7 @@
       "files": [
         ".gitignore",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "src/rebalancer/move-planner-priority-spread-cure.js",
         "test/shards/primary-classes.json"
       ],
@@ -31692,7 +31698,7 @@
       "files": [
         "scripts/check-subsystem.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js"
+        "scripts/run-classified-test-files.js"
       ]
     },
     "test/scripts/check-unified-system-metadata-gateway.test.js": {
@@ -31915,7 +31921,6 @@
       "files": [
         ".gitignore",
         "CHANGELOG.md",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -32038,7 +32043,7 @@
     },
     "test/scripts/dt-prove.test.js": {
       "files": [
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "scripts/solve.js"
       ]
     },
@@ -32189,7 +32194,6 @@
       "files": [
         ".gitignore",
         "CHANGELOG.md",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -32345,7 +32349,7 @@
     "test/scripts/helper-import-closure.test.js": {
       "files": [
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "test/shards/primary-classes.json"
       ],
       "directories": [
@@ -32586,7 +32590,6 @@
         ".gitignore",
         "CHANGELOG.md",
         "Dockerfile",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -32701,6 +32704,7 @@
         "data/tidb-comparison",
         "data/tidb-comparison/forensic",
         "docs/benchmarks",
+        "scripts",
         "src",
         "src/test-helpers",
         "test"
@@ -32765,6 +32769,7 @@
       ],
       "directories": [
         "data",
+        "scripts",
         "solve/epics/raft-rs-full-cutover",
         "solve/quests",
         "src/test-helpers",
@@ -32795,6 +32800,9 @@
         "scripts/test-machine-factor.js",
         "test/address/address-round-trip.property.test.js"
       ],
+      "directories": [
+        "scripts"
+      ],
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
@@ -32822,6 +32830,7 @@
       ],
       "directories": [
         "data",
+        "scripts",
         "solve/quests",
         "src/test-helpers"
       ],
@@ -32846,6 +32855,9 @@
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js"
       ],
+      "directories": [
+        "scripts"
+      ],
       "env": [
         "APPDATA",
         "GIT_DIR",
@@ -32865,7 +32877,6 @@
         ".gitignore",
         "CHANGELOG.md",
         "data/tidb-comparison/raw-observations.ndjson",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -33324,7 +33335,7 @@
       "files": [
         "package.json",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/run-test-files.js",
+        "scripts/run-classified-test-files.js",
         "src/test-helpers/tap.js",
         "test/shards/primary-classes.json"
       ],
@@ -33601,7 +33612,6 @@
         ".githooks/pre-push",
         ".gitignore",
         "CHANGELOG.md",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -33667,7 +33677,6 @@
         "CHANGELOG.md",
         "README.md",
         "docs/development/solver-runbook.md",
-        "examples/service-data-affinity/download-movielens.js",
         "examples/service-data-affinity/run-movielens-3node-e2e.js",
         "package-lock.json",
         "package.json",
@@ -34100,6 +34109,7 @@
         "test/distributed/run.js"
       ],
       "directories": [
+        "scripts",
         "scripts/checks",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
@@ -34147,6 +34157,7 @@
         "test/distributed/run.js"
       ],
       "directories": [
+        "scripts",
         "scripts/checks",
         "solve/epics",
         "solve/epics/raft-rs-full-cutover",
@@ -34186,6 +34197,7 @@
       ],
       "directories": [
         "data",
+        "scripts",
         "solve/quests",
         "src/test-helpers",
         "test/shards"
@@ -34193,6 +34205,90 @@
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
+        "XDG_CONFIG_HOME"
+      ]
+    },
+    "test/scripts/selected-obligation-prerequisites.test.js": {
+      "files": [
+        "CHANGELOG.md",
+        "examples/service-data-affinity/run-movielens-3node-e2e.js",
+        "package-lock.json",
+        "package.json",
+        "scripts/check-subsystem.js",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/helper-import-closure.js",
+        "scripts/checks/impact-proof-cone-constants.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/test-resource-classification-constants.js",
+        "scripts/checks/test-resource-classification-prerequisites.js",
+        "scripts/checks/test-resource-classification-requirements.js",
+        "scripts/checks/test-resource-classification-shell.js",
+        "scripts/checks/test-resource-classification-source.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/dt-prove.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/lab/probe.js",
+        "scripts/lab/process.js",
+        "scripts/plan-test-lane.js",
+        "scripts/proof-authority.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-quest-proof.js",
+        "scripts/run-release-proof.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/summarize-distributed-failure-report.sh",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "scripts/test-machine-factor.js",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "test/address/address-manager.test.js",
+        "test/compatibility/pgwire-client-compat.test.js",
+        "test/distributed/harness/__tests__/distributed-failure-analyzer-load-metrics-fallback.test.js",
+        "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js",
+        "test/distributed/harness/__tests__/scenario-b-live-product-qualification.test.js",
+        "test/examples/movielens-3node-e2e.test.js",
+        "test/helm/lagrange-node-admin-default-deny.test.js",
+        "test/integration/pgwire-command-tag-real-engine.integration.test.js",
+        "test/manifests/developer-smoke-proof-manifest.json",
+        "test/runtime/movielens-public-request-component-validation.test.js",
+        "test/scripts/lab-fleet-discovery.test.js",
+        "test/scripts/nightly-controller-install.test.js",
+        "test/scripts/nightly-lab-execution.test.js",
+        "test/scripts/publish-head.test.js",
+        "test/scripts/summarize-distributed-failure-report.test.js",
+        "test/shards/impact-contracts.json",
+        "test/shards/primary-classes.json",
+        "test/shards/resource-classes.json"
+      ],
+      "directories": [
+        ".githooks",
+        ".github/workflows",
+        "data",
+        "data/releases",
+        "scripts",
+        "scripts/checks",
+        "scripts/lab",
+        "solve/quests",
+        "src",
+        "src/test-helpers",
+        "test/scripts",
+        "test/shards"
+      ],
+      "env": [
+        "APPDATA",
+        "LAGRANGE_LAB_HOME",
+        "LAGRANGE_PLACEMENT",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34216,6 +34312,7 @@
       ],
       "directories": [
         "data",
+        "scripts",
         "solve/quests",
         "src/test-helpers"
       ],
@@ -34409,6 +34506,9 @@
         "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js"
       ],
+      "directories": [
+        "scripts"
+      ],
       "env": [
         "APPDATA",
         "LAGRANGE_LAB_HOME",
@@ -34439,6 +34539,7 @@
       ],
       "directories": [
         "data/storage-load",
+        "scripts",
         "test"
       ],
       "env": [

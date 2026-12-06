@@ -1103,7 +1103,7 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
       events.push('live-e2e');
       return 0;
     },
-    writeScope: (scope) => scopes.push(scope),
+    prepare: () => ({refusals: []}), writeScope: (scope) => scopes.push(scope),
   });
   assert.equal(passStatus, 0);
   assert.deepEqual(events, ['cone', 'live-e2e'],
@@ -1118,7 +1118,7 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
     reportRoot: scratch,
     runCone: () => 0,
     runLiveE2e: () => 42,
-    writeScope: (scope) => failScopes.push(scope),
+    prepare: () => ({refusals: []}), writeScope: (scope) => failScopes.push(scope),
   });
   assert.equal(failStatus, 42);
   assert.deepEqual(failScopes, [], 'failed live 3-node E2E must never publish proof scope');
@@ -1215,7 +1215,7 @@ function machineryGate({root, sha, predecessor, candidateTests, runCone, decisio
     changedPaths: [MACHINERY_CHANGE], tests: candidateTests.map((file) => ({path: file}))};
   const status = runDecision(plan, decision ?? {mode: PROOF_MODE.CHANGE_PROOF, reasons: []}, {
     head: () => sha, checkoutRoot: root, reportRoot: root, predecessor,
-    runCone, runDuplication: () => 0,
+    runCone, runDuplication: () => 0, prepare: () => ({refusals: []}),
     runLiveE2e: () => {
       lives.push(sha);
       return liveStatus;

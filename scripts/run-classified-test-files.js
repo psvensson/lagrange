@@ -11,6 +11,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
+import {text as readStreamText} from 'node:stream/consumers';
 import {fileURLToPath} from 'node:url';
 
 import {
@@ -23,6 +24,13 @@ import {
 import {
   deriveResourceClasses,
 } from './checks/test-resource-classification.js';
+import {PlacementRefusal} from './checks/test-resource-classification-requirements.js';
+import {
+  isMachineWideRefusal,
+  prepareSelectedObligations,
+  refusalsFor,
+  reportRefusals,
+} from './checks/test-resource-classification-prerequisites.js';
 import {
   LANE_JOBS_CAP_ENV,
   RESOURCE_CLASSES,
@@ -582,7 +590,7 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
   return firstFailure;
 }
 
-function readInputFiles(argv) {
+async function readInputFiles(argv) {
   if (stringCollectionHas(argv, PRIMARY_FLAG) ||
       stringCollectionHas(argv, RESOURCE_FLAG)) {
     if (stringCollectionHas(argv, STDIN_FLAG)) {
@@ -603,7 +611,7 @@ function readInputFiles(argv) {
     if (argv[index] !== STDIN_FLAG) appendArrayValue(files, argv[index]);
   }
   if (useStdin) {
-    const stdinLines = stringSplit(fs.readFileSync(0, 'utf8'), NEWLINE);
+    const stdinLines = stringSplit(await readStreamText(process.stdin), NEWLINE);
     for (let index = 0; index < stdinLines.length; index += 1) {
       const line = stringTrim(stdinLines[index]);
       if (line.length > 0) appendArrayValue(files, line);
@@ -612,18 +620,43 @@ function readInputFiles(argv) {
   return files;
 }
 
-export function runPlacedClassifiedTestFiles(files, options = {}) {
+// Every file with what it needs, for placement to honour.
+function withRequirements(costs, requires) {
+  return costs.map((cost) => ({...cost, requires: requires[cost.file] ?? []}));
+}
+
+// The one entry of every surface: the prerequisites of the whole selection are
+// prepared first, before placement, and a missing one refuses by name with no
+// test started. A prerequisite this machine lacks is refused where this machine
+// would run its files, and routed around where a lab host provides it.
+// `options.placement` replaces placement's collaborators with the world (fleet
+// discovery, the commit, the controller's headroom), as a test of the entry does.
+export async function runPlacedClassifiedTestFiles(files, options = {}) {
   const root = options.root || ROOT;
   const failFast = Boolean(options.failFast);
-  return runPlacedTestFiles(files, placementDeps({
-    root,
-    failFast,
-    planCosts: (planned) => estimateFileCosts(
-      planClassifiedTestFiles(root, planned), lastResultsRoots(root)),
-    runLocal: (planned, localOptions) =>
-      runClassifiedTestFiles(planned, {...options, ...localOptions}),
-    lastGreen: (file) => readLastResult(lastResultsRoots(root), file) !== null,
-  }));
+  const write = options.write ?? ((text) => process.stdout.write(text));
+  const prepared = prepareSelectedObligations(files, {root, ...options.prerequisites});
+  const wide = prepared.refusals.filter(isMachineWideRefusal);
+  if (wide.length > 0) return reportRefusals(write, wide);
+  const runLocal = (planned, localOptions) => {
+    const refused = refusalsFor(prepared.refusals, planned);
+    return refused.length > 0 ? reportRefusals(write, refused) :
+      runClassifiedTestFiles(planned, {...options, ...localOptions});
+  };
+  try {
+    return await runPlacedTestFiles(files, {...placementDeps({
+      root,
+      failFast,
+      controllerCapability: prepared.capability,
+      planCosts: (planned) => withRequirements(estimateFileCosts(
+        planClassifiedTestFiles(root, planned), lastResultsRoots(root)), prepared.requires),
+      runLocal,
+      lastGreen: (file) => readLastResult(lastResultsRoots(root), file) !== null,
+    }), ...options.placement});
+  } catch (error) {
+    if (!(error instanceof PlacementRefusal)) throw error;
+    return reportRefusals(write, error.refusals);
+  }
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
@@ -633,7 +666,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (let index = 0; index < argv.length; index += 1) {
     if (argv[index] !== FAIL_FAST_FLAG) appendArrayValue(laneArgv, argv[index]);
   }
-  const files = readInputFiles(laneArgv);
+  const files = await readInputFiles(laneArgv);
   if (files.length === 0) {
     process.stderr.write(NO_FILES_PROBLEM + NEWLINE);
     process.exitCode = 1;

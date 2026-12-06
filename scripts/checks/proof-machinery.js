@@ -324,34 +324,49 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha}) {
 }
 
 /**
+ * Resolve the predecessor's union plan once before preparation or execution.
+ * @param {{predecessor: Object|undefined, candidateTests: string[]}} input
+ * @return {{blocked: string|null, tests: string[], ownCount: number,
+ *   retainedCount: number, runLiveE2e: boolean}}
+ */
+export function selectPredecessorProof({predecessor, candidateTests}) {
+  const plan = predecessor ? predecessor.plan() : null;
+  const blocked = blockedBefore(predecessor, plan);
+  if (blocked) {
+    return {ready: false, blocked, tests: [], ownCount: 0, retainedCount: 0, runLiveE2e: false};
+  }
+  const {required} = predecessor.retained;
+  const own = predecessor.planTestPaths(plan);
+  const tests = [...new Set([...candidateTests, ...own, ...required])].sort();
+  return {ready: true, tests, ownCount: own.length, retainedCount: required.length,
+    runLiveE2e: plan.runLiveE2e === true};
+}
+
+/**
  * Prove a proof-machinery range under its predecessor: the union of the
  * predecessor's plan and the candidate's, executed once by the predecessor's
  * runner and admitted by the predecessor's report validation. `runLiveE2e` is
  * the predecessor's own live-run obligation, which the gate adds to the candidate's.
  * @param {{predecessor: Object|undefined, candidateTests: string[],
  *   checkoutRoot: string, reportRoot: string, sha: string,
- *   write?: Function}} input
+ *   write?: Function, selected?: Object}} input
  * @return {{status: number, tests: string[], runLiveE2e?: boolean}}
  */
 export function provePredecessor({predecessor, candidateTests, checkoutRoot, reportRoot,
-  sha, write = (line) => process.stdout.write(line)}) {
+  sha, write = (line) => process.stdout.write(line), selected = null}) {
   const say = (line) => write(`${LOG_PREFIX} ${line}${NEWLINE}`);
-  const plan = predecessor ? predecessor.plan() : null;
-  const blocked = blockedBefore(predecessor, plan);
-  if (blocked) {
-    say(blocked);
+  const resolved = selected ?? selectPredecessorProof({predecessor, candidateTests});
+  if (!resolved.ready) {
+    say(resolved.blocked);
     return {status: EXIT_FAILURE, tests: []};
   }
-  const {required} = predecessor.retained;
-  const own = predecessor.planTestPaths(plan);
-  const tests = [...new Set([...candidateTests, ...own, ...required])].sort();
-  say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${own.length}, ` +
-    `${required.length} ${TEXT.RETAINED}`);
+  const {tests, ownCount, retainedCount, runLiveE2e} = resolved;
+  say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${ownCount}, ` +
+    `${retainedCount} ${TEXT.RETAINED}`);
   const problems = executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha});
   for (const found of problems) say(`${PROBLEM.NOT_ADMITTED} ${found.code} ${found.detail}`);
   if (problems.length === 0) say(`${TEXT.ADMITTED} ${tests.length} test(s) at ${sha}`);
-  return {status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE, tests,
-    runLiveE2e: plan.runLiveE2e === true};
+  return {status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE, tests, runLiveE2e};
 }
 
 export {TEXT as PROOF_MACHINERY_TEXT};

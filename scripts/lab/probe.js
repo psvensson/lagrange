@@ -11,7 +11,13 @@ import {GIT_OUTPUT_BOUND, isGitOutputTooLarge, spawnGit} from '../checks/git-inv
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../checks/impact-proof-cone-constants.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../checks/proof-checkout-preparation.js';
-import {LANE_JOBS_CAP_ENV} from '../checks/test-resource-classification-constants.js';
+import {
+  LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES,
+} from '../checks/test-resource-classification-constants.js';
+import {
+  PlacementRefusal, nodeAtLeast, parseVersion, shardDroppable, unmetRequirements,
+  unplaceableRefusals,
+} from '../checks/test-resource-classification-requirements.js';
 import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
   from '../checks/wait-for-thermal-headroom.js';
@@ -335,7 +341,6 @@ const SSH_OPTION_PREFIX = '-';
 const ERROR_TEXT_CAPABILITY = Object.freeze({
   BAD_TARGET: 'refusing an ssh target that begins with "-": ',
 });
-const STRICT_VERSION = /^v?(\d+)\.(\d+)\.(\d+)$/u;
 // The whole probe is bounded too: ServerAlive only notices a dead connection,
 // not a live machine hung in git or node on a stuck mount (verifier round 2).
 const PROBE_DEADLINE_MS = 60000;
@@ -348,17 +353,10 @@ const CAPABILITY_YES = 'yes';
 const CAPABILITY_NO = 'no';
 const CAPABILITY_SEPARATOR = '=';
 const CAPABILITY_TOOL_PREFIX = 'tool_';
-// Tools only some files need: their absence is a gap for placement to route
-// around, not a disqualification of the machine.
-const PARTIAL_TOOLS = Object.freeze(['helm', 'wasm-tools', 'psql', 'java', 'rg', 'jq']);
 const PARTIAL_TOOL_GAP_PREFIX = 'no-';
 const SHELL_SINGLE_QUOTE = '\'';
 const SHELL_ESCAPED_SINGLE_QUOTE = '\'\\\'\'';
-// The pinned MovieLens file and digest the canary checks before its corpus
-// (.github/workflows/full-corpus-canary.yml); a witness keeps them in step.
-const MOVIELENS_FILE = 'data/examples/movielens-100k/u.data';
-const MOVIELENS_SHA256 =
-  '06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490';
+const {file: MOVIELENS_FILE, sha256: MOVIELENS_SHA256} = MOVIELENS_DATASET;
 // Whether node_modules holds exactly what package-lock.json names: `yes` when
 // every non-optional package is installed at its locked version, `no`
 // otherwise, and nothing at all when either file cannot be read (unknown).
@@ -508,6 +506,7 @@ const CAPABILITY_SCRIPT = [
   '  say repo_present no',
   'fi',
   `say cpu_sample_ms "$(node -e '${CPU_SAMPLE_SCRIPT}' 2>/dev/null)"`,
+  'if /usr/bin/unshare -Ur /usr/bin/true >/dev/null 2>&1; then say userns yes; else say userns no; fi',
   ...LAB_LOCK_PROBE,
 ].join('\n');
 
@@ -559,6 +558,7 @@ export function parseCapability(text, probedAt = Date.now()) {
     nodeVersion: capabilityText(values.node_version),
     tools: {...tools},
     dockerReachable: capabilityFlag(values.docker_reachable),
+    usernsAvailable: capabilityFlag(values.userns),
     repo: {
       present: repoPresent,
       head: repoPresent ? capabilityText(values.repo_head) : null,
@@ -622,24 +622,6 @@ const READINESS = Object.freeze({
 // What a requirement read from no commit describes (fleetRequirement).
 const REQUIREMENT_SOURCE = Object.freeze({WORKING_TREE: 'working-tree'});
 
-// Strict: `v23-garbage`, `v22.12x` and `v 22.12.0` are not versions.
-function parseVersion(text) {
-  const match = STRICT_VERSION.exec(String(text || EMPTY).trim());
-  return match ? match.slice(1).map(Number) : null;
-}
-
-function nodeAtLeast(version, minimum) {
-  const have = parseVersion(version);
-  const need = parseVersion(minimum);
-  if (!have || !need) return false;
-  for (let index = 0; index < need.length; index += 1) {
-    const a = have[index] ?? 0;
-    const b = need[index] ?? 0;
-    if (a !== b) return a > b;
-  }
-  return true;
-}
-
 /**
  * Whether a probed machine can run the whole corpus for a given dependency
  * graph, and if not, every reason. Its packages are the required ones when
@@ -662,7 +644,7 @@ export function corpusReadiness(capability, {lockGraphSha256, nodeMinimum}) {
   const gaps = [];
   if (capability.movielensSha256 !== MOVIELENS_SHA256) gaps.push(READINESS.NO_DATASET);
   if (capability.dockerReachable !== true) gaps.push(READINESS.NO_DOCKER);
-  for (const tool of PARTIAL_TOOLS) {
+  for (const tool of REQUIRED_EXECUTABLES) {
     if (capability.tools?.[tool] !== true) gaps.push(`${PARTIAL_TOOL_GAP_PREFIX}${tool}`);
   }
   return {ready: missing.length === 0, missing, gaps};
@@ -1354,11 +1336,27 @@ export function placeTestFiles(costs, machines, {setupMs = PLACEMENT_REMOTE_SETU
     const idle = shards
       .filter((shard) => !shard.machine.controller &&
         shard.loadMs - (shard.machine.waitMs ?? 0) < 2 * setupMs &&
-        (shard.machine.tier || free > 1))
+        (shard.machine.tier || free > 1) && shardDroppable(shard, candidates, costs))
       .sort((left, right) => left.loadMs - right.loadMs)[0];
     if (!idle) return shards.filter((shard) => shard.files.length > 0);
     candidates = candidates.filter((machine) => machine !== idle.machine);
   }
+}
+
+function pickBestShard(shards, cost) {
+  let best = null;
+  let bestFinish = Infinity;
+  for (const shard of shards) {
+    if (!fits(shard.machine, cost)) continue;
+    const finish = shard.loadMs + (cost.ms / jobsOn(shard.machine, cost)) * shard.machine.speed;
+    const tier = shard.machine.tier || 0;
+    const bestTier = best?.machine.tier || 0;
+    if (!best || tier < bestTier || (tier === bestTier && finish < bestFinish)) {
+      best = shard;
+      bestFinish = finish;
+    }
+  }
+  return {best, bestFinish};
 }
 
 function assignByCost(costs, machines, setupMs) {
@@ -1368,22 +1366,18 @@ function assignByCost(costs, machines, setupMs) {
   const ordered = [...costs].sort((left, right) =>
     (right.ms / right.jobs) - (left.ms / left.jobs) ||
     (left.file < right.file ? -1 : 1));
+  const refused = [];
   for (const cost of ordered) {
-    let best = null;
-    let bestFinish = Infinity;
-    for (const shard of shards) {
-      if (!fits(shard.machine, cost)) continue;
-      const finish = shard.loadMs + (cost.ms / jobsOn(shard.machine, cost)) * shard.machine.speed;
-      const tier = shard.machine.tier || 0;
-      const bestTier = best?.machine.tier || 0;
-      if (!best || tier < bestTier || (tier === bestTier && finish < bestFinish)) {
-        best = shard;
-        bestFinish = finish;
-      }
+    const {best, bestFinish} = pickBestShard(shards, cost);
+    if (!best) {
+      refused.push(cost);
+      continue;
     }
     best.files.push(cost.file);
     best.loadMs = bestFinish;
   }
+  // Every file no machine fits is named at once, never only the first.
+  if (refused.length > 0) throw new PlacementRefusal(unplaceableRefusals(machines, refused));
   return shards;
 }
 
@@ -1396,6 +1390,7 @@ function jobsOn(machine, cost) {
 // machine not a file it is known to fail, nor one it could not finish well
 // inside the per-file timeout.
 function fits(machine, cost) {
+  if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
   if (machine.controller) return true;
   return !machine.avoid?.includes(cost.file) &&
     cost.ms * machine.speed <= PLACEMENT_FILE_FIT_MS;
@@ -1435,7 +1430,7 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
     machines.push({
       name: entry.name,
       controller: false,
-      speed,
+      speed, capability: cap,
       // The measured capacity a hand run's decision is printed with.
       cores: cap.cores,
       memKiB: cap.memKiB,
@@ -1677,8 +1672,8 @@ export async function runPlacedTestFiles(files, deps) {
   if (fleet.machines.length === 0) return local(PLACEMENT_TEXT.NO_MACHINE);
   // A controller without headroom takes only what no lab machine can.
   const headroom = deps.controllerHeadroom ? deps.controllerHeadroom() : CONTROLLER_FIT;
-  const shards = placeTestFiles(costs, [{...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT},
-    ...fleet.machines]);
+  const shards = placeTestFiles(costs, [{...CONTROLLER_MACHINE, tier: headroom.fit ? 0 : TIER.HOT,
+    capability: deps.controllerCapability}, ...fleet.machines]);
   const remote = shards.filter((shard) => !shard.machine.controller);
   if (remote.length === 0) return local(PLACEMENT_TEXT.NO_GAIN);
   let checkBase;
@@ -2497,9 +2492,9 @@ function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY}
  * @return {Object}
  */
 export function placementDeps({root, failFast = false, env = process.env,
-  planCosts, runLocal, lastGreen}) {
+  planCosts, runLocal, lastGreen, controllerCapability}) {
   return {
-    failFast, env, planCosts, runLocal, lastGreen,
+    failFast, env, planCosts, runLocal, lastGreen, controllerCapability,
     runLocalChild: (files) => runClassifiedChild(root, files, env),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),

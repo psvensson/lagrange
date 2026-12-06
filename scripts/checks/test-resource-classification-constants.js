@@ -69,3 +69,84 @@ export const RESOURCE_MISSING_PATH_PROBLEM =
   'live test census file missing from the resource manifest';
 export const RESOURCE_EXTRA_PATH_PROBLEM =
   'resource manifest names a file absent from the live test census';
+
+// What a test needs of the machine that runs it, beyond its resource class:
+// derived from the source of the selected files at run time (the classified
+// runner's prerequisite step), never read from a generated copy, and honoured
+// by placement (a file goes only to a host whose probe answer satisfies it).
+export const REQUIRES_USERNS = 'userns';
+export const REQUIRES_DOCKER = 'docker';
+export const REQUIRES_DATASET_MOVIELENS = 'dataset:movielens-100k';
+export const REQUIRES_EXEC_PREFIX = 'exec:';
+
+// A dataset is git-ignored, pinned by digest and provisioned by its own
+// fetcher, which refuses any other bytes. `mark` is the path segment a source
+// names the dataset by; a read of a path built from it needs the dataset.
+export const REQUIRED_DATASETS = Object.freeze({
+  [REQUIRES_DATASET_MOVIELENS]: Object.freeze({
+    file: 'data/examples/movielens-100k/u.data',
+    sha256: '06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490',
+    mark: 'movielens-100k',
+    // Where a probe answer holds this dataset's digest (the lab capability record).
+    probeKey: 'movielensSha256',
+    fetchScript: 'examples/service-data-affinity/download-movielens.js',
+  }),
+});
+
+export const MOVIELENS_DATASET = REQUIRED_DATASETS[REQUIRES_DATASET_MOVIELENS];
+
+// The executables a test may need, which the lab probe answers for
+// (scripts/lab/probe.js CAPABILITY_TOOLS).
+export const REQUIRED_EXECUTABLES = Object.freeze([
+  'helm', 'wasm-tools', 'psql', 'java', 'rg', 'jq',
+]);
+
+// The one table of programs whose spawn is a need: the basename a spawn
+// names, and the requirement it is.
+export const REQUIREMENT_PROGRAMS = Object.freeze(Object.fromEntries([
+  ['unshare', REQUIRES_USERNS],
+  ['docker', REQUIRES_DOCKER],
+  ...Array.from(REQUIRED_EXECUTABLES, (name) => [name, `${REQUIRES_EXEC_PREFIX}${name}`]),
+]));
+
+// Where the derivation follows a test's relative imports: test helpers,
+// scripts and examples a test imports, and product modules (measured
+// 2026-12-05: src/ adds no need today; it is followed so that one that starts
+// spawning a program is seen). Bare package specifiers are not followed.
+export const REQUIREMENT_SOURCE_ROOTS = Object.freeze(['test/', 'scripts/', 'examples/', 'src/']);
+export const REQUIREMENT_SOURCE_SUFFIXES = Object.freeze(['.js', '.mjs', '.cjs']);
+export const REQUIREMENT_SHELL_PROGRAMS = Object.freeze(['sh', 'bash']);
+export const REQUIREMENT_SHELL_SCRIPT_SUFFIX = '.sh';
+// The name a module's default export is known by, in the derivation's import graph.
+export const REQUIREMENT_DEFAULT_EXPORT = 'default';
+// The modules that observe a capability (the prerequisite step and the lab
+// probe): they ask whether it is there and answer its absence, so a spawn or
+// read in them is an observation, not a need.
+export const REQUIREMENT_OBSERVER_MODULES = Object.freeze([
+  'scripts/checks/test-resource-classification-prerequisites.js',
+  'scripts/lab/probe.js',
+]);
+// A child-process call; the first argument names the program. A shell form
+// names it as the first word of its command line. A member `.exec(` is a
+// regular expression's, never a spawn.
+export const REQUIREMENT_SPAWN_CALL_PATTERN =
+  /(\.?)\b(spawn|spawnSync|execFile|execFileSync|execFileAsync|execAsync|exec|execSync)\s*\(\s*/gu;
+export const REQUIREMENT_SHELL_SPAWNS = Object.freeze(['exec', 'execSync', 'execAsync']);
+export const REQUIREMENT_MEMBER_EXEC = 'exec';
+// A file-system read or existence check; its first argument names the path.
+export const REQUIREMENT_READ_CALL_PATTERN =
+  /\b(?:readFile|readFileSync|createReadStream|existsSync|stat|statSync|lstat|lstatSync|access|accessSync|open|openSync)\s*\(/gu;
+
+// The runner's typed refusal of a selection whose prerequisite is missing: the
+// stream line's name, and the status it answers (distinct from a thermal
+// refusal, 75, and from any test status).
+export const PREREQUISITE_REFUSAL = 'prerequisite-missing';
+export const PREREQUISITE_REFUSAL_EXIT = 78;
+// Prerequisites of the machine or checkout as a whole, not of a host probe:
+// the node version the package requires, unreadable package or source files,
+// unresolvable relative imports, and lexically unparseable source files.
+export const NODE_CAPABILITY_PREFIX = 'node>=';
+export const UNREADABLE_REQUIREMENT_PREFIX = 'readable:';
+export const UNRESOLVABLE_REQUIREMENT_PREFIX = 'unresolvable:';
+export const UNPARSEABLE_REQUIREMENT_PREFIX = 'unparseable:';
+export const RESOURCE_REQUIREMENT_SEPARATOR = '+';

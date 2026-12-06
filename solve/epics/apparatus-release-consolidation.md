@@ -45,6 +45,7 @@ quests:
   - land-prepares-publication-integrates
   - proof-requirement-by-change-risk
   - land-evidence-reuse-and-analysis-job
+  - selected-obligation-prerequisites
 authorizes:
   - scripts
   - test

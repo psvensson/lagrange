@@ -28,7 +28,9 @@ import {createSnapshotWorktree, removeWorktree} from './session-worktree.js';
 const DEFAULT_ENCODING = 'utf8';
 const ARTIFACT_DIR = path.join('solve', 'changes', 'dt-prove');
 const NODE_BIN = process.execPath;
-const TEST_RUNNER = path.join('scripts', 'run-test-files.js');
+// The one entry every surface runs tests through: it prepares the test's
+// prerequisites in the snapshot worktree before the test starts.
+const TEST_RUNNER = path.join('scripts', 'run-classified-test-files.js');
 
 const VERDICT_FIX_NOT_PASSING = 'fix-not-passing';
 const VERDICT_REVERT_NOOP = 'revert-noop';
@@ -100,7 +102,7 @@ const TAP_FAILURE_MARKER = 'not ok';
 // kept so the artifact can show WHICH assertions failed on the revert run —
 // an exit code alone cannot distinguish behavior-red from import-red.
 function runTap(worktreePath, testFile) {
-  const result = spawnSync(NODE_BIN, [TEST_RUNNER, '--jobs=1', testFile],
+  const result = spawnSync(NODE_BIN, [TEST_RUNNER, testFile],
     {cwd: worktreePath, encoding: DEFAULT_ENCODING, env: process.env});
   const combined = `${result.stdout || ''}${result.stderr || ''}`;
   const lines = combined.split(NEWLINE);

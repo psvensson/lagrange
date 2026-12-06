@@ -1,0 +1,32 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "selected-obligation-prerequisites",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "dataset-prepared-before-execution-on-every-surface",
+      "passed": true,
+      "detail": "Verified at 3e27a9fee: one prerequisite step at scripts/run-classified-test-files.js (async --stdin, no EAGAIN on >128 KB) and push-gate-change-proof.js union preparation (with proof-machinery.js predecessor union parity); check-subsystem, dt-prove and run-quest-proof route through the classified runner; push-gate provisionDatasetFixtures deleted."
+    },
+    {
+      "id": "missing-prerequisite-refuses-by-name-in-seconds",
+      "passed": true,
+      "detail": "Verified at 3e27a9fee: missing dataset, wrong digest, userns, docker, executables (including real CLI without jq refusing summarize-distributed-failure-report.test.js and run-quest-proof.js with exit 78), node version, lockfile, and R2 fail-closed cases f1b-f6 refuse with exit 78 naming capability and files before any test starts."
+    },
+    {
+      "id": "capability-declared-in-classification",
+      "passed": true,
+      "detail": "Verified at 3e27a9fee: run-time derivation in test-resource-classification owner (C5 accepted on log.ndjson) derives constants, helpers, executed .js/.sh scripts, inline sh -c/bash -c (including quoted subshells, backticks, heredocs, timeout/command wrappers) and local shell wrappers; all 3002 corpus tests audited with zero false fail-closed errors and mutants D2/D3/D4/D7/D10/D15 killed."
+    },
+    {
+      "id": "userns-relaxation-hosted-only",
+      "passed": true,
+      "detail": "Verified at 3e27a9fee: zero scripts or hooks write userns sysctls; lab and prerequisite probes only enter /usr/bin/unshare -Ur /usr/bin/true; sysctl relaxation confined to hosted ubuntu workflows ci.yml and full-corpus-canary.yml."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Approved by independent verifier subagent:da83d0da-0e2f-4e63-9c32-5edc16588341 on exact diff sha256 2409d4f7e412de3c0d53a7f277d7032a9ef211daf0719e9e98cc119500645409 (non-generated 67a226e9f04bf94daa2ccebef2aa53aeb9d78fb0576c4b138d94691c00186c1b) after resolving B1-B3, R1-R3, and C1-C5."
+    }
+  ]
+}

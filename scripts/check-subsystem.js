@@ -27,7 +27,9 @@ import {
 const LIST_FLAG = '--list';
 const UTF8 = 'utf8';
 const GENERATOR = 'scripts/generate-test-subsystem-classes.js';
-const RUNNER = 'scripts/run-test-files.js';
+// The one entry every surface runs tests through: it prepares the selection's
+// prerequisites before any test starts.
+const RUNNER = 'scripts/run-classified-test-files.js';
 const CHECK_FLAG = '--check';
 const USAGE =
   'usage: node scripts/check-subsystem.js <subsystem-id> [--list]\n';

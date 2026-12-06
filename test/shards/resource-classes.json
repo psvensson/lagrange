@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2978,
+    "ordinary": 2979,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3005,
-  "digest": "fnv1a32-41f0f2ea",
+  "censusSize": 3006,
+  "digest": "fnv1a32-a21676ed",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2695,6 +2695,7 @@
     "test/scripts/scenario-certification-consumers.test.js": "ordinary",
     "test/scripts/scenario-refused-outcome-consumers.test.js": "ordinary",
     "test/scripts/select-change-tests.test.js": "ordinary",
+    "test/scripts/selected-obligation-prerequisites.test.js": "ordinary",
     "test/scripts/selection-golden-corpus.test.js": "ordinary",
     "test/scripts/service-portability-claims-contract.test.js": "ordinary",
     "test/scripts/service-portability-static-gate.test.js": "ordinary",

@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "selected-obligation-prerequisites",
+  "class": "fix",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Before any expensive execution, one preparation step at the common execution boundary derives the prerequisites of the selected obligations (the digest-pinned dataset, toolchain versions, external executables, user namespaces as an actual probe, Docker, ports and storage, host headroom, generated-metadata identity), provisions what is provisionable and refuses by name, in seconds, what is not, on every surface alike.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/selected-obligation-prerequisites/evidence/receipt.json",
+      "requiredReceipts": [
+        "dataset-prepared-before-execution-on-every-surface",
+        "missing-prerequisite-refuses-by-name-in-seconds",
+        "capability-declared-in-classification",
+        "userns-relaxation-hosted-only",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05",
+      "statement": "Owner direction of 2026-12-05 (about 12:10Z), instructions 3, 4 and 7: \"Every required proof must be executed. No equivalent proof should be executed twice without a demonstrated reason.\" Earlier the same day: \"tests on the same unchanged code must not run omre than once\"; a whole corpus is never re-run because one test failed; \"make it impossible to happen\". Instruction 4: move required test preparation to the common execution boundary; the digest-pinned MovieLens prerequisite must not be prepared for publication and omitted during landing; validate the selected workload's prerequisites before starting expensive execution; apply the same principle to runtime tools, user namespaces, Docker, resource availability and other environment capabilities; do not rely on agent memory or manually copying files into each worktree. The hosted user-namespace relaxation is confined to the ephemeral hosted runner and is not copied to persistent lab machines."
+    },
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "Measured on 2026-12-05: a Solver land ran 1,366 test files for 27 minutes and failed on test/scripts/nightly-lab-execution.test.js with ENOENT for the git-ignored data/examples/movielens-100k/u.data, which the push gate provisions through provisionDatasetFixtures (scripts/checks/push-gate-change-proof.js) and the land path does not; hosted ci run 47514656668 failed two tests of test/scripts/nightly-controller-install.test.js because the hosted image withheld unprivileged user namespaces, discovered inside the tests after the proof had started. The witnesses reproduce the land-path omission on unmodified source before any production edit."
+    },
+    {
+      "id": "one-owner-no-second-mechanism",
+      "statement": "The existing dataset provisioning moves to the common boundary rather than being copied; capability declarations come from the existing classification metadata and the existing placement probe; no new scheduler, daemon or store. A missing prerequisite refuses with the name of the prerequisite and of the obligations that need it before any test of the selection starts; nothing is skipped, weakened or made conditional on the host to make a selection pass."
+    }
+  ],
+  "sealedAt": "419c03a47198a81afbfdadccb8a25640134ecab9"
+}

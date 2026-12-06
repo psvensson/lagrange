@@ -21,7 +21,6 @@
 // non-receipt-minting cones). Unknown impact refuses integration until repaired.
 
 import {spawnSync} from 'node:child_process';
-import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
@@ -37,7 +36,6 @@ import {
   appendArrayValue, appendArrayValues,
 } from './change-proof-string-collections.js';
 import {
-  MOVIELENS_DATA_RELATIVE_PATH,
   PACKAGE_LOCKFILE_PATH,
   PACKAGE_MANIFEST_PATH,
   PROOF_MODE,
@@ -51,10 +49,14 @@ import {
   vanishedPaths,
 } from './changed-paths.js';
 import {selectDailyProofPlan} from './daily-change-selection.js';
+import {
+  prepareSelectedObligations, refusalsHere, reportRefusals,
+} from './test-resource-classification-prerequisites.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
 import {
   PROOF_MACHINERY_TEXT, loadPredecessor, proofMachineryChanges, provePredecessor,
+  selectPredecessorProof,
 } from './proof-machinery.js';
 import {classifyDeltaCandidate, deltaContinuedReportInput} from '../test-execution-delta.js';
 import {continuedReportInput, executeWithContinuation} from '../test-execution-retention.js';
@@ -74,7 +76,6 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 
 const root = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const UTF8 = 'utf8';
 const NEWLINE = '\n';
 const INDENT = '  ';
 const EXPLAIN_FLAG = '--explain';
@@ -94,16 +95,8 @@ const STDIO_INHERIT = 'inherit';
 const WORKTREE_RANGE_LABEL = 'working tree';
 const EXIT_FAILURE = 1;
 const EXIT_SUCCESS = 0;
-// The same digest-pinned dataset prerequisite CI's gate workflow provisions
-// before npm test (.github/workflows/full-gate.yml); the materialised gate
-// checkout has no gitignored data/ tree, so the stage provisions it here.
-const MOVIELENS_DIGEST =
-  '06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490';
-const MOVIELENS_FETCH_SCRIPT =
-  'examples/service-data-affinity/download-movielens.js';
 const MOVIELENS_3NODE_E2E_SCRIPT =
   'examples/service-data-affinity/run-movielens-3node-e2e.js';
-const SHA_BINARY = 'sha256sum';
 const LABEL_CORPUS_RECEIPT = 'whole-corpus receipt for';
 const LABEL_CORPUS_RECEIPT_SKIPPED = 'whole-corpus receipt not recorded:';
 const PROOF_AUTHORITY_SCRIPT = 'scripts/proof-authority.js';
@@ -243,32 +236,6 @@ export function runMovielens3NodeE2e(options = {}) {
   return result?.status ?? EXIT_FAILURE;
 }
 
-export function provisionDatasetFixtures(options = {}) {
-  const {exists = fs.existsSync} = options;
-  const dataPath = path.join(root, MOVIELENS_DATA_RELATIVE_PATH);
-  const expectedDigestLine =
-    `${MOVIELENS_DIGEST}  ${MOVIELENS_DATA_RELATIVE_PATH}${NEWLINE}`;
-  if (exists(dataPath)) {
-    const digestCheck = spawnSync(SHA_BINARY, ['--check'],
-      {cwd: root, input: expectedDigestLine, encoding: UTF8});
-    if ((digestCheck.status ?? EXIT_FAILURE) === EXIT_SUCCESS) {
-      return EXIT_SUCCESS;
-    }
-  }
-  process.stdout.write(
-    `${LOG_PREFIX} provisioning ${MOVIELENS_DATA_RELATIVE_PATH} ` +
-    `(digest-pinned, the CI gate prerequisite)${NEWLINE}`);
-  const fetchResult = spawnSync(process.execPath, [MOVIELENS_FETCH_SCRIPT],
-    {cwd: root, stdio: 'inherit'});
-  if ((fetchResult.status ?? EXIT_FAILURE) !== EXIT_SUCCESS) {
-    process.stdout.write(`${LOG_PREFIX} dataset provisioning failed${NEWLINE}`);
-    return fetchResult.status ?? EXIT_FAILURE;
-  }
-  const digestCheck = spawnSync(SHA_BINARY, ['--check'],
-    {cwd: root, input: expectedDigestLine, encoding: UTF8});
-  return digestCheck.status ?? EXIT_FAILURE;
-}
-
 function checkDuplication() {
   const result = spawnSync(process.execPath, [DUPLICATION_CHECKER],
     {cwd: root, stdio: STDIO_INHERIT});
@@ -378,17 +345,19 @@ function runRequiredDuplicationCheck(fullCorpus, changedPaths, run) {
 }
 
 function resolveDecisionRunners(runners) {
+  const checkoutRoot = runners.checkoutRoot || root;
   const reportRoot = runners.reportRoot || root;
   const writeScope = runners.writeScope ||
     ((scope) => writeProofScope({...scope, scopeRoot: reportRoot}));
   const clearScope = runners.clearScope ||
     (runners.writeScope ? () => {} : () => clearProofScope({scopeRoot: reportRoot}));
   return {
-    checkoutRoot: root,
+    checkoutRoot,
     runFull: runFullCorpus,
     runDuplication: checkDuplication,
     runCone: runClassifiedCone,
     runLiveE2e: runMovielens3NodeE2e,
+    prepare: (files) => prepareSelectedObligations(files, {root: checkoutRoot}),
     record: recordCorpusProof,
     head: headRevision,
     waitForLoad: waitForLoadHeadroomSync,
@@ -402,9 +371,45 @@ function resolveDecisionRunners(runners) {
   };
 }
 
+function liveE2eRuns(fullCorpus, plan) {
+  return !fullCorpus && plan.runLiveE2e === true;
+}
+
 function runDecisionLiveE2e(fullCorpus, plan, runLiveE2e) {
-  if (fullCorpus || plan.runLiveE2e !== true) return EXIT_SUCCESS;
+  if (!liveE2eRuns(fullCorpus, plan)) return EXIT_SUCCESS;
   return runLiveE2e({env: process.env});
+}
+
+function predecessorForRange(plan, ops) {
+  if (proofMachineryChanges(plan.changedPaths ?? []).length === 0) return null;
+  return selectPredecessorProof({
+    predecessor: ops.predecessor,
+    candidateTests: planTestPaths(plan),
+  });
+}
+
+function needsLivePreparation(fullCorpus, plan, selected) {
+  if (fullCorpus) return false;
+  return plan.runLiveE2e === true || selected?.runLiveE2e === true;
+}
+
+// ONE preparation of the gate's union before the first test of any stage:
+// when the live check runs, or when proof machinery runs its predecessor union
+// locally (bypassing the classified runner's placement entry). Refusals keep
+// every union file sharing a refused capability; a cone-only host capability
+// stays the classified runner's to place or refuse.
+function prepareDecision({fullCorpus, plan, ops, selected}) {
+  const machinery = selected !== null;
+  if (machinery && !selected.ready) return EXIT_SUCCESS;
+  const includeLive = needsLivePreparation(fullCorpus, plan, selected);
+  if (!includeLive && !machinery) return EXIT_SUCCESS;
+  const tests = machinery ? selected.tests : planTestPaths(plan);
+  const union = includeLive ? [...new Set([...tests, MOVIELENS_3NODE_E2E_SCRIPT])] : tests;
+  const here = machinery ? union : [MOVIELENS_3NODE_E2E_SCRIPT];
+  const refused = refusalsHere(ops.prepare(union).refusals, here);
+  if (refused.length === 0) return EXIT_SUCCESS;
+  const write = ops.write ?? ((text) => process.stdout.write(text));
+  return reportRefusals(write, refused);
 }
 
 function executeDecisionTests(ops) {
@@ -427,13 +432,13 @@ function executeDecisionTests(ops) {
 // the live run owed when either plan owes it. The operator's whole corpus then
 // runs as an addition that records nothing.
 function executeProof(ops) {
-  const {fullCorpus, plan, sha} = ops;
-  if (proofMachineryChanges(plan.changedPaths ?? []).length === 0) {
+  const {fullCorpus, plan, sha, selected} = ops;
+  if (selected === null) {
     return {status: executeDecisionTests(ops), scope: {fullCorpus, plan}, records: fullCorpus};
   }
   const proved = provePredecessor({predecessor: ops.predecessor,
     candidateTests: planTestPaths(plan), checkoutRoot: ops.checkoutRoot,
-    reportRoot: ops.reportRoot, sha, write: ops.write});
+    reportRoot: ops.reportRoot, sha, write: ops.write, selected});
   return {
     status: proved.status === EXIT_SUCCESS && fullCorpus ?
       reportedGateRun({checkoutRoot: ops.checkoutRoot, reportRoot: ops.reportRoot,
@@ -469,10 +474,13 @@ export function runDecision(plan, decision, runners = {}) {
     process.stderr.write(RELEASE_RECEIPT_REQUIRED + NEWLINE);
     return EXIT_FAILURE;
   }
+  const selected = predecessorForRange(plan, ops);
+  const preparedStatus = prepareDecision({fullCorpus, plan, ops, selected});
+  if (preparedStatus !== EXIT_SUCCESS) return preparedStatus;
   const duplicationStatus = runRequiredDuplicationCheck(
     fullCorpus, plan.changedPaths, ops.runDuplication);
   if (duplicationStatus !== EXIT_SUCCESS) return duplicationStatus;
-  const executed = executeProof({...ops, fullCorpus, plan, sha});
+  const executed = executeProof({...ops, fullCorpus, plan, sha, selected});
   // Record what this run proved only after execution succeeded, so a failed or
   // crashed run never publishes a scope artifact claiming coverage.
   if (executed.status !== EXIT_SUCCESS) return executed.status;
@@ -567,14 +575,6 @@ async function main() {
     return;
   }
   const machinery = proofMachineryChanges(plan.changedPaths ?? []).length > 0;
-  // A machinery range runs what its predecessor selects too, whatever its own plan says.
-  if (plan.inert !== true || machinery) {
-    const datasetStatus = provisionDatasetFixtures();
-    if (datasetStatus !== EXIT_SUCCESS) {
-      process.exitCode = datasetStatus;
-      return;
-    }
-  }
   const loaded = machinery ?
     await loadPredecessor({root, base: range.base, changedPaths: semanticPaths(records),
       vanishedPaths: vanishedPaths(records)}) : {};
