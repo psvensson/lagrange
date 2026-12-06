@@ -212,7 +212,6 @@ function createEphemeralReduceStore({
 }
 
 export {
-  DEFAULT_MAX_EPHEMERAL_INVOCATIONS,
   createEphemeralReduceStore,
   isEphemeralNestedInvocation,
 };

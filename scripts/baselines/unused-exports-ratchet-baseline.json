@@ -704,7 +704,6 @@
   "src/migration/migration-coordinator.js::sleep",
   "src/migration/migration-recovery-trigger.js::MIGRATION_RECOVERY_DEFAULT",
   "src/migration/migration-recovery-trigger.js::MIGRATION_RECOVERY_LOG_MSG",
-  "src/migration/migration-recovery-trigger.js::MIGRATION_RECOVERY_REASON",
   "src/migration/migration-recovery-trigger.js::recoverMigrationsForReason",
   "src/node/failure-repair-intent-contract.js::FAILURE_REPAIR_INTENT_ENTITY_TYPE",
   "src/node/node-constants.js::NODE_LIFECYCLE_REASON",
