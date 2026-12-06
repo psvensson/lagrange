@@ -16,7 +16,7 @@
     "query-sql": 254,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 175,
+    "services-runtime": 176,
     "solver-tooling": 8,
     "storage-partition": 285,
     "storage-raft": 173,
@@ -25,8 +25,8 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2988,
-  "digest": "fnv1a32-4c57ed75",
+  "censusSize": 2989,
+  "digest": "fnv1a32-a214d58e",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-41369cc7",
   "classes": {
@@ -2429,6 +2429,7 @@
     "test/release/release-pipeline-proof-reuse.test.js": "release-packaging",
     "test/release/runtime-entry-link.test.js": "release-packaging",
     "test/release/version-single-source.test.js": "release-packaging",
+    "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "services-runtime",
     "test/runtime/call-cell-reduce-coordinator.test.js": "services-runtime",
     "test/runtime/call-cell-worker.test.js": "services-runtime",
     "test/runtime/cell-host-call-protocol.test.js": "services-runtime",

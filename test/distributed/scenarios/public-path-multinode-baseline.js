@@ -343,45 +343,33 @@ function childInvocationId(idempotencyKey) {
     REQUEST_CELL_AUTH.DATABASE, idempotencyKey) + CHILD_CALL_SUFFIX;
 }
 
-// Durable coordination evidence: exactly one published reduce result
-// per measured invocation and one reduce slot per shard; the slots'
-// partial_json byte lengths are the measured partial bytes.
+// Ephemeral nested coordination evidence: unkeyed `#call-` invocations
+// coordinate in-memory without writing durable reduce slot/result rows;
+// emitted partial bytes come from invoker telemetry when captured.
 async function collectCoordinationEvidence(
-  nodes, invocations, partitionCount) {
+  nodes, invocations, invokerTelemetry) {
   const slotRows =
     await helpers.queryRowsAcrossNodes(nodes, SQL.SELECT_REDUCE_SLOTS);
   const resultRows =
     await helpers.queryRowsAcrossNodes(nodes, SQL.SELECT_REDUCE_RESULTS);
-  let partialBytes = ZERO;
   for (const invocation of invocations) {
     const childId = childInvocationId(invocation.idempotencyKey);
     const results = resultRows
       .filter((row) => row?.result_id === childId);
     assert.equal(
-      results.length, ONE,
-      `${SCENARIO_NAME}: expected exactly one reduce result for ` +
-      `${childId}, saw ${results.length}`,
+      results.length, ZERO,
+      `${SCENARIO_NAME}: expected zero durable reduce results for ` +
+      `ephemeral nested ${childId}, saw ${results.length}`,
     );
     const slots = slotRows
       .filter((row) => row?.invocation_id === childId);
     assert.equal(
-      slots.length, partitionCount,
-      `${SCENARIO_NAME}: expected ${partitionCount} reduce slot(s) ` +
-      `for ${childId}, saw ${slots.length}`,
+      slots.length, ZERO,
+      `${SCENARIO_NAME}: expected zero durable reduce slots for ` +
+      `ephemeral nested ${childId}, saw ${slots.length}`,
     );
-    const replicaIds = new Set(slots.map((row) => row?.replica_id));
-    assert.equal(
-      replicaIds.size, partitionCount,
-      `${SCENARIO_NAME}: reduce slots for ${childId} name ` +
-      `${replicaIds.size} distinct replica(s), expected ` +
-      String(partitionCount),
-    );
-    for (const slot of slots) {
-      partialBytes += Buffer.byteLength(
-        String(slot?.partial_json || ''), UTF8_ENCODING);
-    }
   }
-  return {partialBytes};
+  return {partialBytes: invokerTelemetry.emittedPartialBytes};
 }
 
 async function collectRuntimeKindRows(nodes) {
@@ -507,9 +495,12 @@ async function assertMeasuredEvidence(nodes, deps, context) {
     logEntries,
     partitionIds: topology.partitions.map((entry) => entry.partitionId),
   });
+  const invokerTelemetry = summarizeInvokerTelemetry(logEntries);
   const coordination = await collectCoordinationEvidence(
-    nodes, measured.invocations, partitionCount);
-  return {coordination, fidelity, localReadProof, logEntries, parity};
+    nodes, measured.invocations, invokerTelemetry);
+  return {
+    coordination, fidelity, invokerTelemetry, localReadProof, logEntries, parity,
+  };
 }
 
 export async function run(cluster) {
@@ -553,7 +544,7 @@ export async function run(cluster) {
     finalBytes: measured.invocations
       .reduce((sum, invocation) => sum + invocation.bytes, ZERO),
     generatorDigest: computeGeneratorDigest(),
-    invokerTelemetry: summarizeInvokerTelemetry(evidence.logEntries),
+    invokerTelemetry: evidence.invokerTelemetry,
     latencyMs: computeLatencySummary(
       measured.invocations.map((invocation) => invocation.durationMs)),
     localReadProof: evidence.localReadProof,

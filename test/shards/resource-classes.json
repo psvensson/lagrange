@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2961,
+    "ordinary": 2962,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2988,
-  "digest": "fnv1a32-cd5bc8ac",
+  "censusSize": 2989,
+  "digest": "fnv1a32-05fa6418",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2409,6 +2409,7 @@
     "test/release/release-pipeline-proof-reuse.test.js": "ordinary",
     "test/release/runtime-entry-link.test.js": "ordinary",
     "test/release/version-single-source.test.js": "ordinary",
+    "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "ordinary",
     "test/runtime/call-cell-reduce-coordinator.test.js": "ordinary",
     "test/runtime/call-cell-worker.test.js": "external-toolchain",
     "test/runtime/cell-host-call-protocol.test.js": "ordinary",

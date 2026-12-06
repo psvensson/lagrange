@@ -9,10 +9,6 @@ import {
   generateDatasetRows,
   observedPublicPathFailure,
 } from '../../scenarios/public-path-baseline-helpers.js';
-import {
-  createInvocationIdentity,
-} from '../../../../src/service/request-cell-routing-contract.js';
-import {REQUEST_CELL_AUTH} from '../constants.js';
 import {describeProviderMachine} from '../scenario-host-topology.js';
 
 // Module-load captures — the harness tree's ambient-intrinsics rule.
@@ -26,7 +22,6 @@ const RUN_ID = 'public-path-baseline-unit';
 const INVOCATION_COUNT = 4;
 const PARTITION_COUNT = 2;
 const BUILD_DIGEST = `sha256:${'a'.repeat(64)}`;
-const CHILD_CALL_SUFFIX = '#call-1';
 const HTTP_OK = 200;
 const HTTP_UNAUTHORIZED = 503;
 const SHORT_SPLIT_TIMEOUT_MS = 50;
@@ -114,16 +109,6 @@ function serviceRowsFor(state) {
     state.serviceRows;
 }
 
-function childInvocationIds() {
-  const ids = [];
-  for (let index = 0; index < INVOCATION_COUNT; index += 1) {
-    ids.push(createInvocationIdentity(
-      REQUEST_CELL_AUTH.DATABASE, `${RUN_ID}-inv-${index}`,
-    ) + CHILD_CALL_SUFFIX);
-  }
-  return ids;
-}
-
 function buildQueryHandler(state) {
   return async (sql, params) => {
     state.adminStatements.push(sql);
@@ -166,24 +151,10 @@ function buildQueryHandler(state) {
       }]};
     }
     if (stringStartsWith(sql, 'SELECT invocation_id, slot_id')) {
-      const rows = [];
-      for (const childId of childInvocationIds()) {
-        for (let slot = 0; slot < PARTITION_COUNT; slot += 1) {
-          rows.push({
-            invocation_id: childId,
-            partial_json: '{"count:1":2,"total:1":100}',
-            replica_id: `p-${slot + 1}-r1`,
-            slot_id: slot,
-          });
-        }
-      }
-      return {rows};
+      return {rows: []};
     }
     if (stringStartsWith(sql, 'SELECT result_id')) {
-      return {
-        rows: arrayMap(childInvocationIds(), (childId) =>
-          ({result_id: childId})),
-      };
+      return {rows: []};
     }
     throw new Error(`unexpected stub query: ${sql}`);
   };
@@ -449,7 +420,7 @@ describe('public-path-multinode-baseline scenario', () => {
     assert.equal(detail.localReadProof.spreadUnit, 'node');
     assert.equal(detail.latencyMs.count, INVOCATION_COUNT);
     assert.ok(detail.bytes.finalBytes > 0);
-    assert.ok(detail.bytes.partialBytes > 0);
+    assert.equal(detail.bytes.partialBytes, null);
     assert.equal(detail.retries.activationLeasesPublished, null);
     assert.equal(detail.retries.readyCellHits, null);
     assert.ok(detail.unavailableReasons.retries.length > 0);

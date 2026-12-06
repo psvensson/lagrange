@@ -462,6 +462,7 @@ function summarizeInvokerTelemetry(logEntries) {
     return {
       activationLeasesPublished: null,
       available: false,
+      emittedPartialBytes: null,
       readyCellHits: null,
       unavailableReason: UNAVAILABLE_INVOKER_TELEMETRY_REASON,
     };
@@ -470,6 +471,7 @@ function summarizeInvokerTelemetry(logEntries) {
     activationLeasesPublished:
       sumFiniteField(telemetryRows, 'activationLeasesPublished'),
     available: true,
+    emittedPartialBytes: sumFiniteField(telemetryRows, 'bytesEmittedAsPartials'),
     readyCellHits: sumFiniteField(telemetryRows, 'readyCellHits'),
     unavailableReason: null,
   };

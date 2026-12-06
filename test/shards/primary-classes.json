@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2604,
+    "unit": 2605,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2988,
-  "digest": "fnv1a32-fa2493e2",
+  "censusSize": 2989,
+  "digest": "fnv1a32-7a938622",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2410,6 +2410,7 @@
     "test/release/release-pipeline-proof-reuse.test.js": "unit",
     "test/release/runtime-entry-link.test.js": "unit",
     "test/release/version-single-source.test.js": "unit",
+    "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "unit",
     "test/runtime/call-cell-reduce-coordinator.test.js": "unit",
     "test/runtime/call-cell-worker.test.js": "unit",
     "test/runtime/cell-host-call-protocol.test.js": "unit",

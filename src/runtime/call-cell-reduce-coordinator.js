@@ -13,9 +13,22 @@ import {CALL_CELL_COORDINATION_OP, CALL_CELL_COORDINATION_PHASE}
   from '../diagnostics/call-cell-telemetry.js';
 import {CALL_CELL_ROUTE_CLASSIFICATION, CALL_CELL_ROUTE_ERROR_CODE, createCallRoutingFailure}
   from '../service/call-cell-routing-contract.js';
-import {PARTIAL_CODEC_ERROR_CODE, compareCanonicalStrings, encodeCanonicalPartialValue,
-  isWellFormedUnicode, validateCanonicalPartialValue}
-  from '../service/call-canonical-partial-codec.js';
+import {
+  PARTIAL_CODEC_ERROR_CODE,
+  encodeCanonicalPartialValue,
+  validateCanonicalPartialValue,
+} from '../service/call-canonical-partial-codec.js';
+import {createEphemeralReduceStore, isEphemeralNestedInvocation}
+  from './call-cell-ephemeral-reduce-store.js';
+import {
+  PARTIAL_ENTRY_SHAPE,
+  admitAndOrderContributions,
+  buildAdmittedContribution,
+  entryAdmissionFailureReason,
+  invalidPartialResult,
+  normalizeEntryGroupKey,
+  parseWitnessSlotEntries,
+} from './call-cell-reduce-partial-admission.js';
 
 const PHASE = CALL_CELL_COORDINATION_PHASE;
 const OP = CALL_CELL_COORDINATION_OP;
@@ -31,7 +44,6 @@ const UNIQUE_CONSTRAINT_MESSAGE_PATTERN =
   /\b(?:UNIQUE|PRIMARY\s+KEY)\s+constraint\s+failed\b|SQLITE_CONSTRAINT/iu;
 const RESULT_SNAPSHOT_SCHEMA_VERSION = 1;
 const RESULT_SNAPSHOT_WITNESS_COLUMN = 'source_snapshot_json';
-const PARTIAL_ENTRY_SHAPE = Object.freeze({KEY_FIELD: 'groupKey', VALUE_FIELD: 'aggValue'});
 const SEED_SLOT_EMPTY_REPLICA = '';
 const SEED_EMPTY_JSON = '';
 const SETTLED_STATUS = Object.freeze({FULFILLED: 'fulfilled', REJECTED: 'rejected'});
@@ -207,8 +219,11 @@ const hasValidConfigTables = (config) =>
   isValidIdentifier(config?.coordinationTable) && isValidIdentifier(config?.resultTable);
 const hasValidOptionalMaxBytes = (config) =>
   config?.maxPartialBytes === undefined || isValidLimit(config.maxPartialBytes);
+const hasValidOptionalMaxEphemeral = (config) =>
+  config?.maxEphemeralInvocations === undefined || isValidLimit(config.maxEphemeralInvocations);
 const hasValidConfigBounds = (config) => Number.isFinite(config?.leaseMs) && config.leaseMs > 0 &&
-  Number.isInteger(config?.slotCount) && config.slotCount > 0 && hasValidOptionalMaxBytes(config);
+  Number.isInteger(config?.slotCount) && config.slotCount > 0 &&
+  hasValidOptionalMaxBytes(config) && hasValidOptionalMaxEphemeral(config);
 const hasValidOptionalMetricSink = (sink) =>
   sink === undefined || sink === null || typeof sink === 'function';
 
@@ -232,39 +247,6 @@ function normalizeExpectedSlotIds(expectedSlotIds, config) {
   return [...slotIds].sort((left, right) => left - right);
 }
 
-function witnessSlotEntryValid(slot, expectedSlotId, replicaIds, limit) {
-  const candidateCount = Number(slot?.candidateCount);
-  const computedAt = Number(slot?.computedAt);
-  return Number(slot?.slotId) === expectedSlotId && isNonEmptyString(slot?.replicaId) &&
-    !replicaIds.has(slot.replicaId) && Number.isFinite(computedAt) && computedAt > 0 &&
-    Number.isInteger(candidateCount) && candidateCount >= 0 && candidateCount <= limit;
-}
-
-function parseWitnessSlotEntries(parsedSlots, slotIds, limit) {
-  const replicaIds = new Set();
-  const slots = [];
-  for (let index = 0; index < slotIds.length; index += 1) {
-    const slot = parsedSlots[index];
-    if (!witnessSlotEntryValid(slot, slotIds[index], replicaIds, limit)) return null;
-    replicaIds.add(slot.replicaId);
-    slots.push({
-      slotId: slotIds[index], replicaId: slot.replicaId,
-      computedAt: Number(slot.computedAt), candidateCount: Number(slot.candidateCount),
-    });
-  }
-  return slots;
-}
-
-function isValidPartialGroupKey(key) {
-  if (typeof key === 'string') return key.length > 0 && isWellFormedUnicode(key);
-  return typeof key === 'number' && Number.isFinite(key) &&
-    (!Number.isInteger(key) || Number.isSafeInteger(key));
-}
-
-function normalizeEntryGroupKey(key) {
-  return typeof key === 'number' && Object.is(key, -0) ? 0 : key;
-}
-
 function classifyCodecErrorReason(error) {
   if (error?.code === PARTIAL_CODEC_ERROR_CODE.BYTE_OVERFLOW ||
       error?.code === PARTIAL_CODEC_ERROR_CODE.ELEMENT_COUNT_OVERFLOW ||
@@ -274,36 +256,10 @@ function classifyCodecErrorReason(error) {
   return CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID;
 }
 
-function isStaleOrInvalidEntryAttempt(entry, activeAttempt) {
-  if (entry.stale === true) return true;
-  if (entry.attempt === undefined) return false;
-  if (!Number.isInteger(entry.attempt) || entry.attempt <= 0) return true;
-  return activeAttempt !== undefined && entry.attempt !== activeAttempt;
-}
-
-function extractContributionDeliveryMeta(entry, row, ordinal) {
-  const slotId = Number(row.slot_id);
-  const explicitShardId = isNonEmptyString(entry.shardId) ? entry.shardId : null;
-  const shardId = explicitShardId ?? String(slotId);
-  const emissionOrdinal = Number.isInteger(entry.emissionOrdinal) && entry.emissionOrdinal >= 0 ?
-    entry.emissionOrdinal : ordinal;
-  const attempt = Number.isInteger(entry.attempt) ? entry.attempt : 1;
-  const deliveryId = isNonEmptyString(entry.deliveryId) ?
-    entry.deliveryId : `slot=${slotId}:shard=${shardId}:ord=${emissionOrdinal}`;
-  return {attempt, deliveryId, emissionOrdinal, explicitShardId, shardId, slotId};
-}
-
-function entryAdmissionFailureReason(entry, activeAttempt) {
-  const validShape = Boolean(entry && typeof entry === 'object' && !Array.isArray(entry) &&
-    isValidPartialGroupKey(entry[PARTIAL_ENTRY_SHAPE.KEY_FIELD]) &&
-    Object.prototype.hasOwnProperty.call(entry, PARTIAL_ENTRY_SHAPE.VALUE_FIELD));
-  if (!validShape) return CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_INVALID;
-  return isStaleOrInvalidEntryAttempt(entry, activeAttempt) ?
-    CALL_CELL_REDUCE_INCOMPLETE_REASON.STALE_DELIVERY : null;
-}
-
 function normalizeSinglePartialEntry(entry, row, ordinal, activeAttempt) {
-  const admissionReason = entryAdmissionFailureReason(entry, activeAttempt);
+  const admissionReason = entryAdmissionFailureReason(
+    entry, activeAttempt, CALL_CELL_REDUCE_INCOMPLETE_REASON,
+  );
   if (admissionReason !== null) return {reason: admissionReason};
   const groupKey = normalizeEntryGroupKey(entry[PARTIAL_ENTRY_SHAPE.KEY_FIELD]);
   let aggValue;
@@ -314,67 +270,23 @@ function normalizeSinglePartialEntry(entry, row, ordinal, activeAttempt) {
   } catch (error) {
     return {reason: classifyCodecErrorReason(error)};
   }
-  const meta = extractContributionDeliveryMeta(entry, row, ordinal);
-  return {contribution: Object.freeze({
-    ...meta, aggValue, canonicalValueJson, groupKey,
-    groupKeyIdentity: `${typeof groupKey}:${String(groupKey)}`,
-  })};
-}
-
-function compareOrderedContributions(left, right) {
-  if (left.explicitShardId !== null && right.explicitShardId !== null) {
-    const shardOrder = compareCanonicalStrings(left.explicitShardId, right.explicitShardId);
-    if (shardOrder !== 0) return shardOrder;
-  }
-  if (left.slotId !== right.slotId) return left.slotId - right.slotId;
-  return left.emissionOrdinal - right.emissionOrdinal;
-}
-
-function isIdenticalDeliveryContribution(existing, candidate) {
-  return existing.groupKeyIdentity === candidate.groupKeyIdentity &&
-    existing.canonicalValueJson === candidate.canonicalValueJson &&
-    existing.attempt === candidate.attempt &&
-    existing.shardId === candidate.shardId;
-}
-
-function admitAndOrderContributions(slotStates, limit) {
-  const byDeliveryId = new Map();
-  const uniqueCountBySlot = new Map();
-  for (const {row, partial} of slotStates) {
-    const slotId = Number(row.slot_id);
-    let slotUnique = uniqueCountBySlot.get(slotId) ?? 0;
-    for (const item of partial.contributions) {
-      const existing = byDeliveryId.get(item.deliveryId);
-      if (existing) {
-        if (!isIdenticalDeliveryContribution(existing, item)) {
-          throw new Error(CALL_CELL_REDUCE_INCOMPLETE_REASON.DELIVERY_CONFLICT);
-        }
-        continue;
-      }
-      byDeliveryId.set(item.deliveryId, item);
-      slotUnique += 1;
-    }
-    if (slotUnique > limit) throw new Error(CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED);
-    uniqueCountBySlot.set(slotId, slotUnique);
-  }
-  if (byDeliveryId.size > limit) {
-    throw new Error(CALL_CELL_REDUCE_INCOMPLETE_REASON.PARTIAL_UNBOUNDED);
-  }
-  const ordered = [...byDeliveryId.values()].sort(compareOrderedContributions);
   return {
-    partials: ordered.map((item) => [item.groupKey, item.aggValue]),
-    uniqueCountBySlot,
+    contribution: buildAdmittedContribution(
+      entry, row, ordinal, groupKey, aggValue, canonicalValueJson,
+    ),
   };
-}
-
-function invalidPartialResult(byteLength, reason) {
-  return {valid: false, byteLength, reason};
 }
 
 function createCallCellReduceCoordinator(options) {
   const config = Object.freeze({...options});
   assertValidConfig(config);
   const metricSink = config.onCoordinationMetric ?? null;
+  const ephemeral = createEphemeralReduceStore({
+    createFailure: createReduceIncompleteFailure,
+    leaseMs: config.leaseMs,
+    maxEntries: config.maxEphemeralInvocations,
+    reasons: CALL_CELL_REDUCE_INCOMPLETE_REASON,
+  });
 
   function nowMs() {
     return Number(config.nowProvider());
@@ -394,6 +306,7 @@ function createCallCellReduceCoordinator(options) {
   }
 
   async function readSlotRows(invocationId, phase = PHASE.RESOLVE_PARTIALS) {
+    if (ephemeral.has(invocationId)) return ephemeral.readSlotRows(invocationId);
     const sql =
       `SELECT slot_id, replica_id, lease_expires_at, partial_json, computed_at FROM ${config.coordinationTable} WHERE invocation_id = ${sqlLiteral(invocationId)}`;
     return resultRows(await executeAttributed(phase, OP.READ, sql));
@@ -491,6 +404,9 @@ function createCallCellReduceCoordinator(options) {
     }
     const slotIds = normalizeExpectedSlotIds(expectedSlotIds, config);
     const seededAt = nowMs();
+    if (isEphemeralNestedInvocation(invocationId, admissionMeta)) {
+      return ephemeral.seedInvocation(invocationId, slotIds, seededAt);
+    }
     const initialWitness = admissionMeta ? JSON.stringify({admissionMeta}) : SEED_EMPTY_JSON;
     const resultSql = `INSERT INTO ${config.resultTable} ${SEED_RESULT_INSERT_COLUMNS}` +
       `(${sqlLiteral(invocationId)}, ${sqlLiteral(SEED_EMPTY_JSON)}, ` +
@@ -518,6 +434,7 @@ function createCallCellReduceCoordinator(options) {
 
   async function readResultRow(invocationId, phase = PHASE.READ_RESULT) {
     if (!isNonEmptyString(invocationId)) return null;
+    if (ephemeral.has(invocationId)) return ephemeral.readResultRow(invocationId);
     const sql = `SELECT result_id, result_json, computed_at, ${RESULT_SNAPSHOT_WITNESS_COLUMN} ` +
       `FROM ${config.resultTable} WHERE result_id = ${sqlLiteral(invocationId)}`;
     return resultRows(await executeAttributed(phase, OP.READ, sql))[0] || null;
@@ -525,6 +442,10 @@ function createCallCellReduceCoordinator(options) {
 
   async function updateResultWitness(invocationId, witness) {
     if (!isNonEmptyString(invocationId)) return;
+    if (ephemeral.has(invocationId)) {
+      ephemeral.updateResultWitness(invocationId, witness, nowMs());
+      return;
+    }
     await executeAttributed(PHASE.UPDATE_WITNESS, OP.WRITE,
       `UPDATE ${config.resultTable} SET computed_at = ${nowMs()}, ` +
       `${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(JSON.stringify(witness ?? null))} ` +
@@ -538,6 +459,7 @@ function createCallCellReduceCoordinator(options) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.RECLAIM_REQUIRES_RETENTION);
     }
     const reclaimBefore = nowMs() - retentionMs;
+    ephemeral.reclaimExpired(reclaimBefore);
     await executeAttributed(PHASE.RECLAIM, OP.WRITE,
       `DELETE FROM ${config.coordinationTable} WHERE lease_expires_at <= ${reclaimBefore}`);
     await executeAttributed(PHASE.RECLAIM, OP.WRITE,
@@ -558,6 +480,9 @@ function createCallCellReduceCoordinator(options) {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.ACQUIRE_REQUIRES_SLOT);
     }
     const atMs = nowMs();
+    if (ephemeral.has(invocationId)) {
+      return ephemeral.acquireReduceLease(invocationId, replicaId, requestedSlotId, atMs);
+    }
     const leaseExpiresAt = atMs + config.leaseMs;
     const replicaLit = sqlLiteral(replicaId);
     const result = await executeAttributed(
@@ -591,6 +516,10 @@ function createCallCellReduceCoordinator(options) {
     const releasedSlotId = normalizeSlotId(slotId);
     if (!isNonEmptyString(invocationId) || !isValidReplicaId(replicaId) ||
         releasedSlotId === null) return;
+    if (ephemeral.has(invocationId)) {
+      ephemeral.releaseReduceLease(invocationId, replicaId, releasedSlotId);
+      return;
+    }
     await executeAttributed(PHASE.RELEASE_LEASE, OP.WRITE,
       `UPDATE ${config.coordinationTable} SET lease_expires_at = 0 ` +
       `WHERE invocation_id = ${sqlLiteral(invocationId)} AND slot_id = ${releasedSlotId} ` +
@@ -620,6 +549,10 @@ function createCallCellReduceCoordinator(options) {
     const publishedSlotId = normalizeSlotId(slotId);
     assertPublishSlotArgs(
       invocationId, publishedSlotId, replicaId, partialJson, computedAt, options);
+    if (ephemeral.has(invocationId)) {
+      ephemeral.publishPartial(invocationId, publishedSlotId, replicaId, partialJson, computedAt);
+      return;
+    }
     const partialLit = sqlLiteral(partialJson);
     const result = await executeAttributed(
       PHASE.PUBLISH_PARTIAL, OP.WRITE,
@@ -714,7 +647,9 @@ function createCallCellReduceCoordinator(options) {
     ].find(([failed]) => failed);
     if (failure) return {complete: false, reason: failure[1]};
     try {
-      const {partials, uniqueCountBySlot} = admitAndOrderContributions(slotStates, limit);
+      const {partials, uniqueCountBySlot} = admitAndOrderContributions(
+        slotStates, limit, CALL_CELL_REDUCE_INCOMPLETE_REASON,
+      );
       const witness = buildResultSnapshotWitness(slotStates, uniqueCountBySlot);
       return {complete: true, partials, witness};
     } catch (error) {
@@ -754,8 +689,11 @@ function createCallCellReduceCoordinator(options) {
     if (!isNonEmptyString(invocationId) || typeof resultJson !== 'string') {
       throw new TypeError(CALL_CELL_REDUCE_ARGUMENT_MESSAGE.PUBLISH_SNAPSHOT_REQUIRES);
     }
-    const witnessJson = JSON.stringify(witness ?? null);
     const computedAt = nowMs();
+    if (ephemeral.has(invocationId)) {
+      return ephemeral.publishFinalSnapshot(invocationId, witness, computedAt);
+    }
+    const witnessJson = JSON.stringify(witness ?? null);
     await executeAttributed(PHASE.PUBLISH_FINAL, OP.WRITE,
       `UPDATE ${config.resultTable} SET result_json = ${sqlLiteral(resultJson)}, ` +
       `computed_at = ${computedAt}, ${RESULT_SNAPSHOT_WITNESS_COLUMN} = ${sqlLiteral(witnessJson)} ` +

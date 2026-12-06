@@ -9,7 +9,9 @@ documentClass: generated
 
 - [call-cell-context-host.js](call-cell-context-host.js) - Host import object for `lagrange:cell/call-context` (sole owner). (importers: one)
 - [call-cell-driver-invoke.js](call-cell-driver-invoke.js) - Call-cell invocation path for the WasmComponentDriver (extracted to keep the driver under the file-size cap). (importers: many)
+- [call-cell-ephemeral-reduce-store.js](call-cell-ephemeral-reduce-store.js) - Bounded in-memory reduce coordination store for unkeyed nested `#call-` CallCell invocations whose durable replay... (importers: one)
 - [call-cell-reduce-coordinator.js](call-cell-reduce-coordinator.js) - Reduce coordination for a single `call`/`pushdown` Cell invocation. (importers: many)
+- [call-cell-reduce-partial-admission.js](call-cell-reduce-partial-admission.js) - Pure canonical partial admission, delivery deduplication, deterministic ordering, and snapshot witness slot... (importers: one)
 - [call-cell-value-mapping.js](call-cell-value-mapping.js) - SQL value -> call-cell WIT `cell-value` mapping (sole owner). (importers: many)
 - [cell-host-call-protocol.js](cell-host-call-protocol.js) - Worker-to-parent synchronous host-call protocol owner for the request Cell `call-binding` host import (the "Bridge... (importers: many)
 - [component-export-resolution.js](component-export-resolution.js) - Canonical WIT-export-name resolution for instantiated Cell components. (importers: few)

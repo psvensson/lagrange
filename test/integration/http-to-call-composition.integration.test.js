@@ -388,6 +388,13 @@ function runCounts(nodes) {
       [nodeId, node.runtimeInvocationOwner.invocations.run.length]));
 }
 
+function recordedInvocationIds(nodes, exportName) {
+  return Object.values(nodes)
+    .flatMap((node) => node.runtimeInvocationOwner.invocations[exportName])
+    .map((entry) => entry.invocationId)
+    .sort();
+}
+
 function readCoordinationRows(partitionStores) {
   const slots = partitionStores.databases
     .get(`${TABLES.CALL_CELL_REDUCE_SLOTS}-p1`)
@@ -488,22 +495,25 @@ describe('HTTP-to-call composition across two production nodes', () => {
       'raw shard rows never crossed the router before run',
     );
 
-    // 2. System-owned child identity in the coordination rows.
+    // 2. System-owned child identity on real shard/reduce invocations and
+    // zero durable SQL coordination rows for unkeyed nested #call- work.
     const childInvocationId =
       `${OUTER_INVOCATION.PRIMARY}${CHILD_CALL_SUFFIX}`;
-    const coordination = readCoordinationRows(partitionStores);
-    assert.ok(coordination.slots.length > 0);
-    assert.ok(
-      coordination.slots.every(
-        (row) => row.invocation_id === childInvocationId),
-      'every coordination slot row carries the child invocation id',
+    assert.deepEqual(
+      recordedInvocationIds(nodes, 'run'),
+      [`${childInvocationId}#slot-1`, `${childInvocationId}#slot-2`],
+      'every shard run carries the system-owned child invocation id',
     );
-    assert.equal(coordination.results.length, 1,
-      'exactly one visible result row');
-    assert.equal(coordination.results[0].result_id, childInvocationId,
-      'the visible result is keyed by the system-owned child identity');
-    assert.equal(coordination.results[0].result_json,
-      EXPECTED_RESULT_JSON);
+    assert.deepEqual(
+      recordedInvocationIds(nodes, 'reduce'),
+      [`${childInvocationId}#reduce`],
+      'the reduce invocation carries the system-owned child identity',
+    );
+    const coordination = readCoordinationRows(partitionStores);
+    assert.equal(coordination.slots.length, 0,
+      'unkeyed nested #call- coordination leaves zero durable SQL slot rows');
+    assert.equal(coordination.results.length, 0,
+      'unkeyed nested #call- coordination leaves zero durable SQL result rows');
 
     // 3. Outer replay through the durable invocation fence: the SAME
     // invocation identity returns the journaled response and the inner
@@ -515,8 +525,11 @@ describe('HTTP-to-call composition across two production nodes', () => {
       'the replayed response is identical to the journaled response');
     assert.deepEqual(runCounts(nodes), {[NODE_A]: 1, [NODE_B]: 1},
       'replay executed zero additional shard runs');
-    assert.equal(readCoordinationRows(partitionStores).results.length, 1,
-      'replay published no additional result row for the child id');
+    assert.deepEqual(
+      recordedInvocationIds(nodes, 'reduce'),
+      [`${childInvocationId}#reduce`],
+      'replay executed zero additional reduce invocations',
+    );
 
     // 4. Undeclared target: refused by the durable outbound-call policy
     // BEFORE dispatch, surfaced to the guest as the typed
@@ -532,12 +545,15 @@ describe('HTTP-to-call composition across two production nodes', () => {
       TARGET_NOT_ALLOWED_CODE);
     assert.deepEqual(runCounts(nodes), {[NODE_A]: 1, [NODE_B]: 1},
       'the undeclared target never dispatched a shard run');
-    assert.equal(readCoordinationRows(partitionStores).results.length, 1,
-      'the refusal produced no coordination result row');
+    assert.deepEqual(
+      recordedInvocationIds(nodes, 'reduce'),
+      [`${childInvocationId}#reduce`],
+      'the refusal never invoked reduce',
+    );
 
-    // 5. One injected shard failure prevents reduce: no visible result
-    // row for that invocation's child id, and the guest surfaces a
-    // typed non-200 failure instead of a fabricated result.
+    // 5. One injected shard failure prevents reduce: no reduce invocation
+    // or visible result for that invocation's child id, and the guest
+    // surfaces a typed non-200 failure instead of a fabricated result.
     control.failNode = NODE_B;
     const failed = await lifecycle.invoke(replica, buildHttpInvocation(
       OUTER_INVOCATION.FAILED_SHARD, {topN: TOP_N}));
@@ -546,21 +562,13 @@ describe('HTTP-to-call composition across two production nodes', () => {
     assert.notEqual(failedResponse.status, HTTP_STATUS_OK,
       'a shard failure never yields a 200 result');
     assert.equal(typeof JSON.parse(failedResponse.body).code, 'string');
-    const afterFailure = readCoordinationRows(partitionStores);
-    const failedChildRows = afterFailure.results.filter(
-      (row) => row.result_id.startsWith(OUTER_INVOCATION.FAILED_SHARD));
-    assert.ok(
-      failedChildRows.every((row) => row.result_json === ''),
-      'incomplete partials never produced a visible reduce result - at ' +
-        'most the abandoned-invocation seed sentinel remains',
-    );
     assert.deepEqual(
-      afterFailure.results
-        .filter((row) => row.result_json !== '')
-        .map((row) => row.result_id),
-      [childInvocationId],
-      'the only visible snapshot across the whole scenario is the ' +
-        'primary invocation result',
+      recordedInvocationIds(nodes, 'reduce'),
+      [`${childInvocationId}#reduce`],
+      'incomplete partials never invoked reduce or produced a visible result',
     );
+    const afterFailure = readCoordinationRows(partitionStores);
+    assert.equal(afterFailure.results.length, 0,
+      'nested invocations never leak durable SQL result rows on failure');
   });
 });
