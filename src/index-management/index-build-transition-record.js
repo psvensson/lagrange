@@ -16,14 +16,19 @@
  */
 import {randomUUID} from 'node:crypto';
 import {TABLES} from '../constants/index.js';
+import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
 import {
-  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
-  CONTROL_PLANE_READ_LEADER_MODE,
-} from '../control-plane/control-plane-system-table-gateway-constants.js';
+  CONTROL_PLANE_READINESS_DIMENSION,
+} from '../control-plane/control-plane-readiness-constants.js';
 import {
-  isAuthoritativeControlPlaneRowReadSuccessful,
+  OWNER_FACT_STATE,
+  ownerFactRows,
+  readOwnerFact,
+} from '../control-plane/control-plane-owner-fact-read.js';
+import {
   readAuthoritativeControlPlaneRows,
 } from '../control-plane/control-plane-system-table-gateway.js';
+import {resolveControlPlaneQueryTimeoutMs} from '../control-plane/timeout-budget.js';
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {
   INDEX_BUILD_RECORD_STATE,
@@ -55,11 +60,6 @@ const INDEX_BUILD_RECORD = Object.freeze({
     `FROM ${TABLES.TABLES} WHERE partition_transition_state = ?`,
   SELECT_GSI_STATE_SQL:
     `SELECT index_id, state FROM ${TABLES.INDICES} WHERE table_id = ? AND index_name = ?`,
-  AUTHORITATIVE_READ_OPTIONS: Object.freeze({
-    authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-    leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
-    workClass: PRESSURE_WORK_CLASS.CRITICAL,
-  }),
 });
 
 const INDEX_BUILD_LOG_MSG = Object.freeze({
@@ -469,30 +469,41 @@ function isRemoteOrUnexpiredLeaseLive(indexService, entry, nowMs) {
   return leaseUnexpired;
 }
 
+function readIndexBuildOwnerFact(gateway, tableName, sql, params) {
+  return readOwnerFact(
+    (tbl, stmt, vals, readOptions) =>
+      readAuthoritativeControlPlaneRows(gateway, tbl, stmt, vals, readOptions),
+    {
+      tableName,
+      sql,
+      params,
+      floor: Object.freeze({partitionId: INITIAL_PARTITION_IDS[tableName], index: 0, term: 0}),
+      deadline: {timeoutMs: resolveControlPlaneQueryTimeoutMs()},
+      routingReadinessDimension:
+        CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+    },
+  );
+}
+
 async function checkAuthoritativeGsiBuildState(indexService, gateway, tableId, meta) {
   if (meta.isGlobal !== true || !meta.indexName) {
     return GSI_RECOVERY_CHECK_OUTCOME.NOT_APPLICABLE;
   }
-  try {
-    const res = await readAuthoritativeControlPlaneRows(
-      gateway,
-      TABLES.INDICES,
-      INDEX_BUILD_RECORD.SELECT_GSI_STATE_SQL,
-      [tableId, meta.indexName],
-      INDEX_BUILD_RECORD.AUTHORITATIVE_READ_OPTIONS,
-    );
-    if (!isAuthoritativeControlPlaneRowReadSuccessful(res) || !Array.isArray(res.rows)) {
-      return GSI_RECOVERY_CHECK_OUTCOME.UNCONFIRMED;
-    }
-    return res.rows.some((row) => INCOMPLETE_GSI_RECORD_STATES.has(row?.state)) ?
-      GSI_RECOVERY_CHECK_OUTCOME.INCOMPLETE :
-      GSI_RECOVERY_CHECK_OUTCOME.COMPLETE;
-  } catch (error) {
+  const answer = await readIndexBuildOwnerFact(
+    gateway,
+    TABLES.INDICES,
+    INDEX_BUILD_RECORD.SELECT_GSI_STATE_SQL,
+    [tableId, meta.indexName],
+  );
+  if (answer.state !== OWNER_FACT_STATE.READY) {
     indexService.logger?.warn?.(INDEX_BUILD_LOG_MSG.AUTHORITATIVE_GSI_READ_FAILED, {
-      tableId, indexName: meta.indexName, error: formatReleaseFailure(error),
+      tableId, indexName: meta.indexName, reason: answer.reason ?? null,
     });
     return GSI_RECOVERY_CHECK_OUTCOME.UNCONFIRMED;
   }
+  return ownerFactRows(answer).some((row) => INCOMPLETE_GSI_RECORD_STATES.has(row?.state)) ?
+    GSI_RECOVERY_CHECK_OUTCOME.INCOMPLETE :
+    GSI_RECOVERY_CHECK_OUTCOME.COMPLETE;
 }
 
 function extractRecoverableIndexBuildEntries(row, active) {
@@ -526,17 +537,16 @@ async function recoverIndexBuildRecords(indexService) {
     return [];
   }
   const gateway = indexService.getControlPlaneSystemTableGateway();
-  const result = await readAuthoritativeControlPlaneRows(
+  const answer = await readIndexBuildOwnerFact(
     gateway,
     TABLES.TABLES,
     INDEX_BUILD_RECORD.SELECT_OCCUPIED_SQL,
     [INDEX_BUILD_RECORD_STATE],
-    INDEX_BUILD_RECORD.AUTHORITATIVE_READ_OPTIONS,
   );
-  if (!isAuthoritativeControlPlaneRowReadSuccessful(result) || !Array.isArray(result.rows)) {
+  if (answer.state !== OWNER_FACT_STATE.READY) {
     return [];
   }
-  const rows = result.rows;
+  const rows = ownerFactRows(answer);
   const active = activeIndexBuildsOf(indexService);
   const nowMs = readNowMs(indexService);
   const released = [];

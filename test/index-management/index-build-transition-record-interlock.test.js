@@ -9,6 +9,7 @@ import Database from 'better-sqlite3';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {TABLES} from '../../src/constants/index.js';
+import {INITIAL_PARTITION_IDS} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {IndexService} from '../../src/index-management/index-service.js';
 import {
   INDEX_BUILD_RECORD_STATE,
@@ -55,9 +56,30 @@ function createTablesGateway() {
 
   const gateway = {
     db,
-    async readRows(_tableName, sql, params = []) {
+    async readRows(tableName, sql, params = [], options = {}) {
       const rows = db.prepare(sql).all(...params);
-      return {success: true, rows, outcome: 'AUTHORITATIVE'};
+      const partitionId = INITIAL_PARTITION_IDS[tableName] || `${tableName}-p1`;
+      return {
+        success: true,
+        rows,
+        rowSetComplete: true,
+        outcome: 'AUTHORITATIVE',
+        readAuthorityWitness: {
+          state: 'observed',
+          role: 'leader',
+          partitionId,
+          servingNodeId: 'node-leader',
+          servingReplicaId: `${partitionId}-r1`,
+          term: 1,
+          commitIndex: 1,
+          appliedIndex: 1,
+          currentTermApplied: true,
+          observedAtMs: Date.now(),
+          ...(options?.ownerFactFloor ? {
+            leaderRead: {kind: 'owner_fact', floor: options.ownerFactFloor},
+          } : {}),
+        },
+      };
     },
     async insertSystemTableRow(tableName, data) {
       if (tableName === TABLES.INDICES) {
@@ -458,8 +480,9 @@ test('M21: multi-writer stale lineage never bypasses active migration or leaks c
     );
     await releaseIndexBuildTransitionRecord(nodeA, {tableId: 'users', workflowId: 'idx-a1'});
 
-    // Authoritative TABLES.INDICES check enforces OWNER_RPC_REQUIRED + LEADER_MODE.REQUIRED and
-    // retains occupancy on malformed/non-success readback (e.g. {outcome: 'DEFERRED'}).
+    // Authoritative TABLES.INDICES check uses canonical readOwnerFact (enforcing
+    // OWNER_RPC_REQUIRED + LEADER_MODE.REQUIRED + ownerFactFloor) and retains occupancy on
+    // malformed/non-success readback (e.g. {outcome: 'DEFERRED'}) or fresh leader behind commit.
     await acquireIndexBuildTransitionRecord(nodeA, {
       tableId: 'users', workflowId: 'gsi-malformed-1', indexName: 'idx_m', isGlobal: true,
     });
@@ -470,6 +493,10 @@ test('M21: multi-writer stale lineage never bypasses active migration or leaks c
     const indicesCall = readCalls.find((c) => c.tableName === TABLES.INDICES);
     assert.equal(indicesCall?.options?.authoritativeReadMode, 'owner_rpc_required');
     assert.equal(indicesCall?.options?.leaderMode, 'required');
+    assert.equal(
+      indicesCall?.options?.ownerFactFloor?.partitionId,
+      INITIAL_PARTITION_IDS[TABLES.INDICES],
+    );
 
     await acquireIndexBuildTransitionRecord(nodeA, {
       tableId: 'users', workflowId: 'gsi-deferred-resp', indexName: 'idx_d', isGlobal: true,
@@ -490,6 +517,33 @@ test('M21: multi-writer stale lineage never bypasses active migration or leaks c
     });
     const skippedDeferred = await recoverIndexBuildRecords(nodeDeferred);
     assert.equal(skippedDeferred.length, 0, 'non-success {outcome: DEFERRED} must retain occupancy');
+
+    // Fresh leader with currentTermApplied: false (election log not applied) retains occupancy!
+    const freshLeaderGateway = {
+      ...gateway,
+      async readRows(tableName, sql, params = [], options = {}) {
+        const res = await baseReadRows(tableName, sql, params, options);
+        if (tableName === TABLES.INDICES) {
+          return {
+            ...res,
+            readAuthorityWitness: {...res.readAuthorityWitness, currentTermApplied: false},
+          };
+        }
+        return res;
+      },
+    };
+    const nodeFreshLeader = new IndexService({
+      nodeId: 'node-E',
+      timeSource,
+      controlPlaneSystemTableGateway: freshLeaderGateway,
+      systemTableCache: {},
+    });
+    const skippedFresh = await recoverIndexBuildRecords(nodeFreshLeader);
+    assert.equal(
+      skippedFresh.length,
+      0,
+      'fresh leader with unapplied election log must retain occupancy via readOwnerFact',
+    );
     await releaseIndexBuildTransitionRecord(nodeA, {
       tableId: 'users', workflowId: 'gsi-deferred-resp',
     });
