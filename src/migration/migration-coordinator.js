@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto';
 import {TABLES} from '../constants/index.js';
 import {readAffectedRowCount} from '../query/application-database-result.js';
+import {renderTableDefinitionSql} from '../query/sql-table-definition.js';
+import {buildColumnMetadata} from '../query/table-creation-service-schema-derivation.js';
 import {DurableWorkflowCoordinator} from '../workflow/durable-workflow-coordinator.js';
 import {OperationLane} from '../workflow/operation-lane.js';
 import {TimeoutPolicy} from '../workflow/timeout-policy.js';
@@ -225,6 +227,21 @@ function canonicalJson(value) {
 
 function admissionError(code, message, details = {}) {
   return Object.assign(new Error(message), {code, ...details});
+}
+
+// A migration is admitted only if its target schema renders with the one
+// table renderer every founder opens a partition with; the refusal names the
+// renderer's reason. The rendered name is only quoted: whether a schema
+// renders depends on its columns alone.
+function assertTargetRenders(targetSchema, operation) {
+  try {
+    renderTableDefinitionSql(LOCAL_STR_EMPTY, targetSchema);
+  } catch (error) {
+    throw admissionError(MIGRATION_ERROR_CODE.SPEC_INVALID_FOR_SOURCE,
+      `${MIGRATION_ERROR_MSG.SPEC_INVALID_FOR_SOURCE_PREFIX}` +
+      `${operation.migrationType} ${operation.columnName}: ${error.message}`,
+      {cause: error, retryable: false});
+  }
 }
 
 const MIGRATION_COORDINATOR_LIFECYCLE_METHODS =
@@ -492,11 +509,8 @@ class MigrationCoordinator {
 
     const operation = alterSpec || {};
     if (operation.migrationType === MIGRATION_TYPE.ADD_COLUMN) {
-      nextSchema.columns.push({
-        name: operation.columnName,
-        type: operation.dataType,
-        default: operation.defaultValue ?? null,
-      });
+      // CREATE TABLE's own column metadata for the same definition.
+      nextSchema.columns.push(buildColumnMetadata(operation.columnDefinition));
     } else if (operation.migrationType === MIGRATION_TYPE.DROP_COLUMN) {
       nextSchema.columns = nextSchema.columns.filter(
         (column) => column.name !== operation.columnName,
@@ -523,6 +537,9 @@ class MigrationCoordinator {
       });
     }
 
+    // Admission builds the target before the lane claim and before any
+    // partition step, so an unrenderable target is refused before either.
+    assertTargetRenders(nextSchema, operation);
     return {
       schema: nextSchema,
       alterSpec: cloneJson(operation),

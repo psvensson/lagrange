@@ -1,0 +1,43 @@
+{
+  "schema": "solve-quest/2",
+  "id": "altered-column-metadata-canonical",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A migration's catalog target schema describes an added column with exactly the column metadata CREATE TABLE writes for the same column definition: one builder, one default field (`defaultValue`, a SQL literal), NOT NULL kept. So a replica whose table is built from the post-cutover tables row declares the column as the replicas that applied the ALTER do. Measured on main 4bf95cbab through the real owners (scratch zz-m11-default.test.js): the cutover's target column is {name, type, default} with the bare parsed value (\"new\", 7) under `default` and without notNull; the table renderer reads only `defaultValue`. A partition opened with the schema the real resolveReplicaContext reads from that row declares `status TEXT` where the altered partition declares `status TEXT DEFAULT 'new'`, and `n INTEGER` where it declares `n INTEGER NOT NULL DEFAULT 7`. An INSERT omitting the column stores NULL there and the default here; an INSERT of an explicit NULL into n is accepted there and refused (NOT NULL constraint) here. The partitions of one table answer the same statement differently. Census on main: the only writer of a column's `default` key is MigrationCoordinator.buildTargetSchema (migration-coordinator.js:498) and no reader reads it. `defaultValue` is written by CREATE TABLE's buildColumnMetadata (table-creation-service-schema-derivation.js:140, via deriveDefaultSqlLiteral) and by the declared system schemas, and read by the table renderer (sql-table-definition.js:172), system-table-schema-sql.js:33, sqlite-store.js:257 and replication-target-authority.js.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/altered-column-metadata-canonical/evidence/receipt.json",
+      "requiredReceipts": [
+        "w-founded-after-cutover-matches-altered",
+        "w-one-column-metadata-builder",
+        "mutant-target-default-under-default-key",
+        "mutant-target-drops-not-null",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "owner-direction-2026-12-05-set7",
+      "statement": "Owner direction of 2026-12-05, set 7: objective \"Reliable migration behaviour\"; item 17: demonstrated defects only. Owner ruling 2: no in-place upgrade of existing data is required for this development version, so catalog rows already written with `default` are not rewritten."
+    },
+    {
+      "id": "one-column-metadata-builder",
+      "statement": "The added column's catalog entry is built by the builder CREATE TABLE uses (buildColumnMetadata, with the default derived to a SQL literal by the one derivation), from the column definition the ALTER parse yields. If the ALTER parse yields a different column-definition shape than CREATE's (it yields the bare default value and drops NOT NULL in buildAlterSpec), the parse or buildAlterSpec carries the CREATE shape. No second builder and no `default` alias. No reader of `default` is added."
+    },
+    {
+      "id": "red-first",
+      "statement": "w-founded-after-cutover-matches-altered is red on main 4bf95cbab for the measured reason: the declaration differs, the omitted-column INSERT stores NULL instead of the default, and the explicit NULL into a NOT NULL column is accepted. It covers ADD COLUMN status TEXT DEFAULT 'new' and ADD COLUMN n INTEGER NOT NULL DEFAULT 7, through the real ALTER parse, buildAlterSpec, buildTargetSchema, resolveReplicaContext, PartitionService open and the real migration ALTER step on the other partition."
+    },
+    {
+      "id": "scope-and-claim-ceiling",
+      "statement": "Paths: src/migration/migration-coordinator.js (buildTargetSchema), src/migration/migration-pipeline.js (buildAlterSpec), src/query (only the ALTER parse's column shape and the column-metadata builder's export), their tests, this Quest directory and the epic line. Claims: an added column's catalog metadata equals CREATE TABLE's metadata for the same definition, so a table built from the post-cutover row declares it identically. Not claimed: RENAME or DROP of an indexed column (buildTargetSchema never rewrites `indices`; a finding), ALTER_COLUMN_TYPE, catalog rows already written, joining replicas (Quest joining-replica-starts-from-leader-image: they stop reading the catalog), GCP or lab behaviour."
+    },
+    {
+      "id": "no-legacy",
+      "statement": "No alias, no reader of the old `default` key, no compatibility branch for rows already written (owner ruling 2)."
+    }
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

@@ -22,6 +22,7 @@ quests:
   - system-partition-split-refused-at-owner
   - user-table-replica-never-opens-without-its-table
   - runtime-service-activation-store-unavailable-deferral
+  - altered-column-metadata-canonical
 authorizes:
   - architecture
   - docs

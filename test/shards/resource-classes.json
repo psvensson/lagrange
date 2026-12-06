@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2954,
+    "ordinary": 2955,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2981,
-  "digest": "fnv1a32-b6269a44",
+  "censusSize": 2982,
+  "digest": "fnv1a32-fa6d53ba",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1319,6 +1319,7 @@
     "test/message-group/retry-exponential-backoff.property.test.js": "ordinary",
     "test/message-group/system-cache-query-service.test.js": "ordinary",
     "test/message-group/transport-type-validation.property.test.js": "ordinary",
+    "test/migration/altered-column-metadata-canonical.test.js": "ordinary",
     "test/migration/migration-add-column-default-without-backfill.test.js": "ordinary",
     "test/migration/migration-admission-lane-three-replica.test.js": "ordinary",
     "test/migration/migration-admission-lane.test.js": "ordinary",

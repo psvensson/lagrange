@@ -22,20 +22,18 @@ import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {readCommittedStatementOutcome} from
   '../../src/partition/partition-committed-statement-outcome.js';
-import {MIGRATION_STATUS, MIGRATION_TYPE} from '../../src/migration/migration-constants.js';
+import {MIGRATION_STATUS} from '../../src/migration/migration-constants.js';
 import {formAdmittedGroup} from '../partition/partition-admitted-group-fixture.js';
 import {
   openGroupWriteAdmission,
   settleGroupLeader,
 } from '../partition/partition-group-raft-controls.js';
-import {createCoordinatorHarness} from './migration-coordinator-core-harness.js';
+import {alterSpecOf, createCoordinatorHarness} from './migration-coordinator-core-harness.js';
 
 const TABLE_ID = 'table-1';
 const PARTITION_ID = `${TABLE_ID}-p1`;
 const COLUMNS = Object.freeze(['id', 'name']);
-const CASE_VARIANT_SPEC = Object.freeze({migrationType: MIGRATION_TYPE.ADD_COLUMN,
-  columnName: 'ID', dataType: 'TEXT', defaultValue: null,
-  sql: 'ALTER TABLE users ADD COLUMN ID TEXT'});
+const CASE_VARIANT_SPEC = Object.freeze(alterSpecOf('ALTER TABLE users ADD COLUMN ID TEXT'));
 
 beforeEach(() => {
   ConfigurationManager.resetInstance();

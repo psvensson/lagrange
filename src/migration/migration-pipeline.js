@@ -109,7 +109,7 @@ class MigrationPipeline {
         ...baseSpec,
         columnName,
         dataType,
-        defaultValue: ast.operation.defaultValue ?? null,
+        columnDefinition: ast.operation.columnDefinition,
       };
     }
 

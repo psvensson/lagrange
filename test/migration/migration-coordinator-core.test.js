@@ -13,6 +13,7 @@ import {
   getRemainingBudgetMs,
 } from '../../src/control-plane/timeout-budget.js';
 import {
+  alterSpecOf,
   createAlterSpec,
   createCoordinatorHarness,
   createInitialSchema,
@@ -214,13 +215,7 @@ test('Property 4: Dual-write schema shape acceptance', async (t) => {
         });
 
         try {
-          const alterSpec = {
-            migrationType: MIGRATION_TYPE.ADD_COLUMN,
-            columnName: 'age',
-            dataType: 'INTEGER',
-            defaultValue: 5,
-            sql: 'ALTER TABLE users ADD COLUMN age INTEGER DEFAULT 5',
-          };
+          const alterSpec = alterSpecOf('ALTER TABLE users ADD COLUMN age INTEGER DEFAULT 5');
           const migrationId = await harness.coordinator.initiateMigration(
             harness.tableId,
             alterSpec,
@@ -289,13 +284,8 @@ test('Property 5: Dual-write default application and query inclusion', async (t)
         });
 
         try {
-          const alterSpec = {
-            migrationType: MIGRATION_TYPE.ADD_COLUMN,
-            columnName: 'age',
-            dataType: 'INTEGER',
-            defaultValue,
-            sql: `ALTER TABLE users ADD COLUMN age INTEGER DEFAULT ${defaultValue}`,
-          };
+          const alterSpec = alterSpecOf(
+            `ALTER TABLE users ADD COLUMN age INTEGER DEFAULT ${defaultValue}`);
           const migrationId = await harness.coordinator.initiateMigration(
             harness.tableId,
             alterSpec,

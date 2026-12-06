@@ -76,7 +76,8 @@ test('MigrationPipeline delegates supported ALTER TABLE to coordinator', async (
   t.equal(calls.length, 1);
   t.equal(calls[0].alterSpec.migrationType, MIGRATION_TYPE.ADD_COLUMN);
   t.equal(calls[0].alterSpec.columnName, 'age');
-  t.equal(calls[0].alterSpec.defaultValue, 5);
+  t.same(calls[0].alterSpec.columnDefinition.defaultValue,
+    {type: 'literal', value: 5, sqlType: 'INTEGER'});
 });
 
 test('MigrationPipeline answers the coordinator\'s typed admission refusal', async (t) => {

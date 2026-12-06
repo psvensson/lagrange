@@ -25,6 +25,7 @@ import {test} from '../../src/test-helpers/tap.js';
 import {MigrationCoordinator} from '../../src/migration/migration-coordinator.js';
 import {MIGRATION_STATUS, MIGRATION_TYPE} from '../../src/migration/migration-constants.js';
 import {
+  alterSpecOf,
   createAlterSpec,
   createCoordinatorHarness,
   readRecordsFrom,
@@ -41,8 +42,7 @@ const P1 = `${TABLE_ID}-p1`;
 const P2 = `${TABLE_ID}-p2`;
 const PARTITIONS = [{partition_id: P1, table_id: TABLE_ID}, {partition_id: P2, table_id: TABLE_ID}];
 // Refused at apply on a partition that holds a row; applied on an empty one.
-const NOT_NULL_SPEC = Object.freeze({migrationType: MIGRATION_TYPE.ADD_COLUMN, columnName: 'z',
-  dataType: 'TEXT', defaultValue: null, sql: 'ALTER TABLE users ADD COLUMN z TEXT NOT NULL'});
+const NOT_NULL_SPEC = Object.freeze(alterSpecOf('ALTER TABLE users ADD COLUMN z TEXT NOT NULL'));
 const ALL_ROWS = Object.freeze({[P1]: 1, [P2]: 1});
 const stepKey = (migrationId, partitionId) => `schema-migration:${migrationId}:${partitionId}:alter`;
 

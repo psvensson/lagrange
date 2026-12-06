@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2597,
+    "unit": 2598,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2981,
-  "digest": "fnv1a32-f7748d98",
+  "censusSize": 2982,
+  "digest": "fnv1a32-438f20f2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1320,6 +1320,7 @@
     "test/message-group/retry-exponential-backoff.property.test.js": "unit",
     "test/message-group/system-cache-query-service.test.js": "unit",
     "test/message-group/transport-type-validation.property.test.js": "unit",
+    "test/migration/altered-column-metadata-canonical.test.js": "unit",
     "test/migration/migration-add-column-default-without-backfill.test.js": "unit",
     "test/migration/migration-admission-lane-three-replica.test.js": "unit",
     "test/migration/migration-admission-lane.test.js": "unit",

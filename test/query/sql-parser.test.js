@@ -311,7 +311,8 @@ test('SQLParser - parses ALTER TABLE ADD COLUMN', async (t) => {
   t.equal(ast.operation.action, 'add');
   t.equal(ast.operation.columnName, 'age');
   t.equal(ast.operation.dataType, 'INTEGER');
-  t.equal(ast.operation.defaultValue, 42);
+  t.same(ast.operation.columnDefinition.defaultValue,
+    {type: 'literal', value: 42, sqlType: 'INTEGER'});
   t.match(ast.rawSql, /ALTER TABLE users ADD COLUMN age/i);
 });
 

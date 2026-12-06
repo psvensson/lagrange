@@ -3,6 +3,7 @@ import {PG_ERROR_CODE} from '../runtime/pgwire-protocol-constants.js';
 import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from './query-constants.js';
 import {renderExpression} from './sql-statement-renderer.js';
 
+const LOCAL_STR_ADD = 'add';
 const LOCAL_STR_COLUMN_REF = 'column_ref';
 const LOCAL_STR_EMPTY = '';
 const LOCAL_STR_NUMBER = 'number';
@@ -22,6 +23,9 @@ const SQL_SCHEMA_CHECK = 'check';
 const CONSTRAINT_TYPE_CHECK = 'CHECK';
 const UNSUPPORTED_FOREIGN_KEY_MESSAGE =
   'FOREIGN KEY / REFERENCES constraints are not supported across distributed partitions';
+const UNSUPPORTED_ADDED_GENERATED_COLUMN_MESSAGE =
+  'ALTER TABLE ADD COLUMN of a generated column is not supported: ' +
+  'the table catalog cannot represent the generation';
 const ERR_SUBQUERIES_IN_MUTATION = 'Subqueries in mutations are not supported';
 const ERR_AGGREGATE_IN_MUTATION =
   'Aggregate functions in mutations are not supported';
@@ -296,6 +300,16 @@ function buildCreateTableColumn(parser, def) {
   };
 }
 
+// An added column's definition in CREATE TABLE's column shape. A generated
+// column is refused: the catalog has no field for its generation, so a
+// partition founded from the catalog would hold a plain writable column.
+function buildAddedColumnDefinition(parser, expression) {
+  if (expression?.generated) {
+    throwUnsupportedFeature(UNSUPPORTED_ADDED_GENERATED_COLUMN_MESSAGE);
+  }
+  return buildCreateTableColumn(parser, expression);
+}
+
 function applyCreateTableConstraint(parser, def, tableConstraints) {
   if (isForeignKeyDefinition(def)) {
     throwUnsupportedFeature(UNSUPPORTED_FOREIGN_KEY_MESSAGE);
@@ -527,7 +541,10 @@ const sqlParserSchemaMutationMethods = {
         dataType: resolveOptionalAlterValue(
           expression?.definition?.dataType,
         ),
-        defaultValue: this.convertAlterDefaultValue(expression?.default_val),
+        // An added column's definition in CREATE TABLE's column shape (the
+        // ALTER expression is a column definition), for the one builder.
+        columnDefinition: action === LOCAL_STR_ADD ?
+          buildAddedColumnDefinition(this, expression) : null,
         keyword: resolveOptionalAlterValue(expression?.keyword),
       },
     };
@@ -548,11 +565,6 @@ const sqlParserSchemaMutationMethods = {
       return null;
     }
     return convertLiteralDefaultValueNode(this, defaultNode.value);
-  },
-
-  convertAlterDefaultValue(defaultNode) {
-    const converted = this.convertColumnDefaultLiteral(defaultNode);
-    return converted ? converted.value : null;
   },
 
   convertCreateIndex(ast) {

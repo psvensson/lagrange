@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 366,
-    "cdc-metadata": 94,
+    "cdc-metadata": 95,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2981,
-  "digest": "fnv1a32-32f34f15",
+  "censusSize": 2982,
+  "digest": "fnv1a32-83b6e827",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-b5fd5194",
+  "observationDigest": "fnv1a32-8a7a51ec",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1339,6 +1339,7 @@
     "test/message-group/retry-exponential-backoff.property.test.js": "transport-messaging",
     "test/message-group/system-cache-query-service.test.js": "transport-messaging",
     "test/message-group/transport-type-validation.property.test.js": "transport-messaging",
+    "test/migration/altered-column-metadata-canonical.test.js": "cdc-metadata",
     "test/migration/migration-add-column-default-without-backfill.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane-three-replica.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane.test.js": "cdc-metadata",
@@ -15064,6 +15065,25 @@
     "test/message-group/raft-response-address-validation.test.js": {
       "files": [
         "src/raft/raft-rs-committed-peer-address.js"
+      ]
+    },
+    "test/migration/altered-column-metadata-canonical.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/query/table-creation-service-schema-derivation.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/migration/migration-add-column-default-without-backfill.test.js": {

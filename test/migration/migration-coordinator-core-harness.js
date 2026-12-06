@@ -10,6 +10,8 @@ import {
   MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {TABLES} from '../../src/constants/tables.js';
+import {MigrationPipeline} from '../../src/migration/migration-pipeline.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
 
 export function createInitialSchema() {
   return {
@@ -20,16 +22,17 @@ export function createInitialSchema() {
   };
 }
 
+// The coordinator's own spec for an ALTER statement: the ALTER parse and
+// MigrationPipeline.buildAlterSpec.
+export function alterSpecOf(sql) {
+  return new MigrationPipeline({migrationCoordinator: {}})
+    .buildAlterSpec(new SQLParser(sql).parse());
+}
+
 export function createAlterSpec(migrationType, index = 1) {
   const columnName = `col_${index}`;
   if (migrationType === MIGRATION_TYPE.ADD_COLUMN) {
-    return {
-      migrationType,
-      columnName,
-      dataType: 'TEXT',
-      defaultValue: `v_${index}`,
-      sql: `ALTER TABLE users ADD COLUMN ${columnName} TEXT`,
-    };
+    return alterSpecOf(`ALTER TABLE users ADD COLUMN ${columnName} TEXT`);
   }
   if (migrationType === MIGRATION_TYPE.DROP_COLUMN) {
     return {

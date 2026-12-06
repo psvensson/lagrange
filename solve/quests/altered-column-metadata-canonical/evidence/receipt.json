@@ -1,0 +1,31 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "w-founded-after-cutover-matches-altered",
+      "passed": true,
+      "detail": "test/migration/altered-column-metadata-canonical.test.js, tests 1-4, in property form. For each ADD definition (status TEXT DEFAULT 'new', n INTEGER NOT NULL DEFAULT 7, c BOOLEAN DEFAULT TRUE, c BOOLEAN DEFAULT FALSE), assertExactlyOneArmHolds requires one of two arms to hold completely, without naming which. Refused arm: refused at admission, 0 partition deliveries, 0 migration rows, the catalog row and its record unchanged, and a partition founded from the unchanged row opens and equals the existing one. Admitted arm: the real coordinator, from admission to COMPLETED, drives the migration ALTER step under its step key on a real PartitionService (raft-rs), and a partition founded via resolveReplicaContext from the post-cutover row opens with the same table_info, INSERT answers and rows. A separate assertion: when the refusal arm is taken, the refusal has code MIGRATION_SPEC_INVALID_FOR_SOURCE and retryable false. Final bytes: 6/6/0 (01:41:46-01:41:49 UTC). First candidate's bytes: 6/3/3 (01:41:55). The BOOLEAN cases are admitted and completed, and the founded partition does not open: {opens: false, error: 'Non-literal or nondeterministic column DEFAULT is not supported in partition schema'}. GENERATED parses. Main copy: 6/0/6 (01:41:58). For text-default the founded partition declares dflt_value null where the altered one declares 'new', and stores null where the altered one stores 'new'."
+    },
+    {
+      "id": "w-one-column-metadata-builder",
+      "passed": true,
+      "detail": "test/migration/altered-column-metadata-canonical.test.js tests 5-6. Test 5 covers 9 ADD definitions: the 8 earlier ones plus 'score INTEGER CHECK (score >= 0)', added in corrective 1 for the verifier's surviving mutant m16. For each, the target schema's added column deep-equals CREATE TABLE's buildSchemaDefinition column for the same definition, has no `default` key, and keeps the source columns. Green on the final bytes, red on main. Mutant m16 (checkSql dropped from the target) is now red: 6/5/1, test 5, 01:31:24. Test 6 (corrective 1): an added generated column (VIRTUAL, STORED, bare AS) is refused at the ALTER parse with UNSUPPORTED_SQL_FEATURE, because the column metadata cannot represent the generation. Red on the first candidate's bytes and on main, where all three parse. Final bytes 6/6/0 at 01:41:46 UTC. Every target the builder returns is also rendered by the one table renderer at admission (assertTargetRenders in migration-coordinator.js)."
+    },
+    {
+      "id": "mutant-target-default-under-default-key",
+      "passed": true,
+      "detail": "Run once at 01:33:45 UTC on a copy of the final bytes, with buildTargetSchema moving the built defaultValue under `default`: 6/1/5, red on tests 1-5."
+    },
+    {
+      "id": "mutant-target-drops-not-null",
+      "passed": true,
+      "detail": "Run once at 01:33:47 UTC on a copy of the final bytes, with buildTargetSchema forcing notNull false: 6/4/2, red on integer-not-null-default and w-one-column-metadata-builder."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification by subagent a9b07deea7ea6f39f (did not write the change). Verification 1 of snapshot 46c75558a: REJECT (a boolean default admitted, catalog row not openable). Verification 2 of snapshot eed503fd3: APPROVE WITH CONDITIONS, one wording condition C1; the rejected finding is closed as a class. Delta 1 of the final snapshot ae6e99f14: APPROVE, C1 met (the test file differs from the judged one in comments only, by comparison of the parsed trees; no source change; witness 6/6). Measured in verification 2: a 33-definition matrix through the real parse, spec, target, replica context and two partition services: no definition is admitted and then leaves a founder that cannot open or that behaves differently from the altered partition; boolean defaults are refused at the render check and generated columns at the parse; no renderable definition that main admitted is now refused; the target builder has one call site (admission) and a throw after admission is impossible (forced case: the migration completed with 0 calls); the refusal leaves 0 migration rows, 0 deliveries and byte-equal catalog bytes; DROP and RENAME are not newly refused; witness 6/6 on the candidate, 6/3/3 on the rejected candidate, 6/0/6 on main; 15 own mutants, 11 red, 4 survivors not substantive; the eight migration and parser files green (105, 89, 1, 88, 36, 17, 9, 443); scoped checkers rc 0; complexity at or below baseline. Report reports/m11-altered-column-metadata-verification-1.md with Verification 2 and Delta 1 (acceleration coordination directory)."
+    }
+  ]
+}

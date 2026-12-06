@@ -7,10 +7,10 @@ import {
 import {
   MIGRATION_CATALOG_STAMP_KEY,
   MIGRATION_STATUS,
-  MIGRATION_TYPE,
 } from '../../src/migration/migration-constants.js';
 import {TABLES} from '../../src/constants/tables.js';
 import {
+  alterSpecOf,
   answerLaneSql,
   answerTableRecordSql,
   createTablesGateway,
@@ -27,13 +27,7 @@ function createInitialSchema() {
 }
 
 function createAddColumnSpec(defaultValue = 7) {
-  return {
-    migrationType: MIGRATION_TYPE.ADD_COLUMN,
-    columnName: 'age',
-    dataType: 'INTEGER',
-    defaultValue,
-    sql: `ALTER TABLE users ADD COLUMN age INTEGER DEFAULT ${defaultValue}`,
-  };
+  return alterSpecOf(`ALTER TABLE users ADD COLUMN age INTEGER DEFAULT ${defaultValue}`);
 }
 
 function createSqlitePartitionExecution(rowCount = 6) {
