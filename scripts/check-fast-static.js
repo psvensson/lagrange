@@ -13,9 +13,9 @@
 // checks, with 8 checks accounting for 194s of it. The split is by kind, not
 // by speed:
 //
-//   cheap global invariants   kept - 13 checks totalling ~1.5s, and making a
-//                             200ms check change-aware would add abstraction
-//                             to save nothing
+//   cheap global invariants   kept - sub-second read-only structural and
+//                             census audits; making a 200ms check change-aware
+//                             would add abstraction to save nothing
 //   dependency boundaries     kept at ~6s - an illegal import can appear
 //                             anywhere, and six seconds is cheap insurance
 //   whole-corpus ratchets     moved to the ci health steps/release. Duplication,
@@ -78,6 +78,14 @@ const WORKTREE_ONLY_WARNING = 'fast-static: no publication remote reachable; ' +
 // cache, and audit:no-legacy-naming measured 34s cold against 5s warm - so it
 // moved to the ci run's health steps rather than kept on a warm-run figure that
 // no CI machine will ever see.
+//
+// `audit:source-owner-index` is intentionally NOT listed here: it requires the
+// gitignored generated `test-output/analysis/global-owner-debt-import-graph.json`
+// (absent in fresh checkouts before `test:metadata:refresh` /
+// `prepareProofCheckout`), whereas this layer is strictly read-only and must
+// pass on a fresh checkout (`test/scripts/check-fast-static.test.js`). It runs
+// in `test:static:postpush` (via `proof-obligations.json` `staticAudit: true`)
+// and `test:static`.
 const GLOBAL_CHEAP_CHECKS = Object.freeze([
   'audit:impact-contracts',
   'audit:shards',
@@ -90,6 +98,14 @@ const GLOBAL_CHEAP_CHECKS = Object.freeze([
   'audit:doc-audience',
   'audit:runtime-grammar',
   'test:metadata-gateway:audit',
+  'audit:leader-required-read-census',
+  'audit:coordinator-sql-evaluation-census',
+  'audit:contract-authoring-fidelity',
+  'audit:partition-write-phase-field-producer-census',
+  'audit:quest-log-append-only',
+  'audit:closed-quest-shape',
+  'audit:steering-diet',
+  'audit:rule-set',
 ]);
 
 // Worth its ~6s: an architectural boundary violation can appear anywhere.

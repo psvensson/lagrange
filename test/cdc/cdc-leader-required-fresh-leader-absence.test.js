@@ -8,13 +8,14 @@
 // success with an empty row set, which a consumer reads as absence. No
 // absence-dependent consumer may rely on it; each migrates to readOwnerFact.
 //
-// 1. Property (green): at exactly that read point the owner-fact path refuses
-//    typed and never answers the row as absent. The plain read's answer at the
-//    same point is recorded as a comment, not asserted.
-// 2. Census (green while the bound holds): the leader-REQUIRED reads not yet
-//    on readOwnerFact are counted by scripts/checks/
-//    leader-required-read-census-ratchet.js; the count may not exceed its
-//    one-way baseline, which may only decrease as consumers migrate.
+// Property (green): at exactly that read point the owner-fact path refuses
+// typed and never answers the row as absent. The plain read's answer at the
+// same point is recorded as a comment, not asserted.
+//
+// The companion one-way census ratchet (`audit:leader-required-read-census`,
+// scripts/checks/leader-required-read-census-ratchet.js) runs in early static
+// preflight (`scripts/check-fast-static.js` and `test:static:postpush`) rather
+// than being duplicated inside this behavioral Raft witness.
 //
 // Owner path: readOwnerFact / gateway.readAuthoritativeRows ->
 // executeAuthoritativeSystemTableRead -> PartitionService.handleRemoteQuery.
@@ -22,9 +23,6 @@
 // would tell the new leader its predecessor's entry committed, and the new
 // leader's appends, are held back (cdc-owner-fact-group-fixture.js
 // freshLeaderBehindCommit).
-import path from 'node:path';
-import {fileURLToPath} from 'node:url';
-
 import {
   OWNER_FACT_STATE as STATE,
   OWNER_FACT_UNAVAILABLE_REASON as REASON,
@@ -35,16 +33,11 @@ import {
   CONTROL_PLANE_READ_LEADER_MODE as LEADER,
 } from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
 import {test} from '../../src/test-helpers/tap.js';
-import {
-  censusLeaderRequiredReads,
-  readBaselineCount,
-} from '../../scripts/checks/leader-required-read-census-ratchet.js';
 import {READ_SQL, TABLE, openLedgerGroupSurface, ownerFactDraft} from
   './cdc-owner-fact-group-fixture.js';
 
 const OPERATION = 'committed-by-the-previous-leader';
 const TEST_TIMEOUT_MS = 120000;
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const STRICT = Object.freeze({
   authoritativeReadMode: MODE.OWNER_RPC_REQUIRED,
   leaderMode: LEADER.REQUIRED,
@@ -66,13 +59,3 @@ async (t) => {
   t.comment(JSON.stringify({plainLeaderRequiredRead: {success: plain.success,
     rows: plain.rows, failureCode: plain.failureCode ?? null}, committedIndex}));
 });
-
-test('census: leader-REQUIRED reads not yet on readOwnerFact stay within their one-way bound',
-  async (t) => {
-    const census = censusLeaderRequiredReads(ROOT);
-    const baseline = readBaselineCount(ROOT);
-    t.ok(census.scannedFiles > 0, 'the census scanned src');
-    t.ok(census.findings.length <= baseline,
-      `${census.findings.length} sites within the baseline of ${baseline}: migrate a read ` +
-      'to readOwnerFact instead of adding a plain leader-REQUIRED read');
-  });

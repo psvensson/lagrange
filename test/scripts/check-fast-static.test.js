@@ -82,10 +82,31 @@ test('fast static reports its own duration and per-check timings', () => {
   const {outcome} = fingerprintedFastStatic();
   assert.ok(outcome.totalMs > 0);
   assert.ok(outcome.results.length > 0);
+  const byScript = new Map();
   for (const result of outcome.results) {
     assert.equal(typeof result.ms, 'number');
     assert.ok(result.script, 'every check reports which command it was');
+    assert.equal(byScript.has(result.script), false,
+      `fast static must not run ${result.script} twice`);
+    byScript.set(result.script, result);
   }
+  for (const expected of [
+    'audit:leader-required-read-census',
+    'audit:coordinator-sql-evaluation-census',
+    'audit:contract-authoring-fidelity',
+    'audit:partition-write-phase-field-producer-census',
+    'audit:quest-log-append-only',
+    'audit:closed-quest-shape',
+    'audit:steering-diet',
+    'audit:rule-set',
+  ]) {
+    const entry = byScript.get(expected);
+    assert.ok(entry, `fast static must run ${expected} in early preflight`);
+    assert.equal(entry.ok, true, `${expected} must pass in fast static: ${entry.output}`);
+  }
+  assert.equal(byScript.has('audit:source-owner-index'), false,
+    'audit:source-owner-index depends on the generated import graph and stays ' +
+    'in test:static:postpush rather than fresh-checkout fast static');
 });
 
 test('changed-path derivation is one shared definition', () => {

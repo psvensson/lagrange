@@ -28,7 +28,7 @@
   "censusSize": 3001,
   "digest": "fnv1a32-5b8602e9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-15d3dcf7",
+  "observationDigest": "fnv1a32-5060d322",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -5075,16 +5075,11 @@
     },
     "test/cdc/cdc-leader-required-fresh-leader-absence.test.js": {
       "files": [
-        "Dockerfile",
-        "package-lock.json",
-        "package.json",
-        "scripts/checks/leader-required-read-census-baseline.json",
-        "scripts/checks/no-legacy-consensus-reference-baseline.json",
+        "scripts/check-fast-static.js",
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/constants/index.js",
         "src/control-plane/control-plane-owner-fact-read-contract.js",
-        "src/control-plane/control-plane-owner-fact-read.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway.js",
@@ -5106,11 +5101,6 @@
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
-      ],
-      "directories": [
-        "scripts",
-        "test",
-        "test/distributed"
       ]
     },
     "test/cdc/cdc-owner-fact-artifact-chunks.test.js": {
@@ -30561,6 +30551,7 @@
         "test/convergence/dt6-publication-quorum-failback-network.test.js",
         "test/manifests/developer-smoke-proof-manifest.json",
         "test/manifests/project-hardening-proof-manifest.json",
+        "test/manifests/project-hardening-proof-postpush-manifest.json",
         "test/query/transaction-owned-commit-mode-guard.test.js",
         "test/rebalancer/in-flight-aware-drain-phase-replace-credit.test.js",
         "test/release/project-hardening-contracts.test.js",
@@ -31366,6 +31357,11 @@
         "solve/specs/raft-logic-migration/reports",
         "src",
         "test"
+      ]
+    },
+    "test/scripts/check-fast-static.test.js": {
+      "files": [
+        "test/scripts/check-fast-static.test.js"
       ]
     },
     "test/scripts/check-file-size-thresholds.test.js": {
@@ -34010,17 +34006,22 @@
     "test/scripts/static-audit-input-triggers.test.js": {
       "files": [
         ".github/workflows/ci.yml",
+        "AGENTS.md",
         "CLAUDE.md",
         "RELEASE.md",
         "dependency-cruiser.config.cjs",
+        "docs/steering/rule-set.json",
+        "docs/steering/rules.md",
         "package-lock.json",
         "package.json",
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
         "scripts/inventory-ordinal-segments.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
+        "solve/oracle/steering-stabilization-20261022.json",
         "src/control-plane/priority-recovery-observation-snapshot.js",
         "src/control-plane/priority-recovery-snapshot.js",
+        "src/partition/partition-write-footprint-contract.js",
         "src/raft/raft-rs-operation-port.js",
         "test/manifests/proof-obligations.json"
       ],

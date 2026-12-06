@@ -9,6 +9,17 @@
   },
   "commands": [
     {
+      "id": "static-analysis",
+      "executable": "npm",
+      "argv": ["run", "test:static"],
+      "timeoutMs": 1800000,
+      "acceptableExitCodes": [0],
+      "requiredArtifact": {
+        "mode": "captured-output",
+        "path": "test-output/acceptance/project-hardening/static-analysis.json"
+      }
+    },
+    {
       "id": "focused-contracts",
       "executable": "node",
       "argv": [
@@ -28,17 +39,6 @@
       "requiredArtifact": {
         "mode": "captured-output",
         "path": "test-output/acceptance/project-hardening/focused-contracts.json"
-      }
-    },
-    {
-      "id": "static-analysis",
-      "executable": "npm",
-      "argv": ["run", "test:static"],
-      "timeoutMs": 1800000,
-      "acceptableExitCodes": [0],
-      "requiredArtifact": {
-        "mode": "captured-output",
-        "path": "test-output/acceptance/project-hardening/static-analysis.json"
       }
     },
     {

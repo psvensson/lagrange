@@ -206,6 +206,107 @@
       "wholeTree": true
     },
     {
+      "id": "npm-run-audit-leader-required-read-census",
+      "command": "npm run audit:leader-required-read-census",
+      "scriptName": "audit:leader-required-read-census",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "src/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-coordinator-sql-evaluation-census",
+      "command": "npm run audit:coordinator-sql-evaluation-census",
+      "scriptName": "audit:coordinator-sql-evaluation-census",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "src/live-query/**",
+        "src/partition/split-key-comparator.js",
+        "src/query/**",
+        "test/query/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-contract-authoring-fidelity",
+      "command": "npm run audit:contract-authoring-fidelity",
+      "scriptName": "audit:contract-authoring-fidelity",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "src/bootstrap/owners/partition-quorum-authority.js",
+        "src/partition/partition-local-service-status-contract.js",
+        "src/partition/partition-participant-transaction-session.js",
+        "src/partition/partition-write-footprint-contract.js"
+      ]
+    },
+    {
+      "id": "npm-run-audit-partition-write-phase-field-producer-census",
+      "command": "npm run audit:partition-write-phase-field-producer-census",
+      "scriptName": "audit:partition-write-phase-field-producer-census",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "src/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-quest-log-append-only",
+      "command": "npm run audit:quest-log-append-only",
+      "scriptName": "audit:quest-log-append-only",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "solve/quests/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-closed-quest-shape",
+      "command": "npm run audit:closed-quest-shape",
+      "scriptName": "audit:closed-quest-shape",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "scripts/**",
+        "solve/**"
+      ],
+      "wholeTree": true
+    },
+    {
+      "id": "npm-run-audit-steering-diet",
+      "command": "npm run audit:steering-diet",
+      "scriptName": "audit:steering-diet",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "architecture/**",
+        "docs/**",
+        "scripts/**",
+        "test/distributed/**",
+        "test/guidelines/**"
+      ]
+    },
+    {
+      "id": "npm-run-audit-rule-set",
+      "command": "npm run audit:rule-set",
+      "scriptName": "audit:rule-set",
+      "staticAudit": true,
+      "priority": false,
+      "inputs": [
+        "AGENTS.md",
+        "docs/steering/**",
+        "scripts/**"
+      ]
+    },
+    {
       "id": "npm-run-audit-impact-contracts",
       "command": "npm run audit:impact-contracts",
       "scriptName": "audit:impact-contracts",
@@ -353,7 +454,7 @@
       "id": "npm-run-audit-source-owner-index",
       "command": "npm run audit:source-owner-index",
       "scriptName": "audit:source-owner-index",
-      "staticAudit": false,
+      "staticAudit": true,
       "priority": false,
       "inputs": [
         "package.json",

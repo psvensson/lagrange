@@ -283,14 +283,28 @@ describe('acceptance proof manifest runner', () => {
       'utf8',
     ));
     assert.deepEqual(actual.commands.map((entry) => entry.id), [
-      'focused-contracts',
       'static-analysis',
+      'focused-contracts',
       'model-contracts',
       'owner-debt-report-inputs',
       'golden-capability-guard-scenarios',
       'fast-tests',
     ]);
-    const focused = actual.commands[0].argv;
+    const focused = actual.commands.find(
+      (entry) => entry.id === 'focused-contracts',
+    ).argv;
+    const postpush = JSON.parse(fs.readFileSync(
+      'test/manifests/project-hardening-proof-postpush-manifest.json',
+      'utf8',
+    ));
+    assert.deepEqual(postpush.commands.map((entry) => entry.id), [
+      'static-analysis-postpush',
+      'focused-contracts',
+      'model-contracts',
+      'owner-debt-report-inputs',
+      'golden-capability-guard-scenarios',
+      'change-proof',
+    ]);
     for (const required of [
       'test/scripts/run-test-files.test.js',
       'test/scripts/acceptance-proof-manifest-runner.test.js',

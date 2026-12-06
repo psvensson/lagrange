@@ -142,8 +142,24 @@ test('proof-obligations.json validates against PROOF_OBLIGATIONS_JSON_SCHEMA and
   assert.equal(validateProofObligationsSchema(data), true);
   assert.equal(validateProofObligationsSchema({...data, extraTopField: true}), false);
   const loaded = loadProofObligationsRegistry();
-  assert.equal(STATIC_AUDIT_SCRIPTS.length, 23);
+  assert.equal(STATIC_AUDIT_SCRIPTS.length, 32);
+  assert.equal(new Set(STATIC_AUDIT_SCRIPTS).size, STATIC_AUDIT_SCRIPTS.length,
+    'STATIC_AUDIT_SCRIPTS must contain no duplicate audit entries');
   assert.deepEqual(loaded.staticAuditScripts, STATIC_AUDIT_SCRIPTS);
+  for (const scriptName of [
+    'audit:source-owner-index',
+    'audit:leader-required-read-census',
+    'audit:coordinator-sql-evaluation-census',
+    'audit:contract-authoring-fidelity',
+    'audit:partition-write-phase-field-producer-census',
+    'audit:quest-log-append-only',
+    'audit:closed-quest-shape',
+    'audit:steering-diet',
+    'audit:rule-set',
+  ]) {
+    assert.ok(STATIC_AUDIT_SCRIPTS.includes(scriptName),
+      `${scriptName} must be wired into STATIC_AUDIT_SCRIPTS`);
+  }
   assert.deepEqual(SERIAL_FIRST_AUDIT_SCRIPTS, ['steering:check']);
   assert.ok(PRIORITY_AUDIT_SCRIPTS.includes('test:unused:prod'));
   assert.ok(PRIORITY_AUDIT_SCRIPTS.includes('test:deps'));
@@ -151,6 +167,39 @@ test('proof-obligations.json validates against PROOF_OBLIGATIONS_JSON_SCHEMA and
   assert.ok(PRIORITY_AUDIT_SCRIPTS.includes('test:complexity:cognitive'));
   assert.equal(COMPOSITE_SUBTASKS['audit:guidelines'].length, 9);
   assert.equal(COMPOSITE_SUBTASKS['test:metrics'].length, 4);
+});
+
+test('early preflight static audits trigger on their declared inputs', () => {
+  for (const [changed, command] of [
+    [['src/control-plane/x.js'], 'npm run audit:leader-required-read-census'],
+    [['src/control-plane/x.js'], 'npm run audit:source-owner-index'],
+    [['src/partition/x.js'], 'npm run audit:partition-write-phase-field-producer-census'],
+    [['src/query/x.js'], 'npm run audit:coordinator-sql-evaluation-census'],
+    [
+      ['src/partition/partition-write-footprint-contract.js'],
+      'npm run audit:contract-authoring-fidelity',
+    ],
+    [['solve/quests/x/log.ndjson'], 'npm run audit:quest-log-append-only'],
+    [['solve/quests/x/quest.json'], 'npm run audit:closed-quest-shape'],
+    // Closed quests may declare required proof artifacts outside solve/quests/**
+    // (for example solve/oracle/steering-stabilization-20261022.json or any
+    // repo-relative scriptArtifacts/oracle/test-receipt path), so
+    // audit:closed-quest-shape declares wholeTree: true and is never skipped.
+    [
+      ['solve/oracle/steering-stabilization-20261022.json'],
+      'npm run audit:closed-quest-shape',
+    ],
+    [['solve/evidence/example.receipt.json'], 'npm run audit:closed-quest-shape'],
+    [['docs/evidence/arbitrary-artifact.json'], 'npm run audit:closed-quest-shape'],
+    [['CLAUDE.md'], 'npm run audit:closed-quest-shape'],
+    [['docs/steering/rules.md'], 'npm run audit:steering-diet'],
+    [['docs/steering/rule-set.json'], 'npm run audit:rule-set'],
+    [['AGENTS.md'], 'npm run audit:steering-diet'],
+    [['AGENTS.md'], 'npm run audit:rule-set'],
+  ]) {
+    assert.ok(owedFor(changed).owed.includes(command),
+      `${command} must be owed when ${changed[0]} changes`);
+  }
 });
 
 test('logicalOwnerAndAmbiguitySummary aggregates logical-owner footprint and unowned source fallbacks', () => {
