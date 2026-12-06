@@ -700,6 +700,7 @@ class PartitionServiceEntryApplyBase extends PartitionServiceRaftInitBase {
         afterCommit: (effect) => scheduleEffect(COMMIT_APPLY_EFFECT_PHASE.COMMIT, effect),
         afterRollback: (effect) => scheduleEffect(COMMIT_APPLY_EFFECT_PHASE.ROLLBACK, effect)});
     }
+    let appliedInfo = null;
     if (command.sql) {
       assertTransactionSchemaWriteEnforced(this.db, this.tableName,
         readPartitionWriteOrigin(this.db) !== null);
@@ -750,11 +751,19 @@ class PartitionServiceEntryApplyBase extends PartitionServiceRaftInitBase {
       }
       recordAppliedCommittedStatement(this, {command, index, term, entryKey, identity, info,
         receipt, descriptor, afterCommit, scheduleEffect});
+      appliedInfo = info;
     }
     scheduleEffect(COMMIT_APPLY_EFFECT_PHASE.COMMIT, () =>
       this.emit(PARTITION_SERVICE_EVENT.ENTRY_COMMITTED, {
         partitionId: this.partitionId,
         command,
+        ...(appliedInfo ? {
+          changes: appliedInfo.changes,
+          ...(typeof appliedInfo.mutationKind === 'string' ?
+            {mutationKind: appliedInfo.mutationKind} : {}),
+          ...(Array.isArray(appliedInfo.affectedRows) ?
+            {affectedRows: appliedInfo.affectedRows} : {}),
+        } : {}),
       }),
     );
     // A statement was applied; a write type without a statement is recorded

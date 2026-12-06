@@ -45,6 +45,7 @@ export const SCENARIO_B_DECISION_OUTCOME = objectFreeze({
 });
 export const SCENARIO_B_MAX_DECISION_BYTES = 1024;
 export const FANOUT_CONCURRENCY_WIDTH = 3;
+const DEFAULT_TABLE_PARALLEL_CONCURRENCY = 4;
 export const VALKEY_META_PRELOAD_MODE_KEY = 'scenario-b:meta:preload_mode';
 export const VALKEY_META_SETTLED_COUNT_KEY = 'scenario-b:meta:settled_event_count';
 const VALKEY_META_CDC_LSN_KEY = 'scenario-b:meta:cdc_lsn';
@@ -241,20 +242,64 @@ async function readObservedValkeyLogicalChecksum(valkeyClient, observedTablesCon
   return benchmarkCanonicalDigest(sortedOut);
 }
 
+function resolveSqlPool(executeSql, executeSqlPool) {
+  if (Array.isArray(executeSqlPool) && executeSqlPool.length > 0) {
+    const valid = arrayFilter(executeSqlPool, (fn) => typeof fn === 'function');
+    if (valid.length > 0) return valid;
+  }
+  return [executeSql];
+}
+
+async function runBoundedSqlTasks(
+  items, pool, workerFn, maxConcurrency = DEFAULT_TABLE_PARALLEL_CONCURRENCY,
+) {
+  const results = new Array(items.length);
+  const width = Math.max(1, Math.min(maxConcurrency, pool.length, items.length));
+  if (width === 1) {
+    for (let i = 0; i < items.length; i += 1) {
+      results[i] = await workerFn(items[i], pool[0], i);
+    }
+    return results;
+  }
+  let nextIndex = 0;
+  let firstError = null;
+  const runWorker = async (slotExec) => {
+    while (firstError === null && nextIndex < items.length) {
+      const idx = nextIndex;
+      nextIndex += 1;
+      try {
+        results[idx] = await workerFn(items[idx], slotExec, idx);
+      } catch (err) {
+        if (firstError === null) firstError = err;
+        return;
+      }
+    }
+  };
+  const workers = [];
+  for (let slot = 0; slot < width; slot += 1) workers.push(runWorker(pool[slot]));
+  await Promise.all(workers);
+  if (firstError !== null) throw firstError;
+  return results;
+}
+
 export async function readObservedDatasetSnapshot({
-  executeSql, valkeyClient = null, requiresValkeyPreload = false,
+  executeSql, executeSqlPool = null, valkeyClient = null, requiresValkeyPreload = false,
 }) {
-  const observedTableRows = {};
-  const observedTablesContent = {};
-  for (const spec of TABLE_READBACK_SPECS) {
+  const pool = resolveSqlPool(executeSql, executeSqlPool);
+  const scanned = await runBoundedSqlTasks(TABLE_READBACK_SPECS, pool, async (spec, slotExec) => {
     const colList = arrayMap(spec.columns, ([col]) => col).join(', ');
-    const raw = await executeSql(
+    const raw = await slotExec(
       `SELECT ${colList} FROM ${spec.sqlTable} ORDER BY ${spec.pkCol}`, [],
     );
     const normalized = arrayMap(extractRowsArray(raw), (r) => normalizeRowForSpec(r, spec, false));
     normalized.sort((a, b) => compareAsc(a[spec.pkCol], b[spec.pkCol]));
-    observedTableRows[spec.sqlTable] = normalized.length;
-    observedTablesContent[spec.sqlTable] = normalized;
+    return {normalized, sqlTable: spec.sqlTable};
+  });
+  const observedTableRows = {};
+  const observedTablesContent = {};
+  for (let i = 0; i < scanned.length; i += 1) {
+    observedTableRows[scanned[i].sqlTable] = scanned[i].normalized.length;
+    observedTablesContent[scanned[i].sqlTable] = scanned[i].normalized;
   }
   const logicalChecksum = benchmarkCanonicalDigest(observedTablesContent);
   const valkeyLogicalChecksum = requiresValkeyPreload || valkeyClient ?
@@ -287,14 +332,14 @@ function buildValkeyVerificationFields(
 }
 
 export async function verifyScenarioBLoadedDataset({
-  executeSql, dataset, valkeyClient = null, valkeyPreloadState = null,
+  executeSql, executeSqlPool = null, dataset, valkeyClient = null, valkeyPreloadState = null,
   requiresValkeyPreload = false,
 }) {
   const {
     expectedTableRows, expectedLogicalChecksum, expectedValkeyLogicalChecksum,
   } = computeExpectedDatasetVerification(dataset);
   const snapshot = await readObservedDatasetSnapshot({
-    executeSql, valkeyClient,
+    executeSql, executeSqlPool, valkeyClient,
     requiresValkeyPreload: requiresValkeyPreload || Boolean(valkeyClient),
   });
   const countsMatch = arrayEvery(
@@ -321,50 +366,66 @@ export async function verifyScenarioBLoadedDataset({
   });
 }
 
-async function insertScenarioBEntityRows(executeSql, param, tables) {
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO accounts (account_id, related_account_id)',
-    tables.accounts, (r) => [r.accountId, r.relatedAccountId]);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO merchants (merchant_id, category_code)',
-    tables.merchants, (r) => [r.merchantId, r.categoryCode]);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO devices (device_id, os_family)',
-    tables.devices, (r) => [r.deviceId, r.osFamily]);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO related_accounts (related_account_id, linked_account_id)',
-    tables.relatedAccounts, (r) => [r.relatedAccountId, r.linkedAccountId]);
-}
-
-async function insertScenarioBEventRows(executeSql, param, tables, onEventInserted = null) {
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, flagged, ' +
-      'cross_entity_alert, payload_checksum, event_payload, byte_size)',
-    tables.accountEvents,
-    (r) => [r.eventId, r.accountId, r.amountCents, r.riskPoints, r.flagged,
-      r.crossEntityAlert, r.payloadChecksum, r.eventPayload, r.byteSize],
-    onEventInserted ? (r) => onEventInserted('account', r.accountId, r) : null);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
-      'chargeback_flag, payload_checksum, event_payload, byte_size)',
-    tables.merchantEvents,
-    (r) => [r.eventId, r.merchantId, r.amountCents, r.riskPoints,
-      r.chargebackFlag, r.payloadChecksum, r.eventPayload, r.byteSize],
-    onEventInserted ? (r) => onEventInserted('merchant', r.merchantId, r) : null);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO device_events (event_id, device_id, risk_points, failed_auth_count, ' +
-      'payload_checksum, event_payload, byte_size)',
-    tables.deviceEvents,
-    (r) => [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
-      r.payloadChecksum, r.eventPayload, r.byteSize],
-    onEventInserted ? (r) => onEventInserted('device', r.deviceId, r) : null);
-  await insertBatchedScenarioBRows(executeSql, param,
-    'INSERT INTO related_account_events (event_id, related_account_id, risk_points, flagged, ' +
-      'payload_checksum, event_payload, byte_size)',
-    tables.relatedAccountEvents,
-    (r) => [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
-      r.payloadChecksum, r.eventPayload, r.byteSize],
-    onEventInserted ? (r) => onEventInserted('related-account', r.relatedAccountId, r) : null);
+function buildMaterializedTableLoadSpecs(tables, onEventInserted = null) {
+  return [
+    {
+      insertSql: 'INSERT INTO account_events (event_id, account_id, amount_cents, risk_points, ' +
+        'flagged, cross_entity_alert, payload_checksum, event_payload, byte_size)',
+      rows: tables.accountEvents,
+      toVals: (r) => [r.eventId, r.accountId, r.amountCents, r.riskPoints, r.flagged,
+        r.crossEntityAlert, r.payloadChecksum, r.eventPayload, r.byteSize],
+      onRow: onEventInserted ? (r) => onEventInserted('account', r.accountId, r) : null,
+    },
+    {
+      insertSql: 'INSERT INTO merchant_events (event_id, merchant_id, amount_cents, risk_points, ' +
+        'chargeback_flag, payload_checksum, event_payload, byte_size)',
+      rows: tables.merchantEvents,
+      toVals: (r) => [r.eventId, r.merchantId, r.amountCents, r.riskPoints,
+        r.chargebackFlag, r.payloadChecksum, r.eventPayload, r.byteSize],
+      onRow: onEventInserted ? (r) => onEventInserted('merchant', r.merchantId, r) : null,
+    },
+    {
+      insertSql: 'INSERT INTO device_events (event_id, device_id, risk_points, ' +
+        'failed_auth_count, payload_checksum, event_payload, byte_size)',
+      rows: tables.deviceEvents,
+      toVals: (r) => [r.eventId, r.deviceId, r.riskPoints, r.failedAuthCount,
+        r.payloadChecksum, r.eventPayload, r.byteSize],
+      onRow: onEventInserted ? (r) => onEventInserted('device', r.deviceId, r) : null,
+    },
+    {
+      insertSql: 'INSERT INTO related_account_events (event_id, related_account_id, risk_points, ' +
+        'flagged, payload_checksum, event_payload, byte_size)',
+      rows: tables.relatedAccountEvents,
+      toVals: (r) => [r.eventId, r.relatedAccountId, r.riskPoints, r.flagged,
+        r.payloadChecksum, r.eventPayload, r.byteSize],
+      onRow: onEventInserted ?
+        (r) => onEventInserted('related-account', r.relatedAccountId, r) : null,
+    },
+    {
+      insertSql: 'INSERT INTO accounts (account_id, related_account_id)',
+      rows: tables.accounts,
+      toVals: (r) => [r.accountId, r.relatedAccountId],
+      onRow: null,
+    },
+    {
+      insertSql: 'INSERT INTO merchants (merchant_id, category_code)',
+      rows: tables.merchants,
+      toVals: (r) => [r.merchantId, r.categoryCode],
+      onRow: null,
+    },
+    {
+      insertSql: 'INSERT INTO devices (device_id, os_family)',
+      rows: tables.devices,
+      toVals: (r) => [r.deviceId, r.osFamily],
+      onRow: null,
+    },
+    {
+      insertSql: 'INSERT INTO related_accounts (related_account_id, linked_account_id)',
+      rows: tables.relatedAccounts,
+      toVals: (r) => [r.relatedAccountId, r.linkedAccountId],
+      onRow: null,
+    },
+  ];
 }
 
 async function installServerProceduresForDataset(executeSql, dataset, config) {
@@ -400,7 +461,7 @@ async function applyLagrangeScenarioBDdl(executeSql, ddlStatements) {
 }
 
 export async function populateScenarioBSqlTables(
-  executeSql, dialect, dataset, config, onEventInserted = null,
+  executeSql, dialect, dataset, config, onEventInserted = null, options = {},
 ) {
   if (config?.engineFamily === 'lagrange') {
     await applyLagrangeScenarioBDdl(executeSql, SCENARIO_B_DDL_STATEMENTS);
@@ -411,8 +472,11 @@ export async function populateScenarioBSqlTables(
     for (const stmt of SCENARIO_B_CITUS_DISTRIBUTION_STATEMENTS) await executeSql(stmt, []);
   }
   const param = (idx) => (dialect === 'mysql' ? '?' : `$${idx}`);
-  await insertScenarioBEntityRows(executeSql, param, dataset.tables);
-  await insertScenarioBEventRows(executeSql, param, dataset.tables, onEventInserted);
+  const pool = onEventInserted ? [executeSql] : resolveSqlPool(executeSql, options?.executeSqlPool);
+  const tableSpecs = buildMaterializedTableLoadSpecs(dataset.tables, onEventInserted);
+  await runBoundedSqlTasks(tableSpecs, pool, (spec, slotExec) =>
+    insertBatchedScenarioBRows(slotExec, param, spec.insertSql, spec.rows, spec.toVals, spec.onRow),
+  );
   await installServerProceduresForDataset(executeSql, dataset, config);
 }
 
@@ -1061,6 +1125,69 @@ async function loadSingleStreamingChunk(ctx, chunk) {
   }
 }
 
+function recordHashedStreamingChunk(ctx, chunk, rows) {
+  const sqlTable = resolveChunkSqlTable(chunk);
+  const insertSpec = STREAMING_INSERT_SPECS_BY_SQL_TABLE[sqlTable];
+  const readbackSpec = STREAMING_SPEC_BY_SQL_TABLE[sqlTable];
+  if (!ctx.observedProfileId && chunk.profileId) ctx.observedProfileId = chunk.profileId;
+  const chunkBytes = hashInsertedChunkRows(rows, readbackSpec, ctx.hashers[sqlTable]);
+  ctx.tableLogicalBytes[sqlTable] += chunkBytes;
+  ctx.tableRowCounts[sqlTable] += rows.length;
+  ctx.totalLoadedLogicalBytes += chunkBytes;
+  ctx.totalLoadedRows += rows.length;
+  return {insertSpec, sqlTable};
+}
+
+function enqueueStreamingChunkOnSlot({
+  ctx, pool, slot, sqlTable, insertSpec, rows, state,
+}) {
+  const task = (async () => {
+    try {
+      await insertBatchedScenarioBRows(
+        pool[slot], ctx.param, insertSpec.insertSql, rows, insertSpec.toVals, null,
+      );
+      ctx.chunksProcessed += 1;
+      if (ctx.onChunkLoaded) {
+        await ctx.onChunkLoaded({
+          chunksProcessed: ctx.chunksProcessed, sqlTable, totalLoadedRows: ctx.totalLoadedRows,
+        });
+      }
+    } catch (err) {
+      if (state.firstError === null) state.firstError = err;
+    } finally {
+      state.freeSlots.push(slot);
+      state.inFlight.delete(task);
+    }
+  })();
+  state.inFlight.add(task);
+}
+
+async function drainStreamingChunksBounded(ctx, chunkStream, pool) {
+  const width = Math.max(1, Math.min(DEFAULT_TABLE_PARALLEL_CONCURRENCY, pool.length));
+  if (width === 1) {
+    for await (const chunk of chunkStream) await loadSingleStreamingChunk(ctx, chunk);
+    return;
+  }
+  const state = {
+    firstError: null,
+    freeSlots: Array.from({length: width}, (_unused, idx) => idx),
+    inFlight: new Set(),
+  };
+  for await (const chunk of chunkStream) {
+    const rows = Array.isArray(chunk?.rows) ? chunk.rows : [];
+    if (rows.length === 0) continue;
+    while (state.freeSlots.length === 0 && state.firstError === null) {
+      await Promise.race(state.inFlight);
+    }
+    if (state.firstError !== null) break;
+    const slot = state.freeSlots.shift();
+    const {insertSpec, sqlTable} = recordHashedStreamingChunk(ctx, chunk, rows);
+    enqueueStreamingChunkOnSlot({ctx, pool, slot, sqlTable, insertSpec, rows, state});
+  }
+  if (state.inFlight.size > 0) await Promise.all(state.inFlight);
+  if (state.firstError !== null) throw state.firstError;
+}
+
 export async function populateScenarioBSqlTablesStreaming(
   executeSql, chunkStream, options = {},
 ) {
@@ -1080,9 +1207,9 @@ export async function populateScenarioBSqlTablesStreaming(
     totalLoadedLogicalBytes: 0,
     totalLoadedRows: 0,
   };
-  for await (const chunk of chunkStream) {
-    await loadSingleStreamingChunk(ctx, chunk);
-  }
+  const pool = ctx.onEventInserted ?
+    [executeSql] : resolveSqlPool(executeSql, options.executeSqlPool);
+  await drainStreamingChunksBounded(ctx, chunkStream, pool);
   await installStreamingServerProcedures(executeSql, options);
   return finalizeStreamingLoadSummary({
     chunksProcessed: ctx.chunksProcessed,
@@ -1309,6 +1436,12 @@ export async function verifyObservedDatasetSnapshotStreaming(
   executeSql, expectedVerification, options = {},
 ) {
   const scanOpts = resolveStreamingReadbackOptions(executeSql, expectedVerification, options);
+  const pool = resolveSqlPool(executeSql, options.executeSqlPool);
+  const tableResults = await runBoundedSqlTasks(
+    STREAMING_TABLE_READBACK_SPECS,
+    pool,
+    (spec, slotExec) => scanSingleTableStreaming(slotExec, spec, scanOpts),
+  );
   const observedTableRowCounts = {};
   const observedTableLogicalBytes = {};
   const observedTableDigests = {};
@@ -1317,10 +1450,9 @@ export async function verifyObservedDatasetSnapshotStreaming(
   let totalObservedLogicalBytes = 0;
   let corruptedRowCount = 0;
   const corruptedRowsSample = [];
-
   for (let i = 0; i < STREAMING_TABLE_READBACK_SPECS.length; i += 1) {
     const spec = STREAMING_TABLE_READBACK_SPECS[i];
-    const tableOut = await scanSingleTableStreaming(executeSql, spec, scanOpts);
+    const tableOut = tableResults[i];
     observedTableRowCounts[spec.sqlTable] = tableOut.rowCount;
     observedTableLogicalBytes[spec.sqlTable] = tableOut.logicalBytes;
     observedTableDigests[spec.sqlTable] = tableOut.digest;
@@ -1330,12 +1462,9 @@ export async function verifyObservedDatasetSnapshotStreaming(
     corruptedRowCount += tableOut.corruptedRowCount;
     appendCorruptedSamples(corruptedRowsSample, tableOut.corruptedRowsSample);
   }
-
   const observedDatasetDigest = computeStreamingDatasetDigest({
-    profileId: expectedVerification.profileId,
-    seed: expectedVerification.seed,
-    tableDigests: observedTableDigests,
-    tableLogicalBytes: observedTableLogicalBytes,
+    profileId: expectedVerification.profileId, seed: expectedVerification.seed,
+    tableDigests: observedTableDigests, tableLogicalBytes: observedTableLogicalBytes,
     tableRowCounts: observedTableRowCounts,
   });
   const mismatchReasons = collectStreamingVerificationMismatches({

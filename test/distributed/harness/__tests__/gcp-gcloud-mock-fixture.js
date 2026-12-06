@@ -148,8 +148,27 @@ case "$1 $2 $3" in
     fi
     case "$*" in
       *--format=json*)
+        ordinal="\${name##*-}"
+        reported_name="$name"
+        if [ -e "$S/wrong-name-$name" ]; then
+          reported_name="wrong-$name"
+        fi
+        in_ip="10.128.0.\${ordinal}"
+        if [ -e "$S/no-internal-$name" ]; then
+          in_ip=""
+        fi
+        if [ -e "$S/no-external-$name" ]; then
+          access_cfg='[]'
+        else
+          access_cfg="[{\\"natIP\\":\\"34.0.0.\${ordinal}\\"}]"
+        fi
+        if [ -n "$in_ip" ]; then
+          net_json="[{\\"networkIP\\":\\"$in_ip\\",\\"accessConfigs\\":$access_cfg}]"
+        else
+          net_json="[{\\"accessConfigs\\":$access_cfg}]"
+        fi
         if [ -e "$S/bad-readback" ]; then
-          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"3600"},"instanceTerminationAction":"STOP"},"disks":[{"boot":true,"autoDelete":false,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}]}\\n' "$name" "$name"
+          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"3600"},"instanceTerminationAction":"STOP"},"disks":[{"boot":true,"autoDelete":false,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}],"networkInterfaces":%s}\\n' "$reported_name" "$name" "$net_json"
         else
           lifetime="$(cat "$S/instances/$name" 2>/dev/null || true)"
           secs="$(printf '%s\\n' "$lifetime" | tr ' ' '\\n' | sed -n 's/^--max-run-duration=\\([0-9]*\\)s$/\\1/p')"
@@ -158,8 +177,8 @@ case "$1 $2 $3" in
           case "$lifetime" in
             *--boot-disk-auto-delete*) auto_del="true" ;;
           esac
-          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}]}\\n' \
-            "$name" "$secs" "$action" "$auto_del" "$name"
+          printf '{"name":"%s","scheduling":{"maxRunDuration":{"seconds":"%s"},"instanceTerminationAction":"%s"},"disks":[{"boot":true,"autoDelete":%s,"source":"https://www.googleapis.com/compute/v1/projects/bench-project/zones/us-central1-a/disks/%s"}],"networkInterfaces":%s}\\n' \
+            "$reported_name" "$secs" "$action" "$auto_del" "$name" "$net_json"
         fi ;;
       *natIP*) [ -e "$S/no-external-$name" ] || echo "34.0.0.\${name##*-}" ;;
       *networkIP*) echo "10.128.0.\${name##*-}" ;;

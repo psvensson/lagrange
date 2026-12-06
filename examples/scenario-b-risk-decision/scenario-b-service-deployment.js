@@ -34,6 +34,8 @@ const SCENARIO_B_DEPLOY_ERROR_CODE = Object.freeze({
   INSTALL_MISSING_PACKAGE_ID: 'SCENARIO_B_SERVICE_INSTALL_MISSING_PACKAGE_ID',
   INVALID_RETRY_BUDGET: 'SCENARIO_B_INVALID_RETRY_BUDGET',
   INVALID_TABLE_DDL: 'SCENARIO_B_INVALID_TABLE_DDL',
+  RETAINED_SERVICES_DRIFT: 'SCENARIO_B_RETAINED_SERVICES_DRIFT',
+  RETAINED_SERVICE_MANIFEST_MISSING: 'SCENARIO_B_RETAINED_SERVICE_MANIFEST_MISSING',
   SEEDED_ACCOUNT_MISSING: 'SCENARIO_B_SEEDED_ACCOUNT_MISSING',
 });
 
@@ -124,6 +126,14 @@ const MIN_WALL_TIME_MS = 90_000;
 const ACCOUNT_RISK_SERVICE_NAME = 'account-risk';
 const ACCESS_POLICY_SCHEMA_VERSION = 2;
 const SCENARIO_B_ERROR_PREFIX = 'SCENARIO_B_';
+const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
+const SQL_RETAINED_SHOW_SERVICES = 'SHOW SERVICES';
+const SQL_RETAINED_SERVICE_PACKAGES =
+  'SELECT package_id, package_name, artifact_digest FROM service_packages';
+const SQL_RETAINED_SERVICE_BINDINGS =
+  'SELECT binding_version_id, binding_id, binding_name, source_kind FROM service_bindings';
+const SQL_RETAINED_SERVICE_DEFINITIONS =
+  'SELECT service_id, binding_version_id, status FROM service_definitions';
 
 const TRANSIENT_DDL_INSERT_RE =
   /Schema provisioning remains active|No partitions available|Partition service not found|not routable|Distributed operation failed due to participant failures|timed out|timeout|not leader|Leader is not ready|HOST_CELL_UNAVAILABLE|CALL_INVOCATION_DEADLINE_EXCEEDED|Call Binding has no ready Cell|Call target moved|Call Cell transport failed|durable binding state|HTTP POST \/risk\/decision failed \(50[234]\)|HTTP GET \/risk\/health failed \(50[234]\)|target_unavailable|deadline_exhausted|projection wait ended|cannot yet answer it visible|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|Outbound queue for node|No connection to node|Connection to node|No handler registered for address|Cache update not observed for|stale partition epoch|topology_transition_active|serving admission fenced/iu;
@@ -483,6 +493,283 @@ async function deployLagrangeScenarioBServices({
   });
 }
 
+function validateExpectedRetainedManifest(expectedServiceManifest) {
+  const phase = SCENARIO_B_SERVICE_DEPLOY_PHASE.SERVICE_DEFINITIONS_DEPLOYED;
+  if (!expectedServiceManifest || typeof expectedServiceManifest !== 'object') {
+    throw createDeploymentError(
+      SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICE_MANIFEST_MISSING,
+      phase,
+      'Retained Scenario B trial requires expectedServiceManifest from trial 1',
+    );
+  }
+  const artifactDigest = expectedServiceManifest.artifactDigest;
+  if (!isNonEmptyString(artifactDigest) || !SHA256_DIGEST_RE.test(artifactDigest)) {
+    throw createDeploymentError(
+      SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICES_DRIFT,
+      phase,
+      `Retained expectedServiceManifest carries invalid artifactDigest: ${String(artifactDigest)}`,
+      {artifactDigest: artifactDigest ?? null},
+    );
+  }
+  const expectedNames = Array.isArray(expectedServiceManifest.serviceNames) ?
+    expectedServiceManifest.serviceNames : [];
+  const missingNames = SCENARIO_B_REQUIRED_SERVICE_NAMES.filter(
+    (name) => !expectedNames.includes(name),
+  );
+  if (missingNames.length > 0) {
+    throw createDeploymentError(
+      SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICES_DRIFT,
+      phase,
+      `Retained expectedServiceManifest is missing required services: ${missingNames.join(',')}`,
+      {missingServices: missingNames},
+    );
+  }
+  const expectedBindings = expectedServiceManifest.deployedBindings ??
+    expectedServiceManifest.bindings;
+  validateDeployedBindingsManifest(
+    expectedBindings,
+    phase,
+    SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICES_DRIFT,
+  );
+  return {artifactDigest, expectedBindings};
+}
+
+function isRetainedShowServiceRowActive(row) {
+  return Boolean(
+    row &&
+    row.desired_state === SERVICE_STATUS.ACTIVE &&
+    row.rollout_state === SERVICE_STATUS.CONVERGED &&
+    row.readiness_state === SERVICE_STATUS.READY &&
+    row.latest_failure_id == null,
+  );
+}
+
+function findUnreadyRetainedServices(showRows) {
+  const byName = new Map(showRows.map((row) => [row.service_name, row]));
+  const unready = [];
+  for (const serviceName of SCENARIO_B_REQUIRED_SERVICE_NAMES) {
+    const row = byName.get(serviceName);
+    if (!row) {
+      unready.push(Object.freeze({reason: 'service_not_listed', serviceName}));
+      continue;
+    }
+    if (!isRetainedShowServiceRowActive(row)) {
+      unready.push(Object.freeze({
+        desiredState: row.desired_state ?? null,
+        latestFailureId: row.latest_failure_id ?? null,
+        readinessState: row.readiness_state ?? null,
+        rolloutState: row.rollout_state ?? null,
+        serviceName,
+      }));
+    }
+  }
+  return unready;
+}
+
+function buildExpectedServiceEntries(expectedServiceManifest, artifactDigest) {
+  const rawList = Array.isArray(expectedServiceManifest.services) ?
+    expectedServiceManifest.services : [];
+  const byName = new Map(rawList.filter((s) => s && s.serviceName).map((s) => [s.serviceName, s]));
+  return LAGRANGE_DEPLOY_SERVICE_ORDER.map((serviceName) => {
+    const existing = byName.get(serviceName) || {};
+    return {
+      artifactDigest: existing.artifactDigest ?? artifactDigest,
+      manifestDigest: existing.manifestDigest ??
+        (serviceName === ACCOUNT_RISK_SERVICE_NAME ?
+          (expectedServiceManifest.manifestDigest ?? null) : null),
+      packageId: existing.packageId ??
+        (serviceName === ACCOUNT_RISK_SERVICE_NAME ?
+          (expectedServiceManifest.packageId ?? null) : null),
+      serviceName,
+    };
+  });
+}
+
+function matchRetainedPackageRow(expectedSvc, packageRows, packagesById) {
+  if (isNonEmptyString(expectedSvc.packageId)) {
+    const byId = packagesById.get(expectedSvc.packageId);
+    if (!byId) return {reason: 'package_id_missing', row: null};
+    if (byId.package_name !== expectedSvc.serviceName) {
+      return {reason: 'package_name_mismatch', row: byId};
+    }
+    if (byId.artifact_digest !== expectedSvc.artifactDigest) {
+      return {reason: 'artifact_digest_mismatch', row: byId};
+    }
+    return {reason: null, row: byId};
+  }
+  const matching = packageRows.find(
+    (r) => r.package_name === expectedSvc.serviceName &&
+      r.artifact_digest === expectedSvc.artifactDigest,
+  );
+  if (matching) return {reason: null, row: matching};
+  const sameName = packageRows.find((r) => r.package_name === expectedSvc.serviceName);
+  return {reason: sameName ? 'artifact_digest_mismatch' : 'package_missing', row: sameName ?? null};
+}
+
+function verifyRetainedPackages(expectedServiceManifest, artifactDigest, packageRows) {
+  const expectedServices = buildExpectedServiceEntries(expectedServiceManifest, artifactDigest);
+  const packagesById = new Map(packageRows.map((row) => [row.package_id, row]));
+  const drifted = [];
+  const verifiedServices = [];
+  for (const expectedSvc of expectedServices) {
+    const match = matchRetainedPackageRow(expectedSvc, packageRows, packagesById);
+    if (match.reason) {
+      drifted.push(Object.freeze({
+        expectedArtifactDigest: expectedSvc.artifactDigest,
+        expectedPackageId: expectedSvc.packageId,
+        observedArtifactDigest: match.row?.artifact_digest ?? null,
+        observedPackageId: match.row?.package_id ?? null,
+        reason: match.reason,
+        serviceName: expectedSvc.serviceName,
+      }));
+      continue;
+    }
+    verifiedServices.push(Object.freeze({
+      artifactDigest: match.row.artifact_digest,
+      manifestDigest: expectedSvc.manifestDigest,
+      packageId: match.row.package_id,
+      serviceName: expectedSvc.serviceName,
+    }));
+  }
+  return {drifted, verifiedServices};
+}
+
+function checkSingleRetainedBinding(binding, bindingRow, defRow) {
+  const reasons = [];
+  if (!bindingRow) {
+    reasons.push('missing_service_binding_row');
+  } else {
+    if (bindingRow.binding_id !== binding.bindingId) reasons.push('binding_id_mismatch');
+    if (bindingRow.binding_name !== binding.bindingName) reasons.push('binding_name_mismatch');
+    if (bindingRow.source_kind !== binding.sourceKind) reasons.push('binding_source_kind_mismatch');
+  }
+  if (!defRow) {
+    reasons.push('missing_service_definition_row');
+  } else {
+    if (defRow.status !== SERVICE_STATUS.ACTIVE) {
+      reasons.push(`service_definition_status_${String(defRow.status)}`);
+    }
+    if (defRow.binding_version_id !== binding.bindingVersionId) {
+      reasons.push('service_definition_binding_version_mismatch');
+    }
+  }
+  return reasons;
+}
+
+function findDriftedRetainedBindings(expectedBindings, bindingRows, defRows) {
+  const bindingsByVersionId = new Map(bindingRows.map((row) => [row.binding_version_id, row]));
+  const defsByServiceId = new Map(defRows.map((row) => [row.service_id, row]));
+  const drifted = [];
+  for (const binding of expectedBindings) {
+    const bindingRow = bindingsByVersionId.get(binding.bindingVersionId);
+    const defRow = defsByServiceId.get(binding.serviceId);
+    const reasons = checkSingleRetainedBinding(binding, bindingRow, defRow);
+    if (reasons.length > 0) {
+      drifted.push(Object.freeze({
+        bindingName: binding.bindingName,
+        bindingVersionId: binding.bindingVersionId,
+        reasons: Object.freeze(reasons),
+        serviceId: binding.serviceId,
+      }));
+    }
+  }
+  return drifted;
+}
+
+async function queryRetainedServiceCatalog(executeSql, rowsExtractor, maxAttempts, delayMs) {
+  const showRows = rowsExtractor(await executeWithProvisioningRetry(
+    () => executeSql(SQL_RETAINED_SHOW_SERVICES, []),
+    maxAttempts, delayMs, 'retained-show-services',
+  ));
+  const packageRows = rowsExtractor(await executeWithProvisioningRetry(
+    () => executeSql(SQL_RETAINED_SERVICE_PACKAGES, []),
+    maxAttempts, delayMs, 'retained-service-packages',
+  ));
+  const bindingRows = rowsExtractor(await executeWithProvisioningRetry(
+    () => executeSql(SQL_RETAINED_SERVICE_BINDINGS, []),
+    maxAttempts, delayMs, 'retained-service-bindings',
+  ));
+  const defRows = rowsExtractor(await executeWithProvisioningRetry(
+    () => executeSql(SQL_RETAINED_SERVICE_DEFINITIONS, []),
+    maxAttempts, delayMs, 'retained-service-definitions',
+  ));
+  return {bindingRows, defRows, packageRows, showRows};
+}
+
+function buildRetainedServicesReceipt(expectedServiceManifest, artifactDigest, expectedBindings,
+  verifiedServices) {
+  const servicesByName = {};
+  let accountSvc = null;
+  for (const svc of verifiedServices) {
+    servicesByName[svc.serviceName] = svc;
+    if (svc.serviceName === ACCOUNT_RISK_SERVICE_NAME) accountSvc = svc;
+  }
+  const normalizedBindings = expectedBindings.map((b) => Object.freeze({
+    bindingId: b.bindingId,
+    bindingName: b.bindingName,
+    bindingVersionId: b.bindingVersionId,
+    serviceId: b.serviceId,
+    serviceName: b.serviceName ?? null,
+    sourceKind: b.sourceKind,
+  }));
+  return Object.freeze({
+    artifactDigest,
+    deployedBindings: Object.freeze(normalizedBindings),
+    manifestDigest: expectedServiceManifest.manifestDigest ?? accountSvc?.manifestDigest ?? null,
+    packageId: accountSvc?.packageId ?? expectedServiceManifest.packageId ?? null,
+    reusedRetainedServices: true,
+    serviceName: ACCOUNT_RISK_SERVICE_NAME,
+    serviceNames: Object.freeze(verifiedServices.map((s) => s.serviceName)),
+    services: Object.freeze(verifiedServices),
+    servicesByName: Object.freeze(servicesByName),
+  });
+}
+
+async function verifyRetainedScenarioBServices({
+  executeSql,
+  extractRowsArray,
+  expectedServiceManifest,
+  retryMaxAttempts = DEFAULT_RETRY_ATTEMPTS,
+  retryDelayMs = DEFAULT_RETRY_DELAY_MS,
+}) {
+  const phase = SCENARIO_B_SERVICE_DEPLOY_PHASE.SERVICE_DEFINITIONS_DEPLOYED;
+  if (typeof executeSql !== 'function') {
+    throw createDeploymentError(
+      SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICE_MANIFEST_MISSING,
+      phase,
+      'verifyRetainedScenarioBServices requires executeSql function',
+    );
+  }
+  const {artifactDigest, expectedBindings} =
+    validateExpectedRetainedManifest(expectedServiceManifest);
+  const rowsExtractor = resolveRowsExtractor(extractRowsArray);
+  const {bindingRows, defRows, packageRows, showRows} =
+    await queryRetainedServiceCatalog(executeSql, rowsExtractor, retryMaxAttempts, retryDelayMs);
+
+  const unreadyServices = findUnreadyRetainedServices(showRows);
+  const {drifted: driftedPackages, verifiedServices} =
+    verifyRetainedPackages(expectedServiceManifest, artifactDigest, packageRows);
+  const driftedBindings = findDriftedRetainedBindings(expectedBindings, bindingRows, defRows);
+
+  if (unreadyServices.length > 0 || driftedPackages.length > 0 || driftedBindings.length > 0) {
+    throw createDeploymentError(
+      SCENARIO_B_DEPLOY_ERROR_CODE.RETAINED_SERVICES_DRIFT,
+      phase,
+      `Retained Scenario B services drifted (unreadyServices=${unreadyServices.length}, ` +
+        `driftedPackages=${driftedPackages.length}, driftedBindings=${driftedBindings.length})`,
+      Object.freeze({
+        driftedBindings: Object.freeze(driftedBindings),
+        driftedPackages: Object.freeze(driftedPackages),
+        expectedArtifactDigest: artifactDigest,
+        unreadyServices: Object.freeze(unreadyServices),
+      }),
+    );
+  }
+  return buildRetainedServicesReceipt(
+    expectedServiceManifest, artifactDigest, expectedBindings, verifiedServices,
+  );
+}
+
 export {
   CALL_INGRESS_SPECS,
   DEFAULT_RETRY_ATTEMPTS,
@@ -501,4 +788,5 @@ export {
   resolveRowsExtractor,
   sleepDelayMs,
   validateDeployedBindingsManifest,
+  verifyRetainedScenarioBServices,
 };

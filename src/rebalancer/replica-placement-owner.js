@@ -13,15 +13,12 @@ import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-record
 import {retiringWorkflowOf} from '../partition/group-retirement-evidence.js';
 import {PARTITION_SERVICE_EVENT} from '../partition/partition-service-constants.js';
 import {PLACEMENT_RESULT_FIELD} from '../partition/partition-placement-admission-constants.js';
-import {LEDGER_PARTITION_ID, isOccupyingCopy, readPlacementCensus} from
-  '../partition/partition-placement-admission-decision.js';
+import {LEDGER_PARTITION_ID, isOccupyingCopy, readPlacementCensus} from '../partition/partition-placement-admission-decision.js';
 import {COPY_MOVE_TYPES, buildPassOrderedCandidates, buildTargetCapacityRanker,
   classifyNodeStorageExclusion, computeCopyWaitingDemand, createPlacementDecisionDiagnostics,
   decideCopyCapacity, recordAdmittedCopyOccupancy, resolveOwnerMoveCopyLimits, saturatedTargetsOf,
   sourceLimitOf, summarizeCopyOccupancy, targetLimitOf} from './replica-placement-owner-capacity.js';
-import {createAdaptivePlacementBudgetController} from
-  './replica-placement-adaptive-budget.js';
-import {COPY_PHASE_WORKFLOW_STEPS} from './replica-operation-step-policy.js';
+import {createAdaptivePlacementBudgetController} from './replica-placement-adaptive-budget.js';
 import {requestPlacementAdmission, requestPlacementHoldRelease} from '../partition/partition-placement-admission.js';
 import {isWriteOutcomeUnknown, resolveEntryId} from '../partition/partition-write-kernel.js';
 import {RAFT_EVENT} from '../raft/constants.js';
@@ -48,11 +45,13 @@ import {CANDIDATE_FAILED, classifyCandidateFailure, createProposalProgress, isCo
   recordProposalHandover} from './replica-placement-owner-proposal-knowledge.js';
 import {PLACEMENT_TERM_START, createTenureCustody, isTermStartApplied, requestLeadershipStartCdcDrive,
   tenureFenceRefusal} from './replica-placement-owner-tenure.js';
+import {hasStorageExclusionChanged, readLedgerOperationRowById, rowSignatureOf,
+  shouldWakeOnCommittedLedgerEntry, shouldWakeOnOperationRowChange} from
+  './replica-placement-owner-wake-filters.js';
 
 const PLACEMENT_RESYNC_INTERVAL_MS = 60_000;
 const ENTRY_KIND_RELEASE = 'release'; const ENTRY_KIND_ADMIT = 'admit';
 const CACHE_OP_DELETE = 'DELETE'; const CACHE_OP_UPDATE = 'UPDATE';
-const SIGNATURE_SEPARATOR = ':';
 const DISPOSITION = Object.freeze({
   EXCLUDED_STATUS: 'excluded_status', EVALUATION_UNEXAMINED: 'evaluation_unexamined',
   REFUSED: 'refused', TENURE_ENDED: 'tenure_ended', UNCONFIRMED: 'unconfirmed',
@@ -61,54 +60,11 @@ const DISPOSITION = Object.freeze({
 });
 const LOG_PASS_FAILED = 'Replica placement pass failed; its triggers wait for the next wake';
 const LOG_CANDIDATE_FAILED = 'Replica placement candidate failed; the pass goes on';
-const OPERATION_SIGNATURE_SQL = Object.freeze({
-  BY_ID: 'SELECT workflow_step, status, steps_history FROM replica_operations WHERE operation_id = ?',
-});
 const CACHE_TABLE_TRIGGER = Object.freeze({
   [TABLES.SERVICES]: PLACEMENT_TRIGGER.SERVICES_CHANGED,
   [TABLES.PARTITIONS]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
   [TABLES.TABLES]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
 });
-
-function readLedgerOperationRowById(ledgerService, operationId) {
-  const store = ledgerService?.db;
-  if (!store || store.open === false || !isFunction(store.prepare)) return null;
-  return store.prepare(OPERATION_SIGNATURE_SQL.BY_ID).get(operationId) ?? null;
-}
-
-function rowSignatureOf(row) {
-  return `${row.workflow_step}:${row.status}:${row.steps_history}`;
-}
-
-function isInFlightCopyStepRow(row) {
-  return Boolean(row && COPY_PHASE_WORKFLOW_STEPS.has(row.workflow_step)) &&
-    !(typeof row.steps_history === 'string' &&
-      row.steps_history.includes(PLACEMENT_DISPATCH_HOLD.LEDGER_AWAITING_COPY_IDLE));
-}
-
-function isOwnInFlightOperationRow(ownEntryIds, row) {
-  if (ownEntryIds.size === 0 || typeof row?.steps_history !== 'string') return false;
-  for (const entryId of ownEntryIds) if (row.steps_history.includes(entryId)) return true;
-  return false;
-}
-
-function isInFlightCopyStepTransition(prevSig, row) {
-  if (prevSig === undefined || !isInFlightCopyStepRow(row)) return false;
-  return COPY_PHASE_WORKFLOW_STEPS.has(prevSig.split(SIGNATURE_SEPARATOR)[0]) &&
-    !prevSig.includes(PLACEMENT_DISPATCH_HOLD.LEDGER_AWAITING_COPY_IDLE);
-}
-
-function shouldWakeOnOperationRowChange(seenSigs, ownIds, row, op) {
-  if (!row) return false;
-  const opId = row[COLUMN.OPERATION_ID];
-  if (typeof opId !== 'string') return true;
-  if (op === CACHE_OP_DELETE) return seenSigs.delete(opId), true;
-  const sig = rowSignatureOf(row);
-  const prevSig = seenSigs.get(opId);
-  if (prevSig === sig) return false;
-  seenSigs.set(opId, sig);
-  return !isOwnInFlightOperationRow(ownIds, row) && !isInFlightCopyStepTransition(prevSig, row);
-}
 
 function shouldStopPlacementPass(candidate, state) {
   return state.ledgerIncomplete ||
@@ -246,8 +202,8 @@ class ReplicaPlacementOwner {
   attachLedgerListeners() {
     const ledger = this.ledgerPartitionService;
     const onCommitted = (event) => {
-      const entryId = event?.command?.entryId;
-      if (entryId && this.ownEntryIds.has(entryId)) return;
+      if (!shouldWakeOnCommittedLedgerEntry(this.seenRowSignatures, this.ownEntryIds,
+        this.custody?.retainedTriggers, event)) return;
       this.notify(PLACEMENT_TRIGGER.LEDGER_COMMIT);
     };
     const onWriteReleased = () => this.notify(PLACEMENT_TRIGGER.WRITE_PATH_RELEASED);
@@ -277,8 +233,13 @@ class ReplicaPlacementOwner {
       this.unsubscribers.push(() => this.systemTableCache.offCacheApplyChange(onCache));
     }
     if (this.storageAccountingService) {
-      this.unsubscribers.push(this.storageAccountingService.subscribeCapacitySemanticChanges(() =>
-        this.notify(PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED)));
+      this.unsubscribers.push(this.storageAccountingService.subscribeCapacitySemanticChanges(
+        (change) => {
+          if (hasStorageExclusionChanged(change)) {
+            this.notify(PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED);
+          }
+        },
+      ));
     }
     if (isFunction(this.adaptiveBudgetController?.subscribe)) {
       this.unsubscribers.push(this.adaptiveBudgetController.subscribe(() =>

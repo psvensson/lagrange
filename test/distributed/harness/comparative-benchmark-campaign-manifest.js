@@ -439,20 +439,147 @@ function normalizeStrategiesList(strategies, trials) {
   return normalizedStrategies;
 }
 
+function requireSweepPointRate(rawPoint, index) {
+  const rate = rawPoint.offeredRatePerSec;
+  if (!numberIsFinite(rate) || rate <= 0) {
+    throw new Error(
+      `research sweepPoints[${index}].offeredRatePerSec must be a positive number, got ${rate}`,
+    );
+  }
+  return rate;
+}
+
+function verifyConsistentScheduledAndPerWorker(scheduled, perWorker, workers, index) {
+  validateSafeIntegerAtLeast(scheduled, `sweepPoints[${index}].scheduledDecisions`, 1);
+  validateSafeIntegerAtLeast(
+    perWorker,
+    `sweepPoints[${index}].measurementOperationsPerWorker`,
+    1,
+  );
+  if (scheduled !== workers * perWorker) {
+    throw new Error(
+      `research sweepPoints[${index}] scheduledDecisions (${scheduled}) does not match ` +
+        `workers (${workers}) * measurementOperationsPerWorker (${perWorker})`,
+    );
+  }
+  return perWorker;
+}
+
+function resolveSweepPointOpsPerWorker(rawPoint, index, workers) {
+  const scheduled = rawPoint.scheduledDecisions;
+  const totalMeasured = rawPoint.measuredOperations ?? rawPoint.sampleSize;
+  const perWorker = rawPoint.measurementOperationsPerWorker;
+  if (scheduled !== undefined && totalMeasured !== undefined) {
+    throw new Error(
+      `research sweepPoints[${index}] cannot combine scheduledDecisions with measuredOperations`,
+    );
+  }
+  if (scheduled === undefined && totalMeasured === undefined && perWorker === undefined) {
+    throw new Error(
+      `research sweepPoints[${index}] requires scheduledDecisions or ` +
+        'measurementOperationsPerWorker',
+    );
+  }
+  if (scheduled !== undefined && perWorker !== undefined) {
+    return verifyConsistentScheduledAndPerWorker(scheduled, perWorker, workers, index);
+  }
+  return resolveMeasurementOpsPerWorker({
+    measuredOperations: scheduled ?? rawPoint.measuredOperations,
+    sampleSize: rawPoint.sampleSize,
+    measurementOperationsPerWorker: perWorker,
+    effectiveWorkers: workers,
+  });
+}
+
+function normalizeSingleSweepPoint(rawPoint, index, baseWorkload, defaultWarmup) {
+  if (!rawPoint || typeof rawPoint !== 'object' || arrayIsArray(rawPoint)) {
+    throw new Error(`research sweepPoints[${index}] must be an object`);
+  }
+  const workers = resolveWorkersOption(rawPoint.workers, rawPoint.concurrency);
+  if (workers === undefined) {
+    throw new Error(`research sweepPoints[${index}] requires workers`);
+  }
+  const offeredRatePerSec = requireSweepPointRate(rawPoint, index);
+  const measurementOperationsPerWorker = resolveSweepPointOpsPerWorker(rawPoint, index, workers);
+  validateSafeIntegerAtLeast(
+    rawPoint.warmupOperationsPerWorker,
+    `sweepPoints[${index}].warmupOperationsPerWorker`,
+    0,
+  );
+  const warmupOperationsPerWorker = rawPoint.warmupOperationsPerWorker ??
+    defaultWarmup ?? baseWorkload.warmupOperationsPerWorker;
+  return Object.freeze({
+    workers,
+    offeredRatePerSec,
+    scheduledDecisions: workers * measurementOperationsPerWorker,
+    measurementOperationsPerWorker,
+    warmupOperationsPerWorker,
+  });
+}
+
+function assertNoSweepPointsConflicts(options) {
+  const conflicts = [
+    ['workers', options.workers],
+    ['concurrency', options.concurrency],
+    ['offeredRatePerSec', options.offeredRatePerSec],
+    ['measuredOperations', options.measuredOperations],
+    ['sampleSize', options.sampleSize],
+    ['measurementOperationsPerWorker', options.measurementOperationsPerWorker],
+  ];
+  for (const [name, value] of conflicts) {
+    if (value !== undefined) {
+      throw new Error(`research session cannot combine sweepPoints with ${name}`);
+    }
+  }
+}
+
+function normalizeSweepPointsList(options, baseProfile, baseWorkload) {
+  const rawPoints = options.sweepPoints;
+  if (rawPoints === undefined || rawPoints === null) return undefined;
+  if (baseProfile.scenario !== SCENARIO_B) {
+    throw new Error('research session sweepPoints is only supported for Scenario B research');
+  }
+  if (!arrayIsArray(rawPoints) || rawPoints.length === 0) {
+    throw new Error('research session sweepPoints must be a non-empty array');
+  }
+  assertNoSweepPointsConflicts(options);
+  validateSafeIntegerAtLeast(options.warmupOperationsPerWorker, 'warmupOperationsPerWorker', 0);
+  if (options.trials !== undefined && options.trials !== rawPoints.length) {
+    throw new Error(
+      `research session trials (${options.trials}) must match sweepPoints count ` +
+        `(${rawPoints.length}) when both are specified`,
+    );
+  }
+  return Object.freeze(arrayMap(rawPoints, (point, index) =>
+    normalizeSingleSweepPoint(point, index, baseWorkload, options.warmupOperationsPerWorker),
+  ));
+}
+
 function normalizeResearchSessionOptions(
   options = {},
   baseWorkload = COMPARATIVE_RESEARCH_PROFILE.workload,
+  baseProfile = COMPARATIVE_RESEARCH_PROFILE,
 ) {
   const {trials, strategies, offeredRatePerSec} = options;
   validatePositiveTrialCount(trials);
   validatePositiveOfferedRate(offeredRatePerSec);
-  const normalizedStrategies = normalizeStrategiesList(strategies, trials);
-  const workload = resolveResearchWorkloadOverrides(options, baseWorkload);
+  const sweepPoints = normalizeSweepPointsList(options, baseProfile, baseWorkload);
+  const effectiveTrials = sweepPoints ? sweepPoints.length : trials;
+  const normalizedStrategies = normalizeStrategiesList(strategies, effectiveTrials);
+  const workload = sweepPoints ?
+    Object.freeze({
+      ...baseWorkload,
+      workers: sweepPoints[0].workers,
+      measurementOperationsPerWorker: sweepPoints[0].measurementOperationsPerWorker,
+      warmupOperationsPerWorker: sweepPoints[0].warmupOperationsPerWorker,
+    }) :
+    resolveResearchWorkloadOverrides(options, baseWorkload);
   return {
-    trials,
+    trials: effectiveTrials,
     strategies: normalizedStrategies,
-    offeredRatePerSec,
+    offeredRatePerSec: sweepPoints ? sweepPoints[0].offeredRatePerSec : offeredRatePerSec,
     workload,
+    sweepPoints,
   };
 }
 
@@ -461,14 +588,15 @@ function researchProfileWithSession(profileOrOptions, maybeOptions) {
     profileOrOptions.kind === PLAN_KIND.RESEARCH);
   const baseProfile = hasProfile ? profileOrOptions : COMPARATIVE_RESEARCH_PROFILE;
   const rawOptions = (hasProfile ? maybeOptions : profileOrOptions) ?? {};
-  const {trials, strategies, offeredRatePerSec, workload} =
-    normalizeResearchSessionOptions(rawOptions, baseProfile.workload);
+  const {trials, strategies, offeredRatePerSec, workload, sweepPoints} =
+    normalizeResearchSessionOptions(rawOptions, baseProfile.workload, baseProfile);
   return Object.freeze({
     ...baseProfile,
     ...(trials === undefined ? {} : {trials}),
     ...(strategies === undefined ? {} : {strategies}),
     ...(offeredRatePerSec === undefined ? {} : {offeredRatePerSec}),
     ...(workload === undefined ? {} : {workload}),
+    ...(sweepPoints === undefined ? {} : {sweepPoints}),
   });
 }
 
@@ -595,6 +723,7 @@ function smokePlanOf(profile, systems) {
     ...(profile.formationWaitSeconds === undefined ? {} :
       {formationWaitSeconds: profile.formationWaitSeconds}),
     ...(profile.product === undefined ? {} : {product: profile.product}),
+    ...(profile.sweepPoints === undefined ? {} : {sweepPoints: profile.sweepPoints}),
   };
 }
 
@@ -610,12 +739,64 @@ function runOf({campaignId, profile, targetId, offeredRatePerSec, repetition, or
   };
 }
 
+function buildSweepPointRun({
+  campaignId, profile, targetId, deploymentGroup, point, trialIndex, trialCount,
+  repetitionByRate, strategies, orderIndex,
+}) {
+  const repetition = (repetitionByRate.get(point.offeredRatePerSec) ?? 0) + 1;
+  repetitionByRate.set(point.offeredRatePerSec, repetition);
+  const base = runOf({
+    campaignId, profile, targetId, repetition,
+    offeredRatePerSec: point.offeredRatePerSec, orderIndex,
+  });
+  const strategyEntry = strategies ? strategies[(trialIndex - 1) % strategies.length] : null;
+  const transitionKind = trialIndex === MIN_TRIALS ?
+    STRATEGY_TRANSITION_KIND.FRESH_DEPLOYMENT :
+    STRATEGY_TRANSITION_KIND.RETAINED_PROCESS;
+  const pointWorkload = Object.freeze({
+    ...profile.workload,
+    workers: point.workers,
+    measurementOperationsPerWorker: point.measurementOperationsPerWorker,
+    warmupOperationsPerWorker: point.warmupOperationsPerWorker,
+  });
+  return {
+    ...base,
+    deploymentGroup,
+    trialIndex,
+    trialCount,
+    freshDeployment: trialIndex === MIN_TRIALS,
+    workload: pointWorkload,
+    scheduledDecisions: point.scheduledDecisions,
+    ...(strategyEntry ? {
+      strategy: {
+        strategyId: strategyEntry.strategyId,
+        parameters: strategyEntry.parameters,
+        transitionKind,
+      },
+    } : {}),
+  };
+}
+
 function appendResearchTargetRuns({runs, campaignId, profile, targetId, groupIndex}) {
   const session = normalizeResearchSessionOptions({
     trials: profile.trials,
     strategies: profile.strategies,
-  }, profile.workload);
+    sweepPoints: profile.sweepPoints,
+  }, profile.workload, profile);
   const strategies = session.strategies ?? null;
+  if (session.sweepPoints) {
+    const groupOrdinal = stringPadStart(String(groupIndex + 1), RUN_ORDINAL_WIDTH, '0');
+    const deploymentGroup = `${campaignId}-${targetId}-${GROUP_ORDINAL_PREFIX}${groupOrdinal}`;
+    const repetitionByRate = new Map();
+    const trialCount = session.sweepPoints.length;
+    for (let i = 0; i < trialCount; i += 1) {
+      runs.push(buildSweepPointRun({
+        campaignId, profile, targetId, deploymentGroup, point: session.sweepPoints[i],
+        trialIndex: i + 1, trialCount, repetitionByRate, strategies, orderIndex: runs.length,
+      }));
+    }
+    return;
+  }
   const trialCount = session.trials ?? (strategies ? strategies.length : MIN_TRIALS);
   const isSession = trialCount > MIN_TRIALS || strategies !== null;
   if (!isSession) {

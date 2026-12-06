@@ -194,7 +194,10 @@ class CDCHandler extends EventEmitter {
     this.eventBuffer = new Map(); // tableName -> array of pending events
     this.lastAppliedTimestamp = new Map(); // tableName -> last applied HLC timestamp
     this.lastAppliedTimestampByKey = new Map(); // tableName -> key -> HLC
-    this.processedEventIds = new Set(); // For deduplication
+    // Share the cache-owned dedupe set across co-located MG replicas on one cache.
+    this.processedEventIds = cache.sharedCdcProcessedEventIds instanceof Set ?
+      cache.sharedCdcProcessedEventIds :
+      new Set();
 
     // Configuration
     const config = ConfigurationManager.getInstance();

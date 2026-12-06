@@ -161,6 +161,8 @@ unique_nonempty() {
 }
 
 FAILED_ITEMS=()
+PARALLEL_GCLOUD_MAX=8
+ACTIVE_TMP_DIRS=()
 append_failure() {
   local message="$1"
   local existing
@@ -170,6 +172,23 @@ append_failure() {
     fi
   done
   FAILED_ITEMS+=("${message}")
+}
+
+cleanup_active_tmp_dirs() {
+  local dir=""
+  for dir in "${ACTIVE_TMP_DIRS[@]+"${ACTIVE_TMP_DIRS[@]}"}"; do
+    if [ -n "${dir}" ]; then
+      rm -rf "${dir}"
+    fi
+  done
+  ACTIVE_TMP_DIRS=()
+}
+
+wait_pid_batch() {
+  local pid=""
+  for pid in "$@"; do
+    wait "${pid}" || true
+  done
 }
 
 # The account gcloud acts as (the operator's gcloud configuration), printed with the project.
@@ -268,19 +287,18 @@ is_gcp_not_found() {
   printf '%s\n' "${stderr_text}" | grep -Eqi '(was not found|not found|HTTPError 404)'
 }
 
-verify_instance_absent() {
-  local node="$1"
-  local err_file
-  err_file="$(mktemp)"
-  local rc=0
-  gcloud compute instances describe "${node}" \
-    --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
-    >/dev/null 2>"${err_file}" || rc=$?
+fold_absent_describe_result() {
+  local label="$1"
+  local rc_file="$2"
+  local err_file="$3"
+  local rc=1
+  rc="$(cat "${rc_file}" 2>/dev/null || echo 1)"
   local err_text=""
-  err_text="$(cat "${err_file}")"
-  rm -f "${err_file}"
+  if [ -f "${err_file}" ]; then
+    err_text="$(cat "${err_file}")"
+  fi
   if [ "${rc}" -eq 0 ]; then
-    append_failure "VM ${node} (still present)"
+    append_failure "${label} (still present)"
     return 1
   fi
   if is_gcp_not_found "${err_text}"; then
@@ -289,104 +307,467 @@ verify_instance_absent() {
   if [ -n "${err_text}" ]; then
     printf '%s\n' "${err_text}" >&2
   fi
-  append_failure "VM ${node} (could not confirm absent via describe)"
+  append_failure "${label} (could not confirm absent via describe)"
   return 1
 }
 
-verify_disk_absent() {
-  local disk="$1"
-  local err_file
-  err_file="$(mktemp)"
-  local rc=0
-  gcloud compute disks describe "${disk}" \
-    --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
-    >/dev/null 2>"${err_file}" || rc=$?
-  local err_text=""
-  err_text="$(cat "${err_file}")"
-  rm -f "${err_file}"
+emit_resource_delete_result() {
+  local mode="$1"
+  local kind="$2"
+  local name="$3"
+  local rc="$4"
+  local out_file="$5"
+  local err_file="$6"
+  if [ -s "${out_file}" ]; then
+    cat "${out_file}"
+  fi
+  if [ -s "${err_file}" ]; then
+    cat "${err_file}" >&2
+  fi
   if [ "${rc}" -eq 0 ]; then
-    append_failure "disk ${disk} (still present)"
-    return 1
+    if [ "${mode}" = "teardown" ]; then
+      echo "[gcp] deleted ${kind} ${name}"
+    else
+      echo "[gcp] partial-create cleanup: deleted ${kind} ${name}" >&2
+    fi
+  else
+    if [ "${mode}" = "teardown" ]; then
+      echo "[gcp] FAILED to delete ${kind} ${name}" >&2
+    else
+      echo "[gcp] partial-create cleanup: FAILED to delete ${kind} ${name}" >&2
+    fi
+    append_failure "${kind} ${name}"
   fi
-  if is_gcp_not_found "${err_text}"; then
-    return 0
-  fi
-  if [ -n "${err_text}" ]; then
-    printf '%s\n' "${err_text}" >&2
-  fi
-  append_failure "disk ${disk} (could not confirm absent via describe)"
-  return 1
 }
 
-verify_firewall_rule_absent() {
-  local rule="$1"
-  local err_file
-  err_file="$(mktemp)"
-  local rc=0
-  gcloud compute firewall-rules describe "${rule}" \
-    --project="${PROJECT_ID}" --format='value(name)' \
-    >/dev/null 2>"${err_file}" || rc=$?
-  local err_text=""
-  err_text="$(cat "${err_file}")"
-  rm -f "${err_file}"
-  if [ "${rc}" -eq 0 ]; then
-    append_failure "firewall rule ${rule} (still present)"
-    return 1
-  fi
-  if is_gcp_not_found "${err_text}"; then
+delete_present_instances_parallel() {
+  local mode="$1"
+  local present_lines="$2"
+  if [ "${#TARGET_VMS[@]}" -eq 0 ]; then
     return 0
   fi
-  if [ -n "${err_text}" ]; then
-    printf '%s\n' "${err_text}" >&2
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local present_flags=()
+  local pids=()
+  local idx=0
+  local node=""
+  for idx in "${!TARGET_VMS[@]}"; do
+    node="${TARGET_VMS[${idx}]}"
+    if printf '%s\n' "${present_lines}" | grep -Fqx "${node}"; then
+      present_flags[${idx}]=1
+      (
+        local rc=0
+        gcloud compute instances delete "${node}" \
+          --project="${PROJECT_ID}" --zone="${ZONE}" --quiet \
+          >"${work_dir}/vm-${idx}.out" 2>"${work_dir}/vm-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/vm-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    else
+      present_flags[${idx}]=0
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
   fi
-  append_failure "firewall rule ${rule} (could not confirm absent via describe)"
-  return 1
+  for idx in "${!TARGET_VMS[@]}"; do
+    node="${TARGET_VMS[${idx}]}"
+    if [ "${present_flags[${idx}]}" -eq 1 ]; then
+      local rc=1
+      rc="$(cat "${work_dir}/vm-${idx}.rc" 2>/dev/null || echo 1)"
+      emit_resource_delete_result "${mode}" "VM" "${node}" "${rc}" \
+        "${work_dir}/vm-${idx}.out" "${work_dir}/vm-${idx}.err"
+    elif [ "${mode}" = "teardown" ]; then
+      echo "[gcp] VM ${node} already absent"
+    fi
+  done
+  rm -rf "${work_dir}"
+}
+
+probe_and_delete_instances_parallel() {
+  if [ "${#TARGET_VMS[@]}" -eq 0 ]; then
+    return 0
+  fi
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local pids=()
+  local idx=0
+  local node=""
+  for idx in "${!TARGET_VMS[@]}"; do
+    node="${TARGET_VMS[${idx}]}"
+    (
+      local rc=0
+      gcloud compute instances describe "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+        --format='value(name)' >/dev/null 2>"${work_dir}/desc-${idx}.err" || rc=$?
+      printf '%s\n' "${rc}" > "${work_dir}/desc-${idx}.rc"
+    ) &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+      wait_pid_batch "${pids[@]}"
+      pids=()
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+    pids=()
+  fi
+  for idx in "${!TARGET_VMS[@]}"; do
+    node="${TARGET_VMS[${idx}]}"
+    local desc_rc=1
+    desc_rc="$(cat "${work_dir}/desc-${idx}.rc" 2>/dev/null || echo 1)"
+    if [ "${desc_rc}" -eq 0 ]; then
+      (
+        local rc=0
+        gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+          --quiet >"${work_dir}/del-${idx}.out" 2>"${work_dir}/del-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/del-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+  fi
+  for idx in "${!TARGET_VMS[@]}"; do
+    node="${TARGET_VMS[${idx}]}"
+    local desc_rc=1
+    desc_rc="$(cat "${work_dir}/desc-${idx}.rc" 2>/dev/null || echo 1)"
+    if [ "${desc_rc}" -eq 0 ]; then
+      local del_rc=1
+      del_rc="$(cat "${work_dir}/del-${idx}.rc" 2>/dev/null || echo 1)"
+      emit_resource_delete_result "cleanup" "VM" "${node}" "${del_rc}" \
+        "${work_dir}/del-${idx}.out" "${work_dir}/del-${idx}.err"
+    else
+      local desc_err=""
+      desc_err="$(cat "${work_dir}/desc-${idx}.err" 2>/dev/null || true)"
+      if ! is_gcp_not_found "${desc_err}" && [ -n "${desc_err}" ]; then
+        printf '%s\n' "${desc_err}" >&2
+      fi
+    fi
+  done
+  rm -rf "${work_dir}"
+}
+
+delete_disks_parallel() {
+  local mode="$1"
+  shift
+  if [ "$#" -eq 0 ]; then
+    return 0
+  fi
+  local disks=("$@")
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local pids=()
+  local idx=0
+  local disk=""
+  for idx in "${!disks[@]}"; do
+    disk="${disks[${idx}]}"
+    (
+      local rc=0
+      gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet \
+        >"${work_dir}/disk-${idx}.out" 2>"${work_dir}/disk-${idx}.err" || rc=$?
+      printf '%s\n' "${rc}" > "${work_dir}/disk-${idx}.rc"
+    ) &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+      wait_pid_batch "${pids[@]}"
+      pids=()
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+  fi
+  for idx in "${!disks[@]}"; do
+    disk="${disks[${idx}]}"
+    local rc=1
+    rc="$(cat "${work_dir}/disk-${idx}.rc" 2>/dev/null || echo 1)"
+    emit_resource_delete_result "${mode}" "disk" "${disk}" "${rc}" \
+      "${work_dir}/disk-${idx}.out" "${work_dir}/disk-${idx}.err"
+  done
+  rm -rf "${work_dir}"
+}
+
+probe_and_delete_extra_tracked_disks_parallel() {
+  local mode="$1"
+  local discovered_lines="$2"
+  local extra_disks=()
+  local disk=""
+  for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
+    if printf '%s\n' "${discovered_lines}" | grep -Fqx "${disk}"; then
+      continue
+    fi
+    extra_disks+=("${disk}")
+  done
+  if [ "${#extra_disks[@]}" -eq 0 ]; then
+    return 0
+  fi
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local pids=()
+  local idx=0
+  for idx in "${!extra_disks[@]}"; do
+    disk="${extra_disks[${idx}]}"
+    (
+      local rc=0
+      gcloud compute disks describe "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" \
+        --format='value(name)' >/dev/null 2>"${work_dir}/desc-${idx}.err" || rc=$?
+      printf '%s\n' "${rc}" > "${work_dir}/desc-${idx}.rc"
+    ) &
+    pids+=("$!")
+    if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+      wait_pid_batch "${pids[@]}"
+      pids=()
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+    pids=()
+  fi
+  for idx in "${!extra_disks[@]}"; do
+    disk="${extra_disks[${idx}]}"
+    local desc_rc=1
+    desc_rc="$(cat "${work_dir}/desc-${idx}.rc" 2>/dev/null || echo 1)"
+    if [ "${desc_rc}" -eq 0 ]; then
+      (
+        local rc=0
+        gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet \
+          >"${work_dir}/del-${idx}.out" 2>"${work_dir}/del-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/del-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+  fi
+  for idx in "${!extra_disks[@]}"; do
+    disk="${extra_disks[${idx}]}"
+    local desc_rc=1
+    desc_rc="$(cat "${work_dir}/desc-${idx}.rc" 2>/dev/null || echo 1)"
+    if [ "${desc_rc}" -eq 0 ]; then
+      local del_rc=1
+      del_rc="$(cat "${work_dir}/del-${idx}.rc" 2>/dev/null || echo 1)"
+      emit_resource_delete_result "${mode}" "disk" "${disk}" "${del_rc}" \
+        "${work_dir}/del-${idx}.out" "${work_dir}/del-${idx}.err"
+    else
+      local desc_err=""
+      desc_err="$(cat "${work_dir}/desc-${idx}.err" 2>/dev/null || true)"
+      if ! is_gcp_not_found "${desc_err}" && [ -n "${desc_err}" ]; then
+        printf '%s\n' "${desc_err}" >&2
+      fi
+    fi
+  done
+  rm -rf "${work_dir}"
+}
+
+delete_firewall_rules_parallel() {
+  local mode="$1"
+  local present_rules="$2"
+  if [ "${#TARGET_FIREWALL_RULES[@]}" -eq 0 ]; then
+    return 0
+  fi
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local present_flags=()
+  local pids=()
+  local idx=0
+  local rule=""
+  for idx in "${!TARGET_FIREWALL_RULES[@]}"; do
+    rule="${TARGET_FIREWALL_RULES[${idx}]}"
+    if printf '%s\n' "${present_rules}" | grep -Fqx "${rule}"; then
+      present_flags[${idx}]=1
+      (
+        local rc=0
+        gcloud compute firewall-rules delete "${rule}" --project="${PROJECT_ID}" --quiet \
+          >"${work_dir}/fw-${idx}.out" 2>"${work_dir}/fw-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/fw-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    else
+      present_flags[${idx}]=0
+    fi
+  done
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+  fi
+  for idx in "${!TARGET_FIREWALL_RULES[@]}"; do
+    rule="${TARGET_FIREWALL_RULES[${idx}]}"
+    if [ "${present_flags[${idx}]}" -eq 1 ]; then
+      local rc=1
+      rc="$(cat "${work_dir}/fw-${idx}.rc" 2>/dev/null || echo 1)"
+      emit_resource_delete_result "${mode}" "firewall rule" "${rule}" "${rc}" \
+        "${work_dir}/fw-${idx}.out" "${work_dir}/fw-${idx}.err"
+    elif [ "${mode}" = "teardown" ]; then
+      echo "[gcp] firewall rule ${rule} already absent"
+    fi
+  done
+  rm -rf "${work_dir}"
 }
 
 verify_cluster_resources_absent() {
+  local work_dir=""
+  work_dir="$(mktemp -d)"
+  ACTIVE_TMP_DIRS+=("${work_dir}")
+  local pids=()
+  local idx=0
   local item=""
-  for item in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
-    verify_instance_absent "${item}" || true
-  done
-  for item in "${TARGET_DISKS[@]+"${TARGET_DISKS[@]}"}"; do
-    verify_disk_absent "${item}" || true
-  done
-  for item in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
-    verify_firewall_rule_absent "${item}" || true
-  done
 
-  local remaining_vms=""
-  if remaining_vms="$(campaign_instances)"; then
+  if [ "${#TARGET_VMS[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_VMS[@]}"; do
+      item="${TARGET_VMS[${idx}]}"
+      (
+        local rc=0
+        gcloud compute instances describe "${item}" \
+          --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
+          >/dev/null 2>"${work_dir}/vm-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/vm-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    done
+  fi
+
+  if [ "${#TARGET_DISKS[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_DISKS[@]}"; do
+      item="${TARGET_DISKS[${idx}]}"
+      (
+        local rc=0
+        gcloud compute disks describe "${item}" \
+          --project="${PROJECT_ID}" --zone="${ZONE}" --format='value(name)' \
+          >/dev/null 2>"${work_dir}/disk-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/disk-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    done
+  fi
+
+  if [ "${#TARGET_FIREWALL_RULES[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_FIREWALL_RULES[@]}"; do
+      item="${TARGET_FIREWALL_RULES[${idx}]}"
+      (
+        local rc=0
+        gcloud compute firewall-rules describe "${item}" \
+          --project="${PROJECT_ID}" --format='value(name)' \
+          >/dev/null 2>"${work_dir}/fw-${idx}.err" || rc=$?
+        printf '%s\n' "${rc}" > "${work_dir}/fw-${idx}.rc"
+      ) &
+      pids+=("$!")
+      if [ "${#pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+        wait_pid_batch "${pids[@]}"
+        pids=()
+      fi
+    done
+  fi
+
+  (
+    local rc=0
+    campaign_instances >"${work_dir}/list-vms.out" 2>"${work_dir}/list-vms.err" || rc=$?
+    printf '%s\n' "${rc}" > "${work_dir}/list-vms.rc"
+  ) &
+  pids+=("$!")
+  (
+    local rc=0
+    campaign_disks >"${work_dir}/list-disks.out" 2>"${work_dir}/list-disks.err" || rc=$?
+    printf '%s\n' "${rc}" > "${work_dir}/list-disks.rc"
+  ) &
+  pids+=("$!")
+  (
+    local rc=0
+    firewall_rule_names >"${work_dir}/list-fw.out" 2>"${work_dir}/list-fw.err" || rc=$?
+    printf '%s\n' "${rc}" > "${work_dir}/list-fw.rc"
+  ) &
+  pids+=("$!")
+
+  if [ "${#pids[@]}" -gt 0 ]; then
+    wait_pid_batch "${pids[@]}"
+  fi
+
+  if [ "${#TARGET_VMS[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_VMS[@]}"; do
+      fold_absent_describe_result "VM ${TARGET_VMS[${idx}]}" \
+        "${work_dir}/vm-${idx}.rc" "${work_dir}/vm-${idx}.err" || true
+    done
+  fi
+  if [ "${#TARGET_DISKS[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_DISKS[@]}"; do
+      fold_absent_describe_result "disk ${TARGET_DISKS[${idx}]}" \
+        "${work_dir}/disk-${idx}.rc" "${work_dir}/disk-${idx}.err" || true
+    done
+  fi
+  if [ "${#TARGET_FIREWALL_RULES[@]}" -gt 0 ]; then
+    for idx in "${!TARGET_FIREWALL_RULES[@]}"; do
+      fold_absent_describe_result "firewall rule ${TARGET_FIREWALL_RULES[${idx}]}" \
+        "${work_dir}/fw-${idx}.rc" "${work_dir}/fw-${idx}.err" || true
+    done
+  fi
+
+  local list_rc=1
+  list_rc="$(cat "${work_dir}/list-vms.rc" 2>/dev/null || echo 1)"
+  if [ "${list_rc}" -eq 0 ]; then
     while IFS= read -r item; do
       if [ -n "${item}" ]; then
         append_failure "VM ${item} (still present)"
       fi
-    done <<< "${remaining_vms}"
+    done < "${work_dir}/list-vms.out"
   else
+    [ -s "${work_dir}/list-vms.err" ] && cat "${work_dir}/list-vms.err" >&2
     append_failure "VMs ${TARGET_VMS[*]} (could not confirm they are gone)"
   fi
 
-  local remaining_disks=""
-  if remaining_disks="$(campaign_disks)"; then
+  list_rc="$(cat "${work_dir}/list-disks.rc" 2>/dev/null || echo 1)"
+  if [ "${list_rc}" -eq 0 ]; then
     while IFS= read -r item; do
       if [ -n "${item}" ]; then
         append_failure "disk ${item} (still present)"
       fi
-    done <<< "${remaining_disks}"
+    done < "${work_dir}/list-disks.out"
   else
+    [ -s "${work_dir}/list-disks.err" ] && cat "${work_dir}/list-disks.err" >&2
     append_failure "disks of ${CLUSTER_PREFIX} (could not confirm they are gone)"
   fi
 
-  local remaining_rules=""
-  if remaining_rules="$(firewall_rule_names)"; then
+  list_rc="$(cat "${work_dir}/list-fw.rc" 2>/dev/null || echo 1)"
+  if [ "${list_rc}" -eq 0 ]; then
     while IFS= read -r item; do
       if [ -n "${item}" ]; then
         append_failure "firewall rule ${item} (still present)"
       fi
-    done <<< "${remaining_rules}"
+    done < "${work_dir}/list-fw.out"
   else
+    [ -s "${work_dir}/list-fw.err" ] && cat "${work_dir}/list-fw.err" >&2
     append_failure "firewall rule ${FIREWALL_RULE} (could not confirm it is gone)"
   fi
+
+  rm -rf "${work_dir}"
 }
 
 cleanup_created_prefix() {
@@ -422,42 +803,13 @@ cleanup_created_prefix() {
     "${TRACKED_INSTANCES[@]+"${TRACKED_INSTANCES[@]}"}" \
     "${discovered_instances[@]+"${discovered_instances[@]}"}")
 
-  local node=""
-  for node in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
-    if [ "${list_vms_ok}" -eq 1 ]; then
-      if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
-        if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-          echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
-        else
-          echo "[gcp] partial-create cleanup: FAILED to delete VM ${node}" >&2
-          append_failure "VM ${node}"
-        fi
-      fi
-    else
-      # List failed during partial-create cleanup: probe each expected/tracked VM via describe
-      # before attempting deletion so we never leave created VMs running behind a list outage.
-      local desc_err_file=""
-      desc_err_file="$(mktemp)"
-      local desc_rc=0
-      gcloud compute instances describe "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" \
-        --format='value(name)' >/dev/null 2>"${desc_err_file}" || desc_rc=$?
-      local desc_err=""
-      desc_err="$(cat "${desc_err_file}")"
-      rm -f "${desc_err_file}"
-      if [ "${desc_rc}" -eq 0 ]; then
-        if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-          echo "[gcp] partial-create cleanup: deleted VM ${node}" >&2
-        else
-          echo "[gcp] partial-create cleanup: FAILED to delete VM ${node}" >&2
-          append_failure "VM ${node}"
-        fi
-      elif ! is_gcp_not_found "${desc_err}"; then
-        if [ -n "${desc_err}" ]; then
-          printf '%s\n' "${desc_err}" >&2
-        fi
-      fi
-    fi
-  done
+  if [ "${list_vms_ok}" -eq 1 ]; then
+    delete_present_instances_parallel "cleanup" "${present}"
+  else
+    # List failed during partial-create cleanup: probe each expected/tracked VM via describe
+    # before attempting deletion so we never leave created VMs running behind a list outage.
+    probe_and_delete_instances_parallel
+  fi
 
   local present_disks=""
   local discovered_disks=()
@@ -481,41 +833,8 @@ cleanup_created_prefix() {
     "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}" \
     "${discovered_disks[@]+"${discovered_disks[@]}"}")
 
-  local disk=""
-  for disk in "${discovered_disks[@]+"${discovered_disks[@]}"}"; do
-    if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-      echo "[gcp] partial-create cleanup: deleted disk ${disk}" >&2
-    else
-      echo "[gcp] partial-create cleanup: FAILED to delete disk ${disk}" >&2
-      append_failure "disk ${disk}"
-    fi
-  done
-
-  for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
-    if printf '%s\n' "${discovered_disks[@]+"${discovered_disks[@]}"}" | grep -Fqx "${disk}"; then
-      continue
-    fi
-    local tracked_disk_err_file=""
-    tracked_disk_err_file="$(mktemp)"
-    local tracked_disk_rc=0
-    gcloud compute disks describe "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" \
-      --format='value(name)' >/dev/null 2>"${tracked_disk_err_file}" || tracked_disk_rc=$?
-    local tracked_disk_err=""
-    tracked_disk_err="$(cat "${tracked_disk_err_file}")"
-    rm -f "${tracked_disk_err_file}"
-    if [ "${tracked_disk_rc}" -eq 0 ]; then
-      if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-        echo "[gcp] partial-create cleanup: deleted disk ${disk}" >&2
-      else
-        echo "[gcp] partial-create cleanup: FAILED to delete disk ${disk}" >&2
-        append_failure "disk ${disk}"
-      fi
-    elif ! is_gcp_not_found "${tracked_disk_err}"; then
-      if [ -n "${tracked_disk_err}" ]; then
-        printf '%s\n' "${tracked_disk_err}" >&2
-      fi
-    fi
-  done
+  delete_disks_parallel "cleanup" "${discovered_disks[@]+"${discovered_disks[@]}"}"
+  probe_and_delete_extra_tracked_disks_parallel "cleanup" "${present_disks}"
 
   TARGET_FIREWALL_RULES=()
   while IFS= read -r item; do
@@ -527,18 +846,8 @@ cleanup_created_prefix() {
     "${TRACKED_FIREWALL_RULES[@]+"${TRACKED_FIREWALL_RULES[@]}"}")
 
   local rules=""
-  local rule=""
   if rules="$(firewall_rule_names)"; then
-    for rule in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
-      if printf '%s\n' "${rules}" | grep -Fqx "${rule}"; then
-        if gcloud compute firewall-rules delete "${rule}" --project="${PROJECT_ID}" --quiet; then
-          echo "[gcp] partial-create cleanup: deleted firewall rule ${rule}" >&2
-        else
-          echo "[gcp] partial-create cleanup: FAILED to delete firewall rule ${rule}" >&2
-          append_failure "firewall rule ${rule}"
-        fi
-      fi
-    done
+    delete_firewall_rules_parallel "cleanup" "${rules}"
   else
     append_failure "firewall rule ${FIREWALL_RULE} (could not list firewall rules during partial-create cleanup)"
   fi
@@ -557,7 +866,18 @@ cleanup_created_prefix() {
   fi
 }
 
+on_teardown_signal() {
+  local sig_exit="$1"
+  trap - EXIT INT TERM
+  cleanup_active_tmp_dirs
+  reconcile_spend_ledger "cleanup-incomplete" "false" "teardown interrupted by signal; resources may still be billed" || true
+  exit "${sig_exit}"
+}
+
 if [ "${1:-}" = "--teardown" ]; then
+  trap cleanup_active_tmp_dirs EXIT
+  trap 'on_teardown_signal 130' INT
+  trap 'on_teardown_signal 143' TERM
   print_account
   FAILED_ITEMS=()
   if ! load_tracked_resources; then
@@ -589,20 +909,10 @@ if [ "${1:-}" = "--teardown" ]; then
 
   echo "[gcp] Teardown: VMs ${TARGET_VMS[*]} and firewall rule ${FIREWALL_RULE} in ${PROJECT_ID}/${ZONE}"
 
-  for node in "${TARGET_VMS[@]+"${TARGET_VMS[@]}"}"; do
-    if printf '%s\n' "${present}" | grep -Fqx "${node}"; then
-      if gcloud compute instances delete "${node}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-        echo "[gcp] deleted VM ${node}"
-      else
-        echo "[gcp] FAILED to delete VM ${node}" >&2
-        append_failure "VM ${node}"
-      fi
-    else
-      echo "[gcp] VM ${node} already absent"
-    fi
-  done
+  delete_present_instances_parallel "teardown" "${present}"
 
   DISCOVERED_DISKS=()
+  present_disks=""
   if present_disks="$(campaign_disks)"; then
     while IFS= read -r item; do
       if [ -n "${item}" ]; then
@@ -623,39 +933,10 @@ if [ "${1:-}" = "--teardown" ]; then
     "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}" \
     "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}")
 
-  for disk in "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}"; do
-    if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-      echo "[gcp] deleted disk ${disk}"
-    else
-      echo "[gcp] FAILED to delete disk ${disk}" >&2
-      append_failure "disk ${disk}"
-    fi
-  done
+  delete_disks_parallel "teardown" "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}"
 
   # Also delete any ledger-tracked disk that was not matched by the prefix-wide disk filter.
-  for disk in "${TRACKED_DISKS[@]+"${TRACKED_DISKS[@]}"}"; do
-    if printf '%s\n' "${DISCOVERED_DISKS[@]+"${DISCOVERED_DISKS[@]}"}" | grep -Fqx "${disk}"; then
-      continue
-    fi
-    tracked_disk_err_file="$(mktemp)"
-    tracked_disk_rc=0
-    gcloud compute disks describe "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" \
-      --format='value(name)' >/dev/null 2>"${tracked_disk_err_file}" || tracked_disk_rc=$?
-    tracked_disk_err="$(cat "${tracked_disk_err_file}")"
-    rm -f "${tracked_disk_err_file}"
-    if [ "${tracked_disk_rc}" -eq 0 ]; then
-      if gcloud compute disks delete "${disk}" --project="${PROJECT_ID}" --zone="${ZONE}" --quiet; then
-        echo "[gcp] deleted disk ${disk}"
-      else
-        echo "[gcp] FAILED to delete disk ${disk}" >&2
-        append_failure "disk ${disk}"
-      fi
-    elif ! is_gcp_not_found "${tracked_disk_err}"; then
-      if [ -n "${tracked_disk_err}" ]; then
-        printf '%s\n' "${tracked_disk_err}" >&2
-      fi
-    fi
-  done
+  probe_and_delete_extra_tracked_disks_parallel "teardown" "${present_disks}"
 
   TARGET_FIREWALL_RULES=()
   while IFS= read -r item; do
@@ -667,18 +948,7 @@ if [ "${1:-}" = "--teardown" ]; then
     "${TRACKED_FIREWALL_RULES[@]+"${TRACKED_FIREWALL_RULES[@]}"}")
 
   if rules="$(firewall_rule_names)"; then
-    for rule in "${TARGET_FIREWALL_RULES[@]+"${TARGET_FIREWALL_RULES[@]}"}"; do
-      if printf '%s\n' "${rules}" | grep -Fqx "${rule}"; then
-        if gcloud compute firewall-rules delete "${rule}" --project="${PROJECT_ID}" --quiet; then
-          echo "[gcp] deleted firewall rule ${rule}"
-        else
-          echo "[gcp] FAILED to delete firewall rule ${rule}" >&2
-          append_failure "firewall rule ${rule}"
-        fi
-      else
-        echo "[gcp] firewall rule ${rule} already absent"
-      fi
-    done
+    delete_firewall_rules_parallel "teardown" "${rules}"
   else
     append_failure "firewall rule ${FIREWALL_RULE} (could not ask whether it exists)"
   fi
@@ -761,6 +1031,7 @@ if [ -n "${rules}" ]; then
 fi
 
 TMP_META=""
+READBACK_DIR=""
 CREATE_IN_PROGRESS=1
 CLEANUP_DONE=0
 on_create_exit() {
@@ -773,6 +1044,10 @@ on_create_exit() {
     if [ -n "${TMP_META}" ]; then
       rm -f "${TMP_META}"
     fi
+    if [ -n "${READBACK_DIR}" ]; then
+      rm -rf "${READBACK_DIR}"
+    fi
+    cleanup_active_tmp_dirs
   fi
   exit "${status}"
 }
@@ -822,38 +1097,63 @@ gcloud compute instances create "${NODES[@]}" \
   "${LIFETIME_ARGS[@]}" \
   "${META_ARGS[@]}"
 
-echo "[gcp] Verifying post-create provider lifetime and boot-disk auto-delete readback..."
-for node in "${NODES[@]}"; do
-  readback_json="$(gcloud compute instances describe "${node}" \
-    --project="${PROJECT_ID}" \
-    --zone="${ZONE}" \
-    --format=json)" || fail "could not read back created VM ${node} for lifetime verification"
-  printf '%s' "${readback_json}" | node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
-    --verify-readback \
-    --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
-    --reservation-id "${SPEND_RESERVATION_ID}" \
-    --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
-    --expected-instance "${node}" >/dev/null ||
-    fail "VM ${node} failed provider lifetime / bootDisk.autoDelete readback verification"
+echo "[gcp] Verifying post-create provider lifetime, boot-disk auto-delete, and addresses..."
+READBACK_DIR="$(mktemp -d)"
+describe_pids=()
+for idx in "${!NODES[@]}"; do
+  node="${NODES[${idx}]}"
+  (
+    rc=0
+    gcloud compute instances describe "${node}" \
+      --project="${PROJECT_ID}" \
+      --zone="${ZONE}" \
+      --format=json \
+      >"${READBACK_DIR}/${idx}.json" 2>"${READBACK_DIR}/${idx}.err" || rc=$?
+    printf '%s\n' "${rc}" > "${READBACK_DIR}/${idx}.rc"
+  ) &
+  describe_pids+=("$!")
+  if [ "${#describe_pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
+    wait_pid_batch "${describe_pids[@]}"
+    describe_pids=()
+  fi
+done
+if [ "${#describe_pids[@]}" -gt 0 ]; then
+  wait_pid_batch "${describe_pids[@]}"
+fi
+
+readback_entry_args=()
+for idx in "${!NODES[@]}"; do
+  node="${NODES[${idx}]}"
+  desc_rc="$(cat "${READBACK_DIR}/${idx}.rc" 2>/dev/null || echo 1)"
+  if [ "${desc_rc}" -ne 0 ]; then
+    if [ -s "${READBACK_DIR}/${idx}.err" ]; then
+      cat "${READBACK_DIR}/${idx}.err" >&2
+    fi
+    fail "could not read back created VM ${node} for lifetime verification"
+  fi
+  readback_entry_args+=(--readback-entry "${node}=${READBACK_DIR}/${idx}.json")
 done
 
-echo "[gcp] Resolving internal and external IP addresses..."
+readback_addresses="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
+  --verify-readback-batch \
+  --format addresses \
+  --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
+  --reservation-id "${SPEND_RESERVATION_ID}" \
+  --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
+  "${readback_entry_args[@]}")" ||
+  fail "provider lifetime / bootDisk.autoDelete / address readback verification failed"
+
 INTERNAL_IPS=()
 EXTERNAL_IPS=()
-for node in "${NODES[@]}"; do
-  in_ip="$(gcloud compute instances describe "${node}" \
-    --project="${PROJECT_ID}" \
-    --zone="${ZONE}" \
-    --format='get(networkInterfaces[0].networkIP)')"
-  ex_ip="$(gcloud compute instances describe "${node}" \
-    --project="${PROJECT_ID}" \
-    --zone="${ZONE}" \
-    --format='get(networkInterfaces[0].accessConfigs[0].natIP)')"
+while IFS=' ' read -r in_ip ex_ip; do
   [ -n "${in_ip}" ] && [ -n "${ex_ip}" ] ||
-    fail "VM ${node} has no internal or external address (internal '${in_ip}', external '${ex_ip}')"
+    fail "provider readback verification returned malformed address entry"
   INTERNAL_IPS+=("${in_ip}")
   EXTERNAL_IPS+=("${ex_ip}")
-done
+done <<< "${readback_addresses}"
+if [ "${#INTERNAL_IPS[@]}" -ne "${#NODES[@]}" ] || [ "${#EXTERNAL_IPS[@]}" -ne "${#NODES[@]}" ]; then
+  fail "provider readback verification returned ${#INTERNAL_IPS[@]} addresses for ${#NODES[@]} VMs"
+fi
 
 CREATE_IN_PROGRESS=0
 
@@ -875,7 +1175,7 @@ echo "on the client VM, then place what the campaign needs (the campaign itself 
 echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
 echo "Then preview and run with the same options:"
 echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --dry-run"
-echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\""
+echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
 echo ""
 echo "When finished, tear down all resources with:"
 echo "  ./docs/benchmarks/cloud/provision-gcp.sh --teardown"

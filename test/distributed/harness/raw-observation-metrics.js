@@ -7,6 +7,10 @@ import {
   OPERATION_OUTCOME, benchmarkTerminalCompletedCount, summarizeBenchmarkLatencies,
   summarizeBenchmarkRates,
 } from './benchmark-operation-outcome.js';
+import {
+  RUN_STATE,
+  isNotExecutedRun,
+} from './comparative-benchmark-campaign-fail-fast.js';
 import {summarizeOltpBaselineLatencies} from './oltp-baseline-workload.js';
 import {
   AGGREGATION_METHOD_MEDIAN, aggregateStrategyClientStatementsAndRetries,
@@ -455,6 +459,7 @@ function summarizeTrialAccounting(observations, metrics) {
 }
 
 function safeDeriveMetrics(run) {
+  if (isNotExecutedRun(run)) return null;
   const obs = run ? run.observations : null;
   if (!obs || !arrayIsArray(obs[OBSERVATIONS_FIELD.REQUESTS]) ||
       !obs[OBSERVATIONS_FIELD.ACCOUNTING]) {
@@ -564,14 +569,60 @@ function resolveTrialAnnotations(run) {
   const strategy = resolveTrialStrategy(safeRun, settle);
   const exec = safeRun.execution || {};
   const failure = exec.failure || {};
+  const notExecuted = exec.state === RUN_STATE.NOT_EXECUTED;
   return {
     state: exec.state ?? null,
     failureCode: failure.code ?? null,
+    ...(notExecuted ? {
+      dependencyRunId: failure.dependencyRunId ?? null,
+      dependencyTargetId: failure.dependencyTargetId ?? null,
+    } : {}),
     ...resolveTrialClosureAndDataset(safeRun),
     finalStateStatus: resolveTrialFinalStateStatus(safeRun),
     strategy,
     settle,
   };
+}
+
+function resolveScheduledDecisionsOf(plan, observations, workers, workload) {
+  if (numberIsFinite(plan.scheduledDecisions)) return plan.scheduledDecisions;
+  if (numberIsFinite(observations?.plannedOffered)) return observations.plannedOffered;
+  if (workers !== null && numberIsFinite(workload.measurementOperationsPerWorker)) {
+    return workers * workload.measurementOperationsPerWorker;
+  }
+  return null;
+}
+
+function resolveTrialWorkloadPoint(run, observations, metrics) {
+  const plan = run?.plan || {};
+  const workload = plan.workload || {};
+  const workers = numberIsFinite(workload.workers) ? workload.workers : null;
+  const offeredRatePerSec = numberIsFinite(plan.offeredRatePerSec) ?
+    plan.offeredRatePerSec : (metrics?.offeredRatePerSec ?? null);
+  const scheduledDecisions = resolveScheduledDecisionsOf(plan, observations, workers, workload);
+  return {workers, offeredRatePerSec, scheduledDecisions};
+}
+
+function summarizeSingleSetupPhaseEntry(entry) {
+  const safe = entry || {};
+  return {
+    phase: safe.phase ?? null,
+    status: safe.status ?? null,
+    elapsedMs: numberIsFinite(safe.elapsedMs) ? round(safe.elapsedMs) : null,
+    ...(safe.detail !== undefined && safe.detail !== null ? {detail: safe.detail} : {}),
+    ...(safe.error ? {error: safe.error} : {}),
+  };
+}
+
+function summarizeTrialSetupPhases(observations) {
+  const sp = observations?.setupPhases;
+  if (!sp || typeof sp !== 'object') return null;
+  const phases = arrayIsArray(sp.phases) ? arrayMap(sp.phases, summarizeSingleSetupPhaseEntry) : [];
+  const byName = {};
+  for (const entry of phases) {
+    if (entry.phase) byName[entry.phase] = entry;
+  }
+  return {failingPhase: sp.failingPhase ?? null, phases, byName};
 }
 
 function summarizeTrialRecord(run, index, totalTrials) {
@@ -584,11 +635,14 @@ function summarizeTrialRecord(run, index, totalTrials) {
   const transactionTelemetry = summarizeTrialTransactionTelemetry(observations);
   const clientStatementAndRetrySummary = summarizeClientStatementsAndRetries(observations);
   const endToEndLatencyMs = metrics ? metrics.latencyMs : null;
+  const setupPhases = summarizeTrialSetupPhases(observations);
   return {
     runId: run ? run.runId : null,
+    ...resolveTrialWorkloadPoint(run, observations, metrics),
     ...resolveTrialPlacementInfo(run, index, totalTrials),
     ...resolveTrialAnnotations(run),
     ...extractTrialRates(metrics),
+    ...(setupPhases ? {setupPhases} : {}),
     phaseSpansSec: summarizeTrialPhaseSpans(run, metrics),
     accounting: summarizeTrialAccounting(observations, metrics),
     latencyMs: endToEndLatencyMs, endToEndLatencyMs, executionLatencyMs,
@@ -698,12 +752,16 @@ function buildStrategyBucketSummary(strategyId, groupEntries) {
   const group = arrayMap(groupEntries, (e) => e.trial);
   const completedEntries = arrayFilter(groupEntries, (e) => e.trial.state === COMPLETED_STATUS);
   const completed = arrayMap(completedEntries, (e) => e.trial);
+  const notExecutedTrialCount = arrayFilter(
+    group, (t) => t.state === RUN_STATE.NOT_EXECUTED,
+  ).length;
   const pooledRequests = collectPooledRequests(completedEntries);
   const parameters = group[0]?.strategy?.parameters ?? {};
   const transactionTelemetry = summarizeStrategyTransactionTelemetry(completed);
   return {
     strategyId, parameters, trialIndices: arrayMap(group, (t) => t.trialIndex),
     trialCount: group.length, completedTrialCount: completed.length,
+    notExecutedTrialCount,
     meanCommittedPerSec: numericMean(arrayMap(completed, (t) => t.committedPerSec)),
     meanTerminalCompletedPerSec: numericMean(arrayMap(completed, (t) => t.terminalCompletedPerSec)),
     meanConflictExhaustedPerSec: numericMean(arrayMap(completed, (t) => t.conflictExhaustedPerSec)),
@@ -815,11 +873,13 @@ function summarizeResearchSession(input) {
   const trials = arrayMap(runs, (run, index) => summarizeTrialRecord(run, index, runs.length));
   const groups = [...new Set(arrayFilter(arrayMap(trials, (t) => t.deploymentGroup), Boolean))];
   const completedTrials = arrayFilter(trials, (t) => t.state === COMPLETED_STATUS);
+  const notExecutedTrials = arrayFilter(trials, (t) => t.state === RUN_STATE.NOT_EXECUTED);
   return objectFreeze({
     ...resolveSessionContext(header, runs[0]),
     deploymentGroups: groups,
     trialCount: trials.length,
     completedTrialCount: completedTrials.length,
+    notExecutedTrialCount: notExecutedTrials.length,
     stoppedReason: resolveStoppedReason(runs),
     trials,
     placementEpochs: summarizePlacementEpochs(trials),
@@ -1095,6 +1155,7 @@ function checkArmCorrectnessIssue(run) {
 }
 
 function checkSingleArmRunOutcomes(run) {
+  if (isNotExecutedRun(run)) return ['arm_run_not_executed', 'arm_run_not_completed'];
   const obs = run ? run.observations : null;
   const acct = obs ? obs.accounting : null;
   const issues = [];

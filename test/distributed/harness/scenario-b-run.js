@@ -82,6 +82,8 @@ import {
 const THOUSAND = 1000;
 const STATEMENTS_AWAITED_PER_ATTEMPT = 4;
 const DEFAULT_REPLICATION_FACTOR = 3;
+const RESET_METHOD_CREATED = 'created-and-loaded';
+const RESET_METHOD_VERIFIED_RETAINED = 'verified-retained-dataset';
 
 const SCENARIO_B_SETUP_PHASE = objectFreeze({
   DATASET_LOADED_AND_VERIFIED: 'dataset_loaded_and_verified',
@@ -325,13 +327,8 @@ function toCompactPhaseError(error) {
 
 function createInitialPhaseEntry(phase) {
   return objectFreeze({
-    phase,
-    status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED,
-    startedAt: null,
-    endedAt: null,
-    elapsedMs: null,
-    detail: null,
-    error: null,
+    phase, status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED,
+    startedAt: null, endedAt: null, elapsedMs: null, detail: null, error: null,
   });
 }
 
@@ -341,19 +338,13 @@ function createSetupPhaseTracker(nowFn = Date.now) {
     entries.set(phase, createInitialPhaseEntry(phase));
   }
   let failingPhase = null;
-
   const setEntry = (phase, fields) => {
     entries.set(phase, objectFreeze({
-      phase,
-      status: fields.status,
-      startedAt: fields.startedAt ?? null,
-      endedAt: fields.endedAt ?? null,
-      elapsedMs: fields.elapsedMs ?? null,
-      detail: fields.detail ?? null,
-      error: fields.error ?? null,
+      phase, status: fields.status, startedAt: fields.startedAt ?? null,
+      endedAt: fields.endedAt ?? null, elapsedMs: fields.elapsedMs ?? null,
+      detail: fields.detail ?? null, error: fields.error ?? null,
     }));
   };
-
   return {
     begin(phase) {
       const startMs = nowFn();
@@ -362,78 +353,53 @@ function createSetupPhaseTracker(nowFn = Date.now) {
     complete(handle, detail = null) {
       const endMs = nowFn();
       setEntry(handle.phase, {
-        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED,
-        startedAt: handle.startedAt,
-        endedAt: new Date(endMs).toISOString(),
-        elapsedMs: Math.max(0, endMs - handle.startMs),
-        detail,
-        error: null,
+        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED, startedAt: handle.startedAt,
+        endedAt: new Date(endMs).toISOString(), elapsedMs: Math.max(0, endMs - handle.startMs),
+        detail, error: null,
       });
     },
     completeWindow(phase, {startedAt, endedAt, elapsedMs, detail = null}) {
       setEntry(phase, {
-        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED,
-        startedAt,
-        endedAt,
-        elapsedMs: Math.max(0, elapsedMs),
-        detail,
-        error: null,
+        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED, startedAt, endedAt,
+        elapsedMs: Math.max(0, elapsedMs), detail, error: null,
       });
     },
     fail(handle, error, detail = null) {
       const endMs = nowFn();
       failingPhase = handle.phase;
       setEntry(handle.phase, {
-        status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED,
-        startedAt: handle.startedAt,
-        endedAt: new Date(endMs).toISOString(),
-        elapsedMs: Math.max(0, endMs - handle.startMs),
-        detail,
-        error: toCompactPhaseError(error),
+        status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED, startedAt: handle.startedAt,
+        endedAt: new Date(endMs).toISOString(), elapsedMs: Math.max(0, endMs - handle.startMs),
+        detail, error: toCompactPhaseError(error),
       });
     },
     failWindow(phase, {startedAt, endedAt, elapsedMs, error, detail = null}) {
       failingPhase = phase;
       setEntry(phase, {
-        status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED,
-        startedAt,
-        endedAt,
-        elapsedMs: Math.max(0, elapsedMs),
-        detail,
-        error: toCompactPhaseError(error),
+        status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED, startedAt, endedAt,
+        elapsedMs: Math.max(0, elapsedMs), detail, error: toCompactPhaseError(error),
       });
     },
     markNotApplicable(phase, detail = null) {
       setEntry(phase, {
         status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_APPLICABLE,
-        startedAt: null,
-        endedAt: null,
-        elapsedMs: 0,
-        detail,
-        error: null,
+        startedAt: null, endedAt: null, elapsedMs: 0, detail, error: null,
       });
     },
     markPartial(phase, {startedAt, endedAt, elapsedMs, detail = null}) {
       setEntry(phase, {
-        status: SCENARIO_B_SETUP_PHASE_STATUS.PARTIAL,
-        startedAt,
-        endedAt,
-        elapsedMs: Math.max(0, elapsedMs),
-        detail,
-        error: null,
+        status: SCENARIO_B_SETUP_PHASE_STATUS.PARTIAL, startedAt, endedAt,
+        elapsedMs: Math.max(0, elapsedMs), detail, error: null,
       });
     },
     snapshot(overrideFailingPhase = null) {
       const phases = arrayMap(SCENARIO_B_SETUP_PHASE_ORDER, (phase) => entries.get(phase));
       const byName = {};
-      for (const entry of phases) {
-        byName[entry.phase] = entry;
-      }
+      for (const entry of phases) byName[entry.phase] = entry;
       return objectFreeze({
         failingPhase: failingPhase ?? overrideFailingPhase ?? null,
         order: SCENARIO_B_SETUP_PHASE_ORDER,
-        phases: objectFreeze(phases),
-        byName: objectFreeze(byName),
+        phases: objectFreeze(phases), byName: objectFreeze(byName),
       });
     },
   };
@@ -467,27 +433,19 @@ function buildStoppedScenarioBRun({
   const emulatedProduct = Boolean(registry?.emulatedProduct === true);
   const driverProvenance = registry?.driverProvenance ?? null;
   return objectFreeze({
-    adapterId,
-    plan: planRecord,
+    adapterId, plan: planRecord,
     deployment: objectFreeze({
-      endpoint,
-      dataset: objectFreeze({resetMethod, verification: datasetVerification}),
+      endpoint, dataset: objectFreeze({resetMethod, verification: datasetVerification}),
     }),
     measurementProvenance: objectFreeze({
       executionPath: emulatedProduct ? 'emulated-product-fixture' : 'live-product-wire',
-      emulatedProduct,
-      driverProvenance,
-      wireBytesSource: 'not-measured',
-      movementSource: 'not-measured',
+      emulatedProduct, driverProvenance,
+      wireBytesSource: 'not-measured', movementSource: 'not-measured',
     }),
     observations: objectFreeze({
-      runStatus,
-      ...(setup ? {setup} : {}),
-      ...(setupPhases ? {setupPhases} : {}),
-      warmup,
+      runStatus, ...(setup ? {setup} : {}), ...(setupPhases ? {setupPhases} : {}), warmup,
       plannedOffered: measurementOperations.length,
-      requests: unissued.records,
-      accounting: unissued.accounting,
+      requests: unissued.records, accounting: unissued.accounting,
       executedOperationsDigest: computeExecutedOperationsDigest(unissued.records),
       window: objectFreeze({
         scheduledMs, drainMs: 0, drainOverrunMs: 0,
@@ -499,8 +457,7 @@ function buildStoppedScenarioBRun({
       maxLatencyMs: null,
     }),
     correctness: objectFreeze({
-      semanticGate: null,
-      finalState: null,
+      semanticGate: null, finalState: null,
       finalStateObservation: objectFreeze({status: 'not-observed', reason: runStatus}),
     }),
     cleanup: objectFreeze({closed: true}),
@@ -516,8 +473,7 @@ function optionalCompiledServiceFields(prov) {
       {compiledServiceManifestDigest: prov.compiledServiceManifestDigest} : {}),
     ...(prov.compiledServicePackageId ?
       {compiledServicePackageId: prov.compiledServicePackageId} : {}),
-    ...(Array.isArray(prov.servicesInvoked) ?
-      {servicesInvoked: prov.servicesInvoked} : {}),
+    ...(Array.isArray(prov.servicesInvoked) ? {servicesInvoked: prov.servicesInvoked} : {}),
     ...(typeof prov.fanOutMaxInFlight === 'number' ?
       {fanOutMaxInFlight: prov.fanOutMaxInFlight} : {}),
     ...(typeof prov.overlappingExecutionProven === 'boolean' ?
@@ -639,17 +595,11 @@ function buildTypedPhaseFailure(err, phase, fallbackCode = 'setup_error') {
 
 function buildPhaseStoppedRun(params, setup, datasetVerification, phaseTracker) {
   return buildStoppedScenarioBRun({
-    adapterId: params.adapterId,
-    planRecord: params.planRecord,
-    endpoint: params.endpoint,
-    resetMethod: 'created-and-loaded',
-    datasetVerification,
+    adapterId: params.adapterId, planRecord: params.planRecord, endpoint: params.endpoint,
+    resetMethod: params.resetMethod ?? RESET_METHOD_CREATED, datasetVerification,
     measurementOperations: params.identity.measurementOperations,
-    offeredRatePerSec: params.offeredRatePerSec,
-    runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
-    setup,
-    setupPhases: phaseTracker.snapshot(),
-    registry: params.registry,
+    offeredRatePerSec: params.offeredRatePerSec, runStatus: BENCHMARK_RUN_STATUS.SETUP_FAILED,
+    setup, setupPhases: phaseTracker.snapshot(), registry: params.registry,
   });
 }
 
@@ -663,10 +613,26 @@ function resolveDeployedServiceNames(receipt) {
 
 function summarizeServiceDeployReceipt(receipt) {
   if (!receipt || typeof receipt !== 'object') return null;
+  const bindings = Array.isArray(receipt.deployedBindings) ?
+    objectFreeze(arrayMap(receipt.deployedBindings, (b) => objectFreeze({
+      bindingId: b.bindingId, bindingName: b.bindingName,
+      bindingVersionId: b.bindingVersionId, serviceId: b.serviceId,
+      serviceName: b.serviceName ?? null, sourceKind: b.sourceKind,
+    }))) : objectFreeze([]);
+  const services = Array.isArray(receipt.services) ?
+    objectFreeze(arrayMap(receipt.services, (s) => objectFreeze({
+      serviceName: s.serviceName, packageId: s.packageId ?? null,
+      artifactDigest: s.artifactDigest ?? receipt.artifactDigest ?? null,
+      manifestDigest: s.manifestDigest ?? null,
+    }))) : objectFreeze([]);
   return objectFreeze({
     artifactDigest: receipt.artifactDigest ?? null,
-    bindingCount: Array.isArray(receipt.deployedBindings) ? receipt.deployedBindings.length : 0,
+    manifestDigest: receipt.manifestDigest ?? null,
+    packageId: receipt.packageId ?? null,
+    bindingCount: bindings.length,
     serviceNames: resolveDeployedServiceNames(receipt),
+    services, bindings,
+    ...(receipt.reusedRetainedServices === true ? {reusedRetainedServices: true} : {}),
   });
 }
 
@@ -698,8 +664,7 @@ function buildMissingTelemetryLayoutFailure(
     tablesWithPolicies: objectFreeze(Object.keys(partitionPolicies)),
   });
   const setup = objectFreeze({
-    failureClass: 'setup_error',
-    sqlState: null,
+    failureClass: 'setup_error', sqlState: null,
     code: SCENARIO_B_SETUP_ERROR_CODE.PARTITION_LAYOUT_TELEMETRY_UNAVAILABLE,
     phase: SCENARIO_B_SETUP_PHASE.PARTITION_LAYOUT_SETTLED,
     message: 'Scenario B partition layout settlement requires non-empty telemetryNodes for ' +
@@ -717,23 +682,17 @@ function buildMissingTelemetryLayoutFailure(
 
 function resolvePartitionPolicies(identity) {
   const ds = identity.dataset;
-  if (ds && ds.partitionPolicies) return ds.partitionPolicies;
-  if (ds && ds.profileConfig && ds.profileConfig.partitionPolicies) {
-    return ds.profileConfig.partitionPolicies;
-  }
-  return null;
+  return ds?.partitionPolicies ?? ds?.profileConfig?.partitionPolicies ?? null;
 }
 
 function resolveExpectedReplicationFactor(identity) {
-  const rf = identity.dataset && identity.dataset.profileConfig &&
-    identity.dataset.profileConfig.replicationFactor;
+  const rf = identity.dataset?.profileConfig?.replicationFactor;
   return Number.isInteger(rf) ? rf : DEFAULT_REPLICATION_FACTOR;
 }
 
 function summarizeSettledLayout(settled) {
   return objectFreeze({
-    polls: settled.polls,
-    stableSamplesObserved: settled.stableSamplesObserved,
+    polls: settled.polls, stableSamplesObserved: settled.stableSamplesObserved,
     totalScenarioBPartitions: settled.placement ? settled.placement.totalScenarioBPartitions : null,
     expectedReplicaCount: settled.expectedReplicaCount ?? null,
   });
@@ -742,8 +701,7 @@ function summarizeSettledLayout(settled) {
 async function buildUnsettledLayoutFailure(adapter, settled, params, phaseTracker, handle) {
   const detail = await attachLeaderlessPartitionDiagnostics(adapter, settled);
   const setup = objectFreeze({
-    failureClass: 'setup_error',
-    sqlState: null,
+    failureClass: 'setup_error', sqlState: null,
     code: SCENARIO_B_SETUP_ERROR_CODE.PARTITION_LAYOUT_UNSETTLED,
     phase: SCENARIO_B_SETUP_PHASE.PARTITION_LAYOUT_SETTLED,
     message: `Scenario B partition layout failed to settle before measurement (${settled.reason})`,
@@ -758,9 +716,14 @@ async function buildUnsettledLayoutFailure(adapter, settled, params, phaseTracke
   };
 }
 
+function resolveLayoutSettleRuntime(runtime, retained) {
+  return retained && runtime?.partitionSettleStableSamples === undefined ?
+    {...runtime, partitionSettleStableSamples: 1} : runtime;
+}
 async function settlePreMeasurementPartitionLayout({
   adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
   adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+  resetMethod = RESET_METHOD_CREATED, retained = false,
 }) {
   const partitionPolicies = resolvePartitionPolicies(identity);
   if (config.engineFamily !== 'lagrange' || !partitionPolicies) {
@@ -770,7 +733,8 @@ async function settlePreMeasurementPartitionLayout({
     return {stoppedRun: null, preMeasurementPartitionLayout: null};
   }
   const params = {
-    adapterId, planRecord, endpoint, expectedVer, identity, offeredRatePerSec, registry,
+    adapterId, planRecord, endpoint, expectedVer, identity,
+    offeredRatePerSec, registry, resetMethod,
   };
   const handle = phaseTracker.begin(SCENARIO_B_SETUP_PHASE.PARTITION_LAYOUT_SETTLED);
   if (!Array.isArray(resolvedTelemetryNodes) || resolvedTelemetryNodes.length === 0) {
@@ -781,13 +745,14 @@ async function settlePreMeasurementPartitionLayout({
   const observeTableTransitions = adapter.observePartitionTransitions ?
     () => adapter.observePartitionTransitions() : null;
   const settled = await awaitSettledScenarioBPartitionLayout(resolvedTelemetryNodes, {
-    partitionPolicies,
-    observeTableTransitions,
+    partitionPolicies, observeTableTransitions,
     expectedReplicationFactor: resolveExpectedReplicationFactor(identity),
-    runtime,
+    runtime: resolveLayoutSettleRuntime(runtime, retained),
   });
   if (settled.status === SCENARIO_B_LAYOUT_SETTLE_STATUS.SETTLED) {
-    phaseTracker.complete(handle, summarizeSettledLayout(settled));
+    const baseDetail = summarizeSettledLayout(settled);
+    phaseTracker.complete(handle, retained ?
+      objectFreeze({...baseDetail, reusedRetainedLayout: true}) : baseDetail);
     return {stoppedRun: null, preMeasurementPartitionLayout: settled};
   }
   return buildUnsettledLayoutFailure(adapter, settled, params, phaseTracker, handle);
@@ -812,7 +777,7 @@ async function runTrackedServicePhase({
 }
 
 async function executeLagrangeServiceSetupPhases({
-  adapter, runtime, phaseTracker, verification, params,
+  adapter, runtime, phaseTracker, verification, params, retainedDeployment = null,
 }) {
   if (adapter.requiresServiceDeployment !== true) {
     const naDetail = objectFreeze({reason: 'service_deployment_not_required'});
@@ -821,9 +786,12 @@ async function executeLagrangeServiceSetupPhases({
     phaseTracker.markNotApplicable(SCENARIO_B_SETUP_PHASE.INGRESS_VERIFIED, naDetail);
     return {stoppedRun: null, serviceSetup: null};
   }
+  const isRetained = retainedDeployment?.enabled === true;
   const deployed = await runTrackedServicePhase({
     phase: SCENARIO_B_SETUP_PHASE.SERVICE_DEFINITIONS_DEPLOYED,
-    execute: () => adapter.deployServices(runtime),
+    execute: () => (isRetained ?
+      adapter.verifyRetainedServices(runtime, retainedDeployment.expectedServiceManifest ?? null) :
+      adapter.deployServices(runtime)),
     summarize: summarizeServiceDeployReceipt,
     phaseTracker, params, verification,
   });
@@ -848,15 +816,16 @@ async function executeLagrangeServiceSetupPhases({
   return {
     stoppedRun: null,
     serviceSetup: objectFreeze({
-      deployment: deployed.receipt,
-      placement: placed.receipt,
-      ingress: ingress.receipt,
+      deployment: deployed.receipt, placement: placed.receipt, ingress: ingress.receipt,
     }),
   };
 }
 
-function buildDatasetPhaseDetail(loadReceipt, verifyReceipt) {
-  return objectFreeze({datasetLoad: loadReceipt, datasetVerification: verifyReceipt});
+function buildDatasetPhaseDetail(loadReceipt, verifyReceipt, reusedRetainedDataset = false) {
+  return objectFreeze({
+    ...(reusedRetainedDataset ? {reusedRetainedDataset: true} : {}),
+    datasetLoad: loadReceipt, datasetVerification: verifyReceipt,
+  });
 }
 
 async function runDatasetLoadStep(adapter, phaseTracker, nowFn, params) {
@@ -868,20 +837,16 @@ async function runDatasetLoadStep(adapter, phaseTracker, nowFn, params) {
     return {
       stoppedRun: null,
       loadReceipt: objectFreeze({
-        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED,
-        startedAt: loadStartedAt,
-        endedAt: new Date(loadEndMs).toISOString(),
-        elapsedMs: Math.max(0, loadEndMs - loadStartMs),
+        status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED, startedAt: loadStartedAt,
+        endedAt: new Date(loadEndMs).toISOString(), elapsedMs: Math.max(0, loadEndMs - loadStartMs),
       }),
     };
   } catch (err) {
     const loadEndMs = nowFn();
     const setup = buildTypedPhaseFailure(err, SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED);
     const loadFailReceipt = objectFreeze({
-      status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED,
-      startedAt: loadStartedAt,
-      endedAt: new Date(loadEndMs).toISOString(),
-      elapsedMs: Math.max(0, loadEndMs - loadStartMs),
+      status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED, startedAt: loadStartedAt,
+      endedAt: new Date(loadEndMs).toISOString(), elapsedMs: Math.max(0, loadEndMs - loadStartMs),
     });
     const detail = buildDatasetPhaseDetail(
       loadFailReceipt, objectFreeze({status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED}),
@@ -899,22 +864,23 @@ async function runDatasetLoadStep(adapter, phaseTracker, nowFn, params) {
   }
 }
 
-async function runDatasetVerifyStep(adapter, loadReceipt, phaseTracker, nowFn, params) {
+async function runDatasetVerifyStep(
+  adapter, loadReceipt, phaseTracker, nowFn, params, {retained = false} = {},
+) {
   const verifyStartMs = nowFn();
   const verifyStartedAt = new Date(verifyStartMs).toISOString();
   let verification;
   try {
-    verification = await adapter.verifyDataset();
+    verification = retained ? await adapter.verifyDataset({retained: true}) :
+      await adapter.verifyDataset();
   } catch (err) {
     const verifyEndMs = nowFn();
     const verifyElapsedMs = Math.max(0, verifyEndMs - verifyStartMs);
     const setup = buildTypedPhaseFailure(err, SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED);
     const detail = buildDatasetPhaseDetail(loadReceipt, objectFreeze({
-      status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED,
-      startedAt: verifyStartedAt,
-      endedAt: new Date(verifyEndMs).toISOString(),
-      elapsedMs: verifyElapsedMs,
-    }));
+      status: SCENARIO_B_SETUP_PHASE_STATUS.FAILED, startedAt: verifyStartedAt,
+      endedAt: new Date(verifyEndMs).toISOString(), elapsedMs: verifyElapsedMs,
+    }), retained);
     phaseTracker.failWindow(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
       startedAt: loadReceipt.startedAt, endedAt: new Date(verifyEndMs).toISOString(),
       elapsedMs: loadReceipt.elapsedMs + verifyElapsedMs, error: setup, detail,
@@ -930,29 +896,24 @@ async function runDatasetVerifyStep(adapter, loadReceipt, phaseTracker, nowFn, p
   const verifyEndedAt = new Date(verifyEndMs).toISOString();
   const verifyElapsedMs = Math.max(0, verifyEndMs - verifyStartMs);
   const verifyDetail = objectFreeze({
-    status: verification.status,
-    method: verification.method ?? null,
-    startedAt: verifyStartedAt,
-    endedAt: verifyEndedAt,
-    elapsedMs: verifyElapsedMs,
+    status: verification.status, method: verification.method ?? null,
+    startedAt: verifyStartedAt, endedAt: verifyEndedAt, elapsedMs: verifyElapsedMs,
   });
-  const combinedDetail = buildDatasetPhaseDetail(loadReceipt, verifyDetail);
+  const combinedDetail = buildDatasetPhaseDetail(loadReceipt, verifyDetail, retained);
   if (verification.status !== OLTP_DATASET_VERIFICATION_STATUS.VERIFIED) {
     phaseTracker.failWindow(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
-      startedAt: loadReceipt.startedAt,
-      endedAt: verifyEndedAt,
+      startedAt: loadReceipt.startedAt, endedAt: verifyEndedAt,
       elapsedMs: loadReceipt.elapsedMs + verifyElapsedMs,
       error: {
         code: SCENARIO_B_SETUP_ERROR_CODE.DATASET_VERIFICATION_FAILED,
-        message: 'Scenario B dataset verification mismatch',
-        sqlState: null,
+        message: 'Scenario B dataset verification mismatch', sqlState: null,
       },
       detail: combinedDetail,
     });
     return {
       stoppedRun: buildStoppedScenarioBRun({
         adapterId: params.adapterId, planRecord: params.planRecord, endpoint: params.endpoint,
-        resetMethod: 'created-and-loaded', datasetVerification: verification,
+        resetMethod: params.resetMethod ?? RESET_METHOD_CREATED, datasetVerification: verification,
         measurementOperations: params.identity.measurementOperations,
         offeredRatePerSec: params.offeredRatePerSec,
         runStatus: BENCHMARK_RUN_STATUS.SEED_UNVERIFIED,
@@ -962,74 +923,105 @@ async function runDatasetVerifyStep(adapter, loadReceipt, phaseTracker, nowFn, p
     };
   }
   phaseTracker.completeWindow(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
-    startedAt: loadReceipt.startedAt,
-    endedAt: verifyEndedAt,
-    elapsedMs: loadReceipt.elapsedMs + verifyElapsedMs,
-    detail: combinedDetail,
+    startedAt: loadReceipt.startedAt, endedAt: verifyEndedAt,
+    elapsedMs: loadReceipt.elapsedMs + verifyElapsedMs, detail: combinedDetail,
   });
   return {stoppedRun: null, verification};
 }
 
-async function prepareAndVerifyScenarioBDataset({
-  adapter, adapterId, config, planRecord, endpoint, expectedVer, identity,
-  offeredRatePerSec, registry, resolvedTelemetryNodes, runtime, phaseTracker, nowFn,
+async function verifyRetainedScenarioBDatasetAndLayout({
+  adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
+  adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+  resetMethod, nowFn, params,
 }) {
-  const params = {
-    adapterId, planRecord, endpoint, expectedVer, identity, offeredRatePerSec, registry,
-  };
-  const loaded = await runDatasetLoadStep(adapter, phaseTracker, nowFn, params);
-  if (loaded.stoppedRun) {
-    return {stoppedRun: loaded.stoppedRun, verification: null, preMeasurementPartitionLayout: null};
-  }
-  phaseTracker.markPartial(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
-    startedAt: loaded.loadReceipt.startedAt,
-    endedAt: loaded.loadReceipt.endedAt,
-    elapsedMs: loaded.loadReceipt.elapsedMs,
-    detail: buildDatasetPhaseDetail(
-      loaded.loadReceipt, objectFreeze({status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED}),
-    ),
+  const retainedNowIso = new Date(nowFn()).toISOString();
+  const loadReceipt = objectFreeze({
+    status: SCENARIO_B_SETUP_PHASE_STATUS.COMPLETED, startedAt: retainedNowIso,
+    endedAt: retainedNowIso, elapsedMs: 0, reusedRetainedDataset: true,
   });
-  const layout = await settlePreMeasurementPartitionLayout({
-    adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
-    adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
-  });
-  if (layout.stoppedRun) {
-    return {
-      stoppedRun: layout.stoppedRun,
-      verification: null,
-      preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
-    };
-  }
   const verified = await runDatasetVerifyStep(
-    adapter, loaded.loadReceipt, phaseTracker, nowFn, params,
+    adapter, loadReceipt, phaseTracker, nowFn, params, {retained: true},
   );
   if (verified.stoppedRun) {
     return {
-      stoppedRun: verified.stoppedRun,
-      verification: null,
-      preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
+      stoppedRun: verified.stoppedRun, verification: null, preMeasurementPartitionLayout: null,
     };
+  }
+  const layout = await settlePreMeasurementPartitionLayout({
+    adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
+    adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+    resetMethod, retained: true,
+  });
+  return {
+    stoppedRun: layout.stoppedRun, verification: verified.verification,
+    preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
+  };
+}
+async function prepareAndVerifyScenarioBDataset({
+  adapter, adapterId, config, planRecord, endpoint, expectedVer, identity,
+  offeredRatePerSec, registry, resolvedTelemetryNodes, runtime, phaseTracker, nowFn,
+  retainedDeployment = null, resetMethod = RESET_METHOD_CREATED,
+}) {
+  const isRetained = retainedDeployment?.enabled === true;
+  const params = {
+    adapterId, planRecord, endpoint, expectedVer, identity,
+    offeredRatePerSec, registry, resetMethod,
+  };
+  let verified;
+  let layout;
+  if (isRetained) {
+    const retainedOut = await verifyRetainedScenarioBDatasetAndLayout({
+      adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
+      adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry,
+      resetMethod, nowFn, params,
+    });
+    if (retainedOut.stoppedRun) return retainedOut;
+    verified = {verification: retainedOut.verification};
+    layout = {preMeasurementPartitionLayout: retainedOut.preMeasurementPartitionLayout};
+  } else {
+    const loaded = await runDatasetLoadStep(adapter, phaseTracker, nowFn, params);
+    if (loaded.stoppedRun) {
+      return {
+        stoppedRun: loaded.stoppedRun, verification: null, preMeasurementPartitionLayout: null,
+      };
+    }
+    phaseTracker.markPartial(SCENARIO_B_SETUP_PHASE.DATASET_LOADED_AND_VERIFIED, {
+      startedAt: loaded.loadReceipt.startedAt, endedAt: loaded.loadReceipt.endedAt,
+      elapsedMs: loaded.loadReceipt.elapsedMs,
+      detail: buildDatasetPhaseDetail(
+        loaded.loadReceipt, objectFreeze({status: SCENARIO_B_SETUP_PHASE_STATUS.NOT_REACHED}),
+      ),
+    });
+    layout = await settlePreMeasurementPartitionLayout({
+      adapter, config, identity, resolvedTelemetryNodes, runtime, phaseTracker,
+      adapterId, planRecord, endpoint, expectedVer, offeredRatePerSec, registry, resetMethod,
+    });
+    if (layout.stoppedRun) {
+      return {
+        stoppedRun: layout.stoppedRun, verification: null,
+        preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
+      };
+    }
+    verified = await runDatasetVerifyStep(adapter, loaded.loadReceipt, phaseTracker, nowFn, params);
+    if (verified.stoppedRun) {
+      return {
+        stoppedRun: verified.stoppedRun, verification: null,
+        preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
+      };
+    }
   }
   const services = await executeLagrangeServiceSetupPhases({
-    adapter, runtime, phaseTracker, verification: verified.verification, params,
+    adapter, runtime, phaseTracker, verification: verified.verification, params, retainedDeployment,
   });
-  if (services.stoppedRun) {
-    return {
-      stoppedRun: services.stoppedRun,
-      verification: verified.verification,
-      preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
-    };
-  }
   return {
-    stoppedRun: null,
-    verification: verified.verification,
+    stoppedRun: services.stoppedRun, verification: verified.verification,
     preMeasurementPartitionLayout: layout.preMeasurementPartitionLayout,
   };
 }
 
 async function executeScenarioBWarmupPhase({
   outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime, phaseTracker,
-  adapterId, planRecord, endpoint, verification, registry,
+  adapterId, planRecord, endpoint, verification, registry, resetMethod = RESET_METHOD_CREATED,
 }) {
   if (identity.warmupOperations.length === 0) {
     phaseTracker.markNotApplicable(
@@ -1072,7 +1064,7 @@ async function executeScenarioBWarmupPhase({
     }, warmupDetail);
     return {
       stoppedRun: buildStoppedScenarioBRun({
-        adapterId, planRecord, endpoint, resetMethod: 'created-and-loaded',
+        adapterId, planRecord, endpoint, resetMethod,
         datasetVerification: verification,
         measurementOperations: identity.measurementOperations,
         offeredRatePerSec, runStatus: BENCHMARK_RUN_STATUS.WARMUP_FAILED,
@@ -1227,39 +1219,33 @@ function buildScenarioBCompletedResult({
   adapterId, planRecord, endpoint, verification, expectedVer, profile, identity,
   measStep, warmupObservation, setupPhases = null, registry, abortedInFlight,
   beforeSnapshot, afterSnapshot, resolvedTargetId, config, windowAlignedTelemetry = null,
+  resetMethod = RESET_METHOD_CREATED,
 }) {
   const historiesImmutable = evaluateSnapshotImmutability(
     beforeSnapshot, afterSnapshot, expectedVer, config,
   );
   const runStatus = measStep.watchdog.fired ?
     BENCHMARK_RUN_STATUS.WATCHDOG_STOPPED : BENCHMARK_RUN_STATUS.COMPLETED;
-
   const committedRequests = arrayFilter(
-    measStep.records,
-    (r) => r.outcome === OPERATION_OUTCOME.COMMITTED,
+    measStep.records, (r) => r.outcome === OPERATION_OUTCOME.COMMITTED,
   );
   const warmupDistinctFromMeasurement = evaluateWarmupIsolation(
     identity, warmupObservation, committedRequests,
   );
-  const preloadVerified = isRunPreloadVerified(
-    verification, historiesImmutable, committedRequests,
-  );
-  const {emulatedProduct, driverProvenance} = resolveCompletedDriverProvenance(
-    registry, committedRequests,
-  );
-
+  const preloadVerified = isRunPreloadVerified(verification, historiesImmutable, committedRequests);
+  const {emulatedProduct, driverProvenance} =
+    resolveCompletedDriverProvenance(registry, committedRequests);
   const observations = objectFreeze({
     runStatus, setup: null, ...(setupPhases ? {setupPhases} : {}), warmup: warmupObservation,
     openLoopProfileId: measStep.profileId, clock: measStep.clock,
-    plannedOffered: identity.measurementOperations.length,
-    offered: measStep.accounting.offered,
+    plannedOffered: identity.measurementOperations.length, offered: measStep.accounting.offered,
     requests: measStep.records, accounting: measStep.accounting,
     executedOperationsDigest: measStep.executedOperationsDigest,
     window: measStep.window, watchdog: measStep.watchdog,
     statementCatalog: objectFreeze([...registry.statementCatalog]),
     ...buildScenarioBMeasurementRates(profile, measStep),
-    quantileMethod: measStep.quantileMethod,
-    latency: measStep.latency, attemptLatency: measStep.attemptLatency,
+    quantileMethod: measStep.quantileMethod, latency: measStep.latency,
+    attemptLatency: measStep.attemptLatency,
     unresolvedExcludedFromAttemptLatency: measStep.unresolvedExcludedFromAttemptLatency,
     maxLatencyMs: measStep.maxLatencyMs, errorRate: measStep.errorRate,
     connections: objectFreeze({
@@ -1268,20 +1254,15 @@ function buildScenarioBCompletedResult({
       abortedInFlightAtWatchdog: abortedInFlight,
     }),
   });
-
   return objectFreeze({
     adapterId, plan: planRecord,
-    deployment: objectFreeze({
-      endpoint,
-      dataset: objectFreeze({resetMethod: 'created-and-loaded', verification}),
-    }),
+    deployment: objectFreeze({endpoint, dataset: objectFreeze({resetMethod, verification})}),
     measurementProvenance: objectFreeze({
       executionPath: emulatedProduct ? 'emulated-product-fixture' : 'live-product-wire',
       emulatedProduct, driverProvenance,
       wireBytesSource: 'not-measured', movementSource: 'not-measured',
     }),
-    observations,
-    ...(windowAlignedTelemetry ? {windowAlignedTelemetry} : {}),
+    observations, ...(windowAlignedTelemetry ? {windowAlignedTelemetry} : {}),
     correctness: buildScenarioBCompletedCorrectness({
       historiesImmutable, beforeSnapshot, afterSnapshot, preloadVerified,
       emulatedProduct, resolvedTargetId, config, driverProvenance,
@@ -1295,7 +1276,6 @@ function buildScenarioBCompletedResult({
 function resolveValkeyEndpoint(connection) {
   return connection?.valkeyEndpoint || connection?.credentials?.valkeyEndpoint || null;
 }
-
 function resolveHttpEndpoint(connection) {
   if (connection?.httpEndpoint) return connection.httpEndpoint;
   if (Array.isArray(connection?.httpEndpoints) && connection.httpEndpoints.length > 0) {
@@ -1306,7 +1286,6 @@ function resolveHttpEndpoint(connection) {
   }
   return null;
 }
-
 function createTrackedValkeyForRun(config, drivers, connection, registry) {
   if (!config.adapters.requiresCachePreloadVerification) return null;
   const baseValkeyFactory = drivers.createValkeyClient ||
@@ -1314,7 +1293,6 @@ function createTrackedValkeyForRun(config, drivers, connection, registry) {
   return typeof baseValkeyFactory === 'function' ?
     createTrackedValkeyClientFactory(baseValkeyFactory, registry) : null;
 }
-
 function createTrackedHttpForRun(config, drivers, connection, registry) {
   if (!config.adapters.requiresCompiledServiceInstall) return null;
   const baseHttpFactory = drivers.createHttpServiceClient ||
@@ -1322,7 +1300,6 @@ function createTrackedHttpForRun(config, drivers, connection, registry) {
   return typeof baseHttpFactory === 'function' ?
     createTrackedHttpServiceClientFactory(baseHttpFactory, registry) : null;
 }
-
 async function createTrackedTargetAdapter({
   resolvedTargetId, config, identity, connection, drivers, endpoint, registry,
   trialIdempotencyPrefix = '',
@@ -1330,8 +1307,7 @@ async function createTrackedTargetAdapter({
   const isMysql = config.protocolFamily === SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE;
   await ensureDefaultDrivers(drivers, isMysql);
   return createScenarioBTargetAdapter({
-    targetId: resolvedTargetId,
-    dataset: identity.dataset,
+    targetId: resolvedTargetId, dataset: identity.dataset,
     createPgClient: createTrackedPgClientFactory(
       drivers.createPgClient || defaultPgClient, registry,
     ),
@@ -1340,14 +1316,12 @@ async function createTrackedTargetAdapter({
     ),
     createValkeyClient: createTrackedValkeyForRun(config, drivers, connection, registry),
     createHttpServiceClient: createTrackedHttpForRun(config, drivers, connection, registry),
-    endpoint,
+    endpoint, sqlEndpoints: connection?.sqlEndpoints || null,
     valkeyEndpoint: resolveValkeyEndpoint(connection),
     httpEndpoint: resolveHttpEndpoint(connection),
     httpEndpoints: connection?.httpEndpoints || null,
-    credentials: connection.credentials,
-    databaseName: connection.databaseName,
-    serviceInvoker: resolveServiceInvoker(drivers, connection),
-    trialIdempotencyPrefix,
+    credentials: connection.credentials, databaseName: connection.databaseName,
+    serviceInvoker: resolveServiceInvoker(drivers, connection), trialIdempotencyPrefix,
   });
 }
 
@@ -1356,21 +1330,13 @@ function buildSetupFailedDatasetVerification(expectedVer, failure) {
     status: OLTP_DATASET_VERIFICATION_STATUS.FAILED,
     method: expectedVer.verificationMethod || 'scenario-b-table-row-and-checksum-readback',
     ...(expectedVer.streaming ? {streaming: true} : {}),
-    expectedLogicalChecksum: expectedVer.expectedLogicalChecksum,
-    failure,
+    expectedLogicalChecksum: expectedVer.expectedLogicalChecksum, failure,
   });
 }
-
 function attachPreMeasurementLayoutTelemetry(rawWindowTelemetry, preMeasurementPartitionLayout) {
-  if (!rawWindowTelemetry || !preMeasurementPartitionLayout) {
-    return rawWindowTelemetry;
-  }
-  return objectFreeze({
-    ...rawWindowTelemetry,
-    preMeasurementPartitionLayout,
-  });
+  if (!rawWindowTelemetry || !preMeasurementPartitionLayout) return rawWindowTelemetry;
+  return objectFreeze({...rawWindowTelemetry, preMeasurementPartitionLayout});
 }
-
 function resolveEffectiveExpectedVerification(adapter, expectedVer) {
   return typeof adapter.getExpectedDatasetVerification === 'function' ?
     adapter.getExpectedDatasetVerification() : expectedVer;
@@ -1407,29 +1373,65 @@ async function executeScenarioBMeasurementWindow({
   return {beforeSnapshot, afterSnapshot, measStep, abortedInFlight, windowAlignedTelemetry};
 }
 
-function resolveTrialIdempotencyPrefix(plan) {
-  return Number.isInteger(plan?.repetition) && plan.repetition > 1 ?
-    `trial-r${plan.repetition}-` : '';
+function compactRunIdToken(runId) {
+  if (typeof runId !== 'string' || runId.length === 0) return null;
+  return runId.length <= 48 ? runId : runId.slice(-48);
 }
-
-async function executeScenarioBRun(runOptions) {
-  const {dispatch, connection, setupFailure, plan, evidenceDir} = runOptions;
-  const drivers = runOptions.drivers || {};
-  const runtime = runOptions.runtime || {};
+function formatPrefixWithRunId(tag, runId) {
+  return runId ? `trial-${tag}-${runId}-` : `trial-${tag}-`;
+}
+function resolvePositiveIntegerField(primary, secondary) {
+  if (Number.isInteger(primary)) return primary;
+  return Number.isInteger(secondary) ? secondary : null;
+}
+function formatRetainedFallbackPrefix(plan, runId) {
+  if (runId) return `trial-retained-${runId}-`;
+  const rep = plan && Number.isInteger(plan.repetition) ? plan.repetition : 2;
+  return `trial-r${rep}-`;
+}
+function resolveTrialIdempotencyPrefix(plan, retainedDeployment = null) {
+  const safePlan = plan || {};
+  const safeRetained = retainedDeployment || {};
+  const trialIndex = resolvePositiveIntegerField(safeRetained.trialIndex, safePlan.trialIndex);
+  const runId = compactRunIdToken(safePlan.runId);
+  if (trialIndex !== null && trialIndex > 1) return formatPrefixWithRunId(`t${trialIndex}`, runId);
+  if (safeRetained.enabled === true) return formatRetainedFallbackPrefix(safePlan, runId);
+  const rep = safePlan.repetition;
+  if (Number.isInteger(rep) && rep > 1) return formatPrefixWithRunId(`r${rep}`, runId);
+  return runId && Number.isInteger(safePlan.orderIndex) && safePlan.orderIndex > 0 ?
+    `trial-${runId}-` : '';
+}
+function resolveRunExecutionContext(runOptions) {
+  const {dispatch, plan} = runOptions;
+  const retainedDeployment = runOptions.retainedDeployment ?? plan?.retainedDeployment ?? null;
+  const resetMethod = retainedDeployment?.enabled === true ?
+    RESET_METHOD_VERIFIED_RETAINED : RESET_METHOD_CREATED;
   const resolvedTelemetryNodes =
     runOptions.telemetryNodes ?? runOptions.telemetryNodeAddresses ?? null;
   const resolvedTargetId = resolveTargetIdForAdapter(dispatch.targetId, dispatch.system);
   const config = getScenarioBConfiguration(resolvedTargetId);
-  const adapterId = config.adapters.workloadAdapterId;
+  return {
+    adapterId: config.adapters.workloadAdapterId, config,
+    drivers: runOptions.drivers || {},
+    nowFn: (runOptions.runtime || {}).setupNow ?? Date.now,
+    resetMethod, resolvedTargetId, resolvedTelemetryNodes, retainedDeployment,
+    runtime: runOptions.runtime || {},
+  };
+}
+async function executeScenarioBRun(runOptions) {
+  const {dispatch, connection, setupFailure, plan, evidenceDir} = runOptions;
+  const {
+    adapterId, config, drivers, nowFn, resetMethod,
+    resolvedTargetId, resolvedTelemetryNodes, retainedDeployment, runtime,
+  } = resolveRunExecutionContext(runOptions);
   const profile = dispatch.profile;
   const offeredRatePerSec = requireOfferedRate(plan);
-  const rawWorkload = resolveRawWorkload(profile, plan);
-  const identity = describeScenarioBWorkloadIdentity(rawWorkload, dispatch.subkind);
+  const identity = describeScenarioBWorkloadIdentity(
+    resolveRawWorkload(profile, plan), dispatch.subkind,
+  );
   const planRecord = buildScenarioBPlanRecord(profile, plan, identity, offeredRatePerSec);
   const expectedVer = computeExpectedDatasetVerification(identity.dataset);
-  const nowFn = runtime.setupNow ?? Date.now;
   const phaseTracker = createSetupPhaseTracker(nowFn);
-
   if (setupFailure !== undefined) {
     const typedSetup = requireSetupFailure(setupFailure);
     return buildStoppedScenarioBRun({
@@ -1440,31 +1442,26 @@ async function executeScenarioBRun(runOptions) {
       setup: typedSetup, setupPhases: phaseTracker.snapshot(typedSetup.phase ?? null),
     });
   }
-
-  const endpoint = objectFreeze({
-    host: connection.endpoint.host, port: connection.endpoint.port,
-  });
-  const trialIdempotencyPrefix = resolveTrialIdempotencyPrefix(plan);
+  const endpoint = objectFreeze({host: connection.endpoint.host, port: connection.endpoint.port});
+  const trialIdempotencyPrefix = resolveTrialIdempotencyPrefix(plan, retainedDeployment);
   const registry = createBenchmarkConnectionRegistry();
   const adapter = await createTrackedTargetAdapter({
     resolvedTargetId, config, identity, connection, drivers, endpoint, registry,
     trialIdempotencyPrefix,
   });
-
   try {
     const prep = await prepareAndVerifyScenarioBDataset({
-      adapter, adapterId, config, planRecord, endpoint, expectedVer,
-      identity, offeredRatePerSec, registry, resolvedTelemetryNodes, runtime, phaseTracker, nowFn,
+      adapter, adapterId, config, planRecord, endpoint, expectedVer, identity,
+      offeredRatePerSec, registry, resolvedTelemetryNodes, runtime, phaseTracker, nowFn,
+      retainedDeployment, resetMethod,
     });
     if (prep.stoppedRun) return prep.stoppedRun;
-
     const outcomeAdapter = buildOutcomeExecutor(adapter, identity.dataset, registry);
     const warm = await executeScenarioBWarmupPhase({
       outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime, phaseTracker,
-      adapterId, planRecord, endpoint, verification: prep.verification, registry,
+      adapterId, planRecord, endpoint, verification: prep.verification, registry, resetMethod,
     });
     if (warm.stoppedRun) return warm.stoppedRun;
-
     const windowRes = await executeScenarioBMeasurementWindow({
       adapter, outcomeAdapter, identity, offeredRatePerSec, evidenceDir, runtime,
       resolvedTelemetryNodes, phaseTracker,
@@ -1474,11 +1471,11 @@ async function executeScenarioBRun(runOptions) {
       adapterId, planRecord, endpoint, verification: prep.verification,
       expectedVer: resolveEffectiveExpectedVerification(adapter, expectedVer),
       profile, identity, measStep: windowRes.measStep,
-      warmupObservation: warm.warmupObservation,
-      setupPhases: phaseTracker.snapshot(),
+      warmupObservation: warm.warmupObservation, setupPhases: phaseTracker.snapshot(),
       registry, abortedInFlight: windowRes.abortedInFlight,
       beforeSnapshot: windowRes.beforeSnapshot, afterSnapshot: windowRes.afterSnapshot,
       resolvedTargetId, config, windowAlignedTelemetry: windowRes.windowAlignedTelemetry,
+      resetMethod,
     });
   } finally {
     await adapter.close();

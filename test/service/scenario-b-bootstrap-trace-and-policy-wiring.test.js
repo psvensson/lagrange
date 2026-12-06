@@ -189,6 +189,13 @@ function createInMemoryJournalExecutor() {
         if (/^\s*INSERT\b/iu.test(sql)) {
           const [operationId, tenantId, command, idempKey, state, result, error,
             createdAt, updatedAt] = params;
+          if (opsById.has(operationId)) {
+            return {
+              error: 'UNIQUE constraint failed: wasm_operations.operation_id',
+              rows: [],
+              success: false,
+            };
+          }
           const row = {
             command, created_at: createdAt, error, idempotency_key: idempKey,
             operation_id: operationId, result, state, tenant_id: tenantId,

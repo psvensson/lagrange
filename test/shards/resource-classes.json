@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2970,
+    "ordinary": 2972,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2997,
-  "digest": "fnv1a32-bb697cc5",
+  "censusSize": 2999,
+  "digest": "fnv1a32-23aee3a1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -935,6 +935,7 @@
     "test/distributed/harness/__tests__/cluster-start-node-lifecycle.test.js": "ordinary",
     "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js": "ordinary",
     "test/distributed/harness/__tests__/cluster.test.js": "ordinary",
+    "test/distributed/harness/__tests__/comparative-benchmark-campaign-fail-fast.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-benchmark-chain-acceptance.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-benchmark-defect-regressions.test.js": "ordinary",
     "test/distributed/harness/__tests__/comparative-benchmark-generated-commands.test.js": "ordinary",
@@ -2327,6 +2328,7 @@
     "test/rebalancer/replica-placement-owner-clearing-triggers.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-core.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-incremental-signatures.test.js": "ordinary",
+    "test/rebalancer/replica-placement-owner-wake-filters.test.js": "ordinary",
     "test/rebalancer/replica-placement-policy.property.test.js": "ordinary",
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "ordinary",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "ordinary",

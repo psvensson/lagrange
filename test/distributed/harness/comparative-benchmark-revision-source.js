@@ -173,10 +173,50 @@ function parseOptionalNumberFlag(raw) {
   return trimmed === EMPTY ? Number.NaN : Number(trimmed);
 }
 
+const SWEEP_POINT_W_RE = /^w(\d+)@(\d+(?:\.\d+)?)x(\d+)$/iu;
+const SWEEP_POINT_COLON_RE = /^(\d+):(\d+(?:\.\d+)?):(\d+)$/u;
+
+function parseSingleSweepPointToken(token, index) {
+  const match = SWEEP_POINT_W_RE.exec(token) || SWEEP_POINT_COLON_RE.exec(token);
+  if (!match) {
+    throw new UsageError(
+      `--sweep-points[${index}]: expected w<workers>@<rate>x<decisions> or ` +
+        `<workers>:<rate>:<decisions>, got ${JSON.stringify(token)}`,
+    );
+  }
+  const workers = Number(match[1]);
+  const offeredRatePerSec = Number(match[2]);
+  const scheduledDecisions = Number(match[3]);
+  if (!Number.isSafeInteger(workers) || workers < 1) {
+    throw new UsageError(`--sweep-points[${index}]: workers must be >= 1, got ${token}`);
+  }
+  if (!Number.isFinite(offeredRatePerSec) || offeredRatePerSec <= 0) {
+    throw new UsageError(`--sweep-points[${index}]: offered rate must be > 0, got ${token}`);
+  }
+  if (!Number.isSafeInteger(scheduledDecisions) || scheduledDecisions < 1 ||
+      scheduledDecisions % workers !== 0) {
+    throw new UsageError(
+      `--sweep-points[${index}]: scheduled decisions (${scheduledDecisions}) must be a positive ` +
+        `multiple of workers (${workers}) in ${token}`,
+    );
+  }
+  return {workers, offeredRatePerSec, scheduledDecisions};
+}
+
+export function parseSweepPointsCliFlag(raw) {
+  if (raw === EMPTY || raw === null || raw === undefined) return undefined;
+  const tokens = parseCommaList(raw);
+  if (tokens.length === 0) {
+    throw new UsageError('--sweep-points: requires at least one measurement point');
+  }
+  return arrayMap(tokens, (token, index) => parseSingleSweepPointToken(token, index));
+}
+
 function hasResearchSessionOrLoadFlags(opts) {
   return arraySome([
     opts.trialsRaw,
     opts.strategiesRaw,
+    opts.sweepPointsRaw,
     opts.offeredRateRaw,
     opts.workersRaw,
     opts.measuredOperationsRaw,
@@ -204,12 +244,18 @@ function applyResearchSessionCliFlags(opts) {
   if (opts.strategiesRaw !== EMPTY && strategies.length === 0) {
     throw new UsageError('--strategies: requires at least one strategy identifier');
   }
+  const hasSweepPoints = opts.sweepPointsRaw !== EMPTY && opts.sweepPointsRaw !== undefined;
+  if (hasSweepPoints && opts.profile !== SCENARIO_B_RESEARCH_PROFILE) {
+    throw new UsageError('--sweep-points is only supported with --profile scenario-b-research');
+  }
+  const sweepPoints = hasSweepPoints ? parseSweepPointsCliFlag(opts.sweepPointsRaw) : undefined;
   try {
     opts.profileOverride = researchProfileWithSession(
       resolveResearchBaseProfile(opts),
       {
         trials: parseOptionalNumberFlag(opts.trialsRaw),
         strategies,
+        sweepPoints,
         offeredRatePerSec: parseOptionalNumberFlag(opts.offeredRateRaw),
         workers: parseOptionalNumberFlag(opts.workersRaw),
         measuredOperations: parseOptionalNumberFlag(opts.measuredOperationsRaw),

@@ -44,6 +44,7 @@ import {
   isAmbiguousWriteOutcomeError,
   isTransientProvisioningError,
   sleepDelayMs,
+  verifyRetainedScenarioBServices,
 } from './scenario-b-service-deployment.js';
 import {
   awaitScenarioBBindingPlacement,
@@ -57,7 +58,9 @@ const SERVICE_WORLD_V2 = 'service-cell-v2';
 const SHA256_ALGORITHM = 'sha256';
 const HEX_ENCODING = 'hex';
 const TEMP_BUILD_PREFIX = 'lagrange-scenario-b-service-';
-const INSERT_BATCH_SIZE = 64;
+const INSERT_BATCH_SIZE = 256;
+const MAX_INSERT_PARAMS_PER_STATEMENT = 16384;
+const MAX_INSERT_PARAM_BYTES_PER_STATEMENT = 1024 * 1024;
 
 const CREATE_TABLE_NAME_RE = /^\s*CREATE\s+TABLE\s+([A-Za-z0-9_]+)/iu;
 const INSERT_TABLE_COLS_RE = /^\s*INSERT\s+INTO\s+([A-Za-z0-9_]+)\s*\(([^)]+)\)/iu;
@@ -488,12 +491,44 @@ async function insertSingleRowIdempotently(
   }
 }
 
-function buildBatchedInsertQuery(batch, param, tableSql, toVals) {
+function estimateRowParamBytes(vals) {
+  let bytes = 0;
+  for (let i = 0; i < vals.length; i += 1) {
+    const val = vals[i];
+    if (typeof val === 'string') bytes += Buffer.byteLength(val, 'utf8') + 8;
+    else if (val === null || val === undefined) bytes += 4;
+    else bytes += 24;
+  }
+  return bytes;
+}
+
+function takeNextInsertBatch(rows, startOffset, toVals) {
+  const batchRows = [];
+  const batchVals = [];
+  let paramCount = 0;
+  let paramBytes = 0;
+  let offset = startOffset;
+  while (offset < rows.length && batchRows.length < INSERT_BATCH_SIZE) {
+    const vals = toVals(rows[offset]);
+    const rowBytes = estimateRowParamBytes(vals);
+    const exceedsParams = paramCount + vals.length > MAX_INSERT_PARAMS_PER_STATEMENT;
+    const exceedsBytes = paramBytes + rowBytes > MAX_INSERT_PARAM_BYTES_PER_STATEMENT;
+    if (batchRows.length > 0 && (exceedsParams || exceedsBytes)) break;
+    batchRows.push(rows[offset]);
+    batchVals.push(vals);
+    paramCount += vals.length;
+    paramBytes += rowBytes;
+    offset += 1;
+  }
+  return {batchRows, batchVals, nextOffset: offset};
+}
+
+function buildBatchedInsertQueryFromVals(batchVals, param, tableSql) {
   let pIdx = 1;
   const tuples = [];
   const params = [];
-  for (let i = 0; i < batch.length; i += 1) {
-    const vals = toVals(batch[i]);
+  for (let i = 0; i < batchVals.length; i += 1) {
+    const vals = batchVals[i];
     const pList = [];
     for (let c = 0; c < vals.length; c += 1) {
       pList.push(param(pIdx));
@@ -508,9 +543,11 @@ function buildBatchedInsertQuery(batch, param, tableSql, toVals) {
 async function insertBatchedScenarioBRows(
   executeSql, param, tableSql, rows, toVals, onRow = null,
 ) {
-  for (let offset = 0; offset < rows.length; offset += INSERT_BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + INSERT_BATCH_SIZE);
-    const {batchSql, params} = buildBatchedInsertQuery(batch, param, tableSql, toVals);
+  let offset = 0;
+  while (offset < rows.length) {
+    const {batchRows, batchVals, nextOffset} = takeNextInsertBatch(rows, offset, toVals);
+    offset = nextOffset;
+    const {batchSql, params} = buildBatchedInsertQueryFromVals(batchVals, param, tableSql);
     try {
       await executeSql(batchSql, params);
     } catch (batchErr) {
@@ -518,12 +555,12 @@ async function insertBatchedScenarioBRows(
         throw batchErr;
       }
       await sleepDelayMs(DEFAULT_RETRY_DELAY_MS);
-      for (let i = 0; i < batch.length; i += 1) {
-        await insertSingleRowIdempotently(executeSql, param, tableSql, toVals(batch[i]));
+      for (let i = 0; i < batchVals.length; i += 1) {
+        await insertSingleRowIdempotently(executeSql, param, tableSql, batchVals[i]);
       }
     }
     if (onRow) {
-      for (let i = 0; i < batch.length; i += 1) await onRow(batch[i]);
+      for (let i = 0; i < batchRows.length; i += 1) await onRow(batchRows[i]);
     }
   }
 }
@@ -567,5 +604,6 @@ export {
   isTransientProvisioningError,
   seedPartitionedDatasetShards,
   sha256Prefixed,
+  verifyRetainedScenarioBServices,
   verifyScenarioBHttpAndCallIngress,
 };

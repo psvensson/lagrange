@@ -152,7 +152,7 @@ function createInitialResourceWindowState(config, bootIncarnation = null) {
   return Object.freeze({
     limit: config.initialLimit, bootIncarnation, hardAdmissionAllowed: true,
     lastAdjustedAtMs: null, lastAdjustedSampleIdentity: null, lastDecreasedAtMs: null,
-    lastCongestionEpochId: null, lastCongestionReason: null,
+    lastCongestionEpochId: null, lastCongestionReason: null, lastDecisionReason: null,
     lastDecreaseOccupancy: null, lastDecreasePressure: null,
     lastSampleIdentity: null, lastSampledAtMs: null,
     healthySamplesSinceDecrease: config.requiredHealthySamplesAfterDecrease,
@@ -320,7 +320,8 @@ function buildWindowDecision({
 }) {
   return Object.freeze({
     limit, previousLimit, action, reason, hardAdmissionAllowed, observationState,
-    nextState: Object.freeze({...nextState, limit, hardAdmissionAllowed}),
+    nextState: Object.freeze({...nextState, limit, hardAdmissionAllowed,
+      lastDecisionReason: reason}),
   });
 }
 function hasExplicitDistinctCongestionEpoch(observation) {
@@ -504,16 +505,19 @@ function advanceHealthySampleState(baseState, observation) {
       baseState.healthySamplesSinceDecrease + 1 : baseState.healthySamplesSinceDecrease,
   };
 }
+function hasUnmetWindowDemand(demand, limit) {
+  return (Math.max(0, Number(demand.occupancy) || 0) +
+    Math.max(0, Number(demand.waitingDemandCount) || 0)) > limit;
+}
 function isDemandSaturatingBudget(demand, baseState, config) {
-  const occupancy = Math.max(0, Number(demand.occupancy) || 0);
-  const waiting = Math.max(0, Number(demand.waitingDemandCount) || 0);
-  if (waiting <= 0) return false;
-  if (occupancy >= baseState.limit) return true;
-  return baseState.lastDecreasedAtMs !== null &&
-    baseState.limit < config.initialLimit && occupancy + waiting > baseState.limit;
+  if (Math.max(0, Number(demand.waitingDemandCount) || 0) <= 0) return false;
+  if (Math.max(0, Number(demand.occupancy) || 0) >= baseState.limit) return true;
+  return baseState.lastDecreasedAtMs !== null && baseState.limit < config.initialLimit &&
+    hasUnmetWindowDemand(demand, baseState.limit);
 }
 function evaluateHealthyWindowGrowth(baseState, bootReset, observation, demand, nowMs, config) {
-  const stateWithSample = advanceHealthySampleState(baseState, observation);
+  const stateWithSample = {...advanceHealthySampleState(baseState, observation),
+    lastPassHadUnmetDemand: hasUnmetWindowDemand(demand, baseState.limit)};
   if (!isDemandSaturatingBudget(demand, baseState, config)) {
     return buildWindowDecision({
       limit: baseState.limit, previousLimit: baseState.limit,
@@ -640,7 +644,9 @@ function isObservationConstrained(obs, config) {
 }
 function canWindowAdvanceNow(stateEntry, config, nowMs) {
   if (!stateEntry) return true;
-  if (stateEntry.limit >= config.maxLimit &&
+  if ((stateEntry.limit >= config.maxLimit ||
+      (stateEntry.lastDecisionReason === REASON.WORKLOAD_IDLE_OR_UNCONSTRAINED &&
+        stateEntry.lastPassHadUnmetDemand !== true)) &&
       stateEntry.hardAdmissionAllowed !== false) return false;
   if (!Number.isFinite(stateEntry.lastAdjustedAtMs)) return true;
   return nowMs - stateEntry.lastAdjustedAtMs >= config.minAdjustIntervalMs;

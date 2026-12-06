@@ -7,7 +7,7 @@
 // tolerated (census in the quest log, class repair CP-1..CP-6). Evidence
 // ceiling: no real gcloud.
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +22,7 @@ import {
   arrayMap,
   arraySome,
   stringIncludes,
+  stringIndexOf,
   stringReplace,
   stringSplit,
   stringTrim,
@@ -767,4 +768,213 @@ test('teardown disk & instance filters exclude unrelated numeric-suffix campaign
     [],
     'unrelated numeric-suffix resources must never be deleted or described',
   );
+});
+
+test('create: executes exactly 1 JSON describe per VM (never 3x), preserves ordered HOSTS/SSH_HOSTS, and fails closed with rollback on identity/address violations', () => {
+  for (const vmCount of [4, 6, 8]) {
+    const run = runScript({env: {CLUSTER_VM_COUNT: String(vmCount)}});
+    assert.equal(run.status, 0, `vmCount=${vmCount}: ${run.stderr}`);
+    const describes = called(run, /^gcloud compute instances describe /u);
+    assert.equal(describes.length, vmCount,
+      `expected exactly 1 describe per VM (${vmCount}), got ${describes.length}:\n${describes.join('\n')}`);
+    for (const line of describes) {
+      assert.ok(stringIncludes(line, '--format=json'), line);
+      assert.equal(stringIncludes(line, 'networkIP'), false, line);
+      assert.equal(stringIncludes(line, 'natIP'), false, line);
+    }
+    const ordinals = Array.from({length: vmCount}, (_unused, idx) => idx + 1);
+    const expectedHosts = `export HOSTS="${arrayMap(ordinals, (n) => `10.128.0.${n}`).join(',')}"`;
+    const expectedSsh = `export SSH_HOSTS="${arrayMap(ordinals, (n) => `34.0.0.${n}`).join(',')}"`;
+    assert.ok(arraySome(run.lines, (l) => l === expectedHosts), expectedHosts);
+    assert.ok(arraySome(run.lines, (l) => l === expectedSsh), expectedSsh);
+  }
+
+  const unrelated = ['unrelated-vm-keep'];
+  const failCases = [
+    {
+      label: 'mismatched-instance-name',
+      flags: ['wrong-name-lagrange-bench-2'],
+      expectedStderr: /VM lagrange-bench-2 readback instance name \(wrong-lagrange-bench-2\) != expected \(lagrange-bench-2\)/u,
+      expectActive: false,
+    },
+    {
+      label: 'missing-internal-ip',
+      flags: ['no-internal-lagrange-bench-3'],
+      expectedStderr: /VM lagrange-bench-3 has no internal or external address/u,
+      expectActive: false,
+    },
+    {
+      label: 'missing-external-ip',
+      flags: ['no-external-lagrange-bench-4'],
+      expectedStderr: /VM lagrange-bench-4 has no internal or external address/u,
+      expectActive: false,
+    },
+    {
+      label: 'describe-api-error',
+      flags: ['fail-describe-instance-lagrange-bench-2'],
+      expectedStderr: /could not read back created VM lagrange-bench-2 for lifetime verification/u,
+      expectActive: true,
+    },
+  ];
+  for (const tc of failCases) {
+    const run = runScript({
+      env: {CLUSTER_VM_COUNT: '4'},
+      instances: unrelated,
+      disks: unrelated,
+      firewall: {'unrelated-fw': 'keep'},
+      flags: tc.flags,
+    });
+    assert.equal(run.status, 1, `${tc.label}: must fail closed`);
+    assert.match(run.stderr, tc.expectedStderr, `${tc.label}: ${run.stderr}`);
+    assert.equal(arraySome(run.lines, (l) => /^export HOSTS=/u.test(l)), false, tc.label);
+    assert.deepEqual(run.instances, unrelated, `${tc.label}: created VMs rolled back`);
+    assert.deepEqual(run.disks, unrelated, `${tc.label}: created disks rolled back`);
+    assert.deepEqual(run.firewall, ['unrelated-fw'], `${tc.label}: created firewall rolled back`);
+    const ledger = readCampaignSpendLedger(run.ledgerFile);
+    assert.equal(ledger.prefixes['lagrange-bench'].active, tc.expectActive,
+      `${tc.label}: ledger active=${tc.expectActive}`);
+  }
+});
+
+test('teardown: parallel deletes and absence checks fold partial failures in deterministic order and keep single-arg delete calls', () => {
+  const cRun = runScript({env: {CLUSTER_VM_COUNT: '6'}});
+  assert.equal(cRun.status, 0, cRun.stderr);
+  const tRun = runScript({
+    args: ['--teardown'],
+    sharedDir: cRun.dir,
+    env: {GCP_SPEND_LEDGER_FILE: cRun.ledgerFile},
+    flags: [
+      'fail-delete-lagrange-bench-2',
+      'fail-delete-lagrange-bench-5',
+      'orphan-disk-lagrange-bench-4',
+      'sticky-disk-lagrange-bench-4',
+    ],
+  });
+  assert.equal(tRun.status, 1, 'partial teardown failure must exit non-zero');
+  const vmDeletes = called(tRun, /^gcloud compute instances delete /u);
+  assert.equal(vmDeletes.length, 6, 'single-arg delete per VM');
+  for (const line of vmDeletes) {
+    assert.match(line, /^gcloud compute instances delete lagrange-bench-[1-6] --project=/u);
+  }
+  const idxVm2 = stringIndexOf(tRun.stderr, 'VM lagrange-bench-2; ');
+  const idxVm5 = stringIndexOf(tRun.stderr, 'VM lagrange-bench-5; ');
+  const idxDisk4 = stringIndexOf(tRun.stderr, 'disk lagrange-bench-4 (still present)');
+  assert.ok(idxVm2 >= 0 && idxVm5 > idxVm2 && idxDisk4 > idxVm5,
+    `expected deterministic failure order in stderr:\n${tRun.stderr}`);
+  const ledger = readCampaignSpendLedger(cRun.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  assert.equal(ledger.reservations[resId].state, 'cleanup-incomplete');
+  assert.equal(ledger.reservations[resId].cleanupVerified, false);
+  assert.equal(ledger.prefixes['lagrange-bench'].active, true);
+});
+
+test('readback batch records all parseable observed instances and disks into spend ledger even on partial readback violation', () => {
+  const cRun = runScript({env: {CLUSTER_VM_COUNT: '2'}});
+  assert.equal(cRun.status, 0, cRun.stderr);
+  const ledgerBefore = readCampaignSpendLedger(cRun.ledgerFile);
+  const resId = ledgerBefore.prefixes['lagrange-bench'].lastReservationId;
+  const admitScript = path.join(ROOT, 'docs/benchmarks/cloud/gcp-spend-admission.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-rb-partial-'));
+  try {
+    const vm1Path = path.join(tmp, 'vm1.json');
+    const vm2Path = path.join(tmp, 'vm2.json');
+    const vm3Path = path.join(tmp, 'vm3.json');
+    const validVm = (name, disk, ip) => ({
+      name,
+      scheduling: {maxRunDuration: {seconds: '25200'}, instanceTerminationAction: 'DELETE'},
+      disks: [
+        {boot: true, autoDelete: true, deviceName: name, source: `zones/us-central1-a/disks/${name}`},
+        {boot: false, autoDelete: false, deviceName: disk, source: `zones/us-central1-a/disks/${disk}`},
+      ],
+      networkInterfaces: [{networkIP: ip, accessConfigs: [{natIP: `34.0.0.${stringSplit(ip, '.')[3]}`}]}],
+    });
+    fs.writeFileSync(vm1Path, JSON.stringify(validVm('lagrange-bench-1', 'extra-disk-1', '10.0.0.1')));
+    // VM 2 has a lifetime violation AND an attached non-prefix disk that must still be recorded!
+    const badVm2 = validVm('lagrange-bench-2', 'extra-disk-2', '10.0.0.2');
+    badVm2.scheduling.instanceTerminationAction = 'STOP';
+    fs.writeFileSync(vm2Path, JSON.stringify(badVm2));
+    fs.writeFileSync(vm3Path, JSON.stringify(validVm('lagrange-bench-3', 'extra-disk-3', '10.0.0.3')));
+
+    const res = spawnSync(process.execPath, [
+      admitScript,
+      '--verify-readback-batch',
+      '--expected-max-run-duration-seconds', '25200',
+      '--ledger-file', cRun.ledgerFile,
+      '--reservation-id', resId,
+      '--readback-entry', `lagrange-bench-1=${vm1Path}`,
+      '--readback-entry', `lagrange-bench-2=${vm2Path}`,
+      '--readback-entry', `lagrange-bench-3=${vm3Path}`,
+    ], {encoding: 'utf8'});
+    assert.equal(res.status, 1, 'batch with violation must fail closed');
+    assert.match(res.stderr, /instanceTerminationAction/u);
+    const ledgerAfter = readCampaignSpendLedger(cRun.ledgerFile);
+    const observedDisks = ledgerAfter.reservations[resId].resources.observedDisks;
+    assert.equal(arraySome(observedDisks, (d) => d === 'extra-disk-1'), true);
+    assert.equal(arraySome(observedDisks, (d) => d === 'extra-disk-2'), true);
+    assert.equal(arraySome(observedDisks, (d) => d === 'extra-disk-3'), true);
+  } finally {
+    fs.rmSync(tmp, {recursive: true, force: true});
+  }
+});
+
+test('teardown interrupted by SIGTERM exits 143, cleans temp dirs, and marks spend ledger cleanup-incomplete', async () => {
+  const cRun = runScript({env: {CLUSTER_VM_COUNT: '4'}});
+  assert.equal(cRun.status, 0, cRun.stderr);
+  const binDir = path.join(cRun.dir, 'bin-sigterm');
+  fs.mkdirSync(binDir, {recursive: true});
+  const realMock = path.join(cRun.dir, 'bin', 'gcloud');
+  const wrapper = path.join(binDir, 'gcloud');
+  const marker = path.join(cRun.dir, 'sigterm-ready');
+  fs.writeFileSync(wrapper, `#!/usr/bin/env bash
+if [ "\${1:-}" = "compute" ] && [ "\${2:-}" = "instances" ] && [ "\${3:-}" = "delete" ]; then
+  : > "${marker}"
+  sleep 3
+fi
+exec "${realMock}" "$@"
+`, {mode: 0o755});
+  const env = {
+    ...process.env,
+    PATH: `${binDir}:${path.join(cRun.dir, 'bin')}:${process.env.PATH}`,
+    HOME: cRun.dir,
+    GCLOUD_STATE: path.join(cRun.dir, 'state'),
+    PROJECT_ID: 'my-project',
+    ZONE: 'us-central1-a',
+    CLUSTER_PREFIX: 'lagrange-bench',
+    CLUSTER_VM_COUNT: '4',
+    GCP_SPEND_LEDGER_FILE: cRun.ledgerFile,
+  };
+  const {code, stderr} = await new Promise((resolve, reject) => {
+    const child = spawn(BASH, [SCRIPT, '--teardown'], {env, stdio: ['ignore', 'pipe', 'pipe']});
+    let errText = '';
+    child.stderr.on('data', (chunk) => {
+      errText += chunk;
+    });
+    const poller = setInterval(() => {
+      if (fs.existsSync(marker)) {
+        clearInterval(poller);
+        child.kill('SIGTERM');
+      }
+    }, 25);
+    const guard = setTimeout(() => {
+      clearInterval(poller);
+      child.kill('SIGKILL');
+      reject(new Error('teardown SIGTERM test timed out'));
+    }, 10_000);
+    child.on('error', (err) => {
+      clearInterval(poller);
+      clearTimeout(guard);
+      reject(err);
+    });
+    child.on('close', (exitCode) => {
+      clearInterval(poller);
+      clearTimeout(guard);
+      resolve({code: exitCode, stderr: errText});
+    });
+  });
+  assert.equal(code, 143, `expected SIGTERM trap exit 143, got ${code} stderr=${stderr}`);
+  const ledger = readCampaignSpendLedger(cRun.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  assert.equal(ledger.reservations[resId].state, 'cleanup-incomplete');
+  assert.equal(ledger.reservations[resId].cleanupVerified, false);
+  assert.equal(ledger.prefixes['lagrange-bench'].active, true);
 });

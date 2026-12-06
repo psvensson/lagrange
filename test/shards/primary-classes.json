@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2613,
+    "unit": 2615,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2997,
-  "digest": "fnv1a32-b5db4a5f",
+  "censusSize": 2999,
+  "digest": "fnv1a32-52aa1551",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -936,6 +936,7 @@
     "test/distributed/harness/__tests__/cluster-start-node-lifecycle.test.js": "unit",
     "test/distributed/harness/__tests__/cluster-stop-load-config-readiness.test.js": "unit",
     "test/distributed/harness/__tests__/cluster.test.js": "unit",
+    "test/distributed/harness/__tests__/comparative-benchmark-campaign-fail-fast.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-benchmark-chain-acceptance.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-benchmark-defect-regressions.test.js": "unit",
     "test/distributed/harness/__tests__/comparative-benchmark-generated-commands.test.js": "unit",
@@ -2328,6 +2329,7 @@
     "test/rebalancer/replica-placement-owner-clearing-triggers.test.js": "unit",
     "test/rebalancer/replica-placement-owner-core.test.js": "unit",
     "test/rebalancer/replica-placement-owner-incremental-signatures.test.js": "unit",
+    "test/rebalancer/replica-placement-owner-wake-filters.test.js": "unit",
     "test/rebalancer/replica-placement-policy.property.test.js": "unit",
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "unit",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "unit",

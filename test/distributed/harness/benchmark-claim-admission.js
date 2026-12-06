@@ -7,6 +7,9 @@
 // metrics only for valid-observed and product-failure. Forensic records are never
 // admitted; they only explain why a previously published value is withdrawn.
 import {COMPARATIVE_PARITY_STATUS} from './comparative-efficiency-evidence-contract.js';
+import {
+  admitPartitionedNotExecutedRuns, isNotExecutedRun, partitionNotExecutedEntries,
+} from './comparative-benchmark-campaign-fail-fast.js';
 import {SCENARIO_B_ADMISSION_REASON, checkScenarioB} from './scenario-b-claim-admission.js';
 import {
   getScenarioBConfiguration, isKnownScenarioBTargetId,
@@ -170,6 +173,7 @@ const ADMISSION_REASON = Object.freeze({
   LOCAL_ORACLE_NOT_COMPARISON_TARGET: 'local-oracle-not-comparison-target',
   FABRICATED_HISTORY_METRICS: 'fabricated-history-metrics',
   RESEARCH_PROFILE_NOT_ADMISSIBLE: 'research-profile-not-admissible',
+  NOT_EXECUTED: 'not-executed',
 });
 
 // The gate stage's event for a system the chain has no gate client for
@@ -1104,15 +1108,8 @@ function isResearchRun(run) {
     run?.subkind === BENCHMARK_PROFILE_CLASS.RESEARCH;
 }
 
-function checkRun(entry, claim, context) {
-  const run = entry.run;
-  const reasons = isResearchRun(run) ? [ADMISSION_REASON.RESEARCH_PROFILE_NOT_ADMISSIBLE] : [];
-  try {
-    validateRunRecord(run);
-  } catch (err) {
-    reasons.push(`${REASON_PREFIX.RECORD_REJECTED}${err.code || 'invalid'}`);
-    if (!err.semanticGateValidation) return reasons;
-  }
+function checkValidatedRunDetails(run, claim, context) {
+  const reasons = [];
   if (computeRunObservationsDigest(run) !== run.rawObservationsDigest) {
     reasons.push(ADMISSION_REASON.RAW_DIGEST_MISMATCH);
   }
@@ -1129,6 +1126,19 @@ function checkRun(entry, claim, context) {
   }
   reasons.push(...checkDeployment(run, claim));
   return reasons;
+}
+
+function checkRun(entry, claim, context) {
+  const run = entry.run;
+  const reasons = isResearchRun(run) ? [ADMISSION_REASON.RESEARCH_PROFILE_NOT_ADMISSIBLE] : [];
+  if (isNotExecutedRun(run)) return [...reasons, ADMISSION_REASON.NOT_EXECUTED];
+  try {
+    validateRunRecord(run);
+  } catch (err) {
+    reasons.push(`${REASON_PREFIX.RECORD_REJECTED}${err.code || 'invalid'}`);
+    if (!err.semanticGateValidation) return reasons;
+  }
+  return [...reasons, ...checkValidatedRunDetails(run, claim, context)];
 }
 
 function checkRunSet(entries) {
@@ -1378,34 +1388,42 @@ function admitClaimCohorts({
   return {claimKey: claim.claimKey, cohorts, newestAttemptedCohort, lastCompleteComparableCohort};
 }
 
-function admitClaimSingleCohort({
-  claim, runs, campaignHeaders, retainedReferences, invalidations,
-}) {
+function admitClaimSingleCohort({claim, runs, campaignHeaders, retainedReferences, invalidations}) {
   const forensic = forensicEvidence(claim, retainedReferences, invalidations);
   const entries = arrayFilter(runs, (e) => matchesClaimRunSelection(e, claim, campaignHeaders));
   const {live, invalidated} = partitionByLedger(entries, campaignHeaders, invalidations);
   if (live.length === 0) return cellWithoutLiveRuns(claim, forensic, invalidated);
+  const {executed, notExecuted, notExecutedRunIds} = partitionNotExecutedEntries(live);
   const semanticProofIds = unique(arrayMap(live,
     (e) => awardedProofIds(e.run?.correctness?.semanticGate, e.run)).flat());
   const evidence = {
     runIds: arrayMap(live, (e) => e.run.runId),
     rawObservationsDigests: arrayMap(live, (e) => e.run.rawObservationsDigest),
     invalidatedRunIds: invalidated.runIds, forensic: forensic.pointers, semanticProofIds,
+    ...(notExecutedRunIds.length > 0 ? {notExecutedRunIds} : {}),
   };
   const defectIds = [...forensic.defectIds, ...invalidated.defectIds];
   if (!arrayIncludes(ADMISSIBLE_CLAIM_KINDS, claim.claimKind)) {
-    return buildCell(claim, CLAIM_CELL_STATUS.NOT_MEASURED, {
-      reasons: [ADMISSION_REASON.CLAIM_KIND_NOT_OBSERVED], defectIds, evidence,
+    return buildCell(claim, CLAIM_CELL_STATUS.NOT_MEASURED,
+      {reasons: [ADMISSION_REASON.CLAIM_KIND_NOT_OBSERVED], defectIds, evidence});
+  }
+  const setReasons = checkRunSet(live);
+  if (notExecuted.length > 0) {
+    return admitPartitionedNotExecutedRuns({
+      claim, executed, notExecuted, evidence, defectIds, setReasons,
+      checkEntry: (entry) => checkRun(entry, claim, {campaignHeaders}),
+      isNonBlockingReason, buildCell, admittedCell, statuses: CLAIM_CELL_STATUS,
+      semanticGateFailedReason: ADMISSION_REASON.SEMANTIC_GATE_FAILED,
     });
   }
-  const reasons = [...checkRunSet(live)];
+  const reasons = [...setReasons];
   for (const entry of live) reasons.push(...checkRun(entry, claim, {campaignHeaders}));
   const clientMissing = arrayFilter(unique(reasons), (r) => stringStartsWith(String(r),
     `${ADMISSION_REASON.SEMANTIC_GATE_CLIENT_MISSING}:`));
   if (clientMissing.length > 0 && !arraySome(reasons, (r) => !isNonBlockingReason(r) &&
       !arrayIncludes(clientMissing, r))) {
-    return buildCell(claim, CLAIM_CELL_STATUS.UNSUPPORTED, {reasons: clientMissing,
-      defectIds, evidence});
+    return buildCell(claim, CLAIM_CELL_STATUS.UNSUPPORTED,
+      {reasons: clientMissing, defectIds, evidence});
   }
   if (arraySome(reasons, (r) => !isNonBlockingReason(r))) {
     return buildCell(claim, CLAIM_CELL_STATUS.INVALID_MEASUREMENT, {reasons, defectIds, evidence});

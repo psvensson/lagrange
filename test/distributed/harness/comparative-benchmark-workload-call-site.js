@@ -188,30 +188,49 @@ function telemetryNodesOf(run, manifest, deployment, setupFailure) {
   return {telemetryNodes, telemetryNodeAddresses};
 }
 
+function resolveRetainedDeploymentContext(run, groupState = null, explicitRetained = null) {
+  if (explicitRetained !== null && explicitRetained !== undefined) return explicitRetained;
+  if (!isScenarioBRun(run)) return null;
+  if (!run.deploymentGroup && run.freshDeployment !== false) return null;
+  const enabled = run.freshDeployment === false;
+  return {
+    enabled,
+    trialIndex: Number.isInteger(run.trialIndex) ? run.trialIndex : 1,
+    expectedServiceManifest: enabled ? (groupState?.scenarioBServiceManifest ?? null) : null,
+  };
+}
+
 /**
  * The B1 request for one manifest run against one deployment. A run whose
  * deployment never became ready carries the deployer's setup failure and no
  * connection: B1 records it unopened.
  */
-function workloadRequestOf({run, manifest, deployment, evidenceDir, setupFailure = null}) {
+function workloadRequestOf({
+  run, manifest, deployment, evidenceDir, setupFailure = null, retainedDeployment = null,
+}) {
   const {telemetryNodes, telemetryNodeAddresses} = telemetryNodesOf(
     run,
     manifest,
     deployment,
     setupFailure,
   );
+  const effectiveWorkload = run.workload ?? manifest.plan.workload;
   return {targetId: run.targetId, system: run.system, scenario: run.scenario,
     subkind: run.workloadSubkind,
     ...(setupFailure ? {setupFailure} : {connection: connectionOf(run, deployment)}),
     ...(telemetryNodes.length > 0 ? {telemetryNodes, telemetryNodeAddresses} : {}),
+    ...(retainedDeployment ? {retainedDeployment} : {}),
     plan: {offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
       orderIndex: run.orderIndex,
+      ...(run.runId ? {runId: run.runId} : {}),
+      ...(Number.isInteger(run.trialIndex) ? {trialIndex: run.trialIndex} : {}),
       sweepPlanSha256: manifest.plan.sweepPlanDigest ?
         bareDigest(manifest.plan.sweepPlanDigest) : null,
       // Profiles whose workloadProfileId owns its workload omit workload here;
-      // capacity, research and non-owning profiles take the manifest's.
+      // capacity, research and non-owning profiles take the run's or manifest's.
       ...(shouldOmitWorkloadFromRequest(manifest.plan) ? {} :
-        {workload: manifest.plan.workload})},
+        {workload: effectiveWorkload}),
+      ...(retainedDeployment ? {retainedDeployment} : {})},
     evidenceDir};
 }
 
@@ -617,6 +636,15 @@ async function recordedLoadGenerator({describeLoadGenerator, clientHost, product
     reportedHostname: generator.hostname};
 }
 
+function optionalRecordProvenanceFields(record) {
+  return {
+    ...(record.windowAlignedTelemetry ?
+      {windowAlignedTelemetry: record.windowAlignedTelemetry} : {}),
+    ...(record.measurementProvenance ?
+      {measurementProvenance: record.measurementProvenance} : {}),
+  };
+}
+
 /**
  * @param {{runWorkload: Function, describeLoadGenerator: Function,
  *   clientHost: string, colocationAllowed?: boolean, evidenceDirOf?: Function}} input
@@ -626,15 +654,17 @@ async function recordedLoadGenerator({describeLoadGenerator, clientHost, product
 function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHost,
   colocationAllowed = false, evidenceDirOf = (run) => `test-output/bench/${run.runId}`}) {
   return async ({run, manifest, deployment, semanticGate = null, setupFailure = null,
-    signal = null, deadlineAtMs = null}) => {
+    groupState = null, retainedDeployment = null, signal = null, deadlineAtMs = null}) => {
     const productHosts = productHostsOf(deployment);
     if (!colocationAllowed && arrayIncludes(productHosts, clientHost)) {
       throw deploymentFailure(DEPLOYMENT_FAILURE.LOAD_GENERATOR_COLOCATED,
         `load generator ${clientHost} is a product host of ${run.targetId}`, {productHosts});
     }
     const unopened = setupFailure !== null;
+    const resolvedRetained = resolveRetainedDeploymentContext(run, groupState, retainedDeployment);
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
-      deployment, evidenceDir: evidenceDirOf(run), setupFailure}), run, {signal, deadlineAtMs});
+      deployment, evidenceDir: evidenceDirOf(run), setupFailure,
+      retainedDeployment: resolvedRetained}), run, {signal, deadlineAtMs});
     const outcome = outcomeOf(record, manifest, deployment, unopened);
     const requiredTables = isScenarioBRun(run) ?
       arrayMap(TABLE_TO_DATASET_KEY, ([tableName]) => tableName) : null;
@@ -643,9 +673,6 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
     return {
       observations: record.observations,
       correctness: {...record.correctness, semanticGate},
-      // B1's answer as stream A composes it: the plan identity B1 executed,
-      // the endpoint B1 used, the dataset B1 verified, the harness identity
-      // B1 reported (composeFixtureRunFromDriverOutput).
       plan: record.plan,
       endpoint: record.deployment.endpoint,
       harness: record.identity.harness,
@@ -653,10 +680,7 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
       placement,
       loadGenerator: await recordedLoadGenerator({describeLoadGenerator, clientHost,
         productHosts, generator: record.loadGenerator}),
-      ...(record.windowAlignedTelemetry ?
-        {windowAlignedTelemetry: record.windowAlignedTelemetry} : {}),
-      ...(record.measurementProvenance ?
-        {measurementProvenance: record.measurementProvenance} : {}),
+      ...optionalRecordProvenanceFields(record),
       cleanup: record.cleanup,
       events: [],
       failure: outcome.failure ?? null,

@@ -9,6 +9,7 @@
 // host preparation and the campaign's own checks all run as in production.
 // Evidence ceiling: no remote host, docker daemon, registry or npm runs.
 import {execFileSync, spawnSync} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -137,12 +138,75 @@ const RULES = [
   }],
 ];
 
+const LOCK_WAIT_STEP_MS = 5;
+const LOCK_WAIT_MAX_MS = 30000;
+const LOCK_SLEEP_ARRAY = new Int32Array(new SharedArrayBuffer(4));
+
+function isProcessAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code !== 'ESRCH';
+  }
+}
+
+function tryBreakStaleLock(lockPath) {
+  try {
+    const parsed = jsonParse(fs.readFileSync(lockPath, 'utf8'));
+    if (Number.isSafeInteger(parsed?.pid) && !isProcessAlive(parsed.pid)) {
+      fs.unlinkSync(lockPath);
+      return true;
+    }
+  } catch {
+    // Lock file disappeared or is mid-write; retry normally.
+  }
+  return false;
+}
+
+function acquireStateLock(lockPath) {
+  const deadline = Date.now() + LOCK_WAIT_MAX_MS;
+  while (true) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeFileSync(fd, jsonStringify({pid: process.pid}));
+      fs.closeSync(fd);
+      return;
+    } catch (error) {
+      if (error?.code !== 'EEXIST' || Date.now() >= deadline) {
+        throw new Error(`could not acquire fake-remote-hosts lock ${lockPath}: ${error.message}`);
+      }
+      if (!tryBreakStaleLock(lockPath)) Atomics.wait(LOCK_SLEEP_ARRAY, 0, 0, LOCK_WAIT_STEP_MS);
+    }
+  }
+}
+
 function readState(file) {
   return jsonParse(fs.readFileSync(file, 'utf8'));
 }
 
 function writeState(file, state) {
-  fs.writeFileSync(file, jsonStringify(state, null, 1));
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, jsonStringify(state, null, 1));
+  fs.renameSync(tmp, file);
+}
+
+function withStateLock(file, fn, {write = true} = {}) {
+  const lockPath = `${file}.lock`;
+  acquireStateLock(lockPath);
+  try {
+    const state = readState(file);
+    const result = fn(state);
+    if (write) writeState(file, state);
+    return result;
+  } finally {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // Lock file already removed.
+    }
+  }
 }
 
 // `ssh [-o opt]... [-i key] user@ip <command>`
@@ -155,11 +219,52 @@ function sshOptionsRefusal(options) {
   return null;
 }
 
-function refuseUnscripted(state, file, ip, command) {
+function refuseUnscripted(state, ip, command) {
   arrayPush(state.unscripted, {ip, command});
-  writeState(file, state);
-  process.stderr.write(`fake-remote-hosts: no answer on ${ip} for: ${command}\n`);
-  return UNSCRIPTED_EXIT;
+  return {
+    code: UNSCRIPTED_EXIT,
+    stdout: '',
+    stderr: `fake-remote-hosts: no answer on ${ip} for: ${command}\n`,
+  };
+}
+
+function handleFakeSshLocked(state, {options, ip, transported}) {
+  const refusal = sshOptionsRefusal(options);
+  if (refusal) {
+    arrayPush(state.sshRefused, {ip, command: transported, refusal});
+    return {code: UNSCRIPTED_EXIT, stdout: '', stderr: `ssh: ${refusal}\n`};
+  }
+  if (stringStartsWith(transported, 'git-receive-pack ')) {
+    arrayPush(state.receivePacks, {ip, command: transported, options});
+    return {code: 0, stdout: '', stderr: ''};
+  }
+  // Every command of the campaign's ssh runner carries the harness's fixed
+  // locale (fixedLocaleCommand); a host answers the caller's command beneath
+  // it and leaves any other command unanswered.
+  if (!stringStartsWith(transported, FIXED_LOCALE_FORM)) {
+    return refuseUnscripted(state, ip, transported);
+  }
+  const full = stringSlice(transported, FIXED_LOCALE_FORM.length);
+  arrayPush(state.log, {ip, command: full});
+  const host = state.hosts[ip];
+  const withStatus = EXIT_SUFFIX.test(full);
+  const command = stringReplace(full, EXIT_SUFFIX, '');
+  if (command === PAST_PREPARATION) {
+    state.pastPreparation = true;
+    return {
+      code: PAST_PREPARATION_EXIT,
+      stdout: '',
+      stderr: 'fake-remote-hosts: the campaign passed its host preparation\n',
+    };
+  }
+  const rule = host && arrayFind(RULES, ([pattern]) => pattern.test(command));
+  if (!rule) return refuseUnscripted(state, ip, command);
+  const answer = rule[1](host, command, ip);
+  state.log[state.log.length - 1].exitCode = answer.code;
+  if (withStatus) {
+    return {code: 0, stdout: `${answer.out}\n__exit_code=${answer.code}`, stderr: ''};
+  }
+  return {code: answer.code, stdout: answer.out, stderr: ''};
 }
 
 function runFakeSsh(argv) {
@@ -174,47 +279,11 @@ function runFakeSsh(argv) {
   const transported = arrayJoin(argv.slice(at + 1), ' ');
   const ip = stringReplace(target, /^.*@/u, '');
   const file = process.env[STATE_ENV];
-  const state = readState(file);
-  const refusal = sshOptionsRefusal(options);
-  if (refusal) {
-    arrayPush(state.sshRefused, {ip, command: transported, refusal});
-    writeState(file, state);
-    process.stderr.write(`ssh: ${refusal}\n`);
-    return UNSCRIPTED_EXIT;
-  }
-  if (stringStartsWith(transported, 'git-receive-pack ')) {
-    arrayPush(state.receivePacks, {ip, command: transported, options});
-    writeState(file, state);
-    return 0;
-  }
-  // Every command of the campaign's ssh runner carries the harness's fixed
-  // locale (fixedLocaleCommand); a host answers the caller's command beneath
-  // it and leaves any other command unanswered.
-  if (!stringStartsWith(transported, FIXED_LOCALE_FORM)) {
-    return refuseUnscripted(state, file, ip, transported);
-  }
-  const full = stringSlice(transported, FIXED_LOCALE_FORM.length);
-  arrayPush(state.log, {ip, command: full});
-  const host = state.hosts[ip];
-  const withStatus = EXIT_SUFFIX.test(full);
-  const command = stringReplace(full, EXIT_SUFFIX, '');
-  if (command === PAST_PREPARATION) {
-    state.pastPreparation = true;
-    writeState(file, state);
-    process.stderr.write('fake-remote-hosts: the campaign passed its host preparation\n');
-    return PAST_PREPARATION_EXIT;
-  }
-  const rule = host && arrayFind(RULES, ([pattern]) => pattern.test(command));
-  if (!rule) return refuseUnscripted(state, file, ip, command);
-  const answer = rule[1](host, command, ip);
-  state.log[state.log.length - 1].exitCode = answer.code;
-  writeState(file, state);
-  if (withStatus) {
-    process.stdout.write(`${answer.out}\n__exit_code=${answer.code}`);
-    return 0;
-  }
-  process.stdout.write(answer.out);
-  return answer.code;
+  const outcome = withStateLock(file, (state) =>
+    handleFakeSshLocked(state, {options, ip, transported}));
+  if (outcome.stderr) process.stderr.write(outcome.stderr);
+  if (outcome.stdout) process.stdout.write(outcome.stdout);
+  return outcome.code;
 }
 
 // `git push --quiet ssh://user@ip/<repo> +<src>:<dst>`: recorded; the source
@@ -229,29 +298,31 @@ function runFakeGit(argv) {
   const refspec = argv[argv.length - 1];
   const source = stringReplace(stringReplace(refspec, /^\+/u, ''), /:.*$/u, '');
   const file = process.env[STATE_ENV];
-  const state = readState(file);
   const known = spawnSync(realGit, ['cat-file', '-e', `${source}^{commit}`]).status === 0;
   if (!known) {
-    arrayPush(state.pushes, {url, refspec});
-    writeState(file, state);
+    withStateLock(file, (state) => {
+      arrayPush(state.pushes, {url, refspec});
+    });
     process.stderr.write(`error: src refspec ${source} does not match any\n`);
     return 1;
   }
   const target = stringReplace(stringReplace(url, /^ssh:\/\//u, ''), /\/.*$/u, '');
   const repoPath = stringReplace(url, /^ssh:\/\/[^/]*/u, '');
   // Connect as git push does: through GIT_SSH_COMMAND, read by a shell.
+  // Lock is intentionally NOT held across child ssh invocation to avoid deadlock.
   const connected = spawnSync('sh', ['-c', `${process.env.GIT_SSH_COMMAND || 'ssh'} "$@"`, 'sh',
     target, `git-receive-pack '${repoPath}'`], {encoding: 'utf8'});
   if (connected.status !== 0) {
     process.stderr.write(`${connected.stderr}fatal: Could not read from remote repository.\n`);
     return 128;
   }
-  const after = readState(file);
+  const resolvedCommit = stringTrim(execFileSync(realGit,
+    ['rev-parse', `${source}^{commit}`], {encoding: 'utf8'}));
   const ip = stringReplace(target, /^.*@/u, '');
-  arrayPush(after.pushes, {url, refspec});
-  arrayPush(after.hosts[ip].commits, stringTrim(execFileSync(realGit,
-    ['rev-parse', `${source}^{commit}`], {encoding: 'utf8'})));
-  writeState(file, after);
+  withStateLock(file, (after) => {
+    arrayPush(after.pushes, {url, refspec});
+    arrayPush(after.hosts[ip].commits, resolvedCommit);
+  });
   return 0;
 }
 
@@ -285,12 +356,10 @@ function createFakeRemoteHosts(ips, {sshKey = ''} = {}) {
   return {
     env: {...clean, PATH: `${bin}:${process.env.PATH}`, [STATE_ENV]: file,
       [REAL_GIT_ENV]: realGit, [SSH_KEY_ENV]: sshKey},
-    state: () => readState(file),
-    update: (change) => {
-      const state = readState(file);
+    state: () => withStateLock(file, (s) => s, {write: false}),
+    update: (change) => withStateLock(file, (state) => {
       change(state);
-      writeState(file, state);
-    },
+    }),
   };
 }
 

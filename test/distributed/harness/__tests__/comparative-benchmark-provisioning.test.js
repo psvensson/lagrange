@@ -15,8 +15,11 @@ import {fileURLToPath} from 'node:url';
 
 import {
   campaignImagesByRole,
+  collectHostFacts,
   ensureProductImages,
+  resolvePinnedImage,
 } from '../comparative-benchmark-host-preparation.js';
+import {contentIdentityOf} from '../real-product-identity.js';
 import {
   comparativeProvisioningPlan,
   provisionComparativeHosts,
@@ -279,3 +282,100 @@ test('the runner\'s provisioning mode is GCP only, separate from --dry-run, and 
     assert.equal(stringIncludes(result.stdout, 'provisioned'), false);
   }
 });
+
+test('provisioning and host preparation parallelize across independent hosts with deterministic error ordering',
+  async () => {
+    const fake = createFakeHosts([...arrayMap(DATA, (host) => host.ip), CLIENT.ip]);
+    const tracked = {inFlight: 0, peakDockerInfo: 0, peakTools: 0, peakPull: 0,
+      peakFacts: 0, peakInspect: 0, overlapHosts: new Set()};
+    const delay = () => new Promise((resolve) => setTimeout(resolve, 15));
+    const sshRun = async (ip, opts, command) => {
+      tracked.inFlight += 1;
+      if (/^docker info /u.test(command)) {
+        tracked.peakDockerInfo = Math.max(tracked.peakDockerInfo, tracked.inFlight);
+      } else if (/^git --version| --version 2>&1/u.test(command)) {
+        tracked.peakTools = Math.max(tracked.peakTools, tracked.inFlight);
+      } else if (/^docker pull /u.test(command)) {
+        tracked.peakPull = Math.max(tracked.peakPull, tracked.inFlight);
+        tracked.overlapHosts.add(ip);
+      } else if (/^docker image inspect /u.test(command)) {
+        tracked.peakInspect = Math.max(tracked.peakInspect, tracked.inFlight);
+      } else if (/MemTotal/u.test(command)) {
+        tracked.peakFacts = Math.max(tracked.peakFacts, tracked.inFlight);
+      }
+      await delay();
+      try {
+        if (/MemTotal/u.test(command)) return `vm-${ip}|boot-${ip}|4|16.0|eth0`;
+        return await fake.sshRun(ip, opts, command);
+      } finally {
+        tracked.inFlight -= 1;
+      }
+    };
+    const allHosts = [...DATA, CLIENT];
+    const receipt = await provisionComparativeHosts({
+      hosts: allHosts,
+      plan: planFor(ALL_TARGETS),
+      sshRun,
+      opts: {},
+      pushHarnessCommit: fake.pushHarnessCommit,
+    });
+    assert.deepEqual(arrayMap(receipt.data, (entry) => entry.host),
+      arrayMap(DATA, (host) => host.ip));
+    assert.equal(tracked.peakDockerInfo, allHosts.length, 'Phase 1a docker info fans out');
+    assert.equal(tracked.peakTools, 2, 'Phase 1b git + node version run in parallel');
+    assert.ok(tracked.peakPull > 2, `expected parallel pulls, peak=${tracked.peakPull}`);
+    assert.equal(tracked.overlapHosts.size, allHosts.length);
+    assert.ok(tracked.peakInspect > 1, `expected parallel inspects, peak=${tracked.peakInspect}`);
+
+    const facts = await collectHostFacts({hosts: allHosts, sshRun, opts: {}});
+    assert.deepEqual(arrayMap(facts, (fact) => fact.ip), arrayMap(allHosts, (host) => host.ip));
+    assert.equal(tracked.peakFacts, allHosts.length, 'collectHostFacts fans out');
+
+    // Deterministic host-order error reporting even when a later host fails faster.
+    const multiFail = createFakeHosts([...arrayMap(DATA, (host) => host.ip), CLIENT.ip]);
+    multiFail.hosts['10.0.0.1'].docker = false;
+    multiFail.hosts['10.0.0.3'].docker = false;
+    const skewedSsh = async (ip, opts, command) => {
+      if (ip === '10.0.0.1') await new Promise((resolve) => setTimeout(resolve, 25));
+      return multiFail.sshRun(ip, opts, command);
+    };
+    const err = await provisionComparativeHosts({
+      hosts: allHosts,
+      plan: planFor(ALL_TARGETS),
+      sshRun: skewedSsh,
+      opts: {},
+      pushHarnessCommit: multiFail.pushHarnessCommit,
+    }).then(() => null, (error) => error);
+    assert.equal(err.code, 'provisioning_docker_unreachable');
+    assert.equal(err.diagnostic.host, '10.0.0.1', 'first failing host in array order wins');
+
+    // resolvePinnedImage parallelizes across data hosts and preserves deterministic mismatch order.
+    const layers = [`sha256:${'a'.repeat(64)}`];
+    const wrongContent = contentIdentityOf([`sha256:${'b'.repeat(64)}`]);
+    let pinnedInFlight = 0;
+    let peakPinned = 0;
+    const pinnedSsh = async (ip, _opts, command) => {
+      pinnedInFlight += 1;
+      peakPinned = Math.max(peakPinned, pinnedInFlight);
+      await new Promise((resolve) => setTimeout(resolve, ip === '10.0.0.1' ? 25 : 5));
+      try {
+        if (/^docker info /u.test(command)) return 'overlay2|[]';
+        return exited(0, `sha256:${'d'.repeat(64)}|[]|${JSON.stringify(layers)}`);
+      } finally {
+        pinnedInFlight -= 1;
+      }
+    };
+    await assert.rejects(
+      resolvePinnedImage({
+        hosts: DATA,
+        contentIdentity: wrongContent,
+        registryRef: LAGRANGE,
+        sshRun: pinnedSsh,
+        opts: {},
+      }),
+      (error) => error.code === 'image_unavailable' &&
+        error.diagnostic.host === '10.0.0.1' &&
+        error.diagnostic.reason === 'reference_content_mismatch',
+    );
+    assert.equal(peakPinned, DATA.length, 'resolvePinnedImage fans out across data hosts');
+  });

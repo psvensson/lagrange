@@ -37,10 +37,15 @@ import {
   npmPathPrefix,
 } from './comparative-benchmark-workload-call-site.js';
 import {
+  MapConstructor,
   arrayFilter,
   arrayJoin,
   arrayMap,
+  arrayPush,
+  mapGet,
+  mapSet,
   objectKeys,
+  promiseAllSettled,
   stringReplace,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
@@ -57,6 +62,9 @@ const PROVISIONING_FAILURE = Object.freeze({
   NODE_BELOW_FLOOR: 'provisioning_node_below_floor',
 });
 const ROLE = Object.freeze({DATA: 'data', CLIENT: 'client'});
+const HOST_CONCURRENCY = 8;
+const IMAGE_CONCURRENCY = 4;
+const CACHE_CONCURRENCY = 4;
 const IMAGE_PULL_TIMEOUT_MS = 20 * 60 * 1000;
 const NPM_TIMEOUT_MS = 30 * 60 * 1000;
 const OUTPUT_TAIL_CHARS = 4000;
@@ -64,6 +72,37 @@ const LOCKFILE = 'package-lock.json';
 
 function tail(text) {
   return String(text).slice(-OUTPUT_TAIL_CHARS);
+}
+
+async function mapBoundedSettled(items, concurrency, fn, shouldStop = null) {
+  const results = new Array(items.length);
+  if (items.length === 0) return results;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  async function worker() {
+    while (nextIndex < items.length) {
+      if (shouldStop && shouldStop()) return;
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        results[index] = {status: 'fulfilled', value: await fn(items[index], index)};
+      } catch (reason) {
+        results[index] = {status: 'rejected', reason};
+      }
+    }
+  }
+  await Promise.all(Array.from({length: limit}, () => worker()));
+  return results;
+}
+
+function unwrapOrderedResults(settled) {
+  const values = [];
+  for (let index = 0; index < settled.length; index += 1) {
+    const entry = settled[index];
+    if (entry?.status === 'rejected') throw entry.reason;
+    if (entry?.status === 'fulfilled') arrayPush(values, entry.value);
+  }
+  return values;
 }
 
 /**
@@ -125,10 +164,16 @@ async function requireDocker({sshRun, opts, host}) {
 // typed failure, a Node below the harness commit's engines floor too. Answers
 // the versions it observed.
 async function requireClientTools({sshRun, opts, host, nodeMinimum}) {
+  const checks = [
+    ['git', 'git --version'],
+    ['node', `${shellQuote(host.nodePath)} --version`],
+  ];
+  const probes = await Promise.all(arrayMap(checks, ([, command]) =>
+    execWithStatus(sshRun, host.ip, opts, `${command} 2>&1`)));
   const observed = {};
-  for (const [tool, command] of [['git', 'git --version'],
-    ['node', `${shellQuote(host.nodePath)} --version`]]) {
-    const probe = await execWithStatus(sshRun, host.ip, opts, `${command} 2>&1`);
+  for (let index = 0; index < checks.length; index += 1) {
+    const [tool, command] = checks[index];
+    const probe = probes[index];
     if (probe.exitCode !== 0) {
       throw deploymentFailure(PROVISIONING_FAILURE.TOOL_UNAVAILABLE, `${tool} is not usable on ` +
         `the load generator ${host.ip} (${command}): ${stringTrim(probe.stdout)}`,
@@ -145,18 +190,31 @@ async function requireClientTools({sshRun, opts, host, nodeMinimum}) {
   return observed;
 }
 
-// Pull every image of the host's role, then verify with the campaign's check.
-async function placeImages({sshRun, opts, host, images}) {
-  for (const image of images) {
+// Pull every image of the host's role with bounded concurrency, then verify
+// with the campaign's check.
+async function placeImages({sshRun, opts, host, images, isCancelled = null, onFailure = null}) {
+  if (images.length === 0) return [];
+  let localFailed = false;
+  const shouldStop = () => localFailed || Boolean(isCancelled && isCancelled());
+  const pullSettled = await mapBoundedSettled(images, IMAGE_CONCURRENCY, async (image) => {
     const pulled = await execWithStatus(sshRun, host.ip, opts,
       `docker pull --quiet ${shellWord(image)} 2>&1`, IMAGE_PULL_TIMEOUT_MS);
     if (pulled.exitCode !== 0) {
+      localFailed = true;
+      if (onFailure) onFailure();
       throw deploymentFailure(PROVISIONING_FAILURE.IMAGE_NOT_PLACED, `could not pull ${image} on ` +
         `${host.ip} (${host.role} host): ${stringTrim(pulled.stdout)}`,
       {host: host.ip, role: host.role, image, output: tail(pulled.stdout)});
     }
+  }, shouldStop);
+  unwrapOrderedResults(pullSettled);
+  if (shouldStop()) return [];
+  try {
+    return await ensureProductImages({hosts: [host], role: host.role, images, sshRun, opts});
+  } catch (error) {
+    if (onFailure) onFailure();
+    throw error;
   }
-  return ensureProductImages({hosts: [host], role: host.role, images, sshRun, opts});
 }
 
 async function remoteStep({sshRun, opts, host, step, command, harnessCommit}) {
@@ -204,21 +262,104 @@ async function installDependencies({sshRun, opts, host}) {
 
 // Every lockfile tarball into the npm cache, then the campaign's own offline
 // install from the checkout proves the cache serves it.
-async function seedReferenceClientCache({sshRun, opts, host, tarballs}) {
-  for (const tarball of tarballs) {
+async function seedReferenceClientCache({sshRun, opts, host, tarballs, isCancelled = null,
+  onFailure = null}) {
+  let localFailed = false;
+  const shouldStop = () => localFailed || Boolean(isCancelled && isCancelled());
+  const cacheSettled = await mapBoundedSettled(tarballs, CACHE_CONCURRENCY, async (tarball) => {
     const added = await execWithStatus(sshRun, host.ip, opts, `${npmPathPrefix(host.nodePath)}` +
       `npm cache add ${shellQuote(tarball.resolved)} 2>&1`, NPM_TIMEOUT_MS);
     if (added.exitCode !== 0) {
-      throw deploymentFailure(PROVISIONING_FAILURE.CACHE_NOT_SEEDED, `could not add ${tarball.resolved} ` +
-        `to the npm cache on ${host.ip}`, {host: host.ip, missing: [tarball.resolved],
-        output: tail(added.stdout)});
+      localFailed = true;
+      if (onFailure) onFailure();
+      throw deploymentFailure(PROVISIONING_FAILURE.CACHE_NOT_SEEDED,
+        `could not add ${tarball.resolved} to the npm cache on ${host.ip}`,
+        {host: host.ip, missing: [tarball.resolved], output: tail(added.stdout)});
     }
-  }
+  }, shouldStop);
+  unwrapOrderedResults(cacheSettled);
+  if (shouldStop()) return null;
   const install = await installReferenceClient({sshRun, opts, host, worktree: host.repoPath});
   if (install.status === DRIVER_INSTALL.INSTALLED) return install;
+  if (onFailure) onFailure();
   throw deploymentFailure(PROVISIONING_FAILURE.CACHE_NOT_SEEDED, `the npm cache on ${host.ip} does not ` +
     `serve the offline reference-client install (npm ci exit ${install.exitCode})`,
   {host: host.ip, missing: install.missing, output: install.output});
+}
+
+function mergeOrderedImages(orderedNames, firstEntries, secondEntries) {
+  const byImage = new MapConstructor();
+  for (const entry of firstEntries) mapSet(byImage, entry.image, entry);
+  for (const entry of secondEntries) mapSet(byImage, entry.image, entry);
+  return arrayMap(orderedNames, (image) => mapGet(byImage, image));
+}
+
+async function runPinnedDataPreflight({dataHosts, plan, sshRun, opts}) {
+  const pinnedDataImages = new MapConstructor();
+  if (!opts.lagrangeImageContent) {
+    return {pinned: null, pinnedDataImages, remainingDataImages: plan.images.data};
+  }
+  const pinnedImages = arrayFilter(plan.images.data, (image) => image === opts.lagrangeImage);
+  const remainingDataImages = arrayFilter(
+    plan.images.data, (image) => image !== opts.lagrangeImage);
+  if (pinnedImages.length > 0 && dataHosts.length > 0) {
+    let failed = false;
+    const placed = unwrapOrderedResults(await mapBoundedSettled(
+      dataHosts,
+      HOST_CONCURRENCY,
+      async (host) => {
+        const images = await placeImages({
+          sshRun, opts, host, images: pinnedImages,
+          isCancelled: () => failed,
+          onFailure: () => {
+            failed = true;
+          },
+        });
+        return [host.ip, images];
+      },
+      () => failed,
+    ));
+    for (const [ip, images] of placed) mapSet(pinnedDataImages, ip, images);
+  }
+  const pinned = await resolvePinnedImage({
+    hosts: dataHosts,
+    contentIdentity: opts.lagrangeImageContent,
+    registryRef: opts.lagrangeImage,
+    sshRun,
+    opts,
+  });
+  return {pinned, pinnedDataImages, remainingDataImages};
+}
+
+async function provisionClientHost({client, plan, sshRun, opts, pushHarnessCommit,
+  isCancelled, onFailure}) {
+  const imagesPromise = placeImages({
+    sshRun, opts, host: client, images: plan.images.client, isCancelled, onFailure,
+  });
+  const checkoutPromise = (async () => {
+    try {
+      if (isCancelled()) return null;
+      const head = await placeHarnessCommit({
+        sshRun, opts, host: client, harnessCommit: plan.harnessCommit, pushHarnessCommit,
+      });
+      if (isCancelled()) return null;
+      await installDependencies({sshRun, opts, host: client});
+      if (isCancelled()) return null;
+      const driverInstall = await seedReferenceClientCache({
+        sshRun, opts, host: client, tarballs: plan.tarballs, isCancelled, onFailure,
+      });
+      return {head, driverInstall};
+    } catch (error) {
+      onFailure();
+      throw error;
+    }
+  })();
+  const [imagesSettled, checkoutSettled] = await promiseAllSettled([
+    imagesPromise, checkoutPromise,
+  ]);
+  if (imagesSettled.status === 'rejected') throw imagesSettled.reason;
+  if (checkoutSettled.status === 'rejected') throw checkoutSettled.reason;
+  return {images: imagesSettled.value, ...checkoutSettled.value};
 }
 
 /**
@@ -228,35 +369,71 @@ async function seedReferenceClientCache({sshRun, opts, host, tarballs}) {
  * project, boot disk size and type, firewall rules) and the versions and image
  * ids observed. `pushHarnessCommit({host, repoPath, harnessCommit})`
  * sends the commit from the controller. With opts.lagrangeImageContent the
- * data hosts are verified by content as the campaign resolves them.
+ * data hosts are verified by content as the campaign resolves them before
+ * client placement begins.
  * @return {Promise<{data: Array, client: Object}>} what was placed and verified
  */
 async function provisionComparativeHosts({hosts, plan, sshRun, opts, pushHarnessCommit}) {
+  // Phase 1a: Docker reachable on every host before anything is placed.
+  const dockerEntries = unwrapOrderedResults(await mapBoundedSettled(
+    hosts,
+    HOST_CONCURRENCY,
+    async (host) => [host.ip, await requireDocker({sshRun, opts, host})],
+  ));
   const dockerServer = {};
-  for (const host of hosts) dockerServer[host.ip] = await requireDocker({sshRun, opts, host});
+  for (const [ip, version] of dockerEntries) dockerServer[ip] = version;
+  // Phase 1b: client git and Node checked in parallel before anything is placed.
   const [client] = arrayFilter(hosts, (host) => host.role === ROLE.CLIENT);
   const tools = await requireClientTools({sshRun, opts, host: client,
     nodeMinimum: plan.nodeMinimum});
   const dataHosts = arrayFilter(hosts, (host) => host.role === ROLE.DATA);
-  const data = [];
-  for (const host of dataHosts) {
-    data.push({host: host.ip, vm: plan.vm, dockerServer: dockerServer[host.ip],
-      images: await placeImages({sshRun, opts, host, images: plan.images.data})});
-  }
-  const pinned = opts.lagrangeImageContent ? await resolvePinnedImage({hosts: dataHosts,
-    contentIdentity: opts.lagrangeImageContent, registryRef: opts.lagrangeImage, sshRun,
-    opts}) : null;
-  const images = await placeImages({sshRun, opts, host: client, images: plan.images.client});
-  const head = await placeHarnessCommit({sshRun, opts, host: client,
-    harnessCommit: plan.harnessCommit, pushHarnessCommit});
-  await installDependencies({sshRun, opts, host: client});
-  const driverInstall = await seedReferenceClientCache({sshRun, opts, host: client,
-    tarballs: plan.tarballs});
-  return {data, pinned, client: {host: client.ip, vm: plan.vm,
-    dockerServer: dockerServer[client.ip], git: tools.git, node: tools.node, images,
-    repoPath: client.repoPath, head,
-    tarballs: arrayMap(plan.tarballs, (tarball) => tarball.resolved),
-    driverInstall: driverInstall.status}};
+  // Phase 2a: when content identity is pinned, pull and verify it on all data
+  // hosts before starting client placement or remaining pulls.
+  const {pinned, pinnedDataImages, remainingDataImages} = await runPinnedDataPreflight({
+    dataHosts, plan, sshRun, opts,
+  });
+  // Phase 2b + Phase 3: overlap remaining data-host image placement with client
+  // placement (Docker client image + harness commit + npm ci + cache seeding).
+  let aborted = false;
+  const isCancelled = () => aborted;
+  const onFailure = () => {
+    aborted = true;
+  };
+  const dataPromise = (async () => {
+    const placed = unwrapOrderedResults(await mapBoundedSettled(
+      dataHosts,
+      HOST_CONCURRENCY,
+      async (host) => {
+        const rest = await placeImages({
+          sshRun, opts, host, images: remainingDataImages, isCancelled, onFailure,
+        });
+        if (isCancelled()) return null;
+        const first = mapGet(pinnedDataImages, host.ip) ?? [];
+        const images = first.length > 0 ?
+          mergeOrderedImages(plan.images.data, first, rest) : rest;
+        return {host: host.ip, vm: plan.vm, dockerServer: dockerServer[host.ip], images};
+      },
+      isCancelled,
+    ));
+    return placed;
+  })();
+  const clientPromise = provisionClientHost({
+    client, plan, sshRun, opts, pushHarnessCommit, isCancelled, onFailure,
+  });
+  const [dataSettled, clientSettled] = await promiseAllSettled([dataPromise, clientPromise]);
+  if (dataSettled.status === 'rejected') throw dataSettled.reason;
+  if (clientSettled.status === 'rejected') throw clientSettled.reason;
+  const {images, head, driverInstall} = clientSettled.value;
+  return {
+    data: dataSettled.value,
+    pinned,
+    client: {
+      host: client.ip, vm: plan.vm, dockerServer: dockerServer[client.ip],
+      git: tools.git, node: tools.node, images, repoPath: client.repoPath, head,
+      tarballs: arrayMap(plan.tarballs, (tarball) => tarball.resolved),
+      driverInstall: driverInstall.status,
+    },
+  };
 }
 
 export {
