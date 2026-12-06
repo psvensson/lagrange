@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 367,
+    "bootstrap-membership": 368,
     "cdc-metadata": 99,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -25,8 +25,8 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2996,
-  "digest": "fnv1a32-84467c9d",
+  "censusSize": 2997,
+  "digest": "fnv1a32-3d2f0d91",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-c5b6e959",
   "classes": {
@@ -1431,6 +1431,7 @@
     "test/node/replica-handler-release-recovery.test.js": "bootstrap-membership",
     "test/node/replica-handler-replacement-election-already-leader.test.js": "bootstrap-membership",
     "test/node/replica-handler-replica-membership.test.js": "bootstrap-membership",
+    "test/node/replica-handler-voter-readiness-deadline.test.js": "bootstrap-membership",
     "test/node/replica-handler-voter-ready-wait-bound-spent.test.js": "bootstrap-membership",
     "test/node/replica-handler.test.js": "bootstrap-membership",
     "test/node/replica-lifecycle-durable-generation.test.js": "bootstrap-membership",

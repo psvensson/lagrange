@@ -115,16 +115,25 @@ async function awaitBoundedReplicaAdmission(handler, work, deadlineAtMs) {
   const remainingMs = deadlineAtMs - readHandlerNowMs(handler);
   if (remainingMs <= 0) return false;
   let timerId = null;
+  let settled = false;
+  const scheduleTimer = (callback, delayMs) => (
+    handler?.timeSource?.setTimeout ?
+      handler.timeSource.setTimeout(callback, delayMs) :
+      setTimeout(callback, delayMs)
+  );
   const timeoutPromise = new Promise((resolve) => {
     const onTimeout = () => {
       timerId = null;
+      if (settled) return;
+      const stillRemainingMs = deadlineAtMs - readHandlerNowMs(handler);
+      if (stillRemainingMs > 0) {
+        timerId = scheduleTimer(onTimeout, stillRemainingMs);
+        return;
+      }
+      settled = true;
       resolve(false);
     };
-    if (handler?.timeSource?.setTimeout) {
-      timerId = handler.timeSource.setTimeout(onTimeout, remainingMs);
-    } else {
-      timerId = setTimeout(onTimeout, remainingMs);
-    }
+    timerId = scheduleTimer(onTimeout, remainingMs);
   });
   try {
     const completion = (async () => {
@@ -132,8 +141,10 @@ async function awaitBoundedReplicaAdmission(handler, work, deadlineAtMs) {
       return true;
     })();
     const completed = await Promise.race([completion, timeoutPromise]);
+    settled = true;
     return completed && readHandlerNowMs(handler) < deadlineAtMs;
   } finally {
+    settled = true;
     clearHandlerTimer(handler, timerId);
   }
 }
