@@ -19,6 +19,7 @@ import {migrationAlterStepEntryId} from
   '../partition/partition-committed-statement-outcome-constants.js';
 import {PARTITION_COMMITTED_COMMAND_OUTCOME} from '../partition/partition-service-constants.js';
 import {MIGRATION_LOG_CODE} from './migration-constants.js';
+import {isOwnStateUnavailable} from './migration-own-state-read.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const MIGRATION_CUTOVER_RETRY_WAIT = Object.freeze({
@@ -128,6 +129,22 @@ function releaseFailureOf(error) {
   return error instanceof Error ? error.message : String(error);
 }
 
+// Record a partition step failure only when retry_count or error_message changed.
+async function recordPartitionFailureIfChanged(
+  coordinator, partitionRow, recorded, nextCount, error,
+) {
+  const retryCount = Math.max(nextCount, recorded.retryCount);
+  const errorMessage = error?.message || null;
+  if (retryCount === recorded.retryCount && errorMessage === recorded.errorMessage) {
+    return retryCount;
+  }
+  await coordinator.recordPartitionMigrationStep(
+    partitionRow, String(partitionRow.status), {errorMessage, retryCount});
+  recorded.retryCount = retryCount;
+  recorded.errorMessage = errorMessage;
+  return retryCount;
+}
+
 // Every retry of a migration step failed: the retry bound is spent.
 function reportMigrationRetrySpent(coordinator, waitSite, spent) {
   reportWaitBoundSpent(coordinator.logger, {...waitSite, ...spent});
@@ -168,10 +185,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     return parseJsonSafe(schemaDefinition, null)?.[MIGRATION_CATALOG_STAMP_KEY] ?? null;
   }
 
-  // The record the cutover writes: the stored target schema and the partition
-  // key CREATE's rule derives from it (admission's rule; the stored target
-  // carries no copy). A target yielding none is refused typed, with the
-  // derivation's refusal as its cause, before any write.
+  // The record the cutover writes: stored target schema + derived partition key.
   function cutoverTargetOf(migrationRow) {
     const schema = parseJsonSafe(migrationRow.target_schema, null)?.schema;
     try {
@@ -185,10 +199,9 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
     }
   }
 
-  // A superseded transition ends the cutover: the migration is no longer this
-  // advancer's to retry.
-  function rethrowSuperseded(error) {
-    if (isStageTransitionSuperseded(error)) {
+  // A superseded transition or unavailable own-state read ends the step.
+  function rethrowEndOfAdvance(error) {
+    if (isStageTransitionSuperseded(error) || isOwnStateUnavailable(error)) {
       throw error;
     }
   }
@@ -509,16 +522,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       );
     }
 
-    async executeCutoverStage(migrationRow, _timeoutBudget) {
-      if (!migrationRow) {
-        return;
-      }
-
-      const migrationId = String(migrationRow.migration_id || '');
-      if (!migrationId) {
-        return;
-      }
-
+    async ensureCutoverPending(migrationRow, migrationId) {
       if (String(migrationRow.status) === MIGRATION_STATUS.BACKFILL_COMPLETE) {
         await this.transitionMigrationStage(
           migrationId,
@@ -527,74 +531,71 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           {decidedFromStatus: MIGRATION_STATUS.BACKFILL_COMPLETE},
         );
       }
+    }
+
+    async executeCutoverStage(migrationRow, _timeoutBudget, options = {}) {
+      const migrationId = String(migrationRow?.migration_id || '');
+      if (!migrationId) {
+        return;
+      }
+      await this.ensureCutoverPending(migrationRow, migrationId);
 
       // The cutover reads only the migration's immutable fields (table,
       // source and target bytes); every failure from here on is retried and
       // recorded as an attempt, never FAILED. A target yielding no partition
       // key is refused before any write and exposed, not retried.
       let lastError = null;
+      const fromRecovery = options.fromRecovery === true;
       const retryStartedAtMs = readWaitClock(this);
       for (let attempt = LOCAL_NUM_ZERO; attempt <= MIGRATION_DEFAULT.MAX_RETRY_COUNT; attempt++) {
         try {
           const observation = await this.cutoverCatalog(migrationRow);
           if (observation === CUTOVER_OBSERVATION.SOURCE_MISMATCH) {
-            await this.exposeCutoverSourceMismatch(migrationRow);
+            await this.exposeCutoverSourceMismatch(migrationRow, fromRecovery);
             return;
           }
           // COMPLETED is the record of the decision this advancer observed.
           await this.transitionMigrationStage(
-            migrationId,
-            MIGRATION_STATUS.COMPLETED,
-            MIGRATION_STAGE_REASON.CUTOVER_COMPLETE,
-            {
-              completedAt: this.now(),
-              decidedFromStatus: MIGRATION_STATUS.CUTOVER_PENDING,
-              errorMessage: null,
-            },
-          );
+            migrationId, MIGRATION_STATUS.COMPLETED, MIGRATION_STAGE_REASON.CUTOVER_COMPLETE,
+            {completedAt: this.now(), decidedFromStatus: MIGRATION_STATUS.CUTOVER_PENDING,
+              errorMessage: null});
           return;
         } catch (error) {
-          rethrowSuperseded(error);
+          rethrowEndOfAdvance(error);
           if (error.code === MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID) {
-            await this.exposeCutoverTargetInvalid(migrationRow, error);
+            await this.exposeCutoverTargetInvalid(migrationRow, error, fromRecovery);
             return;
           }
           lastError = error;
-          if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) {
-            break;
-          }
+          if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) break;
           const delayMs = this.buildExponentialBackoffDelay(attempt);
-          this.logger.info(MIGRATION_LOG_MSG.CUTOVER_RETRY, {
-            migration_id: migrationId,
-            retry_count: attempt + LOCAL_NUM_ONE,
-            delay_ms: delayMs,
-            error: error?.message || null,
-          });
+          this.logger.debug(MIGRATION_LOG_MSG.CUTOVER_RETRY, {
+            migration_id: migrationId, retry_count: attempt + LOCAL_NUM_ONE,
+            delay_ms: delayMs, error: error?.message || null});
           await sleep(delayMs);
         }
       }
-
-      await this.recordSpentCutoverRetries(migrationId, lastError, retryStartedAtMs);
+      await this.recordSpentCutoverRetries(migrationRow, lastError, retryStartedAtMs);
     }
 
-    // Every cutover attempt of this advance failed: the spent bound is
-    // reported and the last error is the migration's attempt record.
-    async recordSpentCutoverRetries(migrationId, lastError, retryStartedAtMs) {
+    // Report exhausted cutover retries (folded by migration subject) and record
+    // the attempt only when it differs from the migration's persisted state.
+    async recordSpentCutoverRetries(migrationRow, lastError, retryStartedAtMs) {
+      const migrationId = String(migrationRow.migration_id);
       const lastErrorMessage = lastError?.message || null;
       reportMigrationRetrySpent(this, MIGRATION_CUTOVER_RETRY_WAIT, {
-        boundMs: null,
-        elapsedMs: this.now() - retryStartedAtMs,
+        boundMs: null, elapsedMs: this.now() - retryStartedAtMs,
         lastObserved: () => ({
           attempts: MIGRATION_DEFAULT.MAX_RETRY_COUNT + LOCAL_NUM_ONE,
-          lastError: lastErrorMessage,
-        }),
-        scope: {migrationId},
-      });
-      await this.recordMigrationAttempt(
-        migrationId,
-        MIGRATION_STATUS.CUTOVER_PENDING,
-        lastErrorMessage || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED,
-      );
+          lastError: lastErrorMessage}),
+        scope: {migrationId}, subject: migrationId});
+      const nextErrorMessage = lastErrorMessage || MIGRATION_ERROR_MSG.RETRY_EXHAUSTED;
+      const unchanged = String(migrationRow.status) === MIGRATION_STATUS.CUTOVER_PENDING &&
+        (migrationRow.error_message ?? null) === nextErrorMessage;
+      if (!unchanged) {
+        await this.recordMigrationAttempt(
+          migrationId, MIGRATION_STATUS.CUTOVER_PENDING, nextErrorMessage);
+      }
     }
 
     // The cutover's one decision: an autocommit compare-and-set of the
@@ -653,39 +654,42 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       return CUTOVER_OBSERVATION.SOURCE_MISMATCH;
     }
 
-    // The catalog holds neither the source bytes nor the stamp: the cutover
-    // cannot be decided here. Exposed with its code, in the log and on the
-    // migration's attempt record; never FAILED; the next advance compares
-    // again.
-    async exposeCutoverSourceMismatch(migrationRow) {
+    async exposeCutoverCondition(migrationRow, details) {
       const migrationId = String(migrationRow.migration_id);
-      this.logger.error(MIGRATION_LOG_MSG.CUTOVER_SOURCE_MISMATCH, {
-        code: MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH,
+      const unchanged = String(migrationRow.status) === MIGRATION_STATUS.CUTOVER_PENDING &&
+        (migrationRow.error_message ?? null) === details.errorMessage;
+      const log = unchanged && details.fromRecovery ? this.logger.debug : this.logger.error;
+      log.call(this.logger, details.logMsg, {
+        code: details.code,
         migration_id: migrationId,
         table_id: migrationRow.table_id,
+        ...details.extraFields,
       });
-      await this.recordMigrationAttempt(
-        migrationId,
-        MIGRATION_STATUS.CUTOVER_PENDING,
-        `${MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH}: ` +
-        `${MIGRATION_ERROR_MSG.CUTOVER_SOURCE_MISMATCH_PREFIX}${migrationId}`,
-      );
+      if (!unchanged) {
+        await this.recordMigrationAttempt(
+          migrationId, MIGRATION_STATUS.CUTOVER_PENDING, details.errorMessage);
+      }
     }
 
-    // The stored target yields no partition key: nothing was written. Exposed
-    // with its code and cause, in the log and on the migration's attempt
-    // record; never FAILED (the partitions are altered), the lane held; the
-    // next advance derives again.
-    async exposeCutoverTargetInvalid(migrationRow, error) {
+    async exposeCutoverSourceMismatch(migrationRow, fromRecovery = false) {
       const migrationId = String(migrationRow.migration_id);
-      this.logger.error(MIGRATION_LOG_MSG.CUTOVER_TARGET_INVALID, {
-        code: MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID,
-        migration_id: migrationId,
-        table_id: migrationRow.table_id,
-        failure: error.message,
+      await this.exposeCutoverCondition(migrationRow, {
+        logMsg: MIGRATION_LOG_MSG.CUTOVER_SOURCE_MISMATCH,
+        code: MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH,
+        errorMessage: `${MIGRATION_ERROR_CODE.CUTOVER_SOURCE_MISMATCH}: ` +
+          `${MIGRATION_ERROR_MSG.CUTOVER_SOURCE_MISMATCH_PREFIX}${migrationId}`,
+        fromRecovery,
       });
-      await this.recordMigrationAttempt(migrationId, MIGRATION_STATUS.CUTOVER_PENDING,
-        error.message);
+    }
+
+    async exposeCutoverTargetInvalid(migrationRow, error, fromRecovery = false) {
+      await this.exposeCutoverCondition(migrationRow, {
+        logMsg: MIGRATION_LOG_MSG.CUTOVER_TARGET_INVALID,
+        code: MIGRATION_ERROR_CODE.CUTOVER_TARGET_INVALID,
+        errorMessage: error.message,
+        extraFields: {failure: error.message},
+        fromRecovery,
+      });
     }
 
     // A stage attempt that did not move the migration (a cutover that did
@@ -715,6 +719,10 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
       // schema_migration_partitions' primary key (migration_id, partition_id).
       const migrationId = String(partitionRow.migration_id);
       const partitionId = String(partitionRow.partition_id);
+      const recorded = {
+        retryCount: normalizeInteger(partitionRow.retry_count, LOCAL_NUM_ZERO),
+        errorMessage: partitionRow.error_message ?? null,
+      };
 
       let lastError = null;
       const retryStartedAtMs = readWaitClock(this);
@@ -726,18 +734,16 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
         try {
           return await operation(childBudget);
         } catch (error) {
-          rethrowSuperseded(error);
+          rethrowEndOfAdvance(error);
           lastError = error;
-          const retryCount = attempt + 1;
-          await this.recordPartitionMigrationStep(partitionRow, String(partitionRow.status), {
-            errorMessage: error?.message || null,
-            retryCount,
-          });
+          const retryCount = await recordPartitionFailureIfChanged(
+            this, partitionRow, recorded, attempt + LOCAL_NUM_ONE, error);
           if (attempt >= MIGRATION_DEFAULT.MAX_RETRY_COUNT) {
             break;
           }
           const delayMs = this.buildExponentialBackoffDelay(attempt);
-          this.logger.info(MIGRATION_LOG_MSG.PARTITION_RETRY, {
+          // A retry inside a pass changes no state: not persisted output.
+          this.logger.debug(MIGRATION_LOG_MSG.PARTITION_RETRY, {
             migration_id: migrationId,
             partition_id: partitionId,
             retry_count: retryCount,
@@ -756,6 +762,7 @@ function createMigrationCoordinatorStageMethods(deps = {}) {
           lastError: lastError?.message || null,
         },
         scope: {migrationId, partitionId},
+        subject: `${migrationId}:${partitionId}`,
       });
       throw lastError || new Error(MIGRATION_ERROR_MSG.RETRY_EXHAUSTED);
     }

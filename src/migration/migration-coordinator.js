@@ -9,6 +9,12 @@ import {TimeoutPolicy} from '../workflow/timeout-policy.js';
 import {WorkflowStepRunner} from '../workflow/workflow-step-runner.js';
 import {createMigrationCatalogReferences} from './migration-catalog-references.js';
 import {
+  MIGRATION_OWN_STATE_READER,
+  readOwnState,
+  recordOwnCommit,
+  storageUnavailableError,
+} from './migration-own-state-read.js';
+import {
   createMigrationCoordinatorLifecycleMethods,
 } from './migration-coordinator-lifecycle-methods.js';
 import {
@@ -347,6 +353,9 @@ class MigrationCoordinator {
     });
 
     this.inflightByMigrationId = new Map();
+    // partitionId -> {partitionId, index, term}: this coordinator's own last
+    // committed write there, the floor of its reads of its own state.
+    this.ownCommitFloors = new Map();
   }
 
   async resolveTableMetadata(tableIdOrName) {
@@ -372,22 +381,20 @@ class MigrationCoordinator {
     return byName.rows[LOCAL_NUM_ZERO] || null;
   }
 
+  // The driver's read of the migration's row (the record leader's node only).
   async getMigrationById(migrationId) {
-    const result = await this.executeReadSql(
-      MIGRATION_SQL.SELECT_MIGRATION_BY_ID,
-      [migrationId],
-      {},
-    );
-    return result.rows[LOCAL_NUM_ZERO] || null;
+    const rows = await readOwnState(this, {tableName: TABLES.SCHEMA_MIGRATIONS,
+      sql: MIGRATION_SQL.SELECT_MIGRATION_BY_ID, params: [migrationId],
+      reader: MIGRATION_OWN_STATE_READER.DRIVER});
+    return rows[LOCAL_NUM_ZERO] || null;
   }
 
+  // The driver's read of the migration's partition rows: another raft group,
+  // served by its leader.
   async getPartitionMigrationRows(migrationId) {
-    const result = await this.executeReadSql(
-      MIGRATION_SQL.SELECT_PARTITION_MIGRATIONS,
-      [migrationId],
-      {},
-    );
-    return result.rows;
+    return readOwnState(this, {tableName: TABLES.SCHEMA_MIGRATION_PARTITIONS,
+      sql: MIGRATION_SQL.SELECT_PARTITION_MIGRATIONS, params: [migrationId],
+      reader: MIGRATION_OWN_STATE_READER.LEADER_SERVED});
   }
 
   async executeReadSql(sql, params = [], options = {}) {
@@ -404,18 +411,9 @@ class MigrationCoordinator {
   async executeSql(sql, params = [], options = {}) {
     const result = await this.sqlCore.executeQuery(sql, params, options);
     if (result?.success !== true) {
-      const detail =
-        typeof result?.error === LOCAL_STR_STRING && result.error.length > 0 ?
-          result.error :
-          MIGRATION_ERROR_MSG.READ_UNAVAILABLE;
-      const error = new Error(detail);
-      error.code = MIGRATION_ERROR_CODE.STORAGE_UNAVAILABLE;
-      if (typeof result?.errorCode === LOCAL_STR_STRING) {
-        error.sourceErrorCode = result.errorCode;
-      }
-      error.retryable = true;
-      throw error;
+      throw storageUnavailableError(result);
     }
+    recordOwnCommit(this, result);
     return result;
   }
 
@@ -679,7 +677,9 @@ class MigrationCoordinator {
       await this.releaseMigrationRecord(migrationRow);
     }
 
-    this.logger.info(MIGRATION_LOG_MSG.STAGE_TRANSITION, {
+    // An attempt record keeps the status: no progress to persist a line for.
+    const log = previousStage === nextStage ? this.logger.debug : this.logger.info;
+    log.call(this.logger, MIGRATION_LOG_MSG.STAGE_TRANSITION, {
       migration_id: migrationId,
       previous_stage: previousStage,
       next_stage: nextStage,

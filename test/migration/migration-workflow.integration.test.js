@@ -16,6 +16,7 @@ import {
   createTablesGateway,
   readRecordsFrom,
 } from './migration-coordinator-core-harness.js';
+import {attachOwnStateReads} from './migration-own-state-read-double.js';
 
 function createInitialSchema() {
   return {
@@ -192,6 +193,7 @@ function createIntegrationHarness(options = {}) {
     },
   };
 
+  attachOwnStateReads(sqlCore);
   const coordinator = new MigrationCoordinator({
     sqlCore,
     systemTableCache,

@@ -12,6 +12,7 @@ import {
 import {TABLES} from '../../src/constants/tables.js';
 import {MigrationPipeline} from '../../src/migration/migration-pipeline.js';
 import {SQLParser} from '../../src/query/sql-parser.js';
+import {attachOwnStateReads} from './migration-own-state-read-double.js';
 
 export function createInitialSchema() {
   return {
@@ -410,6 +411,9 @@ export function createCoordinatorHarness(options = {}) {
     },
   };
 
+  // The coordinator reads its own state through the gateway's committed read.
+  const ownStateReplica = attachOwnStateReads(sqlCore);
+
   const systemTableCache = {
     filter(tableNameArg, predicate) {
       if (tableNameArg === TABLES.PARTITIONS) {
@@ -436,6 +440,7 @@ export function createCoordinatorHarness(options = {}) {
 
   return {
     coordinator,
+    ownStateReplica,
     state,
     tableId,
     tableName,

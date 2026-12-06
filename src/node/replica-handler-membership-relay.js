@@ -2,7 +2,9 @@
  * Owner contract:
  * Owner: the replica handler's tracked-service registry as the node's single
  * relay of partition consensus observations (membership, leader, term) (quest
- * replace-source-removal-owner, design S5.2, amendment-1 step 1).
+ * replace-source-removal-owner, design S5.2, amendment-1 step 1), and, only to
+ * a listener that names the kind, a leading replica's applied progress (the
+ * migration recovery trigger).
  * Inputs: each tracked partition service's CONSENSUS_OBSERVED event, which
  * relays its operation port's announcements of the applied ConfState, the
  * leader and the term.
@@ -20,6 +22,22 @@ import {
 
 const FUNCTION_TYPE = 'function';
 
+// The kinds of relayed observation. Every listener receives CONSENSUS (the
+// applied configuration, a configuration entry settled, the leader, the
+// term); APPLIED_PROGRESS (a leading replica applied a newer position) only a
+// listener that names it receives.
+const CONSENSUS_OBSERVATION_KIND = Object.freeze({
+  CONSENSUS: 'consensus',
+  APPLIED_PROGRESS: 'applied_progress',
+});
+const DEFAULT_OBSERVATION_KINDS = Object.freeze([CONSENSUS_OBSERVATION_KIND.CONSENSUS]);
+
+function observationKindOf(event) {
+  return event?.appliedProgress === true ?
+    CONSENSUS_OBSERVATION_KIND.APPLIED_PROGRESS :
+    CONSENSUS_OBSERVATION_KIND.CONSENSUS;
+}
+
 function detachListener(service, eventName, listener) {
   if (typeof service?.off === FUNCTION_TYPE) {
     service.off(eventName, listener);
@@ -36,7 +54,8 @@ function detachListener(service, eventName, listener) {
 class TrackedServiceRegistry extends Map {
   constructor() {
     super();
-    this.membershipListeners = new Set();
+    // Listener -> the observation kinds it names.
+    this.membershipListeners = new Map();
     this.serviceListeners = new Set();
     this.relayByReplicaId = new Map();
   }
@@ -78,8 +97,9 @@ class TrackedServiceRegistry extends Map {
       return;
     }
     const relay = (event) => {
-      for (const listener of [...this.membershipListeners]) {
-        listener(event);
+      const kind = observationKindOf(event);
+      for (const [listener, kinds] of [...this.membershipListeners]) {
+        if (kinds.includes(kind)) listener(event);
       }
     };
     service.on(PARTITION_SERVICE_EVENT.CONSENSUS_OBSERVED, relay);
@@ -101,14 +121,18 @@ class TrackedServiceRegistry extends Map {
 
   /**
    * @param {Function} listener - Receives {partitionId, replicaId} with
-   *   {confState, commitIndex, appliedIndex}, {leaderReplicaId} or {term}.
+   *   {confState, commitIndex, appliedIndex}, {appliedIndex,
+   *   confChangeEntries}, {leaderReplicaId}, {term} or, named only,
+   *   {appliedProgress: true}.
+   * @param {string[]} [kinds] - The CONSENSUS_OBSERVATION_KIND values it
+   *   receives; CONSENSUS when not named.
    * @return {Function} Unsubscribe.
    */
-  subscribeConsensusObservations(listener) {
+  subscribeConsensusObservations(listener, kinds = DEFAULT_OBSERVATION_KINDS) {
     if (typeof listener !== FUNCTION_TYPE) {
       return () => {};
     }
-    this.membershipListeners.add(listener);
+    this.membershipListeners.set(listener, kinds);
     return () => this.membershipListeners.delete(listener);
   }
 }
@@ -123,4 +147,4 @@ function replicaConsensusEventsOf(replicaHandler) {
   return replicaHandler?.consensusEvents || null;
 }
 
-export {TrackedServiceRegistry, replicaConsensusEventsOf};
+export {CONSENSUS_OBSERVATION_KIND, TrackedServiceRegistry, replicaConsensusEventsOf};

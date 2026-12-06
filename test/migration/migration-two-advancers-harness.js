@@ -46,6 +46,7 @@ import {buildDeliveryEnvelope} from
 import {createCommittedServeEligibilityOwner} from
   '../control-plane/serve-eligibility-test-support.js';
 import {createMockSystemCache} from '../query/sql-query-engine-test-support.js';
+import {attachOwnStateReads} from './migration-own-state-read-double.js';
 
 const NODE_A = 'node-a';
 const NODE_B = 'node-b';
@@ -281,6 +282,7 @@ function composeCluster(options = {}) {
         options.partitionHook(nodeId, args, user.executeOnPartition) :
         user.executeOnPartition(...args))},
     };
+    attachOwnStateReads(sqlCore, {nodeId});
     const coordinator = new MigrationCoordinator({logger: SILENT_LOGGER,
       sqlCore, systemTableCache: systemCache});
     // The authoritative read of a table's record: the tables leader replica.

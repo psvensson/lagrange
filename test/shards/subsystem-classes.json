@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 366,
-    "cdc-metadata": 97,
+    "cdc-metadata": 98,
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
@@ -25,10 +25,10 @@
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 2993,
-  "digest": "fnv1a32-376d6b72",
+  "censusSize": 2994,
+  "digest": "fnv1a32-97c23912",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-97a6efbf",
+  "observationDigest": "fnv1a32-73bbb648",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1344,6 +1344,7 @@
     "test/migration/migration-add-column-default-without-backfill.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane-three-replica.test.js": "cdc-metadata",
     "test/migration/migration-admission-lane.test.js": "cdc-metadata",
+    "test/migration/migration-advance-own-commit-follower-three-replica.test.js": "cdc-metadata",
     "test/migration/migration-constants-and-registration.test.js": "cdc-metadata",
     "test/migration/migration-coordinator-core.test.js": "cdc-metadata",
     "test/migration/migration-cutover-catalog-compare-and-set.test.js": "cdc-metadata",
@@ -15155,6 +15156,8 @@
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/query/table-creation-service-schema-derivation.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -15172,6 +15175,8 @@
     "test/migration/migration-add-column-default-without-backfill.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-participant-transaction-request.js",
@@ -15192,6 +15197,8 @@
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
@@ -15212,6 +15219,7 @@
         "src/bootstrap/system-partition-classification.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-runtime-bundle.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -15241,10 +15249,41 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/migration/migration-advance-own-commit-follower-three-replica.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/migration/migration-recovery-trigger.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/migration/migration-coordinator-core-harness.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/migration/migration-coordinator-core.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
+      ]
+    },
     "test/migration/migration-cutover-catalog-compare-and-set.test.js": {
       "files": [
         "src/bootstrap/seed-foundation-rows.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-runtime-bundle.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -15253,6 +15292,12 @@
         "src/transport/transport-semantic-outcome.js",
         "test/control-plane/serve-eligibility-test-support.js",
         "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
+    "test/migration/migration-forward-only-after-dual-write.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
       ]
     },
     "test/migration/migration-observability.test.js": {
@@ -15286,6 +15331,7 @@
       "files": [
         "src/bootstrap/seed-foundation-rows.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-runtime-bundle.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -15302,9 +15348,16 @@
         "src/control-plane/projection-readiness-constants.js"
       ]
     },
+    "test/migration/migration-recovery-trigger.test.js": {
+      "files": [
+        "src/partition/partition-service-raft-lifecycle-wiring.js"
+      ]
+    },
     "test/migration/migration-refused-step-settlement-three-replica.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-participant-release-contract.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
@@ -15321,14 +15374,30 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/migration/migration-refused-step-settlement.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
+      ]
+    },
     "test/migration/migration-retry-wait-bound-spent.test.js": {
       "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/logging/wait-bound-spent.js"
+      ]
+    },
+    "test/migration/migration-stage-transition-cas.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
       ]
     },
     "test/migration/migration-table-generation-isolation.test.js": {
       "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/query/pg/postgres-wire-adapter.js",
         "test/control-plane/serve-eligibility-test-support.js",
@@ -15339,6 +15408,7 @@
       "files": [
         "src/bootstrap/seed-foundation-rows.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-runtime-bundle.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -15349,10 +15419,17 @@
         "test/test-helpers/participant-protocol-double.js"
       ]
     },
+    "test/migration/migration-workflow.integration.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
+      ]
+    },
     "test/migration/renamed-column-catalog-references.test.js": {
       "files": [
         "src/bootstrap/seed-foundation-rows.js",
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-runtime-bundle.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -15371,6 +15448,8 @@
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/query/table-creation-service-schema-derivation.js",
         "src/raft/raft-committed-membership-constants.js",
@@ -20498,7 +20577,9 @@
         "src/cdc/cdc-integration-service.js",
         "src/config/dynamic-config-service.js",
         "src/control-plane/authoritative-control-plane-view.js",
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway-read-contracts.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/control-plane/lease-service-constants.js",

@@ -196,8 +196,8 @@ class ReplicaHandler extends EventEmitter {
     // service's leader-qualified reads find a hosted leader through it.
     bindHostedReplicaOwner(this.cdcIntegrationService, this);
     this.consensusEvents = Object.freeze({
-      subscribe: (listener) =>
-        this.localServices.subscribeConsensusObservations?.(listener) ||
+      subscribe: (listener, kinds) =>
+        this.localServices.subscribeConsensusObservations?.(listener, kinds) ||
         (() => {}),
     });
     // Backward-compatible replica metadata map used by lifecycle tests.

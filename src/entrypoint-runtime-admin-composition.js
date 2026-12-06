@@ -29,6 +29,7 @@ import {assertCritical} from './utils/assert.js';
 import {submitLocalNodeDrainIntent} from './node/local-node-drain.js';
 import {ModuleMirror} from './wasm-service/module-mirror.js';
 import {WasmExecutor} from './wasm-service/wasm-executor.js';
+import {replicaConsensusEventsOf} from './node/replica-handler-membership-relay.js';
 import {createBoundApplicationDatabaseRuntime} from
   './query/application-database.js';
 import {
@@ -461,7 +462,7 @@ async function createSqlRuntimeComposition(options) {
 
     detachMigrationRecovery = wireMigrationRecoveryOnLeaderElection({
       sqlQueryEngine,
-      partitionServices: options.partitionServices,
+      replicaConsensusEvents: replicaConsensusEventsOf(options.owner.replicaHandler),
       logger: options.logger,
     });
     const applicationDatabaseRuntime =

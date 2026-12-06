@@ -56,6 +56,7 @@ import {MIGRATION_ERROR_CODE} from
   '../../src/migration/migration-constants.js';
 import {MigrationCoordinator} from
   '../../src/migration/migration-coordinator.js';
+import {attachOwnStateReads} from '../migration/migration-own-state-read-double.js';
 import {FailureDetector} from '../../src/node/failure-detector.js';
 import {
   FAILURE_DETECTOR_ERROR_CODE,
@@ -1018,12 +1019,14 @@ describe('B7: Composite-PK CDC hydration across multiple rows sharing keyFields[
 
 describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution', () => {
   it('B8: MigrationCoordinator surfaces typed unavailability on failed reads', async () => {
-    const coordinator = new MigrationCoordinator({
-      sqlCore: {
-        async executeQuery() {
-          return {success: false, error: 'leader unreachable', errorCode: 'NOT_LEADER'};
-        },
+    const unreachableSqlCore = {
+      async executeQuery() {
+        return {success: false, error: 'leader unreachable', errorCode: 'NOT_LEADER'};
       },
+    };
+    attachOwnStateReads(unreachableSqlCore);
+    const coordinator = new MigrationCoordinator({
+      sqlCore: unreachableSqlCore,
       systemTableCache: new SystemTableCache(),
       logger: NOOP_LOGGER,
     });

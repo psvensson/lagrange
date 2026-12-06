@@ -13,5 +13,6 @@ documentClass: generated
 - [migration-coordinator-lifecycle-methods.js](migration-coordinator-lifecycle-methods.js) - Claim the table's lane: the INSERT of the row with the lane, the one decision (no read precedes it), decided by... (importers: one)
 - [migration-coordinator-stage-methods.js](migration-coordinator-stage-methods.js) - Bind a PENDING migration before any physical step, by two committed writes on its table's `tables` row: the... (importers: one)
 - [migration-coordinator.js](migration-coordinator.js) - The change against the bound source, before the claim: ADD of a column the source has, DROP / RENAME / ALTER TYPE of... (importers: many)
+- [migration-own-state-read.js](migration-own-state-read.js) - The migration coordinator's reads of its own decided state: its schema_migrations rows and its... (importers: few)
 - [migration-pipeline.js](migration-pipeline.js) - No leading comment; first export: MigrationPipeline. (importers: many)
 - [migration-recovery-trigger.js](migration-recovery-trigger.js) - No leading comment; first export: MIGRATION_RECOVERY_DEFAULT. (importers: few)

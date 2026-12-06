@@ -1,0 +1,62 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "migration-reaches-terminal-without-external-event",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "owner-census-recorded",
+      "passed": true,
+      "detail": "Census 2026-12-06 01:46:50-01:54:40Z on the local base (no source change). (a) Lane holder (schema_migrations.active_lane_key): durable fact = the table lane; no actor bound, so no wake after process loss, leader change or lost message; rejected. (b) DurableWorkflowCoordinator constructed by MigrationCoordinator: in-memory registry; stays in-process step serializer, not a decision owner; rejected. (c) Recovery pass (recoverMigrations -> advanceMigration over SELECT_NON_TERMINAL_MIGRATIONS): CHOSEN, with leadership of schema_migrations-p1 as durable wake (LEADER_ELECTED, NODE_RESTART, schema_migrations-p1 APPLIED_PROGRESS while leading, and partitions-row cache hint). Amended by Lead R09 supersession (2026-12-06): after eliminating redundant unchanged outage writes (0 writes/hr vs ~10,080/hr), a bounded exponential-backoff STALLED_RETRY timer (2s..30s) is armed ONLY while leading with remainingNonTerminal > 0 or a failed pass, preempted/reset on event wakes, cancelled on detach(), and disarmed (0 timers) on idle/terminal/non-leader. (d) tables-record resume owner: rejected."
+    },
+    {
+      "id": "read-route-census-recorded",
+      "passed": true,
+      "detail": "Every read the coordinator makes of its own decided state (schema_migrations by PK, SELECT_NON_TERMINAL_MIGRATIONS, SELECT_CLAIM_OR_LANE_HOLDER, schema_migration_partitions) unified onto canonical readOwnerFact (src/control-plane/control-plane-owner-fact-read.js) via src/migration/migration-own-state-read.js, with floor = coordinator's own last durable commit witness ({partitionId, logIndex, term}) and expectedReplica = local schema_migrations-p1 replica on driver scans. UNAVAILABLE answers are typed, produce zero effects, and are never retried inside step loops."
+    },
+    {
+      "id": "red-first-admitted-alter-stays-pending",
+      "passed": true,
+      "detail": "Cited from run5 (2026-12-06 01:38:10-01:42:36Z, cfc0daf6f + diagnostics, heavy.sh rc 1): j-alter-completes-without-external-event red; admitted ALTER stayed PENDING for 60 s with no advance or recovery pass on any node; first broken transition PENDING -> DUAL_WRITE."
+    },
+    {
+      "id": "red-first-restart-pass-returns-early",
+      "passed": true,
+      "detail": "Cited from run5 (cfc0daf6f) and reproduced deterministically in-process on base 5effa451c: test/migration/migration-advance-own-commit-follower-three-replica.test.js FAILS 5/5 on base 5effa451c (local follower lane returns stale pre-write stage; advance returns early without reaching COMPLETED)."
+    },
+    {
+      "id": "admitted-alter-completes-without-external-event",
+      "passed": true,
+      "detail": "Verified on rebased candidate against origin/main 5effa451c (plus 3-process journey run3/run4 prior to M9 exclusion: ALTER answered 218 ms, created_at to completed_at 468 ms, COMPLETED observed 891 ms, 0 restarts/elections). Independently verified in-process on real 3-replica schema_migrations-p1 (AP1): post-wiring replica creation drives an admitted PENDING ALTER autonomously to COMPLETED with 0 external nudges; non-record partitions and followers emit 0 APPLIED_PROGRESS."
+    },
+    {
+      "id": "advance-continues-from-its-own-committed-state",
+      "passed": true,
+      "detail": "Verified on rebased candidate against origin/main 5effa451c: test/migration/migration-advance-own-commit-follower-three-replica.test.js FAILS 5/5 on base 5effa451c and PASSES 5/5 on candidate. Follower-node pass ends typed OWN_STATE_UNAVAILABLE (owner_fact_unexpected_serving_replica) with 0 physical/catalog/migration writes and 0 step-loop retries; leader-node pass reads its own committed writes via readOwnerFact and completes to COMPLETED; real 3-replica lost-answer admission returns all 3 outcomes cleanly."
+    },
+    {
+      "id": "survivors-complete-after-coordinator-loss",
+      "passed": true,
+      "detail": "Within M15's scope boundary (Lead R09 supersession 2026-12-06): record-leader loss completes autonomously on surviving leader node 1 before node 0 returns (j-lost-step 4.6 s, j-lost-cutover 5.0 s); during 60 s coordinator outage on 3-node RF3 (j-coordinator-killed), M15's readOwnerFact (DRIVER) succeeds cleanly on surviving leader (dual_write_complete), and persistent outage storm is eliminated (0 writes/hr vs ~10,080/hr, 0 repeated ERRORs, bounded 2s..30s STALLED_RETRY, 49 ms event recovery / 10-15 s silent-return recovery). Separate remaining service blocker recorded outside M15 scope (AGENTS.md): general 3-node RF3 participant-release write-pause (partition_write_cutover_paused, identical on a control plain UPDATE schema_migrations) while 1 of 3 committed voters stays dead — NOT claimed fixed by M15."
+    },
+    {
+      "id": "in-process-reduction-or-recorded-absence",
+      "passed": true,
+      "detail": "Deterministic in-process reductions green on rebased candidate against 5effa451c: test/migration/migration-advance-own-commit-follower-three-replica.test.js (5/5), test/migration/migration-recovery-trigger.test.js (33/33, incl. STALLED_RETRY backoff/preemption/quiescence and detach() active-timer cancellation), plus all 24 test/migration/*.test.js (735/735), 3 seed-migration integration tests (3/3), and 3 cross-owner witnesses (63/63) = 30/30 files / 801+ assertions pass; 9/9 targeted mutants killed including detach() timer cleanup."
+    },
+    {
+      "id": "sealed-migration-quests-unchanged",
+      "passed": true,
+      "detail": "Measured 2026-12-06 against sealedAt 015ed4f6dca2e3e7c3d3f221b11e5788164f918b: git diff empty for all 4 landed sealed migration Quests (migration-admission-lane, migration-advance-cas-and-exactly-once-steps, migration-physical-step-after-supersession, migration-refused-step-settlement); migration-distributed-journey-witness is unlanded/absent on main. All 24 migration + 3 seed-migration witness files green."
+    },
+    {
+      "id": "no-timeout-widened",
+      "passed": true,
+      "detail": "Measured on rebased candidate against 5effa451c: git diff of src/ and test/ confirms zero existing timeout, budget, cooldown, or retry bound constants widened (MIGRATION_DEFAULT and LEADER_ELECTION_COOLDOWN_MS=1000 ms untouched; new STALLED_RETRY uses bounded 2000..30000 ms backoff only while leading with non-terminal work)."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification (subagent:06e69750-b6a5-4f37-a8e4-f28ba8368070, reports/m15-migration-terminal-without-event-verification-1.md) approves commit d06bf944f6edcb92da890d8efd94ce2cb6ff7d42: 30/30 test files (804/804 assertions), 9/9 mutants killed, outage write storm 56->0, Lead R09 supersessions recorded, 0 scoped static violations."
+    }
+  ]
+}

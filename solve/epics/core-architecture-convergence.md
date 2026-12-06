@@ -26,6 +26,7 @@ quests:
   - snapshot-generation-names-follower
   - renamed-column-catalog-references
   - snapshot-transfer-outcome-reported-to-raft
+  - migration-reaches-terminal-without-external-event
 authorizes:
   - architecture
   - docs

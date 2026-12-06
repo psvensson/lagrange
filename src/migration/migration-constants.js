@@ -62,6 +62,7 @@ const MIGRATION_LOG_MSG = Object.freeze({
   STAGE_ATTEMPT_FAILED: 'Schema migration stage attempt failed; the migration is recovered forward',
   ROW_STATUS_UNSUPPORTED: 'Schema migration row status not produced by this version; refused',
   RECORD_RELEASE_DEFERRED: 'Schema migration transition record not released; recovery releases it',
+  PASS_ENDED_UNAVAILABLE: 'Schema migration pass ended: its own state is unavailable here',
 });
 
 const MIGRATION_LOG_CODE = Object.freeze({
@@ -75,6 +76,11 @@ const MIGRATION_LOG_CODE = Object.freeze({
   // A terminal migration's occupancy of its table's transition record was
   // not cleared now: the next recovery clears it.
   RECORD_RELEASE_DEFERRED: 'MIGRATION_RECORD_RELEASE_DEFERRED',
+  // A pass read the migration's own state as an owner fact and was answered
+  // UNAVAILABLE (another node leads the record, or this leader cannot vouch
+  // for its read point yet): no progress and no failure; the next trigger of
+  // the record leader's node drives it.
+  PASS_ENDED_UNAVAILABLE: 'MIGRATION_PASS_ENDED_UNAVAILABLE',
 });
 
 // The names of the advance loop's stages and of the windows between them, as
@@ -128,6 +134,11 @@ const MIGRATION_ERROR_CODE = Object.freeze({
   // one advance, it is the cause of FAILED from DUAL_WRITE (settlement); on
   // only some, an exposed attempt and the migration is held.
   STEP_REFUSED: 'MIGRATION_STEP_REFUSED',
+  // A read of the migration's own state (its schema_migrations or
+  // schema_migration_partitions rows) was answered UNAVAILABLE by the
+  // owner-fact read (its typed reason in `reason`): never "not found", never
+  // a failure of the migration; retryable.
+  OWN_STATE_UNAVAILABLE: 'MIGRATION_OWN_STATE_UNAVAILABLE',
 });
 
 // How one admission's claim of its table's lane was decided.

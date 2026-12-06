@@ -1,4 +1,4 @@
-import {readStateField} from '../utils/state-field-read.js';
+import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {
   QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
@@ -12,6 +12,12 @@ import {
   MIGRATION_ERROR_MSG,
   MIGRATION_LOG_CODE,
 } from './migration-constants.js';
+import {TABLES} from '../constants/index.js';
+import {
+  MIGRATION_OWN_STATE_READER,
+  isOwnStateUnavailable,
+  readOwnState,
+} from './migration-own-state-read.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 
@@ -107,9 +113,12 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
   }
 
   // A stage failed after DUAL_WRITE: the exposed blocked condition, logged
-  // with its stable code before its attempt record is written.
-  function exposeStageAttemptFailed(logger, details) {
-    logger.error(MIGRATION_LOG_MSG.STAGE_ATTEMPT_FAILED, {
+  // with its stable code before its attempt record is written. Repeated
+  // identical failures during recovery passes log at debug to avoid flooding
+  // the replicated logs table while keeping the initial transition at error.
+  function exposeStageAttemptFailed(logger, details, unchangedRecovery = false) {
+    const log = unchangedRecovery ? logger.debug : logger.error;
+    log.call(logger, MIGRATION_LOG_MSG.STAGE_ATTEMPT_FAILED, {
       code: MIGRATION_LOG_CODE.STAGE_ATTEMPT_FAILED,
       migration_id: details.migrationId,
       stage: details.stage,
@@ -130,6 +139,18 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     error.code = MIGRATION_ERROR_CODE.ADVANCE_FAILURE_UNRECORDED;
     return error;
   }
+
+  function unavailableRecoveryOutcome(recoveredMigrationIds, refused, reason) {
+    return {
+      success: true,
+      recovered: recoveredMigrationIds.length,
+      migrationIds: recoveredMigrationIds,
+      refused,
+      unavailable: reason,
+    };
+  }
+
+  const SKIPPED_MIGRATION_ROW = Object.freeze({recovered: false});
 
   class MigrationCoordinatorLifecycleMethods {
     async initiateMigration(tableId, alterSpec) {
@@ -268,8 +289,10 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
       }
       let rows = null;
       try {
-        rows = (await this.executeReadSql(MIGRATION_SQL.SELECT_CLAIM_OR_LANE_HOLDER,
-          [claim.migrationId, claim.tableId], {})).rows;
+        rows = await readOwnState(this, {tableName: TABLES.SCHEMA_MIGRATIONS,
+          sql: MIGRATION_SQL.SELECT_CLAIM_OR_LANE_HOLDER,
+          params: [claim.migrationId, claim.tableId],
+          reader: MIGRATION_OWN_STATE_READER.LEADER_SERVED});
       } catch (readError) {
         throw admissionOutcomeUnknown(claim.migrationId, claimError ?? readError);
       }
@@ -362,11 +385,11 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
               if (activeMigration?.status === MIGRATION_STATUS.BACKFILL_COMPLETE ||
                   activeMigration?.status === MIGRATION_STATUS.CUTOVER_PENDING) {
                 advancingStage = ADVANCE_STAGE.CUTOVER;
-                await this.executeCutoverStage(activeMigration, timeoutBudget);
+                await this.executeCutoverStage(activeMigration, timeoutBudget, options);
                 activeMigration = await this.getMigrationById(normalizedMigrationId);
               }
             } catch (error) {
-              await this.markAdvanceFailed(normalizedMigrationId, error, advancingStage);
+              await this.markAdvanceFailed(normalizedMigrationId, error, advancingStage, options);
               activeMigration = await this.getMigrationById(normalizedMigrationId);
             }
 
@@ -403,7 +426,12 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     // rejects with the typed unrecorded outcome and the failure as its cause.
     // (The advance loop's catch does not rethrow the stage's error after this
     // returns, so no failure is dropped silently.)
-    async markAdvanceFailed(migrationId, error, advancingStage) {
+    async markAdvanceFailed(migrationId, error, advancingStage, options = {}) {
+      // An unavailable read of its own state is no failure of the migration:
+      // nothing is recorded and the pass ends with it.
+      if (isOwnStateUnavailable(error)) {
+        throw error;
+      }
       if (isStageTransitionSuperseded(error)) {
         // The stage's own transition lost its compare-and-set: the same
         // decline, with no status read (live_status is null).
@@ -418,7 +446,14 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         throw unrecordedAdvanceFailure(migrationId, error, readError);
       }
       const liveStatus = latestMigration ? String(latestMigration.status) : null;
-      const details = {error, liveStatus, migrationId, stage: advancingStage.name};
+      const details = {
+        error,
+        liveStatus,
+        migrationId,
+        stage: advancingStage.name,
+        recordedErrorMessage: latestMigration?.error_message ?? null,
+        fromRecovery: options.fromRecovery === true,
+      };
       if (!advancingStage.statuses.includes(liveStatus)) {
         warnAdvanceFailureNotRecorded(this.logger, details);
         return;
@@ -436,6 +471,8 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
     }
 
     // The record of a stage failure decided from `details.liveStatus`.
+    // Skips redundant same-status writes when the committed error_message is
+    // already identical, preventing self-retriggering APPLIED_PROGRESS loops.
     async recordAdvanceFailure(details) {
       const errorMessage = describeAdvanceFailure(details.error);
       if (this.isMonotonicStepAllowed(details.liveStatus, MIGRATION_STATUS.FAILED)) {
@@ -447,44 +484,51 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         );
         return;
       }
-      exposeStageAttemptFailed(this.logger, details);
+      const unchanged = details.recordedErrorMessage !== undefined &&
+        details.recordedErrorMessage === errorMessage;
+      exposeStageAttemptFailed(this.logger, details, unchanged && details.fromRecovery === true);
+      if (unchanged) {
+        return;
+      }
       await this.recordMigrationAttempt(details.migrationId, details.liveStatus, errorMessage);
     }
 
+    // One pass of the driver: every non-terminal migration is advanced, read
+    // from the record as the node hosting its leader serves it. A read
+    // answered UNAVAILABLE (another node leads the record, or this leader
+    // cannot vouch for its read point yet) ends the pass with no progress and
+    // no failure: the next trigger of the record leader's node drives it.
     async recoverMigrations() {
-      await this.recoverMigrationRecords();
-      const result = await this.executeReadSql(
-        MIGRATION_SQL.SELECT_NON_TERMINAL_MIGRATIONS,
-        [
-          MIGRATION_STATUS.COMPLETED,
-          MIGRATION_STATUS.FAILED,
-        ],
-      );
-      const rows = result.rows;
       const recoveredMigrationIds = [];
       const refused = [];
-
-      for (const row of rows) {
-        const migrationId = String(row.migration_id || LOCAL_STR_EMPTY);
-        if (!migrationId) {
-          continue;
+      let progressed = false;
+      let remainingNonTerminal = LOCAL_NUM_ZERO;
+      try {
+        await this.recoverMigrationRecords();
+        const rows = await readOwnState(this, {tableName: TABLES.SCHEMA_MIGRATIONS,
+          sql: MIGRATION_SQL.SELECT_NON_TERMINAL_MIGRATIONS,
+          params: [MIGRATION_STATUS.COMPLETED, MIGRATION_STATUS.FAILED],
+          reader: MIGRATION_OWN_STATE_READER.DRIVER});
+        for (const row of rows) {
+          const outcome = await this.recoverSingleMigrationRow(row, refused);
+          if (!outcome.recovered) {
+            continue;
+          }
+          if (outcome.moved) {
+            progressed = true;
+          }
+          if (!outcome.terminal) {
+            remainingNonTerminal += LOCAL_NUM_ONE;
+          }
+          recoveredMigrationIds.push(outcome.migrationId);
         }
-        // A row this version cannot have written is refused, exposed and
-        // named, and never advanced; the other migrations are still recovered.
-        const status = String(row.status);
-        if (!MIGRATION_ROW_STATUSES.has(status)) {
-          this.logger.error(MIGRATION_LOG_MSG.ROW_STATUS_UNSUPPORTED, {
-            code: MIGRATION_ERROR_CODE.ROW_STATUS_UNSUPPORTED, migration_id: migrationId, status});
-          refused.push({migrationId, status});
-          continue;
+      } catch (error) {
+        if (!isOwnStateUnavailable(error)) {
+          throw error;
         }
-        await this.ensureWorkflowRegistered(row);
-        this.logger.info(MIGRATION_LOG_MSG.MIGRATION_RECOVERED, {
-          migration_id: migrationId,
-          stage: row.current_stage || row.status,
-        });
-        await this.advanceMigration(migrationId);
-        recoveredMigrationIds.push(migrationId);
+        this.logger.debug(MIGRATION_LOG_MSG.PASS_ENDED_UNAVAILABLE, {
+          code: MIGRATION_LOG_CODE.PASS_ENDED_UNAVAILABLE, reason: error.reason});
+        return unavailableRecoveryOutcome(recoveredMigrationIds, refused, error.reason);
       }
 
       return {
@@ -492,7 +536,37 @@ function createMigrationCoordinatorLifecycleMethods(deps = {}) {
         recovered: recoveredMigrationIds.length,
         migrationIds: recoveredMigrationIds,
         refused,
+        progressed,
+        remainingNonTerminal,
       };
+    }
+
+    async recoverSingleMigrationRow(row, refused) {
+      const migrationId = String(row.migration_id || LOCAL_STR_EMPTY);
+      if (!migrationId) {
+        return SKIPPED_MIGRATION_ROW;
+      }
+      // A row this version cannot have written is refused, exposed and named,
+      // and never advanced; the other migrations are still recovered.
+      const status = String(row.status);
+      if (!MIGRATION_ROW_STATUSES.has(status)) {
+        this.logger.error(MIGRATION_LOG_MSG.ROW_STATUS_UNSUPPORTED, {
+          code: MIGRATION_ERROR_CODE.ROW_STATUS_UNSUPPORTED, migration_id: migrationId,
+          status});
+        refused.push({migrationId, status});
+        return SKIPPED_MIGRATION_ROW;
+      }
+      await this.ensureWorkflowRegistered(row);
+      const advanced = await this.advanceMigration(migrationId, {fromRecovery: true});
+      // Operators see each recovery that moved a migration (one line); a pass
+      // that changed nothing is not routine persisted output.
+      const reached = readStateField(advanced?.status);
+      const moved = reached !== STATE_ABSENT && reached !== status;
+      const terminal = reached !== STATE_ABSENT && MIGRATION_TERMINAL_STATUSES.has(String(reached));
+      const log = moved ? this.logger.info : this.logger.debug;
+      log.call(this.logger, MIGRATION_LOG_MSG.MIGRATION_RECOVERED, {
+        migration_id: migrationId, stage: status, reached});
+      return {recovered: true, migrationId, moved, terminal};
     }
   }
 

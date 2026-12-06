@@ -44,6 +44,7 @@ import {QueryExecutor} from '../../src/query/query-executor.js';
 import {SQLParser} from '../../src/query/sql-parser.js';
 import {formAdmittedGroup} from '../partition/partition-admitted-group-fixture.js';
 import {attachPartitionReleaseOwners} from '../partition/partition-release-fixture.js';
+import {leaderReceiverGateway} from './migration-own-state-read-double.js';
 
 const PARTITION_ID = INITIAL_PARTITION_IDS.schema_migrations;
 const TABLE_ID = 'tbl-users';
@@ -108,12 +109,15 @@ function engineRoutedTo(leader) {
       return leader.executeQuery(sql, params, {entryId: `lane-claim-${entry}`});
     },
   });
+  // The coordinator's committed read of its own rows: the production
+  // owner-fact request answered by the leader's receiver.
+  const gateway = leaderReceiverGateway(() => leader);
   return {executeQuery: (sql, params) => {
     const ast = new SQLParser(sql).parse();
     return ast.type === QUERY_AST_TYPE.INSERT ?
       executor.executeInsert(ast, PARTITION_ID, params) :
       executor.executeOnPartition(PARTITION_ID, sql, params);
-  }};
+  }, getControlPlaneSystemTableGateway: () => gateway};
 }
 
 async function settle(promise) {

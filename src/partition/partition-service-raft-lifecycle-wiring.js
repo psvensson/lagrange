@@ -18,14 +18,20 @@ import {runLeaderDeterminismSelfCheck} from
   './partition-participant-transaction-self-check.js';
 
 const {
+  INITIAL_PARTITION_IDS,
   PARTITION_SERVICE_EVENT,
   PARTITION_SERVICE_LOG_MSG,
   PARTITION_SERVICE_RAFT_EVIDENCE,
   PARTITION_SERVICE_REASON,
   PARTITION_SERVICE_ROLE,
   RaftRole,
+  SYSTEM_TABLE_NAME,
   wireReplicaLifecycleEvents,
 } = PARTITION_SERVICE_SHARED;
+
+// The one partition whose applied progress is relayed: the migration record,
+// whose leader's node drives every admitted migration (the recovery trigger).
+const MIGRATION_RECORD_PARTITION_ID = INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS];
 
 const LOCAL_STR_VOTER = 'voter';
 
@@ -219,8 +225,8 @@ function wirePartitionRaftLifecycleEvents(
 /**
  * Relay the port's consensus announcements as the partition service's own
  * CONSENSUS_OBSERVED event, as data: the applied ConfState transition (the
- * first observation after (re)construction included), the leader and the
- * term. A wake-up for the REPLACE owner (design S5.2), never an authority.
+ * first observation after (re)construction included), the leader, the term
+ * and, for the migration record only, while it leads, its applied progress. A wake-up for the REPLACE owner (design S5.2), never an authority.
  * Called whenever the port is (re)created, so the relay follows the live
  * port.
  * @param {Object} service - The partition service.
@@ -301,6 +307,15 @@ function relayPartitionConsensusObservations(service) {
         confChangeEntries: settlement.confChangeEntries});
     }
   });
+  // The migration record only (as the ledger alone attaches its placement
+  // owner): while this replica leads, it applied a newer position (its
+  // election log included). Data only: the relay routes it to listeners that
+  // name it. Every other partition emits nothing here and keeps its listeners.
+  if (service.partitionId === MIGRATION_RECORD_PARTITION_ID) {
+    service.raft.subscribe(RAFT_EVENT.APPLIED_PROGRESS, () => {
+      if (service.isLeader === true) emit({appliedProgress: true});
+    });
+  }
   service.raft.subscribe(RAFT_EVENT.LEADER_CHANGE, (leaderReplicaId) =>
     emit({leaderReplicaId: leaderReplicaId ?? null}));
   service.raft.subscribe(RAFT_EVENT.TERM_CHANGE, (term) => emit({term}));

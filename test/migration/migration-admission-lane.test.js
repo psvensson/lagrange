@@ -82,6 +82,7 @@ import {
   durableState,
   gate,
 } from './migration-two-advancers-harness.js';
+import {attachOwnStateReads} from './migration-own-state-read-double.js';
 
 const config = ConfigurationManager.getInstance();
 if (!config.isInitialized()) config.initialize();
@@ -790,6 +791,7 @@ function migrationOnRecordStore(store, hooks = {}) {
       return {rows: [], success: true};
     }},
   };
+  attachOwnStateReads(sqlCore);
   const coordinator = new MigrationCoordinator({logger: SILENT_LOGGER, sqlCore,
     systemTableCache: {}});
   // (Absent at HEAD 2ca21c0c5, where these witnesses are measured red.)
