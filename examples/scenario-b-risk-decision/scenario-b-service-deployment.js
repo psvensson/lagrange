@@ -313,18 +313,17 @@ async function configureServiceAccessPoliciesOverPgWire(executeSql, pkg, activeB
   }
 }
 
-async function publishArtifactIfNeeded(executeSql, compiled, manifest, serviceName, shouldPublish) {
+async function publishArtifactIfNeeded(executeSql, compiled, manifest, shouldPublish) {
   if (!shouldPublish) return;
   const componentBytes = Buffer.from(compiled.componentBytes);
+  // The publish client's own bounded retry is the one retry of PUBLISH
+  // SERVICE ARTIFACT; this harness neither replaces nor wraps it.
   await publishArtifactThroughLifecycleSql({
     artifactDigest: compiled.artifactDigest,
     bytes: componentBytes,
     execute: executeSql,
     manifest,
     mediaType: (manifest.artifact && manifest.artifact.media_type) || DEFAULT_MEDIA_TYPE,
-    retryExecute: (fn, label) => executeWithProvisioningRetry(
-      fn, DEFAULT_RETRY_ATTEMPTS, DEFAULT_RETRY_DELAY_MS, `${label}:${serviceName}`,
-    ),
   });
 }
 
@@ -334,7 +333,7 @@ async function deployLagrangeServicePackageOverPgWire(
   const pkg = compiled.packages[serviceName];
   const manifest = pkg.records.manifest;
   const manifestDigest = sha256Json(canonicalJson(manifest));
-  await publishArtifactIfNeeded(executeSql, compiled, manifest, serviceName, shouldPublishArtifact);
+  await publishArtifactIfNeeded(executeSql, compiled, manifest, shouldPublishArtifact);
   const installed = await executeWithProvisioningRetry(() => executeSql('INSTALL SERVICE $1', [
     JSON.stringify({
       config: {},

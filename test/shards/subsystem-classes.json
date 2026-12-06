@@ -16,7 +16,7 @@
     "query-sql": 253,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 174,
+    "services-runtime": 175,
     "solver-tooling": 8,
     "storage-partition": 285,
     "storage-raft": 172,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2980,
-  "digest": "fnv1a32-53834c05",
+  "censusSize": 2981,
+  "digest": "fnv1a32-32f34f15",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-c6a9091b",
+  "observationDigest": "fnv1a32-b5fd5194",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2763,6 +2763,7 @@
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": "services-runtime",
     "test/service/scenario-b-descendant-parallel-execution.test.js": "services-runtime",
     "test/service/scenario-b-native-nested-call-custody.test.js": "services-runtime",
+    "test/service/scenario-b-publish-one-retry-owner.test.js": "services-runtime",
     "test/service/service-compiler-editor-typings.test.js": "services-runtime",
     "test/service/service-consensus-creation-intent.test.js": "services-runtime",
     "test/service/service-consensus-creation-recovery.integration.test.js": "services-runtime",
@@ -34055,6 +34056,14 @@
       ],
       "directories": [
         "wit"
+      ]
+    },
+    "test/service/scenario-b-publish-one-retry-owner.test.js": {
+      "files": [
+        "src/bootstrap/system-table-artifact-schema-definitions.js",
+        "src/runtime/pgwire-protocol-handler.js",
+        "src/service/artifact-payload-publish-retry.js",
+        "src/service/service-lifecycle-command-contract.js"
       ]
     },
     "test/service/service-consensus-creation-intent.test.js": {

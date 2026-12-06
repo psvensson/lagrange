@@ -69,7 +69,7 @@ documentClass: generated
 - [service-installation-readiness.js](service-installation-readiness.js) - Canonical achieved-readiness projection for service installations. (importers: many)
 - [service-installation-reconciler.js](service-installation-reconciler.js) - No leading comment; first export: ServiceInstallationReconciler. (importers: few)
 - [service-lifecycle-command-contract.js](service-lifecycle-command-contract.js) - Semantic command vocabulary shared by SQL ingress and lifecycle ownership. (importers: many)
-- [service-lifecycle-command-failure.js](service-lifecycle-command-failure.js) - Failure vocabulary and result projection of the service lifecycle command owner (extracted from... (importers: few)
+- [service-lifecycle-command-failure.js](service-lifecycle-command-failure.js) - Failure vocabulary and result projection of the service lifecycle command owner (extracted from... (importers: many)
 - [service-lifecycle-command-identity.js](service-lifecycle-command-identity.js) - One identity derivation shared by authenticated commands and creation lineage. (importers: few)
 - [service-lifecycle-command-owner.js](service-lifecycle-command-owner.js) - Semantic owner for authenticated service lifecycle commands. (importers: many)
 - [service-lifecycle-common.js](service-lifecycle-common.js) - No leading comment; first export: LIFECYCLE_MGR_MSG. (importers: few)

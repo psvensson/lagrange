@@ -1,0 +1,57 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-publish-one-retry-owner",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "The Scenario B deployment publishes its artifact under exactly one retry owner: the product publish client's bounded retry of the typed store-unavailable outcome. The harness no longer replaces that retry. Measured at cfc0daf6f (lab campaign b-cap-lagrange r002, setup phase service_definitions_deployed, 60.4 s): the seal of PUBLISH SERVICE ARTIFACT answered the typed outcome once (XX000, detail ownerCode artifact_payload_store_unavailable, reason owner_fact_not_leader, no retryAfterMs) while the artifact_payload_chunks-p1 leader moved; publishArtifactIfNeeded in examples/scenario-b-risk-decision/scenario-b-service-deployment.js injects retryExecute, which replaces the publish client's retry exactly, and its transient classifier does not recognise the outcome, so setup failed on the first answer. The 2e3674e66 witness survived the same leader churn only because the store's reads were follower-capable before ad58c29fc.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-publish-one-retry-owner/evidence/receipt.json",
+      "requiredReceipts": [
+        "r002-red-harness-replaces-typed-retry",
+        "one-retry-owner-bounded",
+        "typed-detail-reaches-wire-client",
+        "sealed-prohibitions-held",
+        "mutants-killed",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from the r002 record of campaign b-cap-lagrange on cfc0daf6f (lab/p1-campaign/b-cap-lagrange/raw-observations.ndjson, local evidence, never quoted for addresses): message '[publish-seal:related-account-risk] the artifact payload owner fact is unavailable', SQLSTATE XX000, detail {reason: owner_fact_not_leader, ownerCode: artifact_payload_store_unavailable, stage: command_normalization}. The red receipt drives the real deployLagrangeScenarioBServices into exactly that answer at seal and observes no second seal; a red produced by any other mechanism is non-measuring. That the chunks-p1 leader move coincided with the seal is inferred from the before/after role snapshots, not measured, and is not claimed."
+    },
+    {
+      "id": "one-retry-owner",
+      "statement": "Lead decision 2026-12-05 (D1 phase 2; a decision of the lead agent, not an owner ruling): the harness never replaces or wraps the product's retry owner, in any profile. The retryExecute injection in publishArtifactIfNeeded is deleted; no harness code recognises the typed outcome (no regex entry, no ownerCode check); the publish client's default retry (STORE_UNAVAILABLE_RETRY: 5 attempts, the hint else 500 ms, ceiling 5000 ms) is the only retry of PUBLISH begin, chunk and seal and is not changed. The harness keeps its own provisioning retry for the statements the product client does not own."
+    },
+    {
+      "id": "sqlstate-left-out",
+      "statement": "Lead decision 2026-12-06 (a decision of the lead agent, not an owner ruling). The first sealed form of this repair (Quest scenario-b-publish-typed-unavailable-retry, sealed at 4bf95cbab, never landed) also mapped service_lifecycle_store_unavailable to the retryable SQLSTATE 57P03, under the condition that every lifecycle producer of the outcome refuses before any durable write. Measured by its implementer through the real ServiceLifecycleCommandOwner, publish handler, DeploymentBindingOwner and artifact payload store (reports/b4-publish-typed-retry-implementation.md in the acceleration coordination directory): 38 refusals in 16 producer scenarios; 33 come before any write, 5 after one (3 in PUBLISH reclaim, after the RECLAIMING mark and a first candidate's deletes; begin and seal when the write is acknowledged without a row count); one healthy retry after each of the 38 converged. The condition is therefore not met and the mapping is not added here: the outcome stays XX000 on the wire with its typed detail (ownerCode, reason, stage), which is what the publish client's retry reads. Whether the mapping is safe under 'a retry converges' or needs reclaim to refuse before its first write is a separate Quest's decision. No SQLSTATE assertion and no mapper change belongs to this candidate."
+    },
+    {
+      "id": "retry-after-hint-left-out",
+      "statement": "The retryAfterMs hint stays exactly what readOwnerFact supplies, which the store already forwards (ad58c29fc). The not-leader answer carries none at cfc0daf6f; supplying one would need a change to readOwnerFact or its receiver, which the sealed Quest artifact-payload-absence-owner-fact-read forbids for this consumer ('No change to readOwnerFact, its receiver or the query router for this consumer'). A hint is therefore out of scope here; no store-side or client-side substitute hint is invented."
+    },
+    {
+      "id": "sealed-prohibitions-restated",
+      "statement": "From the sealed Quest artifact-payload-absence-owner-fact-read, binding here: 'The only retry of the typed store-unavailable outcome is the publish client's existing retry ... no retry in the server'; 'No change to readOwnerFact, its receiver or the query router for this consumer'; 'An owner-fact refusal is never retried by the server and never mapped to absence'. Every store read stays an owner fact; no follower-capable read returns. Nothing under src/control-plane, src/service/artifact-payload-store*.js, src/service/artifact-payload-publish-*.js or the query router changes."
+    },
+    {
+      "id": "mutants",
+      "statement": "Each must turn at least one named witness red by an assertion, not by a test timeout: M1 the retryExecute injection restored in publishArtifactIfNeeded (w-harness-publish-survives-not-leader-seal, w-one-retry-owner); M2 the harness wraps the client retry with its own loop that recognises ownerCode (w-one-retry-owner: attempts exceed 5); M3 the harness recognises the outcome by message text ('owner fact is unavailable') while still injecting (w-one-retry-owner, by the seal-call count). A retry added in the store or the lifecycle handler is not a witness mutant: it is excluded by the sealed-prohibitions-held receipt (no path under src/ changes)."
+    },
+    {
+      "id": "bounded-scope-and-claim-ceiling",
+      "statement": "Scope: examples/scenario-b-risk-decision/scenario-b-service-deployment.js (delete the injection), test/service/scenario-b-publish-one-retry-owner.test.js (the red-first witness, incl. the real wire-handler hop showing the typed detail reaches the client), generated test metadata, this Quest directory and the epic line. Nothing under src/ changes. Not in scope: the SQLSTATE of the typed outcome (constraint sqlstate-left-out), the activation-path load of the artifact (its own Quest), the runtime-service ADD reconciliation, the publish client's attempt count or waits, readOwnerFact. Component witnesses only: this Quest does not claim a lab Scenario B setup green and does not claim that 5 attempts at 500 ms span a lab leader change; the next lab campaign measures that as a separate claim."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "retry-loops"
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

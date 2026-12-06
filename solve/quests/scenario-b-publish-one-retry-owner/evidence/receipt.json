@@ -1,0 +1,37 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "scenario-b-publish-one-retry-owner",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "r002-red-harness-replaces-typed-retry",
+      "passed": true,
+      "detail": "MEASURED 2026-12-06T00:51Z, light.sh, test/service/scenario-b-publish-one-retry-owner.test.js. Scratch trees: a git archive of 4bf95cbab plus the witness (base), and the same plus the candidate harness file (candidate). w-harness-publish-survives-not-leader-seal drives the real deployLagrangeScenarioBServices into the r002 answer at seal: XX000, detail ownerCode artifact_payload_store_unavailable, reason owner_fact_not_leader, stage command_normalization. On base it is red with 1 seal call and the publish error escaping, with no second seal; on the candidate it is green with 2 seal calls and the run reaching INSTALL. File totals: base { total: 11, pass: 6, fail: 5 }, candidate { total: 11, pass: 11 }."
+    },
+    {
+      "id": "one-retry-owner-bounded",
+      "passed": true,
+      "detail": "MEASURED, same runs. In w-one-retry-owner the seal fails exactly STORE_UNAVAILABLE_RETRY.MAX_ATTEMPTS (5) times, and one more attempt would succeed and run on to INSTALL. On the candidate there are 5 seal calls, the typed ownerCode reaches the deployment caller, and no INSTALL runs. On base there is 1 seal call (red). The candidate harness has no retryExecute injection and no harness code recognises the outcome: git diff of examples/scenario-b-risk-decision/scenario-b-service-deployment.js deletes the injection and its label parameter and adds a 2-line comment."
+    },
+    {
+      "id": "typed-detail-reaches-wire-client",
+      "passed": true,
+      "detail": "MEASURED, same runs, in w-typed-detail-reaches-wire-client. The real PgWireProtocolHandler and PgWireSession answer the lifecycle failure result. The pg driver's own Connection (pg 8.18.0) decodes the bytes to one errorMessage that is a pg.DatabaseError, which is what pg rejects a query with. Its detail parses to ownerCode, reason and stage equal to the lifecycle failure detail. SQLSTATE XX000 is recorded by t.comment and not asserted. Reading path: that decoded error, thrown once at seal by the scripted client, is recognised by the publish client's retry (src/service/artifact-payload-publish-retry.js storeUnavailableDetailOf: JSON.parse(error.detail), ownerCode plus a non-empty reason), giving 2 seal calls and INSTALL reached on the candidate. The lab admin path rethrows the driver error unchanged (read: test/distributed/harness/scenario-b-workload-adapters.js L1188-1196 and L1244-1245, client.query; benchmark-oltp-attempt-capture.js L360-370 and L235-243, rethrow; scenario-b-run.js L134-136 and reference-client/pg-wire-client.js, new pg Client). The wire half is green on base too (unchanged code); the reading-path half is red on base, because the injection replaces the retry."
+    },
+    {
+      "id": "sealed-prohibitions-held",
+      "passed": true,
+      "detail": "MEASURED. git status of the worktree shows no path under src/ changed; only the harness file, the witness, this Quest directory and the epic line. The named owner tests ran on the candidate tree at 00:28:44-46Z, and their code is unchanged since: test/service/artifact-payload-publish-client-retry.test.js 35/35, test/service/artifact-payload-store-owner-fact-read.test.js 138/138, test/service/service-lifecycle-command-failure-wire-detail.test.js 26/26, test/runtime/pgwire-result-mapper.test.js 19/19. The other driver of the harness, test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js, is 17/17 on both candidate and base (00:28:09Z and 00:28:24Z)."
+    },
+    {
+      "id": "mutants-killed",
+      "passed": true,
+      "detail": "MEASURED 2026-12-06T00:51:15-16Z, each run once on the candidate tree, each red by an assertion. M1 (retryExecute injection restored): { total: 11, pass: 6, fail: 5 }; w-harness 1 seal call against 2 expected, w-one-retry-owner 1 against 5, w-typed-detail reading path 1 against 2. M2 (the harness wraps the client call in its own loop that recognises ownerCode): { total: 11, pass: 8, fail: 3 }; w-one-retry-owner has 6 seal calls against 5, ownerCode undefined, and INSTALL ran. M3 (injection plus a message-text classifier for 'owner fact is unavailable'): { total: 11, pass: 8, fail: 3 } in 2.5 s; w-one-retry-owner has 6 seal calls against 5, ownerCode undefined, and INSTALL ran. M3 is red on the seal-call count, not a timeout."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification 1 (subagent a98122d65ca8003ec, did not write the change) of the candidate snapshot 8b9d31bd0 on 4bf95cbab: APPROVE, no condition, no substantive finding. Measured by the verifier through the real lifecycle failure, the real pg-wire handler and the pg client's decoding: one store-unavailable answer at begin, chunk or seal gives 2 attempts and INSTALL is reached; a persistent answer gives exactly 5 attempts, the typed owner code surfaces and nothing runs after publish; the client honours the hint (300 ms hint, 302 ms gap; no hint, 503 ms). No second retry owner is left: the injection point is used only by the client and the witness, the other five callers inject nothing, the deployment's two production callers do not wrap the statement executor. The removed wrapper retried nothing a PUBLISH can answer on main (0 of 368 string literals on the PUBLISH failure path match its classifier; its two matching classes cannot answer a PUBLISH, by reading). Witness 11/6/5 on base, 11/11 on the candidate; 11 own mutants: 4 red on the witness, the rest killed by the verifier's file or the client's own sealed test, except the retry-bound change (outside this Quest). The sealed Quest artifact-payload-absence-owner-fact-read's five test files green; scoped checkers rc 0. Not verified: the receipt's own M2 and M3 bodies (the verifier ran its own). Report reports/b4r-publish-one-retry-owner-verification-1.md (acceleration coordination directory)."
+    }
+  ]
+}

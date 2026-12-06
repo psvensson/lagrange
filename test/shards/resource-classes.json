@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2953,
+    "ordinary": 2954,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2980,
-  "digest": "fnv1a32-f4d04ce9",
+  "censusSize": 2981,
+  "digest": "fnv1a32-b6269a44",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2743,6 +2743,7 @@
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": "ordinary",
     "test/service/scenario-b-descendant-parallel-execution.test.js": "ordinary",
     "test/service/scenario-b-native-nested-call-custody.test.js": "ordinary",
+    "test/service/scenario-b-publish-one-retry-owner.test.js": "ordinary",
     "test/service/service-compiler-editor-typings.test.js": "external-toolchain",
     "test/service/service-consensus-creation-intent.test.js": "ordinary",
     "test/service/service-consensus-creation-recovery.integration.test.js": "ordinary",
