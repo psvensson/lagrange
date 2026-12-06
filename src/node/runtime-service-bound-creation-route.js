@@ -105,9 +105,11 @@ function unroutedDecision(answer) {
     {kind: DECISION.DEFERRED, errorCode: OUTCOME.UNAVAILABLE};
 }
 
-function failureOptions(replicaId, decision) {
+function failureOptions(replicaId, decision, attemptToken = null) {
   return {replicaId, errorMessage: decision.errorCode, errorCode: decision.errorCode,
-    deferRetry: decision.kind === DECISION.DEFERRED};
+    deferRetry: decision.kind === DECISION.DEFERRED,
+    ...(typeof attemptToken === 'string' && attemptToken.length > 0 ?
+      {createAdmissionAttemptToken: attemptToken} : {})};
 }
 
 /**
@@ -160,7 +162,8 @@ function settleCreation(handler, params, decision, entry) {
   } else {
     memo(ReplicaStatus.FAILED);
     handler.emitExecutorOutcome(EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
-      operationId, WORKFLOW_STEP.FAILED, failureOptions(replicaId, decision));
+      operationId, WORKFLOW_STEP.FAILED,
+      failureOptions(replicaId, decision, params.request?.createAdmissionAttemptToken));
     handler.logger.error(LOG.CREATE_FAILED, {...fields, error: decision.errorCode});
   }
 }
@@ -357,7 +360,8 @@ function reenterRetainedCreation(handler, existing, params) {
 function deferDuringRetirement(handler, existing, params) {
   handler.emitExecutorOutcome(EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
     params.operationId, WORKFLOW_STEP.FAILED, failureOptions(params.replicaId,
-      {kind: DECISION.DEFERRED, errorCode: HANDLER_ERROR.RETIREMENT_IN_PROGRESS}));
+      {kind: DECISION.DEFERRED, errorCode: HANDLER_ERROR.RETIREMENT_IN_PROGRESS},
+      params.request?.createAdmissionAttemptToken));
   return inProgressReply(handler, params.replicaId);
 }
 
@@ -382,11 +386,12 @@ const NAMED_MEMO_REPLIES = new Map([[ReplicaStatus.FAILED, reenterDeferredCreati
  * @param {Object} params - The request's {operationId, replicaId}.
  * @return {boolean}
  */
-function refuseForeignCreation(handler, existing, {operationId, replicaId}) {
+function refuseForeignCreation(handler, existing, {operationId, replicaId, request}) {
   if (!namesCreation(existing) || existing.operationId === operationId) return false;
   const decision = {kind: DECISION.FAILED, errorCode: OUTCOME.CONTENT_CONFLICT};
   handler.emitExecutorOutcome(EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
-    operationId, WORKFLOW_STEP.FAILED, failureOptions(replicaId, decision));
+    operationId, WORKFLOW_STEP.FAILED,
+    failureOptions(replicaId, decision, request?.createAdmissionAttemptToken));
   handler.logger.error(LOG.CREATE_FAILED, {operationId, replicaId, nodeId: handler.nodeId,
     creationOperationId: existing.operationId, error: decision.errorCode});
   return true;

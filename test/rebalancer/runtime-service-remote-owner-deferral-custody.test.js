@@ -145,6 +145,13 @@ function ownerIngress(owner, nodeId) {
   });
 }
 
+function authenticatedDelivery(senderNodeId, current = true) {
+  return Object.freeze({
+    senderNodeId,
+    isCurrent: () => current,
+  });
+}
+
 function targetCoordinator(scenario) {
   return createTestCoordinator({
     cacheData: {replicaOperations: [scenario.row]},
@@ -157,7 +164,10 @@ function targetCoordinator(scenario) {
         if (payload?.type === ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH) {
           scenario.wakes.push({destination, payload});
           if (!scenario.dropWake) {
-            await scenario.ingress.handleReplicaOperationDispatch(payload);
+            await scenario.ingress.handleReplicaOperationDispatch(
+              payload,
+              authenticatedDelivery(TARGET_NODE_ID, true),
+            );
           }
         }
         return buildDeliveryEnvelope({acknowledged: true}, {status: 'completed'});
@@ -489,12 +499,12 @@ function outcome(type, step, extra = {}) {
 
 // One wake straight into the owner's ingress; what the owner then did.
 async function wakeOwner(t, label, {field, partition = false, operationId, row = null,
-  type}) {
+  type, delivery = authenticatedDelivery(TARGET_NODE_ID, true)}) {
   const scenario = custodyScenario({partition, type});
   try {
     const startedAt = Date.now();
     await scenario.ingress.handleReplicaOperationDispatch(wakeWith(field,
-      {operationId, row: row && scenario.row}));
+      {operationId, row: row && scenario.row}), delivery);
     await settle(scenario, () => false);
     await new Promise((resolve) => setTimeout(resolve, HINT_MS + 100));
     await settle(scenario, () => false);
@@ -602,6 +612,61 @@ test('(A-REPLACE) a runtime CREATE failure carried on a runtime-service REPLACE\
         WORKFLOW_STEP.FAILED, {...extra, targetNodeId: TARGET_NODE_ID})});
   }
   assert.deepEqual(seen, {deferral: UNTOUCHED, permanent: UNTOUCHED});
+});
+
+test('(B6-auth-and-attempt-binding) carried failure is refused on spoofed senderNodeId, ' +
+  'missing/stale delivery, or mismatched createAdmissionAttemptToken, and admitted only when ' +
+  'both authenticated target sender and current attempt token match', async (t) => {
+  // Capture a genuine carried failure emitted by the target so we have the exact valid token.
+  const probe = custodyScenario({dropWake: true});
+  let validFailure;
+  try {
+    probe.target.workflowOwner.handleExecutorOutcome(outcome(
+      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED, WORKFLOW_STEP.FAILED,
+      {errorMessage: PERMANENT_FAILURE}));
+    await settle(probe, () => probe.wakes.length > 0);
+    validFailure = probe.wakes[0].payload[FAILURE_FIELD];
+    assert.equal(typeof validFailure.createAdmissionAttemptToken, 'string');
+    assert.ok(validFailure.createAdmissionAttemptToken.length > 0);
+  } finally {
+    await shutdown(probe);
+  }
+
+  // 1. Spoofed connection senderNodeId (impostor peer) -> refused (ordinary wake, NOT failed)
+  const spoofedSender = await wakeOwner(t, 'B6 spoofed senderNodeId', {
+    field: validFailure,
+    delivery: authenticatedDelivery('node-impostor', true),
+  });
+  assert.deepEqual(spoofedSender, UNTOUCHED);
+
+  // 2. Missing delivery (unauthenticated/message-group path) -> refused
+  const missingDelivery = await wakeOwner(t, 'B6 missing delivery', {
+    field: validFailure,
+    delivery: null,
+  });
+  assert.deepEqual(missingDelivery, UNTOUCHED);
+
+  // 3. Stale/retired socket delivery (isCurrent() === false) -> refused
+  const staleDelivery = await wakeOwner(t, 'B6 stale delivery', {
+    field: validFailure,
+    delivery: authenticatedDelivery(TARGET_NODE_ID, false),
+  });
+  assert.deepEqual(staleDelivery, UNTOUCHED);
+
+  // 4. Stale / mismatched createAdmissionAttemptToken from prior attempt -> refused
+  const staleAttempt = await wakeOwner(t, 'B6 stale attemptToken', {
+    field: {...validFailure, createAdmissionAttemptToken: 'stale-attempt-token-0'},
+    delivery: authenticatedDelivery(TARGET_NODE_ID, true),
+  });
+  assert.deepEqual(staleAttempt, UNTOUCHED);
+
+  // 5. Missing createAdmissionAttemptToken -> refused
+  const {createAdmissionAttemptToken: _omitted, ...withoutToken} = validFailure;
+  const missingAttempt = await wakeOwner(t, 'B6 missing attemptToken', {
+    field: withoutToken,
+    delivery: authenticatedDelivery(TARGET_NODE_ID, true),
+  });
+  assert.deepEqual(missingAttempt, UNTOUCHED);
 });
 
 function emitPermanentFailure(scenario) {

@@ -46,6 +46,7 @@ import {
   spendCustodyCliDefaults,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-manifest.js';
 import {
+  RUN_STATE,
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,
   createCampaignRecordWriter,
@@ -161,12 +162,10 @@ const HARNESS_ROLE = 'harness';
 const USAGE = `Usage: node docs/benchmarks/cloud/run-comparative-benchmarks.mjs [options]
 
 Options:
-  --execution-target <lab|gcp>  Where the campaign runs (default: lab)
-                                lab: hosts from the registered lab inventory
-                                (node scripts/lab.js), locked per host
-  --load-generator <name>       lab only: the registered harness host that runs the
-                                workload; refused, never substituted, if ineligible
-                                (default: chosen after the data hosts)
+  --execution-target <lab|gcp>  Where the campaign runs (default: lab; uses registered lab
+                                inventory locked per host). GCP is explicit with --hosts.
+  --load-generator <name>       lab only: registered harness host running the workload;
+                                refused, never substituted, if ineligible
   --hosts <ip,...>              gcp only: 3 data hosts first, load generator last
   --ssh-hosts <ip,...>          gcp only: external SSH addresses matching --hosts
   --ssh-user <user>             gcp only: SSH user (default: $SSH_USER)
@@ -175,72 +174,41 @@ Options:
   --client-node <path>          gcp only: Node >= 22 on the load generator (default: node)
   --vm-image-family <f>, --vm-image-project <p>, --vm-boot-disk-size <s>,
   --vm-boot-disk-type <t>, --vm-firewall-allow <rules>
-                                with --provision, all required: how the hosts were
-                                created (provision-gcp.sh prints each); recorded per host
-  --provision                   gcp only: place every image each role runs, the harness
-                                commit in --client-checkout (absolute) and the reference
-                                client's npm cache, verify them, and exit (no campaign)
+                                with --provision, all required: VM creation facts per host
+  --provision                   gcp only: place images, harness commit, and reference-client
+                                npm cache, verify them, and exit (no campaign)
   --targets <a,b,...>           ${Object.values(COMPARATIVE_TARGET).join(', ')}
                                 (default: ${DEFAULT_TARGETS.join(',')})
   --profile <smoke|capacity|research|scenario-b-research>
-                                smoke (default): one run per arm, not a comparison;
-                                capacity: the counter-balanced paired sweep;
-                                research: Scenario A research run (needs --storage-root
-                                and a passed semantic gate; never admissible);
-                                scenario-b-research: Scenario B fan-out research sweep
-                                on a retained warm cluster (never admissible)
-  --substrate <kind>            research only, lab: lab-multi-host (default; three
-                                separate lab hosts, one node each, the load generator
-                                on a fourth machine) or lab-single-host (a first look:
-                                three nodes on one lab host on a campaign Docker
-                                bridge, the load generator on that host; needs
-                                --single-host). --execution-target gcp is gcp-same-zone.
+                                smoke (default); capacity (paired sweep);
+                                research (Scenario A, needs --storage-root);
+                                scenario-b-research (Scenario B warm-cluster research)
+  --substrate <kind>            research only, lab: lab-multi-host (default) or
+                                lab-single-host (needs --single-host); gcp is gcp-same-zone
   --single-host <name>          with --substrate lab-single-host: the registered lab host
-  --formation-wait-seconds <n>  research only: the formation readiness deadline of the plan, in
-                                whole seconds, 1 to 1800 (default: the shared comparative
-                                deadline); recorded in the manifest and each run
-  --trials <n>                  research only: consecutive trials on one retained deployment
-                                group (integer >= 1, default: 1)
+  --formation-wait-seconds <n>  research only: formation readiness deadline in seconds (1-1800)
+  --trials <n>                  research only: consecutive trials in one deployment group (>= 1)
   --strategies <id1,id2,...>    research only: comma-separated runtime strategy identifiers
-                                applied across trials in the retained deployment group
-  --offered-rate-per-sec <n>,   research only: open-loop offered rate per second (> 0)
-  --offered-rate <n>
-  --workers <n>,                research only: concurrent OLTP client workers (integer >= 1)
-  --concurrency <n>
-  --measured-operations <n>,    research only: total measured operations across workers
-  --sample-size <n>             (must be divisible by workers; mutually exclusive with
-                                --measurement-operations-per-worker)
-  --measurement-operations-per-worker <n>
-                                research only: measured operations per worker (integer >= 1)
-  --warmup-operations-per-worker <n>
-                                research only: warmup operations per worker (integer >= 0)
-  --product-commit <sha>        research only: the full 40-hex commit of the product source
-                                the image under test was built from (default: the harness
-                                checkout); its source fingerprint and version become the
-                                expectation, the booted fingerprint must still match it
-                                exactly; refused with --lagrange-version, --lagrange-revision
-                                and --lagrange-src-fingerprint
+  --sweep-points <list>         scenario-b-research only: comma-separated points
+                                (w<workers>@<rate>x<decisions> or <workers>:<rate>:<decisions>)
+  --offered-rate-per-sec <n>, --offered-rate <n>  research only: open-loop rate (> 0)
+  --workers <n>, --concurrency <n>                research only: concurrent workers (>= 1)
+  --measured-operations <n>, --sample-size <n>    research only: total measured ops
+  --measurement-operations-per-worker <n>         research only: measured ops per worker (>= 1)
+  --warmup-operations-per-worker <n>              research only: warmup ops per worker (>= 0)
+  --product-commit <sha>        research only: 40-hex product commit; refused with
+                                --lagrange-version/--lagrange-revision/--lagrange-src-fingerprint
   --campaign-id <id>            Campaign id (default: generated)
-  --storage-root <path>         Host directory for product data volumes; without it
-                                data lives in the container layer (smoke only)
-  --lagrange-image <ref>        Lagrange image (default: ${LAGRANGE_IMAGE_DEFAULT});
-                                publishable runs need repo@sha256:<digest>
-  --lagrange-image-content <sha256>
-                                SHA256 of the ordered RootFS diff_ids. At least one data
-                                host must resolve --lagrange-image. Every host must hold
-                                that exact image config and match the layer digest.
-  --lagrange-version <v>        Product version the image must report (needed for a digest)
+  --storage-root <path>         Host directory for product data volumes
+  --lagrange-image <ref>        Lagrange image (default: ${LAGRANGE_IMAGE_DEFAULT})
+  --lagrange-image-content <sha256>  Ordered RootFS diff_ids digest verified on every data host
+  --lagrange-version <v>        Product version the image must report
   --lagrange-revision <sha>     org.opencontainers.image.revision the image must carry
   --raw-observations <path>     Append-only record store
-                                (default: ${DEFAULT_RAW_OBSERVATIONS_NDJSON_PATH};
-                                research: test-output/research-sessions/<campaign-id>/
-                                raw-observations.ndjson)
   --output <path>               Campaign summary JSON
   --lock-wait-minutes <n>       Bounded wait for each lab host lock (default: 30)
-  --dry-run                     Print the manifest and the hosts it would lock (lab: the
-                                fleet is discovered as for a live run)
-  --from-recorded-facts         With --dry-run: plan from the inventory's recorded facts,
-                                without probing the fleet
+  --dry-run                     Print the manifest and hosts it would lock
+  --from-recorded-facts         With --dry-run: plan from recorded inventory facts
   --help                        Show this help
 `;
 
@@ -252,7 +220,7 @@ const VALUE_FLAGS = Object.freeze({
   '--targets': 'targetsRaw', '--profile': 'profile', '--substrate': 'substrate',
   '--single-host': 'singleHostName', '--product-commit': 'productCommit',
   '--formation-wait-seconds': 'formationWaitRaw', '--trials': 'trialsRaw',
-  '--strategies': 'strategiesRaw',
+  '--strategies': 'strategiesRaw', '--sweep-points': 'sweepPointsRaw',
   '--offered-rate-per-sec': 'offeredRateRaw', '--offered-rate': 'offeredRateRaw',
   '--workers': 'workersRaw', '--concurrency': 'workersRaw',
   '--measured-operations': 'measuredOperationsRaw', '--sample-size': 'measuredOperationsRaw',
@@ -340,7 +308,7 @@ function defaultCliOptions(env) {
     rawObservationsPath: '', outputPath: '',
     lockWaitMinutes: String(DEFAULT_LOCK_WAIT_MINUTES), clientCheckout: '', clientNode: 'node',
     loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '',
-    trialsRaw: '', strategiesRaw: '', offeredRateRaw: '', workersRaw: '',
+    trialsRaw: '', strategiesRaw: '', sweepPointsRaw: '', offeredRateRaw: '', workersRaw: '',
     measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
     repetitionsRaw: '', productCommit: '', dryRun: false, provision: false,
     ...spendCustodyCliDefaults(env),
@@ -479,12 +447,13 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
     campaignId: manifest.campaignId});
   // What the network looked like right after the containers started, kept per run even if
   // the formation then fails (the seed node stands for the endpoint, which is not yet bound).
+  // All round-trip matrices run strictly outside the measurement window; per-source chains run
+  // in parallel across distinct source hosts while preserving identical ordered entries.
   const atDeployment = new Map();
-  const roundTrip = substrate ? roundTripMeasurer({opts, manifest, sshRun, client}) : null;
-  const roundTripBesideFormation = substrate ?
+  const roundTrip = substrate ?
     roundTripMeasurer({opts, manifest, sshRun, client, parallel: true}) : null;
   const measureAtDeployment = (run, roles) => beginDeploymentRoundTrip(atDeployment, run.runId,
-    () => roundTripBesideFormation({deployment: {roles, endpoint: {host: roles[0].address}}}));
+    () => roundTrip({deployment: {roles, endpoint: {host: roles[0].address}}}));
   const recordWriter = createCampaignRecordWriter({rootDir: REPO_ROOT,
     file: opts.rawObservationsPath, profileClass: manifest.plan.profileClass});
   let deploymentSeq = 0;
@@ -687,6 +656,32 @@ async function discoverLabFleet(state) {
     nodeMinimum: requirement.nodeMinimum})};
 }
 
+function buildResearchDryRunFields(opts, manifest, hosts) {
+  if (manifest.plan.profileClass !== RESEARCH_PROFILE) return {};
+  return {
+    admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
+    storageRoot: opts.storageRoot || null,
+    substrate: dryRunSubstrate(opts, hosts),
+    formationWaitSeconds: manifest.plan.formationWaitSeconds,
+    ...(manifest.plan.sweepPoints ? {sweepPoints: manifest.plan.sweepPoints} : {}),
+    ...(manifest.plan.product ? {product: manifest.plan.product} : {}),
+  };
+}
+
+function buildDryRunHostFields(lab, opts, hosts, campaignId) {
+  const hostSource = lab ?
+    `registered lab inventory (${opts.fromRecordedFacts ?
+      'recorded facts' : 'facts discovered now'})` :
+    '--hosts (no infrastructure is created)';
+  return {
+    hostSource,
+    ...(lab ? {labHosts: hosts.map(({name, ip, role, lock}) => ({name, ip, role, lock}))} :
+      {hosts: hosts.map(({ip, sshTarget, role}) => ({ip, sshTarget, role}))}),
+    wouldLock: lab ? plannedLabLocks(hosts, campaignId) : [],
+    thermalGate: lab ? THERMAL_GATE : null,
+  };
+}
+
 async function dryRunPlan({opts, manifest, dataHostCount}) {
   const lab = opts.executionTarget === TARGET.LAB;
   let hosts;
@@ -701,25 +696,17 @@ async function dryRunPlan({opts, manifest, dataHostCount}) {
   } else {
     hosts = gcpHosts(opts, dataHostCount);
   }
-  const research = manifest.plan.profileClass === RESEARCH_PROFILE;
   const budgetPreflight = buildDryRunBudgetPreflight(opts, manifest);
-  return {schema: PLAN_SCHEMA, executionTarget: opts.executionTarget,
+  return {
+    schema: PLAN_SCHEMA, executionTarget: opts.executionTarget,
     campaignId: manifest.campaignId, manifestDigest: manifest.manifestDigest,
     rawObservationsPath: opts.rawObservationsPath,
-    ...(research ? {admission: {status: 'not-admissible', note: researchAdmissionNote(manifest)},
-      storageRoot: opts.storageRoot || null, substrate: dryRunSubstrate(opts, hosts),
-      formationWaitSeconds: manifest.plan.formationWaitSeconds,
-      ...(manifest.plan.product ? {product: manifest.plan.product} : {})} : {}),
+    ...buildResearchDryRunFields(opts, manifest, hosts),
     ...(budgetPreflight ? {budgetPreflight} : {}),
-    hostSource: lab ? `registered lab inventory (${opts.fromRecordedFacts ?
-      'recorded facts' : 'facts discovered now'})` :
-      '--hosts (no infrastructure is created)',
-    ...(lab ? {labHosts: hosts.map(({name, ip, role, lock}) => ({name, ip, role, lock}))} :
-      {hosts: hosts.map(({ip, sshTarget, role}) => ({ip, sshTarget, role}))}),
-    wouldLock: lab ? plannedLabLocks(hosts, manifest.campaignId) : [],
-    thermalGate: lab ? THERMAL_GATE : null,
+    ...buildDryRunHostFields(lab, opts, hosts, manifest.campaignId),
     loadGeneratorRequirement,
-    manifest};
+    manifest,
+  };
 }
 
 function buildMainManifest(opts, product) {
@@ -785,8 +772,11 @@ async function main() {
     process.stdout.write(`[bench] ${summary.substrate.kind} (host identities ` +
       `${summary.substrate.declaredHostIdentity}): ${summary.substrate.note}\n`);
   }
-  process.stdout.write(`[bench] campaign ${summary.campaignId}: ${summary.attempted.length} ` +
-    `runs attempted, summary ${opts.outputPath}\n`);
+  const notExec = summary.attempted.filter((e) => e.state === RUN_STATE.NOT_EXECUTED).length;
+  const runText = notExec > 0 ? `${summary.attempted.length - notExec} runs executed, ` +
+    `${notExec} not-executed` : `${summary.attempted.length} runs attempted`;
+  process.stdout.write(`[bench] campaign ${summary.campaignId}: ${runText}, ` +
+    `summary ${opts.outputPath}\n`);
   process.exitCode = summary.exitCode;
 }
 

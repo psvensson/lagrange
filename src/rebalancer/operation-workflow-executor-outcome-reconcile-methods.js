@@ -117,8 +117,8 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
         this.getExecutorOutcomeRetryWorkflowStepRank(previous);
   }
 
-  admitTargetRuntimeCreateFailure(failure, operationId) {
-    return admitTargetRuntimeCreateFailure(this, failure, operationId);
+  admitTargetRuntimeCreateFailure(failure, operationId, delivery = null) {
+    return admitTargetRuntimeCreateFailure(this, failure, operationId, delivery);
   }
 
   redriveExecutorOutcomeReconcile(operationId) {

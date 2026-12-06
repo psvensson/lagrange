@@ -25,6 +25,9 @@ import {
 } from './query-execution-budget.js';
 import {METADATA_AUTHORITY_REFRESH_OUTCOME} from
   './sql-query-engine-metadata-authority-refresh.js';
+import {
+  resolveDeclaredPrimaryKeyColumns,
+} from '../partition/partition-boundary-representation.js';
 
 const MAX_WRITE_EPOCH_REPLAN_ATTEMPTS = 8;
 const INITIAL_REPLAN_BACKOFF_MS = 50;
@@ -153,12 +156,16 @@ function tableRoutingSignatureOf(engine, tableName) {
   const tableInfo = engine.getTableInfo(tableName);
   const version = tableInfo ? engine.resolveWriteFencePartitionVersion(tableInfo) : null;
   const transition = tableInfo?.partition_transition_state ?? null;
+  const routingCols = resolveDeclaredPrimaryKeyColumns(tableInfo)
+    .map((col) => String(col).toLowerCase())
+    .join(ROUTING_SIGNATURE_PART_SEP);
   const partitions = engine.getTablePartitions(tableName) || [];
   const ids = partitions
     .map((partition) => partition?.partition_id ?? EMPTY_TEXT)
     .sort()
     .join(ROUTING_SIGNATURE_PART_SEP);
-  return [version ?? EMPTY_TEXT, transition ?? EMPTY_TEXT, ids].join(ROUTING_SIGNATURE_FIELD_SEP);
+  return [version ?? EMPTY_TEXT, transition ?? EMPTY_TEXT, routingCols, ids]
+    .join(ROUTING_SIGNATURE_FIELD_SEP);
 }
 
 function canReplanAttempt(attempt, opts, sharedBudget, nowFn) {
@@ -226,6 +233,16 @@ async function executeReplanAttempt(state, attempt) {
   try {
     result = await runOnce(attemptOpts);
   } catch (error) {
+    if (error?.staleRoutingKeyCandidate === true && attempt === 1 &&
+        canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
+      const beforeSig = tableRoutingSignatureOf(state.engine, state.tableName);
+      const exists = await refreshAuthoritativeTableMetadata(
+        state.engine, state.tableName, attemptOpts);
+      if (exists && tableRoutingSignatureOf(state.engine, state.tableName) !== beforeSig) {
+        return executeReplanAttempt(state, attempt + 1);
+      }
+      throw error;
+    }
     if (!isPreExecutionStaleWriteError(error) ||
         !canReplanAttempt(attempt, opts, sharedBudget, nowFn)) {
       throw error;

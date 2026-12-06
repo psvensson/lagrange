@@ -33,6 +33,10 @@ import {LEADER_READ_REQUEST_FIELD, leaderReadRequestOf} from
 import {
   EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
 } from '../index-management/global-index-catalog-contract.js';
+import {
+  EXPECTED_ROUTING_KEY_COLUMNS_FIELD,
+  EXPECTED_ROUTING_KEY_MATCHES_PK_FIELD,
+} from '../partition/partition-routing-key-fence.js';
 
 const {
   MIGRATION_PARTITION_OPERATION,
@@ -180,6 +184,14 @@ function createDefaultPartitionRequestBuilder({
         QUERY_EXECUTOR_LITERAL.STRING_STRING) {
       request[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD] =
         executionOptions[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD];
+    }
+    if (Array.isArray(executionOptions[EXPECTED_ROUTING_KEY_COLUMNS_FIELD]) &&
+        executionOptions[EXPECTED_ROUTING_KEY_COLUMNS_FIELD].length > 0) {
+      request[EXPECTED_ROUTING_KEY_COLUMNS_FIELD] =
+        executionOptions[EXPECTED_ROUTING_KEY_COLUMNS_FIELD];
+      if (executionOptions[EXPECTED_ROUTING_KEY_MATCHES_PK_FIELD] === true) {
+        request[EXPECTED_ROUTING_KEY_MATCHES_PK_FIELD] = true;
+      }
     }
     copyQueryResultLimits(request, executionOptions);
     return request;

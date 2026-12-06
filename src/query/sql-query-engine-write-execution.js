@@ -34,6 +34,9 @@ import {
   executeEngineWriteWithGlobalIndexes,
   hasActiveGlobalIndexes,
 } from './sql-query-engine-global-index-integration.js';
+import {
+  resolveRoutingKeyFenceExpectation,
+} from '../partition/partition-routing-key-fence.js';
 
 
 const {
@@ -160,6 +163,7 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
       ),
       expectedPartitionVersion:
         this.resolveWriteFencePartitionVersion(tableInfo),
+      ...resolveRoutingKeyFenceExpectation(tableInfo),
       // The statement's origin travels to every partition it is routed to.
       [STATEMENT_INGRESS_FIELD]: resolveStatementIngress(queryOptions),
     }, queryOptions);

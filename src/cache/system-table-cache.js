@@ -204,6 +204,7 @@ class SystemTableCache {
     this.servicesByPartitionId = new Map();
     this.serviceKeysByPartitionId = new Map();
     this.servicePartitionIdByKey = new Map();
+    this.sharedCdcProcessedEventIds = new Set();
     this.listeners = new Set();
     // Apply-time (synchronous) change listeners. They observe each accepted
     // apply in the turn that applied it, with the identical
@@ -592,6 +593,7 @@ class SystemTableCache {
     this.tableRevisionWatermarks.clear();
     this.servicesByPartitionId.clear();
     this.serviceKeysByPartitionId.clear();
+    this.sharedCdcProcessedEventIds.clear();
     this.servicePartitionIdByKey.clear();
     this.logger.debug(CACHE_LOG_MSG.CACHE_CLEARED);
   }

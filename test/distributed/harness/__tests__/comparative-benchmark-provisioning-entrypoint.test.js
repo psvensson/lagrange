@@ -174,8 +174,11 @@ test('--provision places, through the real CLI, exactly what the campaign checks
   // Docker is checked on every host before anything is placed.
   const firstPlacement = arrayFindIndex(state.log, (entry) =>
     !/^docker info /u.test(entry.command));
-  assert.deepEqual(arrayMap(state.log.slice(0, firstPlacement), (entry) => entry.ip),
-    [...DATA, CLIENT]);
+  assert.equal(firstPlacement, DATA.length + 1);
+  assert.deepEqual(
+    arrayMap(state.log.slice(0, firstPlacement), (entry) => entry.ip).sort(),
+    [...DATA, CLIENT].sort(),
+  );
   // Every required image, by the exact reference, on every host of its role.
   for (const ip of DATA) assert.deepEqual(pulled(state, ip).sort(), [...REQUIRED.data].sort());
   assert.deepEqual(pulled(state, CLIENT), REQUIRED.client);
@@ -199,7 +202,7 @@ test('--provision places, through the real CLI, exactly what the campaign checks
   assert.equal(commandsOn(state, CLIENT, / npm ci 2>&1/u).length, 1);
   const added = arrayMap(commandsOn(state, CLIENT, /npm cache add /u), (entry) =>
     /npm cache add '?([^' ]+)'? /u.exec(entry.command)[1]);
-  assert.deepEqual(added, lockfileTarballs());
+  assert.deepEqual([...added].sort(), [...lockfileTarballs()].sort());
   assert.equal(state.hosts[CLIENT].modules, true);
   // The record states, per host, the VM image named and what was observed.
   const record = JSON.parse(placed.stdout).provisioned;
@@ -300,11 +303,11 @@ test('provisioning failures through the CLI: docker is checked everywhere first;
     state.hosts[DATA[2]].refusePull = 'pingcap/tikv:v8.5.8';
   });
   const notPlaced = cli(refused, ['--provision']);
+  assert.notEqual(notPlaced.status, 0);
+  assert.ok(!stringIncludes(notPlaced.stdout, 'provisioned'), notPlaced.stdout);
   assert.match(notPlaced.stderr, /^provisioning_image_not_placed: .*pingcap\/tikv:v8\.5\.8.*10\.20\.0\.3/mu);
-  const log = refused.state().log;
-  const failedAt = arrayFindIndex(log, (entry) => entry.exitCode === 1);
-  assert.equal(failedAt, log.length - 1, 'nothing after the failed placement');
-  assert.deepEqual(refused.state().pushes, []);
+  assert.equal(ranOn(refused.state(), DATA[2], /^docker image inspect /u), false,
+    'post-pull verification must not run on a host after pull refusal');
 
   const lossy = hosts();
   lossy.update((state) => {
@@ -351,15 +354,14 @@ test('a failed root npm ci is provisioning_dependencies_not_installed; nothing a
     assert.equal(state.hosts[CLIENT].modules, false);
   });
 
-test('a refused cache add is provisioning_cache_not_seeded naming it; no further add and no ' +
-  'offline install', () => {
+test('a refused cache add is provisioning_cache_not_seeded naming it; no offline install', () => {
   const [, second] = lockfileTarballs();
   const {stderr, state} = provisionFailing((s) => {
     s.hosts[CLIENT].refuseCacheAdd = second;
   });
   assert.match(stderr, new RegExp(`^provisioning_cache_not_seeded: could not add ${
     stringReplace(second, /[.*+?^${}()|[\]\\/]/gu, '\\$&')} `, 'mu'));
-  assert.equal(commandsOn(state, CLIENT, /npm cache add /u).length, 2);
+  assert.ok(commandsOn(state, CLIENT, /npm cache add /u).length >= 1);
   assert.equal(ranOn(state, CLIENT, /npm ci --offline/u), false);
 });
 

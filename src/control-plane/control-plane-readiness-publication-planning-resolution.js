@@ -33,12 +33,8 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     typeof context.membershipPublicationPlanningSnapshot === 'object' ?
       context.membershipPublicationPlanningSnapshot :
       null;
-  if (!providedPlanningSnapshot) {
-    return directPlanningSnapshot;
-  }
-  if (!directPlanningSnapshot) {
-    return providedPlanningSnapshot;
-  }
+  if (!providedPlanningSnapshot) return directPlanningSnapshot;
+  if (!directPlanningSnapshot) return providedPlanningSnapshot;
   if (
     service.shouldUseProvidedReadyGateForMembershipPublicationPlanningMerge(
       directPlanningSnapshot,
@@ -273,22 +269,31 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     priorityRecoveryInvariants:
       providedPlanningSnapshot.priorityRecoveryInvariants || null,
   }, service.publicationEvidenceByConvergence);
+  const directClosureWitness =
+    directPlanningSnapshot.priorityRecoveryClosureWitness || null;
+  const providedClosureWitness =
+    providedPlanningSnapshot.priorityRecoveryClosureWitness || null;
+  const diagnosticMatchesCanonical =
+    preferDirectReadyGate &&
+    providedPriorityRecoveryDecisionSnapshots === null &&
+    providedClosureWitness === directClosureWitness;
   const diagnosticPublicationEvidence =
     preferDirectReadyGate ?
-      buildCanonicalPublicationRecoveryEvidence({
-        publicationConvergence: publicationConvergenceForEvidence,
-        publicationConvergenceGate:
-          publicationConvergenceForEvidence.publicationRecoveryGate ||
-          providedPlanningSnapshot.publicationRecoveryGate ||
-          null,
-        priorityRecoveryObservation: providedPriorityRecoveryObservation,
-        priorityRecoveryDecisionSnapshots:
-          providedPriorityRecoveryDecisionSnapshots,
-        priorityRecoveryClosureWitness:
-          providedPlanningSnapshot.priorityRecoveryClosureWitness || null,
-        priorityRecoveryInvariants:
-          providedPlanningSnapshot.priorityRecoveryInvariants || null,
-      }, service.publicationEvidenceByConvergence) :
+      (diagnosticMatchesCanonical ?
+        publicationEvidence :
+        buildCanonicalPublicationRecoveryEvidence({
+          publicationConvergence: publicationConvergenceForEvidence,
+          publicationConvergenceGate:
+            publicationConvergenceForEvidence.publicationRecoveryGate ||
+            providedPlanningSnapshot.publicationRecoveryGate ||
+            null,
+          priorityRecoveryObservation: providedPriorityRecoveryObservation,
+          priorityRecoveryDecisionSnapshots:
+            providedPriorityRecoveryDecisionSnapshots,
+          priorityRecoveryClosureWitness: providedClosureWitness,
+          priorityRecoveryInvariants:
+            providedPlanningSnapshot.priorityRecoveryInvariants || null,
+        }, service.publicationEvidenceByConvergence)) :
       null;
   const publicationConvergenceGate =
     publicationEvidence.publicationConvergenceGate ||

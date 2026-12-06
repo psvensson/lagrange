@@ -10,6 +10,9 @@ import {
   HOST_CALL_ERROR_CODE,
 } from '../runtime/cell-host-call-protocol.js';
 import {
+  authorizeEphemeralNestedRequest,
+} from '../runtime/call-cell-ephemeral-reduce-store.js';
+import {
   isOutboundCallAllowed,
 } from '../control-plane/owners/runtime-access-policy-owner.js';
 import {
@@ -456,6 +459,7 @@ function createRequestCellCallBridge(options = {}) {
         ordinal: allocation.ordinal, slotIndex: allocation.slotIndex,
       }),
     );
+    authorizeEphemeralNestedRequest(invokeRequest, allocation.childInvocationId);
     return invokeRequest;
   }
 

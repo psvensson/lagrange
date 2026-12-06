@@ -58,6 +58,8 @@ import {SQL_CLIENT_IMAGE, TIDB_SQL_CLIENT_IMAGE} from './real-product-deployment
 import {execWithStatus, httpFromHost, shellWord} from './real-product-remote-shell.js';
 
 const FIELD_SEPARATOR = '|';
+const HOST_CONCURRENCY = 8;
+const IMAGE_CONCURRENCY = 4;
 const HOST_FACTS_COMMAND = 'echo "$(hostname)|$(cat /proc/sys/kernel/random/boot_id)|' +
   // A decimal point on every host: the ssh runner runs each command in the C
   // locale (fixedLocaleCommand), where gawk under a decimal-comma LC_NUMERIC
@@ -78,6 +80,47 @@ function numericFact(host, name, text) {
   return value;
 }
 
+async function mapBoundedSettled(items, concurrency, fn, shouldStop = null) {
+  const results = new Array(items.length);
+  if (items.length === 0) return results;
+  const limit = Math.max(1, Math.min(concurrency, items.length));
+  let nextIndex = 0;
+  async function worker() {
+    while (nextIndex < items.length) {
+      if (shouldStop && shouldStop()) return;
+      const index = nextIndex;
+      nextIndex += 1;
+      try {
+        results[index] = {status: 'fulfilled', value: await fn(items[index], index)};
+      } catch (reason) {
+        results[index] = {status: 'rejected', reason};
+      }
+    }
+  }
+  await Promise.all(Array.from({length: limit}, () => worker()));
+  return results;
+}
+
+function unwrapOrderedResults(settled) {
+  const values = [];
+  for (let index = 0; index < settled.length; index += 1) {
+    const entry = settled[index];
+    if (entry?.status === 'rejected') throw entry.reason;
+    if (entry?.status === 'fulfilled') arrayPush(values, entry.value);
+  }
+  return values;
+}
+
+async function readSingleHostFacts(host, sshRun, opts) {
+  const [hostname, bootId, cpus, memGb, primaryIface] = stringSplit(
+    stringTrim(String(await sshRun(host.ip, opts, HOST_FACTS_COMMAND))), FIELD_SEPARATOR);
+  return {
+    hostId: host.name || host.ip, ip: host.ip, hostname, bootId,
+    cpus: numericFact(host, 'cpus', cpus), memGb: numericFact(host, 'memGb', memGb),
+    primaryIface: primaryIface || null,
+  };
+}
+
 /**
  * @param {{hosts: Array<{ip: string, name?: string}>, sshRun: Function,
  *   opts: Object, substrate?: string}} input; the first-look substrate
@@ -85,14 +128,16 @@ function numericFact(host, name, text) {
  * @return {Promise<Array<Object>>} one entry per host, in order
  */
 async function collectHostFacts({hosts, sshRun, opts, substrate = null}) {
-  const facts = [];
-  for (const host of hosts) {
-    const [hostname, bootId, cpus, memGb, primaryIface] = stringSplit(
-      stringTrim(String(await sshRun(host.ip, opts, HOST_FACTS_COMMAND))), FIELD_SEPARATOR);
-    facts.push({hostId: host.name || host.ip, ip: host.ip, hostname, bootId,
-      cpus: numericFact(host, 'cpus', cpus), memGb: numericFact(host, 'memGb', memGb),
-      primaryIface: primaryIface || null});
-  }
+  let failed = false;
+  const settled = await mapBoundedSettled(hosts, HOST_CONCURRENCY, async (host) => {
+    try {
+      return await readSingleHostFacts(host, sshRun, opts);
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }, () => failed);
+  const facts = unwrapOrderedResults(settled);
   const machines = new Set(arrayMap(facts, (fact) => fact.bootId)).size;
   // The first look runs every node and the load generator on one machine.
   if (substrate === SUBSTRATE_KIND.SINGLE_HOST) {
@@ -118,17 +163,19 @@ const LINK_TYPE = Object.freeze({WIFI: 'wifi', WIRED: 'wired', UNKNOWN: 'unknown
  * @return {Promise<Array<string>>} one link type per fact, in order
  */
 async function observeLinkTypes({facts, sshRun, opts}) {
-  const types = [];
-  for (const fact of facts) {
-    if (!fact.primaryIface) {
-      arrayPush(types, LINK_TYPE.UNKNOWN);
-      continue;
-    }
+  let failed = false;
+  const settled = await mapBoundedSettled(facts, HOST_CONCURRENCY, async (fact) => {
+    if (!fact.primaryIface) return LINK_TYPE.UNKNOWN;
     const probe = `[ -e /sys/class/net/${fact.primaryIface}/wireless ] && ` +
       `echo ${LINK_TYPE.WIFI} || echo ${LINK_TYPE.WIRED}`;
-    arrayPush(types, stringTrim(String(await sshRun(fact.ip, opts, probe))));
-  }
-  return types;
+    try {
+      return stringTrim(String(await sshRun(fact.ip, opts, probe)));
+    } catch (error) {
+      failed = true;
+      throw error;
+    }
+  }, () => failed);
+  return unwrapOrderedResults(settled);
 }
 
 /**
@@ -165,6 +212,18 @@ function campaignImagesByRole({targets, lagrangeImage}) {
   return {data: [...data], client};
 }
 
+async function inspectHostProductImage({host, role, image, sshRun, opts}) {
+  const local = await execWithStatus(sshRun, host.ip, opts,
+    `docker image inspect --format '{{.Id}}' ${shellWord(image)} 2>&1`);
+  if (local.exitCode !== 0) {
+    throw deploymentFailure(DEPLOYMENT_FAILURE.IMAGE_UNAVAILABLE,
+      `image ${image} is not on ${host.ip} (${role} host); place it before the campaign ` +
+      '(it is never pulled)', {host: host.ip, role, image, reason: 'absent',
+        inspect: local.stdout});
+  }
+  return {host: host.ip, role, image, imageId: stringTrim(local.stdout)};
+}
+
 /**
  * Every image of `role` present on every host of that role, by reference. An
  * absent image refuses the campaign naming host, role and image. Placing an
@@ -176,19 +235,22 @@ function campaignImagesByRole({targets, lagrangeImage}) {
  * no repository code places images on lab hosts.
  */
 async function ensureProductImages({hosts, role, images, sshRun, opts}) {
-  const present = [];
-  for (const host of hosts) {
-    for (const image of images) {
-      const local = await execWithStatus(sshRun, host.ip, opts,
-        `docker image inspect --format '{{.Id}}' ${shellWord(image)} 2>&1`);
-      if (local.exitCode !== 0) {
-        throw deploymentFailure(DEPLOYMENT_FAILURE.IMAGE_UNAVAILABLE,
-          `image ${image} is not on ${host.ip} (${role} host); place it before the campaign ` +
-          '(it is never pulled)', {host: host.ip, role, image, reason: 'absent',
-            inspect: local.stdout});
+  let failed = false;
+  const hostSettled = await mapBoundedSettled(hosts, HOST_CONCURRENCY, async (host) => {
+    const imageSettled = await mapBoundedSettled(images, IMAGE_CONCURRENCY, async (image) => {
+      try {
+        return await inspectHostProductImage({host, role, image, sshRun, opts});
+      } catch (error) {
+        failed = true;
+        throw error;
       }
-      present.push({host: host.ip, role, image, imageId: stringTrim(local.stdout)});
-    }
+    }, () => failed);
+    return unwrapOrderedResults(imageSettled);
+  }, () => failed);
+  const perHost = unwrapOrderedResults(hostSettled);
+  const present = [];
+  for (const entries of perHost) {
+    for (const entry of entries) arrayPush(present, entry);
   }
   return present;
 }
@@ -293,36 +355,49 @@ function buildResolvedHostImage(ctx, exact, image, registryRef, contentIdentity,
   };
 }
 
+async function observePinnedImageOnHost({host, contentIdentity, registryRef, sshRun, opts}) {
+  const imageStore = imageStoreOf(await sshRun(host, opts,
+    'docker info --format \'{{.Driver}}|{{json .DriverStatus}}\''));
+  if (imageStore === 'unknown') refuseImage(host, 'unknown_store', {});
+  const ctx = {host, imageStore, sshRun, opts};
+  const exact = await inspectLocalImage(ctx, registryRef);
+  if (!exact) return {ctx, exact: null, digest: null};
+  if (exact.contentIdentity !== contentIdentity) {
+    refuseImage(host, 'reference_content_mismatch', {registryRef, contentIdentity});
+  }
+  const digest = await configOf(ctx, exact);
+  return {ctx, exact, digest};
+}
+
 // First resolve Docker's requested reference wherever present. Only those
 // observations can establish the config required on hosts missing the reference.
 async function resolvePinnedImage({hosts, contentIdentity, registryRef, sshRun, opts}) {
+  const observations = unwrapOrderedResults(await mapBoundedSettled(
+    hosts,
+    HOST_CONCURRENCY,
+    ({ip: host}) => observePinnedImageOnHost({host, contentIdentity, registryRef, sshRun, opts}),
+  ));
   let configDigest = null;
-  const observations = [];
-  for (const {ip: host} of hosts) {
-    const imageStore = imageStoreOf(await sshRun(host, opts,
-      'docker info --format \'{{.Driver}}|{{json .DriverStatus}}\''));
-    if (imageStore === 'unknown') refuseImage(host, 'unknown_store', {});
-    const ctx = {host, imageStore, sshRun, opts};
-    const exact = await inspectLocalImage(ctx, registryRef);
-    if (exact) {
-      if (exact.contentIdentity !== contentIdentity) {
-        refuseImage(host, 'reference_content_mismatch', {registryRef, contentIdentity});
-      }
-      const digest = await configOf(ctx, exact);
-      if (configDigest !== null && configDigest !== digest) {
-        refuseImage(host, 'reference_config_mismatch', {registryRef, configDigest, observed: digest});
-      }
-      configDigest = digest;
+  for (const {ctx, exact, digest} of observations) {
+    if (!exact) continue;
+    if (configDigest !== null && configDigest !== digest) {
+      refuseImage(ctx.host, 'reference_config_mismatch',
+        {registryRef, configDigest, observed: digest});
     }
-    observations.push({ctx, exact});
+    configDigest = digest;
   }
   if (!configDigest) refuseImage(hosts[0]?.ip, 'reference_absent', {registryRef, contentIdentity});
+  const resolvedEntries = unwrapOrderedResults(await mapBoundedSettled(
+    observations,
+    HOST_CONCURRENCY,
+    async ({ctx, exact}) => {
+      const image = exact ?? await loadedConfig(ctx, configDigest, contentIdentity);
+      return [ctx.host, buildResolvedHostImage(
+        ctx, exact, image, registryRef, contentIdentity, configDigest)];
+    },
+  ));
   const resolved = {};
-  for (const {ctx, exact} of observations) {
-    const image = exact ?? await loadedConfig(ctx, configDigest, contentIdentity);
-    resolved[ctx.host] = buildResolvedHostImage(
-      ctx, exact, image, registryRef, contentIdentity, configDigest);
-  }
+  for (const [hostIp, entry] of resolvedEntries) resolved[hostIp] = entry;
   return resolved;
 }
 

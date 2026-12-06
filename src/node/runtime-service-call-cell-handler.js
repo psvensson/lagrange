@@ -274,6 +274,8 @@ function resolveLocalRenderEngine(handler) {
   return engine;
 }
 
+const MAX_RENDERED_SHARD_SQL_ENTRIES = 512;
+
 function parseLocalShardStatement(engine, statement) {
   try {
     return parseSelectorStatementAst(engine, statement).ast;
@@ -283,6 +285,19 @@ function parseLocalShardStatement(engine, statement) {
       CALL_CELL_RUNTIME_MESSAGE.LOCAL_STATEMENT_INVALID,
     );
   }
+}
+
+function renderLocalShardSql(engine, statement) {
+  let memo = engine._renderedShardSqlByStatement;
+  if (memo?.has(statement)) return memo.get(statement);
+  const rendered = engine.queryExecutor.buildSelectSQL(parseLocalShardStatement(engine, statement));
+  if (!memo) {
+    memo = new Map();
+    engine._renderedShardSqlByStatement = memo;
+  }
+  if (memo.size >= MAX_RENDERED_SHARD_SQL_ENTRIES) memo.delete(memo.keys().next().value);
+  memo.set(statement, rendered);
+  return rendered;
 }
 
 function localShardReadFailure(error) {
@@ -367,9 +382,7 @@ async function buildLocalShardBatch(
   const partitionService =
     resolveUsableLocalPartitionService(handler, payload.partitionId);
   const engine = resolveLocalRenderEngine(handler);
-  const sql = engine.queryExecutor.buildSelectSQL(
-    parseLocalShardStatement(engine, route.statement),
-  );
+  const sql = renderLocalShardSql(engine, route.statement);
   const bounds = resolveLocalShardBounds(invocation);
   const rows = await executeBoundedShardRead(
     partitionService,

@@ -831,6 +831,22 @@ test('4. provision-gcp.sh partial-create & readback-failure trigger scoped clean
   assert.deepEqual(badReadback.instances, ['unrelated-prod-vm-1']);
   assert.deepEqual(badReadback.firewall, ['unrelated-prod-fw']);
 
+  // Single-describe-per-VM batched readback + backward-compatible single-instance --verify-readback
+  const okCreate = runScenario({});
+  assert.equal(okCreate.status, 0, okCreate.stderr);
+  const descCalls = arrayFilter(okCreate.calls, (c) => /^gcloud compute instances describe /u.test(c));
+  assert.equal(descCalls.length, 4);
+  const singleJson = JSON.stringify({name: 'lagrange-part-1', disks: [{boot: true, autoDelete: true}],
+    scheduling: {maxRunDuration: {seconds: '3600'}, instanceTerminationAction: 'DELETE'}});
+  const verifySingle = (expected) => spawnSync(process.execPath, [ADMISSION_CLI, '--verify-readback',
+    '--expected-max-run-duration-seconds', '3600', '--expected-instance', expected,
+    '--readback-json', singleJson], {encoding: 'utf8'});
+  const singleOk = verifySingle('lagrange-part-1');
+  assert.equal(singleOk.status, 0, singleOk.stderr);
+  assert.equal(JSON.parse(singleOk.stdout).verified, true);
+  const singleBad = verifySingle('lagrange-part-2');
+  assert.ok(singleBad.status === 1 && /readback instance name/u.test(singleBad.stderr));
+
   // Finding 1 & 9: mismatched MACHINE_TYPE or invalid CLUSTER_PREFIX refused BEFORE any gcloud call (zero attempt burn!)
   const wrongMachine = runScenario({extraEnv: {MACHINE_TYPE: 'c2-standard-16'}});
   assert.equal(wrongMachine.status, 2);

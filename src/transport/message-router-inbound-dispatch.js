@@ -132,7 +132,7 @@ class MessageRouterInboundDispatch {
     if (message.type === RouterMessageType.CONSENSUS_ENVELOPE) {
       // No ACK and no SERVICE_RESPONSE: the consensus delivery class.
       this.receiveConsensusEnvelope(message,
-        this.connectionAuthorityOwner.captureIncomingDelivery(connectionId, ws));
+        this.connectionAuthorityOwner.captureIncomingDelivery(connectionId, ws), ws);
       return;
     }
     if (message.type === RouterMessageType.SERVICE_MESSAGE) {

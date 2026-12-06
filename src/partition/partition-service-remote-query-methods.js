@@ -8,6 +8,7 @@ import {
   EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
   validateActiveGlobalIndexSignatureOnPartition,
 } from '../index-management/global-index-catalog-contract.js';
+import {validateRoutingKeyFenceOnPartition} from './partition-routing-key-fence.js';
 import {
   STATEMENT_INGRESS_FIELD,
   refuseRoutedClientSystemTableWrite,
@@ -282,7 +283,9 @@ function writeRoutingRefusal(service, payload, isWriteOperation) {
     payload[QUERY_PAYLOAD_FIELD_EXPECTED_PARTITION_VERSION]);
   if (epochRejection !== null) return epochRejection;
   if (service.role === RaftRole.LEADER) {
-    return validateActiveGlobalIndexSignatureOnPartition(
+    const rkRefusal = isDdlRemoteQuery(payload, payload.sql) ?
+      null : validateRoutingKeyFenceOnPartition(service, payload, TABLES.TABLES);
+    return rkRefusal ?? validateActiveGlobalIndexSignatureOnPartition(
       service, payload[EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD], TABLES.INDICES);
   }
   let leaderAddress;
@@ -610,7 +613,6 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
         },
       );
       return {
-
         success: false,
         error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
         errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
@@ -658,7 +660,6 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
         {partitionId: this.partitionId, expectedVersion, evidenceGap: true},
       );
       return {
-
         success: false,
         error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
         errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,

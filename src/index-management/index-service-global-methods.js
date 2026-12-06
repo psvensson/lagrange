@@ -22,6 +22,11 @@ import {OwnerKeyReconcileQueue} from '../workflow/owner-key-reconcile-queue.js';
 import {isTransientGlobalIndexError} from './global-index-catalog-contract.js';
 import {buildProductionCoordinatorOptions} from './global-index-production-wiring.js';
 import {resolveSchemaProvisioningJobOwner} from './global-index-distributed-execution.js';
+import {
+  recoverIndexBuildRecords,
+  releaseIndexBuildTransitionRecord,
+  withIndexBuildTransitionRecord,
+} from './index-build-transition-record.js';
 
 const DEFAULT_INDEX_TYPE = INDEX_TYPE.BTREE;
 const DEFAULT_READABLE_STATE = INDEX_READABLE_STATE.READY;
@@ -194,6 +199,15 @@ async function recoveredGsiIntentOf(indexService, coordinator, context) {
   return {intent};
 }
 
+async function releaseRecoveredGsiTransitionRecord(indexService, globalIndex) {
+  const baseTableId = await indexService._resolveGlobalIndexTableId(globalIndex.tableName);
+  if (!baseTableId) return;
+  await releaseIndexBuildTransitionRecord(indexService, {
+    tableId: String(baseTableId),
+    workflowId: String(globalIndex.indexId || globalIndex.indexName),
+  });
+}
+
 async function runRecoveredGsiProvisioningOnce(indexService, context) {
   if (!indexService.initialized && indexService.initialize) {
     await indexService.initialize({skipSchemaJobRecovery: true});
@@ -214,6 +228,7 @@ async function runRecoveredGsiProvisioningOnce(indexService, context) {
   });
   if (!outcome?.fenced && !outcome?.deferred) {
     indexService.sqlQueryEngine?.resetPreparedStatements?.();
+    await releaseRecoveredGsiTransitionRecord(indexService, globalIndex);
   }
   return outcome;
 }
@@ -282,6 +297,37 @@ function trackIncompleteGlobalIndex(indexService, metadata) {
   } else {
     indexService._incompleteGlobalIndexes?.delete(metadata.indexName);
   }
+}
+
+function resolveCreateGlobalIndexTableName(input, options) {
+  if (input && typeof input === 'object' && input.tableName) {
+    return input.tableName;
+  }
+  if (options.tableName) {
+    return options.tableName;
+  }
+  return typeof input === 'string' ? parseGlobalIndexDdl(input).tableName : null;
+}
+
+function resolveCreateGlobalIndexPreName(input, options) {
+  return resolveGlobalIndexName({}, input, options) ||
+    (typeof input === 'string' ? parseGlobalIndexDdl(input).indexName : null);
+}
+
+async function executeAndRecordGlobalIndexCreate(
+  indexService, coordinator, input, options, createOptions,
+) {
+  const result = await coordinator.createGlobalIndex(input, createOptions);
+  const indexName = resolveGlobalIndexName(result, input, options);
+  const cat = coordinator.getCatalogRecord?.(indexName);
+  const tableName = resolveGlobalIndexTableName(cat, input, options);
+  const tableId = await indexService._resolveGlobalIndexTableId(tableName);
+  const columnNames = resolveGlobalIndexColumns(cat, input, options);
+  const indexMetadata = buildGlobalIndexMetadata(result, cat, tableId, {
+    indexName, tableName, columnNames,
+  });
+  indexService._recordGlobalIndex(indexMetadata);
+  return indexMetadata;
 }
 
 const indexServiceGlobalMethods = {
@@ -354,36 +400,32 @@ const indexServiceGlobalMethods = {
    */
   async _createGlobalIndexEntry(input, options = {}) {
     const coordinator = this.getGlobalIndexCoordinator();
-    let rawTableName = null;
-    if (input && typeof input === 'object' && input.tableName) {
-      rawTableName = input.tableName;
-    } else if (options.tableName) {
-      rawTableName = options.tableName;
-    } else if (typeof input === 'string') {
-      rawTableName = parseGlobalIndexDdl(input).tableName;
-    }
+    const rawTableName = resolveCreateGlobalIndexTableName(input, options);
     const resolvedInputTableId = rawTableName ?
       await this._resolveGlobalIndexTableId(rawTableName) :
       null;
     const createOptions = resolvedInputTableId && !options.tableId ?
       {...options, tableId: resolvedInputTableId} :
       options;
-    const result = await coordinator.createGlobalIndex(input, createOptions);
-
-    const indexName = resolveGlobalIndexName(result, input, options);
-    const cat = coordinator.getCatalogRecord?.(indexName);
-    const tableName = resolveGlobalIndexTableName(cat, input, options);
-    const tableId = await this._resolveGlobalIndexTableId(tableName);
-    const columnNames = resolveGlobalIndexColumns(cat, input, options);
-
-    const indexMetadata = buildGlobalIndexMetadata(result, cat, tableId, {
-      indexName,
-      tableName,
-      columnNames,
-    });
-
-    this._recordGlobalIndex(indexMetadata);
-    return indexMetadata;
+    const preIndexName = resolveCreateGlobalIndexPreName(input, options);
+    const workflowId = String(createOptions.indexId || `gsi-${preIndexName || Date.now()}`);
+    const runGlobalCreate = () =>
+      executeAndRecordGlobalIndexCreate(this, coordinator, input, options, createOptions);
+    const lockTableId = resolvedInputTableId || createOptions.tableId || null;
+    if (!lockTableId) {
+      return runGlobalCreate();
+    }
+    return withIndexBuildTransitionRecord(
+      this,
+      {
+        tableId: String(lockTableId),
+        workflowId,
+        indexName: preIndexName,
+        isGlobal: true,
+        keepOccupancyWhen: (res) => Boolean(res?.deferred || res?.interrupted),
+      },
+      runGlobalCreate,
+    );
   },
 
   /**
@@ -466,6 +508,7 @@ const indexServiceGlobalMethods = {
     }
     if (this.initialized && options?.skipSchemaJobRecovery !== true) {
       await this.recoverIncompleteGlobalIndexesFromSchemaJobs?.();
+      await recoverIndexBuildRecords(this);
     }
   },
 

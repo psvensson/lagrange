@@ -89,10 +89,16 @@ function resolveBuildCause(entry, generationKey) {
     entry.key, generationKey) || OWNER_BUILD_CAUSE_INITIAL;
 }
 
+const MAX_SLOTS_PER_NODE = 2;
+
 class ProjectionReadinessEvidenceOwner {
   constructor() {
-    // nodeId -> { key: string, contract: frozen }
+    // nodeId -> { key: string, contract: frozen } (most recently resolved slot)
     this.entryByNodeId = new Map();
+    // nodeId -> Array<{ key: string, contract: frozen }> (bounded 2-slot ring so
+    // alternating OWNER_ANSWER / DIRECT_PUBLICATION_ROW planning sources reuse
+    // instead of evicting each other on every evaluation)
+    this.entriesByNodeId = new Map();
     // Instrumentation for R1 / PERF: normalize builds this owner actually ran
     // vs reuse hits it served. Consumer evaluation count never moves builds.
     this.normalizeBuildCount = 0;
@@ -148,12 +154,15 @@ class ProjectionReadinessEvidenceOwner {
       // No stable identity/key to memoize against: build without owning it.
       return trackSyncSection(OWNER_SYNC_SECTION.UNKEYED_BUILD, buildContract);
     }
+    const slots = this.entriesByNodeId.get(nodeId) || null;
+    const matchedSlot = slots ? slots.find((slot) => slot.key === generationKey) : null;
     const entry = this.entryByNodeId.get(nodeId);
     const counters = this.nodeCounters(nodeId);
-    if (entry && entry.key === generationKey) {
+    if (matchedSlot) {
       this.reuseHitCount += 1;
       counters.reuseCount += 1;
-      return trackSyncSection(OWNER_SYNC_SECTION.REUSE, () => entry.contract);
+      this.entryByNodeId.set(nodeId, matchedSlot);
+      return trackSyncSection(OWNER_SYNC_SECTION.REUSE, () => matchedSlot.contract);
     }
     const cause = resolveBuildCause(entry, generationKey);
     const contract = trackSyncSection(OWNER_SYNC_SECTION.BUILD, () =>
@@ -172,7 +181,13 @@ class ProjectionReadinessEvidenceOwner {
       trackSyncSection(OWNER_SYNC_SECTION.VOLATILE_SKIP, () => null);
       return contract;
     }
-    this.entryByNodeId.set(nodeId, {key: generationKey, contract});
+    const nextEntry = {key: generationKey, contract};
+    const nextSlots = slots ?
+      [...slots.filter((slot) => slot.key !== generationKey).slice(-(MAX_SLOTS_PER_NODE - 1)),
+        nextEntry] :
+      [nextEntry];
+    this.entriesByNodeId.set(nodeId, nextSlots);
+    this.entryByNodeId.set(nodeId, nextEntry);
     return contract;
   }
 
@@ -202,6 +217,7 @@ class ProjectionReadinessEvidenceOwner {
   invalidateNode(nodeId) {
     if (typeof nodeId === 'string' && nodeId.length > 0) {
       this.entryByNodeId.delete(nodeId);
+      this.entriesByNodeId.delete(nodeId);
     }
   }
 
@@ -212,6 +228,7 @@ class ProjectionReadinessEvidenceOwner {
    */
   invalidateAll() {
     this.entryByNodeId.clear();
+    this.entriesByNodeId.clear();
   }
 
   /** @return {number} distinct nodes with an owned entry. */

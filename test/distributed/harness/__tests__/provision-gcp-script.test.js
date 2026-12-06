@@ -22,6 +22,7 @@ import {
   arrayMap,
   arraySome,
   stringIncludes,
+  stringIndexOf,
   stringReplace,
   stringSplit,
   stringTrim,
@@ -767,4 +768,102 @@ test('teardown disk & instance filters exclude unrelated numeric-suffix campaign
     [],
     'unrelated numeric-suffix resources must never be deleted or described',
   );
+});
+
+test('create: executes exactly 1 JSON describe per VM (never 3x), preserves ordered HOSTS/SSH_HOSTS, and fails closed with rollback on identity/address violations', () => {
+  for (const vmCount of [4, 6, 8]) {
+    const run = runScript({env: {CLUSTER_VM_COUNT: String(vmCount)}});
+    assert.equal(run.status, 0, `vmCount=${vmCount}: ${run.stderr}`);
+    const describes = called(run, /^gcloud compute instances describe /u);
+    assert.equal(describes.length, vmCount,
+      `expected exactly 1 describe per VM (${vmCount}), got ${describes.length}:\n${describes.join('\n')}`);
+    for (const line of describes) {
+      assert.ok(stringIncludes(line, '--format=json'), line);
+      assert.equal(stringIncludes(line, 'networkIP'), false, line);
+      assert.equal(stringIncludes(line, 'natIP'), false, line);
+    }
+    const ordinals = Array.from({length: vmCount}, (_unused, idx) => idx + 1);
+    const expectedHosts = `export HOSTS="${arrayMap(ordinals, (n) => `10.128.0.${n}`).join(',')}"`;
+    const expectedSsh = `export SSH_HOSTS="${arrayMap(ordinals, (n) => `34.0.0.${n}`).join(',')}"`;
+    assert.ok(arraySome(run.lines, (l) => l === expectedHosts), expectedHosts);
+    assert.ok(arraySome(run.lines, (l) => l === expectedSsh), expectedSsh);
+  }
+
+  const unrelated = ['unrelated-vm-keep'];
+  const failCases = [
+    {
+      label: 'mismatched-instance-name',
+      flags: ['wrong-name-lagrange-bench-2'],
+      expectedStderr: /VM lagrange-bench-2 readback instance name \(wrong-lagrange-bench-2\) != expected \(lagrange-bench-2\)/u,
+      expectActive: false,
+    },
+    {
+      label: 'missing-internal-ip',
+      flags: ['no-internal-lagrange-bench-3'],
+      expectedStderr: /VM lagrange-bench-3 has no internal or external address/u,
+      expectActive: false,
+    },
+    {
+      label: 'missing-external-ip',
+      flags: ['no-external-lagrange-bench-4'],
+      expectedStderr: /VM lagrange-bench-4 has no internal or external address/u,
+      expectActive: false,
+    },
+    {
+      label: 'describe-api-error',
+      flags: ['fail-describe-instance-lagrange-bench-2'],
+      expectedStderr: /could not read back created VM lagrange-bench-2 for lifetime verification/u,
+      expectActive: true,
+    },
+  ];
+  for (const tc of failCases) {
+    const run = runScript({
+      env: {CLUSTER_VM_COUNT: '4'},
+      instances: unrelated,
+      disks: unrelated,
+      firewall: {'unrelated-fw': 'keep'},
+      flags: tc.flags,
+    });
+    assert.equal(run.status, 1, `${tc.label}: must fail closed`);
+    assert.match(run.stderr, tc.expectedStderr, `${tc.label}: ${run.stderr}`);
+    assert.equal(arraySome(run.lines, (l) => /^export HOSTS=/u.test(l)), false, tc.label);
+    assert.deepEqual(run.instances, unrelated, `${tc.label}: created VMs rolled back`);
+    assert.deepEqual(run.disks, unrelated, `${tc.label}: created disks rolled back`);
+    assert.deepEqual(run.firewall, ['unrelated-fw'], `${tc.label}: created firewall rolled back`);
+    const ledger = readCampaignSpendLedger(run.ledgerFile);
+    assert.equal(ledger.prefixes['lagrange-bench'].active, tc.expectActive,
+      `${tc.label}: ledger active=${tc.expectActive}`);
+  }
+});
+
+test('teardown: parallel deletes and absence checks fold partial failures in deterministic order and keep single-arg delete calls', () => {
+  const cRun = runScript({env: {CLUSTER_VM_COUNT: '6'}});
+  assert.equal(cRun.status, 0, cRun.stderr);
+  const tRun = runScript({
+    args: ['--teardown'],
+    sharedDir: cRun.dir,
+    env: {GCP_SPEND_LEDGER_FILE: cRun.ledgerFile},
+    flags: [
+      'fail-delete-lagrange-bench-2',
+      'fail-delete-lagrange-bench-5',
+      'orphan-disk-lagrange-bench-4',
+      'sticky-disk-lagrange-bench-4',
+    ],
+  });
+  assert.equal(tRun.status, 1, 'partial teardown failure must exit non-zero');
+  const vmDeletes = called(tRun, /^gcloud compute instances delete /u);
+  assert.equal(vmDeletes.length, 6, 'single-arg delete per VM');
+  for (const line of vmDeletes) {
+    assert.match(line, /^gcloud compute instances delete lagrange-bench-[1-6] --project=/u);
+  }
+  const idxVm2 = stringIndexOf(tRun.stderr, 'VM lagrange-bench-2; ');
+  const idxVm5 = stringIndexOf(tRun.stderr, 'VM lagrange-bench-5; ');
+  const idxDisk4 = stringIndexOf(tRun.stderr, 'disk lagrange-bench-4 (still present)');
+  assert.ok(idxVm2 >= 0 && idxVm5 > idxVm2 && idxDisk4 > idxVm5,
+    `expected deterministic failure order in stderr:\n${tRun.stderr}`);
+  const ledger = readCampaignSpendLedger(cRun.ledgerFile);
+  const resId = ledger.prefixes['lagrange-bench'].lastReservationId;
+  assert.equal(ledger.reservations[resId].state, 'cleanup-incomplete');
+  assert.equal(ledger.reservations[resId].cleanupVerified, false);
+  assert.equal(ledger.prefixes['lagrange-bench'].active, true);
 });

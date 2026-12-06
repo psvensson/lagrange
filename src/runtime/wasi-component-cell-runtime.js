@@ -42,6 +42,7 @@ const STARTUP_TIMEOUT_MS = 10_000; // ends-on: the cell worker posts its ready m
 const CELL_START_PHASE_SPAWN = 'spawn';
 const HEALTH_TIMEOUT_MS = 1_000; // ends-on: the cell worker answers the health probe
 const CPU_SAMPLE_INTERVAL_MS = 2;
+const MICROSECONDS_PER_MILLISECOND = 1_000;
 const CELL_STARTUP_WAIT = Object.freeze({
   wait: 'STARTUP_TIMEOUT_MS',
   awaited: 'component cell worker ready message',
@@ -88,6 +89,13 @@ const CELL_MESSAGE = Object.freeze({
   READY: 'ready',
   START_FAILED: 'start_failed',
 });
+
+function handleCellReadyMessage(state, message) {
+  if (state.readySettled) return;
+  state.ready = true;
+  state.lastKnownCpuUsage = message.cpuUsage ?? null;
+  state.readyResolve?.();
+}
 
 function encodedBytes(value) {
   return Buffer.byteLength(
@@ -331,23 +339,17 @@ class WasiComponentCellRuntime {
       return;
     }
     if (message.type === CELL_MESSAGE.READY) {
-      if (state.readySettled) return;
-      state.ready = true;
-      state.readyResolve?.();
+      handleCellReadyMessage(state, message);
       return;
     }
     if (message.type === HOST_CALL_MESSAGE.REQUEST) {
-      if (state.hostCallResponder) {
-        handlePoolHostCallRequest(this, state, message);
-      }
+      if (state.hostCallResponder) handlePoolHostCallRequest(this, state, message);
       return;
     }
     if (message.type === CELL_MESSAGE.START_FAILED) {
       state.readyReject?.(new WasiComponentCellError(
-        message.error?.code ||
-          WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
-        message.error?.message ||
-          WASI_COMPONENT_CELL_ERROR_MESSAGE.START_FAILED,
+        message.error?.code || WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
+        message.error?.message || WASI_COMPONENT_CELL_ERROR_MESSAGE.START_FAILED,
       ));
       return;
     }
@@ -355,16 +357,17 @@ class WasiComponentCellRuntime {
   }
 
   onOperationMessage(state, message) {
+    if (message.totalCpuUsage && typeof message.totalCpuUsage === 'object') {
+      state.lastKnownCpuUsage = message.totalCpuUsage;
+    }
     const pending = state.pending.get(message.id);
     if (!pending) return;
     state.pending.delete(message.id);
     clearTimeout(pending.timer);
     if (message.error) {
       pending.reject(new WasiComponentCellError(
-        message.error.code ||
-          WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_FAILED,
-        message.error.message ||
-          WASI_COMPONENT_CELL_ERROR_MESSAGE.INVOCATION_FAILED,
+        message.error.code || WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_FAILED,
+        message.error.message || WASI_COMPONENT_CELL_ERROR_MESSAGE.INVOCATION_FAILED,
       ));
     } else {
       pending.resolve(message);
@@ -536,7 +539,7 @@ class WasiComponentCellRuntime {
       state,
     );
     try {
-      const initialCpu = await state.worker.cpuUsage();
+      const initialCpu = state.lastKnownCpuUsage ?? await state.worker.cpuUsage();
       if (typeof options.beforeComponentInvoke === 'function') {
         options.beforeComponentInvoke();
       }
@@ -574,15 +577,17 @@ class WasiComponentCellRuntime {
         releaseInvocationHostCall(state);
       }
       state.componentInvocationCount += 1;
-      if (state.pool) {
-        state.pool.componentInvocationCount += 1;
+      if (state.pool) state.pool.componentInvocationCount += 1;
+      const cpuBudget = state.cell.budgets.cpu_time_ms;
+      if (Number.isFinite(result?.cpuDeltaUs)) {
+        const actualMs = Math.ceil(result.cpuDeltaUs / MICROSECONDS_PER_MILLISECOND);
+        if (actualMs > cpuBudget) {
+          throw budgetFailure(CELL_BUDGET_FIELD.CPU_TIME_MS, actualMs, cpuBudget);
+        }
+      } else {
+        await this.assertCpuBudget(state, initialCpu, cpuBudget);
       }
-      await this.assertCpuBudget(
-        state, initialCpu, state.cell.budgets.cpu_time_ms,
-      );
-      if (emitBuffer !== undefined) {
-        result = this.attachCallEmitPartials(result, emitBuffer);
-      }
+      if (emitBuffer !== undefined) result = this.attachCallEmitPartials(result, emitBuffer);
       return result;
     } finally {
       releaseEmitBuffer();
@@ -713,7 +718,7 @@ class WasiComponentCellRuntime {
 
   async assertCpuBudget(state, initialCpu, limitMs) {
     const usage = await state.worker.cpuUsage(initialCpu);
-    const actualMs = Math.ceil((usage.system + usage.user) / 1_000);
+    const actualMs = Math.ceil((usage.system + usage.user) / MICROSECONDS_PER_MILLISECOND);
     if (actualMs > limitMs) {
       throw budgetFailure(CELL_BUDGET_FIELD.CPU_TIME_MS, actualMs, limitMs);
     }

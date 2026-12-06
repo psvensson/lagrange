@@ -25,6 +25,8 @@ import {
   arrayMap,
   numberIsFinite,
   numberIsSafeInteger,
+  stringIndexOf,
+  stringSlice,
   stringSplit,
   stringTrim,
 } from '../../../test/distributed/harness/real-product-captured-intrinsics.js';
@@ -65,18 +67,22 @@ const MODE_FLAGS = Object.freeze({
   '--admit': 'admit',
   '--reconcile': 'reconcile',
   '--verify-readback': 'verify-readback',
+  '--verify-readback-batch': 'verify-readback-batch',
   '--record-resources': 'record-resources',
   '--list-resources': 'list-resources',
 });
 
 function parseArgs(argv) {
-  const opts = {mode: 'admit', printReservationId: false};
+  const opts = {mode: 'admit', printReservationId: false, readbackEntries: []};
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (MODE_FLAGS[arg]) {
       opts.mode = MODE_FLAGS[arg];
     } else if (arg === '--print-reservation-id') {
       opts.printReservationId = true;
+    } else if (arg === '--readback-entry' && argv[i + 1] !== undefined) {
+      opts.readbackEntries.push(argv[i + 1]);
+      i += 1;
     } else if (FLAG_MAP[arg] && argv[i + 1] !== undefined) {
       opts[FLAG_MAP[arg]] = argv[i + 1];
       i += 1;
@@ -310,8 +316,36 @@ function runListResources(opts) {
   process.stdout.write(`${JSON.stringify(tracked)}\n`);
 }
 
-function findReadbackViolation(instance, name, expectedSeconds) {
-  const scheduling = instance?.scheduling ?? {};
+function parseExpectedMaxRunDurationSeconds(raw) {
+  const expectedSeconds = Number(raw);
+  if (!numberIsSafeInteger(expectedSeconds) || expectedSeconds < 1) {
+    throw Object.assign(
+      new Error(`expected maxRunDuration seconds must be a positive integer, got ${raw}`),
+      {usage: true},
+    );
+  }
+  return expectedSeconds;
+}
+
+function findInstanceNameViolation(instance, name, expectedInstance) {
+  if (!instance || typeof instance !== 'object' || arrayIsArray(instance)) {
+    return `VM ${name} readback payload is not a JSON object`;
+  }
+  const observedName = typeof instance.name === 'string' ? stringTrim(instance.name) : '';
+  if (expectedInstance !== null && observedName !== expectedInstance) {
+    return `VM ${expectedInstance} readback instance name (${observedName || 'missing'}) ` +
+      `!= expected (${expectedInstance})`;
+  }
+  if (observedName === '') {
+    return `VM ${name} readback is missing instance name`;
+  }
+  return null;
+}
+
+function findReadbackViolation(instance, name, expectedSeconds, expectedInstance = null) {
+  const nameViolation = findInstanceNameViolation(instance, name, expectedInstance);
+  if (nameViolation) return nameViolation;
+  const scheduling = instance.scheduling ?? {};
   const actualSeconds = parseSecondsField(scheduling.maxRunDuration);
   if (actualSeconds !== expectedSeconds) {
     return `VM ${name} readback maxRunDuration (${actualSeconds}) != expected (${expectedSeconds})`;
@@ -320,7 +354,7 @@ function findReadbackViolation(instance, name, expectedSeconds) {
     return `VM ${name} readback instanceTerminationAction ` +
       `(${scheduling.instanceTerminationAction}) != ${REQUIRED_TERMINATION_ACTION}`;
   }
-  const disks = arrayIsArray(instance?.disks) ? instance.disks : [];
+  const disks = arrayIsArray(instance.disks) ? instance.disks : [];
   const bootDisk = arrayFind(disks, (disk) => disk?.boot === true);
   if (!bootDisk || bootDisk.autoDelete !== true) {
     return `VM ${name} readback bootDisk.autoDelete is not true`;
@@ -328,19 +362,68 @@ function findReadbackViolation(instance, name, expectedSeconds) {
   return null;
 }
 
-function recordObservedReadbackIfConfigured(opts, name, observedDisks) {
+function readTrimmedString(value) {
+  return typeof value === 'string' ? stringTrim(value) : '';
+}
+
+function extractInstanceAddresses(instance, name) {
+  const ifaces = arrayIsArray(instance?.networkInterfaces) ? instance.networkInterfaces : [];
+  const primary = ifaces[0] ?? null;
+  const internalIp = readTrimmedString(primary?.networkIP);
+  const accessConfigs = arrayIsArray(primary?.accessConfigs) ? primary.accessConfigs : [];
+  const externalIp = readTrimmedString(accessConfigs[0]?.natIP);
+  if (!internalIp || !externalIp) {
+    return {
+      internalIp,
+      externalIp,
+      error: `VM ${name} has no internal or external address ` +
+        `(internal '${internalIp}', external '${externalIp}')`,
+    };
+  }
+  if (/[\s,]/u.test(internalIp) || /[\s,]/u.test(externalIp)) {
+    return {
+      internalIp,
+      externalIp,
+      error: `VM ${name} has malformed internal or external address ` +
+        `(internal '${internalIp}', external '${externalIp}')`,
+    };
+  }
+  return {internalIp, externalIp, error: null};
+}
+
+function parseReadbackEntryArg(raw) {
+  const eq = stringIndexOf(raw, '=');
+  if (eq <= 0) {
+    throw Object.assign(
+      new Error(`--readback-entry must have form <instance>=<jsonPath>, got ${raw}`),
+      {usage: true},
+    );
+  }
+  const expectedInstance = stringTrim(stringSlice(raw, 0, eq));
+  const filePath = stringTrim(stringSlice(raw, eq + 1));
+  if (!expectedInstance || !filePath) {
+    throw Object.assign(
+      new Error(`--readback-entry must have non-empty instance and path, got ${raw}`),
+      {usage: true},
+    );
+  }
+  return {expectedInstance, filePath};
+}
+
+function recordObservedReadbackIfConfigured(opts, instances, observedDisks) {
   const ledgerPath = opts.ledgerFile;
   if (typeof ledgerPath !== 'string' || stringTrim(ledgerPath) === '') return true;
   const recorded = recordCampaignSpendResources({
     ledgerPath,
     reservationId: opts.reservationId ?? null,
     clusterPrefix: opts.clusterPrefix ?? null,
-    instances: [name],
+    instances,
     disks: observedDisks,
   });
   if (!recorded.recorded) {
     process.stderr.write(
-      `Error: could not record observed readback resources for VM ${name} in ${ledgerPath}\n`,
+      `Error: could not record observed readback resources for VMs ${instances.join(', ')} ` +
+      `in ${ledgerPath}\n`,
     );
     process.exitCode = FAILURE_EXIT_CODE;
     return false;
@@ -349,27 +432,21 @@ function recordObservedReadbackIfConfigured(opts, name, observedDisks) {
 }
 
 function runVerifyReadback(opts) {
-  const expectedSeconds = Number(opts.expectedMaxRunDurationSeconds);
-  if (!numberIsSafeInteger(expectedSeconds) || expectedSeconds < 1) {
-    throw Object.assign(
-      new Error(
-        `expected maxRunDuration seconds must be a positive integer, got ${opts.expectedMaxRunDurationSeconds}`,
-      ),
-      {usage: true},
-    );
-  }
+  const expectedSeconds = parseExpectedMaxRunDurationSeconds(opts.expectedMaxRunDurationSeconds);
   const rawText = opts.readbackJson !== undefined ?
     opts.readbackJson : fs.readFileSync(0, 'utf8');
   const instance = JSON.parse(rawText);
-  const name = opts.expectedInstance ?? instance?.name ?? 'unknown';
-  const violation = findReadbackViolation(instance, name, expectedSeconds);
+  const expectedInstance = typeof opts.expectedInstance === 'string' &&
+    stringTrim(opts.expectedInstance) !== '' ? stringTrim(opts.expectedInstance) : null;
+  const name = expectedInstance ?? instance?.name ?? 'unknown';
+  const violation = findReadbackViolation(instance, name, expectedSeconds, expectedInstance);
   if (violation) {
     process.stderr.write(`Error: ${violation}\n`);
     process.exitCode = FAILURE_EXIT_CODE;
     return;
   }
   const observedDisks = extractObservedDiskNames(instance, name);
-  if (!recordObservedReadbackIfConfigured(opts, name, observedDisks)) return;
+  if (!recordObservedReadbackIfConfigured(opts, [name], observedDisks)) return;
   process.stdout.write(`${JSON.stringify({
     verified: true,
     instance: name,
@@ -380,10 +457,102 @@ function runVerifyReadback(opts) {
   })}\n`);
 }
 
+function parseBatchEntries(rawEntries) {
+  if (!arrayIsArray(rawEntries) || rawEntries.length === 0) {
+    throw Object.assign(
+      new Error('--verify-readback-batch requires at least one --readback-entry'),
+      {usage: true},
+    );
+  }
+  const seen = new Set();
+  const entries = [];
+  for (const raw of rawEntries) {
+    const entry = parseReadbackEntryArg(raw);
+    if (seen.has(entry.expectedInstance)) {
+      throw Object.assign(
+        new Error(`duplicate --readback-entry for instance ${entry.expectedInstance}`),
+        {usage: true},
+      );
+    }
+    seen.add(entry.expectedInstance);
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function readAndVerifyBatchEntry(entry, expectedSeconds) {
+  const {expectedInstance, filePath} = entry;
+  let instance;
+  try {
+    if (!fs.existsSync(filePath)) {
+      return {error: `VM ${expectedInstance} readback file ${filePath} does not exist`};
+    }
+    instance = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch (error) {
+    return {error: `VM ${expectedInstance} readback JSON invalid: ${error.message}`};
+  }
+  const violation = findReadbackViolation(
+    instance, expectedInstance, expectedSeconds, expectedInstance,
+  );
+  if (violation) return {error: violation};
+  const addresses = extractInstanceAddresses(instance, expectedInstance);
+  if (addresses.error) return {error: addresses.error};
+  return {
+    error: null,
+    record: {
+      instance: expectedInstance,
+      internalIp: addresses.internalIp,
+      externalIp: addresses.externalIp,
+      observedDisks: extractObservedDiskNames(instance, expectedInstance),
+      maxRunDurationSeconds: expectedSeconds,
+      instanceTerminationAction: REQUIRED_TERMINATION_ACTION,
+      bootDiskAutoDelete: true,
+    },
+  };
+}
+
+function runVerifyReadbackBatch(opts) {
+  const expectedSeconds = parseExpectedMaxRunDurationSeconds(opts.expectedMaxRunDurationSeconds);
+  const format = opts.format ?? 'json';
+  if (format !== 'json' && format !== 'addresses') {
+    throw Object.assign(
+      new Error(`--verify-readback-batch --format must be "json" or "addresses", got ${format}`),
+      {usage: true},
+    );
+  }
+  const entries = parseBatchEntries(opts.readbackEntries);
+  const verified = [];
+  const allInstances = [];
+  const allDisks = [];
+  for (const entry of entries) {
+    const checked = readAndVerifyBatchEntry(entry, expectedSeconds);
+    if (checked.error) {
+      process.stderr.write(`Error: ${checked.error}\n`);
+      process.exitCode = FAILURE_EXIT_CODE;
+      return;
+    }
+    verified.push(checked.record);
+    allInstances.push(checked.record.instance);
+    for (const disk of checked.record.observedDisks) allDisks.push(disk);
+  }
+  if (!recordObservedReadbackIfConfigured(opts, allInstances, allDisks)) return;
+  if (format === 'addresses') {
+    const lines = arrayMap(verified, (item) => `${item.internalIp} ${item.externalIp}`);
+    process.stdout.write(`${lines.join('\n')}\n`);
+    return;
+  }
+  process.stdout.write(`${JSON.stringify({
+    verified: true,
+    count: verified.length,
+    instances: verified,
+  })}\n`);
+}
+
 const MODE_HANDLERS = Object.freeze({
   'admit': runAdmit,
   'reconcile': runReconcile,
   'verify-readback': runVerifyReadback,
+  'verify-readback-batch': runVerifyReadbackBatch,
   'record-resources': runRecordResources,
   'list-resources': runListResources,
 });

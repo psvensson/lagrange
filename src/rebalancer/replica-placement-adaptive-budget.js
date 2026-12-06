@@ -152,7 +152,7 @@ function createInitialResourceWindowState(config, bootIncarnation = null) {
   return Object.freeze({
     limit: config.initialLimit, bootIncarnation, hardAdmissionAllowed: true,
     lastAdjustedAtMs: null, lastAdjustedSampleIdentity: null, lastDecreasedAtMs: null,
-    lastCongestionEpochId: null, lastCongestionReason: null,
+    lastCongestionEpochId: null, lastCongestionReason: null, lastDecisionReason: null,
     lastDecreaseOccupancy: null, lastDecreasePressure: null,
     lastSampleIdentity: null, lastSampledAtMs: null,
     healthySamplesSinceDecrease: config.requiredHealthySamplesAfterDecrease,
@@ -320,7 +320,8 @@ function buildWindowDecision({
 }) {
   return Object.freeze({
     limit, previousLimit, action, reason, hardAdmissionAllowed, observationState,
-    nextState: Object.freeze({...nextState, limit, hardAdmissionAllowed}),
+    nextState: Object.freeze({...nextState, limit, hardAdmissionAllowed,
+      lastDecisionReason: reason}),
   });
 }
 function hasExplicitDistinctCongestionEpoch(observation) {
@@ -641,6 +642,8 @@ function isObservationConstrained(obs, config) {
 function canWindowAdvanceNow(stateEntry, config, nowMs) {
   if (!stateEntry) return true;
   if (stateEntry.limit >= config.maxLimit &&
+      stateEntry.hardAdmissionAllowed !== false) return false;
+  if (stateEntry.lastDecisionReason === REASON.WORKLOAD_IDLE_OR_UNCONSTRAINED &&
       stateEntry.hardAdmissionAllowed !== false) return false;
   if (!Number.isFinite(stateEntry.lastAdjustedAtMs)) return true;
   return nowMs - stateEntry.lastAdjustedAtMs >= config.minAdjustIntervalMs;

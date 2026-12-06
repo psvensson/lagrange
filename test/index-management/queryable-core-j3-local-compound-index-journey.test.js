@@ -82,7 +82,15 @@ async function createTestPartition(partitionId, replicaId) {
 function createTestSystemGateway(initialTables = [], initialPartitions = []) {
   const db = new Database(':memory:');
   db.exec(`
-    CREATE TABLE tables (table_id TEXT PRIMARY KEY, table_name TEXT, partition_key TEXT);
+    CREATE TABLE tables (
+      table_id TEXT PRIMARY KEY,
+      table_name TEXT,
+      partition_key TEXT,
+      partition_transition_state TEXT,
+      partition_transition_metadata TEXT,
+      partition_transition_generation INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER
+    );
     CREATE TABLE partitions (partition_id TEXT PRIMARY KEY, table_id TEXT, table_name TEXT);
     CREATE TABLE indices (
       index_id TEXT PRIMARY KEY,
@@ -114,7 +122,26 @@ function createTestSystemGateway(initialTables = [], initialPartitions = []) {
     db,
     async readRows(tableName, sql, params = []) {
       const rows = db.prepare(sql).all(...params);
-      return {rows, outcome: CONTROL_PLANE_READ_OUTCOME.OWNER_LOCAL_NON_PROPAGATED};
+      return {success: true, rows, outcome: CONTROL_PLANE_READ_OUTCOME.OWNER_LOCAL_NON_PROPAGATED};
+    },
+    async updateSystemTableRow(tableName, whereClause = {}, data = {}) {
+      const setEntries = Object.entries(data);
+      const whereEntries = Object.entries(whereClause);
+      const setSql = setEntries.map(([col]) => `${col} = ?`).join(', ');
+      const whereParts = [];
+      const params = setEntries.map(([, val]) => val);
+      for (const [col, val] of whereEntries) {
+        if (val === null) {
+          whereParts.push(`${col} IS NULL`);
+        } else {
+          whereParts.push(`${col} = ?`);
+          params.push(val);
+        }
+      }
+      const sql = `UPDATE ${tableName} SET ${setSql}` +
+        (whereParts.length > 0 ? ` WHERE ${whereParts.join(' AND ')}` : '');
+      const info = db.prepare(sql).run(...params);
+      return {success: true, affectedRows: info.changes};
     },
     async insertSystemTableRow(tableName, data) {
       if (tableName === TABLES.INDICES) {

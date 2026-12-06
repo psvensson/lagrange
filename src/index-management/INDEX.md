@@ -19,6 +19,7 @@ documentClass: generated
 - [global-index-provisioning-lifecycle.js](global-index-provisioning-lifecycle.js) - Provisioning, deferred join/retry completion, and crash-recovery lifecycle helpers for Global Secondary Index creation. (importers: one)
 - [global-index-read-router.js](global-index-read-router.js) - Global Secondary Index query planner, read router, and EXPLAIN DISTRIBUTED diagnostics. (importers: many)
 - [global-index-write-maintenance.js](global-index-write-maintenance.js) - Global Secondary Index synchronous TX1 write maintenance. (importers: few)
+- [index-build-transition-record.js](index-build-transition-record.js) - Canonical `tables` transition-record occupancy owner for CREATE INDEX (local and global) and orphan recovery. (importers: few)
 - [index-constants.js](index-constants.js) - No leading comment; first export: BASE_PARTITION_ID_COLUMN. (importers: hub)
 - [index-service-cdc-handler.js](index-service-cdc-handler.js) - No leading comment; first export: indexServiceCdcHandler. (importers: one)
 - [index-service-global-methods.js](index-service-global-methods.js) - Index Service Global Methods. (importers: few)

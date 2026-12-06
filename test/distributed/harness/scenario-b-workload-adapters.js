@@ -9,6 +9,7 @@ import {
 import {
   awaitScenarioBBindingPlacement,
   deployLagrangeScenarioBServices,
+  verifyRetainedScenarioBServices,
   verifyScenarioBHttpAndCallIngress,
 } from '../../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js';
 import {SCENARIO_B_EXECUTION_MODE, SCENARIO_B_PROTOCOL_FAMILY, SCENARIO_B_TARGET_ID, getScenarioBConfiguration} from './scenario-b-configuration-registry.js';
@@ -39,6 +40,7 @@ import {
   SCENARIO_B_V2_PLPGSQL_INVOKE_SQL,
 } from '../scenarios/tidb-scenario-b-decision-journey.js';
 const SHA256_PREFIXED_PATTERN = /^sha256:[0-9a-f]{64}$/u;
+const ADMIN_PARALLEL_POOL_SIZE = 4;
 const V2_SEQUENTIAL_GRAPH_SHAPES = new Set([
   'local-only', 'one-remote-stage', 'sequential', 'nested-three-hop-chain',
 ]);
@@ -891,7 +893,6 @@ function resolveConnectionParams(endpoint, credentials, databaseName, isMysql) {
     database: resolvedDb || (isMysql ? 'lagrange_tidb_oltp' : 'bench'),
   };
 }
-
 function resolveValkeyConnectionParams(endpoint, credentials, valkeyEndpoint) {
   const target = valkeyEndpoint || credentials?.valkeyEndpoint || {host: endpoint.host, port: 6379};
   return {
@@ -900,22 +901,20 @@ function resolveValkeyConnectionParams(endpoint, credentials, valkeyEndpoint) {
     logicalEndpoint: `${endpoint.host}:${endpoint.port}`,
   };
 }
-
 function resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints) {
   const rawList = Array.isArray(httpEndpoints) && httpEndpoints.length > 0 ?
     httpEndpoints : (httpEndpoint ? [httpEndpoint] : []);
   return arrayMap(rawList, (ep) => ({
-    host: ep.host || endpoint.host,
-    port: Number.isInteger(ep.port) ? ep.port : 8080,
-    timeoutMs: 120000,
-    user: credentials?.user || 'bench',
+    host: ep.host || endpoint.host, port: Number.isInteger(ep.port) ? ep.port : 8080,
+    timeoutMs: 120000, user: credentials?.user || 'bench',
     password: credentials?.password ?? 'bench',
     logicalEndpoint: `${endpoint.host}:${endpoint.port}`,
   }));
 }
 
 async function prepareStreamingDataset({
-  ensureAdminClient, executeAdminSql, dataset, config, dialect, requiresValkey, targetId,
+  ensureAdminClient, executeAdminSql, executeSqlPool, dataset, config, dialect,
+  requiresValkey, targetId,
 }) {
   if (requiresValkey) {
     throw createTypedError(
@@ -925,14 +924,11 @@ async function prepareStreamingDataset({
   }
   await ensureAdminClient();
   return populateScenarioBSqlTablesStreaming(executeAdminSql, dataset.streamTables(), {
-    config,
-    dialect,
-    engine: config.engineFamily,
+    config, dialect, engine: config.engineFamily, executeSqlPool,
     installV2ServerProcedure: config.adapters.requiresServerProcedureInstall,
     partitionPolicies:
       dataset.partitionPolicies || dataset.profileConfig?.partitionPolicies || null,
-    profileId: dataset.profileId,
-    seed: dataset.seed,
+    profileId: dataset.profileId, seed: dataset.seed,
   });
 }
 
@@ -1014,37 +1010,30 @@ function parseTransitionMetadataRecord(rawMetadata) {
     return {parseError: String(parseError?.message || parseError)};
   }
 }
-
 function assignTransitionMetadataDiagnostics(entry, meta) {
   if (meta.workflowId) entry.workflowId = String(meta.workflowId);
-  if (Number.isFinite(meta.retry?.attemptCount)) {
-    entry.attemptCount = Number(meta.retry.attemptCount);
-  }
-  if (meta.failure?.classification) {
-    entry.failureClassification = String(meta.failure.classification);
-  }
+  const attempts = meta.retry?.attemptCount;
+  if (Number.isFinite(attempts)) entry.attemptCount = Number(attempts);
+  const cls = meta.failure?.classification;
+  if (cls) entry.failureClassification = String(cls);
   if (meta.failure?.message) entry.failureMessage = String(meta.failure.message);
   const reasons = meta.admission?.blockingReasons;
   if (Array.isArray(reasons) && reasons.length > 0) {
     entry.admissionBlockingReasons = objectFreeze([...reasons]);
   }
 }
-
 function buildObservedTransitionEntry(row, tableName, transitionState) {
   const entry = {
-    tableName,
-    partitionCount: Number(row?.partition_count ?? 0),
+    tableName, partitionCount: Number(row?.partition_count ?? 0),
     partitionTransitionState: transitionState,
   };
   const meta = parseTransitionMetadataRecord(row?.partition_transition_metadata);
   if (meta) assignTransitionMetadataDiagnostics(entry, meta);
   return objectFreeze(entry);
 }
-
 function optionalDiagnosticText(value) {
   return value === null || value === undefined || value === '' ? null : String(value);
 }
-
 function parseOperationStepsHistorySummary(stepsHistory) {
   if (typeof stepsHistory !== 'string' || stepsHistory.length === 0) {
     return {bootstrapDeferred: null, stepCount: 0};
@@ -1052,54 +1041,38 @@ function parseOperationStepsHistorySummary(stepsHistory) {
   try {
     const parsed = JSON.parse(stepsHistory);
     if (!Array.isArray(parsed)) return {bootstrapDeferred: null, stepCount: 0};
-    return {
-      bootstrapDeferred: Boolean(parsed[0]?.bootstrapTopologyDispatchDeferred),
-      stepCount: parsed.length,
-    };
+    const deferred = Boolean(parsed[0]?.bootstrapTopologyDispatchDeferred);
+    return {bootstrapDeferred: deferred, stepCount: parsed.length};
   } catch {
     return {bootstrapDeferred: null, stepCount: 0};
   }
 }
-
 function summarizeLeaderlessReplicaOperationRow(row) {
   const r = row || {};
   const history = parseOperationStepsHistorySummary(r.steps_history);
   return objectFreeze({
-    operationId: String(r.operation_id ?? ''),
-    partitionId: String(r.partition_id ?? ''),
-    type: String(r.type ?? ''),
-    sourceNodeId: optionalDiagnosticText(r.source_node_id),
+    operationId: String(r.operation_id ?? ''), partitionId: String(r.partition_id ?? ''),
+    type: String(r.type ?? ''), sourceNodeId: optionalDiagnosticText(r.source_node_id),
     targetNodeId: optionalDiagnosticText(r.target_node_id),
-    workflowStep: optionalDiagnosticText(r.workflow_step),
-    status: optionalDiagnosticText(r.status),
+    workflowStep: optionalDiagnosticText(r.workflow_step), status: optionalDiagnosticText(r.status),
     createAdmissionState: optionalDiagnosticText(r.create_admission_state),
-    errorMessage: optionalDiagnosticText(r.error_message),
-    completedAt: r.completed_at ?? null,
-    bootstrapDeferred: history.bootstrapDeferred,
-    stepCount: history.stepCount,
+    errorMessage: optionalDiagnosticText(r.error_message), completedAt: r.completed_at ?? null,
+    bootstrapDeferred: history.bootstrapDeferred, stepCount: history.stepCount,
   });
 }
-
 function summarizeLeaderlessServiceRow(row) {
   return objectFreeze({
-    serviceId: String(row?.service_id ?? ''),
-    partitionId: String(row?.partition_id ?? ''),
-    nodeId: optionalDiagnosticText(row?.node_id),
-    status: optionalDiagnosticText(row?.status),
+    serviceId: String(row?.service_id ?? ''), partitionId: String(row?.partition_id ?? ''),
+    nodeId: optionalDiagnosticText(row?.node_id), status: optionalDiagnosticText(row?.status),
     raftRole: optionalDiagnosticText(row?.raft_role),
   });
 }
-
 function formatStreamingSnapshotResult(res) {
   return objectFreeze({
-    tableRows: res.observedTableRowCounts,
-    tableDigests: res.observedTableDigests,
-    tableLogicalBytes: res.observedTableLogicalBytes,
-    logicalChecksum: res.observedDatasetDigest,
-    valkeyLogicalChecksum: null,
-    corruptedRowCount: res.corruptedRowCount,
-    checksumSource: 'observed-storage-readback',
-    method: res.method,
+    tableRows: res.observedTableRowCounts, tableDigests: res.observedTableDigests,
+    tableLogicalBytes: res.observedTableLogicalBytes, logicalChecksum: res.observedDatasetDigest,
+    valkeyLogicalChecksum: null, corruptedRowCount: res.corruptedRowCount,
+    checksumSource: 'observed-storage-readback', method: res.method,
   });
 }
 
@@ -1107,7 +1080,7 @@ async function createScenarioBTargetAdapter(opts) {
   const {
     targetId, dataset, createPgClient, createMysqlConnection,
     createValkeyClient, createHttpServiceClient,
-    endpoint, valkeyEndpoint, httpEndpoint, httpEndpoints,
+    endpoint, sqlEndpoints = null, valkeyEndpoint, httpEndpoint, httpEndpoints,
     credentials, databaseName, serviceInvoker, trialIdempotencyPrefix = '',
   } = opts;
   const config = getScenarioBConfiguration(targetId);
@@ -1124,10 +1097,15 @@ async function createScenarioBTargetAdapter(opts) {
   let activeHttpInvoker = null;
   let deployedServicesManifest = null;
   let bindingPlacementReceipt = null;
+  const adminParallelClients = [];
   const workerClientPools = new Map();
   const workerValkeyPools = new Map();
   const httpClients = [];
   const connParams = resolveConnectionParams(endpoint, credentials, databaseName, isMysql);
+  const sqlPoolParams = Array.isArray(sqlEndpoints) && sqlEndpoints.length > 0 ?
+    arrayMap(sqlEndpoints, (ep) =>
+      resolveConnectionParams(ep, credentials, databaseName, isMysql),
+    ) : [connParams];
   const valkeyParams = resolveValkeyConnectionParams(endpoint, credentials, valkeyEndpoint);
   const httpTargets = resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints);
   const hasHttpIngress = config.adapters.requiresCompiledServiceInstall === true &&
@@ -1135,9 +1113,9 @@ async function createScenarioBTargetAdapter(opts) {
     typeof createHttpServiceClient === 'function' &&
     httpTargets.length > 0;
 
-  const createNewSqlClient = async () => {
-    if (isMysql) return createMysqlConnection(connParams);
-    const pgClient = createPgClient(connParams);
+  const createNewSqlClient = async (paramsOverride = connParams) => {
+    if (isMysql) return createMysqlConnection(paramsOverride);
+    const pgClient = createPgClient(paramsOverride);
     await pgClient.connect();
     return pgClient;
   };
@@ -1245,6 +1223,18 @@ async function createScenarioBTargetAdapter(opts) {
 
   const executeAdminSql = async (sql, params = []) =>
     runAdminSqlOnClient(await ensureAdminClient(), sql, params);
+  const ensureAdminParallelPool = async () => {
+    const primary = await ensureAdminClient();
+    while (adminParallelClients.length < ADMIN_PARALLEL_POOL_SIZE - 1) {
+      const slot = adminParallelClients.length + 1;
+      const params = sqlPoolParams[slot % sqlPoolParams.length];
+      adminParallelClients.push(await createNewSqlClient(params));
+    }
+    return arrayMap(
+      [primary, ...adminParallelClients],
+      (client) => (sql, params = []) => runAdminSqlOnClient(client, sql, params),
+    );
+  };
 
   return {
     targetId, adapterId: config.adapters.workloadAdapterId, config,
@@ -1254,12 +1244,12 @@ async function createScenarioBTargetAdapter(opts) {
           !hasHttpIngress) {
         requireColocatedServiceInvoker(serviceInvoker, config, targetId);
       }
-      if (isMysql) {
-        await ensureMysqlDatabaseExists(createMysqlConnection, connParams);
-      }
+      if (isMysql) await ensureMysqlDatabaseExists(createMysqlConnection, connParams);
       if (isStreamingV3) {
+        const executeSqlPool = await ensureAdminParallelPool();
         streamingLoadSummary = await prepareStreamingDataset({
-          ensureAdminClient, executeAdminSql, dataset, config, dialect, requiresValkey, targetId,
+          ensureAdminClient, executeAdminSql, executeSqlPool, dataset, config, dialect,
+          requiresValkey, targetId,
         });
       } else {
         await ensureAdminClient();
@@ -1268,7 +1258,10 @@ async function createScenarioBTargetAdapter(opts) {
             executeAdminSql, ensureAdminValkeyClient, dataset, config, dialect, targetId,
           });
         } else {
-          await populateScenarioBSqlTables(executeAdminSql, dialect, dataset, config, null);
+          const executeSqlPool = await ensureAdminParallelPool();
+          await populateScenarioBSqlTables(
+            executeAdminSql, dialect, dataset, config, null, {executeSqlPool},
+          );
         }
       }
       return {resetMethod: 'created-and-loaded'};
@@ -1282,6 +1275,18 @@ async function createScenarioBTargetAdapter(opts) {
       }
       deployedServicesManifest = await deployLagrangeScenarioBServices({
         executeSql: executeAdminSql, extractRowsArray, ...options,
+      });
+      return deployedServicesManifest;
+    },
+    async verifyRetainedServices(options = {}, expectedServiceManifest = null) {
+      if (!hasHttpIngress) {
+        throw createTypedError(
+          'COMPILED_RISK_SERVICE_MISSING',
+          `Target "${targetId}" is not configured for Lagrange HTTP service verification`,
+        );
+      }
+      deployedServicesManifest = await verifyRetainedScenarioBServices({
+        executeSql: executeAdminSql, extractRowsArray, expectedServiceManifest, ...options,
       });
       return deployedServicesManifest;
     },
@@ -1330,23 +1335,30 @@ async function createScenarioBTargetAdapter(opts) {
       );
       return ingressReceipt;
     },
-    async verifyDataset() {
+    async verifyDataset(verifyOpts = {}) {
       if (isStreamingV3) {
         if (!streamingLoadSummary) {
-          throw createTypedError(
-            'SCENARIO_B_STREAMING_LOAD_NOT_PREPARED',
-            'Streaming v3 dataset must be prepared before verification',
-          );
+          if (verifyOpts?.retained === true &&
+              typeof dataset.computeStreamingVerification === 'function') {
+            streamingLoadSummary = dataset.computeStreamingVerification();
+          } else {
+            throw createTypedError(
+              'SCENARIO_B_STREAMING_LOAD_NOT_PREPARED',
+              'Streaming v3 dataset must be prepared before verification',
+            );
+          }
         }
+        const executeSqlPool = await ensureAdminParallelPool();
         const res = await verifyObservedDatasetSnapshotStreaming(
-          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect},
+          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect, executeSqlPool},
         );
         datasetVerified = res.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED;
         return formatStreamingVerifyResult(res, streamingLoadSummary);
       }
       const vClient = requiresValkey ? await ensureAdminValkeyClient() : null;
+      const executeSqlPool = await ensureAdminParallelPool();
       const result = await verifyScenarioBLoadedDataset({
-        executeSql: executeAdminSql, dataset, valkeyClient: vClient,
+        executeSql: executeAdminSql, executeSqlPool, dataset, valkeyClient: vClient,
         valkeyPreloadState, requiresValkeyPreload: requiresValkey,
       });
       datasetVerified = result.status === OLTP_DATASET_VERIFICATION_STATUS.VERIFIED;
@@ -1360,34 +1372,32 @@ async function createScenarioBTargetAdapter(opts) {
             'Streaming v3 dataset must be prepared before snapshot observation',
           );
         }
+        const executeSqlPool = await ensureAdminParallelPool();
         const res = await verifyObservedDatasetSnapshotStreaming(
-          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect},
+          executeAdminSql, streamingLoadSummary, {dialect: readbackDialect, executeSqlPool},
         );
         return formatStreamingSnapshotResult(res);
       }
       const vClient = requiresValkey ? await ensureAdminValkeyClient() : null;
+      const executeSqlPool = await ensureAdminParallelPool();
       return readObservedDatasetSnapshot({
-        executeSql: executeAdminSql, valkeyClient: vClient, requiresValkeyPreload: requiresValkey,
+        executeSql: executeAdminSql, executeSqlPool, valkeyClient: vClient,
+        requiresValkeyPreload: requiresValkey,
       });
     },
     async observePartitionTransitions() {
       if (config.engineFamily !== 'lagrange') return objectFreeze([]);
       const raw = await executeAdminSql(
         'SELECT table_name, partition_count, partition_transition_state, ' +
-          'partition_transition_metadata FROM tables',
-        [],
+          'partition_transition_metadata FROM tables', [],
       );
-      const rows = extractRowsArray(raw);
       const scenarioTables = new Set(arrayMap(TABLE_TO_DATASET_KEY, ([t]) => t));
       const active = [];
-      for (const row of rows) {
+      for (const row of extractRowsArray(raw)) {
         const tableName = String(row?.table_name ?? '');
         const transitionState = row?.partition_transition_state;
-        if (!scenarioTables.has(tableName) ||
-            typeof transitionState !== 'string' ||
-            stringTrim(transitionState) === '') {
-          continue;
-        }
+        if (!scenarioTables.has(tableName) || typeof transitionState !== 'string' ||
+            stringTrim(transitionState) === '') continue;
         active.push(buildObservedTransitionEntry(row, tableName, transitionState));
       }
       return objectFreeze(active);
@@ -1396,11 +1406,9 @@ async function createScenarioBTargetAdapter(opts) {
       if (config.engineFamily !== 'lagrange' || !Array.isArray(partitionIds)) {
         return objectFreeze({replicaOperations: objectFreeze([]), services: objectFreeze([])});
       }
-      const validIds = arrayFilter(
-        partitionIds,
-        (id) => typeof id === 'string' && id.length > 0,
+      const targetIds = new Set(
+        arrayFilter(partitionIds, (id) => typeof id === 'string' && id.length > 0).slice(0, 8),
       );
-      const targetIds = new Set(validIds.slice(0, 8));
       if (targetIds.size === 0) {
         return objectFreeze({replicaOperations: objectFreeze([]), services: objectFreeze([])});
       }
@@ -1408,27 +1416,19 @@ async function createScenarioBTargetAdapter(opts) {
         executeAdminSql(
           'SELECT operation_id, partition_id, type, source_node_id, target_node_id, ' +
             'workflow_step, status, create_admission_state, error_message, completed_at, ' +
-            'steps_history FROM replica_operations',
-          [],
+            'steps_history FROM replica_operations', [],
         ),
         executeAdminSql(
-          'SELECT service_id, partition_id, node_id, status, raft_role FROM services',
-          [],
+          'SELECT service_id, partition_id, node_id, status, raft_role FROM services', [],
         ),
       ]);
-      const matchingOps = arrayFilter(
-        extractRowsArray(opsRaw),
-        (row) => targetIds.has(String(row?.partition_id ?? '')),
+      const match = (raw) => arrayFilter(
+        extractRowsArray(raw), (row) => targetIds.has(String(row?.partition_id ?? '')),
       ).slice(0, 32);
-      const matchingSvcs = arrayFilter(
-        extractRowsArray(svcRaw),
-        (row) => targetIds.has(String(row?.partition_id ?? '')),
-      ).slice(0, 32);
+      const ops = arrayMap(match(opsRaw), summarizeLeaderlessReplicaOperationRow);
       return objectFreeze({
-        replicaOperations: objectFreeze(
-          arrayMap(matchingOps, summarizeLeaderlessReplicaOperationRow),
-        ),
-        services: objectFreeze(arrayMap(matchingSvcs, summarizeLeaderlessServiceRow)),
+        replicaOperations: objectFreeze(ops),
+        services: objectFreeze(arrayMap(match(svcRaw), summarizeLeaderlessServiceRow)),
       });
     },
     getExpectedDatasetVerification() {
@@ -1436,8 +1436,7 @@ async function createScenarioBTargetAdapter(opts) {
         return objectFreeze({
           expectedTableRows: streamingLoadSummary.tableRowCounts,
           expectedLogicalChecksum: streamingLoadSummary.datasetDigest,
-          expectedValkeyLogicalChecksum: null,
-          streaming: true,
+          expectedValkeyLogicalChecksum: null, streaming: true,
           verificationMethod: streamingLoadSummary.verificationMethod,
         });
       }
@@ -1474,8 +1473,9 @@ async function createScenarioBTargetAdapter(opts) {
       return executeTransactionalSqlDecision(cleanReq, workerId, adapterId, checkOracle);
     },
     async close() {
-      const clientsToClose = [...httpClients];
+      const clientsToClose = [...httpClients, ...adminParallelClients];
       httpClients.length = 0;
+      adminParallelClients.length = 0;
       if (adminClient) clientsToClose.push(adminClient);
       if (adminValkeyClient) clientsToClose.push(adminValkeyClient);
       adminClient = null;

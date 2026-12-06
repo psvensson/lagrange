@@ -76,7 +76,7 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
    * @param {Object} payload - Dispatch payload.
    * @private
    */
-  async handleReplicaOperationDispatch(payload) {
+  async handleReplicaOperationDispatch(payload, delivery = null) {
     const operationRow =
       payload?.[ControlPlaneField.OPERATION_ROW] &&
       typeof payload[ControlPlaneField.OPERATION_ROW] === 'object' ?
@@ -97,7 +97,7 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
       // subject cannot qualify as a complete handoff.
       this.buildOperationFromRow(operationRow);
     }
-    await this.admitOperationDispatchWake(payload, operationId, operationRow);
+    await this.admitOperationDispatchWake(payload, operationId, operationRow, delivery);
   }
 
   /**
@@ -108,12 +108,15 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
    * @param {Object} payload - Dispatch payload.
    * @param {string} operationId - Operation identifier.
    * @param {Object|null} operationRow - The carried wake row.
+   * @param {Object|null} [delivery=null] - Connection-authority delivery capture.
    * @private
    */
-  async admitOperationDispatchWake(payload, operationId, operationRow) {
+  async admitOperationDispatchWake(payload, operationId, operationRow, delivery = null) {
     const failure = payload[ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE];
     if (failure &&
-        await this.rebalanceCoordinator.admitTargetRuntimeCreateFailure(failure, operationId)) {
+        await this.rebalanceCoordinator.admitTargetRuntimeCreateFailure(
+          failure, operationId, delivery,
+        )) {
       return;
     }
     this.operationDispatchQueue.enqueue(

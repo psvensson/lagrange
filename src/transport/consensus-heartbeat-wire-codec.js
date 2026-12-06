@@ -23,10 +23,16 @@
  * batches discard their provisional definitions so sender and receiver never
  * diverge.
  *
- * Inbound decode tables are keyed by `(sourceNodeId, hbEpoch)` with a bounded
- * LRU cap and are created ONLY on valid 8-tuple definitions, so a stale frame
- * from a retiring socket can never clobber an active epoch's decode table,
- * and unknown slots or missing epochs fail closed (`null` -> MALFORMED_ENVELOPE).
+ * Inbound decode tables are bound primarily to each live authenticated
+ * WebSocket (`inboundHeartbeatTablesBySocket: WeakMap<ws, ...>`) so dead
+ * sockets are reclaimed immediately and live peers never evict each other even
+ * in clusters larger than MAX_INBOUND_HEARTBEAT_TABLES. A bounded LRU Map
+ * (`inboundHeartbeatTables`) covers socketless/direct callers. If a live
+ * authenticated primary socket ever suffers a dictionary miss on a valid
+ * 4-tuple reference, decode reports `dictionaryMiss: true` so the router can
+ * fail closed AND autonomously reset that socket via existing connection
+ * lifecycle authority, causing the peer to reconnect with a fresh `hbEpoch`
+ * and re-emit 8-tuple definitions.
  */
 
 import {
@@ -299,51 +305,108 @@ function isValidCompactHeader(slotId, msgType, term, commit) {
     isNonEmptyString(commit);
 }
 
-function decodeDefinitionTuple(inboundTables, sourceNodeId, hbEpoch, rawEntry) {
+function getOrCreateSocketInboundSlots(socketTables, ws, sourceNodeId, hbEpoch) {
+  let state = socketTables.get(ws);
+  if (!state || state.sourceNodeId !== sourceNodeId || state.hbEpoch !== hbEpoch) {
+    state = {sourceNodeId, hbEpoch, slots: new Map()};
+    socketTables.set(ws, state);
+  }
+  return state.slots;
+}
+
+function lookupSocketInboundSlot(socketTables, ws, sourceNodeId, hbEpoch, slotId) {
+  const state = socketTables.get(ws);
+  if (!state || state.sourceNodeId !== sourceNodeId || state.hbEpoch !== hbEpoch) {
+    return null;
+  }
+  return state.slots.get(slotId) ?? null;
+}
+
+function clearInboundHeartbeatState(deliveryState, {ws = null, sourceNodeId = null} = {}) {
+  if (ws && typeof ws === 'object') {
+    deliveryState.inboundHeartbeatTablesBySocket?.delete(ws);
+  }
+  if (isNonEmptyString(sourceNodeId) && deliveryState.inboundHeartbeatTables) {
+    const prefix = `${sourceNodeId}${SLOT_KEY_SEPARATOR}`;
+    for (const key of deliveryState.inboundHeartbeatTables.keys()) {
+      if (key.startsWith(prefix)) {
+        deliveryState.inboundHeartbeatTables.delete(key);
+      }
+    }
+  }
+}
+
+function decodeDefinitionTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws) {
   const [slotId, msgType, term, commit, targetAddress, groupId, from, to] = rawEntry;
   if (!isNonEmptyString(targetAddress) ||
       !isNonEmptyString(groupId) ||
       !isNonEmptyString(from) ||
       !isNonEmptyString(to)) {
-    return null;
+    return {entry: null, dictionaryMiss: false};
   }
   const route = Object.freeze({targetAddress, groupId, from, to});
   if (slotId >= 0 && slotId < MAX_HEARTBEAT_SLOTS_PER_CONNECTION) {
-    const slots = getOrCreateInboundSlotTable(inboundTables, sourceNodeId, hbEpoch);
+    const slots = ws && typeof ws === 'object' && deliveryState.inboundHeartbeatTablesBySocket ?
+      getOrCreateSocketInboundSlots(
+        deliveryState.inboundHeartbeatTablesBySocket, ws, sourceNodeId, hbEpoch,
+      ) :
+      getOrCreateInboundSlotTable(
+        deliveryState.inboundHeartbeatTables, sourceNodeId, hbEpoch,
+      );
     slots.set(slotId, route);
   } else if (slotId !== UNINTERNED_SLOT_ID) {
-    return null;
+    return {entry: null, dictionaryMiss: false};
   }
-  return buildDecodedHeartbeatEntry(route, msgType, term, commit);
+  return {
+    entry: buildDecodedHeartbeatEntry(route, msgType, term, commit),
+    dictionaryMiss: false,
+  };
 }
 
-function decodeCompactHeartbeatTuple(inboundTables, sourceNodeId, hbEpoch, rawEntry) {
+function decodeReferenceTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws) {
+  const [slotId, msgType, term, commit] = rawEntry;
+  if (slotId < 0 || slotId >= MAX_HEARTBEAT_SLOTS_PER_CONNECTION) {
+    return {entry: null, dictionaryMiss: false};
+  }
+  const route = ws && typeof ws === 'object' && deliveryState.inboundHeartbeatTablesBySocket ?
+    lookupSocketInboundSlot(
+      deliveryState.inboundHeartbeatTablesBySocket, ws, sourceNodeId, hbEpoch, slotId,
+    ) :
+    lookupInboundSlot(
+      deliveryState.inboundHeartbeatTables, sourceNodeId, hbEpoch, slotId,
+    );
+  return route ?
+    {entry: buildDecodedHeartbeatEntry(route, msgType, term, commit), dictionaryMiss: false} :
+    {entry: null, dictionaryMiss: true};
+}
+
+function decodeCompactHeartbeatTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws) {
   if (!isNonEmptyString(sourceNodeId) || !isNonEmptyString(hbEpoch)) {
-    return null;
+    return {entry: null, dictionaryMiss: false};
   }
   const len = rawEntry.length;
   if (len !== COMPACT_REF_TUPLE_LENGTH && len !== COMPACT_DEF_TUPLE_LENGTH) {
-    return null;
+    return {entry: null, dictionaryMiss: false};
   }
   const [slotId, msgType, term, commit] = rawEntry;
   if (!isValidCompactHeader(slotId, msgType, term, commit)) {
-    return null;
+    return {entry: null, dictionaryMiss: false};
   }
   if (len === COMPACT_REF_TUPLE_LENGTH) {
-    const route = lookupInboundSlot(inboundTables, sourceNodeId, hbEpoch, slotId);
-    return route ? buildDecodedHeartbeatEntry(route, msgType, term, commit) : null;
+    return decodeReferenceTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws);
   }
-  return decodeDefinitionTuple(inboundTables, sourceNodeId, hbEpoch, rawEntry);
+  return decodeDefinitionTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws);
 }
 
-function decodeConsensusBatchEntry(inboundTables, sourceNodeId, hbEpoch, rawEntry) {
+function decodeConsensusBatchEntry(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws = null) {
   if (!Array.isArray(rawEntry)) {
-    return rawEntry;
+    return {entry: rawEntry, dictionaryMiss: false};
   }
-  return decodeCompactHeartbeatTuple(inboundTables, sourceNodeId, hbEpoch, rawEntry);
+  return decodeCompactHeartbeatTuple(deliveryState, sourceNodeId, hbEpoch, rawEntry, ws);
 }
 
 export {
+  clearInboundHeartbeatState,
   commitPendingHeartbeatSlots,
   decodeConsensusBatchEntry,
   encodeCompactHeartbeatEntry,

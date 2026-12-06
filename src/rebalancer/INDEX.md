@@ -250,6 +250,7 @@ documentClass: generated
 - [replica-placement-owner-retained-repair-statement.js](replica-placement-owner-retained-repair-statement.js) - No leading comment; first export: buildCurrentRetainedCopyPolicy. (importers: few)
 - [replica-placement-owner-tenure.js](replica-placement-owner-tenure.js) - Public entry: createTenureCustody, isTermStartApplied, tenureFenceRefusal, PLACEMENT_TERM_START, PLACEMENT_TENURE_FENCE. (importers: one)
 - [replica-placement-owner-transport.js](replica-placement-owner-transport.js) - No leading comment; first export: resolvePlacementLedgerDelivery. (importers: few)
+- [replica-placement-owner-wake-filters.js](replica-placement-owner-wake-filters.js) - No leading comment; first export: extractSingleOperationUpdateId. (importers: few)
 - [replica-placement-owner.js](replica-placement-owner.js) - No leading comment; first export: REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID. (importers: many)
 - [replica-status.js](replica-status.js) - Unified Replica Status and Operation Types. (importers: hub)
 - [runtime-service-policy.js](runtime-service-policy.js) - No leading comment; first export: resolveRuntimeServiceDefinitionPolicy. (importers: many)

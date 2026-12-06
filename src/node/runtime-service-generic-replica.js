@@ -12,7 +12,7 @@ import {RUNTIME_SERVICE_HANDLER_LOG_MSG} from
 
 const BOOLEAN_TYPE = 'boolean';
 
-function buildGenericFailedOutcomeOptions(replicaId, error) {
+function buildGenericFailedOutcomeOptions(replicaId, error, attemptToken = null) {
   return {
     replicaId,
     errorMessage: error.message,
@@ -20,6 +20,9 @@ function buildGenericFailedOutcomeOptions(replicaId, error) {
     ...(Number.isFinite(error?.retryAfterMs) ? {retryAfterMs: error.retryAfterMs} : {}),
     ...(typeof error?.deferRetry === BOOLEAN_TYPE ?
       {deferRetry: error.deferRetry} :
+      {}),
+    ...(typeof attemptToken === 'string' && attemptToken.length > 0 ?
+      {createAdmissionAttemptToken: attemptToken} :
       {}),
   };
 }
@@ -93,7 +96,9 @@ async function createGenericReplica(handler, params, entry, resolution) {
       EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_CREATE_FAILED,
       operationId,
       WORKFLOW_STEP.FAILED,
-      buildGenericFailedOutcomeOptions(replicaId, error),
+      buildGenericFailedOutcomeOptions(
+        replicaId, error, params.request?.createAdmissionAttemptToken,
+      ),
     );
 
     handler.logger.error(

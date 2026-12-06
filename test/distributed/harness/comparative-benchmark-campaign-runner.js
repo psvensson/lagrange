@@ -70,6 +70,20 @@ import {
   isDeploymentFailure,
 } from './real-product-deployment-contract.js';
 import {composeRunHarnessIdentity} from './comparative-benchmark-harness-identity.js';
+import {
+  COMMON_FORMATION_FAILURE_SKIP_CODE,
+  INFRASTRUCTURE_SETUP_FAILURE_CLASS,
+  INTERRUPTED_SETUP_FAILURE_CLASS,
+  READINESS_SETUP_FAILURE_CLASS,
+  RUN_STATE,
+  buildNotExecutedAfterFormationFailure,
+  classifySetupFailureClass,
+  createCampaignFormationFailFastTracker,
+  isInterruptedFailure,
+  isObserverInfrastructureFailure,
+  isTimedOutFailure,
+  isTransportFailure,
+} from './comparative-benchmark-campaign-fail-fast.js';
 import {pinProductIdentity} from './comparative-benchmark-product-pins.js';
 import {
   IDENTITY_EVENT_KIND,
@@ -79,8 +93,6 @@ import {errorText} from './real-product-remote-shell.js';
 
 const RECORD_SCHEMA = 'lagrange-raw-observation-v2';
 const RECORD_TYPE = Object.freeze({HEADER: 'campaign-header', RUN: 'run'});
-const RUN_STATE = Object.freeze({COMPLETED: 'completed', FAILED: 'failed',
-  INTERRUPTED: 'interrupted', BLOCKED: 'blocked', PRODUCT_FAILURE: 'product-failure'});
 // Run states whose record is complete and goes through A's validator.
 const RECORDED_STATES = Object.freeze([RUN_STATE.COMPLETED, RUN_STATE.PRODUCT_FAILURE]);
 // Harness events outside A's deployment-event vocabulary, kept apart from
@@ -91,11 +103,6 @@ const EVENT = Object.freeze({WATCHDOG_STOP: 'watchdog-stop', ROLE_CHANGED: 'role
   SESSION_STOPPED: 'session-stopped'});
 const RECORD_REJECTED = 'record_rejected';
 const PRODUCTS_UNPINNED = 'campaign_products_unpinned';
-// The deployer's readiness exhaustion as the run's setup failure: the product
-// never answered its readiness contract, so the failure is the product's.
-const READINESS_SETUP_FAILURE_CLASS = 'product_error';
-const INFRASTRUCTURE_SETUP_FAILURE_CLASS = 'infrastructure_error';
-const INTERRUPTED_SETUP_FAILURE_CLASS = 'interrupted';
 const DEPLOYMENT_EVENT_KINDS = Object.freeze([IDENTITY_EVENT_KIND.RESTART,
   IDENTITY_EVENT_KIND.IMAGE_CHANGE]);
 const REFUSAL_PREFIX = 'refused_';
@@ -103,40 +110,6 @@ const UNCLASSIFIED = 'unclassified_failure';
 
 function iso(ms) {
   return new Date(ms).toISOString();
-}
-
-function isInterruptedFailure(error, signal) {
-  return Boolean(error?.code === DEPLOYMENT_FAILURE.WATCHDOG_STOPPED ||
-    error?.aborted === true ||
-    error?.diagnostic?.aborted === true ||
-    signal?.aborted === true);
-}
-
-function isDeadlineExpiredReadinessExhaustion(error) {
-  return error?.code === DEPLOYMENT_FAILURE.READINESS_EXHAUSTED &&
-    (error?.deadlineExpired === true || error?.diagnostic?.deadlineExpired === true);
-}
-
-function isObserverInfrastructureFailure(error) {
-  if (isDeadlineExpiredReadinessExhaustion(error)) return false;
-  return Boolean(
-    error?.observerInfrastructure === true ||
-    error?.diagnostic?.observerInfrastructure === true,
-  );
-}
-
-function isTimedOutFailure(error) {
-  return Boolean(
-    error?.timedOut === true ||
-    error?.diagnostic?.timedOut === true,
-  );
-}
-
-function isTransportFailure(error) {
-  return Boolean(
-    error?.transportError === true ||
-    error?.diagnostic?.transportError === true,
-  );
 }
 
 function resolveFailureCode(error, interrupted) {
@@ -163,13 +136,6 @@ function lastObservationOf(error, attempt) {
     return error.diagnostic.lastObservation;
   }
   return readinessLastObservationOf(attempt);
-}
-
-function classifySetupFailureClass({interrupted, observerInfrastructure, isReadiness}) {
-  if (interrupted) return INTERRUPTED_SETUP_FAILURE_CLASS;
-  if (observerInfrastructure) return INFRASTRUCTURE_SETUP_FAILURE_CLASS;
-  if (isReadiness) return READINESS_SETUP_FAILURE_CLASS;
-  return null;
 }
 
 function composeFailureDiagnostic(rawDiagnostic, semanticGate) {
@@ -501,14 +467,20 @@ async function storeGroupDeploymentBaseline(groupState, attempt, deps, run) {
 }
 
 async function openGroupDeployment({run, manifest, deps, groupState, events, signal,
-  deadlineAtMs}) {
+  deadlineAtMs, stage = null}) {
   requireStrategyApplicator({
     run,
     trialIndex: run.trialIndex ?? FIRST_TRIAL_INDEX,
     deps,
   });
   const formationStartedMs = deps.now();
-  const deployed = await deps.deployRun(run, {signal, deadlineAtMs});
+  let deployed;
+  try {
+    deployed = await deps.deployRun(run, {signal, deadlineAtMs});
+  } catch (error) {
+    if (stage) stage.formationDeployFailed = true;
+    throw error;
+  }
   setGroupActiveDeployment(groupState, deployed, run);
   const attempt = {
     deployment: deployed,
@@ -638,12 +610,33 @@ async function verifyProductsAndRolesAfterWindow({attempt, groupState, deploymen
   }
 }
 
+function extractScenarioBServiceDeployDetail(workload) {
+  const detail = workload?.observations?.setupPhases?.byName?.service_definitions_deployed?.detail;
+  if (!detail || typeof detail !== 'object') return null;
+  const hasBindings = Array.isArray(detail.bindings) && detail.bindings.length > 0;
+  return hasBindings || detail.artifactDigest ? detail : null;
+}
+function cloneScenarioBServiceManifest(detail) {
+  return structuredClone({
+    artifactDigest: detail.artifactDigest ?? null, manifestDigest: detail.manifestDigest ?? null,
+    packageId: detail.packageId ?? null, serviceNames: detail.serviceNames ?? [],
+    services: detail.services ?? [], bindings: detail.bindings ?? [],
+  });
+}
+function captureScenarioBServiceManifest(groupState, run, workload) {
+  if (!groupState?.isSessionGroup || run?.scenario !== BENCHMARK_SCENARIO.B ||
+      groupState.scenarioBServiceManifest) return;
+  const detail = extractScenarioBServiceDeployDetail(workload);
+  if (detail) groupState.scenarioBServiceManifest = cloneScenarioBServiceManifest(detail);
+}
+
 async function measureRun({run, trialIndex = FIRST_TRIAL_INDEX, groupState = null, manifest, deps,
-  events, signal}) {
+  events, signal, stage = null}) {
   const deadlineAtMs = deps.deadlineAt ?? null;
   const attempt = groupState?.deployment ?
     retainGroupDeploymentAttempt(groupState) :
-    await openGroupDeployment({run, manifest, deps, groupState, events, signal, deadlineAtMs});
+    await openGroupDeployment({run, manifest, deps, groupState, events, signal,
+      deadlineAtMs, stage});
   const deployment = attempt.deployment;
   attempt.settle = await withAttempt(attempt, () => executeSettleStage({
     run, manifest, deployment, trialIndex, groupState, deps, events, signal, deadlineAtMs,
@@ -661,7 +654,9 @@ async function measureRun({run, trialIndex = FIRST_TRIAL_INDEX, groupState = nul
     }));
   attempt.workload = await withAttempt(attempt, () => deps.executeWorkloadRun({
     run, manifest, deployment, signal, deadlineAtMs, semanticGate: attempt.semanticGate,
+    ...(groupState ? {groupState} : {}),
   }));
+  captureScenarioBServiceManifest(groupState, run, attempt.workload);
   await attachResearchTransactionTelemetry({
     research, attempt, deps, run, manifest, deployment, preWindowCursor, signal, deadlineAtMs,
   });
@@ -695,6 +690,8 @@ function recordedPlan(run, manifest, workload, attempt = null) {
   return {...manifest.plan, manifestDigest: manifest.manifestDigest,
     offeredRatePerSec: run.offeredRatePerSec, repetition: run.repetition,
     orderIndex: run.orderIndex,
+    ...(run.workload ? {workload: run.workload} : {}),
+    ...(run.scheduledDecisions !== undefined ? {scheduledDecisions: run.scheduledDecisions} : {}),
     ...(run.deploymentGroup ? {
       deploymentGroup: run.deploymentGroup,
       trialIndex: run.trialIndex,
@@ -1019,15 +1016,20 @@ function buildEmptyDeploymentAttempt(error) {
 // Measure the run, or record the deployer's described readiness exhaustion;
 // any failure keeps the attempt it reached.
 async function settleAttempt({run, trialIndex = FIRST_TRIAL_INDEX, groupState = null, manifest,
-  deps, events, signal}) {
+  deps, events, signal, failFast = null}) {
+  const stage = {formationDeployFailed: false};
   try {
     return {
-      attempt: await measureRun({run, trialIndex, groupState, manifest, deps, events, signal}),
+      attempt: await measureRun({run, trialIndex, groupState, manifest, deps, events, signal,
+        stage}),
       failure: null,
     };
   } catch (error) {
     if (isStrategyFailure(error)) throw error;
     const failure = failureOf(error, signal);
+    failFast?.recordIfCommonFormationFailure({
+      run, error, failure, signal, formationDeployFailed: stage.formationDeployFailed,
+    });
     if (failure.aborted) {
       events.push({kind: EVENT.WATCHDOG_STOP, observedAt: iso(deps.now())});
     }
@@ -1227,12 +1229,36 @@ async function buildDeadlineExpiredAttemptResult({run, groupState, manifest, hea
   };
 }
 
-async function attemptRun({run, trialIndex = FIRST_TRIAL_INDEX, trialCount = FIRST_TRIAL_INDEX,
-  groupState = null, manifest, header, deps, watchdog}) {
+function buildNotExecutedDependencyRecord({run, manifest, header, deps, cause}) {
+  const startedAt = iso(deps.now());
+  const {state, failure, events} = buildNotExecutedAfterFormationFailure({run, cause, startedAt});
+  return {
+    attempt: null,
+    record: runRecord({
+      run, manifest, header, recordOwner: deps.recordOwner, state, failure,
+      attempt: null, events, closure: null, startedAt, endedAt: startedAt,
+    }),
+  };
+}
+
+function resolvePreExecutionSkipResult({run, groupState, manifest, header, deps, failFast}) {
+  const dependencyFailure = failFast ? failFast.getFailureForRun(run) : null;
+  if (dependencyFailure) {
+    return buildNotExecutedDependencyRecord({run, manifest, header, deps,
+      cause: dependencyFailure});
+  }
   if (groupState?.stopped) {
     return buildStoppedAfterTrialRecord({run, manifest, header, deps,
       stopped: groupState.stopped});
   }
+  return null;
+}
+
+async function attemptRun({run, trialIndex = FIRST_TRIAL_INDEX, trialCount = FIRST_TRIAL_INDEX,
+  groupState = null, manifest, header, deps, watchdog, failFast = null}) {
+  const skipped = resolvePreExecutionSkipResult({run, groupState, manifest, header, deps,
+    failFast});
+  if (skipped) return skipped;
   const events = [];
   const startedAt = iso(deps.now());
   if (deadlinePassed(deps, watchdog)) {
@@ -1241,7 +1267,7 @@ async function attemptRun({run, trialIndex = FIRST_TRIAL_INDEX, trialCount = FIR
     });
   }
   const {attempt, failure} = await settleAttempt({run, trialIndex, groupState, manifest, deps,
-    events, signal: watchdog.controller.signal});
+    events, signal: watchdog.controller.signal, failFast});
   const outcome = outcomeOfAttempt(attempt, failure);
   if (groupState?.isSessionGroup) {
     return finalizeSessionTrial({run, trialIndex, trialCount, groupState, manifest, header, deps,
@@ -1267,7 +1293,7 @@ function buildAttemptedSummaryEntry(run, record) {
 }
 
 async function executeDeploymentGroup({group, manifest, header, deps, watchdog, log, records,
-  attempted}) {
+  attempted, failFast = null}) {
   const groupState = createDeploymentGroupState(group);
   let currentRun = group.runs[0] ?? null;
   let caughtError = null;
@@ -1279,7 +1305,7 @@ async function executeDeploymentGroup({group, manifest, header, deps, watchdog, 
       const trialIndex = run.trialIndex ?? (idx + 1);
       const trialCount = run.trialCount ?? groupState.trialCount;
       const {attempt, record} = await attemptRun({run, trialIndex, trialCount, groupState,
-        manifest, header, deps, watchdog});
+        manifest, header, deps, watchdog, failFast});
       // Appended as soon as the header is pinned: an interrupted campaign keeps its runs.
       await log.append(run, attempt, record);
       if (typeof deps.onRunComplete === 'function') {
@@ -1431,18 +1457,12 @@ async function runComparativeCampaign({manifest, header, deps}) {
   const records = [];
   const watchdog = watchdogFor(deps);
   const attempted = [];
+  const failFast = createCampaignFormationFailFastTracker();
   try {
     const groups = groupCampaignRuns(manifest.runs);
     for (const group of groups) {
       await executeDeploymentGroup({
-        group,
-        manifest,
-        header,
-        deps,
-        watchdog,
-        log,
-        records,
-        attempted,
+        group, manifest, header, deps, watchdog, log, records, attempted, failFast,
       });
     }
   } finally {
@@ -1454,12 +1474,15 @@ async function runComparativeCampaign({manifest, header, deps}) {
     header: log.header, records, attempted,
     exitCode: resolveRunExitCode({
       hasFailures: arraySome(states, (state) => state === RUN_STATE.FAILED ||
-        state === RUN_STATE.INTERRUPTED || state === RUN_STATE.PRODUCT_FAILURE),
+        state === RUN_STATE.INTERRUPTED || state === RUN_STATE.PRODUCT_FAILURE ||
+        state === RUN_STATE.NOT_EXECUTED),
       hasRefusals: arrayIncludes(states, RUN_STATE.BLOCKED)})};
 }
 
 export {
+  COMMON_FORMATION_FAILURE_SKIP_CODE,
   PRODUCT_QUIESCENCE_STATUS,
+  RUN_STATE,
   STRATEGY_FAILURE_CODE,
   beginDeploymentRoundTrip,
   campaignEvidenceDirOf,

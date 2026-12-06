@@ -83,8 +83,8 @@ class RebalanceCoordinatorRecoveryBudgetBindings {
 
   // A target's runtime CREATE failure carried on its wake: true once the
   // owner lane admitted it, false for an ordinary wake.
-  admitTargetRuntimeCreateFailure(failure, operationId) {
-    return this.workflowOwner.admitTargetRuntimeCreateFailure(failure, operationId);
+  admitTargetRuntimeCreateFailure(failure, operationId, delivery = null) {
+    return this.workflowOwner.admitTargetRuntimeCreateFailure(failure, operationId, delivery);
   }
 
   async reconcileExecutorOutcome(outcome) {
