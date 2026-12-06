@@ -1,0 +1,69 @@
+{
+  "schema": "solve-quest/2",
+  "id": "runtime-service-activation-store-unavailable-deferral",
+  "class": "fix",
+  "epic": "core-architecture-convergence",
+  "statement": "A runtime-service replica whose activation load meets the artifact payload store's typed retryable store-unavailable outcome (an owner-fact refusal such as owner_fact_not_leader) is not failed permanently: the node reports a typed retryable creation deferral carrying the store code and any retry-after hint, its one retry owner is the existing creation custody of the runtime-service ADD (the operation owner's executor-outcome DEFER_RETRY and CREATE re-dispatch within the operation's existing budgets), and the re-dispatched CREATE activates the replica once the owner fact answers. Measured by reading at cfc0daf6f (unchanged at 4bf95cbab): since ad58c29fc every request-cell activation loads its component through one-shot owner-fact reads (commandOwner.loadComponentArtifact -> loadComponentPayloadThroughStore -> findSealedPayloadByArtifactDigest and getSealedPayload); WasmComponentDriver #prepareRequestCell flattens any load failure to PREPARE_STATUS.FAILED with the string '<code>: <message>'; assertDriverPrepareSucceeded throws an untyped LifecycleOrchestrationError; createGenericReplica therefore emits RUNTIME_SERVICE_CREATE_FAILED without deferRetry, a permanent failure of a refusal the store declares retryable. No retry owner exists on this path: the sealed Quest artifact-payload-absence-owner-fact-read names the publish client as the only retry.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/runtime-service-activation-store-unavailable-deferral/evidence/receipt.json",
+      "requiredReceipts": [
+        "activation-not-leader-red-is-permanent-failure",
+        "typed-deferral-carries-store-code-and-hint",
+        "redispatched-create-activates",
+        "locally-owned-add-defers-not-fails",
+        "permanent-store-refusals-stay-permanent",
+        "one-load-attempt-per-create",
+        "sealed-prohibitions-held",
+        "mutants-killed",
+        "scope-amendment-recorded",
+        "independent-verification"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "source-bound-first-divergence",
+      "statement": "The repair starts from one measured instance (lab campaign b-mix-lagrange r001 on cfc0daf6f, node logs, local evidence): the ADD of the third replica of binding service 50d986 (account-risk--call--evaluate-account) to tv-dator was handled at 00:02:14.557Z; its activation's owner-fact read of artifact_payload_chunks-p1 went to the chunks leader on adams-gamla, waited 4772 ms for the SERVICE_RESPONSE and spent its 5000 ms partition execution deadline (ROUTER_MESSAGE_TIMEOUT) at 00:02:21.734Z, while that group re-elected (term 6 to 7 at 00:02:25.247Z); the node logged 'Runtime service replica creation failed ... Lifecycle prepare failed ... artifact_payload_store_unavailable: the artifact payload owner fact is unavailable' at 00:02:21.744Z; the remote owner failed the ADD ('Replica failed during operation reconciliation', committed 00:02:24.606Z) and setup failed at binding_cells_ready after 180.5 s with that binding ready on 2 of 3 nodes. Whether the same path caused the six FAILED ADDs of b-cap-lagrange r001 is inferred, not measured (no node logs). The red receipt drives the real WasmComponentDriver, the real loader and the real store, with only the store's owner-fact reader port substituted, into one owner_fact_not_leader answer and observes a permanent CREATE_FAILED; a red produced by any other mechanism is non-measuring."
+    },
+    {
+      "id": "one-retry-owner",
+      "statement": "The only retry of the activation's typed store-unavailable outcome is the existing creation custody of the runtime-service ADD: the node reports the typed deferral (deferRetry true, the store code, retryAfterMs when the owner fact hinted one) and the operation owner's existing executor-outcome classification (EXECUTOR_FAILURE_RECONCILE_STATE.DEFER_RETRY) re-dispatches the CREATE, bounded by DISPATCH_OPERATION_BUDGET_MS and REBALANCE_OPERATION_BUDGET_MS. No retry loop, sleep or wait in the loader, the store, the driver, the lifecycle manager or the handler; each CREATE makes exactly one load attempt."
+    },
+    {
+      "id": "typed-not-flattened",
+      "statement": "The store's typed outcome survives the driver and the lifecycle manager as a typed retryable cause (the existing ArtifactPayloadStoreError code and details, linked, never re-parsed from a message string). Only ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE becomes a deferral; PAYLOAD_MISSING, CONFLICTING_PAYLOAD, PAYLOAD_UNSEALED, a digest mismatch and every other load failure stay permanent CREATE failures exactly as at base."
+    },
+    {
+      "id": "sealed-prohibitions-restated",
+      "statement": "From the sealed Quest artifact-payload-absence-owner-fact-read, binding here: 'Every store absence or completeness decision uses the existing readOwnerFact through the gateway port. No second read option, no leader-required read kind for absence, no fallback to the plain read'; 'No change to readOwnerFact, its receiver or the query router for this consumer'; 'An owner-fact refusal is never retried by the server and never mapped to absence'. The store, its reads and readOwnerFact are not changed; the activation never reads a follower copy."
+    },
+    {
+      "id": "scope-amendment",
+      "statement": "The sealed constraint 'The only retry of the typed store-unavailable outcome is the publish client's existing retry ... no retry in the server' did not consider the activation consumer. The lead agent ruled on 2026-12-06 (a decision of the lead, reported to the owner; not an owner ruling, and the owner may overrule it) and this record states that the runtime-service creation custody's re-dispatch of a deferred CREATE is the activation consumer's retry owner and is not a server retry of the owner-fact read (each CREATE is a fresh, single owner-fact read decided by the operation workflow). If the owner overrules that reading, this Quest stops."
+    },
+    {
+      "id": "local-content-read-not-adopted",
+      "statement": "Reading the immutable, content-addressed chunk rows from the local replica (whole-payload digest verified) and asking the owner fact only to decide absence is not adopted: the activation also needs two mutable decisions, the newest SEALED payload for the artifact digest (findSealedPayloadByArtifactDigest) and the payload row's seal state (SEALED versus RECLAIMING or UPLOADING), whose stale copies are unsafe, so it would still meet the same owner-fact refusal and still need this retry owner; it would also reintroduce the follower read the sealed Quest deleted. In the one measured instance the read that failed was the chunk-range read (the two mutable reads precede it and had answered), so the local chunk read would have avoided that instance; it is still not adopted because it leaves the mutable reads exposed and is a second read path. Its other benefit, fewer leader bytes per activation, has no measurement (the cell is prepared once per replica and cached in _requestCells, so per-decision cost is zero)."
+    },
+    {
+      "id": "dependency-and-claim-ceiling",
+      "statement": "For a runtime-service ADD whose owner is not the target node (every binding-service ADD of r001: source and owner n3, targets n1 and n2), RUNTIME_SERVICE_CREATE_FAILED is a remote-owner wake type and the owner settles from the reconciled replica status, not from the outcome's deferRetry; that the deferral survives that route is the subject of the separate Quest on the reconcile wrong negative and is not claimed here. This Quest claims: the typed deferral at the node, the re-dispatched activation, and the locally owned ADD deferring. No lab claim."
+    },
+    {
+      "id": "mutants",
+      "statement": "Each must turn a named witness red: M1 the driver flattens the cause again (typed-deferral-carries-store-code-and-hint); M2 every store error becomes a deferral (permanent-store-refusals-stay-permanent with PAYLOAD_MISSING); M3 a retry loop in the loader or the driver (one-load-attempt-per-create counts owner-fact reads per CREATE); M4 the retryAfterMs hint dropped (typed-deferral-carries-store-code-and-hint with a hinted answer); M5 the deferral marked deferRetry false (locally-owned-add-defers-not-fails)."
+    },
+    {
+      "id": "bounded-scope",
+      "statement": "Scope: src/runtime/wasm-component-driver.js (#prepareRequestCell failure result), src/runtime/service-runtime-lifecycle-operation-methods.js (assertDriverPrepareSucceeded keeps the typed cause), src/runtime/runtime-driver-errors.js only if the typed cause needs a field, src/node/runtime-service-generic-replica.js only if the deferral is not already carried by buildGenericFailedOutcomeOptions, the new witness file under test/runtime or test/node, generated test metadata, and the contract text that names the activation path's retry owner (architecture/contracts/authority-and-recovery.md). Not in scope: src/rebalancer (the owner's classification is used as it is), the artifact store and readOwnerFact, the publish path, the reconcile wrong negative, the outcome shape of other deferrals."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "harness-fidelity",
+    "retry-loops"
+  ],
+  "sealedAt": "4bf95cbabf9a2d7773282897f37d064e0ba337df"
+}

@@ -17,6 +17,7 @@ function buildGenericFailedOutcomeOptions(replicaId, error) {
     replicaId,
     errorMessage: error.message,
     ...(error?.errorCode ? {errorCode: error.errorCode} : {}),
+    ...(Number.isFinite(error?.retryAfterMs) ? {retryAfterMs: error.retryAfterMs} : {}),
     ...(typeof error?.deferRetry === BOOLEAN_TYPE ?
       {deferRetry: error.deferRetry} :
       {}),

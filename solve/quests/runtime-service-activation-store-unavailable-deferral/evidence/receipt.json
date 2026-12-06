@@ -1,0 +1,57 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "runtime-service-activation-store-unavailable-deferral",
+  "status": "pass",
+  "receipts": [
+    {
+      "id": "activation-not-leader-red-is-permanent-failure",
+      "passed": true,
+      "detail": "MEASURED on the final bytes, 2026-12-06 01:07:55Z: test/runtime/runtime-service-activation-store-unavailable-deferral.test.js on a base copy (git archive of 4bf95cbab plus the final witness) gives # tests 11 / # pass 2 / # fail 9 (red 1,2,3,4,7,8,9,10,11; green 5 and 6, the permanent-failure controls). On base the owner-fact refusal (owner_fact_not_leader, retryAfterMs 250, one scripted answer at the reader port; the real handler, manager, adapter, lifecycle, WasmComponentDriver, loader and store otherwise) emits RUNTIME_SERVICE_CREATE_FAILED without deferRetry, projects a FAILED services row, and both a local and a remote owner fail the ADD."
+    },
+    {
+      "id": "typed-deferral-carries-store-code-and-hint",
+      "passed": true,
+      "detail": "MEASURED on the final bytes, 01:07:46Z: test/runtime/runtime-service-activation-store-unavailable-deferral.test.js on the candidate gives 11/11/0. Tests 1-3: deferRetry true, errorCode artifact_payload_store_unavailable, retryAfterMs 250 for a hinted refusal of the lookup read and of the chunk-range read; no retryAfterMs key for a hintless refusal; the local memo carries deferRetry true."
+    },
+    {
+      "id": "redispatched-create-activates",
+      "passed": true,
+      "detail": "MEASURED 01:07:46Z, tests 4 and 10: the second CREATE of the same operation, the owner fact answering, emits RUNTIME_SERVICE_CREATE_ACTIVE with one live cell; with the production projection wiring and the lifecycle journal wired over the wasm_operations schema on SQLite, the deferral leaves no services row and one keyless prepare journal row (failed); after the re-dispatch the services row is active and a new prepare journal row is completed."
+    },
+    {
+      "id": "locally-owned-add-defers-not-fails",
+      "passed": true,
+      "detail": "MEASURED 01:07:46Z, tests 7 and 9: through the real RebalanceCoordinator, a locally owned runtime-service ADD in CREATING that receives the node's deferral emits no OPERATION_FAILED, stays CREATING with completedAt and errorMessage null, and has its transition retry grace armed; a status reconcile (reconcileOperationLifecycle, cause progress) during the grace reads no services row and returns 'waiting' with no delivery. The remote-owned route is not claimed (test 11 measures one reconcile turn only: it reads null and waits)."
+    },
+    {
+      "id": "permanent-store-refusals-stay-permanent",
+      "passed": true,
+      "detail": "MEASURED 01:07:46Z, tests 5, 6 and 8: PAYLOAD_MISSING, CONFLICTING_PAYLOAD, PAYLOAD_UNSEALED and CHUNK_DIGEST_MISMATCH from the real store and loader, an Error carrying the store code in its code and text, and a plain object with the store code (both not the store class) each emit only {errorMessage, replicaId} and leave a FAILED services row, as at base (tests 5 and 6 are green on the base copy too)."
+    },
+    {
+      "id": "one-load-attempt-per-create",
+      "passed": true,
+      "detail": "MEASURED 01:07:46Z, tests 1, 3 and 4: owner-fact reads at the reader port per CREATE: a refused lookup 1 read (artifact_payloads); a refused chunk read [artifact_payloads, artifact_payloads, artifact_payload_chunks]; an activating CREATE 2 artifact_payloads reads and 1 artifact_payload_chunks read."
+    },
+    {
+      "id": "sealed-prohibitions-held",
+      "passed": true,
+      "detail": "MEASURED on the final bytes: git diff and untracked status empty under src/control-plane, src/rebalancer, src/query, src/service; test/service/artifact-payload-store-owner-fact-read.test.js 138/138/0 and test/service/artifact-payload-seal-follower-absence.test.js 25/25/0 unchanged (run 00:21:51Z; neither file nor anything they import changed since). The 35 impact-contract test files gave 896 tests, 893 pass, 0 fail, 3 skipped on the Corrective 1 bytes (00:49:36Z-00:50:23Z); Corrective 2 changed only the driver's constant placement and moved the FAILED-projection decision into a helper, after which the driver, conformance, lifecycle and projection-wiring files gave 52/52/0, 31/31/0, 69/69/0, 25/25/0 (01:07:48Z-01:07:50Z)."
+    },
+    {
+      "id": "mutants-killed",
+      "passed": true,
+      "detail": "MEASURED, each once, heavy.sh, scratch trees of 4bf95cbab plus the candidate files with one mutation. On the final bytes (01:14:13Z): M02 deferral by message text 11/10/1 and M12 code check without instanceof 11/10/1, both red at test 6 ('a plain object with the store code'). On earlier bytes, not re-run on the final bytes because their killing tests did not change: M1-M5 (00:23:30Z-00:28:39Z, 6-test witness; all red: M1 1,2,3,4,6; M2 5; M3 1,2,3,4,6 with a 300 s timeout; M4 1,3; M5 1,2,3,4,6) and M6 the deferral still projects FAILED (00:49:35Z, 10-test witness, red 7,8,9,10)."
+    },
+    {
+      "id": "scope-amendment-recorded",
+      "passed": true,
+      "detail": "Recorded at the move by the lead in this Quest's log (finding 'Scope amendment recorded'): the lead agent's decision of 2026-12-06 (not an owner ruling; reported to the owner, who may overrule it) that the creation custody's re-dispatch of a deferred CREATE is the activation consumer's retry owner and not a server retry under constraint bounded-retry-owner of Quest artifact-payload-absence-owner-fact-read. That entry names the published Quest and its constraint and is the cross-reference; the published Quest's own log is not modified. The contract text changed by this commit states the same reading."
+    },
+    {
+      "id": "independent-verification",
+      "passed": true,
+      "detail": "Independent verification by subagent a1c7d8a3fedbf3c12 (did not write the change). Verification 1 of snapshot d99975b37: APPROVE WITH CONDITIONS C1 to C4 (driver file over the size threshold; lifecycle prepare complexity over baseline; a witness for failures that only look like the store refusal; receipt details on final bytes). Delta 1 of snapshot f456a980f: C1 to C4 met, one new condition C5 (an explicit empty return refused by the decision-boundaries checker). Delta 2 of the final snapshot b0adfa8ea385: APPROVE, no condition: C5 met, C1 to C4 hold, one file changed against Delta 1, witness 11/11 on the final bytes (11/2/9 on the base copy), the verifier's own schedules O1, O2, O7 3/3, complexity and both baselines equal to main's, scoped checkers rc 0. Measured by the verifier in verification 1: a locally owned ADD defers and its re-dispatched CREATE activates; permanent store refusals stay permanent; one load attempt per CREATE; its own mutants M02 and M12 red against the final witness. Not repaired and stated by the verifier: the remote-owner case (O6) and the late deferral (O4). Report reports/b5-activation-deferral-verification-1.md with Delta 1 and Delta 2 (acceleration coordination directory)."
+    }
+  ]
+}

@@ -7,6 +7,10 @@ import {RequestCellRoutingError} from
   '../service/request-cell-routing-contract.js';
 import {createRequestCellInvocationOwner} from
   './request-cell-invocation-owner.js';
+import {
+  ARTIFACT_PAYLOAD_ERROR_CODE,
+  ArtifactPayloadStoreError,
+} from '../service/artifact-payload-store-contract.js';
 
 const RUNTIME_DRIVER_START_FAILED = 'runtime driver start failed';
 const RUNTIME_DRIVER_PREPARE_FAILED = 'runtime driver prepare failed';
@@ -65,16 +69,50 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     }
   }
 
+  // The artifact store's typed retryable owner-fact refusal makes a prepare a
+  // creation deferral carrying the store code and hint; its one retry is the
+  // ADD's creation custody, which re-dispatches the CREATE (Quest
+  // runtime-service-activation-store-unavailable-deferral). Every other
+  // prepare failure stays permanent.
+  function isStoreUnavailableCause(cause) {
+    return cause instanceof ArtifactPayloadStoreError &&
+      cause.code === ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE;
+  }
+
+  // A creation deferral publishes no terminal fact: the services row keeps
+  // the state it had when the prepare began. Every other failure is FAILED.
+  async function projectPrepareFailure(owner, serviceId, definition, err) {
+    if (!isStoreUnavailableCause(err.cause)) {
+      await owner._projectReplicaState(
+        serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
+        {error_message: err.message},
+      );
+    }
+  }
+
+  function withStoreUnavailableDeferral(error, cause) {
+    if (!isStoreUnavailableCause(cause)) {
+      return error;
+    }
+    error.deferRetry = true;
+    error.errorCode = cause.code;
+    if (Number.isFinite(cause.detail.retryAfterMs)) {
+      error.retryAfterMs = cause.detail.retryAfterMs;
+    }
+    return error;
+  }
+
   function assertDriverPrepareSucceeded(
     result, runtimeKind, serviceId, operation,
   ) {
     if (result?.status === PREPARE_STATUS.FAILED) {
-      throw new LifecycleOrchestrationError(
+      throw withStoreUnavailableDeferral(new LifecycleOrchestrationError(
         operation,
         runtimeKind,
         serviceId,
         result.error || RUNTIME_DRIVER_PREPARE_FAILED,
-      );
+        {cause: result.cause},
+      ), result.cause);
     }
   }
 
@@ -269,10 +307,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
             {message: err.message},
           ).catch(() => {});
         }
-        await this._projectReplicaState(
-          serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
-          {error_message: err.message},
-        );
+        await projectPrepareFailure(this, serviceId, definition, err);
         this.emit(LIFECYCLE_EVENT.PREPARE_FAILURE, {
           runtimeKind, serviceId, durationMs, error: err,
         });

@@ -16,7 +16,7 @@
     "query-sql": 253,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 173,
+    "services-runtime": 174,
     "solver-tooling": 8,
     "storage-partition": 285,
     "storage-raft": 172,
@@ -25,10 +25,10 @@
     "transport-messaging": 123,
     "wasm-toolchain": 75
   },
-  "censusSize": 2978,
-  "digest": "fnv1a32-518daab3",
+  "censusSize": 2979,
+  "digest": "fnv1a32-121dec55",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-1e39829d",
+  "observationDigest": "fnv1a32-beafe907",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2509,6 +2509,7 @@
     "test/runtime/runtime-replica-state-projection-retained-reconcile.test.js": "services-runtime",
     "test/runtime/runtime-replica-state-projection-wiring.test.js": "services-runtime",
     "test/runtime/runtime-selection-diagnostics.test.js": "services-runtime",
+    "test/runtime/runtime-service-activation-store-unavailable-deferral.test.js": "services-runtime",
     "test/runtime/runtime-startup-wiring.test.js": "services-runtime",
     "test/runtime/runtime-telemetry-dimensions.test.js": "services-runtime",
     "test/runtime/runtime-trace-continuity.test.js": "services-runtime",
@@ -29885,6 +29886,26 @@
         "src/runtime/runtime-driver-errors.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js"
+      ]
+    },
+    "test/runtime/runtime-service-activation-store-unavailable-deferral.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/failed-create-cleanup-token.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/artifact-payload-store.js"
       ]
     },
     "test/runtime/runtime-startup-wiring.test.js": {

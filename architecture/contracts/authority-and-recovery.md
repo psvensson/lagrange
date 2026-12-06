@@ -249,7 +249,16 @@ batches that must all name one serving replica and term). Each is drawn from the
 owner fact of the artifact partitions
 (`src/service/artifact-payload-store-owner-fact-read.js`); the plain internal SQL
 path carries the store's writes only. An unavailable owner fact is the typed
-retryable `artifact_payload_store_unavailable` outcome, never an absence. A
+retryable `artifact_payload_store_unavailable` outcome, never an absence. At a
+runtime-service activation (the request-cell prepare) that outcome is a typed
+creation deferral (`deferRetry`, the store code, the owner fact's
+`retryAfterMs`) that publishes no terminal fact (no FAILED services row; the
+row keeps the state it had when the prepare began), and its one retry owner
+is the ADD's creation custody: the
+operation owner's executor-outcome `DEFER_RETRY` re-dispatches the CREATE
+within the operation's budgets, each CREATE one fresh owner-fact read; the
+loader, the store, the driver, the lifecycle and the handler never retry
+(`test/runtime/runtime-service-activation-store-unavailable-deferral.test.js`). A
 plain `preferLeader` read only orders candidates: a transient failure falls through to a replica that may lag, so it is no
 read-after-write guarantee for such a conclusion. Every other
 leader-REQUIRED read is qualified only by the serving replica's leader role and

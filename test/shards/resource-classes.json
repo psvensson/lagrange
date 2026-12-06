@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2951,
+    "ordinary": 2952,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 2978,
-  "digest": "fnv1a32-9ceb56d0",
+  "censusSize": 2979,
+  "digest": "fnv1a32-80b4b8bd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2489,6 +2489,7 @@
     "test/runtime/runtime-replica-state-projection-retained-reconcile.test.js": "ordinary",
     "test/runtime/runtime-replica-state-projection-wiring.test.js": "ordinary",
     "test/runtime/runtime-selection-diagnostics.test.js": "ordinary",
+    "test/runtime/runtime-service-activation-store-unavailable-deferral.test.js": "ordinary",
     "test/runtime/runtime-startup-wiring.test.js": "ordinary",
     "test/runtime/runtime-telemetry-dimensions.test.js": "ordinary",
     "test/runtime/runtime-trace-continuity.test.js": "ordinary",

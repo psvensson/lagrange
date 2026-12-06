@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2594,
+    "unit": 2595,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 2978,
-  "digest": "fnv1a32-6e258656",
+  "censusSize": 2979,
+  "digest": "fnv1a32-4962a261",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2490,6 +2490,7 @@
     "test/runtime/runtime-replica-state-projection-retained-reconcile.test.js": "unit",
     "test/runtime/runtime-replica-state-projection-wiring.test.js": "unit",
     "test/runtime/runtime-selection-diagnostics.test.js": "unit",
+    "test/runtime/runtime-service-activation-store-unavailable-deferral.test.js": "unit",
     "test/runtime/runtime-startup-wiring.test.js": "unit",
     "test/runtime/runtime-telemetry-dimensions.test.js": "unit",
     "test/runtime/runtime-trace-continuity.test.js": "unit",

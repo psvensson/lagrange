@@ -67,6 +67,7 @@ import {startBoundReplica, retireBoundReplica, markBoundServicesRowPresent,
 // --- Driver-specific constants ---
 
 const DRIVER_FIELD = Object.freeze({
+  PREPARE_CAUSE: 'cause', // the typed load failure of a FAILED prepare result
   SERVICE_ID: 'serviceId',
   TENANT_ID: 'tenantId',
 });
@@ -364,6 +365,7 @@ class WasmComponentDriver extends RuntimeDriver {
         PREPARE_STATUS.FAILED,
         `${cause.code || WASM_COMPONENT_ERROR.CREATE_REPLICA_FAILED}` +
           `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+        DRIVER_FIELD.PREPARE_CAUSE, cause,
       );
     }
   }
