@@ -28,7 +28,7 @@
   "censusSize": 3002,
   "digest": "fnv1a32-37bce15c",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-106a56ab",
+  "observationDigest": "fnv1a32-46d91f86",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33150,6 +33150,7 @@
         "LAGRANGE_GATE_PUSHED_REF",
         "LAGRANGE_WORKSPACE_INJECTIONS",
         "PRE_PUSH_FLOW_CALLS",
+        "PRE_PUSH_FLOW_GH_RUNS",
         "PRE_PUSH_FLOW_GH_SAYS"
       ]
     },

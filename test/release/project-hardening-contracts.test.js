@@ -233,34 +233,130 @@ describe('project hardening contracts', () => {
   // Extracted so the contract above stays one readable list of claims rather
   // than one function the complexity ratchet refuses.
   function assertRepositoryHealthLane(ci) {
-    // A separate LANE, never a change gate: structural debt on main must not
-    // make unrelated development unlandable. Since gate-work-consolidation it
-    // is a step of the gate job rather than a second workflow over the same
-    // sha, so the lane is kept by continue-on-error and by the red-main guard
-    // reading only this workflow's conclusion, which the step never decides.
-    const health = ci.jobs.gate.steps.find(
-      (step) => step.name === 'Whole-repository structural analysis');
-    assert.ok(health, 'the structural analysis still runs');
-    assert.equal(health['continue-on-error'], true,
+    // A separate JOB, never a change gate: structural debt on main must not
+    // make unrelated development unlandable, and it never decides whether a
+    // change is proved. The lane is kept by the job running only after a green
+    // gate (the implicit success() of an `if` with no status function), by
+    // continue-on-error on the job, and by the red-main guard reading the
+    // `gate` job alone. The analysis never delays the next gate either: it is
+    // not part of the gate job and serializes in its own group.
+    const gate = ci.jobs.gate;
+    const analysis = ci.jobs.analysis;
+    const analysisName = 'Whole-repository structural analysis';
+    assert.equal(gate.name, 'gate',
+      'the red-main guard reads the job named gate; a rename would silence it');
+    assert.equal(ci.concurrency, undefined,
+      'serialization is per job: a workflow-level group would hold the next ' +
+      'gate behind the analysis');
+    assert.ok(analysis, 'the structural analysis runs as its own job');
+    assert.ok(!gate.steps.some((step) => step.name === analysisName ||
+      step.name === 'Upload health evidence'),
+    'the gate job contains no advisory analysis step');
+    assert.equal(analysis.needs, 'gate');
+    assert.equal(analysis.if, 'github.event_name != \'pull_request\'',
+      'repository health belongs to main, not to a pull request, and runs ' +
+      'only after a green gate (no status function: success() is implied)');
+    assert.equal(analysis['continue-on-error'], true,
       'structural debt must never decide whether a change is proved');
-    assert.equal(health.if, 'github.event_name != \'pull_request\'',
-      'repository health belongs to main, not to a pull request');
-    assert.ok(Number.isFinite(health['timeout-minutes']),
-      'the analysis carries its own bound: continue-on-error absorbs a ' +
-      'failing step, never a job timeout, so an overrun would fail the ' +
-      'required run and block every later push');
+    for (const step of analysis.steps) {
+      assert.equal(step['continue-on-error'] === true,
+        step.name === 'Upload health evidence',
+        `only the evidence upload is best-effort: ${step.name}`);
+    }
+    assert.ok(Number.isFinite(analysis['timeout-minutes']),
+      'the analysis job carries its own bound');
+    const evidence = analysis.steps.find(
+      (step) => step.name === 'Upload health evidence');
+    assert.match(String(evidence?.uses), /^actions\/upload-artifact@/u);
+    assert.equal(evidence.if, 'always()', 'the evidence survives a red analysis');
+    assert.equal(evidence.with.name, 'repository-health-evidence');
+    assert.deepEqual(evidence.with.path.split('\n').filter(Boolean),
+      ['test-output/analysis/', 'test-output/reports/']);
+    assert.ok(gate.concurrency?.group.startsWith('ci-gate-') &&
+      analysis.concurrency?.group.startsWith('ci-analysis-'),
+    'gate and analysis serialize in separate groups');
+    assert.notEqual(gate.concurrency.group, analysis.concurrency.group);
+    assert.equal(gate.concurrency['cancel-in-progress'],
+      '${{ github.event_name == \'pull_request\' }}',
+      'a superseded pull-request push is cancelled; a push to main never is');
+    assert.equal(analysis.concurrency['cancel-in-progress'], false,
+      'a running analysis is never cancelled by a later push');
+    assert.match(String(analysis.env?.LAGRANGE_CHECK_BASE),
+      /needs\.gate\.outputs\.base/u,
+      'both jobs judge the proof range the gate resolved');
+    const health = analysis.steps.find((step) => step.name === analysisName);
+    assert.ok(health, 'the structural analysis still runs');
+    assert.ok(Number.isFinite(health['timeout-minutes']));
     assert.equal(ci.on.schedule, undefined);
     const healthRuns = health.run;
-    for (const analysis of ['npm run test:owner-debt:prepare',
-      'npm run test:static', 'npm run model:contracts']) {
-      assert.ok(healthRuns.includes(analysis), `${analysis} still runs`);
+    for (const analysisCommand of ['npm run test:owner-debt:prepare',
+      'npm run test:static:from-reports', 'npm run model:contracts']) {
+      assert.ok(healthRuns.includes(analysisCommand),
+        `${analysisCommand} still runs`);
     }
     assert.ok(
       healthRuns.indexOf('npm run test:owner-debt:prepare') <
-        healthRuns.indexOf('npm run test:static'),
+        healthRuns.indexOf('npm run test:static:from-reports'),
       'inventory inputs are prepared before the analyses that read them');
     assert.ok(!/test:sharded|test:fast|test:ci/u.test(healthRuns),
       'repository health must not become a behavioural gate under another name');
+    assertProofRangeHandover(gate, analysis);
+    assertAnalysisConsumesGateReports(gate, analysis, health);
+  }
+
+  // The analysis judges the range the gate resolved and refuses to guess one.
+  function assertProofRangeHandover(gate, analysis) {
+    const rangeStep = gate.steps.find(
+      (step) => step.name === 'Resolve the proof range');
+    assert.equal(rangeStep?.id, 'range',
+      'the range step declares id: range so gate.outputs.base resolves');
+    assert.match(String(rangeStep?.run),
+      /echo "base=\$base" >> "\$GITHUB_OUTPUT"/u,
+      'the range step emits base to GITHUB_OUTPUT for the analysis job');
+    assert.equal(gate.outputs?.base, '${{ steps.range.outputs.base }}');
+    const required = analysis.steps.find(
+      (step) => step.name === 'Require the proof range');
+    assert.match(String(required?.run), /test -n "\$LAGRANGE_CHECK_BASE"/u);
+  }
+
+  // Each metric report is produced once per workflow: by the gate's ratchets.
+  // The analysis downloads the sealed reports and verifies them before
+  // anything else can run; it never measures them again and has no fallback.
+  function assertAnalysisConsumesGateReports(gate, analysis, health) {
+    const stepIndex = (job, name) => job.steps.findIndex(
+      (step) => step.name === name);
+    const reports = ['complexity-src-test', 'unused-exports', 'file-size-src-test']
+      .map((name) => `test-output/analysis/${name}.json`);
+    const upload = gate.steps[stepIndex(gate, 'Upload the sealed metric reports')];
+    assert.match(String(upload?.uses), /^actions\/upload-artifact@/u);
+    assert.equal(upload.if, 'github.event_name != \'pull_request\'',
+      'implicit success(): only a green gate hands reports over');
+    assert.equal(upload['continue-on-error'], undefined);
+    assert.deepEqual(upload.with.path.split('\n').filter(Boolean), reports);
+    assert.ok(Number.isFinite(upload.with['retention-days']) &&
+      upload.with['retention-days'] <= 7, 'the handover is short-lived');
+    assert.equal(upload.with['if-no-files-found'], 'error');
+    assert.ok(stepIndex(gate, 'Structural regression ratchets (new or worsened debt fails)') <
+      stepIndex(gate, 'Ordinary proof') &&
+      stepIndex(gate, 'Ordinary proof') <
+        stepIndex(gate, 'Upload the sealed metric reports'),
+    'the reports are uploaded after the gate has produced them and passed');
+    const download = stepIndex(analysis, 'Download the gate\'s sealed metric reports');
+    const verify = stepIndex(analysis, 'Verify the gate\'s sealed metric reports');
+    assert.match(String(analysis.steps[download]?.uses), /^actions\/download-artifact@/u);
+    assert.equal(analysis.steps[download].with.name, upload.with.name);
+    assert.equal(analysis.steps[download].with.path, 'test-output/analysis');
+    for (const command of ['test:complexity:from-report',
+      'test:unused:ratchet:from-report', 'audit:file-size:from-report']) {
+      assert.ok(String(analysis.steps[verify]?.run).includes(`npm run ${command}`),
+        `${command} verifies the downloaded report`);
+    }
+    assert.ok(download >= 0 && download < verify &&
+      verify < analysis.steps.indexOf(health),
+    'verified before test:owner-debt:prepare could recompute a refused report');
+    assert.ok(!/npm run (?:test:complexity|test:unused:ratchet|audit:file-size)(?![\w:-])/u
+      .test(analysis.steps.map((step) => String(step.run)).join('\n')),
+    'the analysis never produces a report the gate already produced');
   }
 
   const USERNS_STEP = 'Provide and prove unprivileged user namespaces';

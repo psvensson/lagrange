@@ -174,7 +174,7 @@ if [ -z "${LAGRANGE_WORKSPACE_INJECTIONS:-}" ]; then
   unset LAGRANGE_PUSH_ON_RED LAGRANGE_GATE_RED_MAIN_CHECKED
 fi
 
-# Red-main guard: refuse to push while the latest completed CI run on main is
+# Red-main guard: refuse to push while the latest completed CI gate job on main is
 # red, so drift cannot silently compound on top of a broken gate (the
 # 2026-07-26..28 dark period). Fails OPEN when gh/network is unavailable —
 # the guard targets ignoring a known-red signal, not offline work. The
@@ -183,15 +183,47 @@ if [ "${PUSHING_MAIN}" = "1" ] && [ -z "${LAGRANGE_PUSH_ON_RED:-}" ] \
   && [ -z "${LAGRANGE_GATE_RED_MAIN_CHECKED:-}" ]; then
 stage "red-main-guard" "red-main CI guard (queries GitHub)"
   if command -v gh >/dev/null 2>&1; then
-    ci_json="$(timeout 15 gh run list --workflow ci.yml --branch main \
-      --status completed --limit 1 --json conclusion,headSha \
-      --jq '.[0] | "\(.conclusion) \(.headSha)"' 2>/dev/null || echo unavailable)"
+    # The required proof is the run's `gate` job: the advisory `analysis` job
+    # is a separate job and never decides this guard. Read the newest run
+    # whose gate job has completed, so a run still in its analysis job (or a
+    # newer run whose gate is still queued) neither delays nor hides the
+    # answer. Runs from before the split have the same single `gate` job.
+    # When no gate job can be found at all the guard has reached no decision,
+    # and that is a refusal (as it was when it read the newest completed run
+    # and found none), never a pass: a renamed job must not silence it.
+    ci_json=""
+    ci_runs="$(timeout 15 gh run list --workflow ci.yml --branch main \
+      --limit 5 --json databaseId,headSha \
+      --jq '.[] | "\(.databaseId) \(.headSha)"' 2>/dev/null)" || ci_json=unavailable
+    if [ -z "$ci_json" ]; then
+      ci_run_count=0
+      while read -r ci_run_id ci_run_head; do
+        [ -n "$ci_run_id" ] || continue
+        ci_run_count=$((ci_run_count + 1))
+        gate_state="$(timeout 15 gh run view "$ci_run_id" --json jobs \
+          --jq '[.jobs[] | select(.name == "gate")][0] | "\(.status) \(.conclusion)"' \
+          2>/dev/null)" || { ci_json=unavailable; break; }
+        if [ "${gate_state%% *}" = "completed" ]; then
+          ci_json="${gate_state#* } ${ci_run_head}"
+          break
+        fi
+      done <<< "$ci_runs"
+      if [ -z "$ci_json" ] && [ "$ci_run_count" -eq 0 ]; then
+        ci_json="undecided no ci run on main"
+      elif [ -z "$ci_json" ]; then
+        ci_json="undecided none of the newest ${ci_run_count} ci runs on main has a completed gate job"
+      fi
+    fi
     ci_conclusion="${ci_json%% *}"
     ci_head="${ci_json#* }"
     case "$ci_conclusion" in
       success|'') ;;
       unavailable)
         echo "pre-push: warning — could not query CI status (offline or gh unauthenticated); proceeding" ;;
+      undecided)
+        echo "pre-push: the red-main guard found no CI result to trust: ${ci_head}."
+        echo "pre-push: refusing rather than guessing; wait for a gate job to complete, or fix the ci.yml job name"
+        exit 1 ;;
       *)
         # Known-attributed-red exemption (epic item 7 follow-up): when THIS
         # exact red head has been acknowledged in the shared registry dir, an

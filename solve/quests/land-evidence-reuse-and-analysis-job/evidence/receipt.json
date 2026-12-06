@@ -1,0 +1,42 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "land-evidence-reuse-and-analysis-job",
+  "status": "fail",
+  "receipts": [
+    {
+      "id": "land-records-staged-execution",
+      "passed": false,
+      "detail": "Obsoleted by 2b09f7abf (land-prepares-publication-integrates): solve land prepares an approved candidate without executing tests, eliminating duplicate landing test execution at the source rather than reusing landing evidence."
+    },
+    {
+      "id": "pre-push-consumes-identical-land-evidence",
+      "passed": false,
+      "detail": "Obsoleted by 2b09f7abf (land-prepares-publication-integrates): solve land no longer executes tests, so there is no staged landing test execution evidence for pre-push to consume."
+    },
+    {
+      "id": "land-evidence-refused-on-any-difference",
+      "passed": false,
+      "detail": "Obsoleted by 2b09f7abf (land-prepares-publication-integrates): landing-evidence reuse slice is no longer applicable because solve land executes no tests."
+    },
+    {
+      "id": "corpus-proof-and-hosted-ci-unaffected",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "predecessor-transition-proof",
+      "passed": false,
+      "detail": "Not yet measured."
+    },
+    {
+      "id": "analysis-job-off-gate-critical-path",
+      "passed": true,
+      "detail": "The structural analysis is its own `analysis` job in ci.yml: needs the gate, main pushes only, continue-on-error, its own concurrency group; the workflow has no run-level concurrency, so the gate group ends with the gate job and a queued gate for the next push no longer waits for the previous analysis. Each metric report is produced once per workflow: the gate uploads its three sealed reports (complexity, unused exports, file size) and the analysis downloads and verifies them through the existing provenance check before any consumer, with no recompute fallback (a refused report fails the advisory job loudly). Budget row `duplicate metric productions` 0 and `undeclared observation surfaces` 0 after metadata refresh; gate steps equal 3e27a9fee base (preserving Provide and prove unprivileged user namespaces) by name and order except the range step id and output line and the upload step. Contract test pins rangeStep.id === 'range' and the GITHUB_OUTPUT line (closing C8 so gate-output-dropped is killed). UNVERIFIED until the first main run: the flat download layout, the seals verifying across two hosted jobs (the seal binds the node executable, process.versions, home directory and locale; a runner image update between the jobs would show as a loud red analysis, never a false pass), and the run conclusion when the analysis is cancelled. The saving per main push (301 to 582 s of analysis off the gate group) is the original implementer's figure from earlier runs, not re-measured."
+    },
+    {
+      "id": "red-main-guard-reads-gate-job",
+      "passed": true,
+      "detail": "The pre-push red-main guard reads the conclusion of the `gate` job of the newest of five runs that has a completed gate, not the run conclusion, so an advisory analysis can never make main read red or green. Executed against a stub gh in 14 cases, candidate and base hook: the candidate blocks on a red gate, on an empty run list (as base did), and, stricter than base, when no completed gate job exists among the newest five runs or the job is renamed; the exemption branch is byte-identical. One case weaker than base, by the lead's ruling that a failing gh query keeps base behaviour: the run list succeeds, a per-run query fails while the newest gate is red: the candidate warns and proceeds. The stub asserts the guard's full gh arguments; the job name `gate` is pinned in the contract test. Control-flow test 19 of 19."
+    }
+  ]
+}

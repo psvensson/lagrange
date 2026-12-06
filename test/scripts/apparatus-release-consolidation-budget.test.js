@@ -354,6 +354,34 @@ test('every budget row is measured from the tree it is given', () => {
     'a tree satisfying every budget must report zero unmet');
 });
 
+// A workflow whose serialization is decided per job declares its groups on its
+// jobs: it counts as declared only when EVERY job does, because a job without
+// a group is exactly the unserialized work the row exists to find.
+test('a workflow declares concurrency at its top or on every one of its jobs', () => {
+  const root = metFixture();
+  const job = (id, group) => `  ${id}:\n` +
+    '    runs-on: ubuntu-24.04\n    timeout-minutes: 60\n' +
+    (group ? `    concurrency:\n      group: ${group}\n` : '') +
+    '    steps:\n      - run: true\n';
+  const measured = (jobs) => {
+    write(root, '.github/workflows/release.yml', `on: push\njobs:\n${jobs}`);
+    return byName(measureConsolidationBudget(root))
+      .get('workflows without concurrency').value;
+  };
+  assert.equal(measured(job('gate', 'g') + job('analysis', 'a')), 0,
+    'a group on every job declares the workflow');
+  assert.equal(measured(job('gate', 'g') + job('analysis', null)), 1,
+    'one job without a group leaves the workflow undeclared');
+  assert.equal(measured(job('gate', null) + job('analysis', null)), 1,
+    'no group anywhere is undeclared');
+  assert.equal(measured(''), 1, 'a workflow with no jobs and no group is undeclared');
+  // A key named `concurrency` deeper in a job (a step's env, say) declares nothing.
+  const nested = job('analysis', null).replace('- run: true',
+    '- run: true\n        env:\n          concurrency: x');
+  assert.equal(measured(job('gate', 'g') + nested), 1,
+    'only a group on the job itself declares it');
+});
+
 test('no budget number changed', () => {
   const rows = byName(measureConsolidationBudget(metFixture()));
   for (const [name, budget] of SEALED_TABLE) {

@@ -3,8 +3,8 @@
 // Known-attributed-red exemptions for the red-main push guard.
 //
 // Parallel-session architecture epic, item 7 follow-up: the red-main guard
-// refuses main pushes while the latest completed CI run on main is red. When
-// a specific red run is KNOWN and attributed (a fix is in flight), unrelated
+// refuses main pushes while the latest completed CI gate job on main is red.
+// When a specific red run is KNOWN and attributed (a fix is in flight), unrelated
 // main pushes should not all need LAGRANGE_PUSH_ON_RED. An exemption records
 // the exact failing run's headSha in the shared git common dir — beside the
 // session registry and evidence lock, so every worktree resolves it — and

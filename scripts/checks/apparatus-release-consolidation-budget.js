@@ -40,6 +40,7 @@ import {
   METRIC_WINDOW as TREND_WINDOW, TREND_AVAILABLE, measuringInWindow, readDataBranchTrend,
 } from './formation-health.js';
 import {receiptVerdicts} from './release-publication-receipt.js';
+import {workflowDeclaresConcurrency, workflowJobs} from './workflow-job-segments.js';
 
 const stringReplaceAll = Function.call.bind(String.prototype.replaceAll);
 const arrayFind = Function.call.bind(Array.prototype.find);
@@ -139,8 +140,6 @@ const TEST_SUFFIX = '.test.js';
 const LINT_STAGE_MARKER = 'stage "lint"';
 const STAGE_MARKER = 'stage "';
 const RANGE_LINT_MARKER = 'git diff --name-only';
-const CONCURRENCY_MARKER = /^concurrency:/mu;
-const JOB_HEADER_PATTERN = /^ {2}([A-Za-z0-9_-]+):\s*$/gmu;
 const TIMEOUT_PATTERN = /timeout-minutes:\s*(\d+)/u;
 const RUNS_ON_PATTERN = /runs-on:\s*(.+)$/mu;
 // The wiring, not the prose: the canary must be triggered by the gate
@@ -497,7 +496,7 @@ function workflowsWithoutConcurrency(root) {
   let missing = 0;
   for (const file of filesUnder(root, WORKFLOWS_DIR)) {
     if (!stringEndsWith(file, WORKFLOW_SUFFIX)) continue;
-    if (!CONCURRENCY_MARKER.test(readText(root, file))) missing += 1;
+    if (!workflowDeclaresConcurrency(readText(root, file))) missing += 1;
   }
   return missing;
 }
@@ -511,16 +510,10 @@ function jobMatchesPlanEntry(jobText, entry) {
 }
 
 function workflowOffendingJobCount(file, text, jobs) {
-  const jobsStart = stringIndexOf(text, `${NEWLINE}jobs:`);
-  if (jobsStart < 0) return 0;
-  const body = text.slice(jobsStart);
-  const headers = [...stringMatchAll(body, JOB_HEADER_PATTERN)];
   let offending = 0;
-  for (let index = 0; index < headers.length; index += 1) {
-    const start = headers[index].index;
-    const end = index + 1 < headers.length ? headers[index + 1].index : body.length;
-    const key = `${path.posix.basename(file)}/${headers[index][1]}`;
-    if (!jobMatchesPlanEntry(body.slice(start, end), jobs[key])) offending += 1;
+  for (const job of workflowJobs(text)) {
+    const key = `${path.posix.basename(file)}/${job.id}`;
+    if (!jobMatchesPlanEntry(job.text, jobs[key])) offending += 1;
   }
   return offending;
 }

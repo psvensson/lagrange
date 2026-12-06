@@ -11,7 +11,7 @@ import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {test} from 'node:test';
+import {describe, test} from 'node:test';
 import {gitProcessEnvironment} from
   '../../scripts/checks/git-process-environment.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
@@ -87,6 +87,17 @@ function buildFixture() {
       `  name: ${JSON.stringify(name)}, argv: process.argv.slice(2)}) + '\\n');\n` +
       (name === 'gh' ?
         // gh answers the red-main guard only when a test asks it to.
+        // The red-main guard asks for the newest runs, then for the jobs of
+        // each run: PRE_PUSH_FLOW_GH_RUNS lists "<id> <headSha>" lines and
+        // PRE_PUSH_FLOW_GH_GATE_<id> answers "<status> <conclusion>".
+        'const [verb, action, runId] = process.argv.slice(2);\n' +
+        'if (verb === \'run\' && action === \'list\' &&\n' +
+        '    process.env.PRE_PUSH_FLOW_GH_RUNS !== undefined) {\n' +
+        '  console.log(process.env.PRE_PUSH_FLOW_GH_RUNS); process.exit(0);\n}\n' +
+        'if (verb === \'run\' && action === \'view\' &&\n' +
+        '    process.env[\'PRE_PUSH_FLOW_GH_GATE_\' + runId]) {\n' +
+        '  console.log(process.env[\'PRE_PUSH_FLOW_GH_GATE_\' + runId]);\n' +
+        '  process.exit(0);\n}\n' +
         'if (process.env.PRE_PUSH_FLOW_GH_SAYS) {\n' +
         '  console.log(process.env.PRE_PUSH_FLOW_GH_SAYS); process.exit(0);\n}\n' +
         'process.exit(1);\n' :
@@ -329,6 +340,81 @@ test('inside a checkout the hook refuses a HEAD that is not the pushed commit be
       LAGRANGE_GATE_PUSHED_SHA: shas.base, LAGRANGE_GATE_RED_MAIN_CHECKED: '1'});
   assert.equal(exported.status, 1, exported.output);
   assert.match(exported.output, /is not the pushed sha/u);
+});
+
+// The red-main guard decides on the `gate` job of the newest run whose gate
+// has completed, never on the run: the advisory `analysis` job is a separate
+// job whose conclusion (and whose still-running tail) must not matter. The
+// questions it puts to `gh` are asserted whole (limit, fields, job filter), so
+// a guard that reads the run, any job or only the newest run is a red test.
+const GUARD_LIST_ARGV = ['run', 'list', '--workflow', 'ci.yml', '--branch', 'main',
+  '--limit', '5', '--json', 'databaseId,headSha',
+  '--jq', '.[] | "\\(.databaseId) \\(.headSha)"'];
+const guardViewArgv = (id) => ['run', 'view', id, '--json', 'jobs', '--jq',
+  '[.jobs[] | select(.name == "gate")][0] | "\\(.status) \\(.conclusion)"'];
+
+describe('the red-main guard', () => {
+  const refLine = `refs/heads/main ${shas.head} refs/heads/main ${shas.base}\n`;
+  const newest = 'b'.repeat(40);
+  const runs = `22 ${newest}\n21 ${'a'.repeat(40)}`;
+  const ask = (gates, list = runs) => runHook(refLine, {
+    PRE_PUSH_FLOW_GH_RUNS: list,
+    PRE_PUSH_FLOW_GH_GATE_22: gates[22], PRE_PUSH_FLOW_GH_GATE_21: gates[21]});
+  const ghArgv = (run) => run.recorded.filter((entry) => entry.name === 'gh')
+    .map((entry) => entry.argv);
+
+  test('reads the newest completed gate job, not the run', () => {
+    // The newest gate is still running (its run may be in analysis or queued):
+    // the guard looks one run further back and sees that gate green.
+    const running = ask({22: 'in_progress null', 21: 'completed success'});
+    assert.equal(running.status, 0, running.output);
+    assert.deepEqual(ghArgv(running),
+      [GUARD_LIST_ARGV, guardViewArgv('22'), guardViewArgv('21')]);
+
+    // A green gate passes even though the run it belongs to may be red because
+    // of the analysis job: only the gate job is asked.
+    const green = ask({22: 'completed success', 21: 'completed failure'});
+    assert.equal(green.status, 0, green.output);
+    assert.deepEqual(ghArgv(green), [GUARD_LIST_ARGV, guardViewArgv('22')]);
+    assert.doesNotMatch(green.output, /could not query CI status/u);
+
+    // A red gate blocks, naming the red head.
+    const red = ask({22: 'completed failure', 21: 'completed success'});
+    assert.equal(red.status, 1, red.output);
+    assert.match(red.output, new RegExp(`concluded 'failure' at ${newest}`, 'u'));
+  });
+
+  test('fails open with a warning when GitHub cannot be read', () => {
+    // An unreadable job list, like an unreadable run list, is unavailable
+    // (offline), never a decision: the push proceeds and says so.
+    const noJobs = runHook(refLine, {PRE_PUSH_FLOW_GH_RUNS: runs});
+    assert.equal(noJobs.status, 0, noJobs.output);
+    assert.match(noJobs.output, /could not query CI status/u);
+    const noList = runHook(refLine);
+    assert.equal(noList.status, 0, noList.output);
+    assert.match(noList.output, /could not query CI status/u);
+    assert.deepEqual(ghArgv(noList), [GUARD_LIST_ARGV]);
+  });
+
+  // Fail closed: base blocked on `null null` when no run had completed. A guard
+  // that reached no decision must not read as a green main.
+  test('fails closed when no completed gate job can be found', () => {
+    const empty = ask({}, '');
+    assert.equal(empty.status, 1, empty.output);
+    assert.match(empty.output, /no ci run on main/u);
+    assert.deepEqual(ghArgv(empty), [GUARD_LIST_ARGV]);
+
+    const queued = ask({22: 'queued null', 21: 'in_progress null'});
+    assert.equal(queued.status, 1, queued.output);
+    assert.match(queued.output, /none of the newest 2 ci runs on main has a completed gate job/u);
+    assert.deepEqual(ghArgv(queued),
+      [GUARD_LIST_ARGV, guardViewArgv('22'), guardViewArgv('21')]);
+
+    // A renamed gate job reads `null null` in every run: blocked, not passed.
+    const renamed = ask({22: 'null null', 21: 'null null'});
+    assert.equal(renamed.status, 1, renamed.output);
+    assert.match(renamed.output, /none of the newest 2 ci runs on main has a completed gate job/u);
+  });
 });
 
 test('inside a checkout of the pushed commit the content stages run in place, in the declared order', () => {

@@ -1,0 +1,64 @@
+{
+  "schema": "solve-quest/2",
+  "id": "land-evidence-reuse-and-analysis-job",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Remove two measured duplicate costs of an integration without weakening any proof: the push gate consumes `solve land`'s validated execution evidence only for the exact tree, base and envelope it proved and runs the remainder, and the advisory structural analysis runs as its own job of the same exact-sha CI run, off the required gate's critical path.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/land-evidence-reuse-and-analysis-job/evidence/receipt.json",
+      "requiredReceipts": [
+        "land-records-staged-execution",
+        "pre-push-consumes-identical-land-evidence",
+        "land-evidence-refused-on-any-difference",
+        "corpus-proof-and-hosted-ci-unaffected",
+        "predecessor-transition-proof",
+        "analysis-job-off-gate-critical-path",
+        "red-main-guard-reads-gate-job"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "supersedes-integration-proof-scope",
+      "statement": "Successor of integration-proof-scope-and-hosted-ci under the owner's decisions of 2026-12-05 (4, 5, 6). This Quest covers only landing-evidence reuse and the analysis job; the restored protections, base qualification and reservation, and selector unification get their own quests."
+    },
+    {
+      "id": "daily-tier-only",
+      "statement": "Under the three-tier policy no obligation moves to the uncommissioned nightly. The end-to-end proof, the safety spine and the release refusal are not narrowed here."
+    },
+    {
+      "id": "existing-authority-only",
+      "statement": "The evidence admission lives in scripts/test-execution-report.js. No new proof id, ref, store, skip environment variable or script outside scripts/quest-evidence. executionReportProblems, the staged-versus-committed refusal and the corpus-full-v1 and release-full-v1 contracts are unchanged."
+    },
+    {
+      "id": "hosted-independent",
+      "statement": "Hosted CI never reads local evidence and keeps running the selected plan on the exact SHA."
+    },
+    {
+      "id": "analysis-lane-parity",
+      "statement": "Owner decision 2026-12-05 (6) supersedes exactly one shape pinned by the terminal gate-work-consolidation: the whole-repository structural analysis moves from a continue-on-error step of the ci.yml gate job into a separate analysis job of the same exact-sha run, for main pushes only, after a green gate, with job-level continue-on-error, its own bound and its own concurrency group; the red-main guard and pre-push-stages.json read the gate job's conclusion; the workflows-without-concurrency row counts a workflow whose every job declares a group. Unchanged: the gate job's steps, plan and verdict, pull-request behaviour, repository_health_not_coalesced at zero, no schedule, the analysis commands and their evidence upload. Nothing wider is reinterpreted."
+    },
+    {
+      "id": "no-new-script-no-new-workflow",
+      "statement": "No new runnable script and no new workflow; the analysis stays input-triggered, not scheduled; the canary stays non-gating. A module extracted from an existing checker to keep it under the file-size threshold is not a new script."
+    },
+    {
+      "id": "foundational-publication",
+      "statement": "Each slice publishes alone, after its base holds corpus-full-v1, with an exact-candidate corpus."
+    },
+    {
+      "id": "measure-actual-durations",
+      "statement": "Before and after publication and hosted gate durations are recorded from existing records as evidence findings; a slice with no measured benefit is deleted."
+    },
+    {
+      "id": "no-capacity",
+      "statement": "No extra hosted capacity or parallelism is added by this Quest."
+    },
+    {
+      "id": "independent-verification",
+      "statement": "Each slice lands only with an independent approval newer than its last attempt, naming the verifier."
+    }
+  ],
+  "sealedAt": "e2fd8f8bfbd27525de3fba07a48cffdfae4e1635"
+}

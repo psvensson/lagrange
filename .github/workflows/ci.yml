@@ -1,5 +1,6 @@
 # GitHub Actions CI - the required pull-request and main-branch gate, and
-# (on main only, never gating) the repository's structural analysis.
+# (on main only, in its own job that runs after a green gate and never decides
+# whether a change is proved) the repository's structural analysis.
 #
 # The workflow supplies IDENTITY AND ENVIRONMENT; repository code decides what
 # must be proved. That is the whole design:
@@ -40,12 +41,9 @@ on:
 # outright and clobber declarations - that is exactly how
 # critical-replica-placement-causal-trace (300s declared, ~150s) died at
 # 120s on main 8fe278fe5.
-# One proof per ref in flight. A superseded pull-request push has nothing to
-# prove, so it is cancelled; a push to main is never cancelled, because its
-# run is the exact-sha proof the publisher and the red-main guard read.
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Serialization is decided per JOB, not per run (see the `concurrency` of each
+# job below), so the advisory `analysis` job can never hold up the next push's
+# `gate`.
 
 env:
   TAP_TIMEOUT_FLOOR: '120'
@@ -73,6 +71,17 @@ jobs:
     # the exact-sha proof the publisher reads, which must not be cut short
     # either. Hangs are bounded per file (600s) and per install step below.
     timeout-minutes: 360
+    # One proof per ref in flight. A superseded pull-request push has nothing
+    # to prove, so it is cancelled; a push to main is never cancelled, because
+    # its gate job is the exact-sha proof the publisher and the red-main guard
+    # read. The group ends with this job, so a queued gate for the next push
+    # starts as soon as this gate ends, whatever `analysis` is still doing.
+    concurrency:
+      group: ci-gate-${{ github.ref }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    # The proof range, handed to `analysis` so both jobs judge the same range.
+    outputs:
+      base: ${{ steps.range.outputs.base }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -88,6 +97,7 @@ jobs:
           fetch-depth: 0
 
       - name: Resolve the proof range
+        id: range
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -122,6 +132,7 @@ jobs:
 
           echo "proof range: $base..$(git rev-parse HEAD)"
           echo "LAGRANGE_CHECK_BASE=$base" >> "$GITHUB_ENV"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
 
       - name: Set up Node 22
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -223,6 +234,24 @@ jobs:
       - name: Ordinary proof
         run: npm run check:daily
 
+      # The reports the three ratchets above sealed, handed to the `analysis`
+      # job so each report is produced once per workflow, here. The seal binds
+      # a report to the bytes of the measured tree, the scripts, the root
+      # configuration and the installed tools, by relative name, so the
+      # analysis job's own checkout and install verify it. After a green gate
+      # only, the one case the analysis runs, and never for a pull request.
+      - name: Upload the sealed metric reports
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-metric-reports
+          path: |
+            test-output/analysis/complexity-src-test.json
+            test-output/analysis/unused-exports.json
+            test-output/analysis/file-size-src-test.json
+          retention-days: 1
+          if-no-files-found: error
+
       # The proof writes test-output/proof-scope.json itself, saying which sha
       # it proved and whether it ran the whole corpus; the canary reads it
       # rather than inferring the scope from this job's log.
@@ -249,27 +278,114 @@ jobs:
           retention-days: 14
           if-no-files-found: warn
 
-      # Structural analysis, coalesced out of the former repository-health
-      # workflow (gate-work-consolidation), which ran the same checkers over
-      # the same sha on a second checkout and install. Its LANE survives as
-      # continue-on-error: red here is debt to pay down, red above is a change
-      # that must not land, and the red-main guard reads only this workflow's
-      # conclusion, which these steps never decide. Main pushes only. The
-      # inventory runs first: the analyses read its generated inputs.
+  # Structural analysis, coalesced out of the former repository-health
+  # workflow (gate-work-consolidation). A SEPARATE JOB so that (a) its minutes
+  # are off the gate's critical path and outside the gate's concurrency group,
+  # and (b) the required proof is read from the `gate` job alone - the pre-push
+  # red-main guard asks for that job's conclusion. Its LANE survives from the
+  # step it replaces: structural debt must never decide whether a change is
+  # proved. A red analysis is debt to pay down, so the job is continue-on-error
+  # (it must not turn the run red for readers of the run conclusion), and it
+  # runs only after a green gate (an `if` without a status function implies
+  # success()), on main pushes only, never for a pull request. It does not
+  # measure again what the gate measured: it downloads the three sealed reports
+  # the gate's ratchets produced and consumes them through --from-report, whose
+  # provenance seal verifies them against THIS job's checkout and install. A
+  # report that does not verify fails the job; nothing recomputes it.
+  analysis:
+    name: analysis
+    needs: gate
+    if: github.event_name != 'pull_request'
+    continue-on-error: true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    concurrency:
+      group: ci-analysis-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      LAGRANGE_CHECK_BASE: ${{ needs.gate.outputs.base }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+
+      - name: Require the proof range
+        run: |
+          test -n "$LAGRANGE_CHECK_BASE" || {
+            echo "::error::the gate job did not resolve a proof range; the analysis refuses to substitute one"
+            exit 1
+          }
+
+      - name: Set up Node 22
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install gate CLI tools
+        timeout-minutes: 30
+        run: |
+          set -euo pipefail
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=2 install -y --no-install-recommends \
+            ripgrep jq default-jre-headless postgresql-client curl
+          HELM_VERSION=v3.16.3
+          HELM_ARCHIVE="helm-${HELM_VERSION}-linux-amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}"
+          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://get.helm.sh/${HELM_ARCHIVE}.sha256sum"
+          sha256sum --check "${HELM_ARCHIVE}.sha256sum"
+          tar -xzf "$HELM_ARCHIVE"
+          sudo install linux-amd64/helm /usr/local/bin/helm
+          helm version --short
+          WASM_TOOLS_VERSION=1.236.0
+          WASM_TOOLS_DIR="wasm-tools-${WASM_TOOLS_VERSION}-x86_64-linux"
+          WASM_TOOLS_ARCHIVE="${WASM_TOOLS_DIR}.tar.gz"
+          curl -fsSLO --connect-timeout 20 --max-time 300 --retry 2 --retry-max-time 120 "https://github.com/bytecodealliance/wasm-tools/releases/download/v${WASM_TOOLS_VERSION}/${WASM_TOOLS_ARCHIVE}"
+          echo "a4fe8101d98f4efeb4854fde05d7c6a36a9a61e8249d4c72afcda4a4944723fb  ${WASM_TOOLS_ARCHIVE}" | sha256sum --check
+          tar -xzf "$WASM_TOOLS_ARCHIVE"
+          sudo install "${WASM_TOOLS_DIR}/wasm-tools" /usr/local/bin/wasm-tools
+          wasm-tools --version
+
+      - name: Install dependencies
+        run: npm ci
+
+      # The analyses read the sealed import graph, a generated artefact a
+      # fresh checkout does not have. The gate's stale-seal check is the
+      # gate's to make; here the artefacts are only regenerated.
+      - name: Prepare generated test metadata
+        run: npm run -s test:metadata:refresh
+
+      # The gate's reports land where the readers look for them. The three
+      # files share one directory, so the artifact unpacks flat into it.
+      - name: Download the gate's sealed metric reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gate-metric-reports
+          path: test-output/analysis
+
+      # Verify before anything can recompute: test:owner-debt:prepare would
+      # silently produce a complexity or file-size report that fails its seal.
+      # Each reader refuses a missing or stale report with a typed message.
+      - name: Verify the gate's sealed metric reports
+        run: |
+          npm run test:complexity:from-report
+          npm run test:unused:ratchet:from-report
+          npm run audit:file-size:from-report
+
       - name: Whole-repository structural analysis
-        if: github.event_name != 'pull_request'
-        # Its own bound, because continue-on-error absorbs a failing step but
-        # not a job timeout: analysis that overran would otherwise kill the
-        # required run and block every later push.
+        # Its own bound, tighter than the job's install-inclusive one.
         timeout-minutes: 45
-        continue-on-error: true
         run: |
           npm run test:owner-debt:prepare
           npm run test:static:from-reports
           npm run model:contracts
 
       - name: Upload health evidence
-        if: always() && github.event_name != 'pull_request'
+        if: always()
         continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

@@ -44,6 +44,7 @@ quests:
   - hosted-gate-user-namespace-capability
   - land-prepares-publication-integrates
   - proof-requirement-by-change-risk
+  - land-evidence-reuse-and-analysis-job
 authorizes:
   - scripts
   - test
