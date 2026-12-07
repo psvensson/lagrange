@@ -70,6 +70,45 @@ test('absence of research leaves ordinary comparison rendering unchanged', () =>
   assert.ok(arrayEvery(tables, (table) => table.rows.length === 1));
 });
 
+test('Scenario B research sweep entries render as a segregated research-only table', () => {
+  const matrix = matrixWithResearch();
+  matrix.gcpWarmSessions.scenarioBSessions = [{
+    label: RESEARCH_LABEL,
+    profileLabel: 'fan-out w=16 @ 50 dec/s x 128 ops',
+    committedPerSec: 12.909,
+    execP50Ms: 1152.4,
+    execP95Ms: 1576.6,
+    queueDelayP50Ms: 3251.6,
+    e2eP50Ms: 4178.2,
+    e2eP95Ms: 7297.8,
+    oracleVerifiedCount: 128,
+    scheduledDecisions: 128,
+    readyCellHits: 512,
+    callCellInvocations: 512,
+    partialBytesPerDecision: 792,
+  }, {
+    label: RESEARCH_LABEL,
+    profileLabel: 'incomplete fixture',
+    committedPerSec: 1,
+    partialBytesPerDecision: Number.NaN,
+  }];
+  const tables = buildMeasurementBreakdownTable(matrix, OPTIONS);
+  const research = tables.slice(2);
+  assert.equal(research.length, 4);
+  const scenarioBTable = research[3];
+  assert.match(scenarioBTable.heading, /research.*Scenario B/i);
+  assert.match(scenarioBTable.description, /not admitted/i);
+  assert.equal(scenarioBTable.rows[0].status, 'research-only');
+  assert.notEqual(scenarioBTable.rows[0].status, CLAIM_CELL_STATUS.VALID_OBSERVED);
+  assert.equal(scenarioBTable.rows[0].values[2], '12.909 dec/s');
+  assert.equal(scenarioBTable.rows[0].values[6], '128/128');
+  assert.equal(scenarioBTable.rows[0].values[7], '512/512');
+  assert.equal(scenarioBTable.rows[0].values[8], '792 B');
+  assert.equal(scenarioBTable.rows[1].values[6], '-');
+  assert.equal(scenarioBTable.rows[1].values[7], '-');
+  assert.equal(scenarioBTable.rows[1].values[8], '-');
+});
+
 test('capacity cell rendering separates committed throughput, terminal completion rate, ' +
   'conflict-exhausted rate, and drain time', () => {
   const rendered = formatCell({

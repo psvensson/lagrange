@@ -235,6 +235,18 @@ const GCP_WARM_SESSION_HEADERS = Object.freeze([
   'Attempt Telemetry Join',
 ]);
 
+const GCP_SCENARIO_B_RESEARCH_HEADERS = Object.freeze([
+  'Configuration & Recorded Revision',
+  'Workload Profile',
+  'Committed Decisions/s',
+  'Exec p50 / p95 (ms)',
+  'Queue Delay p50 (ms)',
+  'E2E p50 / p95 (ms)',
+  'Oracle Verified',
+  'Ready-Cell Hits',
+  'Partial Bytes / Decision',
+]);
+
 const LAGRANGE_TARGET_ID = 'lagrange';
 const RESEARCH_ROW_STATUS = 'research-only';
 const RESEARCH_DESCRIPTION = 'Reported GCP research summaries; not admitted comparative ' +
@@ -322,9 +334,16 @@ function buildPartSpeedRow(target, claimKey) {
   return buildPartSpeedRowFromTimings(label, cell.status, cell.metrics?.runs?.[0]?.timingsSec);
 }
 
+function fmtRatio(numerator, denominator) {
+  return numberIsFinite(numerator) && numberIsFinite(denominator) ?
+    `${numerator}/${denominator}` : '-';
+}
+
+function fmtBytes(value) {
+  return numberIsFinite(value) ? `${value} B` : '-';
+}
+
 function buildGcpWarmSessionRow(s) {
-  const joined = s.exactJoinedAttempts !== null && s.totalClientAttempts !== null ?
-    `${s.exactJoinedAttempts}/${s.totalClientAttempts}` : '-';
   return {
     status: RESEARCH_ROW_STATUS,
     values: [
@@ -339,7 +358,24 @@ function buildGcpWarmSessionRow(s) {
       formatNum(s.newOrderCoordSubmissions, 2),
       `${formatNum(s.newOrderCoordPersistMs, 1)} ms`,
       `${formatNum(s.newOrderCommitRunMs, 1)} ms`,
-      joined,
+      fmtRatio(s.exactJoinedAttempts, s.totalClientAttempts),
+    ],
+  };
+}
+
+function buildGcpScenarioBResearchRow(s) {
+  return {
+    status: RESEARCH_ROW_STATUS,
+    values: [
+      s.label,
+      s.profileLabel,
+      `${formatNum(s.committedPerSec, 3)} dec/s`,
+      fmtMsPair(s.execP50Ms, s.execP95Ms),
+      `${formatNum(s.queueDelayP50Ms, 1)} ms`,
+      fmtMsPair(s.e2eP50Ms, s.e2eP95Ms),
+      fmtRatio(s.oracleVerifiedCount, s.scheduledDecisions),
+      fmtRatio(s.readyCellHits, s.callCellInvocations),
+      fmtBytes(s.partialBytesPerDecision),
     ],
   };
 }
@@ -369,6 +405,14 @@ function buildResearchBreakdownTables(summary) {
       description: RESEARCH_DESCRIPTION,
       headers: GCP_WARM_SESSION_HEADERS,
       rows: arrayMap(summary.sessions, buildGcpWarmSessionRow),
+    });
+  }
+  if (Array.isArray(summary.scenarioBSessions) && summary.scenarioBSessions.length > 0) {
+    tables.push({
+      heading: 'GCP research - Scenario B Colocated Risk-Decision Sweep',
+      description: RESEARCH_DESCRIPTION,
+      headers: GCP_SCENARIO_B_RESEARCH_HEADERS,
+      rows: arrayMap(summary.scenarioBSessions, buildGcpScenarioBResearchRow),
     });
   }
   return tables;
