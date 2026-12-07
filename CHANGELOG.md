@@ -10,6 +10,34 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
+## [0.4.4] — 2026-12-07
+
+### Added
+- **Scenario B v3 7-node matched-budget crossover benchmark harness and GCP spend custody (`test/distributed/harness/`, `docs/benchmarks/`):**
+  wires 7-node `lagrange-7node-rf3` and matched-budget `tidb-tikv-7vm-rf3` Scenario B v3 (`b1-primary-v3` 1 GiB) research arms, fail-closed GCP teardown and SSH ControlMaster isolation, and live `payload_checksum` verification across Scenario B WASI risk services (`examples/scenario-b-risk-decision/lagrange.service.js`).
+- **Exact corrected-candidate delta proof continuation and controller reservation leases (`scripts/`):**
+  adds safe same-SHA and corrected-candidate delta continuation (`scripts/test-execution-delta.js`, `scripts/test-execution-retention.js`), Tier 1 3-node MovieLens daily merge gate, PID-scoped controller heavy-job leases, and one-shot obligation prerequisite preparation.
+
+### Changed
+- **Deterministic Rendezvous (HRW) partition and split-child placement (`src/query/sql-query-engine-provisioning-methods.js`, `src/partition/managed-split-workflow.js`):**
+  replaces lexicographic local-first target ordering with deterministic SHA-256 Rendezvous scoring over `(partitionId, nodeId)`, spreading initial table partitions and split children evenly across all eligible cluster nodes while preserving explicit caller-supplied target ordering.
+- **240 s wall-clock formation acceleration and control-plane readiness caching (`src/control-plane/`, `src/bootstrap/`, `src/raft/`):**
+  accelerates fresh cluster formation under the 240 s comparative readiness contract by removing duplicate local CDC applies, eliminating main-thread ELU churn during startup, memoizing readiness snapshot inputs per live `clusterIncarnationFence`, and serializing `reconcileReservations()` in single-flight.
+
+### Fixed
+- **Bulk-load Raft snapshot-cadence event-loop starvation and write-key normalization overhead (`src/raft/`, `src/query/`):**
+  replaces full `_raft_rs_log` payload materialization in `RaftRsDurableStore` metadata checks (`hasDurableRecordIn`, `readDurableMetadataIn`, `OCTET_LENGTH(data)`) with O(1)-heap readers; prevents 1 s SHA-256 re-hashing of mirror-barrier-pinned checkpoints with a 25 ms racy-stat guard and bounded descriptor tracking while re-establishing authoritative checkpoint integrity at compaction; eliminates per-cell `:memory:` SQLite database churn during write-key extraction via the exact SQLite §3.1 affinity fast path; and eliminates control-plane readiness-lease renewal starvation under sustained bulk ingestion and organic splitting.
+- **Split-replica promotion integrity and retired worker claim release (`src/rebalancer/`, `src/control-plane/`, `src/node/`):**
+  removes synthetic `SYNCING->ACTIVE` promotion on split children and releases retired retained `CREATE_REPLICA` worker claims so organic split replication converges without deadlocking.
+- **Definitive pre-commit batch retry gating (`examples/scenario-b-risk-decision/scenario-b-service-compiler.js`):**
+  restricts bulk INSERT batch retries strictly to server-typed pre-commit PG SQLSTATEs (`40001`, `55P03`, `57P03`) and pre-commit engine error codes, removing error-message regex authorization so ambiguously committed (`08007`) batches are never retried.
+- **Ordered-set vanished-path lookup in delta continuation (`scripts/test-execution-delta.js`):**
+  uses `orderedStringSetHas` for `vanishedPaths` checks when a corrected candidate edits classified test files.
+
+### Known limitations
+- **Rolling-restart convergence is statistical, not bounded-time guaranteed.** Safety invariants remain a hard floor, while bounded-time convergence under rolling restarts is tracked statistically (`docs/convergence-donewhen-metric.md`).
+- **Alpha surface and comparative evidence scope:** SQL dialect, wire protocols, storage formats, and admin CLI behaviour may change between `0.x` releases without in-place migration guarantees; comparative capacity tables publish only admitted multi-host observations.
+
 ## [0.4.3] — 2026-12-03
 
 Formation health at cut time: `formation health: 0/20 passed (0%), 0 with a starved seed`.
@@ -803,7 +831,8 @@ extensively tested, but not production-hardened; see _Known limitations_ below.
 - Alpha surface: SQL coverage, wire protocols, and admin/CLI behaviour may
   change between `0.x` releases without migration guarantees.
 
-[Unreleased]: https://github.com/psvensson/lagrange/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/psvensson/lagrange/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/psvensson/lagrange/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/psvensson/lagrange/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/psvensson/lagrange/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/psvensson/lagrange/compare/v0.4.0...v0.4.1

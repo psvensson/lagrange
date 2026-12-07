@@ -1,6 +1,6 @@
 {
   "name": "lagrange-server",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Experimental distributed runtime for data-intensive services with integrated SQL storage and WebAssembly execution",
   "repository": {
     "type": "git",

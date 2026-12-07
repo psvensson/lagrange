@@ -52,6 +52,8 @@ const PARTITION_PLACEMENT_ADMIN_PATH = '/api/admin/diagnostics/partitions?view=p
 const DEFAULT_TELEMETRY_ADMIN_PORT = 8081;
 const DEFAULT_TELEMETRY_TIMEOUT_MS = 5000;
 const DEFAULT_PARTITION_SETTLE_TIMEOUT_MS = 360000;
+const PARTITION_SETTLE_MS_PER_TARGET_PARTITION = 45000;
+const MAX_PARTITION_SETTLE_TIMEOUT_MS = 1800000;
 const DEFAULT_PARTITION_SETTLE_POLL_MS = 2000;
 const DEFAULT_PARTITION_SETTLE_STABLE_SAMPLES = 2;
 const DEFAULT_EXPECTED_REPLICATION_FACTOR = 3;
@@ -987,10 +989,31 @@ function safeIntAtLeast(value, minValue, fallback) {
   return numberIsSafeInteger(value) && value >= minValue ? value : fallback;
 }
 
-function resolvePartitionSettleOptions(runtime = {}) {
+function resolveDefaultPartitionSettleTimeoutMs(partitionPolicies) {
+  if (!partitionPolicies || typeof partitionPolicies !== 'object') {
+    return DEFAULT_PARTITION_SETTLE_TIMEOUT_MS;
+  }
+  let totalTargetPartitions = 0;
+  for (const tableName of SCENARIO_B_TABLE_NAMES) {
+    const target = Number(partitionPolicies?.[tableName]?.targetPartitions ?? 0);
+    if (numberIsFinite(target) && target > 0) totalTargetPartitions += target;
+  }
+  if (totalTargetPartitions <= 0) return DEFAULT_PARTITION_SETTLE_TIMEOUT_MS;
+  return Math.min(
+    MAX_PARTITION_SETTLE_TIMEOUT_MS,
+    Math.max(
+      DEFAULT_PARTITION_SETTLE_TIMEOUT_MS,
+      totalTargetPartitions * PARTITION_SETTLE_MS_PER_TARGET_PARTITION,
+    ),
+  );
+}
+
+function resolvePartitionSettleOptions(runtime = {}, partitionPolicies = null) {
   return {
     timeoutMs: safeIntAtLeast(
-      runtime?.partitionSettleTimeoutMs, 1, DEFAULT_PARTITION_SETTLE_TIMEOUT_MS,
+      runtime?.partitionSettleTimeoutMs,
+      1,
+      resolveDefaultPartitionSettleTimeoutMs(partitionPolicies),
     ),
     pollMs: safeIntAtLeast(
       runtime?.partitionSettlePollMs, 0, DEFAULT_PARTITION_SETTLE_POLL_MS,
@@ -1123,7 +1146,7 @@ function buildImmediateUnsettledResult(reason) {
 async function awaitSettledScenarioBPartitionLayout(telemetryNodes, options = {}) {
   const roles = normalizeTelemetryNodes(telemetryNodes);
   const rt = resolveTelemetryRuntime(options.runtime);
-  const settleOpts = resolvePartitionSettleOptions(options.runtime);
+  const settleOpts = resolvePartitionSettleOptions(options.runtime, options.partitionPolicies);
   const startedAtMs = rt.clock();
   if (roles.length === 0) {
     return buildImmediateUnsettledResult('no_telemetry_nodes');

@@ -570,7 +570,7 @@
   "targets": [
     {
       "targetId": "lagrange",
-      "label": "Lagrange 0.4.2 (3 nodes)",
+      "label": "Lagrange 0.4.4 (3 nodes)",
       "advertisedLabel": "Lagrange",
       "category": "distributed-native",
       "detailPageMd": "tidb-comparison-progress.md",
@@ -1648,7 +1648,7 @@
     },
     {
       "targetId": "lagrange-5node-rf3",
-      "label": "Lagrange 0.4.2 (5 nodes, RF=3 configured)",
+      "label": "Lagrange 0.4.4 (5 nodes, RF=3 configured)",
       "advertisedLabel": "Lagrange (5-Node RF=3)",
       "category": "distributed-native-scaleout",
       "detailPageMd": "scaleout-3to5-node-rf3-progress.md",
@@ -9131,7 +9131,7 @@
       "rows": [
         {
           "rowId": "fixed/lagrange",
-          "label": "Fixed workload: Lagrange 0.4.2",
+          "label": "Fixed workload: Lagrange 0.4.4",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/fixed-3node",
@@ -9571,7 +9571,7 @@
         },
         {
           "rowId": "prop/lagrange",
-          "label": "Proportional growth: Lagrange 0.4.2",
+          "label": "Proportional growth: Lagrange 0.4.4",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/prop-3node",
@@ -10011,7 +10011,7 @@
         },
         {
           "rowId": "hot/lagrange",
-          "label": "Hot contention: Lagrange 0.4.2",
+          "label": "Hot contention: Lagrange 0.4.4",
           "cells": {
             "3-node": {
               "claimKey": "lagrange/scaleout/hot-3node",

@@ -185,7 +185,7 @@ function buildConfigEntry(spec) {
 const RAW_CONFIGURATIONS = [
   {
     targetId: SCENARIO_B_TARGET_ID.LAGRANGE_3NODE,
-    label: 'Lagrange 0.4.2 (3 nodes, RF=3 colocated WASI risk services)',
+    label: 'Lagrange 0.4.4 (3 nodes, RF=3 colocated WASI risk services)',
     advertisedLabel: 'Lagrange',
     engineFamily: SCENARIO_B_ENGINE_FAMILY.LAGRANGE,
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,
@@ -216,7 +216,7 @@ const RAW_CONFIGURATIONS = [
   },
   {
     targetId: SCENARIO_B_TARGET_ID.LAGRANGE_5NODE_RF3,
-    label: 'Lagrange 0.4.2 (5 nodes, RF=3 configured, colocated WASI risk services)',
+    label: 'Lagrange 0.4.4 (5 nodes, RF=3 configured, colocated WASI risk services)',
     advertisedLabel: 'Lagrange (5-Node RF=3)',
     engineFamily: SCENARIO_B_ENGINE_FAMILY.LAGRANGE,
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,
@@ -689,7 +689,7 @@ const RAW_CONFIGURATIONS = [
 const RAW_SCALEOUT_CONFIGURATIONS = [
   {
     targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
-    label: 'Lagrange 0.4.2 (7 nodes, RF=3 configured, colocated WASI risk services)',
+    label: 'Lagrange 0.4.4 (7 nodes, RF=3 configured, colocated WASI risk services)',
     advertisedLabel: 'Lagrange (7-Node RF=3 Primary Research Baseline)',
     engineFamily: SCENARIO_B_ENGINE_FAMILY.LAGRANGE,
     protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.LAGRANGE_SERVICE_AND_PGWIRE,

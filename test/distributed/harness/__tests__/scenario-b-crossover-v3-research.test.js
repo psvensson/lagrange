@@ -39,6 +39,10 @@ import {
   stringIncludes,
 } from '../real-product-captured-intrinsics.js';
 import {
+  SCENARIO_B_LAYOUT_SETTLE_STATUS,
+  awaitSettledScenarioBPartitionLayout,
+} from '../scenario-b-call-cell-telemetry.js';
+import {
   COMPARATIVE_TARGET,
   PD_IMAGE_DEFAULT,
   TARGET_DATA_HOSTS,
@@ -635,5 +639,54 @@ describe('scenario-b-v3-research profile, spend admission, provisioning, and CLI
     ]);
     assert.notEqual(badMulti.status, 0);
     assert.match(badMulti.stderr, /measures one registered Scenario B target/u);
+  });
+
+  it('scales default partition settle timeout by target partitions up to the 30-minute cap', async () => {
+    const runWithPolicies = async (partitionPolicies, explicitTimeoutMs) => {
+      let nowMs = 0;
+      return awaitSettledScenarioBPartitionLayout(
+        [{nodeId: 'node-1', address: '10.0.0.1'}],
+        {
+          partitionPolicies,
+          observeTableTransitions: async () => [],
+          runtime: {
+            telemetryNow: () => nowMs,
+            sleepMs: async (ms) => {
+              nowMs += Math.max(1, ms);
+            },
+            partitionSettlePollMs: 60000,
+            ...(explicitTimeoutMs !== undefined ?
+              {partitionSettleTimeoutMs: explicitTimeoutMs} : {}),
+            fetchTelemetryHttpJson: async () => ({
+              status: 200,
+              json: {nodeId: 'node-1', partitionsById: {}},
+            }),
+          },
+        },
+      );
+    };
+
+    const b0Policies = {
+      accounts: {targetPartitions: 1}, account_events: {targetPartitions: 4},
+      merchants: {targetPartitions: 1}, merchant_events: {targetPartitions: 4},
+      devices: {targetPartitions: 1}, device_events: {targetPartitions: 2},
+      related_accounts: {targetPartitions: 1}, related_account_events: {targetPartitions: 2},
+    };
+    const b0Res = await runWithPolicies(b0Policies);
+    assert.equal(b0Res.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+    assert.equal(b0Res.elapsedMs, 720000, 'b0 (16 target partitions) scales default settle timeout to 720 s');
+
+    const b1Policies = {
+      accounts: {targetPartitions: 1}, account_events: {targetPartitions: 16},
+      merchants: {targetPartitions: 1}, merchant_events: {targetPartitions: 16},
+      devices: {targetPartitions: 1}, device_events: {targetPartitions: 8},
+      related_accounts: {targetPartitions: 1}, related_account_events: {targetPartitions: 8},
+    };
+    const b1Res = await runWithPolicies(b1Policies);
+    assert.equal(b1Res.status, SCENARIO_B_LAYOUT_SETTLE_STATUS.UNSETTLED);
+    assert.equal(b1Res.elapsedMs, 1800000, 'b1 (52 target partitions) caps default settle timeout at 1800 s');
+
+    const explicitRes = await runWithPolicies(b1Policies, 120000);
+    assert.equal(explicitRes.elapsedMs, 120000, 'explicit runtime.partitionSettleTimeoutMs overrides scaled default');
   });
 });

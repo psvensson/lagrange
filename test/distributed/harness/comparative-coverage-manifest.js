@@ -62,8 +62,8 @@ const PG_SYNC_STANDBYS_LABEL =
 // The 14 advertised configurations. `advertisedLabel` is what earlier pages
 // called the configuration; `label` describes what the deployer starts.
 const ADVERTISED_TARGETS = Object.freeze(arrayMap([
-  [T.LAGRANGE, 'Lagrange 0.4.2 (3 nodes)', 'Lagrange', 'distributed-native', DETAIL.TIDB, 3],
-  [T.LAGRANGE_5, 'Lagrange 0.4.2 (5 nodes, RF=3 configured)', 'Lagrange (5-Node RF=3)',
+  [T.LAGRANGE, 'Lagrange 0.4.4 (3 nodes)', 'Lagrange', 'distributed-native', DETAIL.TIDB, 3],
+  [T.LAGRANGE_5, 'Lagrange 0.4.4 (5 nodes, RF=3 configured)', 'Lagrange (5-Node RF=3)',
     'distributed-native-scaleout', DETAIL.SCALEOUT, 5],
   [T.TIDB, 'TiDB + TiKV v8.5.8', 'TiDB + TiKV', 'distributed-sql', DETAIL.TIDB, 3],
   [T.PG_SINGLE, 'PostgreSQL 17 (single primary)',
@@ -180,7 +180,7 @@ function buildTargetClaims(targetId) {
 }
 
 const SCALEOUT_ITEMS = Object.freeze([
-  [T.LAGRANGE, 'Lagrange 0.4.2'],
+  [T.LAGRANGE, 'Lagrange 0.4.4'],
   [T.TIDB, 'TiDB + TiKV v8.5.8'],
   [T.CITUS_SQL, 'Citus 13 (Sharded SQL + App)'],
   [T.YUGABYTE_YSQL, 'YugabyteDB 2024.2 (YSQL + App)'],
