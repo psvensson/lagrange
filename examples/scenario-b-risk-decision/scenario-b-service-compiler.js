@@ -541,12 +541,12 @@ function buildBatchedInsertQueryFromVals(batchVals, param, tableSql) {
   return {batchSql: `${tableSql} VALUES ${tuples.join(', ')}`, params};
 }
 
-// Definitive server-typed pre-commit refusal codes guaranteed by PG wire
+// Definitive server-typed refusal codes guaranteed by PG wire
 // (pgwire-transaction-outcome.js + pgwire-result-mapper.js) to be emitted ONLY
 // when the commit point was never reached. Error-message matching alone must
 // NEVER authorize retrying a multi-row INSERT batch.
 const DEFINITIVE_PRE_COMMIT_BATCH_SQLSTATES = new Set([
-  '40001', // serialization_failure (pre-commit write/prepare conflict)
+  '40001', // serialization_failure (write/prepare conflict before commit)
   '55P03', // lock_not_available (topology_transition_active / lock / provisioning pending)
   '57P03', // cannot_connect_now (provisioning_unavailable / formation_pending)
 ]);

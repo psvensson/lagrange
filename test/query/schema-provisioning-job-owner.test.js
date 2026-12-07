@@ -58,7 +58,13 @@ test('provisioning target selection projects one committed serve answer',
     });
     t.equal(answers, 1, 'synchronous selection reads the owner once');
     t.same(result.epoch, earlier.epoch, 'target IDs and epoch describe one answer');
-    t.same(result.nodeIds, earlier.eligibleNodeIds);
+    t.same(
+      result.nodeIds,
+      first.engine.orderProvisionTargetNodeIds(
+        earlier.eligibleNodeIds,
+        'adjacent-cohorts',
+      ),
+    );
     t.equal(result.contractState, OWNER_CONTRACT_STATE.UNDER_REPLICATED);
   });
 
@@ -204,9 +210,13 @@ for (const {replicaCount, members, targetNodeIds, expected} of [
       assertProvisioningOwnership: async () => native.events.push('ownership'),
     }), {message: 'the founding admission reached the native boundary'});
 
-    t.same(native.checked, expected, 'admission reaches only the required healthy targets');
-    t.same(native.proposals[0]?.moves.map(({targetNodeId}) => targetNodeId), expected);
-    t.same(native.events, [...expected, 'ownership', 'found'],
+    const expectedTargets = targetNodeIds ?
+      expected :
+      engine.orderProvisionTargetNodeIds(members, 'width-probe-p1')
+        .slice(0, replicaCount ?? 1);
+    t.same(native.checked, expectedTargets, 'admission reaches only the required healthy targets');
+    t.same(native.proposals[0]?.moves.map(({targetNodeId}) => targetNodeId), expectedTargets);
+    t.same(native.events, [...expectedTargets, 'ownership', 'found'],
       'the job fence is checked after admission and before FOUND');
     t.equal(native.proposals.length, 1);
   });
@@ -219,16 +229,20 @@ test('founding checks the next eligible target after a pre-effect refusal',
     state.nodes.push({...state.nodes[0], node_id: 'serve-d'});
     state.publications = [serveRefreshPublication(3, members)];
     await readiness.readServeEligibility();
+    const orderedMembers = engine.orderProvisionTargetNodeIds(
+      members,
+      'alternate-probe-p1',
+    );
     const native = captureFoundingAdmission(engine, (nodeId) => ({
-      allowed: nodeId !== 'serve-a',
+      allowed: nodeId !== orderedMembers[0],
     }));
     await t.rejects(engine.provisionInitialTablePartition({
       schemaJobId: FOUNDING_TEST_JOB_ID,
       partitionId: 'alternate-probe-p1', replicaCount: 3,
     }), {message: 'the founding admission reached the native boundary'});
-    t.same(native.checked, members);
+    t.same(native.checked, orderedMembers);
     t.same(native.proposals[0]?.moves.map(({targetNodeId}) => targetNodeId),
-      ['serve-b', 'serve-c', 'serve-d']);
+      orderedMembers.slice(1));
     t.equal(native.proposals.length, 1, 'an unknown native reply never selects a second set');
   });
 
@@ -238,6 +252,10 @@ test('founding rechecks the cohort after the schema ownership fence',
       createServeRefreshFixture(t, createGateway());
     state.nodes[2].ready_lease_expires_at = 1100;
     await readiness.readServeEligibility();
+    const orderedMembers = engine.orderProvisionTargetNodeIds(
+      ['serve-a', 'serve-b', 'serve-c'],
+      'ownership-probe-p1',
+    );
     const native = captureFoundingAdmission(engine);
     await t.rejects(engine.provisionInitialTablePartition({
       schemaJobId: FOUNDING_TEST_JOB_ID,
@@ -247,9 +265,10 @@ test('founding rechecks the cohort after the schema ownership fence',
         clock.now = 1200;
       },
     }), {message: 'the founding admission reached the native boundary'});
-    t.same(native.events, ['serve-a', 'serve-b', 'serve-c', 'ownership', 'found']);
+    t.same(native.events, [...orderedMembers, 'ownership', 'found']);
     t.same(native.proposals[0]?.moves.map(({targetNodeId}) => targetNodeId),
-      ['serve-a', 'serve-b'], 'founding retains only the still-affirmed majority');
+      orderedMembers.filter((nodeId) => nodeId !== 'serve-c'),
+      'founding retains only the still-affirmed majority');
   });
 
 test('admission outlasting the parent deadline cannot found a healthy cohort',
@@ -258,6 +277,10 @@ test('admission outlasting the parent deadline cannot found a healthy cohort',
       createServeRefreshFixture(t, createGateway());
     await readiness.readServeEligibility();
     engine.nowFn = () => clock.now;
+    const orderedMembers = engine.orderProvisionTargetNodeIds(
+      ['serve-a', 'serve-b', 'serve-c'],
+      'deadline-probe-p1',
+    );
     const native = captureFoundingAdmission(engine, () => {
       clock.now += 50;
       return {allowed: true};
@@ -272,7 +295,7 @@ test('admission outlasting the parent deadline cannot found a healthy cohort',
     }), {errorCode: 'TIMEOUT'});
     t.same(readiness.answerServeCohort().eligibleNodeIds,
       ['serve-a', 'serve-b', 'serve-c'], 'lease time and job budget are independent');
-    t.same(native.checked, ['serve-a'], 'later prechecks cannot start after the budget');
+    t.same(native.checked, [orderedMembers[0]], 'later prechecks cannot start after the budget');
     t.same(native.proposals, [], 'a spent budget cannot reach the founding owner');
   });
 
@@ -299,14 +322,20 @@ for (const explicit of [false, true]) {
     async (t) => {
       const {engine, readiness} = createServeRefreshFixture(t, createGateway());
       await readiness.readServeEligibility();
+      const firstTarget = explicit ?
+        'serve-a' :
+        engine.orderProvisionTargetNodeIds(
+          ['serve-a', 'serve-b', 'serve-c'],
+          'admission-unknown-p1',
+        )[0];
       const native = captureFoundingAdmission(engine, (nodeId) =>
-        nodeId === 'serve-a' ? {} : {allowed: true});
+        nodeId === firstTarget ? {} : {allowed: true});
       await t.rejects(engine.provisionInitialTablePartition({
         schemaJobId: FOUNDING_TEST_JOB_ID,
         partitionId: 'admission-unknown-p1', replicaCount: 2,
         ...(explicit ? {targetNodeIds: ['serve-a', 'serve-b', 'serve-c']} : {}),
       }), {code: QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE});
-      t.same(native.checked, ['serve-a']);
+      t.same(native.checked, [firstTarget]);
       t.same(native.proposals, []);
     });
 }
@@ -316,6 +345,12 @@ for (const explicit of [false, true]) {
     async (t) => {
       const {engine, readiness} = createServeRefreshFixture(t, createGateway());
       await readiness.readServeEligibility();
+      const firstTarget = explicit ?
+        'serve-a' :
+        engine.orderProvisionTargetNodeIds(
+          ['serve-a', 'serve-b', 'serve-c'],
+          'cancelled-admission-p1',
+        )[0];
       const cancellationToken = new CancellationToken();
       const native = captureFoundingAdmission(engine, () => {
         cancellationToken.cancel('provisioning test cancelled');
@@ -327,7 +362,7 @@ for (const explicit of [false, true]) {
         cancellationToken,
         ...(explicit ? {targetNodeIds: ['serve-a', 'serve-b', 'serve-c']} : {}),
       }), {message: 'provisioning test cancelled'});
-      t.same(native.checked, ['serve-a']);
+      t.same(native.checked, [firstTarget]);
       t.same(native.proposals, []);
     });
 }
@@ -446,7 +481,13 @@ for (const heldReadFails of [false, true]) {
     t.equal(gateway.rows.get(jobKey)?.status, 'SUCCEEDED',
       'the existing schema retry completes the retained intent');
     t.equal(nativeDispatches.length, 1);
-    t.same(nativeDispatches[0]?.nodeIds, ['serve-a', 'serve-b', 'serve-c']);
+    t.same(
+      nativeDispatches[0]?.nodeIds,
+      engine.orderProvisionTargetNodeIds(
+        ['serve-a', 'serve-b', 'serve-c'],
+        nativeDispatches[0]?.partitionId,
+      ),
+    );
     t.equal(nativeDispatches[0]?.epoch?.publicationEpoch, 5);
     t.equal(service.schemaProvisioningJobOwner.retryTimersByWorkflowId.size, 0);
     t.equal(gateway.writes.filter((write) => write.tableName === 'tables' &&

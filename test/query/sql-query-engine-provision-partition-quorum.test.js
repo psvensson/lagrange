@@ -660,7 +660,7 @@ async (t) => {
 
   t.same(
     uniqueNodeIds(checkedTargetNodeIds),
-    [localNodeId, 'node-b', 'node-c'],
+    engine.orderProvisionTargetNodeIds([localNodeId, 'node-b', 'node-c'], partitionId),
     'admission convergence should still probe the full RF3 cohort',
   );
   t.same(
@@ -774,19 +774,23 @@ test('SQLQueryEngine - provisionInitialTablePartition completes RF3 ' +
     }, 'the stamp binds each founder to its actual node');
   }
 
+  const expectedOrder = engine.orderProvisionTargetNodeIds(
+    [localNodeId, 'node-b', 'node-c'],
+    partitionId,
+  );
   t.same(
     uniqueNodeIds(checkedTargetNodeIds),
-    [localNodeId, 'node-b', 'node-c'],
+    expectedOrder,
     'admission probe should still evaluate the full RF3 cohort first',
   );
   t.same(
     createdTargetNodeIds,
-    [localNodeId, 'node-b', 'node-c'],
+    expectedOrder,
     'create phase should still attempt all admitted RF3 targets until shortfall is known',
   );
   t.same(
     executedTargetNodeIds,
-    [localNodeId, 'node-b'],
+    expectedOrder.filter((nodeId) => nodeId !== 'node-c'),
     'RF3 provisioning may degrade to the two-node quorum cohort',
   );
   t.same(
@@ -871,14 +875,18 @@ test('SQLQueryEngine - provisionInitialTablePartition rejects RF3 ' +
     /Unable to satisfy minimum routable provisioning cohort/,
   );
 
+  const expectedOrder = engine.orderProvisionTargetNodeIds(
+    [localNodeId, 'node-b', 'node-c'],
+    partitionId,
+  );
   t.same(
     uniqueNodeIds(checkedTargetNodeIds),
-    [localNodeId, 'node-b', 'node-c'],
+    expectedOrder,
     'admission probe should still evaluate all RF3 targets',
   );
   t.same(
     createdTargetNodeIds,
-    [localNodeId, 'node-b', 'node-c'],
+    expectedOrder,
     'create phase should discover the shortfall before failing',
   );
   t.same(
@@ -963,14 +971,18 @@ test('SQLQueryEngine - provisionInitialTablePartition aborts provisional ' +
     /Unable to satisfy minimum routable provisioning cohort/,
   );
 
+  const expectedOrder = engine.orderProvisionTargetNodeIds(
+    ['node-a', 'node-b'],
+    partitionId,
+  );
   t.same(
     uniqueNodeIds(checkedTargetNodeIds),
-    ['node-a', 'node-b'],
+    expectedOrder,
     'admission probe should run for both target nodes before create phase',
   );
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b'],
+    expectedOrder,
     'create phase should still attempt admitted targets until minimum is met',
   );
   t.same(
@@ -1105,18 +1117,16 @@ test('SQLQueryEngine - retryable durable schema shortfall retains and reuses ' +
     'TABLE_PARTITION_PROVISIONING_RETRYABLE',
     'the implicit durable-job shortfall requests owner continuation',
   );
+  const expectedRemaining = engine.orderProvisionTargetNodeIds(
+    targetNodeIds,
+    partitionId,
+  ).filter((nodeId) => nodeId !== localNodeId);
   t.same(
     admissionReentries,
-    [
-      {
-        targetNodeId: 'node-b',
-        code: 'OPERATION_CREATION_ADMISSION_REENTER',
-      },
-      {
-        targetNodeId: 'node-c',
-        code: 'OPERATION_CREATION_ADMISSION_REENTER',
-      },
-    ],
+    expectedRemaining.map((targetNodeId) => ({
+      targetNodeId,
+      code: 'OPERATION_CREATION_ADMISSION_REENTER',
+    })),
     'remaining targets receive typed effect-boundary admission re-entry',
   );
   const firstOperationId = `${schemaJobId}:operation:${localNodeId}`;

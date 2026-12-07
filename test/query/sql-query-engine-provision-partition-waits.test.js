@@ -166,10 +166,14 @@ test('SQLQueryEngine - provisionInitialTablePartition provisions requested ' +
     },
   });
 
+  const expectedOrder = engine.orderProvisionTargetNodeIds(
+    ['node-a', 'node-b', 'node-c'],
+    partitionId,
+  );
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b', 'node-c'],
-    'provisioning should target local node first, then active peers',
+    expectedOrder,
+    'provisioning should target eligible active nodes in deterministic Rendezvous order',
   );
   t.equal(compositeProbeMoves.length, 3,
     'waitForProvisionTargetNodeIds probes every target through the coordinator owner');
@@ -182,11 +186,7 @@ test('SQLQueryEngine - provisionInitialTablePartition provisions requested ' +
     'parent ownership is revalidated before each child side effect');
   t.same(
     createdMoves.map((move) => move.operationIntentId),
-    [
-      'schema-job-users:operation:node-a',
-      'schema-job-users:operation:node-b',
-      'schema-job-users:operation:node-c',
-    ],
+    expectedOrder.map((nodeId) => `schema-job-users:operation:${nodeId}`),
     'child operation intent identity is deterministic per job and target',
   );
   t.ok(createdMoves.every((move) =>
@@ -661,15 +661,19 @@ test('SQLQueryEngine - provisionInitialTablePartition dispatches full initial ' 
   // have two waits outstanding.
   await bothWaitsArrived;
 
+  const expectedOrder = engine.orderProvisionTargetNodeIds(
+    ['node-a', 'node-b'],
+    partitionId,
+  );
   t.same(
     dispatchedWhenWaitBegan[0],
-    ['node-a', 'node-b'],
+    expectedOrder,
     'both CREATE_REPLICA dispatches must already have happened when the first ' +
     'per-replica cache wait began',
   );
   t.same(
     executedTargetNodeIds,
-    ['node-a', 'node-b'],
+    expectedOrder,
     'both CREATE_REPLICA dispatches should happen before timeout budget is consumed by waits',
   );
 
