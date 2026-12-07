@@ -242,6 +242,15 @@ class LoggingService {
     return {...context, nodeId: this.nodeId, contextNodeId: context.nodeId};
   }
 
+  shouldPersistLogEntry(normalizedLevel, message, isMetricsMessage, metricsPolicy) {
+    if (!this.isPersistLevelEnabled(normalizedLevel) ||
+        NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES.has(message)) {
+      return false;
+    }
+    return !isMetricsMessage ||
+      (this.persistMetricsLogs && metricsPolicy.shouldEmit);
+  }
+
   /**
    * Log a message at the specified level.
    * @param {string} level - Log level.
@@ -261,12 +270,9 @@ class LoggingService {
     const shouldWriteToConsole = isLevelEnabled &&
       (!isMetricsMessage ||
         (this.showMetricsInConsole && metricsPolicy.shouldEmit));
-    const isNonPersistedDiagnostic =
-      NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES.has(message);
-    const shouldPersist = this.isPersistLevelEnabled(normalizedLevel) &&
-      !isNonPersistedDiagnostic &&
-      (!isMetricsMessage ||
-        (this.persistMetricsLogs && metricsPolicy.shouldEmit));
+    const shouldPersist = this.shouldPersistLogEntry(
+      normalizedLevel, message, isMetricsMessage, metricsPolicy,
+    );
 
     this.recordDiagnostics({
       isLevelEnabled,
