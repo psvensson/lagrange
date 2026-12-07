@@ -26,6 +26,7 @@ import fs from 'node:fs';
 import {isBuiltin} from 'node:module';
 import path from 'node:path';
 
+import {orderedStringSetHas} from './checks/change-proof-string-collections.js';
 import {
   CATEGORY_RELEASE_PROOF,
   REASON_CHANGED_TEST,
@@ -238,7 +239,7 @@ function classifyDeltaPathRefusal(changedPath, {classes, vanished, continuationO
   }
   if (isInertPath(changedPath) || changedPath === IMPORT_GRAPH_SEAL_PATH) return null;
   if (isTestCensusPath(changedPath)) {
-    if (!vanished.has(changedPath) && !objectHasOwn(classes, changedPath)) {
+    if (!orderedStringSetHas(vanished, changedPath) && !objectHasOwn(classes, changedPath)) {
       return CONTINUATION_REFUSAL.DELTA_IMPACT_UNKNOWN;
     }
     return null;

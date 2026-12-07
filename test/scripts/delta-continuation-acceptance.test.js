@@ -962,3 +962,26 @@ test('(Hardening) IMPORT_GRAPH_SEAL_PATH edit invalidates graph-consumer module 
   assert.deepEqual(calls, [[...ALL_TESTS], [TEST_B, TEST_C]],
     'graph-consumer importer TEST_C invalidated when IMPORT_GRAPH_SEAL_PATH changes');
 });
+
+test('(Regression) editing a classified test file in C2 re-runs only that test via orderedStringSetHas', (t) => {
+  const fx = deltaRepoFixture(t);
+  const calls = [];
+  assert.equal(runDecision(makePlan([SRC_B]), CONE_DECISION, {
+    head: () => fx.c1.sha, checkoutRoot: fx.root, reportRoot: fx.root,
+    runDuplication: () => 0, waitForLoad: () => QUIET_HOST, writeScope: () => {},
+    record: () => {}, runLiveE2e: () => 0, log: () => {},
+    runCone: makeRunCone(fx.root, fx.c1.sha, fx.c1.tree, calls, {red: [TEST_B]}),
+  }), 1);
+
+  writeFile(fx.root, TEST_B,
+    'import {beta} from \'../../src/raft/beta.js\';\nexport const fixed = beta + 1;\n');
+  const c2 = fx.commit('repair failing test expectation');
+  assert.equal(runDecision(makePlan([SRC_B, TEST_B]), CONE_DECISION, {
+    head: () => c2.sha, checkoutRoot: fx.root, reportRoot: fx.root,
+    runDuplication: () => 0, waitForLoad: () => QUIET_HOST, writeScope: () => {},
+    record: () => {}, runLiveE2e: () => 0, log: () => {},
+    runCone: makeRunCone(fx.root, c2.sha, c2.tree, calls),
+  }), 0);
+  assert.deepEqual(calls, [[...ALL_TESTS], [TEST_B]],
+    'editing a classified test file must not throw vanished.has and must reuse unaffected tests');
+});
