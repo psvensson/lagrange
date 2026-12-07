@@ -141,7 +141,16 @@ export class UsageError extends Error {}
 
 const RESEARCH_PROFILE = 'research';
 const SCENARIO_B_RESEARCH_PROFILE = 'scenario-b-research';
-const RESEARCH_PROFILE_NAMES = Object.freeze([RESEARCH_PROFILE, SCENARIO_B_RESEARCH_PROFILE]);
+const SCENARIO_B_V3_RESEARCH_PROFILE = 'scenario-b-v3-research';
+const SCENARIO_B_RESEARCH_PROFILES = Object.freeze([
+  SCENARIO_B_RESEARCH_PROFILE,
+  SCENARIO_B_V3_RESEARCH_PROFILE,
+]);
+const RESEARCH_PROFILE_NAMES = Object.freeze([
+  RESEARCH_PROFILE,
+  SCENARIO_B_RESEARCH_PROFILE,
+  SCENARIO_B_V3_RESEARCH_PROFILE,
+]);
 
 export function isResearchProfileName(profile) {
   return arrayIncludes(RESEARCH_PROFILE_NAMES, profile);
@@ -217,6 +226,8 @@ function hasResearchSessionOrLoadFlags(opts) {
     opts.trialsRaw,
     opts.strategiesRaw,
     opts.sweepPointsRaw,
+    opts.datasetProfileRaw,
+    opts.sloP99MsRaw,
     opts.offeredRateRaw,
     opts.workersRaw,
     opts.measuredOperationsRaw,
@@ -237,6 +248,30 @@ function applyFormationWaitCliFlag(opts) {
   }
 }
 
+function resolveCliDatasetProfileId(opts) {
+  const hasDatasetProfile = opts.datasetProfileRaw !== EMPTY &&
+    opts.datasetProfileRaw !== undefined;
+  if (!hasDatasetProfile) return undefined;
+  if (opts.profile !== SCENARIO_B_V3_RESEARCH_PROFILE) {
+    throw new UsageError(
+      '--dataset-profile is only supported with --profile scenario-b-v3-research',
+    );
+  }
+  return stringTrim(String(opts.datasetProfileRaw));
+}
+
+function resolveCliSweepPoints(opts) {
+  const hasSweepPoints = opts.sweepPointsRaw !== EMPTY && opts.sweepPointsRaw !== undefined;
+  if (!hasSweepPoints) return undefined;
+  if (!arrayIncludes(SCENARIO_B_RESEARCH_PROFILES, opts.profile)) {
+    throw new UsageError(
+      '--sweep-points is only supported with --profile scenario-b-research ' +
+        'or --profile scenario-b-v3-research',
+    );
+  }
+  return parseSweepPointsCliFlag(opts.sweepPointsRaw);
+}
+
 function applyResearchSessionCliFlags(opts) {
   applyFormationWaitCliFlag(opts);
   if (!hasResearchSessionOrLoadFlags(opts)) return;
@@ -244,11 +279,8 @@ function applyResearchSessionCliFlags(opts) {
   if (opts.strategiesRaw !== EMPTY && strategies.length === 0) {
     throw new UsageError('--strategies: requires at least one strategy identifier');
   }
-  const hasSweepPoints = opts.sweepPointsRaw !== EMPTY && opts.sweepPointsRaw !== undefined;
-  if (hasSweepPoints && opts.profile !== SCENARIO_B_RESEARCH_PROFILE) {
-    throw new UsageError('--sweep-points is only supported with --profile scenario-b-research');
-  }
-  const sweepPoints = hasSweepPoints ? parseSweepPointsCliFlag(opts.sweepPointsRaw) : undefined;
+  const sweepPoints = resolveCliSweepPoints(opts);
+  const datasetProfileId = resolveCliDatasetProfileId(opts);
   try {
     opts.profileOverride = researchProfileWithSession(
       resolveResearchBaseProfile(opts),
@@ -256,6 +288,8 @@ function applyResearchSessionCliFlags(opts) {
         trials: parseOptionalNumberFlag(opts.trialsRaw),
         strategies,
         sweepPoints,
+        datasetProfileId,
+        sloP99Ms: parseOptionalNumberFlag(opts.sloP99MsRaw),
         offeredRatePerSec: parseOptionalNumberFlag(opts.offeredRateRaw),
         workers: parseOptionalNumberFlag(opts.workersRaw),
         measuredOperations: parseOptionalNumberFlag(opts.measuredOperationsRaw),
@@ -286,8 +320,8 @@ export function validateSubstrateOptions(opts) {
   if (!isResearchProfileName(opts.profile)) {
     if (hasResearchOnlyFlags(opts)) {
       throw new UsageError('--substrate, --single-host, --formation-wait-seconds, ' +
-        '--product-commit, --trials and --strategies are only for --profile research ' +
-        'or --profile scenario-b-research');
+        '--product-commit, --trials and --strategies are only for --profile research, ' +
+        '--profile scenario-b-research or --profile scenario-b-v3-research');
     }
     return;
   }

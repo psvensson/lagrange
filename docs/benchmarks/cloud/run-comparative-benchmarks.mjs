@@ -103,6 +103,9 @@ import {
   teardownCampaignDeployment,
 } from '../../../test/distributed/harness/real-product-cluster-deployers.js';
 import {
+  isKnownScenarioBTargetId,
+} from '../../../test/distributed/harness/scenario-b-configuration-registry.js';
+import {
   NODE_COUNT,
   SUBSTRATE_KIND,
 } from '../../../test/distributed/harness/raw-observation-research-fields.js';
@@ -144,6 +147,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const TARGET = Object.freeze({LAB: 'lab', GCP: 'gcp'});
 const PROFILES = COMPARATIVE_PROFILES_BY_ID;
 const RESEARCH_PROFILE = 'research';
+const SCENARIO_B_V3_RESEARCH_PROFILE = 'scenario-b-v3-research';
 // The smoke targets of stream A's coverage manifest.
 const DEFAULT_TARGETS = Object.freeze([COMPARATIVE_TARGET.LAGRANGE,
   COMPARATIVE_TARGET.TIDB_TIKV, COMPARATIVE_TARGET.PG_SINGLE_PRIMARY]);
@@ -163,7 +167,7 @@ Options:
                                 inventory locked per host). GCP is explicit with --hosts.
   --load-generator <name>       lab only: registered harness host running the workload;
                                 refused, never substituted, if ineligible
-  --hosts <ip,...>              gcp only: 3 data hosts first, load generator last
+  --hosts <ip,...>              gcp only: data hosts first, load generator last
   --ssh-hosts <ip,...>          gcp only: external SSH addresses matching --hosts
   --ssh-user <user>             gcp only: SSH user (default: $SSH_USER)
   --ssh-key <path>              gcp only: SSH private key
@@ -176,18 +180,21 @@ Options:
                                 npm cache, verify them, and exit (no campaign)
   --targets <a,b,...>           ${Object.values(COMPARATIVE_TARGET).join(', ')}
                                 (default: ${DEFAULT_TARGETS.join(',')})
-  --profile <smoke|capacity|research|scenario-b-research>
+  --profile <smoke|capacity|research|scenario-b-research|scenario-b-v3-research>
                                 smoke (default); capacity (paired sweep);
                                 research (Scenario A, needs --storage-root);
-                                scenario-b-research (Scenario B warm-cluster research)
+                                scenario-b-research (Scenario B warm-cluster research);
+                                scenario-b-v3-research (Scenario B v3 partitioned research)
   --substrate <kind>            research only, lab: lab-multi-host (default) or
                                 lab-single-host (needs --single-host); gcp is gcp-same-zone
   --single-host <name>          with --substrate lab-single-host: the registered lab host
   --formation-wait-seconds <n>  research only: formation readiness deadline in seconds (1-1800)
   --trials <n>                  research only: consecutive trials in one deployment group (>= 1)
   --strategies <id1,id2,...>    research only: comma-separated runtime strategy identifiers
-  --sweep-points <list>         scenario-b-research only: comma-separated points
-                                (w<workers>@<rate>x<decisions> or <workers>:<rate>:<decisions>)
+  --sweep-points <list>         scenario-b-research / scenario-b-v3-research: comma-separated
+                                points (w<workers>@<rate>x<decisions> or <workers>:<rate>:<n>)
+  --dataset-profile <id>        scenario-b-v3-research only: b0-lab-partitioned-v3 or b1-primary-v3
+  --slo-p99-ms <n>              research only: target end-to-end p99 latency bound in ms (> 0)
   --offered-rate-per-sec <n>, --offered-rate <n>  research only: open-loop rate (> 0)
   --workers <n>, --concurrency <n>                research only: concurrent workers (>= 1)
   --measured-operations <n>, --sample-size <n>    research only: total measured ops
@@ -219,6 +226,7 @@ const VALUE_FLAGS = Object.freeze({
   '--single-host': 'singleHostName', '--product-commit': 'productCommit',
   '--formation-wait-seconds': 'formationWaitRaw', '--trials': 'trialsRaw',
   '--strategies': 'strategiesRaw', '--sweep-points': 'sweepPointsRaw',
+  '--dataset-profile': 'datasetProfileRaw', '--slo-p99-ms': 'sloP99MsRaw',
   '--offered-rate-per-sec': 'offeredRateRaw', '--offered-rate': 'offeredRateRaw',
   '--workers': 'workersRaw', '--concurrency': 'workersRaw',
   '--measured-operations': 'measuredOperationsRaw', '--sample-size': 'measuredOperationsRaw',
@@ -265,8 +273,34 @@ function validateLoadGeneratorOption(opts) {
   }
 }
 
+function validateScenarioBV3ResearchOptions(opts) {
+  const targets = list(opts.targetsRaw);
+  if (targets.length !== 1 || !isKnownScenarioBTargetId(targets[0])) {
+    throw new UsageError(
+      `--profile ${opts.profile} measures one registered Scenario B target, got ${opts.targetsRaw}`,
+    );
+  }
+  if ((TARGET_DATA_HOSTS[targets[0]] ?? 0) < NODE_COUNT) {
+    throw new UsageError(
+      `--profile ${opts.profile} requires a target with at least ${NODE_COUNT} data hosts, ` +
+        `got ${targets[0]}`,
+    );
+  }
+  if (opts.productCommit && !hasLagrangeTarget(targets)) {
+    throw new UsageError('--product-commit is only valid with a Lagrange target');
+  }
+  if (opts.substrate === SUBSTRATE_KIND.SINGLE_HOST &&
+      targets[0] !== COMPARATIVE_TARGET.LAGRANGE) {
+    throw new UsageError('--substrate lab-single-host is only supported with --targets lagrange');
+  }
+}
+
 function validateResearchProfileOptions(opts) {
   if (!isResearchProfileName(opts.profile)) return;
+  if (opts.profile === SCENARIO_B_V3_RESEARCH_PROFILE) {
+    validateScenarioBV3ResearchOptions(opts);
+    return;
+  }
   if (opts.targetsRaw !== COMPARATIVE_TARGET.LAGRANGE) {
     throw new UsageError(`--profile ${opts.profile} measures one product: --targets lagrange`);
   }
@@ -307,7 +341,8 @@ function defaultCliOptions(env) {
     rawObservationsPath: '', outputPath: '',
     lockWaitMinutes: String(DEFAULT_LOCK_WAIT_MINUTES), clientCheckout: '', clientNode: 'node',
     loadGeneratorName: null, substrate: '', singleHostName: '', formationWaitRaw: '',
-    trialsRaw: '', strategiesRaw: '', sweepPointsRaw: '', offeredRateRaw: '', workersRaw: '',
+    trialsRaw: '', strategiesRaw: '', sweepPointsRaw: '', datasetProfileRaw: '', sloP99MsRaw: '',
+    offeredRateRaw: '', workersRaw: '',
     measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
     repetitionsRaw: '', productCommit: '', dryRun: false, provision: false,
     ...spendCustodyCliDefaults(env),
@@ -395,10 +430,11 @@ async function runCampaign({opts, manifest, hosts, physicalExtras}) {
   const facts = await collectHostFacts({hosts, sshRun, opts, substrate: opts.substrate});
   const physicalHosts = facts.map((fact, index) => ({...fact, name: hosts[index].name,
     role: hosts[index].role, ...(physicalExtras[hosts[index].name] || {})}));
-  const pinned = opts.lagrangeImageContent ? await resolvePinnedImage({
-    hosts: hosts.filter((host) => host.role === 'data'),
-    contentIdentity: opts.lagrangeImageContent, registryRef: opts.lagrangeImage, sshRun,
-    opts}) : null;
+  const pinned = hasLagrangeTarget(manifest.targets) && opts.lagrangeImageContent ?
+    await resolvePinnedImage({
+      hosts: hosts.filter((host) => host.role === 'data'),
+      contentIdentity: opts.lagrangeImageContent, registryRef: opts.lagrangeImage, sshRun,
+      opts}) : null;
   const images = campaignImagesByRole({targets: manifest.targets,
     lagrangeImage: opts.lagrangeImage});
   await ensureProductImages({hosts: hosts.filter((host) => host.role === 'data'), role: 'data',
@@ -452,7 +488,7 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
   const roundTrip = substrate ?
     roundTripMeasurer({opts, manifest, sshRun, client, parallel: true}) : null;
   const measureAtDeployment = (run, roles) => beginDeploymentRoundTrip(atDeployment, run.runId,
-    () => roundTrip({deployment: {roles, endpoint: {host: roles[0].address}}}));
+    () => roundTrip({deployment: {roles, endpoint: {host: roles[0].address || roles[0].host}}}));
   const recordWriter = createCampaignRecordWriter({rootDir: REPO_ROOT,
     file: opts.rawObservationsPath, profileClass: manifest.plan.profileClass});
   let deploymentSeq = 0;

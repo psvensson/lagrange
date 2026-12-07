@@ -33,6 +33,7 @@ const SCENARIO_B_TARGET_ID = objectFreeze({
   LAGRANGE_5NODE_RF3: 'lagrange-5node-rf3',
   LAGRANGE_7NODE_RF3: 'lagrange-7node-rf3',
   TIDB_TIKV: 'tidb-tikv',
+  TIDB_TIKV_7VM_RF3: 'tidb-tikv-7vm-rf3',
   PG_SINGLE_PRIMARY: 'pg-single-primary',
   PG_SYNC_STANDBY_HA: 'pg-patroni-sync-ha-rf3',
   PG_PLPGSQL_SINGLE_PRIMARY: 'pg-plpgsql-single-primary',
@@ -722,6 +723,50 @@ const RAW_SCALEOUT_CONFIGURATIONS = [
       workloadAdapterId: 'lagrange-colocated-wasm-risk-service-adapter',
       scenarioAAdapterId: 'lagrange-public-pgwire-oltp-adapter',
       requiresCompiledServiceInstall: true,
+    }),
+    supportedPhases: buildPhases(true, true),
+  },
+  {
+    targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV_7VM_RF3,
+    label: 'TiDB + TiKV v8.5.8 (7 VMs: 1 PD + 2 TiDB SQL + 5 TiKV stores RF=3 + App Coordinator)',
+    advertisedLabel: 'TiDB + TiKV (7-VM Matched-Budget RF=3)',
+    engineFamily: SCENARIO_B_ENGINE_FAMILY.TIDB_TIKV,
+    protocolFamily: SCENARIO_B_PROTOCOL_FAMILY.MYSQL_WIRE,
+    systemId: 'tidb-tikv',
+    executionMode: SCENARIO_B_EXECUTION_MODE.APP_COORDINATOR,
+    minDistinctHosts: 7,
+    dataHostCount: 7,
+    matchedVmBudgetCount: 7,
+    replicationContract: {
+      deployedBehavior:
+        '1 PD + 2 TiDB stateless SQL servers + 5 dedicated TiKV stores with RF=3 Raft regions',
+      replicationModel: 'tikv-raft-region-rf3-7vm',
+      configuredReplicationFactor: 3,
+      quorumDurableCommits: true,
+      haManager: 'pd',
+      claimsPatroni: false,
+      requiresShardReplicationVerification: true,
+    },
+    topology: {
+      description:
+        '7 VMs: 1 PD + 2 TiDB SQL servers (hosts 1-2) + 5 dedicated TiKV stores (hosts 3-7) + ' +
+        'external application coordinator',
+      nodeCount: 7,
+      coordinatorPlacement: 'distributed-island-tidb-coordinators',
+      clientPath: 'app-coordinator-to-tidb',
+    },
+    mandatoryRoles: [
+      buildRoleEntry('pd', SCENARIO_B_ROLE_CATEGORY.DATABASE_CONTROL, 1, true),
+      buildRoleEntry('tikv', SCENARIO_B_ROLE_CATEGORY.DATABASE_STORAGE, 5, true),
+      buildRoleEntry('tidb', SCENARIO_B_ROLE_CATEGORY.SQL_COORDINATOR, 2, false),
+      buildRoleEntry(
+        'app-risk-coordinator', SCENARIO_B_ROLE_CATEGORY.APPLICATION_COORDINATOR, 1, false,
+      ),
+    ],
+    adapters: buildAdapters({
+      deployerId: 'tidb-tikv-7vm-rf3-deployer',
+      workloadAdapterId: 'tidb-sql-pushdown-app-coordinator-adapter',
+      scenarioAAdapterId: 'tidb-mysql2-oltp-adapter',
     }),
     supportedPhases: buildPhases(true, true),
   },

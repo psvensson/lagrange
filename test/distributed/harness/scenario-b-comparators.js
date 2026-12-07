@@ -111,7 +111,7 @@ export function resolveScenarioBComparatorStrategyForTarget(targetId) {
       SCENARIO_B_SQL_COMPARATOR_STRATEGY.LAGRANGE_COLOCATED_WASM_V2
     ];
   }
-  if (targetId === 'tidb-tikv') {
+  if (targetId === 'tidb-tikv' || targetId === 'tidb-tikv-7vm-rf3') {
     return SCENARIO_B_COMPARATOR_STRATEGY_METADATA[
       SCENARIO_B_SQL_COMPARATOR_STRATEGY.TIDB_BATCHED_LEVEL_PUSHDOWN_V2
     ];

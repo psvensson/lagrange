@@ -82,8 +82,30 @@ const ROLE = Object.freeze({PD: 'pd', TIKV: 'tikv', TIDB: 'tidb',
 const EXITED = 'exited';
 const DATA_DIR = '/data';
 const STORE_COUNT = 3;
+const REPLICA_TARGET = 3;
 const TOPOLOGY = Object.freeze({description: `1 PD + ${STORE_COUNT} TiKV stores + 1 TiDB server`,
   clientPath: 'direct-to-tidb'});
+const TIDB_LAYOUT_3VM = Object.freeze({
+  targetId: 'tidb-tikv',
+  requiredHostCount: 3,
+  pdHostIndex: 0,
+  tikvHostIndices: Object.freeze([0, 1, 2]),
+  tidbHostIndices: Object.freeze([0]),
+  replicaTarget: REPLICA_TARGET,
+  topology: TOPOLOGY,
+});
+const TIDB_LAYOUT_7VM = Object.freeze({
+  targetId: 'tidb-tikv-7vm-rf3',
+  requiredHostCount: 7,
+  pdHostIndex: 0,
+  tikvHostIndices: Object.freeze([2, 3, 4, 5, 6]),
+  tidbHostIndices: Object.freeze([0, 1]),
+  replicaTarget: REPLICA_TARGET,
+  topology: Object.freeze({
+    description: '1 PD + 5 TiKV stores + 2 TiDB servers (7 VMs, RF=3)',
+    clientPath: 'direct-to-tidb',
+  }),
+});
 const DEFAULT_DATABASE = 'lagrange_tidb_oltp';
 const PLACEMENT_TABLE = 'stock';
 const TAG = /:v?(\d+\.\d+\.\d+)$/u;
@@ -268,12 +290,13 @@ function reportedVersionOf(answer, source) {
 }
 
 async function reportedVersions(ctx, endpoint, products) {
-  const release = await sql(ctx, endpoint, 'SELECT tidb_version()');
   const rows = arrayMap(arrayFilter(stringSplit(await sql(ctx, endpoint,
     'SELECT TYPE, INSTANCE, VERSION FROM INFORMATION_SCHEMA.CLUSTER_INFO'), '\n'), Boolean),
   (line) => stringSplit(line, '\t'));
   for (const product of products) {
     if (product.role === ROLE.TIDB) {
+      const tidbEndpoint = {host: product.host, port: endpoint.port};
+      const release = await sql(ctx, tidbEndpoint, 'SELECT tidb_version()');
       Object.assign(product, reportedVersionOf(release, 'SELECT tidb_version()'));
       continue;
     }
@@ -338,7 +361,7 @@ function buildTiDbFormationCtx({sshRun, opts, clientIp, sleep, clock, campaignId
   };
 }
 
-function describeTiDbFailure({sshRun, clock, ctx, postFailureOpts, formed, failure}) {
+function describeTiDbFailure({sshRun, clock, ctx, postFailureOpts, formed, failure, layout}) {
   const postFailureWindow = resolveOperationWindow({
     clock,
     defaultDeadlineMs: DEFAULT_POST_FAILURE_DIAGNOSTIC_DEADLINE_MS,
@@ -357,8 +380,8 @@ function describeTiDbFailure({sshRun, clock, ctx, postFailureOpts, formed, failu
     }),
   };
   return describeExhaustedDeployment({
-    targetId: 'tidb-tikv',
-    topology: TOPOLOGY,
+    targetId: layout.targetId,
+    topology: layout.topology,
     sshRun,
     opts: postFailureOpts,
     roles: [...formed.roles],
@@ -371,18 +394,26 @@ function describeTiDbFailure({sshRun, clock, ctx, postFailureOpts, formed, failu
   });
 }
 
+function resolveTiDbLayout(layout) {
+  return layout ?? TIDB_LAYOUT_3VM;
+}
+
 /**
  * @param {{hosts: Array<string>, clientIp: string, sshRun: Function,
  *   opts: Object, campaignId: string, sleep: Function, signal?: AbortSignal|null,
  *   deadlineAtMs?: number|null, deadlineMs?: number|null,
- *   now?: Function, nowFn?: Function}} input
+ *   now?: Function, nowFn?: Function, layout?: Object}} input
  * @return {Promise<Object>}
  */
 async function deployTiDbCluster({hosts, clientIp, sshRun, opts = {}, campaignId, sleep,
-  signal = null, deadlineAtMs = null, deadlineMs = null, now, nowFn}) {
+  signal = null, deadlineAtMs = null, deadlineMs = null, now, nowFn, layout = null}) {
   requireCampaignId(campaignId);
-  if (hosts.length < STORE_COUNT) {
-    throw new Error(`TiDB arm needs ${STORE_COUNT} data hosts, got ${hosts.length}`);
+  const resolvedLayout = resolveTiDbLayout(layout);
+  if (hosts.length < resolvedLayout.requiredHostCount) {
+    throw new Error(
+      `TiDB arm ${resolvedLayout.targetId} needs ${resolvedLayout.requiredHostCount} ` +
+        `data hosts, got ${hosts.length}`,
+    );
   }
   const clock = resolveTiDbClock(now, nowFn, opts);
   const ctx = buildTiDbFormationCtx({sshRun, opts, clientIp, sleep, clock, campaignId, signal,
@@ -395,22 +426,89 @@ async function deployTiDbCluster({hosts, clientIp, sshRun, opts = {}, campaignId
     return await describingReadinessExhaustion(
       async () => {
         try {
-          return await formTiDbCluster({ctx, rawSshRun: sshRun, hosts, images, formed});
+          return await formTiDbCluster({
+            ctx, rawSshRun: sshRun, hosts, images, formed, layout: resolvedLayout,
+          });
         } finally {
           await ctx.settleInFlight();
         }
       },
-      (failure) => describeTiDbFailure({sshRun, clock, ctx, postFailureOpts, formed, failure}),
+      (failure) => describeTiDbFailure({
+        sshRun, clock, ctx, postFailureOpts, formed, failure, layout: resolvedLayout,
+      }),
     );
   } finally {
     await ctx.settleInFlight();
   }
 }
 
-async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
+async function startTiDbServersAndWaitReady({
+  ctx, hosts, images, pdHost, roles, tidbHostIndices, storeCount, budget,
+}) {
+  const tidbRoles = [];
+  for (let idx = 0; idx < tidbHostIndices.length; idx += 1) {
+    const tidbHost = hosts[tidbHostIndices[idx]];
+    const tidb = await start(ctx, ROLE.TIDB, tidbHost, idx + 1, images.tidb, [],
+      ['--store=tikv', `--path=${pdHost}:${P.pdClientPort}`, '--host=0.0.0.0',
+        `-P=${P.tidbPort}`, `--status=${P.tidbStatusPort}`]);
+    roles.push(tidb);
+    tidbRoles.push(tidb);
+  }
+  const primaryTidb = tidbRoles[0];
+  ctx.sqlClient = await start(ctx, ROLE.READINESS_CLIENT, primaryTidb.host, 1,
+    TIDB_SQL_CLIENT_IMAGE, ['--entrypoint', 'sleep'], [String(SQL_CLIENT_LIFETIME_SECONDS)]);
+  const endpoints = arrayMap(tidbRoles, (role) => ({host: role.host, port: P.tidbPort}));
+  const sqlReady = async (readyCtx = ctx, readyTimeoutMs = budget.timeoutMs) => {
+    const stages = [];
+    for (const ep of endpoints) {
+      stages.push(await typedReadiness(`tidb-sql-${storeCount}-up-stores`, () =>
+        waitForTiDbReferenceSqlReady(readyCtx.provider, readyCtx.sqlClient.containerId, ep, {
+          timeoutMs: readyTimeoutMs,
+          pollIntervalMs: budget.pollIntervalMs,
+          stablePolls: budget.stablePolls,
+          sleep: readyCtx.sleep,
+          signal: readyCtx.signal ?? null,
+          deadlineAtMs: readyCtx.deadlineAtMs ?? null,
+          formationStartedAtMs: readyCtx.formationStartedAtMs ?? null,
+          formationDeadlineMs: readyCtx.formationDeadlineMs ?? null,
+          now: readyCtx.now,
+          readinessSql: buildTiDbReferenceReadinessSql(storeCount),
+          watchedContainers: arrayMap(roles, (role) => ({role: role.role,
+            containerId: role.containerId})),
+        })));
+    }
+    if (endpoints.length === 1) return stages[0];
+    return arrayMap(stages, (stage, idx) => ({
+      ...stage,
+      endpoint: `${endpoints[idx].host}:${endpoints[idx].port}`,
+    }));
+  };
+  return {primaryTidb, endpoints, sqlReady};
+}
+
+async function bindTiDbEndpoints({ctx, endpoints, roles}) {
+  const bindings = [];
+  for (const ep of endpoints) {
+    const bindRemainingMs = numberIsFinite(ctx.deadlineAtMs) ?
+      Math.max(0, ctx.deadlineAtMs - ctx.now()) : undefined;
+    bindings.push(await bindEndpointToContainer({
+      sshRun: ctx.sshRun,
+      opts: ctx.opts,
+      campaignId: ctx.campaignId,
+      endpoint: ep,
+      candidates: arrayFilter(roles, (role) => role.host === ep.host),
+      signal: ctx.signal,
+      timeoutMs: bindRemainingMs,
+      settleInFlight: ctx.settleInFlight,
+    }));
+  }
+  return bindings;
+}
+
+async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed, layout}) {
   const {sshRun, opts, campaignId, budget} = ctx;
   const roles = formed.roles;
-  const pdHost = hosts[0];
+  const pdHost = hosts[layout.pdHostIndex];
   const pd = await start(ctx, ROLE.PD, pdHost, 1, images.pd,
     storageArgs(opts, campaignId, 'pd'),
     ['--name=pd', `--data-dir=${DATA_DIR}`, `--client-urls=http://0.0.0.0:${P.pdClientPort}`,
@@ -420,39 +518,23 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
       `--initial-cluster=pd=http://${pdHost}:${P.pdPeerPort}`]);
   roles.push(pd);
   const pdReadiness = await pdReady(ctx, pdHost);
-  for (let index = 0; index < STORE_COUNT; index += 1) {
-    roles.push(await start(ctx, ROLE.TIKV, hosts[index], index + 1, images.tikv,
+  const tikvHosts = arrayMap(layout.tikvHostIndices, (hostIdx) => hosts[hostIdx]);
+  for (let index = 0; index < tikvHosts.length; index += 1) {
+    const tikvHost = tikvHosts[index];
+    roles.push(await start(ctx, ROLE.TIKV, tikvHost, index + 1, images.tikv,
       [...storageArgs(opts, campaignId, `tikv-${index + 1}`),
         '--ulimit', `nofile=${P.tikvNofileLimit}:${P.tikvNofileLimit}`],
-      [`--addr=0.0.0.0:${P.tikvPort}`, `--advertise-addr=${hosts[index]}:${P.tikvPort}`,
+      [`--addr=0.0.0.0:${P.tikvPort}`, `--advertise-addr=${tikvHost}:${P.tikvPort}`,
         `--status-addr=0.0.0.0:${TIKV_STATUS_PORT}`, `--pd=${pdHost}:${P.pdClientPort}`,
         `--data-dir=${DATA_DIR}`]));
   }
-  const tidb = await start(ctx, ROLE.TIDB, pdHost, 1, images.tidb, [],
-    ['--store=tikv', `--path=${pdHost}:${P.pdClientPort}`, '--host=0.0.0.0',
-      `-P=${P.tidbPort}`, `--status=${P.tidbStatusPort}`]);
-  roles.push(tidb);
-  formed.endpoint = {protocol: 'mysql', host: tidb.host, port: P.tidbPort,
-    containerId: tidb.containerId, binding: null};
-  ctx.sqlClient = await start(ctx, ROLE.READINESS_CLIENT, tidb.host, 1, TIDB_SQL_CLIENT_IMAGE,
-    ['--entrypoint', 'sleep'], [String(SQL_CLIENT_LIFETIME_SECONDS)]);
-  const endpoint = {host: tidb.host, port: P.tidbPort};
-  const sqlReady = (readyCtx = ctx, readyTimeoutMs = budget.timeoutMs) =>
-    typedReadiness('tidb-sql-3-up-stores', () =>
-      waitForTiDbReferenceSqlReady(readyCtx.provider, readyCtx.sqlClient.containerId, endpoint, {
-        timeoutMs: readyTimeoutMs,
-        pollIntervalMs: budget.pollIntervalMs,
-        stablePolls: budget.stablePolls,
-        sleep: readyCtx.sleep,
-        signal: readyCtx.signal ?? null,
-        deadlineAtMs: readyCtx.deadlineAtMs ?? null,
-        formationStartedAtMs: readyCtx.formationStartedAtMs ?? null,
-        formationDeadlineMs: readyCtx.formationDeadlineMs ?? null,
-        now: readyCtx.now,
-        readinessSql: buildTiDbReferenceReadinessSql(STORE_COUNT),
-        watchedContainers: arrayMap(roles, (role) => ({role: role.role,
-          containerId: role.containerId})),
-      }));
+  const {primaryTidb, endpoints, sqlReady} = await startTiDbServersAndWaitReady({
+    ctx, hosts, images, pdHost, roles, tidbHostIndices: layout.tidbHostIndices,
+    storeCount: tikvHosts.length, budget,
+  });
+  formed.endpoint = {protocol: 'mysql', host: primaryTidb.host, port: P.tidbPort,
+    containerId: primaryTidb.containerId, binding: null};
+  const endpoint = endpoints[0];
   const sqlReadiness = await sqlReady(ctx);
   const products = await reportedVersions(ctx, endpoint,
     await inspectProducts({
@@ -468,29 +550,20 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
     [ROLE.TIKV]: {imageRef: images.tikv, versionPattern: versionPatternOf(images.tikv)},
     [ROLE.TIDB]: {imageRef: images.tidb, versionPattern: versionPatternOf(images.tidb)},
   });
-  const bindRemainingMs = numberIsFinite(ctx.deadlineAtMs) ?
-    Math.max(0, ctx.deadlineAtMs - ctx.now()) : undefined;
-  const binding = await bindEndpointToContainer({
-    sshRun,
-    opts,
-    campaignId,
-    endpoint,
-    candidates: arrayFilter(roles, (role) => role.host === endpoint.host),
-    signal: ctx.signal,
-    timeoutMs: bindRemainingMs,
-    settleInFlight: ctx.settleInFlight,
-  });
+  const bindings = await bindTiDbEndpoints({ctx, endpoints, roles});
+  const binding = bindings[0];
   const storage = arrayMap(arrayFilter(products, (product) => product.role !== ROLE.TIDB),
     (product) => classifyStorage(product, DATA_DIR));
   const databaseName = opts.tidbDatabase || DEFAULT_DATABASE;
+  const expectedTikvAddresses = arrayMap(tikvHosts, (host) => `${host}:${P.tikvPort}`);
   const runPlacement = (opCtx, placementTimeoutMs = budget.timeoutMs, requiredTables = null) => {
     const tableSelection = requiredTables !== null && requiredTables !== undefined ?
       {tableNames: requiredTables} : {tableName: PLACEMENT_TABLE};
     return typedReadiness('tidb-physical-placement', () =>
       waitForPhysicalTablePlacement({provider: opCtx.provider,
-        clientContainerId: opCtx.sqlClient.containerId, endpoint, replicaTarget: STORE_COUNT,
-        expectedAddresses: arrayMap(hosts.slice(0, STORE_COUNT),
-          (host) => `${host}:${P.tikvPort}`),
+        clientContainerId: opCtx.sqlClient.containerId, endpoint,
+        replicaTarget: layout.replicaTarget,
+        expectedAddresses: expectedTikvAddresses,
         databaseName, ...tableSelection, timeoutMs: placementTimeoutMs,
         pollIntervalMs: budget.pollIntervalMs,
         signal: opCtx.signal ?? null,
@@ -523,15 +596,18 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
     imageId: stopped.imageId, measured: false, stateBeforeMeasurement: EXITED,
     stoppedAt: stopped.observedAt};
   return {
-    targetId: 'tidb-tikv',
-    topology: TOPOLOGY,
+    targetId: layout.targetId,
+    topology: layout.topology,
     roles: [...roles, readinessClient], storage, runClass: runClassOf(storage),
     readiness: {state: READINESS_STATE.READY,
       observedAt: dateToISOString(new DateConstructor(ctx.now())),
       evidence: {pd: pdReadiness, sql: sqlReadiness}},
     identity: {products},
     placement: null,
-    endpoint: {protocol: 'mysql', ...endpoint, containerId: binding.containerId, binding},
+    endpoint: {
+      protocol: 'mysql', ...endpoint, containerId: binding.containerId, binding,
+      ...(bindings.length > 1 ? {additionalBindings: bindings.slice(1)} : {}),
+    },
     access: {connection: {user: 'root', database: databaseName}},
     operations: {
       awaitReady: async ({signal: readySignal, deadlineAtMs: readyDeadlineAtMs,
@@ -624,4 +700,4 @@ async function formTiDbCluster({ctx, rawSshRun, hosts, images, formed}) {
   };
 }
 
-export {deployTiDbCluster};
+export {TIDB_LAYOUT_7VM, deployTiDbCluster};

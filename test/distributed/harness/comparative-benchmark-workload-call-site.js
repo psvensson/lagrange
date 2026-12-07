@@ -137,6 +137,13 @@ function shouldOmitWorkloadFromRequest(plan) {
   return plan?.profileClass === BENCHMARK_PROFILE_CLASS.SMOKE && !plan?.workload;
 }
 
+function tidbConnectionOf(deployment, endpoint, access) {
+  const tidbRoles = arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'tidb');
+  const sqlEndpoints = tidbRoles.length > 1 ?
+    arrayMap(tidbRoles, (r) => ({host: r.host, port: endpoint.port})) : null;
+  return {endpoint, databaseName: access.database, ...(sqlEndpoints ? {sqlEndpoints} : {})};
+}
+
 function connectionOf(run, deployment) {
   const endpoint = {host: deployment.endpoint.host, port: deployment.endpoint.port};
   const access = deployment.access?.connection;
@@ -144,7 +151,7 @@ function connectionOf(run, deployment) {
     throw deploymentFailure(DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
       `deployment of ${run.targetId} carries no client credentials`);
   }
-  if (run.system === 'tidb-tikv') return {endpoint, databaseName: access.database};
+  if (run.system === 'tidb-tikv') return tidbConnectionOf(deployment, endpoint, access);
   const lagrangeNodes = isScenarioBRun(run) ?
     arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node') : [];
   const httpEndpoints = lagrangeNodes.length > 0 ?

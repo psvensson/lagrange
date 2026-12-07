@@ -541,23 +541,21 @@ async function measureRoundTripIfConfigured(research, deps, deployment, signal) 
   return deps.measureRoundTrip({deployment, signal});
 }
 
+function isNonLagrangeSystem(run) {
+  return Boolean(run?.system && run.system !== 'lagrange');
+}
+
 async function captureTelemetryCursorIfConfigured(research, deps, context) {
-  if (!research || typeof deps.captureTransactionTelemetryCursor !== 'function') return null;
+  if (!research || isNonLagrangeSystem(context?.run) ||
+      typeof deps.captureTransactionTelemetryCursor !== 'function') return null;
   return deps.captureTransactionTelemetryCursor(context);
 }
 
 async function attachResearchTransactionTelemetry({
-  research,
-  attempt,
-  deps,
-  run,
-  manifest,
-  deployment,
-  preWindowCursor,
-  signal,
-  deadlineAtMs,
+  research, attempt, deps, run, manifest, deployment, preWindowCursor, signal, deadlineAtMs,
 }) {
-  if (!research || typeof deps.collectTransactionTelemetryWindow !== 'function') return;
+  if (!research || isNonLagrangeSystem(run) ||
+      typeof deps.collectTransactionTelemetryWindow !== 'function') return;
   const windowAlignedTelemetry = attempt?.workload?.windowAlignedTelemetry ?? null;
   const transactionTelemetry = await withAttempt(attempt, () =>
     deps.collectTransactionTelemetryWindow({

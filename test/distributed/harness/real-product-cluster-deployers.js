@@ -20,6 +20,7 @@ import {
   deployLagrangeSevenNodeCluster,
   deployPostgresPlpgsqlCluster,
   deployPostgresValkeyCluster,
+  deployTiDbSevenVmCluster,
   deployYugabyteDbCluster,
 } from './scenario-b-cluster-deployers.js';
 import {
@@ -49,6 +50,12 @@ Object.defineProperty(COMPARATIVE_TARGET_BASE, 'LAGRANGE_7NODE_RF3', {
   writable: false,
   configurable: false,
 });
+Object.defineProperty(COMPARATIVE_TARGET_BASE, 'TIDB_TIKV_7VM_RF3', {
+  value: SCENARIO_B_TARGET_ID.TIDB_TIKV_7VM_RF3,
+  enumerable: false,
+  writable: false,
+  configurable: false,
+});
 const COMPARATIVE_TARGET = Object.freeze(COMPARATIVE_TARGET_BASE);
 
 // Data hosts each target places replicas on (one failure domain each), apart
@@ -66,6 +73,7 @@ const DEPLOYER_BY_TARGET = Object.freeze({
   [COMPARATIVE_TARGET.LAGRANGE_7NODE_RF3]: (_targetId, input) =>
     deployLagrangeSevenNodeCluster(input),
   [COMPARATIVE_TARGET.TIDB_TIKV]: (_targetId, input) => deployTiDbCluster(input),
+  [COMPARATIVE_TARGET.TIDB_TIKV_7VM_RF3]: (_targetId, input) => deployTiDbSevenVmCluster(input),
   [COMPARATIVE_TARGET.PG_SINGLE_PRIMARY]: (targetId, input) =>
     deployPostgresCluster({...input, targetId}),
   [COMPARATIVE_TARGET.PG_SYNC_STANDBY_HA]: (targetId, input) =>

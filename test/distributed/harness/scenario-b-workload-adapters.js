@@ -1101,16 +1101,14 @@ async function createScenarioBTargetAdapter(opts) {
   const workerClientPools = new Map();
   const workerValkeyPools = new Map();
   const httpClients = [];
-  const connParams = resolveConnectionParams(endpoint, credentials, databaseName, isMysql);
+  const toSqlParams = (ep) => resolveConnectionParams(ep, credentials, databaseName, isMysql);
+  const connParams = toSqlParams(endpoint);
   const sqlPoolParams = Array.isArray(sqlEndpoints) && sqlEndpoints.length > 0 ?
-    arrayMap(sqlEndpoints, (ep) =>
-      resolveConnectionParams(ep, credentials, databaseName, isMysql),
-    ) : [connParams];
+    arrayMap(sqlEndpoints, toSqlParams) : [connParams];
   const valkeyParams = resolveValkeyConnectionParams(endpoint, credentials, valkeyEndpoint);
   const httpTargets = resolveHttpTargets(endpoint, credentials, httpEndpoint, httpEndpoints);
   const hasHttpIngress = config.adapters.requiresCompiledServiceInstall === true &&
-    typeof serviceInvoker !== 'function' &&
-    typeof createHttpServiceClient === 'function' &&
+    typeof serviceInvoker !== 'function' && typeof createHttpServiceClient === 'function' &&
     httpTargets.length > 0;
 
   const createNewSqlClient = async (paramsOverride = connParams) => {
@@ -1153,7 +1151,7 @@ async function createScenarioBTargetAdapter(opts) {
     let pool = poolsMap.get(key);
     if (!pool) {
       pool = [];
-      for (let slot = 0; slot < FANOUT_CONCURRENCY_WIDTH; slot += 1) pool.push(await factory());
+      for (let slot = 0; slot < FANOUT_CONCURRENCY_WIDTH; slot += 1) pool.push(await factory(key));
       poolsMap.set(key, pool);
     }
     return pool;
@@ -1194,8 +1192,10 @@ async function createScenarioBTargetAdapter(opts) {
       preloadVerified: datasetVerified,
     });
   };
+  const createWorkerSqlClient = (key) =>
+    createNewSqlClient(sqlPoolParams[(key - 1) % sqlPoolParams.length]);
   const executeTransactionalSqlDecision = async (cleanReq, workerId, adapterId, checkOracle) => {
-    const sqlPool = await getOrCreatePool(workerClientPools, workerId, createNewSqlClient);
+    const sqlPool = await getOrCreatePool(workerClientPools, workerId, createWorkerSqlClient);
     for (const sc of sqlPool) {
       if (!isMysql && typeof sc.connect === 'function') await sc.connect();
     }

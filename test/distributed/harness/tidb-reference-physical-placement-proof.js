@@ -151,9 +151,9 @@ function normalizeExpectedAddresses(addresses, replicaTarget) {
     throw new Error('TiDB physical placement expected addresses must be an array');
   }
   const normalized = sortedUnique(arrayMap(addresses, (value) => stringTrim(String(value))));
-  if (normalized.length !== replicaTarget || arraySome(normalized, (value) => !value)) {
+  if (normalized.length < replicaTarget || arraySome(normalized, (value) => !value)) {
     throw new Error(
-      `TiDB physical placement requires ${replicaTarget} distinct expected addresses`,
+      `TiDB physical placement requires at least ${replicaTarget} distinct expected addresses`,
     );
   }
   return normalized;
@@ -210,11 +210,12 @@ function evaluatePhysicalPlacement(options = {}) {
   const peerRows = Array.isArray(options.peers) ? options.peers : [];
   const missingTables = missingExpectedTables(options.expectedTables, peerRows);
 
+  const expectedSet = new Set(expectedAddresses);
   const upStoreAddresses = sortedUnique(
     arrayMap(arrayFilter(stores, ({state}) => state === 'Up'), ({address}) => address),
   );
   const storesReady =
-    upStoreAddresses.length === replicaTarget &&
+    upStoreAddresses.length === expectedAddresses.length &&
     JSON.stringify(upStoreAddresses) === JSON.stringify(expectedAddresses);
 
   const regions = arrayMap(groupPeerRows(peerRows), ({regionId, peers}) => {
@@ -236,7 +237,7 @@ function evaluatePhysicalPlacement(options = {}) {
       peers.length === replicaTarget &&
       storeIds.length === replicaTarget &&
       addresses.length === replicaTarget &&
-      JSON.stringify(addresses) === JSON.stringify(expectedAddresses) &&
+      arrayEvery(addresses, (address) => expectedSet.has(address)) &&
       learnerCount === ZERO &&
       leaderCount === ONE &&
       normalCount === replicaTarget;

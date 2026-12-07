@@ -54,7 +54,9 @@ const arraySlice = Function.call.bind(Array.prototype.slice);
 import {COMPARATIVE_TARGET} from './real-product-cluster-deployers.js';
 import {
   DEFAULT_READINESS,
+  POSTGRES_IMAGE_DEFAULT,
   RUN_CLASS,
+  TIDB_IMAGE_DEFAULT,
   requireCampaignId,
 } from './real-product-deployment-contract.js';
 import {
@@ -272,6 +274,30 @@ const COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE = Object.freeze({
   workload: Object.freeze({
     ...SCENARIO_B_CAPACITY_WORKLOAD_PROFILE.workload,
     targetGraphShape: 'fan-out',
+  }),
+});
+
+const COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE = Object.freeze({
+  id: 'comparative-scenario-b-v3-research-v1',
+  kind: PLAN_KIND.RESEARCH,
+  scenario: SCENARIO_B,
+  comparable: false,
+  runClass: RUN_CLASS.PUBLISHABLE,
+  profileClass: BENCHMARK_PROFILE_CLASS.RESEARCH,
+  offeredRatePerSec: 10,
+  subkind: 'aggregate-mix',
+  workloadSubkind: BENCHMARK_PROFILE_CLASS.RESEARCH,
+  workloadProfileId: SCENARIO_B_RESEARCH_WORKLOAD_PROFILE.id,
+  formationWaitSeconds: DEFAULT_FORMATION_WAIT_SECONDS,
+  campaignBudgetMinutes: 180,
+  slo: Object.freeze({p99Ms: 2000, maxErrorRate: 0.01}),
+  workload: Object.freeze({
+    profileId: SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3,
+    seed: 20261130,
+    workers: 4,
+    warmupOperationsPerWorker: 4,
+    measurementOperationsPerWorker: 16,
+    targetGraphShape: 'aggregate-mix',
   }),
 });
 
@@ -555,6 +581,30 @@ function normalizeSweepPointsList(options, baseProfile, baseWorkload) {
   ));
 }
 
+const SCENARIO_B_V3_PROFILE_IDS = Object.freeze(Object.values(SCENARIO_B_V3_REALIZED_PROFILE));
+
+function resolveResearchDatasetProfileId(datasetProfileId, baseProfile) {
+  if (datasetProfileId === undefined) return undefined;
+  if (baseProfile.scenario !== SCENARIO_B) {
+    throw new Error('research session datasetProfileId is only supported for Scenario B research');
+  }
+  if (!arrayIncludes(SCENARIO_B_V3_PROFILE_IDS, datasetProfileId)) {
+    throw new Error(
+      `research session datasetProfileId must be one of ${SCENARIO_B_V3_PROFILE_IDS.join(', ')}, ` +
+        `got ${datasetProfileId}`,
+    );
+  }
+  return datasetProfileId;
+}
+
+function resolveResearchSloOverride(sloP99Ms, baseProfile) {
+  if (sloP99Ms === undefined) return undefined;
+  if (!numberIsFinite(sloP99Ms) || sloP99Ms <= 0) {
+    throw new Error(`research session sloP99Ms must be a positive number, got ${sloP99Ms}`);
+  }
+  return Object.freeze({...baseProfile.slo, p99Ms: sloP99Ms});
+}
+
 function normalizeResearchSessionOptions(
   options = {},
   baseWorkload = COMPARATIVE_RESEARCH_PROFILE.workload,
@@ -563,23 +613,29 @@ function normalizeResearchSessionOptions(
   const {trials, strategies, offeredRatePerSec} = options;
   validatePositiveTrialCount(trials);
   validatePositiveOfferedRate(offeredRatePerSec);
-  const sweepPoints = normalizeSweepPointsList(options, baseProfile, baseWorkload);
+  const datasetProfileId = resolveResearchDatasetProfileId(options.datasetProfileId, baseProfile);
+  const slo = resolveResearchSloOverride(options.sloP99Ms, baseProfile);
+  const effectiveBaseWorkload = datasetProfileId ?
+    Object.freeze({...baseWorkload, profileId: datasetProfileId}) : baseWorkload;
+  const sweepPoints = normalizeSweepPointsList(options, baseProfile, effectiveBaseWorkload);
   const effectiveTrials = sweepPoints ? sweepPoints.length : trials;
   const normalizedStrategies = normalizeStrategiesList(strategies, effectiveTrials);
-  const workload = sweepPoints ?
+  const resolvedWorkload = sweepPoints ?
     Object.freeze({
-      ...baseWorkload,
+      ...effectiveBaseWorkload,
       workers: sweepPoints[0].workers,
       measurementOperationsPerWorker: sweepPoints[0].measurementOperationsPerWorker,
       warmupOperationsPerWorker: sweepPoints[0].warmupOperationsPerWorker,
     }) :
-    resolveResearchWorkloadOverrides(options, baseWorkload);
+    resolveResearchWorkloadOverrides(options, effectiveBaseWorkload);
+  const workload = resolvedWorkload ?? (datasetProfileId ? effectiveBaseWorkload : undefined);
   return {
     trials: effectiveTrials,
     strategies: normalizedStrategies,
     offeredRatePerSec: sweepPoints ? sweepPoints[0].offeredRatePerSec : offeredRatePerSec,
     workload,
     sweepPoints,
+    slo,
   };
 }
 
@@ -588,7 +644,7 @@ function researchProfileWithSession(profileOrOptions, maybeOptions) {
     profileOrOptions.kind === PLAN_KIND.RESEARCH);
   const baseProfile = hasProfile ? profileOrOptions : COMPARATIVE_RESEARCH_PROFILE;
   const rawOptions = (hasProfile ? maybeOptions : profileOrOptions) ?? {};
-  const {trials, strategies, offeredRatePerSec, workload, sweepPoints} =
+  const {trials, strategies, offeredRatePerSec, workload, sweepPoints, slo} =
     normalizeResearchSessionOptions(rawOptions, baseProfile.workload, baseProfile);
   return Object.freeze({
     ...baseProfile,
@@ -597,6 +653,7 @@ function researchProfileWithSession(profileOrOptions, maybeOptions) {
     ...(offeredRatePerSec === undefined ? {} : {offeredRatePerSec}),
     ...(workload === undefined ? {} : {workload}),
     ...(sweepPoints === undefined ? {} : {sweepPoints}),
+    ...(slo === undefined ? {} : {slo}),
   });
 }
 
@@ -1061,6 +1118,7 @@ const COMPARATIVE_PROFILES_BY_ID = Object.freeze({
   'capacity': COMPARATIVE_CAPACITY_PROFILE,
   'research': COMPARATIVE_RESEARCH_PROFILE,
   'scenario-b-research': COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE,
+  'scenario-b-v3-research': COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE,
   'scenario-b-smoke': COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
   'scenario-b-capacity': COMPARATIVE_SCENARIO_B_CAPACITY_PROFILE,
   'scenario-b-seven-node-pilot': COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
@@ -1117,6 +1175,19 @@ function readRunnerSpendJson(filePath, label, deploymentFailure) {
   return JSON.parse(fs.readFileSync(filePath, 'utf8'));
 }
 
+function resolveRunnerArtifactIdentity(opts, manifest) {
+  const targets = arrayIsArray(manifest?.targets) ? manifest.targets : [];
+  const systems = [...new Set(arrayMap(targets, systemOfTarget))];
+  if (systems.length === 0 || arrayIncludes(systems, 'lagrange')) return opts.lagrangeImage;
+  if (systems.length === 1 && systems[0] === 'tidb-tikv') {
+    return opts.tidbImage || TIDB_IMAGE_DEFAULT;
+  }
+  if (systems.length === 1 && systems[0] === 'postgresql') {
+    return opts.postgresImage || POSTGRES_IMAGE_DEFAULT;
+  }
+  return opts.lagrangeImage;
+}
+
 function resolveRunnerCandidate(opts, manifest, gitCommit) {
   if (!gitCommit) return undefined;
   const planProduct = manifest.plan ? manifest.plan.product : null;
@@ -1124,7 +1195,7 @@ function resolveRunnerCandidate(opts, manifest, gitCommit) {
   return {
     productCommitSha: opts.lagrangeRevision || productCommit || gitCommit,
     harnessCommitSha: gitCommit,
-    artifactIdentity: opts.lagrangeImage,
+    artifactIdentity: resolveRunnerArtifactIdentity(opts, manifest),
   };
 }
 
@@ -1183,6 +1254,7 @@ export {
   COMPARATIVE_SCENARIO_B_RESEARCH_PROFILE,
   COMPARATIVE_SCENARIO_B_SEVEN_NODE_PILOT_PROFILE,
   COMPARATIVE_SCENARIO_B_SMOKE_PROFILE,
+  COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE,
   COMPARATIVE_SMOKE_PROFILE,
   SPEND_CUSTODY_VALUE_FLAGS,
   STRATEGY_TRANSITION_KIND,

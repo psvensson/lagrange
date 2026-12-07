@@ -40,6 +40,10 @@ import {
   POSTGRES_TARGET,
   deployPostgresCluster,
 } from './real-product-deployer-postgres.js';
+import {
+  TIDB_LAYOUT_7VM,
+  deployTiDbCluster,
+} from './real-product-deployer-tidb.js';
 import {pollReadiness} from './real-product-readiness.js';
 import {
   createTrackedSshRun,
@@ -104,6 +108,21 @@ async function deployLagrangeSevenNodeCluster(input) {
   return {
     ...deployed,
     targetId: SCENARIO_B_TARGET_ID.LAGRANGE_7NODE_RF3,
+    configurationId: config.configurationId,
+    replicationContract: config.replicationContract,
+  };
+}
+
+async function deployTiDbSevenVmCluster(input) {
+  const hosts = input.hosts.slice(0, 7);
+  if (hosts.length < 7) {
+    throw new Error(`TiDB 7-VM RF=3 arm needs 7 data hosts, got ${hosts.length}`);
+  }
+  const deployed = await deployTiDbCluster({...input, hosts, layout: TIDB_LAYOUT_7VM});
+  const config = getScenarioBConfiguration(SCENARIO_B_TARGET_ID.TIDB_TIKV_7VM_RF3);
+  return {
+    ...deployed,
+    targetId: SCENARIO_B_TARGET_ID.TIDB_TIKV_7VM_RF3,
     configurationId: config.configurationId,
     replicationContract: config.replicationContract,
   };
@@ -649,5 +668,6 @@ export {
   deployLagrangeSevenNodeCluster,
   deployPostgresPlpgsqlCluster,
   deployPostgresValkeyCluster,
+  deployTiDbSevenVmCluster,
   deployYugabyteDbCluster,
 };

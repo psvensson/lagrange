@@ -422,8 +422,18 @@ async function observeConfiguredProductQuiescence({run, manifest, deployment, gr
   return objectFreeze({...observed});
 }
 
+const LAGRANGE_QUIESCENCE_TARGETS = Object.freeze([
+  'lagrange', 'lagrange-5node-rf3', 'lagrange-7node-rf3',
+]);
+
+function isLagrangeDeploymentForQuiescence(deployment) {
+  if (deployment?.endpoint?.protocol === 'mysql') return false;
+  return !deployment?.targetId || arrayIncludes(LAGRANGE_QUIESCENCE_TARGETS, deployment.targetId);
+}
+
 function canQueryDeploymentTransactions(createQueryReader, deployment) {
   return typeof createQueryReader === 'function' &&
+    isLagrangeDeploymentForQuiescence(deployment) &&
     Boolean(deployment?.endpoint?.host) &&
     Boolean(deployment?.access?.connection);
 }
@@ -781,12 +791,26 @@ function verifySubstrateHostIdentity(input, nodes, identity) {
   const honest = arrayEvery(nodes, (node) => node.declaredHostIdentity === identity &&
     typeof node.machineHostName === 'string' &&
     (node.declaredHostId === node.machineHostName) === !synthetic);
-  if (!honest || (synthetic && declared.size !== NODE_COUNT)) {
+  if (!honest || (synthetic && declared.size !== nodes.length)) {
     refuseSubstrate(`${input.kind} declares ${identity} host identities: ` +
       (synthetic ? 'one distinct synthetic id per node, marked synthetic, never the machine ' +
         'name' : 'each node declares its observed machine name, marked observed'),
     {kind: input.kind});
   }
+}
+
+function validateSubstrateNodeCounts(input, rung, nodes, nodeHosts) {
+  const singleHost = input.kind === SUBSTRATE_KIND.SINGLE_HOST;
+  const valid = singleHost ?
+    (nodes.length === NODE_COUNT && nodeHosts.size === rung.hosts &&
+      input.declaredHostCount === NODE_COUNT) :
+    (nodes.length >= NODE_COUNT && nodeHosts.size === nodes.length &&
+      input.declaredHostCount === nodes.length);
+  if (valid) return;
+  const expectedNodes = singleHost ? NODE_COUNT : Math.max(NODE_COUNT, nodes.length);
+  const expectedHosts = singleHost ? rung.hosts : expectedNodes;
+  refuseSubstrate(`${input.kind} places ${expectedNodes} nodes on ${expectedHosts} distinct ` +
+    `host(s) and declares ${expectedNodes}; the map names ${nodeHosts.size}`, {kind: input.kind});
 }
 
 function buildSubstrateDescriptor(input) {
@@ -798,11 +822,7 @@ function buildSubstrateDescriptor(input) {
   }
   const nodes = input.nodeHostMap;
   const nodeHosts = new Set(arrayMap(nodes, (node) => node.hostId));
-  if (nodes.length !== NODE_COUNT || nodeHosts.size !== rung.hosts ||
-      input.declaredHostCount !== NODE_COUNT) {
-    refuseSubstrate(`${input.kind} places ${NODE_COUNT} nodes on ${rung.hosts} distinct ` +
-      `host(s) and declares ${NODE_COUNT}; the map names ${nodeHosts.size}`, {kind: input.kind});
-  }
+  validateSubstrateNodeCounts(input, rung, nodes, nodeHosts);
   const identity = input.kind === SUBSTRATE_KIND.SINGLE_HOST ?
     DECLARED_HOST_IDENTITY.SYNTHETIC : DECLARED_HOST_IDENTITY.OBSERVED;
   verifySubstrateHostIdentity(input, nodes, identity);

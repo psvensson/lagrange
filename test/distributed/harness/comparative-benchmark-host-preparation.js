@@ -196,6 +196,11 @@ function isLagrangeTarget(targetId) {
     targetId === 'lagrange-7node-rf3';
 }
 
+function isTiDbTarget(targetId) {
+  return targetId === COMPARATIVE_TARGET.TIDB_TIKV ||
+    targetId === COMPARATIVE_TARGET.TIDB_TIKV_7VM_RF3;
+}
+
 function campaignImagesByRole({targets, lagrangeImage}) {
   const data = new Set([POSTGRES_IMAGE_DEFAULT]);
   const client = [];
@@ -203,7 +208,7 @@ function campaignImagesByRole({targets, lagrangeImage}) {
     data.add(lagrangeImage);
     client.push(SQL_CLIENT_IMAGE);
   }
-  if (arrayIncludes(targets, COMPARATIVE_TARGET.TIDB_TIKV)) {
+  if (arraySome(targets, isTiDbTarget)) {
     for (const image of [PD_IMAGE_DEFAULT, TIKV_IMAGE_DEFAULT, TIDB_IMAGE_DEFAULT]) {
       data.add(image);
     }
@@ -457,13 +462,29 @@ async function describeSubstrate({opts, hosts, facts, sshRun}) {
   });
 }
 
+function measuredRolesOf(roles) {
+  const lagrangeNodes = arrayFilter(roles, (role) => role.role === LAGRANGE_NODE_ROLE);
+  if (lagrangeNodes.length > 0) return lagrangeNodes;
+  return arrayFilter(
+    roles,
+    (role) => role.measured !== false && Boolean(role.address || role.host),
+  );
+}
+
 function roundTripMeasurer({opts, manifest, sshRun, client, parallel = false}) {
   const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
   return async ({deployment}) => {
-    const nodes = arrayFilter(deployment.roles, (role) => role.role === LAGRANGE_NODE_ROLE);
-    const roleOf = new Map(arrayMap(nodes, (role) => [role.address, role]));
+    const roleOf = new Map();
+    const dataHosts = [];
+    for (const role of measuredRolesOf(deployment.roles)) {
+      const address = role.address || role.host;
+      if (!roleOf.has(address)) {
+        roleOf.set(address, role);
+        dataHosts.push(address);
+      }
+    }
     return measureRoundTripMatrix({
-      dataHosts: arrayMap(nodes, (role) => role.address),
+      dataHosts,
       loadGenerator: client.ip,
       endpointHost: deployment.endpoint.host,
       sshRun,
@@ -523,7 +544,7 @@ function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun,
       }),
     }),
     collectNodeLogs: async ({run, deployment}) => ({nodeLogs: await collectContainerLogs({
-      containers: arrayFilter(deployment?.roles ?? [], (role) => role.role === LAGRANGE_NODE_ROLE),
+      containers: measuredRolesOf(deployment?.roles ?? []),
       runId: run.runId,
       evidenceDir,
       sshRun,

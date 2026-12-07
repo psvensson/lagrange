@@ -270,6 +270,9 @@ async function runPinnedDataPreflight({dataHosts, plan, sshRun, opts}) {
     return {pinned: null, pinnedDataImages, remainingDataImages: plan.images.data};
   }
   const pinnedImages = arrayFilter(plan.images.data, (image) => image === opts.lagrangeImage);
+  if (pinnedImages.length === 0) {
+    return {pinned: null, pinnedDataImages, remainingDataImages: plan.images.data};
+  }
   const remainingDataImages = arrayFilter(
     plan.images.data, (image) => image !== opts.lagrangeImage);
   if (pinnedImages.length > 0 && dataHosts.length > 0) {
