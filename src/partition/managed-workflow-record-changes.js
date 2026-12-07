@@ -1,35 +1,20 @@
-import {isPreCutoverSourceFailure, sameSourceFailure, sourceFailureAuthorization, splitCleanupRefusal,
-  SPLIT_FAILURE_PENDING, withSplitCleanupDecision} from './managed-split-descriptor-cleanup.js';
+import {carriedSplitIssuedState, isPreCutoverSourceFailure, sameSourceFailure,
+  sourceFailureAuthorization, splitCleanupRefusal, SPLIT_FAILURE_PENDING,
+  withSplitCleanupDecision} from './managed-split-descriptor-cleanup.js';
+import {carriedMergeIssuedTargets, mergeTargetCleanupRefusal,
+  withMergeTargetCleanupDecision} from './managed-merge-target-cleanup.js';
 import {buildMergeSourceParticipantKey, MERGE_ACK_FAILURE_STATUSES, MERGE_ACK_STATUS} from './merge-ack-constants.js';
 import {SPLIT_PARTICIPANT_PREFIX, SPLIT_ACK_FAILURE_STATUSES, SPLIT_ACK_STATUS} from './split-ack-constants.js';
 import {readStateField} from '../utils/state-field-read.js';
-import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
-/**
- * The change functions of a split or merge workflow's durable record
- * (managed-workflow-record-store.js, owner decision 2026-10-05 option A):
- * each is a pure function of the DECODED record it is applied to at its
- * turn, carrying the caller's expectation as a precondition on that record.
- * Nothing here reads the in-memory workflow: what a change writes is a
- * function of the record and the change's own delta.
- */
 import {
-  PARTICIPANT_ACK_FIELD,
-  PARTICIPANT_ACK_RESULT,
-  WORKFLOW_ERROR_MSG,
-  WORKFLOW_TRANSITION_FIELD,
-  hasAdvancedParticipantCheckpoint,
-  mergeParticipantCheckpoint,
+  PARTICIPANT_ACK_FIELD, PARTICIPANT_ACK_RESULT, WORKFLOW_ERROR_MSG, WORKFLOW_TRANSITION_FIELD,
+  hasAdvancedParticipantCheckpoint, mergeParticipantCheckpoint, readParticipantCurrentStatus,
 } from '../workflow/workflow-constants.js';
 import {
-  PARTITION_TRANSITION_METADATA_FIELD,
-  PARTITION_TRANSITION_STATE,
-  workflowAttemptOf,
+  PARTITION_TRANSITION_METADATA_FIELD, PARTITION_TRANSITION_STATE, workflowAttemptOf,
 } from './partition-constants.js';
 import {
-  RECORD_CHANGE_OUTCOME,
-  RECORD_CHANGE_REFUSAL,
-  RECORD_CLEARED,
-  RECORD_UNCHANGED,
+  RECORD_CHANGE_OUTCOME, RECORD_CHANGE_REFUSAL, RECORD_CLEARED, RECORD_UNCHANGED,
   refuseRecordChange,
 } from './managed-workflow-record-store.js';
 
@@ -121,7 +106,7 @@ function phaseMonotonicChange(change) {
       return refuseRecordChange(SPLIT_FAILURE_PENDING);
     }
     if (!isCutoverRegression(stored?.state ?? null, next.status)) {
-      return withSplitCleanupDecision(workflow, next);
+      return withMergeTargetCleanupDecision(workflow, withSplitCleanupDecision(workflow, next));
     }
     return refuseRecordChange(RECORD_CHANGE_REFUSAL.STATE_NOT_EXPECTED,
       {from: stored.state, to: next.status});
@@ -215,16 +200,24 @@ function isRecordAsRead(stored, read) {
 // every earlier fence and attempt, and this owner's lease.
 function claimedRegistration(owner, registration, stored) {
   const attempt = stored.generation + 1;
+  const splitFields = registration.metadata?.sourcePartitionId ? {
+    ...carriedSplitIssuedState(stored),
+    splitDescriptorBaseVersion: stored.row?.active_partition_version,
+  } : {};
+  const mergeFields = Array.isArray(registration.metadata?.sourcePartitionIds) ?
+    {mergeIssuedTargets: carriedMergeIssuedTargets(stored)} : {};
   return {...registration,
-    metadata: {...(registration.metadata || {}),
-      ...(registration.metadata?.sourcePartitionId ?
-        {splitIssuedChildren: [], splitIssuedSiblings: [],
-          splitDescriptorBaseVersion: stored.row?.active_partition_version} : {}),
+    metadata: {...(registration.metadata || {}), ...splitFields, ...mergeFields,
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ATTEMPT]: attempt},
     fenceToken: Math.max((stored.claim.fenceToken ?? 0) + 1, attempt),
     workflowOwnerId: owner.workflowOwnerId,
     leaseExpiresAt: owner.now() + owner.workflowLeaseMs,
     attemptCount: 1};
+}
+
+function pendingCleanupRefusal(state, metadata, tableId) {
+  return splitCleanupRefusal(state, metadata, tableId) ??
+    mergeTargetCleanupRefusal(state, metadata, tableId);
 }
 
 /**
@@ -249,7 +242,8 @@ function registrationChange(owner, registration, read, revalidate) {
     if (stored.metadata?.mirrorCustodyGrants?.length) {
       return refuseRecordChange(RECORD_CHANGE_REFUSAL.SOURCE_MIRROR_RELEASE_PENDING);
     }
-    const pendingCleanup = splitCleanupRefusal(stored.state, stored.metadata, stored.row?.table_id);
+    const pendingCleanup = pendingCleanupRefusal(
+      stored.state, stored.metadata, stored.row?.table_id);
     if (pendingCleanup) return refuseRecordChange(pendingCleanup);
     if (!isRecordAsRead(stored, read)) {
       return refuseRecordChange(RECORD_CHANGE_REFUSAL.RECORD_MOVED_SINCE_READ,
@@ -671,8 +665,8 @@ function clearChange(owner, fence, attempt, states) {
     if (grants.length) {
       return refuseRecordChange(RECORD_CHANGE_REFUSAL.SOURCE_MIRROR_RELEASE_PENDING);
     }
-    const pendingCleanup = splitCleanupRefusal(workflow.status, workflow.metadata,
-      workflow.tableId);
+    const pendingCleanup = pendingCleanupRefusal(
+      workflow.status, workflow.metadata, workflow.tableId);
     if (pendingCleanup) return refuseRecordChange(pendingCleanup);
     if (workflowAttemptOf(workflow.metadata) !== attempt) {
       return refuseRecordChange(RECORD_CHANGE_REFUSAL.ATTEMPT_MISMATCH);

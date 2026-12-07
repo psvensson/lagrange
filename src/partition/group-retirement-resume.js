@@ -7,6 +7,7 @@ import {
   WORKFLOW_FAMILY,
 } from './partition-constants.js';
 import {PRE_CUTOVER_SPLIT_STATES, cleanupRecord} from './managed-split-descriptor-cleanup.js';
+import {mergeTargetCleanupRecord} from './managed-merge-target-cleanup.js';
 /**
  * Owner contract:
  * Owner: a split/merge workflow owner resuming, from the durable record, a
@@ -87,29 +88,55 @@ function resumeKey(workflowId, attempt) {
  * @param {Object} [spec.scheduler] - {setTimeout, clearTimeout}.
  * @return {Function} resume(tablesRow, trigger) => Promise.
  */
+function splitWorkIn(row) {
+  const record = storedTransitionOf(row);
+  const metadata = record?.metadata;
+  if (metadata?.sourcePartitionId && record.state === PARTITION_TRANSITION_STATE.FAILED) {
+    const {pendingChildren, pendingSiblings, decisionFence} = cleanupRecord(metadata, row.table_id);
+    return {retiring: pendingChildren.length + pendingSiblings.length > 0,
+      family: WORKFLOW_FAMILY.SPLIT, aborted: true, workflowId: metadata.workflowId,
+      attempt: metadata.workflowAttempt, decisionFence,
+      retiringPartitionIds: [...pendingChildren, ...pendingSiblings], manifest: true};
+  } else if (metadata?.splitSourceFailure && PRE_CUTOVER_SPLIT_STATES.has(record.state)) {
+    return {retiring: true, family: WORKFLOW_FAMILY.SPLIT, workflowId: metadata.workflowId,
+      retiringPartitionIds: [], attempt: metadata.workflowAttempt,
+      failure: metadata.splitSourceFailure};
+  }
+  return null;
+}
+
+function mergeWorkIn(row) {
+  const record = storedTransitionOf(row);
+  const metadata = record?.metadata;
+  if (!Array.isArray(metadata?.sourcePartitionIds) ||
+      record.state !== PARTITION_TRANSITION_STATE.FAILED) {
+    return null;
+  }
+  const {pendingTargets, decisionFence} = mergeTargetCleanupRecord(metadata, row.table_id);
+  return {retiring: pendingTargets.length > 0, family: WORKFLOW_FAMILY.MERGE, aborted: true,
+    workflowId: metadata.workflowId, attempt: metadata.workflowAttempt, decisionFence,
+    retiringPartitionIds: [...pendingTargets], manifest: true};
+}
+
+function manifestMatchesRetiring(family, workflow, retiring) {
+  if (!retiring.manifest) return true;
+  const cleanup = family === WORKFLOW_FAMILY.SPLIT ?
+    workflow?.metadata?.splitDescriptorCleanup :
+    workflow?.metadata?.mergeTargetCleanup;
+  return workflow?.status === PARTITION_TRANSITION_STATE.FAILED &&
+    workflow.metadata.workflowAttempt === retiring.attempt &&
+    cleanup?.decisionFence === retiring.decisionFence;
+}
+
 function attachGroupRetirementResume(owner, spec) {
   const scheduler = spec.scheduler || globalThis;
-  // A failed split owns destination outcomes even after the descriptors
-  // disappear. Before FAILED, the committed source failure owns the abort.
+  // A failed split/merge owns its cleanup manifest even after descriptors
+  // disappear. Before FAILED, a committed split source failure owns the abort.
   const workIn = (row) => {
-    if (spec.family === WORKFLOW_FAMILY.SPLIT) {
-      const record = storedTransitionOf(row);
-      const metadata = record?.metadata;
-      if (metadata?.sourcePartitionId && record.state === PARTITION_TRANSITION_STATE.FAILED) {
-        const {pendingChildren, pendingSiblings, decisionFence} = cleanupRecord(metadata,
-          row.table_id);
-        return {retiring: pendingChildren.length + pendingSiblings.length > 0, family: spec.family,
-          aborted: true,
-          workflowId: metadata.workflowId, attempt: metadata.workflowAttempt, decisionFence,
-          retiringPartitionIds: [...pendingChildren, ...pendingSiblings], manifest: true};
-      }
-      if (metadata?.splitSourceFailure && PRE_CUTOVER_SPLIT_STATES.has(record.state)) {
-        return {retiring: true, family: spec.family, workflowId: metadata.workflowId,
-          retiringPartitionIds: [], attempt: metadata.workflowAttempt,
-          failure: metadata.splitSourceFailure};
-      }
-    }
-    return retiringWorkflowOf(row);
+    const manifestWork = spec.family === WORKFLOW_FAMILY.SPLIT ?
+      splitWorkIn(row) :
+      (spec.family === WORKFLOW_FAMILY.MERGE ? mergeWorkIn(row) : null);
+    return manifestWork ?? retiringWorkflowOf(row);
   };
   const leaseWaits = new Map();
   const resuming = new Set();
@@ -260,11 +287,7 @@ function attachGroupRetirementResume(owner, spec) {
       return await owner.groupRetirementRedrive.exclusive(`resume:${workflowId}`, () => {
         const workflow = owner.resolveWorkflowState(workflowId);
         if (retiring.failure) return owner.abortSplitOnSourceFailure(workflowId, retiring.failure);
-        if (retiring.manifest && (workflow?.status !== PARTITION_TRANSITION_STATE.FAILED ||
-            workflow.metadata.workflowAttempt !== retiring.attempt ||
-            workflow.metadata.splitDescriptorCleanup?.decisionFence !== retiring.decisionFence)) {
-          return false;
-        }
+        if (!manifestMatchesRetiring(spec.family, workflow, retiring)) return false;
         return retiring.aborted ? spec.teardown(workflowId, workflow) : spec.finalize(workflowId);
       }, {attempt: retiring.attempt});
     } finally {

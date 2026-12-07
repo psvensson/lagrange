@@ -66,7 +66,16 @@ const SHAPE = Object.freeze({
         status: MERGE_ACK_STATUS.SOURCE_DISSOLVED}]}),
   'merge:true': (p) => ({
     names: {sourcePartitionIds: [`${p}-a`, `${p}-b`],
-      targetPartitionIds: [p], targetProvisioning: {[p]: 'dispatched'}},
+      targetPartitionIds: [p], targetProvisioning: {[p]: 'dispatched'},
+      workflowAttempt: 1,
+      mergeIssuedTargets: [p],
+      mergeTargetCleanup: {
+        tableId: TABLE_ID,
+        workflowAttempt: 1,
+        decisionFence: FENCE,
+        pendingTargets: [p],
+        completedTargets: [],
+      }},
     state: PARTITION_TRANSITION_STATE.FAILED, active: 1, participants: []}),
 });
 

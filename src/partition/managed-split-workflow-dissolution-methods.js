@@ -1,4 +1,10 @@
-import {cleanupRecord, matchesTerminalReceipt, terminalSubjects} from './managed-split-descriptor-cleanup.js';
+import {
+  cleanupRecord,
+  matchesTerminalReceipt,
+  matchingTerminalIntent,
+  pendingChildAttempts,
+  terminalSubjects,
+} from './managed-split-descriptor-cleanup.js';
 import {SIBLING_DESCRIPTOR_ACTION} from './partition-sibling-descriptor-effect.js';
 import {submitSplitSiblingDescriptor} from './managed-split-sibling-descriptor.js';
 import {RECORD_UNCHANGED, refuseRecordChange} from './managed-workflow-record-store.js';
@@ -487,37 +493,44 @@ class ManagedSplitWorkflowDissolutionMethods {
   // the same immutable decision, while a successor attempt cannot.
   async acknowledgeAbortedSplitDescriptor(workflow, partitionId, result) {
     const decision = cleanupRecord(workflow.metadata, workflow.tableId);
-    const intent = terminalSubjects(workflow.metadata, workflow.tableId).get(partitionId);
+    const subjects = terminalSubjects(workflow.metadata, workflow.tableId);
+    const intent = matchingTerminalIntent(subjects, partitionId, result?.splitDescriptorReceipt);
     if (result?.success !== true || result.committed !== true ||
         !Number.isSafeInteger(result.logIndex) || result.logIndex < 1 ||
         !Number.isSafeInteger(result.term) || result.term < 1 ||
-        !matchesTerminalReceipt(result.splitDescriptorReceipt, intent)) {
+        !intent) {
       throw Object.assign(new Error(SPLIT_CLEANUP_ACK.RECEIPT_REQUIRED), {
         code: SPLIT_CLEANUP_ACK.UNCONFIRMED_CODE, intent});
     }
     return this.workflowCoordinator.updateWorkflow(workflow.workflowId, (record) => {
       if (record.status !== PARTITION_TRANSITION_STATE.FAILED ||
-          record.tableId !== intent.tableId ||
-          record.metadata.workflowAttempt !== intent.workflowAttempt) {
+          record.tableId !== decision.tableId ||
+          record.metadata.workflowAttempt !== decision.workflowAttempt) {
         return refuseRecordChange(SPLIT_CLEANUP_ACK.DECISION_MOVED, {superseded: true});
       }
       const manifest = cleanupRecord(record.metadata, record.tableId);
-      const current = terminalSubjects(record.metadata, record.tableId).get(partitionId);
-      if (manifest.decisionFence !== decision.decisionFence ||
-          !matchesTerminalReceipt(result.splitDescriptorReceipt, current)) {
+      const currentSubjects = terminalSubjects(record.metadata, record.tableId);
+      const currentIntent = matchingTerminalIntent(
+        currentSubjects, partitionId, result.splitDescriptorReceipt);
+      if (manifest.decisionFence !== decision.decisionFence || !currentIntent) {
         return refuseRecordChange(SPLIT_CLEANUP_ACK.DECISION_MOVED, {superseded: true});
       }
-      const siblings = intent.action === SIBLING_DESCRIPTOR_ACTION.FINALIZE;
-      const pending = siblings ? manifest.pendingSiblings : manifest.pendingChildren;
-      if (!pending.includes(partitionId)) {
-        const prior = manifest.receipts.find((receipt) => receipt.partitionId === partitionId);
+      const prior = manifest.receipts.find((receipt) =>
+        matchesTerminalReceipt(receipt, currentIntent));
+      if (prior) {
         return prior.disposition === result.splitDescriptorReceipt.disposition ? RECORD_UNCHANGED :
           refuseRecordChange(SPLIT_CLEANUP_ACK.RECEIPT_CONFLICT);
       }
-      const remaining = pending.filter((id) => id !== partitionId);
+      const siblings = currentIntent.action === SIBLING_DESCRIPTOR_ACTION.FINALIZE;
+      const pending = siblings ? manifest.pendingSiblings : manifest.pendingChildren;
+      const nextReceipts = [...manifest.receipts, result.splitDescriptorReceipt];
+      const subjectIntents = currentSubjects.get(partitionId) || [];
+      const allSatisfied = subjectIntents.every((item) =>
+        nextReceipts.some((receipt) => matchesTerminalReceipt(receipt, item)));
+      const remaining = allSatisfied ? pending.filter((id) => id !== partitionId) : pending;
       return {...record, metadata: {...record.metadata, splitDescriptorCleanup: {...manifest,
         ...(siblings ? {pendingSiblings: remaining} : {pendingChildren: remaining}),
-        receipts: [...manifest.receipts, result.splitDescriptorReceipt]}}};
+        receipts: nextReceipts}}};
     });
   }
 
@@ -548,8 +561,13 @@ class ManagedSplitWorkflowDissolutionMethods {
           );
           await assertWorkflowRecordHeld(this, workflowId,
             ABORTED_RECORD_STATES, attempt);
-          const result = await this.finalizeAbortedSplitChild(workflow, childPartitionId);
-          await this.acknowledgeAbortedSplitDescriptor(workflow, childPartitionId, result);
+          const attempts = pendingChildAttempts(
+            workflow.metadata, workflow.tableId, childPartitionId);
+          for (const descriptorAttempt of attempts) {
+            const result = await this.finalizeAbortedSplitChild(
+              workflow, childPartitionId, descriptorAttempt);
+            await this.acknowledgeAbortedSplitDescriptor(workflow, childPartitionId, result);
+          }
           this.groupRetirementRedrive.settle(workflowId, childPartitionId, attempt);
         } catch (error) {
           this.logger.warn(MANAGED_SPLIT_LOG_MSG.CHILD_TEARDOWN_FAILED, {

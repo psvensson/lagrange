@@ -217,21 +217,9 @@ function openOwner(store, family, nodeId, {clock, scheduler,
   return owner;
 }
 
-// The record a previous owner left (fence 3), written as that owner's own
-// persistence serializes it.
-function installRecord(store, family, {ownerId = 'dead-owner',
-  leaseExpiresAt = NOW - 5000, aborted = false,
-  pendingChildren = ['p1-l', 'p1-r']} = {}) {
-  const spec = FAMILY[family];
-  const writer = new spec.Klass({
-    ...REQUIRED_TOPOLOGY_BINDINGS,
-    nodeId: 'n0', now: () => NOW,
-    logger: {debug() {}, info() {}, warn() {}, error() {}},
-    listTableInfos: () => [], parsePartitionTransition});
-  const issuedChildren = spec.names.targetPartitionIds;
-  const metadata = {workflowId: WORKFLOW_ID, targetPartitionVersion: 2,
-    ...spec.names,
-    ...(family === 'split' && aborted ? {
+function abortedCleanupMetadata(family, issuedChildren, pendingChildren, pendingTargets) {
+  if (family === 'split') {
+    return {
       workflowAttempt: 1,
       splitIssuedChildren: issuedChildren,
       splitIssuedSiblings: [],
@@ -251,7 +239,38 @@ function installRecord(store, family, {ownerId = 'dead-owner',
             disposition: 'deleted',
           })),
       },
-    } : {})};
+    };
+  }
+  return {
+    workflowAttempt: 1,
+    mergeIssuedTargets: issuedChildren,
+    mergeTargetCleanup: {
+      tableId: TABLE_ID,
+      workflowAttempt: 1,
+      decisionFence: 3,
+      pendingTargets: [...pendingTargets],
+      completedTargets: issuedChildren.filter((id) => !pendingTargets.includes(id)),
+    },
+  };
+}
+
+// The record a previous owner left (fence 3), written as that owner's own
+// persistence serializes it.
+function installRecord(store, family, {ownerId = 'dead-owner',
+  leaseExpiresAt = NOW - 5000, aborted = false,
+  pendingChildren = ['p1-l', 'p1-r'],
+  pendingTargets = ['pm']} = {}) {
+  const spec = FAMILY[family];
+  const writer = new spec.Klass({
+    ...REQUIRED_TOPOLOGY_BINDINGS,
+    nodeId: 'n0', now: () => NOW,
+    logger: {debug() {}, info() {}, warn() {}, error() {}},
+    listTableInfos: () => [], parsePartitionTransition});
+  const issuedChildren = spec.names.targetPartitionIds;
+  const metadata = {workflowId: WORKFLOW_ID, targetPartitionVersion: 2,
+    ...spec.names,
+    ...(aborted ?
+      abortedCleanupMetadata(family, issuedChildren, pendingChildren, pendingTargets) : {})};
   const state = aborted ? PARTITION_TRANSITION_STATE.FAILED : spec.state;
   const workflow = writer.workflowCoordinator.createWorkflowRecord({
     workflowId: WORKFLOW_ID, ownerKey: 'k', tableId: TABLE_ID,
@@ -436,23 +455,22 @@ test('Mj an owner already driving neither claims nor re-runs on further ' +
   t.equal(store.writes.length, writes, 'no further claim write');
 });
 
-test('Mi an aborted record whose targets have no partition rows left is not ' +
+test('Mi an aborted record whose cleanup manifest is settled is not ' +
   'resumed', async (t) => {
   const store = createStore();
   const clock = {now: NOW};
   const scheduler = createScheduler();
-  installRecord(store, 'merge', {aborted: true});
+  installRecord(store, 'merge', {aborted: true, pendingTargets: []});
   const owner = openOwner(store, 'merge', 'n1', {clock, scheduler,
     partitionRows: new Set()});
   hydrate(store);
   await turns();
-  t.equal(store.writes.length, 0, 'no claim');
-  t.equal(owner.steps, 0, 'no teardown');
-  const withRow = openOwner(store, 'merge', 'n2', {clock, scheduler,
-    partitionRows: new Set(['pm'])});
+  t.equal(store.writes.length, 0, 'settled merge cleanup manifest claims nothing');
+  t.equal(owner.steps, 0, 'settled merge cleanup manifest runs no teardown');
+  installRecord(store, 'merge', {aborted: true, pendingTargets: ['pm']});
   hydrate(store);
   await turns();
-  t.equal(withRow.steps, 1, 'control: a target row left resumes it');
+  t.equal(owner.steps, 1, 'control: pending merge cleanup manifest resumes teardown');
 
   const splitStore = createStore();
   installRecord(splitStore, 'split', {aborted: true, pendingChildren: []});

@@ -1,4 +1,13 @@
-import {hasPendingSourceGrants} from './managed-workflow-record-store.js';
+import {
+  MERGE_TARGET_CLEANUP_DECISION_MOVED,
+  markMergeTargetCleaned,
+  mergeTargetCleanupRecord,
+} from './managed-merge-target-cleanup.js';
+import {
+  RECORD_UNCHANGED,
+  hasPendingSourceGrants,
+  refuseRecordChange,
+} from './managed-workflow-record-store.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -381,37 +390,70 @@ class ManagedMergeWorkflowDissolutionMethods {
    * @return {Promise<void>}
    * @private
    */
-  async teardownAbortedMergeTarget(workflowId, workflow) {
-    const targetPartitionId = this.resolveMergeTargetPartitionId(
-      workflow.metadata || {},
-    );
-    if (!targetPartitionId) {
+  async acknowledgeAbortedMergeTargetCleaned(workflow, targetPartitionId) {
+    const decision = mergeTargetCleanupRecord(workflow.metadata, workflow.tableId);
+    return this.workflowCoordinator.updateWorkflow(workflow.workflowId, (record) => {
+      if (record.status !== PARTITION_TRANSITION_STATE.FAILED ||
+          record.tableId !== decision.tableId ||
+          record.metadata.workflowAttempt !== decision.workflowAttempt) {
+        return refuseRecordChange(MERGE_TARGET_CLEANUP_DECISION_MOVED, {superseded: true});
+      }
+      const next = markMergeTargetCleaned(record, targetPartitionId, decision);
+      if (next === null) {
+        return refuseRecordChange(MERGE_TARGET_CLEANUP_DECISION_MOVED, {superseded: true});
+      }
+      return next === false ? RECORD_UNCHANGED : next;
+    });
+  }
+
+  async teardownAbortedMergeTarget(workflowId, live) {
+    const workflow = {...live};
+    if (workflow?.workflowId !== workflowId ||
+        workflow.status !== PARTITION_TRANSITION_STATE.FAILED) {
       return;
     }
-    await this.groupRetirementRedrive.exclusive(
-      `${workflowId}:${targetPartitionId}`, async () => {
-        try {
-          await this.dispatchSourceReplicaRemovals(workflowId,
-            targetPartitionId, MERGE_PARTICIPANT_PREFIX.MERGED_TARGET,
-            buildGroupRetirementEvidence({
-              kind: GROUP_RETIREMENT_KIND.MERGE_ABORTED_TARGET,
-              workflow,
-            }));
-          await assertWorkflowRecordHeld(this, workflowId,
-            ABORTED_RECORD_STATES);
-          await this.deleteSourcePartitionMetadata(targetPartitionId);
-          this.groupRetirementRedrive.settle(workflowId, targetPartitionId);
-        } catch (error) {
-          this.logger.warn(MANAGED_MERGE_LOG_MSG.TARGET_TEARDOWN_FAILED, {
-            workflowId,
-            targetPartitionId,
-            error: error?.message || error,
-          });
-          this.reportIncompleteMergeRetirement(workflowId, targetPartitionId,
-            error, () => this.teardownAbortedMergeTarget(workflowId,
-              workflow));
-        }
-      });
+    const {pendingTargets} = mergeTargetCleanupRecord(workflow.metadata, workflow.tableId);
+    const attempt = workflow.metadata.workflowAttempt;
+    for (const targetPartitionId of pendingTargets) {
+      await this.groupRetirementRedrive.exclusive(
+        `${workflowId}:${targetPartitionId}`, async () => {
+          try {
+            await this.dispatchSourceReplicaRemovals(workflowId,
+              targetPartitionId, MERGE_PARTICIPANT_PREFIX.MERGED_TARGET,
+              buildGroupRetirementEvidence({
+                kind: GROUP_RETIREMENT_KIND.MERGE_ABORTED_TARGET,
+                workflow,
+              }));
+            await assertWorkflowRecordHeld(this, workflowId,
+              ABORTED_RECORD_STATES, attempt);
+            const deleteResult =
+              await this.deleteSourcePartitionMetadata(targetPartitionId);
+            if (deleteResult?.success !== true) {
+              throw Object.assign(
+                new Error(MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING),
+                {cause: deleteResult},
+              );
+            }
+            await this.acknowledgeAbortedMergeTargetCleaned(workflow, targetPartitionId);
+            this.groupRetirementRedrive.settle(workflowId, targetPartitionId, attempt);
+          } catch (error) {
+            this.logger.warn(MANAGED_MERGE_LOG_MSG.TARGET_TEARDOWN_FAILED, {
+              workflowId,
+              targetPartitionId,
+              error: error?.message || error,
+            });
+            this.groupRetirementRedrive.report({
+              workflowId,
+              attempt,
+              partitionId: targetPartitionId,
+              unacknowledged: error?.unacknowledged ?? [],
+              superseded: error?.superseded === true,
+              membershipUnavailable: error?.membershipUnavailable === true,
+              redrive: () => this.teardownAbortedMergeTarget(workflowId, workflow),
+            });
+          }
+        }, {attempt});
+    }
   }
 
   /**

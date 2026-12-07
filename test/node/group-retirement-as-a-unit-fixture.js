@@ -557,7 +557,7 @@ async function createWorkflowOwner(world, {family, workflow,
       world.partitionRows.delete(partitionId);
       return {success: true, affectedRows: 1};
     },
-    finalizeAbortedSplitChild: async (state, partitionId) => {
+    finalizeAbortedSplitChild: async (state, partitionId, descriptorAttempt) => {
       const hadRow = world.partitionRows.delete(partitionId);
       world.partitionRowDeletes.push(partitionId);
       return {
@@ -570,7 +570,7 @@ async function createWorkflowOwner(world, {family, workflow,
           tableId: state.tableId,
           partitionId,
           workflowId: state.workflowId,
-          workflowAttempt: state.metadata.workflowAttempt,
+          workflowAttempt: descriptorAttempt ?? state.metadata.workflowAttempt,
           disposition: hadRow ? 'deleted' : 'absent',
         },
       };

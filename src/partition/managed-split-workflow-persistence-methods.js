@@ -608,14 +608,19 @@ class ManagedSplitWorkflowPersistenceMethods {
     assertChildDescriptorWritten(result, partitionMetadata.partition_id);
   }
 
-  async finalizeAbortedSplitChild(workflow, partitionId) {
+  async finalizeAbortedSplitChild(
+    workflow,
+    partitionId,
+    descriptorAttempt = workflow.metadata?.workflowAttempt,
+  ) {
     const {tableId, workflowId} = workflow;
-    const workflowAttempt = workflow.metadata?.workflowAttempt;
-    const splitDescriptorIntent = childIntent(tableId, workflowId, workflowAttempt, partitionId);
+    const splitDescriptorIntent = childIntent(
+      tableId, workflowId, descriptorAttempt, partitionId,
+    );
     const result = await this.getControlPlaneSystemTableGateway().submitMutation({
       operation: CONTROL_PLANE_MUTATION_OPERATION.DELETE,
       tableName: TABLES.PARTITIONS,
-      whereClause: {table_id: tableId, split_descriptor_attempt: workflowAttempt,
+      whereClause: {table_id: tableId, split_descriptor_attempt: descriptorAttempt,
         partition_id: partitionId},
     }, {...this.buildManagedSplitMutationOptions(), splitDescriptorIntent,
       idempotencyKey: splitDescriptorWriteKey(splitDescriptorIntent)});

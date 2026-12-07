@@ -5,6 +5,7 @@ import {CONFIG_KEY} from '../config/config-constants.js';
 import {
   MANAGED_MERGE_ERROR_MSG,
   PARTITION_TRANSITION_METADATA_FIELD,
+  PARTITION_TRANSITION_STATE,
   SPLIT_MERGE_DEFAULT,
   SPLIT_MERGE_ID,
 } from './partition-constants.js';
@@ -253,7 +254,10 @@ class ManagedMergeWorkflowPlanMethods {
    * @private
    */
   resolveMergedPartitionId(tableId, existingTransition) {
+    // Never reuse a target partition ID from a FAILED (aborted) merge whose
+    // group was retired while its prior FOUND ADD rows remain ACTIVE.
     if (this.isRetryableAdmissionState(existingTransition) &&
+        existingTransition?.state !== PARTITION_TRANSITION_STATE.FAILED &&
         Array.isArray(existingTransition?.metadata?.sourcePartitionIds)) {
       const persistedTargetPartitionId = this.resolveMergeTargetPartitionId(
         existingTransition?.metadata || {},

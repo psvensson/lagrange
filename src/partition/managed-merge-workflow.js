@@ -35,6 +35,7 @@ import {
 import {
   applyManagedMergeTopologyBindings,
 } from './managed-merge-workflow-topology-bindings.js';
+import {withIssuedMergeTarget} from './managed-merge-target-cleanup.js';
 import {markTargetProvisioningDispatched} from './target-provisioning-mark.js';
 import {
   registerWorkflowWithClaim,
@@ -193,7 +194,7 @@ class ManagedMergeWorkflow {
     // retirement step nobody drives (owner start, record changes).
     this.resumeGroupRetirement = attachGroupRetirementResume(this, {
       family: WORKFLOW_FAMILY.MERGE,
-      claim: (workflowId) => this.claimMergeWorkflowOwnership(workflowId),
+      claim: (workflowId, attempt) => this.claimMergeWorkflowOwnership(workflowId, {attempt}),
       finalize: (workflowId) =>
         this.finalizeMergeDissolutionIfReady(workflowId),
       teardown: (workflowId, workflow) =>
@@ -629,6 +630,7 @@ class ManagedMergeWorkflow {
       (current) => ({...current,
         status: PARTITION_TRANSITION_STATE.MERGE_PREPARING,
         metadata: {...current.metadata,
+          ...withIssuedMergeTarget(current.metadata, input.mergedPartitionId),
           [PARTITION_TRANSITION_METADATA_FIELD.ADMISSION]: compactAdmission}}));
 
     const now = this.now();

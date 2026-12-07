@@ -19,6 +19,7 @@ import {
   PARTITION_TRANSITION_STATE,
   WORKFLOW_FAMILY,
 } from './partition-constants.js';
+import {withIssuedSplitChildren} from './managed-split-descriptor-cleanup.js';
 import {resolvePartitionRowKeyRange} from './partition-transition-overlap-guard.js';
 import {
   encodePartitionBoundaryForStorage,
@@ -555,11 +556,15 @@ class ManagedSplitWorkflow {
       const prepared = await this.workflowCoordinator.updateWorkflow(
         workflowId, (current) => {
           assertCurrentAttempt();
+          const issued = withIssuedSplitChildren(
+            current.metadata,
+            [splitPlan.leftPartition.partitionId,
+              splitPlan.rightPartition.partitionId],
+            current.metadata.workflowAttempt,
+          );
           return {...current,
             status: PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
-            metadata: {...current.metadata, ...planDelta,
-              splitIssuedChildren: [splitPlan.leftPartition.partitionId,
-                splitPlan.rightPartition.partitionId]}};
+            metadata: {...current.metadata, ...planDelta, ...issued}};
         });
       const transitionMetadata = prepared.metadata;
 

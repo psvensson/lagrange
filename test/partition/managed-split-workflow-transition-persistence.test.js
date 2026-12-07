@@ -36,10 +36,10 @@ const DESCRIPTOR_EPOCH_REJECTED_MESSAGE =
   'Managed split partition descriptor epoch rejected stale evidence';
 
 test('ManagedSplitWorkflow reuses persisted split plan and child metadata ' +
-  'on retryable failed execution transitions', async (t) => {
+  'on retryable deferred execution transitions', async (t) => {
   const existingWorkflowId = 'split-tbl-users-users-p1-v2';
   const existingTransition = {
-    state: PARTITION_TRANSITION_STATE.FAILED,
+    state: PARTITION_TRANSITION_STATE.DEFERRED,
     metadata: {
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
         existingWorkflowId,
@@ -122,12 +122,12 @@ test('ManagedSplitWorkflow reuses persisted split plan and child metadata ' +
       partition_key: 'id',
       partition_key_type: 'TEXT',
       active_partition_version: 1,
-      partition_transition_state: PARTITION_TRANSITION_STATE.FAILED,
+      partition_transition_state: PARTITION_TRANSITION_STATE.DEFERRED,
       partition_transition_metadata: JSON.stringify(existingTransition.metadata),
     }),
     parsePartitionTransition: () => existingTransition,
     buildManagedSplitPlan: async () => {
-      t.fail('retryable failed execution should reuse persisted split plan metadata');
+      t.fail('retryable deferred execution should reuse persisted split plan metadata');
     },
     cdcIntegrationService: {
       async updateSystemTableRow() {
@@ -146,12 +146,12 @@ test('ManagedSplitWorkflow reuses persisted split plan and child metadata ' +
   t.equal(
     insertCalls.length,
     0,
-    'retryable failed execution should not reinsert child partition metadata when rows already exist',
+    'retryable deferred execution should not reinsert child partition metadata when rows already exist',
   );
   t.same(
     provisionCalls.map((call) => call.partitionId),
     ['users-p-left', 'users-p-right'],
-    'retryable failed execution should provision the persisted split child IDs',
+    'retryable deferred execution should provision the persisted split child IDs',
   );
 });
 

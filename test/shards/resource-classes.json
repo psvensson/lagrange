@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2980,
+    "ordinary": 2981,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3007,
-  "digest": "fnv1a32-0cbe3034",
+  "censusSize": 3008,
+  "digest": "fnv1a32-2575d1ee",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1682,6 +1682,7 @@
     "test/partition/split-merge-capacity-preflight.test.js": "ordinary",
     "test/partition/split-merge-hysteresis.test.js": "ordinary",
     "test/partition/split-merge-overlap-guard.test.js": "ordinary",
+    "test/partition/split-merge-post-abort-fresh-targets.test.js": "ordinary",
     "test/partition/split-mirror-flush-ordering.test.js": "ordinary",
     "test/partition/split-mirror-write-identity.test.js": "ordinary",
     "test/partition/split-progress-depends-on-process-local-state.test.js": "ordinary",

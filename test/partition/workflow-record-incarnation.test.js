@@ -370,10 +370,16 @@ for (const family of Object.keys(FAMILY)) {
       {code: 'split-descriptor-cleanup-unconfirmed'});
       t.same(store.tablesRow(), pending, 'refusals leave the final receipt owed');
 
-      // Require the ordinary retry to select the persisted plan, even if the
-      // fixture's planner would otherwise mint these same deterministic IDs.
-      restarted.buildManagedSplitPlan = () => {
-        throw new Error('retry replanned the split');
+      // After FAILED cleanup completes, ordinary retry replans fresh child IDs
+      // (preventing ALREADY_FOUNDED reuse of group-retired partitions); here
+      // the fixture's deterministic planner returns the same IDs so the
+      // split_descriptor_attempt fence is directly exercised against a
+      // same-ID successor.
+      let replanCalls = 0;
+      const originalPlan = restarted.buildManagedSplitPlan.bind(restarted);
+      restarted.buildManagedSplitPlan = (...args) => {
+        replanCalls += 1;
+        return originalPlan(...args);
       };
       clock.now++;
       const capture = restarted.resolveTopologySnapshot.bind(restarted);
@@ -411,6 +417,7 @@ for (const family of Object.keys(FAMILY)) {
           ownerEvents: diagnostics.lines.slice(logStart),
         }));
       }
+      t.equal(replanCalls, 1, 'retry after FAILED cleanup invokes planner instead of reusing retired plan');
       t.same(successor.targetPartitionIds, children);
       const before = store.partitionRow(child);
       if (!before) throw new Error('successor did not establish its child descriptor');

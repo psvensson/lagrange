@@ -76,6 +76,10 @@ function extractPersistedPlanCore(existingTransition) {
 class ManagedSplitWorkflowProvisioningMethods {
   resolvePersistedSplitPlan(existingTransition, sourcePartitionInfo) {
     if (!this.isRetryableAdmissionState(existingTransition)) return null;
+    // An aborted (FAILED) split retired and deleted its issued child groups;
+    // their prior FOUND ADD rows remain ACTIVE in replica_operations, so
+    // reusing those dead child IDs would hit ALREADY_FOUNDED forever.
+    if (existingTransition?.state === PARTITION_TRANSITION_STATE.FAILED) return null;
     const core = extractPersistedPlanCore(existingTransition);
     if (!core) return null;
     const composite = isCompositeSplitTarget(sourcePartitionInfo, core.primaryKeyColumn);

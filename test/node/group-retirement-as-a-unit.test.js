@@ -161,6 +161,15 @@ const KIND = Object.freeze({
       sourcePartitionIds: [`${partitionId}-a`, `${partitionId}-b`],
       targetPartitionIds: [partitionId],
       targetProvisioning: {[partitionId]: 'dispatched'},
+      workflowAttempt: 1,
+      mergeIssuedTargets: [partitionId],
+      mergeTargetCleanup: {
+        tableId: TABLE_ID,
+        workflowAttempt: 1,
+        decisionFence: FENCE,
+        pendingTargets: [partitionId],
+        completedTargets: [],
+      },
     },
     family: 'merge',
     drive: (owner, workflow) =>
