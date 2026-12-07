@@ -71,6 +71,81 @@ function formatValidCdcObservation(observation, row) {
   };
 }
 
+function extractFrontierPosition(options) {
+  const rawPartition = options ? options.partitionId : null;
+  const rawIndex = options ? options.appliedIndex : null;
+  const partitionId = typeof rawPartition === 'string' && rawPartition.length > 0 ?
+    rawPartition : null;
+  const appliedIndex = Number.isSafeInteger(rawIndex) && rawIndex >= 0 ?
+    rawIndex : null;
+  return partitionId !== null && appliedIndex !== null ?
+    {partitionId, appliedIndex} :
+    {partitionId: null, appliedIndex: null};
+}
+
+function isSamePartitionFrontierRegression(existing, position) {
+  return Boolean(existing) &&
+    existing.partitionId !== null &&
+    existing.partitionId === position.partitionId &&
+    Number.isSafeInteger(existing.appliedIndex) &&
+    position.appliedIndex !== null &&
+    position.appliedIndex < existing.appliedIndex;
+}
+
+function mergeSameTimestampFrontier(existing, observedAtMs, position) {
+  if (position.partitionId === null || position.appliedIndex === null) {
+    return existing;
+  }
+  const samePartition = existing.partitionId === position.partitionId &&
+    Number.isSafeInteger(existing.appliedIndex);
+  return {
+    observedAtMs,
+    partitionId: position.partitionId,
+    appliedIndex: samePartition ?
+      Math.max(existing.appliedIndex, position.appliedIndex) :
+      position.appliedIndex,
+  };
+}
+
+function isStaleSamePartitionObservation(cache, tableName, options) {
+  const frontiers = cache.authoritativeAbsenceFrontierByTableName;
+  if (!(frontiers instanceof Map)) {
+    return false;
+  }
+  const existing = frontiers.get(tableName) || null;
+  return isSamePartitionFrontierRegression(existing, extractFrontierPosition(options));
+}
+
+function shouldSkipAuthoritativeObservation(
+  cache,
+  tableName,
+  currentObservedAtMs,
+  normalizedObservedAtMs,
+  options,
+) {
+  if (Number.isFinite(currentObservedAtMs) &&
+      currentObservedAtMs > normalizedObservedAtMs) {
+    return true;
+  }
+  return isStaleSamePartitionObservation(cache, tableName, options);
+}
+
+function updateAuthoritativeAbsenceFrontier(cache, tableName, observedAtMs, options) {
+  const frontiers = cache.authoritativeAbsenceFrontierByTableName;
+  if (!(frontiers instanceof Map)) {
+    return;
+  }
+  const existing = frontiers.get(tableName) || null;
+  const position = extractFrontierPosition(options);
+  if (isSamePartitionFrontierRegression(existing, position)) {
+    return;
+  }
+  const next = !existing || observedAtMs > existing.observedAtMs ?
+    {observedAtMs, ...position} :
+    mergeSameTimestampFrontier(existing, observedAtMs, position);
+  frontiers.set(tableName, next);
+}
+
 class SystemTableCacheObservationMethods {
   /**
      * Record the latest applied schema version for one system table.
@@ -310,10 +385,13 @@ class SystemTableCacheObservationMethods {
     const normalizedObservedAtMs = Math.floor(observedAtMs);
     const currentObservedAtMs =
         this.lastAuthoritativeObservedAtMsByTableName.get(tableName);
-    if (
-      Number.isFinite(currentObservedAtMs) &&
-        currentObservedAtMs > normalizedObservedAtMs
-    ) {
+    if (shouldSkipAuthoritativeObservation(
+      this,
+      tableName,
+      currentObservedAtMs,
+      normalizedObservedAtMs,
+      options,
+    )) {
       return currentObservedAtMs;
     }
     this.lastAuthoritativeObservedAtMsByTableName.set(
@@ -323,6 +401,12 @@ class SystemTableCacheObservationMethods {
     this.lastAuthoritativeObservedCauseIdByTableName.set(
       tableName,
       normalizeCauseId(options.causeId),
+    );
+    updateAuthoritativeAbsenceFrontier(
+      this,
+      tableName,
+      normalizedObservedAtMs,
+      options,
     );
     recordAuthoritativeTableObservation(
       this,

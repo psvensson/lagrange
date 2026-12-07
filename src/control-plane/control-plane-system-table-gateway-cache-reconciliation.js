@@ -408,7 +408,7 @@ function applyMissingRowDeletes(options) {
       options.tableName,
       CDC_OPERATION.DELETE,
       cachedRow,
-      options.causeOptions,
+      options.deleteOptions || options.causeOptions,
     );
     if (Array.isArray(options.changedRowIds)) {
       options.changedRowIds.push(String(key));
@@ -623,16 +623,19 @@ function buildReconciliationIndexes(context) {
 }
 
 function applyCacheReconciliation(context, indexes) {
-  const upsertOptions = context.observationRequested ?
-    {
-      ...(context.causeOptions || {}),
-      mutationMode:
-        SYSTEM_TABLE_CACHE_MUTATION_MODE
-          .AUTHORITATIVE_OBSERVATION_RECONCILIATION,
-      authoritativeObservedAtMs: context.receipt.observedAtMs,
-      authoritativeReadStartedAtMs: context.receipt.readStartedAtMs,
-    } :
-    context.causeOptions;
+  const receiptEvidence = context.observationRequested ? {
+    authoritativeObservedAtMs: context.receipt.observedAtMs,
+    authoritativeAppliedIndex: context.receipt.appliedIndex ?? null,
+    authoritativePartitionId: context.receipt.partitionId ?? null,
+  } : null;
+  const upsertOptions = receiptEvidence ? {
+    ...(context.causeOptions || {}),
+    ...receiptEvidence,
+    mutationMode: SYSTEM_TABLE_CACHE_MUTATION_MODE.AUTHORITATIVE_OBSERVATION_RECONCILIATION,
+    authoritativeReadStartedAtMs: context.receipt.readStartedAtMs,
+  } : context.causeOptions;
+  const deleteOptions = receiptEvidence ?
+    {...(context.causeOptions || {}), ...receiptEvidence} : context.causeOptions;
   const mutationOptions = {
     tableName: context.tableName,
     authoritativeRowsByKey: indexes.authoritativeIndex.rowsByKey,
@@ -642,14 +645,11 @@ function applyCacheReconciliation(context, indexes) {
     rowComparator: context.rowComparator,
     writableCache: context.writableCache,
     causeOptions: context.causeOptions,
-    upsertOptions,
+    upsertOptions, deleteOptions,
     deleteMissingPolicy: context.deleteMissingPolicy,
     changedRowIds: context.changedRowIds,
   };
-  return (
-    applyAuthoritativeUpserts(mutationOptions) +
-    applyMissingRowDeletes(mutationOptions)
-  );
+  return applyAuthoritativeUpserts(mutationOptions) + applyMissingRowDeletes(mutationOptions);
 }
 
 function observationCacheIsVerified(context, indexes) {

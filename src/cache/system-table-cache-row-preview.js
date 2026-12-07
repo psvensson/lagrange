@@ -43,6 +43,11 @@ function copyKeyState(owner, copy, tableName, key) {
     copy.lastAuthoritativeObservedAtMsByTableName, tableName);
   copyMapEntry(owner.lastAuthoritativeObservedCauseIdByTableName,
     copy.lastAuthoritativeObservedCauseIdByTableName, tableName);
+  if (owner.authoritativeAbsenceFrontierByTableName instanceof Map &&
+      copy.authoritativeAbsenceFrontierByTableName instanceof Map) {
+    copyMapEntry(owner.authoritativeAbsenceFrontierByTableName,
+      copy.authoritativeAbsenceFrontierByTableName, tableName);
+  }
   copyMapEntry(owner.mutationVersionByTableName, copy.mutationVersionByTableName, tableName);
   copyMapEntry(owner.tableRevisionWatermarks, copy.tableRevisionWatermarks, tableName);
   copyMapEntry(owner.mutationVersionByTableKey.get(tableName),
@@ -67,7 +72,13 @@ function previewSystemTableCacheRowAfterEachChange(cache, tableName, key, change
   copyKeyState(cache, copy, tableName, key);
   const rows = copy.tables.get(tableName);
   return changes.map((change) => {
-    copy.applySystemTableChange(tableName, change.operation, change.data);
+    const changeOptions = {
+      ...(typeof change.sourcePartition === 'string' && change.sourcePartition.length > 0 ?
+        {sourcePartition: change.sourcePartition} : {}),
+      ...(Number.isSafeInteger(change.sourceLogIndex) ?
+        {sourceLogIndex: change.sourceLogIndex} : {}),
+    };
+    copy.applySystemTableChange(tableName, change.operation, change.data, changeOptions);
     const row = rows.get(key);
     return row === undefined ? null : copy.deepClone(row);
   });

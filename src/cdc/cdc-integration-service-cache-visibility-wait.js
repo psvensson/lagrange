@@ -403,6 +403,7 @@ class CDCIntegrationServiceCacheVisibilityWait {
       rows,
       phase,
       authoritativeObservedAtMs: queryResult.readAuthorityWitness?.observedAtMs,
+      readAuthorityWitness: queryResult.readAuthorityWitness,
       projectionBeforeRead: cachedRecordBeforeAuthoritativeRead,
       projectionAfterRead: cachedRecordAfterAuthoritativeRead,
     });

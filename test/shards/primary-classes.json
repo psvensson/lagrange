@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2624,
+    "unit": 2625,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3008,
-  "digest": "fnv1a32-b50d9542",
+  "censusSize": 3009,
+  "digest": "fnv1a32-1274ec6d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -348,6 +348,7 @@
     "test/cache/system-table-cache-mutation-version-survives-clear.test.js": "unit",
     "test/cache/system-table-cache-observation.test.js": "unit",
     "test/cache/system-table-cache-partition-service-index.test.js": "unit",
+    "test/cache/system-table-cache-raft-absence-fencing.test.js": "unit",
     "test/cache/system-table-cache-row-preview.test.js": "unit",
     "test/cache/system-table-cache-services-lifecycle-merge.test.js": "unit",
     "test/cache/system-table-cache-time-authority.test.js": "unit",

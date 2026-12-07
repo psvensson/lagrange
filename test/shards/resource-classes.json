@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2981,
+    "ordinary": 2982,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3008,
-  "digest": "fnv1a32-2575d1ee",
+  "censusSize": 3009,
+  "digest": "fnv1a32-64a5c7d1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -347,6 +347,7 @@
     "test/cache/system-table-cache-mutation-version-survives-clear.test.js": "ordinary",
     "test/cache/system-table-cache-observation.test.js": "ordinary",
     "test/cache/system-table-cache-partition-service-index.test.js": "ordinary",
+    "test/cache/system-table-cache-raft-absence-fencing.test.js": "ordinary",
     "test/cache/system-table-cache-row-preview.test.js": "ordinary",
     "test/cache/system-table-cache-services-lifecycle-merge.test.js": "ordinary",
     "test/cache/system-table-cache-time-authority.test.js": "ordinary",

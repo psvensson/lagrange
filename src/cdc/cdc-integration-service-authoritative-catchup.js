@@ -158,6 +158,16 @@ function completeAuthoritativeRowsAreValid(tableName, rows) {
   });
 }
 
+function buildCatchupSweepOptions(readStartedAtMs, mutationSnapshot, witness) {
+  return {
+    readStartedAtMs,
+    mutationSnapshot,
+    authoritativeObservedAtMs: witness.observedAtMs,
+    authoritativeAppliedIndex: witness.appliedIndex ?? null,
+    authoritativePartitionId: witness.partitionId ?? null,
+  };
+}
+
 function authoritativeReadFailure(readResult) {
   return readResult?.success === true ?
     CATCHUP_FAILURE_MSG.MALFORMED_ROW_SET :
@@ -300,6 +310,7 @@ async function hydrateCdcPropagatedTablesFromAuthority(service, options = {}) {
             authoritativeObservedAtMs:
               readResult.readAuthorityWitness.observedAtMs,
             authoritativeReadStartedAtMs: readStartedAtMs,
+            readAuthorityWitness: readResult.readAuthorityWitness,
           } :
           undefined;
         for (const row of rows) {
@@ -329,12 +340,11 @@ async function hydrateCdcPropagatedTablesFromAuthority(service, options = {}) {
           summary.rowsSwept += service.applyAuthoritativeCacheSweep(
             tableName,
             rows,
-            {
+            buildCatchupSweepOptions(
               readStartedAtMs,
               mutationSnapshot,
-              authoritativeObservedAtMs:
-                readResult.readAuthorityWitness.observedAtMs,
-            },
+              readResult.readAuthorityWitness,
+            ),
           );
         }
         if (readFromLeader && !isTerminal()) {

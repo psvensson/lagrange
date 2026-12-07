@@ -42,8 +42,12 @@ import {
   shouldUsePublicationMerge,
   tryParseHLCTimestamp,
 } from './system-table-cache-row-merge.js';
-import {SystemTableCacheTombstoneStore} from
-  './system-table-cache-tombstone-store.js';
+import {
+  SystemTableCacheTombstoneStore,
+  buildDeleteTombstoneOptions,
+  cacheWriteIsFenced,
+  isDeleteSupersededByRaftObservation,
+} from './system-table-cache-tombstone-store.js';
 import {
   assignSystemTableCacheObservationMethods,
   getSharedRowReadStats,
@@ -135,28 +139,26 @@ function mutationObservationCompatible(
     );
 }
 
-function cacheWriteIsFenced(options) {
-  if (options.operation === CDC_OPERATIONS.DELETE) return false;
-  if (options.completeAuthoritativePresence) {
-    return options.cache.tombstoneStore.completeObservationWriteIsFenced(
-      options.tableName, options.key,
-      Math.floor(Number(options.authoritativeObservedAtMs)),
-      Math.floor(Number(options.authoritativeReadStartedAtMs)),
-    );
-  }
-  const incomingObservedAtMs =
-    Number.isFinite(options?.authoritativeObservedAtMs) ?
-      options.authoritativeObservedAtMs :
-      (Number.isFinite(options?.readAuthorityWitness?.observedAtMs) ?
-        options.readAuthorityWitness.observedAtMs : null);
-  return options.cache.tombstoneStore.writeIsFenced(
-    options.tableName, options.key, options.data, {
-      keyPresent: options.table.has(options.key),
-      authoritativeTableAbsenceObservedAtMs:
-        options.cache.getLastAuthoritativeObservedAtMs(options.tableName),
-      incomingAuthoritativeObservedAtMs: incomingObservedAtMs,
-      readAuthorityWitness: options.readAuthorityWitness || null,
-    },
+function isCacheWriteFenced(
+  cache,
+  table,
+  tableName,
+  operation,
+  key,
+  data,
+  completeAuthoritativePresence,
+  options,
+) {
+  return cacheWriteIsFenced(
+    cache,
+    table,
+    tableName,
+    operation,
+    key,
+    data,
+    completeAuthoritativePresence,
+    options,
+    CDC_OPERATIONS.DELETE,
   );
 }
 
@@ -190,6 +192,7 @@ class SystemTableCache {
     this.lastAppliedCauseIdByTableName = new Map();
     this.lastAuthoritativeObservedAtMsByTableName = new Map();
     this.lastAuthoritativeObservedCauseIdByTableName = new Map();
+    this.authoritativeAbsenceFrontierByTableName = new Map();
     this.lastCdcObservationByTableName = new Map();
     this.tableRevisionWatermarks = new Map();
     // Monotonic per-table apply counter. Unlike lastAppliedAtMs (wall-clock,
@@ -316,19 +319,16 @@ class SystemTableCache {
     // A write (INSERT/UPDATE/UPSERT) for a key under an active DELETE tombstone is
     // a reordered, causally-older resurrection — reject it. A causally-newer write
     // clears the tombstone inside the check and proceeds (legitimate re-create).
-    if (cacheWriteIsFenced({
-      cache: this,
+    if (isCacheWriteFenced(
+      this,
       table,
       tableName,
       operation,
       key,
       data,
       completeAuthoritativePresence,
-      authoritativeObservedAtMs: options?.authoritativeObservedAtMs,
-      authoritativeReadStartedAtMs:
-        options?.authoritativeReadStartedAtMs,
-      readAuthorityWitness: options?.readAuthorityWitness,
-    })) {
+      options,
+    )) {
       this.logger.debug(CACHE_LOG_MSG.WRITE_FENCED_BY_TOMBSTONE, {
         tableName,
         key,
@@ -473,10 +473,7 @@ class SystemTableCache {
           tableName,
           key,
           data,
-          {
-            authoritativeAbsence,
-            authoritativeObservedAtMs: options?.authoritativeObservedAtMs,
-          },
+          buildDeleteTombstoneOptions(authoritativeAbsence, options),
         );
         this.logger.debug(CACHE_LOG_MSG.DELETE_ON_MISSING_KEY_IGNORED, {
           tableName,
@@ -484,7 +481,12 @@ class SystemTableCache {
         });
       } else {
         const existing = table.get(key);
-        if (isDeleteSupersededByExistingRecord(tableName, existing, data)) {
+        const deleteSuperseded =
+          isDeleteSupersededByRaftObservation(
+            this, tableName, key, authoritativeAbsence, options,
+          ) ||
+          isDeleteSupersededByExistingRecord(tableName, existing, data);
+        if (deleteSuperseded) {
           // The row is causally newer than this DELETE: the delete is superseded,
           // so it must NOT leave a tombstone that would fence the live row.
           this.logger.debug(CACHE_LOG_MSG.STALE_EVENT_IGNORED, {
@@ -502,10 +504,7 @@ class SystemTableCache {
           tableName,
           key,
           buildDeletedRowTombstoneSource(existing, data),
-          {
-            authoritativeAbsence,
-            authoritativeObservedAtMs: options?.authoritativeObservedAtMs,
-          },
+          buildDeleteTombstoneOptions(authoritativeAbsence, options),
         );
         incomingVersionAccepted = true;
       }
@@ -583,6 +582,7 @@ class SystemTableCache {
     this.lastAppliedCauseIdByTableName.clear();
     this.lastAuthoritativeObservedAtMsByTableName.clear();
     this.lastAuthoritativeObservedCauseIdByTableName.clear();
+    this.authoritativeAbsenceFrontierByTableName.clear();
     for (const tableName of SYSTEM_TABLES) {
       this.lastCdcObservationByTableName.get(tableName).clear();
       this.mutationVersionByTableKey.get(tableName).clear();

@@ -49,27 +49,85 @@ function writeFollowsAuthoritativeObservation(data, observedAtMs) {
     incomingTimestamp > observedAtMs;
 }
 
-function authoritativeWriteSupersedesTombstone(incoming, tombstone, incomingObservedAtMs = null) {
-  if (
-    Number.isFinite(incomingObservedAtMs) &&
-    Number.isFinite(tombstone.authoritativeObservedAtMs) &&
-    incomingObservedAtMs > tombstone.authoritativeObservedAtMs
-  ) {
-    return true;
+function nonEmptyStringOrNull(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function safeNonNegativeIntegerOrNull(value) {
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+function safePositiveIntegerOrNull(value) {
+  return Number.isSafeInteger(value) && value >= 1 ? value : null;
+}
+
+function compareSamePartitionRaftPosition(
+  incomingPartitionId,
+  incomingLogIndex,
+  frontierPartitionId,
+  frontierAppliedIndex,
+) {
+  const inPartition = nonEmptyStringOrNull(incomingPartitionId);
+  const basePartition = nonEmptyStringOrNull(frontierPartitionId);
+  const inIndex = safePositiveIntegerOrNull(incomingLogIndex);
+  const baseIndex = safeNonNegativeIntegerOrNull(frontierAppliedIndex);
+  if (!inPartition || !basePartition || inPartition !== basePartition ||
+      inIndex === null || baseIndex === null) {
+    return null;
   }
-  if (!incomingFollowsAuthoritativeObservation(incoming, tombstone)) {
-    return false;
+  return inIndex - baseIndex;
+}
+
+function authoritativeRaftSupersedesOrder(tombstone, options) {
+  const opts = options || {};
+  const readOrder = compareSamePartitionRaftPosition(
+    opts.incomingAuthoritativePartitionId,
+    opts.incomingAuthoritativeAppliedIndex,
+    tombstone.authoritativePartitionId,
+    tombstone.authoritativeAppliedIndex,
+  );
+  if (readOrder !== null) {
+    return readOrder;
   }
+  return compareSamePartitionRaftPosition(
+    opts.sourcePartition,
+    opts.sourceLogIndex,
+    tombstone.authoritativePartitionId,
+    tombstone.authoritativeAppliedIndex,
+  );
+}
+
+function incomingOutranksTombstoneStamps(incoming, tombstone) {
   if (incoming.hlc && tombstone.hlc) {
     return incoming.hlc.compare(tombstone.hlc) > 0;
   }
   const incomingTimestamp = effectiveTimestampOf(incoming);
   const tombstoneTimestamp = effectiveTimestampOf(tombstone);
   return Number.isFinite(incomingTimestamp) &&
-    (
-      !Number.isFinite(tombstoneTimestamp) ||
-      incomingTimestamp > tombstoneTimestamp
-    );
+    (!Number.isFinite(tombstoneTimestamp) || incomingTimestamp > tombstoneTimestamp);
+}
+
+function normalizeRaftPair(partitionId, appliedIndex) {
+  const validPartition = nonEmptyStringOrNull(partitionId);
+  const validIndex = safeNonNegativeIntegerOrNull(appliedIndex);
+  return validPartition && validIndex !== null ?
+    {partitionId: validPartition, appliedIndex: validIndex} :
+    {partitionId: null, appliedIndex: null};
+}
+
+function authoritativeWriteSupersedesTombstone(incoming, tombstone, options = {}) {
+  const raftOrder = authoritativeRaftSupersedesOrder(tombstone, options);
+  if (raftOrder !== null) {
+    return raftOrder > 0;
+  }
+  const incomingObservedAtMs = options.incomingAuthoritativeObservedAtMs ?? null;
+  if (Number.isFinite(incomingObservedAtMs) &&
+      Number.isFinite(tombstone.authoritativeObservedAtMs) &&
+      incomingObservedAtMs > tombstone.authoritativeObservedAtMs) {
+    return true;
+  }
+  return incomingFollowsAuthoritativeObservation(incoming, tombstone) &&
+    incomingOutranksTombstoneStamps(incoming, tombstone);
 }
 
 function completeObservationSupersedesTombstone(observedAtMs, tombstone) {
@@ -113,12 +171,35 @@ function writeFollowsDeletionTimestamp(incoming, tombstone) {
  * @param {Object} [options]
  * @return {boolean}
  */
+function ordinaryWriteRaftOrder(tombstone, options) {
+  const readOrder = compareSamePartitionRaftPosition(
+    options?.incomingAuthoritativePartitionId,
+    options?.incomingAuthoritativeAppliedIndex,
+    tombstone.sourcePartition,
+    tombstone.sourceLogIndex,
+  );
+  if (readOrder !== null && readOrder !== 0) {
+    return readOrder;
+  }
+  const cdcOrder = compareSamePartitionRaftPosition(
+    options?.sourcePartition,
+    options?.sourceLogIndex,
+    tombstone.sourcePartition,
+    tombstone.sourceLogIndex,
+  );
+  return cdcOrder !== null && cdcOrder !== 0 ? cdcOrder : null;
+}
+
 function writeSupersedesTombstone(data, tombstone, options = {}) {
   const incoming = versionStampsOf(data);
-  const incomingObservedAtMs = options?.incomingAuthoritativeObservedAtMs ?? null;
   if (tombstone.authoritativeAbsence === true) {
-    return authoritativeWriteSupersedesTombstone(incoming, tombstone, incomingObservedAtMs);
+    return authoritativeWriteSupersedesTombstone(incoming, tombstone, options);
   }
+  const raftOrder = ordinaryWriteRaftOrder(tombstone, options);
+  if (raftOrder !== null) {
+    return raftOrder > 0;
+  }
+  const incomingObservedAtMs = options?.incomingAuthoritativeObservedAtMs ?? null;
   if (observationSupersedesDeletedAt(incomingObservedAtMs, tombstone.deletedAtMs)) {
     return true;
   }
@@ -128,10 +209,103 @@ function writeSupersedesTombstone(data, tombstone, options = {}) {
   return writeFollowsDeletionTimestamp(incoming, tombstone);
 }
 
-function maxAuthoritativeObservedAtMs(existing, incoming) {
-  const values = [existing?.authoritativeObservedAtMs, incoming]
-    .filter((value) => Number.isFinite(value));
-  return values.length > 0 ? Math.max(...values) : null;
+function sameTimestampFrontierPosition(existing, incomingPair) {
+  if (incomingPair.partitionId === null || incomingPair.appliedIndex === null) {
+    return {
+      authoritativePartitionId: existing.authoritativePartitionId,
+      authoritativeAppliedIndex: existing.authoritativeAppliedIndex,
+    };
+  }
+  const samePartition = existing.authoritativePartitionId === incomingPair.partitionId &&
+    Number.isSafeInteger(existing.authoritativeAppliedIndex);
+  return {
+    authoritativePartitionId: incomingPair.partitionId,
+    authoritativeAppliedIndex: samePartition ?
+      Math.max(existing.authoritativeAppliedIndex, incomingPair.appliedIndex) :
+      incomingPair.appliedIndex,
+  };
+}
+
+function isSamePartitionRaftRegression(existing, incomingPair) {
+  return existing.authoritativePartitionId !== null &&
+    existing.authoritativePartitionId === incomingPair.partitionId &&
+    Number.isSafeInteger(existing.authoritativeAppliedIndex) &&
+    incomingPair.appliedIndex !== null &&
+    incomingPair.appliedIndex < existing.authoritativeAppliedIndex;
+}
+
+function existingTombstoneFrontier(existing) {
+  const base = existing || {};
+  const pair = normalizeRaftPair(
+    base.authoritativePartitionId,
+    base.authoritativeAppliedIndex,
+  );
+  return {
+    authoritativeObservedAtMs: Number.isFinite(base.authoritativeObservedAtMs) ?
+      base.authoritativeObservedAtMs : null,
+    authoritativePartitionId: pair.partitionId,
+    authoritativeAppliedIndex: pair.appliedIndex,
+  };
+}
+
+function resolveAuthoritativeTombstoneFrontier(existing, options, incomingObserved) {
+  const current = existingTombstoneFrontier(existing);
+  const opts = options || {};
+  const incomingPair = normalizeRaftPair(
+    opts.authoritativePartitionId,
+    opts.authoritativeAppliedIndex,
+  );
+  if (!Number.isFinite(incomingObserved) ||
+      isSamePartitionRaftRegression(current, incomingPair) ||
+      (current.authoritativeObservedAtMs !== null &&
+        incomingObserved < current.authoritativeObservedAtMs)) {
+    return current;
+  }
+  if (current.authoritativeObservedAtMs !== null &&
+      incomingObserved === current.authoritativeObservedAtMs) {
+    return {
+      authoritativeObservedAtMs: current.authoritativeObservedAtMs,
+      ...sameTimestampFrontierPosition(current, incomingPair),
+    };
+  }
+  return {
+    authoritativeObservedAtMs: incomingObserved,
+    authoritativePartitionId: incomingPair.partitionId,
+    authoritativeAppliedIndex: incomingPair.appliedIndex,
+  };
+}
+
+function tableAbsenceRaftFence(options) {
+  const opts = options || {};
+  const readRaftOrder = compareSamePartitionRaftPosition(
+    opts.incomingAuthoritativePartitionId,
+    opts.incomingAuthoritativeAppliedIndex,
+    opts.authoritativeTableAbsencePartitionId,
+    opts.authoritativeTableAbsenceAppliedIndex,
+  );
+  if (readRaftOrder !== null && readRaftOrder !== 0) {
+    return readRaftOrder < 0;
+  }
+  const cdcRaftOrder = compareSamePartitionRaftPosition(
+    opts.sourcePartition,
+    opts.sourceLogIndex,
+    opts.authoritativeTableAbsencePartitionId,
+    opts.authoritativeTableAbsenceAppliedIndex,
+  );
+  return cdcRaftOrder === null ? null : cdcRaftOrder <= 0;
+}
+
+function completeObservationRaftOrder(tombstone, options) {
+  const frontierPartition = tombstone.authoritativeAbsence === true ?
+    tombstone.authoritativePartitionId : tombstone.sourcePartition;
+  const frontierIndex = tombstone.authoritativeAbsence === true ?
+    tombstone.authoritativeAppliedIndex : tombstone.sourceLogIndex;
+  return compareSamePartitionRaftPosition(
+    options?.authoritativePartitionId,
+    options?.authoritativeAppliedIndex,
+    frontierPartition,
+    frontierIndex,
+  );
 }
 
 class SystemTableCacheTombstoneStore {
@@ -161,9 +335,14 @@ class SystemTableCacheTombstoneStore {
     keyPresent,
     authoritativeObservedAtMs,
     incomingAuthoritativeObservedAtMs = null,
+    options = null,
   ) {
     if (keyPresent === true) {
       return false;
+    }
+    const raftFenced = tableAbsenceRaftFence(options);
+    if (raftFenced !== null) {
+      return raftFenced;
     }
     if (
       Number.isFinite(incomingAuthoritativeObservedAtMs) &&
@@ -223,8 +402,9 @@ class SystemTableCacheTombstoneStore {
     const incomingObserved = Number.isFinite(options.authoritativeObservedAtMs) ?
       options.authoritativeObservedAtMs :
       (authoritativeAbsence ? this.timeSource.now() : null);
-    const authoritativeObservedAtMs = maxAuthoritativeObservedAtMs(
+    const frontier = resolveAuthoritativeTombstoneFrontier(
       existing,
+      options,
       incomingObserved,
     );
     if (existing && !writeSupersedesTombstone(data, existing, options)) {
@@ -234,7 +414,7 @@ class SystemTableCacheTombstoneStore {
           ...existing,
           deletedAtMs: this.timeSource.now(),
           authoritativeAbsence,
-          authoritativeObservedAtMs,
+          ...frontier,
         });
         this.prune(tableName, tombstoneTable);
       }
@@ -247,8 +427,10 @@ class SystemTableCacheTombstoneStore {
       updatedAt: incoming.updatedAt,
       createdAt: incoming.createdAt,
       deletedAtMs: this.timeSource.now(),
+      sourcePartition: nonEmptyStringOrNull(options.sourcePartition),
+      sourceLogIndex: safePositiveIntegerOrNull(options.sourceLogIndex),
       authoritativeAbsence,
-      authoritativeObservedAtMs,
+      ...frontier,
     });
     this.prune(tableName, tombstoneTable);
   }
@@ -269,6 +451,7 @@ class SystemTableCacheTombstoneStore {
       options.keyPresent,
       options.authoritativeTableAbsenceObservedAtMs,
       options.incomingAuthoritativeObservedAtMs,
+      options,
     );
   }
 
@@ -277,6 +460,7 @@ class SystemTableCacheTombstoneStore {
     key,
     observedAtMs,
     readStartedAtMs,
+    options = {},
   ) {
     const tombstoneTable = this.tables.get(tableName);
     const tombstone = tombstoneTable?.get(key);
@@ -287,6 +471,14 @@ class SystemTableCacheTombstoneStore {
       tombstone,
       this.timeSource.now(),
     )) {
+      return false;
+    }
+    const raftOrder = completeObservationRaftOrder(tombstone, options);
+    if (raftOrder !== null) {
+      if (raftOrder <= 0) {
+        return true;
+      }
+      this.evict(tableName, tombstoneTable, key);
       return false;
     }
     if (
@@ -324,4 +516,131 @@ class SystemTableCacheTombstoneStore {
   }
 }
 
-export {SystemTableCacheTombstoneStore};
+function firstSafeInteger(primary, secondary) {
+  if (Number.isSafeInteger(primary)) return primary;
+  return Number.isSafeInteger(secondary) ? secondary : null;
+}
+
+function firstNonEmptyString(primary, secondary) {
+  if (typeof primary === 'string' && primary.length > 0) return primary;
+  return typeof secondary === 'string' && secondary.length > 0 ? secondary : null;
+}
+
+function extractAuthoritativeWitnessPosition(options) {
+  const opts = options || {};
+  const witness = opts.readAuthorityWitness || {};
+  return {
+    appliedIndex: firstSafeInteger(opts.authoritativeAppliedIndex, witness.appliedIndex),
+    partitionId: firstNonEmptyString(opts.authoritativePartitionId, witness.partitionId),
+  };
+}
+
+function resolveIncomingObservedAtMs(options) {
+  if (Number.isFinite(options.authoritativeObservedAtMs)) {
+    return options.authoritativeObservedAtMs;
+  }
+  const witnessObserved = options.readAuthorityWitness ?
+    options.readAuthorityWitness.observedAtMs : null;
+  return Number.isFinite(witnessObserved) ? witnessObserved : null;
+}
+
+function buildDeleteTombstoneOptions(authoritativeAbsence, options) {
+  const opts = options || {};
+  const witnessPosition = extractAuthoritativeWitnessPosition(opts);
+  return {
+    authoritativeAbsence,
+    authoritativeObservedAtMs: opts.authoritativeObservedAtMs,
+    authoritativeAppliedIndex: witnessPosition.appliedIndex,
+    authoritativePartitionId: witnessPosition.partitionId,
+    sourcePartition: opts.sourcePartition,
+    sourceLogIndex: opts.sourceLogIndex,
+  };
+}
+
+function buildWriteFenceOptions(cache, table, tableName, key, opts, witnessPosition) {
+  const frontier = cache.authoritativeAbsenceFrontierByTableName ?
+    cache.authoritativeAbsenceFrontierByTableName.get(tableName) || null : null;
+  return {
+    keyPresent: table.has(key),
+    authoritativeTableAbsenceObservedAtMs:
+      cache.getLastAuthoritativeObservedAtMs(tableName),
+    authoritativeTableAbsenceAppliedIndex: frontier ? frontier.appliedIndex : null,
+    authoritativeTableAbsencePartitionId: frontier ? frontier.partitionId : null,
+    incomingAuthoritativeObservedAtMs: resolveIncomingObservedAtMs(opts),
+    incomingAuthoritativeAppliedIndex: witnessPosition.appliedIndex,
+    incomingAuthoritativePartitionId: witnessPosition.partitionId,
+    sourcePartition: opts.sourcePartition ?? null,
+    sourceLogIndex: opts.sourceLogIndex ?? null,
+    readAuthorityWitness: opts.readAuthorityWitness || null,
+  };
+}
+
+function cacheWriteIsFenced(
+  cache,
+  table,
+  tableName,
+  operation,
+  key,
+  data,
+  completeAuthoritativePresence,
+  rawOptions,
+  deleteOperation,
+) {
+  if (operation === deleteOperation) return false;
+  const opts = rawOptions || {};
+  const witnessPosition = extractAuthoritativeWitnessPosition(opts);
+  if (completeAuthoritativePresence) {
+    return cache.tombstoneStore.completeObservationWriteIsFenced(
+      tableName, key,
+      Math.floor(Number(opts.authoritativeObservedAtMs)),
+      Math.floor(Number(opts.authoritativeReadStartedAtMs)),
+      {
+        authoritativeAppliedIndex: witnessPosition.appliedIndex,
+        authoritativePartitionId: witnessPosition.partitionId,
+      },
+    );
+  }
+  return cache.tombstoneStore.writeIsFenced(
+    tableName, key, data,
+    buildWriteFenceOptions(cache, table, tableName, key, opts, witnessPosition),
+  );
+}
+
+function resolveDeleteRaftPosition(authoritativeAbsence, options) {
+  const opts = options || {};
+  const witnessPos = extractAuthoritativeWitnessPosition(opts);
+  const witnessPair = normalizeRaftPair(witnessPos.partitionId, witnessPos.appliedIndex);
+  if (authoritativeAbsence || witnessPair.partitionId !== null) {
+    return witnessPair;
+  }
+  return normalizeRaftPair(opts.sourcePartition, safePositiveIntegerOrNull(opts.sourceLogIndex));
+}
+
+function isDeleteSupersededByRaftObservation(
+  cache,
+  tableName,
+  key,
+  authoritativeAbsence,
+  options,
+) {
+  const tableObs = cache.lastCdcObservationByTableName ?
+    cache.lastCdcObservationByTableName.get(tableName) : null;
+  const obs = tableObs ? tableObs.get(key) : null;
+  const existingPair = normalizeRaftPair(
+    obs ? obs.sourcePartition : null,
+    safePositiveIntegerOrNull(obs ? obs.sourceLogIndex : null),
+  );
+  if (existingPair.partitionId === null) {
+    return false;
+  }
+  const deletePos = resolveDeleteRaftPosition(authoritativeAbsence, options);
+  return deletePos.partitionId === existingPair.partitionId &&
+    deletePos.appliedIndex < existingPair.appliedIndex;
+}
+
+export {
+  SystemTableCacheTombstoneStore,
+  buildDeleteTombstoneOptions,
+  cacheWriteIsFenced,
+  isDeleteSupersededByRaftObservation,
+};

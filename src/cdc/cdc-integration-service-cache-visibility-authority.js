@@ -543,6 +543,8 @@ function applyAuthoritativeCacheSweepRows(
     {
       evictOlderThanMs: options?.readStartedAtMs,
       authoritativeObservedAtMs: options.authoritativeObservedAtMs,
+      authoritativeAppliedIndex: options?.authoritativeAppliedIndex ?? null,
+      authoritativePartitionId: options?.authoritativePartitionId ?? null,
       mutationSnapshots: {[tableName]: options.mutationSnapshot},
     },
   );

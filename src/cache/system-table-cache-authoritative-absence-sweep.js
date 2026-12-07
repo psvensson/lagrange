@@ -99,6 +99,43 @@ function recordAuthoritativeAbsence(cache, tableName, key, row, options) {
   cache.tombstoneStore.record(tableName, key, row, {
     authoritativeAbsence: true,
     authoritativeObservedAtMs: options?.authoritativeObservedAtMs,
+    authoritativeAppliedIndex: options?.authoritativeAppliedIndex ?? null,
+    authoritativePartitionId: options?.authoritativePartitionId ?? null,
+  });
+}
+
+function extractSweepRaftBoundary(options) {
+  const partitionId = options && typeof options.authoritativePartitionId === 'string' &&
+      options.authoritativePartitionId.length > 0 ?
+    options.authoritativePartitionId : null;
+  const appliedIndex = options && Number.isSafeInteger(options.authoritativeAppliedIndex) &&
+      options.authoritativeAppliedIndex >= 0 ?
+    options.authoritativeAppliedIndex : null;
+  return partitionId && appliedIndex !== null ? {partitionId, appliedIndex} : null;
+}
+
+function shouldPreserveByRaftPosition(cache, tableName, key, options) {
+  const boundary = extractSweepRaftBoundary(options);
+  if (!boundary) {
+    return false;
+  }
+  const tableObservations = cache.lastCdcObservationByTableName ?
+    cache.lastCdcObservationByTableName.get(tableName) : null;
+  const observation = tableObservations ? tableObservations.get(key) : null;
+  if (!observation || observation.sourcePartition !== boundary.partitionId) {
+    return false;
+  }
+  return Number.isSafeInteger(observation.sourceLogIndex) &&
+    observation.sourceLogIndex > boundary.appliedIndex;
+}
+
+function recordSweepObservation(cache, tableName, options) {
+  const obs = options || {};
+  cache.recordAuthoritativeObservation(tableName, {
+    observedAtMs: obs.authoritativeObservedAtMs,
+    appliedIndex: obs.authoritativeAppliedIndex ?? null,
+    partitionId: obs.authoritativePartitionId ?? null,
+    causeId: `authoritative-absence-sweep:${tableName}`,
   });
 }
 
@@ -132,7 +169,8 @@ function removeSnapshotEntry(cache, tableName, entry, options, removed) {
     recordAuthoritativeAbsence(cache, tableName, key, entry.record, options);
     return;
   }
-  if (shouldPreserveByAge(currentSnapshot.record, options?.evictOlderThanMs)) {
+  if (shouldPreserveByRaftPosition(cache, tableName, key, options) ||
+      shouldPreserveByAge(currentSnapshot.record, options?.evictOlderThanMs)) {
     return;
   }
   const table = cache.tables.get(tableName);
@@ -202,13 +240,7 @@ function reconcileSystemTableCacheAgainstAuthoritativeTruth(
         removeSnapshotEntry(cache, tableName, entry, options, removed);
       }
     }
-    cache.recordAuthoritativeObservation(
-      tableName,
-      {
-        observedAtMs: options?.authoritativeObservedAtMs,
-        causeId: `authoritative-absence-sweep:${tableName}`,
-      },
-    );
+    recordSweepObservation(cache, tableName, options);
   }
   return {removed};
 }

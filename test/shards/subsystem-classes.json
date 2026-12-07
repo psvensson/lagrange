@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 177,
     "solver-tooling": 8,
-    "storage-partition": 286,
+    "storage-partition": 287,
     "storage-raft": 174,
     "test-infrastructure": 192,
     "transactions": 19,
     "transport-messaging": 124,
     "wasm-toolchain": 75
   },
-  "censusSize": 3008,
-  "digest": "fnv1a32-a672fd5b",
+  "censusSize": 3009,
+  "digest": "fnv1a32-3d20fca0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-9b988377",
+  "observationDigest": "fnv1a32-0940e6d5",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -367,6 +367,7 @@
     "test/cache/system-table-cache-mutation-version-survives-clear.test.js": "storage-partition",
     "test/cache/system-table-cache-observation.test.js": "storage-partition",
     "test/cache/system-table-cache-partition-service-index.test.js": "storage-partition",
+    "test/cache/system-table-cache-raft-absence-fencing.test.js": "storage-partition",
     "test/cache/system-table-cache-row-preview.test.js": "storage-partition",
     "test/cache/system-table-cache-services-lifecycle-merge.test.js": "storage-partition",
     "test/cache/system-table-cache-time-authority.test.js": "storage-partition",
@@ -4965,6 +4966,23 @@
     "test/cache/system-table-cache-partition-service-index.test.js": {
       "files": [
         "src/cache/cache-constants.js"
+      ]
+    },
+    "test/cache/system-table-cache-raft-absence-fencing.test.js": {
+      "files": [
+        "src/cache/cache-constants.js",
+        "src/cache/system-table-cache.js",
+        "src/cdc/cdc-cache-deletion-visibility.js",
+        "src/cdc/cdc-integration-service-authoritative-catchup.js",
+        "src/cdc/cdc-integration-service-shared-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-definition-resolution.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/cache/system-table-cache-row-preview.test.js": {

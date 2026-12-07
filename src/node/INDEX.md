@@ -109,7 +109,7 @@ documentClass: generated
 - [runtime-service-call-cell-fence.js](runtime-service-call-cell-fence.js) - Partition-topology fence re-assertion and bounded per-handler invocation parameter fence for Call Cell execution on... (importers: one)
 - [runtime-service-call-cell-handler.js](runtime-service-call-cell-handler.js) - No leading comment; first export: assertCurrentCallCellTarget. (importers: many)
 - [runtime-service-creation-execution.js](runtime-service-creation-execution.js) - The handler's existing canonical execution gate. (importers: few)
-- [runtime-service-definition-resolution.js](runtime-service-definition-resolution.js) - No leading comment; first export: AUTHORITATIVE_DEFINITION_READ_AUTHORITY. (importers: few)
+- [runtime-service-definition-resolution.js](runtime-service-definition-resolution.js) - No leading comment; first export: AUTHORITATIVE_DEFINITION_READ_AUTHORITY. (importers: many)
 - [runtime-service-generic-replica.js](runtime-service-generic-replica.js) - The handler's generic runtime-service execution. (importers: few)
 - [runtime-service-handler-constants.js](runtime-service-handler-constants.js) - Constants for RuntimeServiceHandler. (importers: many)
 - [runtime-service-handler.js](runtime-service-handler.js) - RuntimeServiceHandler - Handles CREATE_REPLICA and REMOVE_REPLICA operations for runtime-service entities. (importers: many)

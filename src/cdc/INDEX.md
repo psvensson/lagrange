@@ -24,7 +24,7 @@ documentClass: generated
 - [cdc-event-envelope.js](cdc-event-envelope.js) - No leading comment; first export: CDC_EVENT_METADATA_FIELD. (importers: many)
 - [cdc-event-handler.js](cdc-event-handler.js) - CDC Event Handler - Handles CDC events for system state changes. (importers: few)
 - [cdc-hosted-replica-owner.js](cdc-hosted-replica-owner.js) - The owner of the replicas a node hosts, as the CDC service's leader-qualified read reaches it (S0 of the... (importers: few)
-- [cdc-integration-service-authoritative-catchup.js](cdc-integration-service-authoritative-catchup.js) - Authoritative catch-up hydration for CDC-propagated system tables (closure record CL-014). (importers: few)
+- [cdc-integration-service-authoritative-catchup.js](cdc-integration-service-authoritative-catchup.js) - Authoritative catch-up hydration for CDC-propagated system tables (closure record CL-014). (importers: many)
 - [cdc-integration-service-authoritative-read-delegates.js](cdc-integration-service-authoritative-read-delegates.js) - Local-partition routing and authoritative system-table read methods. (importers: one)
 - [cdc-integration-service-authoritative-read-flow.js](cdc-integration-service-authoritative-read-flow.js) - No leading comment; first export: buildOwnerRpcSqlFallbackQueryOptions. (importers: many)
 - [cdc-integration-service-cache-divergence.js](cdc-integration-service-cache-divergence.js) - Compare one cached field against an expected post-write value. (importers: few)

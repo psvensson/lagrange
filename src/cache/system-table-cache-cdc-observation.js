@@ -368,6 +368,21 @@ function getAllTableRevisionWatermarkSnapshots(cache) {
   return snapshot;
 }
 
+function buildCdcKeyObservationEntry(observedAtMs, originHlc, sourceLogIndex, options) {
+  const entry = {observedAtMs, originHlc};
+  if (sourceLogIndex !== null) {
+    entry.sourceLogIndex = sourceLogIndex;
+  }
+  const sourcePartition = normalizeNonEmptyWatermarkString(
+    options && options.sourcePartition,
+    null,
+  );
+  if (sourcePartition !== null) {
+    entry.sourcePartition = sourcePartition;
+  }
+  return entry;
+}
+
 /**
  * Retain CDC receipt provenance only when it names the accepted row origin.
  * Stale CDC backfills leave the newer row's observation untouched, while
@@ -399,11 +414,15 @@ function updateSystemTableCacheCdcObservation(apply) {
   const observedAtMs = apply.options.cdcObservedAtMs;
   if (!Number.isFinite(observedAtMs) || observedAtMs < 0) {
     if (sourceLogIndex !== null && apply.incomingVersionAccepted) {
-      apply.observationTable.set(apply.key, {
-        observedAtMs: null,
-        originHlc: resolveCdcOriginHlc(apply.resultingRow),
-        sourceLogIndex,
-      });
+      apply.observationTable.set(
+        apply.key,
+        buildCdcKeyObservationEntry(
+          null,
+          resolveCdcOriginHlc(apply.resultingRow),
+          sourceLogIndex,
+          apply.options,
+        ),
+      );
     } else if (sourceLogIndex === null) {
       apply.observationTable.delete(apply.key);
     }
@@ -415,19 +434,27 @@ function updateSystemTableCacheCdcObservation(apply) {
   const incomingOriginHlc = resolveCdcOriginHlc(apply.data);
   const resultingOriginHlc = resolveCdcOriginHlc(apply.resultingRow);
   if (incomingOriginHlc && incomingOriginHlc === resultingOriginHlc) {
-    apply.observationTable.set(apply.key, {
-      observedAtMs: Math.floor(observedAtMs),
-      originHlc: incomingOriginHlc,
-      ...(sourceLogIndex !== null ? {sourceLogIndex} : {}),
-    });
+    apply.observationTable.set(
+      apply.key,
+      buildCdcKeyObservationEntry(
+        Math.floor(observedAtMs),
+        incomingOriginHlc,
+        sourceLogIndex,
+        apply.options,
+      ),
+    );
     return;
   }
   if (sourceLogIndex !== null) {
-    apply.observationTable.set(apply.key, {
-      observedAtMs: Math.floor(observedAtMs),
-      originHlc: null,
-      sourceLogIndex,
-    });
+    apply.observationTable.set(
+      apply.key,
+      buildCdcKeyObservationEntry(
+        Math.floor(observedAtMs),
+        null,
+        sourceLogIndex,
+        apply.options,
+      ),
+    );
     return;
   }
   apply.observationTable.delete(apply.key);

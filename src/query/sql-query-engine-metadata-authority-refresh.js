@@ -529,44 +529,47 @@ function evictMatchingStoreRows(store, gateway, systemTable, predicate, options 
   }
 }
 
-function evictAbsentCatalogRows(store, gateway, tableName, results, options = {}) {
+function authorityOptionsFor(batchObservedAtMs, result) {
+  const witness = result?.readAuthorityWitness || null;
+  const ownObserved = witness && Number.isFinite(witness.observedAtMs) &&
+      witness.observedAtMs >= 0 ? witness.observedAtMs : batchObservedAtMs;
+  return {authoritativeObservedAtMs: ownObserved, readAuthorityWitness: witness};
+}
+
+function evictAbsentCatalogRows(store, gateway, tableName, results, observedAtMs) {
   if (!Array.isArray(results) || !store) return;
   const tableResult = results[0];
-  if (isInvalidCatalogReadResult(tableResult, TABLES.TABLES, tableName)) {
-    return;
-  }
+  if (isInvalidCatalogReadResult(tableResult, TABLES.TABLES, tableName)) return;
+  const partitionResultValid =
+    !isInvalidCatalogReadResult(results[1], TABLES.PARTITIONS, tableName);
+  const partitionOptions = authorityOptionsFor(
+    observedAtMs, partitionResultValid ? results[1] : null);
   if (!hasAnyRowInResult(tableResult)) {
     evictMatchingStoreRows(store, gateway, TABLES.TABLES,
-      (r) => r?.table_name === tableName || r?.table_id === tableName, options);
+      (r) => r?.table_name === tableName || r?.table_id === tableName,
+      authorityOptionsFor(observedAtMs, tableResult));
     evictMatchingStoreRows(store, gateway, TABLES.PARTITIONS,
-      (r) => r?.table_name === tableName, options);
-  } else if (!hasAnyRowInResult(results[1])) {
-    const partitionResult = results[1];
-    if (!isInvalidCatalogReadResult(partitionResult, TABLES.PARTITIONS, tableName)) {
-      evictMatchingStoreRows(store, gateway, TABLES.PARTITIONS,
-        (r) => r?.table_name === tableName, options);
-    }
+      (r) => r?.table_name === tableName, partitionOptions);
+  } else if (!hasAnyRowInResult(results[1]) && partitionResultValid) {
+    evictMatchingStoreRows(store, gateway, TABLES.PARTITIONS,
+      (r) => r?.table_name === tableName, partitionOptions);
   }
 }
 
 function applyAuthoritativeRowsToStore(store, gateway, results, tableName = null) {
   if (!Array.isArray(results)) return false;
   const observedAtMs = resolveBatchObservedAtMs(results);
-  const options = {
-    authoritativeObservedAtMs: observedAtMs,
-    readAuthorityWitness: results[0]?.readAuthorityWitness || null,
-  };
-  evictAbsentCatalogRows(store, gateway, tableName, results, options);
+  evictAbsentCatalogRows(store, gateway, tableName, results, observedAtMs);
   const [tableResult, partitionResult, serviceResult] = results;
   const tableApplied = applyTableResultToStore(
-    store, gateway, TABLES.TABLES, tableResult, options,
-  );
+    store, gateway, TABLES.TABLES, tableResult,
+    authorityOptionsFor(observedAtMs, tableResult));
   const partitionApplied = applyTableResultToStore(
-    store, gateway, TABLES.PARTITIONS, partitionResult, options,
-  );
+    store, gateway, TABLES.PARTITIONS, partitionResult,
+    authorityOptionsFor(observedAtMs, partitionResult));
   const serviceApplied = applyTableResultToStore(
-    store, gateway, TABLES.SERVICES, serviceResult, options,
-  );
+    store, gateway, TABLES.SERVICES, serviceResult,
+    authorityOptionsFor(observedAtMs, serviceResult));
   return tableApplied || partitionApplied || serviceApplied;
 }
 

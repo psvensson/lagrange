@@ -68,8 +68,8 @@ function deletionVisibilityRepair(observation) {
 }
 
 function applyDeletionVisibilityRepair(service, observation) {
-  const {tableName, key, primaryKeyObject, expectedFields, rows, authoritativeObservedAtMs, phase,
-    projectionAfterRead} = observation;
+  const {tableName, key, primaryKeyObject, expectedFields, rows, authoritativeObservedAtMs,
+    readAuthorityWitness, phase, projectionAfterRead} = observation;
   const cachedRecord = projectionAfterRead?.record;
   const successor = rows[0] || null;
   if (cachedRecord) {
@@ -82,6 +82,7 @@ function applyDeletionVisibilityRepair(service, observation) {
   const cacheRepaired = service.applyAuthoritativeCacheRepair(tableName,
     repair.operation, repair.row, key, {
       authoritativeObservedAtMs,
+      ...(readAuthorityWitness ? {readAuthorityWitness} : {}),
     });
   const visible = service.isCacheExpectationSatisfied(tableName, key, false, expectedFields);
   service.recordAuthoritativeFallbackSignal({tableName, key, expectPresent: false, phase,

@@ -50,18 +50,34 @@ function readKeyedDefinition(answer, entityId) {
   return rows;
 }
 
-function reconcileDefinitionCache(handler, gateway, entityId, definition) {
+function definitionCacheOptionsFor(witness) {
+  if (!witness || typeof witness !== 'object') return undefined;
+  return {
+    ...(Number.isFinite(witness.observedAtMs) ?
+      {authoritativeObservedAtMs: witness.observedAtMs} : {}),
+    readAuthorityWitness: witness,
+  };
+}
+
+function reconcileDefinitionCache(handler, gateway, entityId, definition, witness) {
+  const options = definitionCacheOptionsFor(witness);
   if (definition === null) {
     evictAuthoritativeAbsentSystemTableRowsFromCache(gateway, handler.systemTableCache,
-      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, [{[SD_COL.SERVICE_ID]: entityId}]);
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, [{[SD_COL.SERVICE_ID]: entityId}], options);
   } else {
     applyAuthoritativeSystemTableRowsToCache(gateway, handler.systemTableCache,
-      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, [definition]);
+      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, [definition], options);
   }
 }
 
+function definitionObservation(observed, witness = null) {
+  return {observed, witness};
+}
+
 async function readDefinitionOutcome(gateway, entityId) {
-  if (typeof gateway?.readAuthoritativeRows !== 'function') return unavailable();
+  if (typeof gateway?.readAuthoritativeRows !== 'function') {
+    return definitionObservation(unavailable());
+  }
   try {
     const answer = await gateway.readAuthoritativeRows(
       SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
@@ -69,25 +85,29 @@ async function readDefinitionOutcome(gateway, entityId) {
       AUTHORITATIVE_DEFINITION_READ_OPTIONS,
     );
     const rows = readKeyedDefinition(answer, entityId);
-    if (rows === null) return unavailable();
+    if (rows === null) return definitionObservation(unavailable());
+    const witness = answer?.readAuthorityWitness || null;
     const definition = rows.length === 0 ? null : objectFreeze(rows[0]);
-    if (definition === null) return resolution(SERVICE_DEFINITION_RESOLUTION_OUTCOME.ABSENT);
+    if (definition === null) {
+      return definitionObservation(
+        resolution(SERVICE_DEFINITION_RESOLUTION_OUTCOME.ABSENT), witness);
+    }
     const policy = resolveRuntimeServiceDefinitionPolicy(definition);
     const outcome = policy.creationEligible ? SERVICE_DEFINITION_RESOLUTION_OUTCOME.ELIGIBLE :
       SERVICE_DEFINITION_RESOLUTION_OUTCOME.INELIGIBLE;
-    return resolution(outcome, definition, policy);
+    return definitionObservation(resolution(outcome, definition, policy), witness);
   } catch (error) {
-    return unavailable(error?.message || '');
+    return definitionObservation(unavailable(error?.message || ''));
   }
 }
 
 async function resolveServiceDefinitionOutcomeForCreate(handler, entityId) {
   const gateway = handler.controlPlaneSystemTableGateway;
-  const observed = await readDefinitionOutcome(gateway, entityId);
+  const {observed, witness} = await readDefinitionOutcome(gateway, entityId);
   if (observed.outcome !== SERVICE_DEFINITION_RESOLUTION_OUTCOME.UNAVAILABLE) {
     // Projection is best effort through its existing owner. It cannot choose
     // another row or turn a failed authoritative population into permission.
-    reconcileDefinitionCache(handler, gateway, entityId, observed.definition);
+    reconcileDefinitionCache(handler, gateway, entityId, observed.definition, witness);
   }
   if (observed.outcome === SERVICE_DEFINITION_RESOLUTION_OUTCOME.INELIGIBLE) {
     handler.logger.warn(RUNTIME_SERVICE_HANDLER_LOG_MSG.DEFINITION_NOT_FOUND,
