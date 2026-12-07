@@ -24,6 +24,7 @@ import {
   SECTION_KIND, appendExecutionSection, fileResultRecord,
 } from '../../scripts/test-execution-report.js';
 import {REPORT_FILE_A, REPORT_FILE_B, validExecutionReport} from './execution-report-fixture.js';
+import {createPublishHeadRepoFixture} from './publish-head-repo-fixture.js';
 
 function git(cwd, args) {
   return execGit(args, {cwd, encoding: 'utf8'}).trim();
@@ -45,31 +46,7 @@ tap.teardown(() => {
 
 function fixture(hookBody = 'cat >/dev/null\nexit 0') {
   const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-head-'));
-  const root = path.join(parent, 'repo');
-  const remote = path.join(parent, 'remote.git');
-  fs.mkdirSync(root);
-  git(parent, ['init', '--bare', remote]);
-  git(remote, ['config', 'user.email', 'publish@example.com']);
-  git(remote, ['config', 'user.name', 'Publish Test']);
-  git(root, ['init', '-b', 'main']);
-  git(root, ['config', 'user.email', 'publish@example.com']);
-  git(root, ['config', 'user.name', 'Publish Test']);
-  git(root, ['config', 'commit.gpgsign', 'false']);
-  git(root, ['config', 'core.hooksPath', '.githooks']);
-  fs.mkdirSync(path.join(root, '.githooks'));
-  const hook = path.join(root, '.githooks', 'pre-push');
-  fs.writeFileSync(hook, `#!/bin/sh\n${hookBody}\n`);
-  fs.chmodSync(hook, 0o755);
-  fs.writeFileSync(path.join(root, 'tracked.txt'), 'one\n');
-  git(root, ['add', '.']);
-  git(root, ['commit', '-m', 'initial']);
-  git(root, ['remote', 'add', 'origin', remote]);
-  git(root, ['push', '-u', 'origin', 'main']);
-  fs.writeFileSync(path.join(root, 'tracked.txt'), 'two\n');
-  git(root, ['commit', '-am', 'publish exact head']);
-  // The gitignored dataset tree the gate links; its absence is a fail-fast.
-  fs.mkdirSync(path.join(root, 'data'));
-  return {parent, root, remote};
+  return createPublishHeadRepoFixture({parent, hookBody});
 }
 
 tap.test('publish fails fast when data/ is absent and names the links', (t) => {

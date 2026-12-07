@@ -43,6 +43,7 @@ import {
   EXECUTION_PROBLEM, EXECUTION_SECTIONS_ENV, RETRY_POLICY, SECTION_KIND, appendExecutionSection,
   executionReportProblems,
 } from '../../scripts/test-execution-report.js';
+import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixture.js';
 import {describeEnvelope, retentionDirectory} from '../../scripts/test-execution-retention.js';
 import {failedResult, passingResult} from './execution-report-fixture.js';
 
@@ -60,26 +61,6 @@ const SRC_C = 'src/raft/gamma.js';
 const SRC_SHARED = 'src/utils/shared.js';
 const DOC_OBSERVED = 'docs/observed-fixture.md';
 const ALL_TESTS = Object.freeze([TEST_A, TEST_B, TEST_C]);
-
-const SENTINEL_TEST = 'test/sentinel/registry.test.js';
-const SENTINEL_REGISTRY = Object.freeze({
-  schemaVersion: 2,
-  id: 'impact-contracts',
-  contracts: {
-    sentinel: {description: 'sentinel', owners: ['src/sentinel/'], tests: [SENTINEL_TEST]},
-  },
-  coupledPairs: {
-    sentinel: {
-      description: 'sentinel',
-      contract: 'sentinel',
-      endpoints: [
-        {id: 'a', owners: ['src/sentinel/a.js']},
-        {id: 'b', owners: ['src/sentinel/b.js']},
-      ],
-      witnessTests: [SENTINEL_TEST],
-    },
-  },
-});
 
 const SEAL_DIGESTS = Object.freeze({
   schemaVersion: 1,

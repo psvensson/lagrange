@@ -28,10 +28,6 @@ import path from 'node:path';
 
 import {
   CATEGORY_RELEASE_PROOF,
-  CHANGE_ADDED,
-  CHANGE_DELETED,
-  CHANGE_MODIFIED,
-  CHANGE_RENAMED,
   REASON_CHANGED_TEST,
   REASON_COUPLED_WITNESS,
   REASON_IMPACT_WITNESS,
@@ -40,7 +36,9 @@ import {
   SUBSYSTEM_TEST_INFRASTRUCTURE,
 } from './checks/change-selection-constants.js';
 import {categoryForPath, isInertPath, subsystemForSourcePath} from './checks/change-selection.js';
-import {semanticPaths, vanishedPaths} from './checks/changed-paths.js';
+import {
+  parseNameStatusStdout, semanticPaths, vanishedPaths,
+} from './checks/changed-paths.js';
 import {selectDailyProofPlan} from './checks/daily-change-selection.js';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
@@ -89,10 +87,6 @@ const DIGEST_ENCODING = 'hex';
 const GIT_DIFF_ARGS = Object.freeze(['diff', '--name-status', '-M', '-z']);
 const GIT_LS_TREE_ARGS = Object.freeze(['ls-tree', '-r', '-z']);
 const LS_TREE_HEADER_PARTS = 3;
-const STATUS_RENAMED_PREFIX = 'R';
-const STATUS_DELETED_PREFIX = 'D';
-const STATUS_ADDED_PREFIX = 'A';
-const RENAMED_RECORD_STRIDE = 3;
 const NODE_MODULES_PREFIX = 'node_modules/';
 const EXTERNAL_BUILTIN_TOKEN = 'external:builtin';
 const EXTERNAL_NODE_MODULE_TOKEN = 'external:node_module';
@@ -113,51 +107,18 @@ function refuseDelta(reason) {
   return {outcome: CONTINUATION_OUTCOME.REFUSED, reason};
 }
 
-function parseNameStatusStep(fields, index) {
-  const code = fields[index];
-  const firstPath = fields[index + 1];
-  if (!firstPath) return {ok: false, nextIndex: index + 2};
-  if (stringStartsWith(code, STATUS_RENAMED_PREFIX)) {
-    const destination = fields[index + 2];
-    if (!destination) return {ok: false, nextIndex: index + RENAMED_RECORD_STRIDE};
-    return {
-      ok: true,
-      nextIndex: index + RENAMED_RECORD_STRIDE,
-      record: {status: CHANGE_RENAMED, oldPath: firstPath, path: destination},
-    };
-  }
-  if (stringStartsWith(code, STATUS_DELETED_PREFIX)) {
-    return {
-      ok: true,
-      nextIndex: index + 2,
-      record: {status: CHANGE_DELETED, oldPath: firstPath, path: null},
-    };
-  }
-  return {
-    ok: true,
-    nextIndex: index + 2,
-    record: {
-      status: stringStartsWith(code, STATUS_ADDED_PREFIX) ? CHANGE_ADDED : CHANGE_MODIFIED,
-      oldPath: null,
-      path: firstPath,
-    },
-  };
-}
-
 function diffBetweenCommits(root, fromSha, toSha, git) {
   const diff = git([...GIT_DIFF_ARGS, fromSha, toSha], {
     cwd: root, encoding: UTF8, env: gitProcessEnvironment(),
   });
   if (diff?.status !== EXIT_SUCCESS) return {ok: false};
-  const fields = stringSplit(String(diff.stdout || ''), NUL).filter(Boolean);
-  const records = [];
-  for (let index = 0; index < fields.length;) {
-    const step = parseNameStatusStep(fields, index);
-    if (!step.ok) return {ok: false};
-    records.push(step.record);
-    index = step.nextIndex;
-  }
-  return {ok: true, changedPaths: semanticPaths(records), vanished: vanishedPaths(records)};
+  const parsed = parseNameStatusStdout(diff.stdout);
+  if (!parsed.ok) return {ok: false};
+  return {
+    ok: true,
+    changedPaths: semanticPaths(parsed.records),
+    vanished: vanishedPaths(parsed.records),
+  };
 }
 
 /**

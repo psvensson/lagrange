@@ -20,7 +20,6 @@ import {
   subsystemForSourcePath,
 } from './checks/change-selection.js';
 import {
-  CHANGE_ADDED, CHANGE_DELETED, CHANGE_MODIFIED, CHANGE_RENAMED,
   IMPACT_CONTRACTS_PATH,
   JSON_NUMBER_DECIMAL, JSON_NUMBER_EXPONENT_LOWER, JSON_NUMBER_EXPONENT_UPPER,
   JSON_STRING_QUOTE,
@@ -30,7 +29,9 @@ import {
   SAFETY_SPINE_PATH, SAFETY_SPINE_TESTS_FIELD,
   SELECTION_PRECISE, SELECTION_REFUSED, SELECTION_WIDENED,
 } from './checks/change-selection-constants.js';
-import {semanticPaths, vanishedPaths} from './checks/changed-paths.js';
+import {
+  parseNameStatusStdout, semanticPaths, vanishedPaths,
+} from './checks/changed-paths.js';
 import {isTestSupportPath} from './checks/helper-import-closure.js';
 import {proofMachineryChanges} from './checks/proof-machinery.js';
 import {isTestCensusPath} from './checks/test-primary-classification.js';
@@ -60,7 +61,6 @@ const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringTrim = Function.call.bind(String.prototype.trim);
 const toNumber = Number;
 
-const NUL = '\0';
 const NEWLINE = '\n';
 const POSIX_SLASH = '/';
 const SHARD_COMMENT_PREFIX = '#';
@@ -73,9 +73,6 @@ const FIELD_CLASSES = 'classes';
 const FIELD_OBSERVATIONS = 'observations';
 const FIELD_CONTRACTS = 'contracts';
 const FIELD_COUPLED_PAIRS = 'coupledPairs';
-const STATUS_RENAMED_PREFIX = 'R';
-const STATUS_DELETED_PREFIX = 'D';
-const STATUS_ADDED_PREFIX = 'A';
 const GIT_DIFF = 'diff';
 const GIT_NAME_STATUS = '--name-status';
 const GIT_NULL_TERMINATED = '-z';
@@ -84,7 +81,6 @@ const GIT_SHOW = 'show';
 const GIT_LS_TREE_ARGS = Object.freeze(['ls-tree', '-r', '--name-only']);
 const [TEST_TREE_ROOT] = stringSplit(CONVERGENCE_PROBES_SHARD_PATH, POSIX_SLASH);
 const AMBIGUITY_SEPARATOR = ' + ';
-const RENAMED_RECORD_STRIDE = 3;
 const NO_REASONS = Object.freeze([]);
 const NO_FILES = Object.freeze([]);
 
@@ -147,62 +143,16 @@ function diffFailure(reason) {
   return {ok: false, records: NO_FILES, reason};
 }
 
-function parseNameStatusStep(fields, index) {
-  const code = fields[index];
-  const firstPath = fields[index + 1];
-  if (!firstPath) return {ok: false, nextIndex: index + 2};
-  if (stringStartsWith(code, STATUS_RENAMED_PREFIX)) {
-    const destination = fields[index + 2];
-    if (!destination) return {ok: false, nextIndex: index + RENAMED_RECORD_STRIDE};
-    return {
-      ok: true,
-      nextIndex: index + RENAMED_RECORD_STRIDE,
-      record: {status: CHANGE_RENAMED, oldPath: firstPath, path: destination},
-    };
-  }
-  if (stringStartsWith(code, STATUS_DELETED_PREFIX)) {
-    return {
-      ok: true,
-      nextIndex: index + 2,
-      record: {status: CHANGE_DELETED, oldPath: firstPath, path: null},
-    };
-  }
-  return {
-    ok: true,
-    nextIndex: index + 2,
-    record: {
-      status: stringStartsWith(code, STATUS_ADDED_PREFIX) ? CHANGE_ADDED : CHANGE_MODIFIED,
-      oldPath: null,
-      path: firstPath,
-    },
-  };
-}
-
-function parseCommittedNameStatus(stdout) {
-  const rawFields = stringSplit(String(stdout), NUL);
-  const fields = [];
-  for (let index = 0; index < rawFields.length; index += 1) {
-    if (rawFields[index].length > 0) appendArrayValue(fields, rawFields[index]);
-  }
-  const records = [];
-  for (let index = 0; index < fields.length;) {
-    const step = parseNameStatusStep(fields, index);
-    if (!step.ok) return diffFailure(COMMITTED_SELECTION_PROBLEM.MALFORMED_DIFF);
-    appendArrayValue(records, step.record);
-    index = step.nextIndex;
-  }
-  return {ok: true, records};
-}
-
 function committedChangedPaths({baseSha, subjectSha, cwd, git}) {
   const diff = git([
     GIT_DIFF, GIT_NAME_STATUS, GIT_NULL_TERMINATED, GIT_RENAME_DETECTION,
     `${baseSha}..${subjectSha}`,
   ], {cwd});
-  const parsed = diff.status === 0 ?
-    parseCommittedNameStatus(diff.stdout) :
-    diffFailure(COMMITTED_SELECTION_PROBLEM.DIFF_UNAVAILABLE);
-  if (!parsed.ok) return diffFailure(parsed.reason);
+  if (diff.status !== 0) {
+    return diffFailure(COMMITTED_SELECTION_PROBLEM.DIFF_UNAVAILABLE);
+  }
+  const parsed = parseNameStatusStdout(diff.stdout);
+  if (!parsed.ok) return diffFailure(COMMITTED_SELECTION_PROBLEM.MALFORMED_DIFF);
   return {
     ok: true,
     changedPaths: semanticPaths(parsed.records),

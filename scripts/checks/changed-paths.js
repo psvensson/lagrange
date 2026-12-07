@@ -80,6 +80,8 @@ const EXCLUDE_STANDARD = '--exclude-standard';
 const STATUS_RENAMED_PREFIX = 'R';
 const STATUS_DELETED_PREFIX = 'D';
 const STATUS_ADDED_PREFIX = 'A';
+const RECORD_PAIR_STRIDE = 2;
+const RENAMED_RECORD_STRIDE = 3;
 const INJECTION_SEPARATOR = ',';
 const PATH_SEPARATOR = '/';
 const MERGE_BASE = 'merge-base';
@@ -108,40 +110,67 @@ function readGitFields(root, args, separator = NEWLINE) {
     Boolean);
 }
 
-// `--name-status -z` emits status, path and (for a rename) destination as
-// separate NUL fields. Git's display quoting and filename newlines/tabs never
-// become data transformations or record separators in this owner.
-function parseNameStatus(fields) {
-  const records = [];
-  for (let index = 0; index < fields.length;) {
-    const code = fields[index];
-    const firstPath = fields[index + 1];
-    index += 2;
-    if (!firstPath) throw new Error(MALFORMED_CHANGE_RECORD);
-    if (stringStartsWith(code, STATUS_RENAMED_PREFIX)) {
-      const destination = fields[index];
-      index += 1;
-      if (!destination) throw new Error(MALFORMED_CHANGE_RECORD);
-      appendArrayValue(records, {
-        status: CHANGE_RENAMED,
-        oldPath: firstPath,
-        path: destination,
-      });
-      continue;
-    }
-    if (stringStartsWith(code, STATUS_DELETED_PREFIX)) {
-      appendArrayValue(records,
-        {status: CHANGE_DELETED, oldPath: firstPath, path: null});
-      continue;
-    }
-    appendArrayValue(records, {
+function parseNameStatusStep(fields, index) {
+  const code = fields[index];
+  const firstPath = fields[index + 1];
+  if (!firstPath) return {ok: false, nextIndex: index + RECORD_PAIR_STRIDE};
+  if (stringStartsWith(code, STATUS_RENAMED_PREFIX)) {
+    const destination = fields[index + RECORD_PAIR_STRIDE];
+    if (!destination) return {ok: false, nextIndex: index + RENAMED_RECORD_STRIDE};
+    return {
+      ok: true,
+      nextIndex: index + RENAMED_RECORD_STRIDE,
+      record: {status: CHANGE_RENAMED, oldPath: firstPath, path: destination},
+    };
+  }
+  if (stringStartsWith(code, STATUS_DELETED_PREFIX)) {
+    return {
+      ok: true,
+      nextIndex: index + RECORD_PAIR_STRIDE,
+      record: {status: CHANGE_DELETED, oldPath: firstPath, path: null},
+    };
+  }
+  return {
+    ok: true,
+    nextIndex: index + RECORD_PAIR_STRIDE,
+    record: {
       status: stringStartsWith(code, STATUS_ADDED_PREFIX) ?
         CHANGE_ADDED : CHANGE_MODIFIED,
       oldPath: null,
       path: firstPath,
-    });
+    },
+  };
+}
+
+function parseNameStatusFields(fields) {
+  const records = [];
+  for (let index = 0; index < fields.length;) {
+    const step = parseNameStatusStep(fields, index);
+    if (!step.ok) return {ok: false, records: []};
+    appendArrayValue(records, step.record);
+    index = step.nextIndex;
   }
-  return records;
+  return {ok: true, records};
+}
+
+// Non-throwing canonical parser for `--name-status -z` stdout shared by
+// committed-object selection and corrected-candidate delta continuation.
+export function parseNameStatusStdout(stdout) {
+  const rawFields = stringSplit(String(stdout), NUL);
+  const fields = [];
+  for (let index = 0; index < rawFields.length; index += 1) {
+    if (rawFields[index].length > 0) appendArrayValue(fields, rawFields[index]);
+  }
+  return parseNameStatusFields(fields);
+}
+
+// `--name-status -z` emits status, path and (for a rename) destination as
+// separate NUL fields. Git's display quoting and filename newlines/tabs never
+// become data transformations or record separators in this owner.
+function parseNameStatus(fields) {
+  const parsed = parseNameStatusFields(fields);
+  if (!parsed.ok) throw new Error(MALFORMED_CHANGE_RECORD);
+  return parsed.records;
 }
 
 function dedupe(records) {

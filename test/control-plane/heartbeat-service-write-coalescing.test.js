@@ -265,32 +265,37 @@ test('HeartbeatService escalates stale refreshes back to recovery after ' +
   LoggingService.resetInstance();
 });
 
+function createCountingHeartbeatService(nodeId, nodeAddress) {
+  let nodeUpdates = 0;
+  const service = new HeartbeatService({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId,
+    nodeAddress,
+    cdcIntegrationService: {
+      updateSystemTableRow: async (tableName, whereClause, rowData, options) => {
+        nodeUpdates += 1;
+        return cdcCommittedWriteAnswer('updateSystemTableRow',
+          [tableName, whereClause, rowData, options]);
+      },
+      insertSystemTableRow(...args) {
+        return insertViaUpsert(this, args);
+      },
+      upsertSystemTableRow: async (...args) =>
+        cdcCommittedWriteAnswer('upsertSystemTableRow', args),
+    },
+    systemTableCache: createMockCache(),
+    nodeMetadataMinUpdateIntervalMs: 1000,
+    nodeMetadataMaxStalenessMs: 5000,
+    nodeMetadataUsagePercentBucketSize: 5,
+  });
+  return {service, getNodeUpdates: () => nodeUpdates};
+}
+
 test('HeartbeatService suppresses bucket-equivalent utilization churn even after min interval',
   async (t) => {
     initEnv();
 
-    let nodeUpdates = 0;
-    const service = new HeartbeatService({
-      bootIncarnation: TEST_BOOT_INCARNATION,
-      nodeId: 'node-f1',
-      nodeAddress: '10.0.0.61:8080',
-      cdcIntegrationService: {
-        updateSystemTableRow: async (tableName, whereClause, rowData, options) => {
-          nodeUpdates += 1;
-          return cdcCommittedWriteAnswer('updateSystemTableRow',
-            [tableName, whereClause, rowData, options]);
-        },
-        insertSystemTableRow(...args) {
-          return insertViaUpsert(this, args);
-        },
-        upsertSystemTableRow: async (...args) =>
-          cdcCommittedWriteAnswer('upsertSystemTableRow', args),
-      },
-      systemTableCache: createMockCache(),
-      nodeMetadataMinUpdateIntervalMs: 1000,
-      nodeMetadataMaxStalenessMs: 5000,
-      nodeMetadataUsagePercentBucketSize: 5,
-    });
+    const {service, getNodeUpdates} = createCountingHeartbeatService('node-f1', '10.0.0.61:8080');
 
     const originalNow = Date.now;
     let now = 0;
@@ -311,7 +316,7 @@ test('HeartbeatService suppresses bucket-equivalent utilization churn even after
       }, ['partition_replica']);
 
       t.equal(
-        nodeUpdates,
+        getNodeUpdates(),
         1,
         'usage jitter within the same bucket should not trigger another write',
       );
@@ -326,28 +331,7 @@ test('HeartbeatService writes immediately when structural metadata changes',
   async (t) => {
     initEnv();
 
-    let nodeUpdates = 0;
-    const service = new HeartbeatService({
-      bootIncarnation: TEST_BOOT_INCARNATION,
-      nodeId: 'node-f2',
-      nodeAddress: '10.0.0.62:8080',
-      cdcIntegrationService: {
-        updateSystemTableRow: async (tableName, whereClause, rowData, options) => {
-          nodeUpdates += 1;
-          return cdcCommittedWriteAnswer('updateSystemTableRow',
-            [tableName, whereClause, rowData, options]);
-        },
-        insertSystemTableRow(...args) {
-          return insertViaUpsert(this, args);
-        },
-        upsertSystemTableRow: async (...args) =>
-          cdcCommittedWriteAnswer('upsertSystemTableRow', args),
-      },
-      systemTableCache: createMockCache(),
-      nodeMetadataMinUpdateIntervalMs: 1000,
-      nodeMetadataMaxStalenessMs: 5000,
-      nodeMetadataUsagePercentBucketSize: 5,
-    });
+    const {service, getNodeUpdates} = createCountingHeartbeatService('node-f2', '10.0.0.62:8080');
 
     const originalNow = Date.now;
     let now = 0;
@@ -358,7 +342,7 @@ test('HeartbeatService writes immediately when structural metadata changes',
       await service.sendHeartbeat(null, ['partition_replica', 'leader']);
 
       t.equal(
-        nodeUpdates,
+        getNodeUpdates(),
         2,
         'structural metadata changes should bypass the min-interval coalescing',
       );

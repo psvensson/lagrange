@@ -33,6 +33,7 @@ import {execGit} from '../../scripts/checks/git-invocation.js';
 import {failedExecutionState} from '../../scripts/checks/local-corpus-observation.js';
 import {THERMAL_SOURCE} from '../../scripts/checks/wait-for-thermal-headroom.js';
 import {isLockStale, isPidAlive} from '../../scripts/solve/landing-lock.js';
+import {createPublishHeadRepoFixture} from './publish-head-repo-fixture.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ORDINARY_TEST = 'test/address/address-manager.test.js';
@@ -64,30 +65,7 @@ function git(cwd, args) {
 
 function createPublishRepo(t, hookBody) {
   const parent = makeTempDir(t, 'ctrl-res-pub-');
-  const root = path.join(parent, 'repo');
-  const remote = path.join(parent, 'remote.git');
-  fs.mkdirSync(root);
-  git(parent, ['init', '--bare', remote]);
-  git(remote, ['config', 'user.email', 'publish@example.com']);
-  git(remote, ['config', 'user.name', 'Publish Test']);
-  git(root, ['init', '-b', 'main']);
-  git(root, ['config', 'user.email', 'publish@example.com']);
-  git(root, ['config', 'user.name', 'Publish Test']);
-  git(root, ['config', 'commit.gpgsign', 'false']);
-  git(root, ['config', 'core.hooksPath', '.githooks']);
-  fs.mkdirSync(path.join(root, '.githooks'));
-  const hook = path.join(root, '.githooks', 'pre-push');
-  fs.writeFileSync(hook, `#!/bin/sh\n${hookBody}\n`);
-  fs.chmodSync(hook, 0o755);
-  fs.writeFileSync(path.join(root, 'tracked.txt'), 'one\n');
-  git(root, ['add', '.']);
-  git(root, ['commit', '-m', 'initial']);
-  git(root, ['remote', 'add', 'origin', remote]);
-  git(root, ['push', '-u', 'origin', 'main']);
-  fs.writeFileSync(path.join(root, 'tracked.txt'), 'two\n');
-  git(root, ['commit', '-am', 'publish exact head']);
-  fs.mkdirSync(path.join(root, 'data'));
-  return {parent, root, remote};
+  return createPublishHeadRepoFixture({parent, hookBody});
 }
 
 test('acquire -> own token admitted -> foreign blocked/demoted across all 3 hooks -> release admits immediately',

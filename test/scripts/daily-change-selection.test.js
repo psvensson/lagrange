@@ -31,6 +31,7 @@ import {
   PRIMARY_CLASS_MANIFEST_PATH,
 } from '../../scripts/checks/test-primary-classification-constants.js';
 import {buildManifest as buildPrimaryManifest} from '../../scripts/checks/test-primary-classification.js';
+import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixture.js';
 
 const REPO_ROOT = process.cwd();
 const UTF8 = 'utf8';
@@ -68,28 +69,6 @@ const SYNTHETIC_DEFAULTS = Object.freeze({
   omitImportGraph: false,
   impactRegistry: null,
   omitImpactRegistry: false,
-});
-
-// The registry the owner's loader accepts, smallest form: one contract and one
-// coupled pair on a sentinel path no test changes.
-const SENTINEL_TEST = 'test/sentinel/registry.test.js';
-const SENTINEL_REGISTRY = Object.freeze({
-  schemaVersion: 2,
-  id: 'impact-contracts',
-  contracts: {
-    sentinel: {description: 'sentinel', owners: ['src/sentinel/'], tests: [SENTINEL_TEST]},
-  },
-  coupledPairs: {
-    sentinel: {
-      description: 'sentinel',
-      contract: 'sentinel',
-      endpoints: [
-        {id: 'a', owners: ['src/sentinel/a.js']},
-        {id: 'b', owners: ['src/sentinel/b.js']},
-      ],
-      witnessTests: [SENTINEL_TEST],
-    },
-  },
 });
 
 function populateSyntheticFiles(dir, cfg) {

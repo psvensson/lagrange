@@ -29,6 +29,7 @@ import {
 import {
   changedRecords,
   existingPaths,
+  parseNameStatusStdout,
   semanticPaths,
 } from '../../scripts/checks/changed-paths.js';
 import {gitProcessEnvironment} from
@@ -208,4 +209,29 @@ test('distinct rename sides cannot alias through a printable record separator', 
       record.oldPath === before && record.path === after),
     `the distinct rename ${before} -> ${after} remains in the candidate`);
   }
+});
+
+test('parseNameStatusStdout parses valid NUL records and rejects truncated records', () => {
+  const valid = parseNameStatusStdout(
+    'A\0src/new.js\0M\0src/mod.js\0D\0src/del.js\0R100\0src/old.js\0src/moved.js\0',
+  );
+  assert.deepEqual(valid, {
+    ok: true,
+    records: [
+      {status: CHANGE_ADDED, oldPath: null, path: 'src/new.js'},
+      {status: CHANGE_MODIFIED, oldPath: null, path: 'src/mod.js'},
+      {status: CHANGE_DELETED, oldPath: 'src/del.js', path: null},
+      {status: CHANGE_RENAMED, oldPath: 'src/old.js', path: 'src/moved.js'},
+    ],
+  });
+  assert.deepEqual(parseNameStatusStdout(''), {ok: true, records: []});
+  assert.deepEqual(parseNameStatusStdout('\0\0'), {ok: true, records: []});
+  assert.deepEqual(parseNameStatusStdout('A\0src/a.js\0\0'), {
+    ok: true,
+    records: [{status: CHANGE_ADDED, oldPath: null, path: 'src/a.js'}],
+  });
+  assert.deepEqual(parseNameStatusStdout('M\0'), {ok: false, records: []});
+  assert.deepEqual(parseNameStatusStdout('R100\0src/old.js\0'), {ok: false, records: []});
+  assert.deepEqual(parseNameStatusStdout(null), {ok: false, records: []});
+  assert.deepEqual(parseNameStatusStdout(undefined), {ok: false, records: []});
 });
