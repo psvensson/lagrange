@@ -302,8 +302,31 @@ function readRegisteredReplica(handler, replicaId) {
   return handler.localReplicas?.get?.(replicaId) || null;
 }
 
+function isLiveRegisteredReplicaService(handler, replicaId, service) {
+  if (!service || !replicaId) return false;
+  const currentService = readRegisteredService(handler, replicaId);
+  const currentReplica = readRegisteredReplica(handler, replicaId);
+  return currentService === service ||
+    (currentReplica && currentReplica.service === service);
+}
+
+function hasActiveReplicaRemovalOwnership(handler, replicaId) {
+  if (!replicaId || !handler) return false;
+  if (handler.hasInProgressReplicaRemoval?.(replicaId) === true) {
+    return true;
+  }
+  const tracked = handler.replicaStateMachine?.getState?.(replicaId) || null;
+  return readStateField(tracked && tracked.state) === ReplicaStatus.REMOVING;
+}
+
+function shouldDeferShutdownForActiveRemoval(handler, replicaId, service, error) {
+  if (error && error.bootIncarnationSuperseded === true) return false;
+  return isLiveRegisteredReplicaService(handler, replicaId, service) &&
+    hasActiveReplicaRemovalOwnership(handler, replicaId);
+}
+
 async function retireSupersededCreateAdmissionRuntime(handler, options = {}) {
-  const {replicaId, partitionId, partitionService, error} = options;
+  const {replicaId, partitionId, partitionService, excludeService = null, error} = options;
   const currentService = readRegisteredService(handler, replicaId);
   const currentReplica = readRegisteredReplica(handler, replicaId);
   const serviceMatches = runtimeMatchesSupersededAdmission(
@@ -321,6 +344,11 @@ async function retireSupersededCreateAdmissionRuntime(handler, options = {}) {
     serviceMatches,
     replicaMatches,
   );
+  if (!serviceToFence ||
+      serviceToFence === excludeService ||
+      shouldDeferShutdownForActiveRemoval(handler, replicaId, serviceToFence, error)) {
+    return;
+  }
   await fenceSupersededRuntimeIfPresent(
     handler,
     replicaId,
@@ -330,21 +358,208 @@ async function retireSupersededCreateAdmissionRuntime(handler, options = {}) {
   );
 }
 
+function nullableSafeInteger(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const normalized = Number(value);
+  return Number.isSafeInteger(normalized) ? normalized : null;
+}
+
+function retainedWorkTargetFromRow(row, overrides = {}) {
+  if (!row) return {...overrides};
+  return {
+    operationId: row.operation_id || null,
+    replicaId: row.replica_id || null,
+    targetNodeId: row.target_node_id || null,
+    admissionToken: row.create_admission_token || null,
+    replicaCreatedAt: nullableSafeInteger(row.create_admission_replica_created_at),
+    attemptToken: row.create_admission_attempt_token || null,
+    attemptSeq: nullableSafeInteger(row.create_admission_attempt_seq),
+    ownerIncarnation: nullableSafeInteger(row.create_admission_owner_incarnation),
+    admissionState: row.create_admission_state || null,
+    ...overrides,
+  };
+}
+
+function retainedWorkTargetFromEvidence(evidence, overrides = {}) {
+  if (!evidence) return {...overrides};
+  return {
+    operationId: evidence.operationId || null,
+    replicaId: evidence.replicaId || null,
+    targetNodeId: evidence.targetNodeId || null,
+    admissionToken: evidence.admissionToken || null,
+    replicaCreatedAt: nullableSafeInteger(evidence.replicaCreatedAt),
+    attemptToken: evidence.attemptToken || null,
+    attemptSeq: nullableSafeInteger(evidence.attemptSeq),
+    ownerIncarnation: nullableSafeInteger(evidence.ownerIncarnation),
+    admissionState: evidence.admissionState || null,
+    ...overrides,
+  };
+}
+
+function matchesFencedRetainedWorkAttempt(workEv, target) {
+  const workOwner = nullableSafeInteger(workEv.ownerIncarnation);
+  const workSeq = nullableSafeInteger(workEv.attemptSeq);
+  const targetOwner = nullableSafeInteger(target.ownerIncarnation);
+  if (workOwner === null || workSeq === null || targetOwner === null) {
+    return false;
+  }
+  if (target.bootIncarnationSuperseded === true) {
+    return targetOwner >= workOwner;
+  }
+  if (targetOwner !== workOwner) {
+    return targetOwner > workOwner;
+  }
+  const targetSeq = nullableSafeInteger(target.attemptSeq);
+  if (targetSeq === null || targetSeq < workSeq) {
+    return false;
+  }
+  return targetSeq > workSeq || target.attemptToken === workEv.attemptToken;
+}
+
+function matchesRetainedWorkIdentity(workEv, target) {
+  const sameOperation = workEv.operationId === target.operationId &&
+    workEv.admissionToken === target.admissionToken &&
+    nullableSafeInteger(workEv.replicaCreatedAt) === target.replicaCreatedAt;
+  if (!sameOperation) return false;
+  const sameReplica = !target.replicaId || workEv.replicaId === target.replicaId;
+  const sameNode = !target.targetNodeId || workEv.targetNodeId === target.targetNodeId;
+  return sameReplica && sameNode;
+}
+
+function readParkedRetainedActivation(handler, operationId) {
+  const operations = handler && handler.inProgressOperations;
+  if (!operationId || !operations) return null;
+  const operation = operations.get(operationId);
+  const retained = operation ? operation.retainedActivation : null;
+  const work = retained ? retained.work : null;
+  return work && work.retained === true && work.released !== true ? retained : null;
+}
+
+function findMatchingParkedRetainedCreateWork(handler, target) {
+  const retained = readParkedRetainedActivation(handler, target ? target.operationId : null);
+  const workEv = retained ? retained.work.createAdmissionEvidence : null;
+  if (!workEv || !matchesRetainedWorkIdentity(workEv, target)) return null;
+  return matchesFencedRetainedWorkAttempt(workEv, target) ? retained : null;
+}
+
+async function settleParkedRetainedCreateWork(handler, target, {
+  retireRuntime = false,
+  error = null,
+} = {}) {
+  const retained = findMatchingParkedRetainedCreateWork(handler, target);
+  if (!retained) return {settled: false, attemptedService: null, shutdownError: null};
+  const openedService = retained.work.openedService;
+  const shouldFence = retireRuntime && Boolean(openedService) &&
+    !shouldDeferShutdownForActiveRemoval(
+      handler,
+      retained.work.replicaId,
+      openedService,
+      error,
+    );
+  let shutdownError = null;
+  try {
+    if (shouldFence) {
+      retained.work.retiring = true;
+      await fenceSupersededRuntimeIfPresent(
+        handler,
+        retained.work.replicaId,
+        retained.work.partitionId,
+        openedService,
+        error,
+      );
+    }
+  } catch (cleanupError) {
+    shutdownError = cleanupError;
+  } finally {
+    retained.release();
+  }
+  return {
+    settled: true,
+    attemptedService: shouldFence ? openedService : null,
+    shutdownError,
+  };
+}
+
+function releaseParkedRetainedCreateWork(handler, evidence) {
+  const retained = findMatchingParkedRetainedCreateWork(
+    handler,
+    retainedWorkTargetFromEvidence(evidence),
+  );
+  if (!retained) return false;
+  retained.release();
+  return true;
+}
+
 function isClosedOrCompletedRow(row) {
   return row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED ||
     (row.completed_at !== null && row.completed_at !== undefined);
 }
 
-async function takeOverRetainedRowOrRetire(owner, row, retireRowRuntime) {
+async function retireSupersededTargetAndParkedWork(
+  handler,
+  target,
+  runtimeOptions,
+  error = null,
+) {
+  const {attemptedService, shutdownError} = await settleParkedRetainedCreateWork(
+    handler,
+    target,
+    {retireRuntime: true, error},
+  );
+  await retireSupersededCreateAdmissionRuntime(handler, {
+    ...runtimeOptions,
+    excludeService: attemptedService,
+    error,
+  });
+  if (shutdownError) throw shutdownError;
+}
+
+async function retireSupersededRowAndParkedWork(handler, row, error = null) {
+  return retireSupersededTargetAndParkedWork(
+    handler,
+    retainedWorkTargetFromRow(row, {
+      bootIncarnationSuperseded: error?.bootIncarnationSuperseded === true,
+    }),
+    {
+      replicaId: row.replica_id,
+      partitionId: row.partition_id,
+      operationId: row.operation_id,
+      admissionToken: row.create_admission_token,
+      attemptToken: row.create_admission_attempt_token,
+    },
+    error,
+  );
+}
+
+async function retireSupersededEvidenceAndParkedWork(handler, evidence, error = null) {
+  return retireSupersededTargetAndParkedWork(
+    handler,
+    retainedWorkTargetFromEvidence(evidence, {
+      bootIncarnationSuperseded: error?.bootIncarnationSuperseded === true,
+    }),
+    {
+      replicaId: evidence.replicaId,
+      partitionId: evidence.partitionId,
+      operationId: evidence.operationId,
+      admissionToken: evidence.admissionToken,
+      attemptToken: evidence.attemptToken,
+    },
+    error,
+  );
+}
+
+async function takeOverRetainedRowOrRetire(owner, row, retireRowAndWork) {
   try {
     const evidence = await owner.takeoverRetained(row);
-    if (!evidence && isClosedOrCompletedRow(row)) {
-      await retireRowRuntime();
+    const sameNodeWithIncarnation = owner.ownerIncarnation !== null &&
+      row.target_node_id === owner.nodeId;
+    if (!evidence && (isClosedOrCompletedRow(row) || sameNodeWithIncarnation)) {
+      await retireRowAndWork();
     }
     return evidence;
   } catch (error) {
     if (isSupersededAdmissionError(error)) {
-      await retireRowRuntime(error);
+      await retireRowAndWork(error);
       return null;
     }
     throw error;
@@ -356,27 +571,28 @@ async function settleRetainedLifecycleProgress(
   row,
   evidence,
   lifecycleStatus,
-  retireRowRuntime,
+  retireEvidenceAndWork,
 ) {
   const settledState = lifecycleStatus === ReplicaStatus.ACTIVE ?
     CREATE_ADMISSION_STATE.ACTIVE :
     CREATE_ADMISSION_STATE.FAILED;
   if (evidence.admissionState === settledState) {
-    return;
+    return true;
   }
   let progressed = null;
   try {
     progressed = await owner.markProgress(evidence, settledState);
   } catch (error) {
     if (isSupersededAdmissionError(error)) {
-      await retireRowRuntime(error);
-      return;
+      await retireEvidenceAndWork(error);
+      return false;
     }
     throw error;
   }
   if (!progressed) {
     throw deferredProgressError(row.operation_id);
   }
+  return true;
 }
 
 async function claimRetainedTerminalFailedCreateRow(handler, reconciled) {
@@ -396,6 +612,26 @@ async function claimRetainedTerminalFailedCreateRow(handler, reconciled) {
   );
 }
 
+async function settleTerminalRetainedOperation(handler, owner, row, reconciled) {
+  // The exact operation is terminal and cannot start CREATE again.
+  // Confirmed lifecycle absence lets its existing admission owner close
+  // and retires any parked runtime; an existing row only releases custody
+  // so REMOVE_REPLICA can close admission and drain consensus cleanly.
+  if (!reconciled.row) {
+    if (!await owner.close(reconciled.evidence)) {
+      throw deferredProgressError(row.operation_id);
+    }
+    const {shutdownError} = await settleParkedRetainedCreateWork(
+      handler,
+      retainedWorkTargetFromEvidence(reconciled.evidence),
+      {retireRuntime: true},
+    );
+    if (shutdownError) throw shutdownError;
+    return;
+  }
+  releaseParkedRetainedCreateWork(handler, reconciled.evidence);
+}
+
 async function recoverRetainedCreateAdmissionRow(
   handler,
   owner,
@@ -404,43 +640,46 @@ async function recoverRetainedCreateAdmissionRow(
 ) {
   await owner.runExclusive(row.operation_id, async () => {
     handler.throwIfShuttingDown();
-    const retireRowRuntime = (error = null) =>
-      retireSupersededCreateAdmissionRuntime(handler, {
-        replicaId: row.replica_id,
-        partitionId: row.partition_id,
-        operationId: row.operation_id,
-        admissionToken: row.create_admission_token,
-        attemptToken: row.create_admission_attempt_token,
-        error,
-      });
+    const retireRowAndWork = (error = null) =>
+      retireSupersededRowAndParkedWork(handler, row, error);
     const evidence = await takeOverRetainedRowOrRetire(
       owner,
       row,
-      retireRowRuntime,
+      retireRowAndWork,
     );
     if (!evidence) return;
-    const reconciled = await reconcileLifecycle(handler, evidence);
+    const retireEvidenceAndWork = (error = null) =>
+      retireSupersededEvidenceAndParkedWork(handler, evidence, error);
+    let reconciled;
+    try {
+      reconciled = await reconcileLifecycle(handler, evidence);
+    } catch (error) {
+      if (isSupersededAdmissionError(error)) {
+        await retireEvidenceAndWork(error);
+        return;
+      }
+      throw error;
+    }
     const lifecycleStatus = readStateField(reconciled.row?.status);
     if (
       lifecycleStatus === ReplicaStatus.ACTIVE ||
       lifecycleStatus === ReplicaStatus.FAILED
     ) {
       await claimRetainedTerminalFailedCreateRow(handler, reconciled);
-      await settleRetainedLifecycleProgress(
+      const settled = await settleRetainedLifecycleProgress(
         owner,
         row,
         reconciled.evidence,
         lifecycleStatus,
-        retireRowRuntime,
+        retireEvidenceAndWork,
       );
+      if (settled) {
+        releaseParkedRetainedCreateWork(handler, reconciled.evidence);
+      }
       return;
     }
     if (reconciled.evidence.operationTerminal) {
-      // The exact operation is terminal and cannot start CREATE again.
-      // Confirmed lifecycle absence lets its existing admission owner close.
-      if (!reconciled.row && !await owner.close(reconciled.evidence)) {
-        throw deferredProgressError(row.operation_id);
-      }
+      await settleTerminalRetainedOperation(handler, owner, row, reconciled);
       return;
     }
     if (!await handler.resumeRetainedReplicaCreateActivation(reconciled.evidence)) {
@@ -469,13 +708,8 @@ async function recoverRetainedCreateAdmissionRows(
     handler.throwIfShuttingDown();
     if (row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED) {
       disarmRetainedBootstrapWake(handler, row.operation_id);
-      await retireSupersededCreateAdmissionRuntime(handler, {
-        replicaId: row.replica_id,
-        partitionId: row.partition_id,
-        operationId: row.operation_id,
-        admissionToken: row.create_admission_token,
-        attemptToken: row.create_admission_attempt_token,
-      });
+      await owner.runExclusive(row.operation_id, () =>
+        retireSupersededRowAndParkedWork(handler, row));
       continue;
     }
     try {
@@ -487,14 +721,8 @@ async function recoverRetainedCreateAdmissionRows(
       handler.throwIfShuttingDown();
       if (isSupersededAdmissionError(error)) {
         disarmRetainedBootstrapWake(handler, row.operation_id);
-        await retireSupersededCreateAdmissionRuntime(handler, {
-          replicaId: row.replica_id,
-          partitionId: row.partition_id,
-          operationId: row.operation_id,
-          admissionToken: row.create_admission_token,
-          attemptToken: row.create_admission_attempt_token,
-          error,
-        });
+        await owner.runExclusive(row.operation_id, () =>
+          retireSupersededRowAndParkedWork(handler, row, error));
         continue;
       }
       if (error?.code === RETAINED_CREATE_BOOTSTRAP_UNRESOLVED) {
@@ -516,6 +744,7 @@ async function recoverRetainedCreateAdmissionRows(
 
 export {
   reconcileCreateAdmissionProgress,
+  releaseParkedRetainedCreateWork,
   isSupersededAdmissionError,
   recoverRetainedCreateAdmissionRow,
   recoverRetainedCreateAdmissionRows,

@@ -174,10 +174,9 @@ function assignReplicaOperationRepositoryObservationMethods(
      *
      * Partition replicas that report `status=active` but still carry a learner
      * role are not fully operational for REPLACE progression yet; they remain in
-     * the syncing phase until promotion. Conversely, a `syncing` partition row
-     * with a non-learner role and routable address has crossed the same
-     * voter-ready boundary used before the replica handler emits ACTIVE, so the
-     * coordinator treats it as active even when the status write is lagging.
+     * the syncing phase until promotion. A `syncing` partition row stays in
+     * `syncing` until the lifecycle authority actually commits `status=active`;
+     * committed voter membership with a routable address is not activation.
      *
      * @param {Object} row
      * @return {string|null}
@@ -197,13 +196,6 @@ function assignReplicaOperationRepositoryObservationMethods(
         ) {
           return ReplicaStatus.SYNCING;
         }
-        return ReplicaStatus.ACTIVE;
-      }
-      if (
-        decoded.status === ReplicaStatus.SYNCING &&
-        isVoterRaftRole(decoded.raftRole) &&
-        decoded.address
-      ) {
         return ReplicaStatus.ACTIVE;
       }
       return decoded.status;

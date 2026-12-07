@@ -344,7 +344,6 @@
   "src/control-plane/priority-recovery-snapshot-rebalancer.js::resolvePriorityRecoveryStepAge",
   "src/control-plane/priority-recovery-snapshot-rebalancer.js::resolvePriorityRecoveryTargetServiceRowProgressTimestampMs",
   "src/control-plane/priority-recovery-snapshot-rebalancer.js::resolvePriorityRecoveryTargetServiceRowStatus",
-  "src/control-plane/priority-recovery-snapshot-rebalancer.js::resolvePriorityRecoveryTargetServiceRowVisibilityState",
   "src/control-plane/priority-recovery-snapshot-workflow.js::buildPriorityRecoveryAdmissionPlanResult",
   "src/control-plane/priority-recovery-snapshot-workflow.js::withPriorityRecoveryAdmissionSource",
   "src/control-plane/priority-recovery-snapshot.js::buildPriorityRecoveryPlannerByPartitionId",

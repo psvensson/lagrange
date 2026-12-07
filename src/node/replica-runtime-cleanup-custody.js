@@ -110,6 +110,22 @@ async function fenceFailedReplicaCreateRuntime(handler, replicaId, partitionId,
   return true;
 }
 
+function collectHandlerShutdownServices(handler) {
+  const services = new Set([
+    ...handler.pendingRuntimeShutdowns.keys(),
+    ...handler.localServices.values(),
+  ]);
+  for (const replica of handler.localReplicas.values()) {
+    if (replica && replica.service) services.add(replica.service);
+  }
+  for (const operation of handler.inProgressOperations.values()) {
+    const openedService = operation && operation.retainedActivation &&
+      operation.retainedActivation.work && operation.retainedActivation.work.openedService;
+    if (openedService) services.add(openedService);
+  }
+  return services;
+}
+
 /** Shut down through the existing host owner; failed releases remain reachable.
  * @param {Object} handler - ReplicaHandler.
  * @param {Object} options - Existing injected owner dependencies.
@@ -140,11 +156,7 @@ function shutdownReplicaHandler(handler, options) {
         REPLICA_HANDLER_LOG_MSG.SHUTTING_DOWN, {stage: ReplicaStatus.FAILED});
     }
     await Promise.allSettled([...handler.operationTasks]);
-    const services = new Set([
-      ...handler.pendingRuntimeShutdowns.keys(),
-      ...handler.localServices.values(),
-      ...[...handler.localReplicas.values()].map((replica) => replica?.service).filter(Boolean),
-    ]);
+    const services = collectHandlerShutdownServices(handler);
     const errors = [];
     for (const service of services) {
       try {

@@ -1081,4 +1081,23 @@ describe('ReplicaCreateAdmissionOwner', () => {
       CREATE_ADMISSION_STATE.MATERIALIZED,
     ]);
   });
+
+  it('refuses same-incarnation takeoverRetained when durable row became CLOSED after snapshot', async () => {
+    const f = fixture();
+    const owner = new ReplicaCreateAdmissionOwner({
+      gateway: f.gateway,
+      nodeId: 'node-1',
+      ownerIncarnation: 101,
+      now: () => 20,
+    });
+    const admitted = await owner.claim(f.request);
+    await owner.markMaterialized(admitted);
+    const snapshotRow = {...f.row};
+    f.row.create_admission_state = CREATE_ADMISSION_STATE.CLOSED;
+    assert.equal(
+      await owner.takeoverRetained(snapshotRow),
+      null,
+      'takeoverRetained must return null when current row is CLOSED on the same boot incarnation',
+    );
+  });
 });

@@ -7,13 +7,19 @@ import {NODES_SCHEMA, SYSTEM_TABLE_NAME} from '../../src/bootstrap/system-table-
 import {WORKFLOW_STEP} from '../../src/constants/workflow.js';
 import {CREATE_ADMISSION_STATE} from '../../src/node/replica-create-admission-state.js';
 import {OperationType, ReplicaStatus} from '../../src/rebalancer/replica-status.js';
-import {ReplicaOperationField} from '../../src/rebalancer/replica-operation-constants.js';
+import {
+  ReplicaOperationField,
+  ReplicaOperationMessageType,
+} from '../../src/rebalancer/replica-operation-constants.js';
 import {PARTICIPANT_CUTOVER_OUTCOME, PARTICIPANT_RELEASE_ACTION,
   PARTICIPANT_RELEASE_RESULT_FIELD} from
   '../../src/partition/partition-participant-transaction-cutover-constants.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {buildDeliveryEnvelope, deliveryAnswerOf} from
   '../../src/transport/transport-semantic-outcome.js';
+import {
+  retainCreateReadinessWake,
+} from '../../src/node/replica-handler-create-work.js';
 import {committedStampFor} from './replica-handler-bootstrap-stamps.js';
 import {createHandlerFixture, operationRow, routedCreateRequest,
   sqlOperationsAuthority, targetLifecycle, waitForCreateCompletion, waitForPhysicalStart,
@@ -958,4 +964,444 @@ describe('ReplicaHandler retained CREATE admission recovery', () => {
     );
     await fixture.handler.shutdown();
   });
+
+  it('releases retained CREATE physical worker claim when operation becomes terminal while SYNCING, unblocking closeForLifecycle',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const lifecycle = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), true,
+        'parked activation holds the physical worker claim before recovery');
+      // Mirror the split deadlock: the operation became terminal while the
+      // replica remained SYNCING with its retained activation parked.
+      await f.changeOperation({
+        status: ReplicaStatus.ACTIVE,
+        workflow_step: WORKFLOW_STEP.ACTIVE,
+        completed_at: 2000,
+      });
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'non-resuming terminal exit releases the exact retired physical worker claim');
+      assert.equal(f.handler.inProgressOperations.has(f.row.operation_id), false);
+      assert.equal(f.physicalStarts(), 1, 'no duplicate physical creation');
+      assert.equal(f.physicalShutdowns(), 0,
+        'consensus-participating runtime stays live until REMOVE_REPLICA drains exit');
+      const closed = await owner.closeForLifecycle({
+        replicaId: f.row.replica_id,
+        createdAt: lifecycle.created_at,
+        createAttemptToken: lifecycle.create_attempt_token,
+      });
+      assert.equal(closed, true,
+        'REMOVE_REPLICA closeForLifecycle succeeds instead of wedging on admission_held');
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.CLOSED);
+    }, {loseReleaseReply: true}));
+
+  it('releases retained CREATE physical worker claim when lifecycle transitions to FAILED while parked, unblocking closeForLifecycle',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), true);
+      const current = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      const updated = await f.authority.lifecycleStore.gateway.updateSystemTableRow(
+        SYSTEM_TABLE_NAME.SERVICES,
+        {service_id: f.row.replica_id, status: current.status},
+        {
+          status: ReplicaStatus.FAILED,
+          previous_state: ReplicaStatus.SYNCING,
+          state_entered_at: current.state_entered_at + 10,
+          updated_at: current.updated_at + 10,
+        },
+      );
+      assert.equal(updated.outcome, 'applied');
+      const failedRow = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', failedRow);
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.FAILED);
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'settled FAILED lifecycle releases the parked physical worker claim');
+      assert.equal(f.handler.inProgressOperations.has(f.row.operation_id), false);
+      assert.equal(f.physicalStarts(), 1);
+      const closed = await owner.closeForLifecycle({
+        replicaId: f.row.replica_id,
+        createdAt: failedRow.created_at,
+        createAttemptToken: failedRow.create_attempt_token,
+      });
+      assert.equal(closed, true,
+        'REMOVE_REPLICA closeForLifecycle succeeds after parked FAILED settlement');
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.CLOSED);
+    }, {loseReleaseReply: true}));
+
+  it('releases retained CREATE physical worker claim when lifecycle is already ACTIVE while keeping live service',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const originalService = f.handler.getTrackedService(f.row.replica_id);
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), true);
+      const current = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      const updated = await f.authority.lifecycleStore.gateway.updateSystemTableRow(
+        SYSTEM_TABLE_NAME.SERVICES,
+        {service_id: f.row.replica_id, status: current.status},
+        {
+          status: ReplicaStatus.ACTIVE,
+          previous_state: ReplicaStatus.SYNCING,
+          state_entered_at: current.state_entered_at + 10,
+          updated_at: current.updated_at + 10,
+        },
+      );
+      assert.equal(updated.outcome, 'applied');
+      const activeRow = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', activeRow);
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.ACTIVE);
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'settled ACTIVE lifecycle releases the parked physical worker claim');
+      assert.equal(f.handler.inProgressOperations.has(f.row.operation_id), false);
+      assert.equal(f.physicalShutdowns(), 0, 'live ACTIVE service must not be shut down');
+      assert.equal(f.handler.getTrackedService(f.row.replica_id), originalService);
+    }, {loseReleaseReply: true}));
+
+  it('retires displaced parked runtime and releases claim on CLOSED fast-path while preserving successor',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), true);
+      const successorService = {
+        createAdmissionOperationId: 'op-successor',
+        createAdmissionToken: 'admission-successor',
+        createAttemptToken: 'attempt-successor',
+        shutdownCalls: 0,
+        async shutdown() {
+          this.shutdownCalls += 1;
+        },
+      };
+      f.handler.localServices.set(f.row.replica_id, successorService);
+      f.handler.setLocalReplica(f.row.replica_id, {
+        replicaId: f.row.replica_id,
+        partitionId: f.row.partition_id,
+        service: successorService,
+        createAdmissionOperationId: 'op-successor',
+        createAdmissionToken: 'admission-successor',
+        createAttemptToken: 'attempt-successor',
+      });
+      await f.changeOperation({create_admission_state: CREATE_ADMISSION_STATE.CLOSED});
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'CLOSED recovery releases parked claim even when localServices holds a successor');
+      assert.equal(f.handler.inProgressOperations.has(f.row.operation_id), false);
+      assert.equal(f.physicalShutdowns(), 1, 'stale parked service is shut down');
+      assert.equal(successorService.shutdownCalls, 0, 'successor runtime is preserved');
+      assert.equal(f.handler.localServices.get(f.row.replica_id), successorService);
+    }, {loseReleaseReply: true}));
+
+  it('does not let a stale attempt snapshot release a newer live or parked worker claim',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      const retained = f.handler.inProgressOperations.get(f.row.operation_id)?.retainedActivation;
+      assert.ok(retained, 'parked activation exists');
+      const liveClaim = owner.activePhysicalWorkerOperationIds.get(f.row.operation_id);
+      assert.ok(liveClaim);
+      // Simulate the parked worker belonging to attempt 2 while recovery sees a
+      // stale CLOSED/terminal snapshot for attempt 1.
+      const attempt2Token = `${f.row.create_admission_token}:attempt:2`;
+      retained.work.createAdmissionEvidence = {
+        ...retained.work.createAdmissionEvidence,
+        attemptSeq: 2,
+        attemptToken: attempt2Token,
+      };
+      const service = f.handler.getTrackedService(f.row.replica_id);
+      service.createAttemptToken = attempt2Token;
+      f.handler.setLocalReplica(f.row.replica_id, {
+        replicaId: f.row.replica_id,
+        partitionId: f.row.partition_id,
+        service,
+        createAdmissionOperationId: f.row.operation_id,
+        createAdmissionToken: f.row.create_admission_token,
+        createAttemptToken: attempt2Token,
+      });
+      const staleAttempt1Row = {
+        ...f.authority.read(f.row.operation_id),
+        create_admission_state: CREATE_ADMISSION_STATE.CLOSED,
+        create_admission_attempt_seq: 1,
+        create_admission_attempt_token: `${f.row.create_admission_token}:attempt:1`,
+      };
+      const origSnapshot = owner.snapshotTargetAdmissions.bind(owner);
+      owner.snapshotTargetAdmissions = async () => [staleAttempt1Row];
+      try {
+        f.handler.startReplicaCreateAdmissionRecovery();
+        await f.handler.replicaCreateAdmissionRecoveryTask;
+      } finally {
+        owner.snapshotTargetAdmissions = origSnapshot;
+      }
+      assert.equal(owner.activePhysicalWorkerOperationIds.get(f.row.operation_id), liveClaim,
+        'stale attempt 1 snapshot must never release attempt 2 physical worker claim');
+      assert.equal(f.physicalShutdowns(), 0,
+        'stale attempt 1 snapshot must never shut down attempt 2 runtime');
+    }, {loseReleaseReply: true}));
+
+  it('closes admission, retires runtime, and releases parked claim when operation is terminal and lifecycle row is absent',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), true);
+      const deleted = await f.authority.lifecycleStore.gateway.deleteSystemTableRow(
+        SYSTEM_TABLE_NAME.SERVICES,
+        {service_id: f.row.replica_id},
+      );
+      assert.equal(deleted.outcome, 'applied');
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'DELETE', {
+        service_id: f.row.replica_id,
+      });
+      await f.changeOperation({
+        status: ReplicaStatus.FAILED,
+        workflow_step: WORKFLOW_STEP.FAILED,
+        completed_at: 2000,
+      });
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.CLOSED);
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'terminal rowless exit releases parked physical worker claim');
+      assert.equal(f.handler.inProgressOperations.has(f.row.operation_id), false);
+      assert.equal(f.physicalShutdowns(), 1, 'rowless terminal exit retires orphaned runtime');
+    }, {loseReleaseReply: true}));
+
+  it('does not release an active non-retained live physical worker when recovery observes a stale snapshot row',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      // While the activation read is still held, the worker is actively running
+      // (NOT parked in retainedActivation).
+      const liveClaim = owner.activePhysicalWorkerOperationIds.get(f.row.operation_id);
+      assert.ok(liveClaim, 'active worker holds physical worker claim');
+      assert.equal(
+        f.handler.inProgressOperations.get(f.row.operation_id)?.retainedActivation ?? null,
+        null,
+        'active worker is not parked in retainedActivation',
+      );
+      const staleClosedRow = {
+        ...f.authority.read(f.row.operation_id),
+        create_admission_state: CREATE_ADMISSION_STATE.CLOSED,
+      };
+      const origSnapshot = owner.snapshotTargetAdmissions.bind(owner);
+      owner.snapshotTargetAdmissions = async () => [staleClosedRow];
+      try {
+        f.handler.startReplicaCreateAdmissionRecovery();
+        await f.handler.replicaCreateAdmissionRecoveryTask;
+      } finally {
+        owner.snapshotTargetAdmissions = origSnapshot;
+      }
+      assert.equal(
+        owner.activePhysicalWorkerOperationIds.get(f.row.operation_id),
+        liveClaim,
+        'recovery must not release an active non-retained worker claim externally',
+      );
+      f.release();
+      await f.worker;
+    }));
+
+  it('wakes a readiness-parked CREATE when SERVICES becomes FAILED or REPLICA_OPERATIONS becomes terminal',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      f.handler.replicaCreateAdmissionRecoveryRearmOwner.cancel();
+      const retained = f.handler.inProgressOperations.get(f.row.operation_id)?.retainedActivation;
+      assert.ok(retained);
+      const current = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', {
+        ...current,
+        address: null,
+        updated_at: current.updated_at + 1,
+      });
+      retained.work.waitingForReadiness = true;
+      retained.work.voterReadinessRequired = true;
+      retainCreateReadinessWake(f.handler, retained.work);
+      assert.equal(f.handler.replicaCreateAdmissionRecoveryRearmOwner.current(), null,
+        'readiness-parked work stays quiet without a wake event');
+      // Negative control: unrelated non-terminal SYNCING row does not wake.
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', {
+        ...current,
+        create_attempt_token: 'other-attempt',
+        updated_at: current.updated_at + 2,
+      });
+      await turn();
+      assert.equal(f.handler.replicaCreateAdmissionRecoveryRearmOwner.current(), null,
+        'unrelated non-terminal SERVICES update must not wake readiness-parked work');
+      // Terminal SERVICES FAILED wakes recovery so the parked claim is released.
+      const updated = await f.authority.lifecycleStore.gateway.updateSystemTableRow(
+        SYSTEM_TABLE_NAME.SERVICES,
+        {service_id: f.row.replica_id, status: current.status},
+        {
+          status: ReplicaStatus.FAILED,
+          previous_state: ReplicaStatus.SYNCING,
+          state_entered_at: current.state_entered_at + 10,
+          updated_at: current.updated_at + 10,
+        },
+      );
+      assert.equal(updated.outcome, 'applied');
+      const failedRow = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', failedRow);
+      await turn();
+      assert.ok(f.handler.replicaCreateAdmissionRecoveryRearmOwner.current(),
+        'terminal SERVICES FAILED transition wakes readiness-parked CREATE recovery');
+      f.handler.replicaCreateAdmissionRecoveryRearmOwner.cancel();
+      // Terminal REPLICA_OPERATIONS publication also wakes readiness-parked work.
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, 'UPSERT', {
+        ...f.authority.read(f.row.operation_id),
+        completed_at: 2000,
+      });
+      await turn();
+      assert.ok(f.handler.replicaCreateAdmissionRecoveryRearmOwner.current(),
+        'terminal REPLICA_OPERATIONS publication wakes readiness-parked CREATE recovery');
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'woken recovery settles FAILED and releases the readiness-parked claim');
+    }, {loseReleaseReply: true}));
+
+  it('performs an initial level check in retainCreateReadinessWake when terminal operation or FAILED service landed before parking',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const lifecycle = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      f.handler.replicaCreateAdmissionRecoveryRearmOwner.cancel();
+      const retained = f.handler.inProgressOperations.get(f.row.operation_id)?.retainedActivation;
+      assert.ok(retained);
+      // Terminal operation lands in cache BEFORE retainCreateReadinessWake subscribes.
+      await f.changeOperation({
+        status: ReplicaStatus.FAILED,
+        workflow_step: WORKFLOW_STEP.FAILED,
+        completed_at: 2000,
+      });
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, 'UPSERT',
+        f.authority.read(f.row.operation_id));
+      f.cache.applySystemTableChange(SYSTEM_TABLE_NAME.SERVICES, 'UPSERT', {
+        ...lifecycle,
+        address: null,
+        updated_at: lifecycle.updated_at + 1,
+      });
+      await turn();
+      retained.work.waitingForReadiness = true;
+      retained.work.voterReadinessRequired = true;
+      retainCreateReadinessWake(f.handler, retained.work);
+      assert.ok(f.handler.replicaCreateAdmissionRecoveryRearmOwner.current(),
+        'parking level check arms recovery for already-terminal cached REPLICA_OPERATIONS');
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'recovery releases parked claim after level-check wake');
+      assert.equal(await owner.closeForLifecycle({
+        replicaId: f.row.replica_id,
+        createdAt: lifecycle.created_at,
+        createAttemptToken: lifecycle.create_attempt_token,
+      }), true, 'closeForLifecycle succeeds after level-check wake releases claim');
+    }, {loseReleaseReply: true}));
+
+  it('preserves live consensus runtime during concurrent CLOSED recovery while REMOVE_REPLICA owns consensus exit (Ruling F2)',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const liveService = f.handler.getTrackedService(f.row.replica_id);
+      const lifecycle = f.authority.lifecycleStore.durableRow(
+        SYSTEM_TABLE_NAME.SERVICES, f.row.replica_id);
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      await f.changeOperation({
+        status: ReplicaStatus.ACTIVE,
+        workflow_step: WORKFLOW_STEP.ACTIVE,
+        completed_at: 2000,
+      });
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(f.physicalShutdowns(), 0);
+      // REMOVE_REPLICA starts, tracks removal in progress, and closes admission to CLOSED.
+      f.handler.inProgressOperations.set('remove-op-1', {
+        type: ReplicaOperationMessageType.REMOVE_REPLICA,
+        replicaId: f.row.replica_id,
+        partitionId: f.row.partition_id,
+        startedAt: 2100,
+      });
+      try {
+        const closed = await owner.closeForLifecycle({
+          replicaId: f.row.replica_id,
+          createdAt: lifecycle.created_at,
+          createAttemptToken: lifecycle.create_attempt_token,
+        });
+        assert.equal(closed, true);
+        // Concurrent recovery observes CLOSED while REMOVE_REPLICA is still draining leaveConsensus.
+        f.handler.startReplicaCreateAdmissionRecovery();
+        await f.handler.replicaCreateAdmissionRecoveryTask;
+        assert.equal(f.physicalShutdowns(), 0,
+          'concurrent CLOSED recovery must not shut down live service owned by active REMOVE_REPLICA');
+        assert.equal(f.handler.localServices.get(f.row.replica_id), liveService,
+          'live service stays registered for REMOVE_REPLICA leaveConsensus');
+      } finally {
+        f.handler.inProgressOperations.delete('remove-op-1');
+      }
+    }, {loseReleaseReply: true}));
+
+  it('invokes service.shutdown once and preserves the first error when retiring a failing parked runtime',
+    async (t) => withHeldActivationRead(t, async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const service = f.handler.getTrackedService(f.row.replica_id);
+      f.clock.advance(CREATE_AUTHORITY_BUDGET_MS / 2);
+      f.release();
+      await f.worker;
+      let shutdownAttempts = 0;
+      const originalShutdown = service.shutdown.bind(service);
+      service.shutdown = async () => {
+        shutdownAttempts += 1;
+        if (shutdownAttempts === 1) throw new Error('transient shutdown error #1');
+        throw new Error(`transient shutdown error #${shutdownAttempts}`);
+      };
+      await f.changeOperation({create_admission_state: CREATE_ADMISSION_STATE.CLOSED});
+      let caughtError = null;
+      try {
+        await f.handler.recoverRetainedReplicaCreateAdmissions();
+      } catch (error) {
+        caughtError = error;
+      } finally {
+        service.shutdown = originalShutdown;
+      }
+      assert.equal(shutdownAttempts, 1,
+        'retireSupersededTargetAndParkedWork must not double-invoke shutdown on the same failing service');
+      assert.equal(caughtError?.message, 'transient shutdown error #1',
+        'the first shutdown error must not be masked by a second attempt');
+      assert.equal(f.handler.pendingRuntimeShutdowns.has(service), true,
+        'failing service remains in pendingRuntimeShutdowns host custody');
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false,
+        'parked physical worker claim is still released in finally');
+    }, {loseReleaseReply: true}));
 });

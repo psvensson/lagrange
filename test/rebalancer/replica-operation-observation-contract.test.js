@@ -3,6 +3,12 @@ import {test} from '../../src/test-helpers/tap.js';
 import {ReplicaOperationRepository} from '../../src/rebalancer/replica-operation-repository.js';
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
+import {
+  resolvePriorityRecoveryTargetServiceRowVisibilityState,
+} from '../../src/control-plane/priority-recovery-snapshot-rebalancer.js';
+import {
+  PRIORITY_RECOVERY_TARGET_VISIBILITY_STATE,
+} from '../../src/control-plane/priority-recovery-snapshot-contract.js';
 import {createObservationOnlyMutationPort} from './test-helpers.js';
 
 const TEST_PARTITION_SERVICE_TYPE = 'partition';
@@ -163,7 +169,7 @@ test('ReplicaOperationRepository keeps authoritative failure without cache visib
   });
 
 test(
-  'ReplicaOperationRepository treats syncing non-learner rows with address as active lifecycle evidence',
+  'ReplicaOperationRepository preserves truthful syncing lifecycle for voter rows with address',
   async (t) => {
     const repository = createRepository({
       controlPlaneSystemTableGateway: {
@@ -197,7 +203,7 @@ test(
       {
         state: TEST_OBSERVED_STATE,
         source: TEST_AUTHORITATIVE_SOURCE,
-        lifecycleStatus: ReplicaStatus.ACTIVE,
+        lifecycleStatus: ReplicaStatus.SYNCING,
         observedTargetIdentity: {
           replicaId: TEST_REPLICA_ID,
           serviceId: TEST_REPLICA_ID,
@@ -209,7 +215,35 @@ test(
         lifecyclePrecondition: {},
         previousState: null,
       },
-      'voter-ready syncing rows should advance operation lifecycle reconciliation',
+      'syncing voter rows must not synthesize ACTIVE before durable activation',
+    );
+    t.equal(
+      resolvePriorityRecoveryTargetServiceRowVisibilityState({
+        service_id: TEST_REPLICA_ID,
+        replica_id: TEST_REPLICA_ID,
+        partition_id: TEST_PARTITION_ID,
+        node_id: TEST_NODE_ID,
+        service_type: TEST_PARTITION_SERVICE_TYPE,
+        status: ReplicaStatus.SYNCING,
+        raft_role: RAFT_ROLE.FOLLOWER,
+        address: TEST_REPLICA_ADDRESS,
+      }),
+      PRIORITY_RECOVERY_TARGET_VISIBILITY_STATE.NON_ACTIVE,
+      'priority recovery target visibility must not synthesize ACTIVE_OPERATIONAL from SYNCING',
+    );
+    t.equal(
+      resolvePriorityRecoveryTargetServiceRowVisibilityState({
+        service_id: TEST_REPLICA_ID,
+        replica_id: TEST_REPLICA_ID,
+        partition_id: TEST_PARTITION_ID,
+        node_id: TEST_NODE_ID,
+        service_type: TEST_PARTITION_SERVICE_TYPE,
+        status: ReplicaStatus.ACTIVE,
+        raft_role: RAFT_ROLE.FOLLOWER,
+        address: TEST_REPLICA_ADDRESS,
+      }),
+      PRIORITY_RECOVERY_TARGET_VISIBILITY_STATE.ACTIVE_OPERATIONAL,
+      'genuinely ACTIVE voter rows remain ACTIVE_OPERATIONAL',
     );
   },
 );

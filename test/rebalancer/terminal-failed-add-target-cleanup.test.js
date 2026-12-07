@@ -150,7 +150,8 @@ function terminalCleanupRepairOwner(
 }
 
 function lifecycleRow(status, stateEnteredAt = FAILED_STATE_ENTERED_AT,
-  cleanupToken = null, createAttemptToken = CREATE_ATTEMPT_TOKEN) {
+  cleanupToken = null, createAttemptToken = CREATE_ATTEMPT_TOKEN,
+  raftRole = null) {
   return {
     service_id: TARGET_ID,
     replica_id: TARGET_ID,
@@ -159,7 +160,7 @@ function lifecycleRow(status, stateEnteredAt = FAILED_STATE_ENTERED_AT,
     partition_id: PARTITION_ID,
     node_id: TARGET_NODE,
     address: `${TARGET_NODE}/partition/${TARGET_ID}`,
-    raft_role: status === ReplicaStatus.ACTIVE ? 'follower' : 'learner',
+    raft_role: raftRole ?? (status === ReplicaStatus.ACTIVE ? 'follower' : 'learner'),
     status,
     cleanup_token: cleanupToken,
     create_attempt_token: createAttemptToken,
@@ -408,10 +409,12 @@ test('a terminally failed ADD leaves no admitted-but-closed target', async (t) =
 
 // The real operation owner (coordinator workflow owner) with the target's
 // authoritative services row read through its repository.
-async function addHarness() {
+async function addHarness({initialStep = WORKFLOW_STEP.SYNCING,
+  raftRole = null} = {}) {
   const target = {
     status: ReplicaStatus.SYNCING,
     cleanupToken: null,
+    raftRole,
     promoteAfterRead: false,
   };
   const coordinator = createTestCoordinator({
@@ -421,7 +424,7 @@ async function addHarness() {
       get 'FROM services WHERE service_id = ?'() {
         const result = {success: true, affectedRows: 1, rows: [
           lifecycleRow(target.status, FAILED_STATE_ENTERED_AT,
-            target.cleanupToken),
+            target.cleanupToken, CREATE_ATTEMPT_TOKEN, target.raftRole),
         ]};
         if (target.promoteAfterRead) {
           target.promoteAfterRead = false;
@@ -441,7 +444,7 @@ async function addHarness() {
     replicaId: TARGET_ID,
   });
   await installCreateAdmissionAttempt(coordinator, operation);
-  await owner.updateStep(operation, WORKFLOW_STEP.SYNCING);
+  await owner.updateStep(operation, initialStep);
   target.operationId = operation.operationId;
   return {coordinator, owner, operation, target};
 }
@@ -507,6 +510,53 @@ test('M2: an ADD whose target went live is never failed; it completes',
         const persisted = await harness.coordinator.getOperation(
           harness.operation.operationId);
         t.equal(persisted.workflowStep, WORKFLOW_STEP.FAILED);
+      } finally {
+        await harness.coordinator.shutdown();
+      }
+    });
+
+    await t.test('a SYNCING founding voter with routable address advances ' +
+      'CREATING -> SYNCING instead of timing out into premature ACTIVE completion',
+    async (t) => {
+      const harness = await addHarness({
+        initialStep: WORKFLOW_STEP.CREATING,
+        raftRole: 'follower',
+      });
+      try {
+        const clock = {offsetMs: 0};
+        harness.owner.timeSource = {now: () => Date.now() + clock.offsetMs};
+        // Exceed the 60s CREATING step timeout while the founding voter is
+        // still SYNCING in participant release with a routable address.
+        clock.offsetMs = 65_000;
+        await harness.owner.checkTimeouts();
+        const persisted = await harness.coordinator.getOperation(
+          harness.operation.operationId);
+        t.equal(persisted.workflowStep, WORKFLOW_STEP.SYNCING,
+          'truthful SYNCING observation advances CREATING to SYNCING');
+        t.equal(persisted.completedAt, null,
+          'ADD must not complete prematurely while target services row is SYNCING');
+        t.not(persisted.status, ReplicaStatus.ACTIVE);
+      } finally {
+        await harness.coordinator.shutdown();
+      }
+    });
+
+    await t.test('failOperation does not completeInstead on a SYNCING ' +
+      'founding voter with routable address', async (t) => {
+      const harness = await addHarness({
+        initialStep: WORKFLOW_STEP.SYNCING,
+        raftRole: 'follower',
+      });
+      try {
+        await harness.owner.failOperation(
+          harness.operation,
+          'Timeout in SYNCING step after 300001ms',
+        );
+        const persisted = await harness.coordinator.getOperation(
+          harness.operation.operationId);
+        t.equal(persisted.workflowStep, WORKFLOW_STEP.FAILED,
+          'SYNCING voter is not treated as live ACTIVE completion');
+        t.equal(persisted.status, ReplicaStatus.FAILED);
       } finally {
         await harness.coordinator.shutdown();
       }

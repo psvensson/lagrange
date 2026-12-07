@@ -1,6 +1,9 @@
 // Process-local CREATE custody. Durable admission remains the authority for
 // which operation and physical worker may use this tracked incarnation.
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
+import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
+import {CDC_OPERATION} from '../constants/index.js';
+import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {readParticipantReleaseDiagnosticClock} from './participant-release-diagnostic-observation.js';
 import {isSupersededAdmissionError} from './replica-create-admission-retained-recovery.js';
 import {
@@ -143,8 +146,12 @@ function requireReplicaCreateWork(handler, work) {
 function releaseReplicaCreateWork(handler, work) {
   if (work.released) return;
   work.released = true;
+  work.retained = false;
   stopCreateReadinessWake(work);
   const {operationId, replicaId, progress, tracker, claim, owner} = work;
+  if (tracker?.retainedActivation?.work === work) {
+    tracker.retainedActivation = null;
+  }
   if (progress && handler.creationProgressByReplica?.get(replicaId) === progress) {
     handler.clearReplicaCreationProgress(progress);
   }
@@ -197,14 +204,69 @@ function requireVoterReadinessInputs(handler, request) {
   }
 }
 
+const TERMINAL_READINESS_WAKE_SERVICE_STATUSES = Object.freeze(new Set([
+  ReplicaStatus.ACTIVE,
+  ReplicaStatus.FAILED,
+  ReplicaStatus.REMOVING,
+  ReplicaStatus.REMOVED,
+]));
+
+function isTerminalReadinessWakeServiceChange(operation, row, work) {
+  if (!row || row.service_id !== work.replicaId) return false;
+  if (operation === CDC_OPERATION.DELETE) return true;
+  const workEv = work.createAdmissionEvidence;
+  if (!workEv) return false;
+  const rowCreatedAt = Number(row.created_at);
+  if (Number.isSafeInteger(rowCreatedAt) && rowCreatedAt > workEv.replicaCreatedAt) {
+    return true;
+  }
+  const status = readLowerStateField(row.status);
+  if (!TERMINAL_READINESS_WAKE_SERVICE_STATUSES.has(status)) return false;
+  return row.created_at === workEv.replicaCreatedAt ||
+    row.create_attempt_token === workEv.attemptToken;
+}
+
+function isTerminalReadinessWakeOperationChange(operation, row, work) {
+  if (!row || row.operation_id !== work.operationId) return false;
+  if (operation === CDC_OPERATION.DELETE ||
+      row.completed_at != null ||
+      row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED) {
+    return true;
+  }
+  const workEv = work.createAdmissionEvidence;
+  if (!workEv) return false;
+  const rowOwner = Number(row.create_admission_owner_incarnation);
+  const supersededOwner = Number.isSafeInteger(rowOwner) &&
+    rowOwner > workEv.ownerIncarnation;
+  const rotatedAttempt = Boolean(row.create_admission_attempt_token) &&
+    row.create_admission_attempt_token !== workEv.attemptToken;
+  return supersededOwner || rotatedAttempt;
+}
+
+function hasCachedTerminalReadinessWakeState(cache, work) {
+  const cachedService = cache.get(SYSTEM_TABLE_NAME.SERVICES, work.replicaId);
+  if (isTerminalReadinessWakeServiceChange(null, cachedService, work)) return true;
+  const cachedOperation = cache.get(
+    SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
+    work.operationId,
+  );
+  return isTerminalReadinessWakeOperationChange(null, cachedOperation, work);
+}
+
 function retainCreateReadinessWake(handler, work) {
   const {operationId, replicaId, service, voterReadinessRequired} = work;
   const cache = handler.systemTableCache;
-  if (voterReadinessRequired && !hasSystemCacheChangeReader(cache)) return;
+  const hasCacheReader = hasSystemCacheChangeReader(cache);
+  if (voterReadinessRequired && !hasCacheReader) return;
   const wake = () => {
     if (!handler.shuttingDown && !service.isShutdown &&
         work.retained && ownsReplicaCreateWork(handler, work) &&
         hasDecidedCreateWorkReadiness(handler, work)) {
+      armCreateAdmissionRecoveryRearm(handler);
+    }
+  };
+  const wakeIfParked = () => {
+    if (!handler.shuttingDown && work.retained && ownsReplicaCreateWork(handler, work)) {
       armCreateAdmissionRecoveryRearm(handler);
     }
   };
@@ -213,10 +275,21 @@ function retainCreateReadinessWake(handler, work) {
   const stopConsensus = handler.consensusEvents.subscribe((event) => {
     if (event.replicaId === replicaId) wake();
   });
-  const servicesChanged = (tableName, _operation, row) => {
-    if (tableName === SYSTEM_TABLE_NAME.SERVICES && row?.service_id === replicaId) wake();
+  const cacheChanged = (tableName, operation, row) => {
+    if (tableName === SYSTEM_TABLE_NAME.SERVICES) {
+      if (isTerminalReadinessWakeServiceChange(operation, row, work)) {
+        wakeIfParked();
+        return;
+      }
+      if (voterReadinessRequired && row?.service_id === replicaId) wake();
+      return;
+    }
+    if (tableName === SYSTEM_TABLE_NAME.REPLICA_OPERATIONS &&
+        isTerminalReadinessWakeOperationChange(operation, row, work)) {
+      wakeIfParked();
+    }
   };
-  if (voterReadinessRequired) cache.onCacheChange(servicesChanged);
+  if (hasCacheReader) cache.onCacheChange(cacheChanged);
   const admissionSettled = (event) => {
     if (event.operationId === operationId) wake();
   };
@@ -233,10 +306,14 @@ function retainCreateReadinessWake(handler, work) {
   work.stopReadinessWake = () => {
     stopConsensus();
     stopService();
-    if (voterReadinessRequired) cache.offCacheChange(servicesChanged);
+    if (hasCacheReader) cache.offCacheChange(cacheChanged);
     service.off?.(PARTITION_SERVICE_EVENT.REPLICA_ADMISSION_SETTLED, admissionSettled);
     service.off?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, serviceWithdrawn);
   };
+  if (hasCacheReader && hasCachedTerminalReadinessWakeState(cache, work)) {
+    wakeIfParked();
+    return;
+  }
   wake();
 }
 

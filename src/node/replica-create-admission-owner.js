@@ -249,6 +249,7 @@ function isRetainedOwnerEligible(previousOwner, currentOwner) {
 
 function currentRowMatchesRetainedAdmission(current, retainedEvidence, owner) {
   return matchDurableAdmissionRequest(current, retainedEvidence) !== null &&
+    !isClosedAdmission(current) &&
     current.create_admission_owner_incarnation === owner;
 }
 

@@ -29,6 +29,7 @@ import {observeAuthoritativeReplicaLifecycle} from
 import {durableRowVersion} from './replica-state-machine-recovery.js';
 import {
   reconcileCreateAdmissionProgress,
+  releaseParkedRetainedCreateWork,
   recoverRetainedCreateAdmissionRows,
 } from './replica-create-admission-retained-recovery.js';
 import {
@@ -409,6 +410,16 @@ function buildMissingCreateFieldsResponse(handler, createRequest) {
   );
 }
 
+async function settleTerminalFailedCreateAdmission(handler, evidence) {
+  const progressed = await handler.getReplicaCreateAdmissionOwner().markProgress(
+    evidence,
+    CREATE_ADMISSION_STATE.FAILED,
+  );
+  if (progressed || evidence.admissionState === CREATE_ADMISSION_STATE.FAILED) {
+    releaseParkedRetainedCreateWork(handler, evidence);
+  }
+}
+
 async function terminalFailedCreateResponse(handler, prepared) {
   const {createRequest, reconciledAdmission} = prepared;
   if (reconciledAdmission.evidence?.operationTerminal !== true ||
@@ -423,10 +434,7 @@ async function terminalFailedCreateResponse(handler, prepared) {
       buildFailedCreateCleanupToken(reconciledAdmission.evidence.operationId),
     );
   }
-  await handler.getReplicaCreateAdmissionOwner().markProgress(
-    reconciledAdmission.evidence,
-    CREATE_ADMISSION_STATE.FAILED,
-  );
+  await settleTerminalFailedCreateAdmission(handler, reconciledAdmission.evidence);
   return handler.buildReplicaOperationResponse(
     ReplicaOperationResponseStatus.ERROR,
     {
@@ -440,6 +448,9 @@ async function terminalFailedCreateResponse(handler, prepared) {
 }
 
 function existingActiveCreateResponse(handler, existingReplica, createRequest) {
+  if (createRequest.createAdmissionEvidence) {
+    releaseParkedRetainedCreateWork(handler, createRequest.createAdmissionEvidence);
+  }
   handler.logger.info(REPLICA_HANDLER_LOG_MSG.CREATE_ALREADY_ACTIVE, {
     replicaId: existingReplica.replicaId,
     nodeId: handler.nodeId,
