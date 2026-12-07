@@ -13,6 +13,8 @@ import {
   applyCommittedPartitionCdcEventToCache,
   evictAuthoritativeAbsentSystemTableRowsFromCache,
 } from '../../src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js';
+import {buildMembershipPublicationActiveSnapshot} from
+  '../../src/control-plane/active-node-publication-snapshots.js';
 import {CDCHandler} from '../../src/message-group/cdc-handler.js';
 
 const ROW = Object.freeze({node_id: 'n1', status: 'active', updated_at: 1000});
@@ -192,4 +194,65 @@ test('committed partition CDC apply forwards provenance and deduplicates co-loca
     false,
     'fenced/rejected apply is not recorded as processed',
   );
+});
+
+test('committed partition CDC apply canonicalizes control_plane_publications rows before caching and dedupes co-located CDCHandler replay', () => {
+  const cache = new SystemTableCache();
+  const cdcHandler = new CDCHandler(cache);
+  cdcHandler.subscribe(TABLES.CONTROL_PLANE_PUBLICATIONS);
+  const applyEvents = [];
+  cache.onCacheApplyChange((tableName, operation, row) => {
+    applyEvents.push({tableName, operation, row});
+  });
+
+  const sqlitePublicationEvent = {
+    tableName: TABLES.CONTROL_PLANE_PUBLICATIONS,
+    operation: CDC_OPERATION.INSERT,
+    data: {
+      publication_id: 'pub-epoch-7',
+      publication_kind: 'MEMBERSHIP_EPOCH',
+      publication_epoch: 7,
+      publisher_node_id: 'n1',
+      source_topology_epoch: 3,
+      source_snapshot_version: 9,
+      published_active_node_ids: '["n1","n2","n3"]',
+      required_ack_node_ids: '["n1","n2","n3"]',
+      acknowledged_node_ids: '["n1","n2"]',
+      priority_partition_summary: '{"satisfied":true,"total":6}',
+      membership_lifecycle_summary: '{"active":3}',
+      status: 'PUBLISHED',
+      reason_code: 'READY',
+      created_at: 1000,
+      updated_at: 2000,
+      published_at: 2000,
+      closed_at: null,
+      transition_history: '[{"status":"PUBLISHED","at":2000}]',
+      updated_at_hlc: '1700000001000:0:n1',
+    },
+    timestamp: '1700000001000:0:n1',
+    sourcePartition: 'control_plane_publications-p1',
+    sourceReplica: 'control_plane_publications-p1-r1',
+    sourceLogIndex: 19,
+    sourceOrdinal: 0,
+    causeId: 'pub-cause-7',
+  };
+
+  applyCommittedPartitionCdcEventToCache(cache, sqlitePublicationEvent, 7000);
+  const reapplied = cdcHandler.applyImmediate(
+    sqlitePublicationEvent, {skipSubscriptionCheck: true},
+  );
+  assert.equal(reapplied, false, 'co-located CDCHandler skips duplicate publication event');
+  assert.equal(applyEvents.length, 1, 'publication cache apply listener fires exactly once');
+
+  const cached = cache.get(TABLES.CONTROL_PLANE_PUBLICATIONS, 'pub-epoch-7');
+  assert.deepEqual(cached.published_active_node_ids, ['n1', 'n2', 'n3']);
+  assert.deepEqual(cached.required_ack_node_ids, ['n1', 'n2', 'n3']);
+  assert.deepEqual(cached.acknowledged_node_ids, ['n1', 'n2']);
+  assert.deepEqual(cached.priority_partition_summary, {satisfied: true, total: 6});
+  assert.deepEqual(cached.membership_lifecycle_summary, {active: 3});
+  assert.deepEqual(cached.transition_history, [{status: 'PUBLISHED', at: 2000}]);
+
+  const snapshot = buildMembershipPublicationActiveSnapshot(cached);
+  assert.deepEqual(snapshot.publishedActiveNodeIds, ['n1', 'n2', 'n3']);
+  assert.equal(snapshot.pendingAckEvidenceState, 'required_ack_node_list');
 });

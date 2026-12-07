@@ -393,6 +393,7 @@ function awaitLearnerLocalReleaseReadiness(handler, work, deadlineAtMs, remainin
     cleanups = subscribeLearnerReleaseReadinessWakes(
       handler, work, onChange, () => finish(false),
     );
+    if (handler?.shutdownAbortController?.signal?.aborted) return finish(false);
     if (isLearnerLocallyReadyForRelease(work.service, work.replicaId)) return finish(true);
     timerId = scheduleLocalReleaseTimer(handler, onTimeout, remainingMs);
   });
