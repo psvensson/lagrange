@@ -39,6 +39,7 @@ import {
   retainCreateReadinessWake,
   retireReplicaCreateWork,
   stopCreateReadinessWake,
+  waitForLearnerLocalReleaseReadiness,
   waitForMaterializedCreateReadiness,
 } from './replica-handler-create-work.js';
 import * as priorExistence from './replica-prior-existence.js';
@@ -674,6 +675,9 @@ function assignReplicaHandlerCreateMethods(ReplicaHandler) {
             // this caller cannot observe its reply. Only a current, timely
             // answer advances the local activation checkpoint.
             if (!participantReleased) {
+              await waitForLearnerLocalReleaseReadiness(
+                this, work, deadlineAtMs, isJoiningExistingGroup,
+              );
               requireFreshCreateReleaseRoute(this);
               await measureCreateStage(this, work, WORKER_BOUNDARY.PARTICIPANT_RELEASE, () =>
                 observeCreateActivation(this, work, deadlineAtMs, () =>

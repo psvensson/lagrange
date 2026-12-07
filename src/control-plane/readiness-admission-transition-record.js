@@ -61,6 +61,7 @@
  */
 
 import {turnFromForeignAnswer} from '../raft/raft-rs-turn-answer.js';
+import {READINESS_ADMISSION_LOG_MSG} from '../logging/logging-constants.js';
 
 const arrayPush = Function.call.bind(Array.prototype.push);
 const mapDelete = Function.call.bind(Map.prototype.delete);
@@ -130,11 +131,6 @@ const READINESS_PUBLICATION_REFUSAL_TERM = objectFreeze({
   PUBLICATION_GUARD_CHANGED: 'publication_guard_changed',
   PLANNING_IDENTITY_NOT_CURRENT: 'planning_identity_not_current',
   SOURCE_CHANGE_UNCLASSIFIED: 'source_change_unclassified',
-});
-
-const READINESS_ADMISSION_LOG_MSG = objectFreeze({
-  ADMISSION_TRANSITION: 'Readiness planning admission transition',
-  PUBLICATION_REFUSED: 'Readiness planning publication refused',
 });
 
 function buildTermBits(names) {

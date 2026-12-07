@@ -144,19 +144,23 @@ function readPartitionWriteGeneration(db) {
   return generationRowOf(db).generation;
 }
 
-function readOptionalPartitionWriteGeneration(db) {
-  if (!db || db.open === false) return null;
+function hasPartitionGenerationTable(db) {
+  if (!db || db.open !== true) return false;
   const connState = sqliteConnectionState(db);
-  const schemaVersion = connState.schemaVersion();
-  const present = connState.schemaVersionedFact(
-    GENERATION_TABLE_FACT,
-    SQL.GENERATION_TABLE,
-    schemaVersion,
+  return connState.schemaVersionedFact(
+    GENERATION_TABLE_FACT, SQL.GENERATION_TABLE, connState.schemaVersion(),
     () => Boolean(connState.statement(SQL.GENERATION_TABLE_EXISTS).get(SQL.GENERATION_TABLE)),
   );
-  if (!present) return null;
+}
+
+function readOptionalPartitionWriteGeneration(db) {
+  if (!hasPartitionGenerationTable(db)) return null;
   const gen = readPartitionWriteGeneration(db);
   return Number.isSafeInteger(gen) ? gen : null;
+}
+
+function readOptionalPartitionWriteOrigin(db) {
+  return hasPartitionGenerationTable(db) ? readPartitionWriteOrigin(db) : null;
 }
 
 /**
@@ -778,6 +782,7 @@ export {
   readPreparedParticipantRows,
   readPartitionWriteGeneration,
   readOptionalPartitionWriteGeneration,
+  readOptionalPartitionWriteOrigin,
   readPartitionWriteGenerationHistoryRange,
   readPartitionWriteOrigin,
   readPartitionWriteOriginHistory,

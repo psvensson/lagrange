@@ -58,6 +58,10 @@ import {buildDeliveryEnvelope} from
   '../../src/transport/transport-semantic-outcome.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {raftRsConfStateKey} from '../../src/raft/raft-rs-conf-state-key.js';
+import {
+  openParticipantTransactionStore,
+  recordPartitionWriteOrigin,
+} from '../../src/partition/partition-participant-transaction-store.js';
 import {redriveAcceptedAdmissionRequests} from
   '../../src/partition/partition-replica-admission.js';
 import {settledTurn} from '../../src/raft/raft-rs-turn-answer.js';
@@ -835,4 +839,34 @@ async (t) => {
   await partition.driveReplicaAdmission();
   t.equal(partition.replicaAdmissionRequest?.state, 'admitted',
     'ALREADY_MEMBER from the new leader settles the request');
+});
+
+test('(q) admitting leader answer carries its writeOrigin when present and target records admittedWriteOrigin', async (t) => {
+  const {partition: leader} = createLeader();
+  const leaderDb = new Database(':memory:');
+  t.teardown(() => leaderDb.close());
+  openParticipantTransactionStore(leaderDb);
+  recordPartitionWriteOrigin(leaderDb, {index: 7, term: 2});
+  leader.db = leaderDb;
+
+  const leaderReply = await ask(leader);
+  t.equal(leaderReply.admission.outcome, OUTCOME.PROPOSED);
+  t.same(leaderReply.admission.writeOrigin, {originIndex: 7, originTerm: 2},
+    'admitting leader answer carries its committed writeOrigin');
+
+  const {partition} = createTarget({answers: [
+    leaderReply.admission,
+    {outcome: OUTCOME.ALREADY_MEMBER, writeOrigin: {originIndex: 7, originTerm: 2}},
+  ]});
+  await partition.requestReplicaAdmission(OPERATION_ID);
+  t.same(partition.replicaAdmissionRequest?.admittedWriteOrigin, {originIndex: 7, originTerm: 2},
+    'target records admittedWriteOrigin on PROPOSED cohort answer');
+
+  const noOriginTarget = createTarget({answers: [
+    {outcome: OUTCOME.PROPOSED},
+    {outcome: OUTCOME.ALREADY_MEMBER},
+  ]});
+  await noOriginTarget.partition.requestReplicaAdmission(OPERATION_ID);
+  t.equal(noOriginTarget.partition.replicaAdmissionRequest?.admittedWriteOrigin, null,
+    'target keeps admittedWriteOrigin null when leader has no writeOrigin yet');
 });

@@ -141,6 +141,19 @@ const LOGGING_SUBSYSTEM = Object.freeze({
   CONFIG: 'config',
 });
 
+// Readiness planning transition diagnostics are high-frequency operational
+// traces (architecture/contracts/authority-and-recovery.md): they emit to the
+// local structured log sink and never persist into Raft-replicated logs-p1.
+const READINESS_ADMISSION_LOG_MSG = Object.freeze({
+  ADMISSION_TRANSITION: 'Readiness planning admission transition',
+  PUBLICATION_REFUSED: 'Readiness planning publication refused',
+});
+
+const NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES = Object.freeze(new Set([
+  READINESS_ADMISSION_LOG_MSG.ADMISSION_TRANSITION,
+  READINESS_ADMISSION_LOG_MSG.PUBLICATION_REFUSED,
+]));
+
 export {
   LOG_LEVELS,
   LOGGING_DEFAULT,
@@ -158,4 +171,6 @@ export {
   LOG_RETENTION_ERROR_MSG,
   LOG_RETENTION_LOG_MSG,
   LOGS_TABLE_DEFAULT,
+  NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES,
+  READINESS_ADMISSION_LOG_MSG,
 };

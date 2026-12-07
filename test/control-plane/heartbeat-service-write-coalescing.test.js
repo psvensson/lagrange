@@ -92,7 +92,7 @@ test('steady heartbeat publishes placement pressure transitions within unchanged
         bootIncarnation: TEST_BOOT_INCARNATION, nodeId: 'node-pressure', nodeAddress: 'n:8080',
         cdcIntegrationService: cdc, systemTableCache: createMockCache(), now: () => at,
         nodeMetadataMinUpdateIntervalMs: 1000, nodeMetadataMaxStalenessMs: 5000,
-        resourceDiagnosticsSampler: {getSharedReport: () => ({latest})},
+        resourceDiagnosticsSampler: {getSharedProcessPressureSample: () => latest},
       });
       const base = {hostCpuUtilizationPercent: 10, sampleIntervalMs: 100,
         eventLoopUtilizationPercent: 40, eventLoopDelayMs: 2, mainThreadCpuPercent: 20};

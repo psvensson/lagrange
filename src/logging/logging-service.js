@@ -13,6 +13,7 @@ import {
   LOGGING_DEFAULT,
   LOGGING_LOG_MSG,
   LOGGING_PRETTY,
+  NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES,
 } from './logging-constants.js';
 import {
   LOGGING_METRICS_SUPPRESS_REASON,
@@ -260,7 +261,10 @@ class LoggingService {
     const shouldWriteToConsole = isLevelEnabled &&
       (!isMetricsMessage ||
         (this.showMetricsInConsole && metricsPolicy.shouldEmit));
+    const isNonPersistedDiagnostic =
+      NON_PERSISTED_DIAGNOSTIC_LOG_MESSAGES.has(message);
     const shouldPersist = this.isPersistLevelEnabled(normalizedLevel) &&
+      !isNonPersistedDiagnostic &&
       (!isMetricsMessage ||
         (this.persistMetricsLogs && metricsPolicy.shouldEmit));
 

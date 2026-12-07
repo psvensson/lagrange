@@ -261,6 +261,14 @@ function isValidAdvanceRequest(evidence, ownerIncarnation,
     states.includes(nextState);
 }
 
+function prioritizeExpectedStates(expectedStates, currentState) {
+  const states = Array.isArray(expectedStates) ? expectedStates : [expectedStates];
+  if (states.length <= 1 || !states.includes(currentState) || states[0] === currentState) {
+    return states;
+  }
+  return [currentState, ...states.filter((state) => state !== currentState)];
+}
+
 function rowMatchesAdvanceResult(row, evidence, nextState, ownerIncarnation,
   data) {
   return matchDurableAdmissionRequest(row, evidence) !== null &&
@@ -630,8 +638,7 @@ class ReplicaCreateAdmissionOwner {
   async #advanceWithObservation(
     evidence, expectedStates, nextState, data = {}, extraWhere = {},
   ) {
-    const expected = Array.isArray(expectedStates) ? expectedStates :
-      [expectedStates];
+    const expected = prioritizeExpectedStates(expectedStates, evidence?.admissionState);
     if (!isValidAdvanceRequest(
       evidence, this.ownerIncarnation, expected, nextState,
     )) return {progressed: null, row: null};

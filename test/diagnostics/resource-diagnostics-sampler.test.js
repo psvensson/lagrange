@@ -422,3 +422,105 @@ test('hostCpus reads /proc/stat CPU ticks on Linux without sysfs cpufreq stall',
   ]);
   t.end();
 });
+
+test('getSharedProcessPressureSample caches lightweight metrics without component/IO scans and stays independent of getReport()', async (t) => {
+  setup();
+  let nowMs = 2_000_000;
+  let cpuUserUs = 0;
+  let cpuSystemUs = 0;
+  let threadUserUs = 0;
+  let eluUtilization = 0.2;
+  let eventLoopDelayMs = 6.5;
+  let componentStatCalls = 0;
+  let writeByteReads = 0;
+  let cpuCapacityCalls = 0;
+  const fakeCpus = Array.from({length: 4}, () => ({
+    model: 'test-cpu', times: {user: 0, idle: 0},
+  }));
+  const sampler = new ResourceDiagnosticsSampler({
+    nodeId: 'diag-node-1',
+    owner: {
+      messageRouter: {
+        getStats: () => {
+          componentStatCalls += 1;
+          return {queueDepth: 7};
+        },
+      },
+    },
+    nowFn: () => nowMs,
+    cpuUsageFn: () => ({user: cpuUserUs, system: cpuSystemUs}),
+    threadCpuUsageFn: () => ({user: threadUserUs, system: 0}),
+    cpusFn: () => fakeCpus,
+    eluFn: () => ({utilization: eluUtilization}),
+    eventLoopDelayProvider: () => eventLoopDelayMs,
+    cpuCapacityFn: () => {
+      cpuCapacityCalls += 1;
+      return {cores: 4};
+    },
+  });
+  sampler.readProcessWriteBytes = () => {
+    writeByteReads += 1;
+    return 1024;
+  };
+
+  nowMs += 1_000;
+  cpuUserUs = 800_000;
+  cpuSystemUs = 200_000;
+  threadUserUs = 450_000;
+  for (const cpu of fakeCpus) {
+    cpu.times.user = 30;
+    cpu.times.idle = 70;
+  }
+  eluUtilization = 0.64;
+  eventLoopDelayMs = 14.25;
+
+  const sample1 = sampler.getSharedProcessPressureSample(1_000);
+  t.equal(sample1.sampleId, 1);
+  t.equal(sample1.timestamp, nowMs);
+  t.equal(sample1.process.cpuCount, 4);
+  t.equal(sample1.process.effectiveCpuCores, 4);
+  t.equal(sample1.process.hostCpuUtilizationPercent, 30);
+  t.equal(sample1.process.processCpuCores, 1);
+  t.equal(sample1.process.processCpuPercentOfHostCores, 25);
+  t.equal(sample1.process.mainThreadCpuPercent, 45);
+  t.equal(sample1.process.eventLoopUtilizationPercent, 64);
+  t.equal(sample1.process.eventLoopDelayMs, 14.25);
+  t.equal(componentStatCalls, 0, 'lightweight pressure sample must not scan owner components');
+  t.equal(writeByteReads, 0, 'lightweight pressure sample must not read /proc/self/io');
+
+  // Within maxAgeMs returns the exact cached sample without re-sampling.
+  nowMs += 500;
+  const cached = sampler.getSharedProcessPressureSample(1_000);
+  t.equal(cached, sample1, 'cached sample reused within maxAgeMs');
+
+  // Interleaving a full getReport() does not corrupt pressureState's delta baseline.
+  const fullReport = sampler.getReport();
+  t.equal(componentStatCalls, 1, 'full getReport still collects component stats');
+  t.equal(writeByteReads, 1, 'full getReport still reads process write bytes');
+  t.equal(fullReport.latest.process.hostCpuUtilizationPercent, 30);
+
+  nowMs += 600;
+  cpuUserUs = 1_400_000;
+  cpuSystemUs = 300_000;
+  threadUserUs = 780_000;
+  for (const cpu of fakeCpus) {
+    cpu.times.user = 80;
+    cpu.times.idle = 120;
+  }
+  eluUtilization = 0.55;
+  eventLoopDelayMs = 9.5;
+  const sample2 = sampler.getSharedProcessPressureSample(1_000);
+  t.equal(sample2.sampleId, 2);
+  t.equal(sample2.process.hostCpuUtilizationPercent, 50,
+    'host CPU delta computed from prior pressure sample, not clobbered by getReport');
+  t.equal(sample2.process.mainThreadCpuPercent, 30,
+    'main-thread CPU delta computed across 1100ms window');
+  t.equal(sample2.process.eventLoopUtilizationPercent, 55);
+  t.equal(sample2.process.eventLoopDelayMs, 9.5);
+  t.equal(componentStatCalls, 1, 'second pressure sample still skips component scans');
+  t.equal(writeByteReads, 1, 'second pressure sample still skips /proc/self/io');
+  t.ok(cpuCapacityCalls >= 2, 'custom cpuCapacityFn remains uncached');
+
+  teardown();
+  t.end();
+});

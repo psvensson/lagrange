@@ -13,6 +13,10 @@ import {
   resolveSystemCacheRowMergeKey,
 } from '../cache/system-cache-key-descriptor.js';
 import {
+  buildCommittedCdcApplyOptions,
+  recordCommittedCdcAppliedOnCache,
+} from '../cache/system-table-cache-cdc-observation.js';
+import {
   isStaleForExistingRecord,
 } from '../cache/system-table-cache-row-merge.js';
 import {
@@ -171,10 +175,18 @@ function applyCommittedPartitionCdcEventToCache(
 ) {
   if (!isWritableCacheTarget(systemTableCache) || !cdcEvent?.tableName ||
       !cdcEvent?.operation || !cdcEvent?.data) return;
-  applyCacheRow(systemTableCache, cdcEvent.tableName, cdcEvent.operation, cdcEvent.data, {
-    causeId: cdcEvent.causeId,
-    cdcObservedAtMs: resolveCommittedCdcObservedAtMs(observedAtMs, nowFn),
-  });
+  const applied = applyCacheRow(
+    systemTableCache, cdcEvent.tableName, cdcEvent.operation, cdcEvent.data,
+    buildCommittedCdcApplyOptions(
+      cdcEvent, resolveCommittedCdcObservedAtMs(observedAtMs, nowFn),
+    ),
+  );
+  if (applied === true) {
+    recordCommittedCdcAppliedOnCache(
+      systemTableCache, cdcEvent,
+      canonicalizeSystemTableRow(cdcEvent.tableName, cdcEvent.data),
+    );
+  }
 }
 
 function hasUsableCacheTargets(writableCache, readableCache) {

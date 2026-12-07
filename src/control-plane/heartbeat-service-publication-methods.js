@@ -90,7 +90,7 @@ class HeartbeatServicePublicationMethods {
       options.allowReadyPromotion !== true &&
       existing?.status === NODE_STATE.JOINING &&
       this.isNodeLifecycleReady?.() !== true;
-    const sample = this.resourceDiagnosticsSampler?.getSharedReport().latest;
+    const sample = this.resourceDiagnosticsSampler?.getSharedProcessPressureSample();
     const updateRow = {
       node_address: this.nodeAddress || existing?.node_address || STRING.UNKNOWN,
       cpu_cores: Number.isFinite(stats?.cpu?.count) ? stats.cpu.count : existing?.cpu_cores || 0,

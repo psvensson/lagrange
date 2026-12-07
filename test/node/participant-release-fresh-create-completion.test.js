@@ -12,6 +12,18 @@ import {PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_CUTOVER_OUTCOME as OUTCO
   PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_RELEASE_TRIGGER as TRIGGER,
   PARTICIPANT_RELEASE_RESULT_FIELD, PARTICIPANT_RELEASE_ROUTE_SUFFIX} from
   '../../src/partition/partition-participant-transaction-cutover-constants.js';
+import Database from 'better-sqlite3';
+import {RAFT_EVENT} from '../../src/raft/constants.js';
+import {PARTITION_SERVICE_EVENT} from '../../src/partition/partition-service-constants.js';
+import {
+  openParticipantTransactionStore,
+  recordPartitionWriteOrigin,
+} from '../../src/partition/partition-participant-transaction-store.js';
+import {CREATE_ADMISSION_ERROR_CODE} from '../../src/node/replica-create-admission-owner.js';
+import {
+  isLearnerLocallyReadyForRelease,
+  waitForLearnerLocalReleaseReadiness,
+} from '../../src/node/replica-handler-create-work.js';
 
 const NODE_ID = 'fresh-completion-node';
 const PARTITION_ID = 'fresh-completion-partition';
@@ -280,4 +292,120 @@ test('fresh CREATE observes the routed outcome once per redirect and completion 
       assert.deepEqual(host.clock.waits, []);
     });
   }
+});
+
+test('waitForLearnerLocalReleaseReadiness waits event-driven for local cohort and writeOrigin, and handles no-origin, deadline, and shutdown', async (t) => {
+  const db = new Database(':memory:');
+  t.after(() => db.close());
+  openParticipantTransactionStore(db);
+
+  const listeners = new Map();
+  const emitRaft = (eventName) => {
+    for (const fn of listeners.get(eventName) || []) fn();
+  };
+  let status = {
+    role: 'follower',
+    memberRole: 'unknown',
+    leaderAddress: 'node-1:p1-r1',
+    confChangePending: true,
+    peers: [],
+  };
+  const serviceListeners = new Map();
+  const service = {
+    isShutdown: false,
+    db,
+    replicaAdmissionRequest: {admittedWriteOrigin: {originIndex: 4, originTerm: 1}},
+    raft: {
+      readStatus: () => status,
+      subscribe: (eventName, fn) => {
+        if (!listeners.has(eventName)) listeners.set(eventName, new Set());
+        listeners.get(eventName).add(fn);
+        return () => listeners.get(eventName)?.delete(fn);
+      },
+    },
+    on: (ev, fn) => {
+      if (!serviceListeners.has(ev)) serviceListeners.set(ev, new Set());
+      serviceListeners.get(ev).add(fn);
+    },
+    off: (ev, fn) => serviceListeners.get(ev)?.delete(fn),
+  };
+
+  let nowMs = 1_000;
+  let scheduledTimers = [];
+  const tracker = {operationId: 'op-local-ready'};
+  const handler = {
+    shuttingDown: false,
+    timeSource: {
+      now: () => nowMs,
+      setTimeout: (fn, delay) => {
+        const handle = {fn, delay, cleared: false};
+        scheduledTimers.push(handle);
+        return handle;
+      },
+      clearTimeout: (handle) => {
+        if (handle) handle.cleared = true;
+      },
+    },
+    isRealRaftMode: () => true,
+    throwIfShuttingDown: () => {
+      if (handler.shuttingDown) throw new Error('shutting down');
+    },
+    getTrackedService: () => service,
+    inProgressOperations: new Map([['op-local-ready', tracker]]),
+    creationProgressByReplica: new Map(),
+  };
+  const work = {
+    operationId: 'op-local-ready',
+    replicaId: 'p1-r2',
+    partitionId: 'p1',
+    tracker,
+    service,
+    openedService: service,
+    retiring: false,
+    progress: null,
+    claim: null,
+    owner: null,
+  };
+
+  assert.equal(isLearnerLocallyReadyForRelease(service, 'p1-r2'), false);
+  const waitPromise = waitForLearnerLocalReleaseReadiness(handler, work, nowMs + 5_000);
+  assert.equal(scheduledTimers.length, 1);
+
+  // Applying ConfChange alone before writeOrigin is not enough.
+  status = {...status, memberRole: 'learner', confChangePending: false};
+  emitRaft(RAFT_EVENT.MEMBERSHIP_CHANGED);
+  assert.equal(isLearnerLocallyReadyForRelease(service, 'p1-r2'), false);
+
+  // Applying writeOrigin and firing APPLIED_PROGRESS wakes and resolves immediately.
+  recordPartitionWriteOrigin(db, {index: 4, term: 1});
+  emitRaft(RAFT_EVENT.APPLIED_PROGRESS);
+  await waitPromise;
+  assert.equal(scheduledTimers[0].cleared, true, 'timer cleared on event-driven wake');
+  assert.equal(listeners.get(RAFT_EVENT.APPLIED_PROGRESS).size, 0, 'raft listeners unsubscribed');
+
+  // When admittedWriteOrigin is null (first-ever release), local cohort alone suffices.
+  const noOriginDb = new Database(':memory:');
+  t.after(() => noOriginDb.close());
+  openParticipantTransactionStore(noOriginDb);
+  service.db = noOriginDb;
+  service.replicaAdmissionRequest = {admittedWriteOrigin: null};
+  assert.equal(isLearnerLocallyReadyForRelease(service, 'p1-r2'), true);
+  scheduledTimers = [];
+  await waitForLearnerLocalReleaseReadiness(handler, work, nowMs + 5_000);
+  assert.equal(scheduledTimers.length, 0, 'returns immediately with no timer when already ready');
+
+  // Deadline expiry rejects with CREATE_ADMISSION_ERROR_CODE.DEFERRED.
+  service.replicaAdmissionRequest = {admittedWriteOrigin: {originIndex: 9, originTerm: 1}};
+  const deadlinePromise = waitForLearnerLocalReleaseReadiness(handler, work, nowMs + 250);
+  assert.equal(scheduledTimers.length, 1);
+  nowMs += 250;
+  scheduledTimers[0].fn();
+  await assert.rejects(deadlinePromise, {code: CREATE_ADMISSION_ERROR_CODE.DEFERRED});
+
+  // Service shutdown aborts wait and rejects with STALE.
+  scheduledTimers = [];
+  const shutdownPromise = waitForLearnerLocalReleaseReadiness(handler, work, nowMs + 5_000);
+  service.isShutdown = true;
+  for (const fn of serviceListeners.get(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED) || []) fn();
+  await assert.rejects(shutdownPromise, {code: CREATE_ADMISSION_ERROR_CODE.STALE});
 });

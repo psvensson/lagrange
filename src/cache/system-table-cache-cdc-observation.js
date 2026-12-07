@@ -1,5 +1,87 @@
 import {CACHE_CDC_OPERATIONS} from './cache-constants.js';
+import {
+  getSystemCachePrimaryKeyFields,
+  hasSystemCacheKeyDescriptor,
+  resolveSystemCacheRowMergeKey,
+} from './system-cache-key-descriptor.js';
 import {compareSchemaVersions} from './system-table-cache-row-merge.js';
+
+const DEFAULT_MAX_SHARED_CDC_PROCESSED_EVENT_IDS = 10_000;
+
+function buildCdcProcessedEventId(tableName, operation, key, timestamp) {
+  return `${tableName}:${operation}:${key}:${timestamp}`;
+}
+
+function recordCdcProcessedEventId(
+  processedEventIds,
+  eventId,
+  maxEntries = DEFAULT_MAX_SHARED_CDC_PROCESSED_EVENT_IDS,
+) {
+  if (!(processedEventIds instanceof Set) || typeof eventId !== 'string' ||
+      eventId.length === 0) {
+    return false;
+  }
+  processedEventIds.add(eventId);
+  const limit = Number.isInteger(maxEntries) && maxEntries > 0 ?
+    maxEntries :
+    DEFAULT_MAX_SHARED_CDC_PROCESSED_EVENT_IDS;
+  while (processedEventIds.size > limit) {
+    const oldest = processedEventIds.values().next().value;
+    processedEventIds.delete(oldest);
+  }
+  return true;
+}
+
+const COMMITTED_CDC_STRING_FIELDS = Object.freeze([
+  'timestamp',
+  'sourcePartition',
+  'sourceReplica',
+  'eventKey',
+  'entryId',
+]);
+
+function copyNonEmptyStringFields(target, source, fields) {
+  for (const field of fields) {
+    const value = source[field];
+    if (typeof value === 'string' && value.length > 0) {
+      target[field] = value;
+    }
+  }
+}
+
+function resolveOptionalSafeInteger(primary, secondary) {
+  if (Number.isSafeInteger(primary)) return primary;
+  return Number.isSafeInteger(secondary) ? secondary : null;
+}
+
+function buildCommittedCdcApplyOptions(cdcEvent, cdcObservedAtMs) {
+  const options = {causeId: cdcEvent.causeId, cdcObservedAtMs};
+  copyNonEmptyStringFields(options, cdcEvent, COMMITTED_CDC_STRING_FIELDS);
+  const sourceLogIndex = resolveOptionalSafeInteger(cdcEvent.sourceLogIndex, cdcEvent.logIndex);
+  if (sourceLogIndex !== null) options.sourceLogIndex = sourceLogIndex;
+  const sourceOrdinal = resolveOptionalSafeInteger(cdcEvent.sourceOrdinal, cdcEvent.ordinal);
+  if (sourceOrdinal !== null) options.sourceOrdinal = sourceOrdinal;
+  return options;
+}
+
+function resolveSinglePkCdcEventKey(tableName, canonicalData) {
+  if (!hasSystemCacheKeyDescriptor(tableName) ||
+      getSystemCachePrimaryKeyFields(tableName).length !== 1) return undefined;
+  return resolveSystemCacheRowMergeKey(tableName, canonicalData);
+}
+
+function recordCommittedCdcAppliedOnCache(systemTableCache, cdcEvent, canonicalData) {
+  const timestamp = cdcEvent?.timestamp;
+  if (typeof timestamp !== 'string' || timestamp.length === 0) return;
+  systemTableCache?.recordAppliedSchemaVersion?.(cdcEvent.tableName, timestamp);
+  if (!(systemTableCache?.sharedCdcProcessedEventIds instanceof Set)) return;
+  const key = resolveSinglePkCdcEventKey(cdcEvent.tableName, canonicalData);
+  if (key === undefined) return;
+  recordCdcProcessedEventId(
+    systemTableCache.sharedCdcProcessedEventIds,
+    buildCdcProcessedEventId(cdcEvent.tableName, cdcEvent.operation, key, timestamp),
+  );
+}
 
 function resolveCdcOriginHlc(row) {
   if (typeof row?.updated_at_hlc === 'string') {
@@ -352,8 +434,12 @@ function updateSystemTableCacheCdcObservation(apply) {
 }
 
 export {
+  buildCdcProcessedEventId,
+  buildCommittedCdcApplyOptions,
   getAllTableRevisionWatermarkSnapshots,
   getTableRevisionWatermarkSnapshot,
   recordAuthoritativeTableObservation,
+  recordCdcProcessedEventId,
+  recordCommittedCdcAppliedOnCache,
   updateSystemTableCacheCdcObservation,
 };

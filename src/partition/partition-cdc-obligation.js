@@ -87,7 +87,13 @@ function applySingleCommittedEventToCache(service, writableCache, event, timesta
   try {
     applyCommittedPartitionCdcEventToCache(
       writableCache,
-      event.cdcEvent,
+      {
+        ...event.cdcEvent,
+        sourceLogIndex: event.logIndex,
+        sourceOrdinal: event.ordinal,
+        eventKey: event.eventKey,
+        entryId: event.entryId,
+      },
       timestamp,
     );
   } catch (err) {

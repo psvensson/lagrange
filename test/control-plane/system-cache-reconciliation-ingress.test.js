@@ -3,6 +3,8 @@ import {test} from 'node:test';
 import {CDC_OPERATION, TABLES} from '../../src/constants/index.js';
 import {SYSTEM_TABLE_CACHE_MUTATION_MODE} from '../../src/cache/cache-constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {getTableRevisionWatermarkSnapshot} from
+  '../../src/cache/system-table-cache-cdc-observation.js';
 import {createReadOnlyCache} from '../../src/cache/read-only-system-table-cache.js';
 import {ControlPlaneSystemTableGateway} from
   '../../src/control-plane/control-plane-system-table-gateway.js';
@@ -11,6 +13,7 @@ import {
   applyCommittedPartitionCdcEventToCache,
   evictAuthoritativeAbsentSystemTableRowsFromCache,
 } from '../../src/control-plane/control-plane-system-table-gateway-cache-reconciliation.js';
+import {CDCHandler} from '../../src/message-group/cdc-handler.js';
 
 const ROW = Object.freeze({node_id: 'n1', status: 'active', updated_at: 1000});
 
@@ -119,4 +122,74 @@ test('real-cache CDC provenance and authoritative-absence fencing stay distinct'
     'the old row cannot undo the owner tombstone');
   assert.equal(cache.getLastAuthoritativeObservedAtMs(TABLES.NODES), null,
     'neither committed row delivery nor subset absence claims a complete table');
+});
+
+test('committed partition CDC apply forwards provenance and deduplicates co-located CDCHandler replay', () => {
+  const cache = new SystemTableCache();
+  const cdcHandler = new CDCHandler(cache);
+  cdcHandler.subscribe(TABLES.SERVICES);
+  const applyEvents = [];
+  cache.onCacheApplyChange((tableName, operation, row) => {
+    applyEvents.push({tableName, operation, serviceId: row.service_id, status: row.status});
+  });
+
+  const firstEvent = {
+    tableName: TABLES.SERVICES,
+    operation: CDC_OPERATION.INSERT,
+    data: {service_id: 'svc-1', partition_id: 'p1', node_id: 'n1', status: 'creating'},
+    timestamp: '1700000000000:0:n1',
+    sourcePartition: 'services-p1',
+    sourceReplica: 'services-p1-r1',
+    sourceLogIndex: 12,
+    sourceOrdinal: 0,
+    eventKey: 'ev-12',
+    entryId: 'entry-12',
+    causeId: 'cause-12',
+  };
+  applyCommittedPartitionCdcEventToCache(cache, firstEvent, 5000);
+  assert.equal(applyEvents.length, 1, 'local committed partition apply fires cache listener once');
+  assert.equal(cache.getAppliedSchemaVersion(TABLES.SERVICES), firstEvent.timestamp);
+  assert.equal(
+    getTableRevisionWatermarkSnapshot(cache, TABLES.SERVICES).lastSourceLogIndex, 12);
+  assert.equal(
+    getTableRevisionWatermarkSnapshot(cache, TABLES.SERVICES).lastSourcePartition,
+    'services-p1');
+
+  // Co-located MG CDCHandler receiving the exact same committed event is deduplicated.
+  const reapplied = cdcHandler.applyImmediate(firstEvent, {skipSubscriptionCheck: true});
+  assert.equal(reapplied, false, 'co-located CDCHandler skips already-applied committed CDC event');
+  assert.equal(applyEvents.length, 1, 'no duplicate onCacheApplyChange notification');
+
+  // A subsequent update with a newer timestamp on the same key is NOT suppressed.
+  const nextEvent = {
+    ...firstEvent,
+    operation: CDC_OPERATION.UPDATE,
+    data: {...firstEvent.data, status: 'active'},
+    timestamp: '1700000000010:0:n1',
+    sourceLogIndex: 13,
+  };
+  assert.equal(cdcHandler.applyImmediate(nextEvent, {skipSubscriptionCheck: true}), true);
+  assert.equal(applyEvents.length, 2);
+  assert.equal(cache.get(TABLES.SERVICES, 'svc-1').status, 'active');
+
+  // A fenced/rejected local apply does not poison sharedCdcProcessedEventIds.
+  const deletedRow = {
+    service_id: 'svc-del', partition_id: 'p1', node_id: 'n1', status: 'removed',
+    updated_at: 2000, updated_at_hlc: '2000:0:n1',
+  };
+  cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, deletedRow);
+  cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.DELETE, deletedRow);
+  const fencedEvent = {
+    tableName: TABLES.SERVICES,
+    operation: CDC_OPERATION.INSERT,
+    data: {...deletedRow, updated_at: 1500, updated_at_hlc: '1500:0:n1'},
+    timestamp: '1500:0:n1',
+    causeId: 'fenced-cause',
+  };
+  applyCommittedPartitionCdcEventToCache(cache, fencedEvent, 6000);
+  assert.equal(
+    cache.sharedCdcProcessedEventIds.has('services:INSERT:svc-del:1500:0:n1'),
+    false,
+    'fenced/rejected apply is not recorded as processed',
+  );
 });

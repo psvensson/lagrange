@@ -1018,4 +1018,67 @@ describe('ReplicaCreateAdmissionOwner', () => {
       'revalidatePhysicalWorker releases the stale physical worker claim',
     );
   });
+
+  it('prioritizes evidence.admissionState in markProgress and close while preserving post-CAS reads and fallback states', async () => {
+    const f = fixture();
+    const owner = new ReplicaCreateAdmissionOwner({
+      gateway: f.gateway,
+      nodeId: 'node-1',
+      ownerIncarnation: 101,
+      now: () => 20,
+    });
+    const admitted = await owner.claim(f.request);
+    const materialized = await owner.markMaterialized(admitted);
+
+    const casStates = [];
+    const origUpdate = f.gateway.updateSystemTableRow.bind(f.gateway);
+    f.gateway.updateSystemTableRow = async (table, where, values, options) => {
+      casStates.push(where.create_admission_state);
+      return origUpdate(table, where, values, options);
+    };
+    let postCasReadCount = 0;
+    const origRead = owner.readOperation.bind(owner);
+    owner.readOperation = async (operationId) => {
+      postCasReadCount += 1;
+      return origRead(operationId);
+    };
+
+    const active = await owner.markProgress(materialized, CREATE_ADMISSION_STATE.ACTIVE);
+    assert.equal(active.admissionState, CREATE_ADMISSION_STATE.ACTIVE);
+    assert.deepEqual(casStates, [CREATE_ADMISSION_STATE.MATERIALIZED],
+      'markProgress tries MATERIALIZED first instead of doomed ADMITTED');
+    assert.equal(postCasReadCount, 1, 'post-CAS authoritative readOperation remains intact');
+
+    casStates.length = 0;
+    const closed = await owner.close(active);
+    assert.equal(closed.admissionState, CREATE_ADMISSION_STATE.CLOSED);
+    assert.deepEqual(casStates, [CREATE_ADMISSION_STATE.ACTIVE],
+      'close tries ACTIVE first instead of ADMITTED/MATERIALIZED/ROTATING');
+
+    // Negative/concurrency witness: stale ADMITTED evidence still falls through to MATERIALIZED.
+    const f2 = fixture();
+    const owner2 = new ReplicaCreateAdmissionOwner({
+      gateway: f2.gateway,
+      nodeId: 'node-1',
+      ownerIncarnation: 101,
+      now: () => 20,
+    });
+    const staleAdmitted = await owner2.claim(f2.request);
+    await owner2.markMaterialized(staleAdmitted);
+    const fallbackStates = [];
+    const origUpdate2 = f2.gateway.updateSystemTableRow.bind(f2.gateway);
+    f2.gateway.updateSystemTableRow = async (table, where, values, options) => {
+      fallbackStates.push(where.create_admission_state);
+      return origUpdate2(table, where, values, options);
+    };
+    const activeFromStale = await owner2.markProgress(
+      staleAdmitted,
+      CREATE_ADMISSION_STATE.ACTIVE,
+    );
+    assert.equal(activeFromStale.admissionState, CREATE_ADMISSION_STATE.ACTIVE);
+    assert.deepEqual(fallbackStates, [
+      CREATE_ADMISSION_STATE.ADMITTED,
+      CREATE_ADMISSION_STATE.MATERIALIZED,
+    ]);
+  });
 });

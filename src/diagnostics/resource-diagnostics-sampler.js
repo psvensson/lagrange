@@ -20,6 +20,7 @@ const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
 const EVENT_LOOP_DELAY_RESOLUTION_MS = 10;
 const NANOS_PER_MILLISECOND = 1_000_000;
+const EFFECTIVE_CPU_CORES_CACHE_MS = 30_000;
 
 const RESOURCE_DIAGNOSTICS_DEFAULT = Object.freeze({
   HISTORY_LIMIT: 180,
@@ -180,6 +181,19 @@ class ResourceDiagnosticsSampler {
     this.lastWriteBytes = this.readProcessWriteBytes();
     this.lastWriteTimestampMs = initialNowMs;
     this.lastEluSample = this.eluFn();
+    this.usesDefaultCpuCapacity = options.cpuCapacityFn === undefined;
+    this.cachedEffectiveCpuCores = null;
+    this.cachedEffectiveCpuCoresAtMs = null;
+    this.pressureState = {
+      nextSampleId: 0,
+      lastSample: null,
+      lastTimestampMs: null,
+      lastCpuUsage: this.lastCpuUsage,
+      lastCpuTimestampMs: this.lastCpuTimestampMs,
+      lastThreadUsage: this.lastThreadUsage,
+      lastHostTicks: this.lastHostTicks,
+      lastEluSample: this.lastEluSample,
+    };
     this.signalLimitWarningLogged = false;
     this.cpuCapacityErrorLogged = false;
 
@@ -199,8 +213,14 @@ class ResourceDiagnosticsSampler {
       null :
       monitorEventLoopDelay({resolution: EVENT_LOOP_DELAY_RESOLUTION_MS});
     this.eventLoopDelayHistogram?.enable();
+    this.pressureEventLoopDelayHistogram = options.eventLoopDelayProvider ?
+      null :
+      monitorEventLoopDelay({resolution: EVENT_LOOP_DELAY_RESOLUTION_MS});
+    this.pressureEventLoopDelayHistogram?.enable();
     this.eventLoopDelayProvider = options.eventLoopDelayProvider ??
       (() => readIntervalEventLoopDelayMs(this.eventLoopDelayHistogram));
+    this.pressureEventLoopDelayProvider = options.eventLoopDelayProvider ??
+      (() => readIntervalEventLoopDelayMs(this.pressureEventLoopDelayHistogram));
   }
 
   /**
@@ -249,6 +269,81 @@ class ResourceDiagnosticsSampler {
   }
 
   /**
+   * Collect one lightweight process-pressure sample without reading
+   * /proc/self/io, memory/rusage snapshots, component stats, or signal diffs.
+   * @return {Object}
+   */
+  collectProcessPressureSample() {
+    const state = this.pressureState;
+    const nowMs = this.nowFn();
+    const intervalEndMs = this.intervalClock();
+    const cpuUsage = this.cpuUsageFn();
+    const cpuDeltaTotalUs = Math.max(0, cpuUsage.user - state.lastCpuUsage.user) +
+      Math.max(0, cpuUsage.system - state.lastCpuUsage.system);
+    const cpus = this.cpusFn();
+    const cpuCount = cpus.length;
+    const currentHostTicks = hostTicks(cpus);
+    const thread = this.threadCpuUsageFn();
+    const sampleIntervalMs = intervalEndMs - state.lastCpuTimestampMs;
+    const intervalUs = sampleIntervalMs * RESOURCE_DIAGNOSTICS_DEFAULT.MICROS_PER_MILLISECOND;
+    const threadDeltaUs = threadCpuDeltaUs(thread, state.lastThreadUsage);
+    const eluDelta = this.eluFn(state.lastEluSample);
+    const previousHostTicks = state.lastHostTicks;
+    state.lastEluSample = this.eluFn();
+    state.lastHostTicks = currentHostTicks;
+    state.lastThreadUsage = thread;
+    state.lastCpuUsage = cpuUsage;
+    state.lastCpuTimestampMs = intervalEndMs;
+    state.nextSampleId += 1;
+    const sample = {
+      sampleId: state.nextSampleId,
+      timestamp: nowMs,
+      process: {
+        cpuCount,
+        processCpuPercentOfHostCores: this.calculateProcessCpuPercentOfHostCores(
+          cpuDeltaTotalUs, sampleIntervalMs, cpuCount),
+        sampleIntervalMs: sampleIntervalMs > 0 ? sampleIntervalMs : null,
+        mainThreadCpuPercent: mainThreadCpuPercentOf(threadDeltaUs, intervalUs),
+        processCpuCores: intervalUs > 0 ? cpuDeltaTotalUs / intervalUs : null,
+        effectiveCpuCores: this.readCachedEffectiveCpuCores(nowMs),
+        hostCpuUtilizationPercent: intervalUs > 0 ?
+          hostBusyPercent(previousHostTicks, currentHostTicks) : null,
+        eventLoopUtilizationPercent: intervalUs > 0 && Number.isFinite(eluDelta.utilization) ?
+          roundToTwo(eluDelta.utilization * RESOURCE_DIAGNOSTICS_DEFAULT.PERCENT_FACTOR) : null,
+        eventLoopDelayMs: this.readPressureEventLoopDelayMs(),
+      },
+    };
+    state.lastSample = sample;
+    state.lastTimestampMs = nowMs;
+    return sample;
+  }
+
+  /**
+   * Return a cached process-pressure sample when sampled within maxAgeMs, or
+   * collect a fresh lightweight sample once per observation interval.
+   * @param {number} [maxAgeMs=1000]
+   * @return {Object}
+   */
+  getSharedProcessPressureSample(
+    maxAgeMs = RESOURCE_DIAGNOSTICS_DEFAULT.MILLIS_PER_SECOND,
+  ) {
+    const state = this.pressureState;
+    const nowMs = this.nowFn();
+    const normalizedMaxAgeMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0 ?
+      maxAgeMs :
+      0;
+    if (
+      state.lastSample !== null &&
+      Number.isFinite(state.lastTimestampMs) &&
+      nowMs >= state.lastTimestampMs &&
+      nowMs - state.lastTimestampMs < normalizedMaxAgeMs
+    ) {
+      return state.lastSample;
+    }
+    return this.collectProcessPressureSample();
+  }
+
+  /**
    * Build compact operator-facing diagnostics view.
    * @param {Object} latest
    * @param {Object|null} trend
@@ -280,6 +375,26 @@ class ResourceDiagnosticsSampler {
   readEventLoopDelayMs() {
     const value = this.eventLoopDelayProvider();
     return Number.isFinite(value) && value >= 0 ? roundToTwo(value) : null;
+  }
+
+  readPressureEventLoopDelayMs() {
+    const value = this.pressureEventLoopDelayProvider();
+    return Number.isFinite(value) && value >= 0 ? roundToTwo(value) : null;
+  }
+
+  readCachedEffectiveCpuCores(nowMs) {
+    if (
+      this.usesDefaultCpuCapacity &&
+      this.cachedEffectiveCpuCoresAtMs !== null &&
+      nowMs >= this.cachedEffectiveCpuCoresAtMs &&
+      nowMs - this.cachedEffectiveCpuCoresAtMs < EFFECTIVE_CPU_CORES_CACHE_MS
+    ) {
+      return this.cachedEffectiveCpuCores;
+    }
+    const cores = this.readEffectiveCpuCores();
+    this.cachedEffectiveCpuCores = cores;
+    this.cachedEffectiveCpuCoresAtMs = nowMs;
+    return cores;
   }
 
   /**

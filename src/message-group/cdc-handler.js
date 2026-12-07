@@ -15,6 +15,10 @@ import {
   getSystemCachePrimaryKeyField,
   hasSystemCacheKeyDescriptor,
 } from '../cache/system-cache-key-descriptor.js';
+import {
+  buildCdcProcessedEventId,
+  recordCdcProcessedEventId,
+} from '../cache/system-table-cache-cdc-observation.js';
 import {canonicalizeSystemTableRow} from '../control-plane/system-row-normalizers.js';
 import {resolveTimeSource} from '../time/time-source.js';
 
@@ -660,7 +664,12 @@ class CDCHandler extends EventEmitter {
    * @private
    */
   generateEventId(event) {
-    return `${event.tableName}:${event.operation}:${event.getKey()}:${event.timestamp}`;
+    return buildCdcProcessedEventId(
+      event.tableName,
+      event.operation,
+      event.getKey(),
+      event.timestamp,
+    );
   }
 
   /**
@@ -669,18 +678,11 @@ class CDCHandler extends EventEmitter {
    * @private
    */
   markEventProcessed(event) {
-    const eventId = this.generateEventId(event);
-    this.processedEventIds.add(eventId);
-
-    // Limit size of processed set
-    if (this.processedEventIds.size > this.maxProcessedEventIds) {
-      // Remove oldest entries (convert to array, slice, convert back)
-      const entries = Array.from(this.processedEventIds);
-      const toRemove = entries.slice(0, entries.length - this.maxProcessedEventIds);
-      for (const id of toRemove) {
-        this.processedEventIds.delete(id);
-      }
-    }
+    recordCdcProcessedEventId(
+      this.processedEventIds,
+      this.generateEventId(event),
+      this.maxProcessedEventIds,
+    );
   }
 
   /**

@@ -73,6 +73,7 @@ import {
   isPeerExcludedInGroup,
   markLocalReplicaExcludedFence,
 } from './partition-membership-recovery.js';
+import {readOptionalPartitionWriteOrigin} from './partition-participant-transaction-store.js';
 
 const ADMIT_REPLICA_MESSAGE_TYPE = PARTITION_SERVICE_MESSAGE_TYPE.ADMIT_REPLICA;
 const REQUEST_TRANSPORT_LOST = 'Replica admission request no longer owns this transport';
@@ -313,6 +314,12 @@ function shouldAdmitAsLearner(service, row, committedState = null) {
   return false;
 }
 
+function isValidAdmittedWriteOrigin(origin) {
+  return Boolean(origin && typeof origin === 'object' &&
+    Number.isSafeInteger(origin.originIndex) && origin.originIndex > 0 &&
+    Number.isSafeInteger(origin.originTerm) && origin.originTerm > 0);
+}
+
 // The answer the port's admission maps to, with the committed node.
 function admissionAnswer(
   service,
@@ -326,10 +333,13 @@ function admissionAnswer(
   const admission = shouldAdmitAsLearner(service, row, committedState) ?
     admitPartitionRaftLearner(service, peer) :
     admitPartitionRaftPeer(service, peer);
-  return answer(PORT_OUTCOME_ANSWER[admission.outcome] ??
-    REPLICA_ADMISSION_OUTCOME.REFUSED, {
+  const outcome = PORT_OUTCOME_ANSWER[admission.outcome] ?? REPLICA_ADMISSION_OUTCOME.REFUSED;
+  const writeOrigin = COHORT_ANSWERS.has(outcome) ?
+    readOptionalPartitionWriteOrigin(service.db) : null;
+  return answer(outcome, {
     nodeId: row.target_node_id,
     ...(admission.reason ? {reason: admission.reason} : {}),
+    ...(writeOrigin ? {writeOrigin} : {}),
   });
 }
 
@@ -629,7 +639,7 @@ async function requestReplicaAdmission(service, operationId) {
     service.replicaAdmissionRequest = {operationId,
       state: REPLICA_ADMISSION_REQUEST_STATE.PENDING, lastOutcome: null,
       stamp: committedStampOf(service.bootstrapMembership), leaderHint: null,
-      rereadStamp: false};
+      rereadStamp: false, admittedWriteOrigin: null};
     previous?.[REQUEST_DELIVERY]?.controller.abort();
   }
   return service.driveReplicaAdmission();
@@ -701,6 +711,13 @@ async function runReplicaAdmissionDelivery(service, request, signal) {
 function recordReplicaAdmissionAnswer(service, request, admission) {
   request.lastOutcome = admission.outcome;
   request.reason = admission.reason ?? null;
+  if (COHORT_ANSWERS.has(admission.outcome) &&
+      isValidAdmittedWriteOrigin(admission.writeOrigin)) {
+    request.admittedWriteOrigin = Object.freeze({
+      originIndex: admission.writeOrigin.originIndex,
+      originTerm: admission.writeOrigin.originTerm,
+    });
+  }
   if (admission.reason === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED) {
     markLocalReplicaExcludedFence(service, {
       partitionId: service.partitionId,

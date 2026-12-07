@@ -4,6 +4,7 @@
 
 import {test} from '../../src/test-helpers/tap.js';
 import {LoggingService, LOG_LEVELS} from '../../src/logging/logging-service.js';
+import {READINESS_ADMISSION_LOG_MSG} from '../../src/logging/logging-constants.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 
 // Initialize configuration before tests
@@ -620,6 +621,39 @@ test('pre-init console fallback keeps level and message authoritative', async (t
   t.equal(parsed.level, 'warn', 'context cannot clobber level');
   t.equal(parsed.message, 'real message', 'context cannot clobber message');
   t.equal(parsed.op, 'z', 'context keys still pass through');
+  LoggingService.resetInstance();
+});
+
+test('non-persisted readiness admission transition diagnostics log to console at info without buffering or Raft persistence', async (t) => {
+  LoggingService.resetInstance();
+  const logger = LoggingService.getInstance();
+  logger.initialize({nodeId: 'test-node', level: 'info'});
+
+  const consoleWrites = [];
+  logger.logger.info = (payload, message) => consoleWrites.push({payload, message});
+
+  logger.info(READINESS_ADMISSION_LOG_MSG.ADMISSION_TRANSITION, {transition: 'ready'});
+  logger.info(READINESS_ADMISSION_LOG_MSG.PUBLICATION_REFUSED, {reason: 'pending'});
+  t.equal(consoleWrites.length, 2, 'both diagnostics reach console/pino at info');
+  t.equal(logger.getBufferSize(), 0,
+    'non-persisted readiness admission diagnostics never buffer pre-ready');
+
+  const persisted = [];
+  await logger.onLogsTableReady((entry) => {
+    persisted.push(entry);
+  });
+  persisted.length = 0;
+  consoleWrites.length = 0;
+
+  logger.info(READINESS_ADMISSION_LOG_MSG.ADMISSION_TRANSITION, {transition: 'steady'});
+  logger.info(READINESS_ADMISSION_LOG_MSG.PUBLICATION_REFUSED, {reason: 'lag'});
+  t.equal(consoleWrites.length, 2, 'post-ready diagnostics still reach console/pino');
+  t.equal(persisted.length, 0, 'non-persisted diagnostics never persist to logs-p1');
+
+  logger.info('ordinary persisted info message', {witness: true});
+  t.equal(persisted.length, 1, 'ordinary info messages still persist to logs-p1');
+  t.equal(persisted[0].message, 'ordinary persisted info message');
+
   LoggingService.resetInstance();
 });
 

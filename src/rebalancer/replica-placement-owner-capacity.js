@@ -487,7 +487,7 @@ function createControlPlanePlacementNodeObservationReader({
       systemTableCache.get(TABLES.NODES, targetNodeId) :
       null);
     if (targetNodeId === localNodeId && resourceDiagnosticsSampler) {
-      const {latest} = resourceDiagnosticsSampler.getSharedReport();
+      const latest = resourceDiagnosticsSampler.getSharedProcessPressureSample();
       return buildPlacementObservation(nodeRow, latest.timestamp, latest.sampleId,
         resourceSampleFields(latest.process));
     }

@@ -5,9 +5,14 @@ import {readParticipantReleaseDiagnosticClock} from './participant-release-diagn
 import {isSupersededAdmissionError} from './replica-create-admission-retained-recovery.js';
 import {
   awaitBoundedReplicaAdmission, hasDecidedCreateReadiness, learnerAdmissionWaitError,
-  LEARNER_ADMISSION_WAIT_OUTCOME,
+  LEARNER_ADMISSION_WAIT_OUTCOME, readHandlerNowMs,
 } from './replica-handler-voter-readiness-methods.js';
 import {PARTITION_SERVICE_EVENT} from '../partition/partition-service-constants.js';
+import {readOptionalPartitionWriteOrigin} from
+  '../partition/partition-participant-transaction-store.js';
+import {RAFT_EVENT} from '../raft/constants.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
+import {readLowerStateField} from '../utils/state-field-read.js';
 import {hasSystemCacheChangeReader} from '../cache/system-cache-client.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {FRESH_CREATE_RELEASE_UNAVAILABLE} from './replica-handler-release-recovery.js';
@@ -20,6 +25,14 @@ import {REPLICA_HANDLER_CREATE_WORKER_OUTCOME as WORKER_OUTCOME, REPLICA_HANDLER
 
 const CREATE_VOTER_CACHE_REQUIRED = 'CREATE voter readiness requires a subscribable SERVICES cache';
 const FRESH_CREATE_RELEASE_ROUTE_UNAVAILABLE = 'Fresh CREATE participant release route unavailable';
+const LOCAL_RELEASE_ADMITTED_ROLES = Object.freeze(new Set(['learner', 'voter']));
+const LOCAL_RELEASE_LEADER_ROLE = 'leader';
+const LOCAL_RELEASE_RAFT_EVENTS = Object.freeze([
+  RAFT_EVENT.APPLIED_PROGRESS,
+  RAFT_EVENT.MEMBERSHIP_CHANGED,
+  RAFT_EVENT.CONF_CHANGE_APPLIED,
+  RAFT_EVENT.STATUS_CHANGED,
+]);
 
 function requireFreshCreateReleaseRoute(handler) {
   const router = handler.messageRouter;
@@ -267,6 +280,141 @@ async function waitForMaterializedCreateReadiness(
   work.admissionReady = true;
 }
 
+function isLocalWriteOriginReady(service, expectedOrigin) {
+  if (!expectedOrigin) return true;
+  const localOrigin = readOptionalPartitionWriteOrigin(service?.db);
+  if (!localOrigin) return false;
+  return localOrigin.originTerm > expectedOrigin.originTerm ||
+    (localOrigin.originTerm === expectedOrigin.originTerm &&
+      localOrigin.originIndex >= expectedOrigin.originIndex);
+}
+
+function hasLocalRaftLeader(snapshot) {
+  return readLowerStateField(snapshot.role) === LOCAL_RELEASE_LEADER_ROLE ||
+    (typeof snapshot.leaderAddress === REPLICA_HANDLER_TYPEOF.STRING &&
+      snapshot.leaderAddress.length > 0);
+}
+
+function isReplicaInLocalRaftCohort(snapshot, replicaId) {
+  if (LOCAL_RELEASE_ADMITTED_ROLES.has(readLowerStateField(snapshot.memberRole))) return true;
+  return Array.isArray(snapshot.peers) &&
+    snapshot.peers.some((peer) => peer?.replicaIdentity === replicaId);
+}
+
+function isLearnerLocallyReadyForRelease(service, replicaId) {
+  const snapshot = service?.raft?.readStatus?.();
+  if (!snapshot || snapshot.confChangePending === true || !hasLocalRaftLeader(snapshot)) {
+    return false;
+  }
+  return isReplicaInLocalRaftCohort(snapshot, replicaId) &&
+    isLocalWriteOriginReady(service, service?.replicaAdmissionRequest?.admittedWriteOrigin);
+}
+
+function scheduleLocalReleaseTimer(handler, callback, delayMs) {
+  return handler?.timeSource?.setTimeout ?
+    handler.timeSource.setTimeout(callback, delayMs) :
+    setTimeout(callback, delayMs);
+}
+
+function clearLocalReleaseTimer(handler, timerId) {
+  if (timerId === null || timerId === undefined) return;
+  if (handler?.timeSource?.clearTimeout) handler.timeSource.clearTimeout(timerId);
+  else clearTimeout(timerId);
+}
+
+function subscribeRaftReleaseEvents(service, onChange) {
+  const cleanups = [];
+  for (const eventName of LOCAL_RELEASE_RAFT_EVENTS) {
+    const unsub = service?.raft?.subscribe?.(eventName, onChange);
+    if (unsub) cleanups.push(unsub);
+  }
+  return cleanups;
+}
+
+function subscribeServiceReleaseShutdown(service, onAbort) {
+  if (!service?.on) return null;
+  service.on(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, onAbort);
+  return () => service.off?.(PARTITION_SERVICE_EVENT.SHUTDOWN_STARTED, onAbort);
+}
+
+function subscribeSignalReleaseAbort(handler, onAbort) {
+  const signal = handler?.shutdownAbortController?.signal;
+  if (!signal) return null;
+  signal.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+  return () => signal.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+}
+
+function subscribeLearnerReleaseReadinessWakes(handler, work, onChange, onAbort) {
+  const {service, replicaId} = work;
+  const consensusUnsub = handler?.consensusEvents?.subscribe?.((event) => {
+    if (event?.replicaId === replicaId) onChange();
+  });
+  const serviceUnsub = handler?.localServices?.subscribeServiceChanges?.((event) => {
+    if (event?.replicaId === replicaId && event.service !== service) onAbort();
+  });
+  return [
+    ...subscribeRaftReleaseEvents(service, onChange),
+    consensusUnsub,
+    serviceUnsub,
+    subscribeServiceReleaseShutdown(service, onAbort),
+    subscribeSignalReleaseAbort(handler, onAbort),
+  ].filter(Boolean);
+}
+
+function awaitLearnerLocalReleaseReadiness(handler, work, deadlineAtMs, remainingMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timerId = null;
+    let cleanups = [];
+    const finish = (ready) => {
+      if (settled) return;
+      settled = true;
+      clearLocalReleaseTimer(handler, timerId);
+      timerId = null;
+      for (const cleanup of cleanups) cleanup();
+      resolve(ready);
+    };
+    const onChange = () => {
+      if (handler.shuttingDown || work.service?.isShutdown === true ||
+          !ownsReplicaCreateWork(handler, work)) return finish(false);
+      if (isLearnerLocallyReadyForRelease(work.service, work.replicaId)) finish(true);
+    };
+    const onTimeout = () => {
+      timerId = null;
+      if (settled) return;
+      if (isLearnerLocallyReadyForRelease(work.service, work.replicaId)) return finish(true);
+      const stillRemainingMs = deadlineAtMs - readHandlerNowMs(handler);
+      if (stillRemainingMs > 0) {
+        timerId = scheduleLocalReleaseTimer(handler, onTimeout, stillRemainingMs);
+        return;
+      }
+      finish(false);
+    };
+    cleanups = subscribeLearnerReleaseReadinessWakes(
+      handler, work, onChange, () => finish(false),
+    );
+    if (isLearnerLocallyReadyForRelease(work.service, work.replicaId)) return finish(true);
+    timerId = scheduleLocalReleaseTimer(handler, onTimeout, remainingMs);
+  });
+}
+
+async function waitForLearnerLocalReleaseReadiness(
+  handler,
+  work,
+  deadlineAtMs,
+  isJoiningExistingGroup = true,
+) {
+  if (!isJoiningExistingGroup) return;
+  requireReplicaCreateWork(handler, work);
+  if (!handler.isRealRaftMode() || !work.service?.raft) return;
+  if (isLearnerLocallyReadyForRelease(work.service, work.replicaId)) return;
+  const remainingMs = deadlineAtMs - readHandlerNowMs(handler);
+  if (remainingMs <= 0) throw deferredCreateActivation(work);
+  const ready = await awaitLearnerLocalReleaseReadiness(handler, work, deadlineAtMs, remainingMs);
+  requireReplicaCreateWork(handler, work);
+  if (!ready) throw deferredCreateActivation(work);
+}
+
 function canRetainCreateActivation(handler, work, error) {
   return work.tracker && work.claim && !handler.shuttingDown &&
     ownsReplicaCreateWork(handler, work) && !isSupersededAdmissionError(error) &&
@@ -294,6 +442,7 @@ export {
   armCreateAdmissionRecoveryRearm,
   canRetainCreateActivation,
   hasDecidedCreateWorkReadiness,
+  isLearnerLocallyReadyForRelease,
   lostBootPhysicalWorkerError,
   matchesRetainedCreateActivation,
   observeCreateActivation,
@@ -309,5 +458,6 @@ export {
   retainCreateReadinessWake,
   retireReplicaCreateWork,
   stopCreateReadinessWake,
+  waitForLearnerLocalReleaseReadiness,
   waitForMaterializedCreateReadiness,
 };
