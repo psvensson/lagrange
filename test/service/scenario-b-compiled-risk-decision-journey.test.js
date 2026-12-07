@@ -200,3 +200,110 @@ test('Scenario B compiled services execute all 4 data-dependent graph shapes ' +
     'actualGraphShape is determined solely by reduced stage data, never expectedGraphShape',
   );
 });
+
+test('Scenario B compiled guest service verifies live payload_checksum and rejects corrupted rows',
+  {timeout: TOOLCHAIN_TIMEOUT_MS}, async (t) => {
+    const dataset = generateScenarioBRiskDataset({
+      profileId: SCENARIO_B_DATA_PROFILE.SMOKE,
+      seed: 20261030,
+    });
+    const corrupted = {
+      ...dataset,
+      tables: {
+        ...dataset.tables,
+        accountEvents: dataset.tables.accountEvents.map((row, idx) =>
+          idx === 0 ? {...row, payloadChecksum: (row.payloadChecksum + 1) % 10007} : row),
+      },
+    };
+    const plan = buildScenarioBWorkloadPlan({
+      dataset: corrupted,
+      requestCount: 4,
+    });
+    const targetAccountId = corrupted.tables.accountEvents[0].accountId;
+    const req = plan.requests.find((r) => r.accountId === targetAccountId) || {
+      ...plan.requests[0],
+      accountId: targetAccountId,
+    };
+    const harness = await createScenarioBCompiledServiceHarness({
+      dataset: corrupted,
+      pageRowBound: 2,
+      shardCount: 3,
+      stageBarrierDelayMs: 5,
+    });
+    t.teardown(async () => {
+      await harness.shutdown();
+    });
+    let caught = null;
+    try {
+      await harness.executeDecision(req);
+    } catch (err) {
+      caught = err;
+    }
+    t.ok(caught !== null, 'corrupted payload_checksum row must be rejected during live decision');
+    t.match(String(caught?.message || caught), /SCENARIO_B_ROW_CHECKSUM_MISMATCH|checksum|500|failed/iu);
+  });
+
+test('insertBatchedScenarioBRows retries definitive pre-commit refusals and hands ambiguous timeouts to idempotent single-row inserts',
+  async (t) => {
+    const {insertBatchedScenarioBRows} = await import(
+      '../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js'
+    );
+    const rows = [
+      {accountId: 'acc-1', eventId: 'e1'},
+      {accountId: 'acc-1', eventId: 'e2'},
+    ];
+    const toVals = (row) => [row.accountId, row.eventId];
+    const param = (i) => `$${i}`;
+    const tableSql = 'INSERT INTO account_events (account_id, event_id)';
+
+    // 1. Ambiguous timeout after partial commit must NOT retry the full batch (which would
+    // throw 23505 UNIQUE); it must hand directly to single-row idempotent inserts.
+    const committed = new Set();
+    const sqlLog = [];
+    await insertBatchedScenarioBRows(
+      async (sql, params) => {
+        sqlLog.push({sql, count: params.length});
+        if (/^SELECT\s+COUNT/iu.test(sql)) {
+          const key = `${params[0]}:${params[1]}`;
+          return {rows: [{row_count: committed.has(key) ? 1 : 0}]};
+        }
+        if (params.length > 2) {
+          committed.add(`${params[0]}:${params[1]}`);
+          throw new Error('Request timed out waiting for commit response');
+        }
+        const key = `${params[0]}:${params[1]}`;
+        if (committed.has(key)) {
+          const dup = new Error('UNIQUE constraint failed: account_events.event_id');
+          dup.code = '23505';
+          throw dup;
+        }
+        committed.add(key);
+        return {rows: []};
+      },
+      param,
+      tableSql,
+      rows,
+      toVals,
+    );
+    t.equal(sqlLog.filter((entry) => entry.count > 2).length, 1,
+      'ambiguous timeout executes batch only once before single-row idempotent recovery');
+    t.same([...committed].sort(), ['acc-1:e1', 'acc-1:e2'],
+      'all rows committed via single-row idempotent recovery');
+
+    // 2. Definitive pre-commit refusal (partition_write_cutover_paused) retries at batch level.
+    let batchAttempts = 0;
+    await insertBatchedScenarioBRows(
+      async (_sql, params) => {
+        batchAttempts += 1;
+        if (batchAttempts === 1 && params.length > 2) {
+          throw new Error('partition_write_cutover_paused: not_applied_source_unchanged');
+        }
+        return {rows: []};
+      },
+      param,
+      tableSql,
+      rows,
+      toVals,
+    );
+    t.equal(batchAttempts, 2, 'definitive pre-commit refusal retried cleanly at batch granularity');
+  });

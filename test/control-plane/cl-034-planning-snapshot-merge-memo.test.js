@@ -218,3 +218,141 @@ t.test('authoritative owner answer is not merged again inside the same readiness
     t.equal(consumed, answer,
       'the same owner-built frozen planning answer should cross the seam');
   });
+
+t.test('resolveMembershipPublicationPlanningSnapshot reuses mergedInput WeakMap identity and preserves live clusterIncarnationFence',
+  async (t) => {
+    const cache = {
+      addListener() {},
+      filter() {
+        return [];
+      },
+      get() {
+        return null;
+      },
+      getAll() {
+        return [];
+      },
+      getTableMutationVersion() {
+        return 1;
+      },
+    };
+    const readiness = createReadinessServiceForTest({
+      nodeId: 'seed',
+      now: () => T0,
+      systemTableCache: cache,
+    });
+    const directSnapshot = Object.freeze({
+      targetNodeId: 'seed',
+      publicationEpoch: 20,
+      publicationStatus: 'PUBLISHED',
+      publicationObservationState: 'PUBLISHED',
+      pendingAckCount: 0,
+      pendingAckEvidenceState: 'REQUIRED_ACK_NODE_LIST',
+      requiredAckNodeIds: Object.freeze([]),
+      acknowledgedNodeIds: Object.freeze([]),
+      pendingAckNodeIds: Object.freeze([]),
+    });
+    const providedSnapshot = Object.freeze({
+      publicationEpoch: 20,
+      publicationStatus: 'PUBLISHED',
+      publicationObservationState: 'PUBLISHED',
+      pendingAckCount: 1,
+      pendingAckEvidenceState: 'COUNT_ONLY',
+      priorityRecoveryReasonCodes: Object.freeze(['pending_ack']),
+    });
+    readiness.buildMembershipPublicationPlanningSnapshot = () => directSnapshot;
+
+    let fenceValue = Object.freeze({clusterIncarnationId: 'inc-1', localState: 'CURRENT'});
+    readiness.getLocalClusterIncarnationFence = () => fenceValue;
+
+    const observedInputs = [];
+    const origBuild = readiness.buildPriorityRecoveryPlanningProjection.bind(readiness);
+    readiness.buildPriorityRecoveryPlanningProjection = (input, observedAt) => {
+      observedInputs.push(input);
+      return origBuild(input, observedAt);
+    };
+    let untrackedBuilds = 0;
+    const origUntracked =
+      readiness.buildPriorityRecoveryPlanningProjectionUntracked.bind(readiness);
+    readiness.buildPriorityRecoveryPlanningProjectionUntracked = (input) => {
+      untrackedBuilds += 1;
+      return origUntracked(input);
+    };
+
+    const first = readiness.resolveMembershipPublicationPlanningSnapshot({
+      nodeId: 'seed',
+      observedAt: iso(1),
+      membershipPublicationPlanningSnapshot: providedSnapshot,
+    });
+    const firstMergedInput = observedInputs.at(-1);
+    const callsAfterFirst = observedInputs.length;
+    const untrackedAfterFirst = untrackedBuilds;
+    const second = readiness.resolveMembershipPublicationPlanningSnapshot({
+      nodeId: 'seed',
+      observedAt: iso(2),
+      membershipPublicationPlanningSnapshot: providedSnapshot,
+    });
+    t.equal(
+      observedInputs.length,
+      callsAfterFirst + 1,
+      'second call skips merge helpers and invokes projection once directly',
+    );
+    t.equal(
+      observedInputs.at(-1),
+      firstMergedInput,
+      'identical frozen (direct, provided) pair reuses exact mergedInput identity',
+    );
+    t.equal(
+      untrackedBuilds,
+      untrackedAfterFirst,
+      'canonical projection WeakMap hits on second call with zero untracked rebuilds',
+    );
+    t.equal(second, first, 'stable fence returns same canonical projection');
+    t.equal(first.clusterIncarnationFence, fenceValue, 'first carries initial fence');
+
+    // Mutate live clusterIncarnationFence while keeping identical frozen inputs:
+    // live fence MUST be observed (no stale fence caching).
+    fenceValue = Object.freeze({clusterIncarnationId: 'inc-2', localState: 'STALE'});
+    const third = readiness.resolveMembershipPublicationPlanningSnapshot({
+      nodeId: 'seed',
+      observedAt: iso(3),
+      membershipPublicationPlanningSnapshot: providedSnapshot,
+    });
+    t.equal(
+      observedInputs.at(-1),
+      firstMergedInput,
+      'mergedInput identity still reused so publicationRecoveryGateMemo hits',
+    );
+    t.equal(
+      third.clusterIncarnationFence,
+      fenceValue,
+      'live clusterIncarnationFence update is immediately observed',
+    );
+    t.not(third, first, 'fence change produces fresh projection');
+
+    // Unfrozen inputs must not be cached so in-place mutations are never stale.
+    const mutableProvided = {
+      publicationEpoch: 20,
+      publicationStatus: 'PUBLISHED',
+      pendingAckCount: 1,
+      pendingAckEvidenceState: 'REQUIRED_ACK_NODE_LIST',
+      requiredAckNodeIds: ['n2'],
+      acknowledgedNodeIds: [],
+      pendingAckNodeIds: ['n2'],
+    };
+    const m1 = readiness.resolveMembershipPublicationPlanningSnapshot({
+      nodeId: 'seed',
+      observedAt: iso(4),
+      membershipPublicationPlanningSnapshot: mutableProvided,
+    });
+    mutableProvided.requiredAckNodeIds = ['n2', 'n3', 'n4'];
+    mutableProvided.pendingAckNodeIds = ['n2', 'n3', 'n4'];
+    mutableProvided.pendingAckCount = 3;
+    const m2 = readiness.resolveMembershipPublicationPlanningSnapshot({
+      nodeId: 'seed',
+      observedAt: iso(5),
+      membershipPublicationPlanningSnapshot: mutableProvided,
+    });
+    t.equal(m1.pendingAckCount, 1, 'initial unfrozen pendingAckCount observed');
+    t.equal(m2.pendingAckCount, 3, 'mutated unfrozen input is never served stale');
+  });

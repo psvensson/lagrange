@@ -224,3 +224,173 @@ test('ENGAGEMENT: the 1s prepared-state-hold sweep ticks the cadence on a ' +
     fs.rmSync(workDir, {recursive: true, force: true});
   }
 });
+
+test('leader cadence threshold evaluation avoids full _raft_rs_log materialization, measures exact UTF-8 bytes, and does not re-hash split-pinned checkpoints', async (t) => {
+  const {RaftRsDurableStore} = await import('../../src/raft/raft-rs-durable-store.js');
+  const {
+    createSqliteStateMachineCheckpoint,
+    readCheckpoint,
+  } = await import('../../src/raft/snapshot-checkpoint-store.js');
+  const {RAFT_CHECKPOINT_PAYLOAD_FILE} = await import(
+    '../../src/raft/snapshot-checkpoint-constants.js'
+  );
+  const {
+    applyMirrorRetentionCustodyCommand,
+  } = await import('../../src/partition/partition-committed-statement-outcome.js');
+  const {
+    MIRROR_CUSTODY_FORMAT,
+  } = await import('../../src/partition/partition-committed-statement-outcome-constants.js');
+  const {
+    PARTITION_SERVICE_OPERATION,
+  } = await import('../../src/partition/partition-service-constants.js');
+  const {
+    WORKFLOW_FAMILY,
+  } = await import('../../src/partition/partition-constants.js');
+  const {
+    buildSnapshotCatchupIdentity,
+  } = await import('../../src/raft/snapshot-catchup.js');
+  const {
+    RaftRsPeerIdentityRegistry,
+    deriveRaftRsPeerId,
+  } = await import('../../src/raft/raft-rs-peer-identity.js');
+  const fixture = createServiceFixture();
+  const {service, checkpointsRoot} = fixture;
+  const origReadDurable = RaftRsDurableStore.readDurableRecordIn;
+  let fullReadCalls = 0;
+  try {
+    service.db.exec(`CREATE TABLE ${STATE_TABLE} (id TEXT PRIMARY KEY, payload TEXT)`);
+    new RaftRsDurableStore(service.db);
+    const replicaId = `${PARTITION_ID}-r1`;
+    const peerId = deriveRaftRsPeerId(replicaId);
+    new RaftRsPeerIdentityRegistry(service.db).reserveCommittedReplica(replicaId, peerId);
+    const asciiPayload = Buffer.from(
+      JSON.stringify({type: 'SQL', sql: 'INSERT INTO cadence_rows VALUES (1, ?)', pad: 'B'.repeat(2048)}),
+      'utf8',
+    ).toString('base64');
+    const utf8Payload = Buffer.from(
+      JSON.stringify({type: 'SQL', note: 'héllo🚀'}),
+      'utf8',
+    ).toString('base64');
+    const rawUtf8 = 'héllo🚀';
+    service.db.transaction(() => {
+      const ins = service.db.prepare(
+        'INSERT INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+      );
+      ins.run(PARTITION_ID, 1, asciiPayload);
+      ins.run(PARTITION_ID, 2, utf8Payload);
+      ins.run(PARTITION_ID, 3, null);
+      ins.run('utf8-octet-probe', 1, rawUtf8);
+      service.db.prepare(
+        'INSERT INTO _raft_rs_hard_state (group_id, term, vote, commit_index) VALUES (?, 1, ?, 3)',
+      ).run(PARTITION_ID, peerId);
+      service.db.prepare(
+        'INSERT INTO _raft_rs_applied_state (group_id, applied_index, voters, learners, ' +
+        'voters_outgoing, learners_next, auto_leave, membership_generation_index) ' +
+        'VALUES (?, 3, ?, ?, ?, ?, 0, 1)',
+      ).run(PARTITION_ID, JSON.stringify([peerId]), '[]', '[]', '[]');
+    })();
+    t.equal(
+      RaftRsDurableStore.readLogDataBytesInRangeIn(service.db, 'utf8-octet-probe', 0, 1),
+      Buffer.byteLength(rawUtf8, 'utf8'),
+      'OCTET_LENGTH returns exact UTF-8 byte count (10) rather than character count (7)',
+    );
+    RaftRsDurableStore.readDurableRecordIn = (...args) => {
+      fullReadCalls += 1;
+      return origReadDurable(...args);
+    };
+    const cadence = createPartitionSnapshotCadence({
+      service,
+      entryThreshold: 1000,
+      byteThresholdBytes: 10 * 1024 * 1024,
+    });
+    const expectedBytes = Buffer.byteLength(asciiPayload, 'utf8') +
+      Buffer.byteLength(utf8Payload, 'utf8');
+    const tick1 = await cadence.tick(Date.now());
+    t.equal(tick1.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD);
+    t.equal(tick1.pendingLogBytes, expectedBytes,
+      'OCTET_LENGTH matches exact UTF-8 byte length across base64, multi-byte UTF-8, and NULL');
+    t.equal(fullReadCalls, 0,
+      'cadence threshold check never materializes full _raft_rs_log via readDurableRecordIn');
+
+    // Seal an uncompacted checkpoint at index 3 while an active split mirror
+    // barrier at index 0 pins compaction at compactedIndex=0.
+    const created = await createSqliteStateMachineCheckpoint({
+      db: service.db,
+      identity: buildSnapshotCatchupIdentity({
+        partitionId: PARTITION_ID,
+        tableName: STATE_TABLE,
+      }),
+      checkpointsRoot,
+      raftRsGroupId: PARTITION_ID,
+    });
+    t.equal(created.outcome, 'created');
+    applyMirrorRetentionCustodyCommand(
+      {
+        ...service,
+        replicaId,
+        emit() {},
+        resolveCommittedWrite() {},
+      },
+      {
+        index: 3,
+        afterCommit() {},
+        command: {
+          type: PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY,
+          action: 'PIN',
+          entryId: 'pin-cadence-test',
+          partitionId: PARTITION_ID,
+          timestamp: '1',
+          proposedBy: 'peer-r2',
+          proposedAt: 1,
+          custody: {
+            format: MIRROR_CUSTODY_FORMAT,
+            barrierIndex: 0,
+            workflowId: 'wf-cadence-pin',
+            workflowAttempt: 1,
+            workflowFenceToken: 1,
+            targetPartitionVersion: 2,
+            family: WORKFLOW_FAMILY.SPLIT,
+          },
+        },
+      },
+    );
+    const pinnedTick1 = await cadence.tick(Date.now());
+    const pinnedTick2 = await cadence.tick(Date.now());
+    t.equal(pinnedTick1.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD,
+      'split-pinned uncompacted checkpoint stays below_threshold without redundant sweep/compaction');
+    t.equal(pinnedTick2.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD);
+    t.equal(pinnedTick2.checkpointedIndex, 3);
+    t.equal(fullReadCalls, 0,
+      'pinned checkpoint ticks never invoke full readDurableRecordIn');
+
+    // Tampering with payload.db on disk invalidates the stat-stamped cache immediately,
+    // including same-jiffy in-place overwrites inside Linux's 4ms coarse clock window.
+    const payloadPath = path.join(created.checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
+    const raw = fs.readFileSync(payloadPath);
+    raw[0] = raw[0] ^ 0xff;
+    fs.writeFileSync(payloadPath, raw);
+    t.not(readCheckpoint({checkpointDir: created.checkpointDir}).outcome, 'valid');
+    const afterCorrupt = await cadence.tick(Date.now());
+    t.equal(afterCorrupt.checkpointedIndex, 0,
+      'corrupted uncompacted checkpoint is detected and evicted despite prior cache entry');
+
+    // Dropping _raft_rs_log must produce a typed refusal from checkpoint creation,
+    // never an uncaught SqliteError.
+    service.db.exec('DROP TABLE _raft_rs_log');
+    const missingLogResult = await createSqliteStateMachineCheckpoint({
+      db: service.db,
+      identity: buildSnapshotCatchupIdentity({
+        partitionId: PARTITION_ID,
+        tableName: STATE_TABLE,
+      }),
+      checkpointsRoot,
+      raftRsGroupId: PARTITION_ID,
+    });
+    t.equal(missingLogResult.outcome, 'apply_watermark_divergence',
+      'missing _raft_rs_log surfaces typed apply_watermark_divergence refusal');
+    t.same(missingLogResult.reasons, ['raft_rs_boundary']);
+  } finally {
+    RaftRsDurableStore.readDurableRecordIn = origReadDurable;
+    fixture.close();
+  }
+});

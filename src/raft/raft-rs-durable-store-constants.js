@@ -101,6 +101,22 @@ const RAFT_RS_SQL = Object.freeze({
     FROM ${RAFT_RS_TABLE.LOG}
     WHERE group_id = ? AND log_index = ?
   `,
+  SELECT_LOG_ENTRY_EXISTS: `
+    SELECT 1 AS present
+    FROM ${RAFT_RS_TABLE.LOG}
+    WHERE group_id = ?
+    LIMIT 1
+  `,
+  SELECT_LOG_ENTRY_TERM_AT: `
+    SELECT term
+    FROM ${RAFT_RS_TABLE.LOG}
+    WHERE group_id = ? AND log_index = ?
+  `,
+  SELECT_LOG_DATA_BYTES_RANGE: `
+    SELECT COALESCE(SUM(OCTET_LENGTH(data)), 0) AS total_bytes
+    FROM ${RAFT_RS_TABLE.LOG}
+    WHERE group_id = ? AND log_index > ? AND log_index <= ?
+  `,
   SELECT_LOG_ENTRIES_UP_TO: `
     SELECT log_index, term, entry_type, data
     FROM ${RAFT_RS_TABLE.LOG}

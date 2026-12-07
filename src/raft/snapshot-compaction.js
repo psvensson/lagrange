@@ -57,12 +57,12 @@ function raftRsProofTermConflicts(db, groupId, descriptor) {
   if (descriptor.raftRs && descriptor.raftRs.groupId !== groupId) {
     return true;
   }
-  const record = RaftRsDurableStore.readDurableRecordIn(db, groupId);
-  const entry = record.entries.find(
-    ({index}) => Number(index) === descriptor.lastIncludedIndex);
-  if (entry) {
-    return Number(entry.term) !== descriptor.lastIncludedTerm;
+  const entryTerm = RaftRsDurableStore.readLogEntryTermIn(
+    db, groupId, descriptor.lastIncludedIndex);
+  if (entryTerm !== null) {
+    return Number(entryTerm) !== descriptor.lastIncludedTerm;
   }
+  const record = RaftRsDurableStore.readDurableMetadataIn(db, groupId);
   if (record.snapshot &&
       Number(record.snapshot.metadata.index) === descriptor.lastIncludedIndex) {
     return Number(record.snapshot.metadata.term) !==

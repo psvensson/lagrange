@@ -152,9 +152,11 @@ class ManagedSplitTopologyAdapter {
     return this.sqlQueryEngine.buildManagedSplitPlan(...args);
   }
 
-  resolveProvisionTargetNodeIds(replicaCount) {
-    return this.sqlQueryEngine.resolveProvisionTargetNodeIds(replicaCount) ||
-      [];
+  resolveProvisionTargetNodeIds(replicaCount, partitionId = null) {
+    return this.sqlQueryEngine.resolveProvisionTargetNodeIds(
+      replicaCount,
+      partitionId,
+    ) || [];
   }
 
   getRoutablePartitionServiceNodeIds(partitionId) {

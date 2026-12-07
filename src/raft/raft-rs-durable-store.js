@@ -15,23 +15,12 @@ import {
 import {observePersistedPartitionTerm} from '../storage/retained-read-view-custody.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
-  RAFT_RS_BOOLEAN_COLUMN,
-  RAFT_RS_COMMIT_DURABILITY,
-  RAFT_RS_CONF_STATE_FIELD,
-  RAFT_RS_CONF_STATE_MEMBER_FIELDS,
-  RAFT_RS_MEMBERSHIP_GENERATION_COLUMN,
-  RAFT_RS_PARTICIPATION_GATE_COLUMNS,
-  RAFT_RS_PERSISTENCE_ADMISSION,
-  RAFT_RS_RECORD_COMPATIBILITY,
-  RAFT_RS_RECORD_TABLES,
-  RAFT_RS_RETAINED_HISTORY_REASON,
-  RAFT_RS_SCHEMA_SQL,
-  RAFT_RS_SQL,
-  RAFT_RS_STORE_ERROR_CODE,
-  RAFT_RS_STORE_ERROR_MSG,
-  RAFT_RS_SYNCHRONOUS_PRAGMA,
-  RAFT_RS_TABLE,
-  RAFT_RS_ZERO_INDEX,
+  RAFT_RS_BOOLEAN_COLUMN, RAFT_RS_COMMIT_DURABILITY, RAFT_RS_CONF_STATE_FIELD,
+  RAFT_RS_CONF_STATE_MEMBER_FIELDS, RAFT_RS_MEMBERSHIP_GENERATION_COLUMN,
+  RAFT_RS_PARTICIPATION_GATE_COLUMNS, RAFT_RS_PERSISTENCE_ADMISSION,
+  RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_RECORD_TABLES, RAFT_RS_RETAINED_HISTORY_REASON,
+  RAFT_RS_SCHEMA_SQL, RAFT_RS_SQL, RAFT_RS_STORE_ERROR_CODE, RAFT_RS_STORE_ERROR_MSG,
+  RAFT_RS_SYNCHRONOUS_PRAGMA, RAFT_RS_TABLE, RAFT_RS_ZERO_INDEX,
 } from './raft-rs-durable-store-constants.js';
 import {RAFT_RS_HOST_WRITE} from './raft-rs-host-contract.js';
 import {decodeCommittedProposal} from './raft-rs-proposal-codec.js';
@@ -45,11 +34,9 @@ import {
 import {retainedHistoryError, retainedHistoryOf, validateRetainedRows} from
   './raft-rs-retained-history.js';
 import {
-  compactRaftRsCommittedPrefix,
-  encodeSnapshotWitnessData,
-  forgetSnapshotIndexIn,
-  readCompactedMaxHlcIn,
-  readSnapshotIndexIn,
+  compactRaftRsCommittedPrefix, encodeSnapshotWitnessData, forgetSnapshotIndexIn,
+  hasLogEntryIn, readCompactedMaxHlcIn, readLogDataBytesInRangeIn,
+  readLogEntryTermIn, readSnapshotIndexIn,
 } from './raft-rs-snapshot-witness.js';
 
 const DEFAULT_MAX_JOURNAL_ENTRIES = 256;
@@ -178,7 +165,7 @@ function commitDurably(db, work) {
   }
 }
 
-function readDurableRowsIn(db, groupId) {
+function readDurableRowsIn(db, groupId, includeEntries = true) {
   const statements = sqliteConnectionState(db);
   const hardStateRow = readRecordTable(RAFT_RS_TABLE.HARD_STATE, () =>
     statements.exactStatement(RAFT_RS_SQL.SELECT_HARD_STATE).get(groupId));
@@ -186,8 +173,10 @@ function readDurableRowsIn(db, groupId) {
     statements.exactStatement(RAFT_RS_SQL.SELECT_APPLIED_STATE).get(groupId));
   const snapshotRow = readRecordTable(RAFT_RS_TABLE.SNAPSHOT, () =>
     statements.exactStatement(RAFT_RS_SQL.SELECT_SNAPSHOT).get(groupId));
-  const entryRows = readRecordTable(RAFT_RS_TABLE.LOG, () =>
-    statements.exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRIES).all(groupId));
+  const entryRows = includeEntries ?
+    readRecordTable(RAFT_RS_TABLE.LOG, () =>
+      statements.exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRIES).all(groupId)) :
+    [];
   return {hardStateRow, appliedRow, snapshotRow, entryRows};
 }
 
@@ -624,9 +613,20 @@ class RaftRsDurableStore {
   readDurableRecord(groupId) {
     return readDurableRecordIn(this.db, groupId);
   }
-
   static readDurableRecordIn(db, groupId) {
     return readDurableRecordIn(db, groupId);
+  }
+  readDurableMetadata(groupId) {
+    return durableRecordOf(readDurableRowsIn(this.db, groupId, false));
+  }
+  static readDurableMetadataIn(db, groupId) {
+    return durableRecordOf(readDurableRowsIn(db, groupId, false));
+  }
+  static readLogEntryTermIn(db, groupId, logIndex) {
+    return readLogEntryTermIn(db, groupId, logIndex);
+  }
+  static readLogDataBytesInRangeIn(db, groupId, afterIndex, upToIndex) {
+    return readLogDataBytesInRangeIn(db, groupId, afterIndex, upToIndex);
   }
 
   // One read snapshot, no DDL or normalization before raw-row validation.
@@ -759,9 +759,9 @@ class RaftRsDurableStore {
    * @return {boolean} Whether a record exists.
    */
   hasDurableRecord(groupId) {
-    const record = this.readDurableRecord(groupId);
-    return record.hardState !== null || record.entries.length > 0 ||
-      record.confState.voters.length > 0;
+    const metadata = this.readDurableMetadata(groupId);
+    const hasLog = readRecordTable(RAFT_RS_TABLE.LOG, () => hasLogEntryIn(this.db, groupId));
+    return metadata.hardState !== null || hasLog || metadata.confState.voters.length > 0;
   }
 
   /**

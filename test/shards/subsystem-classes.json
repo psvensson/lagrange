@@ -28,7 +28,7 @@
   "censusSize": 3007,
   "digest": "fnv1a32-cf09f847",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-a22be0d1",
+  "observationDigest": "fnv1a32-ebf484fe",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -21019,6 +21019,12 @@
         "src/query/distributed/distributed-write-coordinator.js"
       ]
     },
+    "test/query/distributed-write-coordinator.test.js": {
+      "files": [
+        "src/query/distributed/distributed-write-constraint-helpers.js",
+        "src/query/sql-value-codec.js"
+      ]
+    },
     "test/query/durable-provisioning-job-owner-directed.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -25083,6 +25089,11 @@
         "src/raft/raft-rs-runtime-owner.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/partition-node-cluster.js"
+      ]
+    },
+    "test/raft/snapshot-cadence.test.js": {
+      "files": [
+        "src/raft/snapshot-checkpoint-constants.js"
       ]
     },
     "test/raft/snapshot-compaction-catchup-integration.test.js": {
@@ -35015,6 +35026,11 @@
       ],
       "directories": [
         "wit"
+      ]
+    },
+    "test/service/scenario-b-compiled-risk-decision-journey.test.js": {
+      "files": [
+        "examples/scenario-b-risk-decision/scenario-b-service-compiler.js"
       ]
     },
     "test/service/scenario-b-descendant-adversarial-regressions.test.js": {

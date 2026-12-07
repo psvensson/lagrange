@@ -269,18 +269,12 @@ test('R1A budget conservation: parallel siblings receive disjoint carved shares 
   'acc-8 with maxTotalChildCalls=6 executes <= 6 child calls live', async () => {
   // Direct verification of disjoint sibling budget carving on evaluateAccount.run
   const capturedBranches = [];
-  const sampleRows = [
-    {
-      account_id: 'acc-split',
-      amount_cents: 1000,
-      byte_size: 128,
-      cross_entity_alert: 1,
-      event_id: 'ae-split-1',
-      event_payload: 'v2|ts=1729999000|links=merchant:mer-a,device:dev-b,related-account:rel-c',
-      flagged: 1,
-      risk_points: 6000,
-    },
-  ];
+  const splitPayload = 'v2|ts=1729999000|links=merchant:mer-a,device:dev-b,related-account:rel-c';
+  const sampleRows = [{
+    account_id: 'acc-split', amount_cents: 1000, byte_size: 128, cross_entity_alert: 1,
+    event_id: 'ae-split-1', event_payload: splitPayload,
+    payload_checksum: computeV2PayloadChecksumBps(splitPayload), flagged: 1, risk_points: 6000,
+  }];
   evaluateAccount.run(
     sampleRows,
     {
@@ -429,11 +423,12 @@ async () => {
 
   const runDirectFold = () => {
     const emitted = [];
+    const diaPayload = 'v2|ts=1729999000|links=merchant:mer-8,device:dev-8';
     evaluateAccount.run(
       [{
         account_id: 'acc-8', amount_cents: 1000, byte_size: 128, cross_entity_alert: 1,
-        event_id: 'ae-dia-1', event_payload: 'v2|ts=1729999000|links=merchant:mer-8,device:dev-8',
-        flagged: 1, risk_points: 6000,
+        event_id: 'ae-dia-1', event_payload: diaPayload,
+        payload_checksum: computeV2PayloadChecksumBps(diaPayload), flagged: 1, risk_points: 6000,
       }],
       {
         accountId: 'acc-8',
@@ -463,6 +458,10 @@ async () => {
 
 test('R1C multi-shard merge: reduceStagePartials combines shard 1 + shard 2 rows, scores, ' +
   'and deduplicated child subtrees into nestedInvestigation.stages[0]', () => {
+  const withChecksum = (row) => ({
+    ...row,
+    payload_checksum: computeV2PayloadChecksumBps(row.event_payload),
+  });
   const shard1Rows = [
     {
       account_id: 'acc-ms', amount_cents: 500, byte_size: 100, cross_entity_alert: 1,
@@ -474,7 +473,7 @@ test('R1C multi-shard merge: reduceStagePartials combines shard 1 + shard 2 rows
       event_id: 'ae-ms-2', event_payload: 'v2|ts=1729999000|links=none',
       flagged: 0, risk_points: 600,
     },
-  ];
+  ].map(withChecksum);
   const shard2Rows = [
     {
       account_id: 'acc-ms', amount_cents: 300, byte_size: 80, cross_entity_alert: 1,
@@ -491,7 +490,7 @@ test('R1C multi-shard merge: reduceStagePartials combines shard 1 + shard 2 rows
       event_id: 'ae-ms-5', event_payload: 'v2|ts=1729999000|links=none',
       flagged: 0, risk_points: 400,
     },
-  ];
+  ].map(withChecksum);
   const childStub = (stageName, entityId, scoreBps) => ({
     bytesScanned: 96, contributingShards: 1, crossEntityAlertCount: 0,
     discoveredLinks: [], emittedBytes: 64, entityId, flaggedCount: 0,

@@ -100,3 +100,33 @@ test('an empty committed cohort is consumed once through target resolution', (t)
   t.equal(fixture.getRetiredTrustCalls(), 0);
   t.end();
 });
+
+test('partition-keyed Rendezvous target ordering spreads tables across a 7-node cohort deterministically without reading cache', (t) => {
+  const nodeIds = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6', 'n7'];
+  const fixtureA = makeEngine(nodeIds);
+  fixtureA.engine.nodeId = 'n6';
+  const fixtureB = makeEngine(nodeIds);
+  fixtureB.engine.nodeId = 'n3';
+  const counts = Object.fromEntries(nodeIds.map((nodeId) => [nodeId, 0]));
+  for (let tableIdx = 1; tableIdx <= 8; tableIdx += 1) {
+    const partitionId = `tbl-${tableIdx}-p1`;
+    const fromA = fixtureA.engine.resolveProvisionTargetNodeIdsWithDiagnostics(
+      3, undefined, partitionId,
+    );
+    const fromB = fixtureB.engine.resolveProvisionTargetNodeIdsWithDiagnostics(
+      3, undefined, partitionId,
+    );
+    t.same(fromA.nodeIds, fromB.nodeIds,
+      `Rendezvous spread is coordinator-independent for ${partitionId}`);
+    t.equal(fromA.nodeIds.length, 3);
+    for (const nodeId of fromA.nodeIds) counts[nodeId] += 1;
+  }
+  const activeNodes = nodeIds.filter((nodeId) => counts[nodeId] > 0);
+  t.equal(activeNodes.length, 7,
+    `all 7 nodes participate in initial table placement: ${JSON.stringify(counts)}`);
+  t.equal(fixtureA.getRetiredTrustCalls(), 0);
+  // Without partitionId, backward-compatible local-first lexicographic order holds.
+  const defaultOrder = fixtureA.engine.orderProvisionTargetNodeIds(nodeIds);
+  t.same(defaultOrder, ['n6', 'n1', 'n2', 'n3', 'n4', 'n5', 'n7']);
+  t.end();
+});

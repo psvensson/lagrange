@@ -245,6 +245,7 @@ function renderTableColumnsSql(tableName, schema) {
 }
 
 export {
+  SQLITE_AFFINITY,
   renderTableColumnsSql,
   renderTableDefinitionSql,
   renderTableDefinitionSqlIfAbsent,

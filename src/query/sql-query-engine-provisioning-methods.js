@@ -1,8 +1,18 @@
+import {createHash} from 'node:crypto';
 import {readLowerStateField} from '../utils/state-field-read.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_FUNCTION = 'function';
+const RENDEZVOUS_HASH_ALGORITHM = 'sha256';
+const RENDEZVOUS_HASH_ENCODING = 'hex';
+const RENDEZVOUS_KEY_SEPARATOR = '\u0000';
+
+function rendezvousNodeScore(partitionId, nodeId) {
+  return createHash(RENDEZVOUS_HASH_ALGORITHM)
+    .update(`${partitionId}${RENDEZVOUS_KEY_SEPARATOR}${nodeId}`)
+    .digest(RENDEZVOUS_HASH_ENCODING);
+}
 
 const {
   ConfigurationManager,
@@ -96,9 +106,11 @@ class SQLQueryEngineProvisioningMethods {
    * @return {Array<string>} Ordered node IDs.
    * @private
    */
-  resolveProvisionTargetNodeIds(requestedReplicaCount) {
+  resolveProvisionTargetNodeIds(requestedReplicaCount, partitionId = null) {
     return this.resolveProvisionTargetNodeIdsWithDiagnostics(
       requestedReplicaCount,
+      undefined,
+      partitionId,
     ).nodeIds;
   }
 
@@ -106,12 +118,14 @@ class SQLQueryEngineProvisioningMethods {
    * Resolve active node IDs plus eligibility diagnostics.
    * @param {number} requestedReplicaCount
    * @param {Object|null} [cohort] The captured serving answer, if already read.
+   * @param {string|null} [partitionId] Optional partition ID for deterministic Rendezvous spread.
    * @return {{nodeIds: string[], diagnostics: Object}}
    * @private
    */
   resolveProvisionTargetNodeIdsWithDiagnostics(
     requestedReplicaCount,
     cohort,
+    partitionId = null,
   ) {
     const desiredReplicaCount =
       Number.isInteger(requestedReplicaCount) && requestedReplicaCount > 0 ?
@@ -122,7 +136,10 @@ class SQLQueryEngineProvisioningMethods {
       this.resolveProvisionTargetNodeDiagnostics(desiredReplicaCount, cohort);
     const selectedNodeIds = diagnostics.selectedNodeIds;
 
-    const orderedNodeIds = this.orderProvisionTargetNodeIds(selectedNodeIds);
+    const orderedNodeIds = this.orderProvisionTargetNodeIds(
+      selectedNodeIds,
+      partitionId,
+    );
     const cappedNodeIds = orderedNodeIds.slice(
       0,
       Math.max(1, Math.min(desiredReplicaCount, orderedNodeIds.length)),
@@ -139,13 +156,29 @@ class SQLQueryEngineProvisioningMethods {
   }
 
   /**
-   * Order node IDs lexicographically while keeping the local node first.
+   * Order eligible node IDs deterministically. When a partitionId is supplied,
+   * uses Rendezvous (HRW) hashing over `(partitionId, nodeId)` so tables and
+   * split children spread uniformly across all eligible cluster nodes rather
+   * than concentrating on the same lexicographic prefix. Without a partitionId,
+   * preserves lexicographic order with the local node first.
    * @param {Array<string>} nodeIds
+   * @param {string|null} [partitionId=null]
    * @return {Array<string>}
    * @private
    */
-  orderProvisionTargetNodeIds(nodeIds) {
+  orderProvisionTargetNodeIds(nodeIds, partitionId = null) {
     const uniqueNodeIds = [...new Set(nodeIds)];
+    if (typeof partitionId === LOCAL_STR_STRING && partitionId.length > 0) {
+      const scored = uniqueNodeIds.map((nodeId) => ({
+        nodeId,
+        score: rendezvousNodeScore(partitionId, nodeId),
+      }));
+      scored.sort((left, right) => {
+        if (left.score !== right.score) return left.score < right.score ? -1 : 1;
+        return left.nodeId === right.nodeId ? 0 : left.nodeId < right.nodeId ? -1 : 1;
+      });
+      return scored.map((entry) => entry.nodeId);
+    }
     uniqueNodeIds.sort((left, right) => left.localeCompare(right));
     if (uniqueNodeIds.includes(this.nodeId)) {
       uniqueNodeIds.splice(uniqueNodeIds.indexOf(this.nodeId), 1);

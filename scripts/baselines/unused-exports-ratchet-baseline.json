@@ -744,7 +744,6 @@
   "src/policy/policy-constants.js::STRING",
   "src/query/distributed/coordinator-merge-session.js::materializeRowObjects",
   "src/query/distributed/distributed-select-partial-rewrite.js::PARTIAL_TABLE_NAME",
-  "src/query/distributed/distributed-write-constraint-helpers.js::evaluateKeyExpressionsInSqlite",
   "src/query/pg/postgres-wire-description-catalog.js::PG_TYPE_SIZE",
   "src/query/sql-locking-read-remote.js::acquireAuthoritativePartitionReservation",
   "src/query/sql-locking-read-remote.js::resolvePartitionServiceEntry",

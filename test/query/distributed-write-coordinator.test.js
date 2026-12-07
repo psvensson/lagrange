@@ -556,3 +556,84 @@ test('executePlan - rejected promises captured as failures', async (t) => {
   t.equal(result.firstFailedParticipant.partitionId, 'p2');
   t.equal(result.firstFailedParticipant.error, 'connection reset');
 });
+
+test('extractCoordinatorKeyValue fast path matches fresh in-memory SQLite across all affinities and edge cases', async (t) => {
+  const {default: Database} = await import('better-sqlite3');
+  const {EXPR_TYPE} = await import('../../src/query/parser-constants.js');
+  const {evaluateKeyExpressionsInSqlite, extractCoordinatorKeyValue} = await import(
+    '../../src/query/distributed/distributed-write-constraint-helpers.js'
+  );
+  const {decodeTypedParams, encodeTypedParams} = await import(
+    '../../src/query/sql-value-codec.js'
+  );
+  const {renderTableColumnsSql} = await import('../../src/query/sql-table-definition.js');
+  const minSafe = BigInt(Number.MIN_SAFE_INTEGER);
+  const maxSafe = BigInt(Number.MAX_SAFE_INTEGER);
+  const normalizeOracleCell = (row) => {
+    const out = row[0] === undefined ? null : row[0];
+    return typeof out === 'bigint' && out >= minSafe && out <= maxSafe ? Number(out) : out;
+  };
+  const oracleEval = (val, columnSchema) => {
+    const [typed] = decodeTypedParams(encodeTypedParams([val]));
+    const db = new Database(':memory:');
+    try {
+      db.defaultSafeIntegers(true);
+      if (columnSchema?.type || columnSchema?.collation) {
+        db.exec(renderTableColumnsSql('__oracle', {columns: [{...columnSchema, name: 'c0'}]}));
+        db.prepare('INSERT INTO "__oracle" ("c0") SELECT ?').run(typed);
+        return normalizeOracleCell(
+          db.prepare('SELECT "c0" FROM "__oracle"').raw(true).safeIntegers(true).get(),
+        );
+      }
+      return normalizeOracleCell(db.prepare('SELECT ?').raw(true).safeIntegers(true).get(typed));
+    } finally {
+      db.close();
+    }
+  };
+  const schemas = [
+    null,
+    {name: 'k', type: 'TEXT'},
+    {name: 'k', type: 'TEXT', collation: 'NOCASE'},
+    {name: 'k', type: 'INTEGER'},
+    {name: 'k', type: 'BIGINT'},
+    {name: 'k', type: 'REAL'},
+    {name: 'k', type: 'NUMERIC'},
+    {name: 'k', type: 'BLOB'},
+  ];
+  const values = [
+    null, '', 'acct-0001', '42', '007', 'héllo🚀',
+    0, -0, 1, -1, 42, 42.5, Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER,
+    0n, 42n, (1n << 60n), -(1n << 60n), true, false, Buffer.from('abc'),
+  ];
+  const paramExpr = {type: EXPR_TYPE.PARAMETER, index: 0};
+  for (const schema of schemas) {
+    for (const val of values) {
+      const actual = extractCoordinatorKeyValue(null, paramExpr, [val], schema);
+      const expected = oracleEval(val, schema);
+      t.same(actual, expected,
+        `affinity match for type=${schema?.type ?? 'NONE'} val=${String(val)} (${typeof val})`);
+    }
+  }
+  // Invalid UTF-16 unpaired surrogate, NaN, and invalid collation must still fail closed.
+  t.throws(() => extractCoordinatorKeyValue(null, paramExpr, ['\uD800'], {name: 'k', type: 'TEXT'}),
+    'unpaired UTF-16 surrogate refused');
+  t.throws(() => extractCoordinatorKeyValue(null, paramExpr, [Number.NaN], {name: 'k', type: 'REAL'}),
+    'NaN parameter refused');
+  t.throws(() => extractCoordinatorKeyValue(null, paramExpr, ['ok'],
+    {name: 'k', type: 'TEXT', collation: 'NO_SUCH_COLLATION'}),
+  'unknown collation refused');
+  t.throws(() => extractCoordinatorKeyValue(null, paramExpr, ['ok'],
+    {name: 'k', type: 'TEXT COLLATE NO_SUCH_COLLATION'}),
+  'clause-bearing declared type bypasses fast path and fails closed');
+  t.throws(() => extractCoordinatorKeyValue(null, paramExpr, [42],
+    {name: 'k', type: 'INT)'}),
+  'malformed declared type bypasses fast path and fails closed');
+  t.throws(() => extractCoordinatorKeyValue(null,
+    {type: EXPR_TYPE.PARAMETER, index: 0, extra: {type: 'column_ref', column: 'x'}},
+    ['ok'], {name: 'k', type: 'TEXT'}),
+  'hostile nested AST child inside parameter node is refused');
+  t.throws(() => evaluateKeyExpressionsInSqlite([], [], null),
+    'empty expression batch fails closed');
+  t.equal(extractCoordinatorKeyValue(null, paramExpr, ['ok'], {name: 'k', type: '   '}), 'ok',
+    'whitespace-only declared type matches canonical SQLite BLOB/NONE affinity');
+});

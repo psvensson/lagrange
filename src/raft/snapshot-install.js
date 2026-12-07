@@ -298,7 +298,7 @@ function raftRsInstalledImageMatches(checkpointsRoot, replicaDbPath, marker) {
         RAFT_CHECKPOINT_PAYLOAD_KIND.RAFT_RS_REPLICA_IMAGE) return false;
   const db = new Database(replicaDbPath, {readonly: true});
   try {
-    const record = RaftRsDurableStore.readDurableRecordIn(
+    const record = RaftRsDurableStore.readDurableMetadataIn(
       db, checkpoint.descriptor.raftRs.groupId);
     const reservations = readRaftRsPeerIdentityReservations(db);
     const expected = checkpoint.descriptor.raftRs;

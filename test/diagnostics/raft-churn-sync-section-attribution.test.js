@@ -359,3 +359,29 @@ test('stuck_transaction_heal section is recorded around the current participant 
   }
   t.end();
 });
+
+test('reconcileReservations coalesces concurrent overlapping sweeps into one in-flight pass', async (t) => {
+  const {RebalanceCoordinator} = await import('../../src/rebalancer/rebalance-coordinator.js');
+  let sweepCalls = 0;
+  let releaseSweep = null;
+  const gate = new Promise((resolve) => {
+    releaseSweep = resolve;
+  });
+  const coordinator = Object.create(RebalanceCoordinator.prototype);
+  coordinator.reconcileReservationsInFlight = null;
+  coordinator.runReservationReconcileSweep = async () => {
+    sweepCalls += 1;
+    await gate;
+    return {expired: 0, orphansReleased: 0};
+  };
+  const first = coordinator.reconcileReservations();
+  const second = coordinator.reconcileReservations();
+  releaseSweep();
+  const [res1, res2] = await Promise.all([first, second]);
+  t.equal(sweepCalls, 1, 'concurrent callers share one single-flight reservation sweep');
+  t.same(res1, res2);
+  const third = await coordinator.reconcileReservations();
+  t.equal(sweepCalls, 2, 'subsequent call after settle runs a fresh sweep');
+  t.same(third, {expired: 0, orphansReleased: 0});
+  t.end();
+});

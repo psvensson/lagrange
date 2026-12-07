@@ -59,6 +59,7 @@ const SHA256_ALGORITHM = 'sha256';
 const HEX_ENCODING = 'hex';
 const TEMP_BUILD_PREFIX = 'lagrange-scenario-b-service-';
 const INSERT_BATCH_SIZE = 256;
+const INSERT_BATCH_TRANSIENT_RETRIES = 3;
 const MAX_INSERT_PARAMS_PER_STATEMENT = 16384;
 const MAX_INSERT_PARAM_BYTES_PER_STATEMENT = 1024 * 1024;
 
@@ -540,6 +541,39 @@ function buildBatchedInsertQueryFromVals(batchVals, param, tableSql) {
   return {batchSql: `${tableSql} VALUES ${tuples.join(', ')}`, params};
 }
 
+const DEFINITIVE_PRE_COMMIT_BATCH_RETRY_RE =
+  /Schema provisioning remains active|No partitions available|Partition service not found|not routable|not leader|Leader is not ready|target_unavailable|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|No handler registered for address|stale partition epoch|topology_transition_active|serving admission fenced|partition_write_cutover_paused|not_applied_source_unchanged/iu;
+const AMBIGUOUS_BATCH_OUTCOME_RE =
+  /timed out|timeout|Connection to node|No connection to node|Distributed operation failed due to participant failures|Outbound queue for node|50[234]|outcome is unknown/iu;
+
+function isDefinitivePreCommitBatchRetryableError(err) {
+  if (!isTransientProvisioningError(err) || isAmbiguousWriteOutcomeError(err)) {
+    return false;
+  }
+  const msg = String(err?.message || '');
+  return !AMBIGUOUS_BATCH_OUTCOME_RE.test(msg) &&
+    DEFINITIVE_PRE_COMMIT_BATCH_RETRY_RE.test(msg);
+}
+
+async function executeBatchedInsertWithRetry(executeSql, batchSql, params) {
+  let lastBatchErr = null;
+  for (let attempt = 1; attempt <= INSERT_BATCH_TRANSIENT_RETRIES; attempt += 1) {
+    try {
+      await executeSql(batchSql, params);
+      return null;
+    } catch (batchErr) {
+      lastBatchErr = batchErr;
+      if (!isDefinitivePreCommitBatchRetryableError(batchErr)) {
+        return lastBatchErr;
+      }
+      if (attempt < INSERT_BATCH_TRANSIENT_RETRIES) {
+        await sleepDelayMs(DEFAULT_RETRY_DELAY_MS);
+      }
+    }
+  }
+  return lastBatchErr;
+}
+
 async function insertBatchedScenarioBRows(
   executeSql, param, tableSql, rows, toVals, onRow = null,
 ) {
@@ -548,9 +582,8 @@ async function insertBatchedScenarioBRows(
     const {batchRows, batchVals, nextOffset} = takeNextInsertBatch(rows, offset, toVals);
     offset = nextOffset;
     const {batchSql, params} = buildBatchedInsertQueryFromVals(batchVals, param, tableSql);
-    try {
-      await executeSql(batchSql, params);
-    } catch (batchErr) {
+    const batchErr = await executeBatchedInsertWithRetry(executeSql, batchSql, params);
+    if (batchErr !== null) {
       if (!isTransientProvisioningError(batchErr) && !isAmbiguousWriteOutcomeError(batchErr)) {
         throw batchErr;
       }

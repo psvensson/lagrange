@@ -37,28 +37,40 @@ function buildOrReuseDiagnosticPublicationEvidence({
   }, service.publicationEvidenceByConvergence);
 }
 
+function lookupMergedPlanningInput(service, direct, provided) {
+  if (!Object.isFrozen(direct) || !Object.isFrozen(provided)) return null;
+  return service.mergedPlanningInputByDirect?.get(direct)?.get(provided) || null;
+}
+
+function storeMergedPlanningInput(service, direct, provided, mergedInput) {
+  if (!Object.isFrozen(direct) || !Object.isFrozen(provided)) return;
+  service.mergedPlanningInputByDirect ??= new WeakMap();
+  let byProvided = service.mergedPlanningInputByDirect.get(direct);
+  if (!byProvided) {
+    byProvided = new WeakMap();
+    service.mergedPlanningInputByDirect.set(direct, byProvided);
+  }
+  byProvided.set(provided, mergedInput);
+}
+
 function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
   const directPlanningSnapshot = service.buildMembershipPublicationPlanningSnapshot({
     nodeId: context?.nodeId,
     observedAt: context?.observedAt,
     membershipPublication: context?.membershipPublication,
   });
-  const providedPlanningSnapshot =
-    context?.membershipPublicationPlanningSnapshot &&
+  const providedPlanningSnapshot = context?.membershipPublicationPlanningSnapshot &&
     typeof context.membershipPublicationPlanningSnapshot === 'object' ?
-      context.membershipPublicationPlanningSnapshot :
-      null;
+    context.membershipPublicationPlanningSnapshot : null;
   if (!providedPlanningSnapshot) return directPlanningSnapshot;
   if (!directPlanningSnapshot) return providedPlanningSnapshot;
-  if (
-    service.shouldUseProvidedReadyGateForMembershipPublicationPlanningMerge(
-      directPlanningSnapshot,
-      providedPlanningSnapshot,
-    )
-  ) {
-    return service.buildPriorityRecoveryPlanningProjection(
-      providedPlanningSnapshot,
-    );
+  const cachedMergedInput = lookupMergedPlanningInput(
+    service, directPlanningSnapshot, providedPlanningSnapshot);
+  if (cachedMergedInput) return service.buildPriorityRecoveryPlanningProjection(cachedMergedInput);
+  if (service.shouldUseProvidedReadyGateForMembershipPublicationPlanningMerge(
+    directPlanningSnapshot, providedPlanningSnapshot,
+  )) {
+    return service.buildPriorityRecoveryPlanningProjection(providedPlanningSnapshot);
   }
   const preferDirectReadyGate =
     service.shouldUseDirectReadyGateForMembershipPublicationPlanningMerge(
@@ -304,7 +316,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     diagnosticPublicationEvidence?.priorityRecoveryObservation ||
     publicationEvidence.priorityRecoveryObservation ||
     null;
-  return service.buildPriorityRecoveryPlanningProjection({
+  const mergedInput = Object.freeze({
     ...providedPlanningSnapshot,
     ...directPlanningSnapshot,
     ...(shouldUseProvidedAckNodeList ?
@@ -418,6 +430,9 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     publicationRecoveryGate: publicationConvergenceGate,
     priorityRecoveryObservation,
   });
+  storeMergedPlanningInput(
+    service, directPlanningSnapshot, providedPlanningSnapshot, mergedInput);
+  return service.buildPriorityRecoveryPlanningProjection(mergedInput);
 }
 
 // CL-034: resolveMembershipPublicationPlanningSnapshot is the residual
@@ -607,30 +622,16 @@ async function resolveNodeMembershipPublicationPlanningAnswer(
   // The caller has already performed the async direct publication read;
   // the AVAILABLE planning projection itself has no reason to be async.
   return rememberResolvedNodePlanningAnswer(
-    service,
-    nodeId,
-    observedAt,
-    membershipPublication,
-    service.resolveAvailableNodePlanningAnswer(
-      nodeId,
-      observedAt,
-      membershipPublication,
-    ),
+    service, nodeId, observedAt, membershipPublication,
+    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication),
   );
 }
 
 /**
  * The canonical AVAILABLE planning answer for one readiness evaluation.
- *
- * Both the async and the sync outer methods use this after their own
- * source-mode branching, so there is exactly one AVAILABLE implementation.
- * It merges against the SAME membershipPublication object the evaluation
- * already captured, which is what keeps the merge identity contract intact:
- * the async path used to reach the compatibility bestEffort surface
- * instead, recapturing planning state and producing a second, logically
- * equivalent but distinct product, so one readiness build merged twice.
- * The compatibility surface is for external callers; it is not an
- * owner-to-owner dependency.
+ * Both async and sync outer methods use this after source-mode branching,
+ * merging against the SAME membershipPublication object already captured so
+ * one readiness build never merges twice.
  * @param {string} nodeId
  * @param {number} observedAt
  * @param {Object} membershipPublication - the captured direct row

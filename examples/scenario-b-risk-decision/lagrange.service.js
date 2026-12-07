@@ -260,6 +260,39 @@ function isEventRowFlagged(row) {
   ) > 0;
 }
 
+const PAYLOAD_CHECKSUM_MULTIPLIER = 33;
+const PAYLOAD_CHECKSUM_MODULUS = 10007;
+
+function computeGuestPayloadChecksumBps(eventPayload) {
+  let acc = 0;
+  for (let i = 0; i < eventPayload.length; i += 1) {
+    acc = (acc * PAYLOAD_CHECKSUM_MULTIPLIER + eventPayload.charCodeAt(i)) %
+      PAYLOAD_CHECKSUM_MODULUS;
+  }
+  return acc;
+}
+
+function assertGuestRowPayloadChecksumValid(row, entityColumn) {
+  const eventPayload = typeof row.event_payload === 'string' ? row.event_payload : '';
+  if (eventPayload.length === 0) {
+    return;
+  }
+  const observedChecksum = row.payload_checksum;
+  if (observedChecksum === undefined || observedChecksum === null) {
+    throw new Error(
+      `SCENARIO_B_ROW_CHECKSUM_MISSING on ${entityColumn}=${row[entityColumn]} ` +
+      `event=${row.event_id}`,
+    );
+  }
+  const expectedChecksum = computeGuestPayloadChecksumBps(eventPayload);
+  if (Number(observedChecksum) !== expectedChecksum) {
+    throw new Error(
+      `SCENARIO_B_ROW_CHECKSUM_MISMATCH on ${entityColumn}=${row[entityColumn]} ` +
+      `event=${row.event_id}: expected ${expectedChecksum}, got ${observedChecksum}`,
+    );
+  }
+}
+
 function stepStageRows(state, rows, entityColumn, targetEntityId) {
   let bytesScanned = state.bytesScanned;
   let crossEntityAlertCount = state.crossEntityAlertCount;
@@ -273,6 +306,7 @@ function stepStageRows(state, rows, entityColumn, targetEntityId) {
     if (targetEntityId !== undefined && row[entityColumn] !== targetEntityId) {
       continue;
     }
+    assertGuestRowPayloadChecksumValid(row, entityColumn);
     const flagged = isEventRowFlagged(row);
     rowsScanned += 1;
     bytesScanned += Number(row.byte_size ?? 0);

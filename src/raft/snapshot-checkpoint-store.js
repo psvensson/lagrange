@@ -67,7 +67,11 @@ function creationResult(outcome, reasons = [], extra = {}) {
 
 function readRaftRsRecord(copyDb, groupId) {
   try {
-    return RaftRsDurableStore.readDurableRecordIn(copyDb, groupId);
+    const record = RaftRsDurableStore.readDurableMetadataIn(copyDb, groupId);
+    const appliedLogEntryTerm = record?.hardState ?
+      RaftRsDurableStore.readLogEntryTermIn(copyDb, groupId, record.appliedIndex) :
+      null;
+    return {...record, appliedLogEntryTerm};
   } catch {
     return null;
   }
@@ -91,10 +95,7 @@ function validRaftRsProgress(record) {
 }
 
 function raftRsBoundaryTerm(record) {
-  const applied = BigInt(record.appliedIndex);
-  const boundaryEntry = record.entries.find(
-    ({index}) => BigInt(index) === applied);
-  return boundaryEntry?.term ??
+  return record.appliedLogEntryTerm ??
     (record.snapshot?.metadata?.index === record.appliedIndex ?
       record.snapshot.metadata.term : null);
 }

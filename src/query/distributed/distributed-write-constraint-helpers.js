@@ -15,20 +15,18 @@
 
 import Database from 'better-sqlite3';
 
-import {
-  lexPartitionStatement,
-} from '../../partition/partition-statement-admission-lexer.js';
-import {
-  namesRefusedFunction,
-  resolveNamePositions,
-} from '../../partition/partition-statement-admission-names.js';
-import {EXPR_TYPE} from '../parser-constants.js';
+import {lexPartitionStatement} from '../../partition/partition-statement-admission-lexer.js';
+import {namesRefusedFunction, resolveNamePositions} from
+  '../../partition/partition-statement-admission-names.js';
+import {EXPR_TYPE, isBuiltinCollation} from '../parser-constants.js';
 import {PG_EXPR_TYPE} from '../pg/pg-compat-constants.js';
 import {QUERY_AST_NODE, QUERY_AST_TYPE, QUERY_ERROR_CODE} from '../query-constants.js';
 import {renderExpressionWithParameters} from '../sql-statement-renderer.js';
 import {
+  SQLITE_AFFINITY,
   renderTableColumnsSql,
   renderTableDefinitionSql,
+  sqliteDeclaredTypeAffinity,
 } from '../sql-table-definition.js';
 import {decodeTypedParams, encodeTypedParams} from '../sql-value-codec.js';
 import {renderSqliteIdentifier} from '../sqlite-identifier.js';
@@ -56,6 +54,99 @@ const WHERE_AND_SEPARATOR = ' AND ';
 
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+const MIN_INT64_BIGINT = -(1n << 63n);
+const MAX_INT64_BIGINT = (1n << 63n) - 1n;
+const PLAIN_SQLITE_TYPE_PATTERN =
+  /^\s*[A-Za-z_][A-Za-z0-9_ ]*(?:\(\s*[+-]?\d+(?:\s*,\s*[+-]?\d+)?\s*\))?\s*$/u;
+const TYPE_CLAUSE_KEYWORD_PATTERN =
+  /\b(?:COLLATE|CHECK|DEFAULT|UNIQUE|PRIMARY|REFERENCES|NOT|NULL|GENERATED|AS|CONSTRAINT|AUTOINCREMENT)\b/iu;
+const FAST_PATH_MISS = Object.freeze({matched: false, value: null});
+const DROP_PROBE_TABLE_SQL = `DROP TABLE IF EXISTS "${PROBE_TABLE_NAME}"`;
+
+let sharedProbeDb = null;
+
+function acquireSharedProbeDb() {
+  if (!sharedProbeDb || !sharedProbeDb.open) {
+    sharedProbeDb = new Database(MEMORY_DATABASE);
+    sharedProbeDb.defaultSafeIntegers(true);
+  }
+  return sharedProbeDb;
+}
+
+function resetSharedProbeDb() {
+  if (!sharedProbeDb) return;
+  if (sharedProbeDb.open) {
+    sharedProbeDb.close();
+  }
+  sharedProbeDb = null;
+}
+
+function isPlainDeclaredType(declaredType) {
+  if (declaredType === null || declaredType === undefined) return true;
+  if (typeof declaredType !== TYPEOF_STRING) return false;
+  const trimmed = declaredType.trim();
+  return trimmed.length === 0 ||
+    (PLAIN_SQLITE_TYPE_PATTERN.test(trimmed) && !TYPE_CLAUSE_KEYWORD_PATTERN.test(trimmed));
+}
+
+function isPlainParameterExpr(expr) {
+  if (!expr || expr.type !== EXPR_TYPE.PARAMETER) return false;
+  return Object.values(expr).every((val) => val === null || typeof val !== TYPEOF_OBJECT);
+}
+
+function tryFastPathNumber(raw, affinity) {
+  if (!Number.isFinite(raw) || Object.is(raw, -0)) return FAST_PATH_MISS;
+  if (affinity === SQLITE_AFFINITY.INTEGER && Number.isSafeInteger(raw)) {
+    return {matched: true, value: BigInt(raw)};
+  }
+  return affinity === SQLITE_AFFINITY.REAL || affinity === SQLITE_AFFINITY.BLOB ?
+    {matched: true, value: raw} : FAST_PATH_MISS;
+}
+
+function tryFastPathBigInt(raw, affinity) {
+  const inRange = raw >= MIN_INT64_BIGINT && raw <= MAX_INT64_BIGINT;
+  const keepsExact = affinity === SQLITE_AFFINITY.INTEGER || affinity === SQLITE_AFFINITY.BLOB;
+  return inRange && keepsExact ? {matched: true, value: raw} : FAST_PATH_MISS;
+}
+
+function hasCustomCollation(columnSchema) {
+  const collation = columnSchema?.collation;
+  return typeof collation === TYPEOF_STRING && collation.length > 0 &&
+    !isBuiltinCollation(collation);
+}
+
+function tryFastPathString(raw, affinity) {
+  const keepsText = affinity === SQLITE_AFFINITY.TEXT || affinity === SQLITE_AFFINITY.BLOB;
+  return keepsText && raw.isWellFormed() ? {matched: true, value: raw} : FAST_PATH_MISS;
+}
+
+function tryFastPathParameterKeyValue(expr, params, columnSchema) {
+  if (!isPlainParameterExpr(expr) ||
+      hasCustomCollation(columnSchema) ||
+      !isPlainDeclaredType(columnSchema?.type)) {
+    return FAST_PATH_MISS;
+  }
+  const raw = extractParameterValue(expr, params);
+  if (raw === null) return {matched: true, value: null};
+  const affinity = sqliteDeclaredTypeAffinity(columnSchema?.type);
+  if (typeof raw === TYPEOF_STRING) return tryFastPathString(raw, affinity);
+  if (typeof raw === 'number') return tryFastPathNumber(raw, affinity);
+  if (typeof raw === 'bigint') return tryFastPathBigInt(raw, affinity);
+  return FAST_PATH_MISS;
+}
+
+function tryFastPathRawExpressions(exprs, params, columnSchemas) {
+  if (!Array.isArray(exprs) || exprs.length === 0) return null;
+  const hasSchemas = Array.isArray(columnSchemas) && columnSchemas.length === exprs.length;
+  const values = [];
+  for (let idx = 0; idx < exprs.length; idx += 1) {
+    const schema = hasSchemas ? columnSchemas[idx] : null;
+    const hit = tryFastPathParameterKeyValue(exprs[idx], params, schema);
+    if (!hit.matched) return null;
+    values.push(hit.value);
+  }
+  return values;
+}
 
 const COLUMN_REF_NODE_TYPES = new Set([
   'column_ref',
@@ -224,50 +315,60 @@ function hasColumnAffinityOrCollation(columnSchemas) {
  * @param {Array<Object>|null} [columnSchemas] - Target column definitions.
  * @return {Array<*>} Normalized key values.
  */
-function evaluateRawExpressionsInSqlite(exprs, params = [], columnSchemas = null) {
-  const {sqlList, selectSql, typedParams} = renderKeyExpressionBatch(exprs, params);
-  const db = new Database(MEMORY_DATABASE);
+function buildProbeColumnDefinitions(columnSchemas) {
+  return columnSchemas.map((col, idx) => ({
+    name: col?.name || `c${idx}`,
+    ...(typeof col?.type === TYPEOF_STRING && col.type.length > 0 ? {type: col.type} : {}),
+    ...(typeof col?.collation === TYPEOF_STRING && col.collation.length > 0 ?
+      {collation: col.collation} : {}),
+  }));
+}
+
+function evaluateWithProbeTable(db, sqlList, typedParams, columnSchemas) {
+  const probeColumns = buildProbeColumnDefinitions(columnSchemas);
+  db.exec(DROP_PROBE_TABLE_SQL);
+  db.exec(renderTableColumnsSql(PROBE_TABLE_NAME, {columns: probeColumns}));
+  const quotedTable = renderSqliteIdentifier(PROBE_TABLE_NAME);
+  const quotedCols = probeColumns
+    .map((col) => renderSqliteIdentifier(col.name))
+    .join(COLUMN_LIST_SEPARATOR);
+  db.prepare(
+    `INSERT INTO ${quotedTable} (${quotedCols}) ` +
+    `SELECT ${sqlList.join(COLUMN_LIST_SEPARATOR)}`,
+  ).run(...typedParams);
+  const storedRow = db
+    .prepare(`SELECT ${quotedCols} FROM ${quotedTable}`)
+    .raw(true)
+    .safeIntegers(true)
+    .get();
+  return storedRow.map((val) => (val === undefined ? null : val));
+}
+
+function cleanupSharedProbeTable(db) {
+  if (sharedProbeDb !== db || !db.open) return;
   try {
-    db.defaultSafeIntegers(true);
-    if (
-      hasColumnAffinityOrCollation(columnSchemas) &&
-      columnSchemas.length === exprs.length
-    ) {
-      const probeColumns = columnSchemas.map((col, idx) => ({
-        name: col?.name || `c${idx}`,
-        ...(typeof col?.type === TYPEOF_STRING && col.type.length > 0 ?
-          {type: col.type} :
-          {}),
-        ...(typeof col?.collation === TYPEOF_STRING && col.collation.length > 0 ?
-          {collation: col.collation} :
-          {}),
-      }));
-      db.exec(renderTableColumnsSql(PROBE_TABLE_NAME, {columns: probeColumns}));
-      const quotedTable = renderSqliteIdentifier(PROBE_TABLE_NAME);
-      const quotedCols = probeColumns
-        .map((col) => renderSqliteIdentifier(col.name))
-        .join(COLUMN_LIST_SEPARATOR);
-      db.prepare(
-        `INSERT INTO ${quotedTable} (${quotedCols}) ` +
-        `SELECT ${sqlList.join(COLUMN_LIST_SEPARATOR)}`,
-      ).run(...typedParams);
-      const storedRow = db
-        .prepare(`SELECT ${quotedCols} FROM ${quotedTable}`)
-        .raw(true)
-        .safeIntegers(true)
-        .get();
-      return storedRow.map((val) => (val === undefined ? null : val));
-    }
-    const rawRow = db
-      .prepare(selectSql)
-      .raw(true)
-      .safeIntegers(true)
-      .get(...typedParams);
+    db.exec(DROP_PROBE_TABLE_SQL);
+  } catch {
+    resetSharedProbeDb();
+  }
+}
+
+function evaluateRawExpressionsInSqlite(exprs, params = [], columnSchemas = null) {
+  const fastPathValues = tryFastPathRawExpressions(exprs, params, columnSchemas);
+  if (fastPathValues !== null) return fastPathValues;
+  const {sqlList, selectSql, typedParams} = renderKeyExpressionBatch(exprs, params);
+  const db = acquireSharedProbeDb();
+  const useProbeTable = hasColumnAffinityOrCollation(columnSchemas) &&
+    columnSchemas.length === exprs.length;
+  try {
+    if (useProbeTable) return evaluateWithProbeTable(db, sqlList, typedParams, columnSchemas);
+    const rawRow = db.prepare(selectSql).raw(true).safeIntegers(true).get(...typedParams);
     return rawRow.map((val) => (val === undefined ? null : val));
   } catch (error) {
+    if (!db.open || db.inTransaction) resetSharedProbeDb();
     throw mapSqliteKeyEvaluationError(error);
   } finally {
-    db.close();
+    if (useProbeTable) cleanupSharedProbeTable(db);
   }
 }
 

@@ -638,12 +638,20 @@ class RebalanceCoordinatorReservationLifecycleMethods {
    * @return {Promise<Object>} Reconciliation result counts.
    */
   async reconcileReservations() {
-    // Sync-section attribution (instrumentation-only): this periodic sweep is
-    // the dominant continuous churn candidate on the seed; tag it for the gap
-    // watchdog. See raft-churn-sync-sections.js.
-    return trackStorageReservationReconcile(
+    if (this.reconcileReservationsInFlight) {
+      return this.reconcileReservationsInFlight;
+    }
+    const sweep = trackStorageReservationReconcile(
       () => this.runReservationReconcileSweep(),
     );
+    this.reconcileReservationsInFlight = sweep;
+    try {
+      return await sweep;
+    } finally {
+      if (this.reconcileReservationsInFlight === sweep) {
+        this.reconcileReservationsInFlight = null;
+      }
+    }
   }
 
   /**

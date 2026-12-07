@@ -327,6 +327,7 @@ class ManagedSplitWorkflow {
       );
     const discoveredTargetNodeIds = this.resolveProvisionTargetNodeIds(
       Number.MAX_SAFE_INTEGER,
+      partitionId,
     );
     const resolvedCandidateTargetNodeIds = this.resolveAdmissionCandidateTargetNodeIds(
       discoveredTargetNodeIds,

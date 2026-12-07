@@ -8,6 +8,7 @@ import {RAFT_COMPACTION_OUTCOME} from './compaction-policy.js';
 import {
   RAFT_RS_COMMIT_DURABILITY,
   RAFT_RS_SQL,
+  RAFT_RS_TABLE,
 } from './raft-rs-durable-store-constants.js';
 import {decodeCommittedProposal} from './raft-rs-proposal-codec.js';
 import {RAFT_RS_ENTRY_TYPE} from './raft-rs-ready-loop-constants.js';
@@ -266,6 +267,42 @@ function validateCompactionBounds(record, exactToIndex, options) {
  *   retained effects through the compacted index (required).
  * @return {Object} Frozen typed compaction outcome.
  */
+function readLogTable(read) {
+  try {
+    return read();
+  } catch (error) {
+    throw Object.assign(new Error(String(error?.message || error),
+      {cause: error}), {code: error?.code, table: RAFT_RS_TABLE.LOG});
+  }
+}
+
+function hasLogEntryIn(db, groupId) {
+  return readLogTable(() => sqliteConnectionState(db)
+    .exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRY_EXISTS)
+    .get(groupId) !== undefined);
+}
+
+function readLogEntryTermIn(db, groupId, logIndex) {
+  return readLogTable(() => {
+    const row = sqliteConnectionState(db)
+      .exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRY_TERM_AT)
+      .get(groupId, BigInt(logIndex));
+    return row ? String(row.term) : null;
+  });
+}
+
+function readLogDataBytesInRangeIn(db, groupId, afterIndex, upToIndex) {
+  if (BigInt(upToIndex) <= BigInt(afterIndex)) {
+    return 0;
+  }
+  return readLogTable(() => {
+    const row = sqliteConnectionState(db)
+      .exactStatement(RAFT_RS_SQL.SELECT_LOG_DATA_BYTES_RANGE)
+      .get(groupId, BigInt(afterIndex), BigInt(upToIndex));
+    return Number(row?.total_bytes ?? 0);
+  });
+}
+
 function compactRaftRsCommittedPrefix(store, groupId, options = {},
   pruneCompactedEffectsIn) {
   const pruneCompactedEffects =
@@ -275,20 +312,19 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
     return refusal(RAFT_COMPACTION_OUTCOME.INVALID_COMPACTION_INDEX);
   }
   return store.transaction(() => {
-    const record = store.readDurableRecord(groupId);
+    const record = store.readDurableMetadata(groupId);
     const boundsRefusal = validateCompactionBounds(
       record, exactToIndex, options);
     if (boundsRefusal) {
       return boundsRefusal;
     }
-    const boundaryEntry = record.entries.find(
-      (entry) => BigInt(entry.index) === exactToIndex);
-    if (!boundaryEntry) {
+    const boundaryTerm = readLogEntryTermIn(store.db, groupId, exactToIndex);
+    if (boundaryTerm === null) {
       return refusal(RAFT_COMPACTION_OUTCOME.BOUNDARY_TERM_UNRESOLVABLE);
     }
     if (options.boundaryTerm !== undefined &&
         options.boundaryTerm !== null &&
-        BigInt(options.boundaryTerm) !== BigInt(boundaryEntry.term)) {
+        BigInt(options.boundaryTerm) !== BigInt(boundaryTerm)) {
       return refusal(RAFT_COMPACTION_OUTCOME.SNAPSHOT_PROOF_TERM_CONFLICT);
     }
     const maxCommittedHlc = foldCompactedPrefixMaxHlc(
@@ -301,7 +337,7 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
       ...(witnessData === null ? {} : {data: witnessData}),
       metadata: {
         index: String(exactToIndex),
-        term: boundaryEntry.term,
+        term: boundaryTerm,
         confState,
         membershipGenerationIndex,
       },
@@ -315,7 +351,7 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
       removedEntryCount: deleted.changes,
       boundary: Object.freeze({
         lastIncludedIndex: Number(exactToIndex),
-        lastIncludedTerm: Number(boundaryEntry.term),
+        lastIncludedTerm: Number(boundaryTerm),
       }),
       maxCommittedHlc,
     });
@@ -326,7 +362,10 @@ export {
   compactRaftRsCommittedPrefix,
   encodeSnapshotWitnessData,
   forgetSnapshotIndexIn,
+  hasLogEntryIn,
   readCompactedMaxHlcIn,
+  readLogDataBytesInRangeIn,
+  readLogEntryTermIn,
   readSnapshotIndexIn,
   requireCompactedEffectsPrune,
 };

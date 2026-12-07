@@ -41,6 +41,8 @@ const RAFT_CHURN_SYNC_SECTION = Object.freeze({
   // One storage-bearing raft-rs persistReady SQLite transaction (WAL write
   // plus FULL fsync when mustSync !== false).
   RAFT_READY_PERSIST: 'raft_ready_persist',
+  // Leader snapshot cadence threshold & uncompacted-checkpoint inspection.
+  RAFT_SNAPSHOT_CADENCE_EVALUATE: 'raft_snapshot_cadence_evaluate',
 });
 
 function trackControlPlaneRebindSweep(fn) {
@@ -107,6 +109,13 @@ function trackRaftReadyPersist(fn) {
   return trackSyncSection(RAFT_CHURN_SYNC_SECTION.RAFT_READY_PERSIST, fn);
 }
 
+function trackRaftSnapshotCadenceEvaluate(fn) {
+  return trackSyncSection(
+    RAFT_CHURN_SYNC_SECTION.RAFT_SNAPSHOT_CADENCE_EVALUATE,
+    fn,
+  );
+}
+
 export {
   RAFT_CHURN_SYNC_SECTION,
   trackControlPlaneRebindSweep,
@@ -117,4 +126,5 @@ export {
   trackStuckTransactionHeal,
   trackRaftFollowerCommitApplySlice,
   trackRaftReadyPersist,
+  trackRaftSnapshotCadenceEvaluate,
 };

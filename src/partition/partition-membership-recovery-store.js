@@ -392,7 +392,7 @@ function validateMembershipRecoveryIntentAtLogEntry(service, command, options = 
   ensureMembershipRecoveryTables(service.db);
   const committed = committedRecoveryValidationOf(service, command);
   if (committed !== null) return committed;
-  const durableRecord = RaftRsDurableStore.readDurableRecordIn(
+  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(
     service.db, service.partitionId);
   const confState = durableRecord.confState;
   if (isRecoveryConfigurationInTransition(service, confState, options)) {
@@ -567,7 +567,7 @@ function isReplicaReplacedInObservedService(replicaId, holder) {
 }
 
 function isRecoverySourceAbsentFromVoters(handle, service, asSource) {
-  const durableRecord = RaftRsDurableStore.readDurableRecordIn(handle, service.partitionId);
+  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(handle, service.partitionId);
   const confState = durableRecord?.confState;
   const activeVoters = new Set([
     ...(confState?.voters || []).map(String),
@@ -685,7 +685,7 @@ function isPeerExcludedInGroup(service, peerQuery = {}) {
   if (!hasAnyMembershipRecoveryOrFenceRows(db)) return null;
   const row = readSourceRecoveryRow(db, peerQuery);
   if (!row) return null;
-  const durableRecord = RaftRsDurableStore.readDurableRecordIn(
+  const durableRecord = RaftRsDurableStore.readDurableMetadataIn(
     db, service.partitionId);
   const confState = durableRecord.confState;
   const activeVoters = new Set([

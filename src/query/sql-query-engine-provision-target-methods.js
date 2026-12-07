@@ -119,7 +119,7 @@ class SQLQueryEngineProvisionTargetMethods {
       options.requiredReplicaCount > 0 ?
         options.requiredReplicaCount :
         1;
-    const partitionId = String(options.partitionId || '');
+    const partitionId = options.partitionId;
     const explicitTargetNodeIds = this.normalizeTargetNodeIds(
       options.explicitTargetNodeIds,
     );
@@ -127,7 +127,9 @@ class SQLQueryEngineProvisionTargetMethods {
     const readiness = this.controlPlaneReadinessService;
     const hasExplicitTargets = explicitTargetNodeIds.length > 0;
     let {diagnostics} = this.resolveProvisionTargetNodeIdsWithDiagnostics(
-      requiredReplicaCount, hasExplicitTargets ? null : undefined,
+      requiredReplicaCount,
+      hasExplicitTargets ? null : undefined,
+      partitionId,
     );
 
     if (
@@ -155,7 +157,9 @@ class SQLQueryEngineProvisionTargetMethods {
       }
       throwIfCancellationRequested(cancellationToken);
       ({diagnostics} =
-        this.resolveProvisionTargetNodeIdsWithDiagnostics(requiredReplicaCount));
+        this.resolveProvisionTargetNodeIdsWithDiagnostics(
+          requiredReplicaCount, undefined, partitionId,
+        ));
     }
 
     let candidateTargetNodeIds = hasExplicitTargets ?
@@ -186,7 +190,9 @@ class SQLQueryEngineProvisionTargetMethods {
       if (!hasExplicitTargets) {
         // The owner fences expired or superseded evidence on every answer.
         ({diagnostics} =
-          this.resolveProvisionTargetNodeIdsWithDiagnostics(requiredReplicaCount));
+          this.resolveProvisionTargetNodeIdsWithDiagnostics(
+            requiredReplicaCount, undefined, partitionId || null,
+          ));
         const eligibleNodeIds = new Set(diagnostics.selectedNodeIds);
         const checkedNodeIds = new Set([
           ...admissionProbe.existingRoutableNodeIds,
@@ -250,7 +256,9 @@ class SQLQueryEngineProvisionTargetMethods {
     partitionId, jobId, nodeIds, requiredReplicaCount, quorumReplicaCount,
   }) {
     const {diagnostics} =
-      this.resolveProvisionTargetNodeIdsWithDiagnostics(requiredReplicaCount);
+      this.resolveProvisionTargetNodeIdsWithDiagnostics(
+        requiredReplicaCount, undefined, partitionId || null,
+      );
     const eligibleNodeIds = new Set(diagnostics.selectedNodeIds);
     const freshNodeIds = nodeIds.filter((nodeId) => eligibleNodeIds.has(nodeId));
     if (freshNodeIds.length < quorumReplicaCount) {

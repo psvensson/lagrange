@@ -31,6 +31,9 @@ import {
   readRaftDurabilityClockMs,
   recordRaftWalCheckpoint,
 } from '../diagnostics/raft-durability-census.js';
+import {
+  trackRaftSnapshotCadenceEvaluate,
+} from '../diagnostics/raft-churn-sync-sections.js';
 import {CONFIG_KEY} from '../config/config-key-constants.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {RAFT_ROLE} from '../raft/constants.js';
@@ -42,6 +45,9 @@ import {
 } from '../raft/snapshot-catchup.js';
 import {
   RAFT_CHECKPOINT_CREATION_OUTCOME,
+  RAFT_CHECKPOINT_DESCRIPTOR_FILE,
+  RAFT_CHECKPOINT_PAYLOAD_FILE,
+  RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from '../raft/snapshot-checkpoint-constants.js';
 import {
@@ -85,11 +91,43 @@ const RAFT_SNAPSHOT_CADENCE_OUTCOME = Object.freeze({
 
 const CADENCE_KIB = 1024;
 const CADENCE_MIB = CADENCE_KIB * CADENCE_KIB;
-const UTF8_ENCODING = 'utf8';
+const STAT_STAMP_OPTIONS = Object.freeze({bigint: true, throwIfNoEntry: false});
+// Linux coarse filesystem timestamps (ktime_get_coarse_real_ts64) advance in
+// ~4 ms jiffies. Never cache or trust a stat stamp whose mtime/ctime is within
+// 25 ms of current wall time so same-jiffy in-place overwrites cannot collide.
+const RACY_STAT_WINDOW_NS = 25_000_000n;
+const NS_PER_MS = 1_000_000n;
 const RAFT_SNAPSHOT_CADENCE_DEFAULT = Object.freeze({
   ENTRY_THRESHOLD: 10000,
   BYTE_THRESHOLD_BYTES: 256 * CADENCE_MIB,
 });
+
+function isStatPastRacyWindow(stat, nowNs) {
+  return (nowNs - stat.mtimeNs) >= RACY_STAT_WINDOW_NS &&
+    (nowNs - stat.ctimeNs) >= RACY_STAT_WINDOW_NS;
+}
+
+function readCheckpointFilesStamp(checkpointDir) {
+  const descriptorPath = path.join(checkpointDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE);
+  const payloadPath = path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
+  for (const suffix of RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES) {
+    if (fs.existsSync(`${payloadPath}${suffix}`)) {
+      return null;
+    }
+  }
+  const descStat = fs.statSync(descriptorPath, STAT_STAMP_OPTIONS);
+  const payStat = fs.statSync(payloadPath, STAT_STAMP_OPTIONS);
+  const nowNs = BigInt(Math.trunc(Date.now())) * NS_PER_MS;
+  if (!descStat || !payStat ||
+      !isStatPastRacyWindow(descStat, nowNs) ||
+      !isStatPastRacyWindow(payStat, nowNs)) {
+    return null;
+  }
+  return `${descStat.dev}:${descStat.ino}:${descStat.size}:` +
+    `${descStat.mtimeNs}:${descStat.ctimeNs}|` +
+    `${payStat.dev}:${payStat.ino}:${payStat.size}:` +
+    `${payStat.mtimeNs}:${payStat.ctimeNs}`;
+}
 
 function tickResult(outcome, extra = {}) {
   return Object.freeze({outcome, ...extra});
@@ -112,40 +150,79 @@ function resolveByteThreshold(injected) {
     RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES;
 }
 
-function isValidUncompactedCheckpoint(
-  service,
-  record,
-  checkpointDir,
-  generationIndex,
-) {
+function readVerifiedCheckpointDescriptor(checkpointDir, generationIndex, verifiedDescriptors) {
+  const stampBefore = readCheckpointFilesStamp(checkpointDir);
+  if (stampBefore !== null && verifiedDescriptors) {
+    const prior = verifiedDescriptors.get(generationIndex);
+    if (prior && prior.checkpointDir === checkpointDir && prior.filesStamp === stampBefore) {
+      return prior.descriptor;
+    }
+  }
   const validation = readCheckpoint({checkpointDir});
   if (validation.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
+    verifiedDescriptors?.delete(generationIndex);
     return null;
   }
   const {descriptor} = validation;
-  if (descriptor.lastIncludedIndex !== generationIndex) {
+  const stampAfter = stampBefore !== null && verifiedDescriptors ?
+    readCheckpointFilesStamp(checkpointDir) : null;
+  if (stampAfter !== null && stampAfter === stampBefore) {
+    verifiedDescriptors.set(generationIndex, {
+      checkpointDir,
+      filesStamp: stampAfter,
+      descriptor,
+    });
+  }
+  return descriptor;
+}
+
+function isValidUncompactedCheckpoint(
+  service,
+  checkpointDir,
+  generationIndex,
+  verifiedDescriptors,
+) {
+  const entryTerm = RaftRsDurableStore.readLogEntryTermIn(
+    service.db, service.partitionId, generationIndex);
+  if (entryTerm === null) {
     return null;
   }
-  if (descriptor.raftRs && descriptor.raftRs.groupId !== service.partitionId) {
+  const descriptor = readVerifiedCheckpointDescriptor(
+    checkpointDir, generationIndex, verifiedDescriptors);
+  if (!descriptor) {
     return null;
   }
-  const entry = record.entries.find(
-    ({index}) => Number(index) === generationIndex);
-  if (!entry || Number(entry.term) !== descriptor.lastIncludedTerm) {
+  const groupMatches = !descriptor.raftRs ||
+    descriptor.raftRs.groupId === service.partitionId;
+  if (descriptor.lastIncludedIndex !== generationIndex ||
+      !groupMatches ||
+      Number(entryTerm) !== descriptor.lastIncludedTerm) {
+    verifiedDescriptors?.delete(generationIndex);
     return null;
   }
   return {checkpointDir, descriptor};
 }
 
+function pruneVerifiedDescriptors(verifiedDescriptors, compactedIndex, generations) {
+  if (!verifiedDescriptors || verifiedDescriptors.size === 0) return;
+  const present = new Set(generations);
+  for (const cachedGen of verifiedDescriptors.keys()) {
+    if (cachedGen <= compactedIndex || !present.has(cachedGen)) {
+      verifiedDescriptors.delete(cachedGen);
+    }
+  }
+}
+
 function inspectCheckpointCoverage(
   service,
   checkpointsRoot,
-  record,
   committedIndex,
+  verifiedDescriptors,
 ) {
   const compactedIndex = Number(RaftRsDurableStore.readSnapshotIndexIn(
     service.db, service.partitionId));
   const generations = listCheckpointGenerations(checkpointsRoot);
+  pruneVerifiedDescriptors(verifiedDescriptors, compactedIndex, generations);
   const pinned = new Set(gatherRetentionPins({
     checkpointsRoot,
     inProcessPins: listInFlightGenerationIndexes(),
@@ -153,12 +230,13 @@ function inspectCheckpointCoverage(
   let uncompactedCheckpoint = null;
   for (const generationIndex of generations) {
     if (generationIndex <= compactedIndex) {
+      verifiedDescriptors?.delete(generationIndex);
       continue;
     }
     const checkpointDir = path.join(checkpointsRoot, String(generationIndex));
     const valid = generationIndex <= committedIndex ?
       isValidUncompactedCheckpoint(
-        service, record, checkpointDir, generationIndex) :
+        service, checkpointDir, generationIndex, verifiedDescriptors) :
       null;
     if (valid) {
       uncompactedCheckpoint = valid;
@@ -176,19 +254,8 @@ function inspectCheckpointCoverage(
   };
 }
 
-function measureEntryBytes(entry) {
-  if (typeof entry?.data === 'string') {
-    return Buffer.byteLength(entry.data, UTF8_ENCODING);
-  }
-  if (entry?.data instanceof Uint8Array) {
-    return entry.data.byteLength;
-  }
-  return 0;
-}
-
 function computePendingLogBytes(
   service,
-  record,
   checkpointedIndex,
   committedIndex,
 ) {
@@ -199,14 +266,8 @@ function computePendingLogBytes(
       service.pendingLogBytes >= 0) {
     return service.pendingLogBytes;
   }
-  let totalBytes = 0;
-  for (const entry of record.entries) {
-    const index = Number(entry.index);
-    if (index > checkpointedIndex && index <= committedIndex) {
-      totalBytes += measureEntryBytes(entry);
-    }
-  }
-  return totalBytes;
+  return RaftRsDurableStore.readLogDataBytesInRangeIn(
+    service.db, service.partitionId, checkpointedIndex, committedIndex);
 }
 
 function isUnsupportedPartition(service) {
@@ -241,14 +302,31 @@ function compactToGeneration(service, creation) {
   );
 }
 
-function evaluateCadenceThresholds(service, options, checkpointsRoot, record) {
-  const committedIndex = Number(record.appliedIndex);
+function isCompactionPinnedByMirrorBarrier(service, compactedIndex, uncompactedCheckpoint) {
+  if (!uncompactedCheckpoint) {
+    return false;
+  }
+  const mirrorBarrierIndex = resolveActiveMirrorRetentionBarrierIndex(service);
+  if (mirrorBarrierIndex === null) {
+    return false;
+  }
+  const targetIndex = Math.min(
+    uncompactedCheckpoint.descriptor.lastIncludedIndex,
+    mirrorBarrierIndex,
+  );
+  return targetIndex <= compactedIndex;
+}
+
+function evaluateCadenceThresholds(
+  service, options, checkpointsRoot, metadata, verifiedDescriptors,
+) {
+  const committedIndex = Number(metadata.appliedIndex);
   const coverage = inspectCheckpointCoverage(
-    service, checkpointsRoot, record, committedIndex);
+    service, checkpointsRoot, committedIndex, verifiedDescriptors);
   const pendingEntryCount = Math.max(
     0, committedIndex - coverage.checkpointedIndex);
   const pendingLogBytes = computePendingLogBytes(
-    service, record, coverage.checkpointedIndex, committedIndex);
+    service, coverage.checkpointedIndex, committedIndex);
   const entryThreshold = resolveEntryThreshold(options.entryThreshold);
   const byteThresholdBytes =
     resolveByteThreshold(options.byteThresholdBytes);
@@ -349,7 +427,7 @@ async function runCheckpointAndCompaction(
  */
 function createPartitionSnapshotCadence(options) {
   const {service} = options;
-  const state = {inFlight: false};
+  const state = {inFlight: false, validatedUncompacted: new Map()};
 
   const evaluate = async (_nowMs) => {
     if (isUnsupportedPartition(service)) {
@@ -373,11 +451,17 @@ function createPartitionSnapshotCadence(options) {
         });
     }
     const checkpointsRoot = resolveReplicaCheckpointsRoot(service.dbPath);
-    const record = RaftRsDurableStore.readDurableRecordIn(
-      service.db, service.partitionId);
-    const thresholds = evaluateCadenceThresholds(
-      service, options, checkpointsRoot, record);
-    if (thresholds.belowThreshold && !thresholds.uncompactedCheckpoint) {
+    const thresholds = trackRaftSnapshotCadenceEvaluate(() => {
+      const metadata = RaftRsDurableStore.readDurableMetadataIn(
+        service.db, service.partitionId);
+      return evaluateCadenceThresholds(
+        service, options, checkpointsRoot, metadata, state.validatedUncompacted);
+    });
+    const uncompactedPinned = thresholds.belowThreshold &&
+      isCompactionPinnedByMirrorBarrier(
+        service, thresholds.compactedIndex, thresholds.uncompactedCheckpoint);
+    if (thresholds.belowThreshold &&
+        (!thresholds.uncompactedCheckpoint || uncompactedPinned)) {
       return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD, {
         checkpointedIndex: thresholds.checkpointedIndex,
         compactedIndex: thresholds.compactedIndex,
