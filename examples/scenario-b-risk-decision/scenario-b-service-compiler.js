@@ -541,18 +541,39 @@ function buildBatchedInsertQueryFromVals(batchVals, param, tableSql) {
   return {batchSql: `${tableSql} VALUES ${tuples.join(', ')}`, params};
 }
 
-const DEFINITIVE_PRE_COMMIT_BATCH_RETRY_RE =
-  /Schema provisioning remains active|No partitions available|Partition service not found|not routable|not leader|Leader is not ready|target_unavailable|query_admission_deferred|authoritative_row_source_unavailable|control_plane_pressure_degraded|No handler registered for address|stale partition epoch|topology_transition_active|serving admission fenced|partition_write_cutover_paused|not_applied_source_unchanged/iu;
-const AMBIGUOUS_BATCH_OUTCOME_RE =
-  /timed out|timeout|Connection to node|No connection to node|Distributed operation failed due to participant failures|Outbound queue for node|50[234]|outcome is unknown/iu;
+// Definitive server-typed pre-commit refusal codes guaranteed by PG wire
+// (pgwire-transaction-outcome.js + pgwire-result-mapper.js) to be emitted ONLY
+// when the commit point was never reached. Error-message matching alone must
+// NEVER authorize retrying a multi-row INSERT batch.
+const DEFINITIVE_PRE_COMMIT_BATCH_SQLSTATES = new Set([
+  '40001', // serialization_failure (pre-commit write/prepare conflict)
+  '55P03', // lock_not_available (topology_transition_active / lock / provisioning pending)
+  '57P03', // cannot_connect_now (provisioning_unavailable / formation_pending)
+]);
+const DEFINITIVE_PRE_COMMIT_ENGINE_ERROR_CODES = new Set([
+  'STALE_PARTITION_EPOCH',
+  'PARTITION_EPOCH_EVIDENCE_DEFERRED',
+  'TOPOLOGY_TRANSITION_ACTIVE',
+  'LOCK_NOT_AVAILABLE',
+  'PROVISIONING_UNAVAILABLE',
+  'FORMATION_PENDING',
+  'TRANSACTION_CONFLICT',
+  'WRITE_CONFLICT',
+]);
 
 function isDefinitivePreCommitBatchRetryableError(err) {
-  if (!isTransientProvisioningError(err) || isAmbiguousWriteOutcomeError(err)) {
+  if (!err || typeof err !== 'object' || isAmbiguousWriteOutcomeError(err)) {
     return false;
   }
-  const msg = String(err?.message || '');
-  return !AMBIGUOUS_BATCH_OUTCOME_RE.test(msg) &&
-    DEFINITIVE_PRE_COMMIT_BATCH_RETRY_RE.test(msg);
+  if (err.committed === true || err.commitPointReached === true) {
+    return false;
+  }
+  const sqlState = String(err.sqlState || err.code || '');
+  if (DEFINITIVE_PRE_COMMIT_BATCH_SQLSTATES.has(sqlState)) {
+    return true;
+  }
+  const engineCode = String(err.errorCode || '');
+  return DEFINITIVE_PRE_COMMIT_ENGINE_ERROR_CODES.has(engineCode);
 }
 
 async function executeBatchedInsertWithRetry(executeSql, batchSql, params) {

@@ -243,7 +243,7 @@ test('Scenario B compiled guest service verifies live payload_checksum and rejec
     t.match(String(caught?.message || caught), /SCENARIO_B_ROW_CHECKSUM_MISMATCH|checksum|500|failed/iu);
   });
 
-test('insertBatchedScenarioBRows retries definitive pre-commit refusals and hands ambiguous timeouts to idempotent single-row inserts',
+test('insertBatchedScenarioBRows retries only definitive typed pre-commit outcomes and never retries on message-only errors',
   async (t) => {
     const {insertBatchedScenarioBRows} = await import(
       '../../examples/scenario-b-risk-decision/scenario-b-service-compiler.js'
@@ -290,13 +290,68 @@ test('insertBatchedScenarioBRows retries definitive pre-commit refusals and hand
     t.same([...committed].sort(), ['acc-1:e1', 'acc-1:e2'],
       'all rows committed via single-row idempotent recovery');
 
-    // 2. Definitive pre-commit refusal (partition_write_cutover_paused) retries at batch level.
+    // 2. Message-only transient text (without typed pre-commit SQLSTATE/errorCode) must NOT
+    // authorize retrying a multi-row batch (falls straight to single-row idempotent recovery).
+    const msgOnlyCommitted = new Set();
+    let msgOnlyBatchAttempts = 0;
+    await insertBatchedScenarioBRows(
+      async (sql, params) => {
+        if (/^SELECT\s+COUNT/iu.test(sql)) {
+          return {rows: [{row_count: msgOnlyCommitted.has(`${params[0]}:${params[1]}`) ? 1 : 0}]};
+        }
+        if (params.length > 2) {
+          msgOnlyBatchAttempts += 1;
+          msgOnlyCommitted.add(`${params[0]}:${params[1]}`);
+          throw new Error('partition_write_cutover_paused: not_applied_source_unchanged');
+        }
+        msgOnlyCommitted.add(`${params[0]}:${params[1]}`);
+        return {rows: []};
+      },
+      param,
+      tableSql,
+      rows,
+      toVals,
+    );
+    t.equal(msgOnlyBatchAttempts, 1,
+      'message-only transient error never triggers multi-row batch retry');
+
+    // 3. Even a 55P03 error with commitPointReached=true must refuse batch retry.
+    const commitPointCommitted = new Set();
+    let commitPointBatchAttempts = 0;
+    await insertBatchedScenarioBRows(
+      async (sql, params) => {
+        if (/^SELECT\s+COUNT/iu.test(sql)) {
+          const key = `${params[0]}:${params[1]}`;
+          return {rows: [{row_count: commitPointCommitted.has(key) ? 1 : 0}]};
+        }
+        if (params.length > 2) {
+          commitPointBatchAttempts += 1;
+          commitPointCommitted.add(`${params[0]}:${params[1]}`);
+          const err = new Error('lock not available');
+          err.code = '55P03';
+          err.commitPointReached = true;
+          throw err;
+        }
+        commitPointCommitted.add(`${params[0]}:${params[1]}`);
+        return {rows: []};
+      },
+      param,
+      tableSql,
+      rows,
+      toVals,
+    );
+    t.equal(commitPointBatchAttempts, 1,
+      'commitPointReached=true refuses batch retry even when sqlState is 55P03');
+
+    // 4. Definitive typed pre-commit PG SQLSTATE (55P03 without commitPointReached) retries cleanly.
     let batchAttempts = 0;
     await insertBatchedScenarioBRows(
       async (_sql, params) => {
         batchAttempts += 1;
         if (batchAttempts === 1 && params.length > 2) {
-          throw new Error('partition_write_cutover_paused: not_applied_source_unchanged');
+          const err = new Error('topology_transition_active');
+          err.code = '55P03';
+          throw err;
         }
         return {rows: []};
       },
@@ -305,5 +360,5 @@ test('insertBatchedScenarioBRows retries definitive pre-commit refusals and hand
       rows,
       toVals,
     );
-    t.equal(batchAttempts, 2, 'definitive pre-commit refusal retried cleanly at batch granularity');
+    t.equal(batchAttempts, 2, 'definitive typed 55P03 pre-commit refusal retries at batch level');
   });
