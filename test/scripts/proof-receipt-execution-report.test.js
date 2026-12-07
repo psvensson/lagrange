@@ -385,18 +385,19 @@ function validExecutionPayload(context, overrides = {}) {
 
 test('check rejects receipts missing execution, reportDigest, producer, or carrying 312-file cone summaries', () => {
   const baseProducer = {kind: 'test-fixture', id: 'legacy-run'};
-  for (const [label, receiptOverrides, expectedPattern] of [
-    ['missing execution', {execution: undefined}, /receipt execution is missing/u],
-    ['missing reportDigest', {execution: validExecutionPayload(fixture(), {reportDigest: undefined})},
+  for (const [label, overridesOf, expectedPattern] of [
+    ['missing execution', () => ({execution: undefined}), /receipt execution is missing/u],
+    ['missing reportDigest', (ctx) => ({execution: validExecutionPayload(ctx, {reportDigest: undefined})}),
       /reportDigest/u],
-    ['missing execution.producer', {execution: validExecutionPayload(fixture(), {producer: undefined})},
+    ['missing execution.producer', (ctx) => ({execution: validExecutionPayload(ctx, {producer: undefined})}),
       /producer identity/u],
-    ['missing receipt.producer', {producer: undefined}, /receipt producer is missing/u],
-    ['partial 312-file changed-cone summary', {
+    ['missing receipt.producer', () => ({producer: undefined}), /receipt producer is missing/u],
+    ['partial 312-file changed-cone summary', () => ({
       execution: {summary: {files: 312, pass: 312, fail: 0, assertions: 15577}, qualification: []},
-    }, /reportDigest.*producer identity.*execution totals.*passing commands.*reusedProofs/u],
+    }), /reportDigest.*producer identity.*execution totals.*passing commands.*reusedProofs/u],
   ]) {
     const context = fixture();
+    const receiptOverrides = overridesOf(context);
     const baseReceipt = {
       schema: 'lagrange-proof-receipt/v1',
       proofId: PROOF.CORPUS_FULL,
@@ -735,7 +736,8 @@ test('continuation: a red report composed with the quiet re-run of its failed fi
 });
 
 test('continuation: clean, retry-qualified, incomplete and unresolved executions are four different outcomes', () => {
-  const clean = record(fixture(), validExecutionReport(fixture()));
+  const cleanContext = fixture();
+  const clean = record(cleanContext, validExecutionReport(cleanContext));
   assert.equal(clean.receipt.outcome, 'passed');
   assert.equal(clean.receipt.execution.qualification, undefined, 'a clean pass carries no finding');
   const context = fixture();
