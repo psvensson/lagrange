@@ -8,11 +8,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import Database from 'better-sqlite3';
 
 import {admitCommittedCommand, PARTITION_COMMITTED_COMMAND_ORIGIN} from
   '../../src/partition/partition-committed-command-admission.js';
 import {sourceMirrorReservationFixture} from './source-mirror-reservation-fixture.js';
-import {replicateSourceMirrorRetentionCustody} from '../../src/partition/partition-mirror-effect-retention.js';
+import {
+  pruneCompactedStatementOutcomeEffectsIn,
+  readMirrorReplayCommandsIn,
+  releaseSourceMirrorRetentionCustody,
+  replicateSourceMirrorRetentionCustody,
+} from '../../src/partition/partition-mirror-effect-retention.js';
 import {decodeMirrorCustodyRow} from '../../src/partition/partition-mirror-custody-codec.js';
 import {formAdmittedGroup} from './partition-admitted-group-fixture.js';
 import {
@@ -34,15 +40,39 @@ import {
   transferGroupLeadership,
 } from './partition-group-raft-controls.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
-import {PARTITION_SERVICE_OPERATION} from
-  '../../src/partition/partition-service-constants.js';
-import {MIRROR_CUSTODY_FORMAT} from
-  '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
+  PARTITION_COMMITTED_COMMAND_OUTCOME,
+  PARTITION_SERVICE_OPERATION,
+} from '../../src/partition/partition-service-constants.js';
+import {
+  MIRROR_CUSTODY_FORMAT,
+  MIRROR_RETENTION_BARRIER_ENTRY_KEY,
+  MIRROR_RETENTION_BARRIER_KIND,
+  PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
+} from '../../src/partition/partition-committed-statement-outcome-constants.js';
+import {
+  committedStatementEntryKey,
+  createCommittedStatementOutcomeTable,
   readCommittedStatementOutcome,
   readDurableMirrorRetentionCustodyIn,
+  recordCommittedStatementOutcome,
 } from '../../src/partition/partition-committed-statement-outcome.js';
+import {
+  admitPartitionStatement,
+} from '../../src/partition/partition-statement-admission.js';
+import {PARTITION_STATEMENT_PATH} from
+  '../../src/partition/partition-statement-admission-constants.js';
+import {
+  PARTICIPANT_CONCURRENCY_GRANULARITY,
+} from '../../src/partition/partition-participant-transaction-constants.js';
+import {
+  getRetainedRowKeyHistoryStats,
+} from '../../src/partition/partition-participant-transaction-session.js';
+import {
+  noteExcludedRecoveryServiceReplica,
+} from '../../src/partition/partition-membership-recovery-store.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {encodeTypedParams, encodeTypedRowSet} from '../../src/query/sql-value-codec.js';
 import {
   createPartitionSnapshotCadence,
   RAFT_SNAPSHOT_CADENCE_OUTCOME,
@@ -67,6 +97,7 @@ import {
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 
 // One field of the durable custody a partition holds (undefined with none).
+const PINNED_BULK_WRITE_THRESHOLD = 256;
 function assertDurableCustodyField(db, field, expected, message) {
   assert.equal(readDurableMirrorRetentionCustodyIn(db)?.[field], expected, message);
 }
@@ -86,6 +117,12 @@ test('durable split effects: committed writes retain canonical affectedRows and 
     const seedZ = await seed('Z', 'node-right', 'entry-seed-right');
     assert.equal(seedZ.success, true);
     const watermarkIndex = seedZ.logIndex;
+    await replicateSourceMirrorRetentionCustody(partition, {
+      workflowId: 'wf-durable-split-effects',
+      workflowAttempt: 1,
+      workflowFenceToken: 1,
+      targetPartitionVersion: 2,
+    }, {family: 'split', barrierIndex: watermarkIndex});
 
     const deleteTrim = await partition.applyWrite({
       type: PARTITION_SERVICE_OPERATION.DELETE,
@@ -428,7 +465,7 @@ test(
         pending_partition_version: null, partition_transition_state: 'failed',
         partition_transition_metadata: JSON.stringify(abortedMeta),
       });
-      for (let i = 1; i <= STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW + 40; i += 1) {
+      for (let i = 1; i <= PINNED_BULK_WRITE_THRESHOLD + 40; i += 1) {
         const w = await initialLeader.applyWrite({
           type: PARTITION_SERVICE_OPERATION.UPDATE,
           sql: `UPDATE ${userTableName} SET representative_node_id = ? WHERE group_id = ?`,
@@ -441,7 +478,7 @@ test(
       const countPositiveEffectsSql =
         'SELECT COUNT(*) AS count FROM _partition_statement_outcome_effects WHERE log_index > 0';
       assert.ok(initialLeader.db.prepare(countPositiveEffectsSql).get().count >
-        STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW);
+        PINNED_BULK_WRITE_THRESHOLD);
       let terminalMetadata = {...abortedMeta, mirrorExecutionEnded: true, mirrorCustodyGrants: [
         {partitionId, fence: abortedMeta.workflowFenceToken + 1},
       ]};
@@ -586,7 +623,7 @@ test(
         params: [' Z-early '], entryId: 'entry-follower-stale-trim-delete',
       })).success, true);
 
-      const postBarrierBulkCount = STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW + 50;
+      const postBarrierBulkCount = PINNED_BULK_WRITE_THRESHOLD + 50;
       for (let i = 1; i <= postBarrierBulkCount; i += 1) {
         assert.equal((await follower.applyWrite({
           type: PARTITION_SERVICE_OPERATION.INSERT,
@@ -696,3 +733,585 @@ test(
     }
   },
 );
+
+const GATING_USER_TABLE = 'merchant_events';
+const GATING_USER_SCHEMA = Object.freeze({
+  columns: [
+    {name: 'id', type: 'TEXT', primaryKey: true},
+    {name: 'payload', type: 'TEXT'},
+  ],
+});
+const GATING_BULK_ROWS_PER_BATCH = 70;
+const GATING_CUSTODY_META = Object.freeze({
+  workflowId: 'wf-gating-regression',
+  workflowAttempt: 1,
+  workflowFenceToken: 1,
+  targetPartitionVersion: 2,
+});
+
+function buildMultiRowInsert(tableName, startIndex, rowCount) {
+  const placeholders = [];
+  const params = [];
+  for (let i = 0; i < rowCount; i += 1) {
+    placeholders.push('(?, ?)');
+    params.push(`k-${String(startIndex + i).padStart(4, '0')}`, `payload-${startIndex + i}`);
+  }
+  return {
+    sql: `INSERT INTO ${tableName} (id, payload) VALUES ${placeholders.join(', ')}`,
+    params,
+  };
+}
+
+function spyDbPrepare(db) {
+  const preparedSqls = [];
+  const originalPrepare = db.prepare.bind(db);
+  db.prepare = function wrappedPrepare(sql) {
+    preparedSqls.push(String(sql));
+    return originalPrepare(sql);
+  };
+  return {
+    preparedSqls,
+    restore() {
+      db.prepare = originalPrepare;
+    },
+  };
+}
+
+function effectsTableExists(db) {
+  return db.prepare(
+    'SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = ?',
+  ).get(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.TABLE) !== undefined;
+}
+
+test('unpinned steady-state user-table bulk writes skip RETURNING *, never create ' +
+  '_partition_statement_outcome_effects, and run zero per-statement custody scans',
+{timeout: TEST_TIMEOUT_MS}, async () => {
+  quietEnvironment();
+  const partitionId = 'gating-unpinned-group';
+  const members = [
+    [`${partitionId}-r1`, 'node-1'],
+    [`${partitionId}-r2`, 'node-2'],
+    [`${partitionId}-r3`, 'node-3'],
+  ];
+  const group = await formAdmittedGroup({
+    partitionId,
+    members,
+    tempPrefix: TEMP_PREFIX,
+    budgetMs: GROUP_BUDGET_MS,
+    serviceOptions: {
+      ...partitionOptions(partitionId, null),
+      tableId: GATING_USER_TABLE,
+      tableName: GATING_USER_TABLE,
+      schema: GATING_USER_SCHEMA,
+    },
+  });
+  await openGroupWriteAdmission(group, group.services[0]);
+  try {
+    const [leader, follower1, follower2] = group.services;
+    const warmup = await leader.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.INSERT,
+      sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      params: ['k-warmup', 'warm'],
+      entryId: 'entry-warmup',
+    });
+    assert.equal(warmup.success, true);
+    assert.equal(await group.waitFor(() => group.services.every((svc) =>
+      svc.raft.readStatus().appliedIndex >= warmup.logIndex)), true);
+
+    const spies = group.services.map((svc) => spyDbPrepare(svc.db));
+    let lastLogIndex = warmup.logIndex;
+    try {
+      for (let batch = 0; batch < 5; batch += 1) {
+        const {sql, params} = buildMultiRowInsert(
+          GATING_USER_TABLE, batch * GATING_BULK_ROWS_PER_BATCH, GATING_BULK_ROWS_PER_BATCH,
+        );
+        const res = await leader.applyWrite({
+          type: PARTITION_SERVICE_OPERATION.INSERT,
+          sql,
+          params,
+          entryId: `entry-bulk-${batch}`,
+        });
+        assert.equal(res.success, true);
+        assert.equal(res.changes, GATING_BULK_ROWS_PER_BATCH);
+        assert.equal(res.typedEffects, undefined);
+        assert.equal(res.affectedRows, undefined);
+        assert.ok(res.lastInsertRowid !== null && res.lastInsertRowid !== undefined);
+        lastLogIndex = res.logIndex;
+      }
+      const upd = await leader.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.UPDATE,
+        sql: `UPDATE ${GATING_USER_TABLE} SET payload = ? WHERE id = ?`,
+        params: ['updated', 'k-0000'],
+        entryId: 'entry-steady-update',
+      });
+      assert.equal(upd.success, true);
+      assert.equal(upd.changes, 1);
+      assert.equal(upd.lastInsertRowid, null);
+      assert.equal(upd.typedEffects, undefined);
+      assert.equal(upd.affectedRows, undefined);
+      lastLogIndex = upd.logIndex;
+
+      assert.equal(await group.waitFor(() => group.services.every((svc) =>
+        svc.raft.readStatus().appliedIndex >= lastLogIndex)), true);
+    } finally {
+      for (const spy of spies) spy.restore();
+    }
+
+    for (let idx = 0; idx < group.services.length; idx += 1) {
+      const svc = group.services[idx];
+      const prepared = spies[idx].preparedSqls;
+      assert.equal(
+        prepared.some((sql) => /\bRETURNING\b/iu.test(sql)),
+        false,
+        `replica ${idx} must never prepare RETURNING * during unpinned bulk load`,
+      );
+      assert.equal(
+        prepared.some((sql) => sql.includes(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.TABLE)),
+        false,
+        `replica ${idx} must run zero per-statement effects-table queries when unpinned`,
+      );
+      assert.equal(
+        effectsTableExists(svc.db),
+        false,
+        `replica ${idx} must not create _partition_statement_outcome_effects when unpinned`,
+      );
+      const requiredCount = svc.db.prepare(
+        'SELECT COUNT(*) AS n FROM _partition_statement_outcomes WHERE mirror_effect_required = 1',
+      ).get().n;
+      assert.equal(requiredCount, 0);
+      assert.equal(
+        svc.db.prepare(`SELECT COUNT(*) AS n FROM ${GATING_USER_TABLE}`).get().n,
+        1 + 5 * GATING_BULK_ROWS_PER_BATCH,
+      );
+    }
+    const selectOutcomes =
+      'SELECT entry_key, outcome, mirror_effect_required ' +
+      'FROM _partition_statement_outcomes ORDER BY log_index';
+    assert.deepEqual(
+      leader.db.prepare(selectOutcomes).all(),
+      follower1.db.prepare(selectOutcomes).all(),
+    );
+    assert.deepEqual(
+      leader.db.prepare(selectOutcomes).all(),
+      follower2.db.prepare(selectOutcomes).all(),
+    );
+  } finally {
+    await group.dispose();
+    resetEnvironment();
+  }
+});
+
+test('PIN immediately enables compact mirror capture without unneeded affectedRows ' +
+  'materialization, replays across restart, and RELEASE disables capture and prunes effects',
+{timeout: TEST_TIMEOUT_MS}, async () => {
+  await withPartition('gating-pin-release', async ({open}) => {
+    const partition = await open();
+    const prePin = await partition.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.INSERT,
+      sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      params: ['a-pre', 'pre-pin'],
+      entryId: 'entry-pre-pin',
+    });
+    assert.equal(prePin.success, true);
+    assert.equal(effectsTableExists(partition.db), false);
+
+    const barrierIndex = prePin.logIndex;
+    await replicateSourceMirrorRetentionCustody(partition, GATING_CUSTODY_META, {
+      family: 'split',
+      barrierIndex,
+    });
+    assert.equal(readDurableMirrorRetentionCustodyIn(partition.db)?.barrierIndex, barrierIndex);
+
+    const pinnedAdmission = admitPartitionStatement(
+      partition,
+      `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      ['b-check', 'v'],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    assert.equal(pinnedAdmission.admitted, true);
+    assert.ok(pinnedAdmission.returningPrepared !== null);
+    assert.equal(pinnedAdmission.captureTypedEffects, true);
+    assert.equal(pinnedAdmission.captureMaterializedRows, false);
+
+    const rawParams = ['b-pinned', 'pinned-val'];
+    const pinnedInsert = await partition.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.INSERT,
+      sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      params: rawParams,
+      typedParams: encodeTypedParams(rawParams),
+      entryId: 'entry-pinned-insert',
+    });
+    assert.equal(pinnedInsert.success, true);
+    assert.equal(pinnedInsert.changes, 1);
+    assert.ok(pinnedInsert.typedEffects);
+    assert.equal(pinnedInsert.affectedRows, undefined);
+
+    const storedRow = partition.db.prepare(
+      'SELECT typed_effects_json FROM _partition_statement_outcome_effects WHERE entry_key = ?',
+    ).get(committedStatementEntryKey({entryId: 'entry-pinned-insert'}));
+    const parsedRecord = JSON.parse(storedRow.typed_effects_json);
+    assert.ok(parsedRecord.typedEffects);
+    assert.ok(parsedRecord.command.typedParams);
+    assert.equal(Object.hasOwn(parsedRecord.command, 'params'), false);
+    assert.equal(Object.hasOwn(parsedRecord.command, 'proposedBy'), false);
+
+    const pinnedDelete = await partition.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.DELETE,
+      sql: `DELETE FROM ${GATING_USER_TABLE} WHERE id = ?`,
+      params: ['a-pre'],
+      entryId: 'entry-pinned-delete',
+    });
+    assert.equal(pinnedDelete.success, true);
+
+    await partition.shutdown();
+    const reopened = await open();
+    assert.equal(readDurableMirrorRetentionCustodyIn(reopened.db)?.barrierIndex, barrierIndex);
+    const deltas = loadDurableDeltasBehindWatermark(reopened, barrierIndex);
+    assert.deepEqual(
+      deltas.map((d) => d.entryId),
+      ['entry-pinned-insert', 'entry-pinned-delete'],
+    );
+    const mirrored = [];
+    for (const delta of deltas) {
+      await replaySplitEntry(delta, {
+        primaryKeyColumn: 'id',
+        splitKey: 'm',
+        targetPartitionIds: ['left-child', 'right-child'],
+      }, {
+        tableName: GATING_USER_TABLE,
+        queryExecutor: {
+          async executeOnPartition(targetId, _sql, _params, _r, _w, _tx, opts) {
+            mirrored.push({targetId, entryId: opts?.entryId});
+            return {success: true};
+          },
+        },
+      });
+    }
+    assert.deepEqual(mirrored, [
+      {targetId: 'left-child', entryId: 'entry-pinned-insert'},
+      {targetId: 'left-child', entryId: 'entry-pinned-delete'},
+    ]);
+
+    await releaseSourceMirrorRetentionCustody(reopened, GATING_CUSTODY_META, {
+      family: 'split',
+      barrierIndex,
+    });
+    assert.equal(readDurableMirrorRetentionCustodyIn(reopened.db), null);
+    assert.equal(reopened.db.prepare(
+      'SELECT COUNT(*) AS n FROM _partition_statement_outcome_effects WHERE log_index > 0',
+    ).get().n, 0);
+
+    const spy = spyDbPrepare(reopened.db);
+    try {
+      const postRelease = await reopened.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.INSERT,
+        sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+        params: ['z-post-release', 'after'],
+        entryId: 'entry-post-release',
+      });
+      assert.equal(postRelease.success, true);
+      assert.equal(postRelease.typedEffects, undefined);
+      assert.equal(postRelease.affectedRows, undefined);
+    } finally {
+      spy.restore();
+    }
+    assert.equal(spy.preparedSqls.some((sql) => /\bRETURNING\b/iu.test(sql)), false);
+    assert.equal(reopened.db.prepare(
+      'SELECT COUNT(*) AS n FROM _partition_statement_outcome_effects WHERE log_index > 0',
+    ).get().n, 0);
+  }, {tableName: GATING_USER_TABLE, tableId: GATING_USER_TABLE, schema: GATING_USER_SCHEMA});
+});
+
+test('transient CDC subscribers and services excluded-recovery protection still receive exact ' +
+  'materialized affectedRows without writing _partition_statement_outcome_effects',
+{timeout: TEST_TIMEOUT_MS}, async () => {
+  await withPartition('gating-cdc-and-services', async ({open}) => {
+    const partition = await open();
+    const received = [];
+    const sub = (events) => received.push(...events);
+    partition.subscribeToCDC(sub);
+
+    const admissionWithSub = admitPartitionStatement(
+      partition,
+      `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      ['cdc-1', 'v1'],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    assert.equal(admissionWithSub.captureMaterializedRows, true);
+    assert.equal(admissionWithSub.captureTypedEffects, false);
+
+    const writeRes = await partition.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.INSERT,
+      sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      params: ['cdc-1', 'v1'],
+      entryId: 'entry-cdc-sub-1',
+    });
+    assert.equal(writeRes.success, true);
+    assert.deepEqual(writeRes.affectedRows, [{id: 'cdc-1', payload: 'v1'}]);
+    assert.equal(writeRes.typedEffects, undefined);
+    assert.equal(effectsTableExists(partition.db), false);
+    await partition.flushPendingCDCEvents?.();
+    assert.equal(received.length, 1);
+    assert.equal(received[0].data.id, 'cdc-1');
+
+    partition.unsubscribeFromCDC(sub);
+    const admissionNoSub = admitPartitionStatement(
+      partition,
+      `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+      ['cdc-2', 'v2'],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    assert.equal(admissionNoSub.returningPrepared, null);
+    assert.equal(admissionNoSub.captureMaterializedRows, false);
+    assert.equal(admissionNoSub.captureTypedEffects, false);
+  }, {tableName: GATING_USER_TABLE, tableId: GATING_USER_TABLE, schema: GATING_USER_SCHEMA});
+
+  const servicesSchema = Object.freeze({
+    columns: [
+      {name: 'service_id', type: 'TEXT', primaryKey: true},
+      {name: 'created_at', type: 'INTEGER'},
+      {name: 'status', type: 'TEXT'},
+    ],
+  });
+  await withPartition('gating-services-protect', async ({open}) => {
+    const partition = await open();
+    noteExcludedRecoveryServiceReplica('excluded-r1', 1000, partition);
+    const refused = await partition.applyWrite({
+      type: PARTITION_SERVICE_OPERATION.INSERT,
+      sql: 'INSERT INTO services (service_id, created_at, status) VALUES (?, ?, ?)',
+      params: ['excluded-r1', 1000, 'active'],
+      entryId: 'entry-excluded-service',
+    });
+    assert.equal(refused.success, false);
+    assert.equal(refused.refusalLayer, 'excluded_recovery_service_replica');
+    assert.equal(effectsTableExists(partition.db), false);
+  }, {tableName: 'services', tableId: 'services', schema: servicesSchema});
+});
+
+test('pruneCompactedStatementOutcomeEffectsIn prunes effects while preserving ' +
+  '_partition_statement_outcomes (entry: and txop: rows) and compactMirrorReplayCommand ' +
+  'preserves params when typedParams is undefined or null',
+() => {
+  const db = new Database(':memory:');
+  try {
+    createCommittedStatementOutcomeTable(db);
+    db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
+    db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
+    db.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.UPSERT_RETENTION_BARRIER).run(
+      MIRROR_RETENTION_BARRIER_ENTRY_KEY,
+      MIRROR_RETENTION_BARRIER_KIND,
+      JSON.stringify({
+        format: MIRROR_CUSTODY_FORMAT,
+        barrierIndex: 30,
+        workflowId: 'wf-prune-preserve',
+        workflowAttempt: 1,
+        workflowFenceToken: 1,
+        targetPartitionVersion: 2,
+        family: 'split',
+      }),
+    );
+    const service = {db, tableName: GATING_USER_TABLE};
+    const typedEffects = encodeTypedRowSet(['id'], [[1n]]);
+    const sql = `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`;
+
+    db.transaction(() => {
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:pre-barrier',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 10,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 10},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'txop:tx-1:0',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 12,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 12},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:owner-15',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 15,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: null},
+        ownerResultText: '{"ok":true}',
+        commandDigest: 'a'.repeat(64),
+      });
+      // Seed an older retained effect below the barrier (log_index 20).
+      db.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.INSERT).run(
+        'entry:stale-effect-20',
+        20,
+        PARTITION_SERVICE_OPERATION.INSERT,
+        JSON.stringify({typedEffects, command: {type: PARTITION_SERVICE_OPERATION.INSERT,
+          entryId: 'stale-effect-20', sql, params: [20, 'old']}}),
+      );
+      // Record pinned post-barrier outcomes with undefined, null, and defined typedParams.
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:undef-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 35,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 35,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'undef-typed', sql,
+          typedParams: undefined, params: [1], timestamp: '999'},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:null-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 36,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 36,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'null-typed', sql,
+          typedParams: null, params: [2]},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:real-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 37,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 37,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'real-typed', sql,
+          typedParams: encodeTypedParams([3, 'v']), params: [3, 'v']},
+      });
+    })();
+
+    // Compaction at 100n prunes stale effect <= barrierIndex (20) while keeping pinned effects
+    // (35..37) and leaving EVERY _partition_statement_outcomes row (entry:, txop:, owner) intact.
+    pruneCompactedStatementOutcomeEffectsIn(db, 100n);
+    const replayed = readMirrorReplayCommandsIn(db, 0);
+    assert.deepEqual(replayed.map((r) => r.index), [35, 36, 37]);
+    assert.deepEqual(replayed[0].command.params, [1]);
+    assert.equal(Object.hasOwn(replayed[0].command, 'typedParams'), false);
+    assert.equal(Object.hasOwn(replayed[0].command, 'timestamp'), false);
+    assert.deepEqual(replayed[1].command.params, [2]);
+    assert.equal(Object.hasOwn(replayed[1].command, 'typedParams'), false);
+    assert.equal(Object.hasOwn(replayed[2].command, 'params'), false);
+    assert.deepEqual(replayed[2].command.typedParams, encodeTypedParams([3, 'v']));
+
+    for (const key of [
+      'entry:pre-barrier', 'txop:tx-1:0', 'entry:owner-15',
+      'entry:undef-typed', 'entry:null-typed', 'entry:real-typed',
+    ]) {
+      assert.equal(readCommittedStatementOutcome(service, key).state, 'settled',
+        `expected ${key} to survive effect pruning`);
+    }
+  } finally {
+    db.close();
+  }
+
+  // Without an active pin, pruning removes all effects <= compactedIndex while preserving
+  // every _partition_statement_outcomes row (entry: and txop:).
+  const unpinnedDb = new Database(':memory:');
+  try {
+    createCommittedStatementOutcomeTable(unpinnedDb);
+    unpinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
+    unpinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
+    const svc = {db: unpinnedDb, tableName: GATING_USER_TABLE};
+    const typedEffects = encodeTypedRowSet(['id'], [[1n]]);
+    unpinnedDb.transaction(() => {
+      for (const [entryKey, idx] of [['entry:sql-1', 1], ['txop:tx-2:0', 2], ['entry:sql-3', 3]]) {
+        recordCommittedStatementOutcome(svc, {
+          entryKey,
+          outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+          index: idx,
+          term: 1,
+          result: {changes: 1, lastInsertRowid: idx},
+        });
+        unpinnedDb.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.INSERT).run(
+          entryKey,
+          idx,
+          PARTITION_SERVICE_OPERATION.INSERT,
+          JSON.stringify({typedEffects, command: {type: PARTITION_SERVICE_OPERATION.INSERT,
+            entryId: entryKey, sql: 'INSERT INTO t VALUES (1)', params: [1]}}),
+        );
+      }
+    })();
+    pruneCompactedStatementOutcomeEffectsIn(unpinnedDb, 100n);
+    assert.equal(unpinnedDb.prepare(
+      'SELECT COUNT(*) AS n FROM _partition_statement_outcome_effects WHERE log_index > 0',
+    ).get().n, 0);
+    for (const key of ['entry:sql-1', 'txop:tx-2:0', 'entry:sql-3']) {
+      assert.equal(readCommittedStatementOutcome(svc, key).state, 'settled');
+    }
+  } finally {
+    unpinnedDb.close();
+  }
+});
+
+test('autocommit row-key history skips SQLParser for >64-row bulk INSERT and OR REPLACE while ' +
+  'preserving exact deterministic generation history for scoped and literal-bearing writes',
+{timeout: TEST_TIMEOUT_MS}, async () => {
+  await withPartition('gating-autocommit-footprint', async ({open}) => {
+    const partition = await open();
+    let parseCalls = 0;
+    const originalParse = SQLParser.prototype.parse;
+    SQLParser.prototype.parse = function wrappedParse(...args) {
+      parseCalls += 1;
+      return originalParse.apply(this, args);
+    };
+    try {
+      const bulk = buildMultiRowInsert(GATING_USER_TABLE, 0, GATING_BULK_ROWS_PER_BATCH);
+      const bulkRes = await partition.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.INSERT,
+        sql: bulk.sql,
+        params: bulk.params,
+        entryId: 'entry-bulk-70',
+      });
+      assert.equal(bulkRes.success, true);
+
+      const upsertRes = await partition.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.UPSERT,
+        sql: `INSERT OR REPLACE INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+        params: ['k-0000', 'replaced'],
+        entryId: 'entry-or-replace',
+      });
+      assert.equal(upsertRes.success, true);
+      assert.equal(parseCalls, 0);
+
+      const singleRes = await partition.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.INSERT,
+        sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`,
+        params: ['k-scoped-1', 'val'],
+        entryId: 'entry-scoped-1',
+      });
+      assert.equal(singleRes.success, true);
+      assert.ok(parseCalls >= 1);
+      assert.deepEqual(getRetainedRowKeyHistoryStats(partition), {
+        scopedGenerationCount: 0,
+        committedRowKeyCount: 0,
+        preparedParticipantCount: 0,
+      });
+
+      const parensLiteral = Array.from(
+        {length: GATING_BULK_ROWS_PER_BATCH}, (_, i) => `(${i})`,
+      ).join(',');
+      const litRes = await partition.applyWrite({
+        type: PARTITION_SERVICE_OPERATION.INSERT,
+        sql: `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES ('k-lit', '${parensLiteral}')`,
+        params: [],
+        entryId: 'entry-literal-parens',
+      });
+      assert.equal(litRes.success, true);
+
+      const historyRows = partition.db.prepare(
+        'SELECT generation, scoped, row_keys_text FROM _partition_write_generation_history ' +
+        'ORDER BY generation',
+      ).all();
+      const tail = historyRows.slice(-4);
+      assert.deepEqual(tail.map((row) => row.scoped), [0, 0, 1, 1]);
+      assert.ok(tail[2].row_keys_text.includes('k-scoped-1'));
+      assert.ok(tail[3].row_keys_text.includes('k-lit'));
+    } finally {
+      SQLParser.prototype.parse = originalParse;
+    }
+  }, {
+    tableName: GATING_USER_TABLE,
+    tableId: GATING_USER_TABLE,
+    schema: GATING_USER_SCHEMA,
+    concurrencyGranularity: PARTICIPANT_CONCURRENCY_GRANULARITY.ROW_KEY,
+  });
+});

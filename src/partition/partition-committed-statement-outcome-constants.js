@@ -238,7 +238,6 @@ function committedStatementResult(info, {retainsInsertRowid}) {
 // vocabulary (partition-mirror-effect-retention.js).
 const MIRROR_RETENTION_BARRIER_ENTRY_KEY = '__mirror_retention_barrier__';
 const MIRROR_RETENTION_BARRIER_KIND = 'PINNED';
-const STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW = 256;
 const MIRROR_RETENTION_CUSTODY_ACTION = Object.freeze({
   PIN: 'PIN',
   RELEASE: 'RELEASE',
@@ -360,5 +359,4 @@ export {
   PARTITION_SETTLED_REPLAY,
   PARTITION_SQLITE_RESULT_CODE,
   PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
 };

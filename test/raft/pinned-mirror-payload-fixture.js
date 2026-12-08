@@ -5,6 +5,7 @@
 import {
   MIRROR_CUSTODY_FORMAT,
   MIRROR_RETENTION_BARRIER_ENTRY_KEY, MIRROR_RETENTION_BARRIER_KIND,
+  PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
 } from '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {
   committedStatementEntryKey, createCommittedStatementOutcomeTable,
@@ -25,6 +26,12 @@ function seedPinnedMirrorEffect(db) {
     sql: 'DELETE FROM orders WHERE id = ?', params: [1]};
   createCommittedStatementOutcomeTable(db);
   db.exec('CREATE TABLE orders (id INTEGER PRIMARY KEY); INSERT INTO orders VALUES (1)');
+  db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
+  db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
+  db.prepare(`INSERT INTO ${PINNED_EFFECTS_TABLE} VALUES (?, 0, ?, ?)`).run(
+    MIRROR_RETENTION_BARRIER_ENTRY_KEY, MIRROR_RETENTION_BARRIER_KIND,
+    JSON.stringify({format: MIRROR_CUSTODY_FORMAT, family: 'split', barrierIndex: 1,
+      workflowId: 'w', workflowAttempt: 1, workflowFenceToken: 1, targetPartitionVersion: 2}));
   const removed = db.prepare(command.sql + ' RETURNING id').raw().all(...command.params);
   recordCommittedStatementOutcome(service, {
     command, entryKey: committedStatementEntryKey(command), index: 2, term: 1,
@@ -33,10 +40,6 @@ function seedPinnedMirrorEffect(db) {
       mutationKind: PARTITION_SERVICE_OPERATION.DELETE,
       typedEffects: encodeTypedRowSet(['id'], removed)},
   });
-  db.prepare(`INSERT INTO ${PINNED_EFFECTS_TABLE} VALUES (?, 0, ?, ?)`).run(
-    MIRROR_RETENTION_BARRIER_ENTRY_KEY, MIRROR_RETENTION_BARRIER_KIND,
-    JSON.stringify({format: MIRROR_CUSTODY_FORMAT, family: 'split', barrierIndex: 1,
-      workflowId: 'w', workflowAttempt: 1, workflowFenceToken: 1, targetPartitionVersion: 2}));
 }
 
 // Rewrite one table's stored definition in place (a hostile producer's image).

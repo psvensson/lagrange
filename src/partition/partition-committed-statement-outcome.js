@@ -38,7 +38,6 @@ import {
 import {LOCKING_READ_ERROR_CODE, LOCKING_READ_SQL_STATE} from
   '../query/sql-locking-read-constants.js';
 import {
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
   applyMirrorRetentionCustodyCommand,
   partitionOwesDurableMirrorEffects,
   readCapturedRowEffectsIn,
@@ -312,9 +311,9 @@ function assertOwnerIdentity(entryKey, ownerResultText, commandDigest) {
 }
 
 // A statement result whose captured effects the partition must retain.
-function owesCapturedEffects(service, result) {
+function owesCapturedEffects(service, result, index) {
   return Boolean(result?.typedEffects) &&
-      partitionOwesDurableMirrorEffects(service);
+      partitionOwesDurableMirrorEffects(service, service?.tableName, index);
 }
 
 /**
@@ -327,7 +326,7 @@ function recordCommittedStatementOutcome(service, {entryKey, outcome, index,
   command = null}) {
   assertOwnerIdentity(entryKey, ownerResultText, commandDigest);
   const state = sqliteConnectionState(service.db);
-  const captureEffects = owesCapturedEffects(service, result);
+  const captureEffects = owesCapturedEffects(service, result, index);
   const insert = state.statement(PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.INSERT);
   insert.run(
     entryKey, outcome, index, term,
@@ -671,7 +670,6 @@ function answerSettledRemoteWrite(service, payload, options = {}) {
 
 export {
   SETTLED_REMOTE_WRITE_STATE,
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
   answerSettledRemoteWrite,
   applyMirrorRetentionCustodyCommand,
   committedStatementEntryKey, isCommittedStatementKeyed,

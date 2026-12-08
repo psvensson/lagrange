@@ -29,6 +29,10 @@ import {
   PARTITION_SERVICE_MESSAGE_TYPE,
   PARTITION_SERVICE_OPERATION,
 } from '../../src/partition/partition-service-constants.js';
+import {
+  MIRROR_CUSTODY_FORMAT,
+  MIRROR_RETENTION_CUSTODY_ACTION,
+} from '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {loadDurableDeltasBehindWatermark} from
   '../../src/partition/partition-mirror-replay-cursor.js';
 import {restartOverCommittedCommands} from './partition-rs-raft-restart-fixture.js';
@@ -112,12 +116,34 @@ function insertCommand(id, entryId = `insert-${id}`) {
     params: [id, `value-${id}`]};
 }
 
+function pinCustodyCommand() {
+  return {
+    type: PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY,
+    entryId: 'mirror-pin-rc',
+    partitionId: PARTITION,
+    action: MIRROR_RETENTION_CUSTODY_ACTION.PIN,
+    custody: {
+      format: MIRROR_CUSTODY_FORMAT,
+      barrierIndex: 0,
+      workflowId: 'wf-rc-mirror',
+      workflowAttempt: 1,
+      workflowFenceToken: 1,
+      targetPartitionVersion: 2,
+      family: 'split',
+    },
+    timestamp: '1',
+    proposedBy: `${PARTITION}-r1`,
+    proposedAt: 1,
+  };
+}
+
 // The entryIds the replay cursor would mirror after the first committed entry.
 async function mirroredAfterFirst(commands) {
   let source = null;
   try {
+    const pinnedCommands = [commands[0], pinCustodyCommand(), ...commands.slice(1)];
     source = await restartOverCommittedCommands({partitionId: PARTITION, tableId: TABLE,
-      tableName: TABLE, schema: SCHEMA}, commands);
+      tableName: TABLE, schema: SCHEMA}, pinnedCommands);
     return {setupFailure: null, mirrored: loadDurableDeltasBehindWatermark(
       source.restarted, source.committed[0].index).map((delta) => delta.entryId)};
   } catch (error) {

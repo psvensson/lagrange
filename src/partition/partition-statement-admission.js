@@ -56,9 +56,11 @@ import {
 import {committedStatementResult} from
   './partition-committed-statement-outcome-constants.js';
 import {
-  isKnownSystemTable,
   isTableCdcObligationRecorded,
 } from '../cache/cdc-table-policy.js';
+import {
+  partitionOwesDurableMirrorEffects,
+} from './partition-mirror-effect-retention.js';
 import {
   decodeTypedParams,
   encodeTypedRowSet,
@@ -78,8 +80,7 @@ const PROTECTED_FORMATION_SELECT_SQL =
   'WHERE publication_id = ? OR publication_kind = ? ' +
   'ORDER BY publication_id';
 const RETURNING_ALL_SUFFIX = '\nRETURNING *';
-const WRITE_EXECUTION_META_SQL =
-  'SELECT changes() AS changes, last_insert_rowid() AS lastInsertRowid';
+const LAST_INSERT_ROWID_SQL = 'SELECT last_insert_rowid() AS lastInsertRowid';
 const LEXED_STATEMENT_MEMO_FACT = 'partition-statement-admission-lex';
 const LEXED_STATEMENT_MEMO_MAX_ENTRIES = 256;
 const LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH = 8192;
@@ -430,29 +431,27 @@ function hasTopLevelReturning(lexed) {
 
 function hasActiveMirrorCapture(service) {
   return Boolean(
-    service.splitReplication ||
-    service.mergeReplication,
+    service.splitReplication?.authorized === true ||
+    service.mergeReplication?.authorized === true,
   );
 }
 
-function tableNeedsCapturedWriteRows(tableName) {
-  return (
-    tableName !== null &&
-    (isTableCdcObligationRecorded(tableName) || !isKnownSystemTable(tableName))
-  );
-}
-
-function partitionCapturesCommittedWriteRows(
-  service,
-  path,
-  tableName = ownTableName(service),
-) {
-  if (path !== PATH.COMMITTED || !service?.db) return false;
-  return (
-    hasActiveMirrorCapture(service) ||
-    tableNeedsCapturedWriteRows(tableName) ||
-    (service.cdcSubscribers?.size ?? 0) > 0
-  );
+function resolveWriteRowCaptureMode(service, path, tableName, mutationKind) {
+  const protectExcludedServices = isServicesNonDeleteMutation(tableName, mutationKind);
+  if (path !== PATH.COMMITTED || !service?.db) {
+    return {
+      needsTypedEffects: false,
+      needsMaterializedRows: protectExcludedServices,
+    };
+  }
+  const needsTypedEffects =
+    partitionOwesDurableMirrorEffects(service, tableName) ||
+    hasActiveMirrorCapture(service);
+  const needsMaterializedRows =
+    protectExcludedServices ||
+    (tableName !== null && isTableCdcObligationRecorded(tableName)) ||
+    (service.cdcSubscribers?.size ?? 0) > 0;
+  return {needsTypedEffects, needsMaterializedRows};
 }
 
 function returningSqlOf(sql, lexed) {
@@ -475,12 +474,9 @@ function isServicesNonDeleteMutation(tableName, mutationKind) {
   return tableName === SERVICES_TABLE_NAME && mutationKind !== KEYWORD.DELETE;
 }
 
-function prepareReturningWrite(service, lexed, sql, path) {
-  const tableName = ownTableName(service);
-  const needsReturning =
-    partitionCapturesCommittedWriteRows(service, path, tableName) ||
-    isServicesNonDeleteMutation(tableName, lexedMutationOperationType(lexed));
-  if (!needsReturning || hasTopLevelReturning(lexed)) {
+function prepareReturningWrite(service, lexed, sql, captureMode) {
+  if ((!captureMode.needsTypedEffects && !captureMode.needsMaterializedRows) ||
+      hasTopLevelReturning(lexed)) {
     return null;
   }
   const returningSql = returningSqlOf(sql, lexed);
@@ -510,13 +506,14 @@ function admitWrite(service, lexed, params, statement, path, sql) {
       isAtRowidCeiling(ownShape)) {
     return refusal(LAYER.ROWID_CEILING);
   }
-  const returningPrepared = prepareReturningWrite(
-    service, lexed, sql, path,
-  );
   const mutationKind = lexedMutationOperationType(lexed);
+  const captureMode = resolveWriteRowCaptureMode(service, path, tableName, mutationKind);
+  const returningPrepared = prepareReturningWrite(service, lexed, sql, captureMode);
   const protectExcludedRecoveryServiceRow =
     isServicesNonDeleteMutation(tableName, mutationKind);
   return {admitted: true, kind: KIND.WRITE, statement, returningPrepared,
+    captureTypedEffects: captureMode.needsTypedEffects,
+    captureMaterializedRows: captureMode.needsMaterializedRows,
     mutationKind,
     ceilingChecked: allocating,
     protectFormationRow,
@@ -618,17 +615,19 @@ function executeAdmittedWriteStatement(service, admission, params) {
     stmt.raw?.(false);
     stmt.safeIntegers?.(false);
   }
-  const typedEffects = encodeTypedRowSet(columns, rawRows);
-  const affectedRows = materializeCapturedRowObjects(columns, rawRows, {
-    coerceSafeBigIntToNumber: true,
-  });
-  const meta = prepareByKind(service.db, WRITE_EXECUTION_META_SQL, KIND.READ).get();
+  const lastInsertRowid = admission.retainsInsertRowid === true && rawRows.length > 0 ?
+    sqliteConnectionState(service.db).statement(LAST_INSERT_ROWID_SQL).get().lastInsertRowid :
+    null;
   return {
     changes: rawRows.length,
-    lastInsertRowid: meta.lastInsertRowid,
+    lastInsertRowid,
     ...mutationPatch,
-    typedEffects,
-    affectedRows,
+    ...(admission.captureTypedEffects ?
+      {typedEffects: encodeTypedRowSet(columns, rawRows)} : {}),
+    ...(admission.captureMaterializedRows ?
+      {affectedRows: materializeCapturedRowObjects(columns, rawRows, {
+        coerceSafeBigIntToNumber: true,
+      })} : {}),
   };
 }
 

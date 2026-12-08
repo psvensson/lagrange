@@ -1,7 +1,7 @@
 // Committed retention custody and retirement of
 // committed statement mirror effects (_partition_statement_outcome_effects).
 
-import {TABLES} from '../constants/tables.js';
+import {isKnownSystemTable} from '../cache/cdc-table-policy.js';
 import {materializeTypedRowSetObjects} from '../query/sql-value-codec.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
@@ -12,7 +12,6 @@ import {
   MIRROR_RETENTION_BARRIER_KIND,
   MIRROR_RETENTION_CUSTODY_ACTION,
   MIRROR_RETENTION_CUSTODY_COMMAND_ERROR,
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
 } from './partition-committed-statement-outcome-constants.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
@@ -35,8 +34,12 @@ function registerMirrorRetentionRaftHooks(hooks = {}) {
   Object.assign(mirrorRetentionRaftHooks, hooks);
 }
 
-const SYSTEM_TABLE_NAMES_SET = Object.freeze(new Set(Object.values(TABLES)));
 const CUSTODY_ENTRY_ID_PREFIX = 'mirror-retention';
+const MIRROR_RETENTION_CUSTODY_FACT = 'partition-mirror-retention-custody';
+const COMPACTION_ZERO_INDEX = 0n;
+const MIRROR_REPLAY_OPTIONAL_STRING_FIELDS = Object.freeze([
+  'operationId', 'idempotencyKey', 'tableName', 'splitMirrorOrigin',
+]);
 // The exact fields of a pinned custody command, as
 // buildMirrorRetentionCustodyCommand writes them; any other field is malformed.
 const CUSTODY_COMMAND_FIELDS = Object.freeze(['type', 'entryId', 'partitionId', 'action',
@@ -49,7 +52,7 @@ const MIRROR_RETENTION_MESSAGE = Object.freeze({
 
 function isUserTableNameEligibleForMirror(tableName) {
   return typeof tableName === 'string' && tableName.length > 0 &&
-    !SYSTEM_TABLE_NAMES_SET.has(tableName);
+    !isKnownSystemTable(tableName);
 }
 
 function buildCustodyFromMetadata(metadata, barrierIndex, family = null) {
@@ -67,9 +70,15 @@ function buildCustodyFromMetadata(metadata, barrierIndex, family = null) {
   };
 }
 
-function partitionOwesDurableMirrorEffects(service, tableName = service?.tableName) {
-  if (!service) return false;
-  return isUserTableNameEligibleForMirror(tableName);
+function partitionOwesDurableMirrorEffects(
+  service, tableName = service?.tableName, logIndex = null,
+) {
+  if (!service?.db?.open || !isUserTableNameEligibleForMirror(tableName)) {
+    return false;
+  }
+  const custody = readDurableMirrorRetentionCustodyIn(service.db);
+  if (custody === null) return false;
+  return logIndex === null || Number(logIndex) > custody.barrierIndex;
 }
 
 function capturedRowEffectsTableExistsIn(db) {
@@ -83,12 +92,38 @@ function capturedRowEffectsTableExistsIn(db) {
   );
 }
 
+function normalizeCompactionFloor(throughLogIndex) {
+  if (typeof throughLogIndex === 'bigint') {
+    return throughLogIndex > COMPACTION_ZERO_INDEX ? throughLogIndex : COMPACTION_ZERO_INDEX;
+  }
+  if (typeof throughLogIndex === 'number' &&
+      Number.isSafeInteger(throughLogIndex) && throughLogIndex > 0) {
+    return BigInt(throughLogIndex);
+  }
+  return COMPACTION_ZERO_INDEX;
+}
+
 function ensureCapturedRowEffectsTableIn(db, state) {
   if (capturedRowEffectsTableExistsIn(db)) return;
   db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
   db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
   state.forgetFact(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.TABLE,
     PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.TABLE);
+}
+
+function compactMirrorReplayCommand(command) {
+  if (!command || typeof command !== 'object') return command;
+  const compacted = {type: command.type, entryId: command.entryId, sql: command.sql};
+  if (command.typedParams !== undefined && command.typedParams !== null) {
+    compacted.typedParams = command.typedParams;
+  } else if (Array.isArray(command.params)) {
+    compacted.params = command.params;
+  }
+  for (const field of MIRROR_REPLAY_OPTIONAL_STRING_FIELDS) {
+    const value = command[field];
+    if (typeof value === 'string' && value.length > 0) compacted[field] = value;
+  }
+  return compacted;
 }
 
 function persistCapturedRowEffectsIn(
@@ -100,7 +135,7 @@ function persistCapturedRowEffectsIn(
     entryKey,
     logIndex,
     typeof mutationKind === 'string' ? mutationKind : null,
-    JSON.stringify({typedEffects, command}),
+    JSON.stringify({typedEffects, command: compactMirrorReplayCommand(command)}),
   );
 }
 
@@ -130,9 +165,11 @@ function readMirrorReplayCommandsIn(db, watermark) {
 
 function pruneCompactedStatementOutcomeEffectsIn(db, compactedIndex) {
   if (!capturedRowEffectsTableExistsIn(db)) return;
+  const exactCompacted = normalizeCompactionFloor(compactedIndex);
+  if (exactCompacted <= COMPACTION_ZERO_INDEX) return;
   const custody = readDurableMirrorRetentionCustodyIn(db);
-  const floor = custody && BigInt(custody.barrierIndex) < compactedIndex ?
-    BigInt(custody.barrierIndex) : compactedIndex;
+  const floor = custody !== null && BigInt(custody.barrierIndex) < exactCompacted ?
+    BigInt(custody.barrierIndex) : exactCompacted;
   pruneEffectsThroughFloorIn(sqliteConnectionState(db), floor);
 }
 
@@ -148,12 +185,21 @@ function readCapturedRowEffectsIn(db, entryKey) {
   };
 }
 
-function readDurableMirrorRetentionCustodyIn(db) {
-  if (!db?.open || !capturedRowEffectsTableExistsIn(db)) return null;
+function loadDurableMirrorRetentionCustodyRow(db) {
+  if (!capturedRowEffectsTableExistsIn(db)) return null;
   const row = sqliteConnectionState(db)
     .statement(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.SELECT_BY_ENTRY_KEY)
     .get(MIRROR_RETENTION_BARRIER_ENTRY_KEY);
-  return row ? decodeMirrorCustodyRow(row) : null;
+  return row ? Object.freeze(decodeMirrorCustodyRow(row)) : null;
+}
+
+function readDurableMirrorRetentionCustodyIn(db) {
+  if (!db?.open) return null;
+  return sqliteConnectionState(db).committedFact(
+    MIRROR_RETENTION_CUSTODY_FACT,
+    MIRROR_RETENTION_BARRIER_ENTRY_KEY,
+    () => loadDurableMirrorRetentionCustodyRow(db),
+  );
 }
 
 function writeDurableMirrorRetentionCustodyIn(service, state, custody) {
@@ -164,6 +210,7 @@ function writeDurableMirrorRetentionCustodyIn(service, state, custody) {
     MIRROR_RETENTION_BARRIER_KIND,
     JSON.stringify(custody),
   );
+  state.forgetFact(MIRROR_RETENTION_CUSTODY_FACT, MIRROR_RETENTION_BARRIER_ENTRY_KEY);
 }
 
 function deleteDurableMirrorRetentionCustodyIn(service, state) {
@@ -172,6 +219,7 @@ function deleteDurableMirrorRetentionCustodyIn(service, state) {
     PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.DELETE_BY_ENTRY_KEY,
     MIRROR_RETENTION_BARRIER_ENTRY_KEY,
   );
+  state.forgetFact(MIRROR_RETENTION_CUSTODY_FACT, MIRROR_RETENTION_BARRIER_ENTRY_KEY);
 }
 
 function resolveActiveMirrorRetentionBarrierIndex(service) {
@@ -190,12 +238,11 @@ function pruneEffectsThroughFloorIn(state, floorIndex) {
 function reconcileCommittedStatementMirrorEffects(
   service, state, entryKey, index, result, command,
 ) {
+  const custody = readDurableMirrorRetentionCustodyIn(service.db);
+  if (custody === null || Number(index) <= custody.barrierIndex) return;
   persistCapturedRowEffectsIn(
     service, state, entryKey, index, result.mutationKind, result.typedEffects, command,
   );
-  const custody = readDurableMirrorRetentionCustodyIn(service.db);
-  pruneEffectsThroughFloorIn(state,
-    custody?.barrierIndex ?? Number(index) - STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW);
 }
 
 function isPinnedMirrorRetentionCustodyCommand(command) {
@@ -287,6 +334,9 @@ function applyMirrorRetentionCustodyCommand(service, committed) {
     }
   }
   committed.afterCommit(() => {
+    if (matches && service.db?.open) {
+      readDurableMirrorRetentionCustodyIn(service.db);
+    }
     if (matches && !acquiring) {
       // Every replica consumes the terminal release, including a former
       // leader whose local execution still appears in the topology census.
@@ -373,7 +423,6 @@ function releaseSourceMirrorRetentionCustody(service, metadata, options) {
 }
 
 export {
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
   applyMirrorRetentionCustodyCommand,
   isPinnedMirrorRetentionCustodyCommand,
   partitionOwesDurableMirrorEffects,
