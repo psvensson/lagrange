@@ -1095,10 +1095,31 @@ IMAGE_ARGS=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
 
 # Installed unconditionally (apt is idempotent); the versions are not pinned and are
 # recorded by --place. A failure here surfaces as --place's typed docker or git refusal.
+# First-boot Ubuntu images run apt-daily/unattended-upgrades concurrently, holding
+# /var/lib/apt/lists/lock (which DPkg::Lock::Timeout does not cover) and
+# /var/lib/dpkg/lock-frontend; bound each apt-get phase to 240s with noninteractive
+# mode, DPkg::Lock::Timeout, Acquire::Retries and bounded lock-contention retries.
 STARTUP_SCRIPT='#!/usr/bin/env bash
 set -euxo pipefail
-apt-get update -y
-apt-get install -y docker.io git
+export DEBIAN_FRONTEND=noninteractive
+apt_run() {
+  local deadline=$((SECONDS + 240))
+  while true; do
+    local remaining=$((deadline - SECONDS))
+    if [ "${remaining}" -le 0 ]; then
+      remaining=1
+    fi
+    if apt-get -o "DPkg::Lock::Timeout=${remaining}" -o Acquire::Retries=3 "$@"; then
+      return 0
+    fi
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      return 1
+    fi
+    sleep 5
+  done
+}
+apt_run update -y
+apt_run install -y docker.io git
 systemctl enable --now docker
 # Docker socket access is NOT granted here: no world-writable socket and no
 # blanket group grant to every /home user. The operator grants the one SSH

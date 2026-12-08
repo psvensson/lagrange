@@ -427,13 +427,96 @@ test('create: an existing firewall rule is refused before anything is created, m
 test('create: the startup script installs docker.io and git unconditionally; a VM without an ' +
   'address fails naming it', () => {
   const run = runScript();
-  assert.ok(stringIncludes(run.startup, '\napt-get install -y docker.io git\n'), run.startup);
+  assert.ok(stringIncludes(run.startup, '\nexport DEBIAN_FRONTEND=noninteractive\n'), run.startup);
+  assert.ok(stringIncludes(run.startup, 'DPkg::Lock::Timeout='), run.startup);
+  assert.ok(stringIncludes(run.startup, 'Acquire::Retries=3'), run.startup);
+  assert.ok(stringIncludes(run.startup, '\napt_run update -y\n'), run.startup);
+  assert.ok(stringIncludes(run.startup, '\napt_run install -y docker.io git\n'), run.startup);
   assert.equal(stringIncludes(run.startup, 'command -v'), false);
   const noAddress = runScript({flags: ['no-external-lagrange-bench-4']});
   assert.equal(noAddress.status, 1);
   assert.ok(stringIncludes(noAddress.stderr, 'VM lagrange-bench-4 has no internal or external ' +
     'address'), noAddress.stderr);
   assert.equal(arraySome(noAddress.lines, (line) => /^export HOSTS=/u.test(line)), false);
+});
+
+test('create: emitted startup script recovers from first-boot apt lock contention and fails ' +
+  'boundedly when apt never succeeds', (t) => {
+  const run = runScript();
+  assert.equal(run.status, 0, run.stderr);
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'provision-gcp-startup-'));
+  t.after(() => fs.rmSync(workDir, {recursive: true, force: true}));
+  const startupFile = path.join(workDir, 'startup.sh');
+  fs.writeFileSync(startupFile, run.startup, {mode: 0o755});
+  const binDir = path.join(workDir, 'bin');
+  fs.mkdirSync(binDir);
+  const aptCallsFile = path.join(workDir, 'apt.log');
+  const systemctlCallsFile = path.join(workDir, 'systemctl.log');
+  const failCountFile = path.join(workDir, 'fail-remaining.txt');
+  fs.writeFileSync(path.join(binDir, 'apt-get'), arrayJoin([
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    'printf \'DEBIAN_FRONTEND=%s %s\\n\' "${DEBIAN_FRONTEND:-}" "$*" >> ' +
+      JSON.stringify(aptCallsFile),
+    `rem="$(cat ${JSON.stringify(failCountFile)})"`,
+    'if [ "${rem}" -gt 0 ]; then',
+    `  printf '%s\\n' "$((rem - 1))" > ${JSON.stringify(failCountFile)}`,
+    '  echo "E: Could not get lock /var/lib/apt/lists/lock." >&2',
+    '  exit 100',
+    'fi',
+    'exit 0',
+  ], '\n'), {mode: 0o755});
+  fs.writeFileSync(path.join(binDir, 'systemctl'), arrayJoin([
+    '#!/usr/bin/env bash',
+    'set -euo pipefail',
+    `printf '%s\\n' "$*" >> ${JSON.stringify(systemctlCallsFile)}`,
+  ], '\n'), {mode: 0o755});
+
+  const runStartupWithFastClock = (initialFailures) => {
+    fs.writeFileSync(aptCallsFile, '');
+    fs.writeFileSync(systemctlCallsFile, '');
+    fs.writeFileSync(failCountFile, `${initialFailures}\n`);
+    return spawnSync(
+      BASH,
+      ['-c', 'sleep() { SECONDS=$((SECONDS + $1)); }; export -f sleep; exec "$@"',
+        '_', BASH, startupFile],
+      {
+        encoding: 'utf8',
+        env: {
+          PATH: `${binDir}:${process.env.PATH}`,
+          HOME: workDir,
+        },
+      },
+    );
+  };
+
+  // Two transient first-boot lock failures during `apt-get update` recover and complete install.
+  const recovered = runStartupWithFastClock(2);
+  assert.equal(recovered.status, 0, recovered.stderr);
+  const aptLines = arrayFilter(
+    stringSplit(stringTrim(fs.readFileSync(aptCallsFile, 'utf8')), '\n'),
+    Boolean,
+  );
+  assert.equal(aptLines.length, 4, arrayJoin(aptLines, '\n'));
+  for (const line of aptLines) {
+    assert.ok(stringIncludes(line, 'DEBIAN_FRONTEND=noninteractive '), line);
+    assert.ok(stringIncludes(line, '-o DPkg::Lock::Timeout='), line);
+    assert.ok(stringIncludes(line, '-o Acquire::Retries=3 '), line);
+  }
+  assert.ok(stringIncludes(aptLines[0], 'update -y'), aptLines[0]);
+  assert.ok(stringIncludes(aptLines[2], 'update -y'), aptLines[2]);
+  assert.ok(stringIncludes(aptLines[3], 'install -y docker.io git'), aptLines[3]);
+  assert.equal(stringTrim(fs.readFileSync(systemctlCallsFile, 'utf8')), 'enable --now docker');
+
+  // Persistent apt failure exits non-zero at the 240s bound without enabling docker.
+  const boundedFailure = runStartupWithFastClock(999);
+  assert.notEqual(boundedFailure.status, 0);
+  const failedLines = arrayFilter(
+    stringSplit(stringTrim(fs.readFileSync(aptCallsFile, 'utf8')), '\n'),
+    Boolean,
+  );
+  assert.ok(failedLines.length >= 2 && failedLines.length <= 60, arrayJoin(failedLines, '\n'));
+  assert.equal(stringTrim(fs.readFileSync(systemctlCallsFile, 'utf8')), '');
 });
 
 test('teardown: reports deleted, already absent and failed; any failure exits non-zero naming ' +

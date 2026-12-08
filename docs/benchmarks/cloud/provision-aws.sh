@@ -130,8 +130,25 @@ fi
 
 USER_DATA='#!/usr/bin/env bash
 set -euxo pipefail
-apt-get update -y
-apt-get install -y docker.io
+export DEBIAN_FRONTEND=noninteractive
+apt_run() {
+  local deadline=$((SECONDS + 240))
+  while true; do
+    local remaining=$((deadline - SECONDS))
+    if [ "${remaining}" -le 0 ]; then
+      remaining=1
+    fi
+    if apt-get -o "DPkg::Lock::Timeout=${remaining}" -o Acquire::Retries=3 "$@"; then
+      return 0
+    fi
+    if [ "${SECONDS}" -ge "${deadline}" ]; then
+      return 1
+    fi
+    sleep 5
+  done
+}
+apt_run update -y
+apt_run install -y docker.io
 systemctl enable --now docker
 usermod -aG docker ubuntu || true
 '
