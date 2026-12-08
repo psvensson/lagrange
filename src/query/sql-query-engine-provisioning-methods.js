@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {RAFT_ROLE} from '../raft/constants.js';
 import {readLowerStateField} from '../utils/state-field-read.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 
@@ -16,10 +17,51 @@ function rendezvousNodeScore(partitionId, nodeId) {
 
 const {
   ConfigurationManager,
+  SERVICE_STATUS,
   SERVICE_TYPE,
   STORAGE_CAPACITY_CONFIG_KEY,
   STORAGE_CAPACITY_DEFAULT,
 } = SQL_QUERY_ENGINE_SHARED;
+
+function nonEmptyNodeId(value) {
+  return typeof value === LOCAL_STR_STRING && value.length > 0 ? value : null;
+}
+
+function isActiveServiceRow(service) {
+  return readLowerStateField(service?.status) === SERVICE_STATUS.ACTIVE;
+}
+
+function serviceReplicaIdOf(service) {
+  return String(service?.service_id || service?.replica_id || '');
+}
+
+function serviceNodeIdOf(service) {
+  return nonEmptyNodeId(service?.node_id) || nonEmptyNodeId(service?.nodeId);
+}
+
+function plannedNodeIdOf(operation) {
+  return nonEmptyNodeId(operation?.targetNodeId) || nonEmptyNodeId(operation?.nodeId);
+}
+
+function collectPlannedReplicaIdSet(plannedOperations) {
+  const ids = new Set();
+  for (const operation of plannedOperations) {
+    if (nonEmptyNodeId(operation?.replicaId)) ids.add(operation.replicaId);
+    for (const id of Array.isArray(operation?.replicaIds) ? operation.replicaIds : []) {
+      if (nonEmptyNodeId(id)) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+function resolvePlannedBootstrapLeaderNodeId(plannedOperations) {
+  const plannedR1 = plannedOperations.find(
+    (operation) => /-r1$/.test(String(operation?.replicaId || '')),
+  );
+  return plannedNodeIdOf(plannedR1) ||
+    plannedOperations.map(plannedNodeIdOf).find(Boolean) ||
+    null;
+}
 
 function extractCohortStrictNodeIds(engine, cohort) {
   return engine.orderProvisionTargetNodeIds(cohort?.eligibleNodeIds || []);
@@ -29,73 +71,35 @@ class SQLQueryEngineProvisioningMethods {
   resolveInitialPartitionBootstrapLeaderNodeId(
     partitionId,
     plannedOperations = [],
+    options = {},
   ) {
-    const currentServices = this.getPartitionServiceRows(partitionId);
-    const currentLeaderService = currentServices.find(
-      (service) => readLowerStateField(service?.raft_role) === 'leader',
-    );
-    const currentLeaderNodeId =
-      currentLeaderService?.node_id || currentLeaderService?.nodeId || null;
-    if (
-      typeof currentLeaderNodeId === LOCAL_STR_STRING &&
-      currentLeaderNodeId.length > 0
-    ) {
-      return currentLeaderNodeId;
-    }
-
-    const currentR1Service = currentServices.find((service) => {
-      const replicaId = String(
-        service?.service_id || service?.replica_id || '',
+    const activeServices = this.getPartitionServiceRows(partitionId)
+      .filter(isActiveServiceRow);
+    if (options?.foundedProvisioned === true) {
+      const plannedReplicaIds = collectPlannedReplicaIdSet(plannedOperations);
+      const adoptedLeader = activeServices.find(
+        (service) =>
+          plannedReplicaIds.has(serviceReplicaIdOf(service)) &&
+          readLowerStateField(service?.raft_role) === RAFT_ROLE.LEADER,
       );
-      return /-r1$/.test(replicaId);
-    });
-    const currentR1NodeId =
-      currentR1Service?.node_id || currentR1Service?.nodeId || null;
-    if (typeof currentR1NodeId === LOCAL_STR_STRING && currentR1NodeId.length > 0) {
-      return currentR1NodeId;
+      return serviceNodeIdOf(adoptedLeader) ||
+        resolvePlannedBootstrapLeaderNodeId(plannedOperations);
     }
 
-    const plannedR1Operation =
-      plannedOperations.find((operation) => {
-        const replicaId = String(operation?.replicaId || '');
-        return /-r1$/.test(replicaId);
-      }) || null;
-    const plannedR1NodeId =
-      plannedR1Operation?.targetNodeId || plannedR1Operation?.nodeId || null;
-    if (typeof plannedR1NodeId === LOCAL_STR_STRING && plannedR1NodeId.length > 0) {
-      return plannedR1NodeId;
-    }
-
-    const firstCurrentNodeId =
-      currentServices.find((service) => {
-        const nodeId = service?.node_id || service?.nodeId || null;
-        return typeof nodeId === 'string' && nodeId.length > 0;
-      })?.node_id ||
-      currentServices.find((service) => {
-        const nodeId = service?.node_id || service?.nodeId || null;
-        return typeof nodeId === 'string' && nodeId.length > 0;
-      })?.nodeId ||
-      null;
-    if (
-      typeof firstCurrentNodeId === LOCAL_STR_STRING &&
-      firstCurrentNodeId.length > 0
-    ) {
-      return firstCurrentNodeId;
-    }
-
-    const firstPlannedNodeId =
-      plannedOperations.find((operation) => {
-        const nodeId = operation?.targetNodeId || operation?.nodeId || null;
-        return typeof nodeId === 'string' && nodeId.length > 0;
-      })?.targetNodeId ||
-      plannedOperations.find((operation) => {
-        const nodeId = operation?.targetNodeId || operation?.nodeId || null;
-        return typeof nodeId === 'string' && nodeId.length > 0;
-      })?.nodeId ||
-      null;
-    return typeof firstPlannedNodeId === LOCAL_STR_STRING &&
-      firstPlannedNodeId.length > 0 ?
-      firstPlannedNodeId :
+    const activeLeader = activeServices.find(
+      (service) => readLowerStateField(service?.raft_role) === RAFT_ROLE.LEADER,
+    );
+    const activeR1 = activeServices.find(
+      (service) => /-r1$/.test(serviceReplicaIdOf(service)),
+    );
+    const plannedR1 = plannedOperations.find(
+      (operation) => /-r1$/.test(String(operation?.replicaId || '')),
+    );
+    return serviceNodeIdOf(activeLeader) ||
+      serviceNodeIdOf(activeR1) ||
+      plannedNodeIdOf(plannedR1) ||
+      activeServices.map(serviceNodeIdOf).find(Boolean) ||
+      plannedOperations.map(plannedNodeIdOf).find(Boolean) ||
       null;
   }
 

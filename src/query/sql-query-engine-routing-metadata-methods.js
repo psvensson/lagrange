@@ -11,7 +11,7 @@ import {buildControlPlaneReadAuthority} from
 import {CONTROL_PLANE_AUTHORITATIVE_READ_MODE} from
   '../control-plane/control-plane-system-table-gateway-constants.js';
 import {isPartitionCleanupServiceRow} from '../constants/service.js';
-import {readStateField} from '../utils/state-field-read.js';
+import {readLowerStateField, readStateField} from '../utils/state-field-read.js';
 import {CACHE_CDC_OPERATIONS} from '../cache/cache-constants.js';
 
 const LOCAL_STR_FUNCTION = 'function';
@@ -241,6 +241,8 @@ const appendNewerServices = (nextServices, currServiceRows, overServices, overRe
 
 const extractRows = (result) => Array.isArray(result?.rows) ? result.rows : [];
 const isPartitionService = (s) => s?.service_type === SERVICE_TYPE.PARTITION;
+const isActivePartitionService = (s) =>
+  readLowerStateField(s?.[COLUMN.STATUS]) === SERVICE_STATUS.ACTIVE;
 
 const buildRefreshedOverlayEntry = (
   partitionResult, serviceResult, capturedCacheBaseline, resolver,
@@ -619,8 +621,11 @@ class SQLQueryEngineRoutingMetadataMethods {
    * @private
    */
   resolveAuthoritativeRoutingOverlayCacheServiceState(partitionRow, serviceRows) {
+    const activeServiceRows = Array.isArray(serviceRows) ?
+      serviceRows.filter(isActivePartitionService) :
+      [];
     const serviceCoverage = this.resolveAuthoritativeRoutingOverlayServiceCoverage(
-      partitionRow, serviceRows,
+      partitionRow, activeServiceRows,
     );
     if (serviceCoverage.state === AUTHORITATIVE_ROUTING_OVERLAY_SERVICE_COVERAGE_STATE.INCOMPLETE) {
       return AUTHORITATIVE_ROUTING_OVERLAY_CACHE_SERVICE_STATE.ELIGIBLE;

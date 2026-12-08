@@ -524,6 +524,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
     const bootstrapTopology = this.buildInitialPartitionBootstrapTopology(
       partitionId,
       plannedOperations,
+      {foundedProvisioned},
     );
     // The founding cohort's GENESIS stamp (owner decision O1): the second
     // and last stamp origin beside the creation owner's committed read.
@@ -533,6 +534,7 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       this.resolveInitialPartitionBootstrapLeaderNodeId(
         partitionId,
         plannedOperations,
+        {foundedProvisioned},
       );
     this.logger.debug(QUERY_LOG_MSG.TABLE_PARTITION_PROVISION_START, {
       partitionId,

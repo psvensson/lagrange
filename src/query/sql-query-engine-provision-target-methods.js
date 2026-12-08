@@ -2,6 +2,7 @@ import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {throwIfCancellationRequested} from './query-cancellation.js';
 import {founderNodeIdsOfPlacement} from
   '../raft/raft-rs-committed-peer-address.js';
+import {readLowerStateField} from '../utils/state-field-read.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
@@ -15,8 +16,66 @@ const {
   OWNER_CONTRACT_STATE,
   QUERY_ERROR_CODE,
   QUERY_LOG_MSG,
+  SERVICE_STATUS,
   buildOwnerContractOutcome,
 } = SQL_QUERY_ENGINE_SHARED;
+
+function isNonEmptyString(value) {
+  return typeof value === LOCAL_STR_STRING && value.length > 0;
+}
+
+function isActivePartitionServiceRow(service) {
+  return readLowerStateField(service?.status) === SERVICE_STATUS.ACTIVE;
+}
+
+function addUniqueReplicaId(replicaIds, seenReplicaIds, replicaId) {
+  if (!isNonEmptyString(replicaId) || seenReplicaIds.has(replicaId)) return;
+  seenReplicaIds.add(replicaId);
+  replicaIds.push(replicaId);
+}
+
+function appendFormattedPeerAddress(peerAddresses, addressManager, nodeId, replicaId) {
+  if (isNonEmptyString(nodeId)) {
+    peerAddresses.push(addressManager.format(nodeId, ENTITY_TYPE.PARTITION, replicaId));
+  }
+}
+
+function appendPlannedExistingEntries(operation, replicaIds, seenReplicaIds, peerAddresses) {
+  if (Array.isArray(operation?.replicaIds)) {
+    for (const id of operation.replicaIds) {
+      addUniqueReplicaId(replicaIds, seenReplicaIds, id);
+    }
+  }
+  if (Array.isArray(operation?.peerAddresses)) {
+    for (const address of operation.peerAddresses) {
+      if (isNonEmptyString(address)) peerAddresses.push(address);
+    }
+  }
+}
+
+function appendPlannedOperationBootstrapEntry(
+  operation, addressManager, replicaIds, seenReplicaIds, peerAddresses,
+) {
+  appendPlannedExistingEntries(operation, replicaIds, seenReplicaIds, peerAddresses);
+  const replicaId = operation?.replicaId;
+  if (!isNonEmptyString(replicaId)) return;
+  addUniqueReplicaId(replicaIds, seenReplicaIds, replicaId);
+  const nodeId = operation.targetNodeId || operation.nodeId;
+  appendFormattedPeerAddress(peerAddresses, addressManager, nodeId, replicaId);
+}
+
+function appendActiveServiceBootstrapEntry(
+  service, addressManager, replicaIds, seenReplicaIds, peerAddresses,
+) {
+  const serviceReplicaId = service?.service_id || service?.replica_id;
+  if (!isNonEmptyString(serviceReplicaId)) return;
+  addUniqueReplicaId(replicaIds, seenReplicaIds, serviceReplicaId);
+  if (isNonEmptyString(service.address)) {
+    peerAddresses.push(service.address);
+    return;
+  }
+  appendFormattedPeerAddress(peerAddresses, addressManager, service.node_id, serviceReplicaId);
+}
 
 function readTargetAnswerReasons(answer) {
   if (answer.state === LOCAL_STR_UNAVAILABLE) {
@@ -327,97 +386,35 @@ class SQLQueryEngineProvisionTargetMethods {
 
   /**
    * Build the explicit bootstrap cohort for initial table partition creation.
+   * For ledger-proven FOUND provisioning, the founding operations alone define
+   * the cohort (zero reads of TABLES.SERVICES); non-FOUND expansion merges
+   * only ACTIVE partition services so leftover failed/removed rows never
+   * pollute the cohort stamp.
    * @param {string} partitionId - Partition ID.
    * @param {Array<Object>} plannedOperations - Planned ADD operations.
+   * @param {Object} [options={}]
+   * @param {boolean} [options.foundedProvisioned=false]
    * @return {Object} Replica IDs, peer addresses and the founders' placed
    *   nodes for the initial cohort.
    * @private
    */
-  buildInitialPartitionBootstrapTopology(partitionId, plannedOperations) {
+  buildInitialPartitionBootstrapTopology(partitionId, plannedOperations, options = {}) {
     const addressManager = AddressManager.getInstance();
     const replicaIds = [];
     const peerAddresses = [];
     const seenReplicaIds = new Set();
-    const currentServices = this.getPartitionServiceRows(partitionId);
 
     for (const operation of plannedOperations) {
-      const existingReplicaIds = Array.isArray(operation?.replicaIds) ?
-        operation.replicaIds :
-        [];
-      for (const existingReplicaId of existingReplicaIds) {
-        if (
-          typeof existingReplicaId === LOCAL_STR_STRING &&
-          existingReplicaId.length > 0 &&
-          !seenReplicaIds.has(existingReplicaId)
-        ) {
-          seenReplicaIds.add(existingReplicaId);
-          replicaIds.push(existingReplicaId);
-        }
-      }
-      const existingPeerAddresses = Array.isArray(operation?.peerAddresses) ?
-        operation.peerAddresses :
-        [];
-      for (const existingPeerAddress of existingPeerAddresses) {
-        if (
-          typeof existingPeerAddress === LOCAL_STR_STRING &&
-          existingPeerAddress.length > 0
-        ) {
-          peerAddresses.push(existingPeerAddress);
-        }
-      }
-      const replicaId = operation?.replicaId || null;
-      const nodeId = operation?.targetNodeId || operation?.nodeId || null;
-      if (
-        typeof replicaId !== LOCAL_STR_STRING ||
-        replicaId.length === 0
-      ) {
-        continue;
-      }
-      if (!seenReplicaIds.has(replicaId)) {
-        seenReplicaIds.add(replicaId);
-        replicaIds.push(replicaId);
-      }
-      if (
-        typeof nodeId === LOCAL_STR_STRING &&
-        nodeId.length > 0
-      ) {
-        peerAddresses.push(
-          addressManager.format(nodeId, ENTITY_TYPE.PARTITION, replicaId),
-        );
-      }
+      appendPlannedOperationBootstrapEntry(
+        operation, addressManager, replicaIds, seenReplicaIds, peerAddresses,
+      );
     }
 
-    for (const service of currentServices) {
-      const serviceReplicaId =
-        service?.service_id || service?.replica_id || null;
-      const nodeId = service?.node_id || service?.nodeId || null;
-      if (
-        typeof serviceReplicaId !== LOCAL_STR_STRING ||
-        serviceReplicaId.length === 0
-      ) {
-        continue;
-      }
-      if (!seenReplicaIds.has(serviceReplicaId)) {
-        seenReplicaIds.add(serviceReplicaId);
-        replicaIds.push(serviceReplicaId);
-      }
-      if (
-        typeof service?.address === LOCAL_STR_STRING &&
-        service.address.length > 0
-      ) {
-        peerAddresses.push(service.address);
-        continue;
-      }
-      if (
-        typeof nodeId === LOCAL_STR_STRING &&
-        nodeId.length > 0
-      ) {
-        peerAddresses.push(
-          addressManager.format(
-            nodeId,
-            ENTITY_TYPE.PARTITION,
-            serviceReplicaId,
-          ),
+    if (options?.foundedProvisioned !== true) {
+      for (const service of this.getPartitionServiceRows(partitionId)) {
+        if (!isActivePartitionServiceRow(service)) continue;
+        appendActiveServiceBootstrapEntry(
+          service, addressManager, replicaIds, seenReplicaIds, peerAddresses,
         );
       }
     }

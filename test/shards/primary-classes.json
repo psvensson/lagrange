@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2632,
+    "unit": 2633,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3016,
-  "digest": "fnv1a32-b4961920",
+  "censusSize": 3017,
+  "digest": "fnv1a32-45f62a09",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1773,6 +1773,7 @@
     "test/query/execute-request.test.js": "unit",
     "test/query/execution-context.test.js": "unit",
     "test/query/failure-path-integration.test.js": "unit",
+    "test/query/founding-bootstrap-cohort-failed-services.test.js": "unit",
     "test/query/initial-partition-full-range.property.test.js": "unit",
     "test/query/internal-sql-adapter.integration.test.js": "integration",
     "test/query/internal-sql-adapter.test.js": "unit",

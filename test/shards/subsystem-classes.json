@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 319,
-    "query-sql": 256,
+    "query-sql": 257,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 178,
@@ -25,10 +25,10 @@
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3016,
-  "digest": "fnv1a32-92e0df5d",
+  "censusSize": 3017,
+  "digest": "fnv1a32-efc792b1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-63681a35",
+  "observationDigest": "fnv1a32-576a48eb",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1792,6 +1792,7 @@
     "test/query/execute-request.test.js": "query-sql",
     "test/query/execution-context.test.js": "query-sql",
     "test/query/failure-path-integration.test.js": "query-sql",
+    "test/query/founding-bootstrap-cohort-failed-services.test.js": "query-sql",
     "test/query/initial-partition-full-range.property.test.js": "query-sql",
     "test/query/internal-sql-adapter.integration.test.js": "query-sql",
     "test/query/internal-sql-adapter.test.js": "query-sql",
@@ -21150,6 +21151,20 @@
         "src/control-plane/projection-readiness-constants.js",
         "src/runtime/runtime-startup-wiring.js",
         "test/test-helpers/canonical-system-metadata-seed.js"
+      ]
+    },
+    "test/query/founding-bootstrap-cohort-failed-services.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/query/internal-sql-adapter.integration.test.js": {
