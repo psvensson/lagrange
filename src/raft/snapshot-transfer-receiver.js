@@ -1,25 +1,21 @@
 // Raft snapshot bulk-transfer RECEIVER state machine (quest
 // raft-snapshot-bulk-transfer, R2/S3): offer admission (version, geometry,
-// descriptor, identity/epoch), durable transfer-staging append with per-chunk
-// fsync and a canonical progress marker, restart resume ONLY from the
-// re-digested verified boundary (mismatch restarts from zero, typed), the
-// streamed whole-payload completion digest, and publication with S1
-// publication-token semantics (payload rename + dir fsync first, descriptor
-// last via writeAtomicDurable). The wire codec, sender, and socket driver
-// loops live in snapshot-transfer.js.
+// descriptor, identity/epoch), async buffered transfer-staging writes with
+// bounded 16 MiB durability flushes (plus finalization/cancel flush) and a
+// canonical progress marker, restart resume ONLY from the re-digested verified
+// boundary (mismatch restarts from zero, typed), serialized per-root lifecycle
+// transitions preventing concurrent transfer/<id> ENOENT races, streamed
+// whole-payload completion digest, and S1 publication-token semantics.
 
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {createHash} from 'node:crypto';
 
 import {
   canonicalJsonBytes,
-  ensureDirectory,
   exactKeys,
-  fsyncDirectory,
   readCanonicalJson,
   sha256Digest,
-  writeAtomicDurable,
 } from '../runtime/oci-host-agent-durable-files.js';
 
 import {
@@ -31,7 +27,15 @@ import {
   matchCheckpointIdentity,
   validateCheckpointDescriptor,
 } from './snapshot-checkpoint-format.js';
-import {readCheckpoint} from './snapshot-checkpoint-store.js';
+import {readCheckpointAsync} from './snapshot-checkpoint-store.js';
+import {pinGenerationInProcess} from './snapshot-retention.js';
+import {
+  ensureDirectoryAsync,
+  fsyncDirectoryAsync,
+  streamedFileDigestAsync,
+  writeAllToHandle,
+  writeAtomicDurableAsync,
+} from './snapshot-io-worker.js';
 import {
   RAFT_SNAPSHOT_TRANSFER_ABORT_REASON,
   RAFT_SNAPSHOT_TRANSFER_ACCEPT_OUTCOME,
@@ -59,7 +63,10 @@ const VALIDATION = RAFT_CHECKPOINT_VALIDATION_OUTCOME;
 const HASH_ALGORITHM = 'sha256';
 const DIGEST_PREFIX = 'sha256:';
 const DIGEST_ENCODING = 'hex';
-const READ_BLOCK_BYTES = 65536;
+const READ_BLOCK_BYTES = 1024 * 1024;
+const DURABILITY_FLUSH_INTERVAL_BYTES = 16 * 1024 * 1024;
+const STAGING_FILE_MODE = 0o600;
+const ENOENT_CODE = 'ENOENT';
 const MARKER_READ_ERROR = 'transfer_marker_unreadable';
 const RECEIVER_TYPEOF = Object.freeze({
   STRING: 'string',
@@ -73,43 +80,58 @@ const RECEIVER_STATE = Object.freeze({
   ABORTED: 'aborted',
 });
 
-/**
- * Build a frozen typed transfer result ({outcome, ...extra}).
- * @param {string} outcome one of RAFT_SNAPSHOT_TRANSFER_OUTCOME
- * @param {Object} [extra] additional frozen fields
- * @return {Object} frozen result
- */
+// Owner-held per-checkpointsRoot lifecycle serialization and active-session
+// ownership. Prevents concurrent/retried acceptOffer, receiveChunkFrame,
+// complete, cancel, or abandon calls from racing on `transfer/<id>` with ENOENT.
+class TransferRootCoordinator {
+  #queues = new Map();
+  #activeSessions = new Map();
+
+  serialize(rootKey, work) {
+    const previous = this.#queues.get(rootKey) ?? Promise.resolve();
+    const run = previous.then(work);
+    const tail = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.#queues.set(rootKey, tail);
+    tail.then(() => {
+      if (this.#queues.get(rootKey) === tail) {
+        this.#queues.delete(rootKey);
+      }
+    });
+    return run;
+  }
+
+  activeSession(rootKey) {
+    return this.#activeSessions.get(rootKey);
+  }
+
+  setActiveSession(rootKey, session) {
+    this.#activeSessions.set(rootKey, session);
+  }
+
+  releaseActiveSession(rootKey, session) {
+    if (this.#activeSessions.get(rootKey) === session) {
+      this.#activeSessions.delete(rootKey);
+    }
+  }
+}
+
+const transferRootCoordinator = new TransferRootCoordinator();
+
 function snapshotTransferResult(outcome, extra = {}) {
   return Object.freeze({outcome, ...extra});
 }
 
-/**
- * Build a frozen typed ABORTED transfer result.
- * @param {string} reason one of RAFT_SNAPSHOT_TRANSFER_ABORT_REASON
- * @param {Object} [extra] additional frozen fields
- * @return {Object} frozen aborted result
- */
 function snapshotTransferAborted(reason, extra = {}) {
   return snapshotTransferResult(OUTCOME.ABORTED, {reason, ...extra});
 }
 
-/**
- * Chunk count for one payload under a chunk geometry.
- * @param {number} payloadByteLength sealed payload byte length
- * @param {number} chunkSizeBytes chunk geometry
- * @return {number} ceil(payloadByteLength / chunkSizeBytes)
- */
 function snapshotTransferChunkCount(payloadByteLength, chunkSizeBytes) {
   return Math.ceil(payloadByteLength / chunkSizeBytes);
 }
 
-/**
- * Byte length of the chunk at one index (the final chunk may be short).
- * @param {number} payloadByteLength sealed payload byte length
- * @param {number} chunkSizeBytes chunk geometry
- * @param {number} chunkIndex zero-based chunk index
- * @return {number} the chunk's byte length
- */
 function snapshotTransferChunkByteLength(
   payloadByteLength, chunkSizeBytes, chunkIndex) {
   return Math.min(
@@ -122,14 +144,6 @@ function normalizeIdentitySource(expectedIdentity) {
     () => expectedIdentity;
 }
 
-/**
- * Remove stale transfer staging under {checkpointsRoot}/transfer/, keeping at
- * most the directory named by options.keepDirname. Invoked at transfer accept
- * (S3 owns staging cleanup; the boot-time sweep wiring arrives with S4).
- * @param {string} checkpointsRoot durable checkpoint root
- * @param {Object} [options] {keepDirname}
- * @return {Object} frozen {removed: string[]}
- */
 function cleanupStaleTransferStaging(checkpointsRoot, options = {}) {
   const keepDirname = typeof options.keepDirname === RECEIVER_TYPEOF.STRING ?
     options.keepDirname :
@@ -151,37 +165,50 @@ function cleanupStaleTransferStaging(checkpointsRoot, options = {}) {
   return Object.freeze({removed: Object.freeze(removed)});
 }
 
-function digestPrefixIntoHash(fd, byteLength, hash) {
-  const block = Buffer.alloc(READ_BLOCK_BYTES);
+async function cleanupStaleTransferStagingAsync(checkpointsRoot, options = {}) {
+  const keepDirname = typeof options.keepDirname === RECEIVER_TYPEOF.STRING ?
+    options.keepDirname :
+    '';
+  const transferRoot = path.join(
+    checkpointsRoot, RAFT_SNAPSHOT_TRANSFER_DIRNAME);
+  let entries;
+  try {
+    entries = await fs.promises.readdir(transferRoot, {withFileTypes: true});
+  } catch (error) {
+    if (error?.code === ENOENT_CODE) {
+      return Object.freeze({removed: Object.freeze([])});
+    }
+    throw error;
+  }
+  const removed = [];
+  for (const entry of entries) {
+    if (entry.name === keepDirname) {
+      continue;
+    }
+    await fs.promises.rm(
+      path.join(transferRoot, entry.name), {recursive: true, force: true});
+    removed.push(entry.name);
+  }
+  return Object.freeze({removed: Object.freeze(removed)});
+}
+
+async function digestPrefixIntoHashAsync(handle, byteLength, hash) {
+  const block = Buffer.allocUnsafe(Math.min(READ_BLOCK_BYTES, Math.max(1, byteLength)));
   let offset = 0;
   while (offset < byteLength) {
-    const want = Math.min(READ_BLOCK_BYTES, byteLength - offset);
-    const got = fs.readSync(fd, block, 0, want, offset);
-    if (got !== want) {
+    const want = Math.min(block.length, byteLength - offset);
+    const {bytesRead} = await handle.read(block, 0, want, offset);
+    if (bytesRead !== want) {
       return false;
     }
-    hash.update(block.subarray(0, got));
-    offset += got;
+    hash.update(block.subarray(0, bytesRead));
+    offset += bytesRead;
   }
   return true;
 }
 
 function digestOfHash(hash) {
   return `${DIGEST_PREFIX}${hash.copy().digest(DIGEST_ENCODING)}`;
-}
-
-// The completion whole-payload digest is STREAMED (crypto hash over a read
-// stream) — never an S1-style whole-file readFileSync.
-function streamedFileDigest(filePath) {
-  return new Promise((resolve, reject) => {
-    const hash = createHash(HASH_ALGORITHM);
-    const stream = fs.createReadStream(filePath);
-    stream.on('data', (bytes) => hash.update(bytes));
-    stream.on('error', reject);
-    stream.on('end', () => {
-      resolve(`${DIGEST_PREFIX}${hash.digest(DIGEST_ENCODING)}`);
-    });
-  });
 }
 
 function readProgressMarker(markerPath) {
@@ -192,10 +219,16 @@ function readProgressMarker(markerPath) {
   }
 }
 
-// A staged marker is structurally resumable only when its identity fields
-// match the offered descriptor and its byte accounting matches durable
-// staging on disk.
-function isStructurallyResumableMarker(read, stagingPath, context) {
+async function statSizeOrNull(filePath) {
+  try {
+    return (await fs.promises.stat(filePath)).size;
+  } catch (error) {
+    if (error?.code === ENOENT_CODE) return null;
+    throw error;
+  }
+}
+
+function isStructurallyResumableMarker(read, stagingSize, context) {
   const {descriptor, descriptorDigest, chunkSizeBytes} = context;
   const marker = read.marker;
   return read.present &&
@@ -208,35 +241,36 @@ function isStructurallyResumableMarker(read, stagingPath, context) {
     marker.verifiedByteLength ===
       Math.min(marker.verifiedChunkCount * chunkSizeBytes,
         descriptor.payloadByteLength) &&
-    fs.existsSync(stagingPath) &&
-    fs.statSync(stagingPath).size >= marker.verifiedByteLength;
+    stagingSize !== null &&
+    stagingSize >= marker.verifiedByteLength;
 }
 
-// Decide the resume boundary for an accepted offer against durable staging.
-// Only a marker whose identity fields match the offered descriptor AND whose
-// staged prefix re-digests to the recorded verifiedPrefixDigest resumes; any
-// other staged state restarts from zero (typed).
-function resolveResumeBoundary(context) {
+async function resolveResumeBoundaryAsync(context) {
   const {transferDir} = context;
   const stagingPath = path.join(
     transferDir, RAFT_SNAPSHOT_TRANSFER_STAGING_FILE);
   const markerPath = path.join(
     transferDir, RAFT_SNAPSHOT_TRANSFER_PROGRESS_MARKER_FILE);
-  if (!fs.existsSync(stagingPath) && !fs.existsSync(markerPath)) {
+  const [stagingSize, markerSize] = await Promise.all([
+    statSizeOrNull(stagingPath),
+    statSizeOrNull(markerPath),
+  ]);
+  if (stagingSize === null && markerSize === null) {
     return Object.freeze({mode: RESUME.FRESH});
   }
   const read = readProgressMarker(markerPath);
   const marker = read.marker;
-  if (!isStructurallyResumableMarker(read, stagingPath, context)) {
+  if (!isStructurallyResumableMarker(read, stagingSize, context)) {
     return Object.freeze({mode: RESUME.RESTARTED_FROM_ZERO});
   }
   const hash = createHash(HASH_ALGORITHM);
-  const fd = fs.openSync(stagingPath, 'r');
+  const handle = await fs.promises.open(stagingPath, 'r');
   let complete;
   try {
-    complete = digestPrefixIntoHash(fd, marker.verifiedByteLength, hash);
+    complete = await digestPrefixIntoHashAsync(
+      handle, marker.verifiedByteLength, hash);
   } finally {
-    fs.closeSync(fd);
+    await handle.close();
   }
   if (!complete || digestOfHash(hash) !== marker.verifiedPrefixDigest) {
     return Object.freeze({mode: RESUME.RESTARTED_FROM_ZERO});
@@ -249,25 +283,54 @@ function resolveResumeBoundary(context) {
   });
 }
 
-/**
- * Create the receiver for one offered transfer. The receiver validates the
- * offer (version, geometry, descriptor, identity/epoch), appends verified
- * chunks to durable transfer staging with a canonical progress marker,
- * re-checks identity and the streamed whole-payload digest at completion, and
- * publishes the generation with S1 publication-token semantics.
- * @param {Object} options receiver options
- * @param {string} options.checkpointsRoot durable checkpoint root
- * @param {Object|Function} options.expectedIdentity receiver identity value
- *   or provider function (re-read at accept and completion for epoch checks)
- * @param {number} [options.chunkSizeBytes] pinned chunk geometry
- * @return {Object} the receiver ({acceptOffer, receiveChunkFrame, complete,
- *   cancel, verifiedChunkCount})
- */
+function rejectOfferResult(reason, reasons = []) {
+  return Object.freeze({
+    outcome: ACCEPT_OUTCOME.REJECTED,
+    reason,
+    reasons: Object.freeze([...reasons]),
+  });
+}
+
+function validateOfferShape(offer, chunkSizeBytes, identityOf) {
+  if (!offer || offer.kind !== KIND.OFFER ||
+      offer.protocolName !== RAFT_SNAPSHOT_TRANSFER_PROTOCOL_NAME ||
+      offer.protocolVersion !== RAFT_SNAPSHOT_TRANSFER_PROTOCOL_VERSION) {
+    return rejectOfferResult(ABORT.VERSION_MISMATCH);
+  }
+  if (typeof offer.transferId !== RECEIVER_TYPEOF.STRING ||
+      offer.transferId.length === 0) {
+    return rejectOfferResult(ABORT.CHUNK_FRAME_INVALID, ['transferId']);
+  }
+  const structural = validateCheckpointDescriptor(offer.descriptor);
+  if (structural.outcome !== VALIDATION.VALID) {
+    return rejectOfferResult(ABORT.DESCRIPTOR_INVALID, structural.reasons);
+  }
+  if (offer.chunkSizeBytes !== chunkSizeBytes ||
+      offer.chunkCount !== snapshotTransferChunkCount(
+        offer.descriptor.payloadByteLength, chunkSizeBytes)) {
+    return rejectOfferResult(ABORT.GEOMETRY_MISMATCH);
+  }
+  const identity = matchCheckpointIdentity(offer.descriptor, identityOf());
+  if (identity.outcome === VALIDATION.STALE_EPOCH) {
+    return rejectOfferResult(ABORT.STALE_EPOCH, identity.reasons);
+  }
+  if (identity.outcome !== VALIDATION.VALID) {
+    return rejectOfferResult(ABORT.IDENTITY_MISMATCH, identity.reasons);
+  }
+  return Object.freeze({outcome: ACCEPT_OUTCOME.ACCEPTED});
+}
+
 function createSnapshotTransferReceiver(options) {
   const {checkpointsRoot} = options;
+  const rootKey = path.resolve(checkpointsRoot);
   const identityOf = normalizeIdentitySource(options.expectedIdentity);
   const chunkSizeBytes =
     options.chunkSizeBytes || RAFT_SNAPSHOT_TRANSFER_CHUNK_SIZE_BYTES;
+  const flushIntervalBytes =
+    Number.isSafeInteger(options.durabilityFlushIntervalBytes) &&
+    options.durabilityFlushIntervalBytes > 0 ?
+      options.durabilityFlushIntervalBytes :
+      DURABILITY_FLUSH_INTERVAL_BYTES;
   const session = {
     state: RECEIVER_STATE.RECEIVING,
     accepted: false,
@@ -277,7 +340,8 @@ function createSnapshotTransferReceiver(options) {
     chunkCount: 0,
     verifiedChunkCount: 0,
     verifiedByteLength: 0,
-    fd: -1,
+    bytesSinceFlush: 0,
+    handle: null,
     prefixHash: createHash(HASH_ALGORITHM),
     transferDir: '',
   };
@@ -286,80 +350,23 @@ function createSnapshotTransferReceiver(options) {
     path.join(session.transferDir, RAFT_SNAPSHOT_TRANSFER_STAGING_FILE);
   const markerPath = () =>
     path.join(session.transferDir, RAFT_SNAPSHOT_TRANSFER_PROGRESS_MARKER_FILE);
+  const isActiveOwner = () =>
+    transferRootCoordinator.activeSession(rootKey) === session;
 
-  const closeStagingFd = () => {
-    if (session.fd >= 0) {
-      fs.closeSync(session.fd);
-      session.fd = -1;
+  const releaseActiveOwnership = () => {
+    transferRootCoordinator.releaseActiveSession(rootKey, session);
+  };
+
+  const closeStagingHandle = async () => {
+    if (session.handle !== null) {
+      const handle = session.handle;
+      session.handle = null;
+      await handle.close();
     }
   };
 
-  const discardStaging = () => {
-    closeStagingFd();
-    if (session.transferDir) {
-      fs.rmSync(session.transferDir, {recursive: true, force: true});
-    }
-  };
-
-  const rejectOffer = (reason, reasons = []) => Object.freeze({
-    outcome: ACCEPT_OUTCOME.REJECTED,
-    reason,
-    reasons: Object.freeze([...reasons]),
-  });
-
-  const validateOfferShape = (offer) => {
-    if (!offer || offer.kind !== KIND.OFFER ||
-        offer.protocolName !== RAFT_SNAPSHOT_TRANSFER_PROTOCOL_NAME ||
-        offer.protocolVersion !== RAFT_SNAPSHOT_TRANSFER_PROTOCOL_VERSION) {
-      return rejectOffer(ABORT.VERSION_MISMATCH);
-    }
-    if (typeof offer.transferId !== RECEIVER_TYPEOF.STRING ||
-        offer.transferId.length === 0) {
-      return rejectOffer(ABORT.CHUNK_FRAME_INVALID, ['transferId']);
-    }
-    const structural = validateCheckpointDescriptor(offer.descriptor);
-    if (structural.outcome !== VALIDATION.VALID) {
-      return rejectOffer(ABORT.DESCRIPTOR_INVALID, structural.reasons);
-    }
-    if (offer.chunkSizeBytes !== chunkSizeBytes ||
-        offer.chunkCount !== snapshotTransferChunkCount(
-          offer.descriptor.payloadByteLength, chunkSizeBytes)) {
-      return rejectOffer(ABORT.GEOMETRY_MISMATCH);
-    }
-    const identity = matchCheckpointIdentity(offer.descriptor, identityOf());
-    if (identity.outcome === VALIDATION.STALE_EPOCH) {
-      return rejectOffer(ABORT.STALE_EPOCH, identity.reasons);
-    }
-    if (identity.outcome !== VALIDATION.VALID) {
-      return rejectOffer(ABORT.IDENTITY_MISMATCH, identity.reasons);
-    }
-    return Object.freeze({outcome: ACCEPT_OUTCOME.ACCEPTED});
-  };
-
-  const openStaging = (boundary) => {
-    ensureDirectory(session.transferDir);
-    if (boundary.mode === RESUME.RESUMED_FROM_BOUNDARY) {
-      session.fd = fs.openSync(stagingPath(), 'r+');
-      // Discard any unverified staged tail past the recorded boundary.
-      fs.ftruncateSync(session.fd, boundary.verifiedByteLength);
-      fs.fsyncSync(session.fd);
-      session.verifiedChunkCount = boundary.verifiedChunkCount;
-      session.verifiedByteLength = boundary.verifiedByteLength;
-      session.prefixHash = boundary.prefixHash;
-    } else {
-      session.fd = fs.openSync(stagingPath(), 'w');
-      fs.fsyncSync(session.fd);
-      session.verifiedChunkCount = 0;
-      session.verifiedByteLength = 0;
-      session.prefixHash = createHash(HASH_ALGORITHM);
-    }
-    // Directory fsync at staging creation (durable dir entry for the staged
-    // payload file before any chunk bytes are appended).
-    fsyncDirectory(session.transferDir);
-  };
-
-  const writeProgressMarker = () => {
-    writeAtomicDurable(markerPath(), {
+  const writeProgressMarkerAsync = async () => {
+    await writeAtomicDurableAsync(markerPath(), {
       transferId: session.transferId,
       generationIndex: session.descriptor.lastIncludedIndex,
       descriptorDigest: session.descriptorDigest,
@@ -369,148 +376,238 @@ function createSnapshotTransferReceiver(options) {
     });
   };
 
-  const refuseChunk = (reason) => {
+  const flushDurabilityAsync = async () => {
+    if (session.handle !== null) {
+      await session.handle.sync();
+    }
+    await writeProgressMarkerAsync();
+    session.bytesSinceFlush = 0;
+  };
+
+  const discardStagingAsync = async () => {
+    try {
+      await closeStagingHandle();
+      if (session.transferDir && isActiveOwner()) {
+        await fs.promises.rm(session.transferDir, {recursive: true, force: true});
+      }
+    } finally {
+      releaseActiveOwnership();
+    }
+  };
+
+  session.supersedeAsync = async () => {
     session.state = RECEIVER_STATE.ABORTED;
-    closeStagingFd();
+    try {
+      await closeStagingHandle();
+    } finally {
+      releaseActiveOwnership();
+    }
+  };
+
+  const openStagingAsync = async (boundary) => {
+    await ensureDirectoryAsync(session.transferDir);
+    if (boundary.mode === RESUME.RESUMED_FROM_BOUNDARY) {
+      session.handle = await fs.promises.open(stagingPath(), 'r+');
+      await session.handle.truncate(boundary.verifiedByteLength);
+      await session.handle.sync();
+      session.verifiedChunkCount = boundary.verifiedChunkCount;
+      session.verifiedByteLength = boundary.verifiedByteLength;
+      session.prefixHash = boundary.prefixHash;
+    } else {
+      session.handle = await fs.promises.open(
+        stagingPath(), 'w', STAGING_FILE_MODE);
+      await session.handle.sync();
+      session.verifiedChunkCount = 0;
+      session.verifiedByteLength = 0;
+      session.prefixHash = createHash(HASH_ALGORITHM);
+    }
+    session.bytesSinceFlush = 0;
+    await fsyncDirectoryAsync(session.transferDir);
+  };
+
+  const refuseChunkAsync = async (reason) => {
+    session.state = RECEIVER_STATE.ABORTED;
+    await closeStagingHandle();
+    releaseActiveOwnership();
     return Object.freeze({outcome: CHUNK_OUTCOME.REFUSED, reason});
   };
 
-  const completionAbort = (reason, reasons = []) => {
+  const completionAbortAsync = async (reason, reasons = []) => {
     session.state = RECEIVER_STATE.ABORTED;
-    discardStaging();
+    await discardStagingAsync();
     return snapshotTransferAborted(
       reason, {reasons: Object.freeze([...reasons])});
   };
 
-  const publishGeneration = async () => {
-    const generationDir = path.join(
-      checkpointsRoot, String(session.descriptor.lastIncludedIndex));
-    const staged = stagingPath();
-    const stagedSize = fs.statSync(staged).size;
-    if (stagedSize !== session.descriptor.payloadByteLength) {
-      return completionAbort(ABORT.PAYLOAD_LENGTH_MISMATCH);
+  const publishGenerationAsync = async () => {
+    const generationIndex = session.descriptor.lastIncludedIndex;
+    const generationDir = path.join(checkpointsRoot, String(generationIndex));
+    const releasePin = pinGenerationInProcess(checkpointsRoot, generationIndex);
+    try {
+      const staged = stagingPath();
+      const stagedSize = await statSizeOrNull(staged);
+      if (stagedSize !== session.descriptor.payloadByteLength) {
+        return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
+      }
+      const {digest: wholeDigest} = await streamedFileDigestAsync(staged);
+      if (wholeDigest !== session.descriptor.payloadDigest) {
+        return completionAbortAsync(ABORT.PAYLOAD_DIGEST_MISMATCH);
+      }
+      await ensureDirectoryAsync(generationDir);
+      await fs.promises.rename(
+        staged, path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE));
+      await fsyncDirectoryAsync(generationDir);
+      await writeAtomicDurableAsync(
+        path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
+        session.descriptor);
+      const published = await readCheckpointAsync({
+        checkpointDir: generationDir,
+        expectedIdentity: identityOf(),
+        skipDigest: true,
+      });
+      if (published.outcome !== VALIDATION.VALID) {
+        return completionAbortAsync(ABORT.PUBLICATION_INVALID, published.reasons);
+      }
+      session.state = RECEIVER_STATE.COMPLETED;
+      await discardStagingAsync();
+      return snapshotTransferResult(OUTCOME.COMPLETED, {
+        checkpointDir: generationDir,
+        descriptor: published.descriptor,
+      });
+    } finally {
+      releasePin();
     }
-    const wholeDigest = await streamedFileDigest(staged);
-    if (wholeDigest !== session.descriptor.payloadDigest) {
-      return completionAbort(ABORT.PAYLOAD_DIGEST_MISMATCH);
-    }
-    ensureDirectory(generationDir);
-    fs.renameSync(
-      staged, path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE));
-    fsyncDirectory(generationDir);
-    writeAtomicDurable(
-      path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
-      session.descriptor);
-    const published = readCheckpoint(
-      {checkpointDir: generationDir, expectedIdentity: identityOf()});
-    if (published.outcome !== VALIDATION.VALID) {
-      return completionAbort(ABORT.PUBLICATION_INVALID, published.reasons);
-    }
-    session.state = RECEIVER_STATE.COMPLETED;
-    discardStaging();
-    return snapshotTransferResult(OUTCOME.COMPLETED, {
-      checkpointDir: generationDir,
-      descriptor: published.descriptor,
-    });
   };
 
   return Object.freeze({
     acceptOffer(offer) {
-      const shape = validateOfferShape(offer);
-      if (shape.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
-        session.state = RECEIVER_STATE.ABORTED;
-        return shape;
-      }
-      session.transferId = offer.transferId;
-      session.descriptor = offer.descriptor;
-      session.descriptorDigest = sha256Digest(
-        canonicalJsonBytes(offer.descriptor));
-      session.chunkCount = offer.chunkCount;
-      session.transferDir = path.join(
-        checkpointsRoot,
-        RAFT_SNAPSHOT_TRANSFER_DIRNAME,
-        String(offer.descriptor.lastIncludedIndex));
-      cleanupStaleTransferStaging(checkpointsRoot,
-        {keepDirname: String(offer.descriptor.lastIncludedIndex)});
-      const boundary = resolveResumeBoundary({
-        transferDir: session.transferDir,
-        descriptor: session.descriptor,
-        descriptorDigest: session.descriptorDigest,
-        chunkSizeBytes,
-      });
-      openStaging(boundary);
-      session.accepted = true;
-      return Object.freeze({
-        outcome: ACCEPT_OUTCOME.ACCEPTED,
-        resumeMode: boundary.mode,
-        resumeChunkCount: session.verifiedChunkCount,
-        chunkCount: session.chunkCount,
-        accept: Object.freeze({
-          kind: KIND.ACCEPT,
-          transferId: session.transferId,
-          resumeChunkCount: session.verifiedChunkCount,
+      return transferRootCoordinator.serialize(rootKey, async () => {
+        const shape = validateOfferShape(offer, chunkSizeBytes, identityOf);
+        if (shape.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
+          session.state = RECEIVER_STATE.ABORTED;
+          return shape;
+        }
+        const previous = transferRootCoordinator.activeSession(rootKey);
+        if (previous && previous !== session) {
+          await previous.supersedeAsync();
+        }
+        transferRootCoordinator.setActiveSession(rootKey, session);
+        session.transferId = offer.transferId;
+        session.descriptor = offer.descriptor;
+        session.descriptorDigest = sha256Digest(
+          canonicalJsonBytes(offer.descriptor));
+        session.chunkCount = offer.chunkCount;
+        session.transferDir = path.join(
+          checkpointsRoot,
+          RAFT_SNAPSHOT_TRANSFER_DIRNAME,
+          String(offer.descriptor.lastIncludedIndex));
+        await cleanupStaleTransferStagingAsync(checkpointsRoot,
+          {keepDirname: String(offer.descriptor.lastIncludedIndex)});
+        const boundary = await resolveResumeBoundaryAsync({
+          transferDir: session.transferDir,
+          descriptor: session.descriptor,
+          descriptorDigest: session.descriptorDigest,
+          chunkSizeBytes,
+        });
+        await openStagingAsync(boundary);
+        session.accepted = true;
+        return Object.freeze({
+          outcome: ACCEPT_OUTCOME.ACCEPTED,
           resumeMode: boundary.mode,
-        }),
+          resumeChunkCount: session.verifiedChunkCount,
+          chunkCount: session.chunkCount,
+          accept: Object.freeze({
+            kind: KIND.ACCEPT,
+            transferId: session.transferId,
+            resumeChunkCount: session.verifiedChunkCount,
+            resumeMode: boundary.mode,
+          }),
+        });
       });
     },
     receiveChunkFrame(header, bytes) {
-      if (session.state !== RECEIVER_STATE.RECEIVING || !session.accepted) {
-        return refuseChunk(ABORT.CHUNK_FRAME_INVALID);
-      }
-      const expectedByteLength = snapshotTransferChunkByteLength(
-        session.descriptor.payloadByteLength, chunkSizeBytes,
-        session.verifiedChunkCount);
-      if (header.transferId !== session.transferId ||
-          header.chunkIndex !== session.verifiedChunkCount ||
-          header.byteLength !== expectedByteLength ||
-          bytes.length !== expectedByteLength) {
-        return refuseChunk(ABORT.CHUNK_FRAME_INVALID);
-      }
-      if (sha256Digest(bytes) !== header.chunkDigest) {
-        return refuseChunk(ABORT.CHUNK_DIGEST_MISMATCH);
-      }
-      fs.writeSync(session.fd, bytes, 0, bytes.length,
-        session.verifiedByteLength);
-      fs.fsyncSync(session.fd);
-      session.prefixHash.update(bytes);
-      session.verifiedChunkCount += 1;
-      session.verifiedByteLength += bytes.length;
-      writeProgressMarker();
-      return Object.freeze({
-        outcome: CHUNK_OUTCOME.VERIFIED,
-        verifiedChunkCount: session.verifiedChunkCount,
-        transferComplete: session.verifiedChunkCount === session.chunkCount,
+      return transferRootCoordinator.serialize(rootKey, async () => {
+        if (!isActiveOwner()) {
+          return refuseChunkAsync(ABORT.TRANSFER_CANCELLED);
+        }
+        if (session.state !== RECEIVER_STATE.RECEIVING || !session.accepted) {
+          return refuseChunkAsync(ABORT.CHUNK_FRAME_INVALID);
+        }
+        const expectedByteLength = snapshotTransferChunkByteLength(
+          session.descriptor.payloadByteLength, chunkSizeBytes,
+          session.verifiedChunkCount);
+        if (header.transferId !== session.transferId ||
+            header.chunkIndex !== session.verifiedChunkCount ||
+            header.byteLength !== expectedByteLength ||
+            bytes.length !== expectedByteLength) {
+          return refuseChunkAsync(ABORT.CHUNK_FRAME_INVALID);
+        }
+        if (sha256Digest(bytes) !== header.chunkDigest) {
+          return refuseChunkAsync(ABORT.CHUNK_DIGEST_MISMATCH);
+        }
+        await writeAllToHandle(session.handle, bytes, session.verifiedByteLength);
+        session.prefixHash.update(bytes);
+        session.verifiedChunkCount += 1;
+        session.verifiedByteLength += bytes.length;
+        session.bytesSinceFlush += bytes.length;
+        const transferComplete = session.verifiedChunkCount === session.chunkCount;
+        if (session.bytesSinceFlush >= flushIntervalBytes || transferComplete) {
+          await flushDurabilityAsync();
+        }
+        return Object.freeze({
+          outcome: CHUNK_OUTCOME.VERIFIED,
+          verifiedChunkCount: session.verifiedChunkCount,
+          transferComplete,
+        });
       });
     },
-    async complete() {
-      if (session.state !== RECEIVER_STATE.RECEIVING || !session.accepted ||
-          session.verifiedChunkCount !== session.chunkCount) {
-        return completionAbort(ABORT.PAYLOAD_LENGTH_MISMATCH);
-      }
-      // Membership-epoch re-check at completion: an epoch advance
-      // mid-transfer is a typed stale_epoch abort.
-      const identity = matchCheckpointIdentity(session.descriptor, identityOf());
-      if (identity.outcome === VALIDATION.STALE_EPOCH) {
-        return completionAbort(ABORT.STALE_EPOCH, identity.reasons);
-      }
-      if (identity.outcome !== VALIDATION.VALID) {
-        return completionAbort(ABORT.IDENTITY_MISMATCH, identity.reasons);
-      }
-      closeStagingFd();
-      return publishGeneration();
+    complete() {
+      return transferRootCoordinator.serialize(rootKey, async () => {
+        if (!isActiveOwner()) {
+          session.state = RECEIVER_STATE.ABORTED;
+          await closeStagingHandle();
+          return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED);
+        }
+        if (session.state !== RECEIVER_STATE.RECEIVING || !session.accepted ||
+            session.verifiedChunkCount !== session.chunkCount) {
+          return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
+        }
+        const identity = matchCheckpointIdentity(session.descriptor, identityOf());
+        if (identity.outcome === VALIDATION.STALE_EPOCH) {
+          return completionAbortAsync(ABORT.STALE_EPOCH, identity.reasons);
+        }
+        if (identity.outcome !== VALIDATION.VALID) {
+          return completionAbortAsync(ABORT.IDENTITY_MISMATCH, identity.reasons);
+        }
+        if (session.bytesSinceFlush > 0) {
+          await flushDurabilityAsync();
+        }
+        await closeStagingHandle();
+        return publishGenerationAsync();
+      });
     },
-    // Stop receiving WITHOUT discarding durable staging: the recorded
-    // verified boundary stays resumable after restart (R2).
     cancel() {
-      session.state = RECEIVER_STATE.ABORTED;
-      closeStagingFd();
+      return transferRootCoordinator.serialize(rootKey, async () => {
+        session.state = RECEIVER_STATE.ABORTED;
+        try {
+          if (isActiveOwner() && session.handle !== null &&
+              session.bytesSinceFlush > 0) {
+            await flushDurabilityAsync();
+          }
+        } finally {
+          try {
+            await closeStagingHandle();
+          } finally {
+            releaseActiveOwnership();
+          }
+        }
+      });
     },
-    // Stop after a receiver failure: discard staging exactly as a
-    // publication_invalid completion does (a generation already renamed into
-    // its directory stays, as after a crash between rename and answer).
     abandon() {
-      session.state = RECEIVER_STATE.ABORTED;
-      discardStaging();
+      return transferRootCoordinator.serialize(rootKey, async () => {
+        session.state = RECEIVER_STATE.ABORTED;
+        await discardStagingAsync();
+      });
     },
     verifiedChunkCount: () => session.verifiedChunkCount,
   });

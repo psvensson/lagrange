@@ -204,6 +204,26 @@ exports.wasm_start = function() {
 
 /**
  * @param {number} handle
+ * @returns {any}
+ */
+exports.status = function(handle) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        wasm.status(retptr, handle);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeObject(r1);
+        }
+        return takeObject(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+};
+
+/**
+ * @param {number} handle
  * @param {any} cc
  */
 exports.propose_conf_change_v2 = function(handle, cc) {
@@ -397,6 +417,13 @@ exports.propose = function(handle, data) {
 /**
  * @param {number} handle
  */
+exports.free = function(handle) {
+    wasm.free(handle);
+};
+
+/**
+ * @param {number} handle
+ */
 exports.tick = function(handle) {
     try {
         const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
@@ -540,26 +567,6 @@ exports.campaign = function(handle) {
 };
 
 /**
- * @param {number} handle
- * @returns {any}
- */
-exports.status = function(handle) {
-    try {
-        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
-        wasm.status(retptr, handle);
-        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
-        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
-        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
-        if (r2) {
-            throw takeObject(r1);
-        }
-        return takeObject(r0);
-    } finally {
-        wasm.__wbindgen_add_to_stack_pointer(16);
-    }
-};
-
-/**
  * @param {any} opts
  * @returns {number}
  */
@@ -599,9 +606,22 @@ exports.seed_storage = function(handle, bootstrap) {
 
 /**
  * @param {number} handle
+ * @param {string} compact_index
  */
-exports.free = function(handle) {
-    wasm.free(handle);
+exports.compact_log = function(handle, compact_index) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+        const ptr0 = passStringToWasm0(compact_index, wasm.__wbindgen_export_0, wasm.__wbindgen_export_1);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.compact_log(retptr, handle, ptr0, len0);
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        if (r1) {
+            throw takeObject(r0);
+        }
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
 };
 
 exports.__wbg_Error_e17e777aac105295 = function(arg0, arg1) {

@@ -86,6 +86,7 @@ const RAFT_RS_CORE_PRIMITIVE = Object.freeze({
   DECODE_CONF_CHANGE_ENTRY: 'decode_conf_change_entry',
   PROPOSE_CONF_CHANGE_V2: 'propose_conf_change_v2',
   SEED_STORAGE: 'seed_storage',
+  COMPACT_LOG: 'compact_log',
 });
 
 const RAFT_RS_CORE_PRIMITIVES = Object.freeze(

@@ -13,7 +13,7 @@ import {isValidRaftLogIndex} from './log-index.js';
 import {
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
-import {readCheckpoint} from './snapshot-checkpoint-store.js';
+import {readCheckpoint, readCheckpointAsync} from './snapshot-checkpoint-store.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {requireCompactedEffectsPrune} from './raft-rs-snapshot-witness.js';
 
@@ -71,8 +71,20 @@ function raftRsProofTermConflicts(db, groupId, descriptor) {
   return false;
 }
 
-function validateRaftRsCompactionProof(db, groupId, toIndex, proof) {
-  const proofRead = readCompactionProof(proof);
+async function readCompactionProofAsync(proof) {
+  if (!proof ||
+      typeof proof.checkpointDir !== COMPACTION_TYPEOF.STRING ||
+      proof.checkpointDir.length === 0) {
+    return {valid: false};
+  }
+  const read = await readCheckpointAsync({checkpointDir: proof.checkpointDir});
+  if (read.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
+    return {valid: false};
+  }
+  return {valid: true, descriptor: read.descriptor};
+}
+
+function validateProofDescriptor(db, groupId, toIndex, proofRead) {
   if (!proofRead.valid) {
     return {refusal: compactionRefusal(OUTCOME.SNAPSHOT_PROOF_MISSING)};
   }
@@ -84,6 +96,16 @@ function validateRaftRsCompactionProof(db, groupId, toIndex, proof) {
     return {refusal: compactionRefusal(OUTCOME.SNAPSHOT_PROOF_TERM_CONFLICT)};
   }
   return {descriptor};
+}
+
+function validateRaftRsCompactionProof(db, groupId, toIndex, proof) {
+  return validateProofDescriptor(
+    db, groupId, toIndex, readCompactionProof(proof));
+}
+
+async function validateRaftRsCompactionProofAsync(db, groupId, toIndex, proof) {
+  const proofRead = await readCompactionProofAsync(proof);
+  return validateProofDescriptor(db, groupId, toIndex, proofRead);
 }
 
 function buildRaftRsCompactionSpec(descriptor, toIndex, retentionFloorIndex) {
@@ -118,24 +140,34 @@ function buildRaftRsCompactionSpec(descriptor, toIndex, retentionFloorIndex) {
  *   transaction (required).
  * @return {Object} Frozen typed compaction outcome.
  */
-function compactRaftRsCommittedEntries(db, groupId, request,
-  pruneCompactedEffectsIn) {
+function precheckCompactionRequest(db, groupId, request, pruneCompactedEffectsIn) {
   requireCompactedEffectsPrune(pruneCompactedEffectsIn);
   if (!isCompactionProtocolRequest(request) ||
       !db?.open || db.memory ||
       !RaftRsDurableStore.hasDurableRecordIn(db, groupId)) {
-    return unsupportedRaftCompactionResult();
+    return {refusal: unsupportedRaftCompactionResult()};
   }
   const {toIndex, proof} = request;
   if (!isValidRaftLogIndex(toIndex) || toIndex === VIRGIN_LOG_INDEX) {
-    return compactionRefusal(OUTCOME.INVALID_COMPACTION_INDEX);
+    return {refusal: compactionRefusal(OUTCOME.INVALID_COMPACTION_INDEX)};
   }
   const currentBoundary = Number(
     RaftRsDurableStore.readSnapshotIndexIn(db, groupId));
   if (toIndex <= currentBoundary) {
-    return compactionRefusal(OUTCOME.ALREADY_COMPACTED);
+    return {refusal: compactionRefusal(OUTCOME.ALREADY_COMPACTED)};
   }
-  const validated = validateRaftRsCompactionProof(db, groupId, toIndex, proof);
+  return {refusal: null, toIndex, proof};
+}
+
+function compactRaftRsCommittedEntries(db, groupId, request,
+  pruneCompactedEffectsIn) {
+  const checked = precheckCompactionRequest(
+    db, groupId, request, pruneCompactedEffectsIn);
+  if (checked.refusal !== null) {
+    return checked.refusal;
+  }
+  const validated = validateRaftRsCompactionProof(
+    db, groupId, checked.toIndex, checked.proof);
   if (validated.refusal) {
     return validated.refusal;
   }
@@ -143,11 +175,46 @@ function compactRaftRsCommittedEntries(db, groupId, request,
   return store.compactCommittedPrefix(
     groupId,
     buildRaftRsCompactionSpec(
-      validated.descriptor, toIndex, request.retentionFloorIndex),
+      validated.descriptor, checked.toIndex, request.retentionFloorIndex),
+    pruneCompactedEffectsIn,
+  );
+}
+
+/**
+ * Async proof-gated committed-prefix compaction: validates the checkpoint
+ * proof off-thread and deletes compacted log rows in bounded chunks with
+ * event-loop yields after durably advancing `_raft_rs_snapshot`.
+ * @param {Object} db - Open better-sqlite3 database.
+ * @param {string} groupId - Raft group identifier.
+ * @param {Object} [request] - `{toIndex, proof: {checkpointDir}, retentionFloorIndex?}`.
+ * @param {Function} pruneCompactedEffectsIn - Required retained-effects prune.
+ * @return {Promise<Object>} Frozen typed compaction outcome.
+ */
+async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
+  pruneCompactedEffectsIn) {
+  const checked = precheckCompactionRequest(
+    db, groupId, request, pruneCompactedEffectsIn);
+  if (checked.refusal !== null) {
+    return checked.refusal;
+  }
+  const validated = await validateRaftRsCompactionProofAsync(
+    db, groupId, checked.toIndex, checked.proof);
+  if (validated.refusal) {
+    return validated.refusal;
+  }
+  if (!db.open) {
+    return unsupportedRaftCompactionResult();
+  }
+  const store = new RaftRsDurableStore(db);
+  return store.compactCommittedPrefixAsync(
+    groupId,
+    buildRaftRsCompactionSpec(
+      validated.descriptor, checked.toIndex, request.retentionFloorIndex),
     pruneCompactedEffectsIn,
   );
 }
 
 export {
   compactRaftRsCommittedEntries,
+  compactRaftRsCommittedEntriesAsync,
 };

@@ -51,7 +51,7 @@ const CORE_CALL_WITHOUT_HANDLE = new Set([
 const CONF_STATE_NOT_ANNOUNCED = 'conf-state-not-announced';
 const CORE_OPERATION = Object.freeze({
   CONF_STATE: 'conf_state',
-  SEED_STORAGE: 'seed_storage',
+  COMPACT_LOG: 'compact_log',
   SET_CONF_STATE: 'set_conf_state',
   PERSIST_COMMIT_INDEX: 'persist_commit_index',
   STATUS: 'status',

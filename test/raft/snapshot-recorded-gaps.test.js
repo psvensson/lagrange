@@ -211,7 +211,7 @@ test('gap 5: transfer accept sweeps stale staging, keeping its own directory',
         checkpointsRoot: receiverRoot,
         expectedIdentity: IDENTITY,
       });
-      const admission = receiver.acceptOffer({
+      const admission = await receiver.acceptOffer({
         kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER,
         protocolName: RAFT_SNAPSHOT_TRANSFER_PROTOCOL_NAME,
         protocolVersion: RAFT_SNAPSHOT_TRANSFER_PROTOCOL_VERSION,
@@ -230,7 +230,7 @@ test('gap 5: transfer accept sweeps stale staging, keeping its own directory',
       t.ok(fs.existsSync(path.join(
         transferRoot, String(descriptor.lastIncludedIndex))),
       'the accepted transfer keeps its own staging directory');
-      receiver.cancel();
+      await receiver.cancel();
     } finally {
       fs.rmSync(receiverRoot, {recursive: true, force: true});
       generation.close();

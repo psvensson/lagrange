@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2637,
+    "unit": 2639,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3021,
-  "digest": "fnv1a32-68b09552",
+  "censusSize": 3023,
+  "digest": "fnv1a32-318d4461",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1572,6 +1572,7 @@
     "test/partition/partition-coordinator-settlement.test.js": "unit",
     "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js": "unit",
     "test/partition/partition-descriptor-epoch-contract.test.js": "unit",
+    "test/partition/partition-follower-compaction-and-o1-size.test.js": "unit",
     "test/partition/partition-leader-address-from-raft-status.test.js": "unit",
     "test/partition/partition-leader-row-publication-integrity.test.js": "unit",
     "test/partition/partition-legacy-consensus-state.test.js": "unit",
@@ -2111,6 +2112,7 @@
     "test/raft/snapshot-retention-sweep.test.js": "unit",
     "test/raft/snapshot-transfer-protocol.test.js": "unit",
     "test/raft/snapshot-transfer-receiver-failure.test.js": "unit",
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "unit",
     "test/raft/thrown-value-description.test.js": "unit",
     "test/random/dt5-jitter-seam.test.js": "unit",
     "test/random/random-source.test.js": "unit",

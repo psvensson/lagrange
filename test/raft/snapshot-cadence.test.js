@@ -113,17 +113,26 @@ test('a leader tick reports the committed log unsupported and seals ' +
   }
 });
 
-test('a follower never fires', async (t) => {
-  const fixture = createServiceFixture({role: RAFT_ROLE.FOLLOWER});
+test('candidates and shut-down replicas hold the role gate while followers ' +
+  'participate in local compaction eligibility', async (t) => {
+  const candidateFixture = createServiceFixture({role: RAFT_ROLE.CANDIDATE});
+  const followerFixture = createServiceFixture({role: RAFT_ROLE.FOLLOWER});
   try {
-    const result = await createPartitionSnapshotCadence(
-      {service: fixture.service}).tick(Date.now());
-    t.equal(result.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER,
-      'the follower tick is a typed not_leader refusal');
-    t.same(listCheckpointGenerations(fixture.checkpointsRoot), [],
-      'a follower never mints a generation');
+    const candidateResult = await createPartitionSnapshotCadence(
+      {service: candidateFixture.service}).tick(Date.now());
+    t.equal(candidateResult.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER,
+      'a candidate tick is refused by the role gate');
+    t.same(listCheckpointGenerations(candidateFixture.checkpointsRoot), [],
+      'a candidate never mints a generation');
+
+    const followerResult = await createPartitionSnapshotCadence(
+      {service: followerFixture.service}).tick(Date.now());
+    t.equal(followerResult.outcome,
+      RAFT_SNAPSHOT_CADENCE_OUTCOME.COMMITTED_LOG_UNSUPPORTED,
+      'a follower passes the role gate and proceeds to durable-record checks');
   } finally {
-    fixture.close();
+    candidateFixture.close();
+    followerFixture.close();
   }
 });
 
@@ -198,8 +207,12 @@ test('ENGAGEMENT: the 1s prepared-state-hold sweep ticks the cadence on a ' +
       'the sweep constructs and ticks the cadence');
     t.ok(cadence, 'the production sweep hook is engaged');
     const followerTick = await service.runSnapshotCadenceTick(Date.now());
-    t.equal(followerTick.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER,
-      'the follower tick holds the role gate');
+    t.equal(followerTick.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD,
+      'a follower with no pending applied entries evaluates below threshold');
+    service.role = RAFT_ROLE.CANDIDATE;
+    const candidateTick = await service.runSnapshotCadenceTick(Date.now());
+    t.equal(candidateTick.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER,
+      'a candidate holds the role gate');
     service.role = RAFT_ROLE.LEADER;
     service.sizeBytes = 512 * 1024 * 1024;
     const leaderTick = await service.runSnapshotCadenceTick(Date.now());

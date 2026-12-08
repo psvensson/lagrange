@@ -67,8 +67,9 @@ function inspectSnapshotReceiver({replicaDbPath, descriptor, replicaIdentity,
  * @param {Object} marker - Existing CREATE-bound install marker.
  * @return {boolean} Whether receiver facts still permit this fresh-create operation.
  */
-function snapshotReceiverStillAdmitted(checkpointsRoot, replicaDbPath, marker) {
-  const checkpoint = readCheckpoint({checkpointDir:
+function snapshotReceiverStillAdmitted(
+  checkpointsRoot, replicaDbPath, marker, verifiedCheckpoint = null) {
+  const checkpoint = verifiedCheckpoint || readCheckpoint({checkpointDir:
     path.join(checkpointsRoot, String(marker.generationIndex))});
   const authority = marker.createAuthority;
   const descriptor = checkpoint.descriptor;

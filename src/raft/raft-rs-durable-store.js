@@ -15,28 +15,31 @@ import {
 import {observePersistedPartitionTerm} from '../storage/retained-read-view-custody.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
-  RAFT_RS_BOOLEAN_COLUMN, RAFT_RS_COMMIT_DURABILITY, RAFT_RS_CONF_STATE_FIELD,
-  RAFT_RS_CONF_STATE_MEMBER_FIELDS, RAFT_RS_MEMBERSHIP_GENERATION_COLUMN,
+  RAFT_RS_COMMIT_DURABILITY, RAFT_RS_MAX_HLC_COLUMNS,
+  RAFT_RS_MEMBERSHIP_GENERATION_COLUMN,
   RAFT_RS_PARTICIPATION_GATE_COLUMNS, RAFT_RS_PERSISTENCE_ADMISSION,
-  RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_RECORD_TABLES, RAFT_RS_RETAINED_HISTORY_REASON,
+  RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_RECORD_TABLES,
   RAFT_RS_SCHEMA_SQL, RAFT_RS_SQL, RAFT_RS_STORE_ERROR_CODE, RAFT_RS_STORE_ERROR_MSG,
   RAFT_RS_SYNCHRONOUS_PRAGMA, RAFT_RS_TABLE, RAFT_RS_ZERO_INDEX,
 } from './raft-rs-durable-store-constants.js';
 import {RAFT_RS_HOST_WRITE} from './raft-rs-host-contract.js';
 import {decodeCommittedProposal} from './raft-rs-proposal-codec.js';
 import {RAFT_RS_ENTRY_TYPE} from './raft-rs-ready-loop-constants.js';
-import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
+import {
+  confStateColumns, durableRecordOf, emptyConfState,
+  exactSnapshotMembershipGeneration, readDurableRecordIn,
+  readDurableRowsIn, readRecordTable, readRetainedHistoryIn,
+} from './raft-rs-durable-record.js';
 import {
   fromExactInteger,
-  nullableExactInteger,
   toExactInteger,
 } from './raft-rs-record-integer.js';
-import {retainedHistoryError, retainedHistoryOf, validateRetainedRows} from
-  './raft-rs-retained-history.js';
 import {
-  compactRaftRsCommittedPrefix, encodeSnapshotWitnessData, forgetSnapshotIndexIn,
+  compactRaftRsCommittedPrefix, compactRaftRsCommittedPrefixAsync,
+  encodeSnapshotWitnessData, forgetAppliedMaxHlcIn, forgetSnapshotIndexIn,
   hasLogEntryIn, readCompactedMaxHlcIn, readLogDataBytesInRangeIn,
-  readLogEntryTermIn, readSnapshotIndexIn,
+  readLogEntryTermIn, readSnapshotIndexIn, resolveAppliedMaxHlcUpdate,
+  syncSnapshotMaxHlcIn,
 } from './raft-rs-snapshot-witness.js';
 
 const DEFAULT_MAX_JOURNAL_ENTRIES = 256;
@@ -45,96 +48,9 @@ const DIRECT_RUN_PERSIST_READY = (fn) => fn();
 const ABSENT_RAFT_STATE = () => undefined;
 const PAYLOAD_ENCODING = 'base64';
 const STORE_CONNECTION_PROPERTY = 'db';
-// The log table and the applied-state table.
+const HARD_STATE_FACT = 'raft-rs-hard-state';
+const ABSENT_HARD_STATE = Object.freeze({present: false});
 const LOG_AND_APPLIED_STATE_TABLE_COUNT = 2;
-const MAX_SAFE_RAFT_POSITION = BigInt(Number.MAX_SAFE_INTEGER);
-const SNAPSHOT_MEMBERSHIP_GENERATION_BOUNDARY_ERROR =
-  'raft-rs snapshot membership generation exceeds or contradicts its applied boundary';
-
-function exactSnapshotMembershipGeneration({generation, snapshotIndex,
-  confState, appliedRow}) {
-  if (generation === null) return null;
-  const exactGeneration = toExactInteger(generation);
-  const exceedsBoundary = exactGeneration > snapshotIndex ||
-    exactGeneration > MAX_SAFE_RAFT_POSITION;
-  const currentGeneration = appliedRow === undefined ? null :
-    BigInt(appliedRow.membership_generation_index);
-  const regresses = currentGeneration !== null &&
-    currentGeneration <= snapshotIndex &&
-    exactGeneration < currentGeneration;
-  const contradictsCurrent = currentGeneration !== null &&
-    exactGeneration === currentGeneration &&
-    snapshotIndex >= BigInt(appliedRow.applied_index) &&
-    raftRsConfStateKey(confState) !==
-      raftRsConfStateKey(confStateFromRow(appliedRow));
-  if (exceedsBoundary || regresses || contradictsCurrent) {
-    throw new Error(SNAPSHOT_MEMBERSHIP_GENERATION_BOUNDARY_ERROR);
-  }
-  return exactGeneration;
-}
-
-/**
- * The empty configuration, used when a group has no record yet.
- * @return {Object} A ConfState with no members.
- */
-function emptyConfState() {
-  return {
-    [RAFT_RS_CONF_STATE_FIELD.VOTERS]: [],
-    [RAFT_RS_CONF_STATE_FIELD.LEARNERS]: [],
-    [RAFT_RS_CONF_STATE_FIELD.VOTERS_OUTGOING]: [],
-    [RAFT_RS_CONF_STATE_FIELD.LEARNERS_NEXT]: [],
-    [RAFT_RS_CONF_STATE_FIELD.AUTO_LEAVE]: false,
-  };
-}
-
-/**
- * The member columns of a ConfState, as the row stores them.
- * @param {Object} confState - A ConfState from the core.
- * @return {Array} The four member lists as JSON text, then the auto-leave flag.
- */
-function confStateColumns(confState) {
-  const members = RAFT_RS_CONF_STATE_MEMBER_FIELDS.map((field) =>
-    JSON.stringify(confState?.[field] || []));
-  const autoLeave = confState?.[RAFT_RS_CONF_STATE_FIELD.AUTO_LEAVE] === true ?
-    RAFT_RS_BOOLEAN_COLUMN.TRUE :
-    RAFT_RS_BOOLEAN_COLUMN.FALSE;
-  return [...members, autoLeave];
-}
-
-/**
- * Rebuild a ConfState from the row that stores it.
- * @param {Object} row - A row of the applied-state or snapshot table.
- * @return {Object} The ConfState.
- */
-function confStateFromRow(row) {
-  const confState = {};
-  for (const field of RAFT_RS_CONF_STATE_MEMBER_FIELDS) {
-    const column = field.replace(/[A-Z]/gu, (letter) =>
-      `_${letter.toLowerCase()}`);
-    confState[field] = JSON.parse(row[column]);
-  }
-  confState[RAFT_RS_CONF_STATE_FIELD.AUTO_LEAVE] =
-    Number(row.auto_leave) === RAFT_RS_BOOLEAN_COLUMN.TRUE;
-  return confState;
-}
-
-/**
- * One read of a record table. A read that fails (the table is missing, the
- * file is unreadable or corrupt) throws an error that names the table beside
- * SQLite's own code, so its reader can say which part of the record it could
- * not read.
- * @param {string} table - The record table the read reaches.
- * @param {Function} read - The read.
- * @return {*} What the read returned.
- */
-function readRecordTable(table, read) {
-  try {
-    return read();
-  } catch (error) {
-    throw Object.assign(new Error(String(error?.message || error),
-      {cause: error}), {code: error?.code, table});
-  }
-}
 
 /**
  * Run work as one SQLite transaction whose COMMIT is synced to disk (FULL
@@ -162,76 +78,6 @@ function commitDurably(db, work) {
   } finally {
     if (raiseLevel) db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.setLevel(level));
     recordRaftSyncedCommit(readRaftDurabilityClockMs() - startMs, committed);
-  }
-}
-
-function readDurableRowsIn(db, groupId, includeEntries = true) {
-  const statements = sqliteConnectionState(db);
-  const hardStateRow = readRecordTable(RAFT_RS_TABLE.HARD_STATE, () =>
-    statements.exactStatement(RAFT_RS_SQL.SELECT_HARD_STATE).get(groupId));
-  const appliedRow = readRecordTable(RAFT_RS_TABLE.APPLIED_STATE, () =>
-    statements.exactStatement(RAFT_RS_SQL.SELECT_APPLIED_STATE).get(groupId));
-  const snapshotRow = readRecordTable(RAFT_RS_TABLE.SNAPSHOT, () =>
-    statements.exactStatement(RAFT_RS_SQL.SELECT_SNAPSHOT).get(groupId));
-  const entryRows = includeEntries ?
-    readRecordTable(RAFT_RS_TABLE.LOG, () =>
-      statements.exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRIES).all(groupId)) :
-    [];
-  return {hardStateRow, appliedRow, snapshotRow, entryRows};
-}
-
-function durableRecordOf({hardStateRow, appliedRow, snapshotRow, entryRows}) {
-  return {
-    hardState: hardStateRow ? {
-      term: fromExactInteger(hardStateRow.term),
-      vote: fromExactInteger(hardStateRow.vote),
-      commit: fromExactInteger(hardStateRow.commit_index),
-    } : null,
-    appliedIndex: appliedRow ? fromExactInteger(appliedRow.applied_index) :
-      RAFT_RS_ZERO_INDEX,
-    confState: appliedRow ? confStateFromRow(appliedRow) : emptyConfState(),
-    bootstrapIndex: nullableExactInteger(appliedRow?.bootstrap_index),
-    admissionIndex: nullableExactInteger(appliedRow?.admission_index),
-    membershipGenerationIndex: appliedRow ?
-      fromExactInteger(appliedRow.membership_generation_index) :
-      RAFT_RS_ZERO_INDEX,
-    entries: entryRows.map((row) => ({
-      index: fromExactInteger(row.log_index),
-      term: fromExactInteger(row.term),
-      entryType: Number(row.entry_type),
-      ...(row.data === null ? {} : {data: row.data}),
-    })),
-    snapshot: snapshotRow ? {
-      ...(snapshotRow.data === null ? {} : {data: snapshotRow.data}),
-      metadata: {
-        index: fromExactInteger(snapshotRow.snapshot_index),
-        term: fromExactInteger(snapshotRow.snapshot_term),
-        confState: confStateFromRow(snapshotRow),
-        membershipGenerationIndex:
-          nullableExactInteger(snapshotRow.membership_generation_index),
-      },
-    } : null,
-  };
-}
-
-function readDurableRecordIn(db, groupId) {
-  return durableRecordOf(readDurableRowsIn(db, groupId));
-}
-
-function readRetainedHistoryIn(db, groupId) {
-  let rows;
-  try {
-    rows = readDurableRowsIn(db, groupId);
-  } catch (cause) {
-    throw Object.assign(new Error(RAFT_RS_RETAINED_HISTORY_REASON.OBSERVATION, {cause}),
-      {code: RAFT_RS_STORE_ERROR_CODE.RETAINED_HISTORY_UNAVAILABLE});
-  }
-  validateRetainedRows(rows);
-  try {
-    return retainedHistoryOf(durableRecordOf(rows));
-  } catch (cause) {
-    if (cause.code === RAFT_RS_STORE_ERROR_CODE.RETAINED_HISTORY_INVALID) throw cause;
-    throw retainedHistoryError(RAFT_RS_RETAINED_HISTORY_REASON.OBSERVATION, cause);
   }
 }
 
@@ -278,8 +124,10 @@ class RaftRsDurableStore {
     this.maxSyncMs = 0;
     this.batchedEntryCount = 0;
     this.multiEntryReadyCount = 0;
+    this.pendingAppliedSliceMaxHlc = null;
+    this.pendingCoalescedCommitIndex = null;
     this.createRecordTables();
-    this.addMembershipGenerationColumns();
+    this.addUpgradeColumns();
   }
 
   // Create all record tables atomically when none exist yet; partial records
@@ -299,26 +147,28 @@ class RaftRsDurableStore {
     });
   }
 
-  // The configuration-only generation was added after the record shipped.
-  // It is additive on every complete or partial record: missing record tables
-  // remain missing (and therefore fail closed). An applied row gains neutral
-  // generation 0; an old snapshot stays null because native metadata cannot
-  // identify the sender's configuration-only generation.
-  addMembershipGenerationColumns() {
+  // Additive schema upgrades on existing records; missing tables remain missing.
+  addUpgradeColumns() {
     const statements = sqliteConnectionState(this.db);
     const tablePresent = statements.statement(
       RAFT_RS_SCHEMA_SQL.SELECT_TABLE_PRESENT);
-    const upgrades = [
-      [RAFT_RS_TABLE.APPLIED_STATE, RAFT_RS_SQL.SELECT_APPLIED_STATE_COLUMNS,
-        RAFT_RS_SQL.ADD_APPLIED_MEMBERSHIP_GENERATION],
-      [RAFT_RS_TABLE.SNAPSHOT, RAFT_RS_SQL.SELECT_SNAPSHOT_COLUMNS,
-        RAFT_RS_SQL.ADD_SNAPSHOT_MEMBERSHIP_GENERATION],
+    const tableUpgrades = [
+      [RAFT_RS_TABLE.APPLIED_STATE, RAFT_RS_SQL.SELECT_APPLIED_STATE_COLUMNS, [
+        [RAFT_RS_MEMBERSHIP_GENERATION_COLUMN, RAFT_RS_SQL.ADD_APPLIED_MEMBERSHIP_GENERATION],
+        [RAFT_RS_MAX_HLC_COLUMNS.MAX_COMMITTED_HLC, RAFT_RS_SQL.ADD_APPLIED_MAX_COMMITTED_HLC],
+        [RAFT_RS_MAX_HLC_COLUMNS.MAX_HLC_INDEX, RAFT_RS_SQL.ADD_APPLIED_MAX_HLC_INDEX],
+      ]],
+      [RAFT_RS_TABLE.SNAPSHOT, RAFT_RS_SQL.SELECT_SNAPSHOT_COLUMNS, [
+        [RAFT_RS_MEMBERSHIP_GENERATION_COLUMN, RAFT_RS_SQL.ADD_SNAPSHOT_MEMBERSHIP_GENERATION],
+      ]],
     ];
-    for (const [table, columnsSql, alterSql] of upgrades) {
+    for (const [table, columnsSql, columnUpgrades] of tableUpgrades) {
       if (tablePresent.get(table) === undefined) continue;
       const columns = new Set(statements.statement(columnsSql).all()
         .map(({name}) => name));
-      if (!columns.has(RAFT_RS_MEMBERSHIP_GENERATION_COLUMN)) this.db.exec(alterSql);
+      for (const [column, alterSql] of columnUpgrades) {
+        if (!columns.has(column)) this.db.exec(alterSql);
+      }
     }
   }
 
@@ -428,12 +278,62 @@ class RaftRsDurableStore {
     };
   }
 
-  /**
-   * Persist the storage-bearing portion of one Ready atomically, synced to
-   * disk when raft-rs says it must be. Empty Readies open no transaction.
-   * @param {string} groupId - The group.
-   * @param {Object} ready - A Ready from the core.
-   */
+  readCachedHardState(groupId) {
+    if (!this.db.open) return ABSENT_HARD_STATE;
+    const statements = sqliteConnectionState(this.db);
+    return statements.committedFact(HARD_STATE_FACT, groupId, () => {
+      const row = statements.exactStatement(RAFT_RS_SQL.SELECT_HARD_STATE).get(groupId);
+      return row ? Object.freeze({
+        present: true,
+        term: BigInt(row.term), vote: BigInt(row.vote), commit: BigInt(row.commit_index),
+      }) : ABSENT_HARD_STATE;
+    });
+  }
+
+  isCommitIndexPersisted(groupId, commitIndex) {
+    const cached = this.readCachedHardState(groupId);
+    return cached.present && cached.commit >= toExactInteger(commitIndex);
+  }
+
+  withAppliedSliceMaxHlc(groupId, prevAppliedIndex, tailIndex, sliceMaxHlc, fn) {
+    this.pendingAppliedSliceMaxHlc = {groupId, prevAppliedIndex, tailIndex, sliceMaxHlc};
+    try {
+      return fn();
+    } finally {
+      this.pendingAppliedSliceMaxHlc = null;
+    }
+  }
+
+  withCoalescedCommitIndex(groupId, commitIndex, fn) {
+    this.pendingCoalescedCommitIndex = {groupId, commitIndex};
+    try {
+      return fn();
+    } finally {
+      this.pendingCoalescedCommitIndex = null;
+    }
+  }
+
+  isCommitOnlyNarrowReady(groupId, ready, entries, synced) {
+    return !synced && !ready.snapshot && entries.length === 0 &&
+      Boolean(ready.hardState) && this.isTermVoteUnchanged(groupId, ready.hardState);
+  }
+
+  writeReadyMutation(groupId, ready, entries, synced, commitOnlyNarrow) {
+    if (commitOnlyNarrow) {
+      this.putHardStateCommitOnly(groupId, ready.hardState);
+      return;
+    }
+    if (ready.snapshot) this.putSnapshot(groupId, ready.snapshot);
+    this.appendEntries(groupId, entries);
+    if (ready.hardState) this.putHardState(groupId, ready.hardState);
+    if (synced) {
+      this.batchedEntryCount += entries.length;
+      if (entries.length > 1) this.multiEntryReadyCount += 1;
+    }
+  }
+
+  // Persist the storage-bearing portion of one Ready atomically, synced when
+  // raft-rs says it must be. Empty Readies open no transaction.
   persistReady(groupId, ready) {
     const entries = ready.entries || [];
     const raftState = ready.softState?.raftState !== undefined ?
@@ -448,21 +348,33 @@ class RaftRsDurableStore {
     }
     const durability = readyCommitDurability(ready);
     const synced = durability === RAFT_RS_COMMIT_DURABILITY.SYNCED;
+    const commitOnlyNarrow = this.isCommitOnlyNarrowReady(groupId, ready, entries, synced);
     const startMs = synced ? readRaftDurabilityClockMs() : 0;
-    this.runPersistReady(() => this.transaction(() => {
-      if (ready.snapshot) this.putSnapshot(groupId, ready.snapshot);
-      this.appendEntries(groupId, entries);
-      if (ready.hardState) this.putHardState(groupId, ready.hardState);
-      if (synced) {
-        this.batchedEntryCount += entries.length;
-        if (entries.length > 1) this.multiEntryReadyCount += 1;
-      }
-    }, durability));
+    this.runPersistReady(() => this.transaction(
+      () => this.writeReadyMutation(groupId, ready, entries, synced, commitOnlyNarrow),
+      durability,
+    ));
     recordRaftPersistReady({
       raftState, storageBearing: true, synced, snapshot: Boolean(ready.snapshot),
       entriesCount: entries.length,
       syncDurationMs: synced ? readRaftDurabilityClockMs() - startMs : 0,
     });
+  }
+
+  isTermVoteUnchanged(groupId, hardState) {
+    const cached = this.readCachedHardState(groupId);
+    return cached.present &&
+      cached.term === toExactInteger(hardState.term) &&
+      cached.vote === toExactInteger(hardState.vote);
+  }
+
+  putHardStateCommitOnly(groupId, hardState) {
+    this.admitWrite();
+    const statements = sqliteConnectionState(this.db);
+    statements.runNonApplication(
+      RAFT_RS_SQL.UPSERT_COMMIT_INDEX, groupId, toExactInteger(hardState.commit));
+    statements.forgetFact(HARD_STATE_FACT, groupId);
+    this.record(RAFT_RS_HOST_WRITE.HARD_STATE, {groupId, ...hardState});
   }
 
   /**
@@ -495,32 +407,26 @@ class RaftRsDurableStore {
     });
   }
 
-  /**
-   * Durably store the hard state: term, vote and commit index together.
-   * @param {string} groupId - The group.
-   * @param {Object} hardState - {term, vote, commit} as decimal strings.
-   */
   putHardState(groupId, hardState) {
     this.admitWrite();
-    sqliteConnectionState(this.db).runNonApplication(
+    const statements = sqliteConnectionState(this.db);
+    statements.runNonApplication(
       RAFT_RS_SQL.UPSERT_HARD_STATE,
       groupId,
       toExactInteger(hardState.term),
       toExactInteger(hardState.vote),
       toExactInteger(hardState.commit),
     );
+    statements.forgetFact(HARD_STATE_FACT, groupId);
     this.record(RAFT_RS_HOST_WRITE.HARD_STATE, {groupId, ...hardState});
   }
 
-  /**
-   * Durably move the commit index the LightReady reported.
-   * @param {string} groupId - The group.
-   * @param {string} commitIndex - The commit index as a decimal string.
-   */
   putCommitIndex(groupId, commitIndex) {
     this.admitWrite();
-    sqliteConnectionState(this.db).runNonApplication(
+    const statements = sqliteConnectionState(this.db);
+    statements.runNonApplication(
       RAFT_RS_SQL.UPSERT_COMMIT_INDEX, groupId, toExactInteger(commitIndex));
+    statements.forgetFact(HARD_STATE_FACT, groupId);
     recordRaftCommitIndexWrite();
     this.record(RAFT_RS_HOST_WRITE.COMMIT_INDEX, {groupId, commitIndex});
   }
@@ -530,16 +436,30 @@ class RaftRsDurableStore {
     write = RAFT_RS_HOST_WRITE.CONF_STATE_AND_APPLIED,
     membershipGenerationIndex = null) {
     this.admitWrite();
+    if (this.pendingCoalescedCommitIndex !== null &&
+        this.pendingCoalescedCommitIndex.groupId === groupId) {
+      const {commitIndex} = this.pendingCoalescedCommitIndex;
+      this.pendingCoalescedCommitIndex = null;
+      this.putCommitIndex(groupId, commitIndex);
+    }
+    const exactAppliedIndex = toExactInteger(appliedIndex);
+    const sliceHint = this.pendingAppliedSliceMaxHlc;
+    this.pendingAppliedSliceMaxHlc = null;
+    const {maxCommittedHlc, maxHlcIndex} = resolveAppliedMaxHlcUpdate(
+      this.db, groupId, exactAppliedIndex, sliceHint);
     const generation = membershipGenerationIndex === null ? null :
       toExactInteger(membershipGenerationIndex);
     sqliteConnectionState(this.db).runNonApplication(
       RAFT_RS_SQL.UPSERT_APPLIED_STATE,
       groupId,
-      toExactInteger(appliedIndex),
+      exactAppliedIndex,
       ...confStateColumns(confState),
       generation,
+      maxCommittedHlc,
+      maxHlcIndex,
       generation,
     );
+    forgetAppliedMaxHlcIn(this.db, groupId);
     this.record(write, {groupId, appliedIndex, confState,
       membershipGenerationIndex});
   }
@@ -557,6 +477,7 @@ class RaftRsDurableStore {
       admissionIndex === null ? null : toExactInteger(admissionIndex),
       toExactInteger(membershipGenerationIndex),
     );
+    forgetAppliedMaxHlcIn(this.db, groupId);
     this.record(RAFT_RS_HOST_WRITE.CONF_STATE_AND_APPLIED, {groupId,
       appliedIndex: RAFT_RS_ZERO_INDEX, confState, bootstrapIndex,
       admissionIndex, membershipGenerationIndex});
@@ -594,6 +515,8 @@ class RaftRsDurableStore {
       exactGeneration,
     );
     forgetSnapshotIndexIn(this.db, groupId);
+    syncSnapshotMaxHlcIn(
+      this.db, groupId, exactSnapshotIndex, snapshot.data ?? null);
     this.record(RAFT_RS_HOST_WRITE.SNAPSHOT, {
       groupId,
       index: snapshotIndex,
@@ -736,6 +659,9 @@ class RaftRsDurableStore {
   }
   compactCommittedPrefix(groupId, options, pruneCompactedEffectsIn) {
     return compactRaftRsCommittedPrefix(this, groupId, options, pruneCompactedEffectsIn);
+  }
+  compactCommittedPrefixAsync(groupId, options, pruneCompactedEffectsIn) {
+    return compactRaftRsCommittedPrefixAsync(this, groupId, options, pruneCompactedEffectsIn);
   }
 
   /**

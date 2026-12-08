@@ -11,6 +11,7 @@ import {
 } from './raft-committed-membership-constants.js';
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
+import {extractEntriesMaxHlc} from './raft-rs-snapshot-witness.js';
 import {
   armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer,
   cancelOwnedResumptionTimer, createGroupInboundDrainBudget,
@@ -366,11 +367,15 @@ function createNodeArguments(group, {restore, record}) {
         record.confState : record.snapshot.metadata.confState,
     },
   };
+  const snapshotIndex = snapshot === null ? 0n : BigInt(snapshot.metadata.index);
+  const entries = snapshotIndex > 0n ?
+    record.entries.filter((entry) => BigInt(entry.index) > snapshotIndex) :
+    record.entries;
   return {
     ...base,
     bootstrap: {
       confState: record.confState,
-      entries: record.entries,
+      entries,
       ...(record.hardState === null ? {} : {hardState: record.hardState}),
       ...(snapshot === null ? {} : {snapshot}),
     },
@@ -946,90 +951,68 @@ function reconstructGroup(group) {
   }
 }
 
-// A usable group whose record no failure renewed for a whole window forgets
-// it; a group with no record reads no clock.
 function forgetExpiredRecovery(group) {
-  if (group.recovery !== null &&
-      !failurePersists(group, group.timers.now())) {
+  if (group.recovery !== null && !failurePersists(group, group.timers.now())) {
     group.recovery = null;
   }
 }
 
+function resolveCompactedAppliedTerm(group, record, appliedIdx, snapshotIndex) {
+  const term = appliedIdx > snapshotIndex ?
+    RaftRsDurableStore.readLogEntryTermIn(group.store.db, group.groupId, String(appliedIdx)) : null;
+  return term !== null ? BigInt(term) : restoreAppliedTerm(record);
+}
+
+function applyCompactedSyncMetadata(group, record, snapshotIndex) {
+  group.compactedSnapshotIndex = snapshotIndex;
+  if (snapshotIndex > group.persistedLastIndex) group.persistedLastIndex = snapshotIndex;
+  const appliedIdx = BigInt(record.appliedIndex) > snapshotIndex ?
+    BigInt(record.appliedIndex) : snapshotIndex;
+  const admitted = snapshotAdmitsReplica(group.gate, record.confState, group.peerId, snapshotIndex);
+  if (admitted) group.store.putAdmissionIndex(group.groupId, String(appliedIdx));
+  const confChanged = raftRsConfStateKey(record.confState) !== group.announcedConfStateKey;
+  if (appliedIdx <= group.appliedIndex && !admitted && !confChanged) return ENTRY_APPLY_DURABLE_OK;
+  if (appliedIdx > group.appliedIndex) {
+    group.appliedTerm = resolveCompactedAppliedTerm(group, record, appliedIdx, snapshotIndex);
+  }
+  recordAppliedEntry(group, appliedIdx, admitted);
+  return announce(group, runtimeGeneration);
+}
+
 function syncCompactedStorage(group) {
   const snapshotIndex = group.store.readSnapshotIndex(group.groupId);
-  if (snapshotIndex <= group.compactedSnapshotIndex) {
-    return null;
-  }
+  if (snapshotIndex <= group.compactedSnapshotIndex) return null;
   let record;
   try {
-    record = group.store.readDurableRecord(group.groupId);
+    record = group.store.readDurableMetadata(group.groupId);
   } catch (error) {
     return groupHostFailure(group, RUNTIME_PHASE.DURABLE_RECORD_READ,
       durableRecordReadFailure(error));
   }
-  const seeded = invokeCore(group, CORE_OPERATION.SEED_STORAGE, {
-    snapshot: record.snapshot,
-    entries: record.entries,
-    ...(record.hardState === null ? {} : {
-      hardState: {
-        ...record.hardState,
-        commit: String(snapshotIndex),
-      },
-    }),
-  });
-  if (!seeded.ok) {
-    return seeded.result;
-  }
-  const confUpdated = invokeCore(
-    group, CORE_OPERATION.SET_CONF_STATE, record.confState);
-  if (!confUpdated.ok) {
-    return confUpdated.result;
-  }
-  group.compactedSnapshotIndex = snapshotIndex;
-  group.persistedLastIndex = openedLastIndex(record);
-  const appliedIdx = BigInt(record.appliedIndex) > snapshotIndex ?
-    BigInt(record.appliedIndex) : snapshotIndex;
-  const admitted = snapshotAdmitsReplica(
-    group.gate, record.confState, group.peerId, snapshotIndex);
-  if (admitted) group.store.putAdmissionIndex(group.groupId, String(appliedIdx));
-  if (appliedIdx > group.appliedIndex || admitted ||
-      raftRsConfStateKey(record.confState) !== group.announcedConfStateKey) {
-    group.appliedTerm = restoreAppliedTerm(record);
-    recordAppliedEntry(group, appliedIdx, admitted);
-    const announced = announce(group, runtimeGeneration);
-    if (!announced.ok) return announced.result;
-  }
-  return null;
+  const compacted = invokeCore(group, CORE_OPERATION.COMPACT_LOG, String(snapshotIndex));
+  if (!compacted.ok) return compacted.result;
+  const confUpdated = invokeCore(group, CORE_OPERATION.SET_CONF_STATE, record.confState);
+  if (!confUpdated.ok) return confUpdated.result;
+  const applied = applyCompactedSyncMetadata(group, record, snapshotIndex);
+  return applied.ok ? null : applied.result;
 }
 
-// Failure scope follows the failure class: a core failure replaces the shared
-// runtime; a host failure reconstructs its own group.
 function ensureExecution(group) {
-  if (group.reseedHold !== null) {
-    return settledTurn(recordReseedHold(group));
-  }
-  if (runtimeHealth !== HEALTHY) {
-    return replaceRuntime(group);
-  }
+  if (group.reseedHold !== null) return settledTurn(recordReseedHold(group));
+  if (runtimeHealth !== HEALTHY) return replaceRuntime(group);
   if (group.pendingRuntimeResume !== null) return resumeRuntimeGroup(group);
   if (group.health === RECOVERY_REQUIRED) {
-    if (group.recovery === null) {
-      group.recovery = freshRecovery(group, null, group.timers.now());
-    }
+    if (group.recovery === null) group.recovery = freshRecovery(group, null, group.timers.now());
     return reconstructGroup(group);
   }
   forgetExpiredRecovery(group);
   const synced = syncCompactedStorage(group);
-  if (synced !== null) {
-    return settledTurn(synced);
-  }
+  if (synced !== null) return settledTurn(synced);
   return settledTurn(outcome(CORE_OK, {reason: RUNTIME_REASON.EXECUTION_USABLE}));
 }
 
 function releaseTurn(group, turn) {
-  if (group.tail === turn) {
-    group.tail = null;
-  }
+  if (group.tail === turn) group.tail = null;
 }
 
 // One turn at a time. A turn owns the group's queue from its first instant,
@@ -1124,16 +1107,20 @@ function applyEntrySliceFailure(group, error) {
 function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
   nextMembershipGeneration, admitted}) {
   const startMs = readRaftDurabilityClockMs();
+  const tailIndex = BigInt(entries[entries.length - 1].index);
+  const sliceMaxHlc = extractEntriesMaxHlc(entries);
   try {
-    applyCommittedEntrySliceTransaction({
-      store: group.store, groupId: group.groupId, entries,
-      confState: resolvedConfState.value,
-      membershipGenerationIndex: String(nextMembershipGeneration),
-      applyCommittedEntry: group.applyCommittedEntry, admitted,
-      committedMembershipContext: resolvedConfState.membershipContext || null,
-      applyCommittedMembershipContext: group.applyCommittedMembershipContext,
-      runApplySlice: group.runApplySlice,
-    });
+    group.store.withAppliedSliceMaxHlc(
+      group.groupId, group.appliedIndex, tailIndex, sliceMaxHlc,
+      () => applyCommittedEntrySliceTransaction({
+        store: group.store, groupId: group.groupId, entries,
+        confState: resolvedConfState.value,
+        membershipGenerationIndex: String(nextMembershipGeneration),
+        applyCommittedEntry: group.applyCommittedEntry, admitted,
+        committedMembershipContext: resolvedConfState.membershipContext || null,
+        applyCommittedMembershipContext: group.applyCommittedMembershipContext,
+        runApplySlice: group.runApplySlice,
+      }));
     recordRaftApplySlice(entries.length, readRaftDurabilityClockMs() - startMs);
     return ENTRY_APPLY_DURABLE_OK;
   } catch (error) {
@@ -1189,15 +1176,47 @@ function applyEntries(group, expectedGeneration, entries) {
 }
 
 function persistMemCommitIndex(group, expectedGeneration, ready, lightValue) {
-  const hasSnapshot = group.compactedSnapshotIndex > 0n;
-  if (lightValue.commitIndex === undefined &&
-      (!hasSnapshot || ready.hardState === undefined)) {
-    return {ok: true};
+  if (group.compactedSnapshotIndex > 0n) {
+    return ready.hardState === undefined ? ENTRY_APPLY_DURABLE_OK :
+      invokeCoreAt(group, expectedGeneration,
+        CORE_OPERATION.PERSIST_COMMIT_INDEX, String(group.compactedSnapshotIndex));
   }
-  const memCommit = hasSnapshot ?
-    String(group.compactedSnapshotIndex) : lightValue.commitIndex;
-  return invokeCoreAt(
-    group, expectedGeneration, CORE_OPERATION.PERSIST_COMMIT_INDEX, memCommit);
+  return lightValue.commitIndex === undefined ? ENTRY_APPLY_DURABLE_OK :
+    invokeCoreAt(group, expectedGeneration,
+      CORE_OPERATION.PERSIST_COMMIT_INDEX, lightValue.commitIndex);
+}
+
+function planLightCommitPersistence(group, lightValue) {
+  const {commitIndex} = lightValue;
+  if (commitIndex === undefined || group.store.isCommitIndexPersisted(group.groupId, commitIndex)) {
+    return {pendingCommit: null, coalesce: false};
+  }
+  return {
+    pendingCommit: commitIndex,
+    coalesce: lightValue.messages.length === 0 && lightValue.committedEntries.length > 0,
+  };
+}
+
+function finishLightReady(group, expectedGeneration, ready, lightValue) {
+  const {pendingCommit, coalesce} = planLightCommitPersistence(group, lightValue);
+  if (pendingCommit !== null && !coalesce) {
+    try {
+      group.store.putCommitIndex(group.groupId, pendingCommit);
+    } catch (error) {
+      return settledTurn(groupHostFailure(group, 'light-ready-persistence', error));
+    }
+  }
+  const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, lightValue);
+  if (!memCommitted.ok) return settledTurn(memCommitted.result);
+  const lightSent = sendMessages(group, lightValue.messages);
+  return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
+    const apply = () => applyEntries(group, expectedGeneration, lightValue.committedEntries);
+    const lightApplied = coalesce ?
+      group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
+    if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
+    const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
+    return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
+  }, admissionWaitOutcomes(group)));
 }
 
 function finishReady(group, expectedGeneration, ready, drainState) {
@@ -1205,7 +1224,6 @@ function finishReady(group, expectedGeneration, ready, drainState) {
     const persisted = invokeCoreAt(group, expectedGeneration, 'persist_ready');
     if (!persisted.ok) return settledTurn(persisted.result);
   }
-  // Sends never fail the Ready: each peer's delivery is its own outcome.
   const sent = sendMessages(group, readyOutboundMessages(ready));
   const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => {
     const applied = applyEntries(group, expectedGeneration, ready.committedEntries);
@@ -1213,29 +1231,10 @@ function finishReady(group, expectedGeneration, ready, drainState) {
     const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
     if (!light.ok) return settledTurn(light.result);
     if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
-    try {
-      if (light.value.commitIndex !== undefined) {
-        group.store.putCommitIndex(group.groupId, light.value.commitIndex);
-      }
-    } catch (error) {
-      return settledTurn(groupHostFailure(group, 'light-ready-persistence', error));
-    }
-    const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, light.value);
-    if (!memCommitted.ok) return settledTurn(memCommitted.result);
-    const lightSent = sendMessages(group, light.value.messages);
-    return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
-      const lightApplied = applyEntries(group, expectedGeneration, light.value.committedEntries);
-      if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
-      const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
-      return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
-    }, admissionWaitOutcomes(group)));
+    return finishLightReady(group, expectedGeneration, ready, light.value);
   }, admissionWaitOutcomes(group)));
-  if (!continuation.settled) {
-    // Persistence and application failures remain host failures.
-    return pendingTurn(continuation.pending.catch((error) =>
-      groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
-  }
-  return continuation;
+  return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
+    (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
 }
 
 function syncTakenSnapshotGeneration(group, snapshot) {

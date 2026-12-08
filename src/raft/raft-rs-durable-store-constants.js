@@ -60,7 +60,9 @@ const RAFT_RS_SQL = Object.freeze({
       auto_leave INTEGER NOT NULL,
       bootstrap_index INTEGER,
       admission_index INTEGER,
-      membership_generation_index INTEGER NOT NULL DEFAULT 0
+      membership_generation_index INTEGER NOT NULL DEFAULT 0,
+      max_committed_hlc TEXT,
+      max_hlc_index INTEGER NOT NULL DEFAULT 0
     )
   `,
   CREATE_SNAPSHOT_TABLE: `
@@ -81,9 +83,14 @@ const RAFT_RS_SQL = Object.freeze({
     DELETE FROM ${RAFT_RS_TABLE.LOG}
     WHERE group_id = ? AND log_index >= ?
   `,
-  DELETE_LOG_UP_TO: `
+  DELETE_LOG_UP_TO_LIMIT: `
     DELETE FROM ${RAFT_RS_TABLE.LOG}
-    WHERE group_id = ? AND log_index <= ?
+    WHERE rowid IN (
+      SELECT rowid FROM ${RAFT_RS_TABLE.LOG}
+      WHERE group_id = ? AND log_index <= ?
+      ORDER BY log_index ASC
+      LIMIT ?
+    )
   `,
   INSERT_LOG_ENTRY: `
     INSERT OR REPLACE INTO ${RAFT_RS_TABLE.LOG}
@@ -117,10 +124,10 @@ const RAFT_RS_SQL = Object.freeze({
     FROM ${RAFT_RS_TABLE.LOG}
     WHERE group_id = ? AND log_index > ? AND log_index <= ?
   `,
-  SELECT_LOG_ENTRIES_UP_TO: `
+  SELECT_LOG_ENTRIES_RANGE: `
     SELECT log_index, term, entry_type, data
     FROM ${RAFT_RS_TABLE.LOG}
-    WHERE group_id = ? AND log_index <= ?
+    WHERE group_id = ? AND log_index > ? AND log_index <= ?
     ORDER BY log_index ASC
   `,
   // The applied proposals of one group: NORMAL entries that carry a
@@ -192,8 +199,9 @@ const RAFT_RS_SQL = Object.freeze({
   UPSERT_APPLIED_STATE: `
     INSERT INTO ${RAFT_RS_TABLE.APPLIED_STATE}
       (group_id, applied_index, voters, learners, voters_outgoing,
-       learners_next, auto_leave, membership_generation_index)
-    VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0))
+       learners_next, auto_leave, membership_generation_index,
+       max_committed_hlc, max_hlc_index)
+    VALUES (?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?, ?)
     ON CONFLICT(group_id) DO UPDATE SET
       applied_index = excluded.applied_index,
       voters = excluded.voters,
@@ -201,7 +209,19 @@ const RAFT_RS_SQL = Object.freeze({
       voters_outgoing = excluded.voters_outgoing,
       learners_next = excluded.learners_next,
       auto_leave = excluded.auto_leave,
-      membership_generation_index = COALESCE(?, membership_generation_index)
+      membership_generation_index = COALESCE(?, membership_generation_index),
+      max_committed_hlc = excluded.max_committed_hlc,
+      max_hlc_index = excluded.max_hlc_index
+  `,
+  SELECT_APPLIED_MAX_HLC: `
+    SELECT applied_index, max_committed_hlc, max_hlc_index
+    FROM ${RAFT_RS_TABLE.APPLIED_STATE}
+    WHERE group_id = ?
+  `,
+  UPDATE_APPLIED_MAX_HLC: `
+    UPDATE ${RAFT_RS_TABLE.APPLIED_STATE}
+    SET max_committed_hlc = ?, max_hlc_index = ?
+    WHERE group_id = ?
   `,
   SELECT_APPLIED_STATE: `
     SELECT applied_index, voters, learners, voters_outgoing, learners_next,
@@ -246,6 +266,14 @@ const RAFT_RS_SQL = Object.freeze({
   ADD_SNAPSHOT_MEMBERSHIP_GENERATION: `
     ALTER TABLE ${RAFT_RS_TABLE.SNAPSHOT}
     ADD COLUMN membership_generation_index INTEGER
+  `,
+  ADD_APPLIED_MAX_COMMITTED_HLC: `
+    ALTER TABLE ${RAFT_RS_TABLE.APPLIED_STATE}
+    ADD COLUMN max_committed_hlc TEXT
+  `,
+  ADD_APPLIED_MAX_HLC_INDEX: `
+    ALTER TABLE ${RAFT_RS_TABLE.APPLIED_STATE}
+    ADD COLUMN max_hlc_index INTEGER NOT NULL DEFAULT 0
   `,
   UPDATE_ADMISSION_INDEX: `
     UPDATE ${RAFT_RS_TABLE.APPLIED_STATE}
@@ -339,6 +367,10 @@ const RAFT_RS_RECORD_COMPATIBILITY = Object.freeze({
 const RAFT_RS_PARTICIPATION_GATE_COLUMNS = Object.freeze([
   'bootstrap_index', 'admission_index']);
 const RAFT_RS_MEMBERSHIP_GENERATION_COLUMN = 'membership_generation_index';
+const RAFT_RS_MAX_HLC_COLUMNS = Object.freeze({
+  MAX_COMMITTED_HLC: 'max_committed_hlc',
+  MAX_HLC_INDEX: 'max_hlc_index',
+});
 
 const RAFT_RS_STORE_ERROR_CODE = Object.freeze({
   USER_TRANSACTION_OPEN: 'RAFT_RS_STORE_USER_TRANSACTION_OPEN',
@@ -399,6 +431,7 @@ export {
   RAFT_RS_COMMIT_DURABILITY,
   RAFT_RS_CONF_STATE_FIELD,
   RAFT_RS_CONF_STATE_MEMBER_FIELDS,
+  RAFT_RS_MAX_HLC_COLUMNS,
   RAFT_RS_MEMBERSHIP_GENERATION_COLUMN,
   RAFT_RS_PARTICIPATION_GATE_COLUMNS,
   RAFT_RS_PERSISTENCE_ADMISSION,

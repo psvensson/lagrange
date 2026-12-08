@@ -12,9 +12,10 @@ consensus backend loaded by `src/raft/raft-rs-binding-owner.js`.
 Its immediate history is the fork initially created during the quest
 `raft-backend-evaluation` (tag `raft-backend-evaluation/round-3-rejected-tree`
 for the three-fix intermediate build), then extended with the fourth fork fix
-(tagged recoverable binding refusals `{kind: "raft-rs-refusal", message}`) and
-the fifth (a leader that applies its own removal steps down).
-`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in fifth
+(tagged recoverable binding refusals `{kind: "raft-rs-refusal", message}`),
+the fifth (a leader that applies its own removal steps down), and the sixth
+(in-place `MemStorage` compaction via `compact_log`).
+`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in seventh
 build attempt recorded in `artifact-digest.json`, and a test re-computes their
 digests and verifies agreement with `reproducibility.checkedInArtifactIsAttempt`.
 
@@ -118,7 +119,7 @@ Added over upstream, all raw raft-rs operations:
 - `propose_conf_change_v2`, `apply_conf_change`, `decode_conf_change_entry`,
   `conf_state`, `set_conf_state`
 - `persist_commit_index` (the LightReady commit index upstream could return
-  but not store), `export_persisted_state`
+  but not store), `compact_log`, `export_persisted_state`
 - `status` extended from `{lead, raftState}` to the full raft-rs `Status`
   including `term`, `vote`, `commit`, `applied`, `pendingConfIndex`,
   `promotable` and per-peer `progress`
@@ -176,3 +177,13 @@ Each was found by driving the binding and is measured before and after:
    `advance_append` refuses messages queued by a node that no longer leads.
    No export is added and no other state is touched: a voter, a follower and
    a leader that stays a voter are unaffected.
+6. **`compact_log(handle, compact_index)` compacts `MemStorage` in place.**
+   Re-seeding via `seed_storage` forced the host to read the uncompacted
+   SQLite log and serialize it back across JS/WASM, while `MemStorageCore::compact()`
+   alone drains `entries` without advancing `snapshot_metadata` (causing
+   `first_index()`/`last_index()` to regress and `MemStorage::snapshot()` to
+   panic when `entries` empties). `compact_log` builds a fresh `MemStorage`
+   with `snapshot_metadata` at `compact_index`, appends only the in-memory
+   suffix, pins `hard_state.commit` to `compact_index`, and swaps it into
+   `RawNode`, freeing compacted entry buffers and vector capacity back to the
+   WASM allocator without touching SQLite.
