@@ -4,6 +4,9 @@
  * @module runtime/pgwire-result-mapper
  */
 
+import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../control-plane/control-plane-owner-fact-read-contract.js';
 import {OWNER_CONTRACT_STATE} from
   '../control-plane/owner-contract-outcome.js';
 import {
@@ -159,7 +162,29 @@ const SQLSTATE_BY_ENGINE_ERROR_CODE = new Map([
     PG_ERROR_CODE.LOCK_NOT_AVAILABLE],
   [QUERY_ERROR_CODE.PROVISIONING_UNAVAILABLE,
     PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [QUERY_ERROR_CODE.PARTITION_EPOCH_EVIDENCE_DEFERRED,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
   [QUERY_ERROR_CODE.FORMATION_PENDING,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.APPLY_BEHIND_COMMIT,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.ELECTION_LOG_NOT_APPLIED,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.BELOW_INDEX_FLOOR,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.BELOW_TERM_FLOOR,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.PUBLISHED_LEADER_UNUSABLE,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.READ_FAILED,
+    PG_ERROR_CODE.CANNOT_CONNECT_NOW],
+  [OWNER_FACT_UNAVAILABLE_REASON.UNEXPECTED_SERVING_REPLICA,
     PG_ERROR_CODE.CANNOT_CONNECT_NOW],
   [QUERY_ERROR_CODE.TRANSACTION_CONFLICT,
     PG_ERROR_CODE.SERIALIZATION_FAILURE],
@@ -194,10 +219,15 @@ function hasConflictFailure(failure) {
     failureEntriesOf(failure).some(isPrepareWriteConflictFailure);
 }
 
+function lookupMappedSqlState(entry) {
+  return SQLSTATE_BY_ENGINE_ERROR_CODE.get(entry?.errorCode) ??
+    SQLSTATE_BY_ENGINE_ERROR_CODE.get(entry?.code) ??
+    SQLSTATE_BY_ENGINE_ERROR_CODE.get(entry?.failureCode);
+}
+
 function resolveParticipantEntrySqlState(failure) {
   for (const entry of failureEntriesOf(failure)) {
-    const entryCode = entry?.errorCode || entry?.code;
-    const mapped = SQLSTATE_BY_ENGINE_ERROR_CODE.get(entryCode);
+    const mapped = lookupMappedSqlState(entry);
     if (mapped) return mapped;
   }
   return PG_ERROR_CODE.INTERNAL_ERROR;
@@ -205,8 +235,9 @@ function resolveParticipantEntrySqlState(failure) {
 
 /**
  * The SQLSTATE an ErrorResponse carries for a failure: the failure's own
- * sqlState, else the PostgreSQL condition its engine error code or participant
- * failures name (including write conflicts and timeouts), else XX000.
+ * sqlState, else the PostgreSQL condition its engine error code, failureCode,
+ * or participant failures name (including write conflicts, transient authority
+ * unavailability, and timeouts), else XX000.
  *
  * @param {Object} failure - Thrown error or failed SqlCore result fields.
  * @return {string} SQLSTATE.
@@ -216,8 +247,7 @@ function resolveFailureSqlState(failure) {
   if (hasConflictFailure(failure)) {
     return PG_ERROR_CODE.SERIALIZATION_FAILURE;
   }
-  const lookupKey = failure?.errorCode || failure?.code;
-  return SQLSTATE_BY_ENGINE_ERROR_CODE.get(lookupKey) ??
+  return lookupMappedSqlState(failure) ??
     resolveParticipantEntrySqlState(failure);
 }
 

@@ -29,7 +29,18 @@ import {
 import {PgWireProtocolHandler} from
   '../../src/runtime/pgwire-protocol-handler.js';
 import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../../src/control-plane/control-plane-owner-fact-read-contract.js';
+import {
+  PARTITION_WRITE_LEADERSHIP_REFUSAL,
+} from '../../src/partition/partition-service-constants.js';
+import {
+  METADATA_AUTHORITY_ERROR_CODE,
+} from '../../src/query/sql-query-engine-metadata-authority-refresh.js';
+import {QUERY_ERROR_CODE} from '../../src/query/query-constants.js';
+import {
   PG_BACKEND_MSG,
+  PG_ERROR_CODE,
   PG_FRONTEND_MSG,
   PG_PROTOCOL_VERSION,
 } from '../../src/runtime/pgwire-protocol-constants.js';
@@ -173,6 +184,102 @@ describe('resolveFailureSqlState', () => {
         firstFailedParticipant: {partitionId: 'p1', errorCode: 'TIMEOUT'},
       });
     });
+
+  it('maps transient routing-metadata and owner-fact unavailability to 57P03, ' +
+    'keeping owner-fact invariant violations as XX000', () => {
+    assert.equal(
+      METADATA_AUTHORITY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+      QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+    );
+    for (const errorCode of [
+      QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+      QUERY_ERROR_CODE.TABLE_PARTITION_PROVISIONING_RETRYABLE,
+      QUERY_ERROR_CODE.PARTITION_EPOCH_EVIDENCE_DEFERRED,
+    ]) {
+      assert.equal(
+        resolveFailureSqlState({errorCode, error: 'owner_fact_not_leader'}),
+        PG_ERROR_CODE.CANNOT_CONNECT_NOW,
+        errorCode,
+      );
+    }
+    const transientOwnerFactReasons = [
+      OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+      OWNER_FACT_UNAVAILABLE_REASON.APPLY_BEHIND_COMMIT,
+      OWNER_FACT_UNAVAILABLE_REASON.ELECTION_LOG_NOT_APPLIED,
+      OWNER_FACT_UNAVAILABLE_REASON.BELOW_INDEX_FLOOR,
+      OWNER_FACT_UNAVAILABLE_REASON.BELOW_TERM_FLOOR,
+      OWNER_FACT_UNAVAILABLE_REASON.PUBLISHED_LEADER_UNUSABLE,
+      OWNER_FACT_UNAVAILABLE_REASON.READ_FAILED,
+      OWNER_FACT_UNAVAILABLE_REASON.UNEXPECTED_SERVING_REPLICA,
+    ];
+    for (const reason of transientOwnerFactReasons) {
+      assert.equal(
+        resolveFailureSqlState({
+          errorCode: null, failureCode: reason, error: reason,
+        }),
+        PG_ERROR_CODE.CANNOT_CONNECT_NOW,
+        `top-level failureCode ${reason}`,
+      );
+      assert.equal(
+        resolveFailureSqlState({
+          errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+          participantFailures: [
+            {partitionId: 'tables-p1', errorCode: null, failureCode: reason},
+          ],
+        }),
+        PG_ERROR_CODE.CANNOT_CONNECT_NOW,
+        `participant failureCode ${reason}`,
+      );
+    }
+    for (const invariantViolation of [
+      OWNER_FACT_UNAVAILABLE_REASON.FLOOR_OTHER_PARTITION,
+      OWNER_FACT_UNAVAILABLE_REASON.INCOMPLETE_ROW_SET,
+      OWNER_FACT_UNAVAILABLE_REASON.FOREIGN_TRANSACTION,
+      OWNER_FACT_UNAVAILABLE_REASON.ANSWER_FOR_ANOTHER_REQUEST,
+    ]) {
+      assert.equal(
+        resolveFailureSqlState({
+          errorCode: null,
+          failureCode: invariantViolation,
+          error: invariantViolation,
+        }),
+        INTERNAL_ERROR_SQLSTATE,
+        `invariant violation ${invariantViolation} must stay XX000`,
+      );
+    }
+    assert.equal(
+      resolveFailureSqlState({
+        errorCode: QUERY_ERROR_CODE.WRITE_CONFLICT,
+        failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+      }),
+      PG_ERROR_CODE.SERIALIZATION_FAILURE,
+      'conflict precedence over failureCode',
+    );
+  });
+
+  it('sends 57P03 on the wire for cold-table ROUTING_METADATA_UNAVAILABLE ' +
+    '(owner_fact_not_leader) while keeping ambiguous writes 08007', async () => {
+    const unavailableMessages = await runSimpleQuery({
+      success: false,
+      tableName: 'merchants',
+      outcome: 'UNAVAILABLE',
+      reason: 'authority_read_failed',
+      error: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+      errorCode: QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+    }, 'SELECT COUNT(*) AS row_count FROM merchants');
+    assert.deepEqual(errorStates(unavailableMessages),
+      [PG_ERROR_CODE.CANNOT_CONNECT_NOW]);
+    assert.deepEqual(commandTags(unavailableMessages), []);
+
+    const unknownWriteMessages = await runSimpleQuery({
+      success: false,
+      error: 'Write outcome unknown',
+      errorCode: QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE,
+      failureCode: PARTITION_WRITE_LEADERSHIP_REFUSAL.OUTCOME_UNKNOWN,
+    }, 'INSERT INTO merchants (id) VALUES (1)');
+    assert.deepEqual(errorStates(unknownWriteMessages),
+      [PG_ERROR_CODE.TRANSACTION_RESOLUTION_UNKNOWN]);
+  });
 });
 
 // --- The wire: an absent count becomes an ErrorResponse, not a tag ---
