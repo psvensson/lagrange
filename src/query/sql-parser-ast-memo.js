@@ -53,4 +53,8 @@ class SqlAstParseMemo {
 
 const SHARED_SQL_AST_PARSE_MEMO = new SqlAstParseMemo();
 
-export {SHARED_SQL_AST_PARSE_MEMO, cloneAstValue};
+export {
+  SHARED_SQL_AST_PARSE_MEMO,
+  SQL_PARSE_MEMO_MAX_SQL_LENGTH,
+  cloneAstValue,
+};

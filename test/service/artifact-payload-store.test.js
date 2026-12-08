@@ -412,9 +412,7 @@ test('a concurrent sealer winning the guarded seal is benign success',
         if (sql.startsWith('UPDATE artifact_payloads')) {
           // A concurrent byte-identical publisher seals first; the
           // guarded UPDATE (state = UPLOADING) then matches zero rows.
-          // The store renders parameters into the statement as inline
-          // literals, so the digest is recovered from the SQL itself.
-          const digest = /payload_digest = '([^']+)'/.exec(sql)[1];
+          const digest = params[2];
           database.prepare(
             'UPDATE artifact_payloads SET state = ?, sealed_at = ? ' +
             'WHERE payload_digest = ?',
@@ -1038,7 +1036,8 @@ test('reclaimAbandonedUploads never touches SEALED payloads and survives ' +
   const raceArtifact = artifactDigestOf('race-artifact');
   const raceFixture = createPayloadStoreFixture({
     wrapExecute: (base, database) => async (sql, params) => {
-      if (sql.startsWith('UPDATE artifact_payloads SET state = \'RECLAIMING\'')) {
+      if (sql.startsWith('UPDATE artifact_payloads SET state = ?') &&
+          params?.[0] === ARTIFACT_PAYLOAD_STATE.RECLAIMING) {
         database.prepare(
           'UPDATE artifact_payloads SET state = ?, sealed_at = ? ' +
           'WHERE payload_digest = ?',

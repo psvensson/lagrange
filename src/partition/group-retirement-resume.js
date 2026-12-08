@@ -395,9 +395,16 @@ function semanticRecordFingerprintOf(tablesRow) {
 function isRedundantTrackedRecordChange(
   owner, trigger, retiring, lastSemanticVersion, currentSemanticVersion,
 ) {
-  return trigger === RESUME_TRIGGER.RECORD_CHANGED &&
-    owner.groupRetirementRedrive?.tracks?.(retiring.workflowId, retiring.attempt) === true &&
-    lastSemanticVersion === currentSemanticVersion;
+  if (trigger !== RESUME_TRIGGER.RECORD_CHANGED ||
+      lastSemanticVersion !== currentSemanticVersion) {
+    return false;
+  }
+  if (owner.groupRetirementRedrive?.tracks?.(retiring.workflowId, retiring.attempt) === true) {
+    return true;
+  }
+  const workflow = owner.resolveWorkflowState?.(retiring.workflowId);
+  return Boolean(workflow?.workflowId) &&
+    ownsLiveAttemptLease(owner, workflow, retiring.attempt);
 }
 
 function currentRecord(owner, tablesRow) {

@@ -608,5 +608,6 @@ export {
   DIRECT_GLOBAL_PROJECTION_FIELD,
   buildDirectGlobalProjection,
   isPriorityPartitionFromProjection,
+  isPriorityPartitionRecord,
   projectedListIncludes,
 };

@@ -95,7 +95,10 @@ async function expectTypedFailure(t, promise, code, message) {
 // carries writes only, an unavailable owner fact is the typed retryable
 // outcome, and a write's own acknowledgement replaces the re-reads.
 const SELECT_PREFIX = 'SELECT';
-const SEAL_UPDATE_PREFIX = 'UPDATE artifact_payloads SET state = \'SEALED\'';
+const SEAL_UPDATE_PREFIX = 'UPDATE artifact_payloads SET state = ?, sealed_at = ?';
+const isSealUpdate = (sql, params) =>
+  sql.startsWith(SEAL_UPDATE_PREFIX) &&
+  params?.[0] === ARTIFACT_PAYLOAD_STATE.SEALED;
 const UNAVAILABLE_ANSWER = Object.freeze({
   error: 'leader settling',
   failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
@@ -299,7 +302,7 @@ async (t) => {
   const racedReads = [];
   const raced = createPayloadStoreFixture({
     wrapExecute: (base, database) => async (sql, params) => {
-      if (sql.startsWith(SEAL_UPDATE_PREFIX)) {
+      if (isSealUpdate(sql, params)) {
         database.prepare('UPDATE artifact_payloads SET state = ?, sealed_at = ?')
           .run(ARTIFACT_PAYLOAD_STATE.SEALED, START_NOW + 5);
       }
@@ -470,7 +473,7 @@ test('a seal UPDATE that changes no row is decided on the owner fact: an ' +
   'unavailable', async (t) => {
   const concurrentSealer = passThrough();
   const sealedBy = (state) => async (base, sql, params, fixture) => {
-    if (sql.startsWith(SEAL_UPDATE_PREFIX)) setPayloadState(fixture, state);
+    if (isSealUpdate(sql, params)) setPayloadState(fixture, state);
     return base(sql, params);
   };
 
@@ -492,7 +495,7 @@ test('a seal UPDATE that changes no row is decided on the owner fact: an ' +
 
   const reclaimed = passThrough();
   reclaimed.write = async (base, sql, params, fixture) => {
-    if (sql.startsWith(SEAL_UPDATE_PREFIX)) {
+    if (isSealUpdate(sql, params)) {
       fixture.database.prepare('DELETE FROM artifact_payloads').run();
     }
     return base(sql, params);
@@ -508,7 +511,7 @@ test('a seal UPDATE that changes no row is decided on the owner fact: an ' +
   let updated = false;
   const unavailable = passThrough();
   unavailable.write = async (base, sql, params, fixture) => {
-    if (sql.startsWith(SEAL_UPDATE_PREFIX)) {
+    if (isSealUpdate(sql, params)) {
       setPayloadState(fixture, ARTIFACT_PAYLOAD_STATE.RECLAIMING);
       updated = true;
     }
@@ -531,7 +534,7 @@ test('a write acknowledged without a count is never taken as applied: seal ' +
   // The seal UPDATE is acknowledged with no count and did NOT apply.
   const notApplied = passThrough();
   notApplied.write = async (base, sql, params) => (
-    sql.startsWith(SEAL_UPDATE_PREFIX) ?
+    isSealUpdate(sql, params) ?
       {success: true} : base(sql, params));
   const notAppliedRun = await stagedFixture(notApplied);
   await expectTypedFailure(
@@ -546,7 +549,7 @@ test('a write acknowledged without a count is never taken as applied: seal ' +
   const sealReads = [];
   const applied = passThrough();
   applied.write = async (base, sql, params) =>
-    (sql.startsWith(SEAL_UPDATE_PREFIX) ?
+    (isSealUpdate(sql, params) ?
       withoutCount(await base(sql, params)) : base(sql, params));
   applied.read = async (reader, tableName, ...args) => {
     sealReads.push(tableName);

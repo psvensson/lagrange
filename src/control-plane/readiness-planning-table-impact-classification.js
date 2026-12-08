@@ -25,6 +25,7 @@ import {
   DIRECT_GLOBAL_PROJECTION_FIELD,
   buildDirectGlobalProjection,
   isPriorityPartitionFromProjection,
+  isPriorityPartitionRecord,
   projectedListIncludes,
 } from './readiness-planning-global-projection.js';
 import {
@@ -229,6 +230,30 @@ function canReuseOrdinaryTopologyProjection(
     );
 }
 
+function isSameKeyDirectProjectionNoop(
+  tableName,
+  previousRecord,
+  currentRecord,
+) {
+  // Endpoint presence is judged against the node's boot incarnation (I9):
+  // a NODES update that moves it can make an endpoint current or stale.
+  if (tableName === TABLES.NODES) {
+    return endpointIncarnationOf(previousRecord) ===
+      endpointIncarnationOf(currentRecord);
+  }
+  if (tableName === TABLES.PARTITIONS) {
+    return !isPriorityPartitionRecord(previousRecord) &&
+      !isPriorityPartitionRecord(currentRecord);
+  }
+  if (tableName === TABLES.SERVICES) {
+    return isDeepStrictEqual(
+      localSemanticRecord(tableName, previousRecord),
+      localSemanticRecord(tableName, currentRecord),
+    );
+  }
+  return false;
+}
+
 function canReuseDirectGlobalProjection(
   tableName,
   operation,
@@ -241,15 +266,8 @@ function canReuseDirectGlobalProjection(
   const sameKeyUpdate = previousRecord && currentRecord &&
     (operation === CDC_OPERATION.UPDATE ||
       operation === CDC_OPERATION.UPSERT);
-  // Endpoint presence is judged against the node's boot incarnation (I9):
-  // a NODES update that moves it can make an endpoint current or stale.
-  if (sameKeyUpdate && tableName === TABLES.NODES) {
-    return endpointIncarnationOf(previousRecord) ===
-      endpointIncarnationOf(currentRecord);
-  }
-  if (sameKeyUpdate && tableName === TABLES.SERVICES && isDeepStrictEqual(
-    localSemanticRecord(tableName, previousRecord),
-    localSemanticRecord(tableName, currentRecord),
+  if (sameKeyUpdate && isSameKeyDirectProjectionNoop(
+    tableName, previousRecord, currentRecord,
   )) return true;
   if (tableName !== TABLES.SERVICES &&
       tableName !== TABLES.REPLICA_OPERATIONS) return false;

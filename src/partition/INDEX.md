@@ -176,6 +176,7 @@ documentClass: generated
 - [partition-service-write-path-helpers.js](partition-service-write-path-helpers.js) - Pure helpers of the replica write path: the mutation a raw SQL entry performs, the SQL excerpt a CDC diagnostic... (importers: few)
 - [partition-service.js](partition-service.js) - No leading comment; first export: PartitionService. (importers: hub)
 - [partition-sibling-descriptor-effect.js](partition-sibling-descriptor-effect.js) - The two PARTITIONS effects of a sibling issued in the durable TABLES split plan. (importers: many)
+- [partition-snapshot-backfill-retry.js](partition-snapshot-backfill-retry.js) - Single owner for split/merge snapshot backfill batch sizing, deterministic idempotent entryId construction, and... (importers: few)
 - [partition-snapshot-cadence.js](partition-snapshot-cadence.js) - Leader checkpoint cadence owner (quest raft-snapshot-live-rebuild, spec... (importers: many)
 - [partition-split-descriptor-command.js](partition-split-descriptor-command.js) - A split descriptor receipt names the destination effect across retries and owner lease renewals. (importers: hub)
 - [partition-split-merge-manager-core-methods.js](partition-split-merge-manager-core-methods.js) - Resolve the shared pressure-governor owner for this node. (importers: few)

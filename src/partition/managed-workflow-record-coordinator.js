@@ -316,23 +316,20 @@ class RecordProjectedWorkflowCoordinator extends DurableWorkflowCoordinator {
    * @param {Object} [options] - {markCommitted}.
    * @return {Promise<Object>} The projection.
    */
-  async transitionStep(workflowId, transition, change = null, options = {}) {
+  async transitionStep(workflowId, transition, change = null) {
     assertTransition(transition);
     assertChange(change, REFUSED_ENTRY.TRANSITION_STEP);
-    const live = this.requireWorkflow(workflowId);
-    if (this.isTransitionIdempotent(workflowId, transition.nextStep)) {
-      return live;
-    }
+    this.requireWorkflow(workflowId);
+    // Durable record CAS is the single canonical authority for step
+    // idempotency on record-backed workflows (unlike unscoped in-memory
+    // committedTransitions, which would poison later attempts of the same
+    // workflowId after a failed attempt).
     const write = await this.applyLiveChange(workflowId,
       transitionChange(this.recordOwner, transition,
         typeof change === FUNCTION_TYPE ? change : null,
         this.isTerminalWorkflow));
     if (!write.accepted) {
       throw transitionRefusedError(write);
-    }
-    if (options.markCommitted !== false &&
-        write.outcome === RECORD_CHANGE_OUTCOME.ACCEPTED) {
-      this.markTransitionCommitted(workflowId, transition.nextStep);
     }
     return write.workflow ?? this.getWorkflowById(workflowId);
   }

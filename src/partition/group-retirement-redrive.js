@@ -126,6 +126,13 @@ const SERVICES_TABLE = 'services';
 const PARTITIONS_TABLE = 'partitions';
 const TABLES_TABLE = 'tables';
 const DELETE_OPERATION = 'DELETE';
+const REMOVAL_IN_PROGRESS_REFUSAL = 'group-retirement-removal-in-progress';
+
+function allUnacknowledgedRemovalsInProgress(unacknowledged) {
+  return Array.isArray(unacknowledged) &&
+    unacknowledged.length > 0 &&
+    unacknowledged.every((member) => member?.refusal === REMOVAL_IN_PROGRESS_REFUSAL);
+}
 
 // An asynchronous completion belongs to the decision that started it. Lease
 // reads and durable writes always receive the actual workflow ID separately.
@@ -245,7 +252,7 @@ class GroupRetirementRedrive {
     this.logger.warn(REDRIVE_LOG_MSG.INCOMPLETE,
       {...fields, attempt: entry.attempts});
     this.subscribeNodeRows();
-    if (entry.attempts === 1) {
+    if (entry.attempts === 1 && !allUnacknowledgedRemovalsInProgress(unacknowledged)) {
       this.run(entry, REDRIVE_TRIGGER.FAILED_ACK);
       return;
     }
@@ -468,7 +475,7 @@ class GroupRetirementRedrive {
       return;
     }
     for (const entry of [...this.entries.values()]) {
-      if (entryMatchesRow(entry, tableName, row)) {
+      if (entryMatchesRow(entry, tableName, row, trigger)) {
         this.run(entry, trigger);
       }
     }
@@ -504,7 +511,7 @@ function announcesLeader(tableName, row) {
 // Whether one system-row change concerns an entry: the node or services row
 // of one of its unacknowledged members, or - its membership unavailable - a
 // services or partitions row of its group.
-function entryMatchesRow(entry, tableName, row) {
+function entryMatchesRow(entry, tableName, row, trigger = null) {
   if (isDescriptorObligationOnly(entry)) {
     return tableName === NODES_TABLE || tableName === PARTITIONS_TABLE ||
       tableName === SERVICES_TABLE;
@@ -512,7 +519,9 @@ function entryMatchesRow(entry, tableName, row) {
   const groupRow = String(row?.partition_id ?? '') === entry.partitionId;
   if (tableName === NODES_TABLE) {
     return entry.unacknowledged.some((member) =>
-      member.nodeId === String(row?.node_id || ''));
+      member.nodeId === String(row?.node_id || '') &&
+      !(trigger === REDRIVE_TRIGGER.NODE_READY &&
+        member.refusal === REMOVAL_IN_PROGRESS_REFUSAL));
   }
   if (tableName === PARTITIONS_TABLE) {
     return entry.membershipUnavailable && groupRow;

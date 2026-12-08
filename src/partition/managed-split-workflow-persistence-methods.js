@@ -91,16 +91,6 @@ function assertChildMetadataTxStep(result, defaultMessage) {
   }
 }
 
-const PROMISE_SETTLED_REJECTED = 'rejected';
-
-function assertAllChildInsertsSettled(outcomes) {
-  for (const outcome of outcomes) {
-    if (outcome.status === PROMISE_SETTLED_REJECTED) {
-      throw outcome.reason;
-    }
-  }
-}
-
 async function rollbackChildMetadataTransaction(txCoordinator, sessionId, logger) {
   try {
     await txCoordinator.rollback(sessionId);
@@ -681,10 +671,13 @@ class ManagedSplitWorkflowPersistenceMethods {
     );
     try {
       assertEffectAllowed?.();
-      assertAllChildInsertsSettled(await Promise.allSettled([
-        this.insertPartitionMetadata(leftMetadata, {sessionId}),
-        this.insertPartitionMetadata(rightMetadata, {sessionId}),
-      ]));
+      // Execute the two child inserts sequentially on the shared sessionId so
+      // a failed deferred transaction registration on the first insert cannot
+      // race with the second insert and mask the real participant failure as
+      // NO_TRANSACTION.
+      await this.insertPartitionMetadata(leftMetadata, {sessionId});
+      assertEffectAllowed?.();
+      await this.insertPartitionMetadata(rightMetadata, {sessionId});
       assertChildMetadataTxStep(
         await txCoordinator.commit(sessionId),
         CHILD_DESCRIPTOR_ERROR.TX_COMMIT_FAILED,

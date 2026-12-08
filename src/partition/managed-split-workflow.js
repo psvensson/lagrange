@@ -517,6 +517,7 @@ class ManagedSplitWorkflow {
           routingReadinessDimension: bootstrapRoutingReadinessDimension,
           childProvisioningTargetNodeIdsByPartitionId,
           minimumRoutableReplicaCount: splitBootstrapReplicaCount,
+          requiredReplicaCount: splitBootstrapReplicaCount,
         });
       const transitionTopologySnapshot = {
         ...persistedTopologySnapshot,

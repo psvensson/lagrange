@@ -37,10 +37,12 @@ import {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ARTIFACT_PAYLOAD_MESSAGE,
   ArtifactPayloadStoreError,
+  WRITE_UNAVAILABLE_REASON,
   buildChunkLayout,
   expectedChunkSize,
   failTyped,
   isDigestString,
+  isTransientWriteResult,
   newestSealedFirst,
   oldestUploadingFirst,
   parseNonNegativeInt,
@@ -283,9 +285,15 @@ function createArtifactPayloadStore(options = {}) {
   const ownerFacts = createStoreOwnerFactReader(readLeaderRows);
 
   async function runWrite(sql, params) {
-    const result = await executeInternal(
-      renderParamsInline(sql, params), []);
+    const result = await executeInternal(sql, params);
     if (result?.success === false) {
+      if (isTransientWriteResult(result)) {
+        failTyped(
+          ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
+          ARTIFACT_PAYLOAD_MESSAGE.OWNER_FACT_UNAVAILABLE,
+          {reason: result.failureCode || result.code || WRITE_UNAVAILABLE_REASON},
+        );
+      }
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
         ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,

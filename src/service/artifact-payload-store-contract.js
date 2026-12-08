@@ -29,6 +29,16 @@ const ARTIFACT_PAYLOAD_SQL_QUOTE_ESCAPE = '\'\'';
 const ARTIFACT_PAYLOAD_STORE_ERROR_NAME = 'ArtifactPayloadStoreError';
 const TYPE_NUMBER = 'number';
 const TYPE_STRING = 'string';
+const WRITE_UNAVAILABLE_REASON = 'write_unavailable';
+const TRANSIENT_WRITE_FAILURE_CODE = Object.freeze({
+  OUTCOME_UNKNOWN: 'partition_write_outcome_unknown',
+});
+const TRANSIENT_WRITE_ERROR_CODES = Object.freeze(new Set([
+  'ROUTER_MESSAGE_TIMEOUT',
+  'NOT_LEADER',
+  'PARTITION_NOT_LEADER',
+]));
+const SQLITE_ERROR_PREFIX = 'SQLITE_';
 
 const ARTIFACT_PAYLOAD_ERROR_CODE = Object.freeze({
   CHUNK_DIGEST_MISMATCH: 'artifact_payload_chunk_digest_mismatch',
@@ -443,6 +453,29 @@ function validatePutRequest(request, maxPayloadBytes) {
   return buffer;
 }
 
+function isTransientParticipantFailure(failure) {
+  if (!failure || typeof failure !== 'object') return false;
+  if (typeof failure.errorCode === TYPE_STRING &&
+      failure.errorCode.startsWith(SQLITE_ERROR_PREFIX)) {
+    return false;
+  }
+  return failure.failureCode === TRANSIENT_WRITE_FAILURE_CODE.OUTCOME_UNKNOWN ||
+    TRANSIENT_WRITE_ERROR_CODES.has(failure.errorCode) ||
+    failure.backpressured === true ||
+    failure.deferRetry === true;
+}
+
+function isTransientWriteResult(result) {
+  if (!result || typeof result !== 'object') return false;
+  if (result.failureCode === TRANSIENT_WRITE_FAILURE_CODE.OUTCOME_UNKNOWN) {
+    return true;
+  }
+  const failures = result.participantFailures;
+  return Array.isArray(failures) &&
+    failures.length > 0 &&
+    failures.every(isTransientParticipantFailure);
+}
+
 export {
   ARTIFACT_PAYLOAD_BASE64_ENCODING,
   ARTIFACT_PAYLOAD_CHUNK_SIZE_BYTES,
@@ -452,10 +485,12 @@ export {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ARTIFACT_PAYLOAD_MESSAGE,
   ArtifactPayloadStoreError,
+  WRITE_UNAVAILABLE_REASON,
   buildChunkLayout,
   expectedChunkSize,
   failTyped,
   isDigestString,
+  isTransientWriteResult,
   newestSealedFirst,
   oldestUploadingFirst,
   parseNonNegativeInt,

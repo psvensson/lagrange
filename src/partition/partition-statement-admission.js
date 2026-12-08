@@ -10,7 +10,11 @@
 import {extractLexedSqlMutationType, lexedMutationOperationType} from './partition-mirror-custody-codec.js';
 import {preparePartitionReadStatement} from './partition-read-statement-owner.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
-import {asciiLower, lexPartitionStatement} from './partition-statement-admission-lexer.js';
+import {
+  asciiLower,
+  lexPartitionStatement,
+  lexPartitionStatementHead,
+} from './partition-statement-admission-lexer.js';
 import {
   hasDoUpdateClause,
   hasUnadmittedRowidAlias,
@@ -225,17 +229,21 @@ function withStatementKind(lexed) {
  *   Kind or refusal.
  */
 function classifyPartitionStatementHead(sql) {
-  const lexed = lexResolvedPartitionStatement(sql);
-  const kind = headKind(lexed, PATH.SESSIONLESS);
+  const {head} = lexPartitionStatementHead(sql);
+  const kind = headKind({head}, PATH.SESSIONLESS);
   if (kind === null) {
     return Object.freeze({
       ...refusal(LAYER.STATEMENT_KIND),
-      head: lexed.head,
+      head,
     });
   }
+  if (kind !== KIND_BY_FLAGS) {
+    return {admitted: true, kind, head};
+  }
+  const lexed = lexResolvedPartitionStatement(sql);
   return {
     admitted: true,
-    kind: kind === KIND_BY_FLAGS ? withStatementKind(lexed) : kind,
+    kind: withStatementKind(lexed),
     head: lexed.head,
   };
 }
