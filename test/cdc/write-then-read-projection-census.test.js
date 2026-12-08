@@ -229,6 +229,10 @@ const OWN_CACHE_CHANGE_WAITS = Object.freeze({
     'timer; no production code constructs the tracker',
   'bootstrap/shared/startup-convergence-gate.js': 'startup convergence ' +
     'wake source; waits on readiness conditions, not a write position',
+  'node/replica-handler-create-work.js': 'separate non-projection wake ' +
+    'sources: startCreateReadinessWake subscribes to SERVICES/REPLICA_OPERATIONS ' +
+    'cache changes without a Promise, and awaitLearnerLocalReleaseReadiness ' +
+    'awaits local Raft/consensus/service lifecycle readiness (not cache changes)',
   'node/replica-handler-readiness-wake.js': 'replica-handler learner/voter ' +
     'readiness wake source; wakes on SERVICES row, consensus, or lifecycle ' +
     'readiness transitions, not a write position',
