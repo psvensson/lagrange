@@ -1131,9 +1131,8 @@ test('F-z: a pending write released when its leader stops leading is ' +
   const [leader] = services;
   const network = leader.transport;
   const deliver = network.deliver;
-  const followerAddresses = members.slice(1).map(addressOf);
-  const toFollower = (address) => followerAddresses.some((followerAddress) =>
-    String(address).includes(followerAddress));
+  const leaderAddress = addressOf(members[0]);
+  const toLeader = (address) => String(address).includes(leaderAddress);
   const {PARTITION_WRITE_LEADERSHIP_REFUSAL: REFUSAL = {}} =
     partitionConstants;
   let releaseOwners = null;
@@ -1143,12 +1142,18 @@ test('F-z: a pending write released when its leader stops leading is ' +
     await releaseOwners.release(partitionId);
     assert.equal((await insert(leader, 'row-0', 'setup', 'fz-setup'))
       .success, true, 'setup: the group serves a write');
-    // The leader's outgoing is acknowledged by the transport and never
-    // delivered: A is proposed, persisted on the leader, and never committed.
+    // Follower acknowledgements to the leader are dropped: A is proposed and
+    // persisted to a majority's durable log, never acknowledged to the leader,
+    // so it remains uncommitted while pending yet is guaranteed by Raft's
+    // election restriction to commit after heal regardless of which replica
+    // wins the next term.
     network.deliver = async (address, ...rest) =>
-      toFollower(address) ? buildDeliveryEnvelope({acknowledged: true}) :
+      toLeader(address) ? buildDeliveryEnvelope({acknowledged: true}) :
         deliver.call(network, address, ...rest);
     const pendingA = insert(leader, 'row-A', 'pending', 'fz-A');
+    assert.equal(await waitFor(() => members.filter((member) =>
+      durableEntryIds(dbFileOf(member), partitionId).includes('fz-A')).length >= 2),
+    true, 'setup: A is persisted in a majority log');
     assert.equal(await Promise.race([pendingA,
       sleep(WINDOW_MARGIN_MS).then(() => STILL_PENDING)]), STILL_PENDING,
     'setup: A is pending');

@@ -18,6 +18,22 @@ import {PARTICIPANT_CUTOVER_OUTCOME as OUTCOME} from
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 
+function fixtureCdcIntegrationService(nodeId, controlNodeId, controlPartitionId, getControl) {
+  if (nodeId === controlNodeId) return {};
+  const bootstrapTopologySnapshotOwner = Object.freeze({
+    resolveCanonicalPartitionLeaderNodeId(partitionId) {
+      const control = getControl();
+      if (partitionId !== controlPartitionId || !control?.initialized ||
+          control.isShutdown) {
+        return null;
+      }
+      return control.raft?.readStatus()?.role === RAFT_ROLE.LEADER ?
+        control.nodeId : null;
+    },
+  });
+  return {sqlQueryEngine: {queryExecutor: {bootstrapTopologySnapshotOwner}}};
+}
+
 /**
  * Attach the production release recipient/recovery owners to a fixture group.
  * Callers retain service/database ownership; dispose only stops these owners
@@ -31,14 +47,18 @@ async function attachPartitionReleaseOwners(services, {directory, budgetMs}) {
   const first = services[0];
   assert.ok(first?.transport && first.systemTableCache);
   const transport = first.transport;
+  const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
   const handlers = new Map();
   const hosted = new Map();
   const outcomes = [];
+  let control = null;
   const host = (service) => {
     let handler = handlers.get(service.nodeId);
     if (!handler) {
       handler = new ReplicaHandler({nodeId: service.nodeId, ownerIncarnation: 1,
-        systemTableCache: service.systemTableCache, cdcIntegrationService: {},
+        systemTableCache: service.systemTableCache,
+        cdcIntegrationService: fixtureCdcIntegrationService(
+          service.nodeId, first.nodeId, partitionId, () => control),
         createPartitionService: (options) => new PartitionService(options),
         messageRouter: transport, dataDir: directory});
       handler.registerWithRouter(transport);
@@ -48,9 +68,8 @@ async function attachPartitionReleaseOwners(services, {directory, budgetMs}) {
     handler.replaceLocalReplicaService(service.replicaId, service);
   };
   services.forEach(host);
-  const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
   const replicaId = `${partitionId}-release-fixture-r1`;
-  const control = new PartitionService(withFoundingStamp({
+  control = new PartitionService(withFoundingStamp({
     partitionId, replicaId, replicaIds: [replicaId], nodeId: first.nodeId,
     tableId: TABLES.SQL_TRANSACTIONS, tableName: TABLES.SQL_TRANSACTIONS,
     schema: SQL_TRANSACTIONS_SCHEMA, systemTableCache: first.systemTableCache,
