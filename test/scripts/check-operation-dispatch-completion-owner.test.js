@@ -241,15 +241,29 @@ test('census rejects cleanup claim sending CREATE_REPLICA', async (t) => {
 test('census rejects cleanup claim without an exact create attempt',
   async (t) => {
     const {sourceByPath, baseline} = await getSharedCensusFixture();
-    const mutated = mutateSource(sourceByPath, CLEANUP_CLAIM_PATH, (source) =>
-      source.replace(
-        'observation.lifecyclePrecondition.create_attempt_token !== attemptToken',
-        'observation.lifecyclePrecondition.cleanup_token !== attemptToken',
+    const mutatedField = mutateSource(
+      sourceByPath,
+      CLEANUP_CLAIM_PATH,
+      (source) => source.replace(
+        'observation.lifecyclePrecondition.create_attempt_token',
+        'observation.lifecyclePrecondition.cleanup_token',
       ),
     );
     t.ok(
-      violationKinds(mutated, baseline).has('cleanup_claim_delivery_shape'),
+      violationKinds(mutatedField, baseline).has('cleanup_claim_delivery_shape'),
       'a cleanup claim without exact attempt identity must fail closed',
+    );
+    const mutatedMatcher = mutateSource(
+      sourceByPath,
+      CLEANUP_CLAIM_PATH,
+      (source) => source.replaceAll(
+        'matchesTerminalFailedCreateAttemptToken',
+        'matchesUnverifiedAttemptToken',
+      ),
+    );
+    t.ok(
+      violationKinds(mutatedMatcher, baseline).has('cleanup_claim_delivery_shape'),
+      'a cleanup claim without the canonical attempt matcher must fail closed',
     );
   });
 

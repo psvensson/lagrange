@@ -81,8 +81,10 @@ const CLEANUP_RELEASE_PRECONDITION_LITERAL =
   'FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION';
 const CLEANUP_RELEASE_ATTEMPT_LITERAL =
   'typeof precondition?.create_attempt_token === \'string\'';
+const CLEANUP_CLAIM_ATTEMPT_MATCHER_LITERAL =
+  'matchesTerminalFailedCreateAttemptToken';
 const CLEANUP_CLAIM_ATTEMPT_LITERAL =
-  'observation.lifecyclePrecondition.create_attempt_token !== attemptToken';
+  'observation.lifecyclePrecondition.create_attempt_token';
 const CREATE_DELIVERY_SINK_CENSUS_KIND = 'create_delivery_sink_census';
 const CREATE_DELIVERY_SINK_CENSUS_DETAIL =
   'expected one canonical operation delivery, one typed cleanup release, ' +
@@ -452,6 +454,7 @@ function hasExpectedCleanupClaimShape(sites, cleanupClaimDelivery, source) {
       CLAIM_FAILED_CREATE_CLEANUP_MESSAGE_TYPE,
     ) &&
     sites.cleanupClaimRequestFields.has(FAILED_CREATE_PRECONDITION_FIELD) &&
+    source.includes(CLEANUP_CLAIM_ATTEMPT_MATCHER_LITERAL) &&
     source.includes(CLEANUP_CLAIM_ATTEMPT_LITERAL);
 }
 
