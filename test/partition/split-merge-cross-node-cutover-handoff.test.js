@@ -83,27 +83,26 @@ const RIGHT_CHILD = 'users-p-right';
 const LEASE_MS = 60_000;
 
 function createScheduler() {
-  const scheduler = {
-    armed: [],
+  const armed = [];
+  const pending = () => armed.filter((timer) => !timer.cleared);
+  return {
+    armed,
+    pending,
     setTimeout(fn, ms) {
-      const timer = {fn, ms, cleared: false};
-      scheduler.armed.push(timer);
-      return timer;
+      const entry = {fn, ms, cleared: false};
+      armed.push(entry);
+      return entry;
     },
-    clearTimeout(timer) {
-      if (timer) timer.cleared = true;
-    },
-    pending() {
-      return scheduler.armed.filter((timer) => !timer.cleared);
+    clearTimeout(entry) {
+      if (entry) entry.cleared = true;
     },
     fireAll() {
-      for (const timer of scheduler.pending()) {
-        timer.cleared = true;
-        timer.fn();
-      }
+      pending().forEach((entry) => {
+        entry.cleared = true;
+        entry.fn();
+      });
     },
   };
-  return scheduler;
 }
 
 function createTablesBus(store) {
@@ -123,11 +122,8 @@ function createTablesBus(store) {
   return {listeners, emit};
 }
 
-function createSplitNode({store, bus, name, clock, scheduler, onStartSplit}) {
-  const view = openView(store);
-  const log = recordingLogger();
-  const state = {dead: false};
-  const workflow = new ManagedSplitWorkflow({
+function baseWorkflowDeps({store, bus, name, clock, scheduler, view, log, state}) {
+  return {
     nodeId: `node-${name}`,
     workflowOwnerId: `owner-${name}`,
     cdcIntegrationService: store.cdcFor(name),
@@ -138,18 +134,9 @@ function createSplitNode({store, bus, name, clock, scheduler, onStartSplit}) {
     resolveActivePartitionVersion: (row) => Number(row?.active_partition_version) || 1,
     parsePartitionTransition,
     isLocalManagedMergeLeader: () => true,
-    isLocalManagedSplitLeader: () => true,
-    buildManagedSplitPlan: async () => ({
-      medianKey: 'm',
-      leftPartition: {partitionId: LEFT_CHILD, keyRange: {start: null, end: 'm'}},
-      rightPartition: {partitionId: RIGHT_CHILD, keyRange: {start: 'm', end: null}},
-    }),
     calculateQuorumReplicaCount: () => 2,
     resolveProvisionTargetNodeIds: () => ['node-a', 'node-b', 'node-c'],
     getRoutablePartitionServiceNodeIds: () => ['node-a', 'node-b'],
-    storageAdmissionService: {async checkSplit() {
-      return createAdmissionResult();
-    }},
     waitForTablePartitionMetadata: async () => {},
     probeInitialTablePartitionProvisioning: async (ctx) => ({
       existingRoutableNodeIds: [],
@@ -159,10 +146,6 @@ function createSplitNode({store, bus, name, clock, scheduler, onStartSplit}) {
       maximumProvisionableReplicaCount: (ctx?.targetNodeIds || []).length,
     }),
     provisionInitialTablePartition: async () => {},
-    startSplitReplicationOnSourcePartition: onStartSplit || (async () => {}),
-    resolveSplitChildLeaderRoutingEvidence: () => ({
-      leaderNodeId: 'node-a', routableNodeIds: ['node-a', 'node-b'],
-    }),
     listPartitionServiceRows: (partitionId) => [
       {partition_id: partitionId, replica_id: `${partitionId}-r1`, node_id: 'node-a'},
     ],
@@ -181,6 +164,28 @@ function createSplitNode({store, bus, name, clock, scheduler, onStartSplit}) {
     workflowLeaseMs: LEASE_MS,
     groupRetirementScheduler: scheduler,
     groupRetirementLeaseScheduler: scheduler,
+  };
+}
+
+function createSplitNode({store, bus, name, clock, scheduler, onStartSplit}) {
+  const view = openView(store);
+  const log = recordingLogger();
+  const state = {dead: false};
+  const workflow = new ManagedSplitWorkflow({
+    ...baseWorkflowDeps({store, bus, name, clock, scheduler, view, log, state}),
+    isLocalManagedSplitLeader: () => true,
+    buildManagedSplitPlan: async () => ({
+      medianKey: 'm',
+      leftPartition: {partitionId: LEFT_CHILD, keyRange: {start: null, end: 'm'}},
+      rightPartition: {partitionId: RIGHT_CHILD, keyRange: {start: 'm', end: null}},
+    }),
+    storageAdmissionService: {async checkSplit() {
+      return createAdmissionResult();
+    }},
+    startSplitReplicationOnSourcePartition: onStartSplit || (async () => {}),
+    resolveSplitChildLeaderRoutingEvidence: () => ({
+      leaderNodeId: 'node-a', routableNodeIds: ['node-a', 'node-b'],
+    }),
   });
   readAuthoritativelyFrom(workflow, store);
   return {workflow, log, state, view};
@@ -191,50 +196,11 @@ function createMergeNode({store, bus, name, clock, scheduler, onStartMerge}) {
   const log = recordingLogger();
   const state = {dead: false};
   const workflow = new ManagedMergeWorkflow({
-    nodeId: `node-${name}`,
-    workflowOwnerId: `owner-${name}`,
-    cdcIntegrationService: store.cdcFor(name),
-    getTableInfo: () => view.row(),
-    listTableInfos: () => view.list(),
-    getPartitionInfo: (id) => store.partitionRow(id),
-    listTablePartitionRows: () => store.partitionIds().map((id) => store.partitionRow(id)),
-    resolveActivePartitionVersion: (row) => Number(row?.active_partition_version) || 1,
-    parsePartitionTransition,
-    isLocalManagedMergeLeader: () => true,
-    resolveProvisionTargetNodeIds: () => ['node-a', 'node-b', 'node-c'],
-    getRoutablePartitionServiceNodeIds: () => ['node-a', 'node-b'],
-    calculateQuorumReplicaCount: () => 2,
+    ...baseWorkflowDeps({store, bus, name, clock, scheduler, view, log, state}),
     storageAdmissionService: {async checkSplit() {
       return createAdmissionResult({operationType: 'partition_merge'});
     }},
-    waitForTablePartitionMetadata: async () => {},
-    probeInitialTablePartitionProvisioning: async (ctx) => ({
-      existingRoutableNodeIds: [],
-      candidateTargetNodeIds: [...(ctx?.targetNodeIds || [])],
-      admittedTargetNodeIds: [...(ctx?.targetNodeIds || [])],
-      rejectedTargetNodePlans: [],
-      maximumProvisionableReplicaCount: (ctx?.targetNodeIds || []).length,
-    }),
-    provisionInitialTablePartition: async () => {},
     startMergeReplicationOnSourcePartition: onStartMerge || (async () => {}),
-    listPartitionServiceRows: (partitionId) => [
-      {partition_id: partitionId, replica_id: `${partitionId}-r1`, node_id: 'node-a'},
-    ],
-    readCommittedGroupMembers: async (partitionId) => [`${partitionId}-r1`],
-    deliverReplicaRemoval: async () => ({status: 'completed'}),
-    observeSystemRows: (listener) => {
-      const scoped = (...args) => {
-        if (!state.dead) listener(...args);
-      };
-      bus.listeners.add(scoped);
-      return () => bus.listeners.delete(scoped);
-    },
-    transactionCoordinator: createTransactionCoordinator(() => clock.now),
-    logger: log.logger,
-    now: () => clock.now,
-    workflowLeaseMs: LEASE_MS,
-    groupRetirementScheduler: scheduler,
-    groupRetirementLeaseScheduler: scheduler,
   });
   readAuthoritativelyFrom(workflow, store);
   return {workflow, log, state, view};
@@ -276,57 +242,85 @@ async function waitUntil(predicate, maxTurns = 400) {
   return predicate();
 }
 
+async function setupCrossNodeSplitPair(t, seedEntries) {
+  const store = await openDescriptorRecordStore(t, {
+    partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
+  });
+  const bus = createTablesBus(store);
+  const clock = {now: 10_000};
+  const schedulerA = createScheduler();
+  const schedulerB = createScheduler();
+  const source = await admittedMirrorSource(t, SOURCE, [
+    {name: 'id', type: 'TEXT', primaryKey: true},
+  ]);
+  await resumeFixtureParticipantAdmission(source);
+  for (const [id, entryId] of seedEntries) {
+    await source.executeQuery('INSERT INTO users (id) VALUES (?)', [id], {entryId});
+  }
+  const mirroredWrites = [];
+  const delivery = {startMeta: null};
+  const nodeA = createSplitNode({
+    store, bus, name: 'A', clock, scheduler: schedulerA,
+    onStartSplit: async (_pid, _tid, _tname, metadata) => {
+      delivery.startMeta = metadata;
+    },
+  });
+  const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
+  t.teardown(() => {
+    nodeA.workflow.shutdown();
+    nodeB.workflow.shutdown();
+  });
+  projectStoreToSourceCache(source, store);
+  source.sqlQueryEngine = {
+    managedSplitWorkflow: nodeB.workflow,
+    queryExecutor: {
+      async executeOnPartition(partitionId, sql, params) {
+        mirroredWrites.push({partitionId, sql, params});
+        return {success: true};
+      },
+    },
+  };
+  return {
+    store, bus, clock, schedulerA, schedulerB, source, mirroredWrites, delivery, nodeA, nodeB,
+  };
+}
+
+function setupCrossNodeMergePair(t, {onStartMerge} = {}) {
+  const partitions = Object.values(createDefaultPartitionInfos()).map((row) => ({
+    ...row,
+    leader_node_id: 'n1',
+  }));
+  const store = openRecordStore({partitions});
+  t.teardown(() => store.db.close());
+  const bus = createTablesBus(store);
+  const clock = {now: 10_000};
+  const schedulerA = createScheduler();
+  const schedulerB = createScheduler();
+  const nodeA = createMergeNode({
+    store, bus, name: 'A', clock, scheduler: schedulerA, onStartMerge,
+  });
+  const nodeB = createMergeNode({store, bus, name: 'B', clock, scheduler: schedulerB});
+  t.teardown(() => {
+    nodeA.workflow.shutdown();
+    nodeB.workflow.shutdown();
+  });
+  return {store, bus, clock, schedulerA, schedulerB, nodeA, nodeB};
+}
+
 test('cross-node split with live foreign owner cuts over via CDC without spin and completes dissolution',
   async (t) => {
-    const store = await openDescriptorRecordStore(t, {
-      partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
-    });
-    const bus = createTablesBus(store);
-    const clock = {now: 10_000};
-    const schedulerA = createScheduler();
-    const schedulerB = createScheduler();
-
-    const source = await admittedMirrorSource(t, SOURCE, [
-      {name: 'id', type: 'TEXT', primaryKey: true},
-    ]);
-    await resumeFixtureParticipantAdmission(source);
-    await source.executeQuery('INSERT INTO users (id) VALUES (?)', ['a'], {entryId: 'seed-a'});
-    await source.executeQuery('INSERT INTO users (id) VALUES (?)', ['z'], {entryId: 'seed-z'});
-    const mirroredWrites = [];
-    let startDeliveryMeta = null;
-
-    const nodeA = createSplitNode({
-      store, bus, name: 'A', clock, scheduler: schedulerA,
-      onStartSplit: async (_pid, _tid, _tname, metadata) => {
-        startDeliveryMeta = metadata;
-      },
-    });
-    const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
-    t.teardown(() => {
-      nodeA.workflow.shutdown();
-      nodeB.workflow.shutdown();
-    });
-
-    projectStoreToSourceCache(source, store);
-    source.sqlQueryEngine = {
-      managedSplitWorkflow: nodeB.workflow,
-      queryExecutor: {
-        async executeOnPartition(partitionId, sql, params) {
-          mirroredWrites.push({partitionId, sql, params});
-          return {success: true};
-        },
-      },
-    };
+    const {store, bus, schedulerB, source, mirroredWrites, delivery, nodeA, nodeB} =
+      await setupCrossNodeSplitPair(t, [['a', 'seed-a'], ['z', 'seed-z']]);
 
     // Pause CDC to Owner A temporarily so we can prove Node B makes 0 claim
     // writes and 0 cadence spins while Owner A holds a live lease.
     nodeA.state.dead = true;
     const prepared = await nodeA.workflow.execute(SOURCE);
     t.equal(prepared.success, true, 'Owner A prepared split and exited execute()');
-    const initialFence = startDeliveryMeta.workflowFenceToken;
+    const initialFence = delivery.startMeta.workflowFenceToken;
 
     const started = await source.handleStartSplitReplication({
-      tableId: source.tableId, tableName: source.tableName, transitionMetadata: startDeliveryMeta,
+      tableId: source.tableId, tableName: source.tableName, transitionMetadata: delivery.startMeta,
     });
     t.equal(started.success, true, 'Node B started split replication');
     await source.splitReplicationRun;
@@ -395,53 +389,17 @@ test('cross-node split with live foreign owner cuts over via CDC without spin an
 
 test('cross-node split dead-owner lease takeover upgrades fence and drains all grants',
   async (t) => {
-    const store = await openDescriptorRecordStore(t, {
-      partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
-    });
-    const bus = createTablesBus(store);
-    const clock = {now: 10_000};
-    const schedulerA = createScheduler();
-    const schedulerB = createScheduler();
-
-    const source = await admittedMirrorSource(t, SOURCE, [
-      {name: 'id', type: 'TEXT', primaryKey: true},
-    ]);
-    await resumeFixtureParticipantAdmission(source);
-    await source.executeQuery('INSERT INTO users (id) VALUES (?)', ['a'], {entryId: 'seed-a'});
-    const mirroredWrites = [];
-    let startDeliveryMeta = null;
-
-    const nodeA = createSplitNode({
-      store, bus, name: 'A', clock, scheduler: schedulerA,
-      onStartSplit: async (_pid, _tid, _tname, metadata) => {
-        startDeliveryMeta = metadata;
-      },
-    });
-    const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
-    t.teardown(() => {
-      nodeA.workflow.shutdown();
-      nodeB.workflow.shutdown();
-    });
-
-    projectStoreToSourceCache(source, store);
-    source.sqlQueryEngine = {
-      managedSplitWorkflow: nodeB.workflow,
-      queryExecutor: {
-        async executeOnPartition(partitionId, sql, params) {
-          mirroredWrites.push({partitionId, sql, params});
-          return {success: true};
-        },
-      },
-    };
+    const {store, clock, schedulerB, source, mirroredWrites, delivery, nodeA} =
+      await setupCrossNodeSplitPair(t, [['a', 'seed-a']]);
 
     const prepared = await nodeA.workflow.execute(SOURCE);
     t.equal(prepared.success, true, 'Owner A prepared split');
-    const initialFence = startDeliveryMeta.workflowFenceToken;
+    const initialFence = delivery.startMeta.workflowFenceToken;
     // Owner A dies immediately after dispatching START_SPLIT_REPLICATION.
     nodeA.state.dead = true;
 
     await source.handleStartSplitReplication({
-      tableId: source.tableId, tableName: source.tableName, transitionMetadata: startDeliveryMeta,
+      tableId: source.tableId, tableName: source.tableName, transitionMetadata: delivery.startMeta,
     });
     await source.splitReplicationRun;
 
@@ -484,22 +442,7 @@ test('cross-node merge handles live-owner cutover, dead-owner fence-upgrade take
     // Subcase A: Live foreign owner holds stale in-memory projection from source 1;
     // source 2 reports CATCHUP_READY on Node B -> CDC wakes Owner A -> cutover lands.
     {
-      const partitions = Object.values(createDefaultPartitionInfos()).map((row) => ({
-        ...row,
-        leader_node_id: 'n1',
-      }));
-      const store = openRecordStore({partitions});
-      t.teardown(() => store.db.close());
-      const bus = createTablesBus(store);
-      const clock = {now: 10_000};
-      const schedulerA = createScheduler();
-      const schedulerB = createScheduler();
-      const nodeA = createMergeNode({store, bus, name: 'A', clock, scheduler: schedulerA});
-      const nodeB = createMergeNode({store, bus, name: 'B', clock, scheduler: schedulerB});
-      t.teardown(() => {
-        nodeA.workflow.shutdown();
-        nodeB.workflow.shutdown();
-      });
+      const {store, clock, nodeA, nodeB} = setupCrossNodeMergePair(t);
 
       const prepared = await nodeA.workflow.execute({
         leftPartitionId: FIXTURE_LEFT_PARTITION_ID,
@@ -547,34 +490,17 @@ test('cross-node merge handles live-owner cutover, dead-owner fence-upgrade take
     // Subcase B: Dead foreign owner -> Node B takes over at fence f+1 -> real
     // merge source worker resumes across fence f -> f+1 and drains [f, f+1] grants.
     {
-      const partitions = Object.values(createDefaultPartitionInfos()).map((row) => ({
-        ...row,
-        leader_node_id: 'n1',
-      }));
-      const store = openRecordStore({partitions});
-      t.teardown(() => store.db.close());
-      const bus = createTablesBus(store);
-      const clock = {now: 10_000};
-      const schedulerA = createScheduler();
-      const schedulerB = createScheduler();
+      let startMeta = null;
+      const {store, clock, schedulerB, nodeA, nodeB} = setupCrossNodeMergePair(t, {
+        onStartMerge: async (pid, _tid, _tname, metadata) => {
+          if (pid === FIXTURE_RIGHT_PARTITION_ID) startMeta = metadata;
+        },
+      });
       const sourceRight = await admittedMirrorSource(t, FIXTURE_RIGHT_PARTITION_ID, [
         {name: 'id', type: 'TEXT', primaryKey: true},
       ]);
       await resumeFixtureParticipantAdmission(sourceRight);
       await sourceRight.executeQuery('INSERT INTO users (id) VALUES (?)', ['r1'], {entryId: 'm-r1'});
-      let startMeta = null;
-
-      const nodeA = createMergeNode({
-        store, bus, name: 'A', clock, scheduler: schedulerA,
-        onStartMerge: async (pid, _tid, _tname, metadata) => {
-          if (pid === FIXTURE_RIGHT_PARTITION_ID) startMeta = metadata;
-        },
-      });
-      const nodeB = createMergeNode({store, bus, name: 'B', clock, scheduler: schedulerB});
-      t.teardown(() => {
-        nodeA.workflow.shutdown();
-        nodeB.workflow.shutdown();
-      });
 
       projectStoreToSourceCache(sourceRight, store);
       sourceRight.sqlQueryEngine = {
@@ -649,22 +575,7 @@ test('cross-node merge handles live-owner cutover, dead-owner fence-upgrade take
     // Subcase C: Cross-node merge pre-cutover source failure on Node B wakes
     // live Owner A via CDC to abort fail-safe.
     {
-      const partitions = Object.values(createDefaultPartitionInfos()).map((row) => ({
-        ...row,
-        leader_node_id: 'n1',
-      }));
-      const store = openRecordStore({partitions});
-      t.teardown(() => store.db.close());
-      const bus = createTablesBus(store);
-      const clock = {now: 10_000};
-      const schedulerA = createScheduler();
-      const schedulerB = createScheduler();
-      const nodeA = createMergeNode({store, bus, name: 'A', clock, scheduler: schedulerA});
-      const nodeB = createMergeNode({store, bus, name: 'B', clock, scheduler: schedulerB});
-      t.teardown(() => {
-        nodeA.workflow.shutdown();
-        nodeB.workflow.shutdown();
-      });
+      const {store, clock, nodeA, nodeB} = setupCrossNodeMergePair(t);
 
       const prepared = await nodeA.workflow.execute({
         leftPartitionId: FIXTURE_LEFT_PARTITION_ID,
