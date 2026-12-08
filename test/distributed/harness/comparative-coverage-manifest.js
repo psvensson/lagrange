@@ -289,6 +289,11 @@ function milestone(rowId, label, claims) {
   return row(rowId, label, claims);
 }
 
+const MILESTONE_V044_SMOKE_CLAIM = Object.freeze({
+  claimKeySuffix: 'v0.4.4-4caab800d',
+  requiredVersion: '0.4.4',
+  requiredRevision: '4caab800db8905e846fc7e9503c955d17bca5bf4',
+});
 const MILESTONE_V042_SMOKE_CLAIM = Object.freeze({
   claimKeySuffix: 'v0.4.2-1b021c220',
   requiredVersion: '0.4.2',
@@ -307,12 +312,16 @@ function evolutionRows(targetClaims) {
   const l4B = claim(T.LAGRANGE_4, BENCHMARK_SCENARIO.B, SUBKIND.MAIN,
     CLAIM_KIND.DECISION_THROUGHPUT, [`receipt-${T.LAGRANGE_4}-scenario-b`],
     {declared: BLOCKED_LAGRANGE_B});
+  const v044SmokeA = claim(T.LAGRANGE, BENCHMARK_SCENARIO.A, SUBKIND.SMOKE,
+    CLAIM_KIND.THROUGHPUT, [], MILESTONE_V044_SMOKE_CLAIM);
   const v042SmokeA = claim(T.LAGRANGE, BENCHMARK_SCENARIO.A, SUBKIND.SMOKE,
     CLAIM_KIND.THROUGHPUT, [], MILESTONE_V042_SMOKE_CLAIM);
   const v040SmokeA = claim(T.LAGRANGE, BENCHMARK_SCENARIO.A, SUBKIND.SMOKE,
     CLAIM_KIND.THROUGHPUT, [], MILESTONE_V040_SMOKE_CLAIM);
   const scenarioCols = (a, b, c) => ({scenarioA: a, scenarioB: b, scenarioC: c});
   return [
+    milestone('v0.4.4-4caab800d-3node-smoke', 'v0.4.4 @ 4caab800d, 3 nodes (Scenario A smoke)',
+      scenarioCols(v044SmokeA, l3['scenarioB/one-remote-stage'], l3['scenarioC/fresh-0ms'])),
     milestone('v0.4.2-1b021c220-3node-smoke', 'v0.4.2 @ 1b021c220, 3 nodes (Scenario A smoke)',
       scenarioCols(v042SmokeA, l3['scenarioB/one-remote-stage'], l3['scenarioC/fresh-0ms'])),
     milestone('v0.4.0-a23d0dfc0-3node-smoke', 'v0.4.0 @ a23d0dfc0, 3 nodes (Scenario A smoke)',

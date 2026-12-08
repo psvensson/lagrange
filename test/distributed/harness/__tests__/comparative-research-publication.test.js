@@ -109,6 +109,47 @@ test('Scenario B research sweep entries render as a segregated research-only tab
   assert.equal(scenarioBTable.rows[1].values[8], '-');
 });
 
+test('Scenario B v3 7-VM crossover sweep renders as a segregated research-only table', () => {
+  const matrix = matrixWithResearch();
+  const tidbLabel = 'TiDB + TiKV v8.5.8 @ 8b857efa (GCP Scenario B v3 research sweep, ' +
+    'harness 7b1541c9d)';
+  matrix.gcpWarmSessions.scenarioBv3CrossoverSessions = [{
+    label: tidbLabel,
+    topologyLabel: '7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3',
+    datasetLabel: 'b1-primary-v3 (1.0059 GiB, 1,245,184 rows)',
+    profileLabel: 'aggregate-mix w=8 @ 10 dec/s x 64 ops (fresh dataset load + verify)',
+    datasetLoadAndVerifySec: 111.409,
+    committedPerSec: 10,
+    e2eP50Ms: 43.226,
+    e2eP95Ms: 72.246,
+    e2eP99Ms: 89.271,
+    oracleVerifiedCount: 64,
+    scheduledDecisions: 64,
+  }, {
+    label: tidbLabel,
+    profileLabel: 'incomplete fixture',
+    committedPerSec: 1,
+  }];
+  const tables = buildMeasurementBreakdownTable(matrix, OPTIONS);
+  const research = tables.slice(2);
+  assert.equal(research.length, 4);
+  const crossoverTable = research[3];
+  assert.match(crossoverTable.heading, /research.*Scenario B v3/i);
+  assert.match(crossoverTable.description, /not admitted/i);
+  assert.match(crossoverTable.description, /pending/i);
+  assert.equal(crossoverTable.rows[0].status, 'research-only');
+  assert.notEqual(crossoverTable.rows[0].status, CLAIM_CELL_STATUS.VALID_OBSERVED);
+  assert.equal(crossoverTable.rows[0].values[0], tidbLabel);
+  assert.match(crossoverTable.rows[0].values[1], /7 data VMs.*b1-primary-v3/);
+  assert.equal(crossoverTable.rows[0].values[3], '111.409 s');
+  assert.equal(crossoverTable.rows[0].values[4], '10.000 dec/s');
+  assert.equal(crossoverTable.rows[0].values[5], '43.2 / 72.2 / 89.3 ms');
+  assert.equal(crossoverTable.rows[0].values[6], '64/64');
+  assert.equal(crossoverTable.rows[1].values[1], '-');
+  assert.equal(crossoverTable.rows[1].values[3], '-');
+  assert.equal(crossoverTable.rows[1].values[6], '-');
+});
+
 test('capacity cell rendering separates committed throughput, terminal completion rate, ' +
   'conflict-exhausted rate, and drain time', () => {
   const rendered = formatCell({

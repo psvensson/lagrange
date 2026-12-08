@@ -5,7 +5,7 @@
   "sources": [
     {
       "path": "data/tidb-comparison/raw-observations.ndjson",
-      "sha256": "sha256:a1fe88e69685975faaa1d931d4a08431be9cfbac0b2f10d045768bedf520f9a6"
+      "sha256": "sha256:157d8d27d490f2184a1c47df3dcceecbee50d47fa4686f8b302b75b476e2c4f3"
     },
     {
       "path": "data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson",
@@ -4305,9 +4305,9 @@
     {
       "claimKey": "lagrange/scenarioA/smoke",
       "claimKind": "throughput",
-      "status": "product-failure",
+      "status": "valid-observed",
       "reasons": [
-        "watchdog-stopped"
+        "smoke-profile-no-capacity-claim"
       ],
       "defectIds": [
         "D33",
@@ -4321,10 +4321,10 @@
       ],
       "evidence": {
         "runIds": [
-          "bench-20261203T191928Z-c71a5e-r001"
+          "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001"
         ],
         "rawObservationsDigests": [
-          "sha256:76180dc53920fae6a773e33906eacc3154928a902495c1c27e1df11d016ab3dd"
+          "sha256:f418679137e51aab1b8edd92ceaac3c444ed4aa5cfb8ff5e5e93315904d38d59"
         ],
         "invalidatedRunIds": [
           "bench-gcp-3sys-smoke-44eeb290a-20261124-r001",
@@ -4392,53 +4392,74 @@
         "profileClass": "smoke",
         "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
         "observedIdentity": {
-          "reportedVersion": "0.4.3",
-          "productRevision": "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
-          "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+          "reportedVersion": "0.4.4",
+          "productRevision": "4caab800db8905e846fc7e9503c955d17bca5bf4",
+          "harnessGitCommit": "4caab800db8905e846fc7e9503c955d17bca5bf4"
         },
         "accounting": {
           "offered": 100,
-          "issued": 88,
-          "unissued": 12,
-          "attempts": 124,
-          "committed": 83,
-          "conflicts": 38,
+          "issued": 100,
+          "unissued": 0,
+          "attempts": 139,
+          "committed": 98,
+          "conflicts": 41,
           "conflictExhausted": 2,
           "terminalFailures": {
-            "product_error": 2,
+            "product_error": 0,
             "correctness_failure": 0,
             "transport_failure": 0,
             "harness_fault": 0
           },
-          "unresolved": 1,
+          "unresolved": 0,
           "ambiguousCommits": 0
         },
         "runs": [
           {
-            "runId": "bench-20261203T191928Z-c71a5e-r001",
-            "runStatus": "watchdog-stopped",
+            "runId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001",
+            "runStatus": "completed",
             "offeredRatePerSec": 5,
             "repetition": 1,
-            "terminalCompleted": 87,
+            "terminalCompleted": 100,
             "accounting": {
               "offered": 100,
-              "issued": 88,
-              "unissued": 12,
-              "attempts": 124,
-              "committed": 83,
-              "conflicts": 38,
+              "issued": 100,
+              "unissued": 0,
+              "attempts": 139,
+              "committed": 98,
+              "conflicts": 41,
               "conflictExhausted": 2,
               "terminalFailures": {
-                "product_error": 2,
+                "product_error": 0,
                 "correctness_failure": 0,
                 "transport_failure": 0,
                 "harness_fault": 0
               },
-              "unresolved": 1,
+              "unresolved": 0,
               "ambiguousCommits": 0
             },
-            "drainOverrunMs": 248034.725,
-            "maxLatencyMs": 252353.059
+            "drainOverrunMs": 44695.841,
+            "maxLatencyMs": 45095.841,
+            "timingsSec": {
+              "totalScenarioSec": 485.87,
+              "clusterReadySec": 221.97,
+              "semanticGateTotalSec": 154.56,
+              "warmupSec": 7.54,
+              "workloadDrainSec": 64.7,
+              "postVerifySec": 37.1,
+              "maxSingleTxnExecutionSec": 5.058,
+              "maxSingleRequestSec": 45.096,
+              "partsSec": {
+                "case1NewOrderAndVisibilityResetSec": 63.33,
+                "case2VisibilityAndPaymentResetSec": 2.19,
+                "case3PaymentAndOrderStatusResetSec": 2.17,
+                "case4OrderStatusAndDeliveryResetSec": 2.68,
+                "case5DeliveryAndStockLevelResetSec": 3.89,
+                "case6StockLevelAndFailureAtomicityResetSec": 4.14,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 2.75,
+                "case8RetryableConflictAndDurabilityResetSec": 3.52,
+                "case9DurabilityAndWorkloadReloadSec": 69.9
+              }
+            }
           }
         ],
         "setupFailures": [],
@@ -4735,48 +4756,195 @@
             }
           },
           "completeComparable": false
+        },
+        {
+          "cohortKey": "bench-gcp-lagrange-smoke-044-4caab800d-20261208::comparative-smoke-v2",
+          "campaignId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208",
+          "profileId": "comparative-smoke-v2",
+          "profileClass": "smoke",
+          "startedAt": "2026-12-08T02:43:09.486Z",
+          "crossArmComparability": {
+            "campaignId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208",
+            "comparable": false,
+            "reasons": [
+              "insufficient_arms_for_comparison",
+              "non_comparable_profile_class"
+            ],
+            "observedTargets": [
+              "lagrange"
+            ],
+            "expectedTargets": [
+              "lagrange"
+            ]
+          },
+          "cell": {
+            "claimKey": "lagrange/scenarioA/smoke",
+            "claimKind": "throughput",
+            "status": "valid-observed",
+            "reasons": [
+              "smoke-profile-no-capacity-claim"
+            ],
+            "defectIds": [],
+            "evidence": {
+              "runIds": [
+                "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001"
+              ],
+              "rawObservationsDigests": [
+                "sha256:f418679137e51aab1b8edd92ceaac3c444ed4aa5cfb8ff5e5e93315904d38d59"
+              ],
+              "invalidatedRunIds": [],
+              "forensic": [],
+              "semanticProofIds": [
+                "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+                "forbidden:dirty_read",
+                "forbidden:duplicate_success_effect",
+                "forbidden:lost_successful_write",
+                "forbidden:partial_commit",
+                "forbidden:read_only_transaction_mutation",
+                "isolation:atomicCommitRequired",
+                "isolation:dirtyReadsForbidden",
+                "isolation:lostSuccessfulWriteForbidden",
+                "isolation:readYourOwnWritesRequired",
+                "isolation:successfulCommitDurable",
+                "isolation:successfulEffectsExactlyOnce",
+                "outcome:retryableConflictSqlState:40001",
+                "transaction:delivery:customer_balance_increases_by_selected_line_total",
+                "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+                "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+                "transaction:delivery:selected_order_carrier_is_set_once",
+                "transaction:delivery:selected_order_lines_are_marked_delivered",
+                "transaction:new_order:district_next_order_id_advances_once",
+                "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+                "transaction:new_order:one_order_line_created_per_input_line",
+                "transaction:new_order:one_order_row_created_for_allocated_order_id",
+                "transaction:new_order:stock_effects_applied_once_per_input_line",
+                "transaction:order_status:database_state_is_unchanged",
+                "transaction:order_status:latest_customer_order_is_returned_when_present",
+                "transaction:order_status:returned_lines_belong_to_returned_order",
+                "transaction:payment:customer_balance_decreases_by_payment_amount",
+                "transaction:payment:customer_payment_counters_advance_once",
+                "transaction:payment:district_ytd_increases_by_payment_amount",
+                "transaction:payment:one_history_row_created_for_logical_payment",
+                "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+                "transaction:stock_level:database_state_is_unchanged",
+                "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+              ]
+            },
+            "metrics": {
+              "profileClass": "smoke",
+              "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+              "observedIdentity": {
+                "reportedVersion": "0.4.4",
+                "productRevision": "4caab800db8905e846fc7e9503c955d17bca5bf4",
+                "harnessGitCommit": "4caab800db8905e846fc7e9503c955d17bca5bf4"
+              },
+              "accounting": {
+                "offered": 100,
+                "issued": 100,
+                "unissued": 0,
+                "attempts": 139,
+                "committed": 98,
+                "conflicts": 41,
+                "conflictExhausted": 2,
+                "terminalFailures": {
+                  "product_error": 0,
+                  "correctness_failure": 0,
+                  "transport_failure": 0,
+                  "harness_fault": 0
+                },
+                "unresolved": 0,
+                "ambiguousCommits": 0
+              },
+              "runs": [
+                {
+                  "runId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001",
+                  "runStatus": "completed",
+                  "offeredRatePerSec": 5,
+                  "repetition": 1,
+                  "terminalCompleted": 100,
+                  "accounting": {
+                    "offered": 100,
+                    "issued": 100,
+                    "unissued": 0,
+                    "attempts": 139,
+                    "committed": 98,
+                    "conflicts": 41,
+                    "conflictExhausted": 2,
+                    "terminalFailures": {
+                      "product_error": 0,
+                      "correctness_failure": 0,
+                      "transport_failure": 0,
+                      "harness_fault": 0
+                    },
+                    "unresolved": 0,
+                    "ambiguousCommits": 0
+                  },
+                  "drainOverrunMs": 44695.841,
+                  "maxLatencyMs": 45095.841,
+                  "timingsSec": {
+                    "totalScenarioSec": 485.87,
+                    "clusterReadySec": 221.97,
+                    "semanticGateTotalSec": 154.56,
+                    "warmupSec": 7.54,
+                    "workloadDrainSec": 64.7,
+                    "postVerifySec": 37.1,
+                    "maxSingleTxnExecutionSec": 5.058,
+                    "maxSingleRequestSec": 45.096,
+                    "partsSec": {
+                      "case1NewOrderAndVisibilityResetSec": 63.33,
+                      "case2VisibilityAndPaymentResetSec": 2.19,
+                      "case3PaymentAndOrderStatusResetSec": 2.17,
+                      "case4OrderStatusAndDeliveryResetSec": 2.68,
+                      "case5DeliveryAndStockLevelResetSec": 3.89,
+                      "case6StockLevelAndFailureAtomicityResetSec": 4.14,
+                      "case7FailureAtomicityAndRetryableConflictResetSec": 2.75,
+                      "case8RetryableConflictAndDurabilityResetSec": 3.52,
+                      "case9DurabilityAndWorkloadReloadSec": 69.9
+                    }
+                  }
+                }
+              ],
+              "setupFailures": [],
+              "capacity": null
+            }
+          },
+          "completeComparable": false
         }
       ],
       "newestAttemptedCohort": {
-        "cohortKey": "bench-20261203T191928Z-c71a5e::comparative-smoke-v2",
-        "campaignId": "bench-20261203T191928Z-c71a5e",
+        "cohortKey": "bench-gcp-lagrange-smoke-044-4caab800d-20261208::comparative-smoke-v2",
+        "campaignId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208",
         "profileId": "comparative-smoke-v2",
         "profileClass": "smoke",
-        "startedAt": "2026-12-03T19:20:16.925Z",
+        "startedAt": "2026-12-08T02:43:09.486Z",
         "crossArmComparability": {
-          "campaignId": "bench-20261203T191928Z-c71a5e",
+          "campaignId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208",
           "comparable": false,
           "reasons": [
-            "arm_run_not_completed",
+            "insufficient_arms_for_comparison",
             "non_comparable_profile_class"
           ],
           "observedTargets": [
-            "lagrange",
-            "pg-patroni-sync-ha-rf3",
-            "pg-single-primary",
-            "tidb-tikv"
+            "lagrange"
           ],
           "expectedTargets": [
-            "lagrange",
-            "pg-patroni-sync-ha-rf3",
-            "pg-single-primary",
-            "tidb-tikv"
+            "lagrange"
           ]
         },
         "cell": {
           "claimKey": "lagrange/scenarioA/smoke",
           "claimKind": "throughput",
-          "status": "product-failure",
+          "status": "valid-observed",
           "reasons": [
-            "watchdog-stopped"
+            "smoke-profile-no-capacity-claim"
           ],
           "defectIds": [],
           "evidence": {
             "runIds": [
-              "bench-20261203T191928Z-c71a5e-r001"
+              "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001"
             ],
             "rawObservationsDigests": [
-              "sha256:76180dc53920fae6a773e33906eacc3154928a902495c1c27e1df11d016ab3dd"
+              "sha256:f418679137e51aab1b8edd92ceaac3c444ed4aa5cfb8ff5e5e93315904d38d59"
             ],
             "invalidatedRunIds": [],
             "forensic": [],
@@ -4820,53 +4988,74 @@
             "profileClass": "smoke",
             "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
             "observedIdentity": {
-              "reportedVersion": "0.4.3",
-              "productRevision": "9221791bdd4528d0b35ab82277110c1e95a6dd3f",
-              "harnessGitCommit": "9221791bdd4528d0b35ab82277110c1e95a6dd3f"
+              "reportedVersion": "0.4.4",
+              "productRevision": "4caab800db8905e846fc7e9503c955d17bca5bf4",
+              "harnessGitCommit": "4caab800db8905e846fc7e9503c955d17bca5bf4"
             },
             "accounting": {
               "offered": 100,
-              "issued": 88,
-              "unissued": 12,
-              "attempts": 124,
-              "committed": 83,
-              "conflicts": 38,
+              "issued": 100,
+              "unissued": 0,
+              "attempts": 139,
+              "committed": 98,
+              "conflicts": 41,
               "conflictExhausted": 2,
               "terminalFailures": {
-                "product_error": 2,
+                "product_error": 0,
                 "correctness_failure": 0,
                 "transport_failure": 0,
                 "harness_fault": 0
               },
-              "unresolved": 1,
+              "unresolved": 0,
               "ambiguousCommits": 0
             },
             "runs": [
               {
-                "runId": "bench-20261203T191928Z-c71a5e-r001",
-                "runStatus": "watchdog-stopped",
+                "runId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001",
+                "runStatus": "completed",
                 "offeredRatePerSec": 5,
                 "repetition": 1,
-                "terminalCompleted": 87,
+                "terminalCompleted": 100,
                 "accounting": {
                   "offered": 100,
-                  "issued": 88,
-                  "unissued": 12,
-                  "attempts": 124,
-                  "committed": 83,
-                  "conflicts": 38,
+                  "issued": 100,
+                  "unissued": 0,
+                  "attempts": 139,
+                  "committed": 98,
+                  "conflicts": 41,
                   "conflictExhausted": 2,
                   "terminalFailures": {
-                    "product_error": 2,
+                    "product_error": 0,
                     "correctness_failure": 0,
                     "transport_failure": 0,
                     "harness_fault": 0
                   },
-                  "unresolved": 1,
+                  "unresolved": 0,
                   "ambiguousCommits": 0
                 },
-                "drainOverrunMs": 248034.725,
-                "maxLatencyMs": 252353.059
+                "drainOverrunMs": 44695.841,
+                "maxLatencyMs": 45095.841,
+                "timingsSec": {
+                  "totalScenarioSec": 485.87,
+                  "clusterReadySec": 221.97,
+                  "semanticGateTotalSec": 154.56,
+                  "warmupSec": 7.54,
+                  "workloadDrainSec": 64.7,
+                  "postVerifySec": 37.1,
+                  "maxSingleTxnExecutionSec": 5.058,
+                  "maxSingleRequestSec": 45.096,
+                  "partsSec": {
+                    "case1NewOrderAndVisibilityResetSec": 63.33,
+                    "case2VisibilityAndPaymentResetSec": 2.19,
+                    "case3PaymentAndOrderStatusResetSec": 2.17,
+                    "case4OrderStatusAndDeliveryResetSec": 2.68,
+                    "case5DeliveryAndStockLevelResetSec": 3.89,
+                    "case6StockLevelAndFailureAtomicityResetSec": 4.14,
+                    "case7FailureAtomicityAndRetryableConflictResetSec": 2.75,
+                    "case8RetryableConflictAndDurabilityResetSec": 3.52,
+                    "case9DurabilityAndWorkloadReloadSec": 69.9
+                  }
+                }
               }
             ],
             "setupFailures": [],
@@ -5020,6 +5209,137 @@
                 "case7FailureAtomicityAndRetryableConflictResetSec": 7.88,
                 "case8RetryableConflictAndDurabilityResetSec": 7.45,
                 "case9DurabilityAndWorkloadReloadSec": 90.87
+              }
+            }
+          }
+        ],
+        "setupFailures": [],
+        "capacity": null
+      }
+    },
+    {
+      "claimKey": "lagrange/scenarioA/smoke@v0.4.4-4caab800d",
+      "claimKind": "throughput",
+      "status": "valid-observed",
+      "reasons": [
+        "smoke-profile-no-capacity-claim"
+      ],
+      "defectIds": [],
+      "evidence": {
+        "runIds": [
+          "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001"
+        ],
+        "rawObservationsDigests": [
+          "sha256:f418679137e51aab1b8edd92ceaac3c444ed4aa5cfb8ff5e5e93315904d38d59"
+        ],
+        "invalidatedRunIds": [],
+        "forensic": [],
+        "semanticProofIds": [
+          "failureAtomicity:terminal_logical_request_must_not_leave_partial_transaction_effects",
+          "forbidden:dirty_read",
+          "forbidden:duplicate_success_effect",
+          "forbidden:lost_successful_write",
+          "forbidden:partial_commit",
+          "forbidden:read_only_transaction_mutation",
+          "isolation:atomicCommitRequired",
+          "isolation:dirtyReadsForbidden",
+          "isolation:lostSuccessfulWriteForbidden",
+          "isolation:readYourOwnWritesRequired",
+          "isolation:successfulCommitDurable",
+          "isolation:successfulEffectsExactlyOnce",
+          "outcome:retryableConflictSqlState:40001",
+          "transaction:delivery:customer_balance_increases_by_selected_line_total",
+          "transaction:delivery:customer_delivery_count_advances_once_per_delivered_order",
+          "transaction:delivery:selected_new_order_is_removed_once_per_serviced_district",
+          "transaction:delivery:selected_order_carrier_is_set_once",
+          "transaction:delivery:selected_order_lines_are_marked_delivered",
+          "transaction:new_order:district_next_order_id_advances_once",
+          "transaction:new_order:one_new_order_row_created_for_allocated_order_id",
+          "transaction:new_order:one_order_line_created_per_input_line",
+          "transaction:new_order:one_order_row_created_for_allocated_order_id",
+          "transaction:new_order:stock_effects_applied_once_per_input_line",
+          "transaction:order_status:database_state_is_unchanged",
+          "transaction:order_status:latest_customer_order_is_returned_when_present",
+          "transaction:order_status:returned_lines_belong_to_returned_order",
+          "transaction:payment:customer_balance_decreases_by_payment_amount",
+          "transaction:payment:customer_payment_counters_advance_once",
+          "transaction:payment:district_ytd_increases_by_payment_amount",
+          "transaction:payment:one_history_row_created_for_logical_payment",
+          "transaction:payment:warehouse_ytd_increases_by_payment_amount",
+          "transaction:stock_level:database_state_is_unchanged",
+          "transaction:stock_level:reported_low_stock_count_uses_canonical_recent_order_window"
+        ]
+      },
+      "metrics": {
+        "profileClass": "smoke",
+        "sufficiencyRuleId": "comparative-capacity-sufficiency-v1",
+        "observedIdentity": {
+          "reportedVersion": "0.4.4",
+          "productRevision": "4caab800db8905e846fc7e9503c955d17bca5bf4",
+          "harnessGitCommit": "4caab800db8905e846fc7e9503c955d17bca5bf4"
+        },
+        "accounting": {
+          "offered": 100,
+          "issued": 100,
+          "unissued": 0,
+          "attempts": 139,
+          "committed": 98,
+          "conflicts": 41,
+          "conflictExhausted": 2,
+          "terminalFailures": {
+            "product_error": 0,
+            "correctness_failure": 0,
+            "transport_failure": 0,
+            "harness_fault": 0
+          },
+          "unresolved": 0,
+          "ambiguousCommits": 0
+        },
+        "runs": [
+          {
+            "runId": "bench-gcp-lagrange-smoke-044-4caab800d-20261208-r001",
+            "runStatus": "completed",
+            "offeredRatePerSec": 5,
+            "repetition": 1,
+            "terminalCompleted": 100,
+            "accounting": {
+              "offered": 100,
+              "issued": 100,
+              "unissued": 0,
+              "attempts": 139,
+              "committed": 98,
+              "conflicts": 41,
+              "conflictExhausted": 2,
+              "terminalFailures": {
+                "product_error": 0,
+                "correctness_failure": 0,
+                "transport_failure": 0,
+                "harness_fault": 0
+              },
+              "unresolved": 0,
+              "ambiguousCommits": 0
+            },
+            "drainOverrunMs": 44695.841,
+            "maxLatencyMs": 45095.841,
+            "timingsSec": {
+              "totalScenarioSec": 485.87,
+              "clusterReadySec": 221.97,
+              "semanticGateTotalSec": 154.56,
+              "warmupSec": 7.54,
+              "workloadDrainSec": 64.7,
+              "postVerifySec": 37.1,
+              "maxSingleTxnExecutionSec": 5.058,
+              "maxSingleRequestSec": 45.096,
+              "partsSec": {
+                "case1NewOrderAndVisibilityResetSec": 63.33,
+                "case2VisibilityAndPaymentResetSec": 2.19,
+                "case3PaymentAndOrderStatusResetSec": 2.17,
+                "case4OrderStatusAndDeliveryResetSec": 2.68,
+                "case5DeliveryAndStockLevelResetSec": 3.89,
+                "case6StockLevelAndFailureAtomicityResetSec": 4.14,
+                "case7FailureAtomicityAndRetryableConflictResetSec": 2.75,
+                "case8RetryableConflictAndDurabilityResetSec": 3.52,
+                "case9DurabilityAndWorkloadReloadSec": 69.9
               }
             }
           }

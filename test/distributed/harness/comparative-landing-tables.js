@@ -247,12 +247,26 @@ const GCP_SCENARIO_B_RESEARCH_HEADERS = Object.freeze([
   'Partial Bytes / Decision',
 ]);
 
+const GCP_SCENARIO_B_V3_CROSSOVER_HEADERS = Object.freeze([
+  'Configuration & Recorded Revision',
+  'Topology & Dataset',
+  'Workload Profile',
+  'Load + Verify (s)',
+  'Committed Decisions/s',
+  'E2E p50 / p95 / p99 (ms)',
+  'Oracle Verified',
+]);
+
 const LAGRANGE_TARGET_ID = 'lagrange';
 const RESEARCH_ROW_STATUS = 'research-only';
 const RESEARCH_DESCRIPTION = 'Reported GCP research summaries; not admitted comparative ' +
   'evidence. Source: data/tidb-comparison/gcp-warm-session-measurements.json. ' +
   'These scalar summaries have not passed raw-run claim admission; configuration and ' +
   'revision labels are preserved from the source.';
+const SCENARIO_B_V3_CROSSOVER_DESCRIPTION = `${RESEARCH_DESCRIPTION} ` +
+  'Short research sweep on b1-primary-v3 (1.0059 GiB, 1,245,184 rows); not a ' +
+  'sustainable-capacity or formal comparative claim. Lagrange 7-node b1-primary-v3 ' +
+  'observations are pending and will be added alongside this banked comparator when available.';
 
 function fmtSec(value, digits = 2) {
   return typeof value === 'number' ? `${formatNum(value, digits)} s` : '-';
@@ -260,6 +274,10 @@ function fmtSec(value, digits = 2) {
 
 function fmtMsPair(p50, p95) {
   return `${formatNum(p50, 1)} / ${formatNum(p95, 1)} ms`;
+}
+
+function fmtMsTriplet(p50, p95, p99) {
+  return `${formatNum(p50, 1)} / ${formatNum(p95, 1)} / ${formatNum(p99, 1)} ms`;
 }
 
 function buildPhaseSpeedRowFromTimings(label, status, t) {
@@ -380,6 +398,28 @@ function buildGcpScenarioBResearchRow(s) {
   };
 }
 
+function formatTopologyAndDataset(s) {
+  const parts = [];
+  if (s.topologyLabel) parts.push(s.topologyLabel);
+  if (s.datasetLabel) parts.push(s.datasetLabel);
+  return parts.length > 0 ? arrayJoin(parts, '; ') : '-';
+}
+
+function buildGcpScenarioBv3CrossoverRow(s) {
+  return {
+    status: RESEARCH_ROW_STATUS,
+    values: [
+      s.label,
+      formatTopologyAndDataset(s),
+      s.profileLabel,
+      fmtSec(s.datasetLoadAndVerifySec, 3),
+      `${formatNum(s.committedPerSec, 3)} dec/s`,
+      fmtMsTriplet(s.e2eP50Ms, s.e2eP95Ms, s.e2eP99Ms),
+      fmtRatio(s.oracleVerifiedCount, s.scheduledDecisions),
+    ],
+  };
+}
+
 function buildResearchBreakdownTables(summary) {
   if (!summary) return [];
   const tables = [];
@@ -413,6 +453,15 @@ function buildResearchBreakdownTables(summary) {
       description: RESEARCH_DESCRIPTION,
       headers: GCP_SCENARIO_B_RESEARCH_HEADERS,
       rows: arrayMap(summary.scenarioBSessions, buildGcpScenarioBResearchRow),
+    });
+  }
+  if (Array.isArray(summary.scenarioBv3CrossoverSessions) &&
+      summary.scenarioBv3CrossoverSessions.length > 0) {
+    tables.push({
+      heading: 'GCP research - Scenario B v3 7-VM Crossover Sweep (b1-primary-v3)',
+      description: SCENARIO_B_V3_CROSSOVER_DESCRIPTION,
+      headers: GCP_SCENARIO_B_V3_CROSSOVER_HEADERS,
+      rows: arrayMap(summary.scenarioBv3CrossoverSessions, buildGcpScenarioBv3CrossoverRow),
     });
   }
   return tables;

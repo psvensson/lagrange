@@ -8,10 +8,10 @@ Detailed phase timings, smoke accounting, segregated research summaries, and the
 
 ## Scope and provenance
 
-- **Latest observed campaign**: 2026-12-03T22:13:44.386Z (harness commits: `1b021c220`, `44eeb290a`, `9221791bd`, `b46b64b90`)
-- **Comparable capacity cohorts**: 0 (Scenario A smoke valid-observed: 3/4, counts only, no capacity ratios)
+- **Latest observed campaign**: 2026-12-08T02:43:09.486Z (harness commits: `1b021c220`, `44eeb290a`, `4caab800d`, `9221791bd`, `b46b64b90`)
+- **Comparable capacity cohorts**: 0 (Scenario A smoke valid-observed: 4/4, counts only, no capacity ratios)
 - **Topology and availability scope**: HA (RF=3) clusters kept distinct from single-primary PostgreSQL controls; 14 advertised configurations
-- **Observed product versions**: TiDB + TiKV v8.5.8 (8.5.8) [scenarioA/smoke]; PostgreSQL 17 (single primary) (PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]; PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) (PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]
+- **Observed product versions**: Lagrange 0.4.4 (3 nodes) (0.4.4 @ 4caab800d) [scenarioA/smoke]; TiDB + TiKV v8.5.8 (8.5.8) [scenarioA/smoke]; PostgreSQL 17 (single primary) (PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]; PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) (PostgreSQL 17.11 on x86_64-pc-linux-musl, compiled by gcc (Alpine 15.2.0) 15.2.0, 64-bit) [scenarioA/smoke]
 - **Methodology and contracts**: [Scenario A/B/C definitions](tidb-reference-scenarios.md) | [Scenario A semantic evidence gate](tidb-reference-semantic-gate.md) | [Paired measurement owner](tidb-reference-paired-owner.md) | [Reproduction guide](cloud-reproduction-guide.md)
 
 ![Comparative benchmark headline overview](comparative-overview.svg)
@@ -49,7 +49,7 @@ The named smoke profile scenario-a-smoke-v1: the canonical workload executed end
 
 | Configuration | Scenario A smoke |
 | --- | --- |
-| Lagrange 0.4.4 (3 nodes) | product-failure (watchdog-stopped): smoke profile: offered 100, issued 88, committed 83, conflict-exhausted 2, product_error 2, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 1, unissued 12 |
+| Lagrange 0.4.4 (3 nodes) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 98, conflict-exhausted 2, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 | TiDB + TiKV v8.5.8 | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 | PostgreSQL 17 (single primary) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
 | PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | valid-observed (smoke-profile-no-capacity-claim): smoke profile: offered 100, issued 100, committed 100, conflict-exhausted 0, product_error 0, correctness_failure 0, transport_failure 0, harness_fault 0, unresolved 0, unissued 0 |
@@ -60,7 +60,7 @@ Wall-clock seconds taken by each system to complete the entire Scenario A journe
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - |
+| Lagrange 0.4.4 (3 nodes) | 485.87 s | 221.97 s | 154.56 s | 7.54 s | 64.70 s | 37.10 s | 5.058 s | 45.096 s |
 | TiDB + TiKV v8.5.8 | 213.12 s | 25.63 s | 152.03 s | 3.51 s | 24.08 s | 7.87 s | 1.311 s | 5.346 s |
 | PostgreSQL 17 (single primary) | 52.49 s | 6.44 s | 18.06 s | 1.89 s | 19.92 s | 6.19 s | 0.441 s | 0.441 s |
 | PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 89.43 s | 26.93 s | 31.04 s | 1.90 s | 20.19 s | 9.37 s | 0.799 s | 1.100 s |
@@ -71,7 +71,7 @@ Observed seconds taken by each system on each individual part of Scenario A (Par
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.3 (3 nodes) | - | - | - | - | - | - | - | - | - | - | - |
+| Lagrange 0.4.4 (3 nodes) | 63.33 s | 2.19 s | 2.17 s | 2.68 s | 3.89 s | 4.14 s | 2.75 s | 3.52 s | 69.90 s | 7.54 s | 64.70 s |
 | TiDB + TiKV v8.5.8 | 35.02 s | 8.24 s | 12.17 s | 25.06 s | 13.26 s | 8.56 s | 7.47 s | 6.24 s | 36.01 s | 3.51 s | 24.08 s |
 | PostgreSQL 17 (single primary) | 2.87 s | 0.88 s | 1.25 s | 1.66 s | 1.73 s | 1.78 s | 1.39 s | 1.21 s | 5.28 s | 1.89 s | 19.92 s |
 | PostgreSQL 17 (primary + 2 streaming standbys, synchronous_standby_names) | 6.71 s | 1.58 s | 2.54 s | 1.72 s | 1.59 s | 1.52 s | 1.42 s | 1.65 s | 12.31 s | 1.90 s | 20.19 s |
@@ -103,7 +103,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Total Scenario (s) | 1. Cluster Startup & Readiness (s) | 2. Dataset & 9-Part Semantic Gate (s) | 3. Warmup (10 txns) (s) | 4. Measured Workload (100 txns) (s) | 5. Final Verify & Teardown (s) | Max Single-Txn Execution (excl. queue, incl. retries) (s) | Max End-to-End Request Latency (incl. open-loop queue & retries) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.3 (3 nodes, GCP @ f16658bc5, research diagnostic, formation 215.6 s) | 576.79 s | 219.21 s | 200.90 s | 1.46 s | 74.08 s | 81.15 s | 6.027 s | 54.626 s |
+| Lagrange 0.4.4 (3 nodes, GCP @ 4caab800d, research diagnostic, formation 242.8 s) | 633.27 s | 246.07 s | 235.47 s | 1.68 s | 69.87 s | 80.17 s | 6.919 s | 50.303 s |
 
 ## GCP research - Per-Part Scenario A Time Breakdown (seconds)
 
@@ -111,7 +111,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 
 | System / Configuration | Part 1: Initial Load + Case 1 (New-Order) + Case 2 (Visibility) Reset (s) | Part 2: Case 2 (Visibility) + Case 3 (Payment) Reset (s) | Part 3: Case 3 (Payment) + Case 4 (Order-Status) Reset (s) | Part 4: Case 4 (Order-Status) + Case 5 (Delivery) Reset (s) | Part 5: Case 5 (Delivery) + Case 6 (Stock-Level) Reset (s) | Part 6: Case 6 (Stock-Level) + Case 7 (Failure-Atomicity) Reset (s) | Part 7: Case 7 (Failure-Atomicity) + Case 8 (Retryable-Conflict) Reset (s) | Part 8: Case 8 (Retryable-Conflict) + Case 9 (Durability) Reset (s) | Part 9: Case 9 (Durability, Restart, Recovery & Workload Reload) (s) | Part 10: Warmup (10 txns) (s) | Part 11: Measured Workload (100 txns) (s) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Lagrange 0.4.3 (3 nodes, GCP @ f16658bc5, research diagnostic, formation 215.6 s) | 62.75 s | 2.50 s | 2.84 s | 3.49 s | 4.65 s | 3.47 s | 2.37 s | 3.63 s | 115.20 s | 1.46 s | 74.08 s |
+| Lagrange 0.4.4 (3 nodes, GCP @ 4caab800d, research diagnostic, formation 242.8 s) | 98.55 s | 2.37 s | 2.55 s | 3.35 s | 4.23 s | 3.05 s | 3.33 s | 3.80 s | 114.24 s | 1.68 s | 69.87 s |
 
 ## GCP research - Warm-Cluster OLTP Progression & Factorial Attribution
 
@@ -130,6 +130,7 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | Lagrange 0.4.3 @ 5dc988f2f (GCP Scenario A research diagnostic, 1 trial; formation took 305.3 s against the 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 305.3 s vs 240 s target; research profile comparative-research-v1) | 1.520 tx/s | 65.14 s | 1559.7 / 4145.9 ms | 463.4 / 1883.8 ms | 492.9 ms | 27141.7 ms | 5.00 | 194.7 ms | 313.6 ms | 137/137 |
 | Lagrange 0.4.3 @ 1f148b657 (GCP Scenario A research diagnostic, 1 trial; formation took 255.5 s against the 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 255.5 s vs 240 s target; research profile comparative-research-v1) | 1.593 tx/s | 60.27 s | 1293.2 / 3240.4 ms | 628.6 / 1321.4 ms | 578.3 ms | 23773.3 ms | 5.00 | 244.9 ms | 358.1 ms | 136/136 |
 | Lagrange 0.4.3 @ f16658bc5 (GCP Scenario A research diagnostic, 1 trial; formation 215.6 s within 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 215.6 s <= 240 s target; research profile comparative-research-v1) | 1.309 tx/s | 74.08 s | 1669.9 / 4781.1 ms | 457.7 / 2212.2 ms | 947.7 ms | 30045.0 ms | 5.00 | 277.5 ms | 428.2 ms | 139/139 |
+| Lagrange 0.4.4 @ 4caab800d (GCP Scenario A research diagnostic, 1 trial; formation 242.8 s against 240 s target, 600 s diagnostic wait) | 1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 242.8 s vs 240 s target; research profile comparative-research-v1) | 1.374 tx/s | 69.87 s | 1511.9 / 4398.0 ms | 478.4 / 1319.2 ms | 636.6 ms | 29622.1 ms | 5.00 | 233.5 ms | 441.8 ms | 137/137 |
 
 ## GCP research - Scenario B Colocated Risk-Decision Sweep
 
@@ -145,6 +146,16 @@ Reported GCP research summaries; not admitted comparative evidence. Source: data
 | Lagrange 0.4.3 @ f16658bc5 (GCP Scenario B research sweep, 3 nodes, retained cluster) | fan-out w=8 @ 25 dec/s x 64 ops (retained cluster from r001) | 9.985 dec/s | 663.7 / 1511.3 ms | 1917.5 ms | 2528.7 / 3863.5 ms | 64/64 | 256/256 | 792 B |
 | Lagrange 0.4.3 @ f16658bc5 (GCP Scenario B research sweep, 3 nodes, retained cluster) | fan-out w=16 @ 50 dec/s x 128 ops (retained cluster from r001) | 15.291 dec/s | 936.3 / 1513.6 ms | 1950.7 ms | 3230.2 / 5729.6 ms | 128/128 | 512/512 | 792 B |
 | Lagrange 0.4.3 @ f16658bc5 (GCP Scenario B sustained saturation, 3 nodes, formation 224.0 s within 240 s target) | fan-out w=16 @ 50 dec/s x 256 ops (fresh deployment; 600 s diagnostic wait; binding_cells_ready 44.7 s) | 13.127 dec/s | 1097.7 / 1761.5 ms | 6356.6 ms | 7390.2 / 13292.4 ms | 256/256 | 1024/1024 | 792 B |
+
+## GCP research - Scenario B v3 7-VM Crossover Sweep (b1-primary-v3)
+
+Reported GCP research summaries; not admitted comparative evidence. Source: data/tidb-comparison/gcp-warm-session-measurements.json. These scalar summaries have not passed raw-run claim admission; configuration and revision labels are preserved from the source. Short research sweep on b1-primary-v3 (1.0059 GiB, 1,245,184 rows); not a sustainable-capacity or formal comparative claim. Lagrange 7-node b1-primary-v3 observations are pending and will be added alongside this banked comparator when available.
+
+| Configuration & Recorded Revision | Topology & Dataset | Workload Profile | Load + Verify (s) | Committed Decisions/s | E2E p50 / p95 / p99 (ms) | Oracle Verified |
+| --- | --- | --- | --- | --- | --- | --- |
+| TiDB + TiKV v8.5.8 @ 8b857efa (GCP Scenario B v3 research sweep, harness 7b1541c9d) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=8 @ 10 dec/s x 64 ops (fresh dataset load + verify) | 111.409 s | 10.000 dec/s | 43.2 / 72.2 / 89.3 ms | 64/64 |
+| TiDB + TiKV v8.5.8 @ 8b857efa (GCP Scenario B v3 research sweep, harness 7b1541c9d) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=16 @ 25 dec/s x 128 ops (retained dataset from r001) | 71.175 s | 24.919 dec/s | 30.9 / 56.6 / 59.6 ms | 128/128 |
+| TiDB + TiKV v8.5.8 @ 8b857efa (GCP Scenario B v3 research sweep, harness 7b1541c9d) | 7 data VMs + 1 client VM, e2-standard-4, 100GB pd-ssd, RF=3; b1-primary-v3 (1.0059 GiB, 1,245,184 rows) | aggregate-mix w=32 @ 50 dec/s x 256 ops (retained dataset from r001) | 70.672 s | 49.597 dec/s | 37.2 / 63.1 / 66.0 ms | 256/256 |
 
 ## Advertised configurations
 
@@ -198,6 +209,6 @@ Every comparative result published before 2026-11-01 was withdrawn; the records 
 
 ## Sources
 
-- `data/tidb-comparison/raw-observations.ndjson` sha256:a1fe88e69685975faaa1d931d4a08431be9cfbac0b2f10d045768bedf520f9a6
+- `data/tidb-comparison/raw-observations.ndjson` sha256:157d8d27d490f2184a1c47df3dcceecbee50d47fa4686f8b302b75b476e2c4f3
 - `data/tidb-comparison/forensic/raw-observations-86e795c44.ndjson` sha256:79698d1b6cd709d227c9712e75c3471243ee99f473212c495ad15c6c1e96f32e
 - `data/tidb-comparison/invalidations.ndjson` sha256:7d77a1afee6b81cf6eebac7feb52584f3bb6cff0a06f91482bd839eb65d4de9e
