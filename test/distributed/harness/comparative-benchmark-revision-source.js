@@ -12,9 +12,13 @@ import {
   researchProfileWithFormationWait,
   researchProfileWithSession,
 } from './comparative-benchmark-campaign-manifest.js';
-import {SUBSTRATE_KIND} from './raw-observation-research-fields.js';
 import {
-  arrayFilter, arrayIncludes, arrayJoin, arrayMap, arraySome, bufferIndexOf, stringSplit,
+  STOCK_UBUNTU_IMAGE_PROJECT,
+  SUBSTRATE_KIND,
+  VM_HOST_MODE,
+} from './raw-observation-research-fields.js';
+import {
+  arrayFilter, arrayIncludes, arrayJoin, arrayMap, arrayPush, arraySome, bufferIndexOf, stringSplit,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {COMPARATIVE_TARGET} from './real-product-cluster-deployers.js';
@@ -163,8 +167,20 @@ function resolveResearchBaseProfile(opts) {
 const GCP_TARGET = 'gcp';
 const COMMA = ',';
 const EMPTY = '';
+const VM_HOST_MODES = Object.freeze([VM_HOST_MODE.STANDARD, VM_HOST_MODE.PREPARED]);
+const GCP_IMAGE_TOKEN_RE = /^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/u;
+const GCP_PROJECT_TOKEN_RE = /^[a-z]([-a-z0-9.:]{0,61}[a-z0-9])?$/u;
+const GCP_IMAGE_ID_RE = /^[0-9]+$/u;
 const VM_FLAGS = Object.freeze([
   ['--vm-image-family', 'vmImageFamily'],
+  ['--vm-image-project', 'vmImageProject'],
+  ['--vm-boot-disk-size', 'vmBootDiskSize'],
+  ['--vm-boot-disk-type', 'vmBootDiskType'],
+  ['--vm-firewall-allow', 'vmFirewallAllow'],
+]);
+const PREPARED_VM_FLAGS = Object.freeze([
+  ['--vm-image-name', 'vmImageName'],
+  ['--vm-image-id', 'vmImageId'],
   ['--vm-image-project', 'vmImageProject'],
   ['--vm-boot-disk-size', 'vmBootDiskSize'],
   ['--vm-boot-disk-type', 'vmBootDiskType'],
@@ -342,17 +358,116 @@ export function validateSubstrateOptions(opts) {
   applyResearchSessionCliFlags(opts);
 }
 
+function validateVmHostModeFlag(hostMode) {
+  if (hostMode && !arrayIncludes(VM_HOST_MODES, hostMode)) {
+    throw new UsageError(
+      `--vm-host-mode must be ${arrayJoin(VM_HOST_MODES, ' or ')}, got ${JSON.stringify(hostMode)}`,
+    );
+  }
+}
+
+function validatePreparedVmImageIdentity(opts) {
+  const missing = [];
+  if (!opts.vmImageName) arrayPush(missing, '--vm-image-name');
+  if (!opts.vmImageId) arrayPush(missing, '--vm-image-id');
+  if (!opts.vmImageProject) arrayPush(missing, '--vm-image-project');
+  if (missing.length > 0) {
+    throw new UsageError(`--vm-host-mode prepared requires ${arrayJoin(missing, ', ')}`);
+  }
+  if (opts.vmImageProject === STOCK_UBUNTU_IMAGE_PROJECT) {
+    throw new UsageError(
+      `--vm-host-mode prepared refuses stock OS project ${STOCK_UBUNTU_IMAGE_PROJECT}`,
+    );
+  }
+}
+
+function assertValidVmToken(value, pattern, flag, description) {
+  if (value && !pattern.test(value)) {
+    throw new UsageError(`${flag} must be ${description}, got ${JSON.stringify(value)}`);
+  }
+}
+
+function validateVmImageTokenFormats(opts) {
+  assertValidVmToken(opts.vmImageName, GCP_IMAGE_TOKEN_RE, '--vm-image-name', 'a valid GCP image name');
+  assertValidVmToken(opts.vmImageId, GCP_IMAGE_ID_RE, '--vm-image-id', 'a numeric GCP image id');
+  const strictProjectAndFamily = opts.vmHostMode === VM_HOST_MODE.PREPARED ||
+    Boolean(opts.vmImageName || opts.vmImageId);
+  if (!strictProjectAndFamily) return;
+  assertValidVmToken(opts.vmImageProject, GCP_PROJECT_TOKEN_RE, '--vm-image-project',
+    'a valid GCP project id');
+  assertValidVmToken(opts.vmImageFamily, GCP_IMAGE_TOKEN_RE, '--vm-image-family',
+    'a valid GCP image family');
+}
+
+function assertExactImageIdentityPair(opts) {
+  const hasName = Boolean(opts.vmImageName);
+  const hasId = Boolean(opts.vmImageId);
+  if (hasName !== hasId) {
+    throw new UsageError(
+      '--vm-image-name and --vm-image-id must be given together with --vm-image-project',
+    );
+  }
+  if ((hasName || hasId) && !opts.vmImageProject) {
+    throw new UsageError('--vm-image-name and --vm-image-id require --vm-image-project');
+  }
+}
+
+function assertUnmodedFamilyProjectPair(opts) {
+  if (opts.vmHostMode || opts.vmImageName || opts.vmImageId) return;
+  if (Boolean(opts.vmImageFamily) !== Boolean(opts.vmImageProject)) {
+    throw new UsageError(
+      '--vm-image-family and --vm-image-project name one image together; set both or neither',
+    );
+  }
+}
+
+function validateStandardVmImagePairing(opts, enforceFamilyProjectPair) {
+  if (opts.vmHostMode === VM_HOST_MODE.STANDARD) {
+    if (opts.vmImageName || opts.vmImageId) {
+      throw new UsageError('--vm-image-name and --vm-image-id require --vm-host-mode prepared');
+    }
+    if (enforceFamilyProjectPair && (!opts.vmImageFamily || !opts.vmImageProject)) {
+      throw new UsageError(
+        '--vm-host-mode standard requires --vm-image-family and --vm-image-project',
+      );
+    }
+    return;
+  }
+  if (enforceFamilyProjectPair) assertUnmodedFamilyProjectPair(opts);
+}
+
+export function validateVmImageOptions(opts, {enforceFamilyProjectPair = true} = {}) {
+  const hostMode = opts.vmHostMode || EMPTY;
+  validateVmHostModeFlag(hostMode);
+  const hasPreparedFlags = arraySome([hostMode, opts.vmImageName, opts.vmImageId], Boolean);
+  if (hasPreparedFlags && opts.executionTarget !== GCP_TARGET) {
+    throw new UsageError(
+      '--vm-host-mode, --vm-image-name and --vm-image-id are only for --execution-target gcp',
+    );
+  }
+  assertExactImageIdentityPair(opts);
+  if (hostMode === VM_HOST_MODE.PREPARED) validatePreparedVmImageIdentity(opts);
+  validateStandardVmImagePairing(opts, enforceFamilyProjectPair);
+  validateVmImageTokenFormats(opts);
+}
+
 export function validateProvisionOptions(opts) {
   if (opts.executionTarget !== GCP_TARGET) {
     throw new UsageError('--provision is only for --execution-target gcp (lab hosts are ' +
       'provisioned through the lab controller)');
   }
   if (opts.dryRun) throw new UsageError('--provision and --dry-run are separate invocations');
-  const missing = arrayMap(arrayFilter(VM_FLAGS, ([, key]) => !opts[key]), ([flag]) => flag);
+  validateVmHostModeFlag(opts.vmHostMode || EMPTY);
+  const requiredFlags = opts.vmHostMode === VM_HOST_MODE.PREPARED ? PREPARED_VM_FLAGS : VM_FLAGS;
+  const missing = arrayMap(
+    arrayFilter(requiredFlags, ([, key]) => !opts[key]),
+    ([flag]) => flag,
+  );
   if (missing.length > 0) {
     throw new UsageError(`--provision needs ${arrayJoin(missing, ', ')} (how the hosts were ` +
       'created, as the create step printed), recorded for every host');
   }
+  validateVmImageOptions(opts, {enforceFamilyProjectPair: false});
   if (!path.isAbsolute(opts.clientCheckout)) {
     throw new UsageError('--provision needs --client-checkout <absolute path> on the load ' +
       'generator');

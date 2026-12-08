@@ -38,16 +38,19 @@ import {
   installReferenceClient,
   npmPathPrefix,
 } from './comparative-benchmark-workload-call-site.js';
+import {VM_HOST_MODE} from './raw-observation-research-fields.js';
 import {
   MapConstructor,
   arrayFilter,
   arrayJoin,
   arrayMap,
+  arrayPush,
   mapGet,
   mapSet,
   objectKeys,
   promiseAllSettled,
   stringReplace,
+  stringSplit,
   stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {deploymentFailure} from './real-product-deployment-contract.js';
@@ -112,6 +115,29 @@ function harnessCommitPusher({controllerRoot, sshCommand}) {
     env: {...process.env, GIT_SSH_COMMAND: arrayJoin(arrayMap(sshCommand, shellQuote), ' ')}});
 }
 
+/**
+ * Build the VM creation descriptor recorded on every host in provisioning
+ * output. Standard callers without prepared-host flags retain the exact
+ * five-field shape; prepared-host callers add hostMode, imageName and imageId.
+ */
+function buildProvisionVmDescriptor(opts) {
+  const standard = {
+    imageFamily: opts.vmImageFamily,
+    imageProject: opts.vmImageProject,
+    bootDiskSize: opts.vmBootDiskSize,
+    bootDiskType: opts.vmBootDiskType,
+    firewallAllow: opts.vmFirewallAllow,
+  };
+  if (!opts.vmHostMode && !opts.vmImageName && !opts.vmImageId) return standard;
+  return {
+    ...standard,
+    imageFamily: opts.vmImageFamily || null,
+    ...(opts.vmHostMode ? {hostMode: opts.vmHostMode} : {}),
+    ...(opts.vmImageName ? {imageName: opts.vmImageName} : {}),
+    ...(opts.vmImageId ? {imageId: opts.vmImageId} : {}),
+  };
+}
+
 /** What provisioning places, from the campaign's own requirement definitions. */
 function comparativeProvisioningPlan({targets, lagrangeImage, harnessCommit,
   referenceClientLock, vm, nodeMinimum}) {
@@ -130,14 +156,17 @@ async function requireDocker({sshRun, opts, host}) {
   {host: host.ip, role: host.role, output: tail(probe.stdout)});
 }
 
-// The load generator's git and Node, before anything is placed: absent is a
-// typed failure, a Node below the harness commit's engines floor too. Answers
-// the versions it observed.
-async function requireClientTools({sshRun, opts, host, nodeMinimum}) {
+// The load generator's git, Node (and curl in prepared host mode), before
+// anything is placed: absent is a typed failure, a Node below the harness
+// commit's engines floor too. Never installs anything. Answers observed versions.
+async function requireClientTools({sshRun, opts, host, nodeMinimum, hostMode = null}) {
   const checks = [
     ['git', 'git --version'],
     ['node', `${shellQuote(host.nodePath)} --version`],
   ];
+  if (hostMode === VM_HOST_MODE.PREPARED) {
+    arrayPush(checks, ['curl', 'curl --version']);
+  }
   const probes = await Promise.all(arrayMap(checks, ([, command]) =>
     execWithStatus(sshRun, host.ip, opts, `${command} 2>&1`)));
   const observed = {};
@@ -149,7 +178,8 @@ async function requireClientTools({sshRun, opts, host, nodeMinimum}) {
         `the load generator ${host.ip} (${command}): ${stringTrim(probe.stdout)}`,
       {host: host.ip, tool, command, output: tail(probe.stdout)});
     }
-    observed[tool] = stringTrim(probe.stdout);
+    const firstLine = stringSplit(stringTrim(probe.stdout), '\n')[0] ?? '';
+    observed[tool] = stringTrim(firstLine);
   }
   if (!versionAtLeast(observed.node, nodeMinimum)) {
     throw deploymentFailure(PROVISIONING_FAILURE.NODE_BELOW_FLOOR, `Node ${observed.node} at ` +
@@ -355,10 +385,16 @@ async function provisionComparativeHosts({hosts, plan, sshRun, opts, pushHarness
   ));
   const dockerServer = {};
   for (const [ip, version] of dockerEntries) dockerServer[ip] = version;
-  // Phase 1b: client git and Node checked in parallel before anything is placed.
+  // Phase 1b: client git, Node (and curl in prepared mode) checked in parallel
+  // before anything is placed.
   const [client] = arrayFilter(hosts, (host) => host.role === ROLE.CLIENT);
-  const tools = await requireClientTools({sshRun, opts, host: client,
-    nodeMinimum: plan.nodeMinimum});
+  const tools = await requireClientTools({
+    sshRun,
+    opts,
+    host: client,
+    nodeMinimum: plan.nodeMinimum,
+    hostMode: plan.vm?.hostMode ?? null,
+  });
   const dataHosts = arrayFilter(hosts, (host) => host.role === ROLE.DATA);
   // Phase 2a: when content identity is pinned, pull and verify it on all data
   // hosts before starting client placement or remaining pulls.
@@ -402,7 +438,9 @@ async function provisionComparativeHosts({hosts, plan, sshRun, opts, pushHarness
     pinned,
     client: {
       host: client.ip, vm: plan.vm, dockerServer: dockerServer[client.ip],
-      git: tools.git, node: tools.node, images, repoPath: client.repoPath, head,
+      git: tools.git, node: tools.node,
+      ...(tools.curl ? {curl: tools.curl} : {}),
+      images, repoPath: client.repoPath, head,
       tarballs: arrayMap(plan.tarballs, (tarball) => tarball.resolved),
       driverInstall: driverInstall.status,
     },
@@ -410,6 +448,7 @@ async function provisionComparativeHosts({hosts, plan, sshRun, opts, pushHarness
 }
 
 export {
+  buildProvisionVmDescriptor,
   comparativeProvisioningPlan,
   harnessCommitPusher,
   provisionComparativeHosts,

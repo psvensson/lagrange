@@ -12,8 +12,9 @@
 #       # its dependencies, and the reference client's npm cache; docker, git and Node are checked
 #       # first, each placement is verified with the campaign's own check, and a failure is typed
 #       # (a provisioning_* code, or that check's code). Needs HOSTS, SSH_HOSTS, SSH_USER,
-#       # IMAGE_FAMILY, IMAGE_PROJECT, BOOT_DISK_SIZE, BOOT_DISK_TYPE and FIREWALL_ALLOW as
-#       # printed by the create step (recorded for every host), Docker access for SSH_USER on
+#       # IMAGE_PROJECT, BOOT_DISK_SIZE, BOOT_DISK_TYPE and FIREWALL_ALLOW (plus IMAGE_FAMILY
+#       # in standard mode, or VM_HOST_MODE=prepared, IMAGE_NAME and IMAGE_ID in prepared mode)
+#       # as printed by the create step (recorded for every host), Docker access for SSH_USER on
 #       # every VM, and Node at the engines floor on the load generator (--client-node). Pass
 #       # the same --targets/--lagrange-image* options the campaign will use.
 #
@@ -54,13 +55,28 @@
 #                     (default: tcp:1-65535,udp:1-65535,icmp)
 # Named resources: VMs ${CLUSTER_PREFIX}-1..${CLUSTER_VM_COUNT}, tagged ${CLUSTER_PREFIX}-node;
 # the firewall rule is ${CLUSTER_PREFIX}-internal.
-#   IMAGE_FAMILY    VM image family, named together with IMAGE_PROJECT (default, when
-#   IMAGE_PROJECT   neither is set: ubuntu-2404-lts-amd64 in ubuntu-os-cloud). The VMs are
-#                   created from exactly the named image; the script never looks for
-#                   another image (such as a project's pre-baked family) and switches to
-#                   it. Naming one without the other is refused before any gcloud call.
-# Not pinned (recorded instead): the startup script installs docker.io and git from the
-# image's Ubuntu archive; --place records the versions and image ids it observes.
+#   VM_HOST_MODE    standard (default) or prepared.
+#                   - standard: boots the named IMAGE_FAMILY/IMAGE_PROJECT (default
+#                     ubuntu-2404-lts-amd64 in ubuntu-os-cloud; naming only one is refused)
+#                     and installs docker.io and git from the image's Ubuntu archive on first
+#                     boot. Never probes for another image family.
+#                   - prepared: boots ONE exact READY immutable VM image in explicit
+#                     IMAGE_PROJECT (stock ubuntu-os-cloud is refused), selected via explicit
+#                     IMAGE_NAME or resolved once from explicit IMAGE_FAMILY. Passes --image
+#                     (never --image-family) to instances create, runs zero package installers
+#                     at boot, verifies pre-baked tools and Docker activation (failing closed if
+#                     any tool is missing), and exports VM_HOST_MODE, IMAGE_NAME and IMAGE_ID.
+#   IMAGE_FAMILY    VM image family (standard: paired with IMAGE_PROJECT, default
+#                   ubuntu-2404-lts-amd64 in ubuntu-os-cloud; prepared: optional when IMAGE_NAME
+#                   is set, otherwise resolved once to one exact READY image in IMAGE_PROJECT).
+#   IMAGE_PROJECT   Project holding the VM image (standard: paired with IMAGE_FAMILY; prepared:
+#                   required and cannot be ubuntu-os-cloud).
+#   IMAGE_NAME      prepared mode only: exact immutable VM image name in IMAGE_PROJECT (exported
+#                   by create in prepared mode and required by --place in prepared mode).
+#   IMAGE_ID        Exported by create in prepared mode (resolved numeric image ID) and required
+#                   by --place in prepared mode.
+# Not pinned in standard mode (recorded instead): the standard startup script installs docker.io
+# and git from the image's Ubuntu archive; --place records the versions and image ids it observes.
 
 set -euo pipefail
 
@@ -76,9 +92,79 @@ fail() {
 }
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+DEFAULT_IMAGE_FAMILY="ubuntu-2404-lts-amd64"
+DEFAULT_IMAGE_PROJECT="ubuntu-os-cloud"
+
+validate_vm_host_mode() {
+  case "${VM_HOST_MODE}" in
+    standard|prepared) ;;
+    *) usage "VM_HOST_MODE must be 'standard' or 'prepared', got '${VM_HOST_MODE}'" ;;
+  esac
+}
+
+validate_gcp_image_token() {
+  local var_name="$1"
+  local value="$2"
+  if [[ ! "${value}" =~ ^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$ ]]; then
+    usage "${var_name} must be a valid GCP image identifier (^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$), got '${value}'"
+  fi
+}
+
+validate_gcp_project_token() {
+  local var_name="$1"
+  local value="$2"
+  if [[ ! "${value}" =~ ^[a-z]([-a-z0-9.:]{0,61}[a-z0-9])?$ ]]; then
+    usage "${var_name} must be a valid GCP project identifier, got '${value}'"
+  fi
+}
+
+validate_gcp_image_id_token() {
+  local var_name="$1"
+  local value="$2"
+  if [[ ! "${value}" =~ ^[0-9]+$ ]]; then
+    usage "${var_name} must be a numeric GCP image ID, got '${value}'"
+  fi
+}
 
 if [ "${1:-}" = "--place" ]; then
   shift
+  VM_HOST_MODE="${VM_HOST_MODE:-standard}"
+  validate_vm_host_mode
+  if [ "${VM_HOST_MODE}" = "prepared" ]; then
+    for name in HOSTS SSH_HOSTS SSH_USER IMAGE_PROJECT IMAGE_NAME IMAGE_ID BOOT_DISK_SIZE BOOT_DISK_TYPE FIREWALL_ALLOW; do
+      [ -n "${!name:-}" ] || usage "${name} is not set: export it as the create step printed"
+    done
+    if [ "${IMAGE_PROJECT}" = "${DEFAULT_IMAGE_PROJECT}" ]; then
+      usage "IMAGE_PROJECT cannot be '${DEFAULT_IMAGE_PROJECT}' when VM_HOST_MODE=prepared"
+    fi
+    validate_gcp_project_token "IMAGE_PROJECT" "${IMAGE_PROJECT}"
+    validate_gcp_image_token "IMAGE_NAME" "${IMAGE_NAME}"
+    validate_gcp_image_id_token "IMAGE_ID" "${IMAGE_ID}"
+    if [ -n "${IMAGE_FAMILY:-}" ]; then
+      validate_gcp_image_token "IMAGE_FAMILY" "${IMAGE_FAMILY}"
+    fi
+    place_vm_args=(
+      --vm-host-mode "${VM_HOST_MODE}"
+      --vm-image-name "${IMAGE_NAME}"
+      --vm-image-id "${IMAGE_ID}"
+    )
+    if [ -n "${IMAGE_FAMILY:-}" ]; then
+      place_vm_args+=(--vm-image-family "${IMAGE_FAMILY}")
+    fi
+    place_vm_args+=(
+      --vm-image-project "${IMAGE_PROJECT}"
+      --vm-boot-disk-size "${BOOT_DISK_SIZE}"
+      --vm-boot-disk-type "${BOOT_DISK_TYPE}"
+      --vm-firewall-allow "${FIREWALL_ALLOW}"
+    )
+    echo "[gcp] Placing images, the harness commit and the reference-client cache..."
+    exec node "${REPO_ROOT}/docs/benchmarks/cloud/run-comparative-benchmarks.mjs" --execution-target gcp --provision \
+      --hosts "${HOSTS}" --ssh-hosts "${SSH_HOSTS}" --ssh-user "${SSH_USER}" \
+      "${place_vm_args[@]}" "$@"
+  fi
+  if [ -n "${IMAGE_NAME:-}" ] || [ -n "${IMAGE_ID:-}" ]; then
+    usage "IMAGE_NAME and IMAGE_ID require VM_HOST_MODE=prepared"
+  fi
   for name in HOSTS SSH_HOSTS SSH_USER IMAGE_FAMILY IMAGE_PROJECT BOOT_DISK_SIZE BOOT_DISK_TYPE FIREWALL_ALLOW; do
     [ -n "${!name:-}" ] || usage "${name} is not set: export it as the create step printed"
   done
@@ -90,17 +176,7 @@ if [ "${1:-}" = "--place" ]; then
     --vm-firewall-allow "${FIREWALL_ALLOW}" "$@"
 fi
 
-DEFAULT_IMAGE_FAMILY="ubuntu-2404-lts-amd64"
-DEFAULT_IMAGE_PROJECT="ubuntu-os-cloud"
-if [ -n "${IMAGE_FAMILY:-}" ] && [ -n "${IMAGE_PROJECT:-}" ]; then
-  :
-elif [ -n "${IMAGE_FAMILY:-}" ] || [ -n "${IMAGE_PROJECT:-}" ]; then
-  usage "IMAGE_FAMILY and IMAGE_PROJECT name one image together; set both or neither."
-fi
-
 [ -n "${PROJECT_ID:-}" ] || usage "PROJECT_ID is not set: export PROJECT_ID=<your-gcp-project-id>"
-IMAGE_FAMILY="${IMAGE_FAMILY:-${DEFAULT_IMAGE_FAMILY}}"
-IMAGE_PROJECT="${IMAGE_PROJECT:-${DEFAULT_IMAGE_PROJECT}}"
 ZONE="${ZONE:-us-central1-a}"
 MACHINE_TYPE="${MACHINE_TYPE:-e2-standard-4}"
 CLUSTER_PREFIX="${CLUSTER_PREFIX:-lagrange-bench}"
@@ -969,6 +1045,40 @@ if [ "${1:-}" = "--teardown" ]; then
   exit 0
 fi
 
+VM_HOST_MODE="${VM_HOST_MODE:-standard}"
+validate_vm_host_mode
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  [ -n "${IMAGE_PROJECT:-}" ] ||
+    usage "IMAGE_PROJECT is required when VM_HOST_MODE=prepared (cannot default to ${DEFAULT_IMAGE_PROJECT})"
+  if [ "${IMAGE_PROJECT}" = "${DEFAULT_IMAGE_PROJECT}" ]; then
+    usage "IMAGE_PROJECT cannot be '${DEFAULT_IMAGE_PROJECT}' when VM_HOST_MODE=prepared: name the project holding your prepared host image"
+  fi
+  validate_gcp_project_token "IMAGE_PROJECT" "${IMAGE_PROJECT}"
+  if [ -z "${IMAGE_NAME:-}" ] && [ -z "${IMAGE_FAMILY:-}" ]; then
+    usage "VM_HOST_MODE=prepared requires explicit IMAGE_NAME or IMAGE_FAMILY (together with IMAGE_PROJECT)"
+  fi
+  if [ -n "${IMAGE_NAME:-}" ]; then
+    validate_gcp_image_token "IMAGE_NAME" "${IMAGE_NAME}"
+  fi
+  if [ -n "${IMAGE_FAMILY:-}" ]; then
+    validate_gcp_image_token "IMAGE_FAMILY" "${IMAGE_FAMILY}"
+  fi
+else
+  if [ -n "${IMAGE_NAME:-}" ]; then
+    usage "IMAGE_NAME requires VM_HOST_MODE=prepared"
+  fi
+  if [ -n "${IMAGE_ID:-}" ]; then
+    usage "IMAGE_ID requires VM_HOST_MODE=prepared"
+  fi
+  if [ -n "${IMAGE_FAMILY:-}" ] && [ -n "${IMAGE_PROJECT:-}" ]; then
+    :
+  elif [ -n "${IMAGE_FAMILY:-}" ] || [ -n "${IMAGE_PROJECT:-}" ]; then
+    usage "IMAGE_FAMILY and IMAGE_PROJECT name one image together; set both or neither."
+  fi
+  IMAGE_FAMILY="${IMAGE_FAMILY:-${DEFAULT_IMAGE_FAMILY}}"
+  IMAGE_PROJECT="${IMAGE_PROJECT:-${DEFAULT_IMAGE_PROJECT}}"
+fi
+
 # The lifetime every VM is created with, from its one definition: an absent or malformed
 # bound exits 2 here, naming why, before any gcloud call. Never empty once rendered.
 LIFETIME_TEXT="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-vm-lifetime-args.mjs" \
@@ -992,7 +1102,83 @@ done
 [ -n "${GCP_SPEND_LEDGER_FILE:-}" ] ||
   usage "GCP_SPEND_LEDGER_FILE is not set: an explicit spend reservation ledger path is required before any GCP resource creation"
 
+RESOLVED_IMAGE_NAME=""
+RESOLVED_IMAGE_ID=""
+RESOLVED_IMAGE_FAMILY=""
+
+resolve_prepared_vm_image() {
+  local image_json=""
+  if [ -n "${IMAGE_NAME:-}" ]; then
+    image_json="$(gcloud compute images describe "${IMAGE_NAME}" \
+      --project="${IMAGE_PROJECT}" --format=json)" ||
+      fail "could not describe prepared VM image ${IMAGE_NAME} in project ${IMAGE_PROJECT}"
+  else
+    image_json="$(gcloud compute images describe-from-family "${IMAGE_FAMILY}" \
+      --project="${IMAGE_PROJECT}" --format=json)" ||
+      fail "could not resolve prepared VM image from family ${IMAGE_FAMILY} in project ${IMAGE_PROJECT}"
+  fi
+  local parsed=""
+  parsed="$(printf '%s' "${image_json}" | node -e '
+    const fs = require("node:fs");
+    const expectedName = process.argv[1];
+    const expectedFamily = process.argv[2];
+    const project = process.argv[3];
+    let img;
+    try {
+      img = JSON.parse(fs.readFileSync(0, "utf8"));
+    } catch (err) {
+      console.error(`invalid JSON from gcloud compute images describe (${project}): ${err.message}`);
+      process.exit(1);
+    }
+    if (!img || typeof img !== "object" || Array.isArray(img)) {
+      console.error(`unexpected image descriptor from project ${project}`);
+      process.exit(1);
+    }
+    const name = typeof img.name === "string" ? img.name.trim() : "";
+    const id = img.id !== undefined && img.id !== null ? String(img.id).trim() : "";
+    const status = typeof img.status === "string" ? img.status.trim() : "";
+    const family = typeof img.family === "string" ? img.family.trim() : "";
+    const imageTokenRe = /^[a-z]([-a-z0-9]{0,61}[a-z0-9])?$/;
+    if (!name || !imageTokenRe.test(name)) {
+      console.error(`prepared VM image in project ${project} has missing or invalid name: ${JSON.stringify(img.name)}`);
+      process.exit(1);
+    }
+    if (!id || !/^[0-9]+$/.test(id)) {
+      console.error(`prepared VM image ${name} in project ${project} has missing or invalid id: ${JSON.stringify(img.id)}`);
+      process.exit(1);
+    }
+    if (status !== "READY") {
+      console.error(`prepared VM image ${name} in project ${project} has status ${JSON.stringify(status)}, expected READY`);
+      process.exit(1);
+    }
+    if (expectedName && name !== expectedName) {
+      console.error(`prepared VM image name ${JSON.stringify(name)} does not match requested IMAGE_NAME ${JSON.stringify(expectedName)}`);
+      process.exit(1);
+    }
+    if (expectedFamily && family !== expectedFamily) {
+      console.error(`prepared VM image ${name} has family ${JSON.stringify(family)}, expected IMAGE_FAMILY ${JSON.stringify(expectedFamily)}`);
+      process.exit(1);
+    }
+    if (family && !imageTokenRe.test(family)) {
+      console.error(`prepared VM image ${name} has invalid family: ${JSON.stringify(family)}`);
+      process.exit(1);
+    }
+    process.stdout.write(`${name}|${id}|${family}\n`);
+  ' "${IMAGE_NAME:-}" "${IMAGE_FAMILY:-}" "${IMAGE_PROJECT}")" ||
+    fail "prepared VM image validation failed in project ${IMAGE_PROJECT}"
+  IFS='|' read -r RESOLVED_IMAGE_NAME RESOLVED_IMAGE_ID RESOLVED_IMAGE_FAMILY <<< "${parsed}"
+  [ -n "${RESOLVED_IMAGE_NAME}" ] && [ -n "${RESOLVED_IMAGE_ID}" ] ||
+    fail "prepared VM image resolution returned empty image name or id"
+  IMAGE_FAMILY="${RESOLVED_IMAGE_FAMILY}"
+}
+
 print_account
+
+# Resolve and validate the exact immutable prepared host image ONCE before spend admission
+# so a missing, non-READY, or family-mismatched image never consumes a spend attempt.
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  resolve_prepared_vm_image
+fi
 
 SPEND_RESERVATION_ID="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admission.mjs" \
   --admit \
@@ -1014,7 +1200,12 @@ SPEND_RESERVATION_ID="$(node "${REPO_ROOT}/docs/benchmarks/cloud/gcp-spend-admis
 
 echo "[gcp] spend custody admitted: reservation ${SPEND_RESERVATION_ID}"
 echo "[gcp] project ${PROJECT_ID}, zone ${ZONE}, machine type ${MACHINE_TYPE}, prefix ${CLUSTER_PREFIX}, network ${NETWORK}"
-echo "[gcp] VM image: family ${IMAGE_FAMILY} in project ${IMAGE_PROJECT}"
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  echo "[gcp] VM host mode: ${VM_HOST_MODE}"
+  echo "[gcp] VM image: name ${RESOLVED_IMAGE_NAME} (id ${RESOLVED_IMAGE_ID}, family ${RESOLVED_IMAGE_FAMILY:-none}) in project ${IMAGE_PROJECT}"
+else
+  echo "[gcp] VM image: family ${IMAGE_FAMILY} in project ${IMAGE_PROJECT}"
+fi
 echo "[gcp] boot disk ${BOOT_DISK_SIZE} ${BOOT_DISK_TYPE}, firewall allows ${FIREWALL_ALLOW}"
 echo "[gcp] ssh user ${SSH_USER}, key ${SSH_PUBLIC_KEY_FILE}"
 echo "[gcp] VM lifetime: every VM is created with ${LIFETIME_ARGS[*]}"
@@ -1091,15 +1282,40 @@ gcloud compute firewall-rules create "${FIREWALL_RULE}" \
 
 record_spend_resources --firewall-rule "${FIREWALL_RULE}"
 
-IMAGE_ARGS=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
-
-# Installed unconditionally (apt is idempotent); the versions are not pinned and are
-# recorded by --place. A failure here surfaces as --place's typed docker or git refusal.
-# First-boot Ubuntu images run apt-daily/unattended-upgrades concurrently, holding
-# /var/lib/apt/lists/lock (which DPkg::Lock::Timeout does not cover) and
-# /var/lib/dpkg/lock-frontend; bound each apt-get phase to 240s with noninteractive
-# mode, DPkg::Lock::Timeout, Acquire::Retries and bounded lock-contention retries.
-STARTUP_SCRIPT='#!/usr/bin/env bash
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  IMAGE_ARGS=(--image="${RESOLVED_IMAGE_NAME}" --image-project="${IMAGE_PROJECT}")
+  # Prepared host images carry all required tools pre-baked; never install packages at boot.
+  # Fail closed if any required tool is absent or Docker fails to activate.
+  STARTUP_SCRIPT='#!/usr/bin/env bash
+set -euo pipefail
+missing_tools=()
+for tool in docker git node npm curl tar ip tc ping awk; do
+  if ! command -v "${tool}" >/dev/null 2>&1; then
+    missing_tools+=("${tool}")
+  fi
+done
+if [ "${#missing_tools[@]}" -gt 0 ]; then
+  echo "Error: prepared host image is missing required tools: ${missing_tools[*]}" >&2
+  exit 1
+fi
+systemctl enable --now docker
+if ! systemctl is-active --quiet docker; then
+  echo "Error: docker service is not active on prepared host image" >&2
+  exit 1
+fi
+# Docker socket access is NOT broadened here: no world-writable socket and no
+# blanket group grant. The operator grants Docker access to the one SSH user
+# explicitly (see cloud-reproduction-guide.md).
+'
+else
+  IMAGE_ARGS=(--image-family="${IMAGE_FAMILY}" --image-project="${IMAGE_PROJECT}")
+  # Installed unconditionally (apt is idempotent); the versions are not pinned and are
+  # recorded by --place. A failure here surfaces as --place's typed docker or git refusal.
+  # First-boot Ubuntu images run apt-daily/unattended-upgrades concurrently, holding
+  # /var/lib/apt/lists/lock (which DPkg::Lock::Timeout does not cover) and
+  # /var/lib/dpkg/lock-frontend; bound each apt-get phase to 240s with noninteractive
+  # mode, DPkg::Lock::Timeout, Acquire::Retries and bounded lock-contention retries.
+  STARTUP_SCRIPT='#!/usr/bin/env bash
 set -euxo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt_run() {
@@ -1125,6 +1341,7 @@ systemctl enable --now docker
 # blanket group grant to every /home user. The operator grants the one SSH
 # user the runner connects as, explicitly (see cloud-reproduction-guide.md).
 '
+fi
 
 TMP_META="$(mktemp)"
 printf '%s\n' "${STARTUP_SCRIPT}" > "${TMP_META}"
@@ -1228,13 +1445,27 @@ echo "export IMAGE_PROJECT=\"${IMAGE_PROJECT}\""
 echo "export BOOT_DISK_SIZE=\"${BOOT_DISK_SIZE}\""
 echo "export BOOT_DISK_TYPE=\"${BOOT_DISK_TYPE}\""
 echo "export FIREWALL_ALLOW=\"${FIREWALL_ALLOW}\""
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  echo "export VM_HOST_MODE=\"${VM_HOST_MODE}\""
+  echo "export IMAGE_NAME=\"${RESOLVED_IMAGE_NAME}\""
+  echo "export IMAGE_ID=\"${RESOLVED_IMAGE_ID}\""
+fi
 echo ""
-echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), put Node >= 22"
-echo "on the client VM, then place what the campaign needs (the campaign itself never pulls or fetches):"
-echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
-echo "Then preview and run with the same options:"
-echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --dry-run"
-echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
+if [ "${VM_HOST_MODE}" = "prepared" ]; then
+  echo "Prepared host image ${RESOLVED_IMAGE_NAME} (id ${RESOLVED_IMAGE_ID}) already carries Docker, git, Node and curl."
+  echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), then place what the campaign needs:"
+  echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
+  echo "Then preview and run with the same options (recording the prepared host image in substrate.hostImage):"
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\" --vm-image-project \"\${IMAGE_PROJECT}\" --dry-run"
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\" --vm-image-project \"\${IMAGE_PROJECT}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
+else
+  echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), put Node >= 22"
+  echo "on the client VM, then place what the campaign needs (the campaign itself never pulls or fetches):"
+  echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
+  echo "Then preview and run with the same options:"
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --dry-run"
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
+fi
 echo ""
 echo "When finished, tear down all resources with:"
 echo "  ./docs/benchmarks/cloud/provision-gcp.sh --teardown"

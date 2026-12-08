@@ -135,14 +135,15 @@ missing or unreadable key file is refused before any `gcloud` call, and the scri
 for a key). Defaults: `ZONE=us-central1-a`,
 `MACHINE_TYPE=e2-standard-4`, `CLUSTER_PREFIX=lagrange-bench`, `NETWORK=default`,
 `BOOT_DISK_SIZE=50GB`, `BOOT_DISK_TYPE=pd-ssd` (the disk type bears on results),
-`FIREWALL_ALLOW=tcp:1-65535,udp:1-65535,icmp` (between the VMs only), and the image
-`ubuntu-2404-lts-amd64` in `ubuntu-os-cloud` unless you name another with both `IMAGE_FAMILY` and
-`IMAGE_PROJECT` (for example a project's pre-baked `lagrange-distributed-harness` family); naming
-only one is refused, and the script never switches to an image you did not name. It creates the
+`FIREWALL_ALLOW=tcp:1-65535,udp:1-65535,icmp` (between the VMs only), `VM_HOST_MODE=standard`,
+and the image `ubuntu-2404-lts-amd64` in `ubuntu-os-cloud` unless you name another with both
+`IMAGE_FAMILY` and `IMAGE_PROJECT` (for example a project's pre-baked `lagrange-distributed-harness`
+family); naming only one is refused, and the script never switches to an image you did not name. It creates the
 VMs (the dedicated client VM last) and an intra-cluster firewall rule; a rule of that name that
 already exists was not created by this run and is refused (run `--teardown`, which deletes it).
 gcloud acts as the account of your gcloud configuration; the script prints that account and the
-project before it creates or deletes anything. The startup script installs Docker and git from the image's archive (not pinned;
+project before it creates or deletes anything. In `VM_HOST_MODE=standard` (the preserved default),
+the startup script installs Docker and git from the image's archive (not pinned;
 step 2 records the versions). The script does not open the Docker socket to everyone and does not
 add users to the `docker` group: grant Docker access to the one SSH user the runner connects as
 yourself. SSH host keys are verified as usual; record each VM's host key in `known_hosts` (for
@@ -150,6 +151,49 @@ example with `gcloud compute ssh` once per VM) before the run. Put Node at the r
 engines floor on the client VM. Export the `HOSTS`, `SSH_HOSTS`, `SSH_USER`, `IMAGE_FAMILY`,
 `IMAGE_PROJECT`, `BOOT_DISK_SIZE`, `BOOT_DISK_TYPE` and `FIREWALL_ALLOW` lines the script prints;
 step 2 refuses without any of them and records them for every host.
+
+#### Prepared host image workflow (`VM_HOST_MODE=prepared`)
+
+To avoid first-boot `apt` installation drift and lock contention on benchmark VMs while keeping
+the stock Ubuntu workflow (`VM_HOST_MODE=standard`, default) untouched, build or refresh an
+immutable Ubuntu 24.04 prepared host image in family `lagrange-bench-host-ubuntu2404` (kept
+distinct from `lagrange-distributed-harness`):
+
+```sh
+npm run bench:gcp:build-image
+```
+
+The prepared host image bakes in the benchmark host prerequisites (`docker`, `git`, Node >= 22
+with `npm`, `curl`, `tar`, `ip`, `tc`, `ping`, `awk`). Then provision with explicit
+`VM_HOST_MODE=prepared`, an explicit non-stock `IMAGE_PROJECT` (`ubuntu-os-cloud` is refused),
+and either an explicit exact `IMAGE_NAME` or an explicit `IMAGE_FAMILY`:
+
+```sh
+export PROJECT_ID="your-gcp-project-id"
+export SSH_USER="bench"
+export SSH_PUBLIC_KEY_FILE="$HOME/.ssh/id_ed25519.pub"
+export VM_MAX_RUN_DURATION_SECONDS=25200
+export VM_HOST_MODE="prepared"
+export IMAGE_PROJECT="your-gcp-project-id"
+export IMAGE_FAMILY="lagrange-bench-host-ubuntu2404"   # or set IMAGE_NAME="<exact-image-name>"
+./docs/benchmarks/cloud/provision-gcp.sh
+```
+
+In `VM_HOST_MODE=prepared`:
+- Before spend admission, firewall creation, or VM creation, the script resolves **one** exact
+  `READY` immutable image (`gcloud compute images describe` when `IMAGE_NAME` is set, or one
+  `gcloud compute images describe-from-family` call for the explicitly named `IMAGE_FAMILY`;
+  no silent probing of any other family occurs) and verifies family match when `IMAGE_FAMILY` is
+  set. Missing, non-`READY`, or mismatched images fail closed without consuming a spend attempt.
+- Every VM in the campaign is created with `--image=<resolved-image-name> --image-project=<IMAGE_PROJECT>`
+  (never `--image-family`), so all VMs boot the exact same immutable image.
+- The prepared startup script invokes **zero** `apt` / `apt-get` / package-installer commands: it
+  checks that `docker`, `git`, `node`, `npm`, `curl`, `tar`, `ip`, `tc`, `ping`, and `awk` are
+  present (failing closed non-zero if any is missing, with no automatic install fallback), enables
+  and verifies the Docker daemon, and keeps Docker socket access restricted.
+- In addition to the eight standard exports, create prints `VM_HOST_MODE="prepared"`,
+  `IMAGE_NAME="<resolved-name>"`, and `IMAGE_ID="<resolved-id>"`. Export all of them before
+  running Step 2 (`--place`) and Step 3 (`--dry-run` / live run).
 
 Every VM is created with a provider-enforced lifetime bound; there is no unbounded creation.
 `VM_MAX_RUN_DURATION_SECONDS` is the whole number of seconds each VM may run: the six-VM creation
@@ -181,8 +225,10 @@ or failure.
 ```
 This is the only step that uses the network on purpose; the campaign never pulls or fetches. It
 runs the runner's `--provision` mode with your campaign options (`--targets`, `--lagrange-image`,
-`--lagrange-image-content`): it checks Docker on every VM and git and Node (at the engines floor)
-on the load generator first, then on every VM pulls each
+`--lagrange-image-content`): it checks Docker on every VM and git and Node (at the engines floor,
+plus `curl` in `VM_HOST_MODE=prepared`)
+on the load generator first (refusing with `provisioning_tool_unavailable` or
+`provisioning_node_below_floor`, never installing anything), then on every VM pulls each
 image its role runs, by the reference the
 campaign checks (the Lagrange image by its `@sha256` digest; the comparator images by their
 pinned tags), pushes this checkout's HEAD (the harness commit) into `--client-checkout` on the
@@ -192,8 +238,9 @@ the campaign's
 own check. A failure is typed and names the host and what is missing (a `provisioning_*` code,
 or the code of the campaign check that still refuses); fix it and run the step again. Its
 output records, for every host, how the VMs were created (image family and project, boot disk
-size and type, firewall rules), the Docker server version and the id of every image it verified, and for the
-load generator the git and Node versions. This path
+size and type, firewall rules, plus `hostMode`, `imageName` and `imageId` in prepared mode),
+the Docker server version and the id of every image it verified, and for the
+load generator the git and Node (and, in prepared mode, curl) versions. This path
 is tested through the real CLI with only `ssh` and `git push` scripted, and its generated
 commands (storage preparation, image probe, commit push/checkout/probe, offline install) are
 executed in tests with the real shell, git and npm; it has not yet been run on GCP: registry
@@ -208,7 +255,10 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp
   --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER"
 ```
 The first three `--hosts` addresses are the data hosts and the last is the load generator.
-A live GCP run also needs the `--client-checkout` and `--client-node` you placed with.
+A live GCP run also needs the `--client-checkout` and `--client-node` you placed with. When
+running on prepared host VMs, pass `--vm-host-mode "$VM_HOST_MODE" --vm-image-name "$IMAGE_NAME"
+--vm-image-id "$IMAGE_ID" --vm-image-project "$IMAGE_PROJECT"` (and `--vm-image-family "$IMAGE_FAMILY"`
+when non-empty) so `--dry-run` plans and research campaign headers record `substrate.hostImage`.
 
 ### Step 4 - Tear down
 ```sh

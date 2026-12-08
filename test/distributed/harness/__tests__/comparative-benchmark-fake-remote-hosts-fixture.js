@@ -102,7 +102,10 @@ const RULES = [
   }],
   [/^git --version 2>&1$/u, (host) => (host.gitMissing ? fail(127, 'sh: 1: git: not found') :
     ok('git version 2.43.0'))],
-  [/^'[^']*' --version 2>&1$/u, (host) => ok(host.nodeVersion ?? 'v22.23.2')],
+  [/^curl --version 2>&1$/u, (host) => (host.curlMissing ? fail(127, 'sh: 1: curl: not found') :
+    ok('curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0\nRelease-Date: 2023-12-06'))],
+  [/^'[^']*' --version 2>&1$/u, (host) => (host.nodeMissing ?
+    fail(127, 'sh: 1: node: not found') : ok(host.nodeVersion ?? 'v22.23.2'))],
   [/git init --quiet/u, () => ok()],
   [/git worktree add /u, (host, command) => {
     const commit = word(command, /git worktree add --detach --quiet \S+ (\S+) &&/u);

@@ -78,6 +78,16 @@ extract_filter() {
   done
 }
 
+extract_project() {
+  for a in "$@"; do
+    case "$a" in
+      --project=*)
+        printf '%s' "\${a#--project=}"
+        return 0 ;;
+    esac
+  done
+}
+
 case "$1 $2 $3" in
   "config get-value account")
     [ -e "$S/no-account" ] || echo "${account}"
@@ -85,7 +95,53 @@ case "$1 $2 $3" in
   "config get-value project")
     echo "probed-project"
     exit 0 ;;
+  "compute images describe")
+    name="$4"
+    proj="$(extract_project "$@")"
+    if [ -e "$S/fail-image-describe" ] || [ -e "$S/fail-image-describe-$name" ]; then
+      echo "ERROR: (gcloud.compute.images.describe) API 503 service unavailable" >&2
+      exit 1
+    fi
+    if [ -f "$S/images/\${proj}__\${name}.json" ]; then
+      cat "$S/images/\${proj}__\${name}.json"
+      exit 0
+    fi
+    if [ -f "$S/images/\${name}.json" ]; then
+      cat "$S/images/\${name}.json"
+      exit 0
+    fi
+    echo "ERROR: (gcloud.compute.images.describe) Could not fetch resource:" >&2
+    echo " - The resource 'projects/\${proj}/global/images/\${name}' was not found" >&2
+    exit 1 ;;
   "compute images describe-from-family")
+    fam="$4"
+    proj="$(extract_project "$@")"
+    if [ -e "$S/fail-image-describe" ] || [ -e "$S/fail-image-family-$fam" ]; then
+      echo "ERROR: (gcloud.compute.images.describe-from-family) API 503 service unavailable" >&2
+      exit 1
+    fi
+    target=""
+    if [ -f "$S/image-families/\${proj}__\${fam}" ]; then
+      target="$(cat "$S/image-families/\${proj}__\${fam}")"
+    elif [ -f "$S/image-families/\${fam}" ]; then
+      target="$(cat "$S/image-families/\${fam}")"
+    fi
+    if [ -n "$target" ]; then
+      if [ -f "$S/images/\${proj}__\${target}.json" ]; then
+        cat "$S/images/\${proj}__\${target}.json"
+        exit 0
+      fi
+      if [ -f "$S/images/\${target}.json" ]; then
+        cat "$S/images/\${target}.json"
+        exit 0
+      fi
+    fi
+    case "$*" in
+      *--format=json*)
+        echo "ERROR: (gcloud.compute.images.describe-from-family) Could not fetch resource:" >&2
+        echo " - The resource 'projects/\${proj}/global/images/family/\${fam}' was not found" >&2
+        exit 1 ;;
+    esac
     echo "lagrange-distributed-harness-v1"
     exit 0 ;;
   "compute instances create")
@@ -277,24 +333,48 @@ function writeStateFlag(stateDir, flag) {
   fs.writeFileSync(path.join(stateDir, flag), '');
 }
 
-function seedGcloudState(stateDir, {instances = [], disks = [], firewall = {}, flags = []} = {}) {
+function seedNamedFiles(targetDir, names, content) {
+  for (const name of names) {
+    fs.writeFileSync(path.join(targetDir, name), content);
+  }
+}
+
+function seedKeyValueFiles(targetDir, entries) {
+  for (const [key, value] of Object.entries(entries)) {
+    fs.writeFileSync(path.join(targetDir, key), String(value));
+  }
+}
+
+function seedImageFiles(imagesDir, images) {
+  for (const [name, descriptor] of Object.entries(images)) {
+    const fileKey = descriptor?.project ? `${descriptor.project}__${name}` : name;
+    fs.writeFileSync(path.join(imagesDir, `${fileKey}.json`), JSON.stringify(descriptor));
+  }
+}
+
+function seedGcloudState(stateDir, {
+  instances = [],
+  disks = [],
+  firewall = {},
+  flags = [],
+  images = {},
+  imageFamilies = {},
+} = {}) {
   for (const sub of [
     stateDir,
     path.join(stateDir, 'instances'),
     path.join(stateDir, 'disks'),
     path.join(stateDir, 'firewall'),
+    path.join(stateDir, 'images'),
+    path.join(stateDir, 'image-families'),
   ]) {
     fs.mkdirSync(sub, {recursive: true});
   }
-  for (const name of instances) {
-    fs.writeFileSync(path.join(stateDir, 'instances', name), '');
-  }
-  for (const name of disks) {
-    fs.writeFileSync(path.join(stateDir, 'disks', name), 'seeded-disk');
-  }
-  for (const [name, rule] of Object.entries(firewall)) {
-    fs.writeFileSync(path.join(stateDir, 'firewall', name), rule);
-  }
+  seedNamedFiles(path.join(stateDir, 'instances'), instances, '');
+  seedNamedFiles(path.join(stateDir, 'disks'), disks, 'seeded-disk');
+  seedKeyValueFiles(path.join(stateDir, 'firewall'), firewall);
+  seedImageFiles(path.join(stateDir, 'images'), images);
+  seedKeyValueFiles(path.join(stateDir, 'image-families'), imageFamilies);
   for (const flag of flags) {
     writeStateFlag(stateDir, flag);
   }

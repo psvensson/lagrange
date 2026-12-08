@@ -27,7 +27,14 @@ import {
   buildCampaignSpendPreflight,
   buildComparativeCampaignManifest,
 } from '../comparative-benchmark-campaign-manifest.js';
+import {buildFixtureHeader} from '../comparative-benchmark-fixtures.js';
 import {campaignImagesByRole} from '../comparative-benchmark-host-preparation.js';
+import {
+  INTER_NODE_PATH,
+  SUBSTRATE_KIND,
+  buildSubstrateDescriptor,
+} from '../raw-observation-research-fields.js';
+import {validateCampaignHeader} from '../raw-observation-record.js';
 import {
   createRemoteWorkloadRunner,
   prepareLoadGeneratorCheckout,
@@ -468,3 +475,214 @@ test('campaign CLI binds the expected boot source to the requested product revis
       assert.equal(JSON.parse(result.stdout).executionTarget, 'gcp');
     }
   });
+
+const PREPARED_VM_ARGS = Object.freeze([
+  '--vm-host-mode', 'prepared',
+  '--vm-image-name', 'lagrange-bench-host-ubuntu2404-20261208',
+  '--vm-image-id', '9876543210123456789',
+  '--vm-image-family', 'lagrange-bench-host-ubuntu2404',
+  '--vm-image-project', 'bench-project',
+  '--vm-boot-disk-size', '50GB',
+  '--vm-boot-disk-type', 'pd-ssd',
+  '--vm-firewall-allow', 'tcp:1-65535,udp:1-65535,icmp',
+]);
+const PREPARED_COMMON = Object.freeze([
+  '--execution-target', 'gcp', '--hosts', [...DATA, CLIENT].join(','),
+  '--ssh-user', 'bench', '--ssh-key', SSH_KEY, '--client-checkout', CHECKOUT,
+  '--client-node', '/opt/node/bin/node', '--lagrange-image', LAGRANGE,
+  '--targets', TARGETS.join(','), ...PREPARED_VM_ARGS,
+]);
+
+function cliWithArgs(fake, baseArgs, extraArgs) {
+  const idIndex = arrayFindIndex(extraArgs, (arg) => arg === '--campaign-id');
+  const campaignId = idIndex >= 0 ? extraArgs[idIndex + 1] : 'bench-prov-prepared';
+  const withId = idIndex >= 0 ? extraArgs : ['--campaign-id', campaignId, ...extraArgs];
+  const spendEnv = createSpendEnvForCampaign(campaignId);
+  return spawnSync(process.execPath, [RUNNER, ...baseArgs, ...withId], {
+    cwd: ROOT, encoding: 'utf8', env: {...fake.env, ...spendEnv}, timeout: 120000,
+  });
+}
+
+test('prepared --provision checks git, node (>= floor) and curl without installing anything, records hostMode/imageName/imageId in vm, and preserves content digest & commit checks', () => {
+  const fake = hosts();
+  const placed = cliWithArgs(fake, PREPARED_COMMON, ['--provision']);
+  assert.equal(placed.status, 0, placed.stderr);
+  const state = fake.state();
+  assert.deepEqual(state.unscripted, []);
+  assert.equal(arraySome(state.log, (entry) => /\bapt(-get)?\b/u.test(entry.command)), false);
+  assert.equal(commandsOn(state, CLIENT, /^curl --version 2>&1;/u).length, 1);
+
+  const record = JSON.parse(placed.stdout).provisioned;
+  const expectedVm = {
+    hostMode: 'prepared',
+    imageName: 'lagrange-bench-host-ubuntu2404-20261208',
+    imageId: '9876543210123456789',
+    imageFamily: 'lagrange-bench-host-ubuntu2404',
+    imageProject: 'bench-project',
+    bootDiskSize: '50GB',
+    bootDiskType: 'pd-ssd',
+    firewallAllow: 'tcp:1-65535,udp:1-65535,icmp',
+  };
+  for (const entry of [...record.data, record.client]) {
+    assert.deepEqual(entry.vm, expectedVm);
+  }
+  assert.equal(record.client.curl, 'curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0');
+  assert.equal(record.client.head, HEAD);
+
+  // Content digest refusal still blocks client placement in prepared mode.
+  const badDigestFake = hosts();
+  const badDigest = cliWithArgs(
+    badDigestFake,
+    PREPARED_COMMON,
+    ['--provision', '--lagrange-image-content', `sha256:${'0'.repeat(64)}`],
+  );
+  assert.notEqual(badDigest.status, 0);
+  assert.match(badDigest.stderr, /^image_unavailable: pinned image on 10\.20\.0\.1: reference_content_mismatch$/mu);
+  assert.deepEqual(badDigestFake.state().pushes, []);
+
+  // Missing git, node, curl or below-floor node fail closed with typed codes before any pull.
+  const toolFailures = [
+    [(s) => {
+      s.hosts[CLIENT].gitMissing = true;
+    }, /^provisioning_tool_unavailable: git is not usable/mu],
+    [(s) => {
+      s.hosts[CLIENT].nodeMissing = true;
+    }, /^provisioning_tool_unavailable: node is not usable/mu],
+    [(s) => {
+      s.hosts[CLIENT].curlMissing = true;
+    }, /^provisioning_tool_unavailable: curl is not usable/mu],
+    [(s) => {
+      s.hosts[CLIENT].nodeVersion = 'v20.11.0';
+    }, /^provisioning_node_below_floor: Node v20\.11\.0/mu],
+  ];
+  for (const [mutate, pattern] of toolFailures) {
+    const f = hosts();
+    f.update(mutate);
+    const res = cliWithArgs(f, PREPARED_COMMON, ['--provision']);
+    assert.notEqual(res.status, 0);
+    assert.match(res.stderr, pattern);
+    const s = f.state();
+    assert.equal(arraySome(s.log, (entry) => /^docker pull/u.test(entry.command)), false);
+    assert.equal(arraySome(s.log, (entry) => /\bapt(-get)?\b/u.test(entry.command)), false);
+  }
+});
+
+test('incomplete or inconsistent --vm-host-mode / --vm-image-name / --vm-image-id flags are refused before any SSH call', () => {
+  const baseDry = [
+    '--execution-target', 'gcp', '--hosts', [...DATA, CLIENT].join(','),
+    '--targets', 'lagrange', '--profile', 'research', '--storage-root', '/srv/r',
+    '--lagrange-image', 'lagrange:0.0.0', '--dry-run',
+  ];
+  const invalidCases = [
+    [['--vm-host-mode', 'unknown'], /--vm-host-mode must be standard or prepared/u],
+    [['--vm-host-mode', 'prepared', '--vm-image-name', 'img-1', '--vm-image-id', '42',
+      '--vm-image-project', 'ubuntu-os-cloud'], /refuses stock OS project ubuntu-os-cloud/u],
+    [['--vm-host-mode', 'prepared', '--vm-image-project', 'bench-project'],
+      /--vm-host-mode prepared requires --vm-image-name, --vm-image-id/u],
+    [['--vm-image-name', 'img-1', '--vm-image-project', 'bench-project'],
+      /--vm-image-name and --vm-image-id must be given together/u],
+    [['--vm-image-id', '42', '--vm-image-project', 'bench-project'],
+      /--vm-image-name and --vm-image-id must be given together/u],
+    [['--vm-image-name', 'img-1', '--vm-image-id', '42'],
+      /--vm-image-name and --vm-image-id require --vm-image-project/u],
+    [['--vm-host-mode', 'standard', '--vm-image-name', 'img-1', '--vm-image-id', '42',
+      '--vm-image-project', 'bench-project'], /require --vm-host-mode prepared/u],
+  ];
+  for (const [extra, pattern] of invalidCases) {
+    const fake = hosts();
+    const res = spawnSync(process.execPath, [RUNNER, ...baseDry, ...extra], {
+      cwd: ROOT, encoding: 'utf8', env: fake.env, timeout: 30000,
+    });
+    assert.notEqual(res.status, 0, extra.join(' '));
+    assert.match(res.stderr, pattern, extra.join(' '));
+    assert.deepEqual(fake.state().log, [], 'no SSH calls on usage refusal');
+  }
+});
+
+test('research --dry-run records substrate.hostImage cleanly and substrate descriptor/validator accept valid hostImage while preserving legacy records', () => {
+  const baseDry = [
+    '--execution-target', 'gcp', '--hosts', [...DATA, CLIENT].join(','),
+    '--targets', 'lagrange', '--profile', 'research', '--storage-root', '/srv/r',
+    '--campaign-id', 'bench-host-image-dry', '--lagrange-image', 'lagrange:0.0.0', '--dry-run',
+  ];
+  const preparedDry = spawnSync(process.execPath, [
+    RUNNER, ...baseDry,
+    '--vm-host-mode', 'prepared',
+    '--vm-image-name', 'lagrange-bench-host-ubuntu2404-20261208',
+    '--vm-image-id', '9876543210123456789',
+    '--vm-image-family', 'lagrange-bench-host-ubuntu2404',
+    '--vm-image-project', 'bench-project',
+  ], {cwd: ROOT, encoding: 'utf8'});
+  assert.equal(preparedDry.status, 0, preparedDry.stderr);
+  const preparedPlan = JSON.parse(preparedDry.stdout);
+  assert.deepEqual(preparedPlan.substrate.hostImage, {
+    hostMode: 'prepared',
+    imageProject: 'bench-project',
+    imageFamily: 'lagrange-bench-host-ubuntu2404',
+    imageName: 'lagrange-bench-host-ubuntu2404-20261208',
+    imageId: '9876543210123456789',
+  });
+
+  // Standalone prepared image without family records imageFamily: null.
+  const standaloneDry = spawnSync(process.execPath, [
+    RUNNER, ...baseDry,
+    '--vm-host-mode', 'prepared',
+    '--vm-image-name', 'standalone-img-1',
+    '--vm-image-id', '555',
+    '--vm-image-project', 'bench-project',
+  ], {cwd: ROOT, encoding: 'utf8'});
+  assert.equal(standaloneDry.status, 0, standaloneDry.stderr);
+  assert.deepEqual(JSON.parse(standaloneDry.stdout).substrate.hostImage, {
+    hostMode: 'prepared',
+    imageProject: 'bench-project',
+    imageFamily: null,
+    imageName: 'standalone-img-1',
+    imageId: '555',
+  });
+
+  // Without VM image flags, substrate carries no hostImage (legacy compatibility).
+  const legacyDry = spawnSync(process.execPath, [RUNNER, ...baseDry], {cwd: ROOT, encoding: 'utf8'});
+  assert.equal(legacyDry.status, 0, legacyDry.stderr);
+  assert.equal(Object.hasOwn(JSON.parse(legacyDry.stdout).substrate, 'hostImage'), false);
+
+  // buildSubstrateDescriptor + validateCampaignHeader accept valid hostImage & reject malformed hostImage.
+  const baseSubstrateInput = {
+    kind: SUBSTRATE_KIND.GCP,
+    interNodePath: INTER_NODE_PATH.VPC,
+    hosts: arrayMap(DATA, (ip, idx) => ({
+      hostId: ip, ip, bootId: `b-${idx}`, cpus: 4, memGb: 16, primaryIface: 'ens4', linkType: 'wired',
+    })),
+    loadGeneratorHostId: CLIENT,
+    nodeHostMap: arrayMap(DATA, (ip, nodeIndex) => ({
+      nodeIndex, hostId: ip, declaredHostId: `vm-${ip}`, machineHostName: `vm-${ip}`,
+      declaredHostIdentity: 'observed',
+    })),
+    declaredHostCount: 3,
+    storage: {root: '/srv/r', kind: 'bind'},
+  };
+  const validSub = buildSubstrateDescriptor({
+    ...baseSubstrateInput,
+    hostImage: preparedPlan.substrate.hostImage,
+  });
+  assert.deepEqual(validSub.hostImage, preparedPlan.substrate.hostImage);
+  const headerWithHostImage = {
+    ...buildFixtureHeader({campaignId: 'bench-host-image-hdr', targetIds: ['lagrange']}),
+    substrate: validSub,
+  };
+  validateCampaignHeader(headerWithHostImage);
+  const legacyHeader = {
+    ...buildFixtureHeader({campaignId: 'bench-legacy-hdr', targetIds: ['lagrange']}),
+    substrate: buildSubstrateDescriptor(baseSubstrateInput),
+  };
+  assert.equal(Object.hasOwn(legacyHeader.substrate, 'hostImage'), false);
+  validateCampaignHeader(legacyHeader);
+
+  assert.throws(() => buildSubstrateDescriptor({
+    ...baseSubstrateInput,
+    hostImage: {hostMode: 'prepared', imageProject: 'ubuntu-os-cloud', imageName: 'a', imageId: '1'},
+  }), {code: 'refused_substrate_descriptor'});
+  assert.throws(() => validateCampaignHeader({
+    ...headerWithHostImage,
+    substrate: {...validSub, hostImage: {hostMode: 'prepared', imageProject: 'bench-project', imageName: 'a'}},
+  }), /imageName and .*imageId/u);
+});

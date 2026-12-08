@@ -103,6 +103,10 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 - `audit:style-terminal-vocabulary` — `node scripts/check-style-terminal-vocabulary.js`
 - `audit:voter-readiness-owner` — `node scripts/check-voter-readiness-single-owner.js`
 
+## bench
+
+- `bench:gcp:build-image` — `node scripts/build-gcp-bench-host-image.js`
+
 ## build
 
 - `build:all` — `npm run build:bundle && npm run build:sea`
@@ -312,4 +316,4 @@ Invoke any entry with `npm run <name>` (pass flags after `--`).
 
 ---
 
-213 scripts indexed; 41 have a curated description, 172 fall back to their raw command. Improve coverage in the two sources named in the header comment.
+214 scripts indexed; 41 have a curated description, 173 fall back to their raw command. Improve coverage in the two sources named in the header comment.

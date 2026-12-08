@@ -13,6 +13,7 @@ import {
   arrayFind,
   arrayIncludes,
   arrayIsArray,
+  arrayJoin,
   arrayMap,
   dateNow,
   dateParse,
@@ -96,6 +97,70 @@ function validateRoundTrip(checks, roundTrip, at) {
 
 const SUBSTRATE_TEXT_FIELDS = Object.freeze(['kind', 'interNodePath', 'evidenceUse',
   'declaredHostIdentity']);
+const VM_HOST_MODE = Object.freeze({
+  STANDARD: 'standard',
+  PREPARED: 'prepared',
+});
+const VALID_VM_HOST_MODES = Object.freeze([
+  VM_HOST_MODE.STANDARD,
+  VM_HOST_MODE.PREPARED,
+]);
+const STOCK_UBUNTU_IMAGE_PROJECT = 'ubuntu-os-cloud';
+
+function validateSubstrateHostImageModeRules(checks, hostImage, hasName, hasId, at) {
+  if (hasName !== hasId) {
+    checks.reject(
+      checks.invalidTiming,
+      `${at}.imageName and ${at}.imageId must both be set or both be null`,
+    );
+  }
+  if (hostImage.hostMode === VM_HOST_MODE.PREPARED) {
+    if (!hasName || !hasId) {
+      checks.reject(
+        checks.invalidTiming,
+        `${at} with hostMode=prepared requires non-empty imageName and imageId`,
+      );
+    }
+    if (hostImage.imageProject === STOCK_UBUNTU_IMAGE_PROJECT) {
+      checks.reject(
+        checks.invalidTiming,
+        `${at} with hostMode=prepared refuses stock OS project ${STOCK_UBUNTU_IMAGE_PROJECT}`,
+      );
+    }
+  }
+  if (hostImage.hostMode === VM_HOST_MODE.STANDARD) {
+    checks.requireText(hostImage.imageFamily, `${at}.imageFamily`);
+    if (hasName || hasId) {
+      checks.reject(
+        checks.invalidTiming,
+        `${at} with hostMode=standard refuses imageName/imageId`,
+      );
+    }
+  }
+}
+
+function validateSubstrateHostImage(checks, hostImage, at) {
+  if (hostImage === undefined || hostImage === null) return;
+  checks.requireObject(hostImage, at);
+  checks.requireText(hostImage.imageProject, `${at}.imageProject`);
+  if (hostImage.hostMode !== undefined && hostImage.hostMode !== null) {
+    const mode = checks.requireText(hostImage.hostMode, `${at}.hostMode`);
+    if (!arrayIncludes(VALID_VM_HOST_MODES, mode)) {
+      checks.reject(
+        checks.invalidTiming,
+        `${at}.hostMode must be one of ${arrayJoin(VALID_VM_HOST_MODES, '|')}`,
+      );
+    }
+  }
+  if (hostImage.imageFamily !== undefined && hostImage.imageFamily !== null) {
+    checks.requireText(hostImage.imageFamily, `${at}.imageFamily`);
+  }
+  const hasName = hostImage.imageName !== undefined && hostImage.imageName !== null;
+  const hasId = hostImage.imageId !== undefined && hostImage.imageId !== null;
+  if (hasName) checks.requireText(hostImage.imageName, `${at}.imageName`);
+  if (hasId) checks.requireText(hostImage.imageId, `${at}.imageId`);
+  validateSubstrateHostImageModeRules(checks, hostImage, hasName, hasId, at);
+}
 
 // The campaign header's substrate descriptor, where one is recorded.
 function validateSubstrate(checks, substrate, at) {
@@ -105,6 +170,7 @@ function validateSubstrate(checks, substrate, at) {
   checks.requireArray(substrate.hosts, `${at}.hosts`);
   checks.requireArray(substrate.nodeHostMap, `${at}.nodeHostMap`);
   checks.requireCount(substrate.declaredHostCount, `${at}.declaredHostCount`);
+  validateSubstrateHostImage(checks, substrate.hostImage, `${at}.hostImage`);
 }
 
 const PRODUCT_QUIESCENCE_STATUS = Object.freeze({
@@ -813,6 +879,69 @@ function validateSubstrateNodeCounts(input, rung, nodes, nodeHosts) {
     `host(s) and declares ${expectedNodes}; the map names ${nodeHosts.size}`, {kind: input.kind});
 }
 
+function nonEmptyOptionalText(value, fieldName, kind) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || stringTrim(value) === '') {
+    refuseSubstrate(`substrate hostImage.${fieldName} must be a non-empty string or null`, {kind});
+  }
+  return stringTrim(value);
+}
+
+function validateNormalizedHostImage(normalized, kind) {
+  const hasName = normalized.imageName !== null;
+  const hasId = normalized.imageId !== null;
+  if (hasName !== hasId) {
+    refuseSubstrate('substrate hostImage imageName and imageId must both be set or both null',
+      {kind});
+  }
+  if (normalized.hostMode === VM_HOST_MODE.PREPARED &&
+      (!hasName || !hasId || normalized.imageProject === STOCK_UBUNTU_IMAGE_PROJECT)) {
+    refuseSubstrate(
+      'substrate hostImage with hostMode=prepared requires imageName, imageId and a ' +
+        `non-${STOCK_UBUNTU_IMAGE_PROJECT} imageProject`,
+      {kind},
+    );
+  }
+  if (normalized.hostMode === VM_HOST_MODE.STANDARD &&
+      (!normalized.imageFamily || hasName || hasId)) {
+    refuseSubstrate(
+      'substrate hostImage with hostMode=standard requires imageFamily and forbids ' +
+        'imageName/imageId',
+      {kind},
+    );
+  }
+}
+
+function normalizeSubstrateHostImage(kind, hostImage) {
+  if (hostImage === undefined || hostImage === null) return null;
+  if (kind !== SUBSTRATE_KIND.GCP) {
+    refuseSubstrate(`substrate hostImage is only valid for ${SUBSTRATE_KIND.GCP}`, {kind});
+  }
+  if (!isPlainRecordObject(hostImage)) {
+    refuseSubstrate('substrate hostImage must be an object', {kind});
+  }
+  const imageProject = nonEmptyOptionalText(hostImage.imageProject, 'imageProject', kind);
+  if (!imageProject) {
+    refuseSubstrate('substrate hostImage.imageProject must be a non-empty string', {kind});
+  }
+  const hostMode = nonEmptyOptionalText(hostImage.hostMode, 'hostMode', kind);
+  if (hostMode !== null && !arrayIncludes(VALID_VM_HOST_MODES, hostMode)) {
+    refuseSubstrate(
+      `substrate hostImage.hostMode must be one of ${arrayJoin(VALID_VM_HOST_MODES, '|')}`,
+      {kind},
+    );
+  }
+  const normalized = {
+    hostMode,
+    imageProject,
+    imageFamily: nonEmptyOptionalText(hostImage.imageFamily, 'imageFamily', kind),
+    imageName: nonEmptyOptionalText(hostImage.imageName, 'imageName', kind),
+    imageId: nonEmptyOptionalText(hostImage.imageId, 'imageId', kind),
+  };
+  validateNormalizedHostImage(normalized, kind);
+  return objectFreeze(normalized);
+}
+
 function buildSubstrateDescriptor(input) {
   const rung = RUNG[input?.kind];
   if (!rung) refuseSubstrate(`unknown substrate kind ${JSON.stringify(input?.kind)}`, {input});
@@ -831,12 +960,14 @@ function buildSubstrateDescriptor(input) {
     refuseSubstrate(`${input.kind}: the load generator ` +
       `${loadGeneratorOnProductHost ? 'is' : 'is not'} a product host`, {kind: input.kind});
   }
-  return Object.freeze({kind: input.kind, evidenceUse: rung.evidenceUse,
+  const hostImage = normalizeSubstrateHostImage(input.kind, input.hostImage);
+  return objectFreeze({kind: input.kind, evidenceUse: rung.evidenceUse,
     declaredHostIdentity: identity,
     interNodePath: rung.interNodePath, hosts: input.hosts,
-    loadGenerator: Object.freeze({hostId: input.loadGeneratorHostId}),
+    loadGenerator: objectFreeze({hostId: input.loadGeneratorHostId}),
     nodeHostMap: input.nodeHostMap, declaredHostCount: input.declaredHostCount,
-    storage: input.storage, note: EVIDENCE_USE_NOTE[rung.evidenceUse]});
+    storage: input.storage, note: EVIDENCE_USE_NOTE[rung.evidenceUse],
+    ...(hostImage ? {hostImage} : {})});
 }
 
 /**
@@ -855,8 +986,10 @@ export {
   INTER_NODE_PATH,
   NODE_COUNT,
   PRODUCT_QUIESCENCE_STATUS,
+  STOCK_UBUNTU_IMAGE_PROJECT,
   STRATEGY_FAILURE_CODE,
   SUBSTRATE_KIND,
+  VM_HOST_MODE,
   buildSubstrateDescriptor,
   cleanupRetainedGroupDeployment,
   createDeploymentGroupState,

@@ -13,6 +13,7 @@ import {
   INTER_NODE_PATH,
   NODE_COUNT,
   SUBSTRATE_KIND,
+  VM_HOST_MODE,
   buildSubstrateDescriptor,
 } from './raw-observation-research-fields.js';
 import {researchReadinessBudget} from './comparative-benchmark-campaign-manifest.js';
@@ -431,6 +432,34 @@ function interNodePathOf(substrate) {
   return substrate === SUBSTRATE_KIND.GCP ? INTER_NODE_PATH.VPC : INTER_NODE_PATH.LAN;
 }
 
+function optionalVmText(value) {
+  return value || null;
+}
+
+function buildVmHostImageDescriptor(opts) {
+  if (!opts) return null;
+  const fields = {
+    explicitMode: optionalVmText(opts.vmHostMode),
+    imageFamily: optionalVmText(opts.vmImageFamily),
+    imageProject: optionalVmText(opts.vmImageProject),
+    imageName: optionalVmText(opts.vmImageName),
+    imageId: optionalVmText(opts.vmImageId),
+  };
+  const anyPresent = arraySome([
+    fields.explicitMode, fields.imageFamily, fields.imageProject, fields.imageName, fields.imageId,
+  ], Boolean);
+  if (!anyPresent) return null;
+  const hasExactImage = Boolean(fields.imageName || fields.imageId);
+  const hostMode = fields.explicitMode ?? (hasExactImage ? null : VM_HOST_MODE.STANDARD);
+  return Object.freeze({
+    hostMode,
+    imageProject: fields.imageProject,
+    imageFamily: fields.imageFamily,
+    imageName: fields.imageName,
+    imageId: fields.imageId,
+  });
+}
+
 async function describeSubstrate({opts, hosts, facts, sshRun}) {
   const single = opts.substrate === SUBSTRATE_KIND.SINGLE_HOST;
   const dataFacts = arrayFilter(facts, (_fact, index) => hosts[index].role === DATA_ROLE);
@@ -442,6 +471,8 @@ async function describeSubstrate({opts, hosts, facts, sshRun}) {
     substrate: opts.substrate,
     campaignId: opts.campaignId,
   });
+  const hostImage = opts.substrate === SUBSTRATE_KIND.GCP ?
+    buildVmHostImageDescriptor(opts) : null;
   return buildSubstrateDescriptor({
     kind: opts.substrate,
     interNodePath: interNodePathOf(opts.substrate),
@@ -459,6 +490,7 @@ async function describeSubstrate({opts, hosts, facts, sshRun}) {
     storage: opts.storageRoot ?
       {root: opts.storageRoot, kind: BIND_STORAGE_KIND} :
       {root: null, kind: STORAGE_KIND.CONTAINER_LAYER},
+    ...(hostImage ? {hostImage} : {}),
   });
 }
 
@@ -567,6 +599,8 @@ function recordPendingStorageSubdir(pendingStorageByHost, hosts, subDir) {
 
 function dryRunSubstrate(opts, hosts) {
   const use = RUNG_USE[opts.substrate];
+  const hostImage = opts.substrate === SUBSTRATE_KIND.GCP ?
+    buildVmHostImageDescriptor(opts) : null;
   return {
     kind: opts.substrate,
     evidenceUse: use,
@@ -574,6 +608,7 @@ function dryRunSubstrate(opts, hosts) {
     declaredHostIdentity: opts.substrate === SUBSTRATE_KIND.SINGLE_HOST ?
       DECLARED_HOST_IDENTITY.SYNTHETIC : DECLARED_HOST_IDENTITY.OBSERVED,
     hostRoles: arrayMap(hosts, ({name, ip, role}) => ({name, ip, role})),
+    ...(hostImage ? {hostImage} : {}),
   };
 }
 
@@ -581,6 +616,7 @@ export {
   buildPreparedDeployOpts,
   buildResearchSubstrateDeps,
   buildSubstrateDescriptor,
+  buildVmHostImageDescriptor,
   campaignImagesByRole,
   collectHostFacts,
   describeLoadGenerator,

@@ -81,6 +81,7 @@ import {
   prepareLoadGeneratorCheckout,
 } from '../../../test/distributed/harness/comparative-benchmark-workload-call-site.js';
 import {
+  buildProvisionVmDescriptor,
   comparativeProvisioningPlan,
   harnessCommitPusher,
   provisionComparativeHosts,
@@ -133,6 +134,7 @@ import {
   resolveCheckoutLagrangeProvenance,
   validateProvisionOptions,
   validateSubstrateOptions,
+  validateVmImageOptions,
 } from '../../../test/distributed/harness/comparative-benchmark-revision-source.js';
 import {GIT_OUTPUT_BOUND, execGit} from '../../../scripts/checks/git-invocation.js';
 import {
@@ -173,9 +175,14 @@ Options:
   --ssh-key <path>              gcp only: SSH private key
   --client-checkout <path>      gcp only: checkout on the load generator, at this commit
   --client-node <path>          gcp only: Node >= 22 on the load generator (default: node)
+  --vm-host-mode <standard|prepared>, --vm-image-name <n>, --vm-image-id <id>
+                                gcp only: explicit prepared host image mode and immutable image
+                                identity (with --vm-image-project; recorded in --provision and
+                                research substrate.hostImage)
   --vm-image-family <f>, --vm-image-project <p>, --vm-boot-disk-size <s>,
   --vm-boot-disk-type <t>, --vm-firewall-allow <rules>
-                                with --provision, all required: VM creation facts per host
+                                with --provision, required VM creation facts per host (in prepared
+                                mode --vm-image-name and --vm-image-id replace required family)
   --provision                   gcp only: place images, harness commit, and reference-client
                                 npm cache, verify them, and exit (no campaign)
   --targets <a,b,...>           ${Object.values(COMPARATIVE_TARGET).join(', ')}
@@ -242,6 +249,7 @@ const VALUE_FLAGS = Object.freeze({
   '--lagrange-image-digest': 'lagrangeImageDigest',
   '--lagrange-image-content': 'lagrangeImageContent',
   '--lagrange-revision': 'lagrangeRevision',
+  '--vm-host-mode': 'vmHostMode', '--vm-image-name': 'vmImageName', '--vm-image-id': 'vmImageId',
   '--vm-image-family': 'vmImageFamily', '--vm-image-project': 'vmImageProject',
   '--vm-boot-disk-size': 'vmBootDiskSize', '--vm-boot-disk-type': 'vmBootDiskType',
   '--vm-firewall-allow': 'vmFirewallAllow',
@@ -323,6 +331,7 @@ function validateCliOptions(opts) {
   validateSubstrateOptions(opts);
   validateResearchProfileOptions(opts);
   if (opts.provision) validateProvisionOptions(opts);
+  else validateVmImageOptions(opts);
 }
 
 // Two explicit load generators are ambiguous operator intent, never "the last one".
@@ -345,6 +354,8 @@ function defaultCliOptions(env) {
     offeredRateRaw: '', workersRaw: '',
     measuredOperationsRaw: '', measurementOpsPerWorkerRaw: '', warmupOpsPerWorkerRaw: '',
     repetitionsRaw: '', productCommit: '', dryRun: false, provision: false,
+    vmHostMode: '', vmImageFamily: '', vmImageProject: '', vmImageName: '', vmImageId: '',
+    vmBootDiskSize: '', vmBootDiskType: '', vmFirewallAllow: '',
     ...spendCustodyCliDefaults(env),
     help: false,
   };
@@ -636,9 +647,7 @@ async function provisionGcpHosts({opts, manifest, dataHostCount}) {
   const plan = comparativeProvisioningPlan({targets: manifest.targets,
     lagrangeImage: opts.lagrangeImage, harnessCommit: gitCommit,
     referenceClientLock: readReferenceClientLock(REPO_ROOT, gitCommit),
-    vm: {imageFamily: opts.vmImageFamily, imageProject: opts.vmImageProject,
-      bootDiskSize: opts.vmBootDiskSize, bootDiskType: opts.vmBootDiskType,
-      firewallAllow: opts.vmFirewallAllow},
+    vm: buildProvisionVmDescriptor(opts),
     nodeMinimum: fleetRequirement(REPO_ROOT, gitCommit).nodeMinimum});
   return provisionComparativeHosts({hosts, plan, sshRun: createSshRun(hosts, opts), opts,
     pushHarnessCommit: harnessCommitPusher({controllerRoot: REPO_ROOT,

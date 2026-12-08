@@ -263,6 +263,7 @@
     "distributed:lab:topology": "node scripts/run-distributed-matrix.js --target lab --profile topology",
     "distributed:gcp": "node scripts/run-distributed-matrix.js --target gcp --profile canonical",
     "distributed:gcp:topology": "node scripts/run-distributed-matrix.js --target gcp --profile topology",
+    "bench:gcp:build-image": "node scripts/build-gcp-bench-host-image.js",
     "distributed:rerun-failed": "bash scripts/rerun-failed-distributed-scenarios.sh --verbose",
     "distributed:stop-containers": "node scripts/stop-distributed-harness-containers.js",
     "test:task27:invariant-suite": "bash scripts/run-task27-deterministic-invariant-suite.sh",
