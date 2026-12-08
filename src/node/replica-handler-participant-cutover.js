@@ -234,10 +234,16 @@ function localServiceControlNodeId(handler, candidate, partitionId) {
 }
 
 function currentControlNodeId(handler, service, partitionId) {
+  let hostedLocally = false;
   for (const candidate of handler.localServices.values()) {
+    if (candidate.initialized && !candidate.isShutdown &&
+        candidate.partitionId === partitionId) {
+      hostedLocally = true;
+    }
     const leaderNodeId = localServiceControlNodeId(handler, candidate, partitionId);
     if (leaderNodeId !== null) return leaderNodeId;
   }
+  if (hostedLocally) return null;
   return releaseQueryEngine(handler, service)?.queryExecutor?.bootstrapTopologySnapshotOwner
     ?.resolveCanonicalPartitionLeaderNodeId?.(partitionId) ?? null;
 }
@@ -481,6 +487,62 @@ async function freshCreateRequestRefusal(handler, request) {
   return service === null ? null : localReleaseRefusal(handler, service, request);
 }
 
+function isEligibleOpenControlReadOnlyProbe(service, request) {
+  return service.tableName === TABLES.SQL_TRANSACTIONS &&
+    service.partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS] &&
+    request.trigger === TRIGGER.EXISTING_ORIGIN &&
+    participantCutoverPauseOf(service) === null;
+}
+
+function isUnchangedOpenControlLeader(service, own) {
+  if (participantCutoverPauseOf(service) !== null) return false;
+  const status = service.raft?.readStatus();
+  return status?.role === RAFT_ROLE.LEADER &&
+    status.term === own.membership.term &&
+    status.leaderId === own.leaderReplicaId;
+}
+
+// When sql_transactions-p1 is already OPEN with a valid current proof and a
+// dependent partition asks for an EXISTING_ORIGIN prerequisite verification,
+// verify all committed voters with a fresh read-only INSPECT first. Only when
+// every voter is OBSERVED, drained, schema-enforced and defect-free without
+// pausing do we answer CUT_OVER without interrupting sql_transactions-p1 writes.
+// Any missing voter, pending drain/proposal, schema mismatch, or state change
+// returns null so runCutoverAttempt falls into the authoritative PAUSE path.
+async function tryReadOnlyCurrentControlCutover(handler, service, request, trace) {
+  if (!isEligibleOpenControlReadOnlyProbe(service, request)) return null;
+  const own = await readParticipantReleaseFacts(handler, service,
+    COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
+  if (own.outcome !== OUTCOME.OBSERVED) return null;
+  const release = releaseIdentityOf({partitionId: service.partitionId,
+    targetBuildDigest: request.targetBuildDigest,
+    configurationKey: own.membership.configurationKey,
+    membershipGenerationIndex: own.membership.membershipGenerationIndex});
+  const cohort = release === null ? null : cohortOf(handler, own, null);
+  if (cohort === null) return null;
+  const attempt = buildCutoverAttempt(service, own, request, null);
+  const census = await readCohort(handler, service.partitionId, cohort,
+    request.deadlineAtMs, trace);
+  if (unavailableCensus(census) !== null) return null;
+  const local = census.find((facts) =>
+    facts?.generation?.replicaId === service.replicaId);
+  const clean = local !== undefined &&
+    census.every((facts) => facts.paused === false) &&
+    isRevalidatableSqlTransactionsCohort(service, census) &&
+    releaseCensusDefect(release, census, local, {attempt, requirePaused: false}) === null &&
+    isUnchangedOpenControlLeader(service, own);
+  return clean ? releaseAnswer(OUTCOME.CUT_OVER, {...request, release}, {release, census}) : null;
+}
+
+async function runPrePauseCutoverChecks(handler, service, request, trace) {
+  const localRefusal = request.trigger === TRIGGER.FRESH_CREATE ? null :
+    await localReleaseRefusal(handler, service, request);
+  if (localRefusal !== null) return localRefusal;
+  const controlOwner = await releaseControlOwnerFirst(handler, service, request);
+  if (controlOwner !== null) return controlOwner;
+  return tryReadOnlyCurrentControlCutover(handler, service, request, trace);
+}
+
 async function runCutoverAttempt(handler, request, trace) {
   if (Number.isSafeInteger(request.deadlineAtMs) &&
       handler.timeSource.now() >= request.deadlineAtMs) {
@@ -492,11 +554,8 @@ async function runCutoverAttempt(handler, request, trace) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
       {missingFact: MISSING_FACT.HOSTED_PARTITION});
   }
-  const localRefusal = request.trigger === TRIGGER.FRESH_CREATE ? null :
-    await localReleaseRefusal(handler, service, request);
-  if (localRefusal !== null) return localRefusal;
-  const controlOwner = await releaseControlOwnerFirst(handler, service, request);
-  if (controlOwner !== null) return controlOwner;
+  const prePause = await runPrePauseCutoverChecks(handler, service, request, trace);
+  if (prePause !== null) return prePause;
   // Close the current leader before any awaited remote observation. A
   // missing member cannot leave reachable members open on a failed release.
   raiseParticipantCutoverPause(service);
@@ -655,6 +714,26 @@ function wakePausedLeaderAfterCutover(handler, request, answer) {
   }
 }
 
+function isOperatorBlockedByReadOnlyRun(current, request) {
+  return request.trigger === TRIGGER.OPERATOR &&
+    current.originalTrigger !== TRIGGER.OPERATOR &&
+    request.partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
+}
+
+function joinExistingCutoverRun(handler, current, request, trace, requesterReplicaId) {
+  if (current.targetBuildDigest !== request.targetBuildDigest) {
+    return releaseAnswer(OUTCOME.INVALID, request);
+  }
+  if (request.trigger === TRIGGER.FRESH_CREATE &&
+      current.requesterReplicaId !== requesterReplicaId) {
+    return attemptRefusal(request, OUTCOME.UNAVAILABLE,
+      {missingFact: MISSING_FACT.REPLICA_RELEASE_REPLY});
+  }
+  trace.joinedMessageId = current.trace.messageId;
+  trace.joinedHops = current.trace.hops;
+  return joinParticipantCutover(handler, current, request);
+}
+
 async function runParticipantCutover(handler, request, trace) {
   const refusal = await freshCreateRequestRefusal(handler, request).catch((error) =>
     attemptRefusal(request, OUTCOME.UNAVAILABLE, {reason: String(error?.message ?? error)}));
@@ -665,19 +744,13 @@ async function runParticipantCutover(handler, request, trace) {
     RUNS.set(handler, runs);
   }
   const requesterReplicaId = freshCreateRequesterOf(request);
-  const current = runs.get(request.partitionId);
+  let current = runs.get(request.partitionId);
+  while (current && isOperatorBlockedByReadOnlyRun(current, request)) {
+    await current.promise;
+    current = runs.get(request.partitionId);
+  }
   if (current) {
-    if (current.targetBuildDigest !== request.targetBuildDigest) {
-      return releaseAnswer(OUTCOME.INVALID, request);
-    }
-    if (request.trigger === TRIGGER.FRESH_CREATE &&
-        current.requesterReplicaId !== requesterReplicaId) {
-      return attemptRefusal(request, OUTCOME.UNAVAILABLE,
-        {missingFact: MISSING_FACT.REPLICA_RELEASE_REPLY});
-    }
-    trace.joinedMessageId = current.trace.messageId;
-    trace.joinedHops = current.trace.hops;
-    return joinParticipantCutover(handler, current, request);
+    return joinExistingCutoverRun(handler, current, request, trace, requesterReplicaId);
   }
   const originalTrigger = captureParticipantReleaseDiagnosticTrigger(request);
   const startObservation = readParticipantReleaseClock(handler.timeSource);

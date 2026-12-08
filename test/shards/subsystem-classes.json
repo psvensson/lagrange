@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 369,
+    "bootstrap-membership": 370,
     "cdc-metadata": 100,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 319,
-    "query-sql": 255,
+    "query-sql": 256,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 177,
@@ -22,13 +22,13 @@
     "storage-raft": 174,
     "test-infrastructure": 192,
     "transactions": 19,
-    "transport-messaging": 124,
+    "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3009,
-  "digest": "fnv1a32-3d20fca0",
+  "censusSize": 3012,
+  "digest": "fnv1a32-96e3bb1d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0940e6d5",
+  "observationDigest": "fnv1a32-6a9c6840",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1428,6 +1428,7 @@
     "test/node/replica-executor-activation-handler-boundary.test.js": "bootstrap-membership",
     "test/node/replica-failed-create-cleanup-generation.test.js": "bootstrap-membership",
     "test/node/replica-handler-cache-state.test.js": "bootstrap-membership",
+    "test/node/replica-handler-control-cutover-read-only-and-priority.test.js": "bootstrap-membership",
     "test/node/replica-handler-idempotency.property.test.js": "bootstrap-membership",
     "test/node/replica-handler-leadership-transfer.test.js": "bootstrap-membership",
     "test/node/replica-handler-membership-recovery-run.test.js": "bootstrap-membership",
@@ -1791,6 +1792,7 @@
     "test/query/initial-partition-full-range.property.test.js": "query-sql",
     "test/query/internal-sql-adapter.integration.test.js": "query-sql",
     "test/query/internal-sql-adapter.test.js": "query-sql",
+    "test/query/keyset-pruning-and-range-limit-scan.test.js": "query-sql",
     "test/query/lineage-integration.test.js": "query-sql",
     "test/query/lineage-tracker.test.js": "query-sql",
     "test/query/locking-read-authoritative-reservations.test.js": "query-sql",
@@ -2900,6 +2902,7 @@
     "test/transport/message-router-query-transport-failure-shape.test.js": "transport-messaging",
     "test/transport/message-router-readiness-inflight-reserve.test.js": "transport-messaging",
     "test/transport/message-router-readiness-reserve.test.js": "transport-messaging",
+    "test/transport/message-router-response-writer.test.js": "transport-messaging",
     "test/transport/message-router-superseded-delivery-completion.test.js": "transport-messaging",
     "test/transport/message-router-transport-cleanup.test.js": "transport-messaging",
     "test/transport/message-router.test.js": "transport-messaging",
@@ -16317,6 +16320,34 @@
         "test/test-helpers/lifecycle-state-store.js"
       ]
     },
+    "test/node/replica-handler-control-cutover-read-only-and-priority.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/node/participant-release-client.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/raft/replica-election-timeouts.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/participant-release-observer-resource-fixture.js",
+        "test/test-helpers/participant-release-protocol-fixture.js",
+        "test/test-helpers/participant-transaction-fixture.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/node/replica-handler-idempotency.property.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -19278,7 +19309,6 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/raft-rs-runtime-tuning.js",
-        "src/raft/replica-election-timeouts.js",
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
@@ -21119,6 +21149,13 @@
         "test/test-helpers/canonical-system-metadata-seed.js",
         "test/test-helpers/participant-protocol-double.js",
         "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/keyset-pruning-and-range-limit-scan.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/query/lineage-integration.test.js": {
@@ -35974,6 +36011,11 @@
     "test/transport/message-router-query-transport-failure-shape.test.js": {
       "files": [
         "src/transport/transport-error-codes.js"
+      ]
+    },
+    "test/transport/message-router-response-writer.test.js": {
+      "files": [
+        "src/transport/message-router-response-writer.js"
       ]
     },
     "test/transport/message-router-superseded-delivery-completion.test.js": {

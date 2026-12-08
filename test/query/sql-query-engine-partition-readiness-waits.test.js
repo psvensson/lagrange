@@ -203,6 +203,7 @@ test('SQLQueryEngine - provisionInitialTablePartition accepts canonical ' +
     tableId,
     partitionId,
     replicaCount: 1,
+    targetNodeIds: [localNodeId],
   });
 
   t.equal(

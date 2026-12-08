@@ -19,6 +19,7 @@ import {defineMessageRouterHandlerRegistry} from './message-router-handler-regis
 import {defineMessageRouterDeliveryDelegation} from './message-router-delivery-delegation.js';
 import {defineMessageRouterStatsShutdown} from './message-router-stats-shutdown.js';
 import {createConsensusDeliveryRecord} from './message-router-consensus-delivery.js';
+import {ServiceResponseWriter} from './message-router-response-writer.js';
 import {resolveInProcessConnectionEnvironment} from './in-process-connection-environment.js';
 import {resolveTimeSource} from '../time/time-source.js';
 import {requireIssuedBootIncarnation} from
@@ -330,6 +331,7 @@ class MessageRouter extends EventEmitter {
     this.outboundDeliveryRegistryOwner = new OutboundDeliveryRegistryOwner(
       this,
     );
+    this.serviceResponseWriter = new ServiceResponseWriter();
   }
 }
 

@@ -19,6 +19,12 @@ import {
   getResultRowCount,
   resolveSinglePartitionMergeOptions,
 } from './distributed/parallel-query-partition-outcomes.js';
+import {
+  RANGE_ORDER_OUTCOME,
+  fetchInitialSelectPartitions,
+  orderResolvedPartitionsByKeyRange,
+  readPartitionMetadataPairs,
+} from './distributed/range-ordered-limit-scan.js';
 import {PartitionResolver} from './partition-resolver.js';
 import {
   installQueryExecutorJoinExecutionHelpers,
@@ -75,6 +81,24 @@ function collectReadGenerationsByPartition(results) {
 
 function resolveSelectTableName(ast) {
   return ast?.from?.name || null;
+}
+
+function resolveRangeOrderedPartitionIds(executor, partitionIds, fanoutPlan, tableName) {
+  const rangeScan = fanoutPlan.rangeOrderedLimitScan;
+  if (!rangeScan || partitionIds.length <= 1) {
+    return null;
+  }
+  const pairs = readPartitionMetadataPairs(executor.systemCache, partitionIds);
+  if (!pairs) {
+    return null;
+  }
+  const ordered = orderResolvedPartitionsByKeyRange(
+    pairs,
+    executor.resolveTableInfo(tableName),
+    fanoutPlan.coordinatorTableSchema,
+    rangeScan.direction,
+  );
+  return ordered.outcome === RANGE_ORDER_OUTCOME.ORDERED ? ordered.partitionIds : null;
 }
 
 class QueryExecutorBase {
@@ -514,14 +538,21 @@ class QueryExecutorBase {
     });
     const sql = fanoutPlan.partitionSql;
 
-    const initialFetch = await this.fetchSelectPartitionResults(
+    const orderedPartitionIds = resolveRangeOrderedPartitionIds(
+      this,
       partitionIds,
-      sql,
-      fanoutPlan.partitionParams,
+      fanoutPlan,
+      tableName,
+    );
+    const initialFetch = await fetchInitialSelectPartitions({
+      executor: this,
+      partitionIds,
+      fanoutPlan,
       queryTimestamp,
       tableName,
       options,
-    );
+      orderedPartitionIds,
+    });
     if (!initialFetch.ok) {
       return initialFetch.failureResult;
     }
@@ -596,7 +627,8 @@ class QueryExecutorBase {
       // Metrics logging must not propagate to callers
     }
     const readAuthorityWitnesses = results.map((r) => r.readAuthorityWitness).filter(Boolean);
-    const rowSetComplete = partitionIds.length > 0 && results.length === partitionIds.length &&
+    const rowSetComplete = results.length === initialFetch.expectedResultCount &&
+      partitionIds.length > 0 &&
       results.every((r) =>
         r?.success === true && r?.rowSetComplete === true && r?.partial !== true);
     const authoritativeObservation = rowSetComplete ?

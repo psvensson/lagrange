@@ -129,6 +129,66 @@ function resolveStragglerHedgeThresholdMs(
   );
 }
 
+const HEDGE_SUPERSEDED_ABORT_MESSAGE =
+  'Speculative hedge superseded by winning partition result';
+const HEDGE_ABORT_ERROR_NAME = 'AbortError';
+const HEDGE_MIN_COMPLETED_DIVISOR = 2;
+const HEDGE_TAIL_QUARTER_DIVISOR = 4;
+const HEDGE_MIN_COUNT = 1;
+
+function createHedgeSupersededAbortError() {
+  const error = new Error(HEDGE_SUPERSEDED_ABORT_MESSAGE);
+  error.name = HEDGE_ABORT_ERROR_NAME;
+  error.hedgeSuperseded = true;
+  return error;
+}
+
+/**
+ * Minimum completed partitions in a chunk before straggler hedging may fire.
+ * Requires at least half the chunk (floored, min 1) so a single fast/empty
+ * partition in an 8-partition chunk cannot trigger a 7-partition hedge storm.
+ * @param {number} totalPartitions - Chunk partition count.
+ * @return {number}
+ */
+function resolveMinCompletedForHedge(totalPartitions) {
+  return Math.max(
+    HEDGE_MIN_COUNT,
+    Math.floor(totalPartitions / HEDGE_MIN_COMPLETED_DIVISOR),
+  );
+}
+
+/**
+ * Maximum simultaneous hedges allowed for one chunk (tail-only cap).
+ * @param {number} totalPartitions - Chunk partition count.
+ * @return {number}
+ */
+function resolveMaxHedgesForChunk(totalPartitions) {
+  return Math.min(
+    QUERY_DEFAULTS.COORDINATOR_HEDGE_MAX_CONCURRENT_CAP,
+    Math.max(
+      HEDGE_MIN_COUNT,
+      Math.floor(totalPartitions / HEDGE_TAIL_QUARTER_DIVISOR),
+    ),
+  );
+}
+
+/**
+ * Suppress hedging when completed partitions indicate a heavy bulk scan.
+ * @param {{completedCount: number, totalRows: number, totalBytes: number}} summary
+ * @return {boolean}
+ */
+function shouldSuppressBulkHedge(summary) {
+  if (!summary || summary.completedCount <= 0) {
+    return false;
+  }
+  const meanRows = summary.totalRows / summary.completedCount;
+  const meanBytes = summary.totalBytes / summary.completedCount;
+  return (
+    meanRows >= QUERY_DEFAULTS.COORDINATOR_HEDGE_MAX_MEAN_ROWS ||
+    meanBytes >= QUERY_DEFAULTS.COORDINATOR_HEDGE_MAX_MEAN_BYTES
+  );
+}
+
 /**
  * Settle one partition with its first authoritative outcome. Later
  * arrivals (the losing attempt) are reported to the caller as discarded.
@@ -144,13 +204,16 @@ function settleHedgedPartition(state, partitionId, outcome) {
   state.results.set(partitionId, outcome);
   state.pendingPartitions.delete(partitionId);
   state.settlementResolvers.get(partitionId)(outcome);
-  state.controllers.get(partitionId).abort();
+  state.controllers.get(partitionId).abort(createHedgeSupersededAbortError());
   return true;
 }
 
 export {
   createHedgedFanoutState,
+  resolveMaxHedgesForChunk,
+  resolveMinCompletedForHedge,
   resolveStragglerHedgeThresholdMs,
   resolveWiredHedgeDelivery,
   settleHedgedPartition,
+  shouldSuppressBulkHedge,
 };

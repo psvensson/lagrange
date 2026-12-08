@@ -381,6 +381,39 @@ test('merge retry after FAILED is refused until aborted target teardown complete
     );
   });
 
+function buildDeferredAttempt1SplitWorkflow(workflowOwnerId, store, clock, planSplit) {
+  let provisionAttempt = 0;
+  const noTimers = {setTimeout: () => null, clearTimeout() {}};
+  const {workflow} = buildWorkflow({
+    workflowOwnerId,
+    now: () => clock.now,
+    cdcIntegrationService: store.cdcFor(workflowOwnerId),
+    getTableInfo: store.tablesRow,
+    listTableInfos: () => [store.tablesRow()],
+    getPartitionInfo: store.partitionRow,
+    listTablePartitionRows: () => store.partitionIds().map(store.partitionRow),
+    parsePartitionTransition,
+    groupRetirementScheduler: noTimers,
+    groupRetirementLeaseScheduler: noTimers,
+    listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
+    readCommittedGroupMembers: async (id) => [`${id}-r1`],
+    deliverReplicaRemoval: async () => ({status: 'completed'}),
+    provisionInitialTablePartition: async () => {
+      provisionAttempt += 1;
+      if (provisionAttempt === 1) {
+        throw Object.assign(new Error('Timed out waiting for routable partition service'), {
+          timeoutClassification: {
+            classification: TIMEOUT_BUDGET_CLASSIFICATION.PUBLICATION_WAIT_TIMEOUT,
+          },
+        });
+      }
+    },
+  });
+  readAuthoritativelyFrom(workflow, store);
+  workflow.buildManagedSplitPlan = planSplit;
+  return workflow;
+}
+
 test('split DEFERRED -> ADMISSION_PENDING -> FAILED preserves issued children for cleanup before retry',
   async (t) => {
     const store = await openDescriptorRecordStore(t, {partitions: [{partition_id: SOURCE}]});
@@ -400,36 +433,8 @@ test('split DEFERRED -> ADMISSION_PENDING -> FAILED preserves issued children fo
       };
     };
     const clock = {now: 1000};
-    let provisionAttempt = 0;
     let failProbeInAttempt2 = false;
-    const noTimers = {setTimeout: () => null, clearTimeout() {}};
-    const {workflow} = buildWorkflow({
-      workflowOwnerId: 'owner-d',
-      now: () => clock.now,
-      cdcIntegrationService: store.cdcFor('owner-d'),
-      getTableInfo: store.tablesRow,
-      listTableInfos: () => [store.tablesRow()],
-      getPartitionInfo: store.partitionRow,
-      listTablePartitionRows: () => store.partitionIds().map(store.partitionRow),
-      parsePartitionTransition,
-      groupRetirementScheduler: noTimers,
-      groupRetirementLeaseScheduler: noTimers,
-      listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
-      readCommittedGroupMembers: async (id) => [`${id}-r1`],
-      deliverReplicaRemoval: async () => ({status: 'completed'}),
-      provisionInitialTablePartition: async () => {
-        provisionAttempt += 1;
-        if (provisionAttempt === 1) {
-          throw Object.assign(new Error('Timed out waiting for routable partition service'), {
-            timeoutClassification: {
-              classification: TIMEOUT_BUDGET_CLASSIFICATION.PUBLICATION_WAIT_TIMEOUT,
-            },
-          });
-        }
-      },
-    });
-    readAuthoritativelyFrom(workflow, store);
-    workflow.buildManagedSplitPlan = planSplit;
+    const workflow = buildDeferredAttempt1SplitWorkflow('owner-d', store, clock, planSplit);
     const origProbe = workflow.probeChildProvisioningAdmissions.bind(workflow);
     workflow.probeChildProvisioningAdmissions = async (...args) => {
       if (failProbeInAttempt2) {
@@ -527,36 +532,8 @@ test('split DEFERRED -> SPLIT_PREPARING partial descriptor upgrade -> FAILED cle
       };
     };
     const clock = {now: 1000};
-    let provisionAttempt = 0;
     let failRightUpgrade = false;
-    const noTimers = {setTimeout: () => null, clearTimeout() {}};
-    const {workflow} = buildWorkflow({
-      workflowOwnerId: 'owner-p',
-      now: () => clock.now,
-      cdcIntegrationService: store.cdcFor('owner-p'),
-      getTableInfo: store.tablesRow,
-      listTableInfos: () => [store.tablesRow()],
-      getPartitionInfo: store.partitionRow,
-      listTablePartitionRows: () => store.partitionIds().map(store.partitionRow),
-      parsePartitionTransition,
-      groupRetirementScheduler: noTimers,
-      groupRetirementLeaseScheduler: noTimers,
-      listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
-      readCommittedGroupMembers: async (id) => [`${id}-r1`],
-      deliverReplicaRemoval: async () => ({status: 'completed'}),
-      provisionInitialTablePartition: async () => {
-        provisionAttempt += 1;
-        if (provisionAttempt === 1) {
-          throw Object.assign(new Error('Timed out waiting for routable partition service'), {
-            timeoutClassification: {
-              classification: TIMEOUT_BUDGET_CLASSIFICATION.PUBLICATION_WAIT_TIMEOUT,
-            },
-          });
-        }
-      },
-    });
-    readAuthoritativelyFrom(workflow, store);
-    workflow.buildManagedSplitPlan = planSplit;
+    const workflow = buildDeferredAttempt1SplitWorkflow('owner-p', store, clock, planSplit);
 
     const first = await workflow.execute(SOURCE);
     assert.equal(first.success, false);

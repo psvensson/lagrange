@@ -59,6 +59,10 @@ import {
   intLiteral,
   searchedCase,
 } from './distributed-select-partial-rewrite.js';
+import {
+  buildRangeOrderedLimitScanSpec,
+  buildShadowingSelectAliasSet,
+} from './range-ordered-limit-scan.js';
 
 const FANOUT_PLAN_KIND = Object.freeze({
   SINGLE_PARTITION: 'single_partition',
@@ -251,20 +255,52 @@ function buildOverfetchLimitExpression(limitClause) {
   );
 }
 
-function isOrderByTermPushable(term, isDistinct, aliasSet, selectColumnNames) {
+function hasUnqualifiedShadowedAliasRef(node, shadowingAliases) {
+  if (!node || typeof node !== 'object' || shadowingAliases.size === 0) {
+    return false;
+  }
+  if (Array.isArray(node)) {
+    return node.some((item) => hasUnqualifiedShadowedAliasRef(item, shadowingAliases));
+  }
+  if (node.type === EXPR_TYPE.COLUMN_REF && typeof node.column === 'string') {
+    return !node.table && shadowingAliases.has(node.column.toLowerCase());
+  }
+  return Object.entries(node).some(([key, value]) =>
+    !NON_EXPRESSION_AST_KEYS.has(key) &&
+    hasUnqualifiedShadowedAliasRef(value, shadowingAliases),
+  );
+}
+
+function referencesAnyAlias(orderCols, aliasSet) {
+  for (const col of orderCols) {
+    if (aliasSet.has(col.toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isOrderByTermPushable(
+  term,
+  isDistinct,
+  aliasSet,
+  selectColumnNames,
+  shadowingAliases,
+) {
   const expr = term?.expression ?? term;
-  if (!isDeterministicExpression(expr)) return false;
-  if (expr?.type === EXPR_TYPE.LITERAL && Number.isInteger(expr.value)) {
+  if (
+    !isDeterministicExpression(expr) ||
+    (expr?.type === EXPR_TYPE.LITERAL && Number.isInteger(expr.value)) ||
+    hasUnqualifiedShadowedAliasRef(expr, shadowingAliases)
+  ) {
     return false;
   }
   const orderCols = new Set();
-  if (collectBaseColumnsInNode(expr, orderCols, null).hasStar) {
+  if (
+    collectBaseColumnsInNode(expr, orderCols, null).hasStar ||
+    referencesAnyAlias(orderCols, aliasSet)
+  ) {
     return false;
-  }
-  for (const col of orderCols) {
-    if (aliasSet.has(col.toLowerCase())) {
-      return false;
-    }
   }
   if (!isDistinct) return true;
   const bare = unwrapCollateColumn(expr);
@@ -280,9 +316,16 @@ function canPushOrderByAndLimitInFragmentMerge(
   if (!ast.limit) return false;
   if (ast.distinct && !partitionDistinct) return false;
   const aliasSet = buildNonBaseSelectAliasSet(ast.columns, baseColumnSet);
+  const shadowingAliases = buildShadowingSelectAliasSet(ast.columns);
   const terms = Array.isArray(ast.orderBy) ? ast.orderBy : [];
   return terms.every((term) =>
-    isOrderByTermPushable(term, Boolean(ast.distinct), aliasSet, selectColumnNames));
+    isOrderByTermPushable(
+      term,
+      Boolean(ast.distinct),
+      aliasSet,
+      selectColumnNames,
+      shadowingAliases,
+    ));
 }
 
 function extractWitnessColumnName(schema) {
@@ -353,6 +396,13 @@ function buildFragmentMergePlan(ast, params, schema) {
     schema,
   );
 
+  const overfetchLimit = pushLimit ? buildOverfetchLimitExpression(ast.limit) : null;
+  const rangeOrderedLimitScan = buildRangeOrderedLimitScanSpec(
+    ast,
+    schema,
+    pushLimit,
+    overfetchLimit,
+  );
   const partitionAst = {
     type: ast.type,
     distinct: partitionDistinct,
@@ -363,7 +413,7 @@ function buildFragmentMergePlan(ast, params, schema) {
     groupBy: null,
     having: null,
     orderBy: pushLimit ? ast.orderBy : null,
-    limit: pushLimit ? {count: buildOverfetchLimitExpression(ast.limit), offset: null} : null,
+    limit: pushLimit ? {count: overfetchLimit, offset: null} : null,
     ctes: null,
     setOperation: null,
   };
@@ -386,6 +436,7 @@ function buildFragmentMergePlan(ast, params, schema) {
     coordinatorSql: renderedCoordinator.sql,
     coordinatorParams: renderedCoordinator.params,
     expectedColumns: resolveExpectedOutputColumns(ast),
+    rangeOrderedLimitScan,
   };
 }
 

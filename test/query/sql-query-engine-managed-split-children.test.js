@@ -760,7 +760,7 @@ test('SQLQueryEngine - provisionInitialTablePartition fails when the full ' +
   const durationMs = Date.now() - startedAt;
 
   t.same(
-    createdTargetNodeIds,
+    [...createdTargetNodeIds].sort(),
     ['node-a', 'node-b', 'node-c'],
     'provisioning should attempt all target nodes',
   );
@@ -1177,7 +1177,7 @@ test('SQLQueryEngine - provisionInitialTablePartition can stop waiting once ' +
   });
 
   t.same(
-    createdTargetNodeIds,
+    [...createdTargetNodeIds].sort(),
     ['node-a', 'node-b', 'node-c'],
     'split provisioning should still dispatch the full desired replica set',
   );
@@ -1331,7 +1331,7 @@ test('SQLQueryEngine - provisionInitialTablePartition tolerates one failed ' +
   });
 
   t.same(
-    createdTargetNodeIds,
+    [...createdTargetNodeIds].sort(),
     ['node-a', 'node-b', 'node-c'],
     'split provisioning should attempt the full desired replica set',
   );

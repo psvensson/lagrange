@@ -22,9 +22,12 @@ import {
 } from './parallel-query-partition-outcomes.js';
 import {
   createHedgedFanoutState,
+  resolveMaxHedgesForChunk,
+  resolveMinCompletedForHedge,
   resolveStragglerHedgeThresholdMs,
   resolveWiredHedgeDelivery,
   settleHedgedPartition,
+  shouldSuppressBulkHedge,
 } from './parallel-query-hedging.js';
 
 const parallelQueryCoordinatorHedgingMethods = {
@@ -190,8 +193,15 @@ const parallelQueryCoordinatorHedgingMethods = {
    * @private
    */
   hedgePendingStragglers(sql, params, metrics, speculativePromises, hedging) {
-    if (hedging.pendingPartitions.size === 0 ||
-      !metrics.hasCompletedPartitions()) {
+    if (hedging.pendingPartitions.size === 0) {
+      return;
+    }
+    const chunkSize = hedging.controllers.size;
+    const completedSummary = metrics.getCompletedSummary();
+    if (completedSummary.completedCount < resolveMinCompletedForHedge(chunkSize)) {
+      return;
+    }
+    if (shouldSuppressBulkHedge(completedSummary)) {
       return;
     }
     const stragglerThreshold = resolveStragglerHedgeThresholdMs(
@@ -202,7 +212,11 @@ const parallelQueryCoordinatorHedgingMethods = {
     if (elapsedMs < stragglerThreshold) {
       return;
     }
+    const maxHedges = resolveMaxHedgesForChunk(chunkSize);
     for (const partitionId of hedging.pendingPartitions) {
+      if (speculativePromises.size >= maxHedges) {
+        break;
+      }
       if (!speculativePromises.has(partitionId)) {
         this.startSpeculativeExecution(
           partitionId,

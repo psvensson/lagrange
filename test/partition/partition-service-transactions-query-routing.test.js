@@ -1320,25 +1320,27 @@ test('PartitionService - isWriteQuery detects write operations', async (t) => {
   t.equal(partition.isWriteQuery(''), false, 'empty string is not write');
 });
 
-test('PartitionService - election jitter prevents timeout overlap', async (t) => {
-  // Bug: ELECTION_JITTER_PER_REPLICA_MS (500ms) is smaller than the
-  // election timeout range width (3000 - 1000 = 2000ms). This means
-  // r1 [1000,3000] and r2 [1500,3500] overlap, so r2 can fire before
-  // r1, causing unnecessary re-elections and leadership instability.
-  // The jitter must be >= (electionMax - electionMin) to guarantee
-  // that replica N always times out before replica N+1.
+test('PartitionService - raft-rs election stagger stays distinct and bounded', async (t) => {
+  // Native raft-rs uses pre_vote + check_quorum and randomizes in
+  // [electionTick, 2 * electionTick). Per-replica jitter must exceed the
+  // runtime tick interval so replica indices get distinct election ticks,
+  // while keeping a 3-voter cohort's max randomized election/check_quorum
+  // window well below the control-plane readiness lease.
   const {PARTITION_SERVICE_VALUE} = await import(
     '../../src/partition/partition-service-constants.js'
   );
 
-  const electionRange =
-    PARTITION_SERVICE_VALUE.RAFT_ELECTION_MAX_DEFAULT_MS -
-    PARTITION_SERVICE_VALUE.RAFT_ELECTION_MIN_DEFAULT_MS;
+  const electionMin = PARTITION_SERVICE_VALUE.RAFT_ELECTION_MIN_DEFAULT_MS;
   const jitter = PARTITION_SERVICE_VALUE.ELECTION_JITTER_PER_REPLICA_MS;
+  const threeReplicaMaxWindowMs = 2 * (electionMin + (2 * jitter));
 
   t.ok(
-    jitter >= electionRange,
-    `Jitter (${jitter}ms) must be >= election range width ` +
-    `(${electionRange}ms) to prevent timeout overlap between replicas`,
+    jitter >= 50,
+    `Jitter (${jitter}ms) must produce distinct election ticks at 20ms/50ms ticks`,
+  );
+  t.ok(
+    threeReplicaMaxWindowMs <= 4000,
+    `3-replica max election window (${threeReplicaMaxWindowMs}ms) must stay ` +
+    'bounded well below the 15s readiness lease',
   );
 });

@@ -162,6 +162,25 @@ class QueryExecutionMetrics {
   }
 
   /**
+   * Summarize completed partition count and aggregate payload size for
+   * tail-only, payload-gated straggler hedging.
+   * @return {{completedCount: number, totalRows: number, totalBytes: number}}
+   */
+  getCompletedSummary() {
+    let completedCount = 0;
+    let totalRows = 0;
+    let totalBytes = 0;
+    for (const partitionMetrics of this.partitionMetrics.values()) {
+      if (partitionMetrics.status === QUERY_STATUS.COMPLETED) {
+        completedCount += 1;
+        totalRows += partitionMetrics.rowCount;
+        totalBytes += partitionMetrics.bytesRead;
+      }
+    }
+    return {completedCount, totalRows, totalBytes};
+  }
+
+  /**
    * Calculate median latency of completed partitions.
    * @return {number} Median latency in ms.
    */

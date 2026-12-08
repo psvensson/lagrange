@@ -1,3 +1,4 @@
+import {ROUTER_MESSAGE_TYPE} from '../constants/transport.js';
 import {assertDeliveryOpen, remainingDeliveryMs, withDeliveryLifetime}
   from './message-router-delivery-lifetime.js';
 export {sendMessage} from './message-router-ack-delivery.js';
@@ -522,9 +523,14 @@ export async function resolveRecoverableDeliveryError(
 }
 
 export function sendRaw(router, ws, message) {
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(message));
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    return;
   }
+  if (router?.serviceResponseWriter && message?.type === ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE) {
+    router.serviceResponseWriter.enqueue(ws, message);
+    return;
+  }
+  ws.send(JSON.stringify(message));
 }
 
 export function isRegistered(router, address) {

@@ -188,7 +188,7 @@ function describeEffectiveRaftRsTiming(timing = {}) {
   const effectiveHeartbeatMs = heartbeatTick * derivedTickMs;
   const effectiveElectionMinMs = electionTick * derivedTickMs;
   // Native raft-rs randomizes election timeout in [electionTick, 2 * electionTick),
-  // so the effective window width equals effectiveElectionMinMs (1000ms + 2500ms * i
+  // so the effective window width equals effectiveElectionMinMs (1000ms + 200ms * i
   // at default jitter) rather than a fixed 2000ms span.
   const effectiveElectionMaxMs =
     NATIVE_ELECTION_MAX_MULTIPLIER * electionTick * derivedTickMs;
@@ -250,7 +250,7 @@ function describeCreatedCoreTiming({
   const effectiveHeartbeatMs = heartbeatTick * derivedTickMs;
   const effectiveElectionMinMs = electionTick * derivedTickMs;
   // Native raft-rs randomizes election timeout in [electionTick, 2 * electionTick),
-  // so the effective window width equals effectiveElectionMinMs (1000ms + 2500ms * i
+  // so the effective window width equals effectiveElectionMinMs (1000ms + 200ms * i
   // at default jitter) rather than a fixed 2000ms span.
   const effectiveElectionMaxMs =
     NATIVE_ELECTION_MAX_MULTIPLIER * electionTick * derivedTickMs;

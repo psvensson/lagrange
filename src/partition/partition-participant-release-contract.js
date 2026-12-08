@@ -174,6 +174,10 @@ function isTopologyBlockingRelease(facts, options = {}) {
   return !postOriginReadable;
 }
 
+function isMissingRequiredPause(facts, requirePaused) {
+  return requirePaused === false ? facts.paused !== false : facts.paused !== true;
+}
+
 function releaseFactsDefect(release, facts, options = {}) {
   const {originRequired = true} = options;
   if (facts?.outcome !== OUTCOME.OBSERVED || !facts.membership || !facts.generation ||
@@ -186,7 +190,8 @@ function releaseFactsDefect(release, facts, options = {}) {
     return OUTCOME.STALE;
   }
   if (facts.buildDigest !== release.targetBuildDigest) return OUTCOME.BUILD_MISMATCH;
-  if (facts.paused !== true || !sameReplicaGeneration(facts.generation, facts.generation) ||
+  if (isMissingRequiredPause(facts, options.requirePaused) ||
+      !sameReplicaGeneration(facts.generation, facts.generation) ||
       !nonempty(facts.leaderReplicaId) || !ordinal(facts.membership.term) ||
       facts.membership.term === 0) return OUTCOME.STALE;
   if (!isReleaseDrained(facts.work)) return OUTCOME.DRAIN_PENDING;

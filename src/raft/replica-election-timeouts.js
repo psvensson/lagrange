@@ -6,7 +6,7 @@
 import {NUM, STRING} from '../constants/index.js';
 
 const RAFT_TIMING_DEFAULT = Object.freeze({
-  HASH_MODULO: NUM.TEN,
+  MIN_BOUNDED_SLOTS: NUM.THREE,
 });
 
 /**
@@ -36,8 +36,11 @@ function computeReplicaElectionTimeouts(options = {}) {
     const hashCode = replicaId.split(STRING.EMPTY).reduce(
       (acc, char) => acc + char.charCodeAt(0), 0,
     );
-    replicaIndex = replicaIds.length +
-      (hashCode % RAFT_TIMING_DEFAULT.HASH_MODULO);
+    const boundedSlots = Math.max(
+      replicaIds.length,
+      RAFT_TIMING_DEFAULT.MIN_BOUNDED_SLOTS,
+    );
+    replicaIndex = hashCode % boundedSlots;
   }
 
   const jitterMs = replicaIndex * electionJitterPerReplicaMs;

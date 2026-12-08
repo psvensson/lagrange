@@ -167,7 +167,7 @@ const DEFAULT_CONFIG = {
     syncTimeoutMs: 60000, // 60 seconds to wait for voter-ready activation
   },
   queryCoordinator: {
-    maxParallelPartitions: 1000, // Max partitions per query (Req 26.2)
+    maxParallelPartitions: 8, // Bounded fan-out concurrency per chunk (Req 26.2)
     maxConcurrentConnections: 10000, // Max concurrent connections (Req 26.8)
     maxResultBufferBytes: 1073741824, // 1GB result buffer limit (Req 26.3)
     queryTimeoutMs: 30000, // 30 second query timeout (Req 26.12)

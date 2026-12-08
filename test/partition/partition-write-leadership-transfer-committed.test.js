@@ -45,7 +45,6 @@ import {LoggingService} from '../../src/logging/logging-service.js';
 import {
   PARTITION_SERVICE_DEFAULT,
   PARTITION_SERVICE_OPERATION,
-  PARTITION_SERVICE_VALUE,
 } from '../../src/partition/partition-service-constants.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
@@ -60,8 +59,6 @@ import {decodeCommittedProposal} from
   '../../src/raft/raft-rs-proposal-codec.js';
 import {RAFT_RS_ENTRY_TYPE} from
   '../../src/raft/raft-rs-ready-loop-constants.js';
-import {computeReplicaElectionTimeouts} from
-  '../../src/raft/replica-election-timeouts.js';
 import {setActualCoreEntryObserver} from
   '../../src/raft/raft-rs-runtime-owner.js';
 import {recoveryRetryWindowMsOf} from
@@ -82,19 +79,12 @@ const RAFT_TIMING = Object.freeze({
   electionTimeoutMinMs: 150,
   electionTimeoutMaxMs: 300,
 });
-// Production's default election timeout for a replica at index 1 of its
-// group, derived by the owner that derives it for every partition replica.
-const INDEX_ONE_TIMEOUTS = computeReplicaElectionTimeouts({
-  replicaId: 'second', replicaIds: ['first', 'second'],
-  baseElectionMinMs: PARTITION_SERVICE_VALUE.RAFT_ELECTION_MIN_DEFAULT_MS,
-  baseElectionMaxMs: PARTITION_SERVICE_VALUE.RAFT_ELECTION_MAX_DEFAULT_MS,
-  electionJitterPerReplicaMs:
-    PARTITION_SERVICE_VALUE.ELECTION_JITTER_PER_REPLICA_MS,
-});
-const PRODUCTION_INDEX_ONE_TIMING = Object.freeze({
+// An explicit election window strictly longer than USER_TRANSACTION_WRITE_DEFER_BUDGET_MS
+// (2000ms) so the write deferral budget expires while transfer is still active.
+const LONG_TRANSFER_WINDOW_TIMING = Object.freeze({
   heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
-  electionTimeoutMinMs: INDEX_ONE_TIMEOUTS.electionMinMs,
-  electionTimeoutMaxMs: INDEX_ONE_TIMEOUTS.electionMaxMs,
+  electionTimeoutMinMs: 2500,
+  electionTimeoutMaxMs: 5000,
 });
 const DEFERRED_ROW_ID = 'row-past-budget';
 const DEFERRED_ENTRY_ID = 'write-past-deferral-budget';
@@ -257,7 +247,7 @@ test('a write the leader serves during a leadership transfer is committed: ' +
 test('a write still deferred when its budget ends inside a transfer window ' +
   'is answered as the typed deferral, never success, and nothing of it is ' +
   'stored', {timeout: TEST_TIMEOUT_MS}, async () => {
-  await withTransferToCutOffVoter(PRODUCTION_INDEX_ONE_TIMING, async ({group,
+  await withTransferToCutOffVoter(LONG_TRANSFER_WINDOW_TIMING, async ({group,
     leader, termBefore, proposals}) => {
     assert.ok(recoveryRetryWindowMsOf(leader.raftTimingConfig) >
       PARTITION_SERVICE_DEFAULT.USER_TRANSACTION_WRITE_DEFER_BUDGET_MS,

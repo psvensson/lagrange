@@ -282,7 +282,8 @@ test('timing: I3 (re-arm), I8 (first campaign), I4/B13 (transfer abort ' +
     // I8: the first campaign a scheduled replica could make.
     assert.equal(timing.electionMinMs, electionMinMs +
       replicaIndex * RAFT_ELECTION_TIMING.JITTER_PER_REPLICA_MS,
-    `I8: first campaign no earlier than 1.0 s + 2.5 s x ${replicaIndex}`);
+    'I8: first campaign no earlier than 1.0 s + ' +
+      `${RAFT_ELECTION_TIMING.JITTER_PER_REPLICA_MS} ms x ${replicaIndex}`);
     // I4 / B13: raft-rs aborts a transfer after the LEADER's election
     // timeout; the REPLACE owner retries after 5 s.
     const abortWindowMs = recoveryRetryWindowMsOf(timing);
@@ -290,16 +291,9 @@ test('timing: I3 (re-arm), I8 (first campaign), I4/B13 (transfer abort ' +
     const retryMs = PRIORITY_PUBLICATION_LEADER_HANDOFF_EVIDENCE
       .REQUEST_RETRY_AFTER_MS;
     assert.equal(retryMs, 5000);
-    if (replicaIndex <= 1) {
-      assert.ok(abortWindowMs < retryMs,
-        `B13: a premature transfer from index ${replicaIndex} is aborted ` +
-          'before the retry: one refusal, then completion');
-    } else {
-      assert.ok(abortWindowMs >= retryMs,
-        `B13 (recorded): from index ${replicaIndex} the abort window ` +
-          '(6.0 s) outlasts the 5 s retry; raft-rs ignores a repeated ' +
-          'request to the same transferee, so the retry is harmless');
-    }
+    assert.ok(abortWindowMs < retryMs,
+      `B13: a premature transfer from index ${replicaIndex} (${abortWindowMs}ms) ` +
+        'is aborted before the 5 s retry: one refusal, then completion');
   }
 });
 

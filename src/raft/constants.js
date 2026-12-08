@@ -23,13 +23,13 @@ const RAFT_ELECTION_TIMING = Object.freeze({
   HEARTBEAT_DEFAULT_MS: 150,
   ELECTION_MIN_DEFAULT_MS: 1000,
   ELECTION_MAX_DEFAULT_MS: 3000,
-  // Jitter added per replica index to stagger election timeouts.
-  // In the JS engine this exceeds (ELECTION_MAX - ELECTION_MIN) = 2000ms so
-  // replica N's max timeout is below replica N+1's min timeout; on the native
-  // raft-rs engine where effective max is 2 * effectiveElectionMinMs, 2500ms
-  // staggers replica startup windows without making higher-index windows
-  // strictly disjoint from lower-index windows.
-  JITTER_PER_REPLICA_MS: 2500,
+  // Per-replica election-timeout stagger on native raft-rs (which uses
+  // pre_vote + check_quorum and randomizes in [electionTick, 2 * electionTick)).
+  // 200ms gives distinct per-index ticks at 20ms/50ms tick intervals while
+  // keeping follower check_quorum lease windows and leader stepdown bounded
+  // (1.0s/1.2s/1.4s min -> 2.0s/2.4s/2.8s max for indices 0/1/2) well below
+  // the 15s control-plane readiness lease.
+  JITTER_PER_REPLICA_MS: 200,
 });
 
 export {

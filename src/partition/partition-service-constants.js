@@ -705,11 +705,9 @@ const PARTITION_SERVICE_VALUE = Object.freeze({
   RAFT_HEARTBEAT_DEFAULT_MS: RAFT_ELECTION_TIMING.HEARTBEAT_DEFAULT_MS,
   RAFT_ELECTION_MIN_DEFAULT_MS: RAFT_ELECTION_TIMING.ELECTION_MIN_DEFAULT_MS,
   RAFT_ELECTION_MAX_DEFAULT_MS: RAFT_ELECTION_TIMING.ELECTION_MAX_DEFAULT_MS,
-  // Jitter added per replica index to stagger election timeouts.
-  // Must be >= (RAFT_ELECTION_MAX - RAFT_ELECTION_MIN) so that
-  // replica N's max timeout is always less than replica N+1's min timeout.
-  // This guarantees r1 always fires first, preventing re-elections.
-  // r1: [1000,3000], r2: [3500,5500], r3: [6000,8000], etc.
+  // Bounded per-replica election stagger for native raft-rs (pre_vote +
+  // check_quorum), keeping election and check_quorum lease windows tight
+  // (r0: [1000,2000], r1: [1200,2400], r2: [1400,2800] at default 1000ms min).
   ELECTION_JITTER_PER_REPLICA_MS: RAFT_ELECTION_TIMING.JITTER_PER_REPLICA_MS,
   CDC_WHERE_LIMIT: NUM.HUNDRED,
   CDC_PARSE_LIMIT: NUM.HUNDRED,

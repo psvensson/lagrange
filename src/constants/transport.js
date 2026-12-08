@@ -72,6 +72,12 @@ const TRANSPORT_DEFAULT = Object.freeze({
   // (pending application batches + ws.bufferedAmount + new encoded batch).
   CONSENSUS_MAX_PEER_BUFFERED_BYTES: 8 * BULK_CHANNEL_MIB,
   CONSENSUS_MAX_TOTAL_BUFFERED_BYTES: 32 * BULK_CHANNEL_MIB,
+  // High-water mark for outbound SERVICE_RESPONSE frames on a peer socket
+  // (8x below CONSENSUS_MAX_PEER_BUFFERED_BYTES so bulk query responses never
+  // inflate ws.bufferedAmount past the consensus refusal limit or starve
+  // immediate ACK/PONG/CONSENSUS_ENVELOPE frames).
+  SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES: BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_BACKPRESSURE_POLL_MS: 5,
   // ends-on: the peer acknowledges or answers the message
   MESSAGE_TIMEOUT_MS: 5000,
   ACK_TIMEOUT_QUARANTINE_THRESHOLD: 2,

@@ -242,7 +242,7 @@ async (t) => {
   );
   t.equal(quorumSummary.committedReplicaCount, 2);
   t.equal(quorumSummary.missingReplicaCount, 1);
-  t.same(createdTargetNodeIds, ['node-a', 'node-b']);
+  t.same([...createdTargetNodeIds].sort(), ['node-a', 'node-b']);
   t.equal(getSleepCalls(), 0);
   t.equal(clock.nowMs, 0, 'quorum retry completes in one pass with nowMs === 0');
 
@@ -258,7 +258,7 @@ async (t) => {
   t.equal(fullSummary.contractState, OWNER_CONTRACT_STATE.READY);
   t.equal(fullSummary.committedReplicaCount, 3);
   t.equal(fullSummary.missingReplicaCount, 0);
-  t.same(createdTargetNodeIds, ['node-a', 'node-b', 'node-c']);
+  t.same([...createdTargetNodeIds].sort(), ['node-a', 'node-b', 'node-c']);
   t.equal(getSleepCalls(), 0);
   t.equal(clock.nowMs, 0);
 });

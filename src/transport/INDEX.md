@@ -34,6 +34,7 @@ documentClass: generated
 - [message-router-peer-liveness.js](message-router-peer-liveness.js) - A ping spent its bound without a PONG and the ping resolves dead (the connection was replaced, or no recent inbound... (importers: few)
 - [message-router-pending-response-ledger.js](message-router-pending-response-ledger.js) - A SERVICE_RESPONSE waiter spent its remaining delivery bound: one wait_bound_spent ERROR naming the target and what... (importers: one)
 - [message-router-reconnect-behaviors.js](message-router-reconnect-behaviors.js) - No leading comment; first export: resolveNodeAddressForDelivery. (importers: one)
+- [message-router-response-writer.js](message-router-response-writer.js) - Router-owned bounded per-socket writer for outbound SERVICE_RESPONSE frames. (importers: few)
 - [message-router-server-lifecycle.js](message-router-server-lifecycle.js) - Server and self-connection lifecycle for the message router: initialize, start the WebSocket (or in-process) server,... (importers: one)
 - [message-router-shared-vocabulary.js](message-router-shared-vocabulary.js) - No leading comment; first export: CONNECTION_CLOSE_DISPOSITION. (importers: many)
 - [message-router-shared.js](message-router-shared.js) - Owner contract: Owner: MessageRouterShared owns transport vocabulary and shared routing helpers. (importers: many)

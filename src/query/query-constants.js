@@ -490,7 +490,7 @@ const QUERY_DEFAULTS = Object.freeze({
   // ends-on: enough target nodes admit the required replicas
   TABLE_CREATE_TARGET_NODE_CONVERGENCE_TIMEOUT_MS: TIME_MS.SECOND,
 
-  COORDINATOR_MAX_PARALLEL_PARTITIONS: NUM.THOUSAND,
+  COORDINATOR_MAX_PARALLEL_PARTITIONS: NUM.EIGHT,
   COORDINATOR_MAX_CONCURRENT_CONNECTIONS: NUM.THOUSAND * NUM.TEN,
   COORDINATOR_MAX_RESULT_BUFFER_BYTES: NUM.BYTES_PER_MIB * NUM.BYTES_PER_KIB,
   // ends-on: every partition result of the fan-out chunk arrives
@@ -502,6 +502,12 @@ const QUERY_DEFAULTS = Object.freeze({
   // chunk-relative and collapses toward zero on fast fan-outs; the floor
   // keeps hedging from firing on ordinary latency jitter.
   COORDINATOR_HEDGE_MIN_STRAGGLER_THRESHOLD_MS: NUM.HUNDRED,
+  // Bulk-scan payload gates and tail concurrency cap for straggler hedging.
+  // Hedging is meant for latency-tail point/small queries, never for
+  // duplicating multi-hundred-kilobyte streaming/full-partition scans.
+  COORDINATOR_HEDGE_MAX_MEAN_ROWS: NUM.HUNDRED,
+  COORDINATOR_HEDGE_MAX_MEAN_BYTES: 65536,
+  COORDINATOR_HEDGE_MAX_CONCURRENT_CAP: 2,
 });
 
 export {

@@ -270,6 +270,7 @@ class MessageRouterStatsShutdown {
       this.failOutboundQueueGracefully(nodeId, shutdownError);
     }
     this.outboundQueues.clear();
+    this.serviceResponseWriter.clearAll();
     this.outboundDeliveryRegistryOwner?.bumpPressureRevision?.();
     const closePromises = [];
     for (const [, connection] of this.nodeConnections) {

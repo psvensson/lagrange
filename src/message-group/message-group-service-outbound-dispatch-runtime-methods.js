@@ -14,6 +14,18 @@ const DIRECT_DELIVERY_RETRY_WAIT = Object.freeze({
   awaited: 'acknowledged direct transport delivery to the target service',
 });
 
+function logDirectOnlyFailure(logger, logMessage, fields, error, signal) {
+  const callerAborted = signal?.aborted === true || error?.hedgeSuperseded === true;
+  const logLevel = error?.deferRetry === true || callerAborted ? 'debug' : 'error';
+  logger[logLevel](logMessage, {
+    ...fields,
+    error: error.message,
+    deferRetry: error?.deferRetry === true,
+    callerAborted,
+    retryAfterMs: Number.isFinite(error?.retryAfterMs) ? error.retryAfterMs : null,
+  });
+}
+
 /**
  * Direct delivery spent its attempt budget without an acknowledgement:
  * one wait_bound_spent ERROR with the last failure. The caller then falls
@@ -345,18 +357,12 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
           delivery: deliveryResult,
         };
       } catch (error) {
-        const logLevel = error?.deferRetry === true ? 'debug' : 'error';
-        this.logger[logLevel](
+        logDirectOnlyFailure(
+          this.logger,
           MESSAGE_GROUP_SERVICE_LITERAL.FAILED_TO_SEND_MESSAGE,
-          {
-            messageId,
-            targetService,
-            error: error.message,
-            deferRetry: error?.deferRetry === true,
-            retryAfterMs: Number.isFinite(error?.retryAfterMs) ?
-              error.retryAfterMs :
-              null,
-          },
+          {messageId, targetService},
+          error,
+          signal,
         );
         messageEnvelope.status = MessageStatus.FAILED;
         throw error;

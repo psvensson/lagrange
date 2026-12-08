@@ -48,8 +48,9 @@ Entity types:
   (`src/raft/constants.js`)
 - Replica-index-based jitter uses
   `RAFT_ELECTION_TIMING.JITTER_PER_REPLICA_MS`
-  (`src/raft/constants.js`) to prevent election storms
-- Jitter >= election range width guarantees lower-indexed replicas always win first
+  (`src/raft/constants.js`) to stagger `raft-rs` election ticks while keeping
+  `check_quorum` stepdown and follower vote-lease windows bounded well below
+  the control-plane readiness lease
 
 ### Leadership
 - Single-replica groups become leader immediately
