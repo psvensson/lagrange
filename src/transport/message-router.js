@@ -28,6 +28,8 @@ import {requireIssuedBootIncarnation} from
 const MESSAGE_ROUTER_SUBJECT = 'MessageRouter';
 const WS_PLAIN_PREFIX = 'ws://';
 const WSS_TLS_PREFIX = 'wss://';
+const SERVICE_RESPONSE_PEER_HEADROOM_NUMERATOR = 3;
+const SERVICE_RESPONSE_PEER_HEADROOM_DENOMINATOR = 4;
 
 const {
   ConfigurationManager,
@@ -37,6 +39,7 @@ const {
   MESSAGE_ROUTER_LITERAL,
   OutboundDeliveryRegistryOwner,
   RECONNECT_ADDRESS_SUPPRESSION_DEFAULT_MS,
+  ROUTER_LOG_MSG,
   RouterConnectionAuthorityOwner,
   RouterMessageType,
   TRANSPORT_CONFIG_KEY,
@@ -50,6 +53,154 @@ const {
   normalizeToWebSocketAddress,
   uuidv4,
 } = MESSAGE_ROUTER_SHARED;
+
+function resolvePositiveWriterOption(value, defaultValue) {
+  return Number.isFinite(value) && value > TRANSPORT_NUM.ZERO ?
+    Math.floor(value) :
+    defaultValue;
+}
+
+function findConnectionBySocket(router, ws) {
+  for (const [mapKey, connection] of router.nodeConnections) {
+    if (connection?.ws === ws) {
+      return {mapKey, connection};
+    }
+  }
+  return null;
+}
+
+function terminateSocketSafely(ws) {
+  if (!ws) {
+    return;
+  }
+  if (ws.terminate) {
+    ws.terminate();
+    return;
+  }
+  ws.close?.();
+}
+
+function handleServiceResponseFrameOversized(router, ws, details) {
+  const matched = findConnectionBySocket(router, ws);
+  router.logger.warn(ROUTER_LOG_MSG.SERVICE_RESPONSE_FRAME_OVERSIZED, {
+    localNodeId: router.nodeId,
+    targetNodeId: matched?.connection?.nodeId ?? null,
+    mapKey: matched?.mapKey ?? null,
+    connectionId: matched?.connection?.connectionId ?? null,
+    ...details,
+  });
+}
+
+function handleServiceResponseSocketReset(router, ws, reason, details) {
+  const matched = findConnectionBySocket(router, ws);
+  if (!matched) {
+    terminateSocketSafely(ws);
+    return;
+  }
+  const {mapKey, connection} = matched;
+  if (connection.isSelfConnection === true || connection.nodeId === router.nodeId) {
+    router.logger.error(ROUTER_LOG_MSG.SERVICE_RESPONSE_SELF_SOCKET_RESET, {
+      localNodeId: router.nodeId,
+      connectionId: connection.connectionId,
+      reason,
+      ...details,
+    });
+    return;
+  }
+  router.logger.warn(ROUTER_LOG_MSG.SERVICE_RESPONSE_SOCKET_RESET, {
+    localNodeId: router.nodeId,
+    targetNodeId: connection.nodeId ?? null,
+    mapKey,
+    connectionId: connection.connectionId,
+    isIncoming: connection.isIncoming === true,
+    reason,
+    ...details,
+  });
+  router.handleConnectionClose(mapKey, connection.connectionId);
+  terminateSocketSafely(ws);
+}
+
+function resolveRouterServiceResponseWriterBounds(router, options) {
+  const defaultPeerSocketCap = Math.min(
+    TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES,
+    Math.max(
+      TRANSPORT_NUM.ONE,
+      Math.floor(
+        (router.consensusMaxPeerBufferedBytes * SERVICE_RESPONSE_PEER_HEADROOM_NUMERATOR) /
+          SERVICE_RESPONSE_PEER_HEADROOM_DENOMINATOR,
+      ),
+    ),
+  );
+  const maxSocketBufferedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseMaxSocketBufferedBytes,
+      defaultPeerSocketCap,
+    ),
+    router.consensusMaxPeerBufferedBytes,
+  );
+  const highWaterBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseBufferHighWaterBytes,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
+    ),
+    maxSocketBufferedBytes,
+  );
+  const maxFrameBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseMaxFrameBytes,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_FRAME_BYTES,
+    ),
+    maxSocketBufferedBytes,
+  );
+  const maxTotalQueuedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseMaxTotalQueuedBytes,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_TOTAL_QUEUED_BYTES,
+    ),
+    router.consensusMaxTotalBufferedBytes,
+  );
+  const maxQueuedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseMaxQueuedBytes,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_QUEUED_BYTES,
+    ),
+    maxTotalQueuedBytes,
+  );
+  return {
+    highWaterBytes,
+    maxSocketBufferedBytes,
+    maxFrameBytes,
+    maxQueuedResponses: resolvePositiveWriterOption(
+      options.serviceResponseMaxQueuedResponses,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_QUEUED_RESPONSES,
+    ),
+    maxQueuedBytes,
+    maxTotalQueuedBytes,
+    maxStallMs: resolvePositiveWriterOption(
+      options.serviceResponseMaxStallMs,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_STALL_MS,
+    ),
+    pollMs: resolvePositiveWriterOption(
+      options.serviceResponseBackpressurePollMs,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_BACKPRESSURE_POLL_MS,
+    ),
+    maxErrorTextChars: resolvePositiveWriterOption(
+      options.serviceResponseMaxErrorTextChars,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_ERROR_TEXT_CHARS,
+    ),
+  };
+}
+
+function createRouterServiceResponseWriter(router, options) {
+  return new ServiceResponseWriter({
+    ...resolveRouterServiceResponseWriterBounds(router, options),
+    timeSource: router.timeSource,
+    onFrameOversized: (ws, details) =>
+      handleServiceResponseFrameOversized(router, ws, details),
+    onSocketReset: (ws, reason, details) =>
+      handleServiceResponseSocketReset(router, ws, reason, details),
+  });
+}
 
 class MessageRouter extends EventEmitter {
   constructor(options = {}) {
@@ -331,7 +482,7 @@ class MessageRouter extends EventEmitter {
     this.outboundDeliveryRegistryOwner = new OutboundDeliveryRegistryOwner(
       this,
     );
-    this.serviceResponseWriter = new ServiceResponseWriter();
+    this.serviceResponseWriter = createRouterServiceResponseWriter(this, options);
   }
 }
 

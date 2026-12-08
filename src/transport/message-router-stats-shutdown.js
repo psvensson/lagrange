@@ -209,6 +209,7 @@ class MessageRouterStatsShutdown {
       pendingMessages: this.pendingMessages.size,
       pendingResponses: this.pendingResponses.size,
       serviceResponseDispositions: this.getServiceResponseDispositionCounts(),
+      serviceResponseWriter: this.serviceResponseWriter.getStats(),
       consensusDelivery: this.getConsensusDeliveryStats(),
       handlers: this.handlers.size,
       connections: connectionStats,
