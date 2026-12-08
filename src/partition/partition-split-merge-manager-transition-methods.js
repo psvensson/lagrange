@@ -174,24 +174,33 @@ class PartitionSplitMergeManagerTransitionMethods {
    * @private
    */
   recordDeferredMergeExecution(results, candidate, execution) {
+    const deferredReason =
+      this.resolveManagedSplitExecutionDeferredReason(execution);
+    const nextAttemptAt =
+      execution?.retry?.nextAttemptAt || execution?.nextAttemptAt || null;
     this.logger.warn(SPLIT_MERGE_LOG_MSG.MERGE_EXECUTION_DEFERRED, {
       leftId: candidate.leftId,
       rightId: candidate.rightId,
       state: execution.state || null,
       workflowId: execution.workflowId || null,
+      reason: deferredReason,
       error: execution.error || null,
       retryScheduled: execution.retryScheduled === true,
-      nextAttemptAt:
-        execution?.retry?.nextAttemptAt ||
-        execution?.nextAttemptAt ||
-        null,
+      nextAttemptAt,
     });
     results.mergeDeferred.push({
       leftId: candidate.leftId,
       rightId: candidate.rightId,
-      reason: execution?.state || PARTITION_TRANSITION_STATE.DEFERRED,
+      reason: deferredReason,
       execution,
     });
+    const retryDueAtMs = this.resolveManagedSplitExecutionRetryDueAtMs(execution);
+    if (!this.isShutdown && Number.isFinite(retryDueAtMs)) {
+      this.armDeferredEvaluation(retryDueAtMs, {
+        reasonCode: SPLIT_MERGE_REASON.MANAGED_SPLIT_RETRY_DUE,
+        partitionIds: [candidate.leftId, candidate.rightId],
+      });
+    }
   }
 
   /**
@@ -237,7 +246,8 @@ class PartitionSplitMergeManagerTransitionMethods {
     if (!execution || execution.success === true) {
       return LOCAL_STR_EXECUTED;
     }
-    if (isDeferredPartitionTransitionOutcome(execution.state)) {
+    if (isDeferredPartitionTransitionOutcome(execution.state) ||
+        Boolean(execution.ownership)) {
       return LOCAL_STR_DEFERRED;
     }
     return LOCAL_STR_ERROR;
@@ -284,6 +294,14 @@ class PartitionSplitMergeManagerTransitionMethods {
   resolveManagedSplitExecutionDeferredReason(execution) {
     if (execution?.error === SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE) {
       return SPLIT_MERGE_REASON.CONTROL_PLANE_BACKPRESSURE;
+    }
+    if (typeof execution?.reason === LOCAL_STR_STRING &&
+        execution.reason.length > 0) {
+      return execution.reason;
+    }
+    if (typeof execution?.ownership === LOCAL_STR_STRING &&
+        execution.ownership.length > 0) {
+      return execution.ownership;
     }
     return execution?.state || PARTITION_TRANSITION_STATE.DEFERRED;
   }
@@ -402,6 +420,7 @@ class PartitionSplitMergeManagerTransitionMethods {
         partitionId,
         state: execution.state || null,
         workflowId: execution.workflowId || null,
+        reason: deferredReason,
         error: execution.error || null,
         retryScheduled: execution.retryScheduled === true,
         nextAttemptAt:

@@ -115,7 +115,7 @@ test('the provisioning mark never flips once its group froze a member set, ' +
 function arrangeTeardown(workflow, {members, answer, onRead, onDeliver}) {
   workflow.readCommittedGroupMembers = async () => {
     onRead?.();
-    return members;
+    return {replicaIds: members, nodeIdsByReplicaId: {}};
   };
   workflow.listPartitionServiceRows = (partitionId) => members.map(
     (replicaId) => ({partition_id: partitionId, replica_id: replicaId,

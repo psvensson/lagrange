@@ -39,7 +39,7 @@ import {
   SPLIT_ACK_STATUS,
   SPLIT_PARTICIPANT_PREFIX,
 } from '../../src/partition/split-ack-constants.js';
-import {readCommittedGroupMemberIds} from
+import {readCommittedGroupMembers} from
   '../../src/partition/group-retirement-members.js';
 import {
   admitPartitionRaftPeer,
@@ -141,8 +141,8 @@ test('G2b-L a learner of the committed configuration is a required member',
     const leader = proposeDemotion(world, learner);
     t.ok(world.cluster.settle(() => learnerApplied(world, learner, leader),
       {rounds: SETTLE_ROUNDS}), 'setup: the configuration holds a learner');
-    t.same([...await readCommittedGroupMemberIds(world.membershipReader,
-      world.partitionId)].sort(), [...world.members].sort(),
+    t.same([...(await readCommittedGroupMembers(world.membershipReader,
+      world.partitionId)).replicaIds].sort(), [...world.members].sort(),
     'the committed members are the voters AND the learner');
     const owner = await openSplitOwner(world);
     world.dropDeliveryTo.add(learner);
@@ -172,7 +172,7 @@ test('G2b-P the freeze refuses while a configuration change is pending',
     const [, , demoted] = world.members;
     // Proposed at the leader, not yet committed (nothing delivered).
     const leader = proposeDemotion(world, demoted);
-    await t.rejects(readCommittedGroupMemberIds(world.membershipReader,
+    await t.rejects(readCommittedGroupMembers(world.membershipReader,
       world.partitionId), {code: COMMITTED_MEMBERSHIP_REFUSAL
       .CONF_CHANGE_PENDING}, 'the retirement read refuses it typed');
     const owner = await openSplitOwner(world);

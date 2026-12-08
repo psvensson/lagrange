@@ -29,6 +29,7 @@ import {
 } from './merge-ack-constants.js';
 import {acknowledgeSourceStartAtRecordTurn, mergeStartAuthorization} from
   './managed-source-replication-start-authorization.js';
+import {buildManagedOwnershipRefusalOutcome} from './managed-split-retry-policy.js';
 
 const LOCAL_STR_PARTITION_MERGE_WORKFLOW = 'partition:merge:workflow';
 const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
@@ -401,25 +402,23 @@ class ManagedMergeWorkflowExecutionGateMethods {
    */
   refuseMergeOwnershipAtStart(workflowId, sourcePartitionIds, registration,
     tableInfo) {
+    const outcome = buildManagedOwnershipRefusalOutcome({
+      nowMs: this.now(), registration,
+    });
     this.logger.info(MANAGED_MERGE_LOG_MSG.OWNERSHIP_CLAIM_REFUSED, {
-      workflowId,
-      sourcePartitionIds,
-      result: registration.refusal,
-      recordOwnerId: registration.recordOwnerId ?? null,
-      recordLeaseExpiresAt: registration.recordLeaseExpiresAt ?? null,
+      workflowId, sourcePartitionIds, result: registration.refusal,
+      reason: outcome.reason, nextAttemptAt: outcome.nextAttemptAt,
+      recordOwnerId: outcome.recordOwnerId,
+      recordLeaseExpiresAt: outcome.recordLeaseExpiresAt,
     });
     const tableId = String(tableInfo?.table_id ?? '');
     const current = (this.listTableInfos?.() || []).find((row) =>
       String(row?.table_id ?? '') === tableId) || tableInfo;
-    if (current && typeof this.resumeGroupRetirement === 'function') {
-      this.resumeGroupRetirement(current, RESUME_TRIGGER.START_REFUSED).catch(() => {});
+    if (current) {
+      this.resumeGroupRetirement?.(current, RESUME_TRIGGER.START_REFUSED)
+        ?.catch(() => {});
     }
-    return {
-      success: false,
-      sourcePartitionIds,
-      workflowId,
-      ownership: registration.refusal, reason: registration.reason ?? null,
-    };
+    return {success: false, sourcePartitionIds, workflowId, ...outcome};
   }
 
   async renewMergeWorkflowOwnership(workflowId) {

@@ -10,6 +10,9 @@ import {
 import {
   parseTablePartitionTransition,
 } from '../partition/partition-transition-row.js';
+import {
+  resolveManagedTransitionDeferral,
+} from '../partition/managed-split-retry-policy.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_TABLE_PARTITION_METADATA_WAIT = 'table_partition_metadata_wait';
@@ -53,6 +56,19 @@ function resolveMetadataHydrationCapMs(engine, timeoutBudget) {
   );
 }
 
+function resolveLocalTransitionOwnerId(engine, transition) {
+  const isMerge = Array.isArray(transition?.metadata?.sourcePartitionIds);
+  const workflow = isMerge ? engine.managedMergeWorkflow : engine.managedSplitWorkflow;
+  return workflow?.workflowOwnerId || null;
+}
+
+function isRetryScheduleDue(transition, nowMs) {
+  const retry = transition?.metadata?.[PARTITION_TRANSITION_METADATA_FIELD.RETRY];
+  if (!retry?.nextAttemptAt) return true;
+  const nextAttemptAtMs = Date.parse(retry.nextAttemptAt);
+  return !Number.isFinite(nextAttemptAtMs) || nextAttemptAtMs <= nowMs;
+}
+
 class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialPartitionProvisioning {
   listManagedSplitPartitions() {
     if (!this.systemCache || typeof this.systemCache.getAll !== LOCAL_STR_FUNCTION) {
@@ -65,17 +81,18 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
     const blockedTableIds = new Set();
     const deferredTableIds = new Set();
 
+    const nowMs = this.nowFn();
     for (const table of tables) {
       const tableId = table.table_id || table.tableId;
       if (!tableId) {
         continue;
       }
       const transition = this.parsePartitionTransition(table);
-      if (transition && !isRetryableManagedSplitTransition(transition, this.nowFn())) {
+      if (transition && !isRetryableManagedSplitTransition(transition, nowMs)) {
         blockedTableIds.add(tableId);
         continue;
       }
-      if (transition && !this.isManagedSplitRetryDue(transition)) {
+      if (transition && !this.isManagedSplitRetryDue(transition, {tableId, nowMs})) {
         deferredTableIds.add(tableId);
       }
       activeVersionByTableId.set(
@@ -119,10 +136,12 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
       partitionsById.set(partition.partition_id || partition.partitionId, partition);
     }
     const proposals = [];
+    const nowMs = this.nowFn();
+    const localWorkflowOwnerId = this.managedSplitWorkflow?.workflowOwnerId || null;
     for (const table of this.systemCache.getAll(TABLES.TABLES) || []) {
       const proposal = describeOutstandingSplitProposal(
         parseTablePartitionTransition(table),
-        {tableId: table.table_id || table.tableId, nowMs: this.nowFn()},
+        {tableId: table.table_id || table.tableId, nowMs, localWorkflowOwnerId},
       );
       if (proposal) {
         proposals.push({
@@ -143,18 +162,14 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
    * @return {boolean}
    * @private
    */
-  isManagedSplitRetryDue(transition) {
-    const retryMetadata =
-      transition?.metadata?.[PARTITION_TRANSITION_METADATA_FIELD.RETRY];
-    const nextAttemptAt = retryMetadata?.nextAttemptAt || null;
-    if (!nextAttemptAt) {
-      return true;
-    }
-    const nextAttemptAtMs = Date.parse(nextAttemptAt);
-    if (!Number.isFinite(nextAttemptAtMs)) {
-      return true;
-    }
-    return nextAttemptAtMs <= this.nowFn();
+  isManagedSplitRetryDue(transition, context = {}) {
+    const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : this.nowFn();
+    const deferral = resolveManagedTransitionDeferral(transition, {
+      nowMs,
+      tableId: context?.tableId ?? null,
+      localWorkflowOwnerId: resolveLocalTransitionOwnerId(this, transition),
+    });
+    return deferral === null && isRetryScheduleDue(transition, nowMs);
   }
 
   /**

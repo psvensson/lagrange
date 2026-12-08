@@ -28,7 +28,9 @@ test('a lost sibling restore reply is owned through restart with no child descri
       rightPartition: {partitionId: 'users-p-right', keyRange: {start: 'm', end: 'z'}},
     })});
     readAuthoritativelyFrom(workflow, store);
-    workflow.readCommittedGroupMembers = async () => ['r1'];
+    workflow.readCommittedGroupMembers = async () => ({
+      replicaIds: ['r1'], nodeIdsByReplicaId: {},
+    });
     workflow.listPartitionServiceRows = (partitionId) => [{partition_id: partitionId, replica_id: 'r1', node_id: 'n1'}];
     workflow.deliverReplicaRemoval = async () => ({status: 'completed'});
     return workflow;

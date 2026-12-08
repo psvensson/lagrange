@@ -259,7 +259,9 @@ test('split terminal lifecycle recovered from the durable row between ' +
     groupRetirementLeaseScheduler: {setTimeout: () => null,
       clearTimeout() {}}});
   readAuthoritativelyFrom(workflow, store);
-  workflow.readCommittedGroupMembers = async () => ['r1'];
+  workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: ['r1'], nodeIdsByReplicaId: {},
+  });
   workflow.listPartitionServiceRows = (partitionId) => [{
     partition_id: partitionId, replica_id: 'r1', node_id: 'n-r1'}];
   workflow.deliverReplicaRemoval = async () => ({status: 'completed'});
@@ -311,7 +313,9 @@ test('split dissolution: a refused SOURCE_DISSOLVED acknowledgement fails ' +
     groupRetirementLeaseScheduler: {setTimeout: () => null,
       clearTimeout() {}}});
   readAuthoritativelyFrom(workflow, store);
-  workflow.readCommittedGroupMembers = async () => ['r1'];
+  workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: ['r1'], nodeIdsByReplicaId: {},
+  });
   workflow.listPartitionServiceRows = (partitionId) => [{
     partition_id: partitionId, replica_id: 'r1', node_id: 'n-r1'}];
   workflow.deliverReplicaRemoval = async () => ({status: 'completed'});

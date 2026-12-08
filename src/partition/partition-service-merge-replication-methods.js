@@ -8,7 +8,13 @@ import {
 import {
   PARTITION_SPLIT_MIRROR_ORIGIN,
   PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
 } from './partition-constants.js';
+import {
+  REPLICATION_FAILURE_REASON,
+  assertSourceReplicationActive,
+  createReplicationError,
+} from './partition-replication-error.js';
 import {
   assertMergeRoutingDescriptorEpochForService,
   isMergeCutoverActiveForService,
@@ -89,6 +95,12 @@ async function runMergeBackfillPhase(owner, handle, metadata) {
   handle.replayWatermarkIndex = handle.snapshotBarrierIndex;
   const snapshot = owner.openSplitSnapshotDatabase();
   try {
+    await snapshot?.materialize?.({
+      assertStillActive: () => assertSourceReplicationActive(
+        owner, handle, WORKFLOW_FAMILY.MERGE, PARTITION_RAFT_ROLE.LEADER,
+      ),
+      yieldTurn: () => owner.yieldSplitBackfillTurn(),
+    });
     await owner.backfillMergeSnapshot(snapshot, metadata);
   } finally {
     snapshot?.close?.();
@@ -139,7 +151,11 @@ async function runMergeCutoverPhase(owner, handle, metadata) {
   handle.terminal = mirrorRemoved?.result === PARTICIPANT_ACK_RESULT.ACCEPTED ||
     mirrorRemoved?.result === PARTICIPANT_ACK_RESULT.DUPLICATE;
   if (!handle.terminal) {
-    throw new Error(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+    throw createReplicationError(
+      WORKFLOW_FAMILY.MERGE,
+      REPLICATION_FAILURE_REASON.CLEANUP_ACK_REJECTED,
+      {ackResult: mirrorRemoved?.result ?? null},
+    );
   }
   await reconcileFailedMirrorCustody(owner);
 }
@@ -172,25 +188,16 @@ class PartitionServiceMergeReplicationMethods {
       mergeReplication.lastError = error.message;
       mergeReplication.phase = PARTITION_TRANSITION_STATE.FAILED;
     }
-    this.logger.error(
-      PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_FAILED,
-      {
-        partitionId: this.partitionId,
-        error: error.message,
-        failureAckStatus,
-      },
-    );
+    this.logger.error(PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_FAILED, {
+      partitionId: this.partitionId, error: error.message, failureAckStatus,
+    });
     try {
       await this.emitMergeSourceAck(metadata, failureAckStatus);
     } catch (ackError) {
-      this.logger.error(
-        PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_FAILURE_ACK_FAILED,
-        {
-          partitionId: this.partitionId,
-          failureAckStatus,
-          error: ackError?.message || ackError,
-        },
-      );
+      this.logger.error(PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_FAILURE_ACK_FAILED, {
+        partitionId: this.partitionId, failureAckStatus,
+        error: ackError?.message || ackError,
+      });
     }
     await reconcileFailedMirrorCustody(this);
   }
@@ -250,10 +257,13 @@ class PartitionServiceMergeReplicationMethods {
   async runMergeReplicationWorkflow() {
     const mergeReplication = this.mergeReplication;
     const metadata = mergeReplication?.metadata || null;
-    if (!metadata || !mergeReplication.authorized) {
-      throw new Error(
-        PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED,
-      );
+    if (!metadata) {
+      throw createReplicationError(WORKFLOW_FAMILY.MERGE,
+        REPLICATION_FAILURE_REASON.TRANSITION_METADATA_MISSING);
+    }
+    if (!mergeReplication.authorized) {
+      throw createReplicationError(WORKFLOW_FAMILY.MERGE,
+        REPLICATION_FAILURE_REASON.START_AUTHORIZATION_REFUSED);
     }
     this.logger.info(PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_STARTED, {
       partitionId: this.partitionId,
@@ -365,24 +375,18 @@ class PartitionServiceMergeReplicationMethods {
    */
   async backfillMergeSnapshot(snapshotDb, metadata) {
     const handle = this.mergeReplication || null;
-    const columns = snapshotDb
-      .prepare(`PRAGMA table_info(${this.tableName})`)
-      .all()
-      .map((column) => column.name);
-    const sql =
-      `SELECT * FROM ${this.tableName} ORDER BY ${metadata.primaryKeyColumn}`;
-    const statement = snapshotDb.prepare(sql);
+    const columns = snapshotDb.prepare(`PRAGMA table_info(${this.tableName})`)
+      .all().map((column) => column.name);
+    const statement = snapshotDb.prepare(
+      `SELECT * FROM ${this.tableName} ORDER BY ${metadata.primaryKeyColumn}`,
+    );
     const rows =
-      statement && typeof statement.iterate ===
-        PARTITION_SERVICE_TYPE.FUNCTION ?
+      statement && typeof statement.iterate === PARTITION_SERVICE_TYPE.FUNCTION ?
         statement.iterate() :
-        (statement && typeof statement.all ===
-          PARTITION_SERVICE_TYPE.FUNCTION ?
-          statement.all() :
-          []);
+        (statement && typeof statement.all === PARTITION_SERVICE_TYPE.FUNCTION ?
+          statement.all() : []);
     const batchSize = resolveSplitSnapshotBatchRowLimit(
-      columns,
-      this.splitSnapshotBackfillYieldEveryRows,
+      columns, this.splitSnapshotBackfillYieldEveryRows,
     );
     let batch = [];
     let batchBytes = 0;
@@ -426,12 +430,9 @@ class PartitionServiceMergeReplicationMethods {
   ) {
     const activeHandle = handle || this.mergeReplication || null;
     const assertStillActive = () => {
-      if (this.isShutdown === true ||
-          (this.initialized === true && this.role !== PARTITION_RAFT_ROLE.LEADER) ||
-          (activeHandle &&
-            (activeHandle.quiesced === true || activeHandle.terminal === true))) {
-        throw new Error(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
-      }
+      assertSourceReplicationActive(
+        this, activeHandle, WORKFLOW_FAMILY.MERGE, PARTITION_RAFT_ROLE.LEADER,
+      );
     };
     const joinedColumns = columns.join(
       PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE,

@@ -546,8 +546,9 @@ async function createWorkflowOwner(world, {family, workflow,
     isSplitWorkflowStateUnavailable: (state) => !state?.workflowId,
     isMergeWorkflowStateUnavailable: (state) => !state?.workflowId,
     readCommittedGroupMembers: async (partitionId) =>
-      (await membersModule())?.readCommittedGroupMemberIds(
-        world.membershipReader, partitionId) ?? [],
+      (await membersModule())?.readCommittedGroupMembers(
+        world.membershipReader, partitionId) ??
+        {replicaIds: [], nodeIdsByReplicaId: {}},
     listPartitionServiceRows: (partitionId) => world.cache.filter(SERVICES,
       (row) => row.partition_id === partitionId &&
         row.service_type === 'partition'),

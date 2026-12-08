@@ -210,6 +210,7 @@ class GroupRetirementRedrive {
         return result;
       } finally {
         this.inFlight.delete(scopedKey);
+        this.releaseIdleRenewals();
       }
     })();
     this.inFlight.set(scopedKey, slot);
@@ -248,15 +249,20 @@ class GroupRetirementRedrive {
     entry.redrive = redrive;
     entry.attempts += 1;
     this.entries.set(key, entry);
-    this.armRenewal(workflowId, attempt);
     this.logger.warn(REDRIVE_LOG_MSG.INCOMPLETE,
       {...fields, attempt: entry.attempts});
     this.subscribeNodeRows();
     if (entry.attempts === 1 && !allUnacknowledgedRemovalsInProgress(unacknowledged)) {
+      this.armRenewal(workflowId, attempt);
       this.run(entry, REDRIVE_TRIGGER.FAILED_ACK);
       return;
     }
     this.armFallback(entry);
+    if (this.needsLeaseRenewal(workflowId, attempt)) {
+      this.armRenewal(workflowId, attempt);
+    } else {
+      this.releaseRenewalIfIdle(workflowId, attempt);
+    }
   }
 
   /**
@@ -300,8 +306,8 @@ class GroupRetirementRedrive {
       this.scheduler.clearTimeout(entry.timer);
     }
     this.entries.clear();
-    for (const timer of this.renewals.values()) {
-      this.leaseScheduler.clearTimeout(timer);
+    for (const record of this.renewals.values()) {
+      this.leaseScheduler.clearTimeout(record.timer);
     }
     this.renewals.clear();
     if (this.unsubscribe) {
@@ -311,12 +317,33 @@ class GroupRetirementRedrive {
   }
 
   /** @private */
-  releaseIfIdle(workflowId, attempt) {
+  clearRenewal(key) {
+    const record = this.renewals.get(key);
+    if (!record) return;
+    this.leaseScheduler.clearTimeout(record.timer);
+    this.renewals.delete(key);
+  }
+
+  /** @private */
+  releaseRenewalIfIdle(workflowId, attempt) {
     const key = retirementKey(workflowId, attempt);
-    if (!this.tracks(workflowId, attempt)) {
-      this.leaseScheduler.clearTimeout(this.renewals.get(key));
-      this.renewals.delete(key);
+    if (!this.needsLeaseRenewal(workflowId, attempt)) {
+      this.clearRenewal(key);
     }
+  }
+
+  /** @private */
+  releaseIdleRenewals() {
+    for (const [key, record] of [...this.renewals.entries()]) {
+      if (!this.needsLeaseRenewal(record.workflowId, record.attempt)) {
+        this.clearRenewal(key);
+      }
+    }
+  }
+
+  /** @private */
+  releaseIfIdle(workflowId, attempt) {
+    this.releaseRenewalIfIdle(workflowId, attempt);
     if (this.entries.size === 0 && this.unsubscribe) {
       this.unsubscribe();
       this.unsubscribe = null;
@@ -329,20 +356,32 @@ class GroupRetirementRedrive {
       entry.workflowId === workflowId && entry.attempt === attempt);
   }
 
+  /** @private */
+  needsLeaseRenewal(workflowId, attempt) {
+    return [...this.entries.values()].some((entry) =>
+      entry.workflowId === workflowId && entry.attempt === attempt &&
+      (!entry.exhausted || isDescriptorObligationOnly(entry))) ||
+      [...this.inFlight.values()].some((slot) => slot.attempt === attempt &&
+        (slot.key === workflowId || slot.key.startsWith(`${workflowId}:`)));
+  }
+
   /**
    * Renew the workflow's lease every third of its term while a retirement of
-   * it is tracked (see the owner contract).
+   * it is actively driven (or descriptor-only and waiting for TABLES
+   * availability). Once member-retirement fallback attempts are exhausted and
+   * no pass is in flight, renewal stops so another node can cleanly take over
+   * on lease expiry.
    * @private
    */
   armRenewal(workflowId, attempt) {
     const key = retirementKey(workflowId, attempt);
     if (typeof this.renew !== 'function' || this.renewIntervalMs === null ||
-        this.renewals.has(key) || !this.tracks(workflowId, attempt)) {
+        this.renewals.has(key) || !this.needsLeaseRenewal(workflowId, attempt)) {
       return;
     }
     const timer = this.leaseScheduler.setTimeout(() => {
       this.renewals.delete(key);
-      if (!this.tracks(workflowId, attempt)) {
+      if (!this.needsLeaseRenewal(workflowId, attempt)) {
         return;
       }
       Promise.resolve().then(() => this.renew(workflowId, attempt)).then((held) => {
@@ -366,7 +405,7 @@ class GroupRetirementRedrive {
       });
     }, this.renewIntervalMs);
     timer?.unref?.();
-    this.renewals.set(key, timer);
+    this.renewals.set(key, {timer, workflowId, attempt});
   }
 
   /**
@@ -432,6 +471,7 @@ class GroupRetirementRedrive {
             partitionId: entry.partitionId},
         });
       }
+      this.releaseRenewalIfIdle(entry.workflowId, entry.attempt);
       return;
     }
     const delayMs = Math.min(REDRIVE_DEFAULT.BACKOFF_MAX_MS,

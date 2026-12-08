@@ -18,6 +18,9 @@ import {
   PARTITION_SERVICE_ERROR_MSG,
 } from '../../src/partition/partition-service-constants.js';
 import {
+  REPLICATION_FAILURE_REASON,
+} from '../../src/partition/partition-replication-error.js';
+import {
   MERGE_ACK_CHECKPOINT_FIELD,
   MERGE_ACK_STATUS,
   buildMergeSourceParticipantKey,
@@ -207,9 +210,10 @@ test('merge source - idempotent restart acks; conflicting replication ' +
   });
   t.equal(conflictResponse.success, false);
   t.equal(
-    conflictResponse.error,
-    PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED,
+    conflictResponse.reasonCode,
+    REPLICATION_FAILURE_REASON.CONFLICTING_REPLICATION_ACTIVE,
   );
+  t.match(conflictResponse.error, /conflicting replication is active/iu);
 });
 
 test('merge source - live writes queued mid-mirror are flushed to the ' +

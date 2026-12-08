@@ -34,6 +34,12 @@ import {
   settledTurn,
   turnFromForeignAnswer,
 } from './raft-rs-turn-answer.js';
+import {
+  currentRetirementSignal,
+} from './raft-rs-retirement-cancellation.js';
+
+const ABORT_EVENT = 'abort';
+const LIFECYCLE_RETIREMENT_ABORT_REASON = 'replica-lifecycle-retiring';
 
 const DEFAULT_SNAPSHOT_INDEX = '0';
 const DELIVERY_RECORDED = settledTurn(null);
@@ -164,7 +170,49 @@ function notifySnapshotCatchupNeeded(group, address, message) {
   return null;
 }
 
+function awaitPeerDeliveryWithRetirement(
+  group,
+  raftPeerId,
+  pending,
+  failedPeers,
+  signal,
+) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let onAbort = null;
+    const finish = (produce) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener(ABORT_EVENT, onAbort);
+      resolve(produce());
+    };
+    onAbort = () => finish(() => peerDeliveryFailed(
+      group,
+      raftPeerId,
+      RUNTIME_PHASE.SEND,
+      LIFECYCLE_RETIREMENT_ABORT_REASON,
+      failedPeers,
+    ));
+    if (signal.aborted) {
+      pending.then(() => undefined, () => undefined);
+      onAbort();
+      return;
+    }
+    signal.addEventListener(ABORT_EVENT, onAbort, {once: true});
+    pending.then(
+      (delivery) => finish(() => settlePeerDelivery(
+        group, raftPeerId, delivery, failedPeers)),
+      (error) => finish(() => peerDeliveryFailed(
+        group, raftPeerId, RUNTIME_PHASE.SEND, error, failedPeers)),
+    );
+  });
+}
+
 function deliverToPeer(group, message, failedPeers) {
+  const retirementSignal = currentRetirementSignal();
+  if (retirementSignal?.aborted === true) {
+    return DELIVERY_RECORDED;
+  }
   notePendingSnapshotHeartbeat(group, message);
   let address;
   try {
@@ -196,11 +244,16 @@ function deliverToPeer(group, message, failedPeers) {
   // the foreign-answer adapter names it, once, as a settled or pending turn.
   const answered = turnFromForeignAnswer(delivered);
   if (!answered.settled) {
-    return pendingTurn(answered.pending.then(
-      (delivery) => settlePeerDelivery(group, message.to, delivery,
-        failedPeers),
-      (error) => peerDeliveryFailed(group, message.to, RUNTIME_PHASE.SEND,
-        error, failedPeers)));
+    if (retirementSignal === null) {
+      return pendingTurn(answered.pending.then(
+        (delivery) => settlePeerDelivery(group, message.to, delivery,
+          failedPeers),
+        (error) => peerDeliveryFailed(group, message.to, RUNTIME_PHASE.SEND,
+          error, failedPeers)));
+    }
+    return pendingTurn(awaitPeerDeliveryWithRetirement(
+      group, message.to, answered.pending, failedPeers, retirementSignal,
+    ));
   }
   settlePeerDelivery(group, message.to, answered.result, failedPeers);
   return DELIVERY_RECORDED;
@@ -209,7 +262,8 @@ function deliverToPeer(group, message, failedPeers) {
 function deliverPeerQueue(group, peerKey, queue, failedPeers, queueIndex = 0) {
   let idx = queueIndex;
   while (idx < queue.length) {
-    if (failedPeers.has(peerKey)) {
+    if (failedPeers.has(peerKey) ||
+        currentRetirementSignal()?.aborted === true) {
       return DELIVERY_RECORDED;
     }
     const delivered = deliverToPeer(group, queue[idx], failedPeers);
@@ -253,8 +307,13 @@ function groupMessagesByPeer(messages, index, failedPeers) {
  * @return {Object} A settled turn when every delivery answered at once, a
  *   pending turn while one is awaited.
  */
+function isBatchDeliverySkipped(messages, index) {
+  return !Array.isArray(messages) || index >= messages.length ||
+    currentRetirementSignal()?.aborted === true;
+}
+
 function sendMessages(group, messages, index = 0, failedPeers = null) {
-  if (!Array.isArray(messages) || index >= messages.length) {
+  if (isBatchDeliverySkipped(messages, index)) {
     return DELIVERY_RECORDED;
   }
   const failed = failedPeers ?? new Set();

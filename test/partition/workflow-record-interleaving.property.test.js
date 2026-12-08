@@ -453,8 +453,10 @@ function arrange(ctx, owner) {
   // answer at random (never from absence).
   // The committed configuration read answers differing sets over time (a
   // re-freeze from a stale copy would then try to change a frozen set).
-  owner.workflow.readCommittedGroupMembers = async () => rng.pick([
-    ['r1', 'r2', 'r3'], ['r1', 'r2'], ['r2', 'r3', 'r4']]);
+  owner.workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: rng.pick([['r1', 'r2', 'r3'], ['r1', 'r2'], ['r2', 'r3', 'r4']]),
+    nodeIdsByReplicaId: {},
+  });
   owner.workflow.listPartitionServiceRows = (partitionId) =>
     ['r1', 'r2', 'r3', 'r4'].map((replicaId) => ({partition_id: partitionId,
       replica_id: replicaId, node_id: `node-${replicaId}`}));
@@ -594,7 +596,9 @@ test('I5 split: the destination deletes only a fully retired child across overla
     attempts: new Set([attemptKeyOf(failed)]),
     registrationReads: new Set()}, store, 'split', observations);
   const members = ['r1', 'r2'];
-  workflow.readCommittedGroupMembers = async () => members;
+  workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: members, nodeIdsByReplicaId: {},
+  });
   workflow.listPartitionServiceRows = (partitionId) => members.map((replicaId) =>
     ({partition_id: partitionId, replica_id: replicaId, node_id: 'node-' + replicaId}));
   let refuseLeft = true;

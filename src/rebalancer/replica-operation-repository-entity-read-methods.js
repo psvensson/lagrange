@@ -6,8 +6,11 @@ import {isSameStrandedRemovePreimage} from './operation-workflow-stranded-remove
 import {assertCanonicalRebalancerEntityIdentity} from './rebalancer-entity-identity.js';
 import {isScopedPlacementLearnerRetirement} from
   './operation-workflow-placement-learner-retirement.js';
-import {CONTROL_PLANE_READ_LEADER_MODE} from
-  '../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+  CONTROL_PLANE_READ_STRATEGY,
+} from '../control-plane/control-plane-system-table-gateway-constants.js';
 import {REPLICA_OPERATION_REPOSITORY_ERROR_CODE, REPLICA_OPERATION_REPOSITORY_ERROR_MSG} from
   './replica-operation-repository-constants.js';
 
@@ -98,7 +101,10 @@ function assignReplicaOperationRepositoryEntityReadMethods(
   } = options;
   const LOCAL_PREFERRED_AUTHORITATIVE_READ_OPTIONS = Object.freeze({
     ...REPLICA_OPERATION_STRICT_VISIBILITY_QUERY_OPTIONS,
-    authoritativeReadMode: undefined,
+    strategy: CONTROL_PLANE_READ_STRATEGY.AUTHORITATIVE,
+    authoritativeReadMode:
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+        .OWNER_LOCAL_PREFERRED_OWNER_RPC_FALLBACK,
     leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
     retryOnRetryableFailure: true,
   });

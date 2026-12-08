@@ -45,6 +45,9 @@ import {
   cleanupStaleTransferStaging,
 } from '../raft/snapshot-transfer-receiver.js';
 import {
+  cleanupStaleSplitSnapshotFiles,
+} from './partition-split-snapshot-reader.js';
+import {
   detectLegacyPartitionConsensusState,
   legacyPartitionConsensusStateError,
 } from './partition-legacy-consensus-state.js';
@@ -272,6 +275,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         // leftover.
         cleanupStaleTransferStaging(
           resolveReplicaCheckpointsRoot(this.dbPath));
+        cleanupStaleSplitSnapshotFiles(this.dbPath);
       }
       this.reportInitializationStage(PARTITION_SERVICE_INIT_STAGE.OPENING_DB, {
         dbPath: this.dbPath,

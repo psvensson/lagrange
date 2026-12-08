@@ -47,11 +47,20 @@ import {
   transitionChange,
 } from './managed-workflow-record-changes.js';
 import {workflowAttemptOf} from './partition-constants.js';
+import {SPLIT_FAILURE_PENDING} from './managed-split-descriptor-cleanup.js';
+import {MERGE_TARGET_CLEANUP_PENDING} from './managed-merge-target-cleanup.js';
 
 const FUNCTION_TYPE = 'function';
 // An acknowledgement of another attempt (managed-workflow-record-changes).
 const ACK_ATTEMPT_MISMATCH = RECORD_CHANGE_REFUSAL.ATTEMPT_MISMATCH;
 const OBJECT_TYPE = 'object';
+const SPLIT_DESCRIPTOR_CLEANUP_PENDING = 'split-descriptor-cleanup-pending';
+const REGISTRATION_PRECONDITION_REFUSALS = Object.freeze(new Set([
+  RECORD_CHANGE_REFUSAL.SOURCE_MIRROR_RELEASE_PENDING,
+  SPLIT_DESCRIPTOR_CLEANUP_PENDING,
+  SPLIT_FAILURE_PENDING,
+  MERGE_TARGET_CLEANUP_PENDING,
+]));
 // The coordinator's refused entry points (named in their errors).
 const REFUSED_ENTRY = Object.freeze({
   TRANSITION_STEP: 'transitionStep',
@@ -104,14 +113,22 @@ async function applyGuardedChangeOrThrow(owner, workflowId, change, options) {
 // What a refused registration answers its caller (typed).
 function registrationRefusalOf(write) {
   const refusal = write.refusal;
-  if (refusal?.reason === WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER) {
-    return {refusal: WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER,
+  const reason = refusal?.reason ?? null;
+  if (reason === WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER) {
+    return {
+      refusal: WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER,
+      reason: WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER,
       recordOwnerId: refusal.details.recordOwnerId ?? null,
-      recordLeaseExpiresAt: refusal.details.recordLeaseExpiresAt ?? null};
+      recordLeaseExpiresAt: refusal.details.recordLeaseExpiresAt ?? null,
+    };
   }
-  return {refusal: WORKFLOW_CLAIM_RESULT.STORAGE_REJECTED,
-    recordChangeOutcome: write.outcome, reason: refusal?.reason ?? null,
-    details: refusal?.details ?? null};
+  const isPrecondition = REGISTRATION_PRECONDITION_REFUSALS.has(reason);
+  return {
+    refusal: isPrecondition ? reason : WORKFLOW_CLAIM_RESULT.STORAGE_REJECTED,
+    recordChangeOutcome: write.outcome,
+    reason,
+    details: refusal?.details ?? null,
+  };
 }
 
 // What a claim's refusal answers the claim machinery.

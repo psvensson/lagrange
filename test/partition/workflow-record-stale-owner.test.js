@@ -176,7 +176,9 @@ for (const [fact, write] of STALE_WRITES) {
     'one WARN names the loss');
     // Its teardown, on the record it can now see, deletes nothing.
     b.view.thaw();
-    b.workflow.readCommittedGroupMembers = async () => ['r1', 'r2', 'r3'];
+    b.workflow.readCommittedGroupMembers = async () => ({
+      replicaIds: ['r1', 'r2', 'r3'], nodeIdsByReplicaId: {},
+    });
     b.workflow.deliverReplicaRemoval = async () => null;
     await b.workflow.teardownAbortedSplitChildren(workflowId,
       b.workflow.resolveWorkflowState(workflowId));

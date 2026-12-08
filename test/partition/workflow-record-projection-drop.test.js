@@ -43,7 +43,9 @@ const NO_TIMERS = Object.freeze({setTimeout: () => null, clearTimeout() {}});
 const SOURCE = 'users-p1';
 
 function members(workflow) {
-  workflow.readCommittedGroupMembers = async () => ['r1', 'r2', 'r3'];
+  workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: ['r1', 'r2', 'r3'], nodeIdsByReplicaId: {},
+  });
   workflow.listPartitionServiceRows = (partitionId) => ['r1', 'r2', 'r3']
     .map((replicaId) => ({partition_id: partitionId, replica_id: replicaId,
       node_id: `n-${replicaId}`}));

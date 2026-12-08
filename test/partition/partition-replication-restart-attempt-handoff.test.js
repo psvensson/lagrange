@@ -153,7 +153,9 @@ function buildOwner(store, source, startDelivery) {
   }).workflow;
   workflow.workflowOwnerId = 'owner-A';
   readAuthoritativelyFrom(workflow, store);
-  workflow.readCommittedGroupMembers = async () => ['r1', 'r2', 'r3'];
+  workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: ['r1', 'r2', 'r3'], nodeIdsByReplicaId: {},
+  });
   workflow.listPartitionServiceRows = (partitionId) =>
     ['r1', 'r2', 'r3'].map((replicaId) => ({partition_id: partitionId,
       replica_id: replicaId, node_id: `n-${replicaId}`}));
@@ -192,7 +194,9 @@ async function registerRealStartAuthorization(source, family, metadata,
         .map((id) => store.partitionRow(id)),
       listPartitionServiceRows: () => [],
       deliverReplicaRemoval: async () => ({status: 'completed'}),
-      readCommittedGroupMembers: async () => [],
+      readCommittedGroupMembers: async () => ({
+        replicaIds: [], nodeIdsByReplicaId: {},
+      }),
       logger: QUIET,
       now: () => clock.now,
       groupRetirementScheduler: NO_TIMERS,

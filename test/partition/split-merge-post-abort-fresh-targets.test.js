@@ -118,7 +118,9 @@ test('split retry after FAILED cleanup mints fresh child IDs instead of hitting 
       listTablePartitionRows: () => store.partitionIds().map(store.partitionRow),
       parsePartitionTransition,
       listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
-      readCommittedGroupMembers: async (id) => [`${id}-r1`],
+      readCommittedGroupMembers: async (id) => ({
+        replicaIds: [`${id}-r1`], nodeIdsByReplicaId: {},
+      }),
       deliverReplicaRemoval: async () => ({status: 'completed'}),
       provisionInitialTablePartition: async ({partitionId}) => {
         provisionedPartitionIds.push(partitionId);
@@ -283,7 +285,9 @@ test('merge retry after FAILED is refused until aborted target teardown complete
       groupRetirementScheduler: noTimers,
       groupRetirementLeaseScheduler: noTimers,
       listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
-      readCommittedGroupMembers: async (id) => [`${id}-r1`],
+      readCommittedGroupMembers: async (id) => ({
+        replicaIds: [`${id}-r1`], nodeIdsByReplicaId: {},
+      }),
       deliverReplicaRemoval: async () => {
         if (!allowRemoval) {
           throw new Error('target node temporarily unreachable');
@@ -396,7 +400,9 @@ function buildDeferredAttempt1SplitWorkflow(workflowOwnerId, store, clock, planS
     groupRetirementScheduler: noTimers,
     groupRetirementLeaseScheduler: noTimers,
     listPartitionServiceRows: (id) => [{partition_id: id, replica_id: `${id}-r1`, node_id: 'n1'}],
-    readCommittedGroupMembers: async (id) => [`${id}-r1`],
+    readCommittedGroupMembers: async (id) => ({
+      replicaIds: [`${id}-r1`], nodeIdsByReplicaId: {},
+    }),
     deliverReplicaRemoval: async () => ({status: 'completed'}),
     provisionInitialTablePartition: async () => {
       provisionAttempt += 1;

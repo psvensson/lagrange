@@ -1,5 +1,5 @@
 import {TABLES} from '../constants/index.js';
-import {readCommittedGroupMemberIds} from './group-retirement-members.js';
+import {readCommittedGroupMembers} from './group-retirement-members.js';
 import {observeSystemRows} from './group-retirement-redrive.js';
 import {
   classifySystemPartition,
@@ -211,15 +211,16 @@ class ManagedMergeTopologyAdapter {
   }
 
   /**
-   * The committed member identities of one partition's group (voters and
-   * learners), read from its leader by the creation owner's
+   * The committed member identities and committed node ids of one partition's
+   * group (voters and learners), read from its leader by the creation owner's
    * committed-membership read over this node's rebalance coordinator: the
    * group-retirement step's frozen member set (group-retirement-members.js).
    * @param {string} partitionId - Partition ID.
-   * @return {Promise<string[]>} Throws the read's typed refusal.
+   * @return {Promise<{replicaIds: readonly string[], nodeIdsByReplicaId: Readonly<Object>}>}
+   *   Throws the read's typed refusal.
    */
   readCommittedGroupMembers(partitionId) {
-    return readCommittedGroupMemberIds(
+    return readCommittedGroupMembers(
       this.sqlQueryEngine.rebalanceCoordinator || null, partitionId);
   }
 
