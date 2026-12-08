@@ -32,6 +32,10 @@ import {buildGenerationOriginCommand} from
 import {PARTICIPANT_TRANSACTION_COMMAND} from
   '../../src/partition/partition-participant-transaction-constants.js';
 import {
+  MIRROR_CUSTODY_FORMAT,
+  MIRROR_RETENTION_CUSTODY_ACTION,
+} from '../../src/partition/partition-committed-statement-outcome-constants.js';
+import {
   buildReplayCursorCheckpoint,
   loadDurableDeltasBehindWatermark,
   normalizeReplayCursor,
@@ -110,6 +114,27 @@ function insertCommand(id) {
     type: PARTITION_SERVICE_OPERATION.INSERT,
     sql: `INSERT INTO ${SOURCE_TABLE} (id, value) VALUES (?, ?)`,
     params: [id, `value-${id}`],
+  };
+}
+
+function pinCustodyCommand(barrierIndex = 0, entryId = 'mirror-pin-1') {
+  return {
+    type: PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY,
+    entryId,
+    partitionId: FIXTURE_PARTITION_ID,
+    action: MIRROR_RETENTION_CUSTODY_ACTION.PIN,
+    custody: {
+      format: MIRROR_CUSTODY_FORMAT,
+      barrierIndex,
+      workflowId: FIXTURE_WORKFLOW_ID,
+      workflowAttempt: 1,
+      workflowFenceToken: 1,
+      targetPartitionVersion: 2,
+      family: 'split',
+    },
+    timestamp: '1',
+    proposedBy: `${FIXTURE_PARTITION_ID}-r1`,
+    proposedAt: 1,
   };
 }
 
@@ -275,6 +300,7 @@ test('reconstruction seeds the catch-up queue from the durable Raft ' +
   const source = await restartedSource([
     insertCommand('a'),
     insertCommand('b'),
+    pinCustodyCommand(0),
     // The barrier: covered by the snapshot, never replayed.
     insertCommand('c'),
     // A valid current committed control is applied after the watermark but
@@ -283,7 +309,7 @@ test('reconstruction seeds the catch-up queue from the durable Raft ' +
     deleteCommand,
   ]);
   try {
-    const [, second, third, fourth] = source.committed;
+    const [, second, , third, fourth] = source.committed;
     const durable = readCommittedIndependently(
       source.dbPath, FIXTURE_PARTITION_ID);
     const origins = durable.committed.filter((entry) =>
@@ -335,6 +361,7 @@ test('loadDurableDeltasBehindWatermark stamps each delta with its ' +
   'logIndex so the drain advances the watermark per delivery', async () => {
   const source = await restartedSource([
     insertCommand('a'),
+    pinCustodyCommand(0),
     {
       entryId: 'update-a',
       type: PARTITION_SERVICE_OPERATION.UPDATE,
@@ -343,7 +370,7 @@ test('loadDurableDeltasBehindWatermark stamps each delta with its ' +
     },
   ]);
   try {
-    const [inserted, updated] = source.committed;
+    const [inserted, , updated] = source.committed;
     const deltas = loadDurableDeltasBehindWatermark(
       source.restarted, inserted.index);
     assert.equal(deltas.length, 1);
@@ -532,9 +559,9 @@ test('the merge mirror delta queue is bounded by the same capacity ' +
 test('leader activation on a restarted source resumes the split ' +
   'replication worker against the durable cursor', async () => {
   const source = await restartedSource(
-    [insertCommand('a'), insertCommand('b')]);
+    [insertCommand('a'), pinCustodyCommand(0), insertCommand('b')]);
   try {
-    const [first, second] = source.committed;
+    const [first, , second] = source.committed;
     const proto = PartitionService.prototype;
     const rawMetadata = buildSplitRawMetadata({
       [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_CHECKPOINT]:

@@ -15,6 +15,9 @@ import {
   loadDurableDeltasBehindWatermark,
 } from '../../src/partition/partition-mirror-replay-cursor.js';
 import {
+  replicateSourceMirrorRetentionCustody,
+} from '../../src/partition/partition-mirror-effect-retention.js';
+import {
   createDefaultPartitionRequestBuilder,
 } from '../../src/query/query-executor-partition-request-builders.js';
 import {
@@ -635,6 +638,12 @@ test('split routing end-to-end across source executeQuery, durable restart, and 
       );
       t.equal(barrierInsert.success, true);
       const watermarkIndex = barrierInsert.logIndex;
+      await replicateSourceMirrorRetentionCustody(sourcePartition, {
+        workflowId: 'wf-split-exact-e2e',
+        workflowAttempt: 1,
+        workflowFenceToken: 1,
+        targetPartitionVersion: PENDING_VERSION,
+      }, {family: 'split', barrierIndex: watermarkIndex});
 
       // 1. Multi-row INSERT via executeQuery (type: 'QUERY') spanning both children
       const multiInsert = await sourcePartition.executeQuery(
@@ -955,6 +964,12 @@ test('committed row-lock check with BLOB/BigInt typedParams, remote live-query C
         ...createMetadata(PENDING_VERSION),
         sourcePartitionId: partition.partitionId,
       };
+      await replicateSourceMirrorRetentionCustody(partition, {
+        workflowId: 'wf-split-uncheckpointed',
+        workflowAttempt: 1,
+        workflowFenceToken: 1,
+        targetPartitionVersion: PENDING_VERSION,
+      }, {family: 'split', barrierIndex: ins.logIndex});
       partition.splitReplication = {
         metadata,
         phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,

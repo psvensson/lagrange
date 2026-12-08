@@ -247,8 +247,8 @@ test('actual-stage-prepare-apply-execution-census: counts real SQLite runs acros
       assert.equal(staged.success, true);
     }
 
-    const stageCompiledRuns = updateCounter.counts.run;
     const stageTotalRuns = updateCounter.total();
+    const stageObservedReplayRuns = stageTotalRuns - BATCH_SIZE_N;
     const stageParses = parserCounter.count;
     const statsAfter = getStagingReplayStats(leader);
     const deltaFastReplayed =
@@ -305,12 +305,13 @@ test('actual-stage-prepare-apply-execution-census: counts real SQLite runs acros
     );
 
     // Red witness (counter fidelity): fastReplayedOperations delta MUST equal
-    // observed compiled Statement.run replay executions (0 here; today inflated to N*(N-1)/2 = 45).
+    // observed replay executions beyond the N direct statement runs (0 here;
+    // previously inflated to N*(N-1)/2 = 45).
     assert.equal(
       deltaFastReplayed,
-      stageCompiledRuns,
-      `fastReplayedOperations delta (${deltaFastReplayed}) must match observed compiled ` +
-      `Statement.run replay executions (${stageCompiledRuns}), not logical avoided replays`,
+      stageObservedReplayRuns,
+      `fastReplayedOperations delta (${deltaFastReplayed}) must match observed ` +
+      `replay executions (${stageObservedReplayRuns}), not logical avoided replays`,
     );
     assert.equal(
       deltaDirectExecutions,

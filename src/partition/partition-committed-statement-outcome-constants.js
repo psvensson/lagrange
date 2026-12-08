@@ -17,10 +17,13 @@ import {createHash} from 'node:crypto';
 // the applied statement's own result again (the row retains its affected-row
 // count and last insert rowid), a STATEMENT_FAILED record answers the
 // original failure. Its rows cross replicas inside a state-machine snapshot image
-// (only `_raft_log`/`_raft_state` are excluded). Bound: rows are keyed by the
-// committed entry that wrote them (`log_index`), so the table is compacted
-// together with the rs-raft log by the snapshot/log-bound quest; until then
-// it grows one row per committed statement, exactly like the log.
+// (only `_raft_log`/`_raft_state` are excluded). Bound: ordinary SQL outcome
+// rows (`command_digest IS NULL`) are keyed by `log_index` and compacted via
+// `compactCommittedStatementOutcomesIn` (`DELETE_THROUGH_LOG_INDEX`) alongside
+// rs-raft snapshot compaction while retaining a bounded recent tail
+// (`COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL`), permanent owner-command
+// receipts (`command_digest IS NOT NULL`), and any rows above an active
+// durable mirror-retention barrier.
 //
 // An owner command (placement, formation, coordinator settlement) records its
 // typed result as `owner_result_text` and, with it, its command identity as
@@ -60,6 +63,10 @@ const PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL = Object.freeze({
     '(entry_key, outcome, log_index, term, failure_code, failure_message, ' +
     'changes, last_insert_rowid, owner_result_text, command_digest, mirror_effect_required) ' +
     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  TABLE_EXISTS: 'SELECT 1 AS present FROM sqlite_master WHERE type = \'table\' AND name = ?',
+  DELETE_THROUGH_LOG_INDEX:
+    'DELETE FROM _partition_statement_outcomes ' +
+    'WHERE log_index <= ? AND command_digest IS NULL',
   TABLE_COLUMNS: 'PRAGMA table_info(_partition_statement_outcomes)',
   // The store-open format probe: proves the table is readable without
   // reading a row; the decision is the table's definition (CREATE_TABLE).
@@ -234,11 +241,14 @@ function committedStatementResult(info, {retainsInsertRowid}) {
   };
 }
 
-// Mirror-effect retention constants owned by the committed-statement outcome
-// vocabulary (partition-mirror-effect-retention.js).
+// Mirror-effect retention and outcome compaction constants owned by the
+// committed-statement outcome vocabulary (partition-mirror-effect-retention.js).
 const MIRROR_RETENTION_BARRIER_ENTRY_KEY = '__mirror_retention_barrier__';
 const MIRROR_RETENTION_BARRIER_KIND = 'PINNED';
-const STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW = 256;
+// Bounded recent tail of ordinary SQL statement outcomes kept below a
+// compacted snapshot boundary so in-flight client retries still settle
+// idempotently without unbounded table growth.
+const COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL = 1024;
 const MIRROR_RETENTION_CUSTODY_ACTION = Object.freeze({
   PIN: 'PIN',
   RELEASE: 'RELEASE',
@@ -336,6 +346,7 @@ function isMigrationAlterStepOf(operation, partitionId) {
 }
 
 export {
+  COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL,
   committedCommandDigest,
   committedStatementResult,
   MIRROR_CUSTODY_FIELD_COUNT,
@@ -360,5 +371,4 @@ export {
   PARTITION_SETTLED_REPLAY,
   PARTITION_SQLITE_RESULT_CODE,
   PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
-  STEADY_STATE_MIRROR_EFFECT_RETENTION_WINDOW,
 };
