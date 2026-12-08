@@ -103,6 +103,22 @@ function reconnectDelayMs(router, attempt) {
     Math.pow(router.reconnectBackoffMultiplier, step);
 }
 
+function isStaleCloseEvent(connection, expectedConnectionId, expectedWs) {
+  if (!connection) {
+    return false;
+  }
+  if (expectedConnectionId && connection.connectionId !== expectedConnectionId) {
+    return true;
+  }
+  return Boolean(expectedWs && connection.ws !== expectedWs);
+}
+
+function clearConnectionWriter(router, staleWs) {
+  if (staleWs) {
+    router.serviceResponseWriter.clear(staleWs);
+  }
+}
+
 /**
  * Connection-close handling and reconnect scheduling for the message router:
  * decide a close disposition (shutdown / retired / self-disconnect / reconnect),
@@ -116,15 +132,12 @@ class MessageRouterConnectionCloseReconnect {
    * Requirements: 2.1
    * @param {string} nodeId - Node ID.
    * @param {string|null} expectedConnectionId - Optional stale-close fence.
+   * @param {WebSocket|null} expectedWs - Optional stale-socket close fence.
    * @private
    */
-  handleConnectionClose(nodeId, expectedConnectionId = null) {
+  handleConnectionClose(nodeId, expectedConnectionId = null, expectedWs = null) {
     const connection = this.nodeConnections.get(nodeId);
-    if (
-      expectedConnectionId &&
-      connection &&
-      connection.connectionId !== expectedConnectionId
-    ) {
+    if (isStaleCloseEvent(connection, expectedConnectionId, expectedWs)) {
       this.logger.debug(
         MESSAGE_ROUTER_LITERAL.STRING_IGNORING_STALE_CONNECTION_CLOSE_EVENT,
         {
@@ -141,7 +154,9 @@ class MessageRouterConnectionCloseReconnect {
         connectionId: connection.connectionId,
         isSelfConnection: connection.isSelfConnection,
       });
+      const staleWs = connection.ws;
       connection.ws = null;
+      clearConnectionWriter(this, staleWs);
       connection.bootIncarnation = TRANSPORT_NUM.ZERO;
       this.clearPingInterval(connection);
       this.dropPendingConsensusBatchForClosedNode(nodeId, connection);

@@ -259,6 +259,7 @@ class MessageRouterServerLifecycle {
       this.handleConnectionClose(
         connectionInfo.nodeId || connectionId,
         connectionInfo.connectionId,
+        ws,
       );
     });
     ws.on(TRANSPORT_EVENT.ERROR, (error) => {

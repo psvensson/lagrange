@@ -526,6 +526,9 @@ class MessageRouterInboundDispatch {
       // The local-only second argument is not part of the wire envelope.
       .then(() => handler(envelope, delivery))
       .then((result) => {
+        if (delivery && !delivery.isCurrent()) {
+          return;
+        }
         this.logger.debug(ROUTER_LOG_MSG.SERVICE_RESPONSE_SENT, {
           messageId,
           targetAddress,
@@ -538,6 +541,9 @@ class MessageRouterInboundDispatch {
         });
       })
       .catch((error) => {
+        if (delivery && !delivery.isCurrent()) {
+          return;
+        }
         this.logger.debug(ROUTER_LOG_MSG.SERVICE_RESPONSE_ERROR, {
           messageId,
           targetAddress,

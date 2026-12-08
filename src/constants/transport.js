@@ -72,11 +72,18 @@ const TRANSPORT_DEFAULT = Object.freeze({
   // (pending application batches + ws.bufferedAmount + new encoded batch).
   CONSENSUS_MAX_PEER_BUFFERED_BYTES: 8 * BULK_CHANNEL_MIB,
   CONSENSUS_MAX_TOTAL_BUFFERED_BYTES: 32 * BULK_CHANNEL_MIB,
-  // High-water mark for outbound SERVICE_RESPONSE frames on a peer socket
-  // (8x below CONSENSUS_MAX_PEER_BUFFERED_BYTES so bulk query responses never
-  // inflate ws.bufferedAmount past the consensus refusal limit or starve
-  // immediate ACK/PONG/CONSENSUS_ENVELOPE frames).
+  // High-water mark and hard bounds for outbound SERVICE_RESPONSE frames on a
+  // peer socket. Keeping maxSocketBufferedBytes at 6 MiB leaves >= 2 MiB of
+  // dedicated Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES (8 MiB),
+  // and 1 MiB high-water + 4 MiB max frame = 5 MiB <= 6 MiB < 8 MiB.
   SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES: BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES: 6 * BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_FRAME_BYTES: 4 * BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_QUEUED_RESPONSES: 64,
+  SERVICE_RESPONSE_MAX_QUEUED_BYTES: 4 * BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_TOTAL_QUEUED_BYTES: 16 * BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_STALL_MS: 5000,
+  SERVICE_RESPONSE_MAX_ERROR_TEXT_CHARS: 1024,
   SERVICE_RESPONSE_BACKPRESSURE_POLL_MS: 5,
   // ends-on: the peer acknowledges or answers the message
   MESSAGE_TIMEOUT_MS: 5000,
@@ -284,6 +291,12 @@ const ROUTER_LOG_MSG = Object.freeze({
   SERVICE_RESPONSE_NO_PENDING: 'No pending service response request',
   SERVICE_RESPONSE_ERROR: 'Service response indicated error',
   SERVICE_RESPONSE_SENT: 'Service response sent',
+  SERVICE_RESPONSE_FRAME_OVERSIZED:
+    'Service response frame exceeded max byte limit',
+  SERVICE_RESPONSE_SOCKET_RESET:
+    'Resetting slow peer socket for service response writer',
+  SERVICE_RESPONSE_SELF_SOCKET_RESET:
+    'Service response writer limit reached on self-connection',
   MESSAGE_NOT_ACKED: 'Message not acknowledged',
   CONNECTION_CLOSED: 'Connection closed',
   SELF_CONNECTION_LOST: 'Self-connection lost - fatal error',
@@ -318,6 +331,16 @@ const ROUTER_LOG_MSG = Object.freeze({
   BULK_CHANNEL_ADOPTED: 'Adopted identified bulk-channel socket',
   BULK_CHANNEL_NO_REGISTRY:
     'Closing bulk-channel socket: no bulk channel registry attached',
+});
+
+// Why ServiceResponseWriter reset a peer socket to enforce hard memory and
+// liveness bounds without wedging the router or starving Raft consensus.
+const SERVICE_RESPONSE_WRITER_RESET_REASON = Object.freeze({
+  QUEUE_LENGTH_EXCEEDED: 'queue_length_exceeded',
+  QUEUE_BYTES_EXCEEDED: 'queue_bytes_exceeded',
+  TOTAL_QUEUED_BYTES_EXCEEDED: 'total_queued_bytes_exceeded',
+  STALL_TIMEOUT: 'stall_timeout',
+  SOCKET_WRITE_FAILED: 'socket_write_failed',
 });
 
 // Why a sending router refused or dropped an unsent consensus envelope or
@@ -365,6 +388,9 @@ const ROUTER_ERROR_MSG = Object.freeze({
     `(totalBytes=${totalBytes}, maxBytes=${maxBytes})`,
   consensusConnectionReplaced: (nodeId) =>
     `Connection incarnation to node ${nodeId} was replaced before batch flush`,
+  serviceResponseFrameOversized: (byteLength, maxFrameBytes) =>
+    `Service response frame size ${byteLength} bytes exceeds max limit ` +
+    `${maxFrameBytes} bytes`,
 });
 
 const RPC_LOG_MSG = Object.freeze({
@@ -436,6 +462,7 @@ export {
   ROUTER_ADDRESS,
   ROUTER_LOG_MSG,
   ROUTER_ERROR_MSG,
+  SERVICE_RESPONSE_WRITER_RESET_REASON,
   TRANSPORT_CONFIG_KEY,
   TRANSPORT_DEFAULT,
   TRANSPORT_EVENT,

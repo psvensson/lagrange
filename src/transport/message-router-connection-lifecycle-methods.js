@@ -236,6 +236,9 @@ class MessageRouterConnectionLifecycleMethods {
     connectionInfo.retired = true;
     this.clearReconnectTimeout(connectionInfo);
     this.clearPingInterval(connectionInfo);
+    if (connectionInfo.ws) {
+      this.serviceResponseWriter.clear(connectionInfo.ws);
+    }
     this.dropPendingConsensusBatchForConnection(connectionInfo);
   }
   /**
@@ -465,6 +468,7 @@ class MessageRouterConnectionLifecycleMethods {
           this.handleConnectionClose(
             connectionInfo.nodeId,
             connectionInfo.connectionId,
+            ws,
           );
         });
         ws.on(TRANSPORT_EVENT.ERROR, (error) => {
@@ -521,6 +525,7 @@ class MessageRouterConnectionLifecycleMethods {
       this.handleConnectionClose(
         connectionInfo.nodeId,
         connectionInfo.connectionId,
+        clientWs,
       );
     });
     clientWs.on(TRANSPORT_EVENT.ERROR, (error) => {
