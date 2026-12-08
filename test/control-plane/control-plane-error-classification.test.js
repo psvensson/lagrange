@@ -6,6 +6,7 @@ import {
   getControlPlaneErrorMessage,
   getControlPlaneRetryAfterMs,
   isRetryableControlPlaneError,
+  isTerminalTypedDistributedFailure,
 } from '../../src/control-plane/control-plane-error-classification.js';
 import {ROUTER_ERROR_MSG} from '../../src/constants/transport.js';
 import {
@@ -287,6 +288,35 @@ test('isRetryableControlPlaneError preserves typed deterministic aggregate outco
         errorCode: 'CONTROL_PLANE_PRESSURE_DEGRADED',
         deferRetry: true,
       }]}), true, 'nested pressure remains retryable');
+
+    const mixedCommittedAndTransient = {
+      ...terminal,
+      deferRetry: true,
+      participantFailures: [
+        {
+          error: 'Message timeout waiting for participant',
+          errorCode: 'ROUTER_MESSAGE_TIMEOUT',
+          deferRetry: true,
+          retryAfterMs: 500,
+        },
+        {
+          error: 'UNIQUE constraint failed: services.service_id',
+          failureCode: 'SQLITE_CONSTRAINT_PRIMARYKEY',
+          committed: true,
+          outcome: 'statement_failed',
+        },
+      ],
+    };
+    t.equal(
+      isTerminalTypedDistributedFailure(mixedCommittedAndTransient),
+      true,
+      'mixed ROUTER_MESSAGE_TIMEOUT + committed SQLITE_CONSTRAINT is TERMINAL',
+    );
+    t.equal(
+      isRetryableControlPlaneError(mixedCommittedAndTransient),
+      false,
+      'mixed ROUTER_MESSAGE_TIMEOUT + committed SQLITE_CONSTRAINT is never retryable',
+    );
   });
 
 test('getControlPlaneFailureSummary prioritizes authoritative source gaps over ' +

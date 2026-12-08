@@ -146,6 +146,108 @@ function isReroutableWriteFailureCode(code, {carriesEntryId = false} = {}) {
     (code !== REFUSAL.OUTCOME_UNKNOWN || carriesEntryId === true);
 }
 
+const SQLITE_ERROR_PREFIX = 'SQLITE_';
+const COMMITTED_STATEMENT_FAILED_OUTCOME = 'statement_failed';
+const DISTRIBUTED_PARTICIPANT_FAILURE_WRAPPER = 'DISTRIBUTED_PARTICIPANT_FAILURE';
+const TRANSIENT_TRANSPORT_ERROR_CODES = Object.freeze(new Set([
+  'ROUTER_MESSAGE_TIMEOUT', 'TIMEOUT', 'NOT_LEADER', 'PARTITION_NOT_LEADER',
+  'ROUTER_CONNECTION_CLOSED', 'ROUTER_NO_CONNECTION',
+  'OUTBOUND_QUEUE_BACKPRESSURE', 'ROUTER_QUERY_TRANSPORT_NOT_READY',
+]));
+
+const isSqliteErrorCode = (code) =>
+  typeof code === 'string' && code.startsWith(SQLITE_ERROR_PREFIX);
+
+function isFailClosedWriteFailureRecord(record) {
+  if (!record || typeof record !== 'object') return true;
+  return isSqliteErrorCode(record.errorCode) || isSqliteErrorCode(record.failureCode) ||
+    isSqliteErrorCode(record.code) || record.committed === true ||
+    record.outcome === COMMITTED_STATEMENT_FAILED_OUTCOME;
+}
+
+function isTransientWriteFailureRecord(record, {carriesEntryId = false} = {}) {
+  if (isFailClosedWriteFailureRecord(record)) return false;
+  if (isPartitionWriteFailureCode(record.failureCode)) {
+    return isReroutableWriteFailureCode(record.failureCode, {carriesEntryId});
+  }
+  return TRANSIENT_TRANSPORT_ERROR_CODES.has(record.errorCode) ||
+    TRANSIENT_TRANSPORT_ERROR_CODES.has(record.code) ||
+    record.backpressured === true || record.deferRetry === true;
+}
+
+function isTransientWriteFailure(result, options = {}) {
+  if (isFailClosedWriteFailureRecord(result)) return false;
+  if (result.firstFailedParticipant &&
+      isFailClosedWriteFailureRecord(result.firstFailedParticipant)) return false;
+  if (Array.isArray(result.participantFailures) && result.participantFailures.length > 0) {
+    return result.participantFailures.every((failure) =>
+      isTransientWriteFailureRecord(failure, options));
+  }
+  if (result.firstFailedParticipant && typeof result.firstFailedParticipant === 'object') {
+    return isTransientWriteFailureRecord(result.firstFailedParticipant, options);
+  }
+  return isTransientWriteFailureRecord(result, options);
+}
+
+const positiveRetryAfterMsOf = (value) =>
+  Number.isFinite(value) && value > 0 ? Math.ceil(value) : 0;
+
+function recordRetryAfterMsOf(record) {
+  if (!record || typeof record !== 'object') return 0;
+  return Math.max(
+    positiveRetryAfterMsOf(record.retryAfterMs),
+    positiveRetryAfterMsOf(record.consensus?.retryAfterMs),
+  );
+}
+
+function extractTransientWriteRetryAfterMs(result) {
+  let maxMs = result && typeof result === 'object' ?
+    Math.max(
+      recordRetryAfterMsOf(result),
+      recordRetryAfterMsOf(result.firstFailedParticipant),
+    ) : 0;
+  if (Array.isArray(result?.participantFailures)) {
+    for (const failure of result.participantFailures) {
+      maxMs = Math.max(maxMs, recordRetryAfterMsOf(failure));
+    }
+  }
+  return maxMs > 0 ? maxMs : null;
+}
+
+function firstNonEmptyCode(fields, skipWrapper) {
+  for (const field of fields) {
+    if (typeof field !== 'string' || field.length === 0) continue;
+    if (skipWrapper && field === DISTRIBUTED_PARTICIPANT_FAILURE_WRAPPER) continue;
+    return field;
+  }
+  return null;
+}
+
+function codeFieldsOf(record) {
+  if (!record || typeof record !== 'object') return [];
+  return [record.failureCode, record.errorCode, record.code, record.reasonCode];
+}
+
+function findConcreteParticipantCode(result) {
+  const first = result?.firstFailedParticipant;
+  const firstCode = firstNonEmptyCode(codeFieldsOf(first), true);
+  if (firstCode !== null) return firstCode;
+  const failures = Array.isArray(result?.participantFailures) ? result.participantFailures : [];
+  for (const participant of failures) {
+    const concrete = firstNonEmptyCode(codeFieldsOf(participant), true);
+    if (concrete !== null) return concrete;
+  }
+  return null;
+}
+
+function resolveTransientWriteReason(result, defaultReason) {
+  const topFields = codeFieldsOf(result);
+  return firstNonEmptyCode(topFields, true) ??
+    findConcreteParticipantCode(result) ??
+    firstNonEmptyCode(topFields, false) ??
+    defaultReason;
+}
+
 // The typed fields of a write answer that did not succeed: what is known of
 // the write - its code, the entry it was proposed under and that entry's log
 // index, the consensus state that answered it, whether a committed statement
@@ -639,12 +741,15 @@ export {
   buildPartitionWriteSideEffectPlan,
   buildRejectedProposedWriteAnswer,
   buildReleasedPendingWriteAnswer,
+  extractTransientWriteRetryAfterMs,
   isAppliedWithUnknownCount,
   isPartitionWriteFailureCode,
   isReroutableWriteFailureCode,
   isRetryableWriteFailureCode,
+  isTransientWriteFailure,
   isWriteOutcomeUnknown,
   pickTypedWriteAnswer,
   resolveEntryId,
   resolvePartitionWriteCommitMode,
+  resolveTransientWriteReason,
 };

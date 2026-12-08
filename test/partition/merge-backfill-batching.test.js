@@ -15,6 +15,14 @@ import {
 import {
   resolveSplitSnapshotBatchRowLimit,
 } from '../../src/partition/partition-split-routing.js';
+import {
+  createDefaultPartitionRequestBuilder,
+} from '../../src/query/query-executor-partition-request-builders.js';
+import {TABLES} from '../../src/constants/tables.js';
+import {
+  outcomeRows,
+  withPartition,
+} from './committed-statement-outcome-fixture.js';
 
 const FIXTURE_TARGET_PARTITION_ID = 'tbl-users_p_abcd1234_merged';
 const FIXTURE_SOURCE_PARTITION_ID = 'users-p1';
@@ -317,4 +325,170 @@ test('merge backfill preserves the yield cadence: one yield per batch ' +
     'the cadence yields once per flushed full batch — the final ' +
       'partial flush pays no yield',
   );
+});
+
+test('two merge sources backfill batch 0..N sequentially and concurrently into ' +
+    'the SAME real PartitionService target without entryId collision',
+async (t) => {
+  const usersSchema = Object.freeze({
+    tableName: 'users',
+    columns: [
+      {name: 'id', type: 'TEXT', primaryKey: true},
+      {name: 'v', type: 'INTEGER'},
+    ],
+  });
+  const columns = ['id', 'v'];
+  const buildSourceContext = async (sourcePartitionId, target, deliveries) => {
+    const {context} = await buildBackfillContext({yieldEveryRows: 2});
+    context.partitionId = sourcePartitionId;
+    context.sqlQueryEngine.queryExecutor.executeOnPartition = async (
+      partitionId,
+      sql,
+      params,
+      _isRead,
+      _preferLeader,
+      _preferSameLatencyGroup,
+      executionOptions = {},
+    ) => {
+      const payload = createDefaultPartitionRequestBuilder({
+        executionOptions,
+        forRead: false,
+        params,
+        partitionId,
+        sql,
+      })();
+      deliveries.push({
+        sourcePartitionId,
+        partitionId,
+        entryId: payload.entryId,
+        snapshotTargetPartitionVersion: payload.snapshotTargetPartitionVersion,
+        payload,
+      });
+      return target.handleRemoteQuery(payload);
+    };
+    return context;
+  };
+
+  await withPartition(FIXTURE_TARGET_PARTITION_ID, async ({dbPath, open}) => {
+    const target = await open();
+    target.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
+      table_id: 'tbl-users',
+      table_name: 'users',
+      active_partition_version: 1,
+      pending_partition_version: MERGED_TARGET_VERSION,
+      partition_transition_state: 'merge_backfilling',
+    });
+
+    const sequentialDeliveries = [];
+    const source1 = await buildSourceContext(
+      FIXTURE_SOURCE_PARTITION_ID, target, sequentialDeliveries,
+    );
+    const source2 = await buildSourceContext(
+      FIXTURE_PEER_SOURCE_PARTITION_ID, target, sequentialDeliveries,
+    );
+
+    const attempt1Meta = source1.normalizeMergeTransitionMetadata({
+      ...buildMetadata(),
+      workflowAttempt: 1,
+    });
+    const seqRows1 = [
+      {id: 'p1-a', v: 1}, {id: 'p1-b', v: 2}, {id: 'p1-c', v: 3},
+      {id: 'p1-d', v: 4}, {id: 'p1-e', v: 5},
+    ];
+    const seqRows2 = [
+      {id: 'p2-a', v: 101}, {id: 'p2-b', v: 102}, {id: 'p2-c', v: 103},
+      {id: 'p2-d', v: 104}, {id: 'p2-e', v: 105},
+    ];
+
+    await source1.backfillMergeSnapshot(
+      buildSnapshotDb(columns, seqRows1), attempt1Meta,
+    );
+    await source2.backfillMergeSnapshot(
+      buildSnapshotDb(columns, seqRows2), attempt1Meta,
+    );
+
+    const seqEntryIds = sequentialDeliveries.map((d) => d.entryId);
+    t.equal(seqEntryIds.length, 6, 'both sources dispatched 3 batches each sequentially');
+    t.equal(new Set(seqEntryIds).size, 6,
+      'two merge sources produce 6 distinct sourcePartitionId-bound entryIds');
+    t.ok(
+      sequentialDeliveries
+        .filter((d) => d.sourcePartitionId === FIXTURE_SOURCE_PARTITION_ID)
+        .every((d) => d.entryId.includes(`:${FIXTURE_SOURCE_PARTITION_ID}:${FIXTURE_TARGET_PARTITION_ID}:`)),
+      'source 1 entryIds bind sourcePartitionId and targetPartitionId',
+    );
+    t.ok(
+      sequentialDeliveries
+        .filter((d) => d.sourcePartitionId === FIXTURE_PEER_SOURCE_PARTITION_ID)
+        .every((d) => d.entryId.includes(`:${FIXTURE_PEER_SOURCE_PARTITION_ID}:${FIXTURE_TARGET_PARTITION_ID}:`)),
+      'source 2 entryIds bind peer sourcePartitionId and targetPartitionId',
+    );
+    t.ok(
+      sequentialDeliveries.every(
+        (d) => d.snapshotTargetPartitionVersion === MERGED_TARGET_VERSION,
+      ),
+      'wire payloads carry snapshotTargetPartitionVersion',
+    );
+
+    // Concurrent two-source backfill under the SAME (workflowId, workflowAttempt).
+    const concurrentDeliveries = [];
+    const concurrentSource1 = await buildSourceContext(
+      FIXTURE_SOURCE_PARTITION_ID, target, concurrentDeliveries,
+    );
+    const concurrentSource2 = await buildSourceContext(
+      FIXTURE_PEER_SOURCE_PARTITION_ID, target, concurrentDeliveries,
+    );
+    const attempt2Meta = concurrentSource1.normalizeMergeTransitionMetadata({
+      ...buildMetadata(),
+      workflowAttempt: 2,
+    });
+    const concRows1 = [
+      {id: 'p1-c1', v: 11}, {id: 'p1-c2', v: 12}, {id: 'p1-c3', v: 13},
+      {id: 'p1-c4', v: 14}, {id: 'p1-c5', v: 15},
+    ];
+    const concRows2 = [
+      {id: 'p2-c1', v: 21}, {id: 'p2-c2', v: 22}, {id: 'p2-c3', v: 23},
+      {id: 'p2-c4', v: 24}, {id: 'p2-c5', v: 25},
+    ];
+
+    await Promise.all([
+      concurrentSource1.backfillMergeSnapshot(
+        buildSnapshotDb(columns, concRows1), attempt2Meta,
+      ),
+      concurrentSource2.backfillMergeSnapshot(
+        buildSnapshotDb(columns, concRows2), attempt2Meta,
+      ),
+    ]);
+
+    const concEntryIds = concurrentDeliveries.map((d) => d.entryId);
+    t.equal(concEntryIds.length, 6, 'both sources dispatched 3 batches each concurrently');
+    t.equal(new Set(concEntryIds).size, 6,
+      'concurrent merge sources produce 6 distinct entryIds with zero collision');
+
+    const storedRows = target.db.prepare(
+      'SELECT id, v FROM users ORDER BY id',
+    ).all();
+    t.equal(storedRows.length, 20,
+      '100% of rows from BOTH sequential and concurrent merge sources landed');
+    t.same(
+      storedRows.map((row) => row.id),
+      [...seqRows1, ...seqRows2, ...concRows1, ...concRows2]
+        .map((row) => row.id)
+        .sort(),
+      'every single key from both merge sources is present with zero suppression',
+    );
+    t.equal(outcomeRows(dbPath).length, 12,
+      'all 12 distinct snapshot batches recorded in _partition_statement_outcomes');
+
+    // Replaying exact batch 0 of source 1 settles cleanly via _partition_statement_outcomes.
+    const replayAnswer = await target.handleRemoteQuery(sequentialDeliveries[0].payload);
+    t.equal(replayAnswer.success, true,
+      'genuine retry of source 1 batch 0 settles via _partition_statement_outcomes');
+    t.equal(outcomeRows(dbPath).length, 12,
+      'settled replay does not append a duplicate committed outcome row');
+  }, {
+    tableId: 'tbl-users',
+    tableName: 'users',
+    schema: usersSchema,
+  });
 });

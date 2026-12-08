@@ -39,16 +39,16 @@ import {
   ArtifactPayloadStoreError,
   buildChunkLayout,
   expectedChunkSize,
+  failTransientWriteIfRetryable,
   failTyped,
   isDigestString,
-  isTransientWriteResult,
   newestSealedFirst,
   oldestUploadingFirst,
   parseNonNegativeInt,
   payloadIdentityConflicts,
   projectPayloadRow,
+  requireVerifiedChunkBytes,
   sha256DigestOf,
-  transientWriteDetailsOf,
   validateBeginRequest,
   validatePutRequest,
   validateReclaimRequest,
@@ -143,35 +143,6 @@ function verifyStoredChunkMatches(existing, chunk) {
       {chunkNumber: chunk.chunkNumber, payloadDigest: chunk.payloadDigest},
     );
   }
-}
-
-function requireVerifiedChunkBytes(chunkRow, chunkNumber, payloadDigest) {
-  if (!chunkRow || parseNonNegativeInt(chunkRow.chunk_number) !== chunkNumber) {
-    failTyped(
-      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_MISSING,
-      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_MISSING,
-      {chunkNumber, payloadDigest},
-    );
-  }
-  const decoded = Buffer.from(
-    String(chunkRow.chunk_bytes_base64),
-    ARTIFACT_PAYLOAD_BASE64_ENCODING,
-  );
-  if (decoded.length !== Number(chunkRow.chunk_size)) {
-    failTyped(
-      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_SIZE_MISMATCH,
-      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_SIZE_MISMATCH,
-      {chunkNumber, payloadDigest},
-    );
-  }
-  if (sha256DigestOf(decoded) !== chunkRow.chunk_digest) {
-    failTyped(
-      ARTIFACT_PAYLOAD_ERROR_CODE.CHUNK_DIGEST_MISMATCH,
-      ARTIFACT_PAYLOAD_MESSAGE.CHUNK_DIGEST_MISMATCH,
-      {chunkNumber, payloadDigest},
-    );
-  }
-  return decoded;
 }
 
 function assertSealRowMatches(payloadRow, request) {
@@ -285,19 +256,19 @@ function createArtifactPayloadStore(options = {}) {
   const ownerFacts = createStoreOwnerFactReader(readLeaderRows);
 
   async function runWrite(sql, params) {
-    const result = await executeInternal(sql, params);
-    if (result?.success === false) {
-      if (isTransientWriteResult(result)) {
-        failTyped(
-          ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
-          ARTIFACT_PAYLOAD_MESSAGE.OWNER_FACT_UNAVAILABLE,
-          transientWriteDetailsOf(result),
-        );
-      }
+    let result;
+    try {
+      result = await executeInternal(sql, params);
+    } catch (error) {
+      failTransientWriteIfRetryable(error);
+      throw error;
+    }
+    if (result?.success !== true) {
+      failTransientWriteIfRetryable(result);
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
         ARTIFACT_PAYLOAD_MESSAGE.QUERY_FAILED,
-        {error: result.error},
+        {error: result?.error ?? null},
       );
     }
     return result;
@@ -417,29 +388,38 @@ function createArtifactPayloadStore(options = {}) {
   }
 
   async function writeChunkIdempotently(chunk) {
+    let insertError = null;
     try {
-      await runWrite(INSERT_CHUNK_SQL, [
-        chunk.payloadDigest,
-        chunk.chunkNumber,
-        chunk.chunkDigest,
-        chunk.chunkSize,
-        chunk.chunkBase64,
-      ]);
-      return;
-    } catch (insertError) {
-      const existing = await readChunkRow(
+      const acknowledged = await runWrite(INSERT_CHUNK_SQL, [
         chunk.payloadDigest, chunk.chunkNumber,
-      );
-      if (!existing) {
-        throw insertError;
-      }
-      verifyStoredChunkMatches(existing, chunk);
+        chunk.chunkDigest, chunk.chunkSize, chunk.chunkBase64,
+      ]);
+      if (affectedRowsOf(acknowledged) === SINGLE_AFFECTED_ROW) return;
+    } catch (error) {
+      insertError = error;
     }
+    const existing = await readChunkRow(chunk.payloadDigest, chunk.chunkNumber);
+    if (!existing) {
+      throw insertError ?? new ArtifactPayloadStoreError(
+        ARTIFACT_PAYLOAD_ERROR_CODE.QUERY_FAILED,
+        ARTIFACT_PAYLOAD_MESSAGE.INSERT_NOT_APPLIED,
+        {chunkNumber: chunk.chunkNumber, payloadDigest: chunk.payloadDigest},
+      );
+    }
+    verifyStoredChunkMatches(existing, chunk);
   }
 
   async function readVerifiedPayloadBytes(payloadRow) {
     const payloadDigest = payloadRow.payload_digest;
+    const totalSize = Number(payloadRow.total_size);
     const expectedChunkCount = Number(payloadRow.chunk_count);
+    if (expectedChunkCount !== Math.ceil(totalSize / chunkSizeBytes)) {
+      failTyped(
+        ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
+        ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_SIZE_MISMATCH,
+        {expectedChunkCount, payloadDigest, totalSize},
+      );
+    }
     const ownerFactChunkRows = await ownerFacts.readRowBatches(
       CHUNK_TABLE, chunkRangeStatements(payloadDigest, expectedChunkCount));
     // Re-establish numeric chunk ordering in JS because distributed ORDER BY
@@ -450,21 +430,21 @@ function createArtifactPayloadStore(options = {}) {
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
         ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_SIZE_MISMATCH,
-        {
-          actualChunkCount: chunkRows.length,
-          expectedChunkCount,
-          payloadDigest,
-        },
+        {actualChunkCount: chunkRows.length, expectedChunkCount, payloadDigest},
       );
     }
     const decodedChunks = [];
     for (let index = 0; index < expectedChunkCount; index += 1) {
       decodedChunks.push(requireVerifiedChunkBytes(
-        chunkRows[index], index, payloadDigest,
+        chunkRows[index], index, payloadDigest, {
+          chunkSizeBytes,
+          expectedSize: expectedChunkSize(totalSize, expectedChunkCount, chunkSizeBytes, index),
+          isFinalChunk: index === expectedChunkCount - 1,
+        },
       ));
     }
     const assembled = Buffer.concat(decodedChunks);
-    if (assembled.length !== Number(payloadRow.total_size)) {
+    if (assembled.length !== totalSize) {
       failTyped(
         ARTIFACT_PAYLOAD_ERROR_CODE.PAYLOAD_SIZE_MISMATCH,
         ARTIFACT_PAYLOAD_MESSAGE.PAYLOAD_SIZE_MISMATCH,

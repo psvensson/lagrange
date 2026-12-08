@@ -444,15 +444,24 @@ class PartitionServiceMergeReplicationMethods {
     const params = rows.flatMap(
       (row) => columns.map((column) => row[column]),
     );
-    const entryId = buildSnapshotBatchEntryId(
-      SNAPSHOT_FAMILY.MERGE, metadata, metadata.targetPartitionId, batchSequence,
-    );
+    const entryId = buildSnapshotBatchEntryId({
+      family: SNAPSHOT_FAMILY.MERGE,
+      metadata,
+      sourcePartitionId: this.partitionId,
+      targetPartitionId: metadata.targetPartitionId,
+      batchSequence,
+      offset: 0,
+      sql,
+      params,
+    });
     await routeSnapshotBatchWithRetry(
       () => this.routeMergeMirroredWrite(metadata, sql, params, {
         entryId,
         splitMirrorOrigin: PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT,
+        snapshotTargetPartitionVersion: metadata.targetPartitionVersion,
       }),
       {
+        carriesEntryId: Boolean(entryId),
         assertStillActive,
         assertDescriptorEpoch: () => this.assertMergeRoutingDescriptorEpoch(metadata),
       },

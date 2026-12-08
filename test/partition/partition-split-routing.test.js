@@ -202,13 +202,19 @@ test('split snapshot batching groups ordered upserts by fenced child',
         partitionId: LEFT_PARTITION_ID,
         sql: 'INSERT OR REPLACE INTO users (id, name) VALUES (?, ?), (?, ?)',
         params: ['a', 'Ada', 'b', 'Bob'],
-        deliveryOptions: {splitMirrorOrigin: 'snapshot'},
+        deliveryOptions: {
+          splitMirrorOrigin: 'snapshot',
+          snapshotTargetPartitionVersion: PENDING_VERSION,
+        },
       },
       {
         partitionId: RIGHT_PARTITION_ID,
         sql: 'INSERT OR REPLACE INTO users (id, name) VALUES (?, ?)',
         params: ['z', 'Zoe'],
-        deliveryOptions: {splitMirrorOrigin: 'snapshot'},
+        deliveryOptions: {
+          splitMirrorOrigin: 'snapshot',
+          snapshotTargetPartitionVersion: PENDING_VERSION,
+        },
       },
     ]);
   });

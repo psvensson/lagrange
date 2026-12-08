@@ -11,7 +11,13 @@
 import {RAFT_ROLE} from '../raft/constants.js';
 import {
   PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
 } from './partition-constants.js';
+import {
+  PRE_CATCHUP_PRIOR_BACKFILL,
+  reconcileFailedMirrorCustody,
+  resolvePreCatchupPriorBackfill,
+} from './partition-mirror-custody-lifecycle.js';
 import {
   PARTITION_SERVICE_LOG_MSG,
 } from './partition-service-constants.js';
@@ -74,6 +80,16 @@ class PartitionServiceMergeReplicationResumptionMethods {
         await this.emitMergeSourceAck(transition.metadata,
           MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED);
       }
+      return false;
+    }
+    const preCatchupState = await resolvePreCatchupPriorBackfill(
+      this, transition, WORKFLOW_FAMILY.MERGE);
+    if (preCatchupState !== PRE_CATCHUP_PRIOR_BACKFILL.NONE) {
+      if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.ABORT_BACKFILL) {
+        await this.emitMergeSourceAck(
+          transition.metadata, MERGE_ACK_STATUS.BACKFILL_FAILED);
+      }
+      await reconcileFailedMirrorCustody(this);
       return false;
     }
     // Seed the catch-up queue from the DURABLE Raft log behind the

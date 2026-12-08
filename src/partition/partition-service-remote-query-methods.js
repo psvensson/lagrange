@@ -1,81 +1,32 @@
-import {SPLIT_DESCRIPTOR_ERROR, carriesSplitDescriptorIntent, descriptorRefusal, usesSplitDescriptorIdentity}
-  from './partition-split-descriptor-command.js';
+import {refuseInvalidSnapshotBatchIdentity, rejectStaleSnapshotBatchEpochWrite} from './partition-snapshot-backfill-retry.js';
+import {SPLIT_DESCRIPTOR_ERROR, carriesSplitDescriptorIntent, descriptorRefusal, usesSplitDescriptorIdentity} from './partition-split-descriptor-command.js';
 import {splitDescriptorCommitFields, splitDescriptorIntentFields} from '../query/split-descriptor-delivery-fields.js';
 // Remote QUERY routing preserves the partition's ordinary read/write gates and
 // delegates current transaction identity and staging to the participant owner.
 import {QUERY_ERROR_CODE} from '../query/query-constants.js';
-import {
-  EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD,
-  validateActiveGlobalIndexSignatureOnPartition,
-} from '../index-management/global-index-catalog-contract.js';
+import {EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD, validateActiveGlobalIndexSignatureOnPartition} from '../index-management/global-index-catalog-contract.js';
 import {validateRoutingKeyFenceOnPartition} from './partition-routing-key-fence.js';
-import {
-  STATEMENT_INGRESS_FIELD,
-  refuseRoutedClientSystemTableWrite,
-  refuseSystemTableSchemaMutation,
-} from '../query/sql-statement-ingress.js';
-import {
-  answerParticipantQueryIdentityRefusal,
-  answerParticipantSessionQuery,
-  isOrdinaryParticipantQuery,
-} from './partition-participant-transaction-request.js';
+import {STATEMENT_INGRESS_FIELD, refuseRoutedClientSystemTableWrite, refuseSystemTableSchemaMutation} from '../query/sql-statement-ingress.js';
+import {answerParticipantQueryIdentityRefusal, answerParticipantSessionQuery, isOrdinaryParticipantQuery} from './partition-participant-transaction-request.js';
 import {isLocalReplicaExcludedFenced} from './partition-membership-recovery-store.js';
-import {PARTICIPANT_TRANSACTION_FAILURE_CODE as PARTICIPANT_CODE} from
-  './partition-participant-transaction-constants.js';
-import {
-  findParticipantSession,
-  notifyRowKeySettlementWaiters,
-  waitForConflictingRowKeyHolderToSettle,
-} from './partition-participant-transaction-session.js';
-import {
-  bindRowKeyWaitServiceNotifier,
-  classifyRowKeyReevaluationAnswer,
-  completeRowKeyWaitReevaluation,
-  decorateParticipantRowKeyWaitFailure,
-  ensureRowKeyReevaluationReceipt,
-  finishAttemptsExhaustedRowKeyWaitReevaluation,
-  finishRebaseRefusedRowKeyWaitReevaluation,
-  finishTerminalRowKeyWaitReevaluation,
-  prepareSessionRowKeyWaitBudget,
-} from './partition-row-key-waiters.js';
-import {prepareWaitingRowKeySessionForReevaluation} from
-  './partition-participant-transaction-staging.js';
-import {coordinatorTableSchemaRefusal} from
-  '../query/distributed/distributed-transaction-schema-enforcement.js';
-import {
-  QUERY_RESULT_BUDGET_ERROR_CODE,
-  QUERY_RESULT_REQUEST_FIELD,
-} from '../query/query-result-budget.js';
+import {PARTICIPANT_TRANSACTION_FAILURE_CODE as PARTICIPANT_CODE} from './partition-participant-transaction-constants.js';
+import {findParticipantSession, notifyRowKeySettlementWaiters, waitForConflictingRowKeyHolderToSettle} from './partition-participant-transaction-session.js';
+import {bindRowKeyWaitServiceNotifier, classifyRowKeyReevaluationAnswer, completeRowKeyWaitReevaluation, decorateParticipantRowKeyWaitFailure, ensureRowKeyReevaluationReceipt, finishAttemptsExhaustedRowKeyWaitReevaluation, finishRebaseRefusedRowKeyWaitReevaluation, finishTerminalRowKeyWaitReevaluation, prepareSessionRowKeyWaitBudget} from './partition-row-key-waiters.js';
+import {prepareWaitingRowKeySessionForReevaluation} from './partition-participant-transaction-staging.js';
+import {coordinatorTableSchemaRefusal} from '../query/distributed/distributed-transaction-schema-enforcement.js';
+import {QUERY_RESULT_BUDGET_ERROR_CODE, QUERY_RESULT_REQUEST_FIELD} from '../query/query-result-budget.js';
 import {decodeTypedParams} from '../query/sql-value-codec.js';
-import {
-  admitPartitionStatement,
-  classifyPartitionStatementHead,
-  partitionStatementRefusalAnswer,
-} from './partition-statement-admission.js';
-import {
-  PARTITION_STATEMENT_KIND,
-  PARTITION_STATEMENT_PATH,
-} from './partition-statement-admission-constants.js';
+import {admitPartitionStatement, classifyPartitionStatementHead, partitionStatementRefusalAnswer} from './partition-statement-admission.js';
+import {PARTITION_STATEMENT_KIND, PARTITION_STATEMENT_PATH} from './partition-statement-admission-constants.js';
 import {pickTypedWriteAnswer} from './partition-write-kernel.js';
-import {
-  SETTLED_REMOTE_WRITE_STATE,
-  answerSettledRemoteWrite,
-} from './partition-committed-statement-outcome.js';
+import {SETTLED_REMOTE_WRITE_STATE, answerSettledRemoteWrite} from './partition-committed-statement-outcome.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from './partition-service-constants.js';
 import {isMigrationAlterStepOf} from './partition-committed-statement-outcome-constants.js';
-import {checkPartitionWriteLockingReadConflict} from
-  './partition-locking-read-write-check.js';
+import {checkPartitionWriteLockingReadConflict} from './partition-locking-read-write-check.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
-import {
-  LEADER_READ_KIND,
-  LEADER_READ_REQUEST_FIELD,
-  LEADER_READ_REQUEST_MALFORMED,
-  OWNER_FACT_UNAVAILABLE_REASON as LEADER_READ_REFUSAL,
-  leaderReadOf,
-  leaderReadWitnessRefusal,
-} from '../control-plane/control-plane-owner-fact-read-contract.js';
+import {LEADER_READ_KIND, LEADER_READ_REQUEST_FIELD, LEADER_READ_REQUEST_MALFORMED, OWNER_FACT_UNAVAILABLE_REASON as LEADER_READ_REFUSAL, leaderReadOf, leaderReadWitnessRefusal} from '../control-plane/control-plane-owner-fact-read-contract.js';
 
 const READ_AUTHORITY_WITNESS_STATE = Object.freeze({
   NOT_APPLICABLE: 'not_applicable',
@@ -282,6 +233,8 @@ function writeRoutingRefusal(service, payload, isWriteOperation) {
   const epochRejection = service.rejectStalePartitionEpochWrite(
     payload[QUERY_PAYLOAD_FIELD_EXPECTED_PARTITION_VERSION]);
   if (epochRejection !== null) return epochRejection;
+  const snapshotEpochRejection = rejectStaleSnapshotBatchEpochWrite(service, payload);
+  if (snapshotEpochRejection !== null) return snapshotEpochRejection;
   if (service.role === RaftRole.LEADER) {
     const rkRefusal = isDdlRemoteQuery(payload, payload.sql) ?
       null : validateRoutingKeyFenceOnPartition(service, payload, TABLES.TABLES);
@@ -332,6 +285,7 @@ async function executeRemoteQuery(service, payload, appliedPositionRead) {
     operationId: payload[QUERY_PAYLOAD_FIELD_OPERATION_ID] || null,
     idempotencyKey: payload[QUERY_PAYLOAD_FIELD_IDEMPOTENCY_KEY] || null,
     splitMirrorOrigin: payload.splitMirrorOrigin || null,
+    snapshotTargetPartitionVersion: payload.snapshotTargetPartitionVersion ?? null,
     sessionId: payload.sessionId || null,
     [STATEMENT_INGRESS_FIELD]: payload[STATEMENT_INGRESS_FIELD] || null,
     resultDeadlineMs: payload[QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS],
@@ -569,6 +523,27 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
     leaderReadRefusal(service, after, witness);
 }
 
+function resolveInitialRemoteQueryRefusal(service, payload, isWriteOperation) {
+  const snapshotIdentityRefusal =
+    refuseInvalidSnapshotBatchIdentity(payload, service.partitionId);
+  if (snapshotIdentityRefusal !== null) return snapshotIdentityRefusal;
+  if (isMalformedSplitDescriptorQuery(payload, isWriteOperation)) {
+    return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
+  }
+  const requiresLeaderRouting = requiresLeaderRoutedQuery(payload, isWriteOperation);
+  return resolveRemoteWriteRoutingOutcome(
+    service, payload, isWriteOperation, requiresLeaderRouting,
+  );
+}
+
+function resolveRemoteQueryPolicyRefusal(service, payload, sql, isWriteOperation) {
+  const ingressRefusal = isWriteOperation ?
+    refuseRoutedClientSystemTableWrite(payload, service.tableName) : null;
+  if (ingressRefusal !== null) return {...ingressRefusal, partitionId: service.partitionId};
+  return isDdlRemoteQuery(payload, sql) ?
+    resolveSystemTableSchemaRefusal(service, payload) : null;
+}
+
 const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
   /**
    * Describe the replica that actually served a successful read.
@@ -671,7 +646,6 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       {partitionId: this.partitionId, expectedVersion},
     );
     return {
-
       success: false,
       error: PARTITION_SERVICE_ERROR_MSG.PARTITION_EPOCH_EVIDENCE_MISSING,
       errorCode: QUERY_ERROR_CODE.PARTITION_EPOCH_EVIDENCE_DEFERRED,
@@ -686,26 +660,13 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       answerParticipantQueryIdentityRefusal(this, payload);
     if (participantIdentityRefusal !== null) return participantIdentityRefusal;
     if (!sql) {
-      return {
-        success: false,
-        error: PARTITION_SERVICE_ERROR_MSG.MISSING_SQL_QUERY,
-      };
+      return {success: false, error: PARTITION_SERVICE_ERROR_MSG.MISSING_SQL_QUERY};
     }
     const isWriteOperation = this.isWriteQuery(sql);
-    if (isMalformedSplitDescriptorQuery(payload, isWriteOperation)) {
-      return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
-    }
-    const requiresLeaderRouting = requiresLeaderRoutedQuery(payload, isWriteOperation);
-    const routingOutcome = resolveRemoteWriteRoutingOutcome(
-      this, payload, isWriteOperation, requiresLeaderRouting,
-    );
-    if (routingOutcome !== null) return routingOutcome;
-    const ingressRefusal = isWriteOperation ?
-      refuseRoutedClientSystemTableWrite(payload, this.tableName) : null;
-    if (ingressRefusal !== null) return {...ingressRefusal, partitionId: this.partitionId};
-    const ddlSchemaRefusal = isDdlRemoteQuery(payload, sql) ?
-      resolveSystemTableSchemaRefusal(this, payload) : null;
-    if (ddlSchemaRefusal !== null) return ddlSchemaRefusal;
+    const initialRefusal = resolveInitialRemoteQueryRefusal(this, payload, isWriteOperation);
+    if (initialRefusal !== null) return initialRefusal;
+    const policyRefusal = resolveRemoteQueryPolicyRefusal(this, payload, sql, isWriteOperation);
+    if (policyRefusal !== null) return policyRefusal;
     const participantAnswer = await resolveParticipantRemoteQueryAnswer(this, payload);
     if (participantAnswer !== null) return participantAnswer;
     if (requestsLeaderQualifiedRead(payload, isWriteOperation)) {
@@ -782,6 +743,7 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
   canAdmitSettledRemoteWriteDuringRemoval(payload) {
     if (typeof payload.sql !== 'string' || payload.sql.length === 0 ||
         typeof payload.entryId !== 'string' || payload.entryId.length === 0 ||
+        refuseInvalidSnapshotBatchIdentity(payload, this.partitionId) !== null ||
         !isEligibleSettledRemoteWrite(this, payload, this.isWriteQuery(payload.sql))) {
       return false;
     }
