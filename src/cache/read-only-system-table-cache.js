@@ -251,6 +251,24 @@ class ReadOnlySystemTableCache {
   }
 
   /**
+   * Subscribe to cache apply-change notifications (previous/current record
+   * delta) so read-only consumers classify semantic mutations accurately.
+   * @param {Function} listener - Called with apply-change delta payload
+   */
+  onCacheApplyChange(listener) {
+    return this._cache.onCacheApplyChange(listener);
+  }
+
+  /**
+   * Unsubscribe from cache apply-change notifications.
+   * @param {Function} listener - The listener to remove
+   * @return {boolean} True if the listener was removed
+   */
+  offCacheApplyChange(listener) {
+    return this._cache.offCacheApplyChange(listener);
+  }
+
+  /**
    * Log a violation when write methods are attempted.
    * This method is called internally when detecting write attempts.
    * @param {string} operation - The attempted operation name.

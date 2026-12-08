@@ -8,6 +8,9 @@ import {
   normalizeNodeIdList,
 } from './membership-publication-row-helpers.js';
 import {
+  normalizeControlPlanePublicationRow,
+} from './system-row-normalizers.js';
+import {
   hasExplicitMembershipPublicationTarget,
 } from './membership-publication-planning-evidence.js';
 import {
@@ -27,10 +30,19 @@ import {
   ACTIVE_GATE_MEMBERSHIP_PUBLICATION_RECONCILE_OUTCOME,
   MembershipPublicationCoordinatorReconcile,
 } from './membership-publication-coordinator-reconcile.js';
+import {RECONCILE_REASON} from '../workflow/reconcile-queue-constants.js';
 
 const CONTROL_PLANE_CONVERGENCE_OUTCOME_SCHEMA_VERSION = 1;
 const CONTROL_PLANE_CRITICAL_CONVERGENCE_QUEUE_BOUND = 1;
 const CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_AFTER_MS = NUM.THOUSAND;
+const CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_BACKOFF_MULTIPLIER = 2;
+const CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_MAX_AFTER_MS = 15000;
+const UNCHANGED_PUBLICATION_CACHE_ECHO = Symbol(
+  'membership-publication-unchanged-cache-echo',
+);
+const PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT = '';
+const PUBLICATION_ROW_ECHO_LIST_SEPARATOR = ',';
+const PUBLICATION_ROW_ECHO_EPOCH_ABSENT = 'none';
 const CONTROL_PLANE_CRITICAL_CONVERGENCE_QUEUE_OUTCOME_ENQUEUED =
   'enqueued';
 const CONTROL_PLANE_CRITICAL_CONVERGENCE_QUEUE_OUTCOME_MERGED = 'merged';
@@ -236,12 +248,94 @@ function hasActiveGateOwnerReconcileMembershipPublicationContext(context) {
     ) === true;
 }
 
-function resolveCriticalConvergenceQueueRetryAfterMs(error, context) {
-  const retryAfterMs = getControlPlaneRetryAfterMs(error);
-  if (!hasActiveGateOwnerReconcileMembershipPublicationContext(context)) {
-    return retryAfterMs;
+function resolveCriticalConvergenceQueueRetryAfterMs(
+  error,
+  context,
+  meta = {},
+) {
+  const explicitRetryAfterMs = getControlPlaneRetryAfterMs(error);
+  const baseDelayMs =
+    hasActiveGateOwnerReconcileMembershipPublicationContext(context) ?
+      CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_AFTER_MS :
+      (Number.isFinite(explicitRetryAfterMs) && explicitRetryAfterMs > 0 ?
+        Math.floor(explicitRetryAfterMs) :
+        CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_AFTER_MS);
+  const failureCount =
+    Number.isFinite(meta?.failureCount) && meta.failureCount > 0 ?
+      Math.floor(meta.failureCount) :
+      1;
+  const step = Math.max(0, failureCount - 1);
+  if (step === 0) {
+    return baseDelayMs;
   }
-  return CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_AFTER_MS;
+  const maxDelayMs = Math.max(
+    baseDelayMs,
+    CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_MAX_AFTER_MS,
+  );
+  return Math.min(
+    maxDelayMs,
+    baseDelayMs * Math.pow(
+      CONTROL_PLANE_CRITICAL_CONVERGENCE_RETRY_BACKOFF_MULTIPLIER,
+      step,
+    ),
+  );
+}
+
+function buildPublicationRowEchoSignature(row) {
+  if (!row || typeof row !== 'object') {
+    return PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT;
+  }
+  const normalized = normalizeControlPlanePublicationRow(row);
+  const epoch = Number.isFinite(normalized.publicationEpoch) ?
+    Math.floor(normalized.publicationEpoch) :
+    PUBLICATION_ROW_ECHO_EPOCH_ABSENT;
+  const published = normalizeNodeIdList(normalized.publishedActiveNodeIds)
+    .join(PUBLICATION_ROW_ECHO_LIST_SEPARATOR);
+  const required = normalizeNodeIdList(normalized.requiredAckNodeIds)
+    .join(PUBLICATION_ROW_ECHO_LIST_SEPARATOR);
+  const acknowledged = normalizeNodeIdList(normalized.acknowledgedNodeIds)
+    .join(PUBLICATION_ROW_ECHO_LIST_SEPARATOR);
+  return `${epoch}|${normalized.status}|${published}|${required}|${acknowledged}`;
+}
+
+function isUnchangedPublicationCacheUpdateEcho(previousContext, rawContext, reason) {
+  if (reason !== RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE) {
+    return false;
+  }
+  if (!isMembershipPublicationReconcileContext(previousContext)) {
+    return false;
+  }
+  const incoming = isMembershipPublicationReconcileContext(rawContext) ?
+    rawContext :
+    {};
+  if (hasExplicitMembershipPublicationTarget(incoming) ||
+      hasActiveGateOwnerReconcileMembershipPublicationContext(incoming)) {
+    return false;
+  }
+  const incomingRow = incoming[
+    MEMBERSHIP_PUBLICATION_RECONCILE_CONTEXT_FIELD.LATEST_PUBLICATION_ROW
+  ];
+  const previousRow = previousContext[
+    MEMBERSHIP_PUBLICATION_RECONCILE_CONTEXT_FIELD.LATEST_PUBLICATION_ROW
+  ];
+  const incomingSig = buildPublicationRowEchoSignature(incomingRow);
+  const previousSig = buildPublicationRowEchoSignature(previousRow);
+  if (incomingSig === PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT) {
+    return true;
+  }
+  return previousSig !== PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT &&
+    incomingSig === previousSig;
+}
+
+function shouldWakeCriticalConvergenceDeferredRetry(
+  _previousContext,
+  nextContext,
+  meta = {},
+) {
+  if (meta?.reason !== RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE) {
+    return true;
+  }
+  return nextContext?.[UNCHANGED_PUBLICATION_CACHE_ECHO] !== true;
 }
 
 function mergeMembershipPublicationReconcileNodeIds(left, right) {
@@ -618,6 +712,7 @@ class MembershipPublicationCoordinatorQueue extends
         isRetryableError: isRetryableControlPlaneError,
         getRetryAfterMs: resolveCriticalConvergenceQueueRetryAfterMs,
         getFailureReason: resolveCriticalConvergenceQueueFailureReason,
+        shouldWakeDeferredRetry: shouldWakeCriticalConvergenceDeferredRetry,
       });
     }
   }
@@ -641,6 +736,11 @@ class MembershipPublicationCoordinatorQueue extends
       this.reconcileQueue,
       ownerKey,
     );
+    const unchangedCacheEcho = isUnchangedPublicationCacheUpdateEcho(
+      pendingContext,
+      context,
+      reason,
+    );
     const mergedContext = mergeMembershipPublicationReconcileContext(
       pendingContext,
       {
@@ -663,6 +763,12 @@ class MembershipPublicationCoordinatorQueue extends
           queueOutcome.retryAfterMs,
       },
     );
+    Object.defineProperty(mergedContext, UNCHANGED_PUBLICATION_CACHE_ECHO, {
+      configurable: true,
+      enumerable: false,
+      value: unchangedCacheEcho === true,
+      writable: true,
+    });
     return this.reconcileQueue.enqueue(ownerKey, reason, mergedContext, options);
   }
 }

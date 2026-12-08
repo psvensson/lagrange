@@ -2,9 +2,8 @@ import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {readPublicationRecordStatus} from './system-row-normalizers.js';
 import {CONTROL_PLANE_READINESS_PLANNING_SHARED as SHARED} from './control-plane-readiness-planning-shared.js';
 import {trackSyncSection} from '../diagnostics/event-loop-gap-watchdog.js';
-import {
-  PRIORITY_RECOVERY_PLANNING_PROJECTION,
-} from './control-plane-readiness-constants.js';
+import {PRIORITY_RECOVERY_PLANNING_PROJECTION} from './control-plane-readiness-constants.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 import {planningIdentitiesEqual} from
   './readiness-planning-semantic-generation.js';
 import {
@@ -1060,7 +1059,7 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
     PRIORITY_RECOVERY_PLANNING_PROJECTION,
     {value: true},
   );
-  return Object.freeze(projection);
+  return freezeImmutableOwnData(projection);
 }
 
 export {

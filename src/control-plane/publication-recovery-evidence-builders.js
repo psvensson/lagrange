@@ -24,6 +24,7 @@ import {
   buildCanonicalPublicationConvergenceGate,
 } from './publication-recovery-convergence-gate-builder.js';
 import {types} from 'node:util';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const DESCRIPTOR_VALUE_FIELD = 'value';
 const observationPublicationGateByFrozenIdentity = new WeakMap();
@@ -195,8 +196,10 @@ function buildCanonicalPriorityRecoveryObservation(options = {}) {
     !existingPriorityRecoveryObservation ||
     !normalizedDerivedPriorityRecoveryObservation
   ) {
-    return normalizedDerivedPriorityRecoveryObservation ||
-      existingPriorityRecoveryObservation;
+    return freezeImmutableOwnData(
+      normalizedDerivedPriorityRecoveryObservation ||
+        existingPriorityRecoveryObservation,
+    );
   }
 
   return samePriorityRecoveryObservationContract(
@@ -204,7 +207,7 @@ function buildCanonicalPriorityRecoveryObservation(options = {}) {
     normalizedDerivedPriorityRecoveryObservation,
   ) ?
     existingPriorityRecoveryObservation :
-    normalizedDerivedPriorityRecoveryObservation;
+    freezeImmutableOwnData(normalizedDerivedPriorityRecoveryObservation);
 }
 
 function buildObservationPublicationGateUncached(priorityRecoveryObservation) {

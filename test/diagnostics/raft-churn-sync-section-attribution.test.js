@@ -7,6 +7,7 @@
 // wrapped functions return/throw identically (instrumentation-only, no
 // behavior change), and that exclusive nesting does not double-count.
 
+import {performance} from 'node:perf_hooks';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   getSharedSyncSectionRegistry,
@@ -195,12 +196,14 @@ test('wrapped functions propagate thrown errors unchanged', async (t) => {
   t.end();
 });
 
-test('storage_reservation_reconcile section is recorded around the ' +
-  'reservation reconcile sweep and the sweep behavior is unchanged',
+test('reservation reconcile sweep never holds a sync section across await ' +
+  'and preserves expiry behavior',
 async (t) => {
   const {applyRebalanceCoordinatorReservationLifecycleMethods} = await import(
     '../../src/rebalancer/rebalance-coordinator-reservation-lifecycle-methods.js'
   );
+  const openDepthsDuringAwait = [];
+  const openSectionCountsDuringAwait = [];
   class TestCoordinator {
     constructor() {
       this.logger = {
@@ -219,6 +222,12 @@ async (t) => {
       this.controlPlaneSystemTableGateway = {
         readAuthoritativeRows: async (tableName, sql, params) => {
           this.readParams.push(params);
+          await Promise.resolve();
+          const registry = getSharedSyncSectionRegistry();
+          openDepthsDuringAwait.push(registry.depth);
+          openSectionCountsDuringAwait.push(
+            registry.openSections(performance.now()).length,
+          );
           return reads.shift();
         },
       };
@@ -238,8 +247,15 @@ async (t) => {
     // repository returns (replica-operation-repository-read-methods.js:399).
     get repository() {
       return {
-        getOperationByIdVisibilityObservation: async () =>
-          Object.freeze({operation: null, deferredOutcome: null}),
+        getOperationByIdVisibilityObservation: async () => {
+          await Promise.resolve();
+          const registry = getSharedSyncSectionRegistry();
+          openDepthsDuringAwait.push(registry.depth);
+          openSectionCountsDuringAwait.push(
+            registry.openSections(performance.now()).length,
+          );
+          return Object.freeze({operation: null, deferredOutcome: null});
+        },
       };
     }
   }
@@ -253,12 +269,18 @@ async (t) => {
     };
   coordinator.transitionTimes = [];
 
-  const site = RAFT_CHURN_SYNC_SECTION.STORAGE_RESERVATION_RECONCILE;
-  const before = siteSnapshot(site)?.count || 0;
   const result = await coordinator.reconcileReservations();
-  const after = siteSnapshot(site)?.count || 0;
 
-  t.equal(after, before + 1, 'the reconcile sweep entered its sync section');
+  t.same(
+    openDepthsDuringAwait,
+    [0, 0, 0],
+    'sync section registry depth stays 0 across every awaited RPC',
+  );
+  t.same(
+    openSectionCountsDuringAwait,
+    [0, 0, 0],
+    'no sync section stays open across await during reservation reconcile',
+  );
   t.same(
     result,
     {expired: 1, orphansReleased: 0},
@@ -291,47 +313,31 @@ async (t) => {
   t.end();
 });
 
-test('storage_reservation_reconcile async wrapper records the section only ' +
-  'after settle and propagates rejections unchanged', async (t) => {
-  const {trackStorageReservationReconcile} = await import(
-    '../../src/diagnostics/raft-churn-sync-sections.js'
-  );
-  const site = RAFT_CHURN_SYNC_SECTION.STORAGE_RESERVATION_RECONCILE;
-
-  const before = siteSnapshot(site)?.count || 0;
-  let observedMidSpan = null;
-  const value = await trackStorageReservationReconcile(async () => {
-    await Promise.resolve();
-    observedMidSpan = (siteSnapshot(site)?.count || 0) === before;
-    return 'reconcile-value';
+test('event-loop-gap-watchdog keeps sync section entry strictly synchronous',
+  async (t) => {
+    const watchdogModule = await import(
+      '../../src/diagnostics/event-loop-gap-watchdog.js'
+    );
+    const raftChurnModule = await import(
+      '../../src/diagnostics/raft-churn-sync-sections.js'
+    );
+    t.equal(
+      watchdogModule.enterSyncSection,
+      undefined,
+      'raw enterSyncSection is not exported for async span misuse',
+    );
+    t.equal(
+      watchdogModule.exitSyncSection,
+      undefined,
+      'raw exitSyncSection is not exported for async span misuse',
+    );
+    t.equal(
+      raftChurnModule.trackStorageReservationReconcile,
+      undefined,
+      'async span wrapper trackStorageReservationReconcile is removed',
+    );
+    t.end();
   });
-  t.equal(value, 'reconcile-value', 'resolved value propagated unchanged');
-  t.ok(
-    observedMidSpan,
-    'section is still open across the await (span, not first-segment only)',
-  );
-  t.equal(
-    siteSnapshot(site)?.count || 0,
-    before + 1,
-    'section recorded once after the async sweep settled',
-  );
-
-  let rejected = null;
-  try {
-    await trackStorageReservationReconcile(async () => {
-      throw new Error('reconcile-boom');
-    });
-  } catch (error) {
-    rejected = error;
-  }
-  t.equal(rejected?.message, 'reconcile-boom', 'rejection propagated unchanged');
-  t.equal(
-    siteSnapshot(site)?.count || 0,
-    before + 2,
-    'section exits on rejection too (finally path)',
-  );
-  t.end();
-});
 
 test('stuck_transaction_heal section is recorded around the current participant hold sweep', async (t) => {
   const {default: Database} = await import('better-sqlite3');

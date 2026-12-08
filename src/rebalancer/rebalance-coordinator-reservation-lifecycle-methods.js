@@ -10,15 +10,15 @@ import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME,
 } from './operation-reservation-attempt-outcome.js';
 import {
-  trackStorageReservationReconcile,
-} from '../diagnostics/raft-churn-sync-sections.js';
-import {
   assertCanonicalRebalancerEntityIdentity,
 } from './rebalancer-entity-identity.js';
 import {
   adoptAuthoritativeReservationForOperation,
   buildFailedReservationAdoption,
   observeAuthoritativeOperationForReservation,
+  readBoundedVisibilityOutcomeOrLogFailure,
+  readReservationVisibilityObservationsBounded,
+  shouldSkipPeriodicReservationReconcile,
 } from './rebalance-coordinator-reservation-adoption.js';
 import {
   STORAGE_RESERVATION_AUTHORITY_ERROR,
@@ -628,6 +628,10 @@ class RebalanceCoordinatorReservationLifecycleMethods {
     });
   }
 
+  shouldSkipPeriodicReservationReconcile() {
+    return shouldSkipPeriodicReservationReconcile(this);
+  }
+
   /**
    * Reconcile stale and orphan reservations.
    * - Expire active reservations past their TTL.
@@ -635,15 +639,18 @@ class RebalanceCoordinatorReservationLifecycleMethods {
    * Called during startup recovery and periodically.
    * Requirements: 4.4, 12.3
    *
+   * @param {Object} [options={}]
    * @return {Promise<Object>} Reconciliation result counts.
    */
-  async reconcileReservations() {
+  async reconcileReservations(options = {}) {
+    if (options?.periodic === true &&
+        shouldSkipPeriodicReservationReconcile(this)) {
+      return {expired: 0, orphansReleased: 0, skipped: true};
+    }
     if (this.reconcileReservationsInFlight) {
       return this.reconcileReservationsInFlight;
     }
-    const sweep = trackStorageReservationReconcile(
-      () => this.runReservationReconcileSweep(),
-    );
+    const sweep = this.runReservationReconcileSweep();
     this.reconcileReservationsInFlight = sweep;
     try {
       return await sweep;
@@ -661,21 +668,24 @@ class RebalanceCoordinatorReservationLifecycleMethods {
   async expireStaleActiveReservations(staleResult, now) {
     let expired = 0;
     if (staleResult.success && Array.isArray(staleResult.rows)) {
+      const snapshotsByOp = await readReservationVisibilityObservationsBounded(
+        staleResult.rows,
+        (operationId) => this.buildReservationExpirySnapshot(operationId),
+      );
       for (const row of staleResult.rows) {
-        const expirySnapshot = await this.buildReservationExpirySnapshot(
-          row.operation_id);
+        const resolved = readBoundedVisibilityOutcomeOrLogFailure(
+          this, row, snapshotsByOp);
+        if (!resolved.ok) continue;
+        const expirySnapshot = resolved.value;
         if (expirySnapshot.action !==
-            RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE) {
-          continue;
-        }
+            RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE) continue;
         if (expirySnapshot.operation) {
           requireReservationReleaseRows({success: true, rows: [row]}, expirySnapshot.operation);
         }
         const transition = await this.transitionActiveReservationById(
           row.reservation_id, RESERVATION_STATUS.EXPIRED, now);
         if (!transition.success) {
-          this.logger.warn(
-            REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
+          this.logger.warn(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
             {operationId: row.operation_id, reservationId: row.reservation_id,
               error: transition.error});
           continue;
@@ -719,47 +729,33 @@ class RebalanceCoordinatorReservationLifecycleMethods {
     );
 
     if (activeResult.success && activeResult.rows) {
+      const observationsByOp = await readReservationVisibilityObservationsBounded(
+        activeResult.rows,
+        (operationId) => this.getReservationOperationVisibilityObservation(operationId),
+      );
       for (const row of activeResult.rows) {
-        const visibilityObservation =
-          await this.getReservationOperationVisibilityObservation(
-            row.operation_id,
-          );
-        const reconcileSnapshot =
-          this.buildReservationOrphanReconcileSnapshot(visibilityObservation, row.operation_id);
-        if (
-          reconcileSnapshot.action !==
-          RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE
-        ) {
-          continue;
-        }
+        const resolved = readBoundedVisibilityOutcomeOrLogFailure(
+          this, row, observationsByOp);
+        if (!resolved.ok) continue;
+        const reconcileSnapshot = this.buildReservationOrphanReconcileSnapshot(
+          resolved.value, row.operation_id);
+        if (reconcileSnapshot.action !==
+            RESERVATION_ORPHAN_RECONCILE_ACTION.RELEASE_ACTIVE) continue;
         if (reconcileSnapshot.operation) {
           requireReservationReleaseRows({success: true, rows: [row]}, reconcileSnapshot.operation);
         }
         const transition = await this.transitionActiveReservationById(
-          row.reservation_id,
-          RESERVATION_STATUS.RELEASED,
-          now,
-        );
+          row.reservation_id, RESERVATION_STATUS.RELEASED, now);
         if (!transition.success) {
-          this.logger.warn(
-            REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
-            {
-              operationId: row.operation_id,
-              reservationId: row.reservation_id,
-              error: transition.error,
-            },
-          );
+          this.logger.warn(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
+            {operationId: row.operation_id, reservationId: row.reservation_id,
+              error: transition.error});
           continue;
         }
         if (transition.changed) {
           orphansReleased++;
-          this.logger.info(
-            REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RECONCILE_ORPHAN,
-            {
-              reservationId: row.reservation_id,
-              operationId: row.operation_id,
-            },
-          );
+          this.logger.info(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RECONCILE_ORPHAN,
+            {reservationId: row.reservation_id, operationId: row.operation_id});
         }
       }
     }

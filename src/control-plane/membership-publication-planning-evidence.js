@@ -281,14 +281,13 @@ function hasExplicitMembershipPublicationTarget(options = {}) {
 function resolveMembershipEvidenceAuthoritativeReadMode(options = {}) {
   if (
     options.readSource ===
-      MEMBERSHIP_PUBLICATION_READ_SOURCE.AUTHORITATIVE_PREFERRED
+      MEMBERSHIP_PUBLICATION_READ_SOURCE.AUTHORITATIVE_PREFERRED &&
+    options.tableName === TABLES.NODES
   ) {
-    return options.tableName === TABLES.NODES ?
-      CONTROL_PLANE_AUTHORITATIVE_READ_MODE
-        .OWNER_RPC_PREFERRED_SQL_FALLBACK :
-      CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED;
+    return CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+      .OWNER_RPC_PREFERRED_SQL_FALLBACK;
   }
-  return CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY;
+  return CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED;
 }
 
 function buildLocalAuthoritativeMembershipReadOptions(options = {}) {

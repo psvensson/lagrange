@@ -22,6 +22,15 @@ const {
   isRetryableControlPlaneError,
 } = REPLICA_DISPATCH_SERVICE_SHARED;
 
+const OPERATION_DISPATCH_DEFERRED_BACKOFF_MULTIPLIER = 2;
+const OPERATION_DISPATCH_DEFERRED_BACKOFF_MAX_MS = 5000;
+const OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS = 10000;
+
+function extractOperationDispatchTargetNodeId(row = null) {
+  const candidate = row?.target_node_id ?? null;
+  return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
+}
+
 function canDeferOperationDispatchRetry(operationId, errorLike) {
   return Boolean(operationId) && isRetryableControlPlaneError(errorLike);
 }
@@ -180,15 +189,86 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
 
   /**
    * @param {*} errorLike
+   * @param {number} [consecutiveDeferrals=1]
    * @return {number}
    * @private
    */
-  resolveOperationDispatchRetryAfterMs(errorLike) {
-    const retryAfterMs = getControlPlaneRetryAfterMs(errorLike);
-    if (Number.isFinite(retryAfterMs) && retryAfterMs > 0) {
-      return Math.max(1, Math.floor(retryAfterMs));
+  resolveOperationDispatchRetryAfterMs(errorLike, consecutiveDeferrals = 1) {
+    const explicitRetryAfterMs = getControlPlaneRetryAfterMs(errorLike);
+    const baseDelayMs =
+      Number.isFinite(explicitRetryAfterMs) && explicitRetryAfterMs > 0 ?
+        Math.max(1, Math.floor(explicitRetryAfterMs)) :
+        this.operationDispatchRetryAfterMs;
+    const step = Math.max(0, Math.floor(consecutiveDeferrals) - 1);
+    if (step === 0) {
+      return baseDelayMs;
     }
-    return this.operationDispatchRetryAfterMs;
+    const maxDelayMs = Math.max(
+      baseDelayMs,
+      OPERATION_DISPATCH_DEFERRED_BACKOFF_MAX_MS,
+    );
+    return Math.min(
+      maxDelayMs,
+      baseDelayMs * Math.pow(
+        OPERATION_DISPATCH_DEFERRED_BACKOFF_MULTIPLIER,
+        step,
+      ),
+    );
+  }
+
+  recordOperationDispatchDeferralStreak(operationId, row, errorMessage) {
+    if (!this.operationDispatchDeferralBackoffByOperationId) {
+      this.operationDispatchDeferralBackoffByOperationId = new Map();
+    }
+    const nowMs = Date.now();
+    const targetNodeId = extractOperationDispatchTargetNodeId(row);
+    const previous =
+      this.operationDispatchDeferralBackoffByOperationId.get(operationId);
+    const consecutiveDeferrals = (previous?.consecutiveDeferrals || 0) + 1;
+    const previousErrorMessage = previous?.lastErrorMessage ?? null;
+    const previousInfoLogAtMs = previous?.lastInfoLogAtMs ?? -Infinity;
+    const suppressedCount = previous?.suppressedLogCount || 0;
+    const shouldLogInfo =
+      consecutiveDeferrals === 1 ||
+      errorMessage !== previousErrorMessage ||
+      nowMs - previousInfoLogAtMs >= OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS;
+    const state = {
+      consecutiveDeferrals,
+      targetNodeId: targetNodeId || previous?.targetNodeId || null,
+      lastErrorMessage: shouldLogInfo ? errorMessage : previousErrorMessage,
+      lastInfoLogAtMs: shouldLogInfo ? nowMs : previousInfoLogAtMs,
+      suppressedLogCount: shouldLogInfo ? 0 : suppressedCount + 1,
+    };
+    this.operationDispatchDeferralBackoffByOperationId.set(operationId, state);
+    return {
+      consecutiveDeferrals,
+      targetNodeId: state.targetNodeId,
+      shouldLogInfo,
+      suppressedCount,
+    };
+  }
+
+  resetOperationDispatchDeferralBackoff(operationId) {
+    if (!operationId || !this.operationDispatchDeferralBackoffByOperationId) {
+      return;
+    }
+    this.operationDispatchDeferralBackoffByOperationId.delete(operationId);
+  }
+
+  resetOperationDispatchDeferralBackoffForTargetNode(targetNodeId) {
+    if (!targetNodeId || !this.operationDispatchDeferralBackoffByOperationId) {
+      return;
+    }
+    const matchingOperationIds = [];
+    for (const [operationId, state] of
+      this.operationDispatchDeferralBackoffByOperationId.entries()) {
+      if (state?.targetNodeId === targetNodeId) {
+        matchingOperationIds.push(operationId);
+      }
+    }
+    for (const operationId of matchingOperationIds) {
+      this.operationDispatchDeferralBackoffByOperationId.delete(operationId);
+    }
   }
 
   /**
@@ -204,8 +284,6 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     if (!canDeferOperationDispatchRetry(operationId, errorLike)) {
       return false;
     }
-    const retryAfterMs = this.resolveOperationDispatchRetryAfterMs(errorLike);
-    const desiredAttemptAt = Date.now() + retryAfterMs;
     const errorMessage = errorLike?.message || errorLike?.error || null;
     const refreshRowBeforeDispatch = requestsRowRefreshBeforeDispatch(options);
     const existing = this.operationDispatchDeferredRetries.get(operationId);
@@ -215,6 +293,14 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     );
     const visibilityOnly = isVisibilityLagDispatchFailure(errorLike);
     if (existing) {
+      const currentStreak =
+        this.operationDispatchDeferralBackoffByOperationId?.get(operationId)
+          ?.consecutiveDeferrals || 1;
+      const retryAfterMs = this.resolveOperationDispatchRetryAfterMs(
+        errorLike,
+        currentStreak,
+      );
+      const desiredAttemptAt = Date.now() + retryAfterMs;
       existing.visibilityOnly &&= visibilityOnly;
       return updateExistingOperationDispatchDeferredRetry({
         deferredContext,
@@ -229,6 +315,16 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
       });
     }
 
+    const streak = this.recordOperationDispatchDeferralStreak(
+      operationId,
+      row,
+      errorMessage,
+    );
+    const retryAfterMs = this.resolveOperationDispatchRetryAfterMs(
+      errorLike,
+      streak.consecutiveDeferrals,
+    );
+    const desiredAttemptAt = Date.now() + retryAfterMs;
     const deferredRetry = {
       visibilityOnly,
       context: deferredContext,
@@ -243,12 +339,22 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
       ),
     };
     this.operationDispatchDeferredRetries.set(operationId, deferredRetry);
-    this.logger.info(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, {
+    const logPayload = {
       nodeId: this.nodeId,
       operationId,
+      ...(streak.targetNodeId ? {targetNodeId: streak.targetNodeId} : {}),
       retryAfterMs,
+      consecutiveDeferrals: streak.consecutiveDeferrals,
+      ...(streak.suppressedCount > 0 ?
+        {suppressedCount: streak.suppressedCount} :
+        {}),
       error: errorMessage,
-    });
+    };
+    if (streak.shouldLogInfo) {
+      this.logger.info(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
+    } else {
+      this.logger.debug(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
+    }
     this.recordWorkflowOwnerOperationDispatchDeferredRetry(
       operationId,
       deferredRetry,
@@ -463,10 +569,14 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
 
   /**
    * @param {string} operationId
+   * @param {Object} [options={}]
    * @return {void}
    * @private
    */
-  clearDeferredOperationDispatchRetry(operationId) {
+  clearDeferredOperationDispatchRetry(operationId, options = {}) {
+    if (options?.preserveBackoffStreak !== true) {
+      this.resetOperationDispatchDeferralBackoff(operationId);
+    }
     const deferredRetry =
       this.operationDispatchDeferredRetries.get(operationId);
     if (!deferredRetry) {

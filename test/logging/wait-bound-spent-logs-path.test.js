@@ -166,3 +166,147 @@ test('LogsTableService batches pending rows into one upsertLogs call and ' +
     'multi-row upsert refuses TABLES.SERVICES',
   );
 });
+
+test('deliverySource and targetService naming logs-p1 route wait_bound_spent ' +
+  'to console-only without queueing writes into logs', async (t) => {
+  const {logger, queued} = await persistingLogger(t);
+  const consoleOnly = [];
+  logger.logConsoleOnly = (level, message, context) => {
+    consoleOnly.push({level, message, context});
+  };
+  const reporter = new WaitBoundSpentReporter({now: () => 5000});
+
+  const logsScopes = [
+    {deliverySource: 'control-plane:write:logs', targetNodeId: 'node-2'},
+    {deliverySource: 'control-plane:read:logs:batch-1', targetNodeId: 'node-2'},
+    {deliverySource: 'transport:logs-writer'},
+    {targetService: 'node-2/partition/logs-p1', messageId: 'm-1'},
+  ];
+  for (let index = 0; index < logsScopes.length; index += 1) {
+    t.equal(
+      reporter.report(logger, spent(logsScopes[index], index)),
+      WAIT_BOUND_SPENT_OUTCOME.LOGGED,
+      `logs-origin scope #${index} is still reported console-only`,
+    );
+  }
+  t.equal(queued.length, 0, '0 queued logs writes from logs-origin wait_bound_spent');
+  t.equal(consoleOnly.length, logsScopes.length, 'all routed to console-only sink');
+
+  const {defineMessageRouterPendingResponseLedger} = await import(
+    '../../src/transport/message-router-pending-response-ledger.js'
+  );
+  class FakeRouter {}
+  defineMessageRouterPendingResponseLedger(FakeRouter);
+  let routerNowMs = 1000;
+  let fireTimeout = null;
+  const fakeRouter = Object.assign(new FakeRouter(), {
+    nodeId: 'node-1',
+    logger,
+    nodeConnections: new Map(),
+    pendingResponses: new Map(),
+    retiredPendingResponses: new Map(),
+    reconnectIntervalMs: 1000,
+    messageTimeoutMs: 4000,
+    nowFn: () => routerNowMs,
+    stats: {messagesTimedOut: 0},
+  });
+  let rejectedError = null;
+  const pending = {
+    targetNodeId: 'node-2',
+    deliverySource: 'control-plane:write:logs',
+    responseContext: 'sql',
+    timeoutId: null,
+    clock: {
+      now: () => routerNowMs,
+      setTimeout: (fn) => {
+        fireTimeout = fn;
+        return 1;
+      },
+      clearTimeout() {},
+    },
+    reject: (err) => {
+      rejectedError = err;
+    },
+  };
+  fakeRouter.pendingResponses.set('msg-logs-1', pending);
+  fakeRouter.armPendingResponseTimeout('msg-logs-1', 4000, pending);
+  routerNowMs = 5000;
+  fireTimeout();
+  t.ok(rejectedError, 'pending response waiter still rejects on timeout');
+  t.equal(queued.length, 0,
+    'message-router timeout for control-plane:write:logs queues 0 logs writes');
+  t.equal(
+    consoleOnly.at(-1)?.context?.scope?.deliverySource,
+    'control-plane:write:logs',
+    'message-router timeout includes deliverySource in scope and goes console-only',
+  );
+});
+
+test('LogsTableService sheds repetitive wait_bound_spent entries under pressure ' +
+  'and logs a console-only drop summary', async (t) => {
+  LogsTableService.resetInstance();
+  let nowMs = 100_000;
+  const consoleWarnings = [];
+  const service = new LogsTableService({
+    logsOwner: {
+      async upsertLogs() {
+        return {success: true};
+      },
+    },
+    pressureHighWatermark: 1,
+    maxPendingWrites: 50,
+    now: () => nowMs,
+  });
+  service.logger = {
+    log() {},
+    warn(message, context) {
+      consoleWarnings.push({message, context});
+    },
+    error() {},
+  };
+  service.initialize();
+  t.teardown(() => {
+    service.shutdown?.();
+    LogsTableService.resetInstance();
+  });
+
+  // Put LogsTableService into pressure mode (deferred write window active).
+  service.writeDeferredUntilMs = nowMs + 30_000;
+  const makeWaitEntry = (index) => ({
+    logId: `wb-${index}`,
+    timestamp: nowMs,
+    level: 'ERROR',
+    nodeId: 'node-1',
+    message: 'Wait bound spent',
+    metadata: {
+      event: 'wait_bound_spent',
+      wait: 'MESSAGE_TIMEOUT_MS',
+      scope: {partitionId: 'nodes-p1'},
+    },
+    createdAt: nowMs,
+  });
+
+  await service.writeLogEntry(makeWaitEntry(1));
+  t.equal(service.pendingWrites.length, 1, 'first exemplar admitted under pressure');
+
+  // Simulate flush clearing pendingWrites while pressure remains active: rate
+  // limiter must still shed repetitive Wait bound spent entries within window.
+  service.pendingWrites = [];
+  await service.writeLogEntry(makeWaitEntry(2));
+  await service.writeLogEntry(makeWaitEntry(3));
+  t.equal(service.pendingWrites.length, 0,
+    'repetitive Wait bound spent entries are shed across flushes within rate-limit window');
+  t.equal(service.waitBoundSpentPressureDroppedCount, 2,
+    'shed count recorded accurately');
+  const shedSummaries = consoleWarnings.filter((entry) =>
+    /wait_bound_spent/u.test(entry.message));
+  t.equal(shedSummaries.length, 1,
+    'throttled console-only drop summary emitted once for the burst');
+  t.equal(shedSummaries[0].context.droppedSinceLastSummary, 1);
+
+  // After the rate-limit window passes, a fresh exemplar is admitted again.
+  nowMs += 11_000;
+  await service.writeLogEntry(makeWaitEntry(4));
+  t.equal(service.pendingWrites.length, 1,
+    'fresh exemplar admitted after rate-limit window elapses');
+});

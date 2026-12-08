@@ -6,10 +6,10 @@ import {
   CONTROL_PLANE_READINESS_COLLABORATOR_UNWIRED as UNWIRED,
 } from './control-plane-readiness-constants.js';
 import {
-  forgetResolvedNodePlanningAnswer,
   isResolvedNodePlanningAnswerForContext,
   rememberResolvedNodePlanningAnswer,
 } from './readiness-resolved-planning-answer-context.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const {
   MEMBERSHIP_PUBLICATION_PLANNING_SOURCE,
@@ -162,7 +162,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     directCanAcceptProvidedCountOnlyAckDebt;
   const publicationConvergenceForEvidence =
     shouldUseProvidedAckNodeList ?
-      Object.freeze({
+      freezeImmutableOwnData({
         ...directPlanningSnapshot,
         requiredAckNodeIds: providedPlanningSnapshot.requiredAckNodeIds,
         acknowledgedNodeIds: Array.isArray(
@@ -216,7 +216,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
         })(),
       }) :
       shouldUseProvidedCountOnlyAckDebt ?
-        Object.freeze({
+        freezeImmutableOwnData({
           ...directPlanningSnapshot,
           pendingAckCount: providedPendingAckCount,
           pendingAckEvidenceState:
@@ -316,7 +316,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     diagnosticPublicationEvidence?.priorityRecoveryObservation ||
     publicationEvidence.priorityRecoveryObservation ||
     null;
-  const mergedInput = Object.freeze({
+  const mergedInput = freezeImmutableOwnData({
     ...providedPlanningSnapshot,
     ...directPlanningSnapshot,
     ...(shouldUseProvidedAckNodeList ?
@@ -705,11 +705,10 @@ function resolveNodeMembershipPublicationPlanningAnswerSync(
       ),
     );
   }
-  return forgetResolvedNodePlanningAnswer(
+  return rememberResolvedNodePlanningAnswer(
+    service, nodeId, observedAt, membershipPublication,
     service.resolveAvailableNodePlanningAnswer(
-      nodeId,
-      observedAt,
-      membershipPublication,
+      nodeId, observedAt, membershipPublication,
     ),
   );
 }

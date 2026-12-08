@@ -7,7 +7,7 @@
     "bootstrap-membership": 371,
     "cdc-metadata": 100,
     "cli-tooling": 99,
-    "control-plane": 247,
+    "control-plane": 248,
     "convergence-topology": 88,
     "distributed-harness": 250,
     "examples-e2e": 9,
@@ -25,10 +25,10 @@
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3021,
-  "digest": "fnv1a32-a9fec5c7",
+  "censusSize": 3022,
+  "digest": "fnv1a32-4cdf3698",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8e3b8101",
+  "observationDigest": "fnv1a32-e1e50fba",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -585,6 +585,7 @@
     "test/control-plane/cl-034b-context-merge-memo.test.js": "control-plane",
     "test/control-plane/cl-035-voter-ready-row-seed.test.js": "control-plane",
     "test/control-plane/cl-036-local-leader-row-seed.test.js": "control-plane",
+    "test/control-plane/control-plane-amplification-defects.test.js": "control-plane",
     "test/control-plane/control-plane-error-classification.test.js": "control-plane",
     "test/control-plane/control-plane-gateway-owner-completion.test.js": "control-plane",
     "test/control-plane/control-plane-gateway-registry.test.js": "control-plane",
@@ -5873,6 +5874,11 @@
         "src/raft/replica-leadership-state.js"
       ]
     },
+    "test/control-plane/control-plane-amplification-defects.test.js": {
+      "files": [
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
+      ]
+    },
     "test/control-plane/control-plane-error-classification.test.js": {
       "files": [
         "src/bootstrap/shared/retryable-control-plane-write.js",
@@ -8083,6 +8089,7 @@
       "files": [
         "src/bootstrap/bootstrap-service-replica-registration-methods.js",
         "src/bootstrap/shared/startup-runtime-surface-owner.js",
+        "src/diagnostics/event-loop-gap-watchdog.js",
         "src/diagnostics/raft-churn-sync-sections.js",
         "src/rebalancer/rebalance-coordinator-reservation-lifecycle-methods.js"
       ]
@@ -14936,7 +14943,8 @@
     "test/logging/wait-bound-spent-logs-path.test.js": {
       "files": [
         "src/cdc/cdc-integration-service.js",
-        "src/cdc/cdc-system-table-mutation-sql-helpers.js"
+        "src/cdc/cdc-system-table-mutation-sql-helpers.js",
+        "src/transport/message-router-pending-response-ledger.js"
       ]
     },
     "test/logging/wait-bound-spent.test.js": {
@@ -15204,7 +15212,9 @@
     "test/message-group/message-group-proposal-deadline-wait-bound-spent.test.js": {
       "files": [
         "src/logging/wait-bound-spent.js",
-        "src/message-group/message-group-proposal-routing.js"
+        "src/message-group/message-group-proposal-routing.js",
+        "src/message-group/message-group-service.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/message-group/message-group-rebalancer-leadership-readiness-hysteresis.test.js": {
@@ -28850,6 +28860,7 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/rebalance-coordinator-reservation-adoption.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",

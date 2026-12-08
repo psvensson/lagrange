@@ -27,6 +27,10 @@ import {
   MIN_SLEEP_MS,
   LOG_PRESSURE_FAMILY,
   LOG_PRESSURE_MESSAGE_FRAGMENT,
+  WAIT_BOUND_SPENT_PRESSURE_DROP_SUMMARY_MSG,
+  WAIT_BOUND_SPENT_PRESSURE_MAX_FINGERPRINTS,
+  WAIT_BOUND_SPENT_PRESSURE_RATE_LIMIT_WINDOW_MS,
+  WAIT_BOUND_SPENT_PRESSURE_SUMMARY_INTERVAL_MS,
 } from './logs-table-service-constants.js';
 
 /**
@@ -173,15 +177,21 @@ function buildPressureFingerprint(entry) {
   const subsystem = typeof metadata.subsystem === 'string' ?
     metadata.subsystem :
     '';
+  const scope = metadata.scope && typeof metadata.scope === 'object' ?
+    metadata.scope :
+    null;
   const partitionId = typeof metadata.partitionId === 'string' ?
     metadata.partitionId :
-    '';
+    (typeof scope?.partitionId === 'string' ? scope.partitionId : '');
   const tableName = typeof metadata.tableName === 'string' ?
     metadata.tableName :
-    '';
+    (typeof scope?.tableName === 'string' ? scope.tableName : '');
+  const waitResourceId = typeof scope?.targetService === 'string' ?
+    scope.targetService :
+    (typeof metadata.wait === 'string' ? metadata.wait : '');
   const transientFamily = this.resolveTransientPressureFamily(
     message,
-    partitionId || tableName || '',
+    partitionId || tableName || waitResourceId || '',
   );
   const fingerprintNodeId = transientFamily ? '' : (entry?.nodeId || '');
   return [
@@ -264,7 +274,88 @@ function resolveTransientPressureFamily(message, resourceId = LOCAL_STR_EMPTY) {
   if (message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.FORWARD_WRITE_FAILED)) {
     return `${LOG_PRESSURE_FAMILY.FORWARD_WRITE_FAILED}:${suffix}`;
   }
+  if (message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.WAIT_BOUND_SPENT)) {
+    return `${LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT}:${suffix}`;
+  }
   return null;
+}
+
+function isWaitBoundSpentPressureEntry(entry) {
+  if (typeof entry?.message === LOCAL_STR_STRING &&
+      entry.message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.WAIT_BOUND_SPENT)) {
+    return true;
+  }
+  return entry?.metadata?.event === LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT;
+}
+
+function shedRepetitiveWaitBoundSpentUnderPressure(service, entry) {
+  if (!isWaitBoundSpentPressureEntry(entry)) {
+    return false;
+  }
+  if (service.hasPendingPressureEquivalentEntry(entry)) {
+    recordWaitBoundSpentPressureDrop(
+      service,
+      service.buildPressureFingerprint(entry) || LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT,
+    );
+    return true;
+  }
+  if (!service.waitBoundSpentPressureLastAdmittedAtMs) {
+    service.waitBoundSpentPressureLastAdmittedAtMs = new Map();
+  }
+  const nowMs = service.now();
+  const fingerprint = service.buildPressureFingerprint(entry) ||
+    LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT;
+  const lastAdmittedAtMs =
+    service.waitBoundSpentPressureLastAdmittedAtMs.get(fingerprint);
+  if (Number.isFinite(lastAdmittedAtMs) &&
+      nowMs - lastAdmittedAtMs < WAIT_BOUND_SPENT_PRESSURE_RATE_LIMIT_WINDOW_MS) {
+    recordWaitBoundSpentPressureDrop(service, fingerprint, nowMs);
+    return true;
+  }
+  if (service.waitBoundSpentPressureLastAdmittedAtMs.has(fingerprint)) {
+    service.waitBoundSpentPressureLastAdmittedAtMs.delete(fingerprint);
+  }
+  service.waitBoundSpentPressureLastAdmittedAtMs.set(fingerprint, nowMs);
+  while (
+    service.waitBoundSpentPressureLastAdmittedAtMs.size >
+    WAIT_BOUND_SPENT_PRESSURE_MAX_FINGERPRINTS
+  ) {
+    const oldestKey =
+      service.waitBoundSpentPressureLastAdmittedAtMs.keys().next().value;
+    if (oldestKey === undefined) break;
+    service.waitBoundSpentPressureLastAdmittedAtMs.delete(oldestKey);
+  }
+  return false;
+}
+
+function recordWaitBoundSpentPressureDrop(
+  service,
+  fingerprint,
+  nowMs = service.now(),
+) {
+  service.waitBoundSpentPressureDroppedCount =
+    (service.waitBoundSpentPressureDroppedCount || LOCAL_NUM_ZERO) +
+    LOCAL_NUM_ONE;
+  service.waitBoundSpentPressureDroppedSinceSummary =
+    (service.waitBoundSpentPressureDroppedSinceSummary || LOCAL_NUM_ZERO) +
+    LOCAL_NUM_ONE;
+  const lastSummaryAtMs =
+    service.waitBoundSpentPressureLastSummaryAtMs ?? -Infinity;
+  if (nowMs - lastSummaryAtMs < WAIT_BOUND_SPENT_PRESSURE_SUMMARY_INTERVAL_MS) {
+    return;
+  }
+  const droppedSinceLastSummary =
+    service.waitBoundSpentPressureDroppedSinceSummary;
+  service.waitBoundSpentPressureDroppedSinceSummary = LOCAL_NUM_ZERO;
+  service.waitBoundSpentPressureLastSummaryAtMs = nowMs;
+  service.logger?.warn?.(WAIT_BOUND_SPENT_PRESSURE_DROP_SUMMARY_MSG, {
+    droppedSinceLastSummary,
+    totalWaitBoundDroppedUnderPressure:
+      service.waitBoundSpentPressureDroppedCount,
+    fingerprint,
+    pendingWrites: service.pendingWrites?.length ?? LOCAL_NUM_ZERO,
+    writeDeferred: service.isWriteDeferred(),
+  });
 }
 
 /**
@@ -303,6 +394,9 @@ function shouldDropEntryUnderPressure(entry) {
     return true;
   }
   if (this.getLogPriority(entry) <= LOG_LEVEL_ORDER.INFO) {
+    return true;
+  }
+  if (shedRepetitiveWaitBoundSpentUnderPressure(this, entry)) {
     return true;
   }
   return this.hasPendingPressureEquivalentEntry(entry);

@@ -320,3 +320,203 @@ test('getCapacitySnapshots - an expired reservation for a TERMINAL ' +
     'terminal operation lets its expired reservation stop counting');
   t.end();
 });
+
+test('reconcileReservations periodic leader-gating + W4 failover + ' +
+  'W3A bounded concurrency + W3B allSettled fault isolation', async (t) => {
+  const {RAFT_ROLE} = await import('../../src/raft/constants.js');
+  const {RESERVATION_VISIBILITY_READ_CONCURRENCY} = await import(
+    '../../src/rebalancer/rebalance-coordinator-reservation-adoption.js'
+  );
+  const {INITIAL_PARTITION_IDS} = await import(
+    '../../src/bootstrap/system-table-schemas-constants.js'
+  );
+  const reservationsPartitionId = INITIAL_PARTITION_IDS.storage_reservations;
+
+  // --- Leader gating + W4 zero failover starvation ---
+  let nowMs = Date.now() + 5_000;
+  let localRole = RAFT_ROLE.FOLLOWER;
+  let sweepReads = 0;
+  const store = createExpiryStore();
+  seedExpiredReservation(store, TERMINAL_RESERVATION_ID, TERMINAL_OPERATION_ID);
+  seedOperation(store, TERMINAL_OPERATION_ID, WORKFLOW_STEP.ACTIVE);
+
+  const partitionServices = new Map([
+    [
+      reservationsPartitionId,
+      {
+        get isLeader() {
+          return localRole === RAFT_ROLE.LEADER;
+        },
+        get role() {
+          return localRole;
+        },
+      },
+    ],
+  ]);
+  const coordinator = createCoordinatorWithStore(store);
+  coordinator.nodeId = 'node-2';
+  coordinator.nowFn = () => nowMs;
+  coordinator.cdcIntegrationService.partitionServicesProvider = () =>
+    partitionServices;
+  coordinator.workflowOwner.resolveTimeoutCheckNowMs = () => nowMs;
+  const origReadRows =
+    coordinator.controlPlaneSystemTableGateway.readAuthoritativeRows;
+  coordinator.controlPlaneSystemTableGateway.readAuthoritativeRows =
+    async (...args) => {
+      sweepReads += 1;
+      return origReadRows(...args);
+    };
+
+  // Follower skips periodic sweep and NEVER stamps lastReservationReconcileAtMs.
+  await coordinator.workflowOwner.reconcilePeriodicReservations();
+  t.equal(sweepReads, 0, 'follower skips periodic reservation reconcile sweep');
+  t.equal(
+    coordinator.workflowOwner.lastReservationReconcileAtMs,
+    undefined,
+    'W4: follower skip MUST NOT stamp lastReservationReconcileAtMs',
+  );
+
+  // Non-hosting node where TABLES.PARTITIONS names a remote leader also skips.
+  const nonHostCoordinator = createCoordinatorWithStore(store);
+  nonHostCoordinator.nodeId = 'node-7';
+  nonHostCoordinator.cdcIntegrationService.partitionServicesProvider = () =>
+    new Map();
+  nonHostCoordinator.systemTableCache = {
+    get: (tableName, key) =>
+      tableName === TABLES.PARTITIONS && key === reservationsPartitionId ?
+        {leader_node_id: 'node-1'} :
+        null,
+  };
+  const nonHostResult = await nonHostCoordinator.reconcileReservations({
+    periodic: true,
+  });
+  t.equal(nonHostResult.skipped, true,
+    'non-hosting node with remote leader skips periodic sweep');
+
+  // Immediate failover to leader 100ms later runs immediately (0s W4 starvation).
+  nowMs += 100;
+  localRole = RAFT_ROLE.LEADER;
+  await coordinator.workflowOwner.reconcilePeriodicReservations();
+  t.ok(sweepReads > 0,
+    'W4: newly promoted leader sweeps immediately without a 30s starvation window');
+  t.equal(
+    coordinator.workflowOwner.lastReservationReconcileAtMs,
+    nowMs,
+    'leader sweep stamps lastReservationReconcileAtMs',
+  );
+  t.equal(
+    store.reservations.get(TERMINAL_RESERVATION_ID).status,
+    RESERVATION_STATUS.EXPIRED,
+    'newly promoted leader expires the stale reservation on first tick',
+  );
+
+  // --- W3A bounded concurrency + deduplication + W3B Promise.allSettled ---
+  const batchStore = createExpiryStore();
+  const batchCoordinator = createCoordinatorWithStore(batchStore);
+  const TOTAL_OPS = 20;
+  for (let index = 0; index < TOTAL_OPS; index += 1) {
+    const opId = `op-batch-${index}`;
+    batchStore.reservations.set(`res-${opId}`, {
+      reservation_id: `res-${opId}`,
+      operation_id: opId,
+      entity_type: SERVICE_TYPE.PARTITION,
+      entity_id: TEST_PARTITION_ID,
+      partition_id: TEST_PARTITION_ID,
+      target_node_id: TEST_TARGET_NODE_ID,
+      estimated_bytes: NUM.HUNDRED,
+      amplification_factor: 1,
+      status: RESERVATION_STATUS.ACTIVE,
+      expires_at: Date.now() + 60_000,
+    });
+    seedOperation(batchStore, opId, WORKFLOW_STEP.ACTIVE);
+  }
+  // Add duplicate reservation pointing to an absent op to verify deduplication.
+  batchStore.reservations.set('res-absent-dup-1', {
+    reservation_id: 'res-absent-dup-1',
+    operation_id: 'op-absent-dup',
+    entity_type: SERVICE_TYPE.PARTITION,
+    entity_id: TEST_PARTITION_ID,
+    partition_id: TEST_PARTITION_ID,
+    target_node_id: TEST_TARGET_NODE_ID,
+    estimated_bytes: NUM.HUNDRED,
+    amplification_factor: 1,
+    status: RESERVATION_STATUS.ACTIVE,
+    expires_at: Date.now() + 60_000,
+  });
+  batchStore.reservations.set('res-absent-dup-2', {
+    reservation_id: 'res-absent-dup-2',
+    operation_id: 'op-absent-dup',
+    entity_type: SERVICE_TYPE.PARTITION,
+    entity_id: TEST_PARTITION_ID,
+    partition_id: TEST_PARTITION_ID,
+    target_node_id: TEST_TARGET_NODE_ID,
+    estimated_bytes: NUM.HUNDRED,
+    amplification_factor: 1,
+    status: RESERVATION_STATUS.ACTIVE,
+    expires_at: Date.now() + 60_000,
+  });
+
+  let inFlight = 0;
+  let maxObservedInFlight = 0;
+  const readCountsByOpId = new Map();
+  const warnings = [];
+  batchCoordinator.logger.warn = (msg, ctx) => warnings.push({msg, ctx});
+  const origVisibility =
+    batchCoordinator.repository.getOperationByIdVisibilityObservation.bind(
+      batchCoordinator.repository,
+    );
+  batchCoordinator.repository.getOperationByIdVisibilityObservation =
+    async (operationId, ...rest) => {
+      inFlight += 1;
+      if (inFlight > maxObservedInFlight) maxObservedInFlight = inFlight;
+      readCountsByOpId.set(
+        operationId,
+        (readCountsByOpId.get(operationId) || 0) + 1,
+      );
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        if (operationId === 'op-batch-3') {
+          throw new Error('simulated single-op visibility failure');
+        }
+        return await origVisibility(operationId, ...rest);
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+  const batchResult = await batchCoordinator.reconcileReservations();
+  t.ok(
+    maxObservedInFlight <= RESERVATION_VISIBILITY_READ_CONCURRENCY,
+    `W3A: max concurrent visibility reads (${maxObservedInFlight}) <= ` +
+      `bound (${RESERVATION_VISIBILITY_READ_CONCURRENCY})`,
+  );
+  t.ok(
+    maxObservedInFlight > 1,
+    `W3A: bounded worker pool executes concurrently (${maxObservedInFlight} > 1)`,
+  );
+  t.equal(
+    readCountsByOpId.get('op-absent-dup'),
+    1,
+    'W3A: duplicate operation_id reservations deduplicate to 1 visibility read',
+  );
+  t.equal(
+    batchResult.orphansReleased,
+    TOTAL_OPS + 1,
+    'W3B: 1 rejected visibility read does NOT abort releasing the other 21 healthy reservations',
+  );
+  t.equal(
+    batchStore.reservations.get('res-op-batch-3').status,
+    RESERVATION_STATUS.ACTIVE,
+    'W3B: reservation with rejected visibility read stays active (fail-closed)',
+  );
+  t.equal(
+    batchStore.reservations.get('res-absent-dup-2').status,
+    RESERVATION_STATUS.RELEASED,
+    'W3B: duplicate reservation for absent op is released',
+  );
+  t.ok(
+    warnings.some((entry) => entry.ctx?.operationId === 'op-batch-3'),
+    'W3B: rejected visibility read logs RESERVATION_RELEASE_FAILED warning',
+  );
+  t.end();
+});

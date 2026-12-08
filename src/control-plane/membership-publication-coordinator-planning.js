@@ -1,5 +1,9 @@
 import {deepFreeze} from '../utils/deep-freeze.js';
-import {readUpperStateField} from '../utils/state-field-read.js';
+import {
+  STATE_ABSENT,
+  readStateField,
+  readUpperStateField,
+} from '../utils/state-field-read.js';
 import {
   TABLES,
 } from '../constants/index.js';
@@ -76,6 +80,27 @@ function resolveCoordinatorPublisherNodeId(options, coordinator) {
   return coordinator.nodeId;
 }
 
+const CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR = ';';
+
+function buildNodesSemanticMemoFingerprint(cache) {
+  const rows = cache?.getAll?.(TABLES.NODES);
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return '';
+  }
+  const parts = new Array(rows.length);
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index];
+    const status = readStateField(row?.status);
+    const connectionState = readStateField(row?.connection_state);
+    parts[index] = `${row?.node_id ?? ''}|` +
+      `${status === STATE_ABSENT ? '' : status}|` +
+      `${connectionState === STATE_ABSENT ? '' : connectionState}|` +
+      `${row?.node_address ?? ''}|${row?.boot_incarnation ?? ''}`;
+  }
+  parts.sort();
+  return parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR);
+}
+
 function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) {
   if (!isDefaultClusterCandidateSyncOptions(options)) return null;
   const cache = coordinator.systemTableCache;
@@ -96,12 +121,14 @@ function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) 
   if (!token || token.transportTopologyValid === false) return null;
   return `${publisherNodeId}:` +
     `${identity.globalPlanningGeneration}:` +
+    `${identity.nodePlanningGeneration ?? 0}:` +
+    `${owner.semanticGenerationTracker?.semanticChangeSequence ?? 0}:` +
     `${owner.recoveryEpochRevision}:` +
     `${owner.readinessSnapshotGeneration}:` +
     `${token.transportTopologyGeneration}:` +
     `${pubVersion}:` +
-    `${cache.getTableMutationVersion(TABLES.NODES)}:` +
-    `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}`;
+    `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}:` +
+    `${buildNodesSemanticMemoFingerprint(cache)}`;
 }
 
 class MembershipPublicationCoordinatorPlanning extends

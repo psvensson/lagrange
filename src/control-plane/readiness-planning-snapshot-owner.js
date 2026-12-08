@@ -457,39 +457,6 @@ class ReadinessPlanningSnapshotOwner {
     );
   }
 
-  enqueueAffectedOwnerKey(ownerKey, reason) {
-    const optionsByBuildKey = mapGet(
-      this.buildOptionsByOwnerAndBuildKey,
-      ownerKey,
-    );
-    if (!optionsByBuildKey) {
-      this.enqueueBuild(ownerKey, reason, {});
-      return;
-    }
-    const variants = [];
-    mapForEach(optionsByBuildKey, (options) => {
-      appendArrayValue(variants, options);
-    });
-    for (let index = 0; index < variants.length; index += 1) {
-      this.enqueueBuild(ownerKey, reason, variants[index]);
-    }
-  }
-
-  applyPlanningImpact(impact) {
-    if (this.stopped || !impact?.semanticChanged) return;
-    if (this.sourceChangeTransactionDepth > 0) return;
-    if (impact.globalChanged) {
-      this.enqueueOwnerKeys(READINESS_PLANNING_REASON.SOURCE_CHANGED);
-      return;
-    }
-    for (let index = 0; index < impact.affectedNodeIds.length; index += 1) {
-      this.enqueueAffectedOwnerKey(
-        impact.affectedNodeIds[index],
-        READINESS_PLANNING_REASON.SOURCE_CHANGED,
-      );
-    }
-  }
-
   beginCacheChangeTransaction() {
     if (this.stopped) return;
     this.sourceChangeTransactionDepth++;
@@ -646,10 +613,17 @@ class ReadinessPlanningSnapshotOwner {
   }
 
   prepareReconcileSource(ownerKey, options) {
-    const capturedSource = this.captureCurrentPlanningSource(ownerKey);
     const buildOptionsKey = this.captureBuildOptionsKey(ownerKey, options);
     this.rememberBuildOptions(ownerKey, buildOptionsKey, options);
     const currentQueueOwnerKey = buildQueueOwnerKey(ownerKey, buildOptionsKey);
+    const previousPrepareKey = this.activePrepareQueueOwnerKey || null;
+    this.activePrepareQueueOwnerKey = currentQueueOwnerKey;
+    let capturedSource;
+    try {
+      capturedSource = this.captureCurrentPlanningSource(ownerKey);
+    } finally {
+      this.activePrepareQueueOwnerKey = previousPrepareKey;
+    }
     const sourceUnclassified = this.hasUnclassifiedSourceChange(
       capturedSource.observation,
     );
@@ -680,10 +654,12 @@ class ReadinessPlanningSnapshotOwner {
     }
     const startedAt = this.now();
     const publicationGuard = this.capturePublicationGuard(ownerKey);
-    const snapshot = this.service.buildNodeReadinessSyncCurrent(ownerKey, {
-      ...options,
-      readinessPlanningOwnerBuild: true,
-    });
+    const {snapshot, ownedTransportGraceAdvances} =
+      this.runWithActiveOwnedBuild(ownerKey, buildOptionsKey, () =>
+        this.service.buildNodeReadinessSyncCurrent(ownerKey, {
+          ...options,
+          readinessPlanningOwnerBuild: true,
+        }));
     this.buildCount++;
     this.diagnosticRetention.record(ownerKey, capturedToken.tokenKey);
     const result = this.publishCompleted(
@@ -696,6 +672,7 @@ class ReadinessPlanningSnapshotOwner {
       publicationGuard,
       capturedPlanningIdentity,
       capturedSource,
+      ownedTransportGraceAdvances,
     );
     const completed = this.readCompleted(ownerKey, buildOptionsKey);
     if (!completed || completed.snapshot !== snapshot) return result;

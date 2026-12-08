@@ -6,9 +6,7 @@ import {
 } from '../control-plane/control-plane-system-table-gateway-constants.js';
 import {readStateField} from '../utils/state-field-read.js';
 import {OperationWorkflowRecoveryStatusReconcile} from './operation-workflow-recovery-status-reconcile.js';
-import {
-  applyOperationWorkflowExecutorOutcomeReconcileMethods,
-} from './operation-workflow-executor-outcome-reconcile-methods.js';
+import {applyOperationWorkflowExecutorOutcomeReconcileMethods} from './operation-workflow-executor-outcome-reconcile-methods.js';
 import {OPERATION_WORKFLOW_OWNER_SEGMENT_7_STAGE_SHARED as SHARED} from './operation-workflow-recovery-reconcile-shared.js';
 import {
   PRE_SYNC_WORKFLOW_STEPS,
@@ -336,21 +334,23 @@ class OperationWorkflowRecoveryTimeout extends OperationWorkflowRecoveryStatusRe
   async reconcilePeriodicReservations() {
     const nowMs = this.resolveTimeoutCheckNowMs();
     const lastAtMs = this.lastReservationReconcileAtMs;
+    const periodicCapMs = this.config?.periodicCheckIntervalMs ??
+      RESERVATION_RECONCILE_INTERVAL_MS;
     const intervalMs = this.config?.reservationReconcileIntervalMs ??
-      Math.min(
-        this.config?.periodicCheckIntervalMs ?? RESERVATION_RECONCILE_INTERVAL_MS,
-        RESERVATION_RECONCILE_INTERVAL_MS,
-      );
-    if (Number.isFinite(lastAtMs) && nowMs - lastAtMs < intervalMs) {
-      return;
-    }
-    this.lastReservationReconcileAtMs = nowMs;
-    await this.reconcileReservations().catch((error) => {
-      this.logger.warn(
-        REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
-        {error: error.message},
-      );
-    });
+      Math.min(periodicCapMs, RESERVATION_RECONCILE_INTERVAL_MS);
+    if (Number.isFinite(lastAtMs) && nowMs - lastAtMs < intervalMs) return;
+    const skipOwner = this.emitter?.shouldSkipPeriodicReservationReconcile ?
+      this.emitter : this;
+    if (skipOwner.shouldSkipPeriodicReservationReconcile?.()) return;
+    const result = await this.reconcileReservations({periodic: true})
+      .catch((error) => {
+        this.logger.warn(
+          REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
+          {error: error.message},
+        );
+        return null;
+      });
+    if (result?.skipped !== true) this.lastReservationReconcileAtMs = nowMs;
   }
   // Reconcile stale or materially advanced orphaned operations through their
   // existing serialized progress turn, at the empty-scan backoff cadence.

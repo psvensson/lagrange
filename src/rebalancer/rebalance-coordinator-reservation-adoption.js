@@ -1,6 +1,7 @@
 import {
   INITIAL_PARTITION_IDS,
 } from '../bootstrap/system-table-schemas-constants.js';
+import {RAFT_ROLE} from '../raft/constants.js';
 import {
   OWNER_FACT_STATE,
   ownerFactRows,
@@ -29,11 +30,135 @@ const {
   SYSTEM_TABLE_NAME,
   readAuthoritativeControlPlaneRows,
 } = REBALANCE_COORDINATOR_SHARED;
+const STORAGE_RESERVATIONS_PARTITION_ID =
+  INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS];
+const RESERVATION_VISIBILITY_READ_CONCURRENCY = 6;
+const SETTLED_STATUS_FULFILLED = 'fulfilled';
+const SETTLED_STATUS_REJECTED = 'rejected';
+const UNKNOWN_RESERVATION_ERROR = 'unknown';
 const NO_STORAGE_RESERVATIONS_POSITION = Object.freeze({
-  partitionId: INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS],
+  partitionId: STORAGE_RESERVATIONS_PARTITION_ID,
   index: 0,
   term: 0,
 });
+
+function isLocalStorageReservationsLeader(service) {
+  if (!service || typeof service !== 'object') {
+    return false;
+  }
+  if (service.isShutdown === true || service.isLeader === false) {
+    return false;
+  }
+  return service.isLeader === true || service.role === RAFT_ROLE.LEADER;
+}
+
+/**
+ * Return true when this node is known NOT to lead `storage_reservations-p1`
+ * and should therefore skip periodic sweeps (without stamping the throttle
+ * clock, so failover to leader sweeps immediately).
+ * @param {Object} owner
+ * @return {boolean}
+ */
+function shouldSkipPeriodicReservationReconcile(owner) {
+  const partitionServices =
+    owner?.cdcIntegrationService?.partitionServicesProvider?.();
+  if (partitionServices instanceof Map) {
+    const localService = partitionServices.get(STORAGE_RESERVATIONS_PARTITION_ID);
+    if (localService) {
+      return !isLocalStorageReservationsLeader(localService);
+    }
+  }
+  const localNodeId = typeof owner?.nodeId === 'string' &&
+    owner.nodeId.length > 0 ?
+    owner.nodeId :
+    null;
+  if (!localNodeId) {
+    return false;
+  }
+  const partitionRow = owner?.systemTableCache?.get?.(
+    SYSTEM_TABLE_NAME.PARTITIONS,
+    STORAGE_RESERVATIONS_PARTITION_ID,
+  );
+  const leaderNodeId = typeof partitionRow?.leader_node_id === 'string' &&
+    partitionRow.leader_node_id.length > 0 ?
+    partitionRow.leader_node_id :
+    null;
+  return Boolean(leaderNodeId && leaderNodeId !== localNodeId);
+}
+
+/**
+ * Fetch reservation operation visibility observations with bounded concurrency
+ * and per-item isolation (`Promise.allSettled`): never unbounded `Promise.all`
+ * and never fail-fast aborting sibling reservations on one rejected read.
+ * @param {Array<Object>} rows
+ * @param {Function} readVisibilityForOperation
+ * @param {number} [concurrency]
+ * @return {Promise<Map<string, {status: string, value?: *, reason?: *}>>}
+ */
+async function readReservationVisibilityObservationsBounded(
+  rows,
+  readVisibilityForOperation,
+  concurrency = RESERVATION_VISIBILITY_READ_CONCURRENCY,
+) {
+  const uniqueOperationIds = [];
+  const seenOperationIds = new Set();
+  for (let index = 0; index < rows.length; index += 1) {
+    const operationId = rows[index]?.operation_id;
+    if (typeof operationId === 'string' &&
+        operationId.length > 0 &&
+        !seenOperationIds.has(operationId)) {
+      seenOperationIds.add(operationId);
+      uniqueOperationIds.push(operationId);
+    }
+  }
+  const resultsByOperationId = new Map();
+  if (uniqueOperationIds.length === 0) {
+    return resultsByOperationId;
+  }
+  const workerCount = Math.max(
+    1,
+    Math.min(concurrency, uniqueOperationIds.length),
+  );
+  let nextIndex = 0;
+  const workers = Array.from({length: workerCount}, async () => {
+    while (nextIndex < uniqueOperationIds.length) {
+      const currentIndex = nextIndex;
+      nextIndex += 1;
+      const operationId = uniqueOperationIds[currentIndex];
+      try {
+        const value = await readVisibilityForOperation(operationId);
+        resultsByOperationId.set(operationId, {
+          status: SETTLED_STATUS_FULFILLED,
+          value,
+        });
+      } catch (reason) {
+        resultsByOperationId.set(operationId, {
+          status: SETTLED_STATUS_REJECTED,
+          reason,
+        });
+      }
+    }
+  });
+  await Promise.allSettled(workers);
+  return resultsByOperationId;
+}
+
+function readBoundedVisibilityOutcomeOrLogFailure(owner, row, outcomesByOp) {
+  const outcome = outcomesByOp.get(row.operation_id);
+  if (outcome && outcome.status === SETTLED_STATUS_FULFILLED) {
+    return {ok: true, value: outcome.value};
+  }
+  owner.logger.warn(
+    REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
+    {
+      operationId: row.operation_id,
+      reservationId: row.reservation_id,
+      error: outcome?.reason?.message ||
+        String(outcome?.reason || UNKNOWN_RESERVATION_ERROR),
+    },
+  );
+  return {ok: false, value: null};
+}
 
 function buildFailedReservationAdoption(
   owner,
@@ -251,7 +376,11 @@ async function adoptAuthoritativeReservationForOperation(
 }
 
 export {
+  RESERVATION_VISIBILITY_READ_CONCURRENCY,
   adoptAuthoritativeReservationForOperation,
   buildFailedReservationAdoption,
   observeAuthoritativeOperationForReservation,
+  readBoundedVisibilityOutcomeOrLogFailure,
+  readReservationVisibilityObservationsBounded,
+  shouldSkipPeriodicReservationReconcile,
 };

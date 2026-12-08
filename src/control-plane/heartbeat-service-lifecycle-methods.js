@@ -20,8 +20,11 @@ import {
 import {HEARTBEAT_SERVICE_LITERAL, ONE, ZERO} from './heartbeat-service-runtime-state.js';
 import {MEMBERSHIP_PUBLICATION_READ_SOURCE} from
   './membership-publication-row-contract.js';
-import {buildPublicationActiveGateMembershipConvergence} from
-  './publication-active-gate-handoff-contract-helpers.js';
+import {
+  buildPublicationActiveGateMembershipConvergence,
+  buildPublicationActiveGateReadinessByNodeId,
+  buildPublicationActiveGateSnapshotCoverage,
+} from './publication-active-gate-handoff-contract-helpers.js';
 import {
   applyNodeTerminalTransition,
   isNodeTerminalTransitionCompleted,
@@ -435,7 +438,10 @@ class HeartbeatServiceLifecycleMethods {
 
       const handoffContract = buildPublicationActiveGateHandoffContract({
         nodeRows: planningSnapshot.nodeRows,
-        readinessByNodeId: planningSnapshot.readinessByNodeId,
+        readinessByNodeId:
+          buildPublicationActiveGateReadinessByNodeId(planningSnapshot),
+        snapshotCoverage:
+          buildPublicationActiveGateSnapshotCoverage(planningSnapshot),
         publicationConvergence:
           buildPublicationActiveGateMembershipConvergence(planningSnapshot),
       });

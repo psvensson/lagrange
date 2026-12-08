@@ -14,6 +14,7 @@ import {
   READINESS_PLANNING_REASON,
   READINESS_PLANNING_TABLES,
   STORAGE_ACCOUNTING_OWNER_DEPENDENCY,
+  buildQueueOwnerKey,
   nextSemanticGeneration,
 } from './readiness-planning-version-contract.js';
 import {
@@ -22,22 +23,120 @@ import {
 } from './readiness-planning-formation-source.js';
 
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
+const arrayPush = Function.call.bind(Array.prototype.push);
 const mapForEach = Function.call.bind(Map.prototype.forEach);
 const mapGet = Function.call.bind(Map.prototype.get);
 const mapSet = Function.call.bind(Map.prototype.set);
 const objectFreeze = Object.freeze;
 
 const readinessPlanningSemanticCurrencyMethods = {
+  enqueueAffectedOwnerKey(ownerKey, reason, excludedQueueOwnerKey = null) {
+    const optionsByBuildKey = mapGet(
+      this.buildOptionsByOwnerAndBuildKey,
+      ownerKey,
+    );
+    if (!optionsByBuildKey) {
+      const defaultKey = this.captureBuildOptionsKey(ownerKey, {});
+      if (buildQueueOwnerKey(ownerKey, defaultKey) !== excludedQueueOwnerKey) {
+        this.enqueueBuild(ownerKey, reason, {});
+      }
+      return;
+    }
+    const variants = [];
+    mapForEach(optionsByBuildKey, (options, buildOptionsKey) => {
+      if (buildQueueOwnerKey(ownerKey, buildOptionsKey) !==
+          excludedQueueOwnerKey) {
+        arrayPush(variants, options);
+      }
+    });
+    for (let index = 0; index < variants.length; index += 1) {
+      this.enqueueBuild(ownerKey, reason, variants[index]);
+    }
+  },
+
+  applyPlanningImpact(impact, excludedQueueOwnerKey = null) {
+    if (this.stopped || !impact?.semanticChanged) return;
+    if (this.sourceChangeTransactionDepth > 0) return;
+    if (impact.globalChanged) {
+      this.enqueueOwnerKeys(
+        READINESS_PLANNING_REASON.SOURCE_CHANGED,
+        null,
+        excludedQueueOwnerKey,
+      );
+      return;
+    }
+    for (let index = 0; index < impact.affectedNodeIds.length; index += 1) {
+      this.enqueueAffectedOwnerKey(
+        impact.affectedNodeIds[index],
+        READINESS_PLANNING_REASON.SOURCE_CHANGED,
+        excludedQueueOwnerKey,
+      );
+    }
+  },
+
+  runWithActiveOwnedBuild(ownerKey, buildOptionsKey, fn) {
+    const previousBuild = this.activeOwnedTransportGraceBuild || null;
+    const state = {
+      ownerKey,
+      queueOwnerKey: buildQueueOwnerKey(ownerKey, buildOptionsKey),
+      recordingNodeId: null,
+      advances: 0,
+    };
+    this.activeOwnedTransportGraceBuild = state;
+    try {
+      const snapshot = fn();
+      return {
+        snapshot,
+        ownedTransportGraceAdvances: state.advances,
+      };
+    } finally {
+      this.activeOwnedTransportGraceBuild = previousBuild;
+    }
+  },
+
+  runWithOwnedTransportGrace(nodeId, fn) {
+    const activeBuild = this.activeOwnedTransportGraceBuild;
+    if (!activeBuild || activeBuild.ownerKey !== nodeId) {
+      return fn();
+    }
+    const previousRecordingNodeId = activeBuild.recordingNodeId;
+    activeBuild.recordingNodeId = nodeId;
+    try {
+      return fn();
+    } finally {
+      activeBuild.recordingNodeId = previousRecordingNodeId;
+    }
+  },
+
   recordNodeLivenessChange(change) {
     if (this.stopped) return;
+    const impact =
+      this.semanticGenerationTracker.recordNodeLivenessChange(change);
+    const activeBuild = this.activeOwnedTransportGraceBuild;
+    const isOwnedGraceAdvance = Boolean(
+      activeBuild &&
+      activeBuild.recordingNodeId &&
+      change?.nodeId === activeBuild.recordingNodeId &&
+      impact?.semanticChanged &&
+      !impact.globalChanged &&
+      impact.affectedNodeIds?.length === 1 &&
+      impact.affectedNodeIds[0] === activeBuild.ownerKey,
+    );
+    if (isOwnedGraceAdvance) {
+      activeBuild.advances += 1;
+    }
     this.applyPlanningImpact(
-      this.semanticGenerationTracker.recordNodeLivenessChange(change),
+      impact,
+      isOwnedGraceAdvance ?
+        activeBuild.queueOwnerKey :
+        this.activePrepareQueueOwnerKey || null,
     );
   },
 
   recordCapacityChange(change) {
     if (this.stopped) return;
     if (change?.previousProjection === null) return;
+    if (change?.readinessSemanticChanged === false) return;
     const nodeId = typeof change?.nodeId === 'string' ? change.nodeId : null;
     this.applyPlanningImpact(
       nodeId ?
@@ -268,15 +367,30 @@ const readinessPlanningSemanticCurrencyMethods = {
 
   refreshLivenessSemanticIdentities(rows, ownerKey, observedAtMs) {
     if (rows.length === 0 && this.service?.nodesOwner) return true;
+    const canProjectFromRow = Boolean(this.service?.projectNodeLivenessFromRow);
     try {
+      let sawOwnerKey = false;
       for (let index = 0; index < rows.length; index += 1) {
         const nodeId = readOwnerKey(rows[index]);
         if (nodeId) {
-          this.service.getNodeLivenessSemanticIdentity(nodeId, observedAtMs);
+          if (nodeId === ownerKey) sawOwnerKey = true;
+          if (canProjectFromRow) {
+            this.service.projectNodeLivenessFromRow(
+              nodeId,
+              rows[index],
+              observedAtMs,
+            );
+          } else {
+            this.service.getNodeLivenessSemanticIdentity(nodeId, observedAtMs);
+          }
         }
       }
-      if (rows.length === 0 && ownerKey) {
-        this.service.getNodeLivenessSemanticIdentity(ownerKey, observedAtMs);
+      if (ownerKey && !sawOwnerKey) {
+        if (canProjectFromRow) {
+          this.service.projectNodeLivenessFromRow(ownerKey, null, observedAtMs);
+        } else {
+          this.service.getNodeLivenessSemanticIdentity(ownerKey, observedAtMs);
+        }
       }
       return false;
     } catch {

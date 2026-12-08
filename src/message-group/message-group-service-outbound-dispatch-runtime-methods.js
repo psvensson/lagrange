@@ -14,8 +14,12 @@ const DIRECT_DELIVERY_RETRY_WAIT = Object.freeze({
   awaited: 'acknowledged direct transport delivery to the target service',
 });
 
+function isCallerAbortedDirectDelivery(signal, error) {
+  return signal?.aborted === true || error?.hedgeSuperseded === true;
+}
+
 function logDirectOnlyFailure(logger, logMessage, fields, error, signal) {
-  const callerAborted = signal?.aborted === true || error?.hedgeSuperseded === true;
+  const callerAborted = isCallerAbortedDirectDelivery(signal, error);
   const logLevel = error?.deferRetry === true || callerAborted ? 'debug' : 'error';
   logger[logLevel](logMessage, {
     ...fields,
@@ -209,7 +213,11 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
           options.maxAttempts :
           this.retryMaxAttempts;
       const disableRetryDelay = options?.disableRetryDelay === true;
+      const signal = options?.transportDeliveryOptions?.signal;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (isCallerAbortedDirectDelivery(signal, lastError)) {
+          break;
+        }
         messageEnvelope.attempts++;
         try {
           // Calculate delay with exponential backoff and jitter
@@ -264,10 +272,15 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
               error: error.message,
             },
           );
+          if (isCallerAbortedDirectDelivery(signal, error)) {
+            break;
+          }
         }
       }
-      reportDirectDeliveryExhausted(
-        this, messageEnvelope, maxAttempts, lastError);
+      if (!isCallerAbortedDirectDelivery(signal, lastError)) {
+        reportDirectDeliveryExhausted(
+          this, messageEnvelope, maxAttempts, lastError);
+      }
       return lastDelivery;
     }
     /**

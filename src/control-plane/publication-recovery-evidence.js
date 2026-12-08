@@ -1,4 +1,4 @@
-import {deepFreeze} from '../utils/deep-freeze.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 import {
   isRecord,
   PUBLICATION_RECOVERY_LEASE_DEFAULT_DURATION_MS,
@@ -206,7 +206,7 @@ function hasExplicitConvergenceGate(options) {
 
 function finalizePureSnapshotEvidence(evidenceMemo, memoLookup, options, result) {
   if (!memoLookup) return result;
-  const frozenResult = deepFreeze(result);
+  const frozenResult = freezeImmutableOwnData(result);
   storeMemoizedPureSnapshotEvidence(
     evidenceMemo, memoLookup.convergence, memoLookup.entries, options, frozenResult,
   );
@@ -267,7 +267,7 @@ function buildCanonicalPublicationRecoveryEvidence(
     globalEpoch: options.globalEpoch || 0,
   });
 
-  const result = Object.freeze({
+  const result = freezeImmutableOwnData({
     publicationConvergence,
     publicationConvergenceGate,
     priorityRecoveryObservation,

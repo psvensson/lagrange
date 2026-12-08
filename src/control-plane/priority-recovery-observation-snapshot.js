@@ -17,6 +17,7 @@ import {LOCAL_EMPTY_LIST, PRIORITY_RECOVERY_CURRENT_SUMMARY_SCOPE, isRecord, nor
 import {buildPriorityRecoveryPartitionWitnesses} from './priority-recovery-observation-partition-witness.js';
 import {hasSelectedMissingPublishedEvidence, resolveObservationActiveGateContext, resolveObservationClosureField, resolveObservationPriorityPartitionSummary, resolveObservationPriorityRecoveryBlockedPartitionIds, resolveObservationPriorityRecoveryClosureWitness, resolveObservationPublicationConvergenceGate, resolvePriorityRecoveryReasonCodes, resolveProjectionDiagnostics, resolveSelectedMissingPublishedEvidence} from './priority-recovery-observation-gate-resolution.js';
 import {resolvePrioritySpreadPending} from './publication-recovery-priority-spread.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const PRIORITY_RECOVERY_OBSERVATION_CLOSURE_FIELD = Object.freeze({
   RECORD_ID: 'closureRecordId',
@@ -250,7 +251,7 @@ function buildPriorityRecoveryObservationSnapshot(options = {}) {
     options.logsTable,
   );
   const prioritySpreadPending = observedPrioritySpreadPending;
-  return Object.freeze({
+  return freezeImmutableOwnData({
     publicationEpoch:
       normalizeNonNegativeInteger(
         publicationConvergence?.publicationEpoch ??

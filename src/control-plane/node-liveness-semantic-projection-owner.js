@@ -27,7 +27,9 @@ const numberMaxSafeInteger = Number.MAX_SAFE_INTEGER;
 const numberIsFinite = Number.isFinite;
 const objectCreate = Object.create;
 const objectFreeze = Object.freeze;
+const objectIs = Object.is;
 const objectIsFrozen = Object.isFrozen;
+const objectKeys = Object.keys;
 const WeakMapConstructor = WeakMap;
 const weakMapGet = Function.call.bind(WeakMap.prototype.get);
 const weakMapSet = Function.call.bind(WeakMap.prototype.set);
@@ -87,6 +89,34 @@ function nodeLivenessRowFactsEqual(left, right) {
     left.hasReadyLeaseField === right.hasReadyLeaseField &&
     left.status === right.status &&
     left.connectionState === right.connectionState;
+}
+
+function areNormalizedNodeRowsEqual(leftRow, rightRow) {
+  if (leftRow === rightRow) return true;
+  if (!leftRow || !rightRow) return false;
+  return nodeLivenessRowFactsEqual(
+    readNodeLivenessRowFacts(leftRow),
+    readNodeLivenessRowFacts(rightRow),
+  );
+}
+
+const EVIDENCE_NODE_ROW_FIELD = 'nodeRow';
+
+function areNormalizedLivenessEvidencesEqual(left, right) {
+  if (!left || !right) return false;
+  if (left === right) return true;
+  const leftKeys = objectKeys(left);
+  const rightKeys = objectKeys(right);
+  if (leftKeys.length !== rightKeys.length) return false;
+  for (let index = 0; index < leftKeys.length; index += 1) {
+    const key = leftKeys[index];
+    if (key === EVIDENCE_NODE_ROW_FIELD) {
+      if (!areNormalizedNodeRowsEqual(left.nodeRow, right.nodeRow)) return false;
+      continue;
+    }
+    if (!objectIs(left[key], right[key])) return false;
+  }
+  return true;
 }
 
 // Whether caller-held evidence may replace the node row the shared
@@ -240,6 +270,17 @@ class NodeLivenessSemanticProjectionOwner {
     )) {
       return this.evaluateNodeLiveness(key, source, normalizedNowMs)
         .projection;
+    }
+    const existing = mapPrototypeGet(this.recordsByNodeId, key);
+    const previousEvidence = mapPrototypeGet(this.sourceEvidenceByNodeId, key);
+    if (
+      existing &&
+      previousEvidence &&
+      (!numberIsFinite(existing.projection.nextSemanticChangeAtMs) ||
+        normalizedNowMs < existing.projection.nextSemanticChangeAtMs) &&
+      areNormalizedLivenessEvidencesEqual(previousEvidence, source)
+    ) {
+      return existing.projection;
     }
     mapPrototypeSet(this.sourceEvidenceByNodeId, key, objectFreeze(source));
     return this.reprojectNode(key, normalizedNowMs);

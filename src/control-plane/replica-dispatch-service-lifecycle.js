@@ -9,6 +9,7 @@ import {
   runMembershipPublicationActivity,
   runRebalancerActivity,
 } from '../diagnostics/formation-owner-attribution.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {
   requireControlPlaneReadinessService,
 } from './control-plane-readiness-collaborators.js';
@@ -118,6 +119,8 @@ class ReplicaDispatchServiceLifecycle extends EventEmitter {
     this.cacheChangeListener = null;
     this.readinessPlanningSnapshotUnsubscribe = null;
     this.coordinatorOperationCreatedListener = null;
+    this.transportPeerConnectedListener = null;
+    this.operationDispatchDeferralBackoffByOperationId = new Map();
     this.state = DISPATCH_STATE.CREATED;
     this.setTimeoutFn =
       typeof options.setTimeoutFn === 'function' ?
@@ -280,6 +283,24 @@ class ReplicaDispatchServiceLifecycle extends EventEmitter {
       this.systemTableCache.onCacheChange(this.cacheChangeListener);
     }
     this.subscribeToReadinessPlanningSnapshots();
+    if (this.messageRouter?.on) {
+      this.transportPeerConnectedListener = (event = {}) => {
+        const peerNodeId = typeof event?.nodeId === 'string' ?
+          event.nodeId :
+          null;
+        if (peerNodeId) {
+          this.resetOperationDispatchDeferralBackoffForTargetNode(peerNodeId);
+        }
+      };
+      this.messageRouter.on(
+        TRANSPORT_EVENT.CONNECTION_ESTABLISHED,
+        this.transportPeerConnectedListener,
+      );
+      this.messageRouter.on(
+        TRANSPORT_EVENT.NODE_CONNECTED,
+        this.transportPeerConnectedListener,
+      );
+    }
 
     if (
       this.messageRouter &&

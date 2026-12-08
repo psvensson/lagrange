@@ -334,7 +334,8 @@ const readinessPlanningCompletionAdmissionMethods = {
     for (let attempt = 0; attempt <= INITIAL_BOOTSTRAP_RECAPTURE_LIMIT;
       attempt += 1) {
       const publicationGuard = this.capturePublicationGuard(ownerKey);
-      const snapshot = buildSnapshot();
+      const {snapshot, ownedTransportGraceAdvances} =
+        this.runWithActiveOwnedBuild(ownerKey, buildOptionsKey, buildSnapshot);
       result = this.publishCompleted(
         ownerKey,
         snapshot,
@@ -345,6 +346,7 @@ const readinessPlanningCompletionAdmissionMethods = {
         publicationGuard,
         source.identity,
         source,
+        ownedTransportGraceAdvances,
       );
       if (this.readCompleted(ownerKey, buildOptionsKey)) break;
       source = this.captureCurrentPlanningSource(ownerKey);
@@ -405,6 +407,32 @@ const readinessPlanningCompletionAdmissionMethods = {
     return reusable;
   },
 
+  readReusableCompletedSnapshotSync(ownerKey, options = {}, maxCachedAgeMs = 0) {
+    if (this.stopped || !ownerKey) return null;
+    const observedAtMs = this.now();
+    const buildOptionsKey = this.captureBuildOptionsKey(ownerKey, options);
+    const completed = this.readCompleted(ownerKey, buildOptionsKey);
+    if (!completed) return null;
+    if (Number.isFinite(maxCachedAgeMs) && maxCachedAgeMs > 0 &&
+        observedAtMs - completed.completedAtMs > maxCachedAgeMs) {
+      return null;
+    }
+    const currentSource = this.captureCurrentPlanningSource(
+      ownerKey,
+      observedAtMs,
+    );
+    if (currentSource.token.transportTopologyValid === false ||
+        this.hasUnclassifiedSourceChange(currentSource.observation)) {
+      return null;
+    }
+    return this.canReuseCompletedSnapshot(
+      ownerKey,
+      completed,
+      currentSource.token,
+      buildOptionsKey,
+    ) ? completed.snapshot : null;
+  },
+
   // State what this read served and why, and hand the answer straight back.
   // `readinessPlanningTokenStatus` is the deferred snapshot's own marker: a
   // built record never carries it, so it names the served state without
@@ -462,14 +490,35 @@ const readinessPlanningCompletionAdmissionMethods = {
     startSource,
     currentSource,
     feedbackChanged,
+    ownedTransportGraceAdvances = 0,
   ) {
-    if (feedbackChanged) {
-      return currentSource.sequence === startSource.sequence + 1;
+    const expectedSequence = startSource.sequence +
+      ownedTransportGraceAdvances +
+      (feedbackChanged ? 1 : 0);
+    if (currentSource.sequence !== expectedSequence) {
+      return false;
     }
-    return planningIdentitiesEqual(
-      startSource.identity,
-      currentSource.identity,
-    ) && currentSource.sequence === startSource.sequence;
+    if (feedbackChanged) {
+      return true;
+    }
+    if (ownedTransportGraceAdvances === 0) {
+      return planningIdentitiesEqual(
+        startSource.identity,
+        currentSource.identity,
+      );
+    }
+    const startIdentity = startSource.identity;
+    const currentIdentity = currentSource.identity;
+    return Boolean(
+      startIdentity &&
+      currentIdentity &&
+      !startIdentity.saturated &&
+      !currentIdentity.saturated &&
+      startIdentity.globalPlanningGeneration ===
+        currentIdentity.globalPlanningGeneration &&
+      startIdentity.nodePlanningGeneration + ownedTransportGraceAdvances ===
+        currentIdentity.nodePlanningGeneration,
+    );
   },
 
   captureCompletionCurrency(
@@ -478,6 +527,7 @@ const readinessPlanningCompletionAdmissionMethods = {
     buildOptionsKey,
     startSource,
     buildStartedPublicationGuard,
+    ownedTransportGraceAdvances = 0,
   ) {
     const feedbackChanged = this.classifyPlanningBuildFeedback(
       ownerKey,
@@ -504,6 +554,7 @@ const readinessPlanningCompletionAdmissionMethods = {
         startSource,
         currentSource,
         feedbackChanged,
+        ownedTransportGraceAdvances,
       );
     const sourceClassified = !this.hasUnclassifiedSourceChange(
       currentSource.observation,
@@ -588,6 +639,7 @@ const readinessPlanningCompletionAdmissionMethods = {
     buildStartedPublicationGuard = null,
     capturedPlanningIdentity = this.readPlanningProjectionIdentity(ownerKey),
     capturedSource = null,
+    ownedTransportGraceAdvances = 0,
   ) {
     const startSource = capturedSource || objectFreeze({
       identity: capturedPlanningIdentity,
@@ -600,6 +652,7 @@ const readinessPlanningCompletionAdmissionMethods = {
       buildOptionsKey,
       startSource,
       buildStartedPublicationGuard,
+      ownedTransportGraceAdvances,
     );
     const completed = this.buildCompletedRecord(
       ownerKey,

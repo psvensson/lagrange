@@ -308,7 +308,9 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
     const dispatchWake = dispatchWakeOf(context, reasons);
     try {
       if (this.shouldExecuteOperationFromDispatchReplay(row, context)) {
-        this.clearDeferredOperationDispatchRetry(operationId);
+        this.clearDeferredOperationDispatchRetry(operationId, {
+          preserveBackoffStreak: true,
+        });
         const operation = this.buildOperationFromRow(row);
         if (
           typeof this.rebalanceCoordinator.dispatchOperation === 'function'
@@ -326,6 +328,9 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
         } else {
           await this.rebalanceCoordinator.executeOperation(operation);
         }
+        if (!this.operationDispatchDeferredRetries.has(operationId)) {
+          this.resetOperationDispatchDeferralBackoff(operationId);
+        }
         return;
       }
 
@@ -339,14 +344,16 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
         // delivered wake uses — it terminates only from exact-target ACTIVE
         // services proof, so a target that is not durably ACTIVE yet is
         // refused there, not here.
-        this.clearDeferredOperationDispatchRetry(operationId);
-        if (
+        const shouldRouteLostWake =
           context?.[
             REPLICA_DISPATCH_SERVICE_LITERAL.DEFERRED_RETRY_PROVENANCE
           ] === true &&
           this.isRuntimeTargetProgressWakeRow(row) &&
-          typeof this.rebalanceCoordinator.dispatchOperation === 'function'
-        ) {
+          typeof this.rebalanceCoordinator.dispatchOperation === 'function';
+        this.clearDeferredOperationDispatchRetry(operationId, {
+          preserveBackoffStreak: shouldRouteLostWake,
+        });
+        if (shouldRouteLostWake) {
           await this.rebalanceCoordinator.dispatchOperation(
             this.buildOperationFromRow(row),
             {
@@ -356,6 +363,9 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
               ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN,
             },
           );
+          if (!this.operationDispatchDeferredRetries.has(operationId)) {
+            this.resetOperationDispatchDeferralBackoff(operationId);
+          }
         }
         return;
       }

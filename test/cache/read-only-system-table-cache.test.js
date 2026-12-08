@@ -276,3 +276,42 @@ test('createReadOnlyCache - reflects underlying cache changes', async (t) => {
   t.equal(readOnly.count('nodes'), 3, 'Should have 3 nodes after CDC update');
   t.ok(readOnly.has('nodes', 'node-3'), 'Should see new node');
 });
+
+test('ReadOnlySystemTableCache and createReadOnlyCache forward apply-change listeners',
+  async (t) => {
+    const directReadOnly = new ReadOnlySystemTableCache(underlyingCache);
+    const proxiedReadOnly = createReadOnlyCache(underlyingCache);
+    const directEvents = [];
+    const proxiedEvents = [];
+    const directListener = (tableName, operation, record) =>
+      directEvents.push({tableName, operation, record});
+    const proxiedListener = (tableName, operation, record) =>
+      proxiedEvents.push({tableName, operation, record});
+
+    directReadOnly.onCacheApplyChange(directListener);
+    proxiedReadOnly.onCacheApplyChange(proxiedListener);
+
+    underlyingCache.applySystemTableChange('nodes', CDC_OPERATIONS.UPSERT, {
+      node_id: 'node-apply-delta',
+      status: 'active',
+    });
+
+    t.equal(directEvents.length, 1,
+      'ReadOnlySystemTableCache forwards apply-change notifications');
+    t.equal(proxiedEvents.length, 1,
+      'createReadOnlyCache proxy forwards apply-change notifications');
+    t.equal(directEvents[0].tableName, 'nodes');
+    t.equal(directEvents[0].record.node_id, 'node-apply-delta');
+
+    t.equal(directReadOnly.offCacheApplyChange(directListener), true,
+      'ReadOnlySystemTableCache unsubscribes apply-change listener');
+    t.equal(proxiedReadOnly.offCacheApplyChange(proxiedListener), true,
+      'createReadOnlyCache unsubscribes apply-change listener');
+
+    underlyingCache.applySystemTableChange('nodes', CDC_OPERATIONS.UPSERT, {
+      node_id: 'node-apply-delta',
+      status: 'draining',
+    });
+    t.equal(directEvents.length, 1, 'no further direct notifications after off');
+    t.equal(proxiedEvents.length, 1, 'no further proxied notifications after off');
+  });

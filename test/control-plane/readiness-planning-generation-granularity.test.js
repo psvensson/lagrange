@@ -60,7 +60,7 @@ function createFixture(options = {}) {
         [COLUMN.HOST_CPU_UTILIZATION_PERCENT]: 10,
         [COLUMN.MEMORY_USAGE_PERCENT]: 20,
         [COLUMN.DISK_USAGE_PERCENT]: 30,
-        [COLUMN.STORAGE_BUDGET_BYTES]: 1_000_000,
+        [COLUMN.STORAGE_BUDGET_BYTES]: options.storageBudgetBytes ?? 20_000_000,
       },
       {
         [COLUMN.NODE_ID]: NODE_B,
@@ -71,7 +71,7 @@ function createFixture(options = {}) {
         [COLUMN.HOST_CPU_UTILIZATION_PERCENT]: 10,
         [COLUMN.MEMORY_USAGE_PERCENT]: 20,
         [COLUMN.DISK_USAGE_PERCENT]: 30,
-        [COLUMN.STORAGE_BUDGET_BYTES]: 1_000_000,
+        [COLUMN.STORAGE_BUDGET_BYTES]: options.storageBudgetBytes ?? 20_000_000,
       },
     ]],
     [TABLES.NODE_ENDPOINTS, []],
@@ -365,31 +365,65 @@ test('ReadinessPlanningSnapshotOwner scopes node-local and global table ' +
   t.end();
 });
 
-test('ReadinessPlanningSnapshotOwner includes storage reservations and ' +
-  'token-only feedback in granular currency', (t) => {
+test('ReadinessPlanningSnapshotOwner ignores raw-byte capacity telemetry ' +
+  'within a pressure state and rotates only on semantic capacity transitions',
+(t) => {
   const fixture = createFixture({withCapacityOwner: true});
   const before = fixture.owner.getDiagnostics();
-  const reservation = {
-    [COLUMN.RESERVATION_ID]: 'reservation-a',
+  const smallReservation = {
+    [COLUMN.RESERVATION_ID]: 'reservation-small',
     [COLUMN.TARGET_NODE_ID]: NODE_A,
     [COLUMN.STATUS]: 'active',
     [COLUMN.ESTIMATED_BYTES]: 100,
     [COLUMN.AMPLIFICATION_FACTOR]: 1,
     [COLUMN.EXPIRES_AT]: NOW_MS + 1_000,
   };
-  fixture.rowsByTable.get(TABLES.STORAGE_RESERVATIONS).push(reservation);
+  fixture.rowsByTable.get(TABLES.STORAGE_RESERVATIONS).push(smallReservation);
   fixture.recordTableChange(
     TABLES.STORAGE_RESERVATIONS,
     CDC_OPERATION.INSERT,
-    reservation,
+    smallReservation,
+  );
+  const afterSmallReservation = fixture.owner.getDiagnostics();
+  t.equal(afterSmallReservation.globalPlanningGeneration,
+    before.globalPlanningGeneration,
+    'a small byte reservation is not cluster-global');
+  t.equal(readNodeGeneration(afterSmallReservation, NODE_A),
+    readNodeGeneration(before, NODE_A),
+    'raw byte delta inside normal pressure does not rotate readiness planning');
+  t.equal(readNodeGeneration(afterSmallReservation, NODE_B),
+    readNodeGeneration(before, NODE_B),
+    'an unrelated node keeps its planning generation');
+  t.equal(
+    fixture.storageAccountingService
+      .getCapacitySemanticIdentity(NODE_A).projection.capacity.reservedBytes,
+    100,
+    'placement scoring callers still observe exact reserved byte telemetry',
+  );
+
+  const pressureCrossingReservation = {
+    [COLUMN.RESERVATION_ID]: 'reservation-hard',
+    [COLUMN.TARGET_NODE_ID]: NODE_A,
+    [COLUMN.STATUS]: 'active',
+    [COLUMN.ESTIMATED_BYTES]: 6_000_000,
+    [COLUMN.AMPLIFICATION_FACTOR]: 1,
+    [COLUMN.EXPIRES_AT]: NOW_MS + 1_000,
+  };
+  fixture.rowsByTable.get(TABLES.STORAGE_RESERVATIONS).push(
+    pressureCrossingReservation,
+  );
+  fixture.recordTableChange(
+    TABLES.STORAGE_RESERVATIONS,
+    CDC_OPERATION.INSERT,
+    pressureCrossingReservation,
   );
   const afterReservation = fixture.owner.getDiagnostics();
   t.equal(afterReservation.globalPlanningGeneration,
     before.globalPlanningGeneration,
-    'a reservation write is not cluster-global');
+    'a pressure-crossing reservation write is not cluster-global');
   t.equal(readNodeGeneration(afterReservation, NODE_A),
     readNodeGeneration(before, NODE_A) + 1,
-    'a reservation write advances its target node generation');
+    'a reservation crossing normal->hard advances its target node generation');
   t.equal(readNodeGeneration(afterReservation, NODE_B),
     readNodeGeneration(before, NODE_B),
     'a reservation write preserves an unrelated node generation');
@@ -406,48 +440,50 @@ test('ReadinessPlanningSnapshotOwner includes storage reservations and ' +
     'a token-only owner replacement rotates the global planning generation');
   fixture.owner.shutdown();
   fixture.livenessOwner.shutdown();
+  fixture.storageAccountingService.shutdownCapacitySemanticProjection();
   t.end();
 });
 
-test('a capacity-owner deadline invalidates only its node without a write',
-  (t) => {
-    const fixture = createFixture({
-      clusterMemberStaleHeartbeatMs: 500,
-      nodeAHeartbeatAgeMs: 0,
-      reservations: [{
-        [COLUMN.AMPLIFICATION_FACTOR]: 1,
-        [COLUMN.ESTIMATED_BYTES]: 100,
-        [COLUMN.EXPIRES_AT]: NOW_MS + 5,
-        [COLUMN.RESERVATION_ID]: 'reservation-a',
-        [COLUMN.STATUS]: 'active',
-        [COLUMN.TARGET_NODE_ID]: NODE_A,
-      }],
-      withCapacityOwner: true,
-    });
-    const before = fixture.owner.getDiagnostics();
-    const beforeA = readDefaultSnapshot(fixture, NODE_A);
-    const beforeB = readDefaultSnapshot(fixture, NODE_B);
-
-    fixture.timeSource.advance(5);
-
-    const after = fixture.owner.getDiagnostics();
-    t.equal(after.globalPlanningGeneration, before.globalPlanningGeneration,
-      'reservation expiry is not cluster-global planning evidence');
-    t.equal(readNodeGeneration(after, NODE_A),
-      readNodeGeneration(before, NODE_A) + 1,
-      'the capacity owner advances the affected node identity');
-    t.equal(readNodeGeneration(after, NODE_B),
-      readNodeGeneration(before, NODE_B),
-      'an unrelated node keeps its planning identity');
-    t.not(readDefaultSnapshot(fixture, NODE_A), beforeA,
-      'the affected node cannot reuse its pre-expiry record');
-    t.equal(readDefaultSnapshot(fixture, NODE_B), beforeB,
-      'the unrelated node reuses the identical frozen record');
-    fixture.owner.shutdown();
-    fixture.livenessOwner.shutdown();
-    fixture.storageAccountingService.shutdownCapacitySemanticProjection();
-    t.end();
+test('a capacity-owner deadline invalidates only its node when placement ' +
+  'pressure state changes without a write',
+(t) => {
+  const fixture = createFixture({
+    clusterMemberStaleHeartbeatMs: 500,
+    nodeAHeartbeatAgeMs: 0,
+    reservations: [{
+      [COLUMN.AMPLIFICATION_FACTOR]: 1,
+      [COLUMN.ESTIMATED_BYTES]: 6_000_000,
+      [COLUMN.EXPIRES_AT]: NOW_MS + 5,
+      [COLUMN.RESERVATION_ID]: 'reservation-a',
+      [COLUMN.STATUS]: 'active',
+      [COLUMN.TARGET_NODE_ID]: NODE_A,
+    }],
+    withCapacityOwner: true,
   });
+  const before = fixture.owner.getDiagnostics();
+  const beforeA = readDefaultSnapshot(fixture, NODE_A);
+  const beforeB = readDefaultSnapshot(fixture, NODE_B);
+
+  fixture.timeSource.advance(5);
+
+  const after = fixture.owner.getDiagnostics();
+  t.equal(after.globalPlanningGeneration, before.globalPlanningGeneration,
+    'reservation expiry is not cluster-global planning evidence');
+  t.equal(readNodeGeneration(after, NODE_A),
+    readNodeGeneration(before, NODE_A) + 1,
+    'the capacity owner advances the affected node identity');
+  t.equal(readNodeGeneration(after, NODE_B),
+    readNodeGeneration(before, NODE_B),
+    'an unrelated node keeps its planning identity');
+  t.not(readDefaultSnapshot(fixture, NODE_A), beforeA,
+    'the affected node cannot reuse its pre-expiry record');
+  t.equal(readDefaultSnapshot(fixture, NODE_B), beforeB,
+    'the unrelated node reuses the identical frozen record');
+  fixture.owner.shutdown();
+  fixture.livenessOwner.shutdown();
+  fixture.storageAccountingService.shutdownCapacitySemanticProjection();
+  t.end();
+});
 
 test('ReadinessPlanningSnapshotOwner distinguishes invalid transport from ' +
   'valid empty topology', (t) => {

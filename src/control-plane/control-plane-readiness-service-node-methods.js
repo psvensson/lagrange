@@ -361,6 +361,12 @@ const controlPlaneReadinessNodeMethods = {
         readiness.push(storedSnapshot);
         continue;
       }
+      const planningSnapshot = this.readinessPlanningSnapshotOwner
+        ?.readReusableCompletedSnapshotSync?.(nodeId, options, maxCachedAgeMs);
+      if (planningSnapshot) {
+        readiness.push(planningSnapshot);
+        continue;
+      }
       const currentSnapshot = this.buildNodeReadinessSyncCurrent(
         nodeId,
         options,

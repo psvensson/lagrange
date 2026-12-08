@@ -348,7 +348,7 @@ test('reconcileClusterMembership publishes explicit handoff target without autho
             );
             if (
               options.readAuthority?.authoritativeReadMode !==
-              CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY
+              CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED
             ) {
               throw new Error(
                 PUBLICATION_CONVERGENCE_HANDOFF_TARGET_AUTHORITATIVE_READ_ERROR,
@@ -402,8 +402,8 @@ test('reconcileClusterMembership publishes explicit handoff target without autho
 
     t.same(
       nodeReadModes,
-      [CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY],
-      'explicit handoff reconcile should avoid authoritative node repair reads',
+      [CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_PREFERRED],
+      'explicit handoff reconcile uses OWNER_RPC_PREFERRED without SQL fallback reads',
     );
     t.same(
       readinessRefreshModes,

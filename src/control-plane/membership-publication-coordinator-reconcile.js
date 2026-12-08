@@ -41,8 +41,11 @@ import {
   CONTROL_PLANE_READ_LEADER_MODE,
 } from
   './control-plane-system-table-gateway-constants.js';
-import {buildPublicationActiveGateMembershipConvergence} from
-  './publication-active-gate-handoff-contract-helpers.js';
+import {
+  buildPublicationActiveGateMembershipConvergence,
+  buildPublicationActiveGateReadinessByNodeId,
+  buildPublicationActiveGateSnapshotCoverage,
+} from './publication-active-gate-handoff-contract-helpers.js';
 import {
   CONVERGENCE_DECISION,
   CONVERGENCE_DECISION_TRACE_MSG,
@@ -478,7 +481,10 @@ class MembershipPublicationCoordinatorReconcile extends
         resolveOwnerAckCompletionPendingNodeIds(planningSnapshot);
       const handoffContract = buildPublicationActiveGateHandoffContract({
         nodeRows: planningSnapshot.nodeRows,
-        readinessByNodeId: planningSnapshot.readinessByNodeId,
+        readinessByNodeId:
+          buildPublicationActiveGateReadinessByNodeId(planningSnapshot),
+        snapshotCoverage:
+          buildPublicationActiveGateSnapshotCoverage(planningSnapshot),
         publicationConvergence,
         ownerAckCompletionPendingNodeIds,
       });

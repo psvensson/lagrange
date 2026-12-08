@@ -1,6 +1,7 @@
 import {readUpperStateField} from '../utils/state-field-read.js';
 import {
   PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_INTEGER,
+  PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD,
   PUBLICATION_ACTIVE_GATE_HANDOFF_EMPTY_LIST,
   PUBLICATION_ACTIVE_GATE_HANDOFF_EMPTY_TEXT,
   PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD,
@@ -164,6 +165,73 @@ function resolvePublicationActiveGateHandoffQuorumCount(targetNodeIds = []) {
   return Math.floor(targetNodeIds.length / 2) + 1;
 }
 
+function buildPublicationActiveGateReadinessByNodeId(planningSnapshot) {
+  if (isPublicationActiveGateHandoffRecord(planningSnapshot?.readinessByNodeId)) {
+    return planningSnapshot.readinessByNodeId;
+  }
+  const entries = Array.isArray(planningSnapshot?.readinessEntries) ?
+    planningSnapshot.readinessEntries :
+    PUBLICATION_ACTIVE_GATE_HANDOFF_EMPTY_LIST;
+  if (entries.length === 0) {
+    return PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
+  }
+  const byNodeId = Object.create(null);
+  let count = 0;
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index];
+    const nodeId = normalizePublicationActiveGateHandoffNodeId(entry?.nodeId);
+    if (nodeId && isPublicationActiveGateHandoffRecord(entry)) {
+      byNodeId[nodeId] = entry;
+      count += 1;
+    }
+  }
+  return count > 0 ?
+    Object.freeze(byNodeId) :
+    PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
+}
+
+function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
+  if (isPublicationActiveGateHandoffRecord(planningSnapshot?.snapshotCoverage)) {
+    return planningSnapshot.snapshotCoverage;
+  }
+  const observedNodeIds = [];
+  if (Array.isArray(planningSnapshot?.readinessEntries)) {
+    for (let index = 0; index < planningSnapshot.readinessEntries.length; index += 1) {
+      const entry = planningSnapshot.readinessEntries[index];
+      if (!isPublicationActiveGateHandoffRecord(entry)) continue;
+      const nodeId = normalizePublicationActiveGateHandoffNodeId(entry.nodeId);
+      if (nodeId) observedNodeIds.push(nodeId);
+    }
+  }
+  if (isPublicationActiveGateHandoffRecord(planningSnapshot?.readinessByNodeId)) {
+    for (const [key, entry] of Object.entries(planningSnapshot.readinessByNodeId)) {
+      if (!isPublicationActiveGateHandoffRecord(entry)) continue;
+      const nodeId = normalizePublicationActiveGateHandoffNodeId(key);
+      if (nodeId) observedNodeIds.push(nodeId);
+    }
+  }
+  const normalizedNodeIds = normalizePublicationActiveGateHandoffNodeIdList(
+    observedNodeIds,
+  );
+  if (normalizedNodeIds.length === 0) {
+    return PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
+  }
+  const revision = resolvePublicationActiveGateHandoffFirstInteger(
+    planningSnapshot?.sourceSnapshotVersion,
+    planningSnapshot?.latestPublishedPublicationRow?.sourceSnapshotVersion,
+    planningSnapshot?.latestPublishedPublicationRow?.publicationEpoch,
+    planningSnapshot?.latestPublicationRow?.sourceSnapshotVersion,
+    planningSnapshot?.latestPublicationRow?.publicationEpoch,
+  );
+  return Object.freeze({
+    nodeIds: normalizedNodeIds,
+    ...(revision !== PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_INTEGER ?
+      {revision} :
+      {}),
+    fresh: true,
+  });
+}
+
 // The active gate's publication convergence from a planning snapshot, by the
 // snapshot owner's two reads, each under its own name: (a) published
 // membership, which the handoff treats as published and acknowledged, and (b)
@@ -176,11 +244,22 @@ function buildPublicationActiveGateMembershipConvergence(planningSnapshot) {
       planningSnapshot?.latestPublishedPublicationRow,
   };
   const pendingCandidate = resolvePendingMembershipCandidate(publicationReads);
+  const activePublicationRow =
+    publicationReads.latestPublishedPublicationRow ||
+    publicationReads.latestPublicationRow ||
+    null;
   return {
     publicationEpoch:
       publicationReads.latestPublishedPublicationRow?.publicationEpoch ??
       publicationReads.latestPublicationRow?.publicationEpoch ??
       0,
+    ...(activePublicationRow?.status ?
+      {publicationStatus: activePublicationRow.status} :
+      {}),
+    ...(activePublicationRow?.sourceSnapshotVersion !== undefined &&
+        activePublicationRow?.sourceSnapshotVersion !== null ?
+      {sourceSnapshotVersion: activePublicationRow.sourceSnapshotVersion} :
+      {}),
     publishedActiveNodeIds: resolvePublishedActiveNodeIds({
       ...publicationReads,
       requirePublishedMembership: true,
@@ -193,6 +272,8 @@ function buildPublicationActiveGateMembershipConvergence(planningSnapshot) {
 
 export {
   buildPublicationActiveGateMembershipConvergence,
+  buildPublicationActiveGateReadinessByNodeId,
+  buildPublicationActiveGateSnapshotCoverage,
   isPublicationActiveGateHandoffRecord,
   normalizePublicationActiveGateHandoffNodeId,
   coercePublicationActiveGateHandoffNodeIdValues,
