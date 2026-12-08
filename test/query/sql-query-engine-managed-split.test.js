@@ -104,7 +104,10 @@ test('SQLQueryEngine - provisionInitialTablePartition includes active-service ' 
 
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b', 'node-c'],
+    engine.orderProvisionTargetNodeIds(
+      ['node-a', 'node-b', 'node-c'],
+      partitionId,
+    ),
     'provisioning should not silently drop active-service nodes',
   );
 });
@@ -205,7 +208,10 @@ test('SQLQueryEngine - provisionInitialTablePartition excludes active-service ' 
 
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b', 'node-d'],
+    engine.orderProvisionTargetNodeIds(
+      ['node-a', 'node-b', 'node-d'],
+      partitionId,
+    ),
     'provisioning should refuse active-service nodes whose ready lease expired',
   );
 });
@@ -307,7 +313,10 @@ test('SQLQueryEngine - provisionInitialTablePartition falls back to active ' +
 
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b', 'node-c'],
+    engine.orderProvisionTargetNodeIds(
+      ['node-a', 'node-b', 'node-c'],
+      partitionId,
+    ),
     'provisioning should avoid timeout by using active-service ownership for stale leases',
   );
 });
@@ -366,7 +375,10 @@ test('SQLQueryEngine - provisionInitialTablePartition does not block on stale ' 
 
   t.same(
     createdTargetNodeIds,
-    ['node-a', 'node-b'],
+    engine.orderProvisionTargetNodeIds(
+      ['node-a', 'node-b'],
+      partitionId,
+    ),
     'provisioning should continue even when table/partition rows are not yet visible in cache',
   );
   t.equal(
@@ -695,8 +707,9 @@ async (t) => {
   t.same(cdcCalls, [], 'no CDC wait or repair is called');
 });
 
-test('SQLQueryEngine - executeManagedSplit dispatches both child metadata writes ' +
-  'before waiting for child visibility', async (t) => {
+test('SQLQueryEngine - executeManagedSplit writes child metadata sequentially ' +
+  'on the shared transaction session before waiting for child visibility',
+async (t) => {
   const cache = createMockSystemCache(
     [{
       table_id: 'tbl-users',
@@ -808,7 +821,10 @@ test('SQLQueryEngine - executeManagedSplit dispatches both child metadata writes
       keyRange: {start: 'm', end: null},
     },
   });
-  engine.waitForTablePartitionMetadata = async () => {};
+  let childInsertsAtWaitStart = null;
+  engine.waitForTablePartitionMetadata = async () => {
+    childInsertsAtWaitStart = childInsertCalls.length;
+  };
   engine.provisionInitialTablePartition = async () => {};
   engine.startSplitReplicationOnSourcePartition = async () => {};
 
@@ -817,22 +833,43 @@ test('SQLQueryEngine - executeManagedSplit dispatches both child metadata writes
 
   t.equal(
     childInsertCalls.length,
+    1,
+    'second child metadata write should not race on the shared session while the first is pending',
+  );
+  t.same(
+    childInsertCalls.map((call) => call.partitionId),
+    ['users-p-left'],
+    'left child metadata write should run first before dispatching the right child write',
+  );
+  t.equal(
+    childInsertsAtWaitStart,
+    null,
+    'managed split should not wait for child visibility before child metadata writes complete',
+  );
+
+  resolveLeftInsert();
+  await splitPromise;
+
+  t.equal(
+    childInsertCalls.length,
     2,
-    'both child metadata writes should be dispatched before the first insert resolves',
+    'both child metadata writes should complete sequentially on the shared session',
   );
   t.same(
     childInsertCalls.map((call) => call.partitionId),
     ['users-p-left', 'users-p-right'],
-    'managed split should enqueue both child partition rows before waiting',
+    'managed split should write both child partition rows in deterministic order',
   );
   t.same(
     childInsertCalls.map((call) => 'skipCacheWait' in call.options),
     [false, false],
     'child metadata writes carry no cache-wait opt-out (they answer at commit)',
   );
-
-  resolveLeftInsert();
-  await splitPromise;
+  t.equal(
+    childInsertsAtWaitStart,
+    2,
+    'managed split should finish both child metadata writes before waiting for child visibility',
+  );
 });
 
 test('SQLQueryEngine - executeManagedSplit provisions child partitions with ' +
@@ -1037,11 +1074,21 @@ async (t) => {
 
   await engine.executeManagedSplit('users-p1');
 
+  const rendezvousOrder = engine.orderProvisionTargetNodeIds(
+    ['node-a', 'node-b', 'node-c', 'node-d', 'node-e', 'node-f', 'node-g'],
+    'users-p1',
+  );
+  const sourceFollowers = rendezvousOrder.filter(
+    (nodeId) => nodeId === 'node-b' || nodeId === 'node-c',
+  );
+  const newPeers = rendezvousOrder.filter(
+    (nodeId) => !['node-a', 'node-b', 'node-c'].includes(nodeId),
+  );
   t.same(
     provisionCalls.map((context) => context.targetNodeIds),
     [
-      ['node-a', 'node-d', 'node-e', 'node-f', 'node-g', 'node-b', 'node-c'],
-      ['node-a', 'node-f', 'node-g', 'node-d', 'node-e', 'node-b', 'node-c'],
+      ['node-a', ...newPeers.slice(0, 2), ...newPeers.slice(2), ...sourceFollowers],
+      ['node-a', ...newPeers.slice(2), ...newPeers.slice(0, 2), ...sourceFollowers],
     ],
     'child provisioning should preserve a wider admitted split pool as ordered fallbacks instead of collapsing to one fixed cohort',
   );

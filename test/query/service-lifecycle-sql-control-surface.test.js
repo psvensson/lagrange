@@ -259,12 +259,20 @@ function createFixturePayloadStore(options = {}) {
       db.exec(indexSql);
     }
   }
-  const executeInternal = async (sql) => {
+  const executeInternal = async (sql, params = []) => {
+    const hasDollarParams = params.length > 0 && /\$(\d+)/.test(sql);
+    const ordered = hasDollarParams ? [] : [...params];
+    const translated = hasDollarParams ?
+      sql.replace(/\$(\d+)/g, (_match, position) => {
+        ordered.push(params[Number(position) - 1]);
+        return '?';
+      }) :
+      sql;
     try {
-      const stmt = db.prepare(sql);
+      const stmt = db.prepare(translated);
       return stmt.reader ?
-        {rows: stmt.all(), success: true} :
-        {affectedRows: stmt.run().changes, success: true};
+        {rows: stmt.all(...ordered), success: true} :
+        {affectedRows: stmt.run(...ordered).changes, success: true};
     } catch (error) {
       return {error: error.message, success: false};
     }

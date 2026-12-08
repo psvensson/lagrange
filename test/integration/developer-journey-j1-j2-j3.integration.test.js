@@ -262,16 +262,19 @@ function createStoreDatabase() {
     }
   }
   const executeInternal = async (sql, params = []) => {
+    let hasDollarParams = false;
     const values = [];
     const rewritten = sql.replace(PARAM_PATTERN, (_all, position) => {
+      hasDollarParams = true;
       values.push(params[Number(position) - 1]);
       return SQLITE_PLACEHOLDER;
     });
+    const boundParams = hasDollarParams ? values : params;
     try {
       const statement = database.prepare(rewritten);
       return statement.reader ?
-        {rows: statement.all(...values), success: true} :
-        {affectedRows: statement.run(...values).changes, success: true};
+        {rows: statement.all(...boundParams), success: true} :
+        {affectedRows: statement.run(...boundParams).changes, success: true};
     } catch (err) {
       return {error: err.message, success: false};
     }

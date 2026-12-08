@@ -607,10 +607,10 @@ const SQL_VALUE_TYPE = Object.freeze({
 });
 
 /**
- * Whether a JS parameter/cell value cannot survive plain JSON.stringify
- * round-trips losslessly (BigInt, typed-array/Buffer views, Infinity,
- * -Infinity, NaN, or -0) and therefore requires typedParams/typedRowSet wire
- * encoding.
+ * Whether a representable JS parameter/cell value cannot survive plain
+ * JSON.stringify round-trips losslessly (BigInt, typed-array/Buffer views,
+ * Infinity, -Infinity, or -0) and therefore requires typedParams/typedRowSet
+ * wire encoding. NaN has no SQLite cell and is left to the owning validator.
  * @param {*} value
  * @return {boolean}
  */
@@ -618,7 +618,8 @@ function requiresTypedWireSqlValue(value) {
   return typeof value === SQL_VALUE_TYPE.BIGINT ||
     arrayBufferIsView(value) ||
     (typeof value === SQL_VALUE_TYPE.NUMBER &&
-      (!numberIsFinite(value) || objectIs(value, NEGATIVE_ZERO)));
+      ((!numberIsFinite(value) && !numberIsNaN(value)) ||
+        objectIs(value, NEGATIVE_ZERO)));
 }
 
 /**

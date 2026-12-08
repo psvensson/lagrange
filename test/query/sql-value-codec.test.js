@@ -18,6 +18,7 @@ import {
   decodeTypedRowSet,
   encodeTypedParams,
   encodeTypedRowSet,
+  hasTypedWireSqlValue,
   typedRowSetByteLength,
 } from '../../src/query/sql-value-codec.js';
 
@@ -649,5 +650,17 @@ describe('sql-value-codec against better-sqlite3 (safeIntegers + raw)', () => {
     assertRefused(() => encodeTypedParams(['a\ud800']), CODE.UNREPRESENTABLE,
       REFUSAL.TEXT_NOT_WELL_FORMED);
     database.close();
+  });
+
+  it('identifies representable values requiring typed wire encoding and excludes NaN', () => {
+    assert.equal(hasTypedWireSqlValue([1n]), true);
+    assert.equal(hasTypedWireSqlValue([Buffer.from([1])]), true);
+    assert.equal(hasTypedWireSqlValue([new Uint8Array([1])]), true);
+    assert.equal(hasTypedWireSqlValue([Infinity]), true);
+    assert.equal(hasTypedWireSqlValue([-Infinity]), true);
+    assert.equal(hasTypedWireSqlValue([-0]), true);
+    assert.equal(hasTypedWireSqlValue([Number.NaN]), false);
+    assert.equal(hasTypedWireSqlValue([0, 1.5, 'text', null]), false);
+    assert.equal(hasTypedWireSqlValue(null), false);
   });
 });
