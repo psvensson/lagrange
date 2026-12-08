@@ -99,7 +99,7 @@ documentClass: generated
 - [partition-membership-recovery-store.js](partition-membership-recovery-store.js) - Durable store, generation bindings, log-entry validation, and excluded-member fencing for group-bound permanent... (importers: many)
 - [partition-membership-recovery.js](partition-membership-recovery.js) - Public entry: stagePartitionMembershipRecoveryIntent, applyPartitionMembershipRecoveryCommand,... (importers: many)
 - [partition-mirror-custody-codec.js](partition-mirror-custody-codec.js) - No leading comment; first export: lexedMutationOperationType. (importers: many)
-- [partition-mirror-custody-lifecycle.js](partition-mirror-custody-lifecycle.js) - Guard leader failover / process restart mid-SPLIT_BACKFILLING or mid-MERGE_BACKFILLING: when this source Raft group... (importers: many)
+- [partition-mirror-custody-lifecycle.js](partition-mirror-custody-lifecycle.js) - Single authoritative decision owner whenever a source partition is about to launch SPLIT_BACKFILLING or... (importers: many)
 - [partition-mirror-effect-retention.js](partition-mirror-effect-retention.js) - Committed retention custody and retirement of committed statement mirror effects (_partition_statement_outcome_effects). (importers: many)
 - [partition-mirror-replay-cursor.js](partition-mirror-replay-cursor.js) - Durable split/merge mirror replay cursor: the snapshot barrier index (every Raft log entry up to and including it is... (importers: many)
 - [partition-participant-read-accumulator.js](partition-participant-read-accumulator.js) - Bounded per-session participant read dependency accumulator and read-only session views (exact PK keys and canonical... (importers: one)

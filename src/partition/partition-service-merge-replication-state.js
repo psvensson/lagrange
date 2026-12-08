@@ -6,6 +6,7 @@ import {
 } from './partition-constants.js';
 import {
   MERGE_ACK_CHECKPOINT_FIELD,
+  buildMergeSourceParticipantKey,
 } from './merge-ack-constants.js';
 import {
   normalizeReplayCursor,
@@ -81,17 +82,33 @@ function isValidMergeMetadataShape(service, metadata) {
  * @param {Object|string|null} rawMetadata - Metadata payload.
  * @return {Object|null} Normalized metadata.
  */
+function selectMergeReplayCursorSource(service, metadata) {
+  const participantKey = buildMergeSourceParticipantKey(service.partitionId);
+  const participantCheckpoint =
+    metadata.participants?.[participantKey]?.checkpoint;
+  if (participantCheckpoint &&
+      typeof participantCheckpoint === LOCAL_STR_OBJECT) {
+    return participantCheckpoint;
+  }
+  const sourceCheckpoint =
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_CHECKPOINT];
+  if (sourceCheckpoint && typeof sourceCheckpoint === LOCAL_STR_OBJECT) {
+    return sourceCheckpoint;
+  }
+  return metadata;
+}
+
 function normalizeMergeTransitionMetadataForService(service, rawMetadata) {
   const metadata = parseRawTransitionMetadata(rawMetadata);
   if (!metadata || !isValidMergeMetadataShape(service, metadata)) {
     return null;
   }
-  // Read from the durable source checkpoint on raw metadata, falling
-  // back to the top-level fields on an already-normalized payload so
-  // re-normalization is idempotent (mirrors the split normalizer).
+  // Read from THIS source participant's durable checkpoint first (essential
+  // for 2-source merges where each source tracks its own cursor), then
+  // sourceCheckpoint, then top-level fields on an already-normalized payload
+  // so re-normalization is idempotent.
   const replayCursor = normalizeReplayCursor(
-    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_CHECKPOINT] ||
-      metadata,
+    selectMergeReplayCursorSource(service, metadata),
     MERGE_ACK_CHECKPOINT_FIELD,
   );
   return {

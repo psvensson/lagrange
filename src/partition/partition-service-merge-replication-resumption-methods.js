@@ -14,9 +14,9 @@ import {
   WORKFLOW_FAMILY,
 } from './partition-constants.js';
 import {
-  PRE_CATCHUP_PRIOR_BACKFILL,
+  PRIOR_BACKFILL_CUSTODY_ACTION,
   reconcileFailedMirrorCustody,
-  resolvePreCatchupPriorBackfill,
+  resolvePriorBackfillCustodyDisposition,
 } from './partition-mirror-custody-lifecycle.js';
 import {
   PARTITION_SERVICE_LOG_MSG,
@@ -32,6 +32,30 @@ import {
 } from './partition-mirror-replay-cursor.js';
 import {startMergeReplicationHandleForService} from
   './partition-service-source-replication-start-methods.js';
+
+async function resolveResumedMergeTransition(service, transition) {
+  const disposition = await resolvePriorBackfillCustodyDisposition(service, {
+    family: WORKFLOW_FAMILY.MERGE,
+    metadata: transition.metadata,
+    phase: transition.state,
+  });
+  switch (disposition.action) {
+  case PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL:
+    return {proceed: true, phase: transition.state, metadata: transition.metadata};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.RESUME_FROM_AUTHORITATIVE:
+    return {proceed: true, phase: disposition.phase, metadata: disposition.metadata};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.ABORT_BACKFILL:
+    await service.emitMergeSourceAck(
+      disposition.metadata, MERGE_ACK_STATUS.BACKFILL_FAILED);
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.DEFER:
+    return {proceed: false};
+  default:
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false};
+  }
+}
 
 class PartitionServiceMergeReplicationResumptionMethods {
   /**
@@ -82,38 +106,32 @@ class PartitionServiceMergeReplicationResumptionMethods {
       }
       return false;
     }
-    const preCatchupState = await resolvePreCatchupPriorBackfill(
-      this, transition, WORKFLOW_FAMILY.MERGE);
-    if (preCatchupState !== PRE_CATCHUP_PRIOR_BACKFILL.NONE) {
-      if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.ABORT_BACKFILL) {
-        await this.emitMergeSourceAck(
-          transition.metadata, MERGE_ACK_STATUS.BACKFILL_FAILED);
-      }
-      await reconcileFailedMirrorCustody(this);
+    const resolved = await resolveResumedMergeTransition(this, transition);
+    if (!resolved.proceed) {
       return false;
     }
     // Seed the catch-up queue from the DURABLE Raft log behind the
     // persisted replay watermark (mirrors the split reconstruction).
     const replayedDeltas = loadDurableDeltasBehindWatermark(
       this,
-      transition.metadata.replayWatermarkIndex,
+      resolved.metadata.replayWatermarkIndex,
     );
     this.mergeReplication = {
-      metadata: transition.metadata,
-      phase: transition.state,
+      metadata: resolved.metadata,
+      phase: resolved.phase,
       pendingEntries: replayedDeltas,
       flushPromise: null,
       startedAt: Date.now(),
       lastError: null,
-      snapshotBarrierIndex: transition.metadata.snapshotBarrierIndex,
-      replayWatermarkIndex: transition.metadata.replayWatermarkIndex,
+      snapshotBarrierIndex: resolved.metadata.snapshotBarrierIndex,
+      replayWatermarkIndex: resolved.metadata.replayWatermarkIndex,
     };
     this.logger.info(
       PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_RECONSTRUCTED,
       {
         partitionId: this.partitionId,
-        phase: transition.state,
-        workflowId: transition.metadata.workflowId,
+        phase: resolved.phase,
+        workflowId: resolved.metadata.workflowId,
       },
     );
     const response = await startMergeReplicationHandleForService(

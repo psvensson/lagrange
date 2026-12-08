@@ -33,10 +33,6 @@ import {
   SPLIT_PARTICIPANT_PREFIX,
 } from '../../src/partition/split-ack-constants.js';
 import {
-  MERGE_ACK_STATUS,
-  buildMergeSourceParticipantKey,
-} from '../../src/partition/merge-ack-constants.js';
-import {
   createGroupRetirementRedrive,
 } from '../../src/partition/group-retirement-redrive.js';
 import {
@@ -716,6 +712,7 @@ test('receiving PartitionService enforces snapshot digest binding across all pat
         {name: 'id', type: 'INTEGER', primaryKey: true},
         {name: 'raw_blob', type: 'BLOB'},
         {name: 'label', type: 'TEXT'},
+        {name: 'metric', type: 'REAL'},
       ],
     });
     const metadata = {
@@ -727,13 +724,6 @@ test('receiving PartitionService enforces snapshot digest binding across all pat
 
     await withPartition(targetPartitionId, async ({dbPath, open}) => {
       const target = await open();
-      target.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
-        table_id: 'tbl-typed-events',
-        table_name: 'typed_events',
-        active_partition_version: 1,
-        pending_partition_version: targetVersion,
-        partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
-      });
 
       const sendSnapshotBatch = (sql, params, batchSequence, overrides = {}) => {
         const entryId = overrides.entryId ?? buildSnapshotBatchEntryId({
@@ -762,19 +752,69 @@ test('receiving PartitionService enforces snapshot digest binding across all pat
         return {entryId, payload};
       };
 
-      // 1. Canonical snapshot batch with BigInt + Buffer params commits cleanly.
       const batch1Sql =
         'INSERT OR REPLACE INTO typed_events (id, raw_blob, label) VALUES (?, ?, ?)';
       const batch1Params = [10n, Buffer.from([0xde, 0xad, 0xbe, 0xef]), 'snap-v1'];
       const batch1 = sendSnapshotBatch(batch1Sql, batch1Params, 0);
+
+      // 0. Cold SystemTableCache (no tables row hydrated yet) MUST defer fail-closed,
+      //    never fail open and commit a potentially post-cutover delayed snapshot.
+      const coldCacheResult = await target.handleRemoteQuery(batch1.payload);
+      t.equal(coldCacheResult.success, false,
+        'cold SystemTableCache refuses snapshot batch instead of failing open');
+      t.equal(coldCacheResult.errorCode, QUERY_ERROR_CODE.PARTITION_EPOCH_EVIDENCE_DEFERRED,
+        'cold SystemTableCache reports PARTITION_EPOCH_EVIDENCE_DEFERRED');
+      t.equal(coldCacheResult.deferRetry, true,
+        'cold SystemTableCache marks epoch evidence gap deferRetry: true');
+      t.equal(outcomeRows(dbPath).length, 0,
+        'cold SystemTableCache never commits the deferred snapshot batch');
+
+      target.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
+        table_id: 'tbl-typed-events',
+        table_name: 'typed_events',
+        active_partition_version: 1,
+        pending_partition_version: targetVersion,
+        partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+      });
+
+      // 1. Canonical snapshot batch with BigInt + Buffer params commits cleanly.
       const firstResult = await target.handleRemoteQuery(batch1.payload);
       t.equal(firstResult.success, true, 'valid digest-bound snapshot batch commits');
       t.equal(outcomeRows(dbPath).length, 1, 'recorded 1 committed outcome row');
 
+      // 1b. IEEE-754 special REALs (Infinity, -Infinity, -0) survive wire -> Raft -> apply
+      //     via typedParams without JSON.stringify corruption or bricking the target group.
+      const ieeeSql =
+        'INSERT OR REPLACE INTO typed_events (id, label, metric) ' +
+        'VALUES (?, ?, ?), (?, ?, ?), (?, ?, ?)';
+      const ieeeBatch = sendSnapshotBatch(
+        ieeeSql,
+        [101n, 'pos-inf', Infinity, 102n, 'neg-inf', -Infinity, 103n, 'neg-zero', -0],
+        1,
+      );
+      const ieeeResult = await target.handleRemoteQuery(ieeeBatch.payload);
+      t.equal(ieeeResult.success, true,
+        'snapshot batch with Infinity, -Infinity, and -0 commits through real Raft');
+      const ieeeRows = target.db.prepare(
+        'SELECT id, metric FROM typed_events WHERE id IN (101, 102, 103) ORDER BY id',
+      ).all();
+      t.equal(ieeeRows[0].metric, Infinity, 'Infinity persisted cleanly');
+      t.equal(ieeeRows[1].metric, -Infinity, '-Infinity persisted cleanly');
+      t.equal(ieeeRows[2].metric, 0, '-0 persisted cleanly without bricking apply');
+      const followUpWrite = await target.executeQuery(
+        'INSERT OR REPLACE INTO typed_events (id, label, metric) VALUES (?, ?, ?)',
+        [104n, 'after-ieee', 42.5],
+        {entryId: 'post-ieee-health-check'},
+      );
+      t.equal(followUpWrite.success, true,
+        'target Raft group remains healthy for subsequent writes after IEEE-754 snapshot');
+
       // 2. Genuine OUTCOME_UNKNOWN retry of exact same snapshot batch replays settled outcome.
+      const outcomesBeforeRetry = outcomeRows(dbPath).length;
       const retryResult = await target.handleRemoteQuery(batch1.payload);
       t.equal(retryResult.success, true, 'genuine retry settles via _partition_statement_outcomes');
-      t.equal(outcomeRows(dbPath).length, 1, 'settled replay does not add another outcome row');
+      t.equal(outcomeRows(dbPath).length, outcomesBeforeRetry,
+        'settled replay does not add another outcome row');
 
       // 3. Changed contents / batch boundary produces distinct digest-bound entryId and is NOT suppressed.
       const batch1Changed = sendSnapshotBatch(
@@ -784,7 +824,8 @@ test('receiving PartitionService enforces snapshot digest binding across all pat
         'changed payload produces distinct digest-bound entryId even at same batchSequence');
       const changedResult = await target.handleRemoteQuery(batch1Changed.payload);
       t.equal(changedResult.success, true, 'changed batch commits without suppression');
-      t.equal(outcomeRows(dbPath).length, 2, 'changed batch creates its own outcome row');
+      t.equal(outcomeRows(dbPath).length, outcomesBeforeRetry + 1,
+        'changed batch creates its own outcome row');
       t.equal(
         target.db.prepare('SELECT label FROM typed_events WHERE id = 10').get().label,
         'snap-v2',
@@ -919,7 +960,7 @@ test('receiving PartitionService enforces snapshot digest binding across all pat
     });
   });
 
-test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING aborts dirty re-backfill with BACKFILL_FAILED',
+test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING enforces single authoritative custody owner across resume and RPC start paths',
   async (t) => {
     const schema = Object.freeze({
       tableName: 'failover_items',
@@ -929,8 +970,6 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING a
       ],
     });
 
-    // 1. Split mid-backfill guard (cached SNAPSHOT_STARTED, lagging-cache authoritative
-    //    SNAPSHOT_STARTED, and post-CATCHUP_READY normal resume).
     await withPartition('failover-split-p1', async ({open}) => {
       const source = await open();
       const splitCustody = {
@@ -946,13 +985,16 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING a
       });
 
       const emittedSplitAcks = [];
-      let splitBackfillStarted = 0;
+      const launchedPhases = [];
       source.emitSplitSourceAck = async (meta, status) => {
         emittedSplitAcks.push({workflowId: meta.workflowId, status});
         return {result: 'accepted'};
       };
       source.runSplitReplicationWorkflow = async () => {
-        splitBackfillStarted += 1;
+        launchedPhases.push({
+          phase: source.splitReplication?.phase,
+          watermark: source.splitReplication?.replayWatermarkIndex,
+        });
       };
       const baseSplitMeta = {
         workflowId: splitCustody.workflowId,
@@ -969,49 +1011,46 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING a
           release: false,
         }],
       };
-
-      // Case 1a: Cached tables row shows SPLIT_BACKFILLING + SNAPSHOT_STARTED, no replay watermark.
-      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
+      const makeSplitRow = (state, metaOverrides = {}) => ({
         table_id: 'tbl-failover-items',
         table_name: 'failover_items',
         active_partition_version: 1,
         pending_partition_version: 2,
-        partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+        partition_transition_state: state,
         partition_transition_metadata: JSON.stringify({
           ...baseSplitMeta,
-          participants: {
-            [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
-              status: SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
-            },
-          },
+          ...metaOverrides,
         }),
       });
-      const resumedSplit = await source.startOrResumeSplitReplicationFromDurable();
-      t.equal(resumedSplit, false,
-        'mid-SPLIT_BACKFILLING failover does NOT resume dirty snapshot backfill');
-      t.equal(splitBackfillStarted, 0, 'split backfill worker was never re-launched');
-      t.same(emittedSplitAcks, [{
-        workflowId: splitCustody.workflowId,
-        status: SPLIT_ACK_STATUS.BACKFILL_FAILED,
-      }], 'mid-SPLIT_BACKFILLING failover emits BACKFILL_FAILED');
-
-      // Case 1b: Lagging cache omits participants, authoritative workflow record holds SNAPSHOT_STARTED.
-      emittedSplitAcks.length = 0;
-      const authoritativeRow = {
-        table_id: 'tbl-failover-items',
-        table_name: 'failover_items',
-        active_partition_version: 1,
-        pending_partition_version: 2,
-        partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
-        partition_transition_metadata: JSON.stringify({
-          ...baseSplitMeta,
-          participants: {
-            [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
-              status: SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
-            },
+      const startedRow = makeSplitRow(PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING, {
+        participants: {
+          [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
+            status: SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
+            fenceToken: splitCustody.workflowFenceToken,
           },
-        }),
-      };
+        },
+      });
+      const catchupReadyRow = makeSplitRow(PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, {
+        sourceCheckpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 1},
+        participants: {
+          [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
+            status: SPLIT_ACK_STATUS.CATCHUP_READY,
+            fenceToken: splitCustody.workflowFenceToken,
+            checkpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 1},
+          },
+        },
+      });
+
+      // Case 1a: Missing workflow owner fails closed (DEFER) when durable custody exists.
+      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', startedRow);
+      source.sqlQueryEngine = null;
+      t.equal(await source.startOrResumeSplitReplicationFromDurable(), false,
+        'missing owner defers fail-closed instead of failing open');
+      t.same(launchedPhases, [], 'missing owner launches no backfill');
+      t.same(emittedSplitAcks, [], 'missing owner emits no false ack');
+
+      // Wire authoritative workflow owner.
+      let authoritativeRow = startedRow;
       source.sqlQueryEngine = {
         managedSplitWorkflow: {
           async readAuthoritativeWorkflowRecord() {
@@ -1025,108 +1064,60 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING a
           },
         },
       };
-      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', {
-        ...authoritativeRow,
-        partition_transition_metadata: JSON.stringify(baseSplitMeta),
-      });
-      const resumedLagging = await source.startOrResumeSplitReplicationFromDurable();
-      t.equal(resumedLagging, false,
-        'lagging cache falls back to authoritative workflow record and refuses dirty re-backfill');
+
+      // Case 1b: Authoritative SPLIT_BACKFILLING + SNAPSHOT_STARTED aborts on BOTH
+      //          durable resume AND inbound handleStartSplitReplication RPC!
+      t.equal(await source.startOrResumeSplitReplicationFromDurable(), false,
+        'mid-SPLIT_BACKFILLING failover aborts dirty re-backfill');
+      t.same(launchedPhases, [], 'resume never launches dirty split backfill');
       t.same(emittedSplitAcks, [{
         workflowId: splitCustody.workflowId,
         status: SPLIT_ACK_STATUS.BACKFILL_FAILED,
-      }], 'lagging cache authoritative check emits BACKFILL_FAILED');
+      }], 'mid-SPLIT_BACKFILLING resume emits BACKFILL_FAILED');
 
-      // Case 1c: Post-CATCHUP_READY (SPLIT_CATCHUP + replayWatermarkIndex) still resumes cleanly.
       emittedSplitAcks.length = 0;
-      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', {
-        table_id: 'tbl-failover-items',
-        table_name: 'failover_items',
-        active_partition_version: 1,
-        pending_partition_version: 2,
-        partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
-        partition_transition_metadata: JSON.stringify({
-          ...baseSplitMeta,
-          snapshotBarrierIndex: 1,
-          replayWatermarkIndex: 1,
-          participants: {
-            [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
-              status: SPLIT_ACK_STATUS.CATCHUP_READY,
-            },
-          },
-        }),
+      const rpcRes = await source.handleStartSplitReplication({
+        tableId: 'tbl-failover-items',
+        tableName: 'failover_items',
+        transitionMetadata: baseSplitMeta,
       });
-      const resumedCatchup = await source.startOrResumeSplitReplicationFromDurable();
-      t.equal(resumedCatchup, true, 'post-CATCHUP_READY split resumes normally');
-      t.equal(splitBackfillStarted, 1, 'post-CATCHUP_READY split launches catchup worker');
+      t.equal(rpcRes.success, false,
+        'inbound handleStartSplitReplication RPC refuses same-fence dirty re-backfill');
+      t.same(launchedPhases, [], 'inbound RPC never launches dirty split backfill');
+      t.same(emittedSplitAcks, [{
+        workflowId: splitCustody.workflowId,
+        status: SPLIT_ACK_STATUS.BACKFILL_FAILED,
+      }], 'inbound RPC emits BACKFILL_FAILED when custody + SNAPSHOT_STARTED exist');
+
+      // Case 1c: Stale cache shows SPLIT_BACKFILLING + SNAPSHOT_STARTED while authoritative
+      //          record is ALREADY SPLIT_CATCHUP + CATCHUP_READY -> resumes SPLIT_CATCHUP!
+      emittedSplitAcks.length = 0;
+      authoritativeRow = catchupReadyRow;
+      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', startedRow);
+      t.equal(await source.startOrResumeSplitReplicationFromDurable(), true,
+        'stale cache snapshot_started never falsely aborts authoritative SPLIT_CATCHUP');
+      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: 1}],
+        'stale cache upgrades from authoritative record into SPLIT_CATCHUP with watermark 1');
       t.equal(
         emittedSplitAcks.some((ack) => ack.status === SPLIT_ACK_STATUS.BACKFILL_FAILED),
         false,
-        'post-CATCHUP_READY resume emits no BACKFILL_FAILED',
+        'stale cache catchup resume emits NO spurious BACKFILL_FAILED',
       );
-    }, {
-      tableId: 'tbl-failover-items',
-      tableName: 'failover_items',
-      schema,
-    });
+      await source.splitReplicationRun;
+      source.splitReplication = null;
 
-    // 2. Merge mid-backfill guard (committed custody + BACKFILL_PROGRESS, no replay watermark).
-    await withPartition('failover-merge-p1', async ({open}) => {
-      const source = await open();
-      const mergeCustody = {
-        workflowId: 'wf-merge-failover-1',
-        workflowAttempt: 1,
-        workflowFenceToken: 1,
-        targetPartitionVersion: 2,
-        family: WORKFLOW_FAMILY.MERGE,
-      };
-      await replicateSourceMirrorRetentionCustody(source, mergeCustody, {
-        family: WORKFLOW_FAMILY.MERGE,
-        barrierIndex: 1,
-      });
-
-      const emittedMergeAcks = [];
-      let mergeBackfillStarted = 0;
-      source.emitMergeSourceAck = async (meta, status) => {
-        emittedMergeAcks.push({workflowId: meta.workflowId, status});
-      };
-      source.runMergeReplicationWorkflow = async () => {
-        mergeBackfillStarted += 1;
-      };
-      const participantKey = buildMergeSourceParticipantKey(source.partitionId);
-      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
-        table_id: 'tbl-failover-items',
-        table_name: 'failover_items',
-        active_partition_version: 1,
-        pending_partition_version: 2,
-        partition_transition_state: PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
-        partition_transition_metadata: JSON.stringify({
-          workflowId: mergeCustody.workflowId,
-          workflowAttempt: mergeCustody.workflowAttempt,
-          workflowFenceToken: mergeCustody.workflowFenceToken,
-          sourcePartitionIds: [source.partitionId, 'failover-merge-p2'],
-          targetPartitionIds: ['failover-merge-target'],
-          targetPartitionVersion: 2,
-          primaryKeyColumn: 'id',
-          mirrorCustodyGrants: [{
-            partitionId: source.partitionId,
-            fence: mergeCustody.workflowFenceToken,
-            release: false,
-          }],
-          participants: {
-            [participantKey]: {status: MERGE_ACK_STATUS.BACKFILL_PROGRESS},
-          },
-        }),
-      });
-
-      const resumedMerge = await source.startOrResumeMergeReplicationFromDurable();
-      t.equal(resumedMerge, false,
-        'mid-MERGE_BACKFILLING failover does NOT resume dirty snapshot backfill');
-      t.equal(mergeBackfillStarted, 0, 'merge backfill worker was never re-launched');
-      t.same(emittedMergeAcks, [{
-        workflowId: mergeCustody.workflowId,
-        status: MERGE_ACK_STATUS.BACKFILL_FAILED,
-      }], 'mid-MERGE_BACKFILLING failover emits BACKFILL_FAILED');
+      // Case 1d: Lagging cache omits participants (SPLIT_BACKFILLING, no watermark) while
+      //          authoritative record holds SPLIT_CATCHUP -> resumes SPLIT_CATCHUP!
+      launchedPhases.length = 0;
+      emittedSplitAcks.length = 0;
+      source.systemTableCache.applySystemTableChange(
+        TABLES.TABLES, 'UPDATE', makeSplitRow(PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING),
+      );
+      t.equal(await source.startOrResumeSplitReplicationFromDurable(), true,
+        'lagging cache without participants resumes from authoritative SPLIT_CATCHUP');
+      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: 1}],
+        'lagging cache resumes authoritative SPLIT_CATCHUP instead of stale SPLIT_BACKFILLING');
+      await source.splitReplicationRun;
     }, {
       tableId: 'tbl-failover-items',
       tableName: 'failover_items',

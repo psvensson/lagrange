@@ -14,6 +14,7 @@ import {
   SqlValueCodecError,
   decodeTypedRowSet,
   encodeTypedParams,
+  hasTypedWireSqlValue,
   typedRowSetByteLength,
 } from './sql-value-codec.js';
 import {
@@ -55,8 +56,7 @@ const {
 } = QUERY_EXECUTOR_SHARED;
 
 function hasTypedWireParameter(params) {
-  return Array.isArray(params) &&
-    params.some((value) => typeof value === 'bigint' || ArrayBuffer.isView(value));
+  return hasTypedWireSqlValue(params);
 }
 
 function copySafeResultLimit(request, field, value) {

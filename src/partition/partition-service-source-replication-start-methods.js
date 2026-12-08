@@ -1,6 +1,11 @@
 import {readDurableMirrorRetentionCustodyIn, replicateSourceMirrorRetentionCustody} from './partition-mirror-effect-retention.js';
 import {canAssumeMirrorCustody} from './partition-mirror-custody-codec.js';
-import {isStoppedSplitWorker, reconcileFailedMirrorCustody} from './partition-mirror-custody-lifecycle.js';
+import {
+  PRIOR_BACKFILL_CUSTODY_ACTION,
+  isStoppedSplitWorker,
+  reconcileFailedMirrorCustody,
+  resolvePriorBackfillCustodyDisposition,
+} from './partition-mirror-custody-lifecycle.js';
 import {ERRORS} from '../constants/index.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
@@ -199,6 +204,37 @@ function refreshAuthorizedReplayQueue(service, handle, recoveredPhases,
     service, handle.replayWatermarkIndex);
 }
 
+async function resolveAuthorizedBackfillCustody(service, handle, family, errorMessage) {
+  const disposition = await resolvePriorBackfillCustodyDisposition(service, {
+    family,
+    metadata: handle.metadata,
+    phase: handle.phase,
+  });
+  switch (disposition.action) {
+  case PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL:
+    return {proceed: true};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.RESUME_FROM_AUTHORITATIVE:
+    handle.phase = disposition.phase;
+    handle.metadata = snapshotExecutionMetadata(disposition.metadata);
+    handle.snapshotBarrierIndex = disposition.metadata.snapshotBarrierIndex;
+    handle.replayWatermarkIndex = disposition.metadata.replayWatermarkIndex;
+    return {proceed: true};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.ABORT_BACKFILL:
+    if (family === WORKFLOW_FAMILY.SPLIT) {
+      await service.emitSplitSourceAck(disposition.metadata, SPLIT_ACK_STATUS.BACKFILL_FAILED);
+    } else {
+      await service.emitMergeSourceAck(disposition.metadata, MERGE_ACK_STATUS.BACKFILL_FAILED);
+    }
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false, answer: rejected(errorMessage)};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.DEFER:
+    return {proceed: false, answer: rejected(errorMessage)};
+  default:
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false, answer: rejected(errorMessage)};
+  }
+}
+
 function invokeStartMethod(service, name, ...args) {
   return PartitionServiceSourceReplicationStartMethods.prototype[name]
     .call(service, ...args);
@@ -267,9 +303,16 @@ class PartitionServiceSourceReplicationStartMethods {
   }
 
   async authorizeAndRunSplitReplication(handle) {
-    const {metadata} = handle;
-    const workflow = this.sqlQueryEngine.managedSplitWorkflow;
+    const workflow = this.sqlQueryEngine?.managedSplitWorkflow;
     try {
+      const custodyGate = await resolveAuthorizedBackfillCustody(
+        this, handle, WORKFLOW_FAMILY.SPLIT,
+        PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+      if (!custodyGate.proceed) {
+        invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
+        return custodyGate.answer;
+      }
+      const {metadata} = handle;
       handle.authorizationPromise = workflow.reserveSourceMirrorCustody(WORKFLOW_FAMILY.SPLIT,
         this.partitionId, metadata, this.tableId, this.tableName);
       if (!await handle.authorizationPromise) {
@@ -377,9 +420,16 @@ class PartitionServiceSourceReplicationStartMethods {
   }
 
   async authorizeAndRunMergeReplication(handle) {
-    const {metadata} = handle;
-    const workflow = this.sqlQueryEngine.managedMergeWorkflow;
+    const workflow = this.sqlQueryEngine?.managedMergeWorkflow;
     try {
+      const custodyGate = await resolveAuthorizedBackfillCustody(
+        this, handle, WORKFLOW_FAMILY.MERGE,
+        PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      if (!custodyGate.proceed) {
+        invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
+        return custodyGate.answer;
+      }
+      const {metadata} = handle;
       handle.authorizationPromise = workflow.reserveSourceMirrorCustody(WORKFLOW_FAMILY.MERGE,
         this.partitionId, metadata, this.tableId, this.tableName);
       if (!await handle.authorizationPromise) {
@@ -409,6 +459,7 @@ class PartitionServiceSourceReplicationStartMethods {
     }
     handle.authorized = true;
     consumeAuthorizedPredecessors(this, handle, WORKFLOW_FAMILY.MERGE);
+    const {metadata} = handle;
     const run = this.runMergeReplicationWorkflow()
       .catch((error) => this.handleMergeReplicationRunFailure(
         metadata, error, handle).finally(() => {

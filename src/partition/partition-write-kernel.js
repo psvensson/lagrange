@@ -13,6 +13,7 @@ import {
 import {
   decodeTypedParams,
   encodeTypedParams,
+  hasTypedWireSqlValue,
   materializeTypedRowSetObjects,
 } from '../query/sql-value-codec.js';
 import {PARTITION_CDC_COMMAND_TYPES} from
@@ -370,13 +371,7 @@ function extractWriteEntryMutationOperation(operation) {
 }
 
 function requiresTypedParamsEncoding(operation) {
-  return (
-    !operation?.typedParams &&
-    Array.isArray(operation?.params) &&
-    operation.params.some(
-      (value) => typeof value === 'bigint' || ArrayBuffer.isView(value),
-    )
-  );
+  return !operation?.typedParams && hasTypedWireSqlValue(operation?.params);
 }
 
 function buildPartitionWriteEntry(operation, options = {}) {

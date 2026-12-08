@@ -12,13 +12,28 @@ const DESCRIPTOR_EPOCH_FIELD = Object.freeze({
   PENDING_PARTITION_VERSION_CAMEL: 'pendingPartitionVersion',
   PARTITION_VERSION: 'partition_version',
   PARTITION_VERSION_CAMEL: 'partitionVersion',
+  PARTITION_TRANSITION_STATE: 'partition_transition_state',
+  PARTITION_TRANSITION_STATE_CAMEL: 'partitionTransitionState',
 });
 
 const DESCRIPTOR_EPOCH_LITERAL = Object.freeze({
   OBJECT: 'object',
+  STRING: 'string',
 });
 
 const DESCRIPTOR_EPOCH_EMPTY_LIST = Object.freeze([]);
+
+function resolveFirstNormalizedText(...values) {
+  for (const value of values) {
+    if (typeof value === DESCRIPTOR_EPOCH_LITERAL.STRING) {
+      const normalized = value.trim().toLowerCase();
+      if (normalized.length > 0) {
+        return normalized;
+      }
+    }
+  }
+  return null;
+}
 
 function normalizeDescriptorEpochVersion(value) {
   const numericValue = Number(value);
@@ -86,6 +101,10 @@ function buildPartitionDescriptorEpochSnapshot(options = {}) {
       splitMetadata[
         PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION
       ],
+    ),
+    transitionState: resolveFirstNormalizedText(
+      tableDescriptor[DESCRIPTOR_EPOCH_FIELD.PARTITION_TRANSITION_STATE],
+      tableDescriptor[DESCRIPTOR_EPOCH_FIELD.PARTITION_TRANSITION_STATE_CAMEL],
     ),
     targetPartitionDescriptors,
     allowNextActivePartitionVersion:
