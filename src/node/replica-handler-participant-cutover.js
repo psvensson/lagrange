@@ -19,6 +19,14 @@ import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, releaseAnswer
 import {askParticipantRelease, participantReleaseAbsoluteClockValid, participantReleaseWaitRemainingMs,
   releaseNodeOfAddress, requestParticipantRelease} from
   './participant-release-client.js';
+import {
+  acceptsRedirectedControlRelease,
+  alternateControlPeerNodeIds,
+  isNonEmptyString,
+  resolveControlOwnerDiscovery,
+  selectLocalPartitionLeader,
+  shouldRedirectControlRelease,
+} from './participant-cutover-control-discovery.js';
 import {captureParticipantControlRefusal, captureParticipantReleaseDiagnosticTrigger,
   participantReleaseAttemptAgeObservation, participantReleaseClockMeasured,
   readParticipantReleaseClock} from './participant-release-diagnostic-observation.js';
@@ -42,10 +50,7 @@ const RETRYABLE_MEMBER_OUTCOMES = new Set([
 ]);
 
 function localLeader(handler, request) {
-  const hosted = [...handler.localServices.values()].filter((service) =>
-    service.partitionId === request.partitionId && service.initialized && !service.isShutdown);
-  return hosted.find((service) => service.raft?.readStatus().role === RAFT_ROLE.LEADER) ??
-    hosted[0] ?? null;
+  return selectLocalPartitionLeader(handler, request.partitionId);
 }
 
 function freshCreateRequesterOf(request) {
@@ -223,64 +228,15 @@ function controlReleaseAnswerValid(answer, targetBuildDigest) {
       TRANSACTION_SCHEMA_ENFORCEMENT_STATE.ENFORCED);
 }
 
-function localServiceControlNodeId(handler, candidate, partitionId) {
-  if (!candidate.initialized || candidate.isShutdown ||
-      candidate.partitionId !== partitionId) {
-    return null;
-  }
-  const status = candidate.raft?.readStatus();
-  if (status?.role === RAFT_ROLE.LEADER) return handler.nodeId;
-  return releaseNodeOfAddress(status?.leaderAddress);
-}
-
-function currentControlNodeId(handler, service, partitionId) {
-  let hostedLocally = false;
-  for (const candidate of handler.localServices.values()) {
-    if (candidate.initialized && !candidate.isShutdown &&
-        candidate.partitionId === partitionId) {
-      hostedLocally = true;
-    }
-    const leaderNodeId = localServiceControlNodeId(handler, candidate, partitionId);
-    if (leaderNodeId !== null) return leaderNodeId;
-  }
-  if (hostedLocally) return null;
-  return releaseQueryEngine(handler, service)?.queryExecutor?.bootstrapTopologySnapshotOwner
-    ?.resolveCanonicalPartitionLeaderNodeId?.(partitionId) ?? null;
-}
-
-function isNonEmptyString(value) {
-  return typeof value === 'string' && value.length > 0;
-}
-
-function alternateControlPeerNodeIds(handler, partitionId, excludedNodeId) {
-  const rows = handler.systemTableCache?.servicesForPartition?.(partitionId) ?? [];
-  const nodeIds = [];
-  for (const row of rows) {
-    const candidateNodeId = row?.node_id;
-    if (isNonEmptyString(candidateNodeId) &&
-        candidateNodeId !== excludedNodeId &&
-        !nodeIds.includes(candidateNodeId)) {
-      nodeIds.push(candidateNodeId);
-    }
-  }
-  return nodeIds;
-}
-
-function shouldRedirectControlRelease(answer) {
-  return answer?.outcome === OUTCOME.UNAVAILABLE &&
-    answer?.missingFact === MISSING_FACT.REPLICA_RELEASE_REPLY &&
-    !isNonEmptyString(answer?.inspectNodeId);
-}
-
-function acceptsRedirectedControlRelease(redirected, targetBuildDigest) {
-  return controlReleaseAnswerValid(redirected, targetBuildDigest) ||
-    isNonEmptyString(redirected?.inspectNodeId);
-}
-
 async function releaseControlOwnerFirst(handler, service, request) {
   if (service.tableName === TABLES.SQL_TRANSACTIONS) return null;
   const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
-  let nodeId = currentControlNodeId(handler, service, partitionId);
+  const discovery = await resolveControlOwnerDiscovery(
+    handler,
+    releaseQueryEngine(handler, service),
+    partitionId,
+  );
+  let nodeId = discovery.nodeId;
   if (!isNonEmptyString(nodeId)) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
       {missingFact: MISSING_FACT.CURRENT_CONTROL_OWNER});
@@ -294,7 +250,14 @@ async function releaseControlOwnerFirst(handler, service, request) {
     targetBuildDigest: request.targetBuildDigest, trigger,
     deadlineAtMs: request.deadlineAtMs, authorization});
   if (shouldRedirectControlRelease(answer)) {
-    for (const candidateNodeId of alternateControlPeerNodeIds(handler, partitionId, nodeId)) {
+    const alternates = alternateControlPeerNodeIds(
+      handler,
+      partitionId,
+      nodeId,
+      discovery.localPeerHints,
+      discovery.excludeLocalNode,
+    );
+    for (const candidateNodeId of alternates) {
       const redirected = await requestParticipantRelease(handler, {
         partitionId,
         nodeId: candidateNodeId,
@@ -303,7 +266,11 @@ async function releaseControlOwnerFirst(handler, service, request) {
         deadlineAtMs: request.deadlineAtMs,
         authorization,
       });
-      if (acceptsRedirectedControlRelease(redirected, request.targetBuildDigest)) {
+      if (acceptsRedirectedControlRelease(
+        redirected,
+        request.targetBuildDigest,
+        controlReleaseAnswerValid,
+      )) {
         answer = redirected;
         nodeId = candidateNodeId;
         break;
@@ -502,13 +469,49 @@ function isUnchangedOpenControlLeader(service, own) {
     status.leaderId === own.leaderReplicaId;
 }
 
+function cohortMatchesOpenLeaderConsensus(release, census, local) {
+  return census.every((facts) =>
+    facts.membership.configurationKey === release.configurationKey &&
+    facts.membership.membershipGenerationIndex === release.membershipGenerationIndex &&
+    facts.confChangePending === false &&
+    facts.membership.term === local.membership.term &&
+    facts.leaderReplicaId === local.leaderReplicaId);
+}
+
+function readOnlyControlCutoverAnswer(service, request, release, attempt, own, census) {
+  const local = census.find((facts) =>
+    facts?.generation?.replicaId === service.replicaId);
+  if (local === undefined ||
+      !isRevalidatableSqlTransactionsCohort(service, census) ||
+      !isUnchangedOpenControlLeader(service, own)) {
+    return null;
+  }
+  const defect = releaseCensusDefect(release, census, local,
+    {attempt, requirePaused: false});
+  const allUnpaused = census.every((facts) => facts.paused === false);
+  if (allUnpaused && defect === null) {
+    return releaseAnswer(OUTCOME.CUT_OVER, {...request, release}, {release, census});
+  }
+  const allMatchingBuild = census.every((facts) =>
+    facts.buildDigest === release.targetBuildDigest);
+  const nonDestructiveDefect = defect === OUTCOME.STALE ||
+    defect === OUTCOME.CENSUS_REFUSED;
+  if (allMatchingBuild && nonDestructiveDefect &&
+      (allUnpaused || !cohortMatchesOpenLeaderConsensus(release, census, local))) {
+    return attemptRefusal({...request, release}, defect);
+  }
+  return null;
+}
+
 // When sql_transactions-p1 is already OPEN with a valid current proof and a
 // dependent partition asks for an EXISTING_ORIGIN prerequisite verification,
 // verify all committed voters with a fresh read-only INSPECT first. Only when
 // every voter is OBSERVED, drained, schema-enforced and defect-free without
 // pausing do we answer CUT_OVER without interrupting sql_transactions-p1 writes.
-// Any missing voter, pending drain/proposal, schema mismatch, or state change
-// returns null so runCutoverAttempt falls into the authoritative PAUSE path.
+// Transient consensus disagreement (STALE / CENSUS_REFUSED) refuses the
+// dependent check without destructively pausing OPEN sql_transactions-p1; any
+// missing voter, synced paused follower, pending drain/proposal, build/schema
+// mismatch, or state change returns null so runCutoverAttempt enters PAUSE.
 async function tryReadOnlyCurrentControlCutover(handler, service, request, trace) {
   if (!isEligibleOpenControlReadOnlyProbe(service, request)) return null;
   const own = await readParticipantReleaseFacts(handler, service,
@@ -524,14 +527,7 @@ async function tryReadOnlyCurrentControlCutover(handler, service, request, trace
   const census = await readCohort(handler, service.partitionId, cohort,
     request.deadlineAtMs, trace);
   if (unavailableCensus(census) !== null) return null;
-  const local = census.find((facts) =>
-    facts?.generation?.replicaId === service.replicaId);
-  const clean = local !== undefined &&
-    census.every((facts) => facts.paused === false) &&
-    isRevalidatableSqlTransactionsCohort(service, census) &&
-    releaseCensusDefect(release, census, local, {attempt, requirePaused: false}) === null &&
-    isUnchangedOpenControlLeader(service, own);
-  return clean ? releaseAnswer(OUTCOME.CUT_OVER, {...request, release}, {release, census}) : null;
+  return readOnlyControlCutoverAnswer(service, request, release, attempt, own, census);
 }
 
 async function runPrePauseCutoverChecks(handler, service, request, trace) {
