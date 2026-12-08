@@ -616,7 +616,6 @@ export {
   buildPreparedDeployOpts,
   buildResearchSubstrateDeps,
   buildSubstrateDescriptor,
-  buildVmHostImageDescriptor,
   campaignImagesByRole,
   collectHostFacts,
   describeLoadGenerator,
