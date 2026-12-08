@@ -587,6 +587,8 @@ test('incomplete or inconsistent --vm-host-mode / --vm-image-name / --vm-image-i
       /--vm-image-name and --vm-image-id require --vm-image-project/u],
     [['--vm-host-mode', 'standard', '--vm-image-name', 'img-1', '--vm-image-id', '42',
       '--vm-image-project', 'bench-project'], /require --vm-host-mode prepared/u],
+    [['--vm-image-name', 'img-1', '--vm-image-id', '42',
+      '--vm-image-project', 'ubuntu-os-cloud'], /require --vm-host-mode prepared/u],
   ];
   for (const [extra, pattern] of invalidCases) {
     const fake = hosts();
@@ -681,8 +683,16 @@ test('research --dry-run records substrate.hostImage cleanly and substrate descr
     ...baseSubstrateInput,
     hostImage: {hostMode: 'prepared', imageProject: 'ubuntu-os-cloud', imageName: 'a', imageId: '1'},
   }), {code: 'refused_substrate_descriptor'});
+  assert.throws(() => buildSubstrateDescriptor({
+    ...baseSubstrateInput,
+    hostImage: {imageProject: 'bench-project', imageName: 'a', imageId: '1'},
+  }), {code: 'refused_substrate_descriptor'});
   assert.throws(() => validateCampaignHeader({
     ...headerWithHostImage,
     substrate: {...validSub, hostImage: {hostMode: 'prepared', imageProject: 'bench-project', imageName: 'a'}},
   }), /imageName and .*imageId/u);
+  assert.throws(() => validateCampaignHeader({
+    ...headerWithHostImage,
+    substrate: {...validSub, hostImage: {imageProject: 'bench-project', imageName: 'a', imageId: '1'}},
+  }), /requires hostMode=prepared/u);
 });

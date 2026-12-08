@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-set -euxo pipefail
+set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
-readonly ready_marker='LAGRANGE_GCP_BENCH_HOST_IMAGE_READY'
 readonly node_version='v22.23.2'
 readonly node_tarball_name="node-${node_version}-linux-x64.tar.xz"
 readonly node_url="https://nodejs.org/dist/${node_version}/${node_tarball_name}"
@@ -63,12 +62,22 @@ printf '%s  %s\n' "${node_sha256}" "${node_tarball}" | sha256sum -c -
 tar -xJf "${node_tarball}" -C /usr/local --strip-components=1 --no-same-owner
 rm -f "${node_tarball}" /usr/local/CHANGELOG.md /usr/local/LICENSE /usr/local/README.md
 
-observed_node_version="$(/usr/local/bin/node --version)"
+# Verify every required benchmark tool resolves on the standard system PATH
+# (matching docs/benchmarks/cloud/provision-gcp.sh prepared-host verification).
+readonly std_path='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+for req_tool in docker git node npm curl tar ip tc ping awk; do
+  if ! env -i PATH="${std_path}" sh -c 'command -v "$1" >/dev/null 2>&1' _ "${req_tool}"; then
+    echo "Required benchmark tool missing from default PATH: ${req_tool}" >&2
+    exit 1
+  fi
+done
+
+observed_node_version="$(env -i PATH="${std_path}" node --version)"
 if [ "${observed_node_version}" != "${node_version}" ]; then
   echo "Unexpected Node.js version: expected ${node_version}, got ${observed_node_version}" >&2
   exit 1
 fi
-observed_npm_version="$(/usr/local/bin/npm --version)"
+observed_npm_version="$(env -i PATH="${std_path}" npm --version)"
 if [ -z "${observed_npm_version}" ]; then
   echo 'npm --version returned empty output' >&2
   exit 1
@@ -149,30 +158,44 @@ with open(output_path, 'w', encoding='utf-8') as handle:
 PY
 chmod 0444 "${image_manifest_path}"
 
+# Wait for cloud-init to finish before generalizing the image so it does not
+# race with cleanup or leave builder-instance state baked into the boot disk.
+if command -v cloud-init >/dev/null 2>&1; then
+  cloud-init status --wait || true
+fi
+
 # Enable Docker for cloned VMs while keeping its socket restricted (no blanket
 # group grant, no world-writable socket, no remote TCP listener), and stop the
 # daemon cleanly before capturing the boot disk.
 systemctl enable docker.service
 systemctl stop docker.service docker.socket || true
 
-# Remove any container registry auth or TLS state; keep google-guest-agent intact.
-rm -rf /root/.docker /home/*/.docker /etc/docker/tls
+# Remove any container registry auth, TLS state, or per-host Docker engine ID.
+rm -rf /root/.docker /home/*/.docker /etc/docker/tls /etc/docker/key.json /var/lib/docker/engine-id
+
+# Stop GCP guest agents WITHOUT disabling them so they cannot repopulate
+# metadata/SSH state during scrubbing while cloned VMs keep guest services active.
+systemctl stop google-guest-agent.service google-osconfig-agent.service || true
 
 # Clean package caches before imaging.
 apt-get clean
 rm -rf /var/cache/apt/archives/* /var/lib/apt/lists/*
 
-# Scrub instance identity and SSH credentials so each clone regenerates fresh
-# SSH host keys and machine-id via the GCP guest environment on first boot.
+# Generalize cloud-init and scrub instance identity / SSH credentials so each
+# clone runs fresh first-boot initialization (new machine-id and SSH host keys).
+if command -v cloud-init >/dev/null 2>&1; then
+  cloud-init clean --logs --seed
+fi
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
 find /home /root -path '*/.ssh/authorized_keys' -type f -delete
 rm -rf /var/lib/google/*
 truncate -s 0 /etc/machine-id
 rm -f /var/lib/dbus/machine-id
+ln -sf /etc/machine-id /var/lib/dbus/machine-id
 
 # Remove builder temp files without disturbing active systemd private mounts.
 rm -rf "${work_dir}"
 find /tmp /var/tmp -mindepth 1 -maxdepth 1 ! -name 'systemd-private-*' -exec rm -rf -- {} +
 
 sync
-echo "${ready_marker}" | tee /dev/ttyS0
+printf '%s\n' 'LAGRANGE_GCP_BENCH_HOST_IMAGE_READY' | tee /dev/ttyS0

@@ -128,14 +128,14 @@ function validateSubstrateHostImageModeRules(checks, hostImage, hasName, hasId, 
       );
     }
   }
+  if (hostImage.hostMode !== VM_HOST_MODE.PREPARED && (hasName || hasId)) {
+    checks.reject(
+      checks.invalidTiming,
+      `${at} imageName/imageId requires hostMode=prepared`,
+    );
+  }
   if (hostImage.hostMode === VM_HOST_MODE.STANDARD) {
     checks.requireText(hostImage.imageFamily, `${at}.imageFamily`);
-    if (hasName || hasId) {
-      checks.reject(
-        checks.invalidTiming,
-        `${at} with hostMode=standard refuses imageName/imageId`,
-      );
-    }
   }
 }
 
@@ -902,11 +902,15 @@ function validateNormalizedHostImage(normalized, kind) {
       {kind},
     );
   }
-  if (normalized.hostMode === VM_HOST_MODE.STANDARD &&
-      (!normalized.imageFamily || hasName || hasId)) {
+  if (normalized.hostMode !== VM_HOST_MODE.PREPARED && (hasName || hasId)) {
     refuseSubstrate(
-      'substrate hostImage with hostMode=standard requires imageFamily and forbids ' +
-        'imageName/imageId',
+      'substrate hostImage imageName/imageId requires hostMode=prepared',
+      {kind},
+    );
+  }
+  if (normalized.hostMode === VM_HOST_MODE.STANDARD && !normalized.imageFamily) {
+    refuseSubstrate(
+      'substrate hostImage with hostMode=standard requires imageFamily',
       {kind},
     );
   }

@@ -192,6 +192,11 @@ test('prepared host mode resolves one exact READY immutable image, uses --image 
   ]) {
     assert.ok(arraySome(byFamily.lines, (line) => line === `export ${exported}`), exported);
   }
+  assert.ok(
+    arraySome(byFamily.lines, (line) =>
+      stringIncludes(line, '--vm-image-family "${IMAGE_FAMILY}" --vm-image-project "${IMAGE_PROJECT}" --dry-run')),
+    'Step 3 hint must include --vm-image-family when resolved family is non-empty',
+  );
   // Teardown works cleanly even if creation-only VM_HOST_MODE=prepared is set without IMAGE_NAME/IMAGE_FAMILY.
   const torn = runScript({
     args: ['--teardown'],

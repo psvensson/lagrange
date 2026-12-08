@@ -422,10 +422,10 @@ function assertUnmodedFamilyProjectPair(opts) {
 }
 
 function validateStandardVmImagePairing(opts, enforceFamilyProjectPair) {
+  if (opts.vmHostMode !== VM_HOST_MODE.PREPARED && (opts.vmImageName || opts.vmImageId)) {
+    throw new UsageError('--vm-image-name and --vm-image-id require --vm-host-mode prepared');
+  }
   if (opts.vmHostMode === VM_HOST_MODE.STANDARD) {
-    if (opts.vmImageName || opts.vmImageId) {
-      throw new UsageError('--vm-image-name and --vm-image-id require --vm-host-mode prepared');
-    }
     if (enforceFamilyProjectPair && (!opts.vmImageFamily || !opts.vmImageProject)) {
       throw new UsageError(
         '--vm-host-mode standard requires --vm-image-family and --vm-image-project',

@@ -130,7 +130,13 @@ describe('GCP bench host image startup recipe hygiene', () => {
 
     const script = fs.readFileSync(STARTUP_SCRIPT_PATH, 'utf8');
     assert.match(script, /^#!\/usr\/bin\/env bash\n/u);
-    assert.match(script, /set -euxo pipefail/u);
+    assert.match(script, /set -euo pipefail/u);
+    assert.doesNotMatch(script, /set -[a-z]*x[a-z]*/u, 'startup script must not enable bash -x tracing');
+    assert.equal(
+      (script.match(/LAGRANGE_GCP_BENCH_HOST_IMAGE_READY/gu) || []).length,
+      1,
+      'READY_MARKER must appear only once at final emission line',
+    );
     assert.match(script, /export DEBIAN_FRONTEND=noninteractive/u);
 
     assert.match(script, /apt_run\(\)/u);
@@ -165,8 +171,9 @@ describe('GCP bench host image startup recipe hygiene', () => {
       /d60acfe00a2932254bb0ad20e01b0d74397a0875595de719654b214f4b03f307/u,
     );
     assert.match(script, /sha256sum -c -/u);
-    assert.match(script, /\/usr\/local\/bin\/node --version/u);
-    assert.match(script, /\/usr\/local\/bin\/npm --version/u);
+    assert.match(script, /for req_tool in docker git node npm curl tar ip tc ping awk;/u);
+    assert.match(script, /env -i PATH="\$\{std_path\}" node --version/u);
+    assert.match(script, /env -i PATH="\$\{std_path\}" npm --version/u);
 
     assert.match(script, /Metadata-Flavor: Google/u);
     assert.match(script, /\/etc\/lagrange-bench-host-image\.json/u);
@@ -181,17 +188,24 @@ describe('GCP bench host image startup recipe hygiene', () => {
     assert.doesNotMatch(script, /--tlsverify/u);
     assert.doesNotMatch(script, /tcp:\/\//u);
     assert.doesNotMatch(script, /BEGIN (?:RSA |OPENSSH )?PRIVATE KEY/u);
+    assert.match(script, /cloud-init status --wait/u);
     assert.match(script, /systemctl enable docker\.service/u);
     assert.match(script, /systemctl stop docker\.service docker\.socket/u);
-    assert.match(script, /rm -rf \/root\/\.docker \/home\/\*\/\.docker/u);
+    assert.match(
+      script,
+      /rm -rf \/root\/\.docker \/home\/\*\/\.docker \/etc\/docker\/tls \/etc\/docker\/key\.json \/var\/lib\/docker\/engine-id/u,
+    );
+    assert.match(script, /systemctl stop google-guest-agent\.service google-osconfig-agent\.service/u);
+    assert.doesNotMatch(script, /systemctl disable google-guest-agent/u);
+    assert.match(script, /cloud-init clean --logs --seed/u);
     assert.match(script, /rm -f \/etc\/ssh\/ssh_host_\*_key \/etc\/ssh\/ssh_host_\*_key\.pub/u);
     assert.match(script, /authorized_keys/u);
     assert.match(script, /rm -rf \/var\/lib\/google\/\*/u);
     assert.match(script, /truncate -s 0 \/etc\/machine-id/u);
     assert.match(script, /rm -f \/var\/lib\/dbus\/machine-id/u);
+    assert.match(script, /ln -sf \/etc\/machine-id \/var\/lib\/dbus\/machine-id/u);
     assert.match(script, /rm -rf \/var\/cache\/apt\/archives\/\* \/var\/lib\/apt\/lists\/\*/u);
-    assert.match(script, /LAGRANGE_GCP_BENCH_HOST_IMAGE_READY/u);
-    assert.match(script, /tee \/dev\/ttyS0/u);
+    assert.match(script, /printf '%s\\n' 'LAGRANGE_GCP_BENCH_HOST_IMAGE_READY' \| tee \/dev\/ttyS0/u);
 
     assert.equal(IMAGE_FAMILY, 'lagrange-bench-host-ubuntu2404');
     assert.notEqual(IMAGE_FAMILY, 'lagrange-distributed-harness');
@@ -431,7 +445,10 @@ describe('buildBenchHostImage source pinning, idempotency, lifecycle, and cleanu
       },
       'instances:get-serial-port-output': () => {
         state.serialPolls += 1;
-        return state.serialPolls >= 2 ? `booting...\n${READY_MARKER}\n` : 'still installing...\n';
+        if (state.serialPolls === 1) {
+          return `+ readonly ready_marker=${READY_MARKER}\nstill installing...\n`;
+        }
+        return `booting...\n${READY_MARKER}\n`;
       },
       'images:create': () => {
         state.imageCreated = true;
@@ -477,9 +494,11 @@ describe('buildBenchHostImage source pinning, idempotency, lifecycle, and cleanu
     assert.ok(vmCreate.includes('--instance-termination-action=DELETE'));
     assert.ok(vmCreate.includes('--boot-disk-auto-delete'));
     assert.ok(vmCreate.includes(`--labels=purpose=${BUILDER_PURPOSE}`));
+    assert.equal(state.serialPolls, 2, 'must ignore trace-like substring line and wait for bare marker line');
     assert.ok(vmCreate.includes(
       `--metadata=source-image=${RESOLVED_SOURCE_NAME},source-image-id=${RESOLVED_SOURCE_ID},` +
-      `recipe-sha256=${expectedSha},recipe-commit=${FIXED_COMMIT}`,
+      `recipe-sha256=${expectedSha},recipe-commit=${FIXED_COMMIT},` +
+      'block-project-ssh-keys=TRUE,enable-oslogin=FALSE',
     ));
     assert.ok(vmCreate.includes(`--metadata-from-file=startup-script=${STARTUP_SCRIPT_PATH}`));
 
@@ -491,7 +510,8 @@ describe('buildBenchHostImage source pinning, idempotency, lifecycle, and cleanu
     assert.ok(imgCreate.includes(DEFAULT_STORAGE_LOCATION));
     assert.ok(imgCreate.includes(
       `--labels=purpose=${IMAGE_PURPOSE},os=ubuntu-2404,node=22-23-2,` +
-      `definition=${expectedHash},recipe_commit=${SHORT_COMMIT}`,
+      `definition=${expectedHash},recipe_commit=${SHORT_COMMIT},` +
+      `source_image=${RESOLVED_SOURCE_NAME},source_image_id=${RESOLVED_SOURCE_ID}`,
     ));
 
     const vmDelete = calls.find((c) => c[1] === 'instances' && c[2] === 'delete');
@@ -514,7 +534,12 @@ describe('buildBenchHostImage source pinning, idempotency, lifecycle, and cleanu
           id: CREATED_IMAGE_ID,
           family: IMAGE_FAMILY,
           status: 'READY',
-          labels: {purpose: IMAGE_PURPOSE, definition: expectedHash},
+          labels: {
+            purpose: IMAGE_PURPOSE,
+            definition: expectedHash,
+            source_image: 'ubuntu-2404-noble-amd64-v20261101',
+            source_image_id: '1111111111111111111',
+          },
         });
       },
       'instances:describe': () => {
@@ -542,8 +567,36 @@ describe('buildBenchHostImage source pinning, idempotency, lifecycle, and cleanu
 
     assert.equal(result.reused, true);
     assert.equal(result.imageId, CREATED_IMAGE_ID);
+    assert.equal(result.sourceImage, 'ubuntu-2404-noble-amd64-v20261101');
+    assert.equal(result.sourceImageId, '1111111111111111111');
     assert.equal(staleBuilderPresent, false);
     assert.equal(calls.filter((c) => c[2] === 'create').length, 0);
+    assert.equal(calls.filter((c) => c[2] === 'describe-from-family').length, 0);
+  });
+
+  it('refuses oversized --image-name or malformed --recipe-commit before any gcloud call', async () => {
+    const calls = [];
+    const runCommand = (args) => {
+      calls.push(args);
+      throw new Error('must not run gcloud');
+    };
+    await assert.rejects(
+      () => buildBenchHostImage({
+        project: AUTHORIZED_PROJECT,
+        imageName: 'a'.repeat(56),
+        maxRunDurationSeconds: 1800,
+      }, {env: AUTHORIZED_ENV, runCommand, resolveRecipeCommit: () => FIXED_COMMIT}),
+      /Invalid --image-name/u,
+    );
+    await assert.rejects(
+      () => buildBenchHostImage({
+        project: AUTHORIZED_PROJECT,
+        recipeCommit: 'deadbeef,injected=1',
+        maxRunDurationSeconds: 1800,
+      }, {env: AUTHORIZED_ENV, runCommand}),
+      /Invalid --recipe-commit/u,
+    );
+    assert.equal(calls.length, 0);
   });
 
   it('refuses an existing image whose family, status, purpose, or definition mismatches', async () => {
@@ -864,6 +917,19 @@ describe('validateBenchHostImage zero-apt live validation and cleanup', () => {
       sshKey: privPath,
       maxRunDurationSeconds: 900,
     };
+
+    // Missing required tool (e.g. tc/awk/ip) fails closed
+    const missingToolMock = makeValidatorMock();
+    await assert.rejects(
+      () => validateBenchHostImage(baseArgs, {
+        env: AUTHORIZED_ENV,
+        runCommand: missingToolMock.runCommand,
+        runSsh: () => JSON.stringify(makeValidProbePayload({missingTools: ['tc', 'ip']})),
+        sleep: async () => {},
+        validatorSuffix: '111111',
+      }),
+      /missing one or more required tools: tc,ip/u,
+    );
 
     // D19 world-writable docker socket refusal
     const d19Mock = makeValidatorMock();

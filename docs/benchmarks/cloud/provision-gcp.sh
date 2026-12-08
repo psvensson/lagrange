@@ -1456,8 +1456,12 @@ if [ "${VM_HOST_MODE}" = "prepared" ]; then
   echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), then place what the campaign needs:"
   echo "  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]"
   echo "Then preview and run with the same options (recording the prepared host image in substrate.hostImage):"
-  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\" --vm-image-project \"\${IMAGE_PROJECT}\" --dry-run"
-  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\" --vm-image-project \"\${IMAGE_PROJECT}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
+  FAMILY_HINT=""
+  if [ -n "${RESOLVED_IMAGE_FAMILY}" ]; then
+    FAMILY_HINT=" --vm-image-family \"\${IMAGE_FAMILY}\""
+  fi
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\"${FAMILY_HINT} --vm-image-project \"\${IMAGE_PROJECT}\" --dry-run"
+  echo "  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts \"\${HOSTS}\" --ssh-hosts \"\${SSH_HOSTS}\" --ssh-user \"\${SSH_USER}\" --vm-host-mode \"\${VM_HOST_MODE}\" --vm-image-name \"\${IMAGE_NAME}\" --vm-image-id \"\${IMAGE_ID}\"${FAMILY_HINT} --vm-image-project \"\${IMAGE_PROJECT}\" --formation-fail-fast-state \"/tmp/${CLUSTER_PREFIX}-formation-fail-fast.json\""
 else
   echo "Grant Docker access to \${SSH_USER} on each VM yourself (the script does not), put Node >= 22"
   echo "on the client VM, then place what the campaign needs (the campaign itself never pulls or fetches):"
