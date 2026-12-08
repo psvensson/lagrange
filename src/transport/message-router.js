@@ -50,14 +50,53 @@ const {
   TRANSPORT_TYPEOF,
   UNMATCHED_SERVICE_RESPONSE_WARN_INTERVAL_MS,
   WEBSOCKET_CONNECT_TIMEOUT_CONFIG_KEY,
+  WebSocket,
   normalizeToWebSocketAddress,
   uuidv4,
 } = MESSAGE_ROUTER_SHARED;
 
 function resolvePositiveWriterOption(value, defaultValue) {
-  return Number.isFinite(value) && value > TRANSPORT_NUM.ZERO ?
+  return Number.isFinite(value) && value >= TRANSPORT_NUM.ONE ?
     Math.floor(value) :
     defaultValue;
+}
+
+function isOpenActiveConnection(connection) {
+  return Boolean(
+    connection &&
+    connection.retired !== true &&
+    connection.state === ConnectionState.CONNECTED &&
+    connection.ws &&
+    connection.ws.readyState === WebSocket.OPEN,
+  );
+}
+
+function measureTotalPeerSocketBufferedBytes(router) {
+  let total = TRANSPORT_NUM.ZERO;
+  for (const [, connection] of router.nodeConnections) {
+    if (
+      isOpenActiveConnection(connection) &&
+      Number.isFinite(connection.ws.bufferedAmount) &&
+      connection.ws.bufferedAmount > TRANSPORT_NUM.ZERO
+    ) {
+      total += connection.ws.bufferedAmount;
+    }
+  }
+  return total;
+}
+
+function listOpenNonSelfPeerSockets(router) {
+  const sockets = [];
+  for (const [, connection] of router.nodeConnections) {
+    if (
+      isOpenActiveConnection(connection) &&
+      connection.isSelfConnection !== true &&
+      connection.nodeId !== router.nodeId
+    ) {
+      sockets.push(connection.ws);
+    }
+  }
+  return sockets;
 }
 
 function findConnectionBySocket(router, ws) {
@@ -69,15 +108,23 @@ function findConnectionBySocket(router, ws) {
   return null;
 }
 
-function terminateSocketSafely(ws) {
+function terminateSocketSafely(router, ws, context = {}) {
   if (!ws) {
     return;
   }
-  if (ws.terminate) {
-    ws.terminate();
-    return;
+  try {
+    if (ws.terminate) {
+      ws.terminate();
+      return;
+    }
+    ws.close?.();
+  } catch (error) {
+    router.logger.warn(ROUTER_LOG_MSG.FAILED_TERMINATE_EXISTING, {
+      nodeId: context.targetNodeId ?? null,
+      connectionId: context.connectionId ?? null,
+      error: error?.message || String(error),
+    });
   }
-  ws.close?.();
 }
 
 function handleServiceResponseFrameOversized(router, ws, details) {
@@ -94,7 +141,7 @@ function handleServiceResponseFrameOversized(router, ws, details) {
 function handleServiceResponseSocketReset(router, ws, reason, details) {
   const matched = findConnectionBySocket(router, ws);
   if (!matched) {
-    terminateSocketSafely(ws);
+    terminateSocketSafely(router, ws);
     return;
   }
   const {mapKey, connection} = matched;
@@ -116,11 +163,31 @@ function handleServiceResponseSocketReset(router, ws, reason, details) {
     reason,
     ...details,
   });
-  router.handleConnectionClose(mapKey, connection.connectionId);
-  terminateSocketSafely(ws);
+  router.handleConnectionClose(mapKey, connection.connectionId, ws);
+  terminateSocketSafely(router, ws, {
+    targetNodeId: connection.nodeId ?? null,
+    connectionId: connection.connectionId,
+  });
 }
 
 function resolveRouterServiceResponseWriterBounds(router, options) {
+  const defaultTotalSocketCap = Math.min(
+    TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES,
+    Math.max(
+      TRANSPORT_NUM.ONE,
+      Math.floor(
+        (router.consensusMaxTotalBufferedBytes * SERVICE_RESPONSE_PEER_HEADROOM_NUMERATOR) /
+          SERVICE_RESPONSE_PEER_HEADROOM_DENOMINATOR,
+      ),
+    ),
+  );
+  const maxTotalSocketBufferedBytes = Math.min(
+    resolvePositiveWriterOption(
+      options.serviceResponseMaxTotalSocketBufferedBytes,
+      defaultTotalSocketCap,
+    ),
+    router.consensusMaxTotalBufferedBytes,
+  );
   const defaultPeerSocketCap = Math.min(
     TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES,
     Math.max(
@@ -137,6 +204,7 @@ function resolveRouterServiceResponseWriterBounds(router, options) {
       defaultPeerSocketCap,
     ),
     router.consensusMaxPeerBufferedBytes,
+    maxTotalSocketBufferedBytes,
   );
   const highWaterBytes = Math.min(
     resolvePositiveWriterOption(
@@ -169,6 +237,7 @@ function resolveRouterServiceResponseWriterBounds(router, options) {
   return {
     highWaterBytes,
     maxSocketBufferedBytes,
+    maxTotalSocketBufferedBytes,
     maxFrameBytes,
     maxQueuedResponses: resolvePositiveWriterOption(
       options.serviceResponseMaxQueuedResponses,
@@ -195,6 +264,8 @@ function createRouterServiceResponseWriter(router, options) {
   return new ServiceResponseWriter({
     ...resolveRouterServiceResponseWriterBounds(router, options),
     timeSource: router.timeSource,
+    getTotalSocketBufferedBytes: () => measureTotalPeerSocketBufferedBytes(router),
+    listBufferedPeerSockets: () => listOpenNonSelfPeerSockets(router),
     onFrameOversized: (ws, details) =>
       handleServiceResponseFrameOversized(router, ws, details),
     onSocketReset: (ws, reason, details) =>
