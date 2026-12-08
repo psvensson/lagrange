@@ -960,3 +960,341 @@ test('retireConnection and handleConnectionClose clear writer immediately and la
       resetRouterProcess();
     }
   });
+
+test('B-2: 9 slow peers with 3.9 MiB responses stay below 24 MiB total cap, never starve 10th peer Raft, and reset on stall',
+  async () => {
+    configureRouterProcess('b2-router', {reconnectIntervalMs: 60000});
+    const clock = new VirtualTimeSource({startMs: 1000});
+    const router = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'b2-router',
+      timeSource: clock,
+      serviceResponseBackpressurePollMs: 100,
+    });
+    try {
+      const slowSockets = [];
+      const payload39Mib = 'X'.repeat(3900 * 1024);
+      for (let i = 1; i <= 9; i += 1) {
+        const ws = new MockBufferedSocket(0, {
+          onSend: (raw, sock) => {
+            sock.bufferedAmount += Buffer.byteLength(raw, 'utf8') +
+              TRANSPORT_DEFAULT.WS_MAX_FRAME_HEADER_BYTES;
+          },
+        });
+        attachPeerRecord(router, `slow-${i}`, ws);
+        slowSockets.push(ws);
+      }
+      const wsHealthy = new MockBufferedSocket(0);
+      attachPeerRecord(router, 'healthy-10', wsHealthy);
+
+      for (let i = 0; i < slowSockets.length; i += 1) {
+        router.sendRaw(slowSockets[i], buildServiceResponse(`big-${i + 1}`, payload39Mib));
+      }
+
+      const totalBufferedNow = slowSockets.reduce((sum, s) => sum + s.bufferedAmount, 0);
+      assert.ok(
+        totalBufferedNow <= TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES,
+        `total buffered (${totalBufferedNow}) stays <= 24 MiB cap`,
+      );
+      assert.ok(
+        slowSockets.some((s) => router.serviceResponseWriter.getQueueDepth(s) > 0),
+        'excess 3.9 MiB responses beyond 24 MiB cap are held in queue',
+      );
+      assert.ok(clock.pendingTimerCount() > 0, 'stuck >1 MiB writers stay monitored, never go idle');
+
+      // Healthy 10th peer sends Raft heartbeats with >= 8 MiB dedicated headroom: zero TOTAL_BUFFER_EXCEEDED.
+      const raftBeforeReset = await router.deliver(
+        'healthy-10/partition/g1-r2',
+        buildRaftHeartbeat('g1', 1),
+      );
+      assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(raftBeforeReset)), true);
+      assert.equal(
+        router.getStats().consensusDelivery.sendRefusals[
+          CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED
+        ] ?? 0,
+        0,
+      );
+
+      // Advance past maxStallMs: first wave of stuck peers resets, freeing total headroom.
+      clock.advance(TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_STALL_MS);
+      const firstWaveResets = slowSockets.filter((s) => s.terminated).length;
+      assert.ok(firstWaveResets >= 6, `first wave stuck peers reset (count=${firstWaveResets})`);
+
+      // Advance one more stall window so remaining stuck peers also reset cleanly.
+      clock.advance(TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_STALL_MS);
+      assert.equal(
+        slowSockets.every((s) => s.terminated),
+        true,
+        'all 9 permanently stuck slow peers deterministically reset',
+      );
+      assert.equal(wsHealthy.terminated, false, 'healthy 10th peer is never reset');
+      assert.equal(router.getStats().serviceResponseWriter.totalQueuedBytes, 0);
+      assert.equal(router.getStats().serviceResponseWriter.activeSockets, 0);
+
+      const raftAfterReset = await router.deliver(
+        'healthy-10/partition/g1-r2',
+        buildRaftHeartbeat('g1', 2),
+      );
+      assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(raftAfterReset)), true);
+      assert.equal(
+        router.getStats().consensusDelivery.sendRefusals[
+          CONSENSUS_SEND_REFUSAL.TOTAL_BUFFER_EXCEEDED
+        ] ?? 0,
+        0,
+      );
+    } finally {
+      await router.shutdown();
+      resetRouterProcess();
+    }
+  });
+
+test('B-2b: healthy peer blocked solely by sub-highWater buffered slow peers reclaims total headroom without self-reset',
+  async () => {
+    configureRouterProcess('b2b-router', {reconnectIntervalMs: 60000});
+    const clock = new VirtualTimeSource({startMs: 2000});
+    const router = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'b2b-router',
+      timeSource: clock,
+      consensusMaxPeerBufferedBytes: 4096,
+      consensusMaxTotalBufferedBytes: 4096,
+      serviceResponseBufferHighWaterBytes: 1024,
+      serviceResponseMaxSocketBufferedBytes: 2048,
+      serviceResponseMaxTotalSocketBufferedBytes: 2048,
+      serviceResponseMaxFrameBytes: 1024,
+      serviceResponseMaxStallMs: 300,
+      serviceResponseBackpressurePollMs: 50,
+    });
+    try {
+      // Three slow peers sit below highWater (700B each = 2100B > 2048B total cap).
+      const wsSlow1 = new MockBufferedSocket(800);
+      const wsSlow2 = new MockBufferedSocket(700);
+      const wsSlow3 = new MockBufferedSocket(600);
+      const wsHealthy = new MockBufferedSocket(0);
+      attachPeerRecord(router, 'sub-slow-1', wsSlow1);
+      attachPeerRecord(router, 'sub-slow-2', wsSlow2);
+      attachPeerRecord(router, 'sub-slow-3', wsSlow3);
+      attachPeerRecord(router, 'sub-healthy', wsHealthy);
+
+      router.sendRaw(wsHealthy, buildServiceResponse('h-small', 'ok'));
+      assert.equal(wsHealthy.sent.length, 0, 'held while total socket buffered exceeds cap');
+
+      clock.advance(300);
+      await nextImmediate();
+
+      assert.equal(wsSlow1.terminated, true, 'heaviest buffered slow peer evicted to reclaim headroom');
+      assert.equal(wsHealthy.terminated, false, 'healthy peer is never reset');
+      assert.equal(wsHealthy.sent.length, 1, 'healthy peer flushes immediately after reclamation');
+      assert.equal(wsHealthy.sent[0].messageId, 'h-small');
+
+      // Post-write drain progress resets the stall clock until bufferedAmount drops < highWater.
+      const wsDraining = new MockBufferedSocket(0, {
+        onSend: (_raw, sock) => {
+          sock.bufferedAmount = 1500;
+        },
+      });
+      attachPeerRecord(router, 'sub-draining', wsDraining);
+      router.sendRaw(wsDraining, buildServiceResponse('drain-1', 'ok'));
+      clock.advance(200);
+      wsDraining.bufferedAmount = 1300;
+      clock.advance(200);
+      wsDraining.bufferedAmount = 1100;
+      clock.advance(200);
+      wsDraining.bufferedAmount = 500;
+      clock.advance(50);
+      assert.equal(wsDraining.terminated, false, 'actively draining >highWater socket is never reset');
+    } finally {
+      await router.shutdown();
+      resetRouterProcess();
+    }
+  });
+
+test('B-3: rejectBeforeSend duplicate-close path keeps RECONNECTING, emits close once, and preserves reconnect timer',
+  async () => {
+    configureRouterProcess('b3-router', {reconnectIntervalMs: 5000});
+    const clock = new VirtualTimeSource({startMs: 3000});
+    const router = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'b3-router',
+      timeSource: clock,
+    });
+    router.initialized = true;
+    try {
+      const ws = new MockBufferedSocket(0);
+      ws.readyState = WebSocket.CLOSED;
+      const conn = attachPeerRecord(router, 'peer-b3', ws, {isIncoming: false});
+      // Wire the real close listener just like establishConnection does.
+      ws.on(TRANSPORT_EVENT.CLOSE, () => {
+        router.handleConnectionClose(conn.nodeId, conn.connectionId, ws);
+      });
+      let closeEvents = 0;
+      router.on(TRANSPORT_EVENT.CONNECTION_CLOSED, () => {
+        closeEvents += 1;
+      });
+
+      // Two concurrent pre-send calls hit rejectBeforeSend on the same closed socket.
+      await assert.rejects(
+        () => router.sendMessage(
+          conn, 'peer-b3/service/op', 'b3-m1', {type: 'OP'}, 'peer-b3', 'b3-c1', 1000,
+        ),
+        (err) => err?.code === ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      );
+      await assert.rejects(
+        () => router.sendMessage(
+          conn, 'peer-b3/service/op', 'b3-m2', {type: 'OP'}, 'peer-b3', 'b3-c2', 1000,
+        ),
+        (err) => err?.code === ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      );
+
+      assert.equal(closeEvents, 1, 'CONNECTION_CLOSED emitted exactly once');
+      assert.equal(conn.state, ConnectionState.RECONNECTING, 'state stays RECONNECTING');
+      assert.equal(Boolean(conn.reconnectTimeout), true, 'reconnect timer remains armed');
+      assert.equal(
+        router.resolveReconnectDisposition(conn).state,
+        ConnectionState.RECONNECTING,
+        'PENDING reconnect disposition never clobbers state to null/DISCONNECTED',
+      );
+    } finally {
+      await router.shutdown();
+      resetRouterProcess();
+    }
+  });
+
+test('NB-1/NB-2/NB-3: throwing victim terminate is isolated, 14B WS header counted, fractional bounds rejected',
+  async () => {
+    configureRouterProcess('nb-router', {reconnectIntervalMs: 5000});
+    const clock = new VirtualTimeSource({startMs: 4000});
+    const router = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'nb-router',
+      timeSource: clock,
+      serviceResponseBufferHighWaterBytes: 256,
+      serviceResponseMaxSocketBufferedBytes: 2048,
+      serviceResponseMaxTotalSocketBufferedBytes: 8192,
+      serviceResponseMaxFrameBytes: 1024,
+      serviceResponseMaxQueuedBytes: 1024,
+      serviceResponseMaxTotalQueuedBytes: 600,
+      serviceResponseMaxStallMs: 0.5,
+      serviceResponseMaxQueuedResponses: 0.25,
+    });
+    try {
+      // NB-3: fractional (0, 1) bounds must not floor to 0.
+      assert.equal(
+        router.serviceResponseWriter.maxStallMs,
+        TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_STALL_MS,
+      );
+      assert.equal(
+        router.serviceResponseWriter.maxQueuedResponses,
+        TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_QUEUED_RESPONSES,
+      );
+
+      // NB-1: victim socket whose terminate() throws during eviction never breaks healthy enqueue.
+      const wsVictim = new MockBufferedSocket(256);
+      wsVictim.terminate = () => {
+        throw new Error('victim terminate boom');
+      };
+      const wsHealthy = new MockBufferedSocket(0);
+      attachPeerRecord(router, 'nb-victim', wsVictim);
+      attachPeerRecord(router, 'nb-healthy', wsHealthy);
+
+      router.sendRaw(wsVictim, buildServiceResponse('v1', 'x'.repeat(350)));
+      router.sendRaw(wsHealthy, buildServiceResponse('h1', 'ok'));
+      assert.doesNotThrow(() => {
+        router.sendRaw(wsHealthy, buildServiceResponse('h2', 'y'.repeat(250)));
+      }, 'throwing victim terminate must never leak into healthy peer enqueue');
+      await nextImmediate();
+      assert.deepEqual(wsHealthy.sent.map((frame) => frame.messageId), ['h1', 'h2']);
+      assert.equal(router.nodeConnections.get('nb-victim').state, ConnectionState.RECONNECTING);
+
+      // NB-2: 14-byte WS header is accounted for in canWriteFrame headroom check.
+      const msg = buildServiceResponse('hdr-check', 'a'.repeat(100));
+      const payloadBytes = Buffer.byteLength(JSON.stringify(msg), 'utf8');
+      const wsHdr = new MockBufferedSocket(0);
+      const headerWriter = new ServiceResponseWriter({
+        highWaterBytes: 1000,
+        maxSocketBufferedBytes: payloadBytes + 100,
+        maxTotalSocketBufferedBytes: 4096,
+        maxFrameBytes: payloadBytes + 50,
+        timeSource: clock,
+      });
+      try {
+        // buffered + payloadBytes === maxSocketBufferedBytes, but +14 header exceeds cap.
+        wsHdr.bufferedAmount = 100;
+        assert.equal(headerWriter.canWriteFrame(wsHdr, payloadBytes), false);
+        // Once buffered drains by 14 bytes, payload + 14 fits exactly.
+        wsHdr.bufferedAmount = 100 - TRANSPORT_DEFAULT.WS_MAX_FRAME_HEADER_BYTES;
+        assert.equal(headerWriter.canWriteFrame(wsHdr, payloadBytes), true);
+      } finally {
+        headerWriter.clearAll();
+      }
+    } finally {
+      await router.shutdown();
+      resetRouterProcess();
+    }
+  });
+
+test('legitimate ~1.8 MiB SERVICE_RESPONSE (> 1 MiB highWater, <= 4 MiB maxFrame) delivers cleanly without Raft refusal',
+  async () => {
+    configureRouterProcess('large-resp');
+    const ports = createPortAllocator(import.meta.url);
+    const respPort = ports.getPort();
+    const reqPort = ports.getPort();
+    const responder = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'large-resp',
+      wsHost: HOST,
+      wsPort: respPort,
+    });
+    const requester = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION,
+      nodeId: 'large-req',
+      wsHost: HOST,
+      wsPort: reqPort,
+    });
+    try {
+      await responder.initialize({startServer: true});
+      await requester.initialize({startServer: true});
+      const raftReceived = [];
+      requester.register('large-req/partition/g1-r2', (env) => {
+        raftReceived.push(env.payload);
+        return null;
+      });
+      const expectedChunk = 'A'.repeat(1800 * 1024);
+      responder.register('large-resp/service/chunk', () => ({
+        chunk: expectedChunk,
+      }));
+      await requester.connectToNode('large-resp', `ws://${HOST}:${respPort}`);
+      await waitUntil(
+        () => responder.getCurrentPrimaryConnectionBootIncarnation('large-req') !== null &&
+          requester.getCurrentPrimaryConnectionBootIncarnation('large-resp') !== null,
+        'both routers connected and bidirectionally identified',
+      );
+
+      const delivery = await requester.deliver('large-resp/service/chunk', {type: 'FETCH_CHUNK'});
+      assert.equal(
+        isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery)),
+        true,
+        '~1.8 MiB legitimate response delivered cleanly under default bounds',
+      );
+      assert.equal(delivery.answer.chunk.length, expectedChunk.length);
+      assert.equal(responder.getStats().serviceResponseWriter.oversizedFrames, 0);
+      assert.equal(responder.getStats().serviceResponseWriter.socketResets, 0);
+
+      const raftOutcome = await responder.deliver(
+        'large-req/partition/g1-r2',
+        buildRaftHeartbeat('g1', 1),
+      );
+      assert.equal(isDeliveredTransportDeliveryOutcome(deliveryTransportOf(raftOutcome)), true);
+      await waitUntil(() => raftReceived.length === 1, 'Raft heartbeat received after 1.8 MiB reply');
+      assert.equal(
+        responder.getStats().consensusDelivery.sendRefusals[
+          CONSENSUS_SEND_REFUSAL.PEER_BUFFER_EXCEEDED
+        ] ?? 0,
+        0,
+      );
+    } finally {
+      await requester.shutdown();
+      await responder.shutdown();
+      resetRouterProcess();
+    }
+  });

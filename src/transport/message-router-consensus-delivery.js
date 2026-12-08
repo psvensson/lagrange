@@ -587,7 +587,7 @@ function resetDesyncedHeartbeatConnection(router, delivery, ws, hbEpoch) {
     connectionId: delivery.connectionId,
     hbEpoch,
   });
-  router.handleConnectionClose(senderNodeId, delivery.connectionId);
+  router.handleConnectionClose(senderNodeId, delivery.connectionId, activeWs);
   try {
     activeWs.terminate();
   } catch (_err) {

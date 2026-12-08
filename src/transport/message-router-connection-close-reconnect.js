@@ -316,7 +316,7 @@ class MessageRouterConnectionCloseReconnect {
       state = ConnectionState.CLOSED;
     } else if (connectionInfo.reconnectTimeout) {
       kind = RECONNECT_DISPOSITION.PENDING;
-      state = null;
+      state = ConnectionState.RECONNECTING;
     // A member peer is dialed for as long as it stays one, at the capped
     // cadence (reconnectDelayMs): raft envelopes never dial (the consensus
     // delivery class), so this schedule is what re-joins two live members

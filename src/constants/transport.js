@@ -74,16 +74,22 @@ const TRANSPORT_DEFAULT = Object.freeze({
   CONSENSUS_MAX_TOTAL_BUFFERED_BYTES: 32 * BULK_CHANNEL_MIB,
   // High-water mark and hard bounds for outbound SERVICE_RESPONSE frames on a
   // peer socket. Keeping maxSocketBufferedBytes at 6 MiB leaves >= 2 MiB of
-  // dedicated Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES (8 MiB),
-  // and 1 MiB high-water + 4 MiB max frame = 5 MiB <= 6 MiB < 8 MiB.
+  // dedicated per-peer Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES
+  // (8 MiB), keeping maxTotalSocketBufferedBytes at 24 MiB leaves >= 8 MiB of
+  // dedicated cross-peer Raft headroom below CONSENSUS_MAX_TOTAL_BUFFERED_BYTES
+  // (32 MiB), and 1 MiB high-water + 4 MiB max frame = 5 MiB <= 6 MiB < 8 MiB.
   SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES: BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES: 6 * BULK_CHANNEL_MIB,
+  SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES: 24 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_FRAME_BYTES: 4 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_QUEUED_RESPONSES: 64,
   SERVICE_RESPONSE_MAX_QUEUED_BYTES: 4 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_TOTAL_QUEUED_BYTES: 16 * BULK_CHANNEL_MIB,
   SERVICE_RESPONSE_MAX_STALL_MS: 5000,
   SERVICE_RESPONSE_MAX_ERROR_TEXT_CHARS: 1024,
+  // RFC 6455 maximum single WebSocket frame header overhead (2 base + 8
+  // extended payload length + 4 masking key bytes).
+  WS_MAX_FRAME_HEADER_BYTES: 14,
   SERVICE_RESPONSE_BACKPRESSURE_POLL_MS: 5,
   // ends-on: the peer acknowledges or answers the message
   MESSAGE_TIMEOUT_MS: 5000,
@@ -339,6 +345,7 @@ const SERVICE_RESPONSE_WRITER_RESET_REASON = Object.freeze({
   QUEUE_LENGTH_EXCEEDED: 'queue_length_exceeded',
   QUEUE_BYTES_EXCEEDED: 'queue_bytes_exceeded',
   TOTAL_QUEUED_BYTES_EXCEEDED: 'total_queued_bytes_exceeded',
+  TOTAL_SOCKET_BUFFERED_BYTES_EXCEEDED: 'total_socket_buffered_bytes_exceeded',
   STALL_TIMEOUT: 'stall_timeout',
   SOCKET_WRITE_FAILED: 'socket_write_failed',
 });

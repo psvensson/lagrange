@@ -28,7 +28,7 @@
   "censusSize": 3012,
   "digest": "fnv1a32-96e3bb1d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-6a9c6840",
+  "observationDigest": "fnv1a32-8afe7691",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -36015,7 +36015,8 @@
     },
     "test/transport/message-router-response-writer.test.js": {
       "files": [
-        "src/transport/message-router-response-writer.js"
+        "src/transport/message-router-response-writer.js",
+        "src/transport/transport-error-codes.js"
       ]
     },
     "test/transport/message-router-superseded-delivery-completion.test.js": {

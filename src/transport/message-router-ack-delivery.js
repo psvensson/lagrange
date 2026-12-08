@@ -19,15 +19,17 @@ function rejectBeforeSend(router, connection, targetNodeId, reject) {
   const retryAfterMs = router.resolveReconnectRetryAfterMs(active);
   if (active && active.isIncoming !== true && active.isSelfConnection !== true) {
     const staleWs = active.ws;
-    router.handleConnectionClose(targetNodeId, active.connectionId);
-    try {
-      if (typeof staleWs?.terminate === 'function') staleWs.terminate();
-      else if (typeof staleWs?.close === 'function') staleWs.close();
-    } catch (error) {
-      router.logger.warn(ROUTER_LOG_MSG.FAILED_TERMINATE_EXISTING, {
-        nodeId: targetNodeId, connectionId: active.connectionId,
-        error: error?.message ?? String(error),
-      });
+    if (staleWs) {
+      router.handleConnectionClose(targetNodeId, active.connectionId, staleWs);
+      try {
+        if (staleWs.terminate) staleWs.terminate();
+        else staleWs.close?.();
+      } catch (error) {
+        router.logger.warn(ROUTER_LOG_MSG.FAILED_TERMINATE_EXISTING, {
+          nodeId: targetNodeId, connectionId: active.connectionId,
+          error: error?.message ?? String(error),
+        });
+      }
     }
   }
   reject(router.buildConnectionClosedError(targetNodeId, {beforeSend: true, retryAfterMs}));

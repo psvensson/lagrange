@@ -4,19 +4,24 @@
  * Control frames (ACK, PING, PONG, IDENTIFY) and CONSENSUS_ENVELOPE Raft
  * batches write immediately on the peer WebSocket, bypassing this queue.
  * Multi-kilobyte SERVICE_RESPONSE bursts are serialized once at admission,
- * measured in exact UTF-8 wire bytes, paced one frame per event-loop turn,
- * and held whenever ws.bufferedAmount reaches
- * SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES (1 MiB) or writing the next frame
+ * measured in exact UTF-8 wire bytes (plus WebSocket frame header overhead),
+ * paced one frame per event-loop turn, and held whenever ws.bufferedAmount
+ * reaches SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES (1 MiB), writing the frame
  * would exceed SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES (6 MiB, leaving
- * >= 2 MiB dedicated Raft headroom below CONSENSUS_MAX_PEER_BUFFERED_BYTES).
+ * >= 2 MiB dedicated per-peer Raft headroom below
+ * CONSENSUS_MAX_PEER_BUFFERED_BYTES), or cross-peer socket buffers would
+ * exceed SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES (24 MiB, leaving
+ * >= 8 MiB dedicated cross-peer Raft headroom below
+ * CONSENSUS_MAX_TOTAL_BUFFERED_BYTES).
  *
  * Hard bounds prevent any slow or stalled peer from accumulating unbounded
  * heap queues or starving Raft consensus:
  * - Single frames above maxFrameBytes are replaced per-frame with a small
  *   capped correlated error SERVICE_RESPONSE without disturbing the socket.
  * - Per-socket queue length/byte bounds, cross-socket total queued byte
- *   bounds (evicting the heaviest stalled peer first), and the per-socket
- *   stall watchdog deterministically reset only stalled peer sockets.
+ *   bounds (evicting the heaviest stalled peer first), post-write buffer
+ *   stall monitoring, and cross-socket buffered-headroom reclamation
+ *   deterministically reset only stalled/saturated peer sockets.
  * - Serialization failure stays isolated to the offending response frame
  *   (W-ENV-8): an immediate write rethrows to the caller's `.catch(...)` error
  *   responder, and a queued frame emits a capped correlated error response.
@@ -60,7 +65,7 @@ const FRAME_WRITE_OUTCOME = Object.freeze({
 });
 
 function resolvePositiveInt(value, defaultValue) {
-  return Number.isFinite(value) && value > TRANSPORT_NUM.ZERO ?
+  return Number.isFinite(value) && value >= TRANSPORT_NUM.ONE ?
     Math.floor(value) :
     defaultValue;
 }
@@ -69,6 +74,10 @@ function socketBufferedBytes(ws) {
   return Number.isFinite(ws?.bufferedAmount) && ws.bufferedAmount > TRANSPORT_NUM.ZERO ?
     ws.bufferedAmount :
     TRANSPORT_NUM.ZERO;
+}
+
+function wireFrameBytes(byteLength) {
+  return byteLength + TRANSPORT_DEFAULT.WS_MAX_FRAME_HEADER_BYTES;
 }
 
 function cancelWriterSchedule(state, timeSource) {
@@ -160,23 +169,86 @@ function selectEvictionVictim(socketStates, currentWs, currentWsStalled) {
   return best;
 }
 
+function isBetterBufferedVictim(candidate, best) {
+  if (!best) {
+    return true;
+  }
+  if (candidate.totalBytes !== best.totalBytes) {
+    return candidate.totalBytes > best.totalBytes;
+  }
+  const candidateStalled = candidate.stalledSinceMs !== STALL_UNSET;
+  const bestStalled = best.stalledSinceMs !== STALL_UNSET;
+  if (candidateStalled !== bestStalled) {
+    return candidateStalled;
+  }
+  return candidateStalled && candidate.stalledSinceMs < best.stalledSinceMs;
+}
+
+function selectBufferedSocketEvictionVictim(peerSockets, socketStates, currentWs, evicted) {
+  let best = null;
+  for (const candidateWs of peerSockets) {
+    if (!candidateWs || candidateWs === currentWs || evicted.has(candidateWs)) {
+      continue;
+    }
+    const bufferedBytes = socketBufferedBytes(candidateWs);
+    if (bufferedBytes <= TRANSPORT_NUM.ZERO) {
+      continue;
+    }
+    const candidateState = socketStates.get(candidateWs);
+    const queuedBytes = candidateState ? candidateState.queuedBytes : TRANSPORT_NUM.ZERO;
+    const queuedResponses = candidateState ? candidateState.queue.length : TRANSPORT_NUM.ZERO;
+    const stalledSinceMs = candidateState ? candidateState.stalledSinceMs : STALL_UNSET;
+    const candidate = {
+      ws: candidateWs,
+      bufferedBytes,
+      queuedBytes,
+      queuedResponses,
+      totalBytes: bufferedBytes + queuedBytes,
+      stalledSinceMs,
+    };
+    if (isBetterBufferedVictim(candidate, best)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+function updateStallDrainClock(state, nowMs, buffered) {
+  if (state.stalledSinceMs === STALL_UNSET || buffered < state.lastObservedBufferedBytes) {
+    state.stalledSinceMs = nowMs;
+    state.lastObservedBufferedBytes = buffered;
+  }
+}
+
 function resolveWriterConfig(options) {
   const highWaterBytes = resolvePositiveInt(
     options.highWaterBytes,
     TRANSPORT_DEFAULT.SERVICE_RESPONSE_BUFFER_HIGH_WATER_BYTES,
   );
-  const maxSocketBufferedBytes = resolvePositiveInt(
-    options.maxSocketBufferedBytes,
-    TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES,
+  const maxTotalSocketBufferedBytes = resolvePositiveInt(
+    options.maxTotalSocketBufferedBytes,
+    TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_TOTAL_SOCKET_BUFFERED_BYTES,
+  );
+  const maxSocketBufferedBytes = Math.min(
+    resolvePositiveInt(
+      options.maxSocketBufferedBytes,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_SOCKET_BUFFERED_BYTES,
+    ),
+    maxTotalSocketBufferedBytes,
   );
   const rawMaxFrameBytes = resolvePositiveInt(
     options.maxFrameBytes,
     TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_FRAME_BYTES,
   );
+  const maxWritableFrameBytes = Math.max(
+    TRANSPORT_NUM.ONE,
+    maxSocketBufferedBytes - TRANSPORT_DEFAULT.WS_MAX_FRAME_HEADER_BYTES,
+  );
   return {
     highWaterBytes,
     maxSocketBufferedBytes,
-    maxFrameBytes: Math.min(rawMaxFrameBytes, maxSocketBufferedBytes),
+    maxTotalSocketBufferedBytes,
+    maxFrameBytes: Math.min(rawMaxFrameBytes, maxWritableFrameBytes),
     pollMs: resolvePositiveInt(
       options.pollMs,
       TRANSPORT_DEFAULT.SERVICE_RESPONSE_BACKPRESSURE_POLL_MS,
@@ -209,6 +281,7 @@ class ServiceResponseWriter {
     const config = resolveWriterConfig(options);
     this.highWaterBytes = config.highWaterBytes;
     this.maxSocketBufferedBytes = config.maxSocketBufferedBytes;
+    this.maxTotalSocketBufferedBytes = config.maxTotalSocketBufferedBytes;
     this.maxFrameBytes = config.maxFrameBytes;
     this.pollMs = config.pollMs;
     this.maxQueuedResponses = config.maxQueuedResponses;
@@ -219,6 +292,8 @@ class ServiceResponseWriter {
     this.timeSource = resolveTimeSource(options);
     this.onSocketReset = options.onSocketReset ?? NOOP_CALLBACK;
     this.onFrameOversized = options.onFrameOversized ?? NOOP_CALLBACK;
+    this.getTotalSocketBufferedBytes = options.getTotalSocketBufferedBytes ?? null;
+    this.listBufferedPeerSockets = options.listBufferedPeerSockets ?? null;
     this.socketStates = new Map();
     this.totalQueuedBytes = TRANSPORT_NUM.ZERO;
     this.oversizedFrames = TRANSPORT_NUM.ZERO;
@@ -237,6 +312,7 @@ class ServiceResponseWriter {
     );
     state.queuedBytes = TRANSPORT_NUM.ZERO;
     state.stalledSinceMs = STALL_UNSET;
+    state.lastObservedBufferedBytes = TRANSPORT_NUM.ZERO;
     state.queue.length = TRANSPORT_NUM.ZERO;
     state.phase = WRITER_PHASE.IDLE;
     ws?.removeListener?.(TRANSPORT_EVENT.CLOSE, state.onClose);
@@ -268,10 +344,40 @@ class ServiceResponseWriter {
     };
   }
 
-  canWriteFrame(ws, byteLength) {
+  readTotalSocketBufferedBytes() {
+    if (this.getTotalSocketBufferedBytes) {
+      const reported = this.getTotalSocketBufferedBytes();
+      return Number.isFinite(reported) && reported > TRANSPORT_NUM.ZERO ?
+        reported :
+        TRANSPORT_NUM.ZERO;
+    }
+    let total = TRANSPORT_NUM.ZERO;
+    for (const sock of this.socketStates.keys()) {
+      total += socketBufferedBytes(sock);
+    }
+    return total;
+  }
+
+  listCandidatePeerSockets() {
+    return this.listBufferedPeerSockets ?
+      this.listBufferedPeerSockets() :
+      [...this.socketStates.keys()];
+  }
+
+  canWriteFramePerSocket(ws, byteLength) {
     const buffered = socketBufferedBytes(ws);
     return buffered < this.highWaterBytes &&
-      buffered + byteLength <= this.maxSocketBufferedBytes;
+      buffered + wireFrameBytes(byteLength) <= this.maxSocketBufferedBytes;
+  }
+
+  hasTotalSocketBufferedHeadroom(byteLength) {
+    return this.readTotalSocketBufferedBytes() + wireFrameBytes(byteLength) <=
+      this.maxTotalSocketBufferedBytes;
+  }
+
+  canWriteFrame(ws, byteLength) {
+    return this.canWriteFramePerSocket(ws, byteLength) &&
+      this.hasTotalSocketBufferedHeadroom(byteLength);
   }
 
   failAndResetSocket(ws, reason, details = {}) {
@@ -290,6 +396,7 @@ class ServiceResponseWriter {
       queue: [],
       queuedBytes: TRANSPORT_NUM.ZERO,
       stalledSinceMs: STALL_UNSET,
+      lastObservedBufferedBytes: TRANSPORT_NUM.ZERO,
       phase: WRITER_PHASE.IDLE,
       schedule: {kind: SCHEDULE_KIND.NONE, handle: undefined},
       onClose,
@@ -314,20 +421,92 @@ class ServiceResponseWriter {
     state.schedule = {kind: SCHEDULE_KIND.BACKPRESSURE, handle};
   }
 
+  reclaimTotalSocketBufferedHeadroom(ws, state, head) {
+    const evicted = new Set();
+    while (!this.hasTotalSocketBufferedHeadroom(head.byteLength)) {
+      const victim = selectBufferedSocketEvictionVictim(
+        this.listCandidatePeerSockets(),
+        this.socketStates,
+        ws,
+        evicted,
+      );
+      if (!victim) {
+        this.failAndResetSocket(
+          ws,
+          SERVICE_RESPONSE_WRITER_RESET_REASON.TOTAL_SOCKET_BUFFERED_BYTES_EXCEEDED,
+          {
+            queuedResponses: state.queue.length,
+            queuedBytes: state.queuedBytes,
+            bufferedBytes: socketBufferedBytes(ws),
+            totalSocketBufferedBytes: this.readTotalSocketBufferedBytes(),
+            maxTotalSocketBufferedBytes: this.maxTotalSocketBufferedBytes,
+            nextFrameBytes: head.byteLength,
+          },
+        );
+        return;
+      }
+      evicted.add(victim.ws);
+      this.failAndResetSocket(
+        victim.ws,
+        SERVICE_RESPONSE_WRITER_RESET_REASON.TOTAL_SOCKET_BUFFERED_BYTES_EXCEEDED,
+        {
+          queuedResponses: victim.queuedResponses,
+          queuedBytes: victim.queuedBytes,
+          bufferedBytes: victim.bufferedBytes,
+          totalSocketBufferedBytes: this.readTotalSocketBufferedBytes(),
+          maxTotalSocketBufferedBytes: this.maxTotalSocketBufferedBytes,
+          evictedForOtherSocket: true,
+        },
+      );
+    }
+    if (ws.readyState === WebSocket.OPEN && this.socketStates.get(ws) === state) {
+      state.stalledSinceMs = STALL_UNSET;
+      state.lastObservedBufferedBytes = TRANSPORT_NUM.ZERO;
+      this.scheduleDrain(ws, state, true);
+    }
+  }
+
   handleBackpressuredDrain(ws, state, head) {
     const nowMs = this.timeSource.now();
-    if (state.stalledSinceMs === STALL_UNSET) {
-      state.stalledSinceMs = nowMs;
+    const buffered = socketBufferedBytes(ws);
+    updateStallDrainClock(state, nowMs, buffered);
+    const stalledMs = nowMs - state.stalledSinceMs;
+    if (stalledMs < this.maxStallMs) {
+      this.scheduleDrain(ws, state, false);
+      return;
     }
+    if (this.canWriteFramePerSocket(ws, head.byteLength)) {
+      this.reclaimTotalSocketBufferedHeadroom(ws, state, head);
+      return;
+    }
+    this.failAndResetSocket(ws, SERVICE_RESPONSE_WRITER_RESET_REASON.STALL_TIMEOUT, {
+      stalledMs,
+      maxStallMs: this.maxStallMs,
+      queuedResponses: state.queue.length,
+      queuedBytes: state.queuedBytes,
+      bufferedBytes: buffered,
+      nextFrameBytes: head.byteLength,
+    });
+  }
+
+  handlePostWriteDrainMonitor(ws, state) {
+    const buffered = socketBufferedBytes(ws);
+    if (buffered < this.highWaterBytes) {
+      state.stalledSinceMs = STALL_UNSET;
+      state.lastObservedBufferedBytes = TRANSPORT_NUM.ZERO;
+      state.phase = WRITER_PHASE.IDLE;
+      return;
+    }
+    const nowMs = this.timeSource.now();
+    updateStallDrainClock(state, nowMs, buffered);
     const stalledMs = nowMs - state.stalledSinceMs;
     if (stalledMs >= this.maxStallMs) {
       this.failAndResetSocket(ws, SERVICE_RESPONSE_WRITER_RESET_REASON.STALL_TIMEOUT, {
         stalledMs,
         maxStallMs: this.maxStallMs,
-        queuedResponses: state.queue.length,
-        queuedBytes: state.queuedBytes,
-        bufferedBytes: socketBufferedBytes(ws),
-        nextFrameBytes: head.byteLength,
+        queuedResponses: TRANSPORT_NUM.ZERO,
+        queuedBytes: TRANSPORT_NUM.ZERO,
+        bufferedBytes: buffered,
       });
       return;
     }
@@ -335,19 +514,18 @@ class ServiceResponseWriter {
   }
 
   scheduleAfterWrite(ws, state) {
-    state.stalledSinceMs = STALL_UNSET;
-    if (state.queue.length === TRANSPORT_NUM.ZERO) {
-      this.scheduleDrain(ws, state, true);
-      return;
-    }
-    const nextWritable = this.canWriteFrame(
-      ws,
-      state.queue[TRANSPORT_NUM.ZERO].byteLength,
-    );
-    if (!nextWritable) {
+    const buffered = socketBufferedBytes(ws);
+    const immediate = state.queue.length === TRANSPORT_NUM.ZERO ?
+      buffered < this.highWaterBytes :
+      this.canWriteFrame(ws, state.queue[TRANSPORT_NUM.ZERO].byteLength);
+    if (immediate) {
+      state.stalledSinceMs = STALL_UNSET;
+      state.lastObservedBufferedBytes = TRANSPORT_NUM.ZERO;
+    } else {
       state.stalledSinceMs = this.timeSource.now();
+      state.lastObservedBufferedBytes = buffered;
     }
-    this.scheduleDrain(ws, state, nextWritable);
+    this.scheduleDrain(ws, state, immediate);
   }
 
   drainNext(ws, state) {
@@ -360,8 +538,7 @@ class ServiceResponseWriter {
       return;
     }
     if (state.queue.length === TRANSPORT_NUM.ZERO) {
-      state.stalledSinceMs = STALL_UNSET;
-      state.phase = WRITER_PHASE.IDLE;
+      this.handlePostWriteDrainMonitor(ws, state);
       return;
     }
     const head = state.queue[TRANSPORT_NUM.ZERO];
@@ -392,6 +569,11 @@ class ServiceResponseWriter {
   activateWriter(ws, state, immediate) {
     state.phase = WRITER_PHASE.ACTIVE;
     this.scheduleDrain(ws, state, immediate);
+  }
+
+  activateAfterWrite(ws, state) {
+    state.phase = WRITER_PHASE.ACTIVE;
+    this.scheduleAfterWrite(ws, state);
   }
 
   checkPreSerializationQueueBounds(ws, state) {
@@ -523,9 +705,9 @@ class ServiceResponseWriter {
       });
       return;
     }
-    const wsStalled = !this.canWriteFrame(ws, byteLength);
+    const wsPerSocketStalled = !this.canWriteFramePerSocket(ws, byteLength);
     if (this.totalQueuedBytes + byteLength > this.maxTotalQueuedBytes &&
-      !this.evictToMakeRoom(ws, state, byteLength, wsStalled)) {
+      !this.evictToMakeRoom(ws, state, byteLength, wsPerSocketStalled)) {
       return;
     }
     state.queue.push({payload: wirePayload, byteLength});
@@ -537,6 +719,7 @@ class ServiceResponseWriter {
     );
     if (!headWritable && state.stalledSinceMs === STALL_UNSET) {
       state.stalledSinceMs = this.timeSource.now();
+      state.lastObservedBufferedBytes = socketBufferedBytes(ws);
     }
     if (state.phase === WRITER_PHASE.IDLE) {
       this.activateWriter(ws, state, headWritable);
@@ -574,7 +757,7 @@ class ServiceResponseWriter {
         });
         return;
       }
-      this.activateWriter(ws, state, true);
+      this.activateAfterWrite(ws, state);
       return;
     }
     this.enqueuePreparedFrame(ws, state, wirePayload, byteLength);
