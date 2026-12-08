@@ -1,22 +1,11 @@
 import {isDeepStrictEqual} from 'node:util';
-import {
-  readRaftDurabilityClockMs, recordRaftApplySlice, recordRaftGroupClosed,
-  recordRaftGroupOpened, recordRaftInboundDrainTurn,
-  recordRaftInboundEnvelopeStepped, recordRaftInboundReady,
-  recordRaftProposalBatch,
-} from '../diagnostics/raft-durability-census.js';
+import {readRaftDurabilityClockMs, recordRaftApplySlice, recordRaftGroupClosed, recordRaftGroupOpened, recordRaftInboundDrainTurn, recordRaftInboundEnvelopeStepped, recordRaftInboundReady, recordRaftProposalBatch} from '../diagnostics/raft-durability-census.js';
 import {readStateField} from '../utils/state-field-read.js';
-import {
-  COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE,
-} from './raft-committed-membership-constants.js';
+import {COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE, PARTICIPATION_GATE} from './raft-committed-membership-constants.js';
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {extractEntriesMaxHlc} from './raft-rs-snapshot-witness.js';
-import {
-  armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer,
-  cancelOwnedResumptionTimer, createGroupInboundDrainBudget,
-  scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer,
-} from './raft-rs-inbound-timer-custody.js';
+import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer} from './raft-rs-inbound-timer-custody.js';
 import {RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_COMMIT_DURABILITY} from './raft-rs-durable-store-constants.js';
 import {admitRaftRsMessage} from './raft-rs-ingress.js';
 import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
@@ -25,15 +14,8 @@ import {recordInboundStepRefusal, sendMessages} from './raft-rs-peer-delivery.js
 import {INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope, inboundQueueLength, queueInboundEnvelope, stepBatchableInboundResponses} from './raft-rs-inbound-queue.js';
 import {answerPendingSnapshotResponse, clearStalePendingSnapshots} from './raft-rs-pending-snapshot.js';
 import {openedLastIndex, persistedLastIndexAfter} from './raft-rs-local-log-guard.js';
-import {
-  applicationFailureOf, durableProgressOf, durableRecordReadFailure,
-  enterReseedHold, hostFailure, recordReseedHold, refuseInboundStep,
-  reportCoreTrap, reportRuntimeReplaced, reportTransferAdmissionFailure, reportWaitBoundExceeded,
-} from './raft-rs-runtime-faults.js';
-import {
-  decideLeadershipTransfer, droppedByLeadershipTransfer, leadershipTransferInProgress,
-  transferRefusal,
-} from './raft-rs-leadership-transfer.js';
+import {applicationFailureOf, durableProgressOf, durableRecordReadFailure, enterReseedHold, hostFailure, recordReseedHold, refuseInboundStep, reportCoreTrap, reportRuntimeReplaced, reportTransferAdmissionFailure, reportWaitBoundExceeded} from './raft-rs-runtime-faults.js';
+import {decideLeadershipTransfer, droppedByLeadershipTransfer, leadershipTransferInProgress, transferRefusal} from './raft-rs-leadership-transfer.js';
 import {RAFT_RS_CONF_CHANGE_ENTRY_TYPES} from './raft-rs-ready-loop-constants.js';
 import {RAFT_RS_INITIAL_APPLIED, RAFT_RS_READY_DRAIN_MAX_CYCLES} from './raft-rs-group-constants.js';
 import {RAFT_RS_PEER_IDENTITY_RESOLUTION} from './raft-rs-peer-identity-constants.js';
@@ -57,32 +39,16 @@ import {
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
 import {PROPOSE_COMMAND, proposeUnderSubmittedTerm, withSubmittedTerm} from './raft-rs-proposal-term.js';
 import {confChangeSettlement, evaluateTenureCatchUpOnDrain} from './raft-rs-conf-change-admission.js';
-import {
-  answerConfChangeRefusal, executeTypedConfChangeOperation, refusedConfChange,
-} from './raft-rs-conf-change-refusal-answer.js';
+import {answerConfChangeRefusal, executeTypedConfChangeOperation, refusedConfChange} from './raft-rs-conf-change-refusal-answer.js';
 import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
-import {
-  admitsReplica, createdParticipationGate, recordAppliedEntry,
-  durableRecordIncompatible, identityUnrecorded, participationGateClosed,
-  participationGateColumns, participationObservation, openingWithoutRecordRefusal,
-  restoreAppliedTerm, restoredParticipationGate, recordIdentity,
-  settleParticipationGate, snapshotAdmitsReplica, withIdentityRecord,
-} from './raft-rs-participation-gate.js';
-import {
-  answerCommittedMembership, answerCommittedLearnerAction, projectPeerRole,
-  readCommittedMembershipView,
-} from './raft-rs-committed-membership-read.js';
+import {admitsReplica, createdParticipationGate, recordAppliedEntry, durableRecordIncompatible, identityUnrecorded, participationGateClosed, participationGateColumns, participationObservation, openingWithoutRecordRefusal, restoreAppliedTerm, restoredParticipationGate, recordIdentity, settleParticipationGate, snapshotAdmitsReplica, withIdentityRecord} from './raft-rs-participation-gate.js';
+import {answerCommittedMembership, answerCommittedLearnerAction, projectPeerRole, readCommittedMembershipView} from './raft-rs-committed-membership-read.js';
 import {committedMembershipContext} from './raft-rs-committed-membership-context.js';
-import {
-  MAX_NORMAL_APPLY_SLICE, applyCommittedEntrySliceTransaction, nextCommittedEntrySlice,
-} from './raft-rs-application-transaction-owner.js';
+import {MAX_NORMAL_APPLY_SLICE, applyCommittedEntrySliceTransaction, nextCommittedEntrySlice} from './raft-rs-application-transaction-owner.js';
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
-import {
-  continueTurn, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue,
-} from './raft-rs-turn-answer.js';
+import {continueTurn, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
-import {PARTICIPATION_GATE} from './raft-committed-membership-constants.js';
 import {proposeMembershipTransition} from './raft-rs-membership-transition-runtime.js';
 
 const {CORE_OK, CORE_REFUSED, CORE_FATAL, HOST_FAILURE} = RAFT_OPERATION_OUTCOME;
@@ -1193,26 +1159,47 @@ function planLightCommitPersistence(group, lightValue) {
   }
   return {
     pendingCommit: commitIndex,
-    coalesce: lightValue.messages.length === 0 && lightValue.committedEntries.length > 0,
+    coalesce: lightValue.messages.length === 0 && lightValue.committedEntries.length > 0 &&
+      persistenceAdmitted(group),
   };
+}
+
+const LIGHT_READY_PERSISTENCE_PHASE = 'light-ready-persistence';
+
+function persistLightCommitOrFail(group, pendingCommit) {
+  try {
+    group.store.putCommitIndex(group.groupId, pendingCommit);
+    return null;
+  } catch (error) {
+    return groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error);
+  }
+}
+
+function applyLightEntries(group, expectedGeneration, entries, pendingCommit, coalesce) {
+  const apply = () => applyEntries(group, expectedGeneration, entries);
+  try {
+    return coalesce ?
+      group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
+  } catch (error) {
+    return groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error);
+  }
 }
 
 function finishLightReady(group, expectedGeneration, ready, lightValue) {
   const {pendingCommit, coalesce} = planLightCommitPersistence(group, lightValue);
   if (pendingCommit !== null && !coalesce) {
-    try {
-      group.store.putCommitIndex(group.groupId, pendingCommit);
-    } catch (error) {
-      return settledTurn(groupHostFailure(group, 'light-ready-persistence', error));
-    }
+    const failed = persistLightCommitOrFail(group, pendingCommit);
+    if (failed !== null) return settledTurn(failed);
   }
   const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, lightValue);
-  if (!memCommitted.ok) return settledTurn(memCommitted.result);
+  if (!memCommitted.ok) {
+    if (coalesce) persistLightCommitOrFail(group, pendingCommit);
+    return settledTurn(memCommitted.result);
+  }
   const lightSent = sendMessages(group, lightValue.messages);
   return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
-    const apply = () => applyEntries(group, expectedGeneration, lightValue.committedEntries);
-    const lightApplied = coalesce ?
-      group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
+    const lightApplied = applyLightEntries(
+      group, expectedGeneration, lightValue.committedEntries, pendingCommit, coalesce);
     if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
     const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
     return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);

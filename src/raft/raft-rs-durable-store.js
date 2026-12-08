@@ -310,6 +310,9 @@ class RaftRsDurableStore {
       return fn();
     } finally {
       this.pendingCoalescedCommitIndex = null;
+      if (this.db.open && !this.isCommitIndexPersisted(groupId, commitIndex)) {
+        this.putCommitIndex(groupId, commitIndex);
+      }
     }
   }
 

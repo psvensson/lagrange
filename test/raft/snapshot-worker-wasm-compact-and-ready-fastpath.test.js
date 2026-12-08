@@ -846,3 +846,46 @@ test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user tran
   ).get(PARTITION_ID).n;
   assert.equal(remaining, 0, 'zero compacted log rows stranded on disk after transient USER_TRANSACTION_OPEN');
 });
+
+test('withCoalescedCommitIndex durably flushes commit_index when coalesced apply rolls back or skips putAppliedState', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'coalesced-commit-rollback-'));
+  const db = new Database(path.join(dir, 'replica.db'));
+  try {
+    db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
+    db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+    const store = new RaftRsDurableStore(db);
+    store.persistReady(PARTITION_ID, {
+      entries: [
+        {index: '1', term: '1', entryType: 0, data: Buffer.from('a')},
+        {index: '2', term: '1', entryType: 0, data: Buffer.from('b')},
+      ],
+      hardState: {term: '1', vote: '1', commit: '1'},
+      mustSync: true,
+    });
+    // Case 1: apply returns failure without calling putAppliedState.
+    const outcome = store.withCoalescedCommitIndex(PARTITION_ID, '2', () => ({outcome: 'HOST_FAILURE'}));
+    assert.equal(outcome.outcome, 'HOST_FAILURE');
+    assert.equal(store.readDurableProgress(PARTITION_ID).commitIndex, '2',
+      'commit_index is flushed durably even when apply skips putAppliedState');
+
+    // Case 2: apply calls putAppliedState inside a SQLite tx that then rolls back.
+    store.persistReady(PARTITION_ID, {
+      entries: [{index: '3', term: '1', entryType: 0, data: Buffer.from('c')}],
+      hardState: null,
+      mustSync: true,
+    });
+    assert.throws(() => store.withCoalescedCommitIndex(PARTITION_ID, '3', () => {
+      store.transaction(() => {
+        store.putAppliedState(PARTITION_ID, '3', {voters: ['1'], learners: []});
+        throw new Error('simulated_apply_rollback');
+      });
+    }), /simulated_apply_rollback/u);
+    assert.equal(store.readDurableProgress(PARTITION_ID).commitIndex, '3',
+      'commit_index is flushed durably outside the rolled-back apply transaction');
+    assert.equal(store.readDurableProgress(PARTITION_ID).appliedIndex, '0',
+      'rolled-back appliedIndex stays unapplied while commitIndex remains durable');
+  } finally {
+    db.close();
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});

@@ -394,6 +394,12 @@ function shouldOverlayPrioritySummary(targetSummary, liveSummary) {
   );
 }
 
+function withOverlayedConvergence(diagnostics, convergence) {
+  return convergence === diagnostics.publicationConvergence ?
+    diagnostics :
+    {...diagnostics, publicationConvergence: convergence};
+}
+
 function overlayLivePriorityPartitionSummary(
   targetConvergence,
   currentPriorityPlacementObservation,
@@ -407,12 +413,13 @@ function overlayLivePriorityPartitionSummary(
     targetConvergence?.publicationObservation?.state !==
       CONTROL_SNAPSHOT_AUTHORITY_INTEGER_STATE_AVAILABLE
   ) {
-    return;
+    return targetConvergence;
   }
   const liveSummary = currentPriorityPlacementObservation.priorityPartitionSummary;
   if (shouldOverlayPrioritySummary(targetConvergence.priorityPartitionSummary, liveSummary)) {
-    targetConvergence.priorityPartitionSummary = liveSummary;
+    return {...targetConvergence, priorityPartitionSummary: liveSummary};
   }
+  return targetConvergence;
 }
 // ── AdminControlSnapshot class ──────────────────────────────────────────────
 /**
@@ -562,7 +569,7 @@ class AdminControlSnapshotLocalBuildBase extends AdminCacheOwnerState {
       controlPlaneDiagnostics[
         CONTROL_SNAPSHOT_CURRENT_PRIORITY_PLACEMENT_OBSERVATION_FIELD
       ] = currentPriorityPlacementObservation;
-      overlayLivePriorityPartitionSummary(
+      const initialConvergence = overlayLivePriorityPartitionSummary(
         controlPlaneDiagnostics.publicationConvergence,
         currentPriorityPlacementObservation,
       );
@@ -570,7 +577,10 @@ class AdminControlSnapshotLocalBuildBase extends AdminCacheOwnerState {
         this.resolvePublicationActiveGateHandoffContract({
           nodeRows,
           activeNodeViews,
-          controlPlaneDiagnostics,
+          controlPlaneDiagnostics: withOverlayedConvergence(
+            controlPlaneDiagnostics,
+            initialConvergence,
+          ),
           nowMs: capturedAt,
         });
       controlPlaneDiagnostics[
@@ -587,18 +597,15 @@ class AdminControlSnapshotLocalBuildBase extends AdminCacheOwnerState {
       const reevaluatedEvidence =
         this.resolveCanonicalPublicationRecoveryEvidenceDiagnostics(
           readinessEntries,
-          controlPlaneDiagnostics.publicationConvergence,
+          initialConvergence,
           controlPlaneDiagnostics.priorityRecoveryDecisionSnapshots,
           {
             logsTable: priorityRecoveryPressureDiagnostics,
             publicationActiveGateHandoff,
           },
         );
-      const resolvedConvergence =
-        reevaluatedEvidence.publicationConvergence ||
-        controlPlaneDiagnostics.publicationConvergence;
-      overlayLivePriorityPartitionSummary(
-        resolvedConvergence,
+      const resolvedConvergence = overlayLivePriorityPartitionSummary(
+        reevaluatedEvidence.publicationConvergence || initialConvergence,
         currentPriorityPlacementObservation,
       );
       const resolvedConvergenceGate =
@@ -615,28 +622,20 @@ class AdminControlSnapshotLocalBuildBase extends AdminCacheOwnerState {
           publicationActiveGateHandoff,
         }).priorityRecoveryObservation;
 
-      controlPlaneDiagnostics.publicationConvergence = resolvedConvergence;
+      controlPlaneDiagnostics.publicationConvergence =
+        resolvedConvergence && typeof resolvedConvergence === 'object' ?
+          {
+            ...resolvedConvergence,
+            [CONTROL_SNAPSHOT_PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD]:
+              publicationActiveGateHandoff,
+            [CONTROL_SNAPSHOT_ACTIVE_GATE_CATCHUP_FENCE_FIELD]:
+              publicationActiveGateHandoff.activeGateCatchupFence,
+          } :
+          resolvedConvergence;
       controlPlaneDiagnostics.publicationConvergenceGate = resolvedConvergenceGate;
       controlPlaneDiagnostics.priorityRecoveryObservation = reevaluatedPriorityObservation;
       controlPlaneDiagnostics[CONTROL_SNAPSHOT_ACTIVE_GATE_CATCHUP_FENCE_FIELD] =
         publicationActiveGateHandoff.activeGateCatchupFence;
-      if (
-        controlPlaneDiagnostics[
-          CONTROL_SNAPSHOT_PUBLICATION_CONVERGENCE_FIELD
-        ] &&
-        typeof controlPlaneDiagnostics[
-          CONTROL_SNAPSHOT_PUBLICATION_CONVERGENCE_FIELD
-        ] === 'object'
-      ) {
-        controlPlaneDiagnostics[
-          CONTROL_SNAPSHOT_PUBLICATION_CONVERGENCE_FIELD
-        ][CONTROL_SNAPSHOT_PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD] =
-          publicationActiveGateHandoff;
-        controlPlaneDiagnostics[
-          CONTROL_SNAPSHOT_PUBLICATION_CONVERGENCE_FIELD
-        ][CONTROL_SNAPSHOT_ACTIVE_GATE_CATCHUP_FENCE_FIELD] =
-          publicationActiveGateHandoff.activeGateCatchupFence;
-      }
       controlPlaneDiagnostics[CONTROL_SNAPSHOT_ACTIVE_GATE_OWNER_COHORT_FIELD] =
         this.resolveActiveGateOwnerCohortSnapshot({
           nodeRows,
