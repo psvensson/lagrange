@@ -617,7 +617,7 @@ test('progress, recovery, runtime replacement, and compaction sync continue ' +
     const syncedTick = await turnChainValue(portA.tick());
     assert.equal(syncedTick.outcome, CORE_OK);
     assert.equal(cluster.coreEntries.slice(syncMark).some((entry) =>
-      entry.operation === 'seed_storage'), true,
+      entry.operation === 'compact_log'), true,
     'compacted storage synced into core on tick() with 0 readStatus() calls');
   } finally {
     console.error = originalConsoleError;

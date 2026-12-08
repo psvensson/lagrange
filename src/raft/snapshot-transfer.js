@@ -24,7 +24,7 @@ import {
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
 import {LoggingService} from '../logging/logging-service.js';
-import {readCheckpoint} from './snapshot-checkpoint-store.js';
+import {readCheckpointAsync} from './snapshot-checkpoint-store.js';
 import {describeThrownValue} from './thrown-value-description.js';
 import {
   createSnapshotTransferReceiver,
@@ -220,12 +220,12 @@ function abortMessage(transferId, reason) {
  * @param {number} [options.chunkSizeBytes] chunk geometry (default 1 MiB)
  * @return {Object} {opened: true, sender} or {opened: false, reason, reasons}
  */
-function openSnapshotTransferSender(options) {
+async function openSnapshotTransferSender(options) {
   const {checkpointsRoot, generationIndex, transferId} = options;
   const chunkSizeBytes =
     options.chunkSizeBytes || RAFT_SNAPSHOT_TRANSFER_CHUNK_SIZE_BYTES;
   const checkpointDir = path.join(checkpointsRoot, String(generationIndex));
-  const read = readCheckpoint({checkpointDir});
+  const read = await readCheckpointAsync({checkpointDir});
   if (read.outcome !== VALIDATION.VALID) {
     return Object.freeze({
       opened: false,
@@ -237,7 +237,7 @@ function openSnapshotTransferSender(options) {
   const chunkCount = snapshotTransferChunkCount(
     descriptor.payloadByteLength, chunkSizeBytes);
   const payloadPath = path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
-  const fd = fs.openSync(payloadPath, 'r');
+  const handle = await fs.promises.open(payloadPath, 'r');
   let open = true;
   const sender = Object.freeze({
     descriptor,
@@ -254,17 +254,23 @@ function openSnapshotTransferSender(options) {
         chunkCount,
       };
     },
-    readChunk(chunkIndex) {
+    async readChunk(chunkIndex) {
       if (!open || !Number.isSafeInteger(chunkIndex) ||
           chunkIndex < 0 || chunkIndex >= chunkCount) {
         return Object.freeze({served: false, reason: ABORT.CHUNK_UNAVAILABLE});
       }
       const byteLength = snapshotTransferChunkByteLength(
         descriptor.payloadByteLength, chunkSizeBytes, chunkIndex);
-      const bytes = Buffer.alloc(byteLength);
-      const got = fs.readSync(
-        fd, bytes, 0, byteLength, chunkIndex * chunkSizeBytes);
-      if (got !== byteLength) {
+      const bytes = Buffer.allocUnsafe(byteLength);
+      let totalRead = 0;
+      while (totalRead < byteLength) {
+        const {bytesRead} = await handle.read(
+          bytes, totalRead, byteLength - totalRead,
+          chunkIndex * chunkSizeBytes + totalRead);
+        if (bytesRead === 0) break;
+        totalRead += bytesRead;
+      }
+      if (totalRead !== byteLength) {
         return Object.freeze({served: false, reason: ABORT.CHUNK_UNAVAILABLE});
       }
       const header = {
@@ -275,10 +281,10 @@ function openSnapshotTransferSender(options) {
       };
       return Object.freeze({served: true, header, bytes});
     },
-    close() {
+    async close() {
       if (open) {
         open = false;
-        fs.closeSync(fd);
+        await handle.close();
       }
     },
   });
@@ -302,7 +308,7 @@ function openSnapshotTransferSender(options) {
 // the typed terminal result on abort, or null when the chunk was sent.
 async function serveRequestedChunk(context) {
   const {socket, sender, transferId, tokenBucket, signal, chunkIndex} = context;
-  const chunk = sender.readChunk(chunkIndex);
+  const chunk = await sender.readChunk(chunkIndex);
   if (!chunk.served) {
     sendControl(socket, abortMessage(transferId, chunk.reason));
     return snapshotTransferAborted(chunk.reason);
@@ -324,7 +330,7 @@ async function serveRequestedChunk(context) {
 
 async function serveSnapshotTransfer(options) {
   const {socket, transferId, tokenBucket, signal} = options;
-  const opened = openSnapshotTransferSender(options);
+  const opened = await openSnapshotTransferSender(options);
   if (!opened.opened) {
     sendControl(socket, abortMessage(transferId, opened.reason));
     return snapshotTransferAborted(opened.reason, {reasons: opened.reasons});
@@ -364,7 +370,7 @@ async function serveSnapshotTransfer(options) {
       }
     }
   } finally {
-    sender.close();
+    await sender.close();
   }
 }
 
@@ -400,10 +406,10 @@ async function awaitTransferOffer(inbox) {
 
 // Classify one frame awaited while a chunk request is outstanding: the chunk
 // to verify, a retry (unrelated control frame), or a typed terminal abort.
-function classifyAwaitedChunkFrame(context) {
+async function classifyAwaitedChunkFrame(context) {
   const {socket, receiver, transferId, frame, verified} = context;
   if (frame.kind === FRAME.CLOSED || frame.kind === FRAME.CANCELLED) {
-    receiver.cancel();
+    await receiver.cancel();
     if (frame.kind === FRAME.CANCELLED) {
       sendControl(socket, abortMessage(transferId, ABORT.TRANSFER_CANCELLED));
     }
@@ -414,7 +420,7 @@ function classifyAwaitedChunkFrame(context) {
   }
   if (frame.kind === FRAME.CONTROL) {
     if (frame.message.kind === KIND.ABORT) {
-      receiver.cancel();
+      await receiver.cancel();
       return Object.freeze({aborted: snapshotTransferAborted(
         frame.message.reason, {verifiedChunkCount: verified})});
     }
@@ -422,24 +428,19 @@ function classifyAwaitedChunkFrame(context) {
   }
   if (frame.kind !== FRAME.CHUNK) {
     sendControl(socket, abortMessage(transferId, ABORT.CHUNK_FRAME_INVALID));
-    receiver.cancel();
+    await receiver.cancel();
     return Object.freeze({aborted: snapshotTransferAborted(
       ABORT.CHUNK_FRAME_INVALID, {verifiedChunkCount: verified})});
   }
   return Object.freeze({chunk: frame});
 }
 
-// A receive-pipeline exception that is not a typed abort: the sender is told
-// receiver_failed first so its serve ends, the failure is logged once with
-// what was thrown (described without throwing), and staging is discarded as a
-// publication_invalid completion discards it. A cancellation is never mapped
-// here: it is a typed abort.
-function receiverFailed(socket, receiver, transferId, error) {
+async function receiverFailed(socket, receiver, transferId, error) {
   sendControl(socket, abortMessage(transferId, ABORT.RECEIVER_FAILED));
   const described = describeThrownValue(error);
   LoggingService.getInstance().forSubsystem(SNAPSHOT_TRANSFER_LOG_SUBSYSTEM)
     .error(RECEIVER_FAILED_LOG_MSG, {transferId, error: described});
-  receiver.abandon();
+  await receiver.abandon();
   return snapshotTransferAborted(ABORT.RECEIVER_FAILED, {error: described});
 }
 
@@ -455,7 +456,7 @@ async function receiveSnapshotTransfer(options) {
   // Every refusal below is a typed abort; an exception the pipeline raises
   // (local I/O, SQLite, a defect) is the receiver's failure, answered typed.
   try {
-    const admission = receiver.acceptOffer(offer);
+    const admission = await receiver.acceptOffer(offer);
     if (admission.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
       sendControl(socket, abortMessage(offer.transferId, admission.reason));
       return snapshotTransferAborted(
@@ -467,7 +468,7 @@ async function receiveSnapshotTransfer(options) {
       if (signal?.aborted) {
         sendControl(socket,
           abortMessage(offer.transferId, ABORT.TRANSFER_CANCELLED));
-        receiver.cancel();
+        await receiver.cancel();
         return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED,
           {verifiedChunkCount: verified});
       }
@@ -477,7 +478,7 @@ async function receiveSnapshotTransfer(options) {
         chunkIndex: verified,
       });
       const frame = await inbox.next();
-      const awaited = classifyAwaitedChunkFrame(
+      const awaited = await classifyAwaitedChunkFrame(
         {socket, receiver, transferId: offer.transferId, frame, verified});
       if (awaited.aborted) {
         return awaited.aborted;
@@ -485,7 +486,7 @@ async function receiveSnapshotTransfer(options) {
       if (awaited.retry) {
         continue;
       }
-      const applied = receiver.receiveChunkFrame(
+      const applied = await receiver.receiveChunkFrame(
         awaited.chunk.header, awaited.chunk.bytes);
       if (applied.outcome !== CHUNK_OUTCOME.VERIFIED) {
         sendControl(socket, abortMessage(offer.transferId, applied.reason));
@@ -511,7 +512,7 @@ async function receiveSnapshotTransfer(options) {
       resumeChunkCount: admission.resumeChunkCount,
     });
   } catch (error) {
-    return receiverFailed(socket, receiver, offer.transferId, error);
+    return await receiverFailed(socket, receiver, offer.transferId, error);
   }
 }
 

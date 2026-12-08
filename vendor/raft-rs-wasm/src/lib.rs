@@ -542,6 +542,88 @@ pub fn seed_storage(handle: u32, bootstrap: JsValue) -> Result<(), JsValue> {
     })
 }
 
+// FORK: compact the in-memory MemStorage up to `compact_index` in place,
+// advancing `snapshot_metadata` and replacing the backing `MemStorage` so both
+// the compacted `Entry` payloads and the drained `Vec<Entry>` capacity are
+// freed back to the WASM allocator without copying the uncompacted suffix
+// across the JS/WASM boundary.
+//
+// `MemStorageCore::compact()` alone drains `entries` without advancing
+// `snapshot_metadata`, so compacting up to `last_index` leaves `entries` empty
+// and causes `first_index()`/`last_index()` to regress to `snapshot_metadata`
+// (and `MemStorage::snapshot()` to panic). Building a fresh `MemStorage`
+// seeded with a snapshot at `compact_index` plus the in-memory suffix
+// advances `snapshot_metadata`, drops all compacted entry buffers and excess
+// vector capacity, and pins `MemStorage`'s hard-state commit to `compact_index`
+// so `MemStorage::snapshot()` always reflects the durable compaction boundary.
+#[wasm_bindgen]
+pub fn compact_log(handle: u32, compact_index: String) -> Result<(), JsValue> {
+    let target = parse_u64(&compact_index)
+        .map_err(|e| jserr(&format!("compact_index parse: {e}")))?;
+    with_node(handle, |n| {
+        if target == 0 {
+            return Ok(());
+        }
+        let conf_state = n.rn.raft.prs().conf().to_conf_state();
+        let (term, prev_hs, suffix) = {
+            let store = n.rn.store();
+            let first = store
+                .first_index()
+                .map_err(|e| jserr(&format!("first_index: {e}")))?;
+            let last = store
+                .last_index()
+                .map_err(|e| jserr(&format!("last_index: {e}")))?;
+            if target < first {
+                return Ok(());
+            }
+            if target > last {
+                return Err(jserr(&format!(
+                    "compact_log: compact_index {target} exceeds last_index {last}"
+                )));
+            }
+            let term = store
+                .term(target)
+                .map_err(|e| jserr(&format!("compact_log term({target}): {e}")))?;
+            let prev_hs = store.rl().hard_state().clone();
+            let suffix = if target < last {
+                store
+                    .entries(target + 1, last + 1, None, GetEntriesContext::empty(false))
+                    .map_err(|e| jserr(&format!("compact_log suffix: {e}")))?
+            } else {
+                Vec::new()
+            };
+            (term, prev_hs, suffix)
+        };
+
+        let mut snap = Snapshot::default();
+        {
+            let md = snap.mut_metadata();
+            md.set_index(target);
+            md.set_term(term);
+            md.set_conf_state(conf_state.clone());
+        }
+
+        let fresh = MemStorage::new_with_conf_state(conf_state);
+        {
+            let mut wl = fresh.wl();
+            wl.apply_snapshot(snap)
+                .map_err(|e| jserr(&format!("compact_log apply_snapshot: {e}")))?;
+            if !suffix.is_empty() {
+                wl.append(&suffix)
+                    .map_err(|e| jserr(&format!("compact_log append suffix: {e}")))?;
+            }
+            let mut hs = prev_hs;
+            if hs.get_term() < term {
+                hs.set_term(term);
+            }
+            hs.set_commit(target);
+            wl.set_hardstate(hs);
+        }
+        *n.rn.mut_store() = fresh;
+        Ok(())
+    })
+}
+
 #[wasm_bindgen]
 pub fn free(handle: u32) {
     NODES.with(|cell| {

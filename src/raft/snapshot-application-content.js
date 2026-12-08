@@ -19,10 +19,8 @@ import {
 } from '../bootstrap/system-table-schema-shared-constants.js';
 import {partitionDescriptorsAreCurrentIn} from '../partition/partition-service-table-bootstrap.js';
 import {ENTITY_TYPE} from '../constants/addresses.js';
-import {HLCTimestamp} from '../hlc/hlc-timestamp.js';
-import {RaftRsDurableStore} from './raft-rs-durable-store.js';
+import {resolveCommittedMaxHlcIn} from './raft-rs-snapshot-witness.js';
 
-const NO_COMMITTED_HLC = '0';
 const RAFT_RS_PEER_TABLE = 'raft_rs_peer_identity';
 const RAFT_INTERNAL_TABLE_PREFIX = '_raft_';
 const PARTICIPANT_TRANSACTIONS_TABLE = '_participant_transactions';
@@ -92,26 +90,7 @@ function hasPendingPreparedParticipantTransactions(db) {
  * @return {string} Maximum HLC timestamp string, or `'0'` when none exists.
  */
 function computeRaftRsMaxCommittedHlc(copyDb, groupId) {
-  let max = null;
-  const entries = RaftRsDurableStore.readCommittedEntriesIn(copyDb, groupId);
-  for (const entry of entries) {
-    const rawTimestamp = entry.command?.timestamp;
-    const parsed = typeof rawTimestamp === 'string' ?
-      HLCTimestamp.tryFromString(rawTimestamp) :
-      null;
-    if (parsed && (max === null || parsed.compare(max) > 0)) {
-      max = parsed;
-    }
-  }
-  const compacted = RaftRsDurableStore.readCompactedMaxHlcIn(copyDb, groupId);
-  const parsedCompacted = typeof compacted === 'string' ?
-    HLCTimestamp.tryFromString(compacted) :
-    null;
-  if (parsedCompacted &&
-      (max === null || parsedCompacted.compare(max) > 0)) {
-    max = parsedCompacted;
-  }
-  return max === null ? NO_COMMITTED_HLC : max.toString();
+  return resolveCommittedMaxHlcIn(copyDb, groupId);
 }
 
 // A payload whose pinned replay cannot be read for a reason in its own bytes:

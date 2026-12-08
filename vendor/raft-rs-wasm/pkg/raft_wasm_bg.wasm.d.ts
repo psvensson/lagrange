@@ -5,6 +5,7 @@ export const advance: (a: number, b: number) => void;
 export const advance_append: (a: number, b: number) => void;
 export const apply_conf_change: (a: number, b: number, c: number) => void;
 export const campaign: (a: number, b: number) => void;
+export const compact_log: (a: number, b: number, c: number, d: number) => void;
 export const conf_state: (a: number, b: number) => void;
 export const create_node: (a: number, b: number) => void;
 export const decode_conf_change_entry: (a: number, b: number, c: number, d: number) => void;

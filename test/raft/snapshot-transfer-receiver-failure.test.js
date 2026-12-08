@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {Worker} from 'node:worker_threads';
 import Database from 'better-sqlite3';
 
 import {sha256Digest} from '../../src/runtime/oci-host-agent-durable-files.js';
@@ -58,8 +59,6 @@ const IDENTITY = Object.freeze({
   entity: Object.freeze({kind: 'partition', id: STATE_TABLE}),
   membershipEpoch: 1,
 });
-// The pinned replay's first read of the effects table (head and tree alike).
-const PINNED_REPLAY_READ = /FROM _partition_statement_outcome_effects WHERE entry_key = \?/u;
 const PARTICIPANT_TABLE = '_participant_transactions';
 // How long a transfer side may take to answer before it counts as wedged.
 const ANSWER_BOUND_MS = 5000;
@@ -144,12 +143,22 @@ test('validation that throws an I/O error aborts receiver_failed: the serve sett
   // payload (publication_invalid); after it, without receiver_failed, the
   // receive rejected and the leader's serve and follower slot stayed held.
   const fixture = await pinnedGenerationFixture(t);
-  const prepare = Database.prototype.prepare;
-  const failing = t.mock.method(Database.prototype, 'prepare', function(sql) {
-    if (this.name.startsWith(fixture.receiverRoot) && PINNED_REPLAY_READ.test(sql)) {
-      throw Object.assign(new Error('disk I/O error'), {code: 'SQLITE_IOERR_READ'});
+  const originalPostMessage = Worker.prototype.postMessage;
+  let injected = false;
+  const failing = t.mock.method(Worker.prototype, 'postMessage', function(message, ...rest) {
+    if (!injected && message?.task === 'read-checkpoint' &&
+        String(message.payload?.checkpointDir || '').startsWith(fixture.receiverRoot)) {
+      injected = true;
+      setImmediate(() => {
+        this.emit('message', {
+          id: message.id,
+          ok: false,
+          error: {name: 'SqliteError', message: 'disk I/O error', code: 'SQLITE_IOERR_READ'},
+        });
+      });
+      return undefined;
     }
-    return Reflect.apply(prepare, this, [sql]);
+    return Reflect.apply(originalPostMessage, this, [message, ...rest]);
   });
   const inflightByFollower = new Map();
   const first = await catchUp(fixture, inflightByFollower);
@@ -169,19 +178,21 @@ test('validation that throws an I/O error aborts receiver_failed: the serve sett
 test('a staged chunk write that throws aborts receiver_failed on both sides', async (t) => {
   // Before receiver_failed the receive rejected and the serve waited for a frame.
   const fixture = await pinnedGenerationFixture(t);
-  const stagingFds = new Set();
-  const openSync = fs.openSync;
-  t.mock.method(fs, 'openSync', (file, ...rest) => {
-    const fd = Reflect.apply(openSync, fs, [file, ...rest]);
-    if (String(file).endsWith(RAFT_SNAPSHOT_TRANSFER_STAGING_FILE)) stagingFds.add(fd);
-    return fd;
-  });
-  const writeSync = fs.writeSync;
-  t.mock.method(fs, 'writeSync', (fd, ...rest) => {
-    if (stagingFds.delete(fd)) {
-      throw Object.assign(new Error('EIO: i/o error, write'), {code: 'EIO'});
+  let failedOnce = false;
+  const openAsync = fs.promises.open;
+  t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    const handle = await Reflect.apply(openAsync, fs.promises, [file, ...rest]);
+    if (!failedOnce && String(file).endsWith(RAFT_SNAPSHOT_TRANSFER_STAGING_FILE)) {
+      const originalWrite = handle.write.bind(handle);
+      handle.write = async (...args) => {
+        if (!failedOnce) {
+          failedOnce = true;
+          throw Object.assign(new Error('EIO: i/o error, write'), {code: 'EIO'});
+        }
+        return originalWrite(...args);
+      };
     }
-    return Reflect.apply(writeSync, fs, [fd, ...rest]);
+    return handle;
   });
   const {received, served} = await transfer(fixture);
   assertAnswered(received, served);
@@ -201,19 +212,21 @@ test('a thrown Error subclass with a throwing name getter still sends receiver_f
       throw new Error('name getter ran');
     }
   }
-  const stagingFds = new Set();
-  const openSync = fs.openSync;
-  const openMock = t.mock.method(fs, 'openSync', (file, ...rest) => {
-    const fd = Reflect.apply(openSync, fs, [file, ...rest]);
-    if (String(file).endsWith(RAFT_SNAPSHOT_TRANSFER_STAGING_FILE)) stagingFds.add(fd);
-    return fd;
-  });
-  const writeSync = fs.writeSync;
-  const writeMock = t.mock.method(fs, 'writeSync', (fd, ...rest) => {
-    if (stagingFds.delete(fd)) {
-      throw new HostileNameError('EIO');
+  let failedOnce = false;
+  const openAsync = fs.promises.open;
+  const openMock = t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    const handle = await Reflect.apply(openAsync, fs.promises, [file, ...rest]);
+    if (!failedOnce && String(file).endsWith(RAFT_SNAPSHOT_TRANSFER_STAGING_FILE)) {
+      const originalWrite = handle.write.bind(handle);
+      handle.write = async (...args) => {
+        if (!failedOnce) {
+          failedOnce = true;
+          throw new HostileNameError('EIO');
+        }
+        return originalWrite(...args);
+      };
     }
-    return Reflect.apply(writeSync, fs, [fd, ...rest]);
+    return handle;
   });
   const inflightByFollower = new Map();
   const first = await catchUp(fixture, inflightByFollower);
@@ -226,7 +239,6 @@ test('a thrown Error subclass with a throwing name getter still sends receiver_f
   assert.equal(inflightByFollower.size, 0, 'the follower slot is free');
   assert.equal(fs.existsSync(fixture.transferDir), false, 'staging is discarded');
   openMock.mock.restore();
-  writeMock.mock.restore();
   const second = await catchUp(fixture, inflightByFollower);
   assertAnswered(second.received, second.dispatched);
   assert.equal(second.dispatched.outcome, DISPATCH.SERVED, 'the next catch-up is served');

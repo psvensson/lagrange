@@ -7,6 +7,9 @@ import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {RAFT_COMPACTION_OUTCOME} from './compaction-policy.js';
 import {
   RAFT_RS_COMMIT_DURABILITY,
+  RAFT_RS_MAX_HLC_COLUMNS,
+  RAFT_RS_PERSISTENCE_ADMISSION,
+  RAFT_RS_SCHEMA_SQL,
   RAFT_RS_SQL,
   RAFT_RS_TABLE,
 } from './raft-rs-durable-store-constants.js';
@@ -26,6 +29,9 @@ const HLC_RADIX = 10;
 // connection's cache. putSnapshot, the one writer of that row (compaction, an
 // installed or staged snapshot, a Ready's snapshot), forgets it.
 const SNAPSHOT_INDEX_FACT = 'raft-rs-snapshot-index';
+const APPLIED_MAX_HLC_FACT = 'raft-rs-applied-max-hlc';
+const HAS_MAX_HLC_COLUMNS_FACT = 'raft-rs-has-max-hlc-columns';
+const DEFAULT_COMPACTION_DELETE_CHUNK_SIZE = 2000;
 const FUNCTION_TYPE = 'function';
 const COMPACTED_EFFECTS_PRUNE_REQUIRED =
   'raft-rs compaction requires the caller\'s compacted-effects prune';
@@ -153,6 +159,61 @@ function forgetSnapshotIndexIn(db, groupId) {
   sqliteConnectionState(db).forgetFact(SNAPSHOT_INDEX_FACT, groupId);
 }
 
+function hasAppliedMaxHlcColumns(db) {
+  if (!db || !db.open) {
+    return false;
+  }
+  const statements = sqliteConnectionState(db);
+  return statements.schemaVersionedFact(
+    HAS_MAX_HLC_COLUMNS_FACT,
+    RAFT_RS_TABLE.APPLIED_STATE,
+    statements.schemaVersion(),
+    () => {
+      const {present} = statements.statement(
+        RAFT_RS_SQL.COUNT_APPLIED_STATE_TABLE).get();
+      if (present === 0) {
+        return false;
+      }
+      const columns = new Set(statements.statement(
+        RAFT_RS_SQL.SELECT_APPLIED_STATE_COLUMNS).all().map(({name}) => name));
+      return columns.has(RAFT_RS_MAX_HLC_COLUMNS.MAX_COMMITTED_HLC) &&
+        columns.has(RAFT_RS_MAX_HLC_COLUMNS.MAX_HLC_INDEX);
+    },
+  );
+}
+
+function deriveAppliedMaxHlc(db, groupId) {
+  const row = sqliteConnectionState(db)
+    .exactStatement(RAFT_RS_SQL.SELECT_APPLIED_MAX_HLC)
+    .get(groupId);
+  if (!row) {
+    return null;
+  }
+  return Object.freeze({
+    appliedIndex: BigInt(row.applied_index),
+    maxCommittedHlc: typeof row.max_committed_hlc === 'string' &&
+        row.max_committed_hlc.length > 0 ?
+      row.max_committed_hlc :
+      null,
+    maxHlcIndex: BigInt(row.max_hlc_index),
+  });
+}
+
+function readAppliedMaxHlcIn(db, groupId) {
+  if (!db || !db.open || !hasAppliedMaxHlcColumns(db)) {
+    return null;
+  }
+  return sqliteConnectionState(db).committedFact(
+    APPLIED_MAX_HLC_FACT,
+    groupId,
+    () => deriveAppliedMaxHlc(db, groupId),
+  );
+}
+
+function forgetAppliedMaxHlcIn(db, groupId) {
+  sqliteConnectionState(db).forgetFact(APPLIED_MAX_HLC_FACT, groupId);
+}
+
 function parseCandidateHlc(candidate) {
   if (typeof candidate !== 'string' || candidate.length === 0) {
     return null;
@@ -213,16 +274,132 @@ function extractLogRowHlc(row) {
   }
 }
 
-function foldCompactedPrefixMaxHlc(db, groupId, exactToIndex, seedMaxHlc) {
-  let max = foldCandidateHlc(null, readCompactedMaxHlcIn(db, groupId));
-  max = foldCandidateHlc(max, seedMaxHlc);
-  const rows = sqliteConnectionState(db)
-    .exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRIES_UP_TO)
-    .all(groupId, exactToIndex);
-  for (const row of rows) {
+function extractEntriesMaxHlc(entries) {
+  let max = null;
+  for (const entry of entries) {
+    max = foldCandidateHlc(max, extractLogRowHlc({
+      entry_type: entry.entryType,
+      data: entry.data,
+    }));
+  }
+  return max === null ? null : max.text;
+}
+
+function foldLogRangeMaxHlcIn(db, groupId, afterIndex, upToIndex, initialMax) {
+  if (upToIndex <= afterIndex || !db || !db.open) {
+    return initialMax;
+  }
+  const statements = sqliteConnectionState(db);
+  const logPresent = statements.statement(RAFT_RS_SCHEMA_SQL.SELECT_TABLE_PRESENT)
+    .get(RAFT_RS_TABLE.LOG) !== undefined;
+  if (!logPresent) {
+    return initialMax;
+  }
+  let max = initialMax;
+  const iterator = statements
+    .exactStatement(RAFT_RS_SQL.SELECT_LOG_ENTRIES_RANGE)
+    .iterate(groupId, afterIndex, upToIndex);
+  for (const row of iterator) {
     max = foldCandidateHlc(max, extractLogRowHlc(row));
   }
+  return max;
+}
+
+function foldAppliedDeltaWithHint(db, groupId, prevMaxHlcIndex, exactAppliedIndex, sliceHint, max) {
+  const hintApplies = sliceHint !== null &&
+    sliceHint.groupId === groupId &&
+    sliceHint.tailIndex === exactAppliedIndex &&
+    sliceHint.prevAppliedIndex >= prevMaxHlcIndex;
+  if (!hintApplies) {
+    return foldLogRangeMaxHlcIn(db, groupId, prevMaxHlcIndex, exactAppliedIndex, max);
+  }
+  const beforeSlice = sliceHint.prevAppliedIndex > prevMaxHlcIndex ?
+    foldLogRangeMaxHlcIn(db, groupId, prevMaxHlcIndex, sliceHint.prevAppliedIndex, max) :
+    max;
+  return foldCandidateHlc(beforeSlice, sliceHint.sliceMaxHlc);
+}
+
+function resolveAppliedMaxHlcUpdate(db, groupId, exactAppliedIndex, sliceHint) {
+  const current = readAppliedMaxHlcIn(db, groupId);
+  const prevMaxHlcIndex = current?.maxHlcIndex ?? 0n;
+  let max = foldCandidateHlc(null, current?.maxCommittedHlc);
+  if (prevMaxHlcIndex === 0n) {
+    max = foldCandidateHlc(max, readCompactedMaxHlcIn(db, groupId));
+  }
+  if (exactAppliedIndex <= prevMaxHlcIndex) {
+    return {
+      maxCommittedHlc: max === null ? null : max.text,
+      maxHlcIndex: prevMaxHlcIndex,
+    };
+  }
+  max = foldAppliedDeltaWithHint(
+    db, groupId, prevMaxHlcIndex, exactAppliedIndex, sliceHint, max);
+  return {
+    maxCommittedHlc: max === null ? null : max.text,
+    maxHlcIndex: exactAppliedIndex,
+  };
+}
+
+function syncSnapshotMaxHlcIn(db, groupId, exactSnapshotIndex, rawSnapshotData) {
+  forgetAppliedMaxHlcIn(db, groupId);
+  if (!hasAppliedMaxHlcColumns(db)) {
+    return;
+  }
+  const current = deriveAppliedMaxHlc(db, groupId);
+  if (current === null) {
+    return;
+  }
+  const snapHlc = decodeSnapshotWitnessMaxHlc(rawSnapshotData);
+  let max = foldCandidateHlc(null, current.maxCommittedHlc);
+  max = foldCandidateHlc(max, snapHlc);
+  const nextMaxText = max === null ? null : max.text;
+  const nextIndex = exactSnapshotIndex > current.maxHlcIndex ?
+    exactSnapshotIndex :
+    current.maxHlcIndex;
+  if (nextMaxText === current.maxCommittedHlc && nextIndex === current.maxHlcIndex) {
+    return;
+  }
+  sqliteConnectionState(db).runNonApplication(
+    RAFT_RS_SQL.UPDATE_APPLIED_MAX_HLC, nextMaxText, nextIndex, groupId);
+  forgetAppliedMaxHlcIn(db, groupId);
+}
+
+function readAppliedIndexForHlc(db, groupId) {
+  if (!db || !db.open) {
+    return 0n;
+  }
+  const statements = sqliteConnectionState(db);
+  const {present} = statements.statement(
+    RAFT_RS_SQL.COUNT_APPLIED_STATE_TABLE).get();
+  if (present === 0) {
+    return 0n;
+  }
+  const row = statements.exactStatement(RAFT_RS_SQL.SELECT_APPLIED_STATE)
+    .get(groupId);
+  return row ? BigInt(row.applied_index) : 0n;
+}
+
+function resolveCommittedMaxHlcIn(db, groupId, targetIndex = null, seedMaxHlc = null) {
+  let max = foldCandidateHlc(null, readCompactedMaxHlcIn(db, groupId));
+  max = foldCandidateHlc(max, seedMaxHlc);
+  const applied = readAppliedMaxHlcIn(db, groupId);
+  const effectiveTarget = targetIndex !== null ?
+    BigInt(targetIndex) :
+    (applied !== null ? applied.appliedIndex : readAppliedIndexForHlc(db, groupId));
+  if (applied !== null && applied.maxHlcIndex >= effectiveTarget) {
+    max = foldCandidateHlc(max, applied.maxCommittedHlc);
+    return max === null ? NO_COMMITTED_HLC : max.text;
+  }
+  if (applied !== null) {
+    max = foldCandidateHlc(max, applied.maxCommittedHlc);
+  }
+  const scanStart = applied?.maxHlcIndex ?? 0n;
+  max = foldLogRangeMaxHlcIn(db, groupId, scanStart, effectiveTarget, max);
   return max === null ? NO_COMMITTED_HLC : max.text;
+}
+
+function foldCompactedPrefixMaxHlc(db, groupId, exactToIndex, seedMaxHlc) {
+  return resolveCommittedMaxHlcIn(db, groupId, exactToIndex, seedMaxHlc);
 }
 
 function resolveSnapshotGeneration(record, exactToIndex, explicitGeneration) {
@@ -303,29 +480,37 @@ function readLogDataBytesInRangeIn(db, groupId, afterIndex, upToIndex) {
   });
 }
 
-function compactRaftRsCommittedPrefix(store, groupId, options = {},
-  pruneCompactedEffectsIn) {
-  const pruneCompactedEffects =
-    requireCompactedEffectsPrune(pruneCompactedEffectsIn);
-  const exactToIndex = parseCompactionTargetIndex(options?.toIndex);
-  if (exactToIndex === null) {
-    return refusal(RAFT_COMPACTION_OUTCOME.INVALID_COMPACTION_INDEX);
+function resolveDeleteChunkSize(options) {
+  const configured = options?.deleteChunkSize;
+  if (Number.isSafeInteger(configured) && configured > 0) {
+    return configured;
   }
+  return DEFAULT_COMPACTION_DELETE_CHUNK_SIZE;
+}
+
+function deleteLogChunkUpTo(db, groupId, exactToIndex, chunkSize) {
+  const deleted = sqliteConnectionState(db).runNonApplication(
+    RAFT_RS_SQL.DELETE_LOG_UP_TO_LIMIT, groupId, exactToIndex, chunkSize);
+  return deleted.changes;
+}
+
+function advanceCompactedSnapshotTx(store, groupId, exactToIndex, options,
+  pruneCompactedEffects, chunkSize) {
   return store.transaction(() => {
     const record = store.readDurableMetadata(groupId);
     const boundsRefusal = validateCompactionBounds(
       record, exactToIndex, options);
     if (boundsRefusal) {
-      return boundsRefusal;
+      return {refusal: boundsRefusal};
     }
     const boundaryTerm = readLogEntryTermIn(store.db, groupId, exactToIndex);
     if (boundaryTerm === null) {
-      return refusal(RAFT_COMPACTION_OUTCOME.BOUNDARY_TERM_UNRESOLVABLE);
+      return {refusal: refusal(RAFT_COMPACTION_OUTCOME.BOUNDARY_TERM_UNRESOLVABLE)};
     }
     if (options.boundaryTerm !== undefined &&
         options.boundaryTerm !== null &&
         BigInt(options.boundaryTerm) !== BigInt(boundaryTerm)) {
-      return refusal(RAFT_COMPACTION_OUTCOME.SNAPSHOT_PROOF_TERM_CONFLICT);
+      return {refusal: refusal(RAFT_COMPACTION_OUTCOME.SNAPSHOT_PROOF_TERM_CONFLICT)};
     }
     const maxCommittedHlc = foldCompactedPrefixMaxHlc(
       store.db, groupId, exactToIndex, options.maxCommittedHlc);
@@ -342,25 +527,108 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
         membershipGenerationIndex,
       },
     });
-    const deleted = sqliteConnectionState(store.db)
-      .runNonApplication(RAFT_RS_SQL.DELETE_LOG_UP_TO, groupId, exactToIndex);
+    const removedInFirstChunk = deleteLogChunkUpTo(
+      store.db, groupId, exactToIndex, chunkSize);
     pruneCompactedEffects(store.db, exactToIndex);
-    return Object.freeze({
-      outcome: RAFT_COMPACTION_OUTCOME.COMPACTED,
-      changed: true,
-      removedEntryCount: deleted.changes,
-      boundary: Object.freeze({
-        lastIncludedIndex: Number(exactToIndex),
-        lastIncludedTerm: Number(boundaryTerm),
-      }),
+    return {
+      refusal: null,
+      boundaryTerm,
       maxCommittedHlc,
-    });
+      removedInFirstChunk,
+    };
   }, RAFT_RS_COMMIT_DURABILITY.SYNCED);
+}
+
+function compactedOutcome(exactToIndex, boundaryTerm, removedEntryCount,
+  maxCommittedHlc, deletedChunks) {
+  return Object.freeze({
+    outcome: RAFT_COMPACTION_OUTCOME.COMPACTED,
+    changed: true,
+    removedEntryCount,
+    deletedChunks,
+    boundary: Object.freeze({
+      lastIncludedIndex: Number(exactToIndex),
+      lastIncludedTerm: Number(boundaryTerm),
+    }),
+    maxCommittedHlc,
+  });
+}
+
+function compactRaftRsCommittedPrefix(store, groupId, options = {},
+  pruneCompactedEffectsIn) {
+  const pruneCompactedEffects =
+    requireCompactedEffectsPrune(pruneCompactedEffectsIn);
+  const exactToIndex = parseCompactionTargetIndex(options?.toIndex);
+  if (exactToIndex === null) {
+    return refusal(RAFT_COMPACTION_OUTCOME.INVALID_COMPACTION_INDEX);
+  }
+  const chunkSize = resolveDeleteChunkSize(options);
+  const first = advanceCompactedSnapshotTx(
+    store, groupId, exactToIndex, options, pruneCompactedEffects, chunkSize);
+  if (first.refusal !== null) {
+    return first.refusal;
+  }
+  let removedEntryCount = first.removedInFirstChunk;
+  let lastChunkRemoved = first.removedInFirstChunk;
+  let deletedChunks = 1;
+  while (lastChunkRemoved >= chunkSize && store.db.open) {
+    lastChunkRemoved = store.transaction(
+      () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
+      RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
+    );
+    if (lastChunkRemoved === 0) break;
+    removedEntryCount += lastChunkRemoved;
+    deletedChunks += 1;
+  }
+  return compactedOutcome(exactToIndex, first.boundaryTerm, removedEntryCount,
+    first.maxCommittedHlc, deletedChunks);
+}
+
+function yieldEventLoopTurn() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
+  pruneCompactedEffectsIn) {
+  const pruneCompactedEffects =
+    requireCompactedEffectsPrune(pruneCompactedEffectsIn);
+  const exactToIndex = parseCompactionTargetIndex(options?.toIndex);
+  if (exactToIndex === null) {
+    return refusal(RAFT_COMPACTION_OUTCOME.INVALID_COMPACTION_INDEX);
+  }
+  const chunkSize = resolveDeleteChunkSize(options);
+  const first = advanceCompactedSnapshotTx(
+    store, groupId, exactToIndex, options, pruneCompactedEffects, chunkSize);
+  if (first.refusal !== null) {
+    return first.refusal;
+  }
+  let removedEntryCount = first.removedInFirstChunk;
+  let lastChunkRemoved = first.removedInFirstChunk;
+  let deletedChunks = 1;
+  while (lastChunkRemoved >= chunkSize && store.db.open) {
+    await yieldEventLoopTurn();
+    if (!store.db.open ||
+        store.persistenceAdmission() !== RAFT_RS_PERSISTENCE_ADMISSION.ADMITTED) {
+      break;
+    }
+    lastChunkRemoved = store.transaction(
+      () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
+      RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
+    );
+    if (lastChunkRemoved === 0) break;
+    removedEntryCount += lastChunkRemoved;
+    deletedChunks += 1;
+  }
+  return compactedOutcome(exactToIndex, first.boundaryTerm, removedEntryCount,
+    first.maxCommittedHlc, deletedChunks);
 }
 
 export {
   compactRaftRsCommittedPrefix,
+  compactRaftRsCommittedPrefixAsync,
   encodeSnapshotWitnessData,
+  extractEntriesMaxHlc,
+  forgetAppliedMaxHlcIn,
   forgetSnapshotIndexIn,
   hasLogEntryIn,
   readCompactedMaxHlcIn,
@@ -368,4 +636,7 @@ export {
   readLogEntryTermIn,
   readSnapshotIndexIn,
   requireCompactedEffectsPrune,
+  resolveAppliedMaxHlcUpdate,
+  resolveCommittedMaxHlcIn,
+  syncSnapshotMaxHlcIn,
 };

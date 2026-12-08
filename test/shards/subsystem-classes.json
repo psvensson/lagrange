@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 178,
     "solver-tooling": 8,
-    "storage-partition": 290,
-    "storage-raft": 174,
+    "storage-partition": 291,
+    "storage-raft": 175,
     "test-infrastructure": 193,
     "transactions": 19,
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3021,
-  "digest": "fnv1a32-a9fec5c7",
+  "censusSize": 3023,
+  "digest": "fnv1a32-7482d2ff",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8e3b8101",
+  "observationDigest": "fnv1a32-f7a5bca2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1591,6 +1591,7 @@
     "test/partition/partition-coordinator-settlement.test.js": "storage-partition",
     "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js": "storage-partition",
     "test/partition/partition-descriptor-epoch-contract.test.js": "storage-partition",
+    "test/partition/partition-follower-compaction-and-o1-size.test.js": "storage-partition",
     "test/partition/partition-leader-address-from-raft-status.test.js": "storage-partition",
     "test/partition/partition-leader-row-publication-integrity.test.js": "storage-partition",
     "test/partition/partition-legacy-consensus-state.test.js": "storage-partition",
@@ -2130,6 +2131,7 @@
     "test/raft/snapshot-retention-sweep.test.js": "storage-raft",
     "test/raft/snapshot-transfer-protocol.test.js": "storage-raft",
     "test/raft/snapshot-transfer-receiver-failure.test.js": "storage-raft",
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "storage-raft",
     "test/raft/thrown-value-description.test.js": "storage-raft",
     "test/random/dt5-jitter-seam.test.js": "runtime-primitives",
     "test/random/random-source.test.js": "runtime-primitives",
@@ -18520,6 +18522,16 @@
         "src/partition/partition-split-merge-manager.js"
       ]
     },
+    "test/partition/partition-follower-compaction-and-o1-size.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
     "test/partition/partition-leader-address-from-raft-status.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -25346,6 +25358,18 @@
     "test/raft/snapshot-recorded-gaps.test.js": {
       "files": [
         "test/test-helpers/boot-incarnation-fixture.js"
+      ]
+    },
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": {
+      "files": [
+        "src/partition/partition-mirror-effect-retention.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/raft/snapshot-application-content.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/rebalancer/active-handoff-operation-visibility.integration.test.js": {
