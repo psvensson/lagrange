@@ -320,11 +320,11 @@ function isUnchangedPublicationCacheUpdateEcho(previousContext, rawContext, reas
   ];
   const incomingSig = buildPublicationRowEchoSignature(incomingRow);
   const previousSig = buildPublicationRowEchoSignature(previousRow);
-  if (incomingSig === PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT) {
-    return true;
+  if (incomingSig === PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT ||
+      previousSig === PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT) {
+    return false;
   }
-  return previousSig !== PUBLICATION_ROW_ECHO_SIGNATURE_ABSENT &&
-    incomingSig === previousSig;
+  return incomingSig === previousSig;
 }
 
 function shouldWakeCriticalConvergenceDeferredRetry(

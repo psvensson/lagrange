@@ -1,5 +1,8 @@
 import {readUpperStateField} from '../utils/state-field-read.js';
 import {
+  CONTROL_PLANE_READINESS_REASON,
+} from './control-plane-readiness-constants.js';
+import {
   PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_INTEGER,
   PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD,
   PUBLICATION_ACTIVE_GATE_HANDOFF_EMPTY_LIST,
@@ -190,30 +193,114 @@ function buildPublicationActiveGateReadinessByNodeId(planningSnapshot) {
     PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
 }
 
+const ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS = Object.freeze({
+  FRESH: 'fresh',
+  STALE: 'stale',
+  MISSING: 'missing',
+});
+
+function hasReadinessEntryReasonCode(entry, targetCode) {
+  if (!Array.isArray(entry?.reasons)) {
+    return false;
+  }
+  for (let index = 0; index < entry.reasons.length; index += 1) {
+    const reason = entry.reasons[index];
+    const code = typeof reason === 'string' ? reason : reason?.code;
+    if (code === targetCode) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function collectPresentNodeRowIdSet(nodeRows) {
+  if (!Array.isArray(nodeRows)) {
+    return PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
+  }
+  const presentIds = new Set();
+  for (let index = 0; index < nodeRows.length; index += 1) {
+    const nodeId = normalizePublicationActiveGateHandoffNodeId(
+      nodeRows[index]?.[PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD.NODE_ID],
+    );
+    if (nodeId) {
+      presentIds.add(nodeId);
+    }
+  }
+  return presentIds;
+}
+
+function classifyActiveGateSnapshotReadinessEntry(
+  nodeId,
+  entry,
+  presentNodeRowIds,
+) {
+  if (hasPublicationActiveGateHandoffStaleMarker(
+    entry.readinessPlanningTokenStatus,
+    entry.projectionReadinessContract?.freshness,
+  ) || hasReadinessEntryReasonCode(
+    entry,
+    CONTROL_PLANE_READINESS_REASON.PLANNING_SNAPSHOT_REFRESH_PENDING,
+  )) {
+    return ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.STALE;
+  }
+  if (entry.nodeEvidence === null ||
+      hasReadinessEntryReasonCode(
+        entry,
+        CONTROL_PLANE_READINESS_REASON.NODE_ROW_MISSING,
+      )) {
+    return ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.MISSING;
+  }
+  if (presentNodeRowIds !== PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD &&
+      !presentNodeRowIds.has(nodeId)) {
+    return ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.MISSING;
+  }
+  return ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.FRESH;
+}
+
 function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
   if (isPublicationActiveGateHandoffRecord(planningSnapshot?.snapshotCoverage)) {
     return planningSnapshot.snapshotCoverage;
   }
+  const presentNodeRowIds = collectPresentNodeRowIdSet(
+    planningSnapshot?.nodeRows,
+  );
   const observedNodeIds = [];
+  let sawStaleEntry = false;
+  const recordEntry = (nodeId, entry) => {
+    if (!nodeId || !isPublicationActiveGateHandoffRecord(entry)) {
+      return;
+    }
+    const status = classifyActiveGateSnapshotReadinessEntry(
+      nodeId,
+      entry,
+      presentNodeRowIds,
+    );
+    if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.STALE) {
+      sawStaleEntry = true;
+      return;
+    }
+    if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.FRESH) {
+      observedNodeIds.push(nodeId);
+    }
+  };
   if (Array.isArray(planningSnapshot?.readinessEntries)) {
     for (let index = 0; index < planningSnapshot.readinessEntries.length; index += 1) {
       const entry = planningSnapshot.readinessEntries[index];
-      if (!isPublicationActiveGateHandoffRecord(entry)) continue;
-      const nodeId = normalizePublicationActiveGateHandoffNodeId(entry.nodeId);
-      if (nodeId) observedNodeIds.push(nodeId);
+      recordEntry(
+        normalizePublicationActiveGateHandoffNodeId(entry?.nodeId),
+        entry,
+      );
     }
   }
   if (isPublicationActiveGateHandoffRecord(planningSnapshot?.readinessByNodeId)) {
     for (const [key, entry] of Object.entries(planningSnapshot.readinessByNodeId)) {
-      if (!isPublicationActiveGateHandoffRecord(entry)) continue;
-      const nodeId = normalizePublicationActiveGateHandoffNodeId(key);
-      if (nodeId) observedNodeIds.push(nodeId);
+      recordEntry(normalizePublicationActiveGateHandoffNodeId(key), entry);
     }
   }
   const normalizedNodeIds = normalizePublicationActiveGateHandoffNodeIdList(
     observedNodeIds,
   );
-  if (normalizedNodeIds.length === 0) {
+  if (normalizedNodeIds.length === 0 && !sawStaleEntry) {
     return PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
   }
   const revision = resolvePublicationActiveGateHandoffFirstInteger(
@@ -228,7 +315,7 @@ function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
     ...(revision !== PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_INTEGER ?
       {revision} :
       {}),
-    fresh: true,
+    fresh: !sawStaleEntry,
   });
 }
 

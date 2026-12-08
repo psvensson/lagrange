@@ -189,6 +189,10 @@ function resolveLogger(logger) {
 const TARGET_SERVICE_PARTITION_MARKER = '/partition/';
 const TARGET_SERVICE_PATH_SEPARATOR = '/';
 const DELIVERY_SOURCE_COLON_DELIMITER = ':';
+const DELIVERY_SOURCE_QUERY_PREFIX = 'query';
+const DELIVERY_SOURCE_CDC_PREFIX = 'cdc';
+const DELIVERY_SOURCE_CDC_BATCH_PREFIX = 'cdc_batch';
+const DELIVERY_SOURCE_TARGET_PREFIX = 'target:';
 const LOGS_DELIVERY_SOURCE_PREFIXES = Object.freeze([
   'control-plane:write:logs',
   'control-plane:read:logs',
@@ -201,14 +205,34 @@ function isLogsDeliverySource(value) {
   if (typeof value !== 'string' || value.length === 0) {
     return false;
   }
+  const normalized = value.toLowerCase();
   for (let index = 0; index < LOGS_DELIVERY_SOURCE_PREFIXES.length; index += 1) {
     const prefix = LOGS_DELIVERY_SOURCE_PREFIXES[index];
-    if (value === prefix ||
-        value.startsWith(`${prefix}${DELIVERY_SOURCE_COLON_DELIMITER}`) ||
+    if (normalized === prefix ||
+        normalized.startsWith(`${prefix}${DELIVERY_SOURCE_COLON_DELIMITER}`) ||
         (prefix.endsWith(DELIVERY_SOURCE_COLON_DELIMITER) &&
-          value.startsWith(prefix))) {
+          normalized.startsWith(prefix))) {
       return true;
     }
+  }
+  if (normalized.startsWith(DELIVERY_SOURCE_TARGET_PREFIX)) {
+    const targetPartitionId = extractTargetServicePartitionId(
+      normalized.slice(DELIVERY_SOURCE_TARGET_PREFIX.length),
+    );
+    return targetPartitionId !== null &&
+      resolvePartitionTableId({partitionId: targetPartitionId}) ===
+        SYSTEM_TABLE_NAME.LOGS;
+  }
+  const segments = normalized.split(DELIVERY_SOURCE_COLON_DELIMITER);
+  const [sourceKind, secondSegment, thirdSegment] = segments;
+  if ((sourceKind === DELIVERY_SOURCE_QUERY_PREFIX ||
+       sourceKind === DELIVERY_SOURCE_CDC_PREFIX) &&
+      thirdSegment === SYSTEM_TABLE_NAME.LOGS) {
+    return true;
+  }
+  if (sourceKind === DELIVERY_SOURCE_CDC_BATCH_PREFIX &&
+      secondSegment === SYSTEM_TABLE_NAME.LOGS) {
+    return true;
   }
   return false;
 }

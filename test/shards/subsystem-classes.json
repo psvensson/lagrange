@@ -28,7 +28,7 @@
   "censusSize": 3022,
   "digest": "fnv1a32-4cdf3698",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e1e50fba",
+  "observationDigest": "fnv1a32-f1e170b9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -14944,6 +14944,7 @@
       "files": [
         "src/cdc/cdc-integration-service.js",
         "src/cdc/cdc-system-table-mutation-sql-helpers.js",
+        "src/query/sql-query-engine-statement-execution.js",
         "src/transport/message-router-pending-response-ledger.js"
       ]
     },
@@ -15214,6 +15215,8 @@
         "src/logging/wait-bound-spent.js",
         "src/message-group/message-group-proposal-routing.js",
         "src/message-group/message-group-service.js",
+        "src/transport/message-router-delivery-lifetime.js",
+        "src/transport/transport-error-codes.js",
         "src/transport/transport-semantic-outcome.js"
       ]
     },

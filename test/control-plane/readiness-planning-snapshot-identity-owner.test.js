@@ -1005,13 +1005,15 @@ test('protocol reuse respects semantic currency and admission denial then recove
   assertFullPublicationProjection(readiness, context);
   assert.ok(builds.length > before, 'changed semantic currency engages fresh normalization');
   const deniedFence = Object.freeze({allowed: false, state: 'identity_mismatch',
-    reasonCodes: ['cluster_incarnation_identity_mismatch']});
+    reasonCodes: Object.freeze(['cluster_incarnation_identity_mismatch'])});
   readiness.syncOwnerDependencies({localClusterIncarnationFenceProvider: () => deniedFence});
   const denied = assertFullPublicationProjection(readiness, context);
   assert.equal(denied.admissionState, 'blocked');
   assert.deepEqual(denied.admissionReasonCodes, ['cluster_incarnation_identity_mismatch']);
   assert.equal(denied.clusterIncarnationFence, deniedFence);
-  const admittedFence = Object.freeze({allowed: true, state: 'ready', reasonCodes: []});
+  const admittedFence = Object.freeze({
+    allowed: true, state: 'ready', reasonCodes: Object.freeze([]),
+  });
   readiness.syncOwnerDependencies({localClusterIncarnationFenceProvider: () => admittedFence});
   const admitted = assertFullPublicationProjection(readiness, context);
   assert.equal(admitted.admissionState, 'admitted');

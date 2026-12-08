@@ -429,6 +429,10 @@ class ReplicaDispatchReplayHealthReadiness extends ReplicaDispatchOperationExecu
       nodeId,
       state: STATE.READY,
       nodeRow,
+      ...(publicationAdvancement.latestPublicationRow ? {
+        [READY_NODE_PUBLICATION_RECONCILE_FIELD.LATEST_PUBLICATION_ROW]:
+          publicationAdvancement.latestPublicationRow,
+      } : {}),
     };
     if (
       publicationAdvancement.advancementState !==

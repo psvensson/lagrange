@@ -57,28 +57,31 @@ function isOwnPlainDataContainer(value) {
     (arrayIsArray(value) && prototype === canonicalArrayPrototype);
 }
 
-function freezeAlreadyFrozenDescendantInPlace(value, seen) {
+function hasUnfrozenPlainDescendant(value, visited) {
   if (value === null || typeof value !== TYPE_OBJECT) {
-    return;
+    return false;
   }
   if (isProxy(value) || !isOwnPlainDataContainer(value)) {
-    return;
+    return false;
   }
-  if (seen.has(value)) {
-    return;
+  if (!objectIsFrozen(value)) {
+    return true;
   }
-  seen.set(value, value);
+  if (visited.has(value)) {
+    return false;
+  }
+  visited.add(value);
   const keys = reflectOwnKeys(value);
   for (let index = 0; index < keys.length; index += 1) {
     const descriptor = objectGetOwnPropertyDescriptor(value, keys[index]);
     if (!descriptor || !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD)) {
       continue;
     }
-    freezeAlreadyFrozenDescendantInPlace(descriptor.value, seen);
+    if (hasUnfrozenPlainDescendant(descriptor.value, visited)) {
+      return true;
+    }
   }
-  if (!objectIsFrozen(value)) {
-    objectFreeze(value);
-  }
+  return false;
 }
 
 function cloneAndFreezePlainValue(value, seen) {
@@ -124,8 +127,7 @@ function freezeImmutableOwnDataChild(value, seen) {
   if (seen.has(value)) {
     return seen.get(value);
   }
-  if (objectIsFrozen(value)) {
-    freezeAlreadyFrozenDescendantInPlace(value, seen);
+  if (objectIsFrozen(value) && !hasUnfrozenPlainDescendant(value, new Set())) {
     return value;
   }
   return cloneAndFreezePlainValue(value, seen);
@@ -135,8 +137,9 @@ function freezeImmutableOwnDataChild(value, seen) {
  * Recursively freeze a newly constructed plain own-data root container so
  * `isRecursivelyImmutableOwnData(root)` returns true and WeakMap caches keyed
  * on frozen identity hit. Unfrozen nested caller-owned plain objects/arrays
- * are cloned before freezing so mutable caller inputs are never frozen in
- * place; already-frozen plain objects preserve their reference identity.
+ * (including those inside a shallow-frozen container) are cloned before
+ * freezing so mutable caller inputs are never frozen in place; already
+ * recursively frozen plain objects preserve their reference identity.
  * @param {*} root
  * @return {*}
  */
@@ -149,8 +152,10 @@ function freezeImmutableOwnData(root) {
   }
   const seen = new Map();
   if (objectIsFrozen(root)) {
-    freezeAlreadyFrozenDescendantInPlace(root, seen);
-    return root;
+    if (!hasUnfrozenPlainDescendant(root, new Set())) {
+      return root;
+    }
+    return cloneAndFreezePlainValue(root, seen);
   }
   seen.set(root, root);
   const keys = reflectOwnKeys(root);

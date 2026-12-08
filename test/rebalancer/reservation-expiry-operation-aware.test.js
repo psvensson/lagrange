@@ -333,6 +333,8 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
   const reservationsPartitionId = INITIAL_PARTITION_IDS.storage_reservations;
 
   // --- Leader gating + W4 zero failover starvation ---
+  // Production partitionServices Maps are keyed by replicaId (NOT partitionId),
+  // and multiple local replicas can coexist during moves.
   let nowMs = Date.now() + 5_000;
   let localRole = RAFT_ROLE.FOLLOWER;
   let sweepReads = 0;
@@ -340,16 +342,31 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
   seedExpiredReservation(store, TERMINAL_RESERVATION_ID, TERMINAL_OPERATION_ID);
   seedOperation(store, TERMINAL_OPERATION_ID, WORKFLOW_STEP.ACTIVE);
 
+  const replicaId = `${reservationsPartitionId}-r1`;
+  const oldShutdownReplicaId = `${reservationsPartitionId}-r0`;
   const partitionServices = new Map([
     [
-      reservationsPartitionId,
+      oldShutdownReplicaId,
       {
+        partitionId: reservationsPartitionId,
+        isShutdown: true,
+        isLeader: true,
+        role: RAFT_ROLE.LEADER,
+        raft: {readStatus: () => ({role: RAFT_ROLE.LEADER})},
+      },
+    ],
+    [
+      replicaId,
+      {
+        partitionId: reservationsPartitionId,
+        isShutdown: false,
         get isLeader() {
           return localRole === RAFT_ROLE.LEADER;
         },
         get role() {
           return localRole;
         },
+        raft: {readStatus: () => ({role: localRole})},
       },
     ],
   ]);
@@ -358,6 +375,16 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
   coordinator.nowFn = () => nowMs;
   coordinator.cdcIntegrationService.partitionServicesProvider = () =>
     partitionServices;
+  // Seed STALE cache claiming node-1 still leads storage_reservations-p1
+  // (also stale during follower check claiming node-2 leads): local live
+  // PartitionService authority MUST win over stale TABLES.PARTITIONS cache!
+  let cachedLeaderNodeId = 'node-2';
+  coordinator.systemTableCache = {
+    get: (tableName, key) =>
+      tableName === TABLES.PARTITIONS && key === reservationsPartitionId ?
+        {leader_node_id: cachedLeaderNodeId} :
+        null,
+  };
   coordinator.workflowOwner.resolveTimeoutCheckNowMs = () => nowMs;
   const origReadRows =
     coordinator.controlPlaneSystemTableGateway.readAuthoritativeRows;
@@ -367,9 +394,11 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
       return origReadRows(...args);
     };
 
-  // Follower skips periodic sweep and NEVER stamps lastReservationReconcileAtMs.
+  // Follower skips periodic sweep (ignoring shut-down replica and stale cache
+  // claiming local leadership) and NEVER stamps lastReservationReconcileAtMs.
   await coordinator.workflowOwner.reconcilePeriodicReservations();
-  t.equal(sweepReads, 0, 'follower skips periodic reservation reconcile sweep');
+  t.equal(sweepReads, 0,
+    'follower keyed by replicaId skips periodic sweep even with stale local-leader cache and shutdown replica');
   t.equal(
     coordinator.workflowOwner.lastReservationReconcileAtMs,
     undefined,
@@ -393,12 +422,14 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
   t.equal(nonHostResult.skipped, true,
     'non-hosting node with remote leader skips periodic sweep');
 
-  // Immediate failover to leader 100ms later runs immediately (0s W4 starvation).
+  // Immediate failover to leader 100ms later runs immediately (0s W4 starvation),
+  // EVEN while TABLES.PARTITIONS cache is still stale naming remote node-1!
   nowMs += 100;
+  cachedLeaderNodeId = 'node-1';
   localRole = RAFT_ROLE.LEADER;
   await coordinator.workflowOwner.reconcilePeriodicReservations();
   t.ok(sweepReads > 0,
-    'W4: newly promoted leader sweeps immediately without a 30s starvation window');
+    'W4 + stale-cache failover: newly promoted leader keyed by replicaId sweeps immediately even when cache still names remote leader');
   t.equal(
     coordinator.workflowOwner.lastReservationReconcileAtMs,
     nowMs,
@@ -409,6 +440,46 @@ test('reconcileReservations periodic leader-gating + W4 failover + ' +
     RESERVATION_STATUS.EXPIRED,
     'newly promoted leader expires the stale reservation on first tick',
   );
+
+  // Multi-replica move coexistence: if one local replica is follower and a
+  // second non-shutdown local replica leads, periodic sweep runs.
+  const movePartitionServices = new Map([
+    [
+      `${reservationsPartitionId}-r1`,
+      {
+        partitionId: reservationsPartitionId,
+        isShutdown: false,
+        isLeader: false,
+        role: RAFT_ROLE.FOLLOWER,
+        raft: {readStatus: () => ({role: RAFT_ROLE.FOLLOWER})},
+      },
+    ],
+    [
+      `${reservationsPartitionId}-r2`,
+      {
+        partitionId: reservationsPartitionId,
+        isShutdown: false,
+        isLeader: true,
+        role: RAFT_ROLE.LEADER,
+        raft: {readStatus: () => ({role: RAFT_ROLE.LEADER})},
+      },
+    ],
+  ]);
+  const moveCoordinator = createCoordinatorWithStore(createExpiryStore());
+  moveCoordinator.nodeId = 'node-2';
+  moveCoordinator.cdcIntegrationService.partitionServicesProvider = () =>
+    movePartitionServices;
+  moveCoordinator.systemTableCache = {
+    get: (tableName, key) =>
+      tableName === TABLES.PARTITIONS && key === reservationsPartitionId ?
+        {leader_node_id: 'node-1'} :
+        null,
+  };
+  const moveResult = await moveCoordinator.reconcileReservations({
+    periodic: true,
+  });
+  t.not(moveResult.skipped, true,
+    'multi-replica coexistence sweeps when any non-shutdown local replica leads');
 
   // --- W3A bounded concurrency + deduplication + W3B Promise.allSettled ---
   const batchStore = createExpiryStore();

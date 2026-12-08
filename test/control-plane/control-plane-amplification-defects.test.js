@@ -36,6 +36,18 @@ import {
 import {
   buildCanonicalPublicationRecoveryEvidence,
 } from '../../src/control-plane/publication-recovery-evidence.js';
+import {freezeImmutableOwnData} from '../../src/utils/deep-freeze.js';
+import {
+  CONTROL_PLANE_READINESS_REASON,
+} from '../../src/control-plane/control-plane-readiness-constants.js';
+import {
+  buildPublicationActiveGateHandoffContract,
+} from '../../src/control-plane/publication-active-gate-handoff-contract.js';
+import {
+  buildPublicationActiveGateMembershipConvergence,
+  buildPublicationActiveGateReadinessByNodeId,
+  buildPublicationActiveGateSnapshotCoverage,
+} from '../../src/control-plane/publication-active-gate-handoff-contract-helpers.js';
 import {
   buildPriorityRecoveryObservationSnapshot,
 } from '../../src/control-plane/priority-recovery-observation-snapshot.js';
@@ -293,6 +305,34 @@ async (t) => {
   t.equal(Object.isFrozen(mutableWitness), false,
     'unfrozen caller witness is cloned, never frozen in place');
 
+  // Shallow-frozen wrapper containing a caller-owned mutable array/object MUST
+  // be cloned so the caller's mutable descendants are NEVER frozen in place.
+  const mutableArray = [1, 2];
+  const mutableChild = {count: 1};
+  const shallowFrozenWrapper = Object.freeze({
+    items: mutableArray,
+    nested: mutableChild,
+  });
+  const deeplyFrozenPeer = Object.freeze({
+    epoch: 7,
+    meta: Object.freeze({ok: true}),
+  });
+  const frozenOut = freezeImmutableOwnData({
+    wrapper: shallowFrozenWrapper,
+    deep: deeplyFrozenPeer,
+  });
+  t.equal(isRecursivelyImmutableOwnData(frozenOut), true,
+    'output containing shallow-frozen wrapper is recursively immutable');
+  t.equal(Object.isFrozen(mutableArray), false,
+    'caller-owned mutable array inside shallow-frozen wrapper is NEVER frozen in place');
+  t.equal(Object.isFrozen(mutableChild), false,
+    'caller-owned mutable object inside shallow-frozen wrapper is NEVER frozen in place');
+  mutableArray.push(3);
+  t.same(frozenOut.wrapper.items, [1, 2],
+    'cloned frozen array is isolated from caller mutations');
+  t.equal(frozenOut.deep, deeplyFrozenPeer,
+    'already recursively frozen object preserves reference identity');
+
   const obs = buildPriorityRecoveryObservationSnapshot({
     publicationConvergenceGate: gate,
   });
@@ -486,6 +526,111 @@ test('Defect 5: active-gate handoff receives authoritative snapshotCoverage ' +
     incompleteHandoff.activeGateCatchupFence.promotionAllowed,
     false,
     'incomplete coverage denies promotion fail-closed',
+  );
+
+  // Inverse witness: 1/3 real nodeRows + missing-node fail-closed entries
+  // (nodeEvidence: null / node_row_missing) MUST NOT inflate snapshotCoverage
+  // to 3/3 or allow promotion!
+  const threeNodeIds = ['n1', 'n2', 'n3'];
+  const threeNodePublishedRow = {
+    ...publishedRow,
+    publishedActiveNodeIds: threeNodeIds,
+    requiredAckNodeIds: threeNodeIds,
+    acknowledgedNodeIds: threeNodeIds,
+  };
+  const missingNodePlanningSnapshot = {
+    nodeRows: [{node_id: 'n1', status: 'READY'}],
+    readinessEntries: [
+      {
+        nodeId: 'n1',
+        nodeEvidence: {status: 'READY'},
+        dimensions: {serveEligible: true},
+      },
+      {
+        nodeId: 'n2',
+        nodeEvidence: null,
+        reasons: [{code: CONTROL_PLANE_READINESS_REASON.NODE_ROW_MISSING}],
+        dimensions: {serveEligible: false},
+      },
+      {
+        nodeId: 'n3',
+        nodeEvidence: {status: 'READY'},
+        dimensions: {serveEligible: true},
+      },
+    ],
+    latestPublicationRow: threeNodePublishedRow,
+    latestPublishedPublicationRow: threeNodePublishedRow,
+  };
+  const missingCoverage = buildPublicationActiveGateSnapshotCoverage(
+    missingNodePlanningSnapshot,
+  );
+  t.same(
+    missingCoverage.nodeIds,
+    ['n1'],
+    'missing-node fail-closed and absent-from-nodeRows entries are excluded from snapshotCoverage',
+  );
+  const missingNodeHandoff = buildPublicationActiveGateHandoffContract({
+    nodeRows: missingNodePlanningSnapshot.nodeRows,
+    readinessByNodeId: buildPublicationActiveGateReadinessByNodeId(
+      missingNodePlanningSnapshot,
+    ),
+    snapshotCoverage: missingCoverage,
+    publicationConvergence: buildPublicationActiveGateMembershipConvergence(
+      missingNodePlanningSnapshot,
+    ),
+  });
+  t.equal(
+    missingNodeHandoff.activeGateCatchupFence.promotionAllowed,
+    false,
+    '1/3 real nodeRows with fail-closed/unobserved entries keeps promotionAllowed=false',
+  );
+
+  // Inverse witness: stale readiness entries mark snapshotCoverage.fresh=false
+  // and keep promotionAllowed=false even when all 3 nodeRows exist!
+  const stalePlanningSnapshot = {
+    nodeRows: threeNodeIds.map((nodeId) => ({node_id: nodeId, status: 'READY'})),
+    readinessEntries: [
+      {
+        nodeId: 'n1',
+        nodeEvidence: {status: 'READY'},
+        dimensions: {serveEligible: true},
+      },
+      {
+        nodeId: 'n2',
+        nodeEvidence: {status: 'READY'},
+        readinessPlanningTokenStatus: 'stale',
+        dimensions: {serveEligible: false},
+      },
+      {
+        nodeId: 'n3',
+        nodeEvidence: {status: 'READY'},
+        dimensions: {serveEligible: true},
+      },
+    ],
+    latestPublicationRow: threeNodePublishedRow,
+    latestPublishedPublicationRow: threeNodePublishedRow,
+  };
+  const staleCoverage = buildPublicationActiveGateSnapshotCoverage(
+    stalePlanningSnapshot,
+  );
+  t.equal(staleCoverage.fresh, false,
+    'stale readiness entry propagates fresh=false into snapshotCoverage');
+  t.same(staleCoverage.nodeIds, ['n1', 'n3'],
+    'stale readiness entry is excluded from fresh observed nodeIds');
+  const staleHandoff = buildPublicationActiveGateHandoffContract({
+    nodeRows: stalePlanningSnapshot.nodeRows,
+    readinessByNodeId: buildPublicationActiveGateReadinessByNodeId(
+      stalePlanningSnapshot,
+    ),
+    snapshotCoverage: staleCoverage,
+    publicationConvergence: buildPublicationActiveGateMembershipConvergence(
+      stalePlanningSnapshot,
+    ),
+  });
+  t.equal(
+    staleHandoff.activeGateCatchupFence.promotionAllowed,
+    false,
+    'stale readiness entries deny active-gate promotion fail-closed',
   );
 
   // HeartbeatService scheduled reconcile tick also passes snapshotCoverage.
@@ -742,5 +887,107 @@ async (t) => {
     timerBeforeProgress.cleared,
     true,
     'genuine publication progress advance wakes active backoff timer immediately',
+  );
+
+  // 3. Real ReplicaDispatchService.buildReadyNodePublicationReconcileContext
+  // includes latestPublicationRow on OPEN publication updates too, and absent
+  // latestPublicationRow is NEVER treated as an unchanged echo.
+  const dispatchCtx = Object.create(ReplicaDispatchService.prototype);
+  const openPubRowV1 = {
+    publication_id: 'pub-open-6',
+    publication_epoch: 6,
+    status: MEMBERSHIP_PUBLICATION_STATUS.OPEN,
+    published_active_node_ids: ['node-1', 'node-2'],
+    required_ack_node_ids: ['node-1', 'node-2', 'node-3'],
+    acknowledged_node_ids: ['node-1'],
+  };
+  const openPubRowV2 = {
+    ...openPubRowV1,
+    acknowledged_node_ids: ['node-1', 'node-2'],
+  };
+  const builtOpenContextV1 = dispatchCtx.buildReadyNodePublicationReconcileContext(
+    'node-2',
+    {node_id: 'node-2', status: 'READY'},
+    {
+      advancementState: 'open_publication_pending',
+      latestPublicationStatus: MEMBERSHIP_PUBLICATION_STATUS.OPEN,
+      latestPublicationRow: openPubRowV1,
+      publishedActiveNodeIds: null,
+    },
+  );
+  t.same(
+    builtOpenContextV1.latestPublicationRow,
+    openPubRowV1,
+    'buildReadyNodePublicationReconcileContext preserves latestPublicationRow on OPEN publication updates',
+  );
+  const builtOpenContextV2 = dispatchCtx.buildReadyNodePublicationReconcileContext(
+    'node-2',
+    {node_id: 'node-2', status: 'READY'},
+    {
+      advancementState: 'open_publication_pending',
+      latestPublicationStatus: MEMBERSHIP_PUBLICATION_STATUS.OPEN,
+      latestPublicationRow: openPubRowV2,
+      publishedActiveNodeIds: null,
+    },
+  );
+  // Seed a deferred retry with openPubRowV1 via real context, then test:
+  // (a) duplicate OPEN context does NOT wake,
+  // (b) OPEN ack advance DOES wake immediately,
+  // (c) context missing latestPublicationRow DOES wake immediately (never treated as unchanged).
+  const openCoordinator = new MembershipPublicationCoordinator({
+    nodeId: 'node-1',
+    systemTableCache: new SystemTableCache(),
+    now: () => NOW_MS,
+  });
+  let openTimer = null;
+  openCoordinator.reconcileQueue.setTimeoutFn = (fn, delayMs) => {
+    openTimer = {fn, delayMs, cleared: false};
+    return openTimer;
+  };
+  openCoordinator.reconcileQueue.clearTimeoutFn = (handle) => {
+    if (handle) handle.cleared = true;
+  };
+  openCoordinator.reconcileClusterMembership = async () => {
+    throw new Error('No connection to node-3');
+  };
+  t.teardown(() => {
+    openCoordinator.reconcileQueue.shutdown();
+    openCoordinator.stopOwnerMembershipDriver?.();
+  });
+  openCoordinator.enqueueClusterMembershipReconcile(
+    RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE,
+    builtOpenContextV1,
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const timerAfterOpenV1 = openTimer;
+  t.ok(timerAfterOpenV1, 'OPEN publication failure armed backoff timer');
+  openCoordinator.enqueueClusterMembershipReconcile(
+    RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE,
+    {...builtOpenContextV1},
+  );
+  t.equal(
+    timerAfterOpenV1.cleared,
+    false,
+    'identical OPEN publication echo from buildReadyNodePublicationReconcileContext does NOT wake backoff timer',
+  );
+  openCoordinator.enqueueClusterMembershipReconcile(
+    RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE,
+    builtOpenContextV2,
+  );
+  t.equal(
+    timerAfterOpenV1.cleared,
+    true,
+    'genuine OPEN ack advance from buildReadyNodePublicationReconcileContext wakes backoff timer immediately',
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  const timerAfterOpenV2 = openTimer;
+  openCoordinator.enqueueClusterMembershipReconcile(
+    RECONCILE_REASON.CONTROL_PLANE_PUBLICATION_CACHE_UPDATE,
+    {nodeId: 'node-2', state: 'READY'},
+  );
+  t.equal(
+    timerAfterOpenV2.cleared,
+    true,
+    'cache update context without latestPublicationRow is NEVER falsely treated as unchanged echo',
   );
 });

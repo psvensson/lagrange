@@ -43,10 +43,14 @@ const NO_STORAGE_RESERVATIONS_POSITION = Object.freeze({
 });
 
 function isLocalStorageReservationsLeader(service) {
-  if (!service || typeof service !== 'object') {
+  if (!service || typeof service !== 'object' || service.isShutdown === true) {
     return false;
   }
-  if (service.isShutdown === true || service.isLeader === false) {
+  const raftRole = service.raft?.readStatus?.()?.role;
+  if (raftRole !== undefined && raftRole !== null) {
+    return raftRole === RAFT_ROLE.LEADER;
+  }
+  if (service.isLeader === false) {
     return false;
   }
   return service.isLeader === true || service.role === RAFT_ROLE.LEADER;
@@ -56,6 +60,10 @@ function isLocalStorageReservationsLeader(service) {
  * Return true when this node is known NOT to lead `storage_reservations-p1`
  * and should therefore skip periodic sweeps (without stamping the throttle
  * clock, so failover to leader sweeps immediately).
+ * Production `partitionServices` Maps are keyed by `replicaId` (e.g.
+ * `storage_reservations-p1-r1`), and multiple local replicas can coexist
+ * during moves, so scan non-shutdown values by `service.partitionId` first
+ * before consulting `TABLES.PARTITIONS` only when not hosted locally.
  * @param {Object} owner
  * @return {boolean}
  */
@@ -63,9 +71,22 @@ function shouldSkipPeriodicReservationReconcile(owner) {
   const partitionServices =
     owner?.cdcIntegrationService?.partitionServicesProvider?.();
   if (partitionServices instanceof Map) {
-    const localService = partitionServices.get(STORAGE_RESERVATIONS_PARTITION_ID);
-    if (localService) {
-      return !isLocalStorageReservationsLeader(localService);
+    let hostedLocally = false;
+    let anyLocalLeader = false;
+    for (const service of partitionServices.values()) {
+      if (!service ||
+          service.isShutdown === true ||
+          service.partitionId !== STORAGE_RESERVATIONS_PARTITION_ID) {
+        continue;
+      }
+      hostedLocally = true;
+      if (isLocalStorageReservationsLeader(service)) {
+        anyLocalLeader = true;
+        break;
+      }
+    }
+    if (hostedLocally) {
+      return !anyLocalLeader;
     }
   }
   const localNodeId = typeof owner?.nodeId === 'string' &&

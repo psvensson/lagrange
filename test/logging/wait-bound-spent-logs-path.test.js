@@ -180,6 +180,10 @@ test('deliverySource and targetService naming logs-p1 route wait_bound_spent ' +
     {deliverySource: 'control-plane:write:logs', targetNodeId: 'node-2'},
     {deliverySource: 'control-plane:read:logs:batch-1', targetNodeId: 'node-2'},
     {deliverySource: 'transport:logs-writer'},
+    {deliverySource: 'query:insert:logs', targetNodeId: 'node-2'},
+    {deliverySource: 'cdc:insert:logs', targetNodeId: 'node-2'},
+    {deliverySource: 'cdc_batch:logs:4', targetNodeId: 'node-2'},
+    {deliverySource: 'target:node-2/partition/logs-p1', targetNodeId: 'node-2'},
     {targetService: 'node-2/partition/logs-p1', messageId: 'm-1'},
   ];
   for (let index = 0; index < logsScopes.length; index += 1) {
@@ -191,6 +195,58 @@ test('deliverySource and targetService naming logs-p1 route wait_bound_spent ' +
   }
   t.equal(queued.length, 0, '0 queued logs writes from logs-origin wait_bound_spent');
   t.equal(consoleOnly.length, logsScopes.length, 'all routed to console-only sink');
+
+  // Uppercase LOGS statement execution failure also routes console-only
+  // (SELECT keeps ast.table === 'LOGS' un-normalized, proving
+  // resolveSystemTableName(ast?.table) === SYSTEM_TABLE_NAME.LOGS works).
+  const {SQLQueryEngineStatementExecution} = await import(
+    '../../src/query/sql-query-engine-statement-execution.js'
+  );
+  const consoleCalls = [];
+  const regularErrorCalls = [];
+  const fakeEngine = Object.assign(
+    Object.create(SQLQueryEngineStatementExecution.prototype),
+    {
+      nodeId: 'node-1',
+      logger: {
+        debug() {},
+        info() {},
+        warn() {},
+        error(msg, ctx) {
+          regularErrorCalls.push({msg, ctx});
+        },
+        logConsoleOnly(level, msg, ctx) {
+          consoleCalls.push({level, msg, ctx});
+        },
+      },
+      parseCache: {
+        get: () => null,
+        set() {},
+        cloneAst: (ast) => ast,
+      },
+      resolveFormationAnswerForIngress: () => null,
+      transactionCoordinator: {getTransaction: () => null},
+      authorizeRuntimeServiceStatement: async () => null,
+      evaluateQueryIngressPressure: () => null,
+      executeSelect: async () => {
+        throw new Error('logs-p1 unavailable');
+      },
+      buildCaughtQueryExecutionFailure: (err) => ({
+        success: false,
+        error: err.message,
+      }),
+    },
+  );
+  const uppercaseRes = await fakeEngine.executeQuery(
+    'SELECT * FROM LOGS',
+    [],
+    {},
+  );
+  t.equal(uppercaseRes.success, false, 'uppercase LOGS failure still returns failure');
+  t.equal(consoleCalls.length, 1,
+    'uppercase LOGS execution failure routes through logConsoleOnly');
+  t.equal(regularErrorCalls.length, 0,
+    'uppercase LOGS execution failure does not call regular logger.error');
 
   const {defineMessageRouterPendingResponseLedger} = await import(
     '../../src/transport/message-router-pending-response-ledger.js'

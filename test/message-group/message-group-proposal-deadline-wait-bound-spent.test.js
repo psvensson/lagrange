@@ -209,4 +209,82 @@ async (t) => {
   );
   t.equal(capture.spent().length, 1,
     'genuine non-aborted direct delivery exhaustion still emits wait_bound_spent');
+
+  // 4. Real withDeliveryLifetime ROUTER_MESSAGE_TIMEOUT inverse witness:
+  // when MessageRouter's deliveryLifetime aborts the signal due to timeout,
+  // direct delivery MUST STILL emit wait_bound_spent ERROR (not classify it as
+  // caller-aborted!).
+  const {withDeliveryLifetime} = await import(
+    '../../src/transport/message-router-delivery-lifetime.js'
+  );
+  const {ROUTER_MESSAGE_TIMEOUT_ERROR_CODE} = await import(
+    '../../src/transport/transport-error-codes.js'
+  );
+  let clockNowMs = 5000;
+  const timers = [];
+  const fakeRouter = {
+    messageTimeoutMs: 50,
+    timeSource: {
+      now: () => clockNowMs,
+      setTimeout: (fn) => {
+        const entry = {fn, cleared: false};
+        timers.push(entry);
+        return entry;
+      },
+      clearTimeout: (entry) => {
+        if (entry) entry.cleared = true;
+      },
+    },
+    connectionAuthorityOwner: {
+      captureDeliveryLifetime: () => ({
+        isCurrent: () => true,
+        signal: new AbortController().signal,
+      }),
+    },
+  };
+  const timeoutService = Object.assign(baseService('timeout'), {
+    transport: {
+      deliver(_target, _envelope, deliveryOptions) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(deliveryOptions.signal.reason);
+          if (deliveryOptions.signal.aborted) {
+            onAbort();
+            return;
+          }
+          deliveryOptions.signal.addEventListener('abort', onAbort, {once: true});
+          clockNowMs += 100;
+          const activeTimer = timers.find((entry) => !entry.cleared);
+          activeTimer?.fn();
+        });
+      },
+    },
+  });
+  await t.rejects(
+    withDeliveryLifetime(fakeRouter, {timeoutMs: 50}, (lifetimeOptions) =>
+      timeoutService.deliverDirectOnlyMessage(
+        {
+          id: 'm-router-timeout',
+          targetService: 'node-2/partition/user-p1',
+          payload: {type: 'QUERY'},
+          attempts: 0,
+          createdAt: 4900,
+        },
+        {
+          transportDeliveryOptions: {
+            signal: lifetimeOptions.signal,
+            deliveryLifetime: lifetimeOptions.deliveryLifetime,
+          },
+        },
+      ),
+    ),
+    {code: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE},
+    'real withDeliveryLifetime timeout rejects with ROUTER_MESSAGE_TIMEOUT',
+  );
+  t.equal(capture.spent().length, 2,
+    'real withDeliveryLifetime ROUTER_MESSAGE_TIMEOUT STILL emits wait_bound_spent ERROR');
+  t.equal(
+    capture.spent().at(-1)?.context?.lastObserved?.lastErrorCode,
+    ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+    'emitted wait_bound_spent records ROUTER_MESSAGE_TIMEOUT error code',
+  );
 });

@@ -492,8 +492,14 @@ class SQLQueryEngineStatementExecution extends
           error?.stack || null :
           null,
       };
-      if (ast?.table === SYSTEM_TABLE_NAME.LOGS &&
-          this.logger?.logConsoleOnly) {
+      const targetsLogsTable =
+        (typeof ast?.table === LOCAL_STR_STRING &&
+          resolveSystemTableName(ast.table.toLowerCase()) ===
+            SYSTEM_TABLE_NAME.LOGS) ||
+        (typeof ast?.from?.name === LOCAL_STR_STRING &&
+          resolveSystemTableName(ast.from.name.toLowerCase()) ===
+            SYSTEM_TABLE_NAME.LOGS);
+      if (targetsLogsTable && this.logger?.logConsoleOnly) {
         this.logger.logConsoleOnly(
           LOCAL_STR_ERROR,
           QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
