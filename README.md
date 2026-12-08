@@ -65,9 +65,12 @@ node ../lagrange/src/sea-entry.js service build .
 ```
 
 [Continue the account-summary tutorial](docs/tutorials/first-hour.md) to
-change the policy and rebuild. The tutorial also shows how to start a source
-node, query the payments through SQL and reproduce the message-size failure
-that currently blocks publishing this service.
+change the policy, rebuild, and walk through starting a local single-node
+source server, loading payments through SQL, publishing the component in
+bounded chunks (`PUBLISH SERVICE ARTIFACT $1`), deploying from the publish
+receipt, invoking the authenticated HTTP endpoint across a live `0.1.0` to
+`0.1.1` update, and removing the service. This local walkthrough exercises
+a single-node source server, not a multi-host cluster.
 For packaged distributions, see the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases);
 a released package may lag behind this documentation.
 

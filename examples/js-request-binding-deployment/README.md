@@ -64,7 +64,7 @@ flowchart LR
   WIT["wit/world.wit (canonical)<br/>(declared interface)"]:::ctrl
   CJS["ComponentizeJS<br/>+ SpiderMonkey-in-WASM"]:::move
   COMP["WASI component<br/>imports only<br/>lagrange:cell/context"]:::move
-  SQL["INSTALL SERVICE<br/>CREATE BINDING<br/>CONFIGURE SERVICE ACCESS"]:::svc
+  SQL["PUBLISH SERVICE ARTIFACT<br/>INSTALL SERVICE<br/>CREATE BINDING<br/>CONFIGURE SERVICE ACCESS"]:::svc
   CELL["ready Cell"]:::data
 
   JS --> CJS
@@ -167,16 +167,20 @@ The deployment is identical to the WAT example - the runtime does not know or
 care that the component was produced from JavaScript:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 CREATE BINDING $1;
 CONFIGURE SERVICE ACCESS $1;
 ```
 
-The install payload points at the reproducible
+The runner builds a reproducible local
 [OCI layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md)
-built during the run. `INSTALL SERVICE` returns the immutable `package_id`;
-the Binding pins that value with the canonical `manifest_digest` and the `run`
-export. The access declaration grants slot 0 read/write on
+for its artifact digest, then uploads and seals the WASI component bytes into
+the cluster artifact store via chunked `PUBLISH SERVICE ARTIFACT $1`
+(`begin`/`chunk`/`seal`) before installation (`artifact_source` is retired).
+`INSTALL SERVICE` consumes that sealed payload and returns the immutable
+`package_id`; the Binding pins that value with the canonical `manifest_digest`
+and the `run` export. The access declaration grants slot 0 read/write on
 `table:global.js_request_binding_ledger`. The deployment surface is specified
 in
 [`architecture/minimal-deployment-surface.md`](../../architecture/minimal-deployment-surface.md)

@@ -292,7 +292,7 @@ rolling-upgrade contract.
 | Reduce lease | 30,000 ms |
 | Activation lease | 60,000 ms |
 | Coordination retention | 600,000 ms |
-| Individual child calls per HTTP request | 16 by default, depth 1 |
+| Individual child calls per HTTP request | 16 by default, depth 1 (HTTP-origin); descendant Call-Cell nested calls (`callBounded` / `callFanOut`) enforce `DEFAULT_MAX_NESTED_DEPTH = 4` with disjoint sibling budget carving |
 | Direct-call payload | 1 MiB |
 
 Binding budgets permit bounded CPU, wall time, memory, input, output, and
@@ -353,8 +353,11 @@ The public surface does not yet provide:
 - general SQL mutation idempotency keys or public outcome reconciliation;
 - unbounded streaming shard input;
 - concurrent invocations on one component instance;
-- arbitrary concurrent individual child calls or grandchildren (the explicit
-  bounded child group described above is a distinct interface);
+- arbitrary unbounded concurrent child calls (distinct from the explicit
+  bounded HTTP-origin `fanOut(...)` child group and descendant-origin Call-Cell
+  `callBounded` / `callFanOut`, which enforce `DEFAULT_MAX_NESTED_DEPTH = 4` in
+  `src/service/call-nested-invocation-custody.js` and disjoint sibling budget
+  carving in `src/service/call-delegation-contract.js`);
 - arbitrary per-call selector SQL;
 - a global snapshot for one distributed call; or
 - a JavaScript client SDK for direct external calls.

@@ -25,19 +25,25 @@ does not project a product-wide speedup or cost reduction.
 
 Add current bounds to any estimate:
 
-- a distributed operation has one literal single-table selector fixed at
-  deployment;
-- the public path does not stream or page an oversized shard batch;
-- the default shard row bound is 4,096, with additional byte and deadline
-  bounds;
-- partials are finite numbers with shard-disjoint keys;
+- a distributed operation has one declared single-table selector with optional
+  typed positional parameters (`$1..$N`) fixed at deployment (no per-call SQL
+  interpolation);
+- single-batch shard execution uses a default shard row bound of 4,096 (with
+  additional byte and deadline bounds); multi-page shard inputs require an
+  explicit bounded paged accumulator (`init`/`step`/`finish`) over a pinned
+  shard read view rather than unbounded streaming;
+- partials follow the bounded canonical finite-JSON v1 contract
+  (`lagrange.partial.v1`) with declared schemas, separating transport delivery
+  identity from semantic group keys so multiple shards can contribute to the
+  same group key;
 - the default emit budget is 64 and the merged partial cap is 1,024;
 - shard dispatch allows up to eight concurrent runs, but shards routed to
   the same component instance serialize; and
 - shard reads do not form one global snapshot.
 
-An estimate that assumes unbounded input, structured partials, or per-call selector
-narrowing is not an estimate for the current product.
+An estimate that assumes unbounded streaming input, arbitrary unschema'd
+payloads, or per-call SQL interpolation is not an estimate for the current
+product.
 
 ## Measure the existing path first
 
@@ -134,9 +140,12 @@ Example worksheet:
 The arithmetic ratio is a screening signal. It is not a speedup ratio. Both paths
 still read, compute, queue, and merge.
 
-The current public partial contract accepts finite numbers per key. A candidate
-like the candidate-record worksheet above must fit that contract. It cannot
-assume arbitrary 128-byte structured partials.
+The current public partial contract (`lagrange.partial.v1`) accepts bounded
+canonical finite-JSON values (null, Boolean, finite numeric, string, array,
+and plain records) under a declared schema and strict byte/entry bounds. A
+candidate like the worksheet above must fit its declared schema, emit count,
+and per-partial byte limits; it cannot assume unbounded payloads or arbitrary
+JavaScript objects.
 
 ## Calculate an end-to-end result
 

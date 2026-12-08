@@ -73,8 +73,8 @@ builds against the same world in the repository-root canonical `wit/world.wit`.
 flowchart LR
   WAT["component.wat<br/>(committed text source)"]:::ctrl
   WT["wasm-tools parse"]:::move
-  OCI["reproducible local<br/>OCI layout"]:::move
-  SQL["INSTALL SERVICE<br/>CREATE BINDING<br/>CONFIGURE SERVICE ACCESS"]:::svc
+  OCI["reproducible local<br/>OCI layout (digest)"]:::move
+  SQL["PUBLISH SERVICE ARTIFACT<br/>INSTALL SERVICE<br/>CREATE BINDING<br/>CONFIGURE SERVICE ACCESS"]:::svc
   CELL["ready Cell<br/>(sandboxed component instance)"]:::data
   HTTP["HTTP requests<br/>matched · denied · unmatched"]:::ctrl
 
@@ -88,9 +88,9 @@ flowchart LR
 ```
 
 An [OCI layout](https://github.com/opencontainers/image-spec/blob/main/image-layout.md)
-is the same on-disk packaging standard container tools use - Lagrange installs
-Artifacts from it, pinned by digest, so what you deploy is exactly what was
-built.
+establishes the reproducible artifact digest on disk, and `PUBLISH SERVICE ARTIFACT $1`
+uploads and seals the component bytes into the cluster artifact store by digest
+before `INSTALL SERVICE $1` registers the installation.
 
 ## Prerequisites
 
@@ -132,18 +132,22 @@ same parameterized lifecycle statements you would send from any PostgreSQL
 client:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 CREATE BINDING $1;
 CONFIGURE SERVICE ACCESS $1;
 ```
 
-Each statement maps to one of the three deployment concepts
+Each statement maps to the deployment lifecycle
 ([`architecture/minimal-deployment-surface.md`](../../architecture/minimal-deployment-surface.md),
 [Service Deployment Guide](../../docs/service-deployment-guide.md)):
 
-- `INSTALL SERVICE` registers the **Artifact**: the install payload points at
-  the reproducible OCI layout built during the run, and the statement returns
-  the immutable `package_id`.
+- `PUBLISH SERVICE ARTIFACT` uploads and seals the built WASI component bytes
+  into the cluster artifact store in bounded chunks (`begin`/`chunk`/`seal`)
+  pinned to the reproducible artifact digest.
+- `INSTALL SERVICE` registers the **Artifact** from its sealed payload and
+  manifest (`artifact_source` is retired) and returns the immutable
+  `package_id`.
 - `CREATE BINDING` declares the **Binding**: it pins that `package_id` with
   the canonical `manifest_digest` and the `run` export, and connects it to the
   HTTP request route. Note what it does *not* say: no node names, no replica

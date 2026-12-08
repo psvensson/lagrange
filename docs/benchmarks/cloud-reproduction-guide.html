@@ -26,43 +26,57 @@
     <p class="desc"><a href="index.html">Back to Comparative Benchmark Dashboard (HTML)</a> | <a href="README.md">Landing Page (Markdown)</a> | <a href="cloud-reproduction-guide.md">Cloud Guide (Markdown)</a></p>
 
     <div class="card">
-      <h2>1. 6-VM Cloud Cluster Sizing &amp; Provisioning Scripts (5 Cluster Nodes + 1 Client VM)</h2>
-      <p class="desc">The runner deploys the 7 measured configurations across Lagrange 0.4.0, TiDB/TiKV v8.5.8, and PostgreSQL 17 using public container images and native wire protocols (<code>mysql2/promise</code>, <code>pg.Pool</code>, and Lagrange Admin WebSocket/HTTP), writing immutable raw observations to <code>data/tidb-comparison/raw-observations.ndjson</code> and deriving <code>data/tidb-comparison/admitted-lab-measurements.json</code> (while marking unmeasured comparators <code>[not measured]</code>).</p>
+      <h2>1. Cloud Cluster Sizing &amp; Provisioning Scripts (Default 6 VMs: 5 Cluster Nodes + 1 Client VM)</h2>
+      <p class="desc">The runner (<code>docs/benchmarks/cloud/run-comparative-benchmarks.mjs</code>) deploys Lagrange (0.4.4), TiDB/TiKV v8.5.8, PostgreSQL 17, and optional registered Scenario B comparator arms using real container images and native wire protocols (<code>pg.Pool</code> / <code>psql</code> over PostgreSQL wire, and <code>mysql2/promise</code> for TiDB), writing immutable raw observations to <code>data/tidb-comparison/raw-observations.ndjson</code> (or isolated <code>test-output/research-sessions/</code> stores for research profiles). Published pages under <code>docs/benchmarks/</code> are never regenerated inline by the runner; they are derived separately from admitted cells via <code>npm run audit:comparative-recompute</code> (marking unmeasured cells <code>[not measured]</code>).</p>
       <table class="data-table">
         <thead>
           <tr><th>Cloud Provider</th><th>Provisioning Script</th><th>Default Instance Type</th><th>vCPU / RAM</th><th>Disk</th><th>Est. 30-Min Cost (6 VMs)</th></tr>
         </thead>
         <tbody>
-          <tr><td><strong>Google Cloud (GCP)</strong></td><td><a href="cloud/provision-gcp.sh"><code>cloud/provision-gcp.sh</code></a></td><td><code>e2-standard-4</code></td><td>4 vCPU / 16 GB</td><td>50 GB <code>pd-balanced</code></td><td>~$0.40 USD</td></tr>
+          <tr><td><strong>Google Cloud (GCP)</strong></td><td><a href="cloud/provision-gcp.sh"><code>cloud/provision-gcp.sh</code></a></td><td><code>e2-standard-4</code></td><td>4 vCPU / 16 GB</td><td>50 GB <code>pd-ssd</code></td><td>~$0.40 USD</td></tr>
           <tr><td><strong>Amazon Web Services (AWS)</strong></td><td><a href="cloud/provision-aws.sh"><code>cloud/provision-aws.sh</code></a></td><td><code>m6i.xlarge</code></td><td>4 vCPU / 16 GB</td><td>50 GB <code>gp3</code></td><td>~$0.58 USD</td></tr>
           <tr><td><strong>Microsoft Azure</strong></td><td><a href="cloud/provision-azure.sh"><code>cloud/provision-azure.sh</code></a></td><td><code>Standard_D4s_v5</code></td><td>4 vCPU / 16 GB</td><td>50 GB <code>StandardSSD_LRS</code></td><td>~$0.58 USD</td></tr>
-          <tr><td><strong>Bring Your Own 6 Hosts</strong></td><td>SSH + Docker</td><td>4+ vCPU / 16+ GB</td><td>Ubuntu 22.04/24.04 + Docker</td><td>50 GB SSD</td><td>$0</td></tr>
+          <tr><td><strong>Home Lab / Registered Hosts</strong></td><td><code>node scripts/lab.js</code></td><td>4+ vCPU / 16+ GB</td><td>Ubuntu 22.04/24.04 + Docker</td><td>50 GB SSD</td><td>$0</td></tr>
         </tbody>
       </table>
     </div>
 
     <div class="card">
       <h2>2. Google Cloud Platform (GCP)</h2>
+      <p class="desc">All four creation variables below are required (no unbounded VMs are created; set <code>CLUSTER_VM_COUNT</code> from <code>2</code> to <code>16</code>, default <code>6</code> = 5 data + 1 client, or <code>8</code> for 7-node RF3 + 1 client). Export the <code>HOSTS</code>, <code>SSH_HOSTS</code>, <code>SSH_USER</code>, <code>IMAGE_FAMILY</code>, <code>IMAGE_PROJECT</code>, <code>BOOT_DISK_SIZE</code>, <code>BOOT_DISK_TYPE</code>, and <code>FIREWALL_ALLOW</code> lines printed by step 1 before running <code>--place</code>.</p>
       <pre>export PROJECT_ID="your-gcp-project-id"
+export SSH_USER="bench"
+export SSH_PUBLIC_KEY_FILE="$HOME/.ssh/id_ed25519.pub"
+export VM_MAX_RUN_DURATION_SECONDS=25200
 export ZONE="us-central1-a"
 ./docs/benchmarks/cloud/provision-gcp.sh
 
-# Run the 5-node comparative benchmark suite and regenerate docs/benchmarks/*:
-node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --hosts "$HOSTS" --ssh-user "$SSH_USER" --regenerate-docs
+# Place images, this checkout's HEAD on the client VM, and the offline npm cache:
+./docs/benchmarks/cloud/provision-gcp.sh --place \
+  --client-checkout "/home/$SSH_USER/lagrange" \
+  --client-node /usr/bin/node \
+  --lagrange-image psvensson/lagrange@sha256:&lt;digest&gt;
 
-# Tear down when finished:
+# Preview and run the comparative benchmark campaign:
+node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \
+  --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER" \
+  --client-checkout "/home/$SSH_USER/lagrange" --client-node /usr/bin/node --dry-run
+
+node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \
+  --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER" \
+  --client-checkout "/home/$SSH_USER/lagrange" --client-node /usr/bin/node
+
+# Tear down when finished (and confirm all VMs, disks, and firewall rule are gone):
 ./docs/benchmarks/cloud/provision-gcp.sh --teardown</pre>
     </div>
 
     <div class="card">
       <h2>3. Amazon Web Services (AWS)</h2>
+      <p class="desc">Provisioning script only: AWS is not a built-in execution target of <code>run-comparative-benchmarks.mjs</code> (which supports <code>--execution-target lab</code> and <code>--execution-target gcp</code>; see <a href="cloud-reproduction-guide.md"><code>cloud-reproduction-guide.md</code></a>).</p>
       <pre>export REGION="us-east-1"
 export KEY_NAME="your-ec2-keypair-name"
 # SSH (22) is opened only to the network you name; there is no default:
 ./docs/benchmarks/cloud/provision-aws.sh --ssh-cidr "203.0.113.7/32"
-
-# Run the 5-node comparative benchmark suite and regenerate docs/benchmarks/*:
-node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --hosts "$HOSTS" --ssh-user ubuntu --ssh-key ~/.ssh/your-ec2-keypair.pem --regenerate-docs
 
 # Tear down when finished:
 ./docs/benchmarks/cloud/provision-aws.sh --teardown</pre>
@@ -70,13 +84,11 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --hosts "$HOSTS" --ssh
 
     <div class="card">
       <h2>4. Microsoft Azure</h2>
+      <p class="desc">Provisioning script only: Azure is not a built-in execution target of <code>run-comparative-benchmarks.mjs</code> (which supports <code>--execution-target lab</code> and <code>--execution-target gcp</code>; see <a href="cloud-reproduction-guide.md"><code>cloud-reproduction-guide.md</code></a>).</p>
       <pre>export RESOURCE_GROUP="lagrange-bench-rg"
 export LOCATION="eastus"
 # SSH (22) is opened only to the network you name; there is no default:
 ./docs/benchmarks/cloud/provision-azure.sh --ssh-cidr "203.0.113.7/32"
-
-# Run the 5-node comparative benchmark suite and regenerate docs/benchmarks/*:
-node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --hosts "$HOSTS" --ssh-user azureuser --regenerate-docs
 
 # Tear down when finished:
 ./docs/benchmarks/cloud/provision-azure.sh --teardown</pre>

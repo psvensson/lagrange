@@ -11,7 +11,7 @@ for Lagrange. The command is `lagrange-admin`.
 4. [Detail Panels](#detail-panels)
 5. [Command Palette](#command-palette)
 6. [SQL Query View](#sql-query-view)
-7. [Live Query Subscriptions](#live-query-subscriptions) *(user-table streaming disabled in `0.2.x`: `CDC_EVENT_STREAM_DISABLED`, scheduled for `0.3`)*
+7. [Live Query Subscriptions](#live-query-subscriptions) *(Admin WebSocket subscriptions active; external user-table CDC streaming disabled: `CDC_EVENT_STREAM_DISABLED`, general push-backed live-query completion assigned to `0.5`)*
 8. [Troubleshooting](#troubleshooting)
 
 ---
@@ -438,10 +438,11 @@ In read-only mode, only SELECT queries are allowed.
 
 ## Live Query Subscriptions
 
-> **Note (`0.2.x` status):** External user-table live-query / CDC streaming
-> (`LIVE SELECT` on user tables) is disabled in `0.2.x`
-> (`CDC_EVENT_STREAM_DISABLED`, scheduled for `0.3`). Internal system-table
-> cache updates and log views continue to operate through internal channels.
+> **Note (current capability status):** Live-query subscriptions over Admin
+> WebSocket are active while external user-table CDC streaming remains disabled
+> (`CDC_EVENT_STREAM_DISABLED`, Decision D2), with general push-backed
+> live-query completion assigned to `0.5`. Internal system-table cache updates
+> and log views continue to operate through internal channels.
 
 Live queries stream real-time changes matching your query criteria.
 
@@ -511,7 +512,7 @@ Event color coding:
 ### Display Issues
 
 **Colors not showing:**
-- Use `--monochrome` flag
+- Set `"color_scheme": "monochrome"` in `~/.lagrange-admin/config.json`
 - Check terminal color support
 - Try a different terminal emulator
 
@@ -528,7 +529,7 @@ Event color coding:
 
 **Slow updates:**
 1. Check CDC connection status
-2. Increase refresh interval: `--refresh 5000`
+2. Increase refresh interval via `LAGRANGE_REFRESH_INTERVAL=5000` or `"refresh_interval": 5000` in `~/.lagrange-admin/config.json`
 3. Use filters to reduce data volume
 4. Pause CDC when not needed
 

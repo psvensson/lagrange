@@ -114,7 +114,9 @@ compilation neither parses nor executes it.
 
 The sole public invocation surface for `call` and `pushdown` Cells is the WIT
 interface `lagrange:cell/call-context`: bounded `emit` of partials under a key,
-`call-bounded` nested invocation of a declared export, and the `run`/`reduce`
+`call-bounded` nested invocation of a declared export (extended by runtime-hosted
+descendant `callFanOut` envelopes with disjoint sibling budget carving and
+`DEFAULT_MAX_NESTED_DEPTH = 4`), and the `run`/`reduce`
 export pair, with guardrail failures returned as typed `deny-code` results.
 `reduce` executes on any replica of the reducing service that holds the reduce
 lease; replica replacement re-leases and recomputes without a visible
@@ -195,9 +197,9 @@ data-plane path.
 | Concern | Selected authority | Contract action |
 | --- | --- | --- |
 | External artifact shape | `external-service-manifest.js` | Carry executable identity and typed export interfaces in the sole schema-v3 contract; reject caller-owned Cell replication and table access declarations. |
-| Artifact resolution | Installable OCI artifact resolver | Reuse unchanged. |
+| Artifact publication and resolution | Chunked `PUBLISH SERVICE ARTIFACT $1` sealed payload store (`src/service/artifact-payload-publish-client.js`) and immutable artifact catalog | Upload and seal WASI payload bytes in bounded 1 MiB chunks (`begin`/`chunk`/`seal`) before `INSTALL SERVICE $1`; local OCI layout `artifact_source` paths are retired. |
 | Immutable bindable Artifact identity | `ServiceInstallCatalogOwner` / `service_packages` | Derive and verify `manifest_digest` from the exact immutable `normalized_manifest`; never select a declaration by OCI digest ordering. |
-| Lifecycle ingress | Authenticated lifecycle SQL, consumed by the CLI | Extend with parameterized `CREATE BINDING $1`; no binding-specific side channel. |
+| Lifecycle ingress | Authenticated lifecycle SQL, consumed by the CLI | Parameterized `PUBLISH SERVICE ARTIFACT $1`, `INSTALL SERVICE $1`, `UPGRADE SERVICE $1`, `REMOVE SERVICE $1`, `SHOW SERVICE $1`, `SHOW SERVICES`, `CONFIGURE SERVICE ACCESS $1`, `CREATE BINDING $1`, and `CALL BINDING $1`; no binding-specific side channel. |
 | Immutable Binding declarations | `DeploymentBindingOwner` / `service_bindings` | Validate target, invocation trigger, and budgets; carry no table authorization or replica intent and expose no generic mutation path. |
 | Runtime table authorization | One direct control-plane access-policy owner | Authorize exact runtime accesses from durable policy configured independently of Artifact and Binding lifecycles; do not generate declaration files from observations. |
 | Observed service-to-data affinity | Existing service partition access metrics/publisher and runtime-service policy | Feed fresh, decaying read/write observations directly into placement weights; observations never become authorization. |

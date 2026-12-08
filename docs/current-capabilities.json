@@ -68,6 +68,7 @@
     "httpApplicationBoundary": "hono_fetch_entry_with_scoped_client",
     "canonicalComponentTarget": "service_cell_v2_zero_one_or_many_operations",
     "lifecycleSql": [
+      "PUBLISH SERVICE ARTIFACT $1",
       "INSTALL SERVICE $1",
       "UPGRADE SERVICE $1",
       "REMOVE SERVICE $1",

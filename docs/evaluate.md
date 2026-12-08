@@ -91,12 +91,15 @@ PostgreSQL compatibility boundary.
 ### Account summary
 
 The [account-summary exercise](tutorials/first-hour.md) follows the main
-source CLI, exercises the generated Hono route with local fixture batches and
-builds a component. Both service revisions passed the generated tests and compiled on the
-checked-out source. The source node served the SQL fixture, then refused
-publication of the first component at its wire message limit. Earlier
-one-node invocation and the two-partition repository fixture are separately
-scoped evidence, not proof of multi-host traffic, throughput or fault tolerance.
+source CLI, exercises the generated Hono route with local fixture batches,
+builds a WASI component, uploads it via chunked `PUBLISH SERVICE ARTIFACT $1`,
+deploys from the publish receipt, invokes the authenticated HTTP endpoint
+across a `0.1.0` to `0.1.1` policy update, and records removal. That full
+single-node source journey is replayed by
+`test/integration/first-hour-hono-onboarding-replay.integration.test.js`. Both
+this single-node exercise and the two-partition repository fixture are
+separately scoped functional evidence, not proof of multi-host traffic,
+throughput or fault tolerance.
 See the [example guide](../examples/call-binding-account-summary/README.md)
 and the tutorial's evidence section.
 

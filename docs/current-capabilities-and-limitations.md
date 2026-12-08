@@ -75,6 +75,7 @@ programming model.
 
 Supported lifecycle SQL:
 
+- `PUBLISH SERVICE ARTIFACT $1;`
 - `INSTALL SERVICE $1;`
 - `UPGRADE SERVICE $1;`
 - `REMOVE SERVICE $1;`

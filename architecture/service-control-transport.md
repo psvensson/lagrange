@@ -32,20 +32,42 @@ role, service identity, or owner outcome is never authoritative.
 The executable grammar is parameterized and closed:
 
 ```sql
+PUBLISH SERVICE ARTIFACT $1;
 INSTALL SERVICE $1;
 UPGRADE SERVICE $1;
 REMOVE SERVICE $1;
 SHOW SERVICE $1;
 SHOW SERVICES;
+CONFIGURE SERVICE ACCESS $1;
+CREATE BINDING $1;
+CALL BINDING $1;
 ```
 
-The first four forms accept exactly one JSON object bind parameter. Install and
-upgrade require `manifest`, `artifact_source`, and `idempotency_key`, with
-optional `config`; remove requires `service_name` and `idempotency_key`; the
-single-service read requires `service_name`. Tenant, principal, roles,
-signature policy, durable identifiers, and owner outcomes are never payload
-fields. This narrow envelope keeps JSON and configuration out of SQL text while
-allowing the SQL ingress to classify the action before parsing the payload.
+Every statement except `SHOW SERVICES;` accepts exactly one JSON object bind
+parameter (bounded by `MAX_LIFECYCLE_PAYLOAD_BYTES`, 2 MiB):
+
+- `PUBLISH SERVICE ARTIFACT $1` uploads and seals immutable artifact bytes in
+  bounded chunks using `action` in `begin`, `chunk`, `seal`, `check`, or
+  `reclaim` (single-blob `bytes` and inline `chunks` fields are refused).
+- `INSTALL SERVICE $1` and `UPGRADE SERVICE $1` require `manifest` and
+  `idempotency_key`, with optional `config`, and consume registered immutable
+  identities and sealed payloads only (`artifact_source` is retired and refused
+  with `service_lifecycle_artifact_source_retired`).
+- `REMOVE SERVICE $1` requires `service_name` and `idempotency_key`.
+- `SHOW SERVICE $1` requires `service_name`; `SHOW SERVICES;` takes no
+  parameters.
+- `CONFIGURE SERVICE ACCESS $1` requires `schema_version`, `binding_name`, and
+  `tables` (with optional `calls`).
+- `CREATE BINDING $1` requires `schema_version`, `name`, `target`, `source`,
+  and `budgets`.
+- `CALL BINDING $1` requires `schema_version` and `name`, with optional
+  `arguments`, `invocation_key`, `idempotency_key`, `binding_version_id`, and
+  `generation`.
+
+Tenant, principal, roles, signature policy, durable identifiers, and owner
+outcomes are never payload fields. This narrow envelope keeps JSON and
+configuration out of SQL text while allowing the SQL ingress to classify the
+action before parsing the payload.
 
 ## Owner route
 

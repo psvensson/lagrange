@@ -68,7 +68,7 @@ const CLAIM_STATUS = Object.freeze({
 
 const READINESS_STATE = Object.freeze({READY: 'ready', EXHAUSTED: 'exhausted'});
 
-const LAGRANGE_IMAGE_DEFAULT = 'psvensson/lagrange:0.4.0';
+const LAGRANGE_IMAGE_DEFAULT = 'psvensson/lagrange:0.4.4';
 const PD_IMAGE_DEFAULT = TIDB_REFERENCE_DEFAULTS.pdImage;
 const TIKV_IMAGE_DEFAULT = TIDB_REFERENCE_DEFAULTS.tikvImage;
 const TIDB_IMAGE_DEFAULT = TIDB_REFERENCE_DEFAULTS.tidbImage;

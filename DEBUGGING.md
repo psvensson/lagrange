@@ -56,6 +56,12 @@ The node-local admin API exposes these maintained diagnostic endpoints:
   before a restart answers 409. A full answer blocks the node's main thread
   for 25 to 57 ms, so do not poll it in a tight loop. Open or in-doubt
   transactions do not appear until they end.
+- `GET /api/admin/diagnostics/call-cells` - node-local zero-I/O Call Cell cost
+  attribution snapshot (`src/admin/admin-call-cell-telemetry-answer.js`):
+  monotonic coordination phase counters, latency/partial-byte/concurrency
+  histograms, paired Raft durability census snapshot, and a bounded rolling
+  `recentInvocations` ring (capped at 2 MiB serialized JSON; returns typed
+  `NOT_COMPOSED` unavailability when uncomposed).
 
 The node-local admin HTTP/WebSocket listener defaults to port `8081`. For
 example:

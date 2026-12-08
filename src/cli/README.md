@@ -144,10 +144,11 @@ INSERT INTO logs (message) VALUES ('test');
 
 ### Live Queries
 
-> **Note (`0.2.x` status):** External user-table live query / CDC event
-> streaming (`LIVE SELECT` on user tables) is disabled and unsupported in
-> `0.2.x` (`CDC_EVENT_STREAM_DISABLED`, scheduled for `0.3`). System-table cache
-> synchronization and internal logs streaming remain active.
+> **Note (current capability status):** Live-query subscriptions over Admin
+> WebSocket are active while external user-table CDC event streaming remains
+> disabled (`CDC_EVENT_STREAM_DISABLED`, Decision D2), with general push-backed
+> live-query completion assigned to `0.5`. System-table cache synchronization
+> and internal logs streaming remain active.
 
 Use `LIVE SELECT` to stream real-time changes:
 
@@ -169,7 +170,7 @@ Live query controls:
 
 ### Display Issues
 
-- If colors don't display correctly, try `--monochrome` mode
+- If colors don't display correctly, set `"color_scheme": "monochrome"` in `~/.lagrange-admin/config.json`
 - Ensure your terminal supports ANSI escape codes
 - Resize terminal if layout appears broken
 

@@ -50,9 +50,10 @@ WASM actions received by `sys-admin-meta` are auto-delegated via
 (`publishModule`, `createService`, `scaleService`, ...) is internal substrate
 for embedders and diagnostics (also described in `docs/wasm-services-user-guide.md`).
 It is not the public deployment path: services are deployed and operated
-through the public lifecycle SQL statements (`INSTALL SERVICE`,
-`UPGRADE SERVICE`, `REMOVE SERVICE`, `SHOW SERVICE`, `SHOW SERVICES`,
-`CONFIGURE SERVICE ACCESS`, `CREATE BINDING`, `CALL BINDING`) documented in
+through the public lifecycle SQL statements (`PUBLISH SERVICE ARTIFACT`,
+`INSTALL SERVICE`, `UPGRADE SERVICE`, `REMOVE SERVICE`, `SHOW SERVICE`,
+`SHOW SERVICES`, `CONFIGURE SERVICE ACCESS`, `CREATE BINDING`, `CALL BINDING`)
+documented in
 [`docs/service-deployment-guide.md`](service-deployment-guide.md) and specified
 in [`architecture/minimal-deployment-surface.md`](../architecture/minimal-deployment-surface.md).
 
@@ -100,10 +101,11 @@ Admin ingress exposes unified operational diagnostics:
 - `GET /api/admin/diagnostics/partitions`
 - `GET /api/admin/diagnostics/sql`
 - `GET /api/admin/diagnostics/transactions`
+- `GET /api/admin/diagnostics/call-cells`
 
 Payloads and interpretation are covered in
-`docs/runtime-resource-diagnostics.md`; the transactions route is described
-below.
+`docs/runtime-resource-diagnostics.md`; the transactions and call-cells routes
+are described below.
 
 ### Transaction-path telemetry
 
@@ -185,6 +187,32 @@ What it does not count:
 - `participantRequestMs.QUERY_READ` and `participantRequestMs.QUERY_WRITE`
   include statements outside transactions.
 - Participants, Raft and the PostgreSQL wire are not measured here.
+
+### Call Cell telemetry
+
+`GET /api/admin/diagnostics/call-cells` answers this node's Call Cell cost
+attribution telemetry synchronously from memory, with no I/O and no
+system-cache read (`src/admin/admin-call-cell-telemetry-answer.js`,
+`src/diagnostics/call-cell-telemetry.js`). Like the transactions route, it is
+strictly node-local and answers even while the control plane is stalled.
+
+- The header names `schemaVersion`, `nodeId`, durable `bootIncarnation`,
+  `capturedAtEpochMs`, `capturedAtMonotonicMs`, `timeOriginEpochMs`, and
+  `answerBuildMs`.
+- When composed on the SQL engine, the snapshot carries monotonic per-phase
+  coordination read/write counters (`seed`, `lease`, `publishPartial`,
+  `resolvePartials`, `publishFinal`, `readResult`, `updateWitness`,
+  `releaseLease`, `reclaim`), fixed-size base-2 latency/size/concurrency
+  histograms, a paired Raft durability census snapshot for window diffs, and a
+  bounded rolling `recentInvocations` ring (default capacity 256, max 1024).
+- The serialized JSON payload is capped at 2 MiB
+  (`CALL_CELL_TELEMETRY_ANSWER_MAX_BYTES`); if the response would exceed that
+  cap, oldest `recentInvocations.entries` are trimmed with `truncated: true`
+  and `truncatedCount`.
+- When the Call Cell telemetry store is not composed on the node, the endpoint
+  returns explicit typed unavailability
+  `{"availability":{"state":"unavailable","reason":"NOT_COMPOSED"}}` rather
+  than fabricated zeros.
 
 ## Admin WebSocket Message Contract
 

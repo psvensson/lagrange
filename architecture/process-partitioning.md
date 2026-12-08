@@ -25,9 +25,15 @@ consequences follow immediately:
 
 `CREATE TABLE` provisions exactly one partition, `<tableId>-p1`, whose range is
 unbounded at both ends (`partition_key_start` and `partition_key_end` are
-`NULL`), replicated across the configured replica count. Partition count is not
-a `CREATE TABLE` parameter — the table grows into more partitions as the split
-evaluator sees it exceed its thresholds.
+`NULL`), replicated across the configured replica count. Initial partition
+replica placement (as well as split-child placement when no explicit target
+order is supplied) uses deterministic SHA-256 Rendezvous (Highest Random Weight)
+scoring over `(partitionId, nodeId)` across eligible cluster nodes
+(`src/query/sql-query-engine-provisioning-methods.js`,
+`src/partition/managed-split-workflow.js`) rather than lexicographic
+local-first ordering, spreading partitions evenly across the cluster from
+creation. Partition count is not a `CREATE TABLE` parameter — the table grows
+into more partitions as the split evaluator sees it exceed its thresholds.
 
 ```mermaid
 %%{init: {'theme':'base','themeVariables':{'background':'#ffffff','lineColor':'#334155','textColor':'#0f172a'}}}%%
@@ -104,16 +110,19 @@ EXPLAIN and query telemetry can show whether a statement narrowed or scattered.
 
 Three limitations to know before you rely on narrowing:
 
-- **Resolution keys on a column named `id` in practice.** The resolver looks for
-  key columns on the table record, but the `tables` system table stores only
-  `partition_key` — there is no primary-key column and no production caller
-  supplies key columns — so it falls back to the default `id`. A table whose
-  primary key is named anything else scatter-gathers on every statement. The
-  composite-key resolution path exists in the code but is unreachable for the
-  same reason.
-- **Range comparison is string-based.** Keys are compared with
-  `String#localeCompare`, so numeric keys stored as strings order
-  lexicographically (`"10" < "9"`).
+- **Resolution keys on a column named `id` in practice for single-column
+  narrowing.** The resolver looks for key columns on the table record, and when
+  a table lacks explicit declared key-column metadata it defaults to `id` (a
+  table whose primary key is named anything else without key metadata
+  scatter-gathers on every statement). Composite primary keys support organic
+  composite-key partition splits (`0.4.3`) and composite-PK keyset disjunction
+  pruning / range-ordered `ORDER BY ... LIMIT` partition short-circuiting
+  (`0.4.4`) when the declared key columns match the predicate.
+- **Range comparison uses unified UTF-8 byte-order (`BINARY`) comparison.**
+  Split keys and routing keys share one `BINARY` comparison contract
+  (`src/query/partition-resolver-key-conditions.js`), preventing split/routing
+  placement divergence; unsupported mixed-type key comparisons fail closed, and
+  explicit `COLLATE` predicates do not prune partitions.
 - **Conflicting `AND` conditions are last-writer-wins** on condition type, so
   `pk > 10 AND pk = 5` can resolve differently from its reverse.
 
@@ -281,9 +290,13 @@ is the phase where that switch is made durable — and only
 `ManagedSplitWorkflow` may write it. Participants report typed
 acknowledgements; they do not advance the phase themselves.
 
-The split point itself is the median key of the source partition, so children
-are balanced by key distribution rather than by an arbitrary midpoint of the
-range.
+The split point itself is the median key of the source partition (including
+composite primary-key tuples for composite-PK tables), so children are balanced
+by key distribution rather than by an arbitrary midpoint of the range. When an
+aborted (`FAILED`) split or merge is retried after cleanup, the workflow mints
+fresh child/target partition IDs (`src/partition/managed-split-descriptor-cleanup.js`)
+instead of reusing retired partition group IDs that could collide with
+`ALREADY_FOUNDED` founder rows.
 
 ### What makes cutover safe: partition epochs
 
@@ -399,12 +412,13 @@ last blocking reasons; the refusal stays visible on the `tables` row.
 
 ## After a split: replicas still have to be placed
 
-A split creates children whose replicas initially sit wherever provisioning put
-them. Split completion therefore feeds the rebalancer: the composition root
-resets each child rebalancer's stabilization timer on `SPLIT_COMPLETED` so
-replica spread is re-evaluated once the cluster settles. Partitioning decides
-*how many* groups exist and *what key range each owns*; placement of their
-replicas is a separate decision covered in
+Split-child provisioning selects initial replica hosts via deterministic SHA-256
+Rendezvous (HRW) scoring over `(partitionId, nodeId)` across eligible nodes
+(unless explicit target nodes were supplied). Split completion also feeds the
+rebalancer: the composition root resets each child rebalancer's stabilization
+timer on `SPLIT_COMPLETED` so replica spread is re-evaluated once the cluster
+settles. Partitioning decides *how many* groups exist and *what key range each
+owns*; placement of their replicas is a separate decision covered in
 [rebalancing](process-rebalancing.md).
 
 ## What this means when you build on it

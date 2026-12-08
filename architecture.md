@@ -21,19 +21,26 @@ This page gives the shortest conceptual orientation.
 
 ## The service path
 
-An HTTP request Binding selects a handler in a ready service Cell. The handler
-may invoke one declared distributed operation through its context. That
-operation's fixed selector resolves the current partition set without fetching
-rows at the coordinator.
+An HTTP request Binding selects a handler in a ready `service-cell-v2` Cell.
+The handler may invoke zero, one, or multiple declared distributed operations
+sequentially through `call(...)` or as an explicit bounded child group through
+`fanOut(...)` (and descendant Call Cells may issue bounded `callBounded` /
+`callFanOut` calls within carved budgets). Each operation's declared
+single-table selector (with optional typed positional parameters) resolves the
+current partition set without fetching rows at the coordinator.
 
-For each selected partition, Lagrange dispatches `run()` to the node hosting the
-partition leader replica. The receiver rechecks its topology fence, reads a
-bounded batch from its local SQLite replica, and invokes the WASM component.
-Only emitted numeric partials enter the coordination exchange.
+For each selected partition, Lagrange dispatches `run()` (or an explicit
+bounded paged accumulator over a pinned shard read view) to the node hosting
+the partition leader replica. The receiver rechecks its topology fence, reads
+from its local SQLite replica, and invokes the WASM component. Only emitted
+bounded canonical finite-JSON partials (`lagrange.partial.v1`) enter the
+coordination exchange.
 
 A completeness gate requires every expected shard slot to be present, fresh,
-bounded, and disjoint. The reducer runs under one lease and publishes one atomic
-result snapshot. The request handler turns that result into the HTTP response.
+and bounded, with distinct delivery identities per contribution while allowing
+semantic group keys to repeat across shards in deterministic order. The reducer
+runs under one lease and publishes one atomic result snapshot. The request
+handler turns that result into the HTTP response.
 
 ## The storage path
 

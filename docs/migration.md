@@ -86,7 +86,8 @@ A current operation must fit all of these constraints:
 - semantic group keys distinct from transport delivery identities;
 - no global cross-partition snapshot requirement;
 - invocation-owned cancellation and explicit waiter detachment; and
-- bounded sequential nested calls within the request's budget.
+- bounded sequential nested calls, explicit bounded `fanOut(...)`, and
+  descendant-origin Call-Cell `callFanOut` within the request's carved budget.
 
 Reject the candidate early when it requires streaming, joins in the selector,
 per-call SQL interpolation or unbounded scans. Structured partials must fit the

@@ -90,7 +90,7 @@ for training and batch data. That is a broader application contract than a
 storage-and-execution mechanism.
 
 A question worth testing is whether one expensive request-time feature
-calculation could operate on bounded local rows and return small numeric
+calculation could operate on bounded local rows and return bounded finite-JSON
 partials. This is a proposed workload, not a Hopsworks integration or a shipped
 feature-store capability. Keep the current fixed-selector, input-bound, and
 independent-read limits visible when evaluating it.

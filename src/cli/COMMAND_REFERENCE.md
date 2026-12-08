@@ -573,32 +573,6 @@ Enable read-only mode. Only SELECT queries are allowed.
 lagrange-admin --read-only localhost:8081
 ```
 
-#### --monochrome
-
-Use monochrome color scheme (no colors).
-
-```bash
-lagrange-admin --monochrome localhost:8081
-```
-
-#### --refresh <ms>
-
-Set refresh interval in milliseconds.
-
-```bash
-lagrange-admin --refresh 5000 localhost:8081
-```
-
-#### --view <name>
-
-Start with a specific view.
-
-Valid values: `nodes`, `services`, `replicas`, `tables`, `partitions`, `message_groups`, `sql`, `logs`, `config`, `contexts`
-
-```bash
-lagrange-admin --view tables localhost:8081
-```
-
 ### Positional Arguments
 
 #### node-address
@@ -612,6 +586,18 @@ lagrange-admin localhost:8081
 lagrange-admin 192.168.1.100:8081
 ```
 
+### Configuration File and Environment Options
+
+Color scheme, refresh interval, and default startup view are configured via
+`~/.lagrange-admin/config.json` (and `LAGRANGE_REFRESH_INTERVAL` /
+`LAGRANGE_NODE_ADDRESS` environment variables), not CLI flags:
+
+- `color_scheme`: `"default"` or `"monochrome"`
+- `refresh_interval`: refresh interval in milliseconds (`1000` to `60000`, also configurable via `LAGRANGE_REFRESH_INTERVAL`)
+- `default_view`: startup view name; valid values: `nodes`, `services`, `replicas`, `tables`, `partitions`, `message_groups`, `sql`, `logs`, `config`, `contexts`
+- `read_only_mode`: boolean read-only mode default
+- `node_address`: default `host:port` address (also configurable via `LAGRANGE_NODE_ADDRESS`)
+
 ### Examples
 
 ```bash
@@ -621,29 +607,22 @@ lagrange-admin localhost:8081
 # Read-only mode
 lagrange-admin --read-only localhost:8081
 
-# Custom refresh interval
-lagrange-admin --refresh 10000 localhost:8081
+# Custom refresh interval via environment variable
+LAGRANGE_REFRESH_INTERVAL=10000 lagrange-admin localhost:8081
 
-# Start with tables view
-lagrange-admin --view tables localhost:8081
-
-# Monochrome mode
-lagrange-admin --monochrome localhost:8081
-
-# Combined options
-lagrange-admin --read-only --view sql --refresh 5000 localhost:8081
-
-# Using environment variable
-LAGRANGE_NODE_ADDRESS=localhost:8081 lagrange-admin --read-only
+# Using environment variables with read-only mode
+LAGRANGE_NODE_ADDRESS=localhost:8081 LAGRANGE_REFRESH_INTERVAL=5000 lagrange-admin --read-only
 ```
 
 ---
 
 ## Live Query Commands
 
-> **Note (`0.2.x` status):** External user-table live-query / CDC streaming
-> (`LIVE SELECT` on user tables) is disabled in `0.2.x`
-> (`CDC_EVENT_STREAM_DISABLED`, scheduled for `0.3`).
+> **Note (current capability status):** Live-query subscriptions over Admin
+> WebSocket are active while external user-table CDC streaming
+> (`LIVE SELECT` over user-table CDC streams) remains disabled
+> (`CDC_EVENT_STREAM_DISABLED`, Decision D2). General push-backed live-query
+> completion is assigned to `0.5`.
 
 Live queries stream real-time changes matching your query criteria.
 
@@ -653,9 +632,9 @@ Live queries stream real-time changes matching your query criteria.
 LIVE SELECT <columns> FROM <table> [WHERE <conditions>];
 ```
 
-| Command | Status in `0.2.x` | Notes |
-|---------|-------------------|-------|
-| `LIVE SELECT ... FROM <user_table>` | Disabled (`CDC_EVENT_STREAM_DISABLED`) | External user-table live-query / CDC streaming is scheduled for `0.3` |
+| Command | Current status | Notes |
+|---------|----------------|-------|
+| `LIVE SELECT ... FROM <user_table>` | External user-table CDC disabled (`CDC_EVENT_STREAM_DISABLED`) | Admin WebSocket live-query subscriptions are active; general push-backed live-query completion is assigned to `0.5` |
 
 **Examples:**
 ```sql
@@ -765,6 +744,6 @@ Actions:        d (detail)  r (refresh)  p (pause)  q (quit)
 -- Regular query
 SELECT * FROM table WHERE condition;
 
--- Live query (disabled for user tables in 0.2.x: CDC_EVENT_STREAM_DISABLED, scheduled for 0.3)
+-- Live query (external user-table CDC streaming remains disabled: CDC_EVENT_STREAM_DISABLED; general push-backed live-query completion is assigned to 0.5)
 LIVE SELECT * FROM table WHERE condition;
 ```

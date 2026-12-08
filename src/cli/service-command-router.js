@@ -50,24 +50,26 @@ const SERVICE_HELP_FLAGS = Object.freeze(new Set([
 ]));
 
 const SERVICE_HELP = `Usage:
-  lagrange service init <directory>
+  lagrange service init <directory> [--framework hono]
   lagrange service generate <project-directory>
   lagrange service build <project-directory>
   lagrange service publish <project-directory>
   lagrange service deploy <project-directory> --idempotency-key <key>
   lagrange service inspect <project-directory|service-name>
+  lagrange service call <binding-name> [--arguments <json>] [--invocation-key <key>]
   lagrange service install <manifest-file> --idempotency-key <key> [--config <json-file>]
   lagrange service list
   lagrange service status <service-name>
   lagrange service remove <service-name> --idempotency-key <key>
 
 Commands:
-  init <directory>                 Create a code-first service project (lagrange.service.js)
+  init <directory>                 Create a code-first service project (lagrange.service.js); add --framework hono for the Fetch scaffold
   generate <project-directory>     Compile the service into generated deployment records
   build <project-directory>        Build the generated service artifact
   publish <project-directory>      Publish and seal the service artifact into the artifact store
-  deploy <project-directory>       Deploy the built project through the service lifecycle
+  deploy <project-directory>       Deploy a built project directory or .lagrange/publish-receipt.json through the service lifecycle
   inspect <target>                 Inspect achieved service readiness and installation state
+  call <binding-name>              Invoke a deployed call Binding via CALL BINDING $1
   install <manifest-file>          Install a prebuilt artifact from a manifest
   list                             List installed service catalog rows
   status <service-name>            Show one service catalog row

@@ -130,12 +130,15 @@ consumer supplies `{schema_version, name, arguments}` and nothing else; a
 payload that names a node, partition or replica is refused by the payload
 contract before any routing happens.
 
-Two current limits belong to the call owner, not to this seam:
+Current call-owner boundaries apply at this seam:
 
-- the selector is a literal single-table `SELECT` fixed at deployment, so a
-  per-invocation key anchor is expressed today by the declared statement, not
-  by call arguments;
-- direct `CALL BINDING` accepts no caller idempotency key.
+- the selector is a declared single-table `SELECT` fixed at deployment with
+  optional typed positional parameters (`$1..$N`) bound per invocation from
+  caller arguments (no arbitrary per-call SQL interpolation);
+- direct `CALL BINDING` accepts an optional caller `invocation_key` (scoped to
+  tenant, principal, invocation intent, and Binding generation) for keyed
+  terminal-outcome replay, while unkeyed identical calls remain separate
+  invocations (and this call key is not a general SQL mutation retry key).
 
 ## Outcome classes for retry decisions
 

@@ -24,9 +24,13 @@ consumed contracts are defined. One writer owns each changing interaction;
 dependent changes integrate in order and publication follows one release train.
 
 The latest published experimental alpha is
-[0.4.2](https://github.com/psvensson/lagrange/releases/tag/v0.4.2).
-The 0.4.1 release included bounded correctness repairs, and 0.4.2 repaired
-startup of the packaged single executable. The remaining Queryable Core,
+[0.4.3](https://github.com/psvensson/lagrange/releases/tag/v0.4.3), and 0.4.4
+is currently in preparation (not yet tagged or published).
+The 0.4.1 release included bounded correctness repairs, 0.4.2 repaired
+startup of the packaged single executable, and 0.4.3 shipped chunked
+`PUBLISH SERVICE ARTIFACT` onboarding, Scenario B descendant-origin parallel
+`callFanOut`, Call Cell diagnostics telemetry, and pre-mutation release
+artifact verification. The remaining Queryable Core,
 service, developer-journey, comparison and pilot qualifications belong to 0.5.
 For available behavior and exact release changes, see
 [Current capabilities](docs/current-capabilities-and-limitations.md) and
@@ -39,6 +43,8 @@ the [changelog](CHANGELOG.md).
 | 0.4.0 | Published implementation baseline | Released alpha implementation; outstanding feature and comparison acceptance remains explicit. |
 | 0.4.1 | Bounded correctness, operation integrity and claim repairs | Complete admitted generic results or refuse them explicitly, enforce byte bounds, preserve end-to-end operation contracts for reliable three-node formation and user-table routability, repair stale checks and align published claims with measured support. |
 | 0.4.2 | Released packaging repair | Fix worker path resolution when booting the single executable. |
+| 0.4.3 | Chunked artifact publication, Scenario B fan-out and release verification | Ship bounded chunked `PUBLISH SERVICE ARTIFACT $1` with server-derived tenant/package identity, descendant-origin parallel `callFanOut` with composite-key organic splits, `GET /api/admin/diagnostics/call-cells` telemetry, and pre-mutation npm/Docker/SEA release qualification. |
+| 0.4.4 | Placement, transport backpressure and bulk-load stability (in preparation) | Upcoming release adding deterministic SHA-256 Rendezvous partition and split-child placement, 240 s wall-clock formation acceleration, O(1)-heap Raft durability metadata reads, post-abort fresh split/merge child IDs, Raft-ordered absence fencing, transport HOL backpressure, and 7-node Scenario B v3 crossover harness support. |
 | 0.5 | Standard HTTP services and pilot-ready operation | Hono/Fetch authoring, remaining query and practical-service journeys, reproducible measured comparisons, working latency groups with topology-scoped locality diagnostics, and a secure, recoverable pilot envelope (not yet named cross-region qualification). |
 | 0.6 | Native OCI Call Cells | Real managed native services execute functions at the data through the same service model. |
 | 0.7 | Transport independence and NATS | Complete NATS-only cluster operation and effective Raft timing profiles follow a measured transport baseline. |
@@ -141,6 +147,33 @@ Independently proved corrections to current SQL or feature guarantees may ship
 here. This release does not close all Queryable Core axes, the full distributed
 service journey, standard HTTP authoring or the remaining stable-core acceptance.
 Those obligations remain visible in 0.5 with their original owners and evidence.
+
+## Released - 0.4.3 Chunked artifact publication, Scenario B fan-out and release verification
+
+[0.4.3](https://github.com/psvensson/lagrange/releases/tag/v0.4.3) is the
+latest published experimental alpha. It delivered bounded chunked
+`PUBLISH SERVICE ARTIFACT $1` with canonical server-derived tenant and package
+identity, descendant-origin parallel `callFanOut` with disjoint sibling budget
+carving and composite-key organic partition splits, zero-I/O
+`GET /api/admin/diagnostics/call-cells` telemetry, reader-first comparative
+benchmark views computed from admitted raw observations only, and pre-mutation
+npm/Docker/SEA release qualification. Partition stores created with the 0.4.2
+committed-statement outcome table cannot be opened in place by 0.4.3 and
+require a fresh data directory.
+
+## In preparation - 0.4.4 Placement, transport backpressure and bulk-load stability
+
+0.4.4 is the current release in preparation on main (not yet tagged or
+published). It adds deterministic SHA-256 Rendezvous (HRW) initial and
+split-child partition placement, 240 s wall-clock formation acceleration,
+O(1)-heap Raft log metadata checks and SQLite affinity fast-path write-key
+extraction under sustained bulk ingestion, post-abort fresh split/merge child
+partition IDs, Raft-ordered authoritative absence fencing in
+`SystemTableCache`, router-owned `ServiceResponseWriter` transport HOL
+backpressure, composite-PK keyset pruning and range-ordered `ORDER BY ... LIMIT`
+short-circuiting, and 7-node Scenario B v3 matched-budget crossover harness
+support. Broader Queryable Core, multi-host service, comparison, and pilot
+acceptance obligations remain assigned to 0.5 below.
 
 ## Planned - 0.5 Standard HTTP services and pilot-ready operation
 

@@ -125,15 +125,20 @@ component bytes for publication.
 
 ## Try publication and invocation on main
 
-On [`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515),
-the source node started and returned the expected totals through SQL.
-Publishing the first component then failed with SQLSTATE `08P01`. The CLI
-sends the entire base64-encoded component in one PostgreSQL-wire message.
-The [deployment guide](../service-deployment-guide.md#publish-and-deploy)
-gives the measured size and the server limit. The commands below reproduce
-the attempt. The deploy, HTTP and update steps depend on publication succeeding.
+`service publish` uploads the built WebAssembly component in bounded 1 MiB
+chunks through `PUBLISH SERVICE ARTIFACT $1` (`begin`, `chunk`, `seal`),
+keeping every PostgreSQL-wire JSON payload under the 2 MiB lifecycle payload
+cap and well below the 16 MiB wire-message limit, and writes
+`.lagrange/publish-receipt.json` with the server-derived `tenantId` and
+`packageId`. See the
+[deployment guide](../service-deployment-guide.md#publish-and-deploy) for the
+chunked publication and receipt-verification contract. The commands below start
+a single-node source server, load the SQL fixture, publish and deploy `0.1.0`,
+invoke the authenticated HTTP endpoint, publish and deploy the `0.1.1` update,
+verify the changed response and `400` validation refusal, and record service
+removal.
 
-This optional diagnostic and conditional continuation uses the source node
+This local walkthrough uses the source node
 from the same checkout as the authoring tools. It requires Git, npm, Bash,
 curl, jq, the PostgreSQL clients `psql` and `pg_isready`, GNU `timeout`,
 and Linux `unshare` and `ip`. The host must allow unprivileged user and
@@ -152,10 +157,12 @@ git -C "$lagrange_dir" rev-parse HEAD
 printf 'Disposable storage and logs in %s\n' "$run_dir"
 ```
 
-The block creates the fixture through SQL, attempts publication, and
-continues to deploy and invoke each version only if the previous step succeeds.
+The block creates the fixture through SQL, publishes and deploys `0.1.0` from
+its publish receipt, invokes `POST /amounts/summary`, updates to `0.1.1`,
+re-invokes the endpoint, and requests removal.
 An install acknowledgement or a ready node alone cannot tell you when the
-account endpoint is usable.
+account endpoint is usable; the script waits for `service inspect amounts` to
+report ready on the target version before sending HTTP traffic.
 
 ```bash
 unshare --user --map-root-user --net bash <<'SH'
@@ -225,11 +232,13 @@ node "$cli" service remove amounts --idempotency-key amounts-remove
 SH
 ```
 
-If publication fails with SQLSTATE `08P01`, stop at that failure. No successful
-deployment has been demonstrated. A readiness failure or a missing receipt
-also stops the exercise. Check the printed directory's `node.log` and, if
-present, `inspect.json`. The block sends SIGINT to the node on exit. Remove
-only your disposable evaluation directory when finished.
+If any publication, readiness, or HTTP verification step fails, the block stops
+immediately. Check the printed directory's `node.log` and, if
+present, `inspect.json` and `response.json`. (Single-message PostgreSQL-wire
+uploads exceeding 16 MiB still fail closed with SQLSTATE `08P01`; chunked
+`PUBLISH SERVICE ARTIFACT $1` keeps each frame bounded beneath that limit.) The
+block sends SIGINT to the node on exit. Remove only your disposable evaluation
+directory when finished.
 
 When the entire block succeeds, the expected observations are:
 
@@ -245,26 +254,32 @@ multi-host deployment. Removal records lifecycle intent.
 
 ## Evidence and released artifacts
 
-On Linux with Node.js 22.23.2, a clean checkout of
-[`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
-generated the service, passed its route tests before and after the edit, and
-built two distinct components. Both passed `wasm-tools validate`. The
-one-node exercise reached SQL fixture readback and stopped at the first
-publish. No receipt was written. The HTTP responses above remain expectations
-for this revision. [PR #252](https://github.com/psvensson/lagrange/pull/252)
-records the separate packed-consumer authoring check.
+The full single-node source journey above is replayed automatically by
+`test/integration/first-hour-hono-onboarding-replay.integration.test.js`
+from an empty directory through the real CLI (`src/sea-entry.js`), real
+ComponentizeJS builds, bounded 1 MiB chunked `PUBLISH SERVICE ARTIFACT $1`
+over live authenticated PostgreSQL wire, receipt-only `service deploy` with
+canonical server-derived tenant (`postgres`) and package identity, readiness
+observation via `service inspect`, authenticated HTTP Basic invocation on
+`0.1.0` and `0.1.1`, negative wire controls, and `service remove`. That proof
+is scoped to one local source node and one fixture partition, not multi-host
+placement, throughput, or fault tolerance.
 
-The earlier [two-revision HTTP walkthrough](https://github.com/psvensson/lagrange/pull/250)
-used 0.4.2 author tools with a different, unmerged server revision and a
-different fixture. It establishes real invocation on that composition,
-not successful publication or deployment on current main.
+Historical pre-`0.4.3` context: before chunked `PUBLISH SERVICE ARTIFACT $1`
+landed (shipped in `0.4.3`), a clean checkout of
+[`cbbe002aa`](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
+reached SQL fixture readback and stopped at the first single-message publish
+with SQLSTATE `08P01` ([PR #252](https://github.com/psvensson/lagrange/pull/252)
+records the separate packed-consumer authoring check, and the earlier
+[two-revision HTTP walkthrough](https://github.com/psvensson/lagrange/pull/250)
+exercised `0.4.2` authoring tools against an unmerged server revision).
 
 For an installed release, use the [release notes and tagged sources](https://github.com/psvensson/lagrange/releases).
 The historical [0.4.2 evaluation](https://github.com/psvensson/lagrange/pull/247)
-records two separate attempts. The installed 0.4.2 server stopped during
-startup because its package lock was missing. With a server started from the
-`v0.4.2` source tag, the installed CLI reached publication and received
-SQLSTATE `08P01`.
+records two separate `0.4.2` attempts before chunked publication and the
+packaging repair shipped: the installed `0.4.2` server stopped during startup
+because its package lock was missing, and against a `v0.4.2` source server the
+installed CLI reached single-message publication and received SQLSTATE `08P01`.
 
 See the [JavaScript service reference](../reference/javascript-service-reference.md)
 for more about the application interface.

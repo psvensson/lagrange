@@ -51,37 +51,45 @@ endpoint with `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD`,
 and use the TLS settings required by the deployment. These client settings
 do not start or configure a server listener.
 
-Attempt publication with the source CLI:
+Publish the built component with the source CLI:
 
 ```sh
 node ../lagrange/src/sea-entry.js service publish .
 ```
 
-**Current source boundary.** At main commit
+**Chunked publication and wire bounds.** `service publish` uploads the built
+`.lagrange/component.wasm` payload in bounded 1 MiB raw chunks through
+`PUBLISH SERVICE ARTIFACT $1` (`begin`, `chunk`, `seal`). Each JSON frame
+encodes one chunk (~1.34 MiB base64 JSON), staying beneath the 2 MiB lifecycle
+SQL payload cap (`MAX_LIFECYCLE_PAYLOAD_BYTES`) and well below the 16 MiB
+PostgreSQL-wire message limit. Single-blob payloads and `artifact_source`
+fields are retired and refused. (Historical note: before chunked publication
+landed in `0.4.3`, commit
 [cbbe002aa](https://github.com/psvensson/lagrange/commit/cbbe002aa451408cf74dffacbc003c3b871dc515)
-the original tutorial component was 13,290,666 bytes. The CLI encoded it
-as 17,720,888 bytes of base64 in one SQL parameter. The server accepts at
-most 16,777,216 bytes per PostgreSQL-wire message. In the
-[first-hour walkthrough](tutorials/first-hour.md#try-publication-and-invocation-on-main)
-the source node served SQL, then refused the first publish with SQLSTATE
-`08P01`. Deployment stopped there.
+sent a 13,290,666-byte component as 17,720,888 bytes of base64 in one message,
+exceeding the 16,777,216-byte wire limit with SQLSTATE `08P01`.)
 
-On a deployment where publication succeeds, the CLI writes a receipt
-containing the package identity, manifest, bindings and access policies. These
-are the subsequent CLI stages, conditional on that receipt:
+When publication seals the artifact, the server returns the canonical
+server-derived `tenantId`, `packageId`, `manifestDigest`, and `payloadDigest`,
+and the CLI writes `.lagrange/publish-receipt.json` containing that package
+identity together with the manifest, bindings, and access policies. Re-running
+`service publish` for an already sealed artifact is idempotent and reports
+`alreadySealed: true`.
+
+Deploy and inspect using the publish receipt (or the project directory):
 
 ```sh
 node ../lagrange/src/sea-entry.js service deploy .lagrange/publish-receipt.json --idempotency-key account-summary-v1
 node ../lagrange/src/sea-entry.js service inspect account-summary
 ```
 
-Pass the publish receipt as the positional deploy argument. The current CLI
-does not accept a package ID alone. Deploy requests installation and applies
-the bindings and access policies. Publication currently derives its receipt
-package ID using the default tenant, while installation can return a different
-authenticated tenant identity. Do not treat a receipt as proof of clean remote,
-identity-only deployment. Reuse an idempotency key only for the same intended
-operation.
+Pass `.lagrange/publish-receipt.json` or the project directory as the
+positional deploy argument (the CLI does not accept a bare package ID without
+a manifest and bindings). `service deploy` submits `INSTALL SERVICE $1`,
+verifies that the installed `package_id` matches the receipt's server-derived
+`packageId` (failing closed with `PACKAGE_ID_MISMATCH` otherwise), and then
+applies `CREATE BINDING $1` and `CONFIGURE SERVICE ACCESS $1`. Reuse an
+idempotency key only for the same intended operation.
 
 ## Observe readiness
 
@@ -101,11 +109,16 @@ should refuse. A direct SQL `CALL BINDING` can exercise a distributed operation
 but does not pass through the application's HTTP validation.
 
 An update should produce a different build digest, an active new revision and
-a changed result for the same request at the original endpoint. The full
-current-main journey remains unqualified at the publication boundary. The source CLI's `deploy`
+a changed result for the same request at the original endpoint. The single-node
+source journey (build, chunked publish, receipt-only deploy, authenticated HTTP
+invocation, live `0.1.0` to `0.1.1` update, and removal) is exercised
+end-to-end by
+`test/integration/first-hour-hono-onboarding-replay.integration.test.js`;
+multi-host traffic, throughput, and fault-tolerance qualification remain
+separate claims. The source CLI's `deploy`
 submits install, binding and access requests; a new deployment key by itself
 does not establish that the active revision changed. Verify the served result
-and current installation before claiming an update. The
+and current installation (`service inspect`) before claiming an update. The
 [execution contract](execution-semantics.md) describes replay and revision
 boundaries.
 

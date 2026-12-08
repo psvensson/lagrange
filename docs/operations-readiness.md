@@ -153,7 +153,9 @@ are stored in replicated internal tables; local artifact files are caches.
 The service runtime currently needs operators to understand these limits:
 
 - zero, one or multiple declared operations in `service-cell-v2` components;
-- bounded sequential nested calls within the original request budget;
+- bounded sequential nested calls, explicit bounded HTTP-origin `fanOut(...)`,
+  and descendant-origin Call-Cell `callBounded` / `callFanOut` with disjoint
+  sibling budget carving within the original request budget;
 - typed selector parameters, bounded shard input or explicit paged accumulators,
   and bounded canonical finite-JSON partial output;
 - one active invocation per component instance; and

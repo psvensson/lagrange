@@ -138,7 +138,7 @@ or design document does not establish complete service acceptance.
   staged read-your-own-writes over current committed state plus
   partition-write-generation first-committer-wins write-conflict detection at
   prepare and apply.
-- The generic push-backed live-query data plane is an approved Phase 0.3 target,
+- The generic push-backed live-query data plane is an approved Phase 0.5 target,
   not a current general application-data capability. Existing admin/cache-backed
   live-query pieces must not be read as proof of that broader contract.
 - Managed OCI container activation is not a public service path.

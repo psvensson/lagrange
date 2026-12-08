@@ -7,11 +7,18 @@ PostgreSQL deployed as real product containers on real hosts and driven by the c
 workload from a separate load-generator host. The runner is
 [`cloud/run-comparative-benchmarks.mjs`](cloud/run-comparative-benchmarks.mjs).
 
-The current profile is a named **smoke** profile (`comparative-smoke-v1`): a small canonical
+The default profile is a named **smoke** profile (`comparative-smoke-v1`): a small canonical
 dataset, two offered rates, two counter-balanced repetitions. It produces raw observation
-records for admission; it makes no capacity claim. Scenario B, Scenario C, scale-out, partition
-sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the campaign manifest as
-`not-measured` (Scenario B for Lagrange as `blocked`) until their execution exists.
+records for admission; it makes no capacity claim. The runner also supports `--profile capacity`
+(counter-balanced paired sweep), `--profile research` (Scenario A research sessions),
+`--profile scenario-b-research` (Scenario B warm-cluster worker sweeps with `--sweep-points`),
+and `--profile scenario-b-v3-research` (partitioned Scenario B v3 sweeps with
+`--dataset-profile b0-lab-partitioned-v3 | b1-primary-v3` and `--sweep-points`).
+All comparative arms share one symmetric 240 s wall-clock formation readiness contract
+(`DEFAULT_READINESS.formationDeadlineMs = 240_000`, `stablePolls: 3`).
+Unmeasured scenarios (Scenario C, scale-out, partition sweeps, live movement, RTT sweeps,
+recovery and backfill, plus any unmeasured Scenario B cells) remain recorded as
+`not-measured` until admitted comparative execution exists.
 
 ---
 
@@ -20,7 +27,8 @@ sweeps, live movement, RTT sweeps, recovery and backfill are recorded in the cam
 1. Builds a **frozen manifest** (targets x scenario x subkind x offered rate x repetition, in the
    counter-balanced order of the paired sweep owner, with the dataset, workload, measurement,
    semantic-profile and sweep digests from their canonical owners) and digests it before any run.
-2. Selects the hosts: 3 data hosts (one failure domain per replica) and 1 load-generator host
+2. Selects the hosts required by the selected target(s) (3 data hosts for 3-node RF3 arms, 5 or
+   7 data hosts for larger arms; one failure domain per replica) plus 1 load-generator host
    that is never a product host.
 3. For every run: deploys a fresh product arm; waits for readiness by the product's own contract
    (Lagrange `/readyz`, membership facts, partition leaders and a healthy public PostgreSQL wire
@@ -133,7 +141,10 @@ before it creates anything. `PROJECT_ID`, `SSH_USER`, `SSH_PUBLIC_KEY_FILE` and
 `VM_MAX_RUN_DURATION_SECONDS` are required (the key is installed for `SSH_USER` on every VM; a
 missing or unreadable key file is refused before any `gcloud` call, and the script never searches
 for a key). Defaults: `ZONE=us-central1-a`,
-`MACHINE_TYPE=e2-standard-4`, `CLUSTER_PREFIX=lagrange-bench`, `NETWORK=default`,
+`MACHINE_TYPE=e2-standard-4`, `CLUSTER_PREFIX=lagrange-bench`, `CLUSTER_VM_COUNT=6` (whole
+number from `2` to `16`, equal to cluster data nodes plus 1 dedicated client VM; default `6` =
+5 data + 1 client, e.g., `4` for 3-node RF3 + 1 client or `8` for 7-node RF3 + 1 client),
+`NETWORK=default`,
 `BOOT_DISK_SIZE=50GB`, `BOOT_DISK_TYPE=pd-ssd` (the disk type bears on results),
 `FIREWALL_ALLOW=tcp:1-65535,udp:1-65535,icmp` (between the VMs only), and the image
 `ubuntu-2404-lts-amd64` in `ubuntu-os-cloud` unless you name another with both `IMAGE_FAMILY` and
@@ -152,8 +163,9 @@ engines floor on the client VM. Export the `HOSTS`, `SSH_HOSTS`, `SSH_USER`, `IM
 step 2 refuses without any of them and records them for every host.
 
 Every VM is created with a provider-enforced lifetime bound; there is no unbounded creation.
-`VM_MAX_RUN_DURATION_SECONDS` is the whole number of seconds each VM may run: the six-VM creation
-call passes `--max-run-duration=<seconds>s`, `--instance-termination-action=DELETE` and
+`VM_MAX_RUN_DURATION_SECONDS` is the whole number of seconds each VM may run: the cluster VM
+creation call (`CLUSTER_VM_COUNT` VMs, default 6) passes `--max-run-duration=<seconds>s`,
+`--instance-termination-action=DELETE` and
 `--boot-disk-auto-delete`, so Compute Engine deletes every VM, boot disk included, when the
 duration has elapsed since the VM last started, whether or not `--teardown` ran. An absent or
 malformed value (anything but a positive whole number of seconds) is refused before any `gcloud`
@@ -193,11 +205,11 @@ own check. A failure is typed and names the host and what is missing (a `provisi
 or the code of the campaign check that still refuses); fix it and run the step again. Its
 output records, for every host, how the VMs were created (image family and project, boot disk
 size and type, firewall rules), the Docker server version and the id of every image it verified, and for the
-load generator the git and Node versions. This path
-is tested through the real CLI with only `ssh` and `git push` scripted, and its generated
-commands (storage preparation, image probe, commit push/checkout/probe, offline install) are
-executed in tests with the real shell, git and npm; it has not yet been run on GCP: registry
-pulls, `npm cache add` from the registry and `npm ci` on a fresh VM are unproven.
+load generator the git and Node versions. This path is covered by scripted CLI/shell/git/npm
+tests and has been exercised in live GCP benchmark sessions (December 2026 GCP research runs
+with Artifact Registry `@sha256:` image digests, harness commit push/checkout, and offline
+reference-client verification); every run still verifies each host's Docker/git/Node versions,
+image digests, and lockfile cache before executing the campaign.
 
 ### Step 3 - Preview and run
 ```sh
@@ -207,7 +219,9 @@ node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp
 node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp \
   --hosts "$HOSTS" --ssh-hosts "$SSH_HOSTS" --ssh-user "$SSH_USER"
 ```
-The first three `--hosts` addresses are the data hosts and the last is the load generator.
+The leading `--hosts` addresses are the data hosts (matching the target's required data-host
+count, e.g., 3 for 3-node RF3, 5 for 5-node RF3, or 7 for 7-node RF3) and the last address is
+the dedicated load generator.
 A live GCP run also needs the `--client-checkout` and `--client-node` you placed with.
 
 ### Step 4 - Tear down
@@ -220,7 +234,7 @@ non-zero naming what may still be billed.
 Run this cleanup after success, partial creation or failure even when a deletion time was
 requested. A stopped or suspended VM has no active termination timestamp until restarted;
 automatic deletion is therefore a backstop, not proof of closure. Independently confirm that
-the six VMs, their boot disks and the campaign firewall rule are gone. The script's completion
+all provisioned cluster VMs, their boot disks and the campaign firewall rule are gone. The script's completion
 message does not include a disk inventory, and a campaign watchdog does not bound allocation
 lifetime.
 
@@ -237,8 +251,15 @@ has no default and refuses a `/0` network, so pass your own address, for example
 ```sh
 node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --help
 ```
-`--targets` selects arms (`lagrange`, `tidb-tikv`, `pg-single-primary`, `pg-patroni-sync-ha-rf3`;
-default `lagrange,tidb-tikv,pg-single-primary`). The PostgreSQL HA arm is a primary with two
+`--targets` selects arms (default `lagrange,tidb-tikv,pg-single-primary`). The runner prints
+its 14 enumerable targets in `--help`: `lagrange`, `lagrange-5node-rf3`, `tidb-tikv`,
+`pg-single-primary`, `pg-patroni-sync-ha-rf3`, `pg-plpgsql-single-primary`,
+`pg-plpgsql-sync-ha-rf3`, `citus-sql-service`, `citus-distributed-function`,
+`yugabytedb-ysql-rf3`, `yugabytedb-stored-proc`, `ignite3-colocated-compute`,
+`pg-valkey-sync-write-through`, and `pg-valkey-async-stream`. The 7-node matched-budget
+Scenario B targets `lagrange-7node-rf3` and `tidb-tikv-7vm-rf3` are also registered in
+`test/distributed/harness/real-product-cluster-deployers.js` (defined non-enumerably, so
+`--help` omits them). The PostgreSQL HA arm is a primary with two
 synchronous streaming standbys; clients connect to the primary directly and no HA manager runs.
 
 ### Research runs and the substrate ladder
