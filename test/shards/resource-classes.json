@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2991,
+    "ordinary": 2992,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3018,
-  "digest": "fnv1a32-dd12ecac",
+  "censusSize": 3019,
+  "digest": "fnv1a32-ee88c514",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2340,6 +2340,7 @@
     "test/rebalancer/replica-placement-owner-blocked-release.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-clearing-triggers.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-core.test.js": "ordinary",
+    "test/rebalancer/replica-placement-owner-failed-create-cleanup.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-incremental-signatures.test.js": "ordinary",
     "test/rebalancer/replica-placement-owner-wake-filters.test.js": "ordinary",
     "test/rebalancer/replica-placement-policy.property.test.js": "ordinary",

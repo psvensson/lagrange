@@ -44,6 +44,7 @@ const REQUIRED_METHOD_MAP = Object.freeze({
     'isVoterReadyFloorCountableReplica',
     'isOperationReplicaRow',
     'getCriticalMinReplicaCount',
+    'decideFailedCreateTargetCleanup',
   ]),
   [COLLABORATOR.STORAGE]: Object.freeze([
     'getCapacitySemanticIdentity',

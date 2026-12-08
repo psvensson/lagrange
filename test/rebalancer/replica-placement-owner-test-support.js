@@ -1277,6 +1277,12 @@ export async function runScopedRemovalPlacementAttachmentWitness({
         isVoterReadyFloorCountableReplica: () => true,
         isOperationReplicaRow: (row, op) => row[COLUMN.REPLICA_ID] === op.replicaId,
         getCriticalMinReplicaCount: () => 3,
+        decideFailedCreateTargetCleanup: async () => ({
+          decision: 'ineligible',
+          observationState: null,
+          lifecyclePrecondition: null,
+          cleanupEligible: false,
+        }),
         repository: retainedRepairOwnerWithoutRecords(),
       };
       const attachment2 = ControlPlaneSetup.attachReplicaPlacementOwner({

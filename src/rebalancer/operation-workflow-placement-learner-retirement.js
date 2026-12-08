@@ -21,7 +21,10 @@ import {
   ReplicaOperationResponseStatus,
 } from './replica-operation-constants.js';
 import {OPERATION_METADATA_KEY, OperationType} from './replica-operation-progress.js';
-import {canonicalVoterRetirement} from './replica-placement-owner-admission-statement.js';
+import {
+  canonicalPartitionFailedCreatePrecondition,
+  canonicalVoterRetirement,
+} from './replica-placement-owner-admission-statement.js';
 import {PLACEMENT_TRANSITION_KIND} from './replica-placement-owner-constants.js';
 import {observesCommittedNodeLoss} from './replica-placement-owner-deficits.js';
 import {ReplicaStatus} from './replica-status.js';
@@ -38,6 +41,8 @@ const NO_PLACEMENT_ADMISSION = Object.freeze({state: LEARNER_RETIREMENT_OUTCOME.
 const MISSING_COMMITTED_CLEANUP_OWNERSHIP_ERROR =
   'Learner retirement requires exact committed cleanup ownership';
 
+const REMOVE_PRECONDITION = OPERATION_METADATA_KEY.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION;
+
 function scopedOperationAdmission(operation) {
   if (operation.type !== OperationType.REMOVE) return NO_PLACEMENT_ADMISSION;
   const admission = operation.stepsHistory?.[0]?.[OPERATION_METADATA_KEY.PLACEMENT_ADMISSION];
@@ -45,11 +50,39 @@ function scopedOperationAdmission(operation) {
     admission : NO_PLACEMENT_ADMISSION;
 }
 
+function rawOperationFailedCreatePrecondition(operation) {
+  return operation.stepsHistory?.[0]?.[REMOVE_PRECONDITION];
+}
+
+function canonicalOperationFailedCreatePrecondition(operation) {
+  const raw = rawOperationFailedCreatePrecondition(operation);
+  if (raw === undefined) return null;
+  return canonicalPartitionFailedCreatePrecondition(
+    raw,
+    {replicaId: operation.replicaId, targetNodeId: operation.targetNodeId},
+    operation.partitionId,
+  );
+}
+
+function hasMixedPlacementRemovalScopes(admission, operation) {
+  return Number(admission.learnerRetirement !== undefined) +
+    Number(admission.voterRetirement !== undefined) +
+    Number(rawOperationFailedCreatePrecondition(operation) !== undefined) > 1;
+}
+
+function hasSingleScopeFailedCreateCleanup(admission, operation) {
+  return admission.learnerRetirement === undefined &&
+    admission.voterRetirement === undefined &&
+    canonicalOperationFailedCreatePrecondition(operation) !== null;
+}
+
 function isUnscopedPlacementRemoval(operation) {
   const admission = scopedOperationAdmission(operation);
-  return admission !== NO_PLACEMENT_ADMISSION &&
-    admission.learnerRetirement === undefined &&
-    canonicalVoterRetirement(admission.voterRetirement) === null;
+  if (admission === NO_PLACEMENT_ADMISSION) return false;
+  if (hasMixedPlacementRemovalScopes(admission, operation)) return true;
+  return admission.learnerRetirement === undefined &&
+    canonicalVoterRetirement(admission.voterRetirement) === null &&
+    canonicalOperationFailedCreatePrecondition(operation) === null;
 }
 
 async function settleSupersededRemoval(owner, operation, reason) {
@@ -178,29 +211,34 @@ async function reachMembershipOwner(owner, operation, handlerType, scoped, canPr
   return verdict(outcome);
 }
 
+async function evaluateVoterPlacementRemoval(owner, operation, admission, member) {
+  const voter = canonicalVoterRetirement(admission.voterRetirement);
+  if (voter === null) return verdict(LEARNER_RETIREMENT_OUTCOME.INTENT_UNSCOPED);
+  if (!exactServiceGeneration(member, operation, voter) ||
+      !isVoterRaftRole(member[COLUMN.RAFT_ROLE])) {
+    return verdict(LEARNER_RETIREMENT_OUTCOME.DEFERRED);
+  }
+  const node = await currentNode(owner, operation.targetNodeId);
+  return node?.[COLUMN.BOOT_INCARNATION] === voter.nodeBootIncarnation ?
+    verdict(LEARNER_RETIREMENT_OUTCOME.NOT_APPLICABLE, {voterScope: voter}) :
+    verdict(LEARNER_RETIREMENT_OUTCOME.DEFERRED);
+}
+
 async function evaluatePlacementLearnerRetirement(owner, operation, handlerType) {
   const admission = scopedOperationAdmission(operation);
   if (admission === NO_PLACEMENT_ADMISSION) return NO_PLACEMENT_ADMISSION;
+  if (hasMixedPlacementRemovalScopes(admission, operation)) {
+    return verdict(LEARNER_RETIREMENT_OUTCOME.INTENT_UNSCOPED);
+  }
+  if (hasSingleScopeFailedCreateCleanup(admission, operation)) return NO_PLACEMENT_ADMISSION;
   const rows = await owner.getCriticalReplicaRowsForSafety(operation.partitionId);
   if (!Array.isArray(rows) || rows.authoritativeReadAvailable === false) {
     return verdict(LEARNER_RETIREMENT_OUTCOME.DEFERRED);
   }
   const member = rows.find((row) => row[COLUMN.REPLICA_ID] === operation.replicaId);
   const scoped = admission.learnerRetirement;
-  if (scoped !== undefined && admission.voterRetirement !== undefined) {
-    return verdict(LEARNER_RETIREMENT_OUTCOME.INTENT_UNSCOPED);
-  }
   if (scoped === undefined) {
-    const voter = canonicalVoterRetirement(admission.voterRetirement);
-    if (voter === null) return verdict(LEARNER_RETIREMENT_OUTCOME.INTENT_UNSCOPED);
-    if (!exactServiceGeneration(member, operation, voter) ||
-        !isVoterRaftRole(member[COLUMN.RAFT_ROLE])) {
-      return verdict(LEARNER_RETIREMENT_OUTCOME.DEFERRED);
-    }
-    const node = await currentNode(owner, operation.targetNodeId);
-    return node?.[COLUMN.BOOT_INCARNATION] === voter.nodeBootIncarnation ?
-      verdict(LEARNER_RETIREMENT_OUTCOME.NOT_APPLICABLE, {voterScope: voter}) :
-      verdict(LEARNER_RETIREMENT_OUTCOME.DEFERRED);
+    return evaluateVoterPlacementRemoval(owner, operation, admission, member);
   }
   if (member && !exactServiceGeneration(member, operation, scoped)) {
     const birth = member[COLUMN.CREATED_AT];

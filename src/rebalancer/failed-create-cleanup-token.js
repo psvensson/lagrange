@@ -34,6 +34,19 @@ const CREATE_TARGET_CLEANUP_DECISION = Object.freeze({
   OUTSIDE_CLAIM_SCOPE: 'outside_claim_scope',
 });
 const REMOVE_PRECONDITION = ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION;
+const CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS = Object.freeze([
+  'service_id',
+  'replica_id',
+  'group_id',
+  'partition_id',
+  'node_id',
+  'service_type',
+  'status',
+  'created_at',
+  'state_entered_at',
+  'cleanup_token',
+  'create_attempt_token',
+]);
 // Statuses of a replica a REMOVE has already admitted: its retirement, not a
 // live generation, so a duplicate of that REMOVE answers as before.
 const RETIRING_REPLICA_STATUSES = Object.freeze(new Set([
@@ -93,6 +106,12 @@ function isFailedCreateCleanupToken(value) {
 function isFailedCreateRemoveToken(value) {
   return typeof value === 'string' &&
     value.startsWith(FAILED_CREATE_REMOVE_TOKEN_PREFIX);
+}
+
+function parseFailedCreateCleanupOperationId(value) {
+  if (!isFailedCreateCleanupToken(value)) return null;
+  const opId = value.slice(FAILED_CREATE_CLEANUP_TOKEN_PREFIX.length);
+  return opId.length > 0 ? opId : null;
 }
 
 function parseFailedCreateRemoveOperationId(value) {
@@ -164,6 +183,7 @@ function matchesTerminalFailedCreateAttemptToken({
 
 export {
   CREATE_TARGET_CLEANUP_DECISION,
+  CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
   buildFailedCreateCleanupToken,
   buildFailedCreateRemoveToken,
   holdsReplicaRemovePrecondition,
@@ -173,6 +193,7 @@ export {
   isTerminalFailedCreateOperationState,
   isUnclaimedPreRuntimeFailedCreateRow,
   matchesTerminalFailedCreateAttemptToken,
+  parseFailedCreateCleanupOperationId,
   parseFailedCreateRemoveOperationId,
   withRuntimeFailedRowPrecondition,
 };

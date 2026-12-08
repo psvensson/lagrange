@@ -592,9 +592,8 @@ const operationCreationSupportMethods = {
       (normalizedMoveType === OperationType.ADD && move.replicaId) ||
       (normalizedMoveType === OperationType.REPLACE && move.sourceReplicaId && move.replicaId);
     if (requestsPhysicalReplica) {
-      throwRuntimeServicePlacementError(partitionId, null, {
-        reason: PLACEMENT_ADMISSION_ERROR.EXPLICIT_REPLICA,
-      });
+      throwRuntimeServicePlacementError(partitionId, null,
+        {reason: PLACEMENT_ADMISSION_ERROR.EXPLICIT_REPLICA});
     }
     const resolvedSourceNodeId = context.sourceNodeId ?
       context.sourceNodeId : (this.nodeId || DEFAULT_NODE_ID);
@@ -607,12 +606,13 @@ const operationCreationSupportMethods = {
     const prepareFreshPlacement = async () => {
       formationLatchEpoch =
         this.resolveFormationLatchEpochForPlacement(placementClass, partitionId);
-      if (normalizedMoveType === OperationType.REMOVE) {
+      const precondition =
+        placementMove[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
+      if (normalizedMoveType === OperationType.REMOVE && precondition === undefined) {
         const scope = await readPartitionVoterRemovalScope(this, partitionId, move);
         if (scope === null) {
-          throwRuntimeServicePlacementError(partitionId, null, {
-            reason: PLACEMENT_ADMISSION_ERROR.REMOVE_INTENT_UNSCOPED,
-          });
+          throwRuntimeServicePlacementError(partitionId, null,
+            {reason: PLACEMENT_ADMISSION_ERROR.REMOVE_INTENT_UNSCOPED});
         }
         placementMove.voterRetirement = scope;
       }

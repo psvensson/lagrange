@@ -22,6 +22,7 @@ import {createAdaptivePlacementBudgetController} from './replica-placement-adapt
 import {requestPlacementAdmission, requestPlacementHoldRelease} from '../partition/partition-placement-admission.js';
 import {isWriteOutcomeUnknown, resolveEntryId} from '../partition/partition-write-kernel.js';
 import {RAFT_EVENT} from '../raft/constants.js';
+import {ReplicaOperationField} from './replica-operation-constants.js';
 import {OperationType} from './replica-operation-progress.js';
 import {buildPlacementAdmissionStatement} from './replica-placement-owner-admission-statement.js';
 import {createBlockedPlacementAttempts, deleteUnresolvedPlacementAttempt,
@@ -35,7 +36,9 @@ import {PLACEMENT_ADMISSION_STOP_REASON as ADMISSION_STOP, PLACEMENT_CLASS, PLAC
 import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, buildPartitionReplicaRows, evaluateDeficitContext,
   evaluatePartitionDeficit, readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
   resolvePartitionRowExclusion} from './replica-placement-owner-deficits.js';
-import {canAdmitRemoveUnderPass} from './replica-placement-owner-remove.js';
+import {
+  canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass,
+} from './replica-placement-owner-remove.js';
 import {PLACEMENT_PASS_CHECKPOINT as CHECKPOINT, beginPlacementPass, completePass,
   createPlacementObservation, directSubmissionRecord, markPassStale, markPassWaiting,
   placementPassSnapshot, recordCapacityCheck, recordFenced, recordAdmittedOperation,
@@ -72,8 +75,10 @@ function shouldStopPlacementPass(candidate, state) {
 }
 
 function moveIntentKeyOf(partitionId, move) {
+  const precondition = move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
+  const suffix = precondition ? `:${precondition.cleanup_token ?? ''}:${precondition.state_entered_at ?? ''}` : '';
   return `${partitionId}:${move.type}:${move.targetNodeId}:` +
-    `${move.sourceReplicaId ?? ''}:${move.replicaId ?? ''}:${move.copySourceNodeId ?? ''}`;
+    `${move.sourceReplicaId ?? ''}:${move.replicaId ?? ''}:${move.copySourceNodeId ?? ''}${suffix}`;
 }
 
 class ReplicaPlacementOwner {
@@ -568,7 +573,8 @@ class ReplicaPlacementOwner {
   async isCandidateAdmissibleNow(candidate, repairWaitingSourceNodeIds, occupancy, pass,
     budgetSnapshot = null) {
     if (candidate.move.type === OperationType.REMOVE) {
-      if (candidate.deficitKind === PLACEMENT_DEFICIT_KIND.DEAD_LEARNER) return true;
+      if (candidate.deficitKind === PLACEMENT_DEFICIT_KIND.DEAD_LEARNER ||
+          candidate.deficitKind === PLACEMENT_DEFICIT_KIND.FAILED_CREATE_CLEANUP) return true;
       return this.canAdmitRemove(candidate, pass);
     }
     if (!COPY_MOVE_TYPES.has(candidate.move.type)) return true;
@@ -624,30 +630,23 @@ class ReplicaPlacementOwner {
       return null;
     }
     recordCapacityCheck(pass);
-    if (!(await this.isCandidateAdmissibleNow(candidate, repairWaitingSourceNodeIds,
-      occupancy, pass, budgetSnapshot))) {
-      if (!COPY_MOVE_TYPES.has(candidate.move.type)) {
-        pass.decisionDiagnostics?.disposition(candidate.partitionId, DISPOSITION.REMOVE_DENIED);
-      }
-      return null;
-    }
-    if (!this.checkpoint(pass, CHECKPOINT.AFTER_ADMISSIBILITY)) {
-      pass.decisionDiagnostics?.disposition(candidate.partitionId, DISPOSITION.TENURE_ENDED);
-      return null;
-    }
-    const {kSrc, kTgt} = this.copyAdmissionLimitsOf(candidate, budgetSnapshot);
-    const answer = await this.submitCandidateAdmission(candidate, () =>
-      buildPlacementAdmissionStatement(candidate, {
-        sourceNodeId: this.resolveStatementSourceNodeId(candidate, inputsByPartition),
+    const resolved = await resolveAdmissibleCandidateUnderPass(
+      this, candidate, context, DISPOSITION,
+    );
+    if (resolved === null) return null;
+    const {kSrc, kTgt} = this.copyAdmissionLimitsOf(resolved, budgetSnapshot);
+    const answer = await this.submitCandidateAdmission(resolved, () =>
+      buildPlacementAdmissionStatement(resolved, {
+        sourceNodeId: this.resolveStatementSourceNodeId(resolved, inputsByPartition),
         repairWaitingSourceNodeIds, formationLatchEpoch: nodeInput.formation.latchEpoch,
         membershipPublicationEpoch: null,
         positions: {nodesEpoch: nodeInput.epoch?.publicationEpoch ?? null}, kSrc, kTgt,
       }), pass, progress);
     const result = answer?.[PLACEMENT_RESULT_FIELD];
-    this.recordCandidateAnswerDisposition(pass, candidate.partitionId, answer, result);
+    this.recordCandidateAnswerDisposition(pass, resolved.partitionId, answer, result);
     if (!this.isAdmittedCandidateAnswer(pass, result)) return null;
     const [operationId] = result.operationIds;
-    return {candidate, operationId};
+    return {candidate: resolved, operationId};
   }
   // A candidate's failure is classified by what is known of its proposal: not
   // proposed or refused is recorded once per pass and the pass goes on;

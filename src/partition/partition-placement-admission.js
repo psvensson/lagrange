@@ -7,6 +7,7 @@ import {readPartitionAppliedIndex} from './partition-committed-log.js';
 // Representative production tests: test/partition/placement-admission-apply.test.js, test/convergence/dt-placement-owner-formation-drain.test.js.
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {deliveryReadingOf} from '../transport/transport-semantic-outcome.js';
+import {ReplicaOperationField} from '../rebalancer/replica-operation-constants.js';
 import {OperationType} from '../rebalancer/replica-operation-progress.js';
 import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL, PLACEMENT_TRANSITION_KIND} from
   '../rebalancer/replica-placement-owner-constants.js';
@@ -100,7 +101,8 @@ function proposePlacementCommand(service, command) {
   if (command.type === PLACEMENT_ADMIT_TYPE &&
       body.transitionKind === PLACEMENT_TRANSITION_KIND.PLACEMENT &&
       body.moves.some((move) => move.type === OperationType.REMOVE &&
-        move.learnerRetirement === undefined && move.voterRetirement === undefined)) {
+        move.learnerRetirement === undefined && move.voterRetirement === undefined &&
+        move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION] === undefined)) {
     return refusal(service, ERROR.REMOVE_INTENT_UNSCOPED);
   }
   return trackPendingOwnerCommand(service, {command, commandDigest},

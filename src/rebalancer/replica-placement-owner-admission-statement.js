@@ -19,8 +19,13 @@ import {
   copyDenseOwnDataRecordArray,
   copyStrictOwnDataRecord,
 } from '../utils/strict-own-data.js';
+import {
+  CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
+  parseFailedCreateCleanupOperationId,
+} from './failed-create-cleanup-token.js';
 import {ReplicaOperationField} from './replica-operation-constants.js';
 import {OPERATION_METADATA_KEY, OperationType} from './replica-operation-progress.js';
+import {ReplicaStatus} from './replica-status.js';
 import {
   MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE as EPOCH,
   decodeMembershipPublicationEpochBinding,
@@ -89,6 +94,10 @@ function isPositiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+function isNonNegativeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
 function isNullOrPositiveInteger(value) {
   return value === null || isPositiveInteger(value);
 }
@@ -153,21 +162,60 @@ function canonicalVoterRetirement(value) {
     isPositiveInteger(scope.replicaCreatedAt) ? ordered(scope, VOTER_RETIREMENT_FIELDS) : null;
 }
 
-// A move, or a runtime-service REMOVE whose precondition names its own
-// replica's expected row; any other move carrying one is invalid.
-function canonicalMoveRecord(kind, value) {
+function isPartitionPreconditionIdentityMatch(precondition, move, partitionId) {
+  return isText(move?.replicaId) &&
+    isText(move?.targetNodeId) &&
+    isText(partitionId) &&
+    precondition.service_id === move.replicaId &&
+    precondition.replica_id === move.replicaId &&
+    (precondition.group_id === null || isText(precondition.group_id)) &&
+    precondition.partition_id === partitionId &&
+    precondition.node_id === move.targetNodeId;
+}
+
+function canonicalPartitionFailedCreatePrecondition(value, move, partitionId) {
+  const precondition = copyStrictOwnDataRecord(value);
+  if (!hasExactFields(precondition, CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS) ||
+      !isPartitionPreconditionIdentityMatch(precondition, move, partitionId) ||
+      precondition.service_type !== UNIFIED_SERVICE_TYPE.PARTITION ||
+      precondition.status !== ReplicaStatus.FAILED ||
+      !isNonNegativeInteger(precondition.created_at) ||
+      !isNonNegativeInteger(precondition.state_entered_at) ||
+      parseFailedCreateCleanupOperationId(precondition.cleanup_token) === null ||
+      !isText(precondition.create_attempt_token)) {
+    return null;
+  }
+  return ordered(precondition, CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS);
+}
+
+function canonicalRuntimeRemovePrecondition(value, move) {
+  const precondition = copyStrictOwnDataRecord(value);
+  return hasExactFields(precondition, REMOVE_PRECONDITION_FIELDS) &&
+    precondition.service_id === move.replicaId && isText(precondition.status) ?
+    ordered(precondition, REMOVE_PRECONDITION_FIELDS) : null;
+}
+
+// A move, or a REMOVE whose precondition names its own replica's expected row
+// (2-field runtime cure or 11-field partition failed-create cleanup); any other
+// move carrying one or mixing retirement scopes is invalid.
+function canonicalMoveRecord(kind, value, partitionId) {
   const record = copyStrictOwnDataRecord(value);
   if (record === null || !Object.hasOwn(record, REMOVE_PRECONDITION)) {
     return canonicalMove(kind, record);
   }
+  if (Object.hasOwn(record, VOTER_RETIREMENT) || Object.hasOwn(record, LEARNER_RETIREMENT)) {
+    return null;
+  }
   const {[REMOVE_PRECONDITION]: requested, ...rest} = record;
   const move = canonicalMove(kind, rest);
-  const precondition = copyStrictOwnDataRecord(requested);
-  return kind === KIND.RUNTIME_SERVICE && move?.type === OperationType.REMOVE &&
-    hasExactFields(precondition, REMOVE_PRECONDITION_FIELDS) &&
-    precondition.service_id === move.replicaId && isText(precondition.status) ?
-    ordered({...move, [REMOVE_PRECONDITION]: ordered(precondition, REMOVE_PRECONDITION_FIELDS)},
-      REMOVE_PRECONDITION_MOVE_FIELDS) : null;
+  if (move?.type !== OperationType.REMOVE) return null;
+  const precondition = kind === KIND.RUNTIME_SERVICE ?
+    canonicalRuntimeRemovePrecondition(requested, move) :
+    kind === KIND.PLACEMENT ?
+      canonicalPartitionFailedCreatePrecondition(requested, move, partitionId) :
+      null;
+  return precondition === null ? null :
+    ordered({...move, [REMOVE_PRECONDITION]: precondition}, REMOVE_PRECONDITION_MOVE_FIELDS);
 }
 
 function canonicalMove(kind, value) {
@@ -203,10 +251,10 @@ function areMovesValidForKind(kind, moves) {
     new Set(moves.map((move) => move.targetNodeId)).size === moves.length;
 }
 
-function canonicalMoves(kind, value) {
+function canonicalMoves(kind, value, partitionId) {
   const records = copyDenseOwnDataRecordArray(value);
   if (records === null) return null;
-  const moves = records.map((record) => canonicalMoveRecord(kind, record));
+  const moves = records.map((record) => canonicalMoveRecord(kind, record, partitionId));
   return moves.every((move) => move !== null) &&
     areMovesValidForKind(kind, moves) ? Object.freeze(moves) : null;
 }
@@ -269,7 +317,7 @@ function canonicalPlacementStatement(input) {
     return INVALID_STATEMENT;
   }
   const positions = canonicalPositions(statement.positions);
-  const moves = canonicalMoves(statement.transitionKind, statement.moves);
+  const moves = canonicalMoves(statement.transitionKind, statement.moves, statement.partitionId);
   if (positions === null || moves === null) return INVALID_STATEMENT;
   return Object.freeze({validity: PLACEMENT_STATEMENT_VALIDITY.VALID,
     statement: ordered({...statement, positions, moves}, STATEMENT_FIELDS)});
@@ -394,6 +442,12 @@ function isValidContextRecord(record) {
     Object.keys(record).every((field) => CONTEXT_ALLOWED_KEYS.has(field));
 }
 
+function hasPlacementRemoveScope(move) {
+  return move[LEARNER_RETIREMENT] !== undefined ||
+    move[VOTER_RETIREMENT] !== undefined ||
+    move[REMOVE_PRECONDITION] !== undefined;
+}
+
 function buildPlacementAdmissionStatement(candidate, context) {
   const candidateRecord = copyStrictOwnDataRecord(candidate);
   const contextRecord = copyStrictOwnDataRecord(context);
@@ -401,8 +455,7 @@ function buildPlacementAdmissionStatement(candidate, context) {
   if (!isValidCandidateRecord(candidateRecord) ||
       !isValidContextRecord(contextRecord) ||
       move === null ||
-      (move.type === OperationType.REMOVE && move[LEARNER_RETIREMENT] === undefined &&
-        move[VOTER_RETIREMENT] === undefined) ||
+      (move.type === OperationType.REMOVE && !hasPlacementRemoveScope(move)) ||
       !(contextRecord.repairWaitingSourceNodeIds instanceof Set)) {
     return requireStatement(null);
   }
@@ -527,6 +580,7 @@ export {
   buildFoundingAdmissionStatement,
   buildPlacementAdmissionStatement,
   buildRuntimeServiceAdmissionStatement,
+  canonicalPartitionFailedCreatePrecondition,
   canonicalPlacementStatement,
   canonicalVoterRetirement,
   matchesCommittedSinglePlacementStatement,

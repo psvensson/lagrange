@@ -63,7 +63,7 @@ documentClass: generated
 - [replica-handler-membership-relay.js](replica-handler-membership-relay.js) - Owner contract: Owner: the replica handler's tracked-service registry as the node's single relay of partition... (importers: many)
 - [replica-handler-participant-cutover.js](replica-handler-participant-cutover.js) - The release sequence runs at the existing replica lifecycle owner, using only per-attempt memory. (importers: few)
 - [replica-handler-participant-release.js](replica-handler-participant-release.js) - The lifecycle recipient survives a PartitionService replacement. (importers: one)
-- [replica-handler-placement-learner-cleanup.js](replica-handler-placement-learner-cleanup.js) - No leading comment; first export: checkPlacementRemovalGeneration. (importers: one)
+- [replica-handler-placement-learner-cleanup.js](replica-handler-placement-learner-cleanup.js) - No leading comment; first export: checkPlacementRemovalGeneration. (importers: few)
 - [replica-handler-progress-methods.js](replica-handler-progress-methods.js) - Start staged one-line progress reporting for replica creation. (importers: one)
 - [replica-handler-readiness-wake.js](replica-handler-readiness-wake.js) - Event-driven wake for ReplicaHandler learner-admission and voter-readiness loops. (importers: few)
 - [replica-handler-release-recovery.js](replica-handler-release-recovery.js) - No leading comment; first export: FRESH_CREATE_RELEASE_UNAVAILABLE. (importers: few)

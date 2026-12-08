@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {COLUMN, SERVICE_STATUS, TABLES} from '../constants/index.js';
 import {
   NODE_LIFECYCLE_AUTHORITATIVE_READ,
@@ -12,7 +13,10 @@ import {memoizedParseStepsHistoryString} from '../rebalancer/steps-history-parse
 import {PLACEMENT_TRANSITION_KIND} from '../rebalancer/replica-placement-owner-constants.js';
 import {observesCommittedNodeLoss} from '../rebalancer/replica-placement-owner-deficits.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
-import {canonicalVoterRetirement} from '../rebalancer/replica-placement-owner-admission-statement.js';
+import {
+  canonicalPartitionFailedCreatePrecondition,
+  canonicalVoterRetirement,
+} from '../rebalancer/replica-placement-owner-admission-statement.js';
 import {durableRowVersion, installAuthoritativeReplicaLifecycleSnapshot} from
   './replica-state-machine-lifecycle-observation.js';
 import {observeScopedLearnerCleanup} from './replica-cleanup-tombstone-owner.js';
@@ -51,15 +55,16 @@ async function readOne(handler, table, sql, key) {
 
 const NO_ADMITTED_REMOVAL = null;
 
-function admittedRemoval(operation, scope) {
+function admittedRemovalRecord(operation, scope) {
   if (operation?.operation_id !== scope.operationId || operation.type !== OperationType.REMOVE ||
       operation.completed_at !== null || operation.partition_id !== scope.partitionId ||
       operation.replica_id !== scope.replicaId || operation.target_node_id !== scope.targetNodeId ||
       typeof operation.steps_history !== 'string') return NO_ADMITTED_REMOVAL;
   const history = memoizedParseStepsHistoryString(operation.steps_history);
-  const admission = history[0]?.[OPERATION_METADATA_KEY.PLACEMENT_ADMISSION];
+  const firstStep = history[0];
+  const admission = firstStep?.[OPERATION_METADATA_KEY.PLACEMENT_ADMISSION];
   return admission?.transitionKind === PLACEMENT_TRANSITION_KIND.PLACEMENT ?
-    admission :
+    {admission, firstStep} :
     NO_ADMITTED_REMOVAL;
 }
 
@@ -76,8 +81,24 @@ async function observesCurrentRisk(handler, scope, row) {
 }
 
 async function readAdmittedRemoval(handler, scope) {
-  return admittedRemoval(await readOne(handler, TABLES.REPLICA_OPERATIONS,
+  return admittedRemovalRecord(await readOne(handler, TABLES.REPLICA_OPERATIONS,
+    SELECT_OPERATION, scope.operationId), scope)?.admission ?? NO_ADMITTED_REMOVAL;
+}
+
+async function admitsPlacementFailedCreateCleanup(handler, scope) {
+  const record = admittedRemovalRecord(await readOne(handler, TABLES.REPLICA_OPERATIONS,
     SELECT_OPERATION, scope.operationId), scope);
+  if (record === null) return false;
+  const {admission, firstStep} = record;
+  if (admission.learnerRetirement !== undefined || admission.voterRetirement !== undefined) {
+    return false;
+  }
+  const admitted = canonicalPartitionFailedCreatePrecondition(
+    firstStep?.[OPERATION_METADATA_KEY.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION],
+    {replicaId: scope.replicaId, targetNodeId: scope.targetNodeId},
+    scope.partitionId,
+  );
+  return admitted !== null && isDeepStrictEqual(admitted, scope.precondition);
 }
 
 async function admitsLearnerRetirement(handler, scope) {
@@ -152,7 +173,8 @@ async function claimNativeLearnerRetirement(handler, scope) {
 }
 
 export {
-  admitsLearnerRetirement, allowsUnscopedPlacementSourceRemoval, claimNativeLearnerRetirement,
+  admitsLearnerRetirement, admitsPlacementFailedCreateCleanup,
+  allowsUnscopedPlacementSourceRemoval, claimNativeLearnerRetirement,
   handOffAbsentLearnerCleanup,
   installsPlacementVoterRetirementGeneration,
 };

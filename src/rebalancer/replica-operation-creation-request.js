@@ -1,6 +1,7 @@
 import {SERVICE_TYPE} from '../constants/service.js';
 import {copyStrictOwnDataRecord} from '../utils/strict-own-data.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
+import {ReplicaOperationField} from './replica-operation-constants.js';
 import {OperationType, isTerminalReplicaOperationRecord} from './replica-operation-progress.js';
 import {MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE} from
   './replica-operation-membership-epoch-binding.js';
@@ -124,6 +125,9 @@ function buildPartitionPlacementMove(move, normalizedMoveType, resolvedSourceNod
     copySourceNodeId = move.copySourceNodeId ?
       move.copySourceNodeId : resolvedSourceNodeId;
   }
+  const removePrecondition = isRemove ?
+    move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION] :
+    undefined;
   return {
     type: normalizedMoveType,
     targetNodeId: move.nodeId,
@@ -132,6 +136,9 @@ function buildPartitionPlacementMove(move, normalizedMoveType, resolvedSourceNod
     copySourceNodeId,
     targetNodeBootIncarnation: move.targetNodeBootIncarnation ?? null,
     targetNodeStorageIncarnation: move.targetNodeStorageIncarnation ?? null,
+    ...(removePrecondition === undefined ? {} : {
+      [ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION]: removePrecondition,
+    }),
   };
 }
 

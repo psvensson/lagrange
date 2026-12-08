@@ -40,6 +40,7 @@ import {
 } from './replica-operation-repository-observation-methods.js';
 import {
   CREATE_TARGET_CLEANUP_DECISION,
+  CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS,
   buildFailedCreateCleanupToken,
   matchesTerminalFailedCreateAttemptToken,
 } from './failed-create-cleanup-token.js';
@@ -62,20 +63,6 @@ const {
   isDeliveredTransportDeliveryOutcome,
   resolveOperationHandlerType,
 } = OPERATION_WORKFLOW_OWNER_SHARED;
-
-const CREATE_TARGET_LIFECYCLE_PRECONDITION_FIELDS = Object.freeze([
-  'service_id',
-  'replica_id',
-  'group_id',
-  'partition_id',
-  'node_id',
-  'service_type',
-  'status',
-  'created_at',
-  'state_entered_at',
-  'cleanup_token',
-  'create_attempt_token',
-]);
 
 // The ADD target's lifecycle is read from the authority only: a cache row
 // that lags is no evidence either way. A positive live row completes instead;

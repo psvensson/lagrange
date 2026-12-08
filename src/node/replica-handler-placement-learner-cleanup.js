@@ -3,11 +3,15 @@ import {COMMITTED_MEMBERSHIP_READ_PURPOSE} from '../raft/raft-committed-membersh
 import {COMMITTED_REPLICA_ROLE, projectReplicaRole} from
   '../raft/raft-rs-committed-membership-read.js';
 import {readCommittedMembershipStamp} from '../rebalancer/committed-membership-bootstrap-read.js';
-import {canonicalVoterRetirement} from '../rebalancer/replica-placement-owner-admission-statement.js';
 import {
-  allowsUnscopedPlacementSourceRemoval, installsPlacementVoterRetirementGeneration,
-} from
-  './replica-handler-learner-retirement-authority.js';
+  canonicalPartitionFailedCreatePrecondition,
+  canonicalVoterRetirement,
+} from '../rebalancer/replica-placement-owner-admission-statement.js';
+import {
+  admitsPlacementFailedCreateCleanup,
+  allowsUnscopedPlacementSourceRemoval,
+  installsPlacementVoterRetirementGeneration,
+} from './replica-handler-learner-retirement-authority.js';
 import {ReplicaOperationField} from '../rebalancer/replica-operation-constants.js';
 import {removalAuthorityDeferred} from './replica-removal-debt-errors.js';
 import {learnerRetirementToken} from './replica-learner-retirement-lifecycle.js';
@@ -55,36 +59,58 @@ async function observeClearedLearnerGeneration(handler, scope, request) {
   }
 }
 
+async function allowsPlacementFailedCreateCleanup(handler, {
+  operationId, partitionId, replicaId, failedCreate,
+}) {
+  const parsed = canonicalPartitionFailedCreatePrecondition(
+    failedCreate, {replicaId, targetNodeId: handler.nodeId}, partitionId,
+  );
+  return parsed !== null && admitsPlacementFailedCreateCleanup(handler, {
+    operationId, partitionId, replicaId, targetNodeId: handler.nodeId, precondition: parsed,
+  });
+}
+
+async function allowsPlacementVoterRetirement(handler, {
+  operationId, partitionId, replicaId, voter,
+}) {
+  const parsed = canonicalVoterRetirement(voter);
+  return parsed !== null && installsPlacementVoterRetirementGeneration(handler, {
+    ...parsed, targetNodeId: handler.nodeId, replicaId, operationId, partitionId,
+  });
+}
+
+async function allowsUnscopedOrFailedCreateRemoval(handler, context) {
+  if (!isPlacementOperationForPartition(context.operationId, context.partitionId)) return true;
+  if (context.failedCreate !== undefined) {
+    return allowsPlacementFailedCreateCleanup(handler, context);
+  }
+  return allowsUnscopedPlacementSourceRemoval(handler, context);
+}
+
 async function checkPlacementRemovalGeneration(handler, request) {
   const learner = request[ReplicaOperationField.LEARNER_RETIREMENT];
   const voter = request[ReplicaOperationField.VOTER_RETIREMENT];
-  const replicaId = request[ReplicaOperationField.REPLICA_ID];
-  const operationId = request[ReplicaOperationField.OPERATION_ID];
-  const partitionId = request[ReplicaOperationField.PARTITION_ID];
-  const operationType = request[ReplicaOperationField.OPERATION_TYPE];
-  if (learner === undefined && voter === undefined) {
-    if (!isPlacementOperationForPartition(operationId, partitionId) ||
-        await allowsUnscopedPlacementSourceRemoval(handler, {
-          operationId, partitionId, operationType, replicaId,
-        })) {
-      return null;
-    }
-  }
-  if (learner !== undefined && voter === undefined &&
-      await observeClearedLearnerGeneration(handler, learner, request) ===
-      LEARNER_CLEANUP_AUTHORITY.CLEARED) return null;
-  if (voter !== undefined && learner === undefined) {
-    const parsed = canonicalVoterRetirement(voter);
-    if (parsed !== null && await installsPlacementVoterRetirementGeneration(handler, {
-      ...parsed, targetNodeId: handler.nodeId, replicaId,
-      operationId: request[ReplicaOperationField.OPERATION_ID],
-      partitionId: request[ReplicaOperationField.PARTITION_ID],
-    })) return null;
-  }
-  return handler.answerFailedCreateCleanupDeferred({
+  const failedCreate = request[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
+  const context = {
     operationId: request[ReplicaOperationField.OPERATION_ID],
     partitionId: request[ReplicaOperationField.PARTITION_ID],
-    replicaId, deferral: removalAuthorityDeferred(replicaId),
+    replicaId: request[ReplicaOperationField.REPLICA_ID],
+    operationType: request[ReplicaOperationField.OPERATION_TYPE],
+    voter,
+    failedCreate,
+  };
+  if (learner === undefined && voter === undefined &&
+      await allowsUnscopedOrFailedCreateRemoval(handler, context)) return null;
+  if (learner !== undefined && voter === undefined && failedCreate === undefined &&
+      await observeClearedLearnerGeneration(handler, learner, request) ===
+      LEARNER_CLEANUP_AUTHORITY.CLEARED) return null;
+  if (voter !== undefined && learner === undefined && failedCreate === undefined &&
+      await allowsPlacementVoterRetirement(handler, context)) return null;
+  return handler.answerFailedCreateCleanupDeferred({
+    operationId: context.operationId,
+    partitionId: context.partitionId,
+    replicaId: context.replicaId,
+    deferral: removalAuthorityDeferred(context.replicaId),
   });
 }
 
