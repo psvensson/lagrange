@@ -17,6 +17,12 @@ import {
   PARTITION_TRANSITION_STATE,
 } from './partition-constants.js';
 import {
+  buildPartitionDescriptorEpochSnapshot,
+} from './partition-descriptor-epoch-contract.js';
+import {
+  PARTITION_SERVICE_ERROR_MSG,
+} from './partition-service-constants.js';
+import {
   extractTransientWriteRetryAfterMs,
   isTransientWriteFailure,
 } from './partition-write-kernel.js';
@@ -273,19 +279,20 @@ function staleSnapshotBatchEpochRefusal(partitionId) {
   };
 }
 
+function snapshotEpochEvidenceDeferredRefusal(partitionId) {
+  return {
+    success: false,
+    error: PARTITION_SERVICE_ERROR_MSG.PARTITION_EPOCH_EVIDENCE_MISSING,
+    errorCode: QUERY_ERROR_CODE.PARTITION_EPOCH_EVIDENCE_DEFERRED,
+    deferRetry: true,
+    partitionId,
+  };
+}
+
 function resolveCachedTableRowForSnapshot(service) {
   return service.systemTableCache?.get?.(TABLES.TABLES, service.tableId) ||
     service.systemTableCache?.get?.(TABLES.TABLES, service.tableName) ||
     null;
-}
-
-function isTableRowStaleForSnapshotTarget(row, targetVersion) {
-  const activeVersion = Number(row.active_partition_version);
-  if (Number.isSafeInteger(activeVersion) && activeVersion >= targetVersion) {
-    return true;
-  }
-  const state = String(row.partition_transition_state ?? '').trim().toLowerCase();
-  return state === PARTITION_TRANSITION_STATE.FAILED;
 }
 
 function rejectStaleSnapshotBatchEpochWrite(service, payload) {
@@ -300,10 +307,18 @@ function rejectStaleSnapshotBatchEpochWrite(service, payload) {
     return staleSnapshotBatchEpochRefusal(service.partitionId);
   }
   const row = resolveCachedTableRowForSnapshot(service);
-  if (!row || !isTableRowStaleForSnapshotTarget(row, targetVersion)) {
-    return null;
+  if (!row) {
+    return snapshotEpochEvidenceDeferredRefusal(service.partitionId);
   }
-  return staleSnapshotBatchEpochRefusal(service.partitionId);
+  const snapshot = buildPartitionDescriptorEpochSnapshot({tableDescriptor: row});
+  if (snapshot.activePartitionVersion === null) {
+    return snapshotEpochEvidenceDeferredRefusal(service.partitionId);
+  }
+  if (snapshot.activePartitionVersion >= targetVersion ||
+      snapshot.transitionState === PARTITION_TRANSITION_STATE.FAILED) {
+    return staleSnapshotBatchEpochRefusal(service.partitionId);
+  }
+  return null;
 }
 
 function estimateSnapshotRowBytes(row, columns) {

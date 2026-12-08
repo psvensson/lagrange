@@ -16,6 +16,7 @@ import {
 } from '../transport/transport-semantic-outcome.js';
 import {
   encodeTypedRowSet,
+  hasTypedWireSqlValue,
   materializeTypedRowSetObjects,
 } from '../query/sql-value-codec.js';
 import {PARTITION_SERVICE_MESSAGE_TYPE} from './partition-service-constants.js';
@@ -250,7 +251,7 @@ function encodeCdcRowObjectForWire(rowObj) {
   }
   const columns = Object.keys(rowObj);
   const values = columns.map((col) => rowObj[col]);
-  if (!values.some((val) => typeof val === 'bigint' || ArrayBuffer.isView(val))) {
+  if (!hasTypedWireSqlValue(values)) {
     return null;
   }
   const typedRowSet = encodeTypedRowSet(columns, [values]);

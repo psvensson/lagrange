@@ -1,10 +1,10 @@
 import {authoritativeRecordOf} from './managed-workflow-record-store.js';
 import {parseTablePartitionTransition} from './partition-transition-row.js';
 import {
-  PRE_CATCHUP_PRIOR_BACKFILL,
+  PRIOR_BACKFILL_CUSTODY_ACTION,
   isStoppedSplitWorker,
   reconcileFailedMirrorCustody,
-  resolvePreCatchupPriorBackfill,
+  resolvePriorBackfillCustodyDisposition,
 } from './partition-mirror-custody-lifecycle.js';
 import {WORKFLOW_FAMILY} from './partition-constants.js';
 import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
@@ -95,16 +95,28 @@ async function abortStoppedPreCatchupSplit(service, previous, metadata) {
   return false;
 }
 
-async function handlePreCatchupPriorSplitBackfill(service, transition) {
-  const preCatchupState = await resolvePreCatchupPriorBackfill(
-    service, transition, WORKFLOW_FAMILY.SPLIT);
-  if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.NONE) return false;
-  if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.ABORT_BACKFILL) {
+async function resolveResumedSplitTransition(service, transition) {
+  const disposition = await resolvePriorBackfillCustodyDisposition(service, {
+    family: WORKFLOW_FAMILY.SPLIT,
+    metadata: transition.metadata,
+    phase: transition.state,
+  });
+  switch (disposition.action) {
+  case PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL:
+    return {proceed: true, phase: transition.state, metadata: transition.metadata};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.RESUME_FROM_AUTHORITATIVE:
+    return {proceed: true, phase: disposition.phase, metadata: disposition.metadata};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.ABORT_BACKFILL:
     await service.emitSplitSourceAck(
-      transition.metadata, SPLIT_ACK_STATUS.BACKFILL_FAILED);
+      disposition.metadata, SPLIT_ACK_STATUS.BACKFILL_FAILED);
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false};
+  case PRIOR_BACKFILL_CUSTODY_ACTION.DEFER:
+    return {proceed: false};
+  default:
+    await reconcileFailedMirrorCustody(service);
+    return {proceed: false};
   }
-  await reconcileFailedMirrorCustody(service);
-  return true;
 }
 
 async function handleRetiringSplitSourceTransition(service, transition) {
@@ -290,13 +302,16 @@ class PartitionServiceSplitMirrorQueueMethods {
     // this node resumes an unfinished dissolution from the durable record
     // (the DISSOLUTION_FAILED -> CLEANUP_COMPLETED edge, or a duplicate
     // CLEANUP_COMPLETED after an owner restart mid-dissolution).
-    if (await handleRetiringSplitSourceTransition(this, transition) ||
-        await handlePreCatchupPriorSplitBackfill(this, transition)) {
+    if (await handleRetiringSplitSourceTransition(this, transition)) {
+      return false;
+    }
+    const resolved = await resolveResumedSplitTransition(this, transition);
+    if (!resolved.proceed) {
       return false;
     }
     const reconstructed = this.reconstructSplitExecutionState({
-      phase: transition.state,
-      metadata: transition.metadata,
+      phase: resolved.phase,
+      metadata: resolved.metadata,
     });
     if (!reconstructed) {
       return false;

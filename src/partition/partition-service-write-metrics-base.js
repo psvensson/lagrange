@@ -53,6 +53,9 @@ function buildQueryOperation(sql, params, options) {
     operationId: options.operationId || null,
     idempotencyKey: options.idempotencyKey || null,
     splitMirrorOrigin: options.splitMirrorOrigin || null,
+    ...(Number.isSafeInteger(options?.snapshotTargetPartitionVersion) &&
+        options.snapshotTargetPartitionVersion > 0 ?
+      {snapshotTargetPartitionVersion: options.snapshotTargetPartitionVersion} : {}),
     ...(Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0 ?
       {timeoutMs: Math.floor(options.timeoutMs)} : {}),
     ...onwardSplitDescriptorIntent(options),

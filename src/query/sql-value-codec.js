@@ -61,6 +61,7 @@ import {
 
 // Intrinsics are captured at module load, so a replaced prototype method
 // cannot change what the decoder admits.
+const arrayBufferIsView = ArrayBuffer.isView;
 const arrayIsArray = Array.isArray;
 const bigIntAsIntN = BigInt.asIntN;
 const bigIntToString = Function.call.bind(BigInt.prototype.toString);
@@ -69,6 +70,7 @@ const bufferFrom = Buffer.from.bind(Buffer);
 const bufferToString = Function.call.bind(Buffer.prototype.toString);
 const isUint8Array = types.isUint8Array.bind(types);
 const jsonStringify = JSON.stringify;
+const numberIsFinite = Number.isFinite;
 const numberIsNaN = Number.isNaN;
 const numberToString = Function.call.bind(Number.prototype.toString);
 const objectDefineProperty = Object.defineProperty;
@@ -598,6 +600,37 @@ function materializeTypedRowSetObjects(rowSet, options = {}) {
   return materializeCapturedRowObjects(columns, rows, options);
 }
 
+const NEGATIVE_ZERO = -0;
+const SQL_VALUE_TYPE = Object.freeze({
+  BIGINT: 'bigint',
+  NUMBER: 'number',
+});
+
+/**
+ * Whether a JS parameter/cell value cannot survive plain JSON.stringify
+ * round-trips losslessly (BigInt, typed-array/Buffer views, Infinity,
+ * -Infinity, NaN, or -0) and therefore requires typedParams/typedRowSet wire
+ * encoding.
+ * @param {*} value
+ * @return {boolean}
+ */
+function requiresTypedWireSqlValue(value) {
+  return typeof value === SQL_VALUE_TYPE.BIGINT ||
+    arrayBufferIsView(value) ||
+    (typeof value === SQL_VALUE_TYPE.NUMBER &&
+      (!numberIsFinite(value) || objectIs(value, NEGATIVE_ZERO)));
+}
+
+/**
+ * Whether an array of SQL parameter/cell values contains any value requiring
+ * typed wire encoding.
+ * @param {*} values
+ * @return {boolean}
+ */
+function hasTypedWireSqlValue(values) {
+  return arrayIsArray(values) && values.some(requiresTypedWireSqlValue);
+}
+
 export {
   SqlValueCodecError,
   assembleTypedRowSet,
@@ -606,7 +639,9 @@ export {
   encodeAndMeasureTypedRow,
   encodeTypedParams,
   encodeTypedRowSet,
+  hasTypedWireSqlValue,
   materializeCapturedRowObjects,
   materializeTypedRowSetObjects,
+  requiresTypedWireSqlValue,
   typedRowSetByteLength,
 };

@@ -4,16 +4,19 @@ import {TABLES} from '../constants/tables.js';
 import {endsSourceExecutionAttempt, PARTITION_TRANSITION_STATE, WORKFLOW_FAMILY} from './partition-constants.js';
 import {canAssumeMirrorCustody, sameMirrorCustody} from './partition-mirror-custody-codec.js';
 import {
+  MERGE_ACK_CHECKPOINT_FIELD,
   MERGE_ACK_STATUS,
   buildMergeSourceParticipantKey,
 } from './merge-ack-constants.js';
 import {
+  SPLIT_ACK_CHECKPOINT_FIELD,
   SPLIT_ACK_STATUS,
   SPLIT_PARTICIPANT_PREFIX,
 } from './split-ack-constants.js';
 import {
   readDurableMirrorRetentionCustodyIn, releaseSourceMirrorRetentionCustody,
 } from './partition-mirror-effect-retention.js';
+import {normalizeReplayCursor} from './partition-mirror-replay-cursor.js';
 
 function terminalGrantForSource(row, partitionId) {
   const transition = parseTablePartitionTransition(row);
@@ -100,85 +103,227 @@ function isLiveCustodyUnworked(service, metadata) {
     !metadata.mirrorExecutionEnded;
 }
 
-const PRE_CATCHUP_PRIOR_BACKFILL = Object.freeze({
-  NONE: 'none',
+const PRIOR_BACKFILL_CUSTODY_ACTION = Object.freeze({
+  PROCEED_BACKFILL: 'proceed_backfill',
+  RESUME_FROM_AUTHORITATIVE: 'resume_from_authoritative',
   ABORT_BACKFILL: 'abort_backfill',
   ALREADY_FAILED: 'already_failed',
+  STALE_OR_TERMINAL: 'stale_or_terminal',
   DEFER: 'defer',
 });
 
-function classifyPreCatchupParticipantStatus(status, family) {
-  const startedStatuses = family === WORKFLOW_FAMILY.SPLIT ?
-    [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.BACKFILL_PROGRESS] :
-    [MERGE_ACK_STATUS.SNAPSHOT_STARTED, MERGE_ACK_STATUS.BACKFILL_PROGRESS];
-  if (startedStatuses.includes(status)) {
-    return PRE_CATCHUP_PRIOR_BACKFILL.ABORT_BACKFILL;
+const FAMILY_BACKFILL_CONFIG = Object.freeze({
+  [WORKFLOW_FAMILY.SPLIT]: Object.freeze({
+    backfillingState: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+    catchupState: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+    cutoverState: PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+    activeStates: Object.freeze(new Set([
+      PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+      PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+      PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+    ])),
+    checkpointField: SPLIT_ACK_CHECKPOINT_FIELD,
+    startedStatuses: Object.freeze(new Set([
+      SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
+      SPLIT_ACK_STATUS.BACKFILL_PROGRESS,
+    ])),
+    failedStatuses: Object.freeze(new Set([
+      SPLIT_ACK_STATUS.SNAPSHOT_FAILED,
+      SPLIT_ACK_STATUS.BACKFILL_FAILED,
+    ])),
+    catchupStatuses: Object.freeze(new Set([
+      SPLIT_ACK_STATUS.CATCHUP_READY,
+      SPLIT_ACK_STATUS.CUTOVER_APPLIED,
+    ])),
+    retiringOrTerminalStatuses: Object.freeze(new Set([
+      SPLIT_ACK_STATUS.CLEANUP_COMPLETED,
+      SPLIT_ACK_STATUS.SOURCE_DISSOLVED,
+      SPLIT_ACK_STATUS.DISSOLUTION_FAILED,
+      SPLIT_ACK_STATUS.CUTOVER_FAILED,
+      SPLIT_ACK_STATUS.CLEANUP_FAILED,
+    ])),
+    participantKeyOf: () => SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
+    normalizeMetadata: (service, raw) => service.normalizeSplitTransitionMetadata(raw),
+    matchesSource: (service, meta) => meta.sourcePartitionId === service.partitionId,
+  }),
+  [WORKFLOW_FAMILY.MERGE]: Object.freeze({
+    backfillingState: PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+    catchupState: PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
+    cutoverState: PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
+    activeStates: Object.freeze(new Set([
+      PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+      PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
+      PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
+    ])),
+    checkpointField: MERGE_ACK_CHECKPOINT_FIELD,
+    startedStatuses: Object.freeze(new Set([
+      MERGE_ACK_STATUS.SNAPSHOT_STARTED,
+      MERGE_ACK_STATUS.BACKFILL_PROGRESS,
+    ])),
+    failedStatuses: Object.freeze(new Set([
+      MERGE_ACK_STATUS.SNAPSHOT_FAILED,
+      MERGE_ACK_STATUS.BACKFILL_FAILED,
+    ])),
+    catchupStatuses: Object.freeze(new Set([
+      MERGE_ACK_STATUS.CATCHUP_READY,
+      MERGE_ACK_STATUS.CUTOVER_APPLIED,
+    ])),
+    retiringOrTerminalStatuses: Object.freeze(new Set([
+      MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED,
+      MERGE_ACK_STATUS.SOURCE_DISSOLVED,
+      MERGE_ACK_STATUS.DISSOLUTION_FAILED,
+      MERGE_ACK_STATUS.CUTOVER_FAILED,
+    ])),
+    participantKeyOf: (service) => buildMergeSourceParticipantKey(service.partitionId),
+    normalizeMetadata: (service, raw) => service.normalizeMergeTransitionMetadata(raw),
+    matchesSource: (service, meta) =>
+      Array.isArray(meta.sourcePartitionIds) &&
+      meta.sourcePartitionIds.includes(service.partitionId),
+  }),
+});
+
+const TYPE_OBJECT = 'object';
+
+function workflowFencesMatch(requestedMetadata, authMetadata) {
+  const reqFence = requestedMetadata?.workflowFenceToken;
+  const authFence = authMetadata?.workflowFenceToken;
+  if (Number.isInteger(reqFence) && Number.isInteger(authFence)) {
+    return reqFence === authFence;
   }
-  const failedStatuses = family === WORKFLOW_FAMILY.SPLIT ?
-    [SPLIT_ACK_STATUS.SNAPSHOT_FAILED, SPLIT_ACK_STATUS.BACKFILL_FAILED] :
-    [MERGE_ACK_STATUS.SNAPSHOT_FAILED, MERGE_ACK_STATUS.BACKFILL_FAILED];
-  if (failedStatuses.includes(status)) {
-    return PRE_CATCHUP_PRIOR_BACKFILL.ALREADY_FAILED;
-  }
-  return PRE_CATCHUP_PRIOR_BACKFILL.NONE;
+  return true;
 }
 
-async function resolveAuthoritativePreCatchupStatus(service, family, participantKey) {
-  const owner = mirrorWorkflowOwnerOf(service, family);
-  if (!owner) {
-    return PRE_CATCHUP_PRIOR_BACKFILL.NONE;
-  }
-  const row = await authoritativeRecordOf(owner, service.tableId);
-  if (row === undefined) {
-    return PRE_CATCHUP_PRIOR_BACKFILL.DEFER;
-  }
-  const authoritativeStatus =
-    parseTablePartitionTransition(row)?.metadata?.participants?.[participantKey]?.status;
-  return authoritativeStatus ?
-    classifyPreCatchupParticipantStatus(authoritativeStatus, family) :
-    PRE_CATCHUP_PRIOR_BACKFILL.NONE;
-}
-
-function isPreCatchupBackfillingWithCustody(service, transition, family) {
-  const backfillingState = family === WORKFLOW_FAMILY.SPLIT ?
-    PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING :
-    PARTITION_TRANSITION_STATE.MERGE_BACKFILLING;
-  if (transition.state !== backfillingState ||
-      transition.metadata.replayWatermarkIndex !== null) {
+function matchesAuthoritativeBackfillRow(
+  service, config, row, authTransition, authMetadata, requestedMetadata,
+) {
+  if (row?.table_id !== service.tableId ||
+      !authTransition ||
+      !config.activeStates.has(authTransition.state) ||
+      !authMetadata ||
+      authTransition.metadata?.mirrorExecutionEnded === true) {
     return false;
   }
-  const custody = readDurableMirrorRetentionCustodyIn(service.db);
-  return Boolean(custody && canAssumeMirrorCustody(custody, {...transition.metadata, family}));
+  return config.matchesSource(service, authMetadata) &&
+    authMetadata.workflowId === requestedMetadata.workflowId &&
+    authMetadata.workflowAttempt === requestedMetadata.workflowAttempt &&
+    workflowFencesMatch(requestedMetadata, authMetadata);
+}
+
+function extractAuthoritativeCursor(participant, authMetadata, checkpointField) {
+  if (participant?.checkpoint && typeof participant.checkpoint === TYPE_OBJECT) {
+    const fromParticipant = normalizeReplayCursor(
+      participant.checkpoint, checkpointField);
+    if (fromParticipant.replayWatermarkIndex !== null) {
+      return fromParticipant;
+    }
+  }
+  return {
+    snapshotBarrierIndex: authMetadata.snapshotBarrierIndex,
+    replayWatermarkIndex: authMetadata.replayWatermarkIndex,
+  };
+}
+
+function resolveCatchupResumptionDisposition({
+  config, custody, authTransition, authMetadata, participant,
+}) {
+  const cursor = extractAuthoritativeCursor(
+    participant, authMetadata, config.checkpointField);
+  if (!Number.isSafeInteger(cursor.replayWatermarkIndex) ||
+      cursor.replayWatermarkIndex < 1) {
+    return {
+      action: PRIOR_BACKFILL_CUSTODY_ACTION.STALE_OR_TERMINAL,
+      metadata: authMetadata,
+    };
+  }
+  const resumedPhase = authTransition.state === config.cutoverState ?
+    config.cutoverState : config.catchupState;
+  const snapshotBarrierIndex = Number.isSafeInteger(cursor.snapshotBarrierIndex) ?
+    cursor.snapshotBarrierIndex : custody.barrierIndex;
+  return {
+    action: PRIOR_BACKFILL_CUSTODY_ACTION.RESUME_FROM_AUTHORITATIVE,
+    phase: resumedPhase,
+    metadata: {
+      ...authMetadata,
+      snapshotBarrierIndex,
+      replayWatermarkIndex: cursor.replayWatermarkIndex,
+    },
+  };
+}
+
+function classifyAuthoritativeBackfillDisposition({
+  config, custody, requestedMetadata, authTransition, authMetadata, participant,
+}) {
+  const status = participant?.status;
+  if (config.failedStatuses.has(status)) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.ALREADY_FAILED, metadata: authMetadata};
+  }
+  if (config.retiringOrTerminalStatuses.has(status)) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.STALE_OR_TERMINAL, metadata: authMetadata};
+  }
+  if (config.catchupStatuses.has(status) ||
+      authTransition.state === config.catchupState ||
+      authTransition.state === config.cutoverState) {
+    return resolveCatchupResumptionDisposition({
+      config, custody, authTransition, authMetadata, participant,
+    });
+  }
+  if (config.startedStatuses.has(status) &&
+      custody.workflowFenceToken === requestedMetadata.workflowFenceToken) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.ABORT_BACKFILL, metadata: authMetadata};
+  }
+  return {action: PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL, metadata: authMetadata};
 }
 
 /**
- * Guard leader failover / process restart mid-SPLIT_BACKFILLING or
- * mid-MERGE_BACKFILLING: when this source Raft group already committed
- * mirror retention custody for (family, workflowId, workflowAttempt) and
- * durable participant state shows SNAPSHOT_STARTED/BACKFILL_PROGRESS without
- * a CATCHUP_READY replay watermark, never re-run snapshot backfill into
- * dirty targets — emit BACKFILL_FAILED so the owner aborts fail-safe and
- * tears down dirty targets cleanly.
+ * Single authoritative decision owner whenever a source partition is about to
+ * launch SPLIT_BACKFILLING or MERGE_BACKFILLING (either via durable recovery
+ * resumption or an inbound START_*_REPLICATION RPC) while committed local
+ * MIRROR_RETENTION_CUSTODY for (family, workflowId, workflowAttempt) already
+ * exists on disk. Never trusts systemTableCache participant status: always
+ * queries the authoritative workflow record owner and fails closed (DEFER)
+ * when the owner or record is unavailable.
  * @param {Object} service - Source PartitionService.
- * @param {Object} transition - Result from findDurableMirrorTransitionForService.
- * @param {string} family - WORKFLOW_FAMILY.SPLIT or WORKFLOW_FAMILY.MERGE.
- * @return {Promise<string>} A PRE_CATCHUP_PRIOR_BACKFILL outcome.
+ * @param {Object} request
+ * @param {string} request.family - WORKFLOW_FAMILY.SPLIT or WORKFLOW_FAMILY.MERGE.
+ * @param {Object} request.metadata - Normalized transition metadata.
+ * @param {string} request.phase - Candidate transition phase.
+ * @return {Promise<Object>} Explicit PRIOR_BACKFILL_CUSTODY_ACTION disposition.
  */
-export async function resolvePreCatchupPriorBackfill(service, transition, family) {
-  if (!isPreCatchupBackfillingWithCustody(service, transition, family)) {
-    return PRE_CATCHUP_PRIOR_BACKFILL.NONE;
+export async function resolvePriorBackfillCustodyDisposition(
+  service, {family, metadata, phase},
+) {
+  const config = FAMILY_BACKFILL_CONFIG[family];
+  if (!config || phase !== config.backfillingState) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL};
   }
-  const participantKey = family === WORKFLOW_FAMILY.SPLIT ?
-    SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION :
-    buildMergeSourceParticipantKey(service.partitionId);
-  const cachedStatus = transition.rawMetadata?.participants?.[participantKey]?.status;
-  if (cachedStatus) {
-    return classifyPreCatchupParticipantStatus(cachedStatus, family);
+  const custody = readDurableMirrorRetentionCustodyIn(service.db);
+  if (!custody || !canAssumeMirrorCustody(custody, {...metadata, family})) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.PROCEED_BACKFILL};
   }
-  return resolveAuthoritativePreCatchupStatus(service, family, participantKey);
+  const owner = mirrorWorkflowOwnerOf(service, family);
+  if (!owner) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.DEFER};
+  }
+  const row = await authoritativeRecordOf(owner, service.tableId);
+  if (row === undefined) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.DEFER};
+  }
+  const authTransition = parseTablePartitionTransition(row);
+  const authMetadata = authTransition ?
+    config.normalizeMetadata(service, authTransition.metadata) : null;
+  if (!matchesAuthoritativeBackfillRow(
+    service, config, row, authTransition, authMetadata, metadata)) {
+    return {action: PRIOR_BACKFILL_CUSTODY_ACTION.STALE_OR_TERMINAL};
+  }
+  const participant =
+    authTransition.metadata.participants?.[config.participantKeyOf(service)];
+  return classifyAuthoritativeBackfillDisposition({
+    config, custody, requestedMetadata: metadata,
+    authTransition, authMetadata, participant,
+  });
 }
 
-export {PRE_CATCHUP_PRIOR_BACKFILL};
+export {PRIOR_BACKFILL_CUSTODY_ACTION};
 
 // A terminal row is held by the record owner until all grants have a durable
 // release acknowledgement. Its projection is only a wake hint.

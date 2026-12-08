@@ -8,7 +8,6 @@
  * the partition state machine, including across snapshot installation.
  */
 
-import {parseTablePartitionTransition} from './partition-transition-row.js';
 import {readMirrorReplayCommandsIn} from './partition-mirror-effect-retention.js';
 import {TABLES} from '../constants/tables.js';
 import {assertAppliedMirrorEffect} from './partition-mirror-custody-codec.js';
@@ -137,21 +136,9 @@ function loadDurableDeltasBehindWatermark(service, watermarkIndex) {
  *   Object|null: the service's transition-metadata normalizer.
  * @return {{state: string, metadata: Object}|null}
  */
-function matchDurableMirrorTransitionRow(row, {activeStates, matchesSource, normalizeMetadata}) {
-  const state = String(row?.partition_transition_state || '');
-  if (!activeStates.includes(state)) {
-    return null;
-  }
-  const metadata = normalizeMetadata(row?.partition_transition_metadata);
-  if (!metadata || !matchesSource(metadata)) {
-    return null;
-  }
-  return {state, metadata, rawMetadata: parseTablePartitionTransition(row)?.metadata ?? null};
-}
-
 function findDurableMirrorTransitionForService(
   service,
-  options,
+  {activeStates, matchesSource, normalizeMetadata},
 ) {
   const cache = service?.systemTableCache;
   if (!cache || typeof cache.getAll !== 'function') {
@@ -159,10 +146,15 @@ function findDurableMirrorTransitionForService(
   }
   const rows = cache.getAll(TABLES.TABLES) || [];
   for (const row of rows) {
-    const matched = matchDurableMirrorTransitionRow(row, options);
-    if (matched !== null) {
-      return matched;
+    const state = String(row?.partition_transition_state || '');
+    if (!activeStates.includes(state)) {
+      continue;
     }
+    const metadata = normalizeMetadata(row?.partition_transition_metadata);
+    if (!metadata || !matchesSource(metadata)) {
+      continue;
+    }
+    return {state, metadata};
   }
   return null;
 }

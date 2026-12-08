@@ -20,6 +20,17 @@ import {
 } from '../../src/query/query-executor-partition-request-builders.js';
 import {TABLES} from '../../src/constants/tables.js';
 import {
+  PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
+} from '../../src/partition/partition-constants.js';
+import {
+  MERGE_ACK_STATUS,
+  buildMergeSourceParticipantKey,
+} from '../../src/partition/merge-ack-constants.js';
+import {
+  replicateSourceMirrorRetentionCustody,
+} from '../../src/partition/partition-mirror-effect-retention.js';
+import {
   outcomeRows,
   withPartition,
 } from './committed-statement-outcome-fixture.js';
@@ -492,3 +503,183 @@ async (t) => {
     schema: usersSchema,
   });
 });
+
+test('2-source MERGE_BACKFILLING custody owner: resumes CATCHUP_READY source in MERGE_CATCHUP, aborts SNAPSHOT_STARTED on resume and RPC, and defers without owner',
+  async (t) => {
+    const usersSchema = Object.freeze({
+      tableName: 'users',
+      columns: [
+        {name: 'id', type: 'TEXT', primaryKey: true},
+        {name: 'v', type: 'INTEGER'},
+      ],
+    });
+    const sourceId = 'merge-s1';
+    const peerId = 'merge-s2';
+    const sourceKey = buildMergeSourceParticipantKey(sourceId);
+    const peerKey = buildMergeSourceParticipantKey(peerId);
+
+    await withPartition(sourceId, async ({open}) => {
+      const source = await open();
+      const custody = {
+        workflowId: 'wf-merge-two-source-1',
+        workflowAttempt: 1,
+        workflowFenceToken: 1,
+        targetPartitionVersion: 2,
+        family: WORKFLOW_FAMILY.MERGE,
+      };
+      await replicateSourceMirrorRetentionCustody(source, custody, {
+        family: WORKFLOW_FAMILY.MERGE,
+        barrierIndex: 1,
+      });
+
+      const emittedAcks = [];
+      const launchedPhases = [];
+      source.emitMergeSourceAck = async (meta, status) => {
+        emittedAcks.push({workflowId: meta.workflowId, status});
+        return {result: 'accepted'};
+      };
+      source.runMergeReplicationWorkflow = async () => {
+        launchedPhases.push({
+          phase: source.mergeReplication?.phase,
+          watermark: source.mergeReplication?.replayWatermarkIndex,
+        });
+      };
+
+      const baseMeta = {
+        workflowId: custody.workflowId,
+        workflowAttempt: custody.workflowAttempt,
+        workflowFenceToken: custody.workflowFenceToken,
+        sourcePartitionIds: [sourceId, peerId],
+        targetPartitionIds: [FIXTURE_TARGET_PARTITION_ID],
+        targetPartitionVersion: 2,
+        primaryKeyColumn: 'id',
+        mirrorCustodyGrants: [{
+          partitionId: sourceId,
+          fence: custody.workflowFenceToken,
+          release: false,
+        }],
+      };
+      const makeMergeRow = (participants) => ({
+        table_id: 'tbl-users',
+        table_name: 'users',
+        active_partition_version: 1,
+        pending_partition_version: 2,
+        partition_transition_state: PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+        partition_transition_metadata: JSON.stringify({
+          ...baseMeta,
+          participants,
+        }),
+      });
+
+      // Row where merge-s1 already acked CATCHUP_READY (checkpoint stored ONLY under
+      // participants['source-partition:merge-s1'].checkpoint; no top-level sourceCheckpoint)
+      // while workflow remains in MERGE_BACKFILLING waiting for merge-s2.
+      const s1CatchupReadyRow = makeMergeRow({
+        [sourceKey]: {
+          status: MERGE_ACK_STATUS.CATCHUP_READY,
+          fenceToken: custody.workflowFenceToken,
+          checkpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 2},
+        },
+        [peerKey]: {
+          status: MERGE_ACK_STATUS.SNAPSHOT_STARTED,
+          fenceToken: custody.workflowFenceToken,
+        },
+      });
+      const s1StartedRow = makeMergeRow({
+        [sourceKey]: {
+          status: MERGE_ACK_STATUS.SNAPSHOT_STARTED,
+          fenceToken: custody.workflowFenceToken,
+        },
+        [peerKey]: {
+          status: MERGE_ACK_STATUS.SNAPSHOT_STARTED,
+          fenceToken: custody.workflowFenceToken,
+        },
+      });
+
+      // 1. Missing owner defers fail-closed (never launches dirty backfill).
+      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', s1StartedRow);
+      source.sqlQueryEngine = null;
+      t.equal(await source.startOrResumeMergeReplicationFromDurable(), false,
+        'missing managedMergeWorkflow defers fail-closed');
+      t.same(launchedPhases, [], 'missing owner launches no merge backfill');
+      t.same(emittedAcks, [], 'missing owner emits no false ack');
+
+      // Wire authoritative workflow owner.
+      let authoritativeRow = s1CatchupReadyRow;
+      source.sqlQueryEngine = {
+        managedMergeWorkflow: {
+          async readAuthoritativeWorkflowRecord() {
+            return authoritativeRow;
+          },
+          async reserveSourceMirrorCustody() {
+            return true;
+          },
+          async confirmMergeReplicationStart() {
+            return true;
+          },
+        },
+      };
+
+      // 2. 2-source MERGE_BACKFILLING where merge-s1 already acked CATCHUP_READY:
+      //    durable resume upgrades merge-s1 to MERGE_CATCHUP at watermark 2!
+      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', s1CatchupReadyRow);
+      t.equal(await source.startOrResumeMergeReplicationFromDurable(), true,
+        'merge-s1 already CATCHUP_READY during MERGE_BACKFILLING resumes cleanly');
+      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: 2}],
+        'merge-s1 resumes in MERGE_CATCHUP from its participant checkpoint watermark');
+      t.equal(
+        emittedAcks.some((ack) => ack.status === MERGE_ACK_STATUS.BACKFILL_FAILED),
+        false,
+        'merge-s1 CATCHUP_READY resume emits no BACKFILL_FAILED',
+      );
+      await source.mergeReplicationRun;
+      source.mergeReplication = null;
+
+      // 2b. Inbound handleStartMergeReplication RPC also upgrades merge-s1 to MERGE_CATCHUP!
+      launchedPhases.length = 0;
+      emittedAcks.length = 0;
+      const catchupRpc = await source.handleStartMergeReplication({
+        tableId: 'tbl-users',
+        tableName: 'users',
+        transitionMetadata: baseMeta,
+      });
+      t.equal(catchupRpc.success, true,
+        'inbound handleStartMergeReplication upgrades CATCHUP_READY source to MERGE_CATCHUP');
+      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: 2}],
+        'inbound RPC resumes MERGE_CATCHUP at watermark 2 instead of dirty MERGE_BACKFILLING');
+      await source.mergeReplicationRun;
+      source.mergeReplication = null;
+
+      // 3. Authoritative MERGE_BACKFILLING + SNAPSHOT_STARTED (same fence):
+      //    BOTH durable resume AND inbound handleStartMergeReplication RPC refuse & emit BACKFILL_FAILED!
+      launchedPhases.length = 0;
+      emittedAcks.length = 0;
+      authoritativeRow = s1StartedRow;
+      source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', s1StartedRow);
+      t.equal(await source.startOrResumeMergeReplicationFromDurable(), false,
+        'mid-MERGE_BACKFILLING resume aborts dirty re-backfill');
+      t.same(launchedPhases, [], 'mid-MERGE_BACKFILLING resume launches no backfill');
+      t.same(emittedAcks, [{
+        workflowId: custody.workflowId,
+        status: MERGE_ACK_STATUS.BACKFILL_FAILED,
+      }], 'mid-MERGE_BACKFILLING resume emits BACKFILL_FAILED');
+
+      emittedAcks.length = 0;
+      const startedRpc = await source.handleStartMergeReplication({
+        tableId: 'tbl-users',
+        tableName: 'users',
+        transitionMetadata: baseMeta,
+      });
+      t.equal(startedRpc.success, false,
+        'inbound handleStartMergeReplication RPC refuses same-fence dirty re-backfill');
+      t.same(launchedPhases, [], 'inbound merge RPC never launches dirty backfill');
+      t.same(emittedAcks, [{
+        workflowId: custody.workflowId,
+        status: MERGE_ACK_STATUS.BACKFILL_FAILED,
+      }], 'inbound merge RPC emits BACKFILL_FAILED');
+    }, {
+      tableId: 'tbl-users',
+      tableName: 'users',
+      schema: usersSchema,
+    });
+  });
