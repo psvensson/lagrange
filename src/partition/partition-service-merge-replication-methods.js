@@ -22,6 +22,14 @@ import {
   resolveSplitSnapshotBatchRowLimit,
 } from './partition-split-routing.js';
 import {
+  SNAPSHOT_BATCH_MAX_BYTES,
+  SNAPSHOT_FAMILY,
+  buildSnapshotBatchEntryId,
+  estimateSnapshotRowBytes,
+  routeSnapshotBatchWithRetry,
+} from './partition-snapshot-backfill-retry.js';
+import {PARTITION_RAFT_ROLE} from './partition-constants.js';
+import {
   PARTITION_SERVICE_DEFAULT,
   PARTITION_SERVICE_ERROR_MSG,
   PARTITION_SERVICE_LOG_MSG,
@@ -352,6 +360,7 @@ class PartitionServiceMergeReplicationMethods {
    * @private
    */
   async backfillMergeSnapshot(snapshotDb, metadata) {
+    const handle = this.mergeReplication || null;
     const columns = snapshotDb
       .prepare(`PRAGMA table_info(${this.tableName})`)
       .all()
@@ -372,18 +381,23 @@ class PartitionServiceMergeReplicationMethods {
       this.splitSnapshotBackfillYieldEveryRows,
     );
     let batch = [];
+    let batchBytes = 0;
+    let batchSequence = 0;
     for (const row of rows) {
       batch.push(row);
-      if (batch.length === batchSize) {
-        await this.applyMergeSnapshotBatch(batch, columns, metadata);
+      batchBytes += estimateSnapshotRowBytes(row, columns);
+      if (batch.length === batchSize || batchBytes >= SNAPSHOT_BATCH_MAX_BYTES) {
+        await this.applyMergeSnapshotBatch(batch, columns, metadata, batchSequence, handle);
+        batchSequence += 1;
         batch = [];
+        batchBytes = 0;
       }
       if (batch.length === 0 && this.splitSnapshotBackfillYieldEveryRows > 0) {
         await this.yieldSplitBackfillTurn();
       }
     }
     if (batch.length > 0) {
-      await this.applyMergeSnapshotBatch(batch, columns, metadata);
+      await this.applyMergeSnapshotBatch(batch, columns, metadata, batchSequence, handle);
     }
   }
 
@@ -394,11 +408,27 @@ class PartitionServiceMergeReplicationMethods {
    * @param {Array<Object>} rows - Source rows in primary-key order.
    * @param {Array<string>} columns - Column list.
    * @param {Object} metadata - Merge metadata.
+   * @param {number} [batchSequence=0] - Deterministic batch ordinal.
+   * @param {Object|null} [handle=null] - Active merge handle.
    * @return {Promise<void>}
    * @private
    */
-  async applyMergeSnapshotBatch(rows, columns, metadata) {
-    this.assertMergeRoutingDescriptorEpoch(metadata);
+  async applyMergeSnapshotBatch(
+    rows,
+    columns,
+    metadata,
+    batchSequence = 0,
+    handle = null,
+  ) {
+    const activeHandle = handle || this.mergeReplication || null;
+    const assertStillActive = () => {
+      if (this.isShutdown === true ||
+          (this.initialized === true && this.role !== PARTITION_RAFT_ROLE.LEADER) ||
+          (activeHandle &&
+            (activeHandle.quiesced === true || activeHandle.terminal === true))) {
+        throw new Error(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      }
+    };
     const joinedColumns = columns.join(
       PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE,
     );
@@ -414,9 +444,19 @@ class PartitionServiceMergeReplicationMethods {
     const params = rows.flatMap(
       (row) => columns.map((column) => row[column]),
     );
-    await this.routeMergeMirroredWrite(metadata, sql, params, {
-      splitMirrorOrigin: PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT,
-    });
+    const entryId = buildSnapshotBatchEntryId(
+      SNAPSHOT_FAMILY.MERGE, metadata, metadata.targetPartitionId, batchSequence,
+    );
+    await routeSnapshotBatchWithRetry(
+      () => this.routeMergeMirroredWrite(metadata, sql, params, {
+        entryId,
+        splitMirrorOrigin: PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT,
+      }),
+      {
+        assertStillActive,
+        assertDescriptorEpoch: () => this.assertMergeRoutingDescriptorEpoch(metadata),
+      },
+    );
   }
 
   /**

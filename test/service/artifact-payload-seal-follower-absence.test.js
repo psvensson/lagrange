@@ -150,13 +150,14 @@ function answer(body) {
  * @param {string} sql The statement.
  * @return {Object} The answer body.
  */
-function executeOnReplica(replica, sql) {
+function executeOnReplica(replica, sql, params = []) {
+  const bound = Array.isArray(params) ? params : [];
   const statement = replica.db.prepare(sql);
   if (statement.reader) {
-    const rows = statement.all();
+    const rows = statement.all(...bound);
     return {count: rows.length, rows, success: true};
   }
-  return {changes: statement.run().changes, count: 0, rows: [], success: true};
+  return {changes: statement.run(...bound).changes, count: 0, rows: [], success: true};
 }
 
 function addressOf(nodeId, partitionId) {
@@ -248,7 +249,7 @@ function createReplicatedArtifactPartitions(schedule, routing) {
 
   // A write is applied by the replica it was delivered to and replicated to
   // its peer, except as the schedule says for the last chunk insert.
-  function replicate(replica, sql, index) {
+  function replicate(replica, sql, params, index) {
     const peer = peerOf(replica);
     const isLastChunk = CHUNK_INSERT_PATTERN.test(sql) &&
       trace.chunkInserts === CHUNK_LAYOUT.length;
@@ -262,19 +263,19 @@ function createReplicatedArtifactPartitions(schedule, routing) {
       moveLeadershipToFollower(replica.partitionId);
       return;
     }
-    executeOnReplica(peer, sql);
+    executeOnReplica(peer, sql, params);
     peer.applied = index;
     peer.commit = index;
   }
 
-  function applyWrite(replica, sql) {
-    const body = executeOnReplica(replica, sql);
+  function applyWrite(replica, sql, params = []) {
+    const body = executeOnReplica(replica, sql, params);
     if (CHUNK_INSERT_PATTERN.test(sql)) trace.chunkInserts += 1;
     const index = logIndexOf.get(replica.partitionId) + 1;
     logIndexOf.set(replica.partitionId, index);
     replica.applied = index;
     replica.commit = index;
-    replicate(replica, sql, index);
+    replicate(replica, sql, params, index);
     return body;
   }
 
@@ -333,7 +334,7 @@ function createReplicatedArtifactPartitions(schedule, routing) {
       const replica = replicas.get(address);
       return answer(SELECT_PATTERN.test(message.sql || '') ?
         answerRead(replica, message) :
-        applyWrite(replica, message.sql));
+        applyWrite(replica, message.sql, message.params));
     },
   };
   return {messageRouter, services, trace};

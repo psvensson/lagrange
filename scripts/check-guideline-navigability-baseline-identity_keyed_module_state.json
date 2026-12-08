@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T12:55:28.977Z",
+  "generatedAt": "2026-12-08T04:59:56.337Z",
   "rawViolationCount": 76,
   "violations": [
     {
@@ -509,7 +509,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 121,
+      "line": 120,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -518,7 +518,7 @@
     },
     {
       "filePath": "src/raft/snapshot-catchup.js",
-      "line": 68,
+      "line": 80,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",

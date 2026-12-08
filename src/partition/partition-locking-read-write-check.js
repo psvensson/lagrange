@@ -283,6 +283,13 @@ function listDurableConflictsForWrite(service, tableName, transactionId, determi
  * @param {Object} options - {operations, transactionId, deterministic}.
  * @return {{context: Object|null, unavailable: Object|null}}
  */
+function resolveWriteConflictTarget(service, operations) {
+  const hasServiceTable =
+    typeof service.tableName === 'string' && service.tableName.length > 0;
+  const firstAst = hasServiceTable ? null : parseWriteAst(operations[0]?.sql);
+  return {tableName: resolveConflictTableName(service, firstAst), firstAst};
+}
+
 export function prepareOperationsLockingReadCheck(
   service,
   {operations, transactionId = null, deterministic = false} = {},
@@ -290,8 +297,7 @@ export function prepareOperationsLockingReadCheck(
   if (!Array.isArray(operations) || operations.length === 0 || !isWritablePartitionDb(service)) {
     return {context: null, unavailable: null};
   }
-  const parsedAsts = operations.map((op) => parseWriteAst(op?.sql));
-  const tableName = resolveConflictTableName(service, parsedAsts[0]);
+  const {tableName, firstAst} = resolveWriteConflictTarget(service, operations);
   if (!tableName) {
     return {context: null, unavailable: null};
   }
@@ -308,6 +314,8 @@ export function prepareOperationsLockingReadCheck(
   if (listed.rows.length === 0) {
     return {context: null, unavailable: null};
   }
+  const parsedAsts = operations.map((op, index) =>
+    index === 0 && firstAst !== null ? firstAst : parseWriteAst(op?.sql));
   const lockedByKey = new Map(listed.rows.map((r) => [r.rowKey, r.transactionId]));
   const footprintMeta = readTableFootprintMetadata(service.db, tableName);
   return {

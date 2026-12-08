@@ -1,7 +1,15 @@
 import {SQL_PARSE_CACHE} from './query-constants.js';
-import {cloneAstValue} from './sql-parser-ast-memo.js';
+import {
+  SQL_PARSE_MEMO_MAX_SQL_LENGTH,
+  cloneAstValue,
+} from './sql-parser-ast-memo.js';
 
 const AST_TEMPLATE_KEY_SYMBOL = Symbol.for('lagrange.sqlParseCache.templateKey');
+const MAX_CACHED_TEXT_LENGTH = SQL_PARSE_MEMO_MAX_SQL_LENGTH;
+
+function exceedsCacheableLength(text) {
+  return typeof text === 'string' && text.length > MAX_CACHED_TEXT_LENGTH;
+}
 
 function attachTemplateKey(ast, key) {
   if (ast && typeof ast === 'object') {
@@ -30,6 +38,9 @@ class SqlParseCache {
    * or null on cache miss. Promotes the entry to most-recently-used.
    */
   get(sql, dialect) {
+    if (exceedsCacheableLength(sql)) {
+      return null;
+    }
     const key = this.buildKey(sql, dialect);
     const entry = this.cache.get(key);
     if (!entry) return null;
@@ -44,6 +55,9 @@ class SqlParseCache {
    * admission and PG wire description), or null on cache miss.
    */
   peekReadOnly(statementText, dialect) {
+    if (exceedsCacheableLength(statementText)) {
+      return null;
+    }
     const key = this.buildKey(statementText, dialect);
     const entry = this.cache.get(key);
     if (!entry) return null;
@@ -57,6 +71,9 @@ class SqlParseCache {
    * Evicts the least recently used entry when at capacity.
    */
   set(sql, dialect, ast) {
+    if (exceedsCacheableLength(sql)) {
+      return;
+    }
     const key = this.buildKey(sql, dialect);
     this.cache.delete(key);
     if (this.cache.size >= this.maxSize) {

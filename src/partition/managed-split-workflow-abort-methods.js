@@ -105,16 +105,42 @@ class ManagedSplitWorkflowAbortMethods {
       workflowId,
       ownerKey: ownerKey + SPLIT_OWNER_STEP_LANE_SUFFIX,
       stepName: PARTITION_TRANSITION_STATE.FAILED,
-      execute: async ({workflow: currentWorkflow}) =>
-        this.buildSplitAbortStepResult(workflowId, ackStatus, currentWorkflow, {
+      execute: async ({workflow: currentWorkflow}) => {
+        const holdsLiveLease =
+          currentWorkflow?.workflowOwnerId === this.workflowOwnerId &&
+          Number(currentWorkflow?.leaseExpiresAt) > this.now() &&
+          currentWorkflow?.metadata?.workflowAttempt ===
+            authorization.workflowAttempt &&
+          Number.isSafeInteger(currentWorkflow?.fenceToken) &&
+          currentWorkflow.fenceToken > 0;
+        const ownership = holdsLiveLease ?
+          {
+            fenceToken: currentWorkflow.fenceToken,
+            ownerId: currentWorkflow.workflowOwnerId,
+          } :
+          await this.renewSplitWorkflowOwnership(
+            workflowId, authorization.workflowAttempt,
+          );
+        return this.buildSplitAbortStepResult(workflowId, ackStatus, currentWorkflow, {
           authorization,
-          ownership: await this.renewSplitWorkflowOwnership(workflowId,
-            authorization.workflowAttempt),
-        }),
+          ownership,
+        });
+      },
     }).catch(refusedStepAs(SPLIT_ABORT_OUTCOME.REFUSED_POST_CUTOVER));
 
     if (abortOutcome === SPLIT_ABORT_OUTCOME.REFUSED_POST_CUTOVER) return false;
-    if (!await this.finishAcceptedSplitAbort(workflowId, authorization)) return false;
+    if (!await this.finishAcceptedSplitAbort(workflowId, authorization)) {
+      const current = this.resolveWorkflowState(workflowId);
+      if (current &&
+          current.status !== PARTITION_TRANSITION_STATE.FAILED &&
+          PRE_CUTOVER_SPLIT_STATES.has(current.status)) {
+        throw new Error(
+          `Managed split abort did not reach FAILED for ${workflowId} ` +
+          `(observed ${current.status})`,
+        );
+      }
+      return false;
+    }
     this.logger.error(
       MANAGED_SPLIT_LOG_MSG.SPLIT_ABORTED_ON_SOURCE_FAILURE,
       {workflowId, ackStatus},

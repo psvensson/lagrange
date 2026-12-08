@@ -95,12 +95,18 @@ function assertChildProvisioningAttempt({timeoutBudget, cancellationToken}, now)
 function buildChildProvisioningProbeRequest(
   childPartitionId, targetNodeIds, minimumRoutableReplicaCount, options,
 ) {
+  const requiredReplicaCount =
+    Number.isInteger(options.requiredReplicaCount) &&
+      options.requiredReplicaCount > 0 ?
+      options.requiredReplicaCount :
+      minimumRoutableReplicaCount;
   return {
     partitionId: childPartitionId,
     partitionWorkflowId: options.partitionWorkflowId ?? null,
     routingReadinessDimension: options.routingReadinessDimension ?? null,
     targetNodeIds,
     minimumRoutableReplicaCount,
+    requiredReplicaCount,
     timeoutBudget: options.timeoutBudget,
     cancellationToken: options.cancellationToken,
   };
@@ -215,14 +221,7 @@ class ManagedSplitWorkflowStateMethods {
     if (!decoded) {
       return null;
     }
-    const workflow = this.workflowCoordinator.adoptWorkflowProjection(decoded);
-    if (workflow.step) {
-      this.workflowCoordinator.markTransitionCommitted(
-        workflow.workflowId,
-        workflow.step,
-      );
-    }
-    return workflow;
+    return this.workflowCoordinator.adoptWorkflowProjection(decoded);
   }
 
   /**
@@ -403,12 +402,6 @@ class ManagedSplitWorkflowStateMethods {
         JSON.stringify(result.projectedUtilization),
       );
     }
-    if (result.readinessSnapshots &&
-        typeof result.readinessSnapshots === LOCAL_STR_OBJECT) {
-      compact.readinessSnapshots = JSON.parse(
-        JSON.stringify(result.readinessSnapshots),
-      );
-    }
     return compact;
   }
 
@@ -541,14 +534,6 @@ class ManagedSplitWorkflowStateMethods {
         reasonCodes: Array.isArray(entry?.reasonCodes) ?
           [...entry.reasonCodes] :
           [],
-        nodeSummary: entry?.nodeSummary &&
-          typeof entry.nodeSummary === LOCAL_STR_OBJECT ?
-          JSON.parse(JSON.stringify(entry.nodeSummary)) :
-          null,
-        readinessSnapshot: entry?.readinessSnapshot &&
-          typeof entry.readinessSnapshot === LOCAL_STR_OBJECT ?
-          JSON.parse(JSON.stringify(entry.readinessSnapshot)) :
-          null,
         message: entry?.message || null,
       };
     });

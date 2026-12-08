@@ -37,15 +37,15 @@ const SELECT_PAYLOADS_BY_STATE_SQL =
   'WHERE state = $1';
 const INSERT_PAYLOAD_SQL =
   `INSERT INTO ${PAYLOAD_TABLE} (${PAYLOAD_COLUMN_LIST}) ` +
-  'VALUES ($1, $2, $3, $4, $5, $6, $7, $8)';
+  'VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
 const SEAL_PAYLOAD_SQL =
-  `UPDATE ${PAYLOAD_TABLE} SET state = $1, sealed_at = $2 ` +
-  'WHERE payload_digest = $3 AND state = $4';
+  `UPDATE ${PAYLOAD_TABLE} SET state = ?, sealed_at = ? ` +
+  'WHERE payload_digest = ? AND state = ?';
 const MARK_PAYLOAD_RECLAIMING_SQL =
-  `UPDATE ${PAYLOAD_TABLE} SET state = $1 ` +
-  'WHERE payload_digest = $2 AND state = $3';
+  `UPDATE ${PAYLOAD_TABLE} SET state = ? ` +
+  'WHERE payload_digest = ? AND state = ?';
 const DELETE_RECLAIMING_PAYLOAD_SQL =
-  `DELETE FROM ${PAYLOAD_TABLE} WHERE payload_digest = $1 AND state = $2`;
+  `DELETE FROM ${PAYLOAD_TABLE} WHERE payload_digest = ? AND state = ?`;
 const SELECT_CHUNK_SQL =
   `SELECT ${CHUNK_COLUMN_LIST} FROM ${CHUNK_TABLE} ` +
   'WHERE payload_digest = $1 AND chunk_number = $2';
@@ -75,9 +75,9 @@ const SELECT_CHUNKS_FROM_SQL = `${CHUNK_RANGE_COLUMNS} ORDER BY chunk_number`;
 const CHUNK_READ_BATCH_SIZE = 1;
 const INSERT_CHUNK_SQL =
   `INSERT INTO ${CHUNK_TABLE} (${CHUNK_COLUMN_LIST}) ` +
-  'VALUES ($1, $2, $3, $4, $5)';
+  'VALUES (?, ?, ?, ?, ?)';
 const DELETE_PAYLOAD_CHUNKS_SQL =
-  `DELETE FROM ${CHUNK_TABLE} WHERE payload_digest = $1`;
+  `DELETE FROM ${CHUNK_TABLE} WHERE payload_digest = ?`;
 
 function renderParamsInline(sql, params) {
   return sql.replace(SQL_PARAM_PATTERN, (_match, rawIndex) => {

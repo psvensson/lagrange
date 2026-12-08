@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T12:55:28.977Z",
+  "generatedAt": "2026-12-08T04:59:56.357Z",
   "rawViolationCount": 59,
   "violations": [
     {
@@ -86,7 +86,7 @@
     },
     {
       "filePath": "src/cache/system-table-cache-observation-methods.js",
-      "line": 624,
+      "line": 708,
       "column": 27,
       "functionName": "assignSystemTableCacheObservationMethods",
       "kind": "prototype_copy_bags",
@@ -95,7 +95,7 @@
     },
     {
       "filePath": "src/migration/migration-coordinator-lifecycle-methods.js",
-      "line": 332,
+      "line": 574,
       "column": 4,
       "functionName": "createMigrationCoordinatorLifecycleMethods",
       "kind": "prototype_copy_bags",
@@ -104,7 +104,7 @@
     },
     {
       "filePath": "src/migration/migration-coordinator-stage-methods.js",
-      "line": 634,
+      "line": 772,
       "column": 4,
       "functionName": "createMigrationCoordinatorStageMethods",
       "kind": "prototype_copy_bags",
@@ -122,7 +122,7 @@
     },
     {
       "filePath": "src/node/replica-handler-create-admission-methods.js",
-      "line": 720,
+      "line": 731,
       "column": 27,
       "functionName": "assignReplicaHandlerCreateAdmissionMethods",
       "kind": "prototype_copy_bags",
@@ -131,7 +131,7 @@
     },
     {
       "filePath": "src/node/replica-handler-create-methods.js",
-      "line": 743,
+      "line": 775,
       "column": 27,
       "functionName": "assignReplicaHandlerCreateMethods",
       "kind": "prototype_copy_bags",
@@ -221,7 +221,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 563,
+      "line": 581,
       "column": 27,
       "functionName": "assignReplicaHandlerRuntimeMetadataMethods",
       "kind": "prototype_copy_bags",
@@ -239,7 +239,7 @@
     },
     {
       "filePath": "src/node/replica-handler-status-methods.js",
-      "line": 297,
+      "line": 302,
       "column": 27,
       "functionName": "assignReplicaHandlerStatusMethods",
       "kind": "prototype_copy_bags",
@@ -248,7 +248,7 @@
     },
     {
       "filePath": "src/node/replica-handler-voter-readiness-methods.js",
-      "line": 641,
+      "line": 689,
       "column": 27,
       "functionName": "assignReplicaHandlerVoterReadinessMethods",
       "kind": "prototype_copy_bags",
@@ -302,7 +302,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 262,
+      "line": 263,
       "column": 21,
       "functionName": "createPartitionServiceLifecycleMethods",
       "kind": "prototype_copy_bags",
@@ -311,7 +311,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 719,
+      "line": 759,
       "column": 25,
       "functionName": "createPartitionServiceMergeReplicationMethods",
       "kind": "prototype_copy_bags",
@@ -365,7 +365,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 669,
+      "line": 670,
       "column": 21,
       "functionName": "createPartitionSplitMergeManagerCoreMethods",
       "kind": "prototype_copy_bags",
@@ -374,7 +374,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-proposal-methods.js",
-      "line": 298,
+      "line": 330,
       "column": 16,
       "functionName": "createPartitionSplitMergeManagerProposalMethods",
       "kind": "prototype_copy_bags",
@@ -491,7 +491,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-observation-methods.js",
-      "line": 609,
+      "line": 601,
       "column": 24,
       "functionName": "assignReplicaOperationRepositoryObservationMethods",
       "kind": "prototype_copy_bags",

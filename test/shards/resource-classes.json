@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2985,
+    "ordinary": 2987,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3012,
-  "digest": "fnv1a32-57713c32",
+  "censusSize": 3014,
+  "digest": "fnv1a32-9bc70900",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1672,6 +1672,7 @@
     "test/partition/split-abort-fence-parity.test.js": "ordinary",
     "test/partition/split-ack-constants.test.js": "ordinary",
     "test/partition/split-backfill-internal-pacing.test.js": "ordinary",
+    "test/partition/split-backfill-retry-and-retirement-spin.test.js": "ordinary",
     "test/partition/split-child-descriptor-write-answer.test.js": "ordinary",
     "test/partition/split-cutover-owner-delegation.test.js": "ordinary",
     "test/partition/split-descriptor-checkpoint.test.js": "ordinary",
@@ -2726,6 +2727,7 @@
     "test/sea/runtime-file-resolution.test.js": "ordinary",
     "test/service/adapters/adapter-conformance.test.js": "ordinary",
     "test/service/artifact-payload-internalization.test.js": "ordinary",
+    "test/service/artifact-payload-parameterized-write-and-transient.test.js": "ordinary",
     "test/service/artifact-payload-publish-client-retry.test.js": "ordinary",
     "test/service/artifact-payload-seal-follower-absence.test.js": "ordinary",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "ordinary",

@@ -49,22 +49,30 @@ function scanWhile(text, index, predicate) {
 }
 
 // A quoted run closed by `closer`, a doubled closer escaping it: the end index
-// (null when unterminated) and the unescaped value.
+// (null when unterminated) and the unescaped value. Uses indexOf + slice to
+// avoid O(N) single-character ConsString concatenation on large literals.
 function scanQuoted(text, index, closer) {
-  let value = '';
   let cursor = index + 1;
+  let parts = null;
   while (cursor < text.length) {
-    if (text[cursor] !== closer) {
-      value += text[cursor];
-      cursor += 1;
-    } else if (text[cursor + 1] === closer) {
-      value += closer;
-      cursor += 2;
-    } else {
-      return {end: cursor + 1, value};
+    const found = text.indexOf(closer, cursor);
+    if (found < 0) {
+      const tail = text.slice(cursor);
+      return {end: null, value: parts ? parts.join('') + tail : tail};
     }
+    if (text[found + 1] === closer) {
+      if (parts === null) parts = [];
+      parts.push(text.slice(cursor, found + 1));
+      cursor = found + 2;
+      continue;
+    }
+    const segment = text.slice(cursor, found);
+    return {
+      end: found + 1,
+      value: parts ? parts.join('') + segment : segment,
+    };
   }
-  return {end: null, value};
+  return {end: null, value: parts ? parts.join('') : ''};
 }
 
 function quotedPiece(text, index, closer, type) {
@@ -235,4 +243,28 @@ function lexPartitionStatement(sql) {
   return {head: first !== null && !leadingVt ? first.upper : null, tokens};
 }
 
-export {asciiLower, lexPartitionStatement};
+/**
+ * Fast head-only scan: skips leading whitespace/comments and reads only the
+ * first token (identical head classification to lexPartitionStatement without
+ * lexing the rest of large statements).
+ * @param {string} sql - The SQL text.
+ * @return {{head: (string|null)}} Object carrying upper-case bare head keyword.
+ */
+function lexPartitionStatementHead(sql) {
+  const text = String(sql);
+  let index = 0;
+  while (index < text.length) {
+    const trivia = triviaEnd(text, index);
+    if (trivia !== null) {
+      index = trivia;
+      continue;
+    }
+    const piece = tokenPiece(text, index);
+    const first = buildToken(text, index, piece, 0);
+    const leadingVt = text.slice(0, first.start).includes(CHAR.VT);
+    return {head: !leadingVt ? first.upper : null};
+  }
+  return {head: null};
+}
+
+export {asciiLower, lexPartitionStatement, lexPartitionStatementHead};

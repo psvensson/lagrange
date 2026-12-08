@@ -10,7 +10,7 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
-## [0.4.4] — 2026-12-07
+## [0.4.4] — 2026-12-08
 
 ### Added
 - **Scenario B v3 7-node matched-budget crossover benchmark harness and GCP spend custody (`test/distributed/harness/`, `docs/benchmarks/`):**
@@ -37,6 +37,8 @@ releases without a compatibility guarantee.
   restricts bulk INSERT batch retries strictly to server-typed pre-commit PG SQLSTATEs (`40001`, `55P03`, `57P03`) and pre-commit engine error codes, removing error-message regex authorization so ambiguously committed (`08007`) batches are never retried.
 - **Ordered-set vanished-path lookup in delta continuation (`scripts/test-execution-delta.js`):**
   uses `orderedStringSetHas` for `vanishedPaths` checks when a corrected candidate edits classified test files.
+- **Parameterized artifact-chunk SQL, 1 GiB split snapshot backfill concurrency/retry, and group-retirement spin elimination (`src/service/`, `src/partition/`, `src/query/`, `src/control-plane/`):**
+  binds `?` parameters directly in `artifact-payload-store.js` writes and maps server-typed transient write outcomes (`partition_write_outcome_unknown`, `ROUTER_MESSAGE_TIMEOUT`, `NOT_LEADER`, backpressure) to `STORE_UNAVAILABLE`; speeds up `scanQuoted` with `indexOf`+`slice`, adds fast head-only statement classification, defers locking-read write AST parsing until durable locks exist, and enforces `SQL_PARSE_MEMO_MAX_SQL_LENGTH` (`4096`) in `SqlParseCache`; removes stale unscoped `committedTransitions` Set poisoning from `RecordProjectedWorkflowCoordinator.transitionStep`, strips bulk `readinessSnapshots` bloat from `tables-p1` transition metadata, suppresses `NODE_READY` heartbeat re-drives for `REMOVAL_IN_PROGRESS` members and same-owner lease-only `RECORD_CHANGED` echoes, sequences split child metadata inserts on their shared `sessionId`, stops non-priority `partitions.size_bytes` updates from rotating global readiness planning identity, and batches split/merge snapshot backfill up to 512 rows / 512 KiB with concurrent child dispatch, deterministic idempotent `entryId`s, bounded server-typed transient retries, and leadership/quiesce checks.
 
 ### Known limitations
 - **Rolling-restart convergence is statistical, not bounded-time guaranteed.** Safety invariants remain a hard floor, while bounded-time convergence under rolling restarts is tracked statistically (`docs/convergence-donewhen-metric.md`).

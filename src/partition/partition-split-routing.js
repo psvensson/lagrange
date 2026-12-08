@@ -32,6 +32,10 @@ import {
   extractLexedDmlTargetTableName,
   extractLexedSqlMutationType,
 } from './partition-statement-admission.js';
+import {
+  attachMirroredWriteErrorMetadata,
+  dispatchSplitPartitionSnapshotRows,
+} from './partition-snapshot-backfill-retry.js';
 
 
 const SPLIT_ROUTING_LITERAL = Object.freeze({
@@ -643,8 +647,11 @@ export async function routeSplitMirroredWrite(
     executionOptions,
   );
   if (!result?.success) {
-    throw new Error(
-      result?.error || PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED,
+    throw attachMirroredWriteErrorMetadata(
+      new Error(
+        result?.error || PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_ROUTING_FAILED,
+      ),
+      result,
     );
   }
 }
@@ -675,37 +682,36 @@ export async function routeSplitSnapshotBatch(
   const placeholders = columns
     .map(() => PARTITION_SERVICE_SQL_FRAGMENT.QUESTION_MARK)
     .join(PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE);
-  for (const [partitionId, partitionRows] of rowsByPartition) {
-    const rowLimit = resolveSplitSnapshotBatchRowLimit(
-      columns,
-      partitionRows.length,
-    );
-    for (let offset = 0; offset < partitionRows.length; offset += rowLimit) {
-      const proposalRows = partitionRows.slice(offset, offset + rowLimit);
-      const descriptorEpochEvidence =
-        typeof options.resolveDescriptorEpochEvidence ===
-          PARTITION_SERVICE_TYPE.FUNCTION ?
-          options.resolveDescriptorEpochEvidence() :
-          options.descriptorEpochEvidence;
-      assertSplitRoutingDescriptorEpoch(metadata, {
-        ...options,
-        descriptorEpochEvidence,
-      });
-      const values = proposalRows
-        .map(() => `(${placeholders})`)
-        .join(PARTITION_SERVICE_SQL_FRAGMENT.COMMA_SPACE);
-      const sql =
-        `${SQL.INSERT_OR_REPLACE_INTO} ${options.tableName} (${columnList}) ` +
-        `${SQL.VALUES} ${values}`;
-      const params = proposalRows.flatMap(
-        (row) => columns.map((column) => row[column]),
-      );
-      await routeSplitMirroredWrite(partitionId, sql, params, {
-        ...options,
-        splitMirrorOrigin: PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT,
-      });
-    }
-  }
+  const assertEpoch = () => {
+    const descriptorEpochEvidence = options.resolveDescriptorEpochEvidence ?
+      options.resolveDescriptorEpochEvidence() :
+      options.descriptorEpochEvidence;
+    assertSplitRoutingDescriptorEpoch(metadata, {
+      ...options,
+      descriptorEpochEvidence,
+    });
+  };
+  await Promise.all([...rowsByPartition.entries()].map(
+    ([partitionId, partitionRows]) => dispatchSplitPartitionSnapshotRows(
+      partitionId,
+      partitionRows,
+      {
+        columns,
+        placeholders,
+        columnList,
+        rowLimit: resolveSplitSnapshotBatchRowLimit(columns, partitionRows.length),
+        metadata,
+        options,
+        assertEpoch,
+      },
+      (targetId, sql, params, writeOpts) => routeSplitMirroredWrite(
+        targetId, sql, params, {
+          ...writeOpts,
+          splitMirrorOrigin: PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT,
+        },
+      ),
+    ),
+  ));
 }
 
 export function resolveSplitSnapshotBatchRowLimit(columns, requestedRows) {

@@ -16,19 +16,19 @@
     "query-sql": 256,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 177,
+    "services-runtime": 178,
     "solver-tooling": 8,
-    "storage-partition": 287,
+    "storage-partition": 288,
     "storage-raft": 174,
     "test-infrastructure": 192,
     "transactions": 19,
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3012,
-  "digest": "fnv1a32-96e3bb1d",
+  "censusSize": 3014,
+  "digest": "fnv1a32-b19d0658",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-6a9c6840",
+  "observationDigest": "fnv1a32-d648c181",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1692,6 +1692,7 @@
     "test/partition/split-abort-fence-parity.test.js": "storage-partition",
     "test/partition/split-ack-constants.test.js": "storage-partition",
     "test/partition/split-backfill-internal-pacing.test.js": "storage-partition",
+    "test/partition/split-backfill-retry-and-retirement-spin.test.js": "storage-partition",
     "test/partition/split-child-descriptor-write-answer.test.js": "storage-partition",
     "test/partition/split-cutover-owner-delegation.test.js": "storage-partition",
     "test/partition/split-descriptor-checkpoint.test.js": "storage-partition",
@@ -2746,6 +2747,7 @@
     "test/sea/runtime-file-resolution.test.js": "release-packaging",
     "test/service/adapters/adapter-conformance.test.js": "services-runtime",
     "test/service/artifact-payload-internalization.test.js": "services-runtime",
+    "test/service/artifact-payload-parameterized-write-and-transient.test.js": "services-runtime",
     "test/service/artifact-payload-publish-client-retry.test.js": "services-runtime",
     "test/service/artifact-payload-seal-follower-absence.test.js": "services-runtime",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "services-runtime",
@@ -20391,6 +20393,29 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/partition/split-backfill-retry-and-retirement-spin.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/partition/split-child-descriptor-write-answer.test.js": {
       "files": [
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -34821,6 +34846,13 @@
         "src/service/external-service-manifest.js",
         "src/service/service-lifecycle-command-contract.js",
         "test/test-helpers/artifact-payload-owner-fact-reader.js"
+      ]
+    },
+    "test/service/artifact-payload-parameterized-write-and-transient.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/service/artifact-payload-store.js"
       ]
     },
     "test/service/artifact-payload-seal-follower-absence.test.js": {

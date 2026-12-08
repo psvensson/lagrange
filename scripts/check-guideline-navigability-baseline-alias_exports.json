@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-03T12:55:28.988Z",
+  "generatedAt": "2026-12-08T04:59:56.569Z",
   "rawViolationCount": 37,
   "violations": [
     {
@@ -185,7 +185,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 776,
+      "line": 795,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",

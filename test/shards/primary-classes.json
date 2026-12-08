@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2628,
+    "unit": 2630,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3012,
-  "digest": "fnv1a32-0bc3fdf6",
+  "censusSize": 3014,
+  "digest": "fnv1a32-ac4ace0e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1673,6 +1673,7 @@
     "test/partition/split-abort-fence-parity.test.js": "unit",
     "test/partition/split-ack-constants.test.js": "unit",
     "test/partition/split-backfill-internal-pacing.test.js": "unit",
+    "test/partition/split-backfill-retry-and-retirement-spin.test.js": "unit",
     "test/partition/split-child-descriptor-write-answer.test.js": "unit",
     "test/partition/split-cutover-owner-delegation.test.js": "unit",
     "test/partition/split-descriptor-checkpoint.test.js": "unit",
@@ -2727,6 +2728,7 @@
     "test/sea/runtime-file-resolution.test.js": "unit",
     "test/service/adapters/adapter-conformance.test.js": "unit",
     "test/service/artifact-payload-internalization.test.js": "unit",
+    "test/service/artifact-payload-parameterized-write-and-transient.test.js": "unit",
     "test/service/artifact-payload-publish-client-retry.test.js": "unit",
     "test/service/artifact-payload-seal-follower-absence.test.js": "unit",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "unit",

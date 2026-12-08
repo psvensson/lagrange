@@ -447,13 +447,9 @@ test('split retry adopts a matching child and inserts only its missing peer', as
   );
 });
 
-test('insertPartitionMetadataAtomically carries sessionId into both child inserts, ' +
-  'waits for both inserts to settle before rollback, and reads authoritatively on retry', async (t) => {
+test('insertPartitionMetadataAtomically carries sessionId sequentially into both child inserts, ' +
+  'rolls back after failure without committing, and reads authoritatively on retry', async (t) => {
   const events = [];
-  let releaseSecond;
-  const secondGate = new Promise((resolve) => {
-    releaseSecond = resolve;
-  });
   const txCoordinator = {
     async begin(sessionId) {
       events.push(['begin', sessionId]);
@@ -477,10 +473,8 @@ test('insertPartitionMetadataAtomically carries sessionId into both child insert
       async insertSystemTableRow(_table, row, options = {}) {
         events.push(['insert', row.partition_id, options.sessionId]);
         if (row.partition_id === 'users-p-right') {
-          releaseSecond();
           return {success: false, error: 'leader_not_ready', retryable: true};
         }
-        await secondGate;
         return {success: true, affectedRows: 1};
       },
     },
@@ -500,9 +494,11 @@ test('insertPartitionMetadataAtomically carries sessionId into both child insert
   t.equal(events[0][0], 'begin');
   t.equal(events[0][1], expectedSession);
   const insertEvents = events.filter(([kind]) => kind === 'insert');
-  t.same(insertEvents.map(([, , sid]) => sid), [expectedSession, expectedSession],
-    'both child inserts carry the active transaction sessionId');
-  t.equal(events.at(-1)[0], 'rollback', 'rollback runs only after both inserts settle');
+  t.same(insertEvents.map(([, pid, sid]) => [pid, sid]), [
+    ['users-p-left', expectedSession],
+    ['users-p-right', expectedSession],
+  ], 'both child inserts run sequentially carrying the active transaction sessionId');
+  t.equal(events.at(-1)[0], 'rollback', 'rollback runs after the failed sequential insert settles');
   t.equal(events.some(([kind]) => kind === 'commit'), false, 'failed atomic insert never commits');
 
   const authReads = [];

@@ -32,13 +32,14 @@ const OPAQUE_FAILURE =
 // The executeInternal shim: reads return {rows}, writes {affectedRows}.
 function createExecuteInternal(database) {
   return async (sql, params = []) => {
-    const ordered = [];
-    const translated = params.length === 0 ?
-      sql :
+    const hasDollarParams = params.length > 0 && /\$(\d+)/.test(sql);
+    const ordered = hasDollarParams ? [] : [...params];
+    const translated = hasDollarParams ?
       sql.replace(/\$(\d+)/g, (_match, position) => {
         ordered.push(params[Number(position) - 1]);
         return '?';
-      });
+      }) :
+      sql;
     try {
       const statement = database.prepare(translated);
       if (statement.reader) {

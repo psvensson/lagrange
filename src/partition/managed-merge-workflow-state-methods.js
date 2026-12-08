@@ -257,14 +257,7 @@ class ManagedMergeWorkflowStateMethods {
     if (!decoded) {
       return MANAGED_MERGE_WORKFLOW_STATE.UNAVAILABLE;
     }
-    const workflow = this.workflowCoordinator.adoptWorkflowProjection(decoded);
-    if (workflow.step) {
-      this.workflowCoordinator.markTransitionCommitted(
-        workflow.workflowId,
-        workflow.step,
-      );
-    }
-    return workflow;
+    return this.workflowCoordinator.adoptWorkflowProjection(decoded);
   }
 
   /**
