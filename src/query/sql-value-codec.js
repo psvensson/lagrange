@@ -642,6 +642,5 @@ export {
   hasTypedWireSqlValue,
   materializeCapturedRowObjects,
   materializeTypedRowSetObjects,
-  requiresTypedWireSqlValue,
   typedRowSetByteLength,
 };

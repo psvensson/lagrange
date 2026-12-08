@@ -728,7 +728,6 @@
   "src/partition/partition-constants.js::PARTITION_TRANSITION_STATE_UNKNOWN",
   "src/partition/partition-constants.js::PENDING_REQUEST_VALUE",
   "src/partition/partition-constants.js::RETRYABLE_PARTITION_TRANSITION_STATES",
-  "src/partition/partition-descriptor-epoch-contract.js::buildPartitionDescriptorEpochSnapshot",
   "src/partition/partition-descriptor-epoch-contract.js::normalizeDescriptorEpochVersion",
   "src/partition/partition-locking-read-store.js::resetInitializedReservationDb",
   "src/partition/partition-participant-transaction-store.js::readCommittedParticipantRows",

@@ -519,6 +519,5 @@ export {
   refuseInvalidSnapshotBatchIdentity,
   rejectStaleSnapshotBatchEpochWrite,
   routeSnapshotBatchWithRetry,
-  snapshotBatchIdentityRefusal,
   verifySnapshotBatchCommandIdentity,
 };
