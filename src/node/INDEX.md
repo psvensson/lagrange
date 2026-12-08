@@ -104,7 +104,7 @@ documentClass: generated
 - [replica-state-machine-timeouts.js](replica-state-machine-timeouts.js) - One replica stayed in a transient lifecycle state past its bound: one wait_bound_spent ERROR per (replica, observed... (importers: one)
 - [replica-state-machine-transition.js](replica-state-machine-transition.js) - Apply one replica-state transition with optional validation and persistence. (importers: few)
 - [replica-state-machine.js](replica-state-machine.js) - Replica State Machine - Formal state machine for replica lifecycle management. (importers: hub)
-- [replica-storage-artifacts.js](replica-storage-artifacts.js) - No leading comment; first export: REPLICA_STORAGE_ARTIFACT_OUTCOME. (importers: few)
+- [replica-storage-artifacts.js](replica-storage-artifacts.js) - No leading comment; first export: REPLICA_STORAGE_ARTIFACT_OUTCOME. (importers: many)
 - [replica-transport-handler-identity.js](replica-transport-handler-identity.js) - A replica's transport handler is bound to its exact registration identity (owner decision N2): activation proves the... (importers: hub)
 - [runtime-service-bound-creation-route.js](runtime-service-bound-creation-route.js) - The handler-side bound class of a definition row (RV2.2): an installed wasm_component that is neither a request Cell... (importers: few)
 - [runtime-service-call-cell-fence.js](runtime-service-call-cell-fence.js) - Partition-topology fence re-assertion and bounded per-handler invocation parameter fence for Call Cell execution on... (importers: one)

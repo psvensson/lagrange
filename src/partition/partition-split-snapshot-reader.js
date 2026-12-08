@@ -6,6 +6,9 @@ import Database from 'better-sqlite3';
 const SNAPSHOT_FILE_MARKER = '.split-snapshot-';
 const SNAPSHOT_FILE_SUFFIX = '.db';
 const SQLITE_SIDE_SUFFIXES = Object.freeze(['', '-wal', '-shm', '-journal']);
+const SNAPSHOT_ARTIFACT_SUFFIXES = Object.freeze(
+  SQLITE_SIDE_SUFFIXES.map((suffix) => `${SNAPSHOT_FILE_SUFFIX}${suffix}`),
+);
 const MATERIALIZE_CHUNK_ROWS = 2000;
 const SQLITE_BEGIN_SQL = 'BEGIN';
 const SQLITE_SCHEMA_QUERY =
@@ -20,12 +23,64 @@ const TEMP_DB_PRAGMAS_SQL = [
 ].join(' ');
 const SQL_LIST_SEPARATOR = ', ';
 const SQL_PLACEHOLDER = '?';
-const TYPE_FUNCTION = 'function';
 const SNAPSHOT_CLOSED_ERROR = 'Split snapshot database is closed';
 const ESCAPED_DOUBLE_QUOTE = '""';
+const MEMORY_DB_PATH = ':memory:';
+const ERRNO_ENOENT = 'ENOENT';
 
 function quoteSqliteIdentifier(identifier) {
   return `"${String(identifier).replace(/"/gu, ESCAPED_DOUBLE_QUOTE)}"`;
+}
+
+function isSplitSnapshotArtifactEntry(entry, prefix) {
+  if (!entry.startsWith(prefix)) {
+    return false;
+  }
+  return SNAPSHOT_ARTIFACT_SUFFIXES.some((suffix) => entry.endsWith(suffix));
+}
+
+function baseSnapshotPathOf(artifactPath) {
+  for (const suffix of SQLITE_SIDE_SUFFIXES) {
+    if (suffix && artifactPath.endsWith(`${SNAPSHOT_FILE_SUFFIX}${suffix}`)) {
+      return artifactPath.slice(0, -suffix.length);
+    }
+  }
+  return artifactPath;
+}
+
+/**
+ * List any orphaned or active detached split-snapshot files (including SQLite
+ * `-wal`, `-shm`, and `-journal` sidecars) belonging to `dbPath`.
+ * @param {Object} fsImpl - Filesystem implementation (`existsSync`, `readdirSync`).
+ * @param {string} dbPath - Replica SQLite database path.
+ * @return {string[]} Sorted list of matching split-snapshot artifact paths.
+ */
+function listSplitSnapshotArtifactPaths(fsImpl, dbPath) {
+  if (!dbPath || dbPath === MEMORY_DB_PATH) {
+    return [];
+  }
+  const dir = path.dirname(dbPath);
+  if (!fsImpl.existsSync(dir)) {
+    return [];
+  }
+  const prefix = `${path.basename(dbPath)}${SNAPSHOT_FILE_MARKER}`;
+  let entries;
+  try {
+    entries = fsImpl.readdirSync(dir);
+  } catch (error) {
+    if (error?.code === ERRNO_ENOENT) {
+      return [];
+    }
+    throw error;
+  }
+  const matches = [];
+  for (const entry of entries) {
+    if (isSplitSnapshotArtifactEntry(entry, prefix)) {
+      matches.push(path.join(dir, entry));
+    }
+  }
+  matches.sort();
+  return matches;
 }
 
 function unlinkSnapshotArtifacts(snapshotPath) {
@@ -35,20 +90,19 @@ function unlinkSnapshotArtifacts(snapshotPath) {
   }
 }
 
-function cleanupStaleSnapshotFiles(dbPath, activeSnapshotPaths) {
-  const dir = path.dirname(dbPath);
-  if (!fs.existsSync(dir)) return;
-  const prefix = `${path.basename(dbPath)}${SNAPSHOT_FILE_MARKER}`;
-  const entries = fs.readdirSync(dir);
-  for (const entry of entries) {
-    if (!entry.startsWith(prefix) || !entry.endsWith(SNAPSHOT_FILE_SUFFIX)) {
+/**
+ * Remove stale detached split-snapshot files (and SQLite sidecars) for `dbPath`,
+ * skipping any snapshot currently tracked in `activeSnapshotPaths`.
+ * @param {string} dbPath - Replica SQLite database path.
+ * @param {Set<string>} [activeSnapshotPaths] - Currently active snapshot base paths.
+ */
+function cleanupStaleSplitSnapshotFiles(dbPath, activeSnapshotPaths = null) {
+  const artifacts = listSplitSnapshotArtifactPaths(fs, dbPath);
+  for (const artifactPath of artifacts) {
+    if (activeSnapshotPaths?.has(baseSnapshotPathOf(artifactPath))) {
       continue;
     }
-    const candidatePath = path.join(dir, entry);
-    if (activeSnapshotPaths.has(candidatePath)) {
-      continue;
-    }
-    unlinkSnapshotArtifacts(candidatePath);
+    fs.rmSync(artifactPath, {force: true});
   }
 }
 
@@ -74,25 +128,13 @@ function openPinnedSourceReadDb(dbPath, tableName) {
   }
 }
 
-async function copyPinnedTableToDetachedDb({
-  sourceReadDb,
-  tempDb,
-  tableName,
-  tableSql,
-  assertStillActive,
-  yieldTurn,
-  isClosed,
-}) {
-  if (!tableSql) {
-    return;
-  }
-  tempDb.exec(tableSql);
+function buildCopyStatements(sourceReadDb, tempDb, tableName) {
   const quotedTable = quoteSqliteIdentifier(tableName);
   const columns = sourceReadDb.prepare(`PRAGMA table_info(${quotedTable})`)
     .all()
     .map((column) => column.name);
   if (columns.length === 0) {
-    return;
+    return {hasColumns: false, selectSql: '', insertChunk: null};
   }
   const quotedColumns = columns.map(quoteSqliteIdentifier).join(SQL_LIST_SEPARATOR);
   const placeholders = columns.map(() => SQL_PLACEHOLDER).join(SQL_LIST_SEPARATOR);
@@ -105,21 +147,64 @@ async function copyPinnedTableToDetachedDb({
       insertStmt.run(row);
     }
   });
-  const iterator = sourceReadDb.prepare(selectSql).raw(true).iterate();
-  let chunk = [];
-  for (const row of iterator) {
-    if (isClosed()) return;
-    chunk.push(row);
-    if (chunk.length >= MATERIALIZE_CHUNK_ROWS) {
-      if (typeof assertStillActive === TYPE_FUNCTION) assertStillActive();
-      insertChunk(chunk);
-      chunk = [];
-      if (typeof yieldTurn === TYPE_FUNCTION) await yieldTurn();
-    }
+  return {hasColumns: true, selectSql, insertChunk};
+}
+
+function flushCopyChunk(statements, chunk, assertStillActive, isClosed) {
+  assertStillActive?.();
+  if (isClosed()) {
+    return false;
   }
-  if (chunk.length > 0 && !isClosed()) {
-    if (typeof assertStillActive === TYPE_FUNCTION) assertStillActive();
-    insertChunk(chunk);
+  statements.insertChunk(chunk);
+  return true;
+}
+
+async function copyPinnedTableToDetachedDb({
+  sourceReadDb,
+  tempDb,
+  tableName,
+  tableSql,
+  assertStillActive,
+  yieldTurn,
+  isClosed,
+  onIteratorOpen,
+  onIteratorClose,
+}) {
+  if (!tableSql) {
+    return;
+  }
+  tempDb.exec(tableSql);
+  const statements = buildCopyStatements(sourceReadDb, tempDb, tableName);
+  if (!statements.hasColumns) {
+    return;
+  }
+  const iterator = sourceReadDb
+    .prepare(statements.selectSql)
+    .raw(true)
+    .safeIntegers(true)
+    .iterate();
+  onIteratorOpen(iterator);
+  try {
+    let chunk = [];
+    while (!isClosed()) {
+      const next = iterator.next();
+      if (next.done) {
+        break;
+      }
+      chunk.push(next.value);
+      if (chunk.length >= MATERIALIZE_CHUNK_ROWS) {
+        if (!flushCopyChunk(statements, chunk, assertStillActive, isClosed)) {
+          return;
+        }
+        chunk = [];
+        await yieldTurn?.();
+      }
+    }
+    if (chunk.length > 0 && !isClosed()) {
+      flushCopyChunk(statements, chunk, assertStillActive, isClosed);
+    }
+  } finally {
+    onIteratorClose();
   }
 }
 
@@ -131,6 +216,7 @@ async function copyPinnedTableToDetachedDb({
  * @param {Object} params
  * @param {string} params.dbPath - Source SQLite database path.
  * @param {string} params.tableName - Logical table name to snapshot.
+ * @param {Set<string>} [params.activeSnapshotPaths] - Owner-tracked active snapshot paths.
  * @return {Object} Snapshot reader {prepare, materialize, close, snapshotPath}.
  */
 function openDetachedSplitSnapshotDatabase({
@@ -138,17 +224,33 @@ function openDetachedSplitSnapshotDatabase({
   tableName,
   activeSnapshotPaths = new Set(),
 }) {
-  cleanupStaleSnapshotFiles(dbPath, activeSnapshotPaths);
+  cleanupStaleSplitSnapshotFiles(dbPath, activeSnapshotPaths);
   const {sourceReadDb, tableSql} = openPinnedSourceReadDb(dbPath, tableName);
   let activeSourceReadDb = sourceReadDb;
+  let activeIterator = null;
+  let activeTempDb = null;
   let materializedDb = null;
   let snapshotPath = null;
   let closed = false;
+
+  const closeActiveIterator = () => {
+    if (!activeIterator) return;
+    const iterator = activeIterator;
+    activeIterator = null;
+    iterator.return?.();
+  };
 
   const closeSourceReadDb = () => {
     if (!activeSourceReadDb) return;
     const db = activeSourceReadDb;
     activeSourceReadDb = null;
+    closeDatabaseQuietly(db);
+  };
+
+  const closeTempDb = () => {
+    if (!activeTempDb) return;
+    const db = activeTempDb;
+    activeTempDb = null;
     closeDatabaseQuietly(db);
   };
 
@@ -184,42 +286,53 @@ function openDetachedSplitSnapshotDatabase({
       snapshotPath =
         `${dbPath}${SNAPSHOT_FILE_MARKER}${randomUUID()}${SNAPSHOT_FILE_SUFFIX}`;
       activeSnapshotPaths.add(snapshotPath);
-      let tempDb = null;
       try {
-        tempDb = new Database(snapshotPath);
-        tempDb.exec(TEMP_DB_PRAGMAS_SQL);
+        activeTempDb = new Database(snapshotPath);
+        activeTempDb.exec(TEMP_DB_PRAGMAS_SQL);
         await copyPinnedTableToDetachedDb({
           sourceReadDb: activeSourceReadDb,
-          tempDb,
+          tempDb: activeTempDb,
           tableName,
           tableSql,
           assertStillActive,
           yieldTurn,
           isClosed: () => closed,
+          onIteratorOpen: (iterator) => {
+            activeIterator = iterator;
+          },
+          onIteratorClose: closeActiveIterator,
         });
         if (closed) {
-          closeDatabaseQuietly(tempDb);
+          closeTempDb();
           cleanupMaterialized();
           return;
         }
-        materializedDb = tempDb;
-        tempDb = null;
+        materializedDb = activeTempDb;
+        activeTempDb = null;
       } catch (error) {
-        closeDatabaseQuietly(tempDb);
+        closeActiveIterator();
+        closeTempDb();
         cleanupMaterialized();
         throw error;
       } finally {
         // Release the live source WAL read-mark unconditionally before any
         // child/target backfill RPC starts.
+        closeActiveIterator();
         closeSourceReadDb();
       }
     },
     close() {
       closed = true;
+      closeActiveIterator();
       closeSourceReadDb();
+      closeTempDb();
       cleanupMaterialized();
     },
   };
 }
 
-export {openDetachedSplitSnapshotDatabase};
+export {
+  cleanupStaleSplitSnapshotFiles,
+  listSplitSnapshotArtifactPaths,
+  openDetachedSplitSnapshotDatabase,
+};

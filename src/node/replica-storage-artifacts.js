@@ -1,4 +1,7 @@
 import {inspectDbPathCustody} from '../storage/retained-read-view-custody.js';
+import {
+  listSplitSnapshotArtifactPaths,
+} from '../partition/partition-split-snapshot-reader.js';
 
 const REPLICA_STORAGE_ARTIFACT_SUFFIXES = Object.freeze([
   '',
@@ -22,20 +25,22 @@ const RETRYABLE_UNLINK_CODES = new Set([
   'EPERM',
 ]);
 
-function replicaStorageArtifactPaths(dbPath) {
-  return REPLICA_STORAGE_ARTIFACT_SUFFIXES.map((suffix) =>
+function replicaStorageArtifactPaths(fs, dbPath) {
+  const basePaths = REPLICA_STORAGE_ARTIFACT_SUFFIXES.map((suffix) =>
     `${dbPath}${suffix}`);
+  const snapshotPaths = listSplitSnapshotArtifactPaths(fs, dbPath);
+  return [...basePaths, ...snapshotPaths];
 }
 
 function replicaStorageArtifactsAbsent(fs, dbPath) {
-  return replicaStorageArtifactPaths(dbPath).every((artifactPath) =>
+  return replicaStorageArtifactPaths(fs, dbPath).every((artifactPath) =>
     !fs.existsSync(artifactPath));
 }
 
 async function removeReplicaStorageArtifacts(fs, dbPath, beforeRemove) {
   const custody = inspectDbPathCustody(dbPath);
   if (custody.hasLiveOrUnclosedReaders) {
-    const blockedOutcomes = replicaStorageArtifactPaths(dbPath).map(
+    const blockedOutcomes = replicaStorageArtifactPaths(fs, dbPath).map(
       (artifactPath) => ({
         artifactPath,
         outcome: fs.existsSync(artifactPath) ?
@@ -52,7 +57,7 @@ async function removeReplicaStorageArtifacts(fs, dbPath, beforeRemove) {
     });
   }
   const outcomes = Array.from({length: 0});
-  for (const artifactPath of replicaStorageArtifactPaths(dbPath)) {
+  for (const artifactPath of replicaStorageArtifactPaths(fs, dbPath)) {
     if (!fs.existsSync(artifactPath)) {
       outcomes.push({artifactPath,
         outcome: REPLICA_STORAGE_ARTIFACT_OUTCOME.ALREADY_ABSENT});

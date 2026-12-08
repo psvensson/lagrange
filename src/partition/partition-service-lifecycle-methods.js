@@ -21,6 +21,9 @@ import {
 } from '../storage/retained-read-view-custody.js';
 import {clearRemoteLiveQueryCdcSubscribers} from
   './partition-live-query-cdc-remote.js';
+import {
+  cleanupStaleSplitSnapshotFiles,
+} from './partition-split-snapshot-reader.js';
 
 const {
   PARTITION_SERVICE_DEFAULT,
@@ -102,6 +105,10 @@ function closePartitionPersistenceResources(service) {
   if (service.db) {
     service.db.close();
     service.db = null;
+  }
+  if (service.dbPath &&
+      service.dbPath !== PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH) {
+    cleanupStaleSplitSnapshotFiles(service.dbPath);
   }
   clearLogicalDataSizeHandles(service);
 }
