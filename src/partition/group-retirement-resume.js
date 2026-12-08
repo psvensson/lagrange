@@ -64,6 +64,11 @@ import {
 
 const TABLES_TABLE = 'tables';
 const DELETE_OPERATION = 'DELETE';
+function isAwaitedWorkflowWork(work, workflowId, attempt) {
+  if (!work.retiring || work.workflowId !== workflowId) return false;
+  return attempt === undefined || work.attempt === attempt;
+}
+
 const RESUME_LOG_MSG = Object.freeze({
   RESUMED: 'Group retirement resumed from the durable record by the ' +
     'workflow owner',
@@ -221,8 +226,7 @@ function attachGroupRetirementResume(owner, spec) {
       return;
     }
     const latestWork = workIn(currentRecord(owner, tablesRow));
-    if (!latestWork.retiring || latestWork.workflowId !== workflowId ||
-        (attempt !== undefined && latestWork.attempt !== attempt)) {
+    if (!isAwaitedWorkflowWork(latestWork, workflowId, attempt)) {
       return;
     }
     clearLeaseWaitForTable(tableKey, key);
@@ -241,9 +245,8 @@ function attachGroupRetirementResume(owner, spec) {
       const currentWork = workIn(record);
       const last = durableOwnershipClaimOf(
         owner.parsePartitionTransition?.(record)?.metadata);
-      const stillAwaitedWork = currentWork.retiring &&
-        currentWork.workflowId === workflowId &&
-        (attempt === undefined || currentWork.attempt === attempt);
+      const stillAwaitedWork = isAwaitedWorkflowWork(
+        currentWork, workflowId, attempt);
       const leaseUnrenewed = !Number.isFinite(last.leaseExpiresAt) ||
         last.leaseExpiresAt <= readWaitClock(owner);
       if (stillAwaitedWork && leaseUnrenewed) {

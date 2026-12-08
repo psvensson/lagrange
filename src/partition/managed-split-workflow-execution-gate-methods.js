@@ -97,6 +97,22 @@ function isRedeliveredAcceptedFailure(ackResult, failure, ackStatus, ack) {
     failure.participantKey === ack[PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY];
 }
 
+async function handleRejectedSplitAck(owner, workflowId, ackResult, ackStatus,
+  ack) {
+  const current = owner.resolveWorkflowState(workflowId);
+  const failure = current?.metadata?.splitSourceFailure;
+  if (isRedeliveredAcceptedFailure(ackResult, failure, ackStatus, ack)) {
+    dispatchAcceptedSplitFailure(owner, workflowId, failure);
+  } else if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
+      ackStatus === SPLIT_ACK_STATUS.CLEANUP_COMPLETED &&
+      isForeignWorkflowOwner(owner, current)) {
+    await delegateForeignWorkflowToResume(owner, workflowId, current);
+  } else {
+    await owner.resumeSplitDissolutionOnRedelivery(workflowId, ackResult, ack);
+  }
+  return owner.buildRejectedSplitAckOutcome(workflowId, ackResult);
+}
+
 async function buildAcceptedSplitAckOutcome(owner, workflow, workflowId,
   ackResult, ackStatus, ack) {
   let splitCutoverApplied =
@@ -422,18 +438,8 @@ class ManagedSplitWorkflowExecutionGateMethods {
       this, workflowId, ackResult, ackStatus, ack);
     if (duplicateOutcome.handled) return duplicateOutcome.outcome;
     if (ackResult?.result !== PARTICIPANT_ACK_RESULT.ACCEPTED) {
-      const current = this.resolveWorkflowState(workflowId);
-      const failure = current?.metadata?.splitSourceFailure;
-      if (isRedeliveredAcceptedFailure(ackResult, failure, ackStatus, ack)) {
-        dispatchAcceptedSplitFailure(this, workflowId, failure);
-      } else if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
-          ackStatus === SPLIT_ACK_STATUS.CLEANUP_COMPLETED &&
-          isForeignWorkflowOwner(this, current)) {
-        await delegateForeignWorkflowToResume(this, workflowId, current);
-      } else {
-        await this.resumeSplitDissolutionOnRedelivery(workflowId, ackResult, ack);
-      }
-      return this.buildRejectedSplitAckOutcome(workflowId, ackResult);
+      return handleRejectedSplitAck(
+        this, workflowId, ackResult, ackStatus, ack);
     }
 
     // Failure dispatch is deliberately unawaited inside the reaction owner:

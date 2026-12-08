@@ -269,18 +269,25 @@ function transitionGenerationOf(row) {
   return Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function selectFreshestWorkflowRow(owner, workflowId, priorWorkflow) {
+function workflowTableIdOf(owner, workflowId, priorWorkflow) {
   const resolved = owner.resolveWorkflowState?.(workflowId);
-  const workflow = resolved && typeof resolved === 'object' ?
-    resolved : priorWorkflow;
-  const tableId = String(workflow?.tableId || '');
+  const workflow = resolved?.tableId ? resolved : priorWorkflow;
+  return String(workflow?.tableId || '');
+}
+
+function pickFresherRow(lineage, viewRow) {
+  if (!lineage || !viewRow) {
+    return lineage || viewRow;
+  }
+  return transitionGenerationOf(viewRow) > transitionGenerationOf(lineage) ?
+    viewRow : lineage;
+}
+
+function selectFreshestWorkflowRow(owner, workflowId, priorWorkflow) {
+  const tableId = workflowTableIdOf(owner, workflowId, priorWorkflow);
   const lineage = owner.workflowRecordLineages?.get?.(workflowId) || null;
   const viewRow = tableId ? owner.getTableInfo?.(tableId) || null : null;
-  if (lineage && viewRow) {
-    return transitionGenerationOf(viewRow) > transitionGenerationOf(lineage) ?
-      viewRow : lineage;
-  }
-  return lineage || viewRow;
+  return pickFresherRow(lineage, viewRow);
 }
 
 /**

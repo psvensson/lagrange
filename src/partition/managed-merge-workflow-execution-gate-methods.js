@@ -57,20 +57,36 @@ async function resolveDuplicateMergeCutoverOutcome(owner, workflowId,
     mergeCutoverApplied: await reactToMergeCutoverOnAck(owner, workflowId, ack)}};
 }
 
+function dispatchMergeAbort(owner, workflowId, ackStatus, work) {
+  work.catch((error) => owner.logger.error(MANAGED_MERGE_LOG_MSG.ABORT_DISPATCH_FAILED, {
+    workflowId, ackStatus, error: error?.message || error,
+  }));
+}
+
+async function handleRejectedMergeAck(owner, workflowId, ackResult, ackStatus, ack) {
+  const current = owner.resolveWorkflowState(workflowId);
+  const foreignDup = ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
+    isForeignWorkflowOwner(owner, current);
+  if (foreignDup && MERGE_ACK_FAILURE_STATUSES.has(ackStatus)) {
+    dispatchMergeAbort(owner, workflowId, ackStatus,
+      delegateForeignWorkflowToResume(owner, workflowId, current));
+  } else if (foreignDup && ackStatus === MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED) {
+    await delegateForeignWorkflowToResume(owner, workflowId, current);
+  } else {
+    await owner.resumeMergeDissolutionOnRedelivery(workflowId, ackResult, ack);
+  }
+  return owner.buildRejectedMergeAckOutcome(workflowId, ackResult);
+}
+
 async function buildAcceptedMergeAckOutcome(owner, workflow, workflowId,
   ackResult, ackStatus, ack) {
-  let mergeCutoverApplied =
-    workflow.status === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE;
+  let mergeCutoverApplied = workflow.status === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE;
   if (MERGE_ACK_FAILURE_STATUSES.has(ackStatus)) {
     const current = owner.resolveWorkflowState(workflowId);
     const work = isForeignWorkflowOwner(owner, current) ?
       delegateForeignWorkflowToResume(owner, workflowId, current) :
       owner.abortMergeOnSourceFailure(workflowId, ackStatus);
-    work.catch((error) => {
-      owner.logger.error(MANAGED_MERGE_LOG_MSG.ABORT_DISPATCH_FAILED, {
-        workflowId, ackStatus, error: error?.message || error,
-      });
-    });
+    dispatchMergeAbort(owner, workflowId, ackStatus, work);
     mergeCutoverApplied = false;
   }
   if (ackStatus === MERGE_ACK_STATUS.CATCHUP_READY) {
@@ -438,23 +454,8 @@ class ManagedMergeWorkflowExecutionGateMethods {
       this, workflowId, ackResult, ackStatus, ack);
     if (duplicateOutcome.handled) return duplicateOutcome.outcome;
     if (ackResult?.result !== PARTICIPANT_ACK_RESULT.ACCEPTED) {
-      const current = this.resolveWorkflowState(workflowId);
-      if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
-          MERGE_ACK_FAILURE_STATUSES.has(ackStatus) &&
-          isForeignWorkflowOwner(this, current)) {
-        delegateForeignWorkflowToResume(this, workflowId, current).catch((error) => {
-          this.logger.error(MANAGED_MERGE_LOG_MSG.ABORT_DISPATCH_FAILED, {
-            workflowId, ackStatus, error: error?.message || error,
-          });
-        });
-      } else if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
-          ackStatus === MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED &&
-          isForeignWorkflowOwner(this, current)) {
-        await delegateForeignWorkflowToResume(this, workflowId, current);
-      } else {
-        await this.resumeMergeDissolutionOnRedelivery(workflowId, ackResult, ack);
-      }
-      return this.buildRejectedMergeAckOutcome(workflowId, ackResult);
+      return handleRejectedMergeAck(
+        this, workflowId, ackResult, ackStatus, ack);
     }
 
     return buildAcceptedMergeAckOutcome(
