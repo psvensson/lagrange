@@ -856,6 +856,10 @@ function buildTrackedPriorityRecoveryPlanningProjection(service, planningSnapsho
   );
 }
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
 function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnapshot = null) {
   if (!planningSnapshot || typeof planningSnapshot !== 'object') {
     return null;
@@ -894,14 +898,12 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
         providedPublicationRecoveryGate?.publicationStatus ?? null :
         snapshotPublicationStatus,
       publicationObservationState:
-        typeof planningSnapshot.publicationObservationState === 'string' &&
-          planningSnapshot.publicationObservationState.length > 0 ?
+        isNonEmptyString(planningSnapshot.publicationObservationState) ?
           planningSnapshot.publicationObservationState :
           providedPublicationRecoveryGate?.publicationObservationState ??
           null,
       recoveryProtocolState:
-        typeof planningSnapshot.recoveryProtocolState === 'string' &&
-          planningSnapshot.recoveryProtocolState.length > 0 ?
+        isNonEmptyString(planningSnapshot.recoveryProtocolState) ?
           planningSnapshot.recoveryProtocolState :
           providedPublicationRecoveryGate?.recoveryProtocolState ??
           null,
@@ -978,8 +980,7 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       planningSnapshot.priorityPartitionSummary :
       publicationRecoveryGate?.priorityPartitionSummary || null;
   const publicationObservationState =
-    typeof planningSnapshot.publicationObservationState === 'string' &&
-    planningSnapshot.publicationObservationState.length > 0 ?
+    isNonEmptyString(planningSnapshot.publicationObservationState) ?
       planningSnapshot.publicationObservationState :
       publicationRecoveryGate?.publicationObservationState || null;
   const snapshotPublicationStatus = readStateField(
@@ -990,8 +991,7 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
     publicationRecoveryGate?.publicationStatus || null :
     snapshotPublicationStatus;
   const recoveryProtocolState =
-    typeof planningSnapshot.recoveryProtocolState === 'string' &&
-    planningSnapshot.recoveryProtocolState.length > 0 ?
+    isNonEmptyString(planningSnapshot.recoveryProtocolState) ?
       planningSnapshot.recoveryProtocolState :
       publicationRecoveryGate?.recoveryProtocolState || null;
   const publicationEpoch = Number.isFinite(planningSnapshot.publicationEpoch) ?
@@ -1000,8 +1000,7 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       Math.floor(publicationRecoveryGate.publicationEpoch) :
       null;
   const admissionState =
-    typeof planningSnapshot.admissionState === 'string' &&
-      planningSnapshot.admissionState.length > 0 ?
+    isNonEmptyString(planningSnapshot.admissionState) ?
       planningSnapshot.admissionState :
       typeof localPlanningAdmission?.admissionState === 'string' ?
         localPlanningAdmission.admissionState :

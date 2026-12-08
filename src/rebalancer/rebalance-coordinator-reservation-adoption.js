@@ -56,6 +56,48 @@ function isLocalStorageReservationsLeader(service) {
   return service.isLeader === true || service.role === RAFT_ROLE.LEADER;
 }
 
+function readNonEmptyNodeId(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function isActiveStorageReservationsReplicaService(service) {
+  return Boolean(service) &&
+    service.isShutdown !== true &&
+    service.partitionId === STORAGE_RESERVATIONS_PARTITION_ID;
+}
+
+function inspectLocalStorageReservationsLeadership(partitionServices) {
+  let hostedLocally = false;
+  let anyLocalLeader = false;
+  if (!(partitionServices instanceof Map)) {
+    return {hostedLocally, anyLocalLeader};
+  }
+  for (const service of partitionServices.values()) {
+    if (!isActiveStorageReservationsReplicaService(service)) {
+      continue;
+    }
+    hostedLocally = true;
+    if (isLocalStorageReservationsLeader(service)) {
+      anyLocalLeader = true;
+      break;
+    }
+  }
+  return {hostedLocally, anyLocalLeader};
+}
+
+function isRemoteStorageReservationsLeaderCached(owner) {
+  const localNodeId = readNonEmptyNodeId(owner?.nodeId);
+  if (!localNodeId) {
+    return false;
+  }
+  const partitionRow = owner?.systemTableCache?.get?.(
+    SYSTEM_TABLE_NAME.PARTITIONS,
+    STORAGE_RESERVATIONS_PARTITION_ID,
+  );
+  const leaderNodeId = readNonEmptyNodeId(partitionRow?.leader_node_id);
+  return Boolean(leaderNodeId && leaderNodeId !== localNodeId);
+}
+
 /**
  * Return true when this node is known NOT to lead `storage_reservations-p1`
  * and should therefore skip periodic sweeps (without stamping the throttle
@@ -70,41 +112,12 @@ function isLocalStorageReservationsLeader(service) {
 function shouldSkipPeriodicReservationReconcile(owner) {
   const partitionServices =
     owner?.cdcIntegrationService?.partitionServicesProvider?.();
-  if (partitionServices instanceof Map) {
-    let hostedLocally = false;
-    let anyLocalLeader = false;
-    for (const service of partitionServices.values()) {
-      if (!service ||
-          service.isShutdown === true ||
-          service.partitionId !== STORAGE_RESERVATIONS_PARTITION_ID) {
-        continue;
-      }
-      hostedLocally = true;
-      if (isLocalStorageReservationsLeader(service)) {
-        anyLocalLeader = true;
-        break;
-      }
-    }
-    if (hostedLocally) {
-      return !anyLocalLeader;
-    }
+  const localLeadership =
+    inspectLocalStorageReservationsLeadership(partitionServices);
+  if (localLeadership.hostedLocally) {
+    return !localLeadership.anyLocalLeader;
   }
-  const localNodeId = typeof owner?.nodeId === 'string' &&
-    owner.nodeId.length > 0 ?
-    owner.nodeId :
-    null;
-  if (!localNodeId) {
-    return false;
-  }
-  const partitionRow = owner?.systemTableCache?.get?.(
-    SYSTEM_TABLE_NAME.PARTITIONS,
-    STORAGE_RESERVATIONS_PARTITION_ID,
-  );
-  const leaderNodeId = typeof partitionRow?.leader_node_id === 'string' &&
-    partitionRow.leader_node_id.length > 0 ?
-    partitionRow.leader_node_id :
-    null;
-  return Boolean(leaderNodeId && leaderNodeId !== localNodeId);
+  return isRemoteStorageReservationsLeaderCached(owner);
 }
 
 /**

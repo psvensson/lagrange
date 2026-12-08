@@ -265,36 +265,35 @@ function classifyActiveGateSnapshotReadinessEntry(
   return ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.FRESH;
 }
 
-function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
-  if (isPublicationActiveGateHandoffRecord(planningSnapshot?.snapshotCoverage)) {
-    return planningSnapshot.snapshotCoverage;
+function recordActiveGateSnapshotObservation(state, nodeId, entry) {
+  if (!nodeId || !isPublicationActiveGateHandoffRecord(entry)) {
+    return;
   }
-  const presentNodeRowIds = collectPresentNodeRowIdSet(
-    planningSnapshot?.nodeRows,
+  const status = classifyActiveGateSnapshotReadinessEntry(
+    nodeId,
+    entry,
+    state.presentNodeRowIds,
   );
-  const observedNodeIds = [];
-  let sawStaleEntry = false;
-  const recordEntry = (nodeId, entry) => {
-    if (!nodeId || !isPublicationActiveGateHandoffRecord(entry)) {
-      return;
-    }
-    const status = classifyActiveGateSnapshotReadinessEntry(
-      nodeId,
-      entry,
-      presentNodeRowIds,
-    );
-    if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.STALE) {
-      sawStaleEntry = true;
-      return;
-    }
-    if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.FRESH) {
-      observedNodeIds.push(nodeId);
-    }
+  if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.STALE) {
+    state.sawStaleEntry = true;
+    return;
+  }
+  if (status === ACTIVE_GATE_SNAPSHOT_OBSERVATION_STATUS.FRESH) {
+    state.observedNodeIds.push(nodeId);
+  }
+}
+
+function collectActiveGateSnapshotObservations(planningSnapshot) {
+  const state = {
+    presentNodeRowIds: collectPresentNodeRowIdSet(planningSnapshot?.nodeRows),
+    observedNodeIds: [],
+    sawStaleEntry: false,
   };
   if (Array.isArray(planningSnapshot?.readinessEntries)) {
     for (let index = 0; index < planningSnapshot.readinessEntries.length; index += 1) {
       const entry = planningSnapshot.readinessEntries[index];
-      recordEntry(
+      recordActiveGateSnapshotObservation(
+        state,
         normalizePublicationActiveGateHandoffNodeId(entry?.nodeId),
         entry,
       );
@@ -302,22 +301,41 @@ function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
   }
   if (isPublicationActiveGateHandoffRecord(planningSnapshot?.readinessByNodeId)) {
     for (const [key, entry] of Object.entries(planningSnapshot.readinessByNodeId)) {
-      recordEntry(normalizePublicationActiveGateHandoffNodeId(key), entry);
+      recordActiveGateSnapshotObservation(
+        state,
+        normalizePublicationActiveGateHandoffNodeId(key),
+        entry,
+      );
     }
   }
+  return state;
+}
+
+function resolveActiveGateSnapshotCoverageRevision(planningSnapshot) {
+  const latestPublished = planningSnapshot?.latestPublishedPublicationRow;
+  const latest = planningSnapshot?.latestPublicationRow;
+  return resolvePublicationActiveGateHandoffFirstInteger(
+    planningSnapshot?.sourceSnapshotVersion,
+    latestPublished?.sourceSnapshotVersion,
+    latestPublished?.publicationEpoch,
+    latest?.sourceSnapshotVersion,
+    latest?.publicationEpoch,
+  );
+}
+
+function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
+  if (isPublicationActiveGateHandoffRecord(planningSnapshot?.snapshotCoverage)) {
+    return planningSnapshot.snapshotCoverage;
+  }
+  const {observedNodeIds, sawStaleEntry} =
+    collectActiveGateSnapshotObservations(planningSnapshot);
   const normalizedNodeIds = normalizePublicationActiveGateHandoffNodeIdList(
     observedNodeIds,
   );
   if (normalizedNodeIds.length === 0 && !sawStaleEntry) {
     return PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_RECORD;
   }
-  const revision = resolvePublicationActiveGateHandoffFirstInteger(
-    planningSnapshot?.sourceSnapshotVersion,
-    planningSnapshot?.latestPublishedPublicationRow?.sourceSnapshotVersion,
-    planningSnapshot?.latestPublishedPublicationRow?.publicationEpoch,
-    planningSnapshot?.latestPublicationRow?.sourceSnapshotVersion,
-    planningSnapshot?.latestPublicationRow?.publicationEpoch,
-  );
+  const revision = resolveActiveGateSnapshotCoverageRevision(planningSnapshot);
   return Object.freeze({
     nodeIds: normalizedNodeIds,
     ...(revision !== PUBLICATION_ACTIVE_GATE_HANDOFF_ABSENT_INTEGER ?
@@ -325,6 +343,31 @@ function buildPublicationActiveGateSnapshotCoverage(planningSnapshot) {
       {}),
     fresh: !sawStaleEntry,
   });
+}
+
+function buildActivePublicationRowMetadataFields(activePublicationRow) {
+  if (!activePublicationRow) {
+    return {};
+  }
+  const fields = {};
+  if (activePublicationRow.status) {
+    fields.publicationStatus = activePublicationRow.status;
+  }
+  if (
+    activePublicationRow.sourceSnapshotVersion !== undefined &&
+    activePublicationRow.sourceSnapshotVersion !== null
+  ) {
+    fields.sourceSnapshotVersion = activePublicationRow.sourceSnapshotVersion;
+  }
+  return fields;
+}
+
+function buildPendingCandidateConvergenceFields(pendingCandidate) {
+  return {
+    pendingCandidateNodeIds: pendingCandidate?.nodeIds ?? [],
+    pendingCandidateAcknowledgedNodeIds:
+      pendingCandidate?.publicationRow?.acknowledgedNodeIds ?? [],
+  };
 }
 
 // The active gate's publication convergence from a planning snapshot, by the
@@ -348,20 +391,12 @@ function buildPublicationActiveGateMembershipConvergence(planningSnapshot) {
       publicationReads.latestPublishedPublicationRow?.publicationEpoch ??
       publicationReads.latestPublicationRow?.publicationEpoch ??
       0,
-    ...(activePublicationRow?.status ?
-      {publicationStatus: activePublicationRow.status} :
-      {}),
-    ...(activePublicationRow?.sourceSnapshotVersion !== undefined &&
-        activePublicationRow?.sourceSnapshotVersion !== null ?
-      {sourceSnapshotVersion: activePublicationRow.sourceSnapshotVersion} :
-      {}),
+    ...buildActivePublicationRowMetadataFields(activePublicationRow),
     publishedActiveNodeIds: resolvePublishedActiveNodeIds({
       ...publicationReads,
       requirePublishedMembership: true,
     }),
-    pendingCandidateNodeIds: pendingCandidate?.nodeIds ?? [],
-    pendingCandidateAcknowledgedNodeIds:
-      pendingCandidate?.publicationRow?.acknowledgedNodeIds ?? [],
+    ...buildPendingCandidateConvergenceFields(pendingCandidate),
   };
 }
 

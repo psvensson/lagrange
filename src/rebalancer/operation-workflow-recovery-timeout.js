@@ -20,12 +20,8 @@ import {
   isReplaceRemovalIntentDurable,
   isTargetFailureDetectorDead,
 } from './operation-workflow-replace-owner.js';
-import {
-  runDeferredSafetyReentryTurn,
-} from './operation-workflow-dispatch-rearm-evidence.js';
-import {
-  resolveOperationDrainOwnerAvailability,
-} from './operation-owner-availability-policy.js';
+import {runDeferredSafetyReentryTurn} from './operation-workflow-dispatch-rearm-evidence.js';
+import {resolveOperationDrainOwnerAvailability} from './operation-owner-availability-policy.js';
 
 // Fenced orphan adoption (audit findings 5+14): incomplete operations on
 // ORDINARY partitions whose recorded owner is remote join the sweep when
@@ -61,6 +57,17 @@ function extendOrphanSweepWithFencedAdoptions({
 
 const REPLACE_TIMEOUT_REENTRY_BOUNDARY = 'replace_timeout_reentry';
 const RESERVATION_RECONCILE_INTERVAL_MS = 30_000;
+
+function resolveReservationReconcileIntervalMs(config) {
+  const periodicCapMs = config?.periodicCheckIntervalMs ?? RESERVATION_RECONCILE_INTERVAL_MS;
+  return config?.reservationReconcileIntervalMs ??
+    Math.min(periodicCapMs, RESERVATION_RECONCILE_INTERVAL_MS);
+}
+
+function shouldSkipPeriodicReservationSweep(owner) {
+  const skipOwner = owner.emitter?.shouldSkipPeriodicReservationReconcile ? owner.emitter : owner;
+  return Boolean(skipOwner.shouldSkipPeriodicReservationReconcile?.());
+}
 const {
   INCOMPLETE_OPERATION_OBSERVATION_STATE,
   INCOMPLETE_OPERATION_VISIBILITY_SUPPLEMENT_MODE,
@@ -334,22 +341,14 @@ class OperationWorkflowRecoveryTimeout extends OperationWorkflowRecoveryStatusRe
   async reconcilePeriodicReservations() {
     const nowMs = this.resolveTimeoutCheckNowMs();
     const lastAtMs = this.lastReservationReconcileAtMs;
-    const periodicCapMs = this.config?.periodicCheckIntervalMs ??
-      RESERVATION_RECONCILE_INTERVAL_MS;
-    const intervalMs = this.config?.reservationReconcileIntervalMs ??
-      Math.min(periodicCapMs, RESERVATION_RECONCILE_INTERVAL_MS);
+    const intervalMs = resolveReservationReconcileIntervalMs(this.config);
     if (Number.isFinite(lastAtMs) && nowMs - lastAtMs < intervalMs) return;
-    const skipOwner = this.emitter?.shouldSkipPeriodicReservationReconcile ?
-      this.emitter : this;
-    if (skipOwner.shouldSkipPeriodicReservationReconcile?.()) return;
-    const result = await this.reconcileReservations({periodic: true})
-      .catch((error) => {
-        this.logger.warn(
-          REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
-          {error: error.message},
-        );
-        return null;
-      });
+    if (shouldSkipPeriodicReservationSweep(this)) return;
+    const result = await this.reconcileReservations({periodic: true}).catch((error) => {
+      this.logger.warn(REBALANCE_COORDINATOR_LOG_MSG.RESERVATION_RELEASE_FAILED,
+        {error: error.message});
+      return null;
+    });
     if (result?.skipped !== true) this.lastReservationReconcileAtMs = nowMs;
   }
   // Reconcile stale or materially advanced orphaned operations through their

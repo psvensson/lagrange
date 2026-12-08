@@ -42,7 +42,10 @@ const TARGET_THRESHOLD = 12;
 // 1680 -> 1597 in scripts/baselines/complexity-ratchet-baseline.json after
 // refactoring 165+ functions across test/distributed/ and src/, and promoted
 // test:complexity to a blocking CI structural regression gate.
-const BASELINE_COUNT = 1557;
+// 2026-12-08 (4-track 7-node scaling stack): tightened 1557 -> 1550 on the
+// checker hint after refactoring Track C helpers and eliminating 7 complexity
+// baseline identities.
+const BASELINE_COUNT = 1550;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const WRITE_BASELINE_FLAG = '--write-baseline';

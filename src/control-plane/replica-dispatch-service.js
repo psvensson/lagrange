@@ -39,6 +39,49 @@ function unregisterMessageGroupHandlers(mgService, handlers) {
   );
 }
 
+function unregisterTransportPeerConnectedListener(service) {
+  if (service.transportPeerConnectedListener && service.messageRouter?.off) {
+    service.messageRouter.off(
+      TRANSPORT_EVENT.CONNECTION_ESTABLISHED,
+      service.transportPeerConnectedListener,
+    );
+    service.messageRouter.off(
+      TRANSPORT_EVENT.NODE_CONNECTED,
+      service.transportPeerConnectedListener,
+    );
+  }
+  service.transportPeerConnectedListener = null;
+}
+
+function clearDeferredRetriesOnStop(service) {
+  for (const operationId of service.operationDispatchDeferredRetries.keys()) {
+    service.clearDeferredOperationDispatchRetry(operationId);
+  }
+  service.operationDispatchDeferralBackoffByOperationId?.clear();
+  for (
+    const deferredAckRetry of
+    service.membershipPublicationAckDeferredRetries.values()
+  ) {
+    if (deferredAckRetry?.timeoutHandle) {
+      service.clearTimeoutFn(deferredAckRetry.timeoutHandle);
+    }
+  }
+  service.membershipPublicationAckDeferredRetries.clear();
+}
+
+function shutdownDispatchQueuesOnStop(service) {
+  if (Array.isArray(service.operationDispatchQueues) &&
+      service.operationDispatchQueues.length > 0) {
+    for (const operationDispatchQueue of service.operationDispatchQueues) {
+      operationDispatchQueue.shutdown();
+    }
+  } else {
+    service.operationDispatchQueue.shutdown();
+  }
+  service.nodeReadyRetryQueue.shutdown();
+  service.membershipPublicationAdvanceQueue.shutdown();
+}
+
 class ReplicaDispatchService extends ReplicaDispatchReadinessCapture {
   /**
    * A pre-canonical target's services row has no provable entity binding.
@@ -118,17 +161,7 @@ class ReplicaDispatchService extends ReplicaDispatchReadinessCapture {
     }
     this.readinessPlanningSnapshotUnsubscribe = null;
 
-    if (this.transportPeerConnectedListener && this.messageRouter?.off) {
-      this.messageRouter.off(
-        TRANSPORT_EVENT.CONNECTION_ESTABLISHED,
-        this.transportPeerConnectedListener,
-      );
-      this.messageRouter.off(
-        TRANSPORT_EVENT.NODE_CONNECTED,
-        this.transportPeerConnectedListener,
-      );
-    }
-    this.transportPeerConnectedListener = null;
+    unregisterTransportPeerConnectedListener(this);
 
     for (const [mgService, handlers] of this.messageGroupHandlers) {
       unregisterMessageGroupHandlers(mgService, handlers);
@@ -142,30 +175,8 @@ class ReplicaDispatchService extends ReplicaDispatchReadinessCapture {
     this.nodeReadyRetryWatermarks.clear();
     this.readinessPlanningSnapshotTokenByOwnerKey.clear();
     this.readinessPlanningSnapshotPendingTokenByOwnerKey.clear();
-    for (const operationId of this.operationDispatchDeferredRetries.keys()) {
-      this.clearDeferredOperationDispatchRetry(operationId);
-    }
-    this.operationDispatchDeferralBackoffByOperationId?.clear();
-    for (
-      const deferredAckRetry of
-      this.membershipPublicationAckDeferredRetries.values()
-    ) {
-      if (deferredAckRetry?.timeoutHandle) {
-        this.clearTimeoutFn(deferredAckRetry.timeoutHandle);
-      }
-    }
-    this.membershipPublicationAckDeferredRetries.clear();
-
-    if (Array.isArray(this.operationDispatchQueues) &&
-        this.operationDispatchQueues.length > 0) {
-      for (const operationDispatchQueue of this.operationDispatchQueues) {
-        operationDispatchQueue.shutdown();
-      }
-    } else {
-      this.operationDispatchQueue.shutdown();
-    }
-    this.nodeReadyRetryQueue.shutdown();
-    this.membershipPublicationAdvanceQueue.shutdown();
+    clearDeferredRetriesOnStop(this);
+    shutdownDispatchQueuesOnStop(this);
 
     this.state = DISPATCH_STATE.STOPPED;
     this.logger.info(DISPATCH_LOG_MSG.STOPPED, {nodeId: this.nodeId});

@@ -82,6 +82,21 @@ function resolveCoordinatorPublisherNodeId(options, coordinator) {
 
 const CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR = ';';
 
+function formatStateFieldForMemo(value) {
+  const state = readStateField(value);
+  return state === STATE_ABSENT ? '' : state;
+}
+
+function formatNodeRowSemanticFingerprint(row) {
+  const nodeId = row?.node_id ?? '';
+  const status = formatStateFieldForMemo(row?.status);
+  const connectionState = formatStateFieldForMemo(row?.connection_state);
+  const nodeAddress = row?.node_address ?? '';
+  const bootIncarnation = row?.boot_incarnation ?? '';
+  return `${nodeId}|${status}|${connectionState}|` +
+    `${nodeAddress}|${bootIncarnation}`;
+}
+
 function buildNodesSemanticMemoFingerprint(cache) {
   const rows = cache?.getAll?.(TABLES.NODES);
   if (!Array.isArray(rows) || rows.length === 0) {
@@ -89,22 +104,44 @@ function buildNodesSemanticMemoFingerprint(cache) {
   }
   const parts = new Array(rows.length);
   for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    const status = readStateField(row?.status);
-    const connectionState = readStateField(row?.connection_state);
-    parts[index] = `${row?.node_id ?? ''}|` +
-      `${status === STATE_ABSENT ? '' : status}|` +
-      `${connectionState === STATE_ABSENT ? '' : connectionState}|` +
-      `${row?.node_address ?? ''}|${row?.boot_incarnation ?? ''}`;
+    parts[index] = formatNodeRowSemanticFingerprint(rows[index]);
   }
   parts.sort();
   return parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR);
 }
 
+function readCacheTableMutationVersion(cache, tableName) {
+  return cache?.getTableMutationVersion?.(tableName);
+}
+
+function formatClusterCandidateSyncMemoKey(
+  publisherNodeId,
+  identity,
+  owner,
+  token,
+  pubVersion,
+  cache,
+) {
+  const nodeGen = identity.nodePlanningGeneration ?? 0;
+  const semanticSeq =
+    owner.semanticGenerationTracker?.semanticChangeSequence ?? 0;
+  return `${publisherNodeId}:` +
+    `${identity.globalPlanningGeneration}:` +
+    `${nodeGen}:` +
+    `${semanticSeq}:` +
+    `${owner.recoveryEpochRevision}:` +
+    `${owner.readinessSnapshotGeneration}:` +
+    `${token.transportTopologyGeneration}:` +
+    `${pubVersion}:` +
+    `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}:` +
+    `${buildNodesSemanticMemoFingerprint(cache)}`;
+}
+
 function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) {
   if (!isDefaultClusterCandidateSyncOptions(options)) return null;
   const cache = coordinator.systemTableCache;
-  const pubVersion = cache?.getTableMutationVersion?.(
+  const pubVersion = readCacheTableMutationVersion(
+    cache,
     TABLES.CONTROL_PLANE_PUBLICATIONS,
   );
   if (pubVersion === undefined) return null;
@@ -119,16 +156,14 @@ function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) 
   if (!identity) return null;
   const token = owner.captureToken();
   if (!token || token.transportTopologyValid === false) return null;
-  return `${publisherNodeId}:` +
-    `${identity.globalPlanningGeneration}:` +
-    `${identity.nodePlanningGeneration ?? 0}:` +
-    `${owner.semanticGenerationTracker?.semanticChangeSequence ?? 0}:` +
-    `${owner.recoveryEpochRevision}:` +
-    `${owner.readinessSnapshotGeneration}:` +
-    `${token.transportTopologyGeneration}:` +
-    `${pubVersion}:` +
-    `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}:` +
-    `${buildNodesSemanticMemoFingerprint(cache)}`;
+  return formatClusterCandidateSyncMemoKey(
+    publisherNodeId,
+    identity,
+    owner,
+    token,
+    pubVersion,
+    cache,
+  );
 }
 
 class MembershipPublicationCoordinatorPlanning extends

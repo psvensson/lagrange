@@ -59,7 +59,9 @@ const TARGET_THRESHOLD = 20;
 // 2026-11-05: tightened 146 -> 145 on the inventory refresh checker hint.
 // 2026-11-17: tightened 145 -> 144 after unified-rebalancer-rebalance-loop extraction.
 // 2026-11-19: tightened 144 -> 143 on the checker's hint after composing repairs.
-const BASELINE_COUNT = 141;
+// 2026-12-08 (4-track 7-node scaling stack): tightened 141 -> 140 on the
+// checker hint after extracting private helpers in replica-dispatch-reconcile-callbacks.
+const BASELINE_COUNT = 140;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const METRIC_ID_COGNITIVE = 'cognitive';

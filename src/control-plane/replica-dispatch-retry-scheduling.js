@@ -31,6 +31,124 @@ function extractOperationDispatchTargetNodeId(row = null) {
   return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
 }
 
+function readPreviousDeferralStreak(previous) {
+  if (!previous) {
+    return {
+      consecutiveDeferrals: 0,
+      targetNodeId: null,
+      lastErrorMessage: null,
+      lastInfoLogAtMs: -Infinity,
+      suppressedLogCount: 0,
+    };
+  }
+  return {
+    consecutiveDeferrals: previous.consecutiveDeferrals || 0,
+    targetNodeId: previous.targetNodeId || null,
+    lastErrorMessage: previous.lastErrorMessage ?? null,
+    lastInfoLogAtMs: previous.lastInfoLogAtMs ?? -Infinity,
+    suppressedLogCount: previous.suppressedLogCount || 0,
+  };
+}
+
+function buildNextDeferralStreakState(
+  prior,
+  targetNodeId,
+  errorMessage,
+  nowMs,
+) {
+  const consecutiveDeferrals = prior.consecutiveDeferrals + 1;
+  const shouldLogInfo =
+    consecutiveDeferrals === 1 ||
+    errorMessage !== prior.lastErrorMessage ||
+    nowMs - prior.lastInfoLogAtMs >= OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS;
+  const resolvedTargetNodeId = targetNodeId || prior.targetNodeId;
+  const state = shouldLogInfo ?
+    {
+      consecutiveDeferrals,
+      targetNodeId: resolvedTargetNodeId,
+      lastErrorMessage: errorMessage,
+      lastInfoLogAtMs: nowMs,
+      suppressedLogCount: 0,
+    } :
+    {
+      consecutiveDeferrals,
+      targetNodeId: resolvedTargetNodeId,
+      lastErrorMessage: prior.lastErrorMessage,
+      lastInfoLogAtMs: prior.lastInfoLogAtMs,
+      suppressedLogCount: prior.suppressedLogCount + 1,
+    };
+  return {
+    state,
+    streak: {
+      consecutiveDeferrals,
+      targetNodeId: resolvedTargetNodeId,
+      shouldLogInfo,
+      suppressedCount: prior.suppressedLogCount,
+    },
+  };
+}
+
+function readCurrentDeferralStreakCount(service, operationId) {
+  return service.operationDispatchDeferralBackoffByOperationId?.get(operationId)
+    ?.consecutiveDeferrals || 1;
+}
+
+function deferExistingOperationDispatchRetry({
+  service,
+  operationId,
+  errorLike,
+  errorMessage,
+  row,
+  existing,
+  deferredContext,
+  refreshRowBeforeDispatch,
+  visibilityOnly,
+}) {
+  const currentStreak = readCurrentDeferralStreakCount(service, operationId);
+  const retryAfterMs = service.resolveOperationDispatchRetryAfterMs(
+    errorLike,
+    currentStreak,
+  );
+  const desiredAttemptAt = Date.now() + retryAfterMs;
+  existing.visibilityOnly &&= visibilityOnly;
+  return updateExistingOperationDispatchDeferredRetry({
+    deferredContext,
+    desiredAttemptAt,
+    errorMessage,
+    existing,
+    operationId,
+    refreshRowBeforeDispatch,
+    retryAfterMs,
+    row,
+    service,
+  });
+}
+
+function logOperationDispatchDeferred(
+  service,
+  operationId,
+  streak,
+  retryAfterMs,
+  errorMessage,
+) {
+  const logPayload = {
+    nodeId: service.nodeId,
+    operationId,
+    ...(streak.targetNodeId ? {targetNodeId: streak.targetNodeId} : {}),
+    retryAfterMs,
+    consecutiveDeferrals: streak.consecutiveDeferrals,
+    ...(streak.suppressedCount > 0 ?
+      {suppressedCount: streak.suppressedCount} :
+      {}),
+    error: errorMessage,
+  };
+  if (streak.shouldLogInfo) {
+    service.logger.info(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
+  } else {
+    service.logger.debug(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
+  }
+}
+
 function canDeferOperationDispatchRetry(operationId, errorLike) {
   return Boolean(operationId) && isRetryableControlPlaneError(errorLike);
 }
@@ -220,32 +338,17 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     if (!this.operationDispatchDeferralBackoffByOperationId) {
       this.operationDispatchDeferralBackoffByOperationId = new Map();
     }
-    const nowMs = Date.now();
-    const targetNodeId = extractOperationDispatchTargetNodeId(row);
-    const previous =
-      this.operationDispatchDeferralBackoffByOperationId.get(operationId);
-    const consecutiveDeferrals = (previous?.consecutiveDeferrals || 0) + 1;
-    const previousErrorMessage = previous?.lastErrorMessage ?? null;
-    const previousInfoLogAtMs = previous?.lastInfoLogAtMs ?? -Infinity;
-    const suppressedCount = previous?.suppressedLogCount || 0;
-    const shouldLogInfo =
-      consecutiveDeferrals === 1 ||
-      errorMessage !== previousErrorMessage ||
-      nowMs - previousInfoLogAtMs >= OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS;
-    const state = {
-      consecutiveDeferrals,
-      targetNodeId: targetNodeId || previous?.targetNodeId || null,
-      lastErrorMessage: shouldLogInfo ? errorMessage : previousErrorMessage,
-      lastInfoLogAtMs: shouldLogInfo ? nowMs : previousInfoLogAtMs,
-      suppressedLogCount: shouldLogInfo ? 0 : suppressedCount + 1,
-    };
+    const prior = readPreviousDeferralStreak(
+      this.operationDispatchDeferralBackoffByOperationId.get(operationId),
+    );
+    const {state, streak} = buildNextDeferralStreakState(
+      prior,
+      extractOperationDispatchTargetNodeId(row),
+      errorMessage,
+      Date.now(),
+    );
     this.operationDispatchDeferralBackoffByOperationId.set(operationId, state);
-    return {
-      consecutiveDeferrals,
-      targetNodeId: state.targetNodeId,
-      shouldLogInfo,
-      suppressedCount,
-    };
+    return streak;
   }
 
   resetOperationDispatchDeferralBackoff(operationId) {
@@ -293,25 +396,16 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     );
     const visibilityOnly = isVisibilityLagDispatchFailure(errorLike);
     if (existing) {
-      const currentStreak =
-        this.operationDispatchDeferralBackoffByOperationId?.get(operationId)
-          ?.consecutiveDeferrals || 1;
-      const retryAfterMs = this.resolveOperationDispatchRetryAfterMs(
-        errorLike,
-        currentStreak,
-      );
-      const desiredAttemptAt = Date.now() + retryAfterMs;
-      existing.visibilityOnly &&= visibilityOnly;
-      return updateExistingOperationDispatchDeferredRetry({
-        deferredContext,
-        desiredAttemptAt,
-        errorMessage,
-        existing,
-        operationId,
-        refreshRowBeforeDispatch,
-        retryAfterMs,
-        row,
+      return deferExistingOperationDispatchRetry({
         service: this,
+        operationId,
+        errorLike,
+        errorMessage,
+        row,
+        existing,
+        deferredContext,
+        refreshRowBeforeDispatch,
+        visibilityOnly,
       });
     }
 
@@ -339,22 +433,13 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
       ),
     };
     this.operationDispatchDeferredRetries.set(operationId, deferredRetry);
-    const logPayload = {
-      nodeId: this.nodeId,
+    logOperationDispatchDeferred(
+      this,
       operationId,
-      ...(streak.targetNodeId ? {targetNodeId: streak.targetNodeId} : {}),
+      streak,
       retryAfterMs,
-      consecutiveDeferrals: streak.consecutiveDeferrals,
-      ...(streak.suppressedCount > 0 ?
-        {suppressedCount: streak.suppressedCount} :
-        {}),
-      error: errorMessage,
-    };
-    if (streak.shouldLogInfo) {
-      this.logger.info(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
-    } else {
-      this.logger.debug(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED, logPayload);
-    }
+      errorMessage,
+    );
     this.recordWorkflowOwnerOperationDispatchDeferredRetry(
       operationId,
       deferredRetry,

@@ -31,11 +31,8 @@ import {
 } from './query-executor-partition-failure.js';
 import {resolvePartitionExecutionBuilders} from './query-executor-partition-request-builders.js';
 import {publishedLeaderGapOf} from '../control-plane/control-plane-owner-fact-read-contract.js';
-import {
-  resolvePartitionTableId,
-} from '../bootstrap/system-partition-classification.js';
+import {resolvePartitionTableId} from '../bootstrap/system-partition-classification.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
-const CONSOLE_ONLY_ERROR_LEVEL = 'error';
 import {
   UNKNOWN_OUTCOME_DECISION,
   createUnknownOutcomeRedelivery,
@@ -62,6 +59,7 @@ const {
   normalizeParticipantFailureString,
 } = QUERY_EXECUTOR_SHARED;
 
+const CONSOLE_ONLY_ERROR_LEVEL = 'error';
 const LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS = 30;
 const EXECUTE_ON_PARTITION_BOOLEAN_ARGS_ERR =
   'executeOnPartition requires boolean preferLeader and allowBroadcast before deliveryOptions';
@@ -142,6 +140,16 @@ function resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts) {
   return hasPlanningRefreshPendingDenial(routingSnapshot) &&
     currentMaxAttempts < LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS ?
     LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS : currentMaxAttempts;
+}
+
+function logQueryRoutingFailure(logger, partitionId, address, error) {
+  const context = {partitionId, address, error};
+  if (resolvePartitionTableId({partitionId}) === SYSTEM_TABLE_NAME.LOGS &&
+      logger?.logConsoleOnly) {
+    logger.logConsoleOnly(CONSOLE_ONLY_ERROR_LEVEL, QUERY_LOG_MSG.QUERY_ROUTING_FAILED, context);
+  } else {
+    logger.error(QUERY_LOG_MSG.QUERY_ROUTING_FAILED, context);
+  }
 }
 
 class QueryExecutorPartitionDelivery extends QueryExecutorBase {
@@ -746,24 +754,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               );
               continue;
             }
-            const routingFailureContext = {
-              partitionId,
-              address,
-              error: errorMessage,
-            };
-            if (resolvePartitionTableId({partitionId}) === SYSTEM_TABLE_NAME.LOGS &&
-                this.logger?.logConsoleOnly) {
-              this.logger.logConsoleOnly(
-                CONSOLE_ONLY_ERROR_LEVEL,
-                QUERY_LOG_MSG.QUERY_ROUTING_FAILED,
-                routingFailureContext,
-              );
-            } else {
-              this.logger.error(
-                QUERY_LOG_MSG.QUERY_ROUTING_FAILED,
-                routingFailureContext,
-              );
-            }
+            logQueryRoutingFailure(this.logger, partitionId, address, errorMessage);
             if (unknownOutcome.isUnresolved()) {
               const unresolvedResult = settleUnresolvedCaughtWriteError({
                 executor: this, forRead, executionOptions, errorMessage, error,

@@ -157,6 +157,91 @@ function shouldApplyRetainedBacklogCap() {
   return this.isWriteDeferred();
 }
 
+const TRANSIENT_PRESSURE_FAMILY_RULES = Object.freeze([
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.PARTICIPANT_FAILURE,
+    anyOf: Object.freeze([
+      LOG_PRESSURE_MESSAGE_FRAGMENT.PARTICIPANT_FAILURE,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.TRANSIENT_CDC_SQL_ERROR,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.TRANSIENT_CDC_SQL_EXCEPTION,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.FAILED_TO_UPDATE_SYSTEM_TABLE_ROW,
+      LOG_PRESSURE_MESSAGE_FRAGMENT
+        .DEFERRED_RETRYABLE_REPLICA_OPERATION_TRANSITION_FAILURE,
+    ]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.CONNECTION_CLOSED,
+    allOf: Object.freeze([
+      LOG_PRESSURE_MESSAGE_FRAGMENT.CONNECTION_CLOSED,
+      LOCAL_STR_CLOSED,
+    ]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.NO_CONNECTION,
+    anyOf: Object.freeze([
+      LOG_PRESSURE_MESSAGE_FRAGMENT.NO_CONNECTION,
+      LOG_PRESSURE_MESSAGE_FRAGMENT
+        .FAILED_TO_RECONNECT_TARGET_NODE_BEFORE_DELIVERY,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.RECONNECTION_FAILED,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.WEBSOCKET_ERROR,
+    ]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.MESSAGE_TIMEOUT,
+    anyOf: Object.freeze([LOG_PRESSURE_MESSAGE_FRAGMENT.MESSAGE_TIMEOUT]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.QUERY_ROUTING_FAILED,
+    anyOf: Object.freeze([
+      LOG_PRESSURE_MESSAGE_FRAGMENT.QUERY_ROUTING_FAILED,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.PARALLEL_QUERY_EXECUTION_FAILED,
+      LOG_PRESSURE_MESSAGE_FRAGMENT.QUERY_EXECUTION_FAILED,
+      LOG_PRESSURE_MESSAGE_FRAGMENT
+        .PARTITION_ROUTING_CANDIDATES_FILTERED_BY_READINESS,
+      LOG_PRESSURE_MESSAGE_FRAGMENT
+        .FAILED_TO_QUERY_OPERATIONS_FROM_SYSTEM_TABLE,
+    ]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.FORWARD_WRITE_FAILED,
+    anyOf: Object.freeze([LOG_PRESSURE_MESSAGE_FRAGMENT.FORWARD_WRITE_FAILED]),
+  }),
+  Object.freeze({
+    family: LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT,
+    anyOf: Object.freeze([LOG_PRESSURE_MESSAGE_FRAGMENT.WAIT_BOUND_SPENT]),
+  }),
+]);
+
+function selectStringField(primary, secondary) {
+  if (typeof primary === LOCAL_STR_STRING) {
+    return primary;
+  }
+  return typeof secondary === LOCAL_STR_STRING ? secondary : LOCAL_STR_EMPTY;
+}
+
+function resolvePressureFingerprintResourceId(metadata) {
+  const scope = metadata.scope && typeof metadata.scope === 'object' ?
+    metadata.scope :
+    null;
+  const partitionId = selectStringField(
+    metadata.partitionId,
+    scope?.partitionId,
+  );
+  const tableName = selectStringField(metadata.tableName, scope?.tableName);
+  const waitResourceId = selectStringField(
+    scope?.targetService,
+    metadata.wait,
+  );
+  return partitionId || tableName || waitResourceId || LOCAL_STR_EMPTY;
+}
+
+function matchesTransientPressureFamilyRule(message, rule) {
+  if (rule.allOf) {
+    return rule.allOf.every((fragment) => message.includes(fragment));
+  }
+  return rule.anyOf.some((fragment) => message.includes(fragment));
+}
+
 /**
  * Build a stable fingerprint used to collapse repeated pressure logs.
  * @param {Object} entry
@@ -164,9 +249,9 @@ function shouldApplyRetainedBacklogCap() {
  * @private
  */
 function buildPressureFingerprint(entry) {
-  const message = typeof entry?.message === 'string' ?
+  const message = typeof entry?.message === LOCAL_STR_STRING ?
     entry.message.trim() :
-    '';
+    LOCAL_STR_EMPTY;
   if (!message) {
     return null;
   }
@@ -174,26 +259,16 @@ function buildPressureFingerprint(entry) {
     typeof entry.metadata === 'object' ?
     entry.metadata :
     {};
-  const subsystem = typeof metadata.subsystem === 'string' ?
+  const subsystem = typeof metadata.subsystem === LOCAL_STR_STRING ?
     metadata.subsystem :
-    '';
-  const scope = metadata.scope && typeof metadata.scope === 'object' ?
-    metadata.scope :
-    null;
-  const partitionId = typeof metadata.partitionId === 'string' ?
-    metadata.partitionId :
-    (typeof scope?.partitionId === 'string' ? scope.partitionId : '');
-  const tableName = typeof metadata.tableName === 'string' ?
-    metadata.tableName :
-    (typeof scope?.tableName === 'string' ? scope.tableName : '');
-  const waitResourceId = typeof scope?.targetService === 'string' ?
-    scope.targetService :
-    (typeof metadata.wait === 'string' ? metadata.wait : '');
+    LOCAL_STR_EMPTY;
   const transientFamily = this.resolveTransientPressureFamily(
     message,
-    partitionId || tableName || waitResourceId || '',
+    resolvePressureFingerprintResourceId(metadata),
   );
-  const fingerprintNodeId = transientFamily ? '' : (entry?.nodeId || '');
+  const fingerprintNodeId = transientFamily ?
+    LOCAL_STR_EMPTY :
+    (entry?.nodeId || LOCAL_STR_EMPTY);
   return [
     String(entry?.level || LOCAL_STR_INFO).toUpperCase(),
     fingerprintNodeId,
@@ -214,68 +289,14 @@ function resolveTransientPressureFamily(message, resourceId = LOCAL_STR_EMPTY) {
   if (typeof message !== LOCAL_STR_STRING || message.length === LOCAL_NUM_ZERO) {
     return null;
   }
-  const normalizedResourceId = typeof resourceId === 'string' ?
+  const normalizedResourceId = typeof resourceId === LOCAL_STR_STRING ?
     resourceId.trim() :
-    '';
+    LOCAL_STR_EMPTY;
   const suffix = normalizedResourceId || 'shared';
-  if (
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.PARTICIPANT_FAILURE) ||
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.TRANSIENT_CDC_SQL_ERROR) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT.TRANSIENT_CDC_SQL_EXCEPTION,
-    ) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT.FAILED_TO_UPDATE_SYSTEM_TABLE_ROW,
-    ) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT
-        .DEFERRED_RETRYABLE_REPLICA_OPERATION_TRANSITION_FAILURE,
-    )
-  ) {
-    return `${LOG_PRESSURE_FAMILY.PARTICIPANT_FAILURE}:${suffix}`;
-  }
-  if (
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.CONNECTION_CLOSED) &&
-    message.includes(LOCAL_STR_CLOSED)
-  ) {
-    return `${LOG_PRESSURE_FAMILY.CONNECTION_CLOSED}:${suffix}`;
-  }
-  if (
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.NO_CONNECTION) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT
-        .FAILED_TO_RECONNECT_TARGET_NODE_BEFORE_DELIVERY,
-    ) ||
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.RECONNECTION_FAILED) ||
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.WEBSOCKET_ERROR)
-  ) {
-    return `${LOG_PRESSURE_FAMILY.NO_CONNECTION}:${suffix}`;
-  }
-  if (message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.MESSAGE_TIMEOUT)) {
-    return `${LOG_PRESSURE_FAMILY.MESSAGE_TIMEOUT}:${suffix}`;
-  }
-  if (
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.QUERY_ROUTING_FAILED) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT.PARALLEL_QUERY_EXECUTION_FAILED,
-    ) ||
-    message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.QUERY_EXECUTION_FAILED) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT
-        .PARTITION_ROUTING_CANDIDATES_FILTERED_BY_READINESS,
-    ) ||
-    message.includes(
-      LOG_PRESSURE_MESSAGE_FRAGMENT
-        .FAILED_TO_QUERY_OPERATIONS_FROM_SYSTEM_TABLE,
-    )
-  ) {
-    return `${LOG_PRESSURE_FAMILY.QUERY_ROUTING_FAILED}:${suffix}`;
-  }
-  if (message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.FORWARD_WRITE_FAILED)) {
-    return `${LOG_PRESSURE_FAMILY.FORWARD_WRITE_FAILED}:${suffix}`;
-  }
-  if (message.includes(LOG_PRESSURE_MESSAGE_FRAGMENT.WAIT_BOUND_SPENT)) {
-    return `${LOG_PRESSURE_FAMILY.WAIT_BOUND_SPENT}:${suffix}`;
+  for (const rule of TRANSIENT_PRESSURE_FAMILY_RULES) {
+    if (matchesTransientPressureFamilyRule(message, rule)) {
+      return `${rule.family}:${suffix}`;
+    }
   }
   return null;
 }

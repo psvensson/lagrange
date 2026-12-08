@@ -148,6 +148,51 @@ function shouldPreferRuntimeTargetProgressRow(
   );
 }
 
+function resetDeferralBackoffIfNotDeferred(service, operationId) {
+  if (!service.operationDispatchDeferredRetries.has(operationId)) {
+    service.resetOperationDispatchDeferralBackoff(operationId);
+  }
+}
+
+function buildReplayOperationDispatchOptions(
+  service,
+  row,
+  context,
+  reasons,
+  dispatchWake,
+) {
+  return {
+    dispatchWake,
+    cause: REPLICA_DISPATCH_SERVICE_LITERAL.REPLICA_OPERATION_DISPATCH,
+    ...(service.isRuntimeTargetProgressWakeOperation(row, context) ?
+      {ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN} :
+      {}),
+    ...(isRoutineCreateRearmWake(context, reasons) ?
+      {routineCreateRearmWake: true} :
+      {}),
+  };
+}
+
+function buildPendingOperationDispatchOptions(context, reasons, dispatchWake) {
+  return {
+    dispatchWake,
+    routineCreateRearmWake: isRoutineCreateRearmWake(context, reasons),
+    readyNodeId:
+      typeof context?.readyNodeId === 'string' &&
+      context.readyNodeId.length > 0 ?
+        context.readyNodeId :
+        null,
+    readyNodeRow:
+      context?.readyNodeRow && typeof context.readyNodeRow === 'object' ?
+        context.readyNodeRow :
+        null,
+    [REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH]:
+      context?.[
+        REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH
+      ] === true,
+  };
+}
+
 /**
  * Reconcile-queue callbacks and cache-change handlers attached to the dispatch
  * service prototype. These run with the service instance as `this`, sharing the
@@ -315,22 +360,20 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
         if (
           typeof this.rebalanceCoordinator.dispatchOperation === 'function'
         ) {
-          await this.rebalanceCoordinator.dispatchOperation(operation, {
-            dispatchWake,
-            cause: REPLICA_DISPATCH_SERVICE_LITERAL.REPLICA_OPERATION_DISPATCH,
-            ...(this.isRuntimeTargetProgressWakeOperation(row, context) ?
-              {ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN} :
-              {}),
-            ...(isRoutineCreateRearmWake(context, reasons) ?
-              {routineCreateRearmWake: true} :
-              {}),
-          });
+          await this.rebalanceCoordinator.dispatchOperation(
+            operation,
+            buildReplayOperationDispatchOptions(
+              this,
+              row,
+              context,
+              reasons,
+              dispatchWake,
+            ),
+          );
         } else {
           await this.rebalanceCoordinator.executeOperation(operation);
         }
-        if (!this.operationDispatchDeferredRetries.has(operationId)) {
-          this.resetOperationDispatchDeferralBackoff(operationId);
-        }
+        resetDeferralBackoffIfNotDeferred(this, operationId);
         return;
       }
 
@@ -363,30 +406,15 @@ const REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS = {
               ownerTurnPolicy: OPERATION_OWNER_TURN_POLICY.RETAIN,
             },
           );
-          if (!this.operationDispatchDeferredRetries.has(operationId)) {
-            this.resetOperationDispatchDeferralBackoff(operationId);
-          }
+          resetDeferralBackoffIfNotDeferred(this, operationId);
         }
         return;
       }
 
-      await this.dispatchOperationRow(row, {
-        dispatchWake,
-        routineCreateRearmWake: isRoutineCreateRearmWake(context, reasons),
-        readyNodeId:
-          typeof context?.readyNodeId === 'string' &&
-          context.readyNodeId.length > 0 ?
-            context.readyNodeId :
-            null,
-        readyNodeRow:
-          context?.readyNodeRow && typeof context.readyNodeRow === 'object' ?
-            context.readyNodeRow :
-            null,
-        [REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH]:
-          context?.[
-            REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH
-          ] === true,
-      });
+      await this.dispatchOperationRow(
+        row,
+        buildPendingOperationDispatchOptions(context, reasons, dispatchWake),
+      );
     } catch (error) {
       if (
         this.deferOperationDispatchRetry(

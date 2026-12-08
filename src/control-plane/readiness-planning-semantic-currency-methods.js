@@ -29,6 +29,32 @@ const mapGet = Function.call.bind(Map.prototype.get);
 const mapSet = Function.call.bind(Map.prototype.set);
 const objectFreeze = Object.freeze;
 
+function isOwnedTransportGraceAdvance(activeBuild, change, impact) {
+  return Boolean(
+    activeBuild &&
+    activeBuild.recordingNodeId &&
+    change?.nodeId === activeBuild.recordingNodeId &&
+    impact?.semanticChanged &&
+    !impact.globalChanged &&
+    impact.affectedNodeIds?.length === 1 &&
+    impact.affectedNodeIds[0] === activeBuild.ownerKey,
+  );
+}
+
+function refreshSingleNodeLivenessIdentity(
+  service,
+  canProjectFromRow,
+  nodeId,
+  row,
+  observedAtMs,
+) {
+  if (canProjectFromRow) {
+    service.projectNodeLivenessFromRow(nodeId, row, observedAtMs);
+  } else {
+    service.getNodeLivenessSemanticIdentity(nodeId, observedAtMs);
+  }
+}
+
 const readinessPlanningSemanticCurrencyMethods = {
   enqueueAffectedOwnerKey(ownerKey, reason, excludedQueueOwnerKey = null) {
     const optionsByBuildKey = mapGet(
@@ -113,14 +139,10 @@ const readinessPlanningSemanticCurrencyMethods = {
     const impact =
       this.semanticGenerationTracker.recordNodeLivenessChange(change);
     const activeBuild = this.activeOwnedTransportGraceBuild;
-    const isOwnedGraceAdvance = Boolean(
-      activeBuild &&
-      activeBuild.recordingNodeId &&
-      change?.nodeId === activeBuild.recordingNodeId &&
-      impact?.semanticChanged &&
-      !impact.globalChanged &&
-      impact.affectedNodeIds?.length === 1 &&
-      impact.affectedNodeIds[0] === activeBuild.ownerKey,
+    const isOwnedGraceAdvance = isOwnedTransportGraceAdvance(
+      activeBuild,
+      change,
+      impact,
     );
     if (isOwnedGraceAdvance) {
       activeBuild.advances += 1;
@@ -374,23 +396,23 @@ const readinessPlanningSemanticCurrencyMethods = {
         const nodeId = readOwnerKey(rows[index]);
         if (nodeId) {
           if (nodeId === ownerKey) sawOwnerKey = true;
-          if (canProjectFromRow) {
-            this.service.projectNodeLivenessFromRow(
-              nodeId,
-              rows[index],
-              observedAtMs,
-            );
-          } else {
-            this.service.getNodeLivenessSemanticIdentity(nodeId, observedAtMs);
-          }
+          refreshSingleNodeLivenessIdentity(
+            this.service,
+            canProjectFromRow,
+            nodeId,
+            rows[index],
+            observedAtMs,
+          );
         }
       }
       if (ownerKey && !sawOwnerKey) {
-        if (canProjectFromRow) {
-          this.service.projectNodeLivenessFromRow(ownerKey, null, observedAtMs);
-        } else {
-          this.service.getNodeLivenessSemanticIdentity(ownerKey, observedAtMs);
-        }
+        refreshSingleNodeLivenessIdentity(
+          this.service,
+          canProjectFromRow,
+          ownerKey,
+          null,
+          observedAtMs,
+        );
       }
       return false;
     } catch {

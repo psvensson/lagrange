@@ -96,6 +96,77 @@ function reportDirectDeliveryExhausted(
   });
 }
 
+function resolveDirectDeliveryContext(options) {
+  const transportDeliveryOptions = options?.transportDeliveryOptions || null;
+  return {
+    transportDeliveryOptions,
+    signal: transportDeliveryOptions?.signal,
+    deliveryLifetime: transportDeliveryOptions?.deliveryLifetime ?? null,
+  };
+}
+
+function resolveDirectDeliveryRetryConfig(service, options) {
+  const maxAttempts =
+    Number.isInteger(options?.maxAttempts) && options.maxAttempts > 0 ?
+      options.maxAttempts :
+      service.retryMaxAttempts;
+  return {
+    maxAttempts,
+    disableRetryDelay: options?.disableRetryDelay === true,
+    ...resolveDirectDeliveryContext(options),
+  };
+}
+
+function computeDirectDeliveryBackoffDelayMs(service, attempt) {
+  const baseDelay = Math.min(
+    service.retryInitialDelayMs *
+      Math.pow(service.retryBackoffMultiplier, attempt - 1),
+    service.retryMaxDelayMs,
+  );
+  const jitter = baseDelay * service.retryJitterFactor * Math.random();
+  return baseDelay + jitter;
+}
+
+function isTerminalDirectDeliveryOutcome(outcome) {
+  return isDeliveredTransportDeliveryOutcome(outcome) ||
+    isDeferredTransportDeliveryOutcome(outcome);
+}
+
+function assertDirectDeliveryTransportAvailable(
+  service,
+  messageId,
+  targetService,
+  literals,
+) {
+  if (service.transport) {
+    return;
+  }
+  service.logger.error(
+    literals.WEBSOCKET_TRANSPORT_NOT_AVAILABLE_FOR_MESSAGE_DELIVERY,
+    {
+      messageId,
+      targetService,
+      groupId: service.groupId,
+    },
+  );
+  throw new Error(literals.WEBSOCKET_TRANSPORT_REQUIRED_BUT_NOT_AVAILABLE);
+}
+
+function bindDirectOnlyMessageRetirement(pendingMessages, messageId, signal) {
+  const retire = () => pendingMessages.delete(messageId);
+  if (!signal) {
+    return retire;
+  }
+  if (signal.aborted) {
+    retire();
+  }
+  signal.addEventListener(TRANSPORT_EVENT.ABORT, retire, {once: true});
+  return () => {
+    signal.removeEventListener(TRANSPORT_EVENT.ABORT, retire);
+    retire();
+  };
+}
+
 function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
   const {
     DIRECT_ONLY_MESSAGE_TYPES,
@@ -225,29 +296,21 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
       const {id: messageId, targetService, payload} = messageEnvelope;
       // Transport is guaranteed to exist (validated in constructor)
       // but we still check at runtime for defense in depth
-      if (!this.transport) {
-        this.logger.error(
-          MESSAGE_GROUP_SERVICE_LITERAL.WEBSOCKET_TRANSPORT_NOT_AVAILABLE_FOR_MESSAGE_DELIVERY,
-          {
-            messageId,
-            targetService,
-            groupId: this.groupId,
-          },
-        );
-        throw new Error(
-          MESSAGE_GROUP_SERVICE_LITERAL.WEBSOCKET_TRANSPORT_REQUIRED_BUT_NOT_AVAILABLE,
-        );
-      }
+      assertDirectDeliveryTransportAvailable(
+        this,
+        messageId,
+        targetService,
+        MESSAGE_GROUP_SERVICE_LITERAL,
+      );
       let lastError = null;
       let lastDelivery = null;
-      const maxAttempts =
-        Number.isInteger(options?.maxAttempts) && options.maxAttempts > 0 ?
-          options.maxAttempts :
-          this.retryMaxAttempts;
-      const disableRetryDelay = options?.disableRetryDelay === true;
-      const signal = options?.transportDeliveryOptions?.signal;
-      const deliveryLifetime =
-        options?.transportDeliveryOptions?.deliveryLifetime ?? null;
+      const {
+        maxAttempts,
+        disableRetryDelay,
+        transportDeliveryOptions,
+        signal,
+        deliveryLifetime,
+      } = resolveDirectDeliveryRetryConfig(this, options);
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         if (isCallerAbortedDirectDelivery(signal, lastError, deliveryLifetime)) {
           break;
@@ -256,19 +319,14 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
         try {
           // Calculate delay with exponential backoff and jitter
           if (!disableRetryDelay && attempt > 0) {
-            const baseDelay = Math.min(
-              this.retryInitialDelayMs *
-                Math.pow(this.retryBackoffMultiplier, attempt - 1),
-              this.retryMaxDelayMs,
+            await this.sleep(
+              computeDirectDeliveryBackoffDelayMs(this, attempt),
             );
-            const jitter = baseDelay * this.retryJitterFactor * Math.random();
-            const delay = baseDelay + jitter;
-            await this.sleep(delay);
           }
           // Attempt delivery via transport
           const deliveryOptions = resolveTransportDeliveryOptions(
             targetService,
-            options?.transportDeliveryOptions || null,
+            transportDeliveryOptions,
             {
               payload,
               sourceGroup: this.groupId,
@@ -286,11 +344,9 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
             deliveryOptions,
           );
           // The transport outcome decides; MG does not interpret the answer.
-          const outcome = deliveryTransportOf(delivery);
-          if (isDeliveredTransportDeliveryOutcome(outcome)) {
+          if (isTerminalDirectDeliveryOutcome(deliveryTransportOf(delivery))) {
             return delivery;
           }
-          if (isDeferredTransportDeliveryOutcome(outcome)) return delivery;
           lastDelivery = delivery;
           lastError = buildDirectDeliveryError(delivery,
             MESSAGE_GROUP_SERVICE_LITERAL.MESSAGE_DELIVERY_NOT_ACKNOWLEDGED);
@@ -378,19 +434,20 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
         'Message delivery failed';
       // The local router grant can retire before raw ingress settles.
       // Its signal retires only this direct-only envelope, not the handler.
-      const signal = options.transportDeliveryOptions?.signal;
-      const deliveryLifetime =
-        options.transportDeliveryOptions?.deliveryLifetime ?? null;
-      const retire = () => this.pendingMessages.delete(messageId);
-      if (signal?.aborted) retire();
-      signal?.addEventListener(TRANSPORT_EVENT.ABORT, retire, {once: true});
+      const {transportDeliveryOptions, signal, deliveryLifetime} =
+        resolveDirectDeliveryContext(options);
+      const cleanupRetirement = bindDirectOnlyMessageRetirement(
+        this.pendingMessages,
+        messageId,
+        signal,
+      );
       try {
         const deliveryResult = await this.attemptDirectDelivery(
           messageEnvelope,
           {
             maxAttempts: 1,
             disableRetryDelay: true,
-            transportDeliveryOptions: options?.transportDeliveryOptions || null,
+            transportDeliveryOptions,
           },
         );
         if (!isDeliveredTransportDeliveryOutcome(deliveryTransportOf(deliveryResult))) {
@@ -417,8 +474,7 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
         messageEnvelope.status = MessageStatus.FAILED;
         throw error;
       } finally {
-        signal?.removeEventListener(TRANSPORT_EVENT.ABORT, retire);
-        retire();
+        cleanupRetirement();
       }
     }
     /**

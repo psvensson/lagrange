@@ -94,6 +94,28 @@ function capacityProjectionChanged(previous, current) {
     left.pressureState !== right.pressureState;
 }
 
+function resolveRecordGeneration(previousGeneration, changed) {
+  return changed ? nextGeneration(previousGeneration) : previousGeneration;
+}
+
+function buildNodeProjectionRecord(previous, projection) {
+  const previousProjection = previous ? previous.projection : null;
+  const changed = capacityProjectionChanged(previousProjection, projection);
+  const readinessSemanticChanged = readinessCapacitySemanticsChanged(
+    previousProjection,
+    projection,
+  );
+  const current = objectFreeze({
+    generation: resolveRecordGeneration(previous?.generation, changed),
+    readinessGeneration: resolveRecordGeneration(
+      previous?.readinessGeneration,
+      readinessSemanticChanged,
+    ),
+    projection,
+  });
+  return {changed, readinessSemanticChanged, current};
+}
+
 function readSourceRowKey(tableName, record) {
   if (!record) return null;
   let field;
@@ -451,19 +473,8 @@ class StorageCapacitySemanticProjectionOwner {
       nowMs,
     );
     const previous = mapGet(this.recordsByNodeId, nodeId);
-    const changed = capacityProjectionChanged(previous?.projection, projection);
-    const readinessSemanticChanged = readinessCapacitySemanticsChanged(
-      previous?.projection,
-      projection,
-    );
-    const current = objectFreeze({
-      generation: changed ? nextGeneration(previous?.generation) :
-        previous.generation,
-      readinessGeneration: readinessSemanticChanged ?
-        nextGeneration(previous?.readinessGeneration) :
-        previous.readinessGeneration,
-      projection,
-    });
+    const {changed, readinessSemanticChanged, current} =
+      buildNodeProjectionRecord(previous, projection);
     mapSet(this.recordsByNodeId, nodeId, current);
     if (rearm) this.armEarliestTimer(nowMs);
     if (changed) {

@@ -201,11 +201,7 @@ const LOGS_DELIVERY_SOURCE_PREFIXES = Object.freeze([
   'control-plane:logs-table:',
 ]);
 
-function isLogsDeliverySource(value) {
-  if (typeof value !== 'string' || value.length === 0) {
-    return false;
-  }
-  const normalized = value.toLowerCase();
+function matchesLogsDeliverySourcePrefix(normalized) {
   for (let index = 0; index < LOGS_DELIVERY_SOURCE_PREFIXES.length; index += 1) {
     const prefix = LOGS_DELIVERY_SOURCE_PREFIXES[index];
     if (normalized === prefix ||
@@ -215,26 +211,42 @@ function isLogsDeliverySource(value) {
       return true;
     }
   }
-  if (normalized.startsWith(DELIVERY_SOURCE_TARGET_PREFIX)) {
-    const targetPartitionId = extractTargetServicePartitionId(
-      normalized.slice(DELIVERY_SOURCE_TARGET_PREFIX.length),
-    );
-    return targetPartitionId !== null &&
-      resolvePartitionTableId({partitionId: targetPartitionId}) ===
-        SYSTEM_TABLE_NAME.LOGS;
-  }
-  const segments = normalized.split(DELIVERY_SOURCE_COLON_DELIMITER);
-  const [sourceKind, secondSegment, thirdSegment] = segments;
+  return false;
+}
+
+function matchesLogsDeliverySourceSegments(normalized) {
+  const [sourceKind, secondSegment, thirdSegment] =
+    normalized.split(DELIVERY_SOURCE_COLON_DELIMITER);
   if ((sourceKind === DELIVERY_SOURCE_QUERY_PREFIX ||
        sourceKind === DELIVERY_SOURCE_CDC_PREFIX) &&
       thirdSegment === SYSTEM_TABLE_NAME.LOGS) {
     return true;
   }
-  if (sourceKind === DELIVERY_SOURCE_CDC_BATCH_PREFIX &&
-      secondSegment === SYSTEM_TABLE_NAME.LOGS) {
+  return sourceKind === DELIVERY_SOURCE_CDC_BATCH_PREFIX &&
+    secondSegment === SYSTEM_TABLE_NAME.LOGS;
+}
+
+function isLogsTargetService(targetService) {
+  const targetPartitionId = extractTargetServicePartitionId(targetService);
+  return targetPartitionId !== null &&
+    resolvePartitionTableId({partitionId: targetPartitionId}) ===
+      SYSTEM_TABLE_NAME.LOGS;
+}
+
+function isLogsDeliverySource(value) {
+  if (typeof value !== 'string' || value.length === 0) {
+    return false;
+  }
+  const normalized = value.toLowerCase();
+  if (matchesLogsDeliverySourcePrefix(normalized)) {
     return true;
   }
-  return false;
+  if (normalized.startsWith(DELIVERY_SOURCE_TARGET_PREFIX)) {
+    return isLogsTargetService(
+      normalized.slice(DELIVERY_SOURCE_TARGET_PREFIX.length),
+    );
+  }
+  return matchesLogsDeliverySourceSegments(normalized);
 }
 
 function extractTargetServicePartitionId(targetService) {
@@ -271,10 +283,7 @@ function isLogsTableScope(scope) {
   if (isLogsDeliverySource(scope.deliverySource)) {
     return true;
   }
-  const targetPartitionId = extractTargetServicePartitionId(scope.targetService);
-  return targetPartitionId !== null &&
-    resolvePartitionTableId({partitionId: targetPartitionId}) ===
-      SYSTEM_TABLE_NAME.LOGS;
+  return isLogsTargetService(scope.targetService);
 }
 
 function resolveSink(spent, scope) {

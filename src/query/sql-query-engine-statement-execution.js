@@ -148,6 +148,52 @@ function isWriteMutationAstType(type) {
   );
 }
 
+function astTargetsLogsTable(ast) {
+  if (typeof ast?.table === LOCAL_STR_STRING &&
+      resolveSystemTableName(ast.table.toLowerCase()) ===
+        SYSTEM_TABLE_NAME.LOGS) {
+    return true;
+  }
+  return typeof ast?.from?.name === LOCAL_STR_STRING &&
+    resolveSystemTableName(ast.from.name.toLowerCase()) ===
+      SYSTEM_TABLE_NAME.LOGS;
+}
+
+function logCaughtQueryExecutionFailure(
+  logger,
+  ast,
+  sql,
+  failureResult,
+  error,
+) {
+  const executionFailureContext = {
+    sql: sql.substring(0, LOCAL_NUM_ONE_HUNDRED),
+    error: failureResult.error,
+    errorCode: failureResult.errorCode || null,
+    retryAfterMs: Number.isFinite(failureResult.retryAfterMs) ?
+      failureResult.retryAfterMs :
+      null,
+    deferRetry: failureResult.deferRetry === true,
+    stack: String(failureResult.error || '').includes(
+      LOCAL_STR_MAXIMUM_CALL_STACK_SIZE_EXCEEDED,
+    ) ?
+      error?.stack || null :
+      null,
+  };
+  if (astTargetsLogsTable(ast) && logger?.logConsoleOnly) {
+    logger.logConsoleOnly(
+      LOCAL_STR_ERROR,
+      QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
+      executionFailureContext,
+    );
+  } else {
+    logger.error(
+      QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
+      executionFailureContext,
+    );
+  }
+}
+
 class SQLQueryEngineStatementExecution extends
   SQLQueryEngineServiceLifecycleExecution {
   /**
@@ -478,39 +524,13 @@ class SQLQueryEngineStatementExecution extends
       }
 
       const failureResult = this.buildCaughtQueryExecutionFailure(error);
-      const executionFailureContext = {
-        sql: sql.substring(0, LOCAL_NUM_ONE_HUNDRED),
-        error: failureResult.error,
-        errorCode: failureResult.errorCode || null,
-        retryAfterMs: Number.isFinite(failureResult.retryAfterMs) ?
-          failureResult.retryAfterMs :
-          null,
-        deferRetry: failureResult.deferRetry === true,
-        stack: String(failureResult.error || '').includes(
-          LOCAL_STR_MAXIMUM_CALL_STACK_SIZE_EXCEEDED,
-        ) ?
-          error?.stack || null :
-          null,
-      };
-      const targetsLogsTable =
-        (typeof ast?.table === LOCAL_STR_STRING &&
-          resolveSystemTableName(ast.table.toLowerCase()) ===
-            SYSTEM_TABLE_NAME.LOGS) ||
-        (typeof ast?.from?.name === LOCAL_STR_STRING &&
-          resolveSystemTableName(ast.from.name.toLowerCase()) ===
-            SYSTEM_TABLE_NAME.LOGS);
-      if (targetsLogsTable && this.logger?.logConsoleOnly) {
-        this.logger.logConsoleOnly(
-          LOCAL_STR_ERROR,
-          QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
-          executionFailureContext,
-        );
-      } else {
-        this.logger.error(
-          QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
-          executionFailureContext,
-        );
-      }
+      logCaughtQueryExecutionFailure(
+        this.logger,
+        ast,
+        sql,
+        failureResult,
+        error,
+      );
       return failureResult;
     }
   }
