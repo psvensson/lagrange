@@ -964,18 +964,14 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       publicationRecoveryGate,
     );
   }
-  const priorityRecoveryReasonCodes =
-    service.filterPriorityRecoveryReasonCodesForPublicationGate(
-      [
-        ...(Array.isArray(publicationRecoveryGate?.reasonCodes) ?
-          publicationRecoveryGate.reasonCodes :
-          []),
-        ...(Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
-          planningSnapshot.priorityRecoveryReasonCodes :
-          []),
-      ],
-      publicationRecoveryGate,
-    );
+  const priorityRecoveryReasonCodes = Object.freeze(
+    service.filterPriorityRecoveryReasonCodesForPublicationGate([
+      ...(Array.isArray(publicationRecoveryGate?.reasonCodes) ?
+        publicationRecoveryGate.reasonCodes : []),
+      ...(Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
+        planningSnapshot.priorityRecoveryReasonCodes : []),
+    ], publicationRecoveryGate),
+  );
   const priorityPartitionSummary =
     planningSnapshot.priorityPartitionSummary &&
     typeof planningSnapshot.priorityPartitionSummary === 'object' ?
@@ -1010,18 +1006,16 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       typeof localPlanningAdmission?.admissionState === 'string' ?
         localPlanningAdmission.admissionState :
         null;
-  const admissionReasonCodes = Array.isArray(
-    planningSnapshot.admissionReasonCodes,
-  ) ?
+  const admissionReasonCodes = Array.isArray(planningSnapshot.admissionReasonCodes) ?
     planningSnapshot.admissionReasonCodes :
-    Array.isArray(localPlanningAdmission?.admissionReasonCodes) ?
-      localPlanningAdmission.admissionReasonCodes :
-      null;
+    (Array.isArray(localPlanningAdmission?.admissionReasonCodes) ?
+      localPlanningAdmission.admissionReasonCodes : null);
+  const localFence = localPlanningAdmission?.clusterIncarnationFence || null;
   const clusterIncarnationFence =
     planningSnapshot.clusterIncarnationFence &&
       typeof planningSnapshot.clusterIncarnationFence === 'object' ?
       planningSnapshot.clusterIncarnationFence :
-      localPlanningAdmission?.clusterIncarnationFence || null;
+      (localFence ? freezeImmutableOwnData(localFence) : null);
   const projection = {
     ...planningSnapshot,
     publicationEpoch,
@@ -1059,7 +1053,7 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
     PRIORITY_RECOVERY_PLANNING_PROJECTION,
     {value: true},
   );
-  return freezeImmutableOwnData(projection);
+  return Object.freeze(projection);
 }
 
 export {

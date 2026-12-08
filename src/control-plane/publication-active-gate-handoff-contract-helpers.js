@@ -219,11 +219,19 @@ function collectPresentNodeRowIdSet(nodeRows) {
   }
   const presentIds = new Set();
   for (let index = 0; index < nodeRows.length; index += 1) {
-    const nodeId = normalizePublicationActiveGateHandoffNodeId(
-      nodeRows[index]?.[PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD.NODE_ID],
+    const row = nodeRows[index];
+    const snakeId = normalizePublicationActiveGateHandoffNodeId(
+      row?.[PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD.NODE_ID],
     );
-    if (nodeId) {
-      presentIds.add(nodeId);
+    if (snakeId) {
+      presentIds.add(snakeId);
+      continue;
+    }
+    const camelId = normalizePublicationActiveGateHandoffNodeId(
+      row?.[PUBLICATION_ACTIVE_GATE_HANDOFF_FIELD.NODEID],
+    );
+    if (camelId) {
+      presentIds.add(camelId);
     }
   }
   return presentIds;

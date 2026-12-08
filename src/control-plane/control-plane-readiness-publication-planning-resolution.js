@@ -6,9 +6,11 @@ import {
   CONTROL_PLANE_READINESS_COLLABORATOR_UNWIRED as UNWIRED,
 } from './control-plane-readiness-constants.js';
 import {
+  forgetResolvedNodePlanningAnswer,
   isResolvedNodePlanningAnswerForContext,
   rememberResolvedNodePlanningAnswer,
 } from './readiness-resolved-planning-answer-context.js';
+import {readPriorityRecoveryPlanningAnswerCallRetention} from './priority-recovery-planning-answer-origin.js';
 import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const {
@@ -621,10 +623,17 @@ async function resolveNodeMembershipPublicationPlanningAnswer(
   }
   // The caller has already performed the async direct publication read;
   // the AVAILABLE planning projection itself has no reason to be async.
-  return rememberResolvedNodePlanningAnswer(
-    service, nodeId, observedAt, membershipPublication,
-    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication),
-  );
+  return finalizeAvailableNodePlanningAnswer(service, nodeId, observedAt,
+    membershipPublication,
+    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication));
+}
+
+function finalizeAvailableNodePlanningAnswer(
+  service, nodeId, observedAt, membershipPublication, answer,
+) {
+  return readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId) === true ?
+    forgetResolvedNodePlanningAnswer(answer) :
+    rememberResolvedNodePlanningAnswer(service, nodeId, observedAt, membershipPublication, answer);
 }
 
 /**
@@ -705,12 +714,9 @@ function resolveNodeMembershipPublicationPlanningAnswerSync(
       ),
     );
   }
-  return rememberResolvedNodePlanningAnswer(
-    service, nodeId, observedAt, membershipPublication,
-    service.resolveAvailableNodePlanningAnswer(
-      nodeId, observedAt, membershipPublication,
-    ),
-  );
+  return finalizeAvailableNodePlanningAnswer(service, nodeId, observedAt,
+    membershipPublication,
+    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication));
 }
 
 function buildMembershipPublicationReadOptions(service, readOptions = {}) {

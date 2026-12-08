@@ -263,23 +263,88 @@ test('Defect 2C: sync AVAILABLE planning answer remembers resolved identity ' +
     'resolved sync planning answer retains its context identity',
   );
 
-  let extraMerges = 0;
-  const origMerge = readiness.mergeMembershipPublicationPlanningSnapshot;
-  readiness.mergeMembershipPublicationPlanningSnapshot = function(...args) {
-    extraMerges += 1;
-    return origMerge.apply(this, args);
+  let extraResolves = 0;
+  const origResolve = readiness.resolveMembershipPublicationPlanningSnapshot;
+  readiness.resolveMembershipPublicationPlanningSnapshot = function(...args) {
+    extraResolves += 1;
+    return origResolve.apply(this, args);
   };
   const reused = readiness
-    .resolveMemoizedMembershipPublicationPlanningSnapshotForContextSync(
-      {
-        nodeId: 'node-1',
-        observedAt,
-        membershipPublicationPlanningSnapshot: answer,
-      },
+    .resolveMemoizedMembershipPublicationPlanningSnapshotForContextSync({
+      nodeId: 'node-1',
+      observedAt,
       membershipPublication,
-    );
+      membershipPublicationPlanningSnapshot: answer,
+    });
   t.equal(reused, answer, 'downstream stage reuses exact resolved answer identity');
-  t.equal(extraMerges, 0, 'downstream stage performs 0 extra merges');
+  t.equal(extraResolves, 0, 'non-retained resolved answer performs 0 duplicate merges');
+
+  // Inverse witness (ebd94a498): when resolvePriorityRecoveryPlanningAnswer
+  // substitutes a retained snapshot, it MUST NOT be marked resolved for the
+  // current context so downstream lookup reconciles it against the newer epoch.
+  const staleActiveSnapshot = Object.freeze({
+    nodeId: 'node-1',
+    publicationEpoch: 4,
+    publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+    priorityRecoveryActive: true,
+    publicationRecoveryGate: Object.freeze({
+      state: 'priority_spread_pending',
+      ready: false,
+      active: true,
+      publicationEpoch: 4,
+      publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      priorityPartitionSummary: Object.freeze({satisfied: false}),
+    }),
+  });
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(
+    'node-1',
+    staleActiveSnapshot,
+    observedAt,
+  );
+  const newerObservedAt = new Date(NOW_MS + 500).toISOString();
+  const newerDiagnosticsPub = {
+    publicationEpoch: 4,
+    status: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    publishedActiveNodeIds: ['node-1'],
+  };
+  const origGetPlanning = readiness.getPriorityRecoveryPlanningAnswerSync;
+  readiness.getPriorityRecoveryPlanningAnswerSync = function(nodeId, ts) {
+    origGetPlanning.call(this, nodeId, ts);
+    return this.resolvePriorityRecoveryPlanningAnswer(nodeId, ts, {
+      nodeId,
+      publicationEpoch: 5,
+      status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      publishedActiveNodeIds: ['node-1'],
+    });
+  };
+  const retainedAnswer = readiness.resolveNodeMembershipPublicationPlanningAnswerSync(
+    'node-1',
+    newerObservedAt,
+    newerDiagnosticsPub,
+    {},
+  );
+  t.equal(
+    isResolvedNodePlanningAnswerForContext(
+      readiness,
+      retainedAnswer,
+      {nodeId: 'node-1', observedAt: newerObservedAt},
+      newerDiagnosticsPub,
+    ),
+    false,
+    'retained planning answer is NOT marked resolved so downstream reconciles it',
+  );
+  extraResolves = 0;
+  readiness.resolveMemoizedMembershipPublicationPlanningSnapshotForContextSync({
+    nodeId: 'node-1',
+    observedAt: newerObservedAt,
+    membershipPublication: newerDiagnosticsPub,
+    membershipPublicationPlanningSnapshot: retainedAnswer,
+  });
+  t.equal(
+    extraResolves,
+    1,
+    'retained planning answer reconciles once via resolveMembershipPublicationPlanningSnapshot',
+  );
 });
 
 test('Defect 2D: canonical gate, observation, and evidence outputs are ' +
