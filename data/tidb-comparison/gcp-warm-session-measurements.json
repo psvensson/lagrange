@@ -306,7 +306,7 @@
     },
     {
       "campaignId": "gcp-044-sa-research-4caab800d-20261208",
-      "label": "Lagrange 0.4.4 @ 4caab800d (GCP Scenario A research diagnostic, 1 trial; formation 242.8 s against 240 s target, 600 s diagnostic wait)",
+      "label": "Lagrange 0.4.4 @ 4caab800d (GCP Scenario A research diagnostic, 1 trial; formation 242.8 s against 240 s target, 420 s diagnostic wait)",
       "version": "0.4.4",
       "productRevision": "4caab800d",
       "profileLabel": "1 trial x 100 ops @ 5.0 tx/s (fresh deployment; formation 242.8 s vs 240 s target; research profile comparative-research-v1)",
