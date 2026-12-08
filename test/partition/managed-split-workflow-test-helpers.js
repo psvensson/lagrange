@@ -200,10 +200,20 @@ function buildWorkflow(options = {}) {
     // committed-membership read): here, the replicas the test's own rows
     // declare for the group. No rows: membership unavailable.
     readCommittedGroupMembers: options.readCommittedGroupMembers ||
-      (async (partitionId) => ((options.listPartitionServiceRows ||
-        (() => []))(partitionId) || []).map((row) =>
-        String(row?.replica_id ?? row?.replicaId ?? ''))
-        .filter((id) => id.length > 0)),
+      (async (partitionId) => {
+        const listRows = options.listPartitionServiceRows || (() => []);
+        const rows = listRows(partitionId) || [];
+        const replicaIds = rows
+          .map((row) => String(row?.replica_id ?? row?.replicaId ?? ''))
+          .filter((id) => id.length > 0);
+        const nodeIdsByReplicaId = Object.fromEntries(rows
+          .map((row) => [
+            String(row?.replica_id ?? row?.replicaId ?? ''),
+            String(row?.node_id ?? row?.nodeId ?? ''),
+          ])
+          .filter(([replicaId, nodeId]) => replicaId.length > 0 && nodeId.length > 0));
+        return {replicaIds, nodeIdsByReplicaId};
+      }),
     deliverReplicaRemoval:
       options.deliverReplicaRemoval || (async () => null),
     // Cutover readiness evidence: by default every child's canonical

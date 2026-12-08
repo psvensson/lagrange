@@ -181,7 +181,7 @@ function observeTeardown(owner) {
   const seen = {reads: [], deliveries: 0};
   owner.workflow.readCommittedGroupMembers = async (partitionId) => {
     seen.reads.push(partitionId);
-    return ['r1', 'r2', 'r3'];
+    return {replicaIds: ['r1', 'r2', 'r3'], nodeIdsByReplicaId: {}};
   };
   owner.workflow.listPartitionServiceRows = () => [];
   owner.workflow.deliverReplicaRemoval = async () => {

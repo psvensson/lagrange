@@ -18,6 +18,9 @@ import {
   SPLIT_PARTICIPANT_PREFIX,
   isSplitSourceAckTransitionAllowed,
 } from './split-ack-constants.js';
+import {
+  buildManagedOwnershipRefusalOutcome,
+} from './managed-split-retry-policy.js';
 
 /**
  * Build the durable ownership identity for a split coordinator process:
@@ -196,19 +199,25 @@ class ManagedSplitWorkflowOwnershipMethods {
    */
   refuseSplitOwnershipAtStart(workflowId, partitionId, registration,
     tableInfo) {
+    const outcome = buildManagedOwnershipRefusalOutcome({
+      nowMs: this.now(),
+      registration,
+    });
     this.logger.info(MANAGED_SPLIT_LOG_MSG.OWNERSHIP_CLAIM_REFUSED, {
       workflowId,
       partitionId,
       result: registration.refusal,
-      recordOwnerId: registration.recordOwnerId ?? null,
-      recordLeaseExpiresAt: registration.recordLeaseExpiresAt ?? null,
+      reason: outcome.reason,
+      nextAttemptAt: outcome.nextAttemptAt,
+      recordOwnerId: outcome.recordOwnerId,
+      recordLeaseExpiresAt: outcome.recordLeaseExpiresAt,
     });
     resumeAfterRefusedStart(this, tableInfo);
     return {
       success: false,
       partitionId,
       workflowId,
-      ownership: registration.refusal, reason: registration.reason ?? null,
+      ...outcome,
     };
   }
 }

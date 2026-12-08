@@ -160,7 +160,9 @@ const REQUIRED_TOPOLOGY_BINDINGS = Object.freeze({
   listTablePartitionRows: () => [],
   listPartitionServiceRows: () => [],
   deliverReplicaRemoval: async () => null,
-  readCommittedGroupMembers: async () => [],
+  readCommittedGroupMembers: async () => ({
+    replicaIds: [], nodeIdsByReplicaId: {},
+  }),
 });
 
 /**

@@ -8,6 +8,7 @@ import {pendingTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js
 import {RAFT_RS_TABLE} from './raft-rs-durable-store-constants.js';
 import {RAFT_RS_OPENING_HISTORY, RAFT_RS_OPENING_HISTORY_ERROR} from './raft-rs-opening-history-constants.js';
 import {LIFECYCLE_ERROR, LIFECYCLE_STATE, REPLICA_LIFECYCLE_TABLE} from './raft-rs-replica-lifecycle-constants.js';
+import {runWithRetirementSignal} from './raft-rs-retirement-cancellation.js';
 import {ORIGINAL_ALLOCATION as ORIGINAL, ORIGINAL_ALLOCATION_REASON as ORIGINAL_REASON,
   ORIGINAL_ALLOCATION_COLUMN as ORIGINAL_COLUMN, ORIGINAL_RIGHT_SUCCESSOR,
   originalAllocationError} from './raft-rs-original-allocation-constants.js';
@@ -157,6 +158,7 @@ class RaftRsReplicaLifecycleOwner {
   #state;
   #refusalReason = null;
   #retiring = false;
+  #retirementController = new AbortController();
   #activeCount = 0;
   #waiters = [];
 
@@ -260,7 +262,7 @@ class RaftRsReplicaLifecycleOwner {
     this.#activeCount += 1;
     let answered;
     try {
-      answered = work();
+      answered = runWithRetirementSignal(this.#retirementController.signal, work);
     } catch (error) {
       this.#release();
       throw error;
@@ -280,26 +282,21 @@ class RaftRsReplicaLifecycleOwner {
    */
   async retire(reason, evidence = null) {
     if (this.#state === LIFECYCLE_STATE.RETIRED) {
-      return frozenResult(
-        RAFT_OPERATION_OUTCOME.CORE_REFUSED, LIFECYCLE_REASON.RETIRED);
+      return frozenResult(RAFT_OPERATION_OUTCOME.CORE_REFUSED, LIFECYCLE_REASON.RETIRED);
     }
     if (this.#state !== LIFECYCLE_STATE.ACTIVE) {
-      return frozenResult(
-        RAFT_OPERATION_OUTCOME.CORE_REFUSED, this.#refusalReason);
+      return frozenResult(RAFT_OPERATION_OUTCOME.CORE_REFUSED, this.#refusalReason);
     }
     this.#retiring = true;
-    if (this.#activeCount > 0) {
-      await new Promise((resolve) => this.#waiters.push(resolve));
-    }
+    this.#retirementController.abort(reason);
+    if (this.#activeCount > 0) await new Promise((resolve) => this.#waiters.push(resolve));
     if (this.#state !== LIFECYCLE_STATE.ACTIVE) {
-      return frozenResult(
-        RAFT_OPERATION_OUTCOME.CORE_REFUSED, this.#refusalReason);
+      return frozenResult(RAFT_OPERATION_OUTCOME.CORE_REFUSED, this.#refusalReason);
     }
     this.#writeRetired(String(reason || LIFECYCLE_REASON.RETIRED), evidence);
     this.#state = LIFECYCLE_STATE.RETIRED;
     this.#refusalReason = LIFECYCLE_REASON.RETIRED;
-    return frozenResult(
-      RAFT_OPERATION_OUTCOME.CORE_OK, LIFECYCLE_REASON.RETIRED);
+    return frozenResult(RAFT_OPERATION_OUTCOME.CORE_OK, LIFECYCLE_REASON.RETIRED);
   }
 
   /**

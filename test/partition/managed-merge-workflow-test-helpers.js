@@ -101,9 +101,21 @@ function parseDurablePartitionTransition(tableInfo) {
  * @return {*}
  */
 // The replica ids a test's services rows declare for one group.
+function rowIdField(row, snake, camel) {
+  return String(row?.[snake] ?? row?.[camel] ?? '');
+}
+
 function committedMembersOfRows(rows) {
-  return (rows || []).map((row) => String(row?.replica_id ?? row?.replicaId ??
-    '')).filter((id) => id.length > 0);
+  const replicaIds = [];
+  const nodeIdsByReplicaId = {};
+  for (const row of rows || []) {
+    const replicaId = rowIdField(row, 'replica_id', 'replicaId');
+    if (replicaId.length === 0) continue;
+    replicaIds.push(replicaId);
+    const nodeId = rowIdField(row, 'node_id', 'nodeId');
+    if (nodeId.length > 0) nodeIdsByReplicaId[replicaId] = nodeId;
+  }
+  return {replicaIds, nodeIdsByReplicaId};
 }
 
 function resolveOption(options, name, fallback) {

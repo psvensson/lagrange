@@ -43,7 +43,9 @@ function buildOwner(store, name, clock, retry, lease, start) {
     parsePartitionTransition, groupRetirementScheduler: retry,
     groupRetirementLeaseScheduler: lease, startSplitReplicationOnSourcePartition: start,
     listPartitionServiceRows: (id) => [{partition_id: id, replica_id: id + '-r1', node_id: 'n1'}],
-    readCommittedGroupMembers: async (id) => [id + '-r1'],
+    readCommittedGroupMembers: async (id) => ({
+      replicaIds: [id + '-r1'], nodeIdsByReplicaId: {},
+    }),
     deliverReplicaRemoval: async () => ({status: 'completed'}),
   });
   readAuthoritativelyFrom(workflow, store);
@@ -357,7 +359,10 @@ test('exhausted membershipUnavailable retirement does not self-loop on workflowL
   const {workflowId, targetPartitionIds} = await p.execute(SOURCE);
   const [child] = targetPartitionIds;
   const first = store.metadata();
-  p.readCommittedGroupMembers = async (id) => (id === child ? [] : [id + '-r1']);
+  p.readCommittedGroupMembers = async (id) => ({
+    replicaIds: id === child ? [] : [id + '-r1'],
+    nodeIdsByReplicaId: {},
+  });
   const failure = await p.acknowledgeSourceParticipant(workflowId, {
     participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
     status: SPLIT_ACK_STATUS.SNAPSHOT_FAILED,

@@ -21,6 +21,12 @@ import {PARTITION_TRANSITION_STATE, WORKFLOW_FAMILY} from './partition-constants
 import {MERGE_ACK_STATUS} from './merge-ack-constants.js';
 import {loadDurableDeltasBehindWatermark, resolveSnapshotBarrierIndex} from
   './partition-mirror-replay-cursor.js';
+import {
+  REPLICATION_FAILURE_REASON,
+  createReplicationError,
+  createReplicationRejection,
+  evaluateSourceStartAbort,
+} from './partition-replication-error.js';
 
 const {RaftRole, SPLIT_ACK_STATUS} = PARTITION_SERVICE_SHARED;
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
@@ -188,15 +194,17 @@ async function acquireSourceCustody(service, handle, family, recoveredPhases) {
   });
 }
 
-function refreshAuthorizedReplayQueue(service, handle, recoveredPhases,
-  errorMessage) {
+function refreshAuthorizedReplayQueue(service, handle, recoveredPhases, family) {
   if (!recoveredPhases.has(handle.phase)) {
     handle.pendingEntries = [];
     return;
   }
   if (!Number.isSafeInteger(handle.replayWatermarkIndex) ||
       handle.replayWatermarkIndex < 1 || !service.db?.open) {
-    throw new Error(errorMessage);
+    throw createReplicationError(
+      family,
+      REPLICATION_FAILURE_REASON.REPLAY_WATERMARK_UNAVAILABLE,
+    );
   }
   // Reconstruction first reads the log while START is still unauthorized.
   // Read it again at the exact acceptance turn so writes committed during the
@@ -205,7 +213,7 @@ function refreshAuthorizedReplayQueue(service, handle, recoveredPhases,
     service, handle.replayWatermarkIndex);
 }
 
-async function resolveAuthorizedBackfillCustody(service, handle, family, errorMessage) {
+async function resolveAuthorizedBackfillCustody(service, handle, family) {
   const disposition = await resolvePriorBackfillCustodyDisposition(service, {
     family,
     metadata: handle.metadata,
@@ -227,12 +235,30 @@ async function resolveAuthorizedBackfillCustody(service, handle, family, errorMe
       await service.emitMergeSourceAck(disposition.metadata, MERGE_ACK_STATUS.BACKFILL_FAILED);
     }
     await reconcileFailedMirrorCustody(service);
-    return {proceed: false, answer: rejected(errorMessage)};
+    return {
+      proceed: false,
+      answer: createReplicationRejection(
+        family,
+        REPLICATION_FAILURE_REASON.PRIOR_CUSTODY_ABORTED,
+      ),
+    };
   case PRIOR_BACKFILL_CUSTODY_ACTION.DEFER:
-    return {proceed: false, answer: rejected(errorMessage)};
+    return {
+      proceed: false,
+      answer: createReplicationRejection(
+        family,
+        REPLICATION_FAILURE_REASON.PRIOR_CUSTODY_DEFERRED,
+      ),
+    };
   default:
     await reconcileFailedMirrorCustody(service);
-    return {proceed: false, answer: rejected(errorMessage)};
+    return {
+      proceed: false,
+      answer: createReplicationRejection(
+        family,
+        REPLICATION_FAILURE_REASON.PRIOR_CUSTODY_ABORTED,
+      ),
+    };
   }
 }
 
@@ -279,13 +305,19 @@ class PartitionServiceSourceReplicationStartMethods {
       const current = this.splitReplication;
       if (isStoppedSplitWorker(current)) {
         return await this.startOrResumeSplitReplicationFromDurable() ? {success: true} :
-          rejected(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+          createReplicationRejection(
+            WORKFLOW_FAMILY.SPLIT,
+            REPLICATION_FAILURE_REASON.STOPPED_WORKER_UNRESUMABLE,
+          );
       }
       return invokeStartMethod(this, START_METHOD.WAIT_SPLIT, current, true);
     }
     const predecessors = captureAdmissiblePredecessors(this, metadata);
     if (!predecessors) {
-      return rejected(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+      return createReplicationRejection(
+        WORKFLOW_FAMILY.SPLIT,
+        REPLICATION_FAILURE_REASON.CONFLICTING_REPLICATION_ACTIVE,
+      );
     }
     const handle = createExecutionHandle(metadata,
       PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING, this.timeSource.now());
@@ -307,8 +339,7 @@ class PartitionServiceSourceReplicationStartMethods {
     const workflow = this.sqlQueryEngine?.managedSplitWorkflow;
     try {
       const custodyGate = await resolveAuthorizedBackfillCustody(
-        this, handle, WORKFLOW_FAMILY.SPLIT,
-        PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+        this, handle, WORKFLOW_FAMILY.SPLIT);
       if (!custodyGate.proceed) {
         invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
         return custodyGate.answer;
@@ -318,11 +349,18 @@ class PartitionServiceSourceReplicationStartMethods {
         this.partitionId, metadata, this.tableId, this.tableName);
       if (!await handle.authorizationPromise) {
         invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
-        return rejected(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+        return createReplicationRejection(
+          WORKFLOW_FAMILY.SPLIT,
+          REPLICATION_FAILURE_REASON.CUSTODY_RESERVATION_REFUSED,
+        );
       }
       await acquireSourceCustody(this, handle, WORKFLOW_FAMILY.SPLIT, RECOVERED_SPLIT_PHASES);
-      if (this.isShutdown || this.role !== RaftRole.LEADER || this.splitReplication !== handle) {
-        throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+      const custodyAbort = evaluateSourceStartAbort({
+        service: this, handle, activeHandle: this.splitReplication,
+        leaderRole: RaftRole.LEADER,
+      });
+      if (custodyAbort.aborted) {
+        throw createReplicationError(WORKFLOW_FAMILY.SPLIT, custodyAbort.reasonCode);
       }
       const started = await acknowledgeCommittedStart(
         () => this.emitSplitSourceAck(metadata, SPLIT_ACK_STATUS.SNAPSHOT_STARTED),
@@ -330,13 +368,15 @@ class PartitionServiceSourceReplicationStartMethods {
           workflow.confirmSplitReplicationStart(metadata, this.tableId, this.tableName,
             {requireExecutable: true}),
       );
-      if (!started || this.isShutdown ||
-          this.role !== RaftRole.LEADER || this.splitReplication !== handle) {
+      const startAbort = evaluateSourceStartAbort({
+        service: this, handle, activeHandle: this.splitReplication,
+        leaderRole: RaftRole.LEADER, started,
+      });
+      if (startAbort.aborted) {
         invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
-        return rejected(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+        return createReplicationRejection(WORKFLOW_FAMILY.SPLIT, startAbort.reasonCode);
       }
-      refreshAuthorizedReplayQueue(this, handle, RECOVERED_SPLIT_PHASES,
-        PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+      refreshAuthorizedReplayQueue(this, handle, RECOVERED_SPLIT_PHASES, WORKFLOW_FAMILY.SPLIT);
     } catch (error) {
       invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
       throw error;
@@ -363,11 +403,22 @@ class PartitionServiceSourceReplicationStartMethods {
 
   async waitForSplitReplicationStart(handle, requireLive = false) {
     const response = handle.startPromise ? await handle.startPromise : null;
-    return response?.success === true && handle.authorized === true &&
-      handle.runPromise && this.splitReplication === handle &&
-      (!requireLive || acceptsSourceWork(handle)) &&
-      this.isShutdown !== true && this.role === RaftRole.LEADER ? response :
-      rejected(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+    if (response && response.success === false) {
+      return response;
+    }
+    const abort = evaluateSourceStartAbort({
+      service: this,
+      handle,
+      activeHandle: this.splitReplication,
+      leaderRole: RaftRole.LEADER,
+      started: response?.success === true && handle.authorized === true &&
+        Boolean(handle.runPromise),
+      requireLive,
+      acceptsWork: acceptsSourceWork(handle),
+    });
+    return abort.aborted ?
+      createReplicationRejection(WORKFLOW_FAMILY.SPLIT, abort.reasonCode) :
+      response;
   }
 
   discardProvisionalSplitReplication(handle) {
@@ -400,13 +451,19 @@ class PartitionServiceSourceReplicationStartMethods {
       const current = this.mergeReplication;
       if (isStoppedMergeWorker(current)) {
         return await this.startOrResumeMergeReplicationFromDurable() ? {success: true} :
-          rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+          createReplicationRejection(
+            WORKFLOW_FAMILY.MERGE,
+            REPLICATION_FAILURE_REASON.STOPPED_WORKER_UNRESUMABLE,
+          );
       }
       return invokeStartMethod(this, START_METHOD.WAIT_MERGE, current, true);
     }
     const predecessors = captureAdmissiblePredecessors(this, metadata);
     if (!predecessors) {
-      return rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      return createReplicationRejection(
+        WORKFLOW_FAMILY.MERGE,
+        REPLICATION_FAILURE_REASON.CONFLICTING_REPLICATION_ACTIVE,
+      );
     }
     const handle = createExecutionHandle(metadata,
       PARTITION_TRANSITION_STATE.MERGE_BACKFILLING, Date.now());
@@ -428,8 +485,7 @@ class PartitionServiceSourceReplicationStartMethods {
     const workflow = this.sqlQueryEngine?.managedMergeWorkflow;
     try {
       const custodyGate = await resolveAuthorizedBackfillCustody(
-        this, handle, WORKFLOW_FAMILY.MERGE,
-        PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+        this, handle, WORKFLOW_FAMILY.MERGE);
       if (!custodyGate.proceed) {
         invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
         return custodyGate.answer;
@@ -439,11 +495,18 @@ class PartitionServiceSourceReplicationStartMethods {
         this.partitionId, metadata, this.tableId, this.tableName);
       if (!await handle.authorizationPromise) {
         invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
-        return rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+        return createReplicationRejection(
+          WORKFLOW_FAMILY.MERGE,
+          REPLICATION_FAILURE_REASON.CUSTODY_RESERVATION_REFUSED,
+        );
       }
       await acquireSourceCustody(this, handle, WORKFLOW_FAMILY.MERGE, RECOVERED_MERGE_PHASES);
-      if (this.isShutdown || this.role !== RaftRole.LEADER || this.mergeReplication !== handle) {
-        throw new Error(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      const custodyAbort = evaluateSourceStartAbort({
+        service: this, handle, activeHandle: this.mergeReplication,
+        leaderRole: RaftRole.LEADER,
+      });
+      if (custodyAbort.aborted) {
+        throw createReplicationError(WORKFLOW_FAMILY.MERGE, custodyAbort.reasonCode);
       }
       const started = await acknowledgeCommittedStart(
         () => this.emitMergeSourceAck(metadata, MERGE_ACK_STATUS.SNAPSHOT_STARTED),
@@ -451,13 +514,15 @@ class PartitionServiceSourceReplicationStartMethods {
           workflow.confirmMergeReplicationStart(this.partitionId, metadata, this.tableId,
             this.tableName, {requireExecutable: true}),
       );
-      if (!started || this.isShutdown ||
-          this.role !== RaftRole.LEADER || this.mergeReplication !== handle) {
+      const startAbort = evaluateSourceStartAbort({
+        service: this, handle, activeHandle: this.mergeReplication,
+        leaderRole: RaftRole.LEADER, started,
+      });
+      if (startAbort.aborted) {
         invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
-        return rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+        return createReplicationRejection(WORKFLOW_FAMILY.MERGE, startAbort.reasonCode);
       }
-      refreshAuthorizedReplayQueue(this, handle, RECOVERED_MERGE_PHASES,
-        PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      refreshAuthorizedReplayQueue(this, handle, RECOVERED_MERGE_PHASES, WORKFLOW_FAMILY.MERGE);
     } catch (error) {
       invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
       throw error;
@@ -479,11 +544,22 @@ class PartitionServiceSourceReplicationStartMethods {
 
   async waitForMergeReplicationStart(handle, requireLive = false) {
     const response = handle.startPromise ? await handle.startPromise : null;
-    return response?.success === true && handle.authorized === true &&
-      handle.runPromise && this.mergeReplication === handle &&
-      (!requireLive || acceptsSourceWork(handle)) &&
-      this.isShutdown !== true && this.role === RAFT_ROLE.LEADER ? response :
-      rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+    if (response && response.success === false) {
+      return response;
+    }
+    const abort = evaluateSourceStartAbort({
+      service: this,
+      handle,
+      activeHandle: this.mergeReplication,
+      leaderRole: RAFT_ROLE.LEADER,
+      started: response?.success === true && handle.authorized === true &&
+        Boolean(handle.runPromise),
+      requireLive,
+      acceptsWork: acceptsSourceWork(handle),
+    });
+    return abort.aborted ?
+      createReplicationRejection(WORKFLOW_FAMILY.MERGE, abort.reasonCode) :
+      response;
   }
 
   discardProvisionalMergeReplication(handle) {

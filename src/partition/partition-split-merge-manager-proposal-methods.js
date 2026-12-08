@@ -41,7 +41,10 @@ import {
   SPLIT_MERGE_LOG_MSG,
   SPLIT_MERGE_REASON,
 } from './partition-constants.js';
-import {isRetryableManagedSplitTransition} from './managed-split-retry-policy.js';
+import {
+  isRetryableManagedSplitTransition,
+  resolveManagedTransitionDeferral,
+} from './managed-split-retry-policy.js';
 import {refusesSplitSource} from './system-partition-split-refusal.js';
 
 const LOCAL_STR_FUNCTION = 'function';
@@ -133,6 +136,27 @@ function hasPersistedSplitPlanMetadata(metadata) {
   return rawSplitKey !== null && rawSplitKey !== undefined && validTargets;
 }
 
+function resolveProposalBlockingReasons(metadata) {
+  const admission = metadata[PARTITION_TRANSITION_METADATA_FIELD.ADMISSION];
+  return Array.isArray(admission?.blockingReasons) ?
+    [...admission.blockingReasons] :
+    [];
+}
+
+function resolveProposalSchedule(transition, retry, context) {
+  const deferral = resolveManagedTransitionDeferral(transition, {
+    nowMs: context?.nowMs,
+    tableId: context?.tableId ?? null,
+    localWorkflowOwnerId: context?.localWorkflowOwnerId ?? null,
+  });
+  const deferred = deferral !== null;
+  return {
+    nextAttemptAt: deferred ? deferral.nextAttemptAt : (retry.nextAttemptAt || null),
+    retryDue: !deferred && resolveProposalRetryDue(retry.nextAttemptAt, context.nowMs),
+    deferralReason: deferred ? deferral.reason : null,
+  };
+}
+
 function describeOutstandingSplitProposal(transition, context) {
   const partitionId = resolveOutstandingSplitSourceId(transition, context?.nowMs);
   if (!partitionId) {
@@ -140,7 +164,7 @@ function describeOutstandingSplitProposal(transition, context) {
   }
   const metadata = transition.metadata;
   const retry = metadata[PARTITION_TRANSITION_METADATA_FIELD.RETRY] || {};
-  const admission = metadata[PARTITION_TRANSITION_METADATA_FIELD.ADMISSION];
+  const schedule = resolveProposalSchedule(transition, retry, context);
   return {
     partitionId,
     tableId: context.tableId || null,
@@ -148,12 +172,9 @@ function describeOutstandingSplitProposal(transition, context) {
       metadata[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID] || null,
     state: transition.state,
     attemptCount: Number(retry.attemptCount) || 0,
-    nextAttemptAt: retry.nextAttemptAt || null,
-    retryDue: resolveProposalRetryDue(retry.nextAttemptAt, context.nowMs),
+    ...schedule,
     hasPersistedSplitPlan: hasPersistedSplitPlanMetadata(metadata),
-    blockingReasons: Array.isArray(admission?.blockingReasons) ?
-      [...admission.blockingReasons] :
-      [],
+    blockingReasons: resolveProposalBlockingReasons(metadata),
   };
 }
 

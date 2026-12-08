@@ -31,8 +31,14 @@ import {
   PARTITION_TRANSITION_STATE,
   isRetryablePartitionTransitionState,
 } from './partition-constants.js';
+import {splitCleanupRefusal} from './managed-split-descriptor-cleanup.js';
+import {mergeTargetCleanupRefusal} from './managed-merge-target-cleanup.js';
+import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
+import {WORKFLOW_CLAIM_RESULT} from '../workflow/workflow-constants.js';
 
 const LOCAL_STR_OBJECT = 'object';
+const MANAGED_TRANSITION_DEFERRAL_BACKOFF_MS = 5000;
+const NO_CLEANUP_DEFERRAL = Object.freeze({deferred: false, reason: null});
 
 const RETRYABLE_MANAGED_SPLIT_TIMEOUT_CLASSIFICATION_SET = new Set([
   TIMEOUT_BUDGET_CLASSIFICATION.CACHE_VISIBILITY_TIMEOUT,
@@ -186,10 +192,149 @@ function isExpiredPreCutoverTransition(state, metadata, nowMs) {
   if (metadata?.splitSourceFailure) {
     return false;
   }
+  if (Array.isArray(metadata?.mirrorCustodyGrants) &&
+      metadata.mirrorCustodyGrants.length > 0) {
+    return false;
+  }
   const leaseExpiresAt = Number(
     metadata?.[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT],
   );
   return Number.isFinite(leaseExpiresAt) && leaseExpiresAt <= nowMs;
+}
+
+function parseOptionalFiniteNumber(value) {
+  if (value === null || value === undefined) return NaN;
+  return Number(value);
+}
+
+function parseRetryNextAttemptAtMs(metadata) {
+  const retry = metadata?.[PARTITION_TRANSITION_METADATA_FIELD.RETRY];
+  return Date.parse(String(retry?.nextAttemptAt || ''));
+}
+
+function resolveDeferredNextAttemptAt(metadata, nowMs, preferredExpiresAtMs = null) {
+  const preferred = parseOptionalFiniteNumber(preferredExpiresAtMs);
+  const retryNextAtMs = parseRetryNextAttemptAtMs(metadata);
+  if (Number.isFinite(nowMs)) {
+    if (Number.isFinite(preferred) && preferred > nowMs) {
+      return new Date(preferred).toISOString();
+    }
+    if (Number.isFinite(retryNextAtMs) && retryNextAtMs > nowMs) {
+      return new Date(retryNextAtMs).toISOString();
+    }
+    return new Date(nowMs + MANAGED_TRANSITION_DEFERRAL_BACKOFF_MS).toISOString();
+  }
+  const scheduledMs = Number.isFinite(preferred) && preferred > 0 ? preferred : retryNextAtMs;
+  return Number.isFinite(scheduledMs) && scheduledMs > 0 ?
+    new Date(scheduledMs).toISOString() : null;
+}
+
+function resolveSplitPendingCleanupRefusal(state, metadata, tableId) {
+  if (!metadata.sourcePartitionId) return null;
+  if (state !== PARTITION_TRANSITION_STATE.FAILED) {
+    return splitCleanupRefusal(state, metadata, tableId);
+  }
+  if (!metadata.splitDescriptorCleanup) return null;
+  const cleanupTableId = tableId ?? metadata.splitDescriptorCleanup.tableId ?? null;
+  return splitCleanupRefusal(state, metadata, cleanupTableId);
+}
+
+function resolveMergePendingCleanupRefusal(state, metadata, tableId) {
+  if (state !== PARTITION_TRANSITION_STATE.FAILED || !metadata.mergeTargetCleanup) {
+    return null;
+  }
+  const cleanupTableId = tableId ?? metadata.mergeTargetCleanup.tableId ?? null;
+  return mergeTargetCleanupRefusal(state, metadata, cleanupTableId);
+}
+
+function resolvePendingCleanupDeferral(state, metadata, tableId) {
+  if (Array.isArray(metadata.mirrorCustodyGrants) &&
+      metadata.mirrorCustodyGrants.length > 0) {
+    return Object.freeze({
+      deferred: true,
+      reason: RECORD_CHANGE_REFUSAL.SOURCE_MIRROR_RELEASE_PENDING,
+    });
+  }
+  const refusal = resolveSplitPendingCleanupRefusal(state, metadata, tableId) ??
+    resolveMergePendingCleanupRefusal(state, metadata, tableId);
+  return refusal ?
+    Object.freeze({deferred: true, reason: refusal}) :
+    NO_CLEANUP_DEFERRAL;
+}
+
+function resolveForeignLeaseDeferral(metadata, nowMs, localWorkflowOwnerId) {
+  if (!Number.isFinite(nowMs) || !localWorkflowOwnerId) return null;
+  const recordOwnerId = String(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_OWNER_ID] || '',
+  );
+  if (!recordOwnerId || recordOwnerId === localWorkflowOwnerId) return null;
+  const leaseExpiresAt = parseOptionalFiniteNumber(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT],
+  );
+  if (!Number.isFinite(leaseExpiresAt) || leaseExpiresAt <= nowMs) return null;
+  return Object.freeze({
+    reason: WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER,
+    nextAttemptAt: new Date(leaseExpiresAt).toISOString(),
+  });
+}
+
+function normalizeTransitionMetadata(transition) {
+  const metadata = transition.metadata;
+  return metadata && typeof metadata === LOCAL_STR_OBJECT ? metadata : {};
+}
+
+function resolveTransitionStateString(transition) {
+  return String(transition.state || transition.transitionState || '');
+}
+
+/**
+ * Determine whether a persisted split or merge transition cannot be started
+ * or redriven yet because teardown/mirror release is still pending or another
+ * owner holds a live workflow lease.
+ * @param {Object|null} transition - Parsed {state, metadata}.
+ * @param {Object} [context={}] - {nowMs, tableId, localWorkflowOwnerId}.
+ * @return {Object|null} Frozen {reason, nextAttemptAt} or null when clear.
+ */
+function resolveManagedTransitionDeferral(transition, context = {}) {
+  if (!transition || typeof transition !== LOCAL_STR_OBJECT) return null;
+  const state = resolveTransitionStateString(transition);
+  const metadata = normalizeTransitionMetadata(transition);
+  const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : null;
+  const cleanup = resolvePendingCleanupDeferral(state, metadata, context?.tableId ?? null);
+  if (cleanup.deferred) {
+    return Object.freeze({
+      reason: cleanup.reason,
+      nextAttemptAt: resolveDeferredNextAttemptAt(metadata, nowMs),
+    });
+  }
+  return resolveForeignLeaseDeferral(
+    metadata, nowMs, String(context?.localWorkflowOwnerId || ''),
+  );
+}
+
+/**
+ * Shape the canonical deferred execution outcome when a split or merge start
+ * is refused at claim/precondition check time.
+ * @param {Object} params - {nowMs, registration}.
+ * @return {Object} Outcome fields merged into the workflow's start refusal.
+ */
+function buildManagedOwnershipRefusalOutcome({nowMs, registration}) {
+  const leaseExpiresAt = parseOptionalFiniteNumber(registration?.recordLeaseExpiresAt);
+  const validLease = Number.isFinite(leaseExpiresAt) ? leaseExpiresAt : null;
+  const nextAttemptAt = resolveDeferredNextAttemptAt(
+    null, Number.isFinite(nowMs) ? nowMs : null, validLease,
+  );
+  const ownership = registration?.refusal ?? null;
+  return {
+    state: PARTITION_TRANSITION_STATE.DEFERRED,
+    ownership,
+    reason: registration?.reason ?? ownership,
+    retryScheduled: Boolean(nextAttemptAt),
+    nextAttemptAt,
+    retry: nextAttemptAt ? {nextAttemptAt} : null,
+    recordOwnerId: registration?.recordOwnerId ?? null,
+    recordLeaseExpiresAt: validLease,
+  };
 }
 
 function isRetryableManagedSplitTransition(transition, nowMs = null) {
@@ -231,8 +376,10 @@ function isAbsoluteDeadlineExhaustedTimeout(errorOrFailure) {
 }
 
 export {
+  buildManagedOwnershipRefusalOutcome,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   isRetryableManagedSplitTransition,
+  resolveManagedTransitionDeferral,
   resolveRetryableManagedSplitExecutionDecisionType,
 };

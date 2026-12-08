@@ -26,9 +26,16 @@ import {
   SNAPSHOT_BATCH_MAX_BYTES,
   estimateSnapshotRowBytes,
 } from './partition-snapshot-backfill-retry.js';
+import {WORKFLOW_FAMILY} from './partition-constants.js';
+import {
+  REPLICATION_FAILURE_REASON,
+  assertSourceReplicationActive,
+  createReplicationError,
+} from './partition-replication-error.js';
+import {openDetachedSplitSnapshotDatabase} from './partition-split-snapshot-reader.js';
 
 const {
-  CONTROL_PLANE_MUTATION_OPERATION, Database, PARTICIPANT_ACK_FIELD,
+  CONTROL_PLANE_MUTATION_OPERATION, PARTICIPANT_ACK_FIELD,
   PARTITION_SERVICE_DEFAULT, PARTITION_SERVICE_ERROR_MSG, PARTITION_SERVICE_EVENT,
   PARTITION_SERVICE_LITERAL, PARTITION_SERVICE_LOG_MSG, PARTITION_SERVICE_TYPE,
   PARTITION_TRANSITION_METADATA_FIELD, PARTITION_TRANSITION_STATE,
@@ -46,6 +53,7 @@ const CONSENSUS_CORE_REFUSED = 'core-refused';
 const CONSENSUS_PORT_UNAVAILABLE = 'consensus-port-unavailable';
 const CONSENSUS_STATUS_READ_THREW = 'consensus-status-read-threw';
 const CONSENSUS_STATUS_UNAVAILABLE = 'consensus-status-unavailable';
+const ACTIVE_SPLIT_SNAPSHOT_PATHS = Symbol('activeSplitSnapshotPaths');
 
 function makeUnavailableConsensusAuthority(outcome, reason, nowMs, role = null, term = 0) {
   return {
@@ -128,6 +136,10 @@ async function runSplitBackfillPhase(owner, handle, metadata) {
   owner.seedSplitReplayCursorFromDurableLog(handle);
   const snapshot = owner.openSplitSnapshotDatabase();
   try {
+    await snapshot?.materialize?.({
+      assertStillActive: () => owner.assertSplitBackfillActive(handle),
+      yieldTurn: () => owner.yieldSplitBackfillTurn(),
+    });
     await owner.backfillSplitSnapshot(snapshot, metadata);
   } finally {
     snapshot?.close?.();
@@ -145,7 +157,8 @@ async function runSplitCatchupPhase(owner, handle, metadata) {
   );
   const ack = await owner.emitSplitSourceAck(metadata, SPLIT_ACK_STATUS.CATCHUP_READY, cp);
   if (ack?.splitCutoverApplied !== true) {
-    throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+    throw createReplicationError(WORKFLOW_FAMILY.SPLIT,
+      REPLICATION_FAILURE_REASON.CUTOVER_NOT_APPLIED, {ackResult: ack?.result ?? null});
   }
   handle.phase = PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE;
 }
@@ -164,7 +177,11 @@ async function runSplitCutoverPhase(owner, handle, metadata) {
   handle.terminal = cleanupAck?.splitSourceRetired === true;
   const accepted = cleanupAck?.result === PARTICIPANT_ACK_RESULT.ACCEPTED ||
     cleanupAck?.result === PARTICIPANT_ACK_RESULT.DUPLICATE;
-  if (!accepted) throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
+  if (!accepted) {
+    throw createReplicationError(WORKFLOW_FAMILY.SPLIT,
+      REPLICATION_FAILURE_REASON.CLEANUP_ACK_REJECTED,
+      {ackResult: cleanupAck?.result ?? null});
+  }
   await reconcileFailedMirrorCustody(owner);
 }
 
@@ -312,10 +329,13 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
   async runSplitReplicationWorkflow() {
     const splitReplication = this.splitReplication;
     const metadata = splitReplication?.metadata || null;
-    if (!metadata || !splitReplication.authorized) {
-      throw new Error(
-        PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED,
-      );
+    if (!metadata) {
+      throw createReplicationError(WORKFLOW_FAMILY.SPLIT,
+        REPLICATION_FAILURE_REASON.TRANSITION_METADATA_MISSING);
+    }
+    if (!splitReplication.authorized) {
+      throw createReplicationError(WORKFLOW_FAMILY.SPLIT,
+        REPLICATION_FAILURE_REASON.START_AUTHORIZATION_REFUSED);
     }
     this.logger.info(PARTITION_SERVICE_LOG_MSG.SPLIT_REPLICATION_STARTED, {
       partitionId: this.partitionId, targetPartitionIds: metadata.targetPartitionIds,
@@ -376,25 +396,22 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
     return result;
   }
   /**
-   * Open a snapshot reader pinned to the current source-partition state.
-   * Falls back to the live connection for in-memory test databases.
-   * @return {Database|Object} Snapshot database handle.
+   * Open a point-in-time snapshot reader pinned synchronously, then detached
+   * during materialize() so the live SQLite WAL is never pinned across backfill.
+   * @return {Object} Snapshot database handle.
    * @private
    */
   openSplitSnapshotDatabase() {
     if (!this.dbPath || this.dbPath === PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH) {
       return {prepare: (...args) => this.db.prepare(...args), close() {}};
     }
-    const snapshotDb = new Database(this.dbPath, {readonly: true, fileMustExist: true});
-    snapshotDb.exec(PARTITION_SERVICE_LITERAL.BEGIN);
-    return snapshotDb;
+    this[ACTIVE_SPLIT_SNAPSHOT_PATHS] ||= new Set();
+    return openDetachedSplitSnapshotDatabase({
+      dbPath: this.dbPath, tableName: this.tableName,
+      activeSnapshotPaths: this[ACTIVE_SPLIT_SNAPSHOT_PATHS],
+    });
   }
-  /**
-   * Yield one event-loop turn during source snapshot backfill so a split does
-   * not monopolize unrelated partitions on the same node.
-   * @return {Promise<void>}
-   * @private
-   */
+  /** @private */
   async yieldSplitBackfillTurn() {
     await new Promise((resolve) => {
       if (typeof setImmediate === 'function') {
@@ -404,38 +421,18 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
       setTimeout(resolve, 0);
     });
   }
-  /**
-   * Create a row iterator for split snapshot backfill.
-   * Prefer iterate() so large source snapshots are streamed.
-   * @param {Database|Object} snapshotDb - Snapshot handle.
-   * @param {Object} metadata - Normalized split metadata.
-   * @return {Iterable<Object>}
-   * @private
-   */
+  /** @private */
   createSplitSnapshotRowIterator(snapshotDb, metadata) {
-    const sql = `SELECT * FROM ${this.tableName} ORDER BY ${metadata.primaryKeyColumn}`;
-    const statement = snapshotDb.prepare(sql);
-    if (statement && typeof statement.iterate === 'function') {
-      return statement.iterate();
-    }
-    if (statement && typeof statement.all === 'function') {
-      return statement.all();
-    }
+    const stmt = snapshotDb.prepare(
+      `SELECT * FROM ${this.tableName} ORDER BY ${metadata.primaryKeyColumn}`,
+    );
+    if (stmt && typeof stmt.iterate === 'function') return stmt.iterate();
+    if (stmt && typeof stmt.all === 'function') return stmt.all();
     return [];
   }
-  /**
-   * Copy the source snapshot into child partitions using idempotent upserts.
-   * @param {Database|Object} snapshotDb - Snapshot handle.
-   * @param {Object} metadata - Normalized split metadata.
-   * @return {Promise<void>}
-   * @private
-   */
+  /** @private */
   assertSplitBackfillActive(handle) {
-    if (this.isShutdown === true ||
-        (this.initialized === true && this.role !== RaftRole.LEADER) ||
-        (handle && (handle.quiesced === true || handle.terminal === true))) {
-      throw new Error(PARTITION_SERVICE_ERROR_MSG.SPLIT_REPLICATION_STATE_REQUIRED);
-    }
+    assertSourceReplicationActive(this, handle, WORKFLOW_FAMILY.SPLIT, RaftRole.LEADER);
   }
   async backfillSplitSnapshot(snapshotDb, metadata) {
     const handle = this.splitReplication || null;

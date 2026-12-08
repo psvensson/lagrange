@@ -601,18 +601,21 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
           });
           continue;
         }
-        splitExecutionAttempts += 1;
         try {
           const execution = await this.executeManagedSplitCandidate(
             partitionId,
             {isContinuation: redriveSet.has(partitionId)},
           );
+          if (!execution?.ownership) {
+            splitExecutionAttempts += 1;
+          }
           this.recordManagedSplitExecutionOutcome(
             results,
             partitionId,
             execution,
           );
         } catch (error) {
+          splitExecutionAttempts += 1;
           this.logger.error(SPLIT_MERGE_LOG_MSG.SPLIT_EXECUTION_FAILED, {
             partitionId,
             error: error.message,
@@ -659,15 +662,18 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
           });
           continue;
         }
-        mergeExecutionAttempts += 1;
         try {
           const execution = await this.executeManagedMergeCandidate(candidate);
+          if (!execution?.ownership) {
+            mergeExecutionAttempts += 1;
+          }
           this.recordManagedMergeExecutionOutcome(
             results,
             candidate,
             execution,
           );
         } catch (error) {
+          mergeExecutionAttempts += 1;
           this.logger.error(SPLIT_MERGE_LOG_MSG.MERGE_EXECUTION_FAILED, {
             leftId: candidate.leftId,
             rightId: candidate.rightId,

@@ -149,7 +149,9 @@ function baseWorkflowDeps({store, bus, name, clock, scheduler, view, log, state}
     listPartitionServiceRows: (partitionId) => [
       {partition_id: partitionId, replica_id: `${partitionId}-r1`, node_id: 'node-a'},
     ],
-    readCommittedGroupMembers: async (partitionId) => [`${partitionId}-r1`],
+    readCommittedGroupMembers: async (partitionId) => ({
+      replicaIds: [`${partitionId}-r1`], nodeIdsByReplicaId: {},
+    }),
     deliverReplicaRemoval: async () => ({status: 'completed'}),
     observeSystemRows: (listener) => {
       const scoped = (...args) => {

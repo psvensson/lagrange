@@ -117,34 +117,95 @@ function rowField(row, snake, camel) {
   return String(row?.[snake] ?? row?.[camel] ?? '');
 }
 
+const EMPTY_COMMITTED_GROUP_MEMBERS = Object.freeze({
+  replicaIds: Object.freeze([]),
+  nodeIdsByReplicaId: Object.freeze({}),
+});
+
 /**
- * The replica identities of a validated COMMITTED stamp: its voters and
- * learners (the group's whole committed configuration), or none when any
- * peer has no identity.
+ * The replica identities and committed node ids of a validated COMMITTED
+ * stamp: its voters and learners (the group's whole committed configuration),
+ * or empty when any peer has no identity.
  * @param {Object} stamp - readCommittedMembershipStamp's frozen stamp.
- * @return {string[]}
+ * @return {{replicaIds: readonly string[], nodeIdsByReplicaId: Readonly<Object>}}
  */
-function memberIdsOfCommittedStamp(stamp) {
+function readNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function membersOfCommittedStamp(stamp) {
   const peerIds = [...new Set([...(stamp?.voters || []),
     ...(stamp?.learners || [])])];
-  const ids = peerIds.map((peerId) => stamp?.identities?.[peerId]);
-  return ids.every((id) => typeof id === 'string' && id.length > 0) ?
-    ids : [];
+  const replicaIds = [];
+  const nodeIdsByReplicaId = {};
+  for (const peerId of peerIds) {
+    const replicaId = readNonEmptyString(stamp?.identities?.[peerId]);
+    if (replicaId === null) {
+      return EMPTY_COMMITTED_GROUP_MEMBERS;
+    }
+    replicaIds.push(replicaId);
+    const nodeId = readNonEmptyString(stamp?.nodeIds?.[peerId]);
+    if (nodeId !== null) {
+      nodeIdsByReplicaId[replicaId] = nodeId;
+    }
+  }
+  return Object.freeze({
+    replicaIds: Object.freeze(replicaIds),
+    nodeIdsByReplicaId: Object.freeze(nodeIdsByReplicaId),
+  });
+}
+
+function normalizeCommittedGroupMembers(result) {
+  if (!result || !Array.isArray(result.replicaIds)) {
+    return EMPTY_COMMITTED_GROUP_MEMBERS;
+  }
+  const replicaIds = result.replicaIds.map(String).filter((id) => id.length > 0);
+  const nodeIdsByReplicaId = {};
+  if (result.nodeIdsByReplicaId && typeof result.nodeIdsByReplicaId === 'object') {
+    for (const [replicaId, nodeId] of Object.entries(result.nodeIdsByReplicaId)) {
+      if (typeof nodeId === 'string' && nodeId.length > 0) {
+        nodeIdsByReplicaId[String(replicaId)] = nodeId;
+      }
+    }
+  }
+  return Object.freeze({
+    replicaIds: Object.freeze(replicaIds),
+    nodeIdsByReplicaId: Object.freeze(nodeIdsByReplicaId),
+  });
+}
+
+function committedNodeIdsFor(nodeIdsByReplicaId, replicaIds) {
+  const addressed = {};
+  for (const replicaId of replicaIds) {
+    const nodeId = nodeIdsByReplicaId?.[replicaId];
+    if (typeof nodeId === 'string' && nodeId.length > 0) {
+      addressed[replicaId] = nodeId;
+    }
+  }
+  return addressed;
+}
+
+function readCommittedMembersOrEmpty(owner, partitionId) {
+  return Promise.resolve()
+    .then(() => owner.readCommittedGroupMembers(partitionId))
+    .then(normalizeCommittedGroupMembers, () => EMPTY_COMMITTED_GROUP_MEMBERS);
 }
 
 /**
- * The committed member identities of one partition's group, read from its
- * leader by the creation owner's committed-membership read.
+ * The committed member identities and committed node ids of one partition's
+ * group, read from its leader by the creation owner's committed-membership
+ * read.
  * @param {Object|null} reader - The owner that read uses (systemTableCache,
  *   messageRouter, nodeId): the node's rebalance coordinator.
  * @param {string} partitionId
- * @return {Promise<string[]>} Throws the read's typed refusal.
+ * @return {Promise<{replicaIds: readonly string[], nodeIdsByReplicaId: Readonly<Object>}>}
+ *   Throws the read's typed refusal.
  */
-async function readCommittedGroupMemberIds(reader, partitionId) {
+async function readCommittedGroupMembers(reader, partitionId) {
   // The retirement read: refused while a configuration change is pending
   // or the configuration is joint (a member added after the freeze would
   // never be retired); the step re-runs on the group's row events.
-  return memberIdsOfCommittedStamp(
+  return membersOfCommittedStamp(
     await readCommittedMembershipStamp(reader, partitionId,
       {purpose: COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT}));
 }
@@ -302,32 +363,40 @@ async function frozenMembersOf(owner, group, partitionId) {
   const {participant} = group;
   if (participant.checkpoint?.[
     GROUP_MEMBER_CHECKPOINT_FIELD.NEVER_PROVISIONED] === true) {
-    return [];
+    return {required: [], committedReadAttempted: false};
   }
   const frozen = idsOf(participant.checkpoint,
     GROUP_MEMBER_CHECKPOINT_FIELD.REQUIRED_REPLICA_IDS);
   if (frozen.length > 0) {
-    return frozen;
+    return {required: frozen, committedReadAttempted: false};
   }
   if (targetProvisioningOf(group.workflow.metadata, partitionId) ===
       TARGET_PROVISIONING.NONE) {
-    return freezeNeverProvisioned(owner, group, partitionId);
+    return {
+      required: await freezeNeverProvisioned(owner, group, partitionId),
+      committedReadAttempted: false,
+    };
   }
-  const members = await Promise.resolve()
-    .then(() => owner.readCommittedGroupMembers(partitionId))
-    .catch(() => []);
-  if (!Array.isArray(members) || members.length === 0) {
+  const committed = await readCommittedMembersOrEmpty(owner, partitionId);
+  if (committed.replicaIds.length === 0) {
     throw membershipUnavailableError(partitionId);
   }
-  const required = [...new Set([...members.map(String), ...idsOf(
+  const required = [...new Set([...committed.replicaIds, ...idsOf(
     participant.checkpoint,
     GROUP_MEMBER_CHECKPOINT_FIELD.DISSOLVED_REPLICA_IDS)])].sort();
+  const committedNodeIds = committedNodeIdsFor(
+    committed.nodeIdsByReplicaId, required);
+  const fields = {
+    [GROUP_MEMBER_CHECKPOINT_FIELD.REQUIRED_REPLICA_IDS]: required,
+  };
+  if (Object.keys(committedNodeIds).length > 0) {
+    fields[GROUP_MEMBER_CHECKPOINT_FIELD.MEMBER_NODE_IDS] = committedNodeIds;
+  }
   // A set that is not durable is not frozen: nothing is sent on it.
-  if (!await recordedProgress(owner, group, {
-    [GROUP_MEMBER_CHECKPOINT_FIELD.REQUIRED_REPLICA_IDS]: required})) {
+  if (!await recordedProgress(owner, group, fields)) {
     throw membershipUnavailableError(partitionId);
   }
-  return required;
+  return {required, committedReadAttempted: true};
 }
 
 /**
@@ -366,7 +435,14 @@ function refusalOf(nodeId, positive, answer) {
  * so a later pass, or a restarted owner, keeps them.
  * @private
  */
-async function addressBookOf(owner, group, required, partitionId) {
+async function addressBookOf(
+  owner,
+  group,
+  required,
+  dissolved,
+  partitionId,
+  committedReadAttempted,
+) {
   const {participant} = group;
   const recorded = participant.checkpoint?.[
     GROUP_MEMBER_CHECKPOINT_FIELD.MEMBER_NODE_IDS] || {};
@@ -377,6 +453,16 @@ async function addressBookOf(owner, group, required, partitionId) {
     if (required.includes(replicaId) && nodeId && !book[replicaId]) {
       book[replicaId] = nodeId;
     }
+  }
+  const missingNodeIds = required.filter(
+    (replicaId) => !dissolved.has(replicaId) && !book[replicaId],
+  );
+  if (missingNodeIds.length > 0 && !committedReadAttempted) {
+    const committed = await readCommittedMembersOrEmpty(owner, partitionId);
+    Object.assign(
+      book,
+      committedNodeIdsFor(committed.nodeIdsByReplicaId, missingNodeIds),
+    );
   }
   if (Object.keys(book).length > Object.keys(recorded).length) {
     // Best effort: an unrecorded address is still used on this pass.
@@ -425,10 +511,12 @@ async function retireFrozenGroupMembers(owner, {workflowId, participantKey,
   if (!group.participant) {
     throw membershipUnavailableError(partitionId);
   }
-  const required = await frozenMembersOf(owner, group, partitionId);
+  const {required, committedReadAttempted} = await frozenMembersOf(
+    owner, group, partitionId);
   const dissolved = new Set(idsOf(group.participant.checkpoint,
     GROUP_MEMBER_CHECKPOINT_FIELD.DISSOLVED_REPLICA_IDS));
-  const nodeIdOf = await addressBookOf(owner, group, required, partitionId);
+  const nodeIdOf = await addressBookOf(
+    owner, group, required, dissolved, partitionId, committedReadAttempted);
   const unacknowledged = [];
   for (const replicaId of required.filter((id) => !dissolved.has(id))) {
     const nodeId = String(nodeIdOf[replicaId] || '');
@@ -451,6 +539,6 @@ async function retireFrozenGroupMembers(owner, {workflowId, participantKey,
 }
 
 export {
-  readCommittedGroupMemberIds,
+  readCommittedGroupMembers,
   retireFrozenGroupMembers,
 };

@@ -185,7 +185,9 @@ function buildRecoverableWorkflow(options = {}) {
     listTablePartitionRows: () => [],
     listPartitionServiceRows: () => [],
     deliverReplicaRemoval: async () => ({status: 'completed'}),
-    readCommittedGroupMembers: async () => [],
+    readCommittedGroupMembers: async () => ({
+      replicaIds: [], nodeIdsByReplicaId: {},
+    }),
     startSplitReplicationOnSourcePartition: async (
       _partitionId, _tableId, _tableName, transitionMetadata,
     ) => {

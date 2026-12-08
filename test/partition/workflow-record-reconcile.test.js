@@ -262,7 +262,9 @@ test('W5 a healthy owner renews its lease through a long retirement; a ' +
   t.equal(store.tablesRow().partition_transition_state, 'failed',
     'setup: the split aborted after its creates');
   // The aborted children's members never answer: a long retirement.
-  a.workflow.readCommittedGroupMembers = async () => ['r1', 'r2'];
+  a.workflow.readCommittedGroupMembers = async () => ({
+    replicaIds: ['r1', 'r2'], nodeIdsByReplicaId: {},
+  });
   a.workflow.deliverReplicaRemoval = async () => null;
   await a.workflow.teardownAbortedSplitChildren(workflowId,
     a.workflow.resolveWorkflowState(workflowId));
@@ -342,7 +344,7 @@ test('W8 a merge retry carries the target\'s DISPATCHED mark; its abort ' +
   const seen = {reads: 0};
   workflow.readCommittedGroupMembers = async () => {
     seen.reads += 1;
-    return ['t1', 't2'];
+    return {replicaIds: ['t1', 't2'], nodeIdsByReplicaId: {}};
   };
   workflow.deliverReplicaRemoval = async () => null;
   await workflow.teardownAbortedMergeTarget(metadata.workflowId,
