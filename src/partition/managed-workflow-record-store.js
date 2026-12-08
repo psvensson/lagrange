@@ -411,14 +411,15 @@ async function acknowledgeMirrorCustodyRelease(owner, row, receipt) {
   }
   const observed = await enqueueChange(owner, custody.workflowId, async () => {
     const confirmed = await commitReleaseReceipt(owner, row, receipt);
-    // Other changes on this owner start from its acknowledged lineage.
     if (lineagesOf(owner).has(custody.workflowId)) {
       lineagesOf(owner).set(custody.workflowId, confirmed);
+      if (owner.workflowCoordinator && owner.decodeWorkflowRecord &&
+          storedRecordOf(confirmed).workflowId === custody.workflowId) {
+        projectWorkflow(owner, custody.workflowId, confirmed, null);
+      }
     }
     return confirmed;
   });
-  // Retirement can enqueue more changes on this workflow. Wake it after
-  // leaving the record turn.
   if (!endsSourceExecutionAttempt(storedRecordOf(observed).state)) {
     await owner.resumeGroupRetirement?.(observed, RESUME_TRIGGER.SOURCE_CUSTODY_RELEASED);
   }
@@ -548,8 +549,7 @@ function settleRefusal(owner, workflowId, refusal, base) {
   return settled(RECORD_CHANGE_OUTCOME.REFUSED, {refusal});
 }
 
-// Adopt an authoritative record that moved past the base: the new base, and
-// the projection when it holds this workflow.
+// Adopt an authoritative record that moved past the base.
 function adoptAuthoritative(owner, workflowId, reread) {
   if (storedRecordOf(reread).workflowId === workflowId) {
     lineagesOf(owner).set(workflowId, reread);
@@ -558,10 +558,7 @@ function adoptAuthoritative(owner, workflowId, reread) {
 }
 
 /**
- * What the authoritative re-read says about a write that did not land (see
- * the owner contract): settled (accepted lost acknowledgement, unconfirmed),
- * or the base the change is applied to next (the same, to retry a failed
- * submission; the re-read, adopted, when the record moved past the base).
+ * Decide a refused write from the authoritative re-read (settled or next base).
  * @param {Object} owner
  * @param {string} workflowId
  * @param {Object} attempt - {reread, base, written, next, submitError}.

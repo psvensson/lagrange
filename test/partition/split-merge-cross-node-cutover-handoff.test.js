@@ -45,6 +45,10 @@ import {
   SPLIT_ACK_STATUS,
 } from '../../src/partition/split-ack-constants.js';
 import {
+  WAIT_BOUND_SPENT_EVENT,
+} from '../../src/logging/wait-bound-spent.js';
+import {
+  reconcileFailedMirrorCustody,
   redriveFailedMirrorRelease,
 } from '../../src/partition/partition-mirror-custody-lifecycle.js';
 import {
@@ -376,6 +380,17 @@ test('cross-node split with live foreign owner cuts over via CDC without spin an
     t.equal(store.partitionRow(SOURCE), null, 'retired source descriptor deleted');
     t.ok(mirroredWrites.some((entry) => entry.params.includes('b')),
       'post-catchup write during cutover handoff was replayed to child');
+    // Allow the cleared-row CDC notification to reach Node B.
+    await turns(10);
+    // B1 guard: healthy cross-node completion clears all armed foreign-lease
+    // timers on Node B and emits zero spurious wait_bound_spent ERRORs.
+    t.equal(schedulerB.pending().length, 0,
+      'B1: all foreign-lease timers on Node B cleared after transition settled');
+    t.equal(
+      nodeB.log.lines.filter((line) => line.fields?.event === WAIT_BOUND_SPENT_EVENT).length,
+      0,
+      'B1: zero spurious wait_bound_spent ERRORs on healthy cross-node split',
+    );
   });
 
 test('cross-node split dead-owner lease takeover upgrades fence and drains all grants',
@@ -675,4 +690,185 @@ test('cross-node merge handles live-owner cutover, dead-owner fence-upgrade take
       t.equal(nodeB.log.lines.filter((line) => /ABORT_DISPATCH_FAILED/iu.test(line.message))
         .length, 0, 'merge-C: Node B logged zero abort-dispatch errors');
     }
+  });
+
+test('B2: cutover readiness refusal (lane-time and pre-check) causes zero CDC write storm or duplicate wait_bound_spent',
+  async (t) => {
+    // Lane-time refusal (Probe B): child leader passes pre-check then refuses
+    // inside applySplitCutoverStep after SPLIT_CATCHUP is written.
+    {
+      const store = await openDescriptorRecordStore(t, {
+        partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
+      });
+      const bus = createTablesBus(store);
+      const clock = {now: 10_000};
+      const schedulerA = createScheduler();
+      const schedulerB = createScheduler();
+      const nodeA = createSplitNode({store, bus, name: 'A', clock, scheduler: schedulerA});
+      const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
+      t.teardown(() => {
+        nodeA.workflow.shutdown();
+        nodeB.workflow.shutdown();
+      });
+      nodeA.workflow.resolveSplitChildLeaderRoutingEvidence = (childId) => {
+        const inCatchup =
+          store.tablesRow().partition_transition_state === PARTITION_TRANSITION_STATE.SPLIT_CATCHUP;
+        const routable = !(inCatchup && childId === RIGHT_CHILD);
+        return {leaderNodeId: 'node-a', routableNodeIds: routable ? ['node-a'] : []};
+      };
+
+      const prepared = await nodeA.workflow.execute(SOURCE);
+      t.equal(prepared.success, true, 'B2-lane: Owner A prepared split');
+      const {workflowId} = prepared;
+      const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
+      for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY]) {
+        await nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
+          [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
+          [PARTICIPANT_ACK_FIELD.STATUS]: status,
+          [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
+          [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
+          [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
+        });
+      }
+      const writesAtCatchup = store.tablesWritesBy('A').length;
+      await turns(80);
+      const writesAfter = store.tablesWritesBy('A').length - writesAtCatchup;
+      t.equal(store.tablesRow().partition_transition_state,
+        PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+        'B2-lane: workflow reached SPLIT_CATCHUP and stopped cleanly');
+      t.ok(writesAfter <= 4,
+        `B2-lane: bounded Owner A writes on lane-time refusal (observed ${writesAfter}, no storm)`);
+      const resumeWarns = nodeA.log.lines.filter((line) =>
+        /resumed from the durable record/iu.test(line.message));
+      t.equal(resumeWarns.length, 1, 'B2-lane: Owner A resumed exactly once (no CDC loop)');
+    }
+
+    // Pre-check refusal (Probe B2): child leader unroutable with 0ms budget ->
+    // syncLiveAttemptLease renew CDC must not trigger a second readiness wait.
+    {
+      const store = await openDescriptorRecordStore(t, {
+        partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
+      });
+      const bus = createTablesBus(store);
+      const clock = {now: 10_000};
+      const schedulerA = createScheduler();
+      const schedulerB = createScheduler();
+      const nodeA = createSplitNode({store, bus, name: 'A', clock, scheduler: schedulerA});
+      const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
+      t.teardown(() => {
+        nodeA.workflow.shutdown();
+        nodeB.workflow.shutdown();
+      });
+      const prepared = await nodeA.workflow.execute(SOURCE);
+      t.equal(prepared.success, true, 'B2-precheck: Owner A prepared split');
+      nodeA.workflow.resolveSplitChildLeaderRoutingEvidence = () => ({
+        leaderNodeId: 'node-a', routableNodeIds: [],
+      });
+      nodeA.workflow.createExecutionTimeoutBudget = () => ({
+        configuredBudgetMs: 0,
+        startedAtMs: clock.now,
+        deadlineMs: clock.now,
+      });
+      const {workflowId} = prepared;
+      const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
+      for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY]) {
+        await nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
+          [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
+          [PARTICIPANT_ACK_FIELD.STATUS]: status,
+          [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
+          [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
+          [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
+        });
+      }
+      await turns(80);
+      const resumeWarns = nodeA.log.lines.filter((line) =>
+        /resumed from the durable record/iu.test(line.message));
+      const spentErrors = nodeA.log.lines.filter((line) =>
+        line.fields?.event === WAIT_BOUND_SPENT_EVENT);
+      t.equal(resumeWarns.length, 1, 'B2-precheck: Owner A resumed exactly once');
+      t.equal(spentErrors.length, 1,
+        'B2-precheck: renew CDC did not trigger a duplicate wait_bound_spent ERROR');
+    }
+  });
+
+test('B3: acknowledgeMirrorCustodyRelease keeps workflowCoordinator projection synced so dissolution never stalls',
+  async (t) => {
+    const store = await openDescriptorRecordStore(t, {
+      partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
+    });
+    const bus = createTablesBus(store);
+    const clock = {now: 10_000};
+    const schedulerA = createScheduler();
+    const schedulerB = createScheduler();
+
+    const source = await admittedMirrorSource(t, SOURCE, [
+      {name: 'id', type: 'TEXT', primaryKey: true},
+    ]);
+    await resumeFixtureParticipantAdmission(source);
+    let startDeliveryMeta = null;
+
+    const nodeA = createSplitNode({
+      store, bus, name: 'A', clock, scheduler: schedulerA,
+      onStartSplit: async (_pid, _tid, _tname, metadata) => {
+        startDeliveryMeta = metadata;
+      },
+    });
+    const nodeB = createSplitNode({store, bus, name: 'B', clock, scheduler: schedulerB});
+    t.teardown(() => {
+      nodeA.workflow.shutdown();
+      nodeB.workflow.shutdown();
+    });
+
+    projectStoreToSourceCache(source, store);
+    source.sqlQueryEngine = {
+      managedSplitWorkflow: nodeB.workflow,
+      queryExecutor: {async executeOnPartition() {
+        return {success: true};
+      }},
+    };
+
+    const prepared = await nodeA.workflow.execute(SOURCE);
+    t.equal(prepared.success, true, 'B3: Owner A prepared split');
+    const {workflowId} = prepared;
+    const fence = startDeliveryMeta.workflowFenceToken;
+    const attempt = startDeliveryMeta.workflowAttempt;
+
+    await source.handleStartSplitReplication({
+      tableId: source.tableId, tableName: source.tableName, transitionMetadata: startDeliveryMeta,
+    });
+    await source.splitReplicationRun;
+
+    const cutoverLanded = await waitUntil(() =>
+      store.tablesRow().partition_transition_state ===
+        PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE);
+    t.equal(cutoverLanded, true, 'B3: Owner A drove SPLIT_CUTOVER_ACTIVE');
+
+    // Pause CDC to Owner A so its in-memory projection remains at catchup_ready
+    // while Node B writes CLEANUP_COMPLETED.
+    nodeA.state.dead = true;
+    await nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
+      [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
+      [PARTICIPANT_ACK_FIELD.STATUS]: SPLIT_ACK_STATUS.CLEANUP_COMPLETED,
+      [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
+      [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
+      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
+    });
+    t.equal(
+      nodeA.workflow.workflowCoordinator.getWorkflowById(workflowId)
+        ?.participants?.get('source-partition')?.status,
+      SPLIT_ACK_STATUS.CATCHUP_READY,
+      'B3 setup: Owner A projection lags CLEANUP_COMPLETED',
+    );
+
+    // Source leader now reconciles custody directly through Owner A before
+    // CLEANUP_COMPLETED CDC arrives on Owner A.
+    nodeA.state.dead = false;
+    source.sqlQueryEngine = {managedSplitWorkflow: nodeA.workflow};
+    await reconcileFailedMirrorCustody(source);
+    const settled = await waitUntil(() =>
+      store.tablesRow().partition_transition_state === null);
+    t.equal(settled, true,
+      'B3: Owner A synced projection inside acknowledgeMirrorCustodyRelease and completed dissolution');
+    t.equal(readDurableMirrorRetentionCustodyIn(source.db), null,
+      'B3: source custody pin released');
   });

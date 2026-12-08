@@ -440,6 +440,14 @@ class ManagedMergeWorkflowExecutionGateMethods {
     if (ackResult?.result !== PARTICIPANT_ACK_RESULT.ACCEPTED) {
       const current = this.resolveWorkflowState(workflowId);
       if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
+          MERGE_ACK_FAILURE_STATUSES.has(ackStatus) &&
+          isForeignWorkflowOwner(this, current)) {
+        delegateForeignWorkflowToResume(this, workflowId, current).catch((error) => {
+          this.logger.error(MANAGED_MERGE_LOG_MSG.ABORT_DISPATCH_FAILED, {
+            workflowId, ackStatus, error: error?.message || error,
+          });
+        });
+      } else if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
           ackStatus === MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED &&
           isForeignWorkflowOwner(this, current)) {
         await delegateForeignWorkflowToResume(this, workflowId, current);
@@ -557,12 +565,14 @@ class ManagedMergeWorkflowExecutionGateMethods {
       return false;
     }
 
-    const catchupAdvanced = await this.advanceMergePhase(
-      workflowId,
-      PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
-    );
-    if (catchupAdvanced !== true) {
-      return false;
+    if (workflow.status !== PARTITION_TRANSITION_STATE.MERGE_CATCHUP) {
+      const catchupAdvanced = await this.advanceMergePhase(
+        workflowId,
+        PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
+      );
+      if (catchupAdvanced !== true) {
+        return false;
+      }
     }
     const cutoverApplied = await this.applyMergeCutoverStep(
       workflowId,

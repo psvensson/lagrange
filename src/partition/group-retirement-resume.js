@@ -1,6 +1,6 @@
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
-import {storedTransitionOf} from './managed-workflow-record-bytes.js';
+import {generationOf, storedTransitionOf} from './managed-workflow-record-bytes.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
@@ -181,9 +181,14 @@ function attachGroupRetirementResume(owner, spec) {
     const manifestWork = spec.family === WORKFLOW_FAMILY.SPLIT ?
       splitWorkIn(row) :
       (spec.family === WORKFLOW_FAMILY.MERGE ? mergeWorkIn(row) : null);
-    return manifestWork ?? retiringWorkflowOf(row);
+    if (manifestWork) return manifestWork;
+    const retiring = retiringWorkflowOf(row);
+    if (!retiring.retiring) return retiring;
+    const attempt = storedTransitionOf(row)?.metadata?.workflowAttempt;
+    return attempt === undefined ? retiring : {...retiring, attempt};
   };
   const leaseWaits = new Map();
+  const leaseWaitKeyByTable = new Map();
   const resuming = new Set();
   const refusedVersions = new Map();
   const reclaimedVersions = new Map();
@@ -194,11 +199,33 @@ function attachGroupRetirementResume(owner, spec) {
   // the next record change resumes it.
   const failed = (error) => owner.logger.warn(RESUME_LOG_MSG.FAILED,
     {error: error?.message || String(error)});
+  const clearLeaseWaitKey = (key) => {
+    const entry = leaseWaits.get(key);
+    if (!entry) return;
+    scheduler.clearTimeout(entry.timer);
+    leaseWaits.delete(key);
+    if (leaseWaitKeyByTable.get(entry.tableKey) === key) {
+      leaseWaitKeyByTable.delete(entry.tableKey);
+    }
+  };
+  const clearLeaseWaitForTable = (tableKey, keepKey = null) => {
+    const existingKey = leaseWaitKeyByTable.get(tableKey);
+    if (existingKey && existingKey !== keepKey) {
+      clearLeaseWaitKey(existingKey);
+    }
+  };
   const awaitForeignLease = (workflowId, workflow, tablesRow, attempt) => {
     const key = resumeKey(workflowId, attempt);
+    const tableKey = String(tablesRow?.table_id || '') || key;
     if (stopped || leaseWaits.has(key)) {
       return;
     }
+    const latestWork = workIn(currentRecord(owner, tablesRow));
+    if (!latestWork.retiring || latestWork.workflowId !== workflowId ||
+        (attempt !== undefined && latestWork.attempt !== attempt)) {
+      return;
+    }
+    clearLeaseWaitForTable(tableKey, key);
     const awaited = {ownerId: workflow.workflowOwnerId ?? null,
       leaseExpiresAt: Number(workflow.leaseExpiresAt)};
     owner.logger.info(RESUME_LOG_MSG.AWAITING_LEASE, {workflowId,
@@ -206,31 +233,36 @@ function attachGroupRetirementResume(owner, spec) {
     const startedAtMs = readWaitClock(owner);
     const boundMs = awaited.leaseExpiresAt - startedAtMs;
     const timer = scheduler.setTimeout(() => {
-      leaseWaits.delete(key);
+      clearLeaseWaitKey(key);
       if (stopped) {
         return;
       }
       const record = currentRecord(owner, tablesRow);
-      if (workIn(record).retiring) {
+      const currentWork = workIn(record);
+      const last = durableOwnershipClaimOf(
+        owner.parsePartitionTransition?.(record)?.metadata);
+      const stillAwaitedWork = currentWork.retiring &&
+        currentWork.workflowId === workflowId &&
+        (attempt === undefined || currentWork.attempt === attempt);
+      const leaseUnrenewed = !Number.isFinite(last.leaseExpiresAt) ||
+        last.leaseExpiresAt <= readWaitClock(owner);
+      if (stillAwaitedWork && leaseUnrenewed) {
         reportWaitBoundSpent(owner.logger, {
           wait: FOREIGN_LEASE_WAIT,
           awaited: AWAITED_FOREIGN_LEASE,
           boundMs,
           elapsedMs: readWaitClock(owner) - startedAtMs,
-          lastObserved: () => {
-            const last = durableOwnershipClaimOf(
-              owner.parsePartitionTransition?.(record)?.metadata);
-            return {...awaited, lastOwnerId: last.workflowOwnerId ?? null,
-              lastLeaseExpiresAt: last.leaseExpiresAt ?? null,
-              recordState: record?.partition_transition_state ?? null};
-          },
+          lastObserved: () => ({...awaited, lastOwnerId: last.workflowOwnerId ?? null,
+            lastLeaseExpiresAt: last.leaseExpiresAt ?? null,
+            recordState: record?.partition_transition_state ?? null}),
           scope: {workflowId},
         });
       }
       resume(record, RESUME_TRIGGER.LEASE_EXPIRED).catch(failed);
     }, boundMs);
     timer?.unref?.();
-    leaseWaits.set(key, timer);
+    leaseWaits.set(key, {timer, tableKey});
+    leaseWaitKeyByTable.set(tableKey, key);
   };
   const refusedClaim = (workflowId, claim, workflow, tablesRow) => {
     const version = recordVersionOf(tablesRow);
@@ -248,8 +280,7 @@ function attachGroupRetirementResume(owner, spec) {
     const key = resumeKey(workflowId, attempt);
     const claim = await spec.claim(workflowId, attempt);
     if (isAcceptedClaim(claim)) {
-      scheduler.clearTimeout(leaseWaits.get(key));
-      leaseWaits.delete(key);
+      clearLeaseWaitKey(key);
     }
     return claim;
   };
@@ -312,8 +343,10 @@ function attachGroupRetirementResume(owner, spec) {
     const semanticKey = String(tablesRow?.table_id || '') || key;
     if (!retiring.retiring) {
       resumedSemanticVersions.delete(semanticKey);
+      clearLeaseWaitForTable(semanticKey);
       return false;
     }
+    clearLeaseWaitForTable(semanticKey, key);
     if (!isResumable(owner, spec.family, retiring) || resuming.has(key)) {
       return false;
     }
@@ -331,7 +364,7 @@ function attachGroupRetirementResume(owner, spec) {
       }
       resumedSemanticVersions.set(
         semanticKey,
-        semanticRecordFingerprintOf(currentRecord(owner, tablesRow)),
+        semanticRecordFingerprintOf(freshestRowOf(owner, workflowId, tablesRow)),
       );
       owner.logger.warn(RESUME_LOG_MSG.RESUMED, {workflowId, trigger,
         retiringPartitionIds: retiring.retiringPartitionIds});
@@ -347,9 +380,10 @@ function attachGroupRetirementResume(owner, spec) {
         if (!manifestMatchesRetiring(spec.family, workflow, retiring)) return false;
         return retiring.aborted ? spec.teardown(workflowId, workflow) : spec.finalize(workflowId);
       }, {attempt: retiring.attempt});
-      if (retiring.cutover && result !== true) {
-        resumedSemanticVersions.delete(semanticKey);
-      }
+      resumedSemanticVersions.set(
+        semanticKey,
+        semanticRecordFingerprintOf(freshestRowOf(owner, workflowId, tablesRow)),
+      );
       return result;
     } finally {
       resuming.delete(key);
@@ -363,10 +397,11 @@ function attachGroupRetirementResume(owner, spec) {
   resume.stop = () => {
     stopped = true;
     unsubscribe?.();
-    for (const timer of leaseWaits.values()) {
-      scheduler.clearTimeout(timer);
+    for (const entry of leaseWaits.values()) {
+      scheduler.clearTimeout(entry.timer);
     }
     leaseWaits.clear();
+    leaseWaitKeyByTable.clear();
     resumedSemanticVersions.clear();
   };
   // The owner-start scan reads the view; a view that cannot list its
@@ -480,6 +515,21 @@ function currentRecord(owner, tablesRow) {
   const tableId = String(tablesRow?.table_id || '');
   return (owner.listTableInfos?.() || []).find((row) =>
     String(row?.table_id || '') === tableId) || tablesRow;
+}
+
+function freshestRowOf(owner, workflowId, tablesRow) {
+  const candidates = [
+    owner.workflowRecordLineages?.get?.(workflowId) || null,
+    currentRecord(owner, tablesRow),
+    tablesRow,
+  ].filter(Boolean);
+  let best = candidates[0] || tablesRow;
+  for (let i = 1; i < candidates.length; i += 1) {
+    if (generationOf(candidates[i]) > generationOf(best)) {
+      best = candidates[i];
+    }
+  }
+  return best;
 }
 
 export {attachGroupRetirementResume};

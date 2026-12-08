@@ -500,12 +500,14 @@ class ManagedSplitWorkflowExecutionGateMethods {
       return false;
     }
 
-    const catchupAdvanced = await this.advanceSplitPhase(
-      workflowId,
-      PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
-    );
-    if (catchupAdvanced !== true) {
-      return false;
+    if (workflow.status !== PARTITION_TRANSITION_STATE.SPLIT_CATCHUP) {
+      const catchupAdvanced = await this.advanceSplitPhase(
+        workflowId,
+        PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+      );
+      if (catchupAdvanced !== true) {
+        return false;
+      }
     }
     const cutoverApplied = await this.applySplitCutoverStep(
       workflowId,
