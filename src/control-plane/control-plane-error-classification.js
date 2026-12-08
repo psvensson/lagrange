@@ -295,11 +295,11 @@ function classifyTypedDistributedFailureCandidate(value) {
   if (!failures || failures.length === 0) {
     return TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
   }
+  if (failures.some(isTypedCommittedStatementFailure)) {
+    return TYPED_DISTRIBUTED_FAILURE_DECISION.TERMINAL;
+  }
   if (failures.some(isRetryableControlPlaneCandidate)) {
     return TYPED_DISTRIBUTED_FAILURE_DECISION.RETRYABLE;
-  }
-  if (failures.every(isTypedCommittedStatementFailure)) {
-    return TYPED_DISTRIBUTED_FAILURE_DECISION.TERMINAL;
   }
   return TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
 }

@@ -1,3 +1,4 @@
+import {verifySnapshotBatchCommandIdentity} from './partition-snapshot-backfill-retry.js';
 import {SIBLING_DESCRIPTOR_ACTION, siblingDescriptorDispositionIn} from './partition-sibling-descriptor-effect.js';
 import {claimedSplitDescriptorOf, deriveParticipantEntryId, descriptorRefusal,
   finalizeChildReceipt, isSiblingDescriptorAction, retainedSplitDescriptorAnswer,
@@ -252,6 +253,17 @@ function committedSplitDescriptorOf(service, command, index, rollback) {
       {message: code, code, outcome: code, reason: code});
   }
   return claim.descriptor;
+}
+
+function assertCommittedSnapshotBatchIdentity(service, command, index, rollback) {
+  const verification = verifySnapshotBatchCommandIdentity(
+    command, {partitionId: service.partitionId},
+  );
+  if (!verification.valid) {
+    const code = verification.failureCode;
+    throw committedCommandRefusal(service, {command, index, rollback},
+      {message: verification.error, code, outcome: code, reason: code});
+  }
 }
 
 function committedStatementLockCheckOf(command) {
@@ -682,6 +694,7 @@ class PartitionServiceEntryApplyBase extends PartitionServiceRaftInitBase {
     committedCommandGate(this, {command, index, rollback});
     const commandType = command.type;
     const descriptor = committedSplitDescriptorOf(this, command, index, rollback);
+    assertCommittedSnapshotBatchIdentity(this, command, index, rollback);
     // Witness the committed entry's HLC on EVERY replica (leader and follower),
     // before any branch/early-return, so this clock advances past every entry it
     // applies. Without this, a new leader whose wall clock lags the old leader

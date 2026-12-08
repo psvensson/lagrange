@@ -1,6 +1,12 @@
 import {authoritativeRecordOf} from './managed-workflow-record-store.js';
 import {parseTablePartitionTransition} from './partition-transition-row.js';
-import {isStoppedSplitWorker, reconcileFailedMirrorCustody} from './partition-mirror-custody-lifecycle.js';
+import {
+  PRE_CATCHUP_PRIOR_BACKFILL,
+  isStoppedSplitWorker,
+  reconcileFailedMirrorCustody,
+  resolvePreCatchupPriorBackfill,
+} from './partition-mirror-custody-lifecycle.js';
+import {WORKFLOW_FAMILY} from './partition-constants.js';
 import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {
@@ -87,6 +93,27 @@ async function abortStoppedPreCatchupSplit(service, previous, metadata) {
     previous.backfillFailureEmitted = true;
   }
   return false;
+}
+
+async function handlePreCatchupPriorSplitBackfill(service, transition) {
+  const preCatchupState = await resolvePreCatchupPriorBackfill(
+    service, transition, WORKFLOW_FAMILY.SPLIT);
+  if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.NONE) return false;
+  if (preCatchupState === PRE_CATCHUP_PRIOR_BACKFILL.ABORT_BACKFILL) {
+    await service.emitSplitSourceAck(
+      transition.metadata, SPLIT_ACK_STATUS.BACKFILL_FAILED);
+  }
+  await reconcileFailedMirrorCustody(service);
+  return true;
+}
+
+async function handleRetiringSplitSourceTransition(service, transition) {
+  if (!transition.metadata.retiringSourceStatus) return false;
+  if (transition.metadata.retiringSourceStatus !== SPLIT_ACK_STATUS.SOURCE_DISSOLVED) {
+    await service.emitSplitSourceAck(
+      transition.metadata, SPLIT_ACK_STATUS.CLEANUP_COMPLETED);
+  }
+  return true;
 }
 
 async function resumeStoppedSplit(service, previous) {
@@ -263,12 +290,8 @@ class PartitionServiceSplitMirrorQueueMethods {
     // this node resumes an unfinished dissolution from the durable record
     // (the DISSOLUTION_FAILED -> CLEANUP_COMPLETED edge, or a duplicate
     // CLEANUP_COMPLETED after an owner restart mid-dissolution).
-    if (transition.metadata.retiringSourceStatus) {
-      if (transition.metadata.retiringSourceStatus !==
-          SPLIT_ACK_STATUS.SOURCE_DISSOLVED) {
-        await this.emitSplitSourceAck(transition.metadata,
-          SPLIT_ACK_STATUS.CLEANUP_COMPLETED);
-      }
+    if (await handleRetiringSplitSourceTransition(this, transition) ||
+        await handlePreCatchupPriorSplitBackfill(this, transition)) {
       return false;
     }
     const reconstructed = this.reconstructSplitExecutionState({

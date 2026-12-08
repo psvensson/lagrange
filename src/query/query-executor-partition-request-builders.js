@@ -49,6 +49,7 @@ const {
   QUERY_MESSAGE_FIELD_MIGRATION_OPERATION,
   QUERY_MESSAGE_FIELD_OPERATION_ID,
   QUERY_MESSAGE_FIELD_SESSION_ID,
+  QUERY_MESSAGE_FIELD_SNAPSHOT_TARGET_PARTITION_VERSION,
   QUERY_MESSAGE_FIELD_SPLIT_MIRROR_ORIGIN,
   QUERY_MESSAGE_TYPE,
 } = QUERY_EXECUTOR_SHARED;
@@ -171,6 +172,11 @@ function createDefaultPartitionRequestBuilder({
     if (executionOptions.splitMirrorOrigin) {
       request[QUERY_MESSAGE_FIELD_SPLIT_MIRROR_ORIGIN] =
         executionOptions.splitMirrorOrigin;
+    }
+    if (Number.isSafeInteger(executionOptions.snapshotTargetPartitionVersion) &&
+        executionOptions.snapshotTargetPartitionVersion > 0) {
+      request[QUERY_MESSAGE_FIELD_SNAPSHOT_TARGET_PARTITION_VERSION] =
+        executionOptions.snapshotTargetPartitionVersion;
     }
     stampOptionalStringField(
       request, STATEMENT_INGRESS_FIELD,

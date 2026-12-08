@@ -637,6 +637,11 @@ export async function routeSplitMirroredWrite(
     SPLIT_MIRROR_IDENTITY_FIELD.IDEMPOTENCY_KEY,
     options.idempotencyKey,
   );
+  if (Number.isSafeInteger(options.snapshotTargetPartitionVersion) &&
+      options.snapshotTargetPartitionVersion > 0) {
+    executionOptions.snapshotTargetPartitionVersion =
+      options.snapshotTargetPartitionVersion;
+  }
   const result = await queryExecutor.executeOnPartition(
     partitionId,
     sql,

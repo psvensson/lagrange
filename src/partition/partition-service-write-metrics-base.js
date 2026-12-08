@@ -1,47 +1,23 @@
-import {claimedSplitDescriptorOf, descriptorRefusal, isSplitDescriptorDigestCollision, onwardSplitDescriptorIntent, SPLIT_DESCRIPTOR_ERROR} from
-  './partition-split-descriptor-command.js';
+import {refuseInvalidSnapshotBatchIdentity, rejectStaleSnapshotBatchEpochWrite} from './partition-snapshot-backfill-retry.js';
+import {claimedSplitDescriptorOf, descriptorRefusal, isSplitDescriptorDigestCollision, onwardSplitDescriptorIntent, SPLIT_DESCRIPTOR_ERROR} from './partition-split-descriptor-command.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {PartitionServiceEntryApplyBase} from './partition-service-entry-apply-base.js';
 import {unreplicatedLocalMutationRefusal} from './partition-local-mutation-admission.js';
-import {
-  startAdmittedPartitionWrite,
-} from './partition-service-raft-write-commit.js';
+import {startAdmittedPartitionWrite} from './partition-service-raft-write-commit.js';
 import {executionEnvelopeOf} from './partition-transaction-execution-envelope.js';
 import {collectBoundedTypedRowSet} from '../query/query-result-budget.js';
 import {readPartitionAppliedIndex} from './partition-committed-log.js';
 import {materializeAndPresentRowObjects} from '../query/sql-value-presentation.js';
-import {
-  admitPartitionStatement,
-  classifyPartitionStatementHead,
-  partitionStatementRefusalAnswer,
-  runAdmittedPartitionStatement,
-} from './partition-statement-admission.js';
-import {
-  PARTITION_STATEMENT_KIND,
-  PARTITION_STATEMENT_PATH,
-} from './partition-statement-admission-constants.js';
-import {
-  answerSettledStatement, pendingOwnerDigestOf,
-  readCommittedStatementOutcome,
-} from './partition-committed-statement-outcome.js';
-import {PARTITION_COMMITTED_STATEMENT_RECORD_STATE} from
-  './partition-committed-statement-outcome-constants.js';
-import {
-  PARTITION_COMMITTED_COMMAND_ORIGIN,
-  admitCommittedCommand,
-  committedCommandRefusalResult,
-} from './partition-committed-command-admission.js';
+import {admitPartitionStatement, classifyPartitionStatementHead, partitionStatementRefusalAnswer, runAdmittedPartitionStatement} from './partition-statement-admission.js';
+import {PARTITION_STATEMENT_KIND, PARTITION_STATEMENT_PATH} from './partition-statement-admission-constants.js';
+import {answerSettledStatement, pendingOwnerDigestOf, readCommittedStatementOutcome} from './partition-committed-statement-outcome.js';
+import {PARTITION_COMMITTED_STATEMENT_RECORD_STATE} from './partition-committed-statement-outcome-constants.js';
+import {PARTITION_COMMITTED_COMMAND_ORIGIN, admitCommittedCommand, committedCommandRefusalResult} from './partition-committed-command-admission.js';
 import {readOptionalPartitionWriteGeneration, readPartitionWriteOrigin} from './partition-participant-transaction-store.js';
-import {deliveryTransportOf, forwardedDeliveryAnswer, isDeliveredTransportDeliveryOutcome} from
-  '../transport/transport-semantic-outcome.js';
-import {transactionSchemaWriteRefusal} from
-  '../query/distributed/distributed-transaction-schema-enforcement.js';
-import {refuseRoutedClientSystemTableWrite} from
-  '../query/sql-statement-ingress.js';
-import {
-  excludedMemberFenceRefusalOf,
-  isLocalReplicaExcludedFenced,
-} from './partition-membership-recovery-store.js';
+import {deliveryTransportOf, forwardedDeliveryAnswer, isDeliveredTransportDeliveryOutcome} from '../transport/transport-semantic-outcome.js';
+import {transactionSchemaWriteRefusal} from '../query/distributed/distributed-transaction-schema-enforcement.js';
+import {refuseRoutedClientSystemTableWrite} from '../query/sql-statement-ingress.js';
+import {excludedMemberFenceRefusalOf, isLocalReplicaExcludedFenced} from './partition-membership-recovery-store.js';
 
 
 const {
@@ -209,6 +185,28 @@ function startAdmittedLeaderWrite(service, {entry, entryKey, phaseTimings, apply
     {entry, phaseTimings, applyStartMs, commandDigest, timeoutMs});
 }
 
+function resolveQueryPreSettledRefusal(service, sql, operation, options) {
+  const nonReadRefusal = resolveNonReadQueryRefusal(service, sql, options);
+  if (nonReadRefusal !== null) return nonReadRefusal;
+  if (claimedSplitDescriptorOf(service, operation).refused) {
+    return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
+  }
+  return refuseInvalidSnapshotBatchIdentity(operation, service.partitionId);
+}
+
+function resolveApplyWriteEntryClaim(service, entry) {
+  const schemaRefusal = transactionSchemaWriteRefusal(service.db, service.tableName,
+    readPartitionWriteOrigin(service.db) !== null);
+  if (schemaRefusal !== null) {
+    return {refusal: {...schemaRefusal, partitionId: service.partitionId}};
+  }
+  const claim = claimedSplitDescriptorOf(service, entry);
+  if (claim.refused) return {refusal: descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES)};
+  const snapshotRefusal = refuseInvalidSnapshotBatchIdentity(entry, service.partitionId);
+  if (snapshotRefusal !== null) return {refusal: snapshotRefusal};
+  return {refusal: null, commandDigest: claim.descriptor?.digest};
+}
+
 // The error a leader-local propose metric reports: none for an acknowledged write.
 function leaderWriteErrorOf(result) {
   return result?.success === true ? null : result?.error || null;
@@ -225,20 +223,17 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
     });
     try {
       const operation = buildQueryOperation(sql, params, options);
-      const nonReadRefusal = resolveNonReadQueryRefusal(this, sql, options);
-      if (nonReadRefusal !== null) {
-        return nonReadRefusal;
-      }
+      const preSettledRefusal = resolveQueryPreSettledRefusal(this, sql, operation, options);
+      if (preSettledRefusal !== null) return preSettledRefusal;
       // A re-delivery of a write whose entry key is settled is answered from
       // its outcome row by applyWrite (nothing is proposed), before any
       // admission rule or the ceiling pre-check: state that changed after the
       // write committed never turns its outcome into a refusal.
-      if (claimedSplitDescriptorOf(this, operation).refused) {
-        return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
-      }
       if (this.isSettledRedelivery(operation)) {
         return this.proposeWrite(operation);
       }
+      const snapshotEpochRefusal = rejectStaleSnapshotBatchEpochWrite(this, options);
+      if (snapshotEpochRefusal !== null) return snapshotEpochRefusal;
       // The statement-admission owner decides what a statement may prepare,
       // ordinary statements: a
       // refused head (a PRAGMA, TEMP DDL) is never prepared on the shared
@@ -729,11 +724,8 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
     const applyStartMs = this.timeSource.now();
     entry = buildPartitionWriteEntry({...entry}, {timestamp: entry?.timestamp,
       proposedBy: entry?.proposedBy || this.replicaId, proposedAt: entry?.proposedAt});
-    const schemaRefusal = transactionSchemaWriteRefusal(this.db, this.tableName,
-      readPartitionWriteOrigin(this.db) !== null);
-    if (schemaRefusal !== null) {
-      return {...schemaRefusal, partitionId: this.partitionId};
-    }
+    const entryClaim = resolveApplyWriteEntryClaim(this, entry);
+    if (entryClaim.refusal !== null) return entryClaim.refusal;
     this.logger.debug(PARTITION_SERVICE_LOG_MSG.APPLY_WRITE_CALLED, {
       partitionId: this.partitionId,
       replicaId: this.replicaId,
@@ -743,9 +735,7 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
       entryType: entry.type,
     });
     const entryKey = this.getCommittedEntryKey(entry);
-    const claim = claimedSplitDescriptorOf(this, entry);
-    if (claim.refused) return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
-    const commandDigest = claim.descriptor?.digest;
+    const commandDigest = entryClaim.commandDigest;
     const pendingOutcome = this.getPendingCommittedWriteOutcome(entry.entryId);
     if (pendingOutcome) {
       const digest = pendingOwnerDigestOf(this, pendingOutcome);

@@ -1,9 +1,25 @@
 /**
- * Single owner for split/merge snapshot backfill batch sizing, deterministic
- * idempotent entryId construction, and bounded retries on server-typed
- * transient write outcomes (e.g. partition_write_outcome_unknown,
- * ROUTER_MESSAGE_TIMEOUT, NOT_LEADER, backpressure).
+ * Single owner for split/merge snapshot backfill batch sizing, canonical
+ * provenance-and-content-bound entryId construction/verification, pre-cutover
+ * snapshot epoch fencing, and bounded retries on server-typed transient write
+ * outcomes.
  */
+
+import {createHash} from 'node:crypto';
+import {TABLES} from '../constants/tables.js';
+import {QUERY_ERROR_CODE} from '../query/query-constants.js';
+import {
+  decodeTypedParams,
+  encodeTypedParams,
+} from '../query/sql-value-codec.js';
+import {
+  PARTITION_SPLIT_MIRROR_ORIGIN,
+  PARTITION_TRANSITION_STATE,
+} from './partition-constants.js';
+import {
+  extractTransientWriteRetryAfterMs,
+  isTransientWriteFailure,
+} from './partition-write-kernel.js';
 
 const SNAPSHOT_BATCH_MAX_BYTES = 512 * 1024;
 const SNAPSHOT_BATCH_MAX_ATTEMPTS = 8;
@@ -11,20 +27,284 @@ const SNAPSHOT_BATCH_BASE_DELAY_MS = 250;
 const SNAPSHOT_BATCH_MAX_DELAY_MS = 4000;
 const SCALAR_COLUMN_ESTIMATE_BYTES = 16;
 const SQL_COMMA_SPACE = ', ';
-
-const TRANSIENT_FAILURE_CODE = Object.freeze({
-  OUTCOME_UNKNOWN: 'partition_write_outcome_unknown',
-});
-const TRANSIENT_ERROR_CODES = Object.freeze(new Set([
-  'ROUTER_MESSAGE_TIMEOUT',
-  'NOT_LEADER',
-  'PARTITION_NOT_LEADER',
-]));
-const SQLITE_ERROR_PREFIX = 'SQLITE_';
+const SNAPSHOT_HASH_ALGORITHM = 'sha256';
+const SNAPSHOT_HASH_ENCODING = 'hex';
+const SNAPSHOT_IDENTITY_SEPARATOR = ':';
 const SNAPSHOT_FAMILY = Object.freeze({
   SPLIT: 'split',
   MERGE: 'merge',
 });
+const VALID_SNAPSHOT_FAMILIES = Object.freeze(new Set(
+  Object.values(SNAPSHOT_FAMILY),
+));
+const SPLIT_SNAP_PREFIX = `${SNAPSHOT_FAMILY.SPLIT}-snap:`;
+const MERGE_SNAP_PREFIX = `${SNAPSHOT_FAMILY.MERGE}-snap:`;
+const SNAPSHOT_BATCH_ENTRY_ID_PATTERN =
+  /^(?<family>split|merge)-snap:(?<workflowId>[^:]+):(?<workflowAttempt>0|[1-9]\d*):(?<sourcePartitionId>[^:]+):(?<targetPartitionId>[^:]+):(?<batchSequence>0|[1-9]\d*):(?<offset>0|[1-9]\d*):(?<payloadDigest>[0-9a-f]{64})$/u;
+const SNAPSHOT_BATCH_IDENTITY_INVALID_CODE = 'snapshot_batch_identity_invalid';
+const SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE =
+  'snapshot_batch_identity_mismatch';
+const SNAPSHOT_BATCH_STALE_EPOCH_CODE = 'snapshot_batch_stale_epoch';
+const SNAPSHOT_IDENTITY_MISMATCH_MSG =
+  'Snapshot batch command identity does not match its statement payload digest';
+const SNAPSHOT_STALE_EPOCH_MSG =
+  'Snapshot batch rejected: target partition cutover already activated or transition failed';
+const SNAPSHOT_BATCH_IDENTITY_ERROR_MSG = Object.freeze({
+  SQL_REQUIRED: 'Snapshot batch payload digest requires a non-empty SQL string',
+  WORKFLOW_ID_INVALID:
+    'Snapshot batch workflowId must be a non-empty colon-free string',
+  WORKFLOW_ATTEMPT_INVALID:
+    'Snapshot batch workflowAttempt must be a non-negative safe integer',
+  PARTITIONS_INVALID:
+    'Snapshot batch requires valid sourcePartitionId and targetPartitionId',
+  SEQUENCE_INVALID:
+    'Snapshot batch batchSequence and offset must be non-negative safe integers',
+  CALLER_ENTRY_ID_INVALID:
+    'Snapshot batch options.entryId must be a non-empty non-reserved string',
+});
+
+function isCanonicalIdentitySegment(value) {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    value.trim() === value &&
+    !value.includes(SNAPSHOT_IDENTITY_SEPARATOR);
+}
+
+function isNonNegativeSafeInt(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function buildSnapshotBatchIdentityError(message) {
+  return Object.assign(new Error(message), {
+    code: SNAPSHOT_BATCH_IDENTITY_INVALID_CODE,
+  });
+}
+
+function isSnapshotBatchEntryIdPrefix(entryId) {
+  return typeof entryId === 'string' && (
+    entryId.startsWith(SPLIT_SNAP_PREFIX) ||
+    entryId.startsWith(MERGE_SNAP_PREFIX)
+  );
+}
+
+function computeSnapshotBatchPayloadDigest(sql, params = []) {
+  if (typeof sql !== 'string' || sql.length === 0) {
+    throw buildSnapshotBatchIdentityError(
+      SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.SQL_REQUIRED,
+    );
+  }
+  const encoded = encodeTypedParams(params ?? []);
+  return createHash(SNAPSHOT_HASH_ALGORITHM)
+    .update(JSON.stringify([sql, encoded.classes, encoded.cells]))
+    .digest(SNAPSHOT_HASH_ENCODING);
+}
+
+function assertValidSnapshotIdentityInputs({
+  family,
+  workflowId,
+  workflowAttempt,
+  sourcePartitionId,
+  targetPartitionId,
+  batchSequence,
+  offset,
+}) {
+  if (!VALID_SNAPSHOT_FAMILIES.has(family)) {
+    throw buildSnapshotBatchIdentityError(
+      `Invalid snapshot batch family: ${String(family)}`,
+    );
+  }
+  if (!isCanonicalIdentitySegment(workflowId)) {
+    throw buildSnapshotBatchIdentityError(
+      SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.WORKFLOW_ID_INVALID,
+    );
+  }
+  if (!isNonNegativeSafeInt(workflowAttempt)) {
+    throw buildSnapshotBatchIdentityError(
+      SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.WORKFLOW_ATTEMPT_INVALID,
+    );
+  }
+  if (!isCanonicalIdentitySegment(sourcePartitionId) ||
+      !isCanonicalIdentitySegment(targetPartitionId)) {
+    throw buildSnapshotBatchIdentityError(
+      SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.PARTITIONS_INVALID,
+    );
+  }
+  if (!isNonNegativeSafeInt(batchSequence) || !isNonNegativeSafeInt(offset)) {
+    throw buildSnapshotBatchIdentityError(
+      SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.SEQUENCE_INVALID,
+    );
+  }
+}
+
+function buildSnapshotBatchEntryId({
+  family,
+  metadata,
+  sourcePartitionId,
+  targetPartitionId,
+  batchSequence,
+  offset = 0,
+  sql,
+  params,
+} = {}) {
+  const rawWorkflowId = metadata?.workflowId;
+  if (rawWorkflowId === undefined || rawWorkflowId === null) {
+    return null;
+  }
+  const workflowAttempt = metadata?.workflowAttempt;
+  assertValidSnapshotIdentityInputs({
+    family,
+    workflowId: rawWorkflowId,
+    workflowAttempt,
+    sourcePartitionId,
+    targetPartitionId,
+    batchSequence,
+    offset,
+  });
+  const payloadDigest = computeSnapshotBatchPayloadDigest(sql, params);
+  return `${family}-snap:${rawWorkflowId}:${workflowAttempt}:` +
+    `${sourcePartitionId}:${targetPartitionId}:${batchSequence}:${offset}:` +
+    `${payloadDigest}`;
+}
+
+function parseSnapshotBatchEntryId(entryId) {
+  const match = SNAPSHOT_BATCH_ENTRY_ID_PATTERN.exec(entryId);
+  if (!match?.groups) {
+    return null;
+  }
+  const {groups} = match;
+  const workflowAttempt = Number(groups.workflowAttempt);
+  const batchSequence = Number(groups.batchSequence);
+  const offset = Number(groups.offset);
+  if (!isNonNegativeSafeInt(workflowAttempt) ||
+      !isNonNegativeSafeInt(batchSequence) ||
+      !isNonNegativeSafeInt(offset)) {
+    return null;
+  }
+  return {
+    family: groups.family,
+    workflowId: groups.workflowId,
+    workflowAttempt,
+    sourcePartitionId: groups.sourcePartitionId,
+    targetPartitionId: groups.targetPartitionId,
+    batchSequence,
+    offset,
+    payloadDigest: groups.payloadDigest,
+  };
+}
+
+function mismatchResult(error = SNAPSHOT_IDENTITY_MISMATCH_MSG) {
+  return {
+    valid: false,
+    checked: true,
+    failureCode: SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE,
+    error,
+  };
+}
+
+function hasConflictingMirrorOrigin(command) {
+  const origin = command?.splitMirrorOrigin;
+  return origin !== undefined && origin !== null &&
+    origin !== PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT;
+}
+
+function verifyCommandPayloadDigest(command, parsed) {
+  if (typeof command.sql !== 'string' || command.sql.length === 0) {
+    return mismatchResult();
+  }
+  try {
+    const params = command.typedParams !== undefined && command.typedParams !== null ?
+      decodeTypedParams(command.typedParams) :
+      (command.params ?? []);
+    if (!Array.isArray(params)) {
+      return mismatchResult();
+    }
+    const actualDigest = computeSnapshotBatchPayloadDigest(command.sql, params);
+    return actualDigest === parsed.payloadDigest ?
+      {valid: true, checked: true, ...parsed} :
+      mismatchResult();
+  } catch (error) {
+    return mismatchResult(error?.message || SNAPSHOT_IDENTITY_MISMATCH_MSG);
+  }
+}
+
+function verifySnapshotBatchCommandIdentity(command, {partitionId = null} = {}) {
+  const entryId = command?.entryId;
+  if (!isSnapshotBatchEntryIdPrefix(entryId)) {
+    return {valid: true, checked: false};
+  }
+  if (hasConflictingMirrorOrigin(command)) {
+    return mismatchResult();
+  }
+  const parsed = parseSnapshotBatchEntryId(entryId);
+  if (!parsed || (partitionId && parsed.targetPartitionId !== partitionId)) {
+    return mismatchResult();
+  }
+  return verifyCommandPayloadDigest(command, parsed);
+}
+
+function snapshotBatchIdentityRefusal(partitionId, verification) {
+  return {
+    success: false,
+    error: verification?.error || SNAPSHOT_IDENTITY_MISMATCH_MSG,
+    errorCode: SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE,
+    failureCode: SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE,
+    retryable: false,
+    deferRetry: false,
+    ...(partitionId ? {partitionId} : {}),
+  };
+}
+
+function refuseInvalidSnapshotBatchIdentity(command, partitionId = null) {
+  const verification = verifySnapshotBatchCommandIdentity(command, {partitionId});
+  return verification.valid ?
+    null :
+    snapshotBatchIdentityRefusal(partitionId, verification);
+}
+
+function staleSnapshotBatchEpochRefusal(partitionId) {
+  return {
+    success: false,
+    error: SNAPSHOT_STALE_EPOCH_MSG,
+    errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+    failureCode: SNAPSHOT_BATCH_STALE_EPOCH_CODE,
+    retryable: false,
+    deferRetry: false,
+    partitionId,
+  };
+}
+
+function resolveCachedTableRowForSnapshot(service) {
+  return service.systemTableCache?.get?.(TABLES.TABLES, service.tableId) ||
+    service.systemTableCache?.get?.(TABLES.TABLES, service.tableName) ||
+    null;
+}
+
+function isTableRowStaleForSnapshotTarget(row, targetVersion) {
+  const activeVersion = Number(row.active_partition_version);
+  if (Number.isSafeInteger(activeVersion) && activeVersion >= targetVersion) {
+    return true;
+  }
+  const state = String(row.partition_transition_state ?? '').trim().toLowerCase();
+  return state === PARTITION_TRANSITION_STATE.FAILED;
+}
+
+function rejectStaleSnapshotBatchEpochWrite(service, payload) {
+  if (payload?.splitMirrorOrigin !== PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT) {
+    return null;
+  }
+  const targetVersion = payload?.snapshotTargetPartitionVersion;
+  if (targetVersion === undefined || targetVersion === null) {
+    return null;
+  }
+  if (!Number.isSafeInteger(targetVersion) || targetVersion <= 0) {
+    return staleSnapshotBatchEpochRefusal(service.partitionId);
+  }
+  const row = resolveCachedTableRowForSnapshot(service);
+  if (!row || !isTableRowStaleForSnapshotTarget(row, targetVersion)) {
+    return null;
+  }
+  return staleSnapshotBatchEpochRefusal(service.partitionId);
+}
 
 function estimateSnapshotRowBytes(row, columns) {
   let bytes = 0;
@@ -47,63 +327,26 @@ function attachMirroredWriteErrorMetadata(error, result) {
   }
   error.failureCode = result.failureCode ?? null;
   error.errorCode = result.errorCode ?? result.code ?? null;
+  error.committed = result.committed === true;
+  error.outcome = result.outcome ?? null;
   error.deferRetry = result.deferRetry === true;
   error.backpressured = result.backpressured === true;
-  error.retryAfterMs = Number.isFinite(result.retryAfterMs) ?
-    result.retryAfterMs : null;
+  error.retryAfterMs = extractTransientWriteRetryAfterMs(result);
+  if (result.consensus && typeof result.consensus === 'object') {
+    error.consensus = result.consensus;
+  }
+  if (result.firstFailedParticipant &&
+      typeof result.firstFailedParticipant === 'object') {
+    error.firstFailedParticipant = result.firstFailedParticipant;
+  }
   if (Array.isArray(result.participantFailures)) {
     error.participantFailures = result.participantFailures;
   }
   return error;
 }
 
-function isSqliteErrorCode(code) {
-  return typeof code === 'string' && code.startsWith(SQLITE_ERROR_PREFIX);
-}
-
-function isTransientFailureRecord(record) {
-  if (!record || typeof record !== 'object') {
-    return false;
-  }
-  if (isSqliteErrorCode(record.errorCode)) {
-    return false;
-  }
-  return record.failureCode === TRANSIENT_FAILURE_CODE.OUTCOME_UNKNOWN ||
-    TRANSIENT_ERROR_CODES.has(record.errorCode) ||
-    record.backpressured === true ||
-    record.deferRetry === true;
-}
-
-function isTransientSnapshotBatchError(error) {
-  if (!error || typeof error !== 'object') {
-    return false;
-  }
-  if (isSqliteErrorCode(error.errorCode)) {
-    return false;
-  }
-  if (Array.isArray(error.participantFailures) &&
-      error.participantFailures.length > 0) {
-    return error.participantFailures.every(isTransientFailureRecord);
-  }
-  return isTransientFailureRecord(error);
-}
-
-function buildSnapshotBatchEntryId(
-  family,
-  metadata,
-  partitionId,
-  batchSequence,
-  offset = 0,
-) {
-  const workflowId = typeof metadata?.workflowId === 'string' ?
-    metadata.workflowId.trim() : '';
-  if (!workflowId) {
-    return null;
-  }
-  const attempt = Number.isSafeInteger(metadata?.workflowAttempt) ?
-    metadata.workflowAttempt : 0;
-  return `${family}-snap:${workflowId}:${attempt}:${partitionId}:` +
-    `${batchSequence}:${offset}`;
+function isTransientSnapshotBatchError(error, {carriesEntryId = false} = {}) {
+  return isTransientWriteFailure(error, {carriesEntryId});
 }
 
 function sleepDelay(ms) {
@@ -115,8 +358,7 @@ function sleepDelay(ms) {
 
 function resolveDelayMs(attempt, error, baseDelayMs, maxDelayMs) {
   const exponential = baseDelayMs * (2 ** Math.max(0, attempt - 1));
-  const hint = Number.isFinite(error?.retryAfterMs) && error.retryAfterMs > 0 ?
-    error.retryAfterMs : 0;
+  const hint = extractTransientWriteRetryAfterMs(error) ?? 0;
   return Math.min(maxDelayMs, Math.max(exponential, hint));
 }
 
@@ -134,6 +376,7 @@ function resolveBatchDeliveryConfig(options = {}) {
     maxAttempts: positiveIntOr(options.maxAttempts, SNAPSHOT_BATCH_MAX_ATTEMPTS),
     baseDelayMs: nonNegativeNumOr(options.baseDelayMs, SNAPSHOT_BATCH_BASE_DELAY_MS),
     maxDelayMs: nonNegativeNumOr(options.maxDelayMs, SNAPSHOT_BATCH_MAX_DELAY_MS),
+    carriesEntryId: options.carriesEntryId === true,
     sleep,
     assertStillActive: options.assertStillActive,
     assertDescriptorEpoch: options.assertDescriptorEpoch,
@@ -146,7 +389,9 @@ async function executeSnapshotBatchAttempt(sendFn, config, attempt) {
   try {
     return await sendFn();
   } catch (error) {
-    if (attempt >= config.maxAttempts || !isTransientSnapshotBatchError(error)) {
+    const canRetry = attempt < config.maxAttempts &&
+      isTransientSnapshotBatchError(error, {carriesEntryId: config.carriesEntryId});
+    if (!canRetry) {
       throw error;
     }
     const delayMs = resolveDelayMs(
@@ -163,6 +408,32 @@ function routeSnapshotBatchWithRetry(sendFn, options = {}) {
   return executeSnapshotBatchAttempt(sendFn, resolveBatchDeliveryConfig(options), 1);
 }
 
+function resolveSplitChunkEntryId(
+  partitionId, offset, sql, params, {metadata, options, batchSequence},
+) {
+  if (options.entryId !== undefined && options.entryId !== null) {
+    if (typeof options.entryId !== 'string' ||
+        options.entryId.trim().length === 0 ||
+        isSnapshotBatchEntryIdPrefix(options.entryId)) {
+      throw buildSnapshotBatchIdentityError(
+        SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.CALLER_ENTRY_ID_INVALID,
+      );
+    }
+    const payloadDigest = computeSnapshotBatchPayloadDigest(sql, params);
+    return `${options.entryId}:${partitionId}:${offset}:${payloadDigest}`;
+  }
+  return buildSnapshotBatchEntryId({
+    family: SNAPSHOT_FAMILY.SPLIT,
+    metadata,
+    sourcePartitionId: metadata?.sourcePartitionId,
+    targetPartitionId: partitionId,
+    batchSequence,
+    offset,
+    sql,
+    params,
+  });
+}
+
 function buildSplitSnapshotSliceChunks(
   partitionId,
   partitionRows,
@@ -174,15 +445,17 @@ function buildSplitSnapshotSliceChunks(
   for (let offset = 0; offset < partitionRows.length; offset += rowLimit) {
     const proposalRows = partitionRows.slice(offset, offset + rowLimit);
     const values = proposalRows.map(() => `(${placeholders})`).join(SQL_COMMA_SPACE);
+    const sql =
+      `INSERT OR REPLACE INTO ${options.tableName} (${columnList}) ` +
+      `VALUES ${values}`;
+    const params = proposalRows.flatMap(
+      (row) => columns.map((column) => row[column]),
+    );
     chunks.push({
-      sql:
-        `INSERT OR REPLACE INTO ${options.tableName} (${columnList}) ` +
-        `VALUES ${values}`,
-      params: proposalRows.flatMap(
-        (row) => columns.map((column) => row[column]),
-      ),
-      entryId: options.entryId || buildSnapshotBatchEntryId(
-        SNAPSHOT_FAMILY.SPLIT, metadata, partitionId, batchSequence, offset,
+      sql,
+      params,
+      entryId: resolveSplitChunkEntryId(
+        partitionId, offset, sql, params, {metadata, options, batchSequence},
       ),
     });
   }
@@ -198,6 +471,7 @@ async function dispatchSplitPartitionSnapshotRows(
   const chunks = buildSplitSnapshotSliceChunks(
     partitionId, partitionRows, descriptor,
   );
+  const snapshotTargetPartitionVersion = descriptor.metadata?.targetPartitionVersion;
   const deliveryOptions = {
     assertStillActive: descriptor.options.assertStillActive,
     assertDescriptorEpoch: descriptor.assertEpoch,
@@ -208,19 +482,28 @@ async function dispatchSplitPartitionSnapshotRows(
       () => sendMirroredWrite(partitionId, chunk.sql, chunk.params, {
         ...descriptor.options,
         entryId: chunk.entryId,
+        snapshotTargetPartitionVersion,
       }),
-      deliveryOptions,
+      {...deliveryOptions, carriesEntryId: Boolean(chunk.entryId)},
     )),
     Promise.resolve(),
   );
 }
 
 export {
+  SNAPSHOT_BATCH_IDENTITY_INVALID_CODE,
+  SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE,
   SNAPSHOT_BATCH_MAX_BYTES,
+  SNAPSHOT_BATCH_STALE_EPOCH_CODE,
   SNAPSHOT_FAMILY,
   attachMirroredWriteErrorMetadata,
   buildSnapshotBatchEntryId,
+  computeSnapshotBatchPayloadDigest,
   dispatchSplitPartitionSnapshotRows,
   estimateSnapshotRowBytes,
+  refuseInvalidSnapshotBatchIdentity,
+  rejectStaleSnapshotBatchEpochWrite,
   routeSnapshotBatchWithRetry,
+  snapshotBatchIdentityRefusal,
+  verifySnapshotBatchCommandIdentity,
 };
