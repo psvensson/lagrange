@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2630,
+    "unit": 2631,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3014,
-  "digest": "fnv1a32-ac4ace0e",
+  "censusSize": 3015,
+  "digest": "fnv1a32-e4b3d9ac",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1403,6 +1403,7 @@
     "test/node/participant-release-control-refusal-observation.test.js": "unit",
     "test/node/participant-release-fresh-create-completion.test.js": "unit",
     "test/node/replica-cleanup-token-authority.test.js": "unit",
+    "test/node/replica-create-abandoned-rotation-recovery.test.js": "unit",
     "test/node/replica-create-admission-owner.test.js": "unit",
     "test/node/replica-create-admission-recovery.test.js": "unit",
     "test/node/replica-create-timeout-replay-custody.test.js": "unit",

@@ -1,13 +1,27 @@
 import {UNIFIED_SERVICE_TYPE} from '../constants/index.js';
-import {readLowerStateField} from '../utils/state-field-read.js';
+import {WORKFLOW_STEP} from '../constants/workflow.js';
+import {CREATE_ADMISSION_STATE} from '../node/replica-create-admission-state.js';
+import {readLowerStateField, readUpperStateField} from
+  '../utils/state-field-read.js';
 import {ReplicaOperationField} from './replica-operation-constants.js';
 import {ReplicaStatus} from './replica-status.js';
 
+const LOCAL_STR_STRING = 'string';
 const FAILED_CREATE_CLEANUP_TOKEN_PREFIX = 'failed-create:';
 const FAILED_CREATE_REMOVE_TOKEN_PREFIX = 'failed-create-remove:';
 const NEVER_OPENED_FAILED_CREATE_SOURCES = Object.freeze(new Set([
   ReplicaStatus.PENDING,
   ReplicaStatus.CREATING,
+]));
+// Admission states that can legitimately carry a non-null previous attempt
+// token after an attempt rotation was interrupted by terminal operation
+// failure: ROTATING (pre-settlement), FAILED (after markProgress(ROTATING ->
+// FAILED), which preserves previous_attempt_token), and CLOSED (after
+// closeForLifecycle during retry/revalidation).
+const ABANDONED_ROTATION_ADMISSION_STATES = Object.freeze(new Set([
+  CREATE_ADMISSION_STATE.ROTATING,
+  CREATE_ADMISSION_STATE.FAILED,
+  CREATE_ADMISSION_STATE.CLOSED,
 ]));
 // The owner's answer on a terminal failed create's target
 // (decideFailedCreateTargetCleanup). OUTSIDE_CLAIM_SCOPE: the target's
@@ -104,14 +118,61 @@ function isUnclaimedPreRuntimeFailedCreateRow(row) {
   return NEVER_OPENED_FAILED_CREATE_SOURCES.has(previousState);
 }
 
+function isNonEmptyTokenString(value) {
+  return typeof value === LOCAL_STR_STRING && value.length > 0;
+}
+
+function isTerminalFailedCreateOperationState({
+  completedAt,
+  workflowStep,
+  status,
+} = {}) {
+  return Number.isFinite(completedAt) &&
+    readUpperStateField(workflowStep) === WORKFLOW_STEP.FAILED &&
+    readLowerStateField(status) === ReplicaStatus.FAILED;
+}
+
+function isAbandonedRotationTerminalFailedAttempt({
+  terminalFailed,
+  admissionState,
+  previousAttemptToken,
+} = {}, candidateAttemptToken) {
+  return terminalFailed === true &&
+    ABANDONED_ROTATION_ADMISSION_STATES.has(admissionState) &&
+    isNonEmptyTokenString(previousAttemptToken) &&
+    candidateAttemptToken === previousAttemptToken;
+}
+
+function matchesTerminalFailedCreateAttemptToken({
+  terminalFailed,
+  admissionState,
+  attemptToken,
+  previousAttemptToken,
+} = {}, candidateAttemptToken) {
+  if (!isNonEmptyTokenString(candidateAttemptToken)) {
+    return false;
+  }
+  if (isNonEmptyTokenString(attemptToken) &&
+      candidateAttemptToken === attemptToken) {
+    return true;
+  }
+  return isAbandonedRotationTerminalFailedAttempt(
+    {terminalFailed, admissionState, previousAttemptToken},
+    candidateAttemptToken,
+  );
+}
+
 export {
   CREATE_TARGET_CLEANUP_DECISION,
   buildFailedCreateCleanupToken,
   buildFailedCreateRemoveToken,
   holdsReplicaRemovePrecondition,
+  isAbandonedRotationTerminalFailedAttempt,
   isFailedCreateCleanupToken,
   isFailedCreateRemoveToken,
+  isTerminalFailedCreateOperationState,
   isUnclaimedPreRuntimeFailedCreateRow,
+  matchesTerminalFailedCreateAttemptToken,
   parseFailedCreateRemoveOperationId,
   withRuntimeFailedRowPrecondition,
 };

@@ -1100,4 +1100,136 @@ describe('ReplicaCreateAdmissionOwner', () => {
       'takeoverRetained must return null when current row is CLOSED on the same boot incarnation',
     );
   });
+
+  it('closes terminal FAILED ROTATING and post-markProgress FAILED admissions via previousAttemptToken with exact CAS', async () => {
+    for (const advanceToFailed of [false, true]) {
+      const f = fixture();
+      const owner = new ReplicaCreateAdmissionOwner({
+        gateway: f.gateway,
+        nodeId: 'node-1',
+        ownerIncarnation: 101,
+        now: () => 20,
+      });
+      const admitted = await owner.claim(f.request);
+      const materialized = await owner.markMaterialized(admitted);
+      const failed = await owner.markProgress(materialized, CREATE_ADMISSION_STATE.FAILED);
+      const rotating = await owner.beginFailedAttemptRotation(failed);
+      if (advanceToFailed) {
+        await owner.markProgress(rotating, CREATE_ADMISSION_STATE.FAILED);
+      }
+      f.row.status = 'failed';
+      f.row.workflow_step = 'FAILED';
+      f.row.completed_at = 35;
+
+      const observedWhere = [];
+      const origUpdate = f.gateway.updateSystemTableRow.bind(f.gateway);
+      f.gateway.updateSystemTableRow = async (table, where, values, options) => {
+        observedWhere.push({...where});
+        return origUpdate(table, where, values, options);
+      };
+
+      assert.equal(await owner.closeForLifecycle({
+        replicaId: 'replica-1',
+        createdAt: rotating.replicaCreatedAt,
+        createAttemptToken: rotating.previousAttemptToken,
+      }), true, `expected terminal FAILED (${advanceToFailed ? 'FAILED' : 'ROTATING'}) abandoned rotation to close via previousAttemptToken`);
+      assert.equal(f.row.create_admission_state, CREATE_ADMISSION_STATE.CLOSED);
+      assert.equal(observedWhere.length, 1);
+      assert.equal(observedWhere[0].create_admission_attempt_token, rotating.attemptToken);
+      assert.equal(
+        observedWhere[0].create_admission_previous_attempt_token,
+        rotating.previousAttemptToken,
+      );
+      assert.equal(observedWhere[0].workflow_step, 'FAILED');
+      assert.equal(observedWhere[0].status, 'failed');
+      assert.equal(observedWhere[0].completed_at, 35);
+    }
+  });
+
+  it('refuses previousAttemptToken close on terminal ACTIVE ROTATING, finished rotation, or held rotated physical worker', async () => {
+    const fActive = fixture();
+    const ownerActive = new ReplicaCreateAdmissionOwner({
+      gateway: fActive.gateway, nodeId: 'node-1', ownerIncarnation: 101, now: () => 20,
+    });
+    const rotActive = await ownerActive.beginFailedAttemptRotation(
+      await ownerActive.markProgress(
+        await ownerActive.markMaterialized(await ownerActive.claim(fActive.request)),
+        CREATE_ADMISSION_STATE.FAILED,
+      ),
+    );
+    fActive.row.status = 'active';
+    fActive.row.workflow_step = 'ACTIVE';
+    fActive.row.completed_at = 35;
+    assert.equal(await ownerActive.closeForLifecycle({
+      replicaId: 'replica-1',
+      createdAt: rotActive.replicaCreatedAt,
+      createAttemptToken: rotActive.previousAttemptToken,
+    }), false, 'terminal ACTIVE ROTATING row must not close via previousAttemptToken');
+    assert.equal(fActive.row.create_admission_state, CREATE_ADMISSION_STATE.ROTATING);
+
+    const fFinished = fixture();
+    const ownerFinished = new ReplicaCreateAdmissionOwner({
+      gateway: fFinished.gateway, nodeId: 'node-1', ownerIncarnation: 101, now: () => 20,
+    });
+    const rotFinished = await ownerFinished.beginFailedAttemptRotation(
+      await ownerFinished.markProgress(
+        await ownerFinished.markMaterialized(await ownerFinished.claim(fFinished.request)),
+        CREATE_ADMISSION_STATE.FAILED,
+      ),
+    );
+    const mat2 = await ownerFinished.finishFailedAttemptRotation(rotFinished);
+    await ownerFinished.markProgress(mat2, CREATE_ADMISSION_STATE.FAILED);
+    fFinished.row.status = 'failed';
+    fFinished.row.workflow_step = 'FAILED';
+    fFinished.row.completed_at = 40;
+    assert.equal(await ownerFinished.closeForLifecycle({
+      replicaId: 'replica-1',
+      createdAt: rotFinished.replicaCreatedAt,
+      createAttemptToken: rotFinished.previousAttemptToken,
+    }), false, 'finished rotation (previousAttemptToken cleared) must not close via T1');
+    assert.equal(fFinished.row.create_admission_state, CREATE_ADMISSION_STATE.FAILED);
+
+    const fHeld = fixture();
+    const ownerHeld = new ReplicaCreateAdmissionOwner({
+      gateway: fHeld.gateway, nodeId: 'node-1', ownerIncarnation: 101, now: () => 20,
+    });
+    const mHeld = await ownerHeld.markMaterialized(await ownerHeld.claim(fHeld.request));
+    const failedHeld = await ownerHeld.markProgress(mHeld, CREATE_ADMISSION_STATE.FAILED);
+    const workerClaim = await ownerHeld.claimPhysicalWorker(failedHeld);
+    const rotHeld = await ownerHeld.beginFailedAttemptRotation(failedHeld, workerClaim);
+    fHeld.row.status = 'failed';
+    fHeld.row.workflow_step = 'FAILED';
+    fHeld.row.completed_at = 45;
+    assert.equal(await ownerHeld.closeForLifecycle({
+      replicaId: 'replica-1',
+      createdAt: rotHeld.replicaCreatedAt,
+      createAttemptToken: rotHeld.previousAttemptToken,
+    }), false, 'active physical worker holding rotated evidence must block closeForLifecycle(T1)');
+    ownerHeld.releasePhysicalWorker(workerClaim);
+  });
+
+  it('refuses beginFailedAttemptRotation with STALE when terminal completion lands between CAS and readback', async () => {
+    const f = fixture();
+    const owner = new ReplicaCreateAdmissionOwner({
+      gateway: f.gateway, nodeId: 'node-1', ownerIncarnation: 101, now: () => 20,
+    });
+    const failed = await owner.markProgress(
+      await owner.markMaterialized(await owner.claim(f.request)),
+      CREATE_ADMISSION_STATE.FAILED,
+    );
+    const origUpdate = f.gateway.updateSystemTableRow.bind(f.gateway);
+    f.gateway.updateSystemTableRow = async (table, where, values, options) => {
+      const res = await origUpdate(table, where, values, options);
+      if (values.create_admission_state === CREATE_ADMISSION_STATE.ROTATING) {
+        f.row.status = 'failed';
+        f.row.workflow_step = 'FAILED';
+        f.row.completed_at = 55;
+      }
+      return res;
+    };
+    await assert.rejects(
+      owner.beginFailedAttemptRotation(failed),
+      {code: CREATE_ADMISSION_ERROR_CODE.STALE},
+    );
+  });
 });

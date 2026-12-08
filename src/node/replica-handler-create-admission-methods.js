@@ -16,8 +16,11 @@ import {
   OperationType,
   ReplicaStatus,
 } from '../rebalancer/replica-status.js';
-import {buildFailedCreateCleanupToken} from
-  '../rebalancer/failed-create-cleanup-token.js';
+import {
+  buildFailedCreateCleanupToken,
+  isAbandonedRotationTerminalFailedAttempt,
+  matchesTerminalFailedCreateAttemptToken,
+} from '../rebalancer/failed-create-cleanup-token.js';
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
 import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
 import {isReplicaCreateAdmissionEvidence} from
@@ -124,6 +127,22 @@ function rowIsPreviousFailedAttempt(row, evidence) {
     row.create_attempt_token === evidence.previousAttemptToken;
 }
 
+function isAbandonedRotationPreviousFailedRow(handler, row, evidence) {
+  if (!row || evidence?.operationTerminalFailed !== true ||
+      row.status !== ReplicaStatus.FAILED ||
+      !rowMatchesCreateAdmissionIncarnation(handler, row, evidence)) {
+    return false;
+  }
+  const expectedCleanupToken = buildFailedCreateCleanupToken(evidence.operationId);
+  const cleanupTokenAllowed = row.cleanup_token == null ||
+    row.cleanup_token === expectedCleanupToken;
+  return cleanupTokenAllowed && isAbandonedRotationTerminalFailedAttempt({
+    terminalFailed: true,
+    admissionState: evidence.admissionState,
+    previousAttemptToken: evidence.previousAttemptToken,
+  }, row.create_attempt_token);
+}
+
 async function finishMaterializedRotation(handler, evidence, row) {
   installCreateAdmissionLifecycleSnapshot(handler, row, evidence);
   const finished = await handler.getReplicaCreateAdmissionOwner()
@@ -163,6 +182,13 @@ async function recoverRotatingAdmissionLifecycle(handler, evidence, row) {
   }
   if (row.create_attempt_token === evidence.attemptToken) {
     return finishMaterializedRotation(handler, evidence, row);
+  }
+  if (evidence.operationTerminal === true) {
+    if (!isAbandonedRotationPreviousFailedRow(handler, row, evidence)) {
+      return ROTATING_ADMISSION_RECOVERY_REFUSED;
+    }
+    installCreateAdmissionLifecycleSnapshot(handler, row, evidence);
+    return {evidence, row};
   }
   if (!rowIsPreviousFailedAttempt(row, evidence)) {
     return ROTATING_ADMISSION_RECOVERY_REFUSED;
@@ -228,7 +254,8 @@ async function reconcileCreateAdmissionLifecycle(handler, evidence) {
     );
     if (recovered) return recovered;
   }
-  if (!rowMatchesCreateAdmissionLifecycle(handler, observation.row, evidence)) {
+  if (!rowMatchesCreateAdmissionLifecycle(handler, observation.row, evidence) &&
+      !isAbandonedRotationPreviousFailedRow(handler, observation.row, evidence)) {
     throw createAdmissionLifecycleError(
       `CREATE admission lifecycle conflict ${evidence.operationId}`,
       CREATE_ADMISSION_ERROR_CODE.STALE,
@@ -425,10 +452,12 @@ async function terminalFailedCreateResponse(handler, prepared) {
   if (reconciledAdmission.evidence?.operationTerminal !== true ||
       reconciledAdmission.row?.status !== ReplicaStatus.FAILED) return null;
   if (reconciledAdmission.row.cleanup_token === null &&
-      typeof reconciledAdmission.evidence.attemptToken === 'string' &&
-      reconciledAdmission.evidence.attemptToken.length > 0 &&
-      reconciledAdmission.row.create_attempt_token ===
-        reconciledAdmission.evidence.attemptToken) {
+      matchesTerminalFailedCreateAttemptToken({
+        terminalFailed: reconciledAdmission.evidence.operationTerminalFailed === true,
+        admissionState: reconciledAdmission.evidence.admissionState,
+        attemptToken: reconciledAdmission.evidence.attemptToken,
+        previousAttemptToken: reconciledAdmission.evidence.previousAttemptToken,
+      }, reconciledAdmission.row.create_attempt_token)) {
     await handler.replicaStateMachine?.claimFailedCreateCleanup?.(
       reconciledAdmission.row,
       buildFailedCreateCleanupToken(reconciledAdmission.evidence.operationId),

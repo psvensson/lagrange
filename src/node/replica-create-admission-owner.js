@@ -12,25 +12,21 @@ import {
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {OperationType} from '../rebalancer/replica-status.js';
+import {isTerminalFailedCreateOperationState} from '../rebalancer/failed-create-cleanup-token.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
-import {buildReplicaCreateAttemptToken} from
-  '../rebalancer/replica-create-admission-token.js';
+import {buildReplicaCreateAttemptToken} from '../rebalancer/replica-create-admission-token.js';
 import {
-  adoptReplicaCreateAdmissionGeneration,
-  reserveReplicaCreateAdmissionGeneration,
+  adoptReplicaCreateAdmissionGeneration, reserveReplicaCreateAdmissionGeneration,
   replicaCreateInstallAuthority, replicaCreateInstallAuthoritiesEqual,
 } from './replica-create-admission-evidence.js';
 import {NO_ADMISSION_BASIS, claimReplicaCreateDurablePhysicalWorker,
   commitReplicaCreateSnapshotInstall, ownsReplicaCreatePhysicalWorker,
-  releaseReplicaCreatePhysicalWorker,
-  requireReplicaCreateRotationWorkerClaim,
+  releaseReplicaCreatePhysicalWorker, requireReplicaCreateRotationWorkerClaim,
   revalidateReplicaCreatePhysicalWorker, rowMatchesAdmissionBasis,
   runReplicaCreateExclusive, advanceReplicaCreatePhysicalWorker,
-  snapshotReplicaCreateInstallAuthority,
-  throwIfReplicaCreateProgressSuperseded} from
+  snapshotReplicaCreateInstallAuthority, throwIfReplicaCreateProgressSuperseded} from
   './replica-create-process-owner.js';
-import {closeReplicaCreateAdmissionForLifecycle} from
-  './replica-create-lifecycle-close.js';
+import {closeReplicaCreateAdmissionForLifecycle} from './replica-create-lifecycle-close.js';
 import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
 
 const CREATE_ADMISSION_ERROR_CODE = Object.freeze({
@@ -188,10 +184,11 @@ function admissionEvidenceFromRow(row, request) {
       nullableSafeInteger(row.create_admission_workflow_updated_at),
     ownerIncarnation:
       nullableSafeInteger(row.create_admission_owner_incarnation),
-    replicaCreatedAt:
-      nullableSafeInteger(row.create_admission_replica_created_at),
-    operationTerminal: row.completed_at !== null &&
-      row.completed_at !== undefined,
+    replicaCreatedAt: nullableSafeInteger(row.create_admission_replica_created_at),
+    operationTerminal: row.completed_at !== null && row.completed_at !== undefined,
+    operationTerminalFailed: isTerminalFailedCreateOperationState({
+      completedAt: row.completed_at, workflowStep: row.workflow_step, status: row.status,
+    }),
   });
 }
 
@@ -748,11 +745,12 @@ class ReplicaCreateAdmissionOwner {
       {completed_at: null},
     );
     if (!rotating) {
-      throw admissionError(
-        CREATE_ADMISSION_ERROR_CODE.DEFERRED,
-        evidence.operationId,
-        `CREATE attempt rotation deferred ${evidence.operationId}`,
-      );
+      throw admissionError(CREATE_ADMISSION_ERROR_CODE.DEFERRED, evidence.operationId,
+        `CREATE attempt rotation deferred ${evidence.operationId}`);
+    }
+    if (rotating.operationTerminal === true) {
+      throw admissionError(CREATE_ADMISSION_ERROR_CODE.STALE, evidence.operationId,
+        `CREATE attempt rotation refused terminal operation ${evidence.operationId}`);
     }
     if (physicalClaim && !advanceReplicaCreatePhysicalWorker(
       this, physicalClaim, evidence, rotating)) return null;

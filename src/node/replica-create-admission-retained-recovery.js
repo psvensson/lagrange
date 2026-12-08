@@ -4,8 +4,10 @@ import {readStateField} from '../utils/state-field-read.js';
 import {CDC_OPERATION, SERVICE_TYPE, TABLES} from '../constants/index.js';
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
 import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
-import {buildFailedCreateCleanupToken} from
-  '../rebalancer/failed-create-cleanup-token.js';
+import {
+  buildFailedCreateCleanupToken,
+  matchesTerminalFailedCreateAttemptToken,
+} from '../rebalancer/failed-create-cleanup-token.js';
 import {validateBootstrapMembershipStamp} from '../raft/raft-committed-membership-stamp.js';
 import {
   ReplicaOperationField, ReplicaOperationMessageType,
@@ -600,9 +602,12 @@ async function claimRetainedTerminalFailedCreateRow(handler, reconciled) {
     reconciled.row?.status !== ReplicaStatus.FAILED ||
     reconciled.evidence?.operationTerminal !== true ||
     reconciled.row?.cleanup_token !== null ||
-    typeof reconciled.evidence.attemptToken !== 'string' ||
-    reconciled.evidence.attemptToken.length === 0 ||
-    reconciled.row.create_attempt_token !== reconciled.evidence.attemptToken
+    !matchesTerminalFailedCreateAttemptToken({
+      terminalFailed: reconciled.evidence.operationTerminalFailed === true,
+      admissionState: reconciled.evidence.admissionState,
+      attemptToken: reconciled.evidence.attemptToken,
+      previousAttemptToken: reconciled.evidence.previousAttemptToken,
+    }, reconciled.row.create_attempt_token)
   ) {
     return;
   }

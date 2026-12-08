@@ -287,9 +287,13 @@ function requireReplicaCreateRotationWorkerClaim(owner, evidence, claim) {
 function hasReplicaCreatePhysicalWorkerForGeneration(owner, generation) {
   return [...owner.activePhysicalWorkerOperationIds.values()].some((claim) => {
     const evidence = replicaCreatePhysicalWorkerEvidence(claim);
+    const attemptMatches = evidence?.attemptToken === generation.attemptToken ||
+      (typeof evidence?.previousAttemptToken === 'string' &&
+        evidence.previousAttemptToken.length > 0 &&
+        evidence.previousAttemptToken === generation.attemptToken);
     return evidence?.replicaId === generation.replicaId &&
       evidence?.replicaCreatedAt === generation.replicaCreatedAt &&
-      evidence?.attemptToken === generation.attemptToken;
+      attemptMatches;
   });
 }
 

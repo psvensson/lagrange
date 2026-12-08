@@ -1,7 +1,6 @@
 /**
  * Authoritative FAILED publication for an admitted replica create.
  */
-import {WORKFLOW_STEP} from '../constants/index.js';
 import {
   isRetryableControlPlaneError,
 } from '../control-plane/control-plane-error-classification.js';
@@ -12,7 +11,9 @@ import {
 import {OperationType, ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   buildFailedCreateCleanupToken,
+  isTerminalFailedCreateOperationState,
   isUnclaimedPreRuntimeFailedCreateRow,
+  matchesTerminalFailedCreateAttemptToken,
 } from '../rebalancer/failed-create-cleanup-token.js';
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
 import {isReplicaCreateProgressRowSuperseded} from './replica-create-process-owner.js';
@@ -191,13 +192,11 @@ function hasValidUnclaimedFailedCreatePrecondition(
 }
 
 function isTerminalFailedOperationRow(operation) {
-  return Boolean(operation) &&
-    operation.completed_at !== null &&
-    operation.completed_at !== undefined &&
-    typeof operation.workflow_step === 'string' &&
-    operation.workflow_step.toUpperCase() === WORKFLOW_STEP.FAILED &&
-    typeof operation.status === 'string' &&
-    operation.status.toLowerCase() === ReplicaStatus.FAILED;
+  return Boolean(operation) && isTerminalFailedCreateOperationState({
+    completedAt: operation.completed_at,
+    workflowStep: operation.workflow_step,
+    status: operation.status,
+  });
 }
 
 function matchesTerminalFailedCreateOperation(
@@ -211,8 +210,12 @@ function matchesTerminalFailedCreateOperation(
       operation.partition_id !== partitionId ||
       operation.replica_id !== replicaId ||
       operation.target_node_id !== handler.nodeId ||
-      operation.create_admission_attempt_token !==
-        precondition.create_attempt_token) {
+      !matchesTerminalFailedCreateAttemptToken({
+        terminalFailed: true,
+        admissionState: operation.create_admission_state,
+        attemptToken: operation.create_admission_attempt_token,
+        previousAttemptToken: operation.create_admission_previous_attempt_token,
+      }, precondition.create_attempt_token)) {
     return false;
   }
   return !Number.isSafeInteger(operation.create_admission_replica_created_at) ||

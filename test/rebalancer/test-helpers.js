@@ -52,8 +52,10 @@ import {
 import {
   INCOMPLETE_OPERATION_OBSERVATION_STATE,
 } from '../../src/rebalancer/replica-operation-repository.js';
-import {buildFailedCreateCleanupToken} from
-  '../../src/rebalancer/failed-create-cleanup-token.js';
+import {
+  buildFailedCreateCleanupToken,
+  matchesTerminalFailedCreateAttemptToken,
+} from '../../src/rebalancer/failed-create-cleanup-token.js';
 
 function withSuccessfulStorageReservationInsert(executeQuery) {
   return async (sql, params = []) => {
@@ -529,12 +531,16 @@ function isFixtureClaimOperationTerminalFailed(operation, payload, precondition)
   }
   const hasCompletedTimestamp =
     operation.completed_at !== null && operation.completed_at !== undefined;
-  return hasCompletedTimestamp &&
+  const terminalFailed = hasCompletedTimestamp &&
     String(operation.workflow_step || '').toUpperCase() ===
       WORKFLOW_STEP.FAILED &&
-    String(operation.status || '').toLowerCase() === ReplicaStatus.FAILED &&
-    operation.create_admission_attempt_token ===
-      precondition.create_attempt_token;
+    String(operation.status || '').toLowerCase() === ReplicaStatus.FAILED;
+  return terminalFailed && matchesTerminalFailedCreateAttemptToken({
+    terminalFailed: true,
+    admissionState: operation.create_admission_state,
+    attemptToken: operation.create_admission_attempt_token,
+    previousAttemptToken: operation.create_admission_previous_attempt_token,
+  }, precondition.create_attempt_token);
 }
 
 function matchesFixtureClaimServicePrecondition(serviceRow, precondition) {

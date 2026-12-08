@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 370,
+    "bootstrap-membership": 371,
     "cdc-metadata": 100,
     "cli-tooling": 99,
     "control-plane": 247,
@@ -25,10 +25,10 @@
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3014,
-  "digest": "fnv1a32-b19d0658",
+  "censusSize": 3015,
+  "digest": "fnv1a32-96554dc9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-685d415d",
+  "observationDigest": "fnv1a32-634656ea",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1422,6 +1422,7 @@
     "test/node/participant-release-control-refusal-observation.test.js": "bootstrap-membership",
     "test/node/participant-release-fresh-create-completion.test.js": "bootstrap-membership",
     "test/node/replica-cleanup-token-authority.test.js": "bootstrap-membership",
+    "test/node/replica-create-abandoned-rotation-recovery.test.js": "bootstrap-membership",
     "test/node/replica-create-admission-owner.test.js": "bootstrap-membership",
     "test/node/replica-create-admission-recovery.test.js": "bootstrap-membership",
     "test/node/replica-create-timeout-replay-custody.test.js": "bootstrap-membership",
@@ -5843,7 +5844,6 @@
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/query/query-executor.js",
         "src/query/sql-query-engine.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/storage-admission-service.js",
         "src/rebalancer/unified-rebalancer.js",
@@ -6021,7 +6021,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-dispatch-epoch-gate.js",
         "src/rebalancer/operation-workflow-owner-retry-registry.js",
         "src/rebalancer/rebalance-coordinator-lifecycle.js",
@@ -6404,7 +6403,6 @@
         "src/diagnostics/topology-convergence-replay.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-remove-safety-evaluator.js",
         "src/rebalancer/operation-workflow-remove-safety-membership.js",
         "src/rebalancer/priority-placement-observation-memo.js",
@@ -6772,7 +6770,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/rebalancer-constants.js",
         "src/rebalancer/storage-admission-constants.js"
@@ -6813,7 +6810,6 @@
         "src/control-plane/readiness-planning-snapshot-owner.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/priority-publication-safety-shared.js",
         "src/rebalancer/priority-publication-safety-topology.js"
       ]
@@ -6935,7 +6931,6 @@
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/storage-capacity-accounting-service.js",
         "test/rebalancer/committed-membership-fixture.js"
       ]
@@ -6957,8 +6952,7 @@
         "src/control-plane/node-ready-lease-authority.js",
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/control-plane/replica-dispatch-atomic-claim-ready-trigger.integration.test.js": {
@@ -7151,7 +7145,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
@@ -7179,8 +7172,7 @@
         "src/control-plane/node-ready-lease-authority.js",
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/control-plane/replica-dispatch-runtime-target-progress-wake.test.js": {
@@ -7197,8 +7189,7 @@
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/control-plane/replica-dispatch-startup-operation-replay.test.js": {
@@ -7374,7 +7365,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
         "src/rebalancer/operation-workflow-observed-progress-retention.js",
         "src/rebalancer/replica-operation-repository-visibility-methods.js",
@@ -7416,7 +7406,6 @@
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
         "src/raft/raft-committed-membership-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
         "src/rebalancer/operation-workflow-observed-progress-retention.js",
         "src/rebalancer/replica-operation-repository-visibility-methods.js",
@@ -7439,7 +7428,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7471,7 +7459,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -7549,7 +7536,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
         "src/rebalancer/operation-workflow-observed-progress-retention.js",
         "src/rebalancer/replica-operation-repository-visibility-methods.js",
@@ -7633,7 +7619,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalancer-priority-recovery-planning-gate-methods.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -7650,7 +7635,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7724,8 +7708,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/convergence/dt6-operation-ledger-self-move-hold-engagement.test.js": {
@@ -7738,7 +7721,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7754,7 +7736,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/convergence/operation-ledger-write-loss-fixture.js",
@@ -7772,7 +7753,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/storage-reservation-authority.js",
@@ -7791,7 +7771,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7807,7 +7786,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7823,7 +7801,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/convergence/operation-ledger-write-loss-fixture.js",
@@ -7839,8 +7816,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/convergence/dt6-publication-ack-recovery-gate-network.test.js": {
@@ -7931,7 +7907,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/rebalancer/committed-membership-fixture.js"
@@ -7970,7 +7945,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -8016,7 +7990,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "test/convergence/operation-ledger-write-loss-fixture.js",
@@ -13195,7 +13168,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -13243,7 +13215,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -13285,7 +13256,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -13326,7 +13296,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -13368,7 +13337,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -13745,7 +13713,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/lifecycle-state-store.js"
       ]
     },
@@ -13814,7 +13781,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/storage/data-directory-process-owner.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/lifecycle-state-store.js",
@@ -14008,8 +13974,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/integration/message-group-learner-discovery.integration.test.js": {
@@ -14028,7 +13993,6 @@
         "src/raft/raft-rs-lifecycle-administration.js",
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/operation-workflow-message-group-native-read.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -14064,7 +14028,6 @@
         "src/raft/snapshot-checkpoint-constants.js",
         "src/raft/snapshot-install-constants.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-message-group-membership-permit.js",
@@ -14102,7 +14065,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -14136,7 +14098,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -14169,7 +14130,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -14196,7 +14156,6 @@
         "src/raft/raft-rs-lifecycle-administration.js",
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-message-group-membership-permit.js",
         "src/transport/transport-semantic-outcome.js",
@@ -14227,7 +14186,6 @@
         "src/raft/snapshot-checkpoint-constants.js",
         "src/raft/snapshot-checkpoint-store.js",
         "src/raft/snapshot-install-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/transport/transport-semantic-outcome.js",
         "test/test-helpers/learner-operation-fixture.js"
@@ -14251,7 +14209,6 @@
         "src/raft/raft-rs-lifecycle-administration.js",
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-message-group-membership-permit.js",
@@ -14388,7 +14345,6 @@
         "src/control-plane/projection-readiness-constants.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/storage/data-directory-process-owner.js"
       ]
     },
@@ -14441,7 +14397,6 @@
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/storage/data-directory-process-owner.js"
       ]
     },
@@ -14775,7 +14730,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/unified-rebalancer.js",
         "src/storage/data-directory-process-owner.js"
       ]
@@ -14792,7 +14746,6 @@
         "src/control-plane/projection-readiness-constants.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/storage/data-directory-process-owner.js"
       ]
     },
@@ -15256,7 +15209,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -15849,7 +15801,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/runtime/oci-host-agent-durable-files.js",
         "src/transport/transport-semantic-outcome.js",
@@ -15887,7 +15838,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -15925,7 +15875,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -15962,7 +15911,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -15999,7 +15947,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/index.js",
         "src/rebalancer/rebalancer-constants.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -16038,7 +15985,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -16078,7 +16024,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -16116,7 +16061,6 @@
         "src/raft/raft-rs-replica-lifecycle-owner.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js",
@@ -16179,7 +16123,6 @@
         "src/raft/raft-rs-lifecycle-administration.js",
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-message-group-membership-authorization.js",
@@ -16225,7 +16168,6 @@
         "src/raft/raft-rs-lifecycle-administration.js",
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
@@ -16267,6 +16209,17 @@
         "src/node/participant-release-authorization-owner.js",
         "src/node/replica-handler-release-recovery.js",
         "src/partition/partition-participant-transaction-cutover-constants.js"
+      ]
+    },
+    "test/node/replica-create-abandoned-rotation-recovery.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "src/rebalancer/replica-status.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/node/replica-create-admission-owner.test.js": {
@@ -16570,7 +16523,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/partition-node-cluster.js"
@@ -16596,7 +16548,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js"
       ]
@@ -16620,7 +16571,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/transport/transport-semantic-outcome.js",
         "test/raft/raft-rs-backend/committed-membership-oracles.js"
       ]
@@ -17332,7 +17282,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
@@ -18694,8 +18643,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/partition/partition-rebalancer-leadership-readiness-hysteresis.test.js": {
@@ -18708,8 +18656,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/partition/partition-registration-exact-birth.test.js": {
@@ -19390,7 +19337,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-proposal-codec.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository.js",
         "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
@@ -19567,7 +19513,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/operation-workflow-remove-safety-evaluator.js",
         "src/rebalancer/operation-workflow-replace-target-binding.js",
@@ -19609,7 +19554,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner-shared.js",
         "src/rebalancer/operation-workflow-replace-target-binding.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -19650,7 +19594,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -19692,7 +19635,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -19739,7 +19681,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -19780,7 +19721,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-dispatch-ledger-self-move-gate.js",
         "src/rebalancer/operation-workflow-growth-promote.js",
         "src/rebalancer/replica-operation-progress.js",
@@ -19874,7 +19814,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -19912,7 +19851,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -19950,7 +19888,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -19987,7 +19924,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -20027,7 +19963,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -20067,7 +20002,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-reservation-attempt-outcome.js",
         "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
         "src/rebalancer/replica-operation-progress.js",
@@ -21165,7 +21099,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/query/table-creation-service.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "test/test-helpers/participant-protocol-double.js"
       ],
@@ -21559,7 +21492,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -22058,7 +21990,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -22849,7 +22780,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -23838,7 +23768,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -24639,7 +24568,6 @@
         "src/raft/raft-rs-ingress-constants.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner-shared.js",
         "src/rebalancer/operation-workflow-replace-handoff-attempt.js",
         "src/rebalancer/priority-recovery-superseded-target.js",
@@ -25331,7 +25259,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -25362,7 +25289,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -25382,7 +25308,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js"
       ]
     },
@@ -25411,7 +25336,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/rebalancer-constants.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -25428,8 +25352,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/call-activation-pin-planning.test.js": {
@@ -25448,8 +25371,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ],
       "directories": [
         "src/rebalancer"
@@ -25464,7 +25386,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js"
@@ -25486,7 +25407,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -25499,7 +25419,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/lifecycle-state-store.js"
       ]
     },
@@ -25544,7 +25463,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -25584,7 +25502,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-committed-node-floor.js",
         "src/rebalancer/priority-publication-safety-topology.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -25610,7 +25527,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/operation-workflow-transition-outcome.js",
         "src/rebalancer/replica-create-admission-token.js",
@@ -25641,7 +25557,6 @@
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -25660,7 +25575,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -25677,7 +25591,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/executor-outcome-emitter.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-coordinator-created-handoff-scheduling.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/rebalancer-constants.js",
@@ -25710,7 +25623,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -25736,8 +25648,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/coordinator-reservation-lifecycle.test.js": {
@@ -25752,7 +25663,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js"
       ]
     },
@@ -25764,8 +25674,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/coordinator-shared-readiness-policy.test.js": {
@@ -25776,8 +25685,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/coordinator-timeout-check-serialization.test.js": {
@@ -25818,7 +25726,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/operation-workflow-recovery-reconcile-shared.js",
         "src/rebalancer/operation-workflow-terminal-transition-repair.js",
@@ -25860,7 +25767,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -25901,7 +25807,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -25916,8 +25821,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/duplicate-move-prevention.property.test.js": {
@@ -25928,8 +25832,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/duplicate-operation-prevention.property.test.js": {
@@ -25958,7 +25861,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -25987,7 +25889,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -26007,7 +25908,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
         "src/rebalancer/operation-workflow-ledger-self-move-park-evidence.js",
         "src/rebalancer/operation-workflow-transition-persistence.js",
@@ -26036,7 +25936,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -26056,7 +25955,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator-shared.js",
         "src/rebalancer/storage-admission-constants.js"
       ]
@@ -26095,7 +25993,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -26107,8 +26004,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/formation-cure-reservation-progress-successor.test.js": {
@@ -26120,7 +26016,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalancer-constants.js",
         "src/rebalancer/storage-capacity-constants.js"
       ]
@@ -26133,8 +26028,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/formation-liveness-dependency-serial-planner.test.js": {
@@ -26153,7 +26047,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -26165,8 +26058,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/formation-runtime-service-create-lane-budget-starvation.test.js": {
@@ -26186,7 +26078,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/query/runtime-replica-state-projection.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-status.js",
         "src/rebalancer/unified-rebalancer.js",
         "src/runtime/runtime-driver-registry.js",
@@ -26226,7 +26117,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -26250,8 +26140,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/leader-placement-cure-stability.test.js": {
@@ -26272,8 +26161,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/message-group-fresh-identity-two-replace.test.js": {
@@ -26299,7 +26187,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/raft/snapshot-transfer.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-message-group-membership-recovery.js",
         "src/rebalancer/replica-create-admission-token.js",
         "src/rebalancer/replica-operation-constants.js",
@@ -26318,7 +26205,6 @@
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-message-group-membership-authorization.js"
       ]
     },
@@ -26330,8 +26216,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/message-group-membership-operation-lane.test.js": {
@@ -26345,7 +26230,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-gate-operation-row-repair.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -26364,7 +26248,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -26382,8 +26265,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/no-duplicate-add-moves.property.test.js": {
@@ -26394,8 +26276,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/no-duplicate-remove-moves.property.test.js": {
@@ -26406,8 +26287,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/no-orphaned-replicas-after-recovery.property.test.js": {
@@ -26418,8 +26298,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/node-storage-budget-service.test.js": {
@@ -26462,7 +26341,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -26483,7 +26361,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
@@ -26497,8 +26374,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/operation-record-completeness.property.test.js": {
@@ -26527,7 +26403,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -26554,8 +26429,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/operation-workflow-active-cache-handoff.test.js": {
@@ -26571,7 +26445,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -26585,7 +26458,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-remove-effect-admission.js"
       ]
     },
@@ -26606,7 +26478,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js"
       ]
     },
@@ -26622,7 +26493,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner-shared.js",
         "src/rebalancer/operation-workflow-recovery-reconcile-shared.js",
         "src/rebalancer/operation-workflow-transition-outcome.js",
@@ -26640,8 +26510,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/operation-workflow-remove-safety-concurrent-stale-phantom.test.js": {
@@ -26652,8 +26521,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/operation-workflow-remove-safety-universal-floor.test.js": {
@@ -26665,7 +26533,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/priority-publication-safety-rows.js"
       ]
     },
@@ -26679,7 +26546,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -26692,8 +26558,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/orphaned-operation-reconcile-redrive.test.js": {
@@ -26704,8 +26569,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/partition-policy-remove-retry.test.js": {
@@ -26716,8 +26580,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/partition-policy-unavailability-redrive.test.js": {
@@ -26728,8 +26591,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/pending-move-tracking.property.test.js": {
@@ -26740,8 +26602,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/placement-admission-cross-coordinator-target-census.test.js": {
@@ -26982,8 +26843,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/planning-sweep-memoization.test.js": {
@@ -26994,8 +26854,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/priority-follow-up-target-readiness.test.js": {
@@ -27006,8 +26865,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/priority-publication-per-leg-evidence-census.test.js": {
@@ -27032,7 +26890,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-recovery-reconcile-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27047,8 +26904,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/priority-recovery-planning-gate-diagnostic.test.js": {
@@ -27064,8 +26920,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/priority-recovery-visibility-wakeup.test.js": {
@@ -27076,8 +26931,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/priority-replace-exact-target-observation.test.js": {
@@ -27089,7 +26943,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js"
       ]
     },
@@ -27109,7 +26962,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -27132,7 +26984,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -27144,8 +26995,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/rebalance-budget-enforcement.property.test.js": {
@@ -27162,8 +27012,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/rebalance-coordinator-create-budget-intent-serialization.test.js": {
@@ -27176,7 +27025,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-status.js"
       ]
     },
@@ -27193,8 +27041,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/rebalance-coordinator-operation-ownership.test.js": {
@@ -27208,7 +27055,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-repository.js",
@@ -27227,7 +27073,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/workflow/durable-workflow-coordinator.js"
@@ -27249,7 +27094,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27270,7 +27114,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js"
       ]
     },
@@ -27283,7 +27126,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js"
       ]
     },
@@ -27296,7 +27138,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js"
       ]
     },
@@ -27310,7 +27151,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
@@ -27333,7 +27173,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -27364,7 +27203,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -27386,7 +27224,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/priority-publication-safety-rows.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27422,7 +27259,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-status.js",
         "src/storage/data-directory-process-owner.js"
       ]
@@ -27440,8 +27276,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/rebalancing-scheduling.property.test.js": {
@@ -27452,8 +27287,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/recent-completed-replace-target-visibility.test.js": {
@@ -27482,7 +27316,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -27502,7 +27335,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner-shared.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/rebalancer-constants.js"
@@ -27517,7 +27349,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js"
       ]
@@ -27548,7 +27379,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27588,7 +27418,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -27621,7 +27450,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -27636,8 +27464,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-in-flight-blocks-planning.test.js": {
@@ -27666,7 +27493,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -27703,7 +27529,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-owner-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -27724,8 +27549,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-owner-lease-verdict-property.test.js": {
@@ -27736,8 +27560,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-owner-phase-staleness.test.js": {
@@ -27748,8 +27571,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-owner-recovery-equivalence.test.js": {
@@ -27778,7 +27600,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27816,7 +27637,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -27863,7 +27683,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27918,7 +27737,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -27968,7 +27786,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28020,7 +27837,6 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
         "src/rebalancer/executor-outcome-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28071,7 +27887,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28123,7 +27938,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-reservation-attempt-outcome.js",
         "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
         "src/rebalancer/replica-operation-progress.js",
@@ -28179,7 +27993,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -28231,7 +28044,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28281,7 +28093,6 @@
         "src/raft/raft-rs-peer-identity.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28304,8 +28115,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-replica-workflow.test.js": {
@@ -28318,7 +28128,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
@@ -28332,8 +28141,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-source-removal-owner.test.js": {
@@ -28362,7 +28170,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -28382,7 +28189,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -28397,8 +28203,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replace-witness-boundary.test.js": {
@@ -28417,8 +28222,7 @@
         "src/node/replica-create-admission-owner.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replica-operation-insert-retry-idempotency.test.js": {
@@ -28432,7 +28236,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -28454,7 +28257,6 @@
         "src/partition/partition-service-entry-apply-base.js",
         "src/partition/partition-service.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/move-planner-move-calculation-methods.js",
         "src/rebalancer/operation-workflow-coordinator-created-handoff-scheduling.js",
         "src/rebalancer/operation-workflow-create-ack-state.js",
@@ -28498,8 +28300,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replica-operation-repository-owner-clock-waits.test.js": {
@@ -28512,8 +28313,7 @@
         "src/logging/wait-bound-spent.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replica-operation-repository-time-authority.test.js": {
@@ -28526,7 +28326,6 @@
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository.js"
       ]
     },
@@ -28557,7 +28356,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-step-policy.js",
@@ -28582,7 +28380,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28599,8 +28396,7 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replica-operations-single-writer.test.js": {
@@ -28618,7 +28414,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28801,7 +28596,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28828,8 +28622,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": {
@@ -28872,7 +28665,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -28900,7 +28692,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-constants.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
@@ -28916,7 +28707,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28939,7 +28729,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-gate-operation-row-repair.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -28965,7 +28754,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -28982,7 +28770,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalancer-entity-identity.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
@@ -29015,7 +28802,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/storage/data-directory-process-owner.js"
       ]
     },
@@ -29057,7 +28843,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-inventory.js",
         "src/rebalancer/replica-operation-progress.js",
         "src/rebalancer/replica-operation-repository-constants.js",
@@ -29095,7 +28880,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29126,7 +28910,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29155,7 +28938,6 @@
         "src/control-plane/replica-dispatch-service.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-target-runtime-create-failure.js",
         "src/rebalancer/operation-workflow-transition-retry.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
@@ -29192,7 +28974,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29224,7 +29005,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-status.js"
       ]
     },
@@ -29243,7 +29023,6 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js"
       ]
@@ -29280,7 +29059,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29322,7 +29100,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29365,7 +29142,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-cure-policy.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -29389,8 +29165,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/spread-cure-transition-authorization-row.test.js": {
@@ -29401,8 +29176,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/spread-cure-transition-authorization.test.js": {
@@ -29429,8 +29203,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/stabilization-reset.property.test.js": {
@@ -29446,8 +29219,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ],
       "directories": [
         "test"
@@ -29461,8 +29233,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/startup-authority-available-node-contract.test.js": {
@@ -29486,7 +29257,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29531,7 +29301,6 @@
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-service-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js"
       ]
     },
@@ -29551,7 +29320,6 @@
         "src/partition/partition-service-row-owner.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/operation-workflow-priority-recovery-superseded-target-decision.js",
         "src/rebalancer/operation-workflow-recovery-reconcile-shared.js",
         "src/rebalancer/rebalance-coordinator.js",
@@ -29570,8 +29338,7 @@
         "src/message-group/message-group-service-row-owner.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/partition/partition-service-row-owner.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/system-partition-start-delay-preservation.property.test.js": {
@@ -29583,8 +29350,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/system-partition-start-delay-removal.property.test.js": {
@@ -29596,8 +29362,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/terminal-failed-add-target-cleanup.test.js": {
@@ -29644,7 +29409,6 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29690,7 +29454,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -29738,7 +29501,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-constants.js",
@@ -29785,7 +29547,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -29834,7 +29595,6 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/rebalancer/entity-service-row-read.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator-shared.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
@@ -29867,7 +29627,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29880,7 +29639,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/placement-owner-constants.js"
       ]
     },
@@ -29892,8 +29650,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/unified-rebalancer-move-calculation-state-evaluation.test.js": {
@@ -29912,7 +29669,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29932,7 +29688,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29952,7 +29707,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29972,7 +29726,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -29992,7 +29745,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30012,7 +29764,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30024,8 +29775,7 @@
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js"
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/unified-rebalancer-triggers-bootstrap-lifecycle.test.js": {
@@ -30044,7 +29794,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30064,7 +29813,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30084,7 +29832,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30104,7 +29851,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30124,7 +29870,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30144,7 +29889,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30164,7 +29908,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30184,7 +29927,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30204,7 +29946,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30224,7 +29965,6 @@
         "src/query/distributed/distributed-write-coordinator.js",
         "src/query/query-execution-budget.js",
         "src/query/query-executor-partition-failure.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
@@ -30642,7 +30382,6 @@
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/unified-rebalancer.js",
         "test/test-helpers/participant-protocol-double.js"
       ]
@@ -30666,7 +30405,6 @@
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js",
@@ -36798,7 +36536,6 @@
         "src/control-plane/control-plane-system-table-gateway.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
-        "src/rebalancer/failed-create-cleanup-token.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/workflow/durable-workflow-coordinator.js",
         "src/workflow/workflow-constants.js"

@@ -41,6 +41,7 @@ import {
 import {
   CREATE_TARGET_CLEANUP_DECISION,
   buildFailedCreateCleanupToken,
+  matchesTerminalFailedCreateAttemptToken,
 } from './failed-create-cleanup-token.js';
 import {assertCanonicalRebalancerEntityIdentity} from
   './rebalancer-entity-identity.js';
@@ -91,24 +92,34 @@ const NO_INTENT_FAILURE_ADMISSION = Object.freeze({
   requiresRevalidation: false,
 });
 
+function matchesOperationFailedCreateAttemptToken(operation, attemptToken) {
+  return matchesTerminalFailedCreateAttemptToken({
+    terminalFailed: isTerminalFailedCreateOperation(operation),
+    admissionState: operation?.createAdmissionState,
+    attemptToken: operation?.createAdmissionAttemptToken,
+    previousAttemptToken: operation?.createAdmissionPreviousAttemptToken,
+  }, attemptToken);
+}
+
 function matchesFailedCreatePreconditionTokens(
   precondition,
   cleanupToken,
-  createAttemptToken,
+  operation,
 ) {
   if (!precondition || precondition.status !== ReplicaStatus.FAILED) {
     return false;
   }
   return precondition.cleanup_token === cleanupToken &&
-    typeof createAttemptToken === 'string' &&
-    createAttemptToken.length > 0 &&
-    precondition.create_attempt_token === createAttemptToken;
+    matchesOperationFailedCreateAttemptToken(
+      operation,
+      precondition.create_attempt_token,
+    );
 }
 
 function isClaimedFailedCreateObservation(
   observation,
   cleanupToken,
-  createAttemptToken,
+  operation,
 ) {
   return observation?.state === OPERATION_WORKFLOW_OWNER_LITERAL.OBSERVED &&
     observation.lifecycleStatus === ReplicaStatus.FAILED &&
@@ -116,7 +127,7 @@ function isClaimedFailedCreateObservation(
     matchesFailedCreatePreconditionTokens(
       observation.lifecyclePrecondition,
       cleanupToken,
-      createAttemptToken,
+      operation,
     );
 }
 
@@ -343,7 +354,7 @@ async function captureFailedCreateTargetCleanupClaim(owner, operation) {
   const eligible = isClaimedFailedCreateObservation(
     observation,
     expectedCleanupToken,
-    operation.createAdmissionAttemptToken,
+    operation,
   ) && hasCompleteLifecyclePrecondition(observation);
   return eligible ? observation.lifecyclePrecondition : null;
 }
@@ -358,11 +369,11 @@ function isObservedUnclaimedFailedTarget(observation) {
 }
 
 function isUnclaimedFailedCreateObservationForAttempt(observation, operation) {
-  const attemptToken = operation?.createAdmissionAttemptToken;
   if (!isObservedUnclaimedFailedTarget(observation) ||
-      typeof attemptToken !== 'string' ||
-      attemptToken.length === 0 ||
-      observation.lifecyclePrecondition.create_attempt_token !== attemptToken) {
+      !matchesOperationFailedCreateAttemptToken(
+        operation,
+        observation.lifecyclePrecondition.create_attempt_token,
+      )) {
     return false;
   }
   return !Number.isSafeInteger(operation?.createAdmissionReplicaCreatedAt) ||
@@ -422,7 +433,7 @@ async function resolveTerminalFailedCreateCleanupPrecondition(
   if (isClaimedFailedCreateObservation(
     observation,
     expectedCleanupToken,
-    operation.createAdmissionAttemptToken,
+    operation,
   ) && hasCompleteLifecyclePrecondition(observation)) {
     return observation.lifecyclePrecondition;
   }
@@ -470,12 +481,10 @@ function matchesDelayedFailedCreateTargetPrecondition(
   const expectedCleanupToken = buildFailedCreateCleanupToken(
     operation?.operationId,
   );
-  const attemptToken = operation?.createAdmissionAttemptToken;
-  if (
-    typeof attemptToken !== 'string' ||
-    attemptToken.length === 0 ||
-    lifecyclePrecondition.create_attempt_token !== attemptToken
-  ) {
+  if (!matchesOperationFailedCreateAttemptToken(
+    operation,
+    lifecyclePrecondition.create_attempt_token,
+  )) {
     return false;
   }
   if (

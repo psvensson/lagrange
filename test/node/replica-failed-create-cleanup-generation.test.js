@@ -1037,3 +1037,97 @@ test('CLAIM_FAILED_CREATE_CLEANUP preserves retryable deferral metadata ' +
     'claim deferral preserves deferRetry for retryable operation read');
   t.equal(response.errorCode, 'REPLICA_CREATE_ADMISSION_DEFERRED');
 });
+
+test('abandoned ROTATING and post-markProgress FAILED terminal operations claim and remove the T1 FAILED row while live ROTATING refuses both', async (t) => {
+  initializeEnvironment();
+  for (const admissionState of ['ROTATING', 'FAILED']) {
+    const operationId = `add-abandoned-rotation-${admissionState.toLowerCase()}`;
+    const t1 = `replica-create-admission:v1:${operationId}:replica-abandoned-${admissionState}:node-1:100:attempt:1`;
+    const t2 = `replica-create-admission:v1:${operationId}:replica-abandoned-${admissionState}:node-1:100:attempt:2`;
+    const failed = serviceRow(
+      `replica-abandoned-${admissionState}`,
+      ReplicaState.FAILED,
+      350,
+      'partition-1',
+      {cleanupToken: null, createAttemptToken: t1, previousState: ReplicaState.PENDING},
+    );
+    const store = createLifecycleRowStore({
+      services: [failed],
+      partitions: [partitionRow()],
+    });
+    const stateMachine = createStateMachine(store, {now: () => 400});
+    registerRow(stateMachine, failed);
+    const handler = createHandler(store, stateMachine);
+    handler.localReplicas.set(failed.service_id, {
+      replicaId: failed.service_id,
+      partitionId: failed.partition_id,
+      status: ReplicaStatus.FAILED,
+      service: null,
+    });
+    handler.startRemoveReplicaAsync = () => {};
+    t.teardown(async () => {
+      await handler.shutdown();
+    });
+
+    const claimPayload = {
+      [ReplicaOperationField.TYPE]:
+        ReplicaOperationMessageType.CLAIM_FAILED_CREATE_CLEANUP,
+      [ReplicaOperationField.OPERATION_ID]: operationId,
+      [ReplicaOperationField.OPERATION_TYPE]: OperationType.ADD,
+      [ReplicaOperationField.PARTITION_ID]: failed.partition_id,
+      [ReplicaOperationField.REPLICA_ID]: failed.service_id,
+      [ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION]: failed,
+    };
+
+    // Live non-terminal ROTATING must refuse both CLAIM and REMOVE.
+    store.durable.replica_operations = new Map([[operationId, {
+      operation_id: operationId,
+      type: OperationType.ADD,
+      entity_type: 'partition',
+      entity_id: failed.partition_id,
+      partition_id: failed.partition_id,
+      replica_id: failed.service_id,
+      target_node_id: NODE_ID,
+      status: ReplicaStatus.CREATING,
+      workflow_step: 'CREATING',
+      completed_at: null,
+      create_admission_state: 'ROTATING',
+      create_admission_token: `admission-${operationId}`,
+      create_admission_replica_created_at: failed.created_at,
+      create_admission_attempt_token: t2,
+      create_admission_previous_attempt_token: t1,
+      create_admission_attempt_seq: 2,
+    }]]);
+
+    const liveClaim = await handler.handleClaimFailedCreateCleanup(claimPayload);
+    t.equal(liveClaim.status, ReplicaOperationResponseStatus.ERROR,
+      `${admissionState}: non-terminal ROTATING refuses cleanup claim`);
+    t.equal(store.durable[SERVICES].get(failed.service_id)?.cleanup_token, null);
+
+    // Terminal FAILED abandoned rotation allows CLAIM and REMOVE -> CLOSED + REMOVING.
+    store.durable.replica_operations.set(operationId, {
+      ...store.durable.replica_operations.get(operationId),
+      status: ReplicaStatus.FAILED,
+      workflow_step: 'FAILED',
+      completed_at: 390,
+      create_admission_state: admissionState,
+    });
+
+    const terminalClaim = await handler.handleClaimFailedCreateCleanup(claimPayload);
+    t.equal(terminalClaim.status, ReplicaOperationResponseStatus.COMPLETED,
+      `${admissionState}: terminal FAILED abandoned rotation claims T1 row`);
+    const claimedRow = store.durable[SERVICES].get(failed.service_id);
+    t.equal(claimedRow?.cleanup_token, buildFailedCreateCleanupToken(operationId));
+
+    const removeResponse = await handler.handleRemoveReplica({
+      operationId: `remove-${operationId}`,
+      partitionId: failed.partition_id,
+      replicaId: failed.service_id,
+      [ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION]: claimedRow,
+    });
+    t.equal(removeResponse.status, ReplicaOperationResponseStatus.INITIATED,
+      `${admissionState}: REMOVE_REPLICA closes abandoned rotation admission and enters REMOVING`);
+    t.equal(store.durable.replica_operations.get(operationId)?.create_admission_state, 'CLOSED');
+    t.equal(store.durable[SERVICES].get(failed.service_id)?.status, ReplicaState.REMOVING);
+  }
+});

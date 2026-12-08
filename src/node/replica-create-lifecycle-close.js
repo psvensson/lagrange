@@ -2,6 +2,10 @@ import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
+import {
+  isAbandonedRotationTerminalFailedAttempt,
+  isTerminalFailedCreateOperationState,
+} from '../rebalancer/failed-create-cleanup-token.js';
 import {hasReplicaCreatePhysicalWorkerForGeneration} from
   './replica-create-process-owner.js';
 
@@ -23,8 +27,47 @@ function isOpenAdmissionForIncarnation(row, createdAt) {
     createdAt && row.create_admission_state !== CLOSED_ADMISSION_STATE;
 }
 
-function attemptTokenMatches(row, attemptToken) {
+function isDirectAttemptTokenMatch(row, attemptToken) {
   return (row.create_admission_attempt_token ?? null) === attemptToken;
+}
+
+function isAbandonedRotationTerminalFailedMatch(row, attemptToken) {
+  const terminalFailed = isTerminalFailedCreateOperationState({
+    completedAt: row.completed_at,
+    workflowStep: row.workflow_step,
+    status: row.status,
+  });
+  return isAbandonedRotationTerminalFailedAttempt({
+    terminalFailed,
+    admissionState: row.create_admission_state,
+    previousAttemptToken: row.create_admission_previous_attempt_token,
+  }, attemptToken);
+}
+
+function attemptTokenMatches(row, attemptToken) {
+  return isDirectAttemptTokenMatch(row, attemptToken) ||
+    isAbandonedRotationTerminalFailedMatch(row, attemptToken);
+}
+
+function buildCloseAdmissionWhereClause(row, createdAt, attemptToken) {
+  const baseWhere = {
+    operation_id: row.operation_id,
+    create_admission_state: row.create_admission_state,
+    create_admission_token: row.create_admission_token,
+    create_admission_replica_created_at: createdAt,
+    create_admission_attempt_token: row.create_admission_attempt_token,
+    create_admission_attempt_seq: row.create_admission_attempt_seq,
+  };
+  if (isDirectAttemptTokenMatch(row, attemptToken)) {
+    return baseWhere;
+  }
+  return {
+    ...baseWhere,
+    create_admission_previous_attempt_token: attemptToken,
+    status: row.status,
+    workflow_step: row.workflow_step,
+    completed_at: row.completed_at,
+  };
 }
 
 function rowRetainsClosedIdentity(current, row, createdAt) {
@@ -49,14 +92,7 @@ async function closeAdmissionRow(owner, row, createdAt, attemptToken) {
   try {
     result = await owner.gateway.updateSystemTableRow(
       SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
-      {
-        operation_id: row.operation_id,
-        create_admission_state: row.create_admission_state,
-        create_admission_token: row.create_admission_token,
-        create_admission_replica_created_at: createdAt,
-        create_admission_attempt_token: attemptToken,
-        create_admission_attempt_seq: row.create_admission_attempt_seq,
-      },
+      buildCloseAdmissionWhereClause(row, createdAt, attemptToken),
       {
         create_admission_state: CLOSED_ADMISSION_STATE,
         create_admission_owner_incarnation: owner.ownerIncarnation,

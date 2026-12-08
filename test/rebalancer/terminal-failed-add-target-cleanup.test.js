@@ -1313,4 +1313,73 @@ test('L3: the claimed FAILED target of a create that failed after admission ' +
       await coordinator.shutdown();
     }
   });
+
+  await t.test('abandoned ROTATING and post-markProgress FAILED terminal ADD claims and plans REMOVE for T1 FAILED row, while completed rotation rejects T1', async (t) => {
+    for (const [label, admissionState, previousAttempt, expectEligible] of [
+      ['ROTATING abandoned rotation', 'ROTATING', CREATE_ATTEMPT_TOKEN, true],
+      ['FAILED post-markProgress abandoned rotation', 'FAILED', CREATE_ATTEMPT_TOKEN, true],
+      ['completed rotation (previous cleared)', 'FAILED', null, false],
+    ]) {
+      const attempt2 = `${CREATE_ADMISSION_TOKEN}:attempt:2`;
+      const targetRow = {
+        ...lifecycleRow(ReplicaStatus.FAILED, FAILED_STATE_ENTERED_AT, null),
+        previous_state: ReplicaStatus.PENDING,
+        create_attempt_token: CREATE_ATTEMPT_TOKEN,
+      };
+      const opRow = {
+        ...operationRow(OperationType.ADD, ReplicaStatus.FAILED),
+        operation_id: `add-abandoned-rot-${admissionState.toLowerCase()}`,
+        create_admission_state: admissionState,
+        create_admission_attempt_token: attempt2,
+        create_admission_previous_attempt_token: previousAttempt,
+        create_admission_attempt_seq: 2,
+      };
+      const cache = createMockCache({
+        services: [targetRow],
+        replicaOperations: [opRow],
+      });
+      const coordinator = createTestCoordinator({
+        nodeId: 'node-1',
+        enableTimeouts: false,
+        systemTableCache: cache,
+        sqlQueryResults: {
+          get 'FROM services WHERE service_id = ?'() {
+            const latest = cache.get(SYSTEM_TABLE_NAME.SERVICES, TARGET_ID);
+            return {success: true, affectedRows: 1, rows: latest ? [latest] : []};
+          },
+        },
+      });
+      const rebalancer = createTestRebalancer({
+        entityId: PARTITION_ID,
+        nodeId: 'node-1',
+        systemTableCache: cache,
+        rebalanceCoordinator: coordinator,
+      });
+      try {
+        await rebalancer.refreshFailedCreateTargetCleanupDecisions();
+        const eligible = [...rebalancer.getTerminalFailedReplaceTargetReplicaIds()];
+        t.same(eligible, expectEligible ? [TARGET_ID] : [], `${label}: eligibility verdict`);
+        const latestRow = cache.get(SYSTEM_TABLE_NAME.SERVICES, TARGET_ID);
+        const moves = plannedMoves(rebalancer, ReplicaStatus.FAILED, {targetFields: latestRow});
+        const removeMove = moves.find((move) =>
+          move.replicaId === TARGET_ID && move.reason === MOVE_REASON.REPLICA_FAILED);
+        if (expectEligible) {
+          t.ok(removeMove, `${label}: MovePlanner emits REMOVE for claimed T1 row`);
+          t.equal(
+            removeMove[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION]
+              ?.create_attempt_token,
+            CREATE_ATTEMPT_TOKEN,
+            `${label}: REMOVE precondition binds exact T1 attempt`,
+          );
+          t.equal(latestRow.cleanup_token, buildFailedCreateCleanupToken(opRow.operation_id));
+        } else {
+          t.notOk(removeMove, `${label}: stale T1 row is refused after completed rotation`);
+          t.equal(latestRow.cleanup_token, null);
+        }
+      } finally {
+        rebalancer.shutdown();
+        await coordinator.shutdown();
+      }
+    }
+  });
 });

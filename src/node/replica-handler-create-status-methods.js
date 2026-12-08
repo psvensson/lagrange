@@ -13,21 +13,14 @@ import {isCatchupLearnerRaftRole, isVoterRaftRole} from '../raft/replica-voter-r
 import {normalizePublishedRaftRole} from '../raft/published-raft-role.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {buildFailedCreateCleanupToken} from '../rebalancer/failed-create-cleanup-token.js';
+import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
 import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
-import {expiredCreateInitialStatusError, persistFailedCreateLifecycle} from
-  './replica-handler-failed-create-publication.js';
+import {expiredCreateInitialStatusError, persistFailedCreateLifecycle} from './replica-handler-failed-create-publication.js';
 import {durableRowVersion} from './replica-state-machine-recovery.js';
-import {isConflictingCachedReplicaIdentity, resolvePreservedReplicaRaftRole} from
-  './replica-state-machine-lifecycle-observation.js';
-import {REPLICA_CLEANUP_ERROR_CODE} from
-  './replica-cleanup-constants.js';
-import {
-  REPLICA_HANDLER_LOG_MSG,
-  REPLICA_HANDLER_SERVICE,
-  REPLICA_HANDLER_TYPEOF,
-} from './replica-handler-constants.js';
-import {isReplicaServiceHandlerBound} from
-  './replica-transport-handler-identity.js';
+import {isConflictingCachedReplicaIdentity, resolvePreservedReplicaRaftRole} from './replica-state-machine-lifecycle-observation.js';
+import {REPLICA_CLEANUP_ERROR_CODE} from './replica-cleanup-constants.js';
+import {REPLICA_HANDLER_LOG_MSG, REPLICA_HANDLER_SERVICE, REPLICA_HANDLER_TYPEOF} from './replica-handler-constants.js';
+import {isReplicaServiceHandlerBound} from './replica-transport-handler-identity.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const LOCAL_STR_UPSERT = 'UPSERT';
@@ -49,26 +42,15 @@ function deferredDurableWriteActivation(handler, replicaId) {
   };
 }
 
-function registerAuthoritativeCreateSnapshot(
-  handler,
-  replicaId,
-  service,
-) {
+function registerAuthoritativeCreateSnapshot(handler, replicaId, service) {
   const durableVersion = durableRowVersion(service);
   handler.replicaStateMachine.registerReplicaSnapshot(replicaId, {
-    partitionId: service.partition_id,
-    nodeId: service.node_id,
-    state: service.status,
-    serviceId: service.service_id,
-    serviceType: service.service_type,
-    serviceAddress: service.address,
-    replicaIdentity: service.replica_id,
-    groupId: service.group_id,
-    cleanupToken: service.cleanup_token,
-    createAttemptToken: service.create_attempt_token,
-    createdAt: service.created_at,
-    durableVersionColumn: durableVersion?.column,
-    durableVersion: durableVersion?.value,
+    partitionId: service.partition_id, nodeId: service.node_id, state: service.status,
+    serviceId: service.service_id, serviceType: service.service_type,
+    serviceAddress: service.address, replicaIdentity: service.replica_id,
+    groupId: service.group_id, cleanupToken: service.cleanup_token,
+    createAttemptToken: service.create_attempt_token, createdAt: service.created_at,
+    durableVersionColumn: durableVersion?.column, durableVersion: durableVersion?.value,
     authoritativeSnapshot: true,
   });
 }
@@ -122,15 +104,22 @@ function shouldRethrowCreateStatusError(error) {
     isRetryableControlPlaneError(error) !== true;
 }
 
+function staleTerminalRotationError(operationId) {
+  return Object.assign(new Error(`CREATE attempt rotation refused terminal operation ${operationId}`), {
+    code: CREATE_ADMISSION_ERROR_CODE.STALE,
+    errorCode: CREATE_ADMISSION_ERROR_CODE.STALE,
+  });
+}
+
 async function rotateFailedCreateEvidence(handler, evidence, physicalClaim) {
   if (!evidence) return null;
-  let rotating = evidence;
-  if (evidence.admissionState === CREATE_ADMISSION_STATE.FAILED) {
-    rotating = await handler.getReplicaCreateAdmissionOwner()
-      .beginFailedAttemptRotation(evidence, physicalClaim);
-  }
-  return rotating?.admissionState === CREATE_ADMISSION_STATE.ROTATING ?
-    rotating : null;
+  if (evidence.operationTerminal === true) throw staleTerminalRotationError(evidence.operationId);
+  const rotating = evidence.admissionState === CREATE_ADMISSION_STATE.FAILED ?
+    await handler.getReplicaCreateAdmissionOwner()
+      .beginFailedAttemptRotation(evidence, physicalClaim) :
+    evidence;
+  if (rotating?.operationTerminal === true) throw staleTerminalRotationError(evidence.operationId);
+  return rotating?.admissionState === CREATE_ADMISSION_STATE.ROTATING ? rotating : null;
 }
 
 function buildRotatingReplayContext(partitionId, service, rotatingEvidence) {

@@ -32,8 +32,14 @@ const LOCAL_STR_SOURCE_REPLICA_ID = 'source_replica_id';
 const LOCAL_STR_SOURCEREPLICAID = 'sourceReplicaId';
 const LOCAL_STR_TARGET_NODE_ID = 'target_node_id';
 const LOCAL_STR_TARGETNODEID = 'targetNodeId';
+const LOCAL_STR_CREATE_ADMISSION_STATE = 'create_admission_state';
+const LOCAL_STR_CREATEADMISSIONSTATE = 'createAdmissionState';
 const LOCAL_STR_CREATE_ADMISSION_ATTEMPT_TOKEN = 'create_admission_attempt_token';
 const LOCAL_STR_CREATEADMISSIONATTEMPTTOKEN = 'createAdmissionAttemptToken';
+const LOCAL_STR_CREATE_ADMISSION_PREVIOUS_ATTEMPT_TOKEN =
+  'create_admission_previous_attempt_token';
+const LOCAL_STR_CREATEADMISSIONPREVIOUSATTEMPTTOKEN =
+  'createAdmissionPreviousAttemptToken';
 const LOCAL_STR_STEP = 'step';
 const LOCAL_STR_TIMESTAMP = 'timestamp';
 const LOCAL_STR_TIMESTAMPMS = 'timestampMs';
@@ -355,60 +361,48 @@ function normalizeReplicaOperationRecord(row, options = {}) {
   );
 
   return {
-    operationId: String(firstStringField(
-      row,
-      LOCAL_STR_OPERATION_ID,
-      LOCAL_STR_OPERATIONID,
-    ) || ''),
+    operationId: String(firstStringField(row, LOCAL_STR_OPERATION_ID, LOCAL_STR_OPERATIONID) || ''),
     type: type || inferredType || '',
     status,
     workflowStep,
     partitionGroupId,
     partitionId: partitionGroupId,
     entityType: String(firstStringField(
-      row,
-      LOCAL_STR_ENTITY_TYPE,
-      LOCAL_STR_ENTITYTYPE,
+      row, LOCAL_STR_ENTITY_TYPE, LOCAL_STR_ENTITYTYPE,
     ) || UNKNOWN_ENTITY_TYPE).toLowerCase(),
     entityId: String(firstStringField(
-      row,
-      LOCAL_STR_ENTITY_ID,
-      LOCAL_STR_ENTITYID,
+      row, LOCAL_STR_ENTITY_ID, LOCAL_STR_ENTITYID,
     ) || UNKNOWN_PARTITION_GROUP_ID),
     sourceNodeId: String(firstStringField(
-      row,
-      LOCAL_STR_SOURCE_NODE_ID,
-      LOCAL_STR_SOURCENODEID,
+      row, LOCAL_STR_SOURCE_NODE_ID, LOCAL_STR_SOURCENODEID,
     ) || ''),
     sourceReplicaId: String(firstStringField(
-      row,
-      LOCAL_STR_SOURCE_REPLICA_ID,
-      LOCAL_STR_SOURCEREPLICAID,
+      row, LOCAL_STR_SOURCE_REPLICA_ID, LOCAL_STR_SOURCEREPLICAID,
     ) || inferredSourceReplicaId || ''),
     replicaId,
     targetNodeId: String(firstStringField(
-      row,
-      LOCAL_STR_TARGET_NODE_ID,
-      LOCAL_STR_TARGETNODEID,
+      row, LOCAL_STR_TARGET_NODE_ID, LOCAL_STR_TARGETNODEID,
     ) || inferredTargetNodeId || ''),
+    createAdmissionState: firstStringField(
+      row, LOCAL_STR_CREATE_ADMISSION_STATE, LOCAL_STR_CREATEADMISSIONSTATE,
+    ),
     createAdmissionAttemptToken: firstStringField(
+      row, LOCAL_STR_CREATE_ADMISSION_ATTEMPT_TOKEN, LOCAL_STR_CREATEADMISSIONATTEMPTTOKEN,
+    ),
+    createAdmissionPreviousAttemptToken: firstStringField(
       row,
-      LOCAL_STR_CREATE_ADMISSION_ATTEMPT_TOKEN,
-      LOCAL_STR_CREATEADMISSIONATTEMPTTOKEN,
+      LOCAL_STR_CREATE_ADMISSION_PREVIOUS_ATTEMPT_TOKEN,
+      LOCAL_STR_CREATEADMISSIONPREVIOUSATTEMPTTOKEN,
     ),
     createAdmissionReplicaCreatedAt: normalizeEpochMillis(
-      row?.create_admission_replica_created_at ??
-        row?.createAdmissionReplicaCreatedAt,
+      row?.create_admission_replica_created_at ?? row?.createAdmissionReplicaCreatedAt,
     ),
     createdAt,
     updatedAt,
     completedAt,
     hasCompletedAt,
     stepsHistory,
-    ageMs: resolveAgeMs(
-      {updatedAt, createdAt, stepsHistory, workflowStep},
-      nowMs,
-    ),
+    ageMs: resolveAgeMs({updatedAt, createdAt, stepsHistory, workflowStep}, nowMs),
     semanticPhase,
     witnesses,
   };
