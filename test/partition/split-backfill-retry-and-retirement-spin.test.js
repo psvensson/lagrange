@@ -369,6 +369,33 @@ test('routeSplitSnapshotBatch dispatches children concurrently, retries transien
     );
     t.equal(sqliteAttempts, 1, 'SQLITE_* error is never retried');
 
+    // 2b. Participant SQLITE_CONSTRAINT overrides top-level deferRetry: true.
+    let participantSqliteAttempts = 0;
+    await t.rejects(
+      routeSplitSnapshotBatch([{id: 10, val: 'a'}], ['id', 'val'], metadata, {
+        tableName: 'events',
+        batchSequence: 8,
+        retrySleep: async () => {},
+        queryExecutor: {
+          async executeOnPartition() {
+            participantSqliteAttempts += 1;
+            return {
+              success: false,
+              deferRetry: true,
+              error: 'participant constraint failure',
+              participantFailures: [
+                {errorCode: 'SQLITE_CONSTRAINT', deferRetry: true},
+              ],
+            };
+          },
+        },
+      }),
+      /participant constraint failure/,
+      'participant SQLITE_* fails closed even when top-level deferRetry is true',
+    );
+    t.equal(participantSqliteAttempts, 1,
+      'participant SQLITE_* error is never retried');
+
     // 3. Leadership/active loss aborts immediately before retry dispatch.
     let active = true;
     let activeCheckAttempts = 0;
