@@ -46,11 +46,22 @@ function isStoppedSplitSuperseded(service, previous, row, transition) {
       row?.table_id !== service.tableId || !transition;
 }
 
+function isSameSplitContinuation(service, previousMetadata, metadata) {
+  return Number.isInteger(previousMetadata?.workflowFenceToken) &&
+    Number.isInteger(metadata?.workflowFenceToken) &&
+    metadata.workflowFenceToken >= previousMetadata.workflowFenceToken &&
+    service.isSameSplitReplication(
+      {...previousMetadata, workflowFenceToken: metadata.workflowFenceToken},
+      metadata,
+    );
+}
+
 function hasStoppedSplitLostCustody(service, previous, raw, metadata) {
-  return !service.isSameSplitReplication(previous.metadata, metadata) ||
+  return !isSameSplitContinuation(service, previous.metadata, metadata) ||
       raw.mirrorExecutionEnded || !raw.mirrorCustodyGrants?.some((grant) =>
-    grant.partitionId === service.partitionId && grant.fence === metadata.workflowFenceToken &&
-        grant.acquired && !grant.release);
+    grant.partitionId === service.partitionId &&
+    grant.fence <= metadata.workflowFenceToken &&
+    grant.acquired && !grant.release);
 }
 
 // The participant checkpoint can land before the phase advance. In either

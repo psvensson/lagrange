@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2631,
+    "unit": 2632,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3015,
-  "digest": "fnv1a32-e4b3d9ac",
+  "censusSize": 3016,
+  "digest": "fnv1a32-b4961920",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1685,6 +1685,7 @@
     "test/partition/split-execution-state-reconstruction.test.js": "unit",
     "test/partition/split-key-comparator.test.js": "unit",
     "test/partition/split-merge-capacity-preflight.test.js": "unit",
+    "test/partition/split-merge-cross-node-cutover-handoff.test.js": "unit",
     "test/partition/split-merge-hysteresis.test.js": "unit",
     "test/partition/split-merge-overlap-guard.test.js": "unit",
     "test/partition/split-merge-post-abort-fresh-targets.test.js": "unit",

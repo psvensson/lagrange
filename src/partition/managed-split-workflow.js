@@ -168,6 +168,10 @@ class ManagedSplitWorkflow {
     this.resumeGroupRetirement = attachGroupRetirementResume(this, {
       family: WORKFLOW_FAMILY.SPLIT,
       claim: (workflowId, attempt) => this.claimSplitWorkflowOwnership(workflowId, {attempt}),
+      renew: (workflowId, attempt) =>
+        this.claimSplitWorkflowOwnership(workflowId, {renew: true, attempt}),
+      cutover: async (workflowId) =>
+        (await this.resolveSplitCutoverOutcome(workflowId))?.applied === true,
       finalize: (workflowId) =>
         this.finalizeSplitDissolutionIfReady(workflowId),
       teardown: (workflowId, workflow) => this.resumeAbortedSplitCleanup(workflowId, workflow),

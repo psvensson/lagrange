@@ -138,7 +138,10 @@ async function runMergeCutoverPhase(owner, handle, metadata) {
   // Only terminal dissolution can discharge the retained group obligation.
   handle.terminal = mirrorRemoved?.result === PARTICIPANT_ACK_RESULT.ACCEPTED ||
     mirrorRemoved?.result === PARTICIPANT_ACK_RESULT.DUPLICATE;
-  if (handle.terminal) await reconcileFailedMirrorCustody(owner);
+  if (!handle.terminal) {
+    throw new Error(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+  }
+  await reconcileFailedMirrorCustody(owner);
 }
 
 class PartitionServiceMergeReplicationMethods {
@@ -165,6 +168,7 @@ class PartitionServiceMergeReplicationMethods {
     mergeReplication = this.mergeReplication) {
     const failureAckStatus = this.resolveMergeFailureAckStatus();
     if (this.mergeReplication === mergeReplication) {
+      mergeReplication.failedPhase = mergeReplication.phase;
       mergeReplication.lastError = error.message;
       mergeReplication.phase = PARTITION_TRANSITION_STATE.FAILED;
     }

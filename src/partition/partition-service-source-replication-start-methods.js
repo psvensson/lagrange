@@ -2,6 +2,7 @@ import {readDurableMirrorRetentionCustodyIn, replicateSourceMirrorRetentionCusto
 import {canAssumeMirrorCustody} from './partition-mirror-custody-codec.js';
 import {
   PRIOR_BACKFILL_CUSTODY_ACTION,
+  isStoppedMergeWorker,
   isStoppedSplitWorker,
   reconcileFailedMirrorCustody,
   resolvePriorBackfillCustodyDisposition,
@@ -397,6 +398,10 @@ class PartitionServiceSourceReplicationStartMethods {
     }
     if (mergeStartIsDuplicate(this, metadata)) {
       const current = this.mergeReplication;
+      if (isStoppedMergeWorker(current)) {
+        return await this.startOrResumeMergeReplicationFromDurable() ? {success: true} :
+          rejected(PARTITION_SERVICE_ERROR_MSG.MERGE_REPLICATION_STATE_REQUIRED);
+      }
       return invokeStartMethod(this, START_METHOD.WAIT_MERGE, current, true);
     }
     const predecessors = captureAdmissiblePredecessors(this, metadata);

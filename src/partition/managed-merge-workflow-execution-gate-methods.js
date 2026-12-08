@@ -4,8 +4,12 @@ import {PARTICIPANT_ACK_FIELD, PARTICIPANT_ACK_RESULT} from
   '../workflow/workflow-constants.js';
 import {phaseChange, refusedStepAs} from
   './managed-workflow-record-changes.js';
-import {claimWorkflowOwnershipCore, renewWorkflowOwnershipCore} from
-  './managed-workflow-ownership-core.js';
+import {
+  claimWorkflowOwnershipCore,
+  delegateForeignWorkflowToResume,
+  isForeignWorkflowOwner,
+  renewWorkflowOwnershipCore,
+} from './managed-workflow-ownership-core.js';
 import {
   MANAGED_MERGE_ERROR_MSG,
   MANAGED_MERGE_LOG_MSG,
@@ -30,20 +34,39 @@ const LOCAL_STR_PARTITION_MERGE_WORKFLOW = 'partition:merge:workflow';
 const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
 const LOCAL_STR_CONTROL_PLANE_BACKPRESSURE = 'control_plane_backpressure';
 
+async function reactToMergeCutoverOnAck(owner, workflowId, ack) {
+  const current = owner.resolveWorkflowState(workflowId);
+  const ackFence = ack?.[PARTICIPANT_ACK_FIELD.FENCE_TOKEN];
+  const matchesFence = (state) =>
+    !Number.isInteger(ackFence) || state?.fenceToken === ackFence;
+  if (current?.status === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE) {
+    return matchesFence(current);
+  }
+  if (isForeignWorkflowOwner(owner, current)) {
+    const applied = await delegateForeignWorkflowToResume(owner, workflowId, current);
+    return applied && matchesFence(owner.resolveWorkflowState(workflowId));
+  }
+  return owner.applyMergeCutoverIfReady(workflowId);
+}
+
 async function resolveDuplicateMergeCutoverOutcome(owner, workflowId,
-  ackResult, ackStatus) {
+  ackResult, ackStatus, ack) {
   if (ackResult?.result !== PARTICIPANT_ACK_RESULT.DUPLICATE ||
       ackStatus !== MERGE_ACK_STATUS.CATCHUP_READY) return {handled: false};
   return {handled: true, outcome: {...ackResult,
-    mergeCutoverApplied: await owner.applyMergeCutoverIfReady(workflowId)}};
+    mergeCutoverApplied: await reactToMergeCutoverOnAck(owner, workflowId, ack)}};
 }
 
 async function buildAcceptedMergeAckOutcome(owner, workflow, workflowId,
-  ackResult, ackStatus) {
+  ackResult, ackStatus, ack) {
   let mergeCutoverApplied =
     workflow.status === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE;
   if (MERGE_ACK_FAILURE_STATUSES.has(ackStatus)) {
-    owner.abortMergeOnSourceFailure(workflowId, ackStatus).catch((error) => {
+    const current = owner.resolveWorkflowState(workflowId);
+    const work = isForeignWorkflowOwner(owner, current) ?
+      delegateForeignWorkflowToResume(owner, workflowId, current) :
+      owner.abortMergeOnSourceFailure(workflowId, ackStatus);
+    work.catch((error) => {
       owner.logger.error(MANAGED_MERGE_LOG_MSG.ABORT_DISPATCH_FAILED, {
         workflowId, ackStatus, error: error?.message || error,
       });
@@ -51,10 +74,13 @@ async function buildAcceptedMergeAckOutcome(owner, workflow, workflowId,
     mergeCutoverApplied = false;
   }
   if (ackStatus === MERGE_ACK_STATUS.CATCHUP_READY) {
-    mergeCutoverApplied = await owner.applyMergeCutoverIfReady(workflowId);
+    mergeCutoverApplied = await reactToMergeCutoverOnAck(owner, workflowId, ack);
   }
   if (ackStatus === MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED) {
-    await owner.finalizeMergeDissolutionEvidence(workflowId);
+    const current = owner.resolveWorkflowState(workflowId);
+    await (isForeignWorkflowOwner(owner, current) ?
+      delegateForeignWorkflowToResume(owner, workflowId, current) :
+      owner.finalizeMergeDissolutionEvidence(workflowId));
   }
   return {...ackResult, mergeCutoverApplied};
 }
@@ -64,13 +90,8 @@ const MANAGED_MERGE_MUTATION_OPTIONS = Object.freeze({
   workClass: PRESSURE_WORK_CLASS.READINESS,
 });
 /**
- * Lane-key suffix for runStep calls made INSIDE a FIFO owner-lane slot.
- * The canonical lane's runExclusive() COALESCES concurrent callers on the
- * same key: a slot firing while an execute() holds the base owner key
- * would never run its step factory and silently resolve with the
- * execute's result. Slots are already strictly serialized by the FIFO,
- * so their runStep calls use this suffixed key, which by construction
- * has at most one user at a time.
+ * Lane-key suffix for runStep calls inside a FIFO owner-lane slot (avoids
+ * OperationLane.runExclusive coalescing while strictly serialized by the FIFO).
  * @type {string}
  */
 const MERGE_OWNER_STEP_LANE_SUFFIX = ':owner-step';
@@ -86,16 +107,6 @@ class ManagedMergeWorkflowExecutionGateMethods {
   /**
    * Run one owner-scoped step strictly AFTER every previously enqueued
    * step for the same owner key (FIFO).
-   *
-   * This exists because the canonical lane's runExclusive() COALESCES
-   * concurrent calls — a second caller receives the in-flight execution's
-   * promise instead of being queued — so cross-acknowledgement mutations
-   * (a cutover step racing a fail-safe abort) would otherwise interleave
-   * or be silently swallowed. Every owner-side durable phase mutation
-   * (phase advances, the cutover step, the abort step) routes through
-   * this FIFO; the step runner's lane remains the execution substrate
-   * inside each slot.
-   *
    * @param {string} ownerKey - Merge owner key.
    * @param {Function} stepFactory - Async step to run.
    * @return {Promise<*>} The step's own settlement.
@@ -248,24 +259,12 @@ class ManagedMergeWorkflowExecutionGateMethods {
   }
 
   /**
-   * Advance the durable merge phase for a given workflow.
-   *
-   * This is the ONLY entry point for persisting merge lifecycle phase
-   * transitions. Execution participants (the source PartitionServices)
-   * MUST NOT write partition_transition_state directly; they report typed
-   * acknowledgements and let the workflow owner advance the phase.
-   *
-   * The step is FIFO-serialized against every other owner-lane mutation
-   * (including the fail-safe abort), and the workflow's CURRENT status is
-   * re-validated INSIDE the step: a transition whose predecessor state
-   * changed while the step was queued (e.g. an abort landed first) is
-   * refused, not applied.
-   *
+   * Advance the durable merge phase for a given workflow (FIFO-serialized;
+   * predecessor status is re-validated inside the step).
    * @param {string} workflowId - Active workflow identifier.
    * @param {string} nextPhase - Target PARTITION_TRANSITION_STATE value.
    * @param {Object} [phaseMetadata] - Additional metadata fields to merge.
-   * @param {ReadonlySet<string>} [expectedPredecessorStates] - States the
-   *   workflow must still be in when the step executes.
+   * @param {ReadonlySet<string>} [expectedPredecessorStates]
    * @return {Promise<boolean>} True when the phase was advanced.
    */
   async advanceMergePhase(
@@ -372,14 +371,6 @@ class ManagedMergeWorkflowExecutionGateMethods {
   }
 
   /**
-   * Renew the ownership lease inside a serialized owner-lane step and
-   * return the fence/owner identity the step's transition must carry.
-   * Claim loss throws — the step must not proceed without ownership.
-   * @param {string} workflowId
-   * @return {Promise<Object>} {fenceToken, ownerId}.
-   * @private
-   */
-  /**
    * The typed outcome of a merge whose start-time claim was refused (claim
    * before register: nothing was written, nothing is registered): a live
    * foreign lease, or a registration compare-and-swap another owner's write
@@ -417,23 +408,17 @@ class ManagedMergeWorkflowExecutionGateMethods {
 
   async renewMergeWorkflowOwnership(workflowId) {
     return renewWorkflowOwnershipCore(
-      this,
-      workflowId,
-      MANAGED_MERGE_LOG_MSG.OWNERSHIP_LOST,
+      this, workflowId, MANAGED_MERGE_LOG_MSG.OWNERSHIP_LOST,
     );
   }
 
   /**
    * Accept a typed source-side participant acknowledgement, persist it
-   * through the durable coordinator, and react on the two owner-decided
-   * boundaries: cutover (both sources caught up) and dissolution (both
-   * source mirrors removed).
-   *
+   * through the durable coordinator, and react on cutover and dissolution.
    * @param {string} workflowId - Durable workflow identity.
-   * @param {Object} ack - Acknowledgement payload using
-   *   PARTICIPANT_ACK_FIELD keys.
-   * @return {Promise<Object>} acknowledgeParticipant result extended with
-   *   {mergeCutoverApplied: boolean}.
+   * @param {Object} ack - Acknowledgement payload.
+   * @param {Object|null} [startContext=null]
+   * @return {Promise<Object>} Acknowledgement result with mergeCutoverApplied.
    */
   async acknowledgeMergeSourceParticipant(workflowId, ack,
     startContext = null) {
@@ -449,21 +434,23 @@ class ManagedMergeWorkflowExecutionGateMethods {
       this.workflowCoordinator, workflowId, ack, startContext, ackStatus,
       MERGE_ACK_STATUS.SNAPSHOT_STARTED, mergeStartAuthorization);
 
-    // A rejected acknowledgement is a typed outcome, never silently
-    // applied (mirrors the split owner): no owner reaction follows.
     const duplicateOutcome = await resolveDuplicateMergeCutoverOutcome(
-      this, workflowId, ackResult, ackStatus);
+      this, workflowId, ackResult, ackStatus, ack);
     if (duplicateOutcome.handled) return duplicateOutcome.outcome;
     if (ackResult?.result !== PARTICIPANT_ACK_RESULT.ACCEPTED) {
-      await this.resumeMergeDissolutionOnRedelivery(workflowId, ackResult,
-        ack);
+      const current = this.resolveWorkflowState(workflowId);
+      if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
+          ackStatus === MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED &&
+          isForeignWorkflowOwner(this, current)) {
+        await delegateForeignWorkflowToResume(this, workflowId, current);
+      } else {
+        await this.resumeMergeDissolutionOnRedelivery(workflowId, ackResult, ack);
+      }
       return this.buildRejectedMergeAckOutcome(workflowId, ackResult);
     }
 
-    // Failure dispatch is deliberately unawaited inside the reaction owner:
-    // its FIFO lane orders it before any later cutover step.
     return buildAcceptedMergeAckOutcome(
-      this, workflow, workflowId, ackResult, ackStatus);
+      this, workflow, workflowId, ackResult, ackStatus, ack);
   }
 
   /**

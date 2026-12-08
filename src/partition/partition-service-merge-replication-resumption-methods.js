@@ -8,6 +8,8 @@
  * the split resumption in partition-service-split-mirror-queue-methods.js).
  */
 
+import {authoritativeRecordOf} from './managed-workflow-record-store.js';
+import {parseTablePartitionTransition} from './partition-transition-row.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {
   PARTITION_TRANSITION_STATE,
@@ -15,6 +17,7 @@ import {
 } from './partition-constants.js';
 import {
   PRIOR_BACKFILL_CUSTODY_ACTION,
+  isStoppedMergeWorker,
   reconcileFailedMirrorCustody,
   resolvePriorBackfillCustodyDisposition,
 } from './partition-mirror-custody-lifecycle.js';
@@ -25,13 +28,18 @@ import {
   GROUP_RETIREMENT_KIND,
   retiringSourceStatus,
 } from './group-retirement-evidence.js';
-import {MERGE_ACK_STATUS} from './merge-ack-constants.js';
+import {
+  MERGE_ACK_STATUS,
+  buildMergeSourceParticipantKey,
+} from './merge-ack-constants.js';
 import {
   findDurableMirrorTransitionForService,
   loadDurableDeltasBehindWatermark,
 } from './partition-mirror-replay-cursor.js';
-import {startMergeReplicationHandleForService} from
-  './partition-service-source-replication-start-methods.js';
+import {
+  acceptsSourceWork,
+  startMergeReplicationHandleForService,
+} from './partition-service-source-replication-start-methods.js';
 
 async function resolveResumedMergeTransition(service, transition) {
   const disposition = await resolvePriorBackfillCustodyDisposition(service, {
@@ -57,6 +65,77 @@ async function resolveResumedMergeTransition(service, transition) {
   }
 }
 
+function isStoppedMergeSuperseded(service, previous, row, transition) {
+  return service.isShutdown || service.role !== RAFT_ROLE.LEADER ||
+    service.mergeReplication !== previous || service.splitReplication ||
+    row?.table_id !== service.tableId || !transition;
+}
+
+function isSameMergeContinuation(service, previousMetadata, metadata) {
+  return Number.isInteger(previousMetadata?.workflowFenceToken) &&
+    Number.isInteger(metadata?.workflowFenceToken) &&
+    metadata.workflowFenceToken >= previousMetadata.workflowFenceToken &&
+    service.isSameMergeReplication(
+      {...previousMetadata, workflowFenceToken: metadata.workflowFenceToken},
+      metadata,
+    );
+}
+
+function hasStoppedMergeLostCustody(service, previous, raw, metadata) {
+  return !isSameMergeContinuation(service, previous.metadata, metadata) ||
+    raw.mirrorExecutionEnded || !raw.mirrorCustodyGrants?.some((grant) =>
+    grant.partitionId === service.partitionId &&
+    grant.fence <= metadata.workflowFenceToken &&
+    grant.acquired && !grant.release);
+}
+
+function isStoppedMergeCheckpointUnresumable(service, raw, metadata) {
+  const participant = raw.participants?.[buildMergeSourceParticipantKey(service.partitionId)];
+  return participant?.fenceToken !== metadata.workflowFenceToken ||
+    (participant.status !== MERGE_ACK_STATUS.CATCHUP_READY &&
+      participant.status !== MERGE_ACK_STATUS.CUTOVER_APPLIED) ||
+    !Number.isSafeInteger(metadata.snapshotBarrierIndex) ||
+    !Number.isSafeInteger(metadata.replayWatermarkIndex);
+}
+
+async function resumeStoppedMerge(service, previous) {
+  const owner = service.sqlQueryEngine?.managedMergeWorkflow;
+  if (!owner) return false;
+  const row = await authoritativeRecordOf(owner, service.tableId);
+  const transition = parseTablePartitionTransition(row);
+  if (isStoppedMergeSuperseded(service, previous, row, transition)) return false;
+  const raw = transition.metadata;
+  const metadata = service.normalizeMergeTransitionMetadata(raw);
+  if (hasStoppedMergeLostCustody(service, previous, raw, metadata)) return false;
+  if (isStoppedMergeCheckpointUnresumable(service, raw, metadata)) return false;
+  const phase = transition.state === PARTITION_TRANSITION_STATE.MERGE_BACKFILLING ?
+    PARTITION_TRANSITION_STATE.MERGE_CATCHUP : transition.state;
+  if (phase !== PARTITION_TRANSITION_STATE.MERGE_CATCHUP &&
+      phase !== PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE) return false;
+  const replayedDeltas = loadDurableDeltasBehindWatermark(
+    service,
+    metadata.replayWatermarkIndex,
+  );
+  const handle = {
+    metadata,
+    phase,
+    pendingEntries: replayedDeltas,
+    flushPromise: null,
+    startedAt: Date.now(),
+    lastError: null,
+    snapshotBarrierIndex: metadata.snapshotBarrierIndex,
+    replayWatermarkIndex: metadata.replayWatermarkIndex,
+    predecessors: {merge: previous},
+  };
+  service.mergeReplication = handle;
+  service.logger.info(
+    PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_RECONSTRUCTED,
+    {partitionId: service.partitionId, phase, workflowId: metadata.workflowId},
+  );
+  await startMergeReplicationHandleForService(service, handle);
+  return (await service.waitForMergeReplicationStart(handle, true)).success === true;
+}
+
 class PartitionServiceMergeReplicationResumptionMethods {
   /**
    * Start-or-resume the merge replication worker after a source restart
@@ -69,10 +148,20 @@ class PartitionServiceMergeReplicationResumptionMethods {
    * @private
    */
   async startOrResumeMergeReplicationFromDurable() {
-    if (this.role !== RAFT_ROLE.LEADER ||
-        this.mergeReplication ||
-        this.splitReplication) {
-      return Boolean(this.mergeReplication);
+    if (this.isShutdown || this.role !== RAFT_ROLE.LEADER || this.splitReplication) {
+      return false;
+    }
+    const previous = this.mergeReplication;
+    if (previous) {
+      if (isStoppedMergeWorker(previous)) {
+        previous.resumePromise ??= resumeStoppedMerge(this, previous)
+          .finally(() => {
+            previous.resumePromise = null;
+          });
+        return previous.resumePromise;
+      }
+      if (!acceptsSourceWork(previous)) return false;
+      return (await this.waitForMergeReplicationStart(previous, true)).success === true;
     }
     const transition = findDurableMirrorTransitionForService(this, {
       activeStates: [

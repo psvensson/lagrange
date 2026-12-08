@@ -38,6 +38,10 @@ import {
   splitStartAuthorization,
 } from
   './managed-source-replication-start-authorization.js';
+import {
+  delegateForeignWorkflowToResume,
+  isForeignWorkflowOwner,
+} from './managed-workflow-ownership-core.js';
 
 const LOCAL_STR_PARTITION_SPLIT_WORKFLOW = 'partition:split:workflow';
 const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
@@ -45,11 +49,27 @@ const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
 const LOCAL_STR_CONTROL_PLANE_BACKPRESSURE = 'control_plane_backpressure';
 const LOCAL_STR_OBJECT = 'object';
 
+async function reactToSplitCutoverOnAck(owner, workflowId, ack) {
+  const current = owner.resolveWorkflowState(workflowId);
+  const ackFence = ack?.[PARTICIPANT_ACK_FIELD.FENCE_TOKEN];
+  const matchesFence = (state) =>
+    !Number.isInteger(ackFence) || state?.fenceToken === ackFence;
+  if (current?.status === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) {
+    return {applied: matchesFence(current), readiness: null};
+  }
+  if (isForeignWorkflowOwner(owner, current)) {
+    const applied = await delegateForeignWorkflowToResume(owner, workflowId, current);
+    const after = owner.resolveWorkflowState(workflowId);
+    return {applied: applied && matchesFence(after), readiness: null};
+  }
+  return owner.resolveSplitCutoverOutcome(workflowId);
+}
+
 async function resolveDuplicateSplitCutoverOutcome(owner, workflowId,
-  ackResult, ackStatus) {
+  ackResult, ackStatus, ack) {
   if (ackResult?.result !== PARTICIPANT_ACK_RESULT.DUPLICATE ||
       ackStatus !== SPLIT_ACK_STATUS.CATCHUP_READY) return {handled: false};
-  const cutoverOutcome = await owner.resolveSplitCutoverOutcome(workflowId);
+  const cutoverOutcome = await reactToSplitCutoverOnAck(owner, workflowId, ack);
   return {handled: true, outcome: {...ackResult,
     splitCutoverApplied: cutoverOutcome.applied,
     splitSourceRetired: false,
@@ -58,7 +78,11 @@ async function resolveDuplicateSplitCutoverOutcome(owner, workflowId,
 }
 
 function dispatchAcceptedSplitFailure(owner, workflowId, failure) {
-  owner.abortSplitOnSourceFailure(workflowId, failure).catch((error) => {
+  const current = owner.resolveWorkflowState(workflowId);
+  const work = isForeignWorkflowOwner(owner, current) ?
+    delegateForeignWorkflowToResume(owner, workflowId, current) :
+    owner.abortSplitOnSourceFailure(workflowId, failure);
+  work.catch((error) => {
     owner.logger.error(MANAGED_SPLIT_LOG_MSG.ABORT_DISPATCH_FAILED, {
       workflowId, ackStatus: failure.status, error: error?.message || error,
     });
@@ -74,7 +98,7 @@ function isRedeliveredAcceptedFailure(ackResult, failure, ackStatus, ack) {
 }
 
 async function buildAcceptedSplitAckOutcome(owner, workflow, workflowId,
-  ackResult, ackStatus) {
+  ackResult, ackStatus, ack) {
   let splitCutoverApplied =
     workflow.status === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE;
   let terminalCustody = null;
@@ -87,16 +111,19 @@ async function buildAcceptedSplitAckOutcome(owner, workflow, workflowId,
       {workflowId, status: workflow.status, ackStatus});
   }
   if (ackStatus === SPLIT_ACK_STATUS.CATCHUP_READY) {
-    const outcome = await owner.resolveSplitCutoverOutcome(workflowId);
+    const outcome = await reactToSplitCutoverOnAck(owner, workflowId, ack);
     splitCutoverApplied = outcome.applied;
     cutoverReadiness = outcome.readiness;
   }
   if (ackStatus === SPLIT_ACK_STATUS.CLEANUP_COMPLETED) {
-    terminalCustody = await owner.finalizeSplitDissolutionEvidence(
-      workflowId);
+    const current = owner.resolveWorkflowState(workflowId);
+    terminalCustody = isForeignWorkflowOwner(owner, current) ?
+      await delegateForeignWorkflowToResume(owner, workflowId, current) :
+      await owner.finalizeSplitDissolutionEvidence(workflowId);
   }
   return {...ackResult, splitCutoverApplied, splitSourceRetired: Boolean(terminalCustody),
-    ...(terminalCustody ? {terminalCustody} : {}),
+    ...(terminalCustody && typeof terminalCustody === LOCAL_STR_OBJECT ?
+      {terminalCustody} : {}),
     ...(cutoverReadiness ? {cutoverReadiness} : {})};
 }
 
@@ -392,12 +419,17 @@ class ManagedSplitWorkflowExecutionGateMethods {
     // applied: short-circuit every owner reaction so a stale or
     // malformed ack can never drive a cutover, abort, or dissolution.
     const duplicateOutcome = await resolveDuplicateSplitCutoverOutcome(
-      this, workflowId, ackResult, ackStatus);
+      this, workflowId, ackResult, ackStatus, ack);
     if (duplicateOutcome.handled) return duplicateOutcome.outcome;
     if (ackResult?.result !== PARTICIPANT_ACK_RESULT.ACCEPTED) {
-      const failure = this.resolveWorkflowState(workflowId)?.metadata?.splitSourceFailure;
+      const current = this.resolveWorkflowState(workflowId);
+      const failure = current?.metadata?.splitSourceFailure;
       if (isRedeliveredAcceptedFailure(ackResult, failure, ackStatus, ack)) {
         dispatchAcceptedSplitFailure(this, workflowId, failure);
+      } else if (ackResult?.result === PARTICIPANT_ACK_RESULT.DUPLICATE &&
+          ackStatus === SPLIT_ACK_STATUS.CLEANUP_COMPLETED &&
+          isForeignWorkflowOwner(this, current)) {
+        await delegateForeignWorkflowToResume(this, workflowId, current);
       } else {
         await this.resumeSplitDissolutionOnRedelivery(workflowId, ackResult, ack);
       }
@@ -407,7 +439,7 @@ class ManagedSplitWorkflowExecutionGateMethods {
     // Failure dispatch is deliberately unawaited inside the reaction owner:
     // its FIFO lane orders it before any later cutover step.
     return buildAcceptedSplitAckOutcome(
-      this, workflow, workflowId, ackResult, ackStatus);
+      this, workflow, workflowId, ackResult, ackStatus, ack);
   }
 
   /**

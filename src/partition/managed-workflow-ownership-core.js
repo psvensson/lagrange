@@ -17,6 +17,7 @@ import {
 } from '../workflow/workflow-constants.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
+  RESUME_TRIGGER,
 } from './partition-constants.js';
 
 const RECORD_CHANGE_SUPERSEDED = 'superseded';
@@ -245,10 +246,75 @@ async function resolveRepairedSourceRoutableNodeIds(
   return owner.normalizeNodeIdList([...collected]);
 }
 
+/**
+ * Whether the workflow's durable record currently names another process as its
+ * workflow owner (meaning this node must delegate owner-side reactions through
+ * durable resume rather than calling owner-fenced mutations directly).
+ * @param {Object} owner - Local workflow owner.
+ * @param {Object|null} workflow - Resolved workflow projection.
+ * @return {boolean}
+ */
+function isForeignWorkflowOwner(owner, workflow) {
+  return Boolean(
+    workflow &&
+    typeof workflow === 'object' &&
+    workflow.workflowOwnerId &&
+    owner?.workflowOwnerId &&
+    workflow.workflowOwnerId !== owner.workflowOwnerId,
+  );
+}
+
+function transitionGenerationOf(row) {
+  const value = Number(row?.partition_transition_generation);
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
+
+function selectFreshestWorkflowRow(owner, workflowId, priorWorkflow) {
+  const resolved = owner.resolveWorkflowState?.(workflowId);
+  const workflow = resolved && typeof resolved === 'object' ?
+    resolved : priorWorkflow;
+  const tableId = String(workflow?.tableId || '');
+  const lineage = owner.workflowRecordLineages?.get?.(workflowId) || null;
+  const viewRow = tableId ? owner.getTableInfo?.(tableId) || null : null;
+  if (lineage && viewRow) {
+    return transitionGenerationOf(viewRow) > transitionGenerationOf(lineage) ?
+      viewRow : lineage;
+  }
+  return lineage || viewRow;
+}
+
+/**
+ * Hand a foreign-owned workflow record to this owner's durable resume so a
+ * live foreign lease arms one bounded expiry wait (zero writes) while an
+ * expired lease is claimed and driven on a new fence.
+ * @param {Object} owner - Local workflow owner.
+ * @param {string} workflowId
+ * @param {Object|null} [priorWorkflow=null]
+ * @return {Promise<boolean>} True when resume drove the step to completion.
+ */
+async function delegateForeignWorkflowToResume(
+  owner,
+  workflowId,
+  priorWorkflow = null,
+) {
+  if (!owner?.resumeGroupRetirement) {
+    return false;
+  }
+  const row = selectFreshestWorkflowRow(owner, workflowId, priorWorkflow);
+  if (!row) {
+    return false;
+  }
+  return Boolean(
+    await owner.resumeGroupRetirement(row, RESUME_TRIGGER.RECORD_CHANGED),
+  );
+}
+
 export {
   assertWorkflowRecordHeld,
   claimWorkflowOwnershipCore,
+  delegateForeignWorkflowToResume,
   durableOwnershipClaimOf,
+  isForeignWorkflowOwner,
   readWorkflowRoutablePartitionServiceNodeIds,
   registerWorkflowWithClaim,
   renewWorkflowOwnershipCore,

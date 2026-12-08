@@ -195,6 +195,9 @@ class ManagedMergeWorkflow {
     this.resumeGroupRetirement = attachGroupRetirementResume(this, {
       family: WORKFLOW_FAMILY.MERGE,
       claim: (workflowId, attempt) => this.claimMergeWorkflowOwnership(workflowId, {attempt}),
+      renew: (workflowId, attempt) =>
+        this.claimMergeWorkflowOwnership(workflowId, {renew: true, attempt}),
+      cutover: (workflowId) => this.applyMergeCutoverIfReady(workflowId),
       finalize: (workflowId) =>
         this.finalizeMergeDissolutionIfReady(workflowId),
       teardown: (workflowId, workflow) =>

@@ -93,14 +93,11 @@ export function isStoppedSplitWorker(handle) {
     handle.terminal === true && handle.quiesced === true;
 }
 
-// No mirror worker runs here (a stopped split worker counts as none) while the
-// record still grants this partition live custody at the workflow's fence.
-function isLiveCustodyUnworked(service, metadata) {
-  return (!service.splitReplication || isStoppedSplitWorker(service.splitReplication)) &&
-    !service.mergeReplication &&
-    metadata?.mirrorCustodyGrants?.some((grant) => grant.partitionId === service.partitionId &&
-      grant.fence === metadata.workflowFenceToken && !grant.release) &&
-    !metadata.mirrorExecutionEnded;
+export function isStoppedMergeWorker(handle) {
+  return handle?.phase === PARTITION_TRANSITION_STATE.FAILED &&
+    (handle.failedPhase === PARTITION_TRANSITION_STATE.MERGE_CATCHUP ||
+      handle.failedPhase === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE) &&
+    handle.terminal === true && handle.quiesced === true;
 }
 
 const PRIOR_BACKFILL_CUSTODY_ACTION = Object.freeze({
@@ -325,6 +322,60 @@ export async function resolvePriorBackfillCustodyDisposition(
 
 export {PRIOR_BACKFILL_CUSTODY_ACTION};
 
+function preCutoverFamilyOf(service, transition) {
+  const metadata = transition?.metadata;
+  const state = transition?.state;
+  if (!metadata) return null;
+  if (metadata.sourcePartitionId === service.partitionId &&
+      (state === PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING ||
+        state === PARTITION_TRANSITION_STATE.SPLIT_CATCHUP)) {
+    return WORKFLOW_FAMILY.SPLIT;
+  }
+  if (Array.isArray(metadata.sourcePartitionIds) &&
+      metadata.sourcePartitionIds.includes(service.partitionId) &&
+      (state === PARTITION_TRANSITION_STATE.MERGE_BACKFILLING ||
+        state === PARTITION_TRANSITION_STATE.MERGE_CATCHUP)) {
+    return WORKFLOW_FAMILY.MERGE;
+  }
+  return null;
+}
+
+function holdsLiveForeignWorkflowLease(owner, metadata) {
+  const foreignOwner = Boolean(metadata.workflowOwnerId) &&
+    Boolean(owner?.workflowOwnerId) &&
+    metadata.workflowOwnerId !== owner.workflowOwnerId;
+  const leaseExpiresAt = Number(metadata.workflowLeaseExpiresAt);
+  const now = owner?.now?.() ?? Date.now();
+  return foreignOwner && Number.isFinite(leaseExpiresAt) && leaseExpiresAt > now;
+}
+
+// While a live foreign workflow owner holds a pre-cutover workflow and this
+// source has already recorded CATCHUP_READY, wait for CDC cutover or lease
+// expiry rather than spinning the stopped worker on every cadence tick.
+function isAwaitingForeignCutover(service, transition) {
+  const family = preCutoverFamilyOf(service, transition);
+  if (!family) return false;
+  const metadata = transition.metadata;
+  const config = FAMILY_BACKFILL_CONFIG[family];
+  const participant = metadata.participants?.[config.participantKeyOf(service)];
+  return config.catchupStatuses.has(participant?.status) &&
+    holdsLiveForeignWorkflowLease(mirrorWorkflowOwnerOf(service, family), metadata);
+}
+
+// No mirror worker runs here (stopped split/merge workers count as none) while
+// the record still grants this partition live custody at or below the workflow
+// fence (monotonic fence takeover within the same attempt preserves custody).
+function isLiveCustodyUnworked(service, transition) {
+  const metadata = transition?.metadata;
+  return (!service.splitReplication || isStoppedSplitWorker(service.splitReplication)) &&
+    (!service.mergeReplication || isStoppedMergeWorker(service.mergeReplication)) &&
+    Number.isInteger(metadata?.workflowFenceToken) &&
+    metadata.mirrorCustodyGrants?.some((grant) => grant.partitionId === service.partitionId &&
+      grant.fence <= metadata.workflowFenceToken && !grant.release) &&
+    !metadata.mirrorExecutionEnded &&
+    !isAwaitingForeignCutover(service, transition);
+}
+
 // A terminal row is held by the record owner until all grants have a durable
 // release acknowledgement. Its projection is only a wake hint.
 export function redriveFailedMirrorRelease(service) {
@@ -335,8 +386,7 @@ export function redriveFailedMirrorRelease(service) {
   const row = projectedTableRowOf(service);
   if (!terminalGrantForSource(row, service.partitionId)) {
     const transition = parseTablePartitionTransition(row);
-    const metadata = transition?.metadata;
-    if (isLiveCustodyUnworked(service, metadata)) {
+    if (isLiveCustodyUnworked(service, transition)) {
       service.resumeDurableMirrorReplicationWorkers();
     }
     return;

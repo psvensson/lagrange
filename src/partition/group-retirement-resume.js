@@ -1,11 +1,22 @@
+import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
 import {storedTransitionOf} from './managed-workflow-record-bytes.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
+  PRE_CUTOVER_MERGE_STATES,
   RESUME_TRIGGER,
   WORKFLOW_FAMILY,
 } from './partition-constants.js';
+import {
+  SPLIT_ACK_CATCHUP_SATISFIED_STATUSES,
+  SPLIT_PARTICIPANT_PREFIX,
+} from './split-ack-constants.js';
+import {
+  MERGE_ACK_CATCHUP_SATISFIED_STATUSES,
+  MERGE_ACK_FAILURE_STATUSES,
+  buildMergeSourceParticipantKey,
+} from './merge-ack-constants.js';
 import {PRE_CUTOVER_SPLIT_STATES, cleanupRecord} from './managed-split-descriptor-cleanup.js';
 import {mergeTargetCleanupRecord} from './managed-merge-target-cleanup.js';
 /**
@@ -88,34 +99,68 @@ function resumeKey(workflowId, attempt) {
  * @param {Object} [spec.scheduler] - {setTimeout, clearTimeout}.
  * @return {Function} resume(tablesRow, trigger) => Promise.
  */
+function preCutoverSplitWork(metadata) {
+  if (metadata.splitSourceFailure) {
+    return {retiring: true, family: WORKFLOW_FAMILY.SPLIT, workflowId: metadata.workflowId,
+      retiringPartitionIds: [], attempt: metadata.workflowAttempt,
+      failure: metadata.splitSourceFailure};
+  }
+  const sourceStatus = readParticipantCurrentStatus(
+    metadata.participants?.[SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]);
+  return SPLIT_ACK_CATCHUP_SATISFIED_STATUSES.has(sourceStatus) ?
+    {retiring: true, family: WORKFLOW_FAMILY.SPLIT, workflowId: metadata.workflowId,
+      retiringPartitionIds: [], attempt: metadata.workflowAttempt, cutover: true} :
+    null;
+}
+
 function splitWorkIn(row) {
   const record = storedTransitionOf(row);
   const metadata = record?.metadata;
-  if (metadata?.sourcePartitionId && record.state === PARTITION_TRANSITION_STATE.FAILED) {
+  if (!metadata?.sourcePartitionId) return null;
+  if (record.state === PARTITION_TRANSITION_STATE.FAILED) {
     const {pendingChildren, pendingSiblings, decisionFence} = cleanupRecord(metadata, row.table_id);
     return {retiring: pendingChildren.length + pendingSiblings.length > 0,
       family: WORKFLOW_FAMILY.SPLIT, aborted: true, workflowId: metadata.workflowId,
       attempt: metadata.workflowAttempt, decisionFence,
       retiringPartitionIds: [...pendingChildren, ...pendingSiblings], manifest: true};
-  } else if (metadata?.splitSourceFailure && PRE_CUTOVER_SPLIT_STATES.has(record.state)) {
-    return {retiring: true, family: WORKFLOW_FAMILY.SPLIT, workflowId: metadata.workflowId,
-      retiringPartitionIds: [], attempt: metadata.workflowAttempt,
-      failure: metadata.splitSourceFailure};
+  } else if (PRE_CUTOVER_SPLIT_STATES.has(record.state)) {
+    return preCutoverSplitWork(metadata);
   }
   return null;
+}
+
+function preCutoverMergeWork(metadata) {
+  const sourceStatuses = metadata.sourcePartitionIds.map((partitionId) =>
+    readParticipantCurrentStatus(
+      metadata.participants?.[buildMergeSourceParticipantKey(partitionId)]));
+  const failureStatus = sourceStatuses.find((status) =>
+    MERGE_ACK_FAILURE_STATUSES.has(status));
+  if (failureStatus) {
+    return {retiring: true, family: WORKFLOW_FAMILY.MERGE, workflowId: metadata.workflowId,
+      retiringPartitionIds: [], attempt: metadata.workflowAttempt,
+      mergeFailureStatus: failureStatus};
+  }
+  const allCaughtUp = metadata.sourcePartitionIds.length > 0 &&
+    sourceStatuses.every((status) => MERGE_ACK_CATCHUP_SATISFIED_STATUSES.has(status));
+  return allCaughtUp ?
+    {retiring: true, family: WORKFLOW_FAMILY.MERGE, workflowId: metadata.workflowId,
+      retiringPartitionIds: [], attempt: metadata.workflowAttempt, cutover: true} :
+    null;
 }
 
 function mergeWorkIn(row) {
   const record = storedTransitionOf(row);
   const metadata = record?.metadata;
-  if (!Array.isArray(metadata?.sourcePartitionIds) ||
-      record.state !== PARTITION_TRANSITION_STATE.FAILED) {
-    return null;
+  if (!Array.isArray(metadata?.sourcePartitionIds)) return null;
+  if (record.state === PARTITION_TRANSITION_STATE.FAILED) {
+    const {pendingTargets, decisionFence} = mergeTargetCleanupRecord(metadata, row.table_id);
+    return {retiring: pendingTargets.length > 0, family: WORKFLOW_FAMILY.MERGE, aborted: true,
+      workflowId: metadata.workflowId, attempt: metadata.workflowAttempt, decisionFence,
+      retiringPartitionIds: [...pendingTargets], manifest: true};
+  } else if (PRE_CUTOVER_MERGE_STATES.has(record.state)) {
+    return preCutoverMergeWork(metadata);
   }
-  const {pendingTargets, decisionFence} = mergeTargetCleanupRecord(metadata, row.table_id);
-  return {retiring: pendingTargets.length > 0, family: WORKFLOW_FAMILY.MERGE, aborted: true,
-    workflowId: metadata.workflowId, attempt: metadata.workflowAttempt, decisionFence,
-    retiringPartitionIds: [...pendingTargets], manifest: true};
+  return null;
 }
 
 function manifestMatchesRetiring(family, workflow, retiring) {
@@ -208,48 +253,54 @@ function attachGroupRetirementResume(owner, spec) {
     }
     return claim;
   };
-  // Whether this owner holds (or just claimed) the workflow; otherwise the
-  // wait it took (a foreign lease's expiry, or the next record change).
-  const holdOrClaim = async (workflowId, tablesRow, attempt) => {
-    const workflow = owner.resolveWorkflowState(workflowId);
-    if (!workflow?.workflowId) {
-      return false;
-    }
-    if (ownsLiveAttemptLease(owner, workflow, attempt)) {
+  const resolveDurableLeaseHolder = (workflowId, claim) => (
+    holdsLiveForeignLease(owner, claim?.workflow) ?
+      claim.workflow :
+      owner.recoverWorkflowState(workflowId)
+  );
+  const syncLiveAttemptLease = async (workflowId, tablesRow, attempt) => {
+    if (!spec.renew || lineageMatchesRow(owner, workflowId, tablesRow)) {
       return true;
     }
-    // The claim itself refuses a live foreign lease without writing
-    // (ACTIVE_OWNER); every refusal then re-reads the durable row.
-    let claim = await claimed(workflowId, attempt);
-    if (isAcceptedClaim(claim)) {
-      return true;
-    }
-    if (isAttemptMismatchClaim(claim)) return false;
-    // A refused claim proves the in-memory workflow stale: re-read the
-    // durable row before deciding what to wait for.
-    let durable = owner.recoverWorkflowState(workflowId);
+    const renewed = await spec.renew(workflowId, attempt);
+    if (isAcceptedClaim(renewed)) return true;
+    if (isAttemptMismatchClaim(renewed)) return false;
+    const durable = resolveDurableLeaseHolder(workflowId, renewed);
     if (holdsLiveForeignLease(owner, durable)) {
       awaitForeignLease(workflowId, durable, tablesRow, attempt);
       return false;
     }
-    // No live lease holds it: re-claim once (the claim change applied to the
-    // current record; at most once per record version - a lost race leaves a
-    // newer version).
+    refusedClaim(workflowId, renewed, durable, currentRecord(owner, tablesRow));
+    return false;
+  };
+  const attemptFreshClaim = async (workflowId, tablesRow, attempt) => {
+    const claim = await claimed(workflowId, attempt);
+    if (isAcceptedClaim(claim)) return {accepted: true, waitHandled: true, claim};
+    if (isAttemptMismatchClaim(claim)) return {accepted: false, waitHandled: true, claim};
+    const durable = resolveDurableLeaseHolder(workflowId, claim);
+    if (holdsLiveForeignLease(owner, durable)) {
+      awaitForeignLease(workflowId, durable, tablesRow, attempt);
+      return {accepted: false, waitHandled: true, claim, durable};
+    }
+    return {accepted: false, waitHandled: false, claim, durable};
+  };
+  // Whether this owner holds (or just claimed) the workflow; otherwise the
+  // wait it took (a foreign lease's expiry, or the next record change).
+  const holdOrClaim = async (workflowId, tablesRow, attempt) => {
+    const workflow = owner.resolveWorkflowState(workflowId);
+    if (!workflow?.workflowId) return false;
+    if (ownsLiveAttemptLease(owner, workflow, attempt)) {
+      return syncLiveAttemptLease(workflowId, tablesRow, attempt);
+    }
+    let outcome = await attemptFreshClaim(workflowId, tablesRow, attempt);
+    if (outcome.waitHandled) return outcome.accepted;
     const version = recordVersionOf(currentRecord(owner, tablesRow));
     if (reclaimedVersions.get(workflowId) !== version) {
       reclaimedVersions.set(workflowId, version);
-      claim = await claimed(workflowId, attempt);
-      if (isAcceptedClaim(claim)) {
-        return true;
-      }
-      if (isAttemptMismatchClaim(claim)) return false;
-      durable = owner.recoverWorkflowState(workflowId);
-      if (holdsLiveForeignLease(owner, durable)) {
-        awaitForeignLease(workflowId, durable, tablesRow, attempt);
-        return false;
-      }
+      outcome = await attemptFreshClaim(workflowId, tablesRow, attempt);
+      if (outcome.waitHandled) return outcome.accepted;
     }
-    refusedClaim(workflowId, claim, durable, currentRecord(owner, tablesRow));
+    refusedClaim(workflowId, outcome.claim, outcome.durable, currentRecord(owner, tablesRow));
     return false;
   };
   resume = async (tablesRow, trigger) => {
@@ -284,12 +335,22 @@ function attachGroupRetirementResume(owner, spec) {
       );
       owner.logger.warn(RESUME_LOG_MSG.RESUMED, {workflowId, trigger,
         retiringPartitionIds: retiring.retiringPartitionIds});
-      return await owner.groupRetirementRedrive.exclusive(`resume:${workflowId}`, () => {
+      const result = await owner.groupRetirementRedrive.exclusive(`resume:${workflowId}`, () => {
         const workflow = owner.resolveWorkflowState(workflowId);
         if (retiring.failure) return owner.abortSplitOnSourceFailure(workflowId, retiring.failure);
+        if (retiring.mergeFailureStatus) {
+          return owner.abortMergeOnSourceFailure(workflowId, retiring.mergeFailureStatus);
+        }
+        if (retiring.cutover) {
+          return spec.cutover ? spec.cutover(workflowId) : false;
+        }
         if (!manifestMatchesRetiring(spec.family, workflow, retiring)) return false;
         return retiring.aborted ? spec.teardown(workflowId, workflow) : spec.finalize(workflowId);
       }, {attempt: retiring.attempt});
+      if (retiring.cutover && result !== true) {
+        resumedSemanticVersions.delete(semanticKey);
+      }
+      return result;
     } finally {
       resuming.delete(key);
     }
@@ -367,6 +428,14 @@ function holdsLiveForeignLease(owner, workflow) {
 // write of the record changes it).
 function recordVersionOf(tablesRow) {
   return String(tablesRow?.partition_transition_metadata ?? '');
+}
+
+function lineageMatchesRow(owner, workflowId, tablesRow) {
+  const lineage = owner.workflowRecordLineages?.get?.(workflowId);
+  return Boolean(lineage) &&
+    recordVersionOf(lineage) === recordVersionOf(tablesRow) &&
+    String(lineage.partition_transition_state ?? '') ===
+      String(tablesRow?.partition_transition_state ?? '');
 }
 
 // Semantic record fingerprint excluding workflowLeaseExpiresAt so an owner's
