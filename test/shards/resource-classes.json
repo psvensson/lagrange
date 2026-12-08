@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 2992,
+    "ordinary": 2994,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3019,
-  "digest": "fnv1a32-ee88c514",
+  "censusSize": 3021,
+  "digest": "fnv1a32-ca968d74",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1031,6 +1031,7 @@
     "test/distributed/harness/__tests__/postgres-baseline-partition-table-name-readback.test.js": "ordinary",
     "test/distributed/harness/__tests__/priority-recovery-summary-normalization.test.js": "ordinary",
     "test/distributed/harness/__tests__/progress-wait.test.js": "ordinary",
+    "test/distributed/harness/__tests__/provision-gcp-prepared-host.test.js": "ordinary",
     "test/distributed/harness/__tests__/provision-gcp-script.test.js": "ordinary",
     "test/distributed/harness/__tests__/public-path-multinode-baseline-scenario.test.js": "ordinary",
     "test/distributed/harness/__tests__/public-path-scale-and-failure-certification.test.js": "ordinary",
@@ -2562,6 +2563,7 @@
     "test/scripts/analyze-topology-convergence.test.js": "ordinary",
     "test/scripts/apparatus-release-consolidation-budget.test.js": "ordinary",
     "test/scripts/benchmark-artifact-hooks.test.js": "ordinary",
+    "test/scripts/build-gcp-bench-host-image.test.js": "ordinary",
     "test/scripts/canary-corpus-needed.test.js": "ordinary",
     "test/scripts/certification-verdict.test.js": "ordinary",
     "test/scripts/change-proof-boundary.test.js": "ordinary",

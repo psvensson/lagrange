@@ -34,6 +34,10 @@ import {
 const USAGE_EXIT_CODE = 2;
 const FAILURE_EXIT_CODE = 1;
 const REQUIRED_TERMINATION_ACTION = 'DELETE';
+const IMAGE_ID_RE = /^[0-9]+$/u;
+const IMAGE_NAME_RE = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/u;
+const SOURCE_IMAGE_URI_RE =
+  /^(?:https:\/\/www\.googleapis\.com\/compute\/v1\/)?projects\/[^/]+\/global\/images\/([a-z](?:[-a-z0-9]{0,61}[a-z0-9])?)$/u;
 const FLAG_MAP = Object.freeze({
   '--approval-file': 'approvalFile',
   '--plan-file': 'planFile',
@@ -56,6 +60,8 @@ const FLAG_MAP = Object.freeze({
   '--note': 'note',
   '--expected-max-run-duration-seconds': 'expectedMaxRunDurationSeconds',
   '--expected-instance': 'expectedInstance',
+  '--expected-source-image-id': 'expectedSourceImageId',
+  '--expected-source-image-name': 'expectedSourceImageName',
   '--readback-json': 'readbackJson',
   '--firewall-rule': 'firewallRule',
   '--instances': 'instances',
@@ -73,7 +79,12 @@ const MODE_FLAGS = Object.freeze({
 });
 
 function parseArgs(argv) {
-  const opts = {mode: 'admit', printReservationId: false, readbackEntries: []};
+  const opts = {
+    mode: 'admit',
+    printReservationId: false,
+    readbackEntries: [],
+    bootDiskReadbackEntries: [],
+  };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (MODE_FLAGS[arg]) {
@@ -82,6 +93,9 @@ function parseArgs(argv) {
       opts.printReservationId = true;
     } else if (arg === '--readback-entry' && argv[i + 1] !== undefined) {
       opts.readbackEntries.push(argv[i + 1]);
+      i += 1;
+    } else if (arg === '--boot-disk-readback-entry' && argv[i + 1] !== undefined) {
+      opts.bootDiskReadbackEntries.push(argv[i + 1]);
       i += 1;
     } else if (FLAG_MAP[arg] && argv[i + 1] !== undefined) {
       opts[FLAG_MAP[arg]] = argv[i + 1];
@@ -391,11 +405,11 @@ function extractInstanceAddresses(instance, name) {
   return {internalIp, externalIp, error: null};
 }
 
-function parseReadbackEntryArg(raw) {
+function parseReadbackEntryArg(raw, flagName = '--readback-entry') {
   const eq = stringIndexOf(raw, '=');
   if (eq <= 0) {
     throw Object.assign(
-      new Error(`--readback-entry must have form <instance>=<jsonPath>, got ${raw}`),
+      new Error(`${flagName} must have form <instance>=<jsonPath>, got ${raw}`),
       {usage: true},
     );
   }
@@ -403,7 +417,7 @@ function parseReadbackEntryArg(raw) {
   const filePath = stringTrim(stringSlice(raw, eq + 1));
   if (!expectedInstance || !filePath) {
     throw Object.assign(
-      new Error(`--readback-entry must have non-empty instance and path, got ${raw}`),
+      new Error(`${flagName} must have non-empty instance and path, got ${raw}`),
       {usage: true},
     );
   }
@@ -480,7 +494,129 @@ function parseBatchEntries(rawEntries) {
   return entries;
 }
 
-function readAndVerifyBatchEntry(entry, expectedSeconds) {
+function indexBootDiskEntries(rawDiskEntries, entries) {
+  const knownInstances = new Set(arrayMap(entries, (entry) => entry.expectedInstance));
+  const bootDiskByInstance = new Map();
+  for (const raw of rawDiskEntries) {
+    const parsed = parseReadbackEntryArg(raw, '--boot-disk-readback-entry');
+    if (bootDiskByInstance.has(parsed.expectedInstance)) {
+      throw Object.assign(
+        new Error(`duplicate --boot-disk-readback-entry for instance ${parsed.expectedInstance}`),
+        {usage: true},
+      );
+    }
+    if (!knownInstances.has(parsed.expectedInstance)) {
+      throw Object.assign(
+        new Error(
+          `--boot-disk-readback-entry instance ${parsed.expectedInstance} has no matching ` +
+          '--readback-entry',
+        ),
+        {usage: true},
+      );
+    }
+    bootDiskByInstance.set(parsed.expectedInstance, parsed.filePath);
+  }
+  return bootDiskByInstance;
+}
+
+function parseExpectedSourceImageSpec(opts, entries) {
+  const expectedSourceImageId = readTrimmedString(opts.expectedSourceImageId);
+  const expectedSourceImageName = readTrimmedString(opts.expectedSourceImageName);
+  const rawDiskEntries = arrayIsArray(opts.bootDiskReadbackEntries) ?
+    opts.bootDiskReadbackEntries : [];
+  if (!expectedSourceImageId && !expectedSourceImageName && rawDiskEntries.length === 0) {
+    return null;
+  }
+  if (!IMAGE_ID_RE.test(expectedSourceImageId)) {
+    throw Object.assign(
+      new Error(
+        '--expected-source-image-id must be a numeric image ID when boot-disk image ' +
+        `verification is active, got ${JSON.stringify(opts.expectedSourceImageId ?? '')}`,
+      ),
+      {usage: true},
+    );
+  }
+  if (!IMAGE_NAME_RE.test(expectedSourceImageName)) {
+    throw Object.assign(
+      new Error(
+        '--expected-source-image-name must be a valid image name when boot-disk image ' +
+        `verification is active, got ${JSON.stringify(opts.expectedSourceImageName ?? '')}`,
+      ),
+      {usage: true},
+    );
+  }
+  return {
+    expectedSourceImageId,
+    expectedSourceImageName,
+    bootDiskByInstance: indexBootDiskEntries(rawDiskEntries, entries),
+  };
+}
+
+function readBootDiskJson(expectedInstance, diskPath) {
+  if (!diskPath) {
+    return {
+      error: `VM ${expectedInstance} boot-disk readback entry is missing ` +
+        '(cannot verify boot-disk sourceImageId)',
+    };
+  }
+  let disk;
+  try {
+    if (!fs.existsSync(diskPath)) {
+      return {
+        error: `VM ${expectedInstance} boot-disk readback file ${diskPath} does not exist`,
+      };
+    }
+    disk = JSON.parse(fs.readFileSync(diskPath, 'utf8'));
+  } catch (error) {
+    return {
+      error: `VM ${expectedInstance} boot-disk readback JSON invalid: ${error.message}`,
+    };
+  }
+  if (!disk || typeof disk !== 'object' || arrayIsArray(disk)) {
+    return {error: `VM ${expectedInstance} boot-disk readback payload is not a JSON object`};
+  }
+  return {disk, error: null};
+}
+
+function readBootDiskImageId(disk) {
+  const raw = disk.sourceImageId;
+  return raw !== undefined && raw !== null ? readTrimmedString(String(raw)) : '';
+}
+
+function verifyBootDiskSourceImage(
+  expectedInstance, expectedBootDiskName, diskPath, expectedImage,
+) {
+  const loaded = readBootDiskJson(expectedInstance, diskPath);
+  if (loaded.error) return {error: loaded.error};
+  const {disk} = loaded;
+  const observedDiskName = readTrimmedString(disk.name);
+  if (observedDiskName !== expectedBootDiskName) {
+    return {
+      error: `VM ${expectedInstance} boot-disk readback disk name ` +
+        `(${observedDiskName || 'missing'}) != expected (${expectedBootDiskName})`,
+    };
+  }
+  const observedImageId = readBootDiskImageId(disk);
+  if (observedImageId !== expectedImage.expectedSourceImageId) {
+    return {
+      error: `VM ${expectedInstance} boot-disk readback sourceImageId ` +
+        `(${observedImageId || 'missing'}) != expected (${expectedImage.expectedSourceImageId})`,
+    };
+  }
+  const observedSourceImage = readTrimmedString(disk.sourceImage);
+  const uriMatch = SOURCE_IMAGE_URI_RE.exec(observedSourceImage);
+  const observedImageName = uriMatch ? uriMatch[1] : '';
+  if (observedImageName !== expectedImage.expectedSourceImageName) {
+    return {
+      error: `VM ${expectedInstance} boot-disk readback sourceImage ` +
+        `(${observedSourceImage || 'missing'}) does not match expected image name ` +
+        `(${expectedImage.expectedSourceImageName})`,
+    };
+  }
+  return {error: null, sourceImageId: observedImageId, sourceImage: observedSourceImage};
+}
+
+function readAndVerifyBatchEntry(entry, expectedSeconds, expectedImageSpec = null) {
   const {expectedInstance, filePath} = entry;
   let instance;
   try {
@@ -506,19 +642,31 @@ function readAndVerifyBatchEntry(entry, expectedSeconds) {
   if (violation) return {error: violation, observed};
   const addresses = extractInstanceAddresses(instance, expectedInstance);
   if (addresses.error) return {error: addresses.error, observed};
-  return {
-    error: null,
-    observed,
-    record: {
-      instance: expectedInstance,
-      internalIp: addresses.internalIp,
-      externalIp: addresses.externalIp,
-      observedDisks,
-      maxRunDurationSeconds: expectedSeconds,
-      instanceTerminationAction: REQUIRED_TERMINATION_ACTION,
-      bootDiskAutoDelete: true,
-    },
+  const record = {
+    instance: expectedInstance,
+    internalIp: addresses.internalIp,
+    externalIp: addresses.externalIp,
+    observedDisks,
+    maxRunDurationSeconds: expectedSeconds,
+    instanceTerminationAction: REQUIRED_TERMINATION_ACTION,
+    bootDiskAutoDelete: true,
   };
+  if (expectedImageSpec !== null) {
+    const disks = arrayIsArray(instance.disks) ? instance.disks : [];
+    const bootDisk = arrayFind(disks, (disk) => disk?.boot === true);
+    const bootDiskName = extractDiskNameFromReadback(bootDisk, expectedInstance) ??
+      expectedInstance;
+    const diskCheck = verifyBootDiskSourceImage(
+      expectedInstance,
+      bootDiskName,
+      expectedImageSpec.bootDiskByInstance.get(expectedInstance) ?? null,
+      expectedImageSpec,
+    );
+    if (diskCheck.error) return {error: diskCheck.error, observed};
+    record.sourceImageId = diskCheck.sourceImageId;
+    record.sourceImage = diskCheck.sourceImage;
+  }
+  return {error: null, observed, record};
 }
 
 function runVerifyReadbackBatch(opts) {
@@ -531,12 +679,13 @@ function runVerifyReadbackBatch(opts) {
     );
   }
   const entries = parseBatchEntries(opts.readbackEntries);
+  const expectedImageSpec = parseExpectedSourceImageSpec(opts, entries);
   const verified = [];
   const allInstances = [];
   const allDisks = [];
   let firstError = null;
   for (const entry of entries) {
-    const checked = readAndVerifyBatchEntry(entry, expectedSeconds);
+    const checked = readAndVerifyBatchEntry(entry, expectedSeconds, expectedImageSpec);
     if (checked.observed) {
       allInstances.push(checked.observed.instance);
       for (const disk of checked.observed.observedDisks) allDisks.push(disk);

@@ -22,6 +22,7 @@ import {
   BASH,
   LIFETIME_ARGS,
   NODES,
+  ROOT,
   RUNNER,
   called,
   created,
@@ -168,6 +169,11 @@ test('prepared host mode resolves one exact READY immutable image, uses --image 
     [`gcloud compute images describe-from-family ${PREPARED_FAMILY} --project=bench-project --format=json`],
   );
   assert.deepEqual(called(byFamily, /^gcloud compute images describe /u), []);
+  const diskDescribes = called(byFamily, /^gcloud compute disks describe /u);
+  assert.equal(diskDescribes.length, NODES.length, 'must read back every VM boot disk');
+  for (const line of diskDescribes) {
+    assert.ok(stringIncludes(line, '--format=json'), line);
+  }
   const firstCreate = arrayFindIndex(byFamily.lines, (line) => / create /u.test(line));
   const modeAt = arrayFindIndex(byFamily.lines, (line) => line === '[gcp] VM host mode: prepared');
   const imgAt = arrayFindIndex(
@@ -371,4 +377,134 @@ test('invalid or incomplete prepared image selection is refused before any firew
   });
   assert.equal(stockPlace.status, 2);
   assert.equal(stockPlace.nodeArgv, null);
+});
+
+test('boot-disk sourceImageId / sourceImage provider readback fails closed and rolls back on drift, missing id, or disk describe failure', (t) => {
+  const seeded = seededPreparedImages();
+  const unrelated = ['unrelated-vm-keep'];
+  const preparedEnv = {
+    CLUSTER_VM_COUNT: '4',
+    VM_HOST_MODE: 'prepared',
+    IMAGE_PROJECT: 'bench-project',
+    IMAGE_FAMILY: PREPARED_FAMILY,
+  };
+  const driftCases = [
+    {
+      label: 'mismatched-sourceImageId',
+      flags: [[
+        'bad-disk-readback-lagrange-bench-3',
+        JSON.stringify({
+          name: 'lagrange-bench-3',
+          sourceImage: `https://www.googleapis.com/compute/v1/projects/bench-project/global/images/${PREPARED_IMAGE_NAME}`,
+          sourceImageId: '9999999999999999999',
+        }),
+      ]],
+      expectedStderr: /VM lagrange-bench-3 boot-disk readback sourceImageId \(9999999999999999999\) != expected \(9876543210123456789\)/u,
+    },
+    {
+      label: 'missing-sourceImageId',
+      flags: [[
+        'bad-disk-readback-lagrange-bench-2',
+        JSON.stringify({
+          name: 'lagrange-bench-2',
+          sourceImage: `https://www.googleapis.com/compute/v1/projects/bench-project/global/images/${PREPARED_IMAGE_NAME}`,
+        }),
+      ]],
+      expectedStderr: /VM lagrange-bench-2 boot-disk readback sourceImageId \(missing\) != expected \(9876543210123456789\)/u,
+    },
+    {
+      label: 'mismatched-sourceImage-name',
+      flags: [[
+        'bad-disk-readback-lagrange-bench-4',
+        JSON.stringify({
+          name: 'lagrange-bench-4',
+          sourceImage: 'https://www.googleapis.com/compute/v1/projects/bench-project/global/images/other-image-v1',
+          sourceImageId: PREPARED_IMAGE_ID,
+        }),
+      ]],
+      expectedStderr: /VM lagrange-bench-4 boot-disk readback sourceImage .* does not match expected image name/u,
+    },
+    {
+      label: 'disk-describe-api-error',
+      flags: ['fail-describe-disk-lagrange-bench-2'],
+      expectedStderr: /could not read back boot disk for created VM lagrange-bench-2 for sourceImageId verification/u,
+    },
+  ];
+
+  for (const tc of driftCases) {
+    const run = runScript({
+      ...seeded,
+      env: preparedEnv,
+      instances: unrelated,
+      disks: unrelated,
+      firewall: {'unrelated-fw': 'keep'},
+      flags: tc.flags,
+    });
+    assert.equal(run.status, 1, `${tc.label}: must fail closed`);
+    assert.match(run.stderr, tc.expectedStderr, `${tc.label}: ${run.stderr}`);
+    assert.equal(arraySome(run.lines, (l) => /^export HOSTS=/u.test(l)), false, tc.label);
+    assert.deepEqual(run.instances, unrelated, `${tc.label}: created VMs rolled back`);
+    assert.deepEqual(run.disks, unrelated, `${tc.label}: created disks rolled back`);
+    assert.deepEqual(run.firewall, ['unrelated-fw'], `${tc.label}: firewall rolled back`);
+  }
+
+  // Direct gcp-spend-admission.mjs --verify-readback-batch checks (matching pass + half-specified usage refusal + wrong disk name).
+  const admitScript = path.join(ROOT, 'docs/benchmarks/cloud/gcp-spend-admission.mjs');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-disk-rb-'));
+  t.after(() => fs.rmSync(tmp, {recursive: true, force: true}));
+  const vmPath = path.join(tmp, 'vm1.json');
+  const diskOkPath = path.join(tmp, 'disk1-ok.json');
+  const diskWrongNamePath = path.join(tmp, 'disk1-wrong-name.json');
+  fs.writeFileSync(vmPath, JSON.stringify({
+    name: 'lagrange-bench-1',
+    scheduling: {maxRunDuration: {seconds: '3600'}, instanceTerminationAction: 'DELETE'},
+    disks: [{boot: true, autoDelete: true, source: 'zones/europe-north1-a/disks/lagrange-bench-1'}],
+    networkInterfaces: [{networkIP: '10.0.0.1', accessConfigs: [{natIP: '34.0.0.1'}]}],
+  }));
+  const imageUri = `https://www.googleapis.com/compute/v1/projects/bench-project/global/images/${PREPARED_IMAGE_NAME}`;
+  fs.writeFileSync(diskOkPath, JSON.stringify({
+    name: 'lagrange-bench-1',
+    sourceImage: imageUri,
+    sourceImageId: PREPARED_IMAGE_ID,
+  }));
+  fs.writeFileSync(diskWrongNamePath, JSON.stringify({
+    name: 'other-disk',
+    sourceImage: imageUri,
+    sourceImageId: PREPARED_IMAGE_ID,
+  }));
+
+  const okBatch = spawnSync(process.execPath, [
+    admitScript, '--verify-readback-batch',
+    '--expected-max-run-duration-seconds', '3600',
+    '--expected-source-image-id', PREPARED_IMAGE_ID,
+    '--expected-source-image-name', PREPARED_IMAGE_NAME,
+    '--readback-entry', `lagrange-bench-1=${vmPath}`,
+    '--boot-disk-readback-entry', `lagrange-bench-1=${diskOkPath}`,
+  ], {encoding: 'utf8'});
+  assert.equal(okBatch.status, 0, okBatch.stderr);
+  const okParsed = JSON.parse(okBatch.stdout);
+  assert.equal(okParsed.verified, true);
+  assert.equal(okParsed.instances[0].sourceImageId, PREPARED_IMAGE_ID);
+  assert.equal(okParsed.instances[0].sourceImage, imageUri);
+
+  const wrongDiskName = spawnSync(process.execPath, [
+    admitScript, '--verify-readback-batch',
+    '--expected-max-run-duration-seconds', '3600',
+    '--expected-source-image-id', PREPARED_IMAGE_ID,
+    '--expected-source-image-name', PREPARED_IMAGE_NAME,
+    '--readback-entry', `lagrange-bench-1=${vmPath}`,
+    '--boot-disk-readback-entry', `lagrange-bench-1=${diskWrongNamePath}`,
+  ], {encoding: 'utf8'});
+  assert.equal(wrongDiskName.status, 1);
+  assert.match(wrongDiskName.stderr, /boot-disk readback disk name \(other-disk\) != expected \(lagrange-bench-1\)/u);
+
+  const halfSpecified = spawnSync(process.execPath, [
+    admitScript, '--verify-readback-batch',
+    '--expected-max-run-duration-seconds', '3600',
+    '--expected-source-image-id', PREPARED_IMAGE_ID,
+    '--readback-entry', `lagrange-bench-1=${vmPath}`,
+    '--boot-disk-readback-entry', `lagrange-bench-1=${diskOkPath}`,
+  ], {encoding: 'utf8'});
+  assert.equal(halfSpecified.status, 2);
+  assert.match(halfSpecified.stderr, /--expected-source-image-name must be a valid image name/u);
 });

@@ -9,7 +9,7 @@
     "cli-tooling": 99,
     "control-plane": 247,
     "convergence-topology": 88,
-    "distributed-harness": 249,
+    "distributed-harness": 250,
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 320,
@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 290,
     "storage-raft": 174,
-    "test-infrastructure": 192,
+    "test-infrastructure": 193,
     "transactions": 19,
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3019,
-  "digest": "fnv1a32-b926c7db",
+  "censusSize": 3021,
+  "digest": "fnv1a32-a9fec5c7",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-012ab190",
+  "observationDigest": "fnv1a32-8e3b8101",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1051,6 +1051,7 @@
     "test/distributed/harness/__tests__/postgres-baseline-partition-table-name-readback.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/priority-recovery-summary-normalization.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/progress-wait.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/provision-gcp-prepared-host.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/provision-gcp-script.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/public-path-multinode-baseline-scenario.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/public-path-scale-and-failure-certification.test.js": "distributed-harness",
@@ -2582,6 +2583,7 @@
     "test/scripts/analyze-topology-convergence.test.js": "test-infrastructure",
     "test/scripts/apparatus-release-consolidation-budget.test.js": "test-infrastructure",
     "test/scripts/benchmark-artifact-hooks.test.js": "test-infrastructure",
+    "test/scripts/build-gcp-bench-host-image.test.js": "test-infrastructure",
     "test/scripts/canary-corpus-needed.test.js": "test-infrastructure",
     "test/scripts/certification-verdict.test.js": "test-infrastructure",
     "test/scripts/change-proof-boundary.test.js": "test-infrastructure",
@@ -9651,12 +9653,22 @@
     "test/distributed/harness/__tests__/comparative-benchmark-provisioning-entrypoint.test.js": {
       "files": [
         "Dockerfile",
+        "README.md",
         "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/gcp-warm-session-measurements.json",
+        "data/tidb-comparison/history.ndjson",
         "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/multi-system-matrix.json",
+        "data/tidb-comparison/progress-summary.json",
         "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/README.md",
         "docs/benchmarks/cloud/gcp-spend-admission.mjs",
         "docs/benchmarks/cloud/provision-gcp.sh",
         "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "docs/benchmarks/tidb-comparison-progress.html",
+        "docs/benchmarks/tidb-comparison-progress.md",
+        "docs/benchmarks/tidb-comparison-progress.svg",
+        "docs/benchmarks/tidb-scenario-b-comparison.svg",
         "examples/scenario-b-risk-decision/lagrange.service.js",
         "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
         "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
@@ -9687,7 +9699,9 @@
         "test/distributed/harness/oltp-paired-retry-owner.js",
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/raw-observation-campaign-specs.js",
         "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scaleout-series-experiments.js",
         "test/distributed/harness/scenario-b-call-cell-telemetry.js",
         "test/distributed/harness/scenario-b-configuration-registry.js",
         "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
@@ -9706,7 +9720,9 @@
         "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
       ],
       "directories": [
+        "data/tidb-comparison",
         "data/tidb-comparison/forensic",
+        "docs/benchmarks",
         "scripts",
         "src",
         "src/diagnostics",
@@ -10981,6 +10997,27 @@
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js",
         "test/distributed/scenarios/postgres-baseline-comparison-benchmark-table-load.js"
+      ]
+    },
+    "test/distributed/harness/__tests__/provision-gcp-prepared-host.test.js": {
+      "files": [
+        "Dockerfile",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "docs/benchmarks/cloud/run-comparative-benchmarks.mjs",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js"
+      ],
+      "directories": [
+        "src"
+      ],
+      "env": [
+        "PATH"
       ]
     },
     "test/distributed/harness/__tests__/provision-gcp-script.test.js": {
@@ -31164,6 +31201,16 @@
         "test/distributed/harness",
         "test/distributed/reference-client",
         "test/distributed/scenarios"
+      ]
+    },
+    "test/scripts/build-gcp-bench-host-image.test.js": {
+      "files": [
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "scripts/build-gcp-bench-host-image.js",
+        "test/distributed/harness/gcp-spend-ledger-custody.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
+        "test/distributed/harness/scenario-b-seven-node-budget-preflight.js"
       ]
     },
     "test/scripts/canary-corpus-needed.test.js": {

@@ -148,10 +148,16 @@ case "$1 $2 $3" in
     shift 3
     printf '%s\\0' "$@" > "$S/create-argv"
     lifetime=""
+    img_name=""
+    img_project=""
     for a in "$@"; do
       case "$a" in
         --max-run-duration=*|--termination-time=*|--instance-termination-action=*|--*boot-disk-auto-delete)
           lifetime="$lifetime $a" ;;
+        --image=*)
+          img_name="\${a#--image=}" ;;
+        --image-project=*)
+          img_project="\${a#--image-project=}" ;;
       esac
     done
     count=0
@@ -168,6 +174,10 @@ case "$1 $2 $3" in
           fi
           printf '%s' "$lifetime" > "$S/instances/$a"
           printf 'boot-disk' > "$S/disks/$a"
+          if [ -n "$img_name" ]; then
+            mkdir -p "$S/disk-meta"
+            printf '%s|%s\\n' "$img_project" "$img_name" > "$S/disk-meta/$a"
+          fi
           if [ -e "$S/extra-disk-$a" ]; then
             extra_disk="$(cat "$S/extra-disk-$a" 2>/dev/null || true)"
             if [ -n "$extra_disk" ]; then
@@ -281,7 +291,34 @@ case "$1 $2 $3" in
       echo " - The resource 'projects/bench-project/zones/us-central1-a/disks/$name' was not found" >&2
       exit 1
     fi
-    echo "$name"
+    case "$*" in
+      *--format=json*)
+        if [ -e "$S/bad-disk-readback-$name" ]; then
+          cat "$S/bad-disk-readback-$name"
+          printf '\\n'
+          exit 0
+        fi
+        if [ -f "$S/disk-meta/$name" ]; then
+          meta="$(cat "$S/disk-meta/$name")"
+          img_proj="\${meta%%|*}"
+          img_name="\${meta#*|}"
+          img_file=""
+          if [ -f "$S/images/\${img_proj}__\${img_name}.json" ]; then
+            img_file="$S/images/\${img_proj}__\${img_name}.json"
+          elif [ -f "$S/images/\${img_name}.json" ]; then
+            img_file="$S/images/\${img_name}.json"
+          fi
+          img_id=""
+          if [ -n "$img_file" ]; then
+            img_id="$(sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\\([0-9]*\\)".*/\\1/p' "$img_file")"
+          fi
+          printf '{"name":"%s","sourceImage":"https://www.googleapis.com/compute/v1/projects/%s/global/images/%s","sourceImageId":"%s"}\\n' \
+            "$name" "$img_proj" "$img_name" "$img_id"
+        else
+          printf '{"name":"%s"}\\n' "$name"
+        fi ;;
+      *) echo "$name" ;;
+    esac
     exit 0 ;;
   "compute firewall-rules list")
     [ -e "$S/fail-firewall-list" ] && { echo "ERROR: firewall list unavailable" >&2; exit 1; }

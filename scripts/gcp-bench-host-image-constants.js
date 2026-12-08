@@ -22,16 +22,29 @@ export const DEFAULT_VALIDATOR_MAX_RUN_DURATION_SECONDS = 900;
 
 export const C = Object.freeze({
   imageOsLabel: 'ubuntu-2404', imageNodeLabel: '22-23-2',
-  imageManifestSchema: 'lagrange-bench-host-image/v1', builderSuffix: '-builder',
+  imageManifestSchema: 'lagrange-bench-host-image/v1', builderMarker: '-b-',
   validatorMarker: '-val-', cloudAuthEnv: 'LAGRANGE_AUTHORIZE_CLOUD_PROJECT',
+  spendLedgerEnv: 'LAGRANGE_GCP_SPEND_LEDGER',
+  spendApprovalEnv: 'LAGRANGE_GCP_SPEND_APPROVAL',
+  spendPlanSchema: 'lagrange-gcp-bench-host-image-spend-plan/v1',
+  spendCampaignPrefix: 'gcp-bench-host-image', spendOpBuild: 'build',
+  spendOpValidate: 'validate', spendOutcomeCompleted: 'completed-cleaned',
+  spendOutcomeFailedCleaned: 'failed-cleaned',
+  spendOutcomeCleanupIncomplete: 'cleanup-incomplete',
+  spendAdmittedReason: 'admitted',
+  spendNotFoundReason: 'not_found',
+  validatorHostLabel: 'Validator host',
+  cloneALabel: 'clone A',
+  cloneBLabel: 'clone B',
   refusedPrefix: 'build-gcp-bench-host-image: creating hosts in ',
   lifetimeLabel: '--max-run-duration-seconds',
   validatorLifetimeLabel: '--validator-max-run-duration-seconds',
   bootDiskSizeFlag: '--boot-disk-size-gb', pollIntervalMs: 10000, buildTimeoutMs: 1200000,
   validationPollIntervalMs: 5000, validationTimeoutMs: 300000, commandTimeoutMs: 180000,
   sshCommandTimeoutMs: 120000, gitTimeoutMs: 15000, hashAlg: 'sha256', hashEnc: 'hex',
-  hashLen: 8, shortCommitLen: 12, isoDateEnd: 10, validatorRandomBytes: 3, maxGceNameLen: 63,
-  secondsPerHour: 3600, hoursPerMonth: 730, msPerSecond: 1000, usdScale: 10000,
+  sha256Prefix: 'sha256:', hashLen: 8, shortCommitLen: 12, isoDateEnd: 10,
+  runIdRandomBytes: 4, maxGceNameLen: 63, secondsPerHour: 3600, hoursPerMonth: 730,
+  msPerSecond: 1000, usdScale: 10000, centsScale: 100, minUsdCent: 0.01,
   hoursScale: 10000, secondsScale: 1000, jsonIndent: 2, cliArgOffset: 2, encoding: 'utf8',
   nl: '\n', comma: ',', hyphen: '-', space: ' ', optionPrefix: '--', gbSuffix: 'GB',
   readyStatus: 'READY', singleQuote: '\'', escapedSingleQuote: '\'\\\'\'',
@@ -53,7 +66,8 @@ export const GIT_REV_PARSE_HEAD = Object.freeze(['rev-parse', 'HEAD']);
 export const PATTERNS = Object.freeze({
   sshUser: /^[a-z_][a-z0-9_-]{0,31}$/u, positiveInt: /^[1-9][0-9]*$/u,
   gceName: /^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/u, recipeCommit: /^[a-zA-Z0-9._-]{1,64}$/u,
-  gcpLabelValue: /^[a-z0-9_-]{1,63}$/u, aptCommand: /\bapt(?:-get)?\b/u,
+  gcpLabelValue: /^[a-z0-9_-]{1,63}$/u, runId: /^[a-z0-9]{4,16}$/u,
+  sha256Fingerprint: /^sha256:[a-f0-9]{64}$/u, aptCommand: /\bapt(?:-get)?\b/u,
   readyMarkerLine: /^LAGRANGE_GCP_BENCH_HOST_IMAGE_READY\r?$/mu,
   notFound: /(?:was )?not found|HTTPError 404/iu, whitespace: /\s+/u, trailingHyphens: /-+$/u,
 });
@@ -102,7 +116,7 @@ export const META = Object.freeze({
 });
 
 export const LABEL = Object.freeze({
-  purpose: 'purpose', os: 'os', node: 'node', definition: 'definition',
+  purpose: 'purpose', runId: 'run_id', os: 'os', node: 'node', definition: 'definition',
   recipeCommit: 'recipe_commit', sourceImage: 'source_image', sourceImageId: 'source_image_id',
 });
 
@@ -110,13 +124,20 @@ export const ERRORS = Object.freeze({
   planAndValidateConflict: '--plan/--dry-run cannot be combined with --validate',
   projectRequired: '--project is required',
   containerCommandRequiresImage: '--container-command requires --container-image',
+  compareValidationRequiresValidate: '--compare-validation-json requires --validate',
   gitCommitMissing: 'Could not resolve recipe commit from git rev-parse HEAD',
   preparedStartupHasApt: 'Prepared-image validation startup script must not invoke apt or apt-get',
   dockerNotActive: 'Validator host docker service is not active',
   toolsMissing: 'Validator host is missing one or more required tools',
   identityMissing: 'Validator host missing non-empty machine-id or boot_id',
   sshKeysMissing: 'Validator host missing generated SSH host public keys',
+  sshKeyFingerprintsMissing: 'Validator host missing valid SHA-256 SSH host public key fingerprints',
   d19Violation: 'Validator host violated Docker socket/group D19 security hygiene',
+  spendLedgerRequired: '--spend-ledger (or LAGRANGE_GCP_SPEND_LEDGER) is required before creating any GCP VM',
+  spendApprovalRequired: '--spend-approval (or LAGRANGE_GCP_SPEND_APPROVAL) is required before creating any GCP VM',
+  spendExplicitApprovalRequired: 'Explicit operator spend approval (approved=true, approvedBy) is required',
+  spendAutoRetryForbidden: 'Automatic billable retries are forbidden',
+  spendApprovalExpired: 'Operator spend approval has expired or is missing a valid expiresAt timestamp',
 });
 
 export const BOOLEAN_FLAGS = Object.freeze({
@@ -134,6 +155,8 @@ export const VALUE_FLAGS = Object.freeze({
   '--recipe-commit': 'recipeCommit', '--image': 'image', '--ssh-user': 'sshUser',
   '--ssh-public-key-file': 'sshPublicKeyFile', '--ssh-key': 'sshKey',
   '--container-image': 'containerImage', '--container-command': 'containerCommand',
+  '--spend-ledger': 'spendLedger', '--spend-approval': 'spendApproval',
+  '--compare-validation-json': 'compareValidationJson',
 });
 
 export const REQUIRED_VALIDATE_FIELDS = Object.freeze([
@@ -157,7 +180,8 @@ export const RAW_ARG_DEFAULTS = Object.freeze({
   ...PLAN_DEFAULTS, help: false, plan: false, validate: false, project: null, machineType: null,
   bootDiskSizeGbRaw: null, maxRunDurationSecondsRaw: null, validatorMaxRunDurationSecondsRaw: null,
   imageName: null, recipeCommit: null, image: null, sshUser: null, sshPublicKeyFile: null,
-  sshKey: null, containerImage: null, containerCommand: null,
+  sshKey: null, containerImage: null, containerCommand: null, spendLedger: null,
+  spendApproval: null, compareValidationJson: null,
 });
 
 export const VALIDATE_OPTION_DEFAULTS = Object.freeze({
@@ -167,9 +191,11 @@ export const VALIDATE_OPTION_DEFAULTS = Object.freeze({
 });
 
 export const USAGE_TEXT = [
-  'Usage: node scripts/build-gcp-bench-host-image.js [--plan|--dry-run] --project <p> [opts]',
+  'Usage: node scripts/build-gcp-bench-host-image.js [--plan|--dry-run] --project <p> ' +
+    '[--spend-ledger <ledger> --spend-approval <approval>] [opts]',
   '       node scripts/build-gcp-bench-host-image.js --validate --project <p> ' +
-    '--image <name> --ssh-user <u> --ssh-public-key-file <pub> --ssh-key <priv>',
+    '--image <name> --ssh-user <u> --ssh-public-key-file <pub> --ssh-key <priv> ' +
+    '--spend-ledger <ledger> --spend-approval <approval> [--compare-validation-json <path>]',
   `Defaults: zone=${DEFAULT_ZONE} storage=${DEFAULT_STORAGE_LOCATION} ` +
     `machine=${DEFAULT_MACHINE_TYPE} (validate:${DEFAULT_VALIDATOR_MACHINE_TYPE}) ` +
     `disk=${DEFAULT_BOOT_DISK_SIZE_GB}GB ${DEFAULT_BOOT_DISK_TYPE} ` +
@@ -187,7 +213,7 @@ export const PREPARED_VALIDATION_STARTUP_SCRIPT = [
 ].join(C.nl);
 
 export const REMOTE_VALIDATION_PROBE_PYTHON = [
-  'import glob, json, os, re, shutil, stat, subprocess, sys',
+  'import glob, hashlib, json, os, re, shutil, stat, subprocess, sys',
   'run = lambda c: subprocess.check_output(c, text=True, stderr=subprocess.STDOUT).strip()',
   'st = run(["systemctl", "show", "-p", "ActiveState", "--value", "google-startup-scripts.service"])',
   'if st == "activating": sys.exit(3)',
@@ -198,6 +224,11 @@ export const REMOTE_VALIDATION_PROBE_PYTHON = [
   'if j.returncode != 0: raise SystemExit(f"journalctl failed: {j.stderr}")',
   'apt_re = re.compile(r"\\bapt(?:-get)?\\b")',
   'apt_hits = sum(1 for ln in j.stdout.splitlines() if "startup-script:" in ln and apt_re.search(ln))',
+  'pub_paths = sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub"))',
+  'def _pub_fp(p):',
+  '    parts = open(p, encoding="utf-8").read().strip().split()',
+  '    return ("sha256:" + hashlib.sha256(" ".join(parts[:2]).encode("utf-8")).hexdigest()) if len(parts) >= 2 else ""',
+  'pub_fps = {os.path.basename(p): _pub_fp(p) for p in pub_paths}',
   'print(json.dumps({"dockerActive": True, "missingTools": missing, ' +
     '"imageManifest": json.load(open("/etc/lagrange-bench-host-image.json", encoding="utf-8")), ' +
     '"tools": {"docker": run(["docker", "--version"]), "git": run(["git", "--version"]), ' +
@@ -205,7 +236,8 @@ export const REMOTE_VALIDATION_PROBE_PYTHON = [
     '"curl": run(["curl", "--version"]).splitlines()[0]}, ' +
     '"machineId": open("/etc/machine-id", encoding="utf-8").read().strip(), ' +
     '"bootId": open("/proc/sys/kernel/random/boot_id", encoding="utf-8").read().strip(), ' +
-    '"sshHostPublicKeys": sorted(glob.glob("/etc/ssh/ssh_host_*_key.pub")), ' +
+    '"sshHostPublicKeys": pub_paths, ' +
+    '"sshHostPublicKeyFingerprints": pub_fps, ' +
     '"dockerSocketWorldWritable": bool(os.stat("/var/run/docker.sock").st_mode & stat.S_IWOTH), ' +
     '"dockerGroupPreGranted": "docker" in run(["id", "-Gn"]).split(), ' +
     '"aptInvocationsObserved": apt_hits}))',

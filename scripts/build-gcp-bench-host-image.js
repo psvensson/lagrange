@@ -20,11 +20,19 @@ import {
   DEFAULT_SOURCE_IMAGE_FAMILY, DEFAULT_SOURCE_IMAGE_PROJECT, DEFAULT_STORAGE_LOCATION,
   DEFAULT_VALIDATOR_MACHINE_TYPE, DEFAULT_VALIDATOR_MAX_RUN_DURATION_SECONDS, DEFAULT_ZONE,
   ERRORS, GCLOUD, GIT_REV_PARSE_HEAD, IMAGE_FAMILY, IMAGE_NAME_PREFIX, IMAGE_PURPOSE, LABEL,
-  META, NODE_VERSION, PATTERNS, PLAN_DEFAULTS, PREPARED_VALIDATION_STARTUP_SCRIPT, PRICING,
+  META, NODE_VERSION, PATTERNS, PLAN_DEFAULTS, PREPARED_VALIDATION_STARTUP_SCRIPT,
   RAW_ARG_DEFAULTS, READY_MARKER, REMOTE_VALIDATION_PROBE_PYTHON, REQUIRED_VALIDATE_FIELDS,
   SSH_FLAGS, STARTUP_SCRIPT_PATH, USAGE_TEXT, VALIDATE_OPTION_DEFAULTS, VALIDATOR_PURPOSE,
   VALUE_FLAGS,
 } from './gcp-bench-host-image-constants.js';
+import {
+  buildCostEstimate,
+  buildImageOperationSpendPlan,
+  commitImageSpendReservation,
+  loadAndVerifySpendCustody,
+  reconcileImageSpendReservation,
+  recordImageSpendInstance,
+} from './gcp-bench-host-image-spend.js';
 
 const roundScaled = (value, scale) => Math.round(value * scale) / scale;
 const isNonEmptyString = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -62,6 +70,9 @@ function validateParsedCombinations(raw) {
   if (!raw.project) throw new Error(ERRORS.projectRequired);
   if (raw.containerCommand && !raw.containerImage) {
     throw new Error(ERRORS.containerCommandRequiresImage);
+  }
+  if (raw.compareValidationJson && !raw.validate) {
+    throw new Error(ERRORS.compareValidationRequiresValidate);
   }
   if (raw.validate) assertRequiredValidateFlags(raw);
 }
@@ -140,69 +151,28 @@ function assertCloudProvisionAuthorized(project, env = process.env) {
   }
 }
 
-function requireRate(table, key, kind) {
-  if (!Object.hasOwn(table, key)) throw new Error(`No published europe-north1 rate configured for ${kind} ${key}`);
-  return table[key];
+function resolveRunId(raw) {
+  const runId = raw ?? randomBytes(C.runIdRandomBytes).toString(C.hashEnc);
+  if (typeof runId !== 'string' || !PATTERNS.runId.test(runId)) {
+    throw new Error(`Invalid runId: ${runId}`);
+  }
+  return runId;
 }
 
-function estimateTemporaryVmCost(spec) {
-  const {machineType, bootDiskSizeGb, bootDiskType, maxRunDurationSeconds} = spec;
-  const computeUsdPerVmHour = requireRate(
-    PRICING.computeUsdPerVmHour, machineType, GCLOUD.machineTypeFlag,
-  );
-  const diskUsdPerGbMonth = requireRate(
-    PRICING.diskUsdPerGbMonth, bootDiskType, GCLOUD.bootDiskTypeEq,
-  );
-  const hours = maxRunDurationSeconds / C.secondsPerHour;
-  const computeUsd = roundScaled(hours * computeUsdPerVmHour, C.usdScale);
-  const bootDiskUsd = roundScaled(
-    ((bootDiskSizeGb * diskUsdPerGbMonth) / C.hoursPerMonth) * hours, C.usdScale,
-  );
-  return {
-    machineType, bootDiskSizeGb, bootDiskType, maxRunDurationSeconds,
-    vmHoursUpperBound: roundScaled(hours, C.hoursScale), computeUsdPerVmHour, diskUsdPerGbMonth,
-    computeUsd, bootDiskUsd, subtotalUsd: roundScaled(computeUsd + bootDiskUsd, C.usdScale),
-  };
+function ownedVmPrefix(imageName, marker, suffixLen) {
+  if (!PATTERNS.gceName.test(imageName)) {
+    throw new Error(`Invalid --image-name (must be a valid GCE name <= 63 chars): ${imageName}`);
+  }
+  const maxPrefix = C.maxGceNameLen - marker.length - suffixLen;
+  return `${imageName.slice(0, maxPrefix).replace(PATTERNS.trailingHyphens, '')}${marker}`;
 }
 
-function buildCostEstimate(cfg) {
-  const temporaryBuilderVmAndBootDisk = estimateTemporaryVmCost({
-    machineType: cfg.machineType, bootDiskSizeGb: cfg.bootDiskSizeGb,
-    bootDiskType: cfg.bootDiskType, maxRunDurationSeconds: cfg.builderMaxRunSeconds,
-  });
-  const temporaryValidationVmAndBootDisk = estimateTemporaryVmCost({
-    machineType: cfg.validatorMachineType, bootDiskSizeGb: cfg.bootDiskSizeGb,
-    bootDiskType: cfg.bootDiskType, maxRunDurationSeconds: cfg.validatorMaxRunSeconds,
-  });
-  const retainedMonthlyUsd = roundScaled(
-    PRICING.estimatedCompressedImageSizeGb * PRICING.imageStorageUsdPerGbMonthEu, C.usdScale,
-  );
-  const incidentalSubtotalUsd = roundScaled(
-    PRICING.incidentalEgressGb * PRICING.incidentalEgressUsdPerGb +
-      PRICING.incidentalOverheadAllowanceUsd, C.usdScale,
-  );
-  return {
-    currency: PRICING.currency, priceSource: PRICING.priceSource,
-    priceTableDate: PRICING.priceTableDate,
-    temporaryBuilderVmAndBootDisk, temporaryValidationVmAndBootDisk,
-    retainedCustomImageMonthlyStorage: {
-      storageLocation: cfg.storageLocation,
-      storageUsdPerGbMonth: PRICING.imageStorageUsdPerGbMonthEu,
-      estimatedCompressedImageSizeGb: PRICING.estimatedCompressedImageSizeGb,
-      monthlyUsd: retainedMonthlyUsd,
-    },
-    incidentalTransferAndOverheadAllowance: {
-      estimatedEgressGb: PRICING.incidentalEgressGb,
-      egressUsdPerGb: PRICING.incidentalEgressUsdPerGb,
-      overheadAllowanceUsd: PRICING.incidentalOverheadAllowanceUsd,
-      subtotalUsd: incidentalSubtotalUsd,
-    },
-    oneTimeBuildAndValidateUpperBoundUsd: roundScaled(
-      temporaryBuilderVmAndBootDisk.subtotalUsd + temporaryValidationVmAndBootDisk.subtotalUsd +
-        incidentalSubtotalUsd, C.usdScale,
-    ),
-    retainedMonthlyStorageUsd: retainedMonthlyUsd,
-  };
+function buildOwnedVmName(imageName, marker, runId) {
+  const name = `${ownedVmPrefix(imageName, marker, runId.length)}${runId}`;
+  if (!PATTERNS.gceName.test(name)) {
+    throw new Error(`Derived VM name is invalid: ${name}`);
+  }
+  return name;
 }
 
 function pickDefined(source, defaults) {
@@ -221,8 +191,23 @@ function buildBenchHostImagePlan(args, hooks = {}) {
     ...merged, project: args.project, imageName, builderMaxRunSeconds: args.maxRunDurationSeconds,
     validatorMaxRunSeconds: merged.validatorMaxRunDurationSeconds,
   };
+  const buildSpendPlan = buildImageOperationSpendPlan({
+    operation: C.spendOpBuild, project: cfg.project, zone: cfg.zone, imageName,
+    machineType: cfg.machineType, bootDiskSizeGb: cfg.bootDiskSizeGb,
+    bootDiskType: cfg.bootDiskType, maxRunDurationSeconds: cfg.builderMaxRunSeconds,
+    recipe, sourceImage: cfg.sourceImage, sourceImageFamily: cfg.sourceImageFamily,
+    sourceImageProject: cfg.sourceImageProject, storageLocation: cfg.storageLocation,
+  });
+  const validateSpendPlan = buildImageOperationSpendPlan({
+    operation: C.spendOpValidate, project: cfg.project, zone: cfg.zone, imageName,
+    machineType: cfg.validatorMachineType, bootDiskSizeGb: cfg.bootDiskSizeGb,
+    bootDiskType: cfg.bootDiskType, maxRunDurationSeconds: cfg.validatorMaxRunSeconds,
+  });
+  const hexLen = C.runIdRandomBytes * 2;
   return {
     mode: C.modePlan, project: cfg.project, imageName, imageFamily: IMAGE_FAMILY,
+    builderNamePrefix: ownedVmPrefix(imageName, C.builderMarker, hexLen),
+    validatorNamePrefix: ownedVmPrefix(imageName, C.validatorMarker, hexLen),
     recipeSha256: recipe.sha256, recipeDefinitionHash: recipe.definitionHash,
     recipeCommit: recipe.commit, sourceImage: cfg.sourceImage,
     sourceImageFamily: cfg.sourceImageFamily, sourceImageProject: cfg.sourceImageProject,
@@ -233,6 +218,14 @@ function buildBenchHostImagePlan(args, hooks = {}) {
     validatorLifetimeArgs: [
       ...gcpVmLifetimeGcloudArgs(cfg.validatorMaxRunSeconds, C.validatorLifetimeLabel),
     ],
+    campaignId: buildSpendPlan.campaignId,
+    campaignAllocationId: buildSpendPlan.campaignAllocationId,
+    clusterPrefix: buildSpendPlan.clusterPrefix,
+    manifestDigest: buildSpendPlan.manifestDigest,
+    planDigest: buildSpendPlan.planDigest,
+    singleAttemptClusterVmHours: buildSpendPlan.singleAttemptClusterVmHours,
+    singleAttemptConservativeUpperBoundUsd: buildSpendPlan.singleAttemptConservativeUpperBoundUsd,
+    spendPlans: {build: buildSpendPlan, validate: validateSpendPlan},
     costEstimate: buildCostEstimate(cfg),
   };
 }
@@ -250,16 +243,19 @@ function describeResource({kind, name, project, zone, formatFlag}, runCommand) {
 }
 
 function removeOwnedInstanceAndVerifyAbsent(target, runCommand) {
-  const {project, zone, instanceName, expectedPurpose} = target;
+  const {project, zone, instanceName, expectedPurpose, expectedRunId} = target;
   const instDesc = {
     kind: GCLOUD.instances, name: instanceName, project, zone, formatFlag: GCLOUD.instanceFormat,
   };
   const existing = describeResource(instDesc, runCommand);
   if (existing) {
-    if (existing?.labels?.[LABEL.purpose] !== expectedPurpose) {
+    const purposeOk = existing?.labels?.[LABEL.purpose] === expectedPurpose;
+    const runIdOk = isNonEmptyString(expectedRunId) &&
+      existing?.labels?.[LABEL.runId] === expectedRunId;
+    if (!purposeOk || !runIdOk) {
       throw new Error(
         `Refusing to delete existing instance ${instanceName}: ` +
-        `missing ${LABEL.purpose}=${expectedPurpose} label`,
+        `missing ${LABEL.purpose}=${expectedPurpose} and ${LABEL.runId}=${expectedRunId} labels`,
       );
     }
     runCommand([
@@ -339,7 +335,8 @@ const buildVmCreateArgs = (spec) => [
   `${GCLOUD.imageProjectEq}${spec.imageProject}`,
   `${GCLOUD.bootDiskSizeEq}${spec.bootDiskSizeGb}${C.gbSuffix}`,
   `${GCLOUD.bootDiskTypeEq}${spec.bootDiskType}`, ...spec.lifetimeArgs,
-  `${GCLOUD.labelsEq}${LABEL.purpose}=${spec.purpose}`, `${GCLOUD.metadataEq}${spec.metadata}`,
+  `${GCLOUD.labelsEq}${LABEL.purpose}=${spec.purpose}${C.comma}${LABEL.runId}=${spec.runId}`,
+  `${GCLOUD.metadataEq}${spec.metadata}`,
   `${GCLOUD.metadataFromFileEq}${META.startupScript}=${spec.startupScriptPath}`, GCLOUD.quiet,
 ];
 
@@ -390,7 +387,7 @@ async function runWithCleanup(label, cleanupAction, body) {
   }
   let cleanupError = null;
   try {
-    cleanupAction();
+    cleanupAction(primaryError);
   } catch (error) {
     cleanupError = error;
   }
@@ -402,14 +399,44 @@ async function runWithCleanup(label, cleanupAction, body) {
   return result;
 }
 
-const formatBuildResult = (img, options, recipe, src, reused) => ({
+function runOwnedVmWithSpendCustody({
+  label, cleanup, spendCustody, reservationId, runtime, preCleanup, body,
+}) {
+  return runWithCleanup(label, (primaryError) => {
+    let cleanupErr = null;
+    try {
+      removeOwnedInstanceAndVerifyAbsent(cleanup, runtime.runCommand);
+    } catch (error) {
+      cleanupErr = error;
+    } finally {
+      if (preCleanup) preCleanup();
+    }
+    const outcome = cleanupErr ?
+      C.spendOutcomeCleanupIncomplete :
+      (primaryError ? C.spendOutcomeFailedCleaned : C.spendOutcomeCompleted);
+    const note = cleanupErr ? cleanupErr.message : (primaryError ? primaryError.message : null);
+    reconcileImageSpendReservation({
+      ledgerPath: spendCustody.ledgerPath,
+      reservationId,
+      outcome,
+      cleanupVerified: cleanupErr === null,
+      note,
+      nowMs: runtime.now(),
+    });
+    if (cleanupErr) throw cleanupErr;
+  }, body);
+}
+
+const formatBuildResult = (img, options, recipe, src, reused, spendReservationId) => ({
   imageName: img.name || options.imageName, imageId: String(img.id), imageFamily: IMAGE_FAMILY,
   storageLocation: options.storageLocation, recipeSha256: recipe.sha256,
   recipeCommit: recipe.commit, sourceImage: src.name, sourceImageId: src.id,
-  builderCleaned: true, reused,
+  builderName: options.builderName, runId: options.runId,
+  spendReservationId, builderCleaned: true, reused,
 });
 
-async function runBuilderLifecycle(options, resolvedSource, recipe, lifetimeArgs, runtime) {
+async function runBuilderLifecycle(ctx, runtime) {
+  const {options, resolvedSource, recipe, lifetimeArgs, spendCustody, reservationId} = ctx;
   const metadata = [
     `${META.sourceImage}=${resolvedSource.name}`, `${META.sourceImageId}=${resolvedSource.id}`,
     `${META.recipeSha256}=${recipe.sha256}`, `${META.recipeCommit}=${recipe.commit}`,
@@ -418,8 +445,12 @@ async function runBuilderLifecycle(options, resolvedSource, recipe, lifetimeArgs
   runtime.runCommand(buildVmCreateArgs({
     ...options, instanceName: options.builderName, imageName: resolvedSource.name,
     imageProject: options.sourceImageProject, lifetimeArgs, purpose: BUILDER_PURPOSE,
-    metadata, startupScriptPath: STARTUP_SCRIPT_PATH,
+    runId: options.runId, metadata, startupScriptPath: STARTUP_SCRIPT_PATH,
   }));
+  recordImageSpendInstance({
+    ledgerPath: spendCustody.ledgerPath, reservationId,
+    instanceName: options.builderName, nowMs: runtime.now(),
+  });
   await pollUntil({
     timeoutMs: runtime.buildTimeoutMs, intervalMs: runtime.pollIntervalMs, runtime,
     timeoutMessage: `Builder ${options.builderName} did not report ${READY_MARKER} within ${runtime.buildTimeoutMs}ms`,
@@ -431,29 +462,30 @@ async function runBuilderLifecycle(options, resolvedSource, recipe, lifetimeArgs
   return stopBuilderAndCreateImage(options, resolvedSource, recipe, runtime.runCommand);
 }
 
-function validateBuildImageAndBuilderName(imageName) {
-  const builderName = `${imageName}${C.builderSuffix}`;
-  if (!PATTERNS.gceName.test(imageName) || builderName.length > C.maxGceNameLen) {
-    throw new Error(`Invalid --image-name (must be GCE name with builder <= 63 chars): ${imageName}`);
-  }
-  return builderName;
-}
-
 async function buildBenchHostImage(args, hooks = {}) {
   if (!args?.project) throw new Error(ERRORS.projectRequired);
   const builderLifetimeArgs = gcpVmLifetimeGcloudArgs(args.maxRunDurationSeconds, C.lifetimeLabel);
-  assertCloudProvisionAuthorized(args.project, hooks.env || process.env);
+  const env = hooks.env || process.env;
+  assertCloudProvisionAuthorized(args.project, env);
   const recipe = resolveRecipeInfo(args, hooks);
   const runtime = buildRuntimeHooks(hooks);
+  const runId = resolveRunId(hooks.runId ?? hooks.builderSuffix);
   const imageName = args.imageName || defaultImageName(recipe.startupScript, hooks.nowDate);
-  const builderName = validateBuildImageAndBuilderName(imageName);
+  const builderName = buildOwnedVmName(imageName, C.builderMarker, runId);
   const options = {
     ...pickDefined(args, BUILD_OPTION_DEFAULTS),
-    project: args.project, imageName, builderName,
+    project: args.project, imageName, builderName, runId,
+    maxRunDurationSeconds: args.maxRunDurationSeconds,
   };
+  const spendPlan = buildImageOperationSpendPlan({
+    operation: C.spendOpBuild, ...options, recipe,
+  });
+  const spendCustody = loadAndVerifySpendCustody({
+    args, env, spendPlan, nowMs: runtime.now(),
+  });
   const cleanup = {
-    project: options.project, zone: options.zone,
-    instanceName: options.builderName, expectedPurpose: BUILDER_PURPOSE,
+    project: options.project, zone: options.zone, instanceName: options.builderName,
+    expectedPurpose: BUILDER_PURPOSE, expectedRunId: runId,
   };
   const existing = describeResource({
     kind: GCLOUD.images, name: imageName, project: options.project, formatFlag: GCLOUD.imageFormat,
@@ -465,16 +497,22 @@ async function buildBenchHostImage(args, hooks = {}) {
       name: existing.labels?.[LABEL.sourceImage] || null,
       id: existing.labels?.[LABEL.sourceImageId] || null,
     };
-    return formatBuildResult(existing, options, recipe, existingSrc, true);
+    return formatBuildResult(existing, options, recipe, existingSrc, true, null);
   }
   const resolvedSource = resolveSourceImage(options, runtime.runCommand);
   removeOwnedInstanceAndVerifyAbsent(cleanup, runtime.runCommand);
-  const createdImage = await runWithCleanup(
-    C.builderCleanupLabel,
-    () => removeOwnedInstanceAndVerifyAbsent(cleanup, runtime.runCommand),
-    () => runBuilderLifecycle(options, resolvedSource, recipe, builderLifetimeArgs, runtime),
-  );
-  return formatBuildResult(createdImage, options, recipe, resolvedSource, false);
+  const reservationId = commitImageSpendReservation({
+    ledgerPath: spendCustody.ledgerPath, approval: spendCustody.approval,
+    spendPlan, instanceName: builderName, nowMs: runtime.now(),
+  });
+  const createdImage = await runOwnedVmWithSpendCustody({
+    label: C.builderCleanupLabel, cleanup, spendCustody, reservationId, runtime,
+    body: () => runBuilderLifecycle({
+      options, resolvedSource, recipe, lifetimeArgs: builderLifetimeArgs,
+      spendCustody, reservationId,
+    }, runtime),
+  });
+  return formatBuildResult(createdImage, options, recipe, resolvedSource, false, reservationId);
 }
 
 function readRequiredSshKeys(pubPath, privPath) {
@@ -502,6 +540,29 @@ function assertProbeToolsAndDocker(probe) {
   if (tools.node !== NODE_VERSION) throw new Error(`Validator host Node.js mismatch: expected ${NODE_VERSION}, got ${tools.node}`);
 }
 
+function extractValidSshKeyFingerprints(probe, label) {
+  const fps = probe?.sshHostPublicKeyFingerprints;
+  if (!fps || typeof fps !== 'object' || Array.isArray(fps)) {
+    throw new Error(`${label}: ${ERRORS.sshKeyFingerprintsMissing}`);
+  }
+  const entries = Object.entries(fps);
+  if (entries.length === 0) {
+    throw new Error(`${label}: ${ERRORS.sshKeyFingerprintsMissing}`);
+  }
+  for (const [keyName, fp] of entries) {
+    if (!isNonEmptyString(keyName) || typeof fp !== 'string' || !PATTERNS.sha256Fingerprint.test(fp)) {
+      throw new Error(`${label}: invalid SSH host public key fingerprint for ${keyName}: ${fp}`);
+    }
+  }
+  if (Array.isArray(probe.sshHostPublicKeys) && entries.length !== probe.sshHostPublicKeys.length) {
+    throw new Error(
+      `${label}: SSH host public key fingerprint count (${entries.length}) ` +
+      `!= key file count (${probe.sshHostPublicKeys.length})`,
+    );
+  }
+  return entries;
+}
+
 function assertProbeIdentityAndHygiene(probe) {
   if (probe.imageManifest?.schema !== C.imageManifestSchema) {
     throw new Error(`Validator host /etc/lagrange-bench-host-image.json missing schema ${C.imageManifestSchema}`);
@@ -510,11 +571,66 @@ function assertProbeIdentityAndHygiene(probe) {
   if (!hasIds) throw new Error(ERRORS.identityMissing);
   const hasKeys = Array.isArray(probe.sshHostPublicKeys) && probe.sshHostPublicKeys.length > 0;
   if (!hasKeys) throw new Error(ERRORS.sshKeysMissing);
+  extractValidSshKeyFingerprints(probe, C.validatorHostLabel);
   const d19Ok = probe.dockerSocketWorldWritable === false && probe.dockerGroupPreGranted === false;
   if (!d19Ok) throw new Error(ERRORS.d19Violation);
   if (probe.aptInvocationsObserved !== 0) {
     throw new Error(`Validator host observed ${probe.aptInvocationsObserved} apt invocation(s) during boot`);
   }
+}
+
+function assertValidCloneProbe(probe, label) {
+  if (!probe || typeof probe !== 'object' || Array.isArray(probe)) {
+    throw new Error(`Clone identity check failed: ${label} must be a probe object`);
+  }
+  if (!isNonEmptyString(probe.machineId) || !isNonEmptyString(probe.bootId)) {
+    throw new Error(`Clone identity check failed: ${label} missing machineId or bootId`);
+  }
+  return {
+    machineId: probe.machineId.trim(),
+    bootId: probe.bootId.trim(),
+    fingerprints: extractValidSshKeyFingerprints(probe, label),
+  };
+}
+
+function assertCloneIdentityUniqueness(probeA, probeB) {
+  const a = assertValidCloneProbe(probeA, C.cloneALabel);
+  const b = assertValidCloneProbe(probeB, C.cloneBLabel);
+  if (a.machineId === b.machineId) {
+    throw new Error(`Clone identity check failed: duplicate machineId (${a.machineId})`);
+  }
+  if (a.bootId === b.bootId) {
+    throw new Error(`Clone identity check failed: duplicate bootId (${a.bootId})`);
+  }
+  const seenA = new Set(a.fingerprints.map(([, fp]) => fp));
+  const shared = b.fingerprints
+    .filter(([, fp]) => seenA.has(fp))
+    .map(([keyName, fp]) => `${keyName}=${fp}`);
+  if (shared.length > 0) {
+    throw new Error(
+      `Clone identity check failed: shared SSH host public key fingerprint(s): ${shared.join(C.comma)}`,
+    );
+  }
+  return {
+    unique: true,
+    comparedKeyCountA: a.fingerprints.length,
+    comparedKeyCountB: b.fingerprints.length,
+  };
+}
+
+function readComparisonValidationJson(filePath) {
+  if (!filePath) return null;
+  if (!fs.existsSync(filePath)) {
+    throw new Error(`Comparison validation JSON file does not exist: ${filePath}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(filePath, C.encoding));
+  } catch (error) {
+    throw new Error(`Comparison validation JSON invalid (${filePath}): ${error.message}`);
+  }
+  assertValidCloneProbe(parsed, `reference validation (${filePath})`);
+  return parsed;
 }
 
 function runOptionalContainerCheck(spec, runSsh) {
@@ -532,14 +648,21 @@ function runOptionalContainerCheck(spec, runSsh) {
 }
 
 async function runValidatorSession(ctx, runtime) {
-  const {options, imageDesc, sshPublicKey, validatorLifetimeArgs, startupPath, knownHostsPath} =
-    ctx;
+  const {
+    options, imageDesc, sshPublicKey, validatorLifetimeArgs, startupPath,
+    knownHostsPath, spendCustody, reservationId, referenceValidation,
+  } = ctx;
   const createStartedAtMs = runtime.now();
   runtime.runCommand(buildVmCreateArgs({
     ...options, instanceName: options.validatorName, imageName: imageDesc.name,
     imageProject: options.project, lifetimeArgs: validatorLifetimeArgs, purpose: VALIDATOR_PURPOSE,
-    metadata: `${META.sshKeys}=${options.sshUser}:${sshPublicKey}`, startupScriptPath: startupPath,
+    runId: options.runId, metadata: `${META.sshKeys}=${options.sshUser}:${sshPublicKey}`,
+    startupScriptPath: startupPath,
   }));
+  recordImageSpendInstance({
+    ledgerPath: spendCustody.ledgerPath, reservationId,
+    instanceName: options.validatorName, nowMs: runtime.now(),
+  });
   const createdVm = describeResource({
     kind: GCLOUD.instances, name: options.validatorName,
     project: options.project, zone: options.zone, formatFlag: GCLOUD.formatJson,
@@ -558,10 +681,12 @@ async function runValidatorSession(ctx, runtime) {
   );
   assertProbeToolsAndDocker(probe);
   assertProbeIdentityAndHygiene(probe);
+  const cloneComparison = referenceValidation ?
+    assertCloneIdentityUniqueness(referenceValidation, probe) : null;
   const containerCheck = runOptionalContainerCheck({
     ...sshCtx, containerImage: options.containerImage, containerCommand: options.containerCommand,
   }, runtime.runSsh);
-  return {probe, elapsedSec, containerCheck};
+  return {probe, elapsedSec, containerCheck, cloneComparison};
 }
 
 function validateValidationInputs(args) {
@@ -571,52 +696,66 @@ function validateValidationInputs(args) {
   return {
     validatorLifetimeArgs: gcpVmLifetimeGcloudArgs(args.maxRunDurationSeconds, C.lifetimeLabel),
     sshPublicKey: readRequiredSshKeys(args.sshPublicKeyFile, args.sshKey),
+    referenceValidation: readComparisonValidationJson(args.compareValidationJson),
   };
 }
 
 async function validateBenchHostImage(args, hooks = {}) {
-  const {validatorLifetimeArgs, sshPublicKey} = validateValidationInputs(args);
-  assertCloudProvisionAuthorized(args.project, hooks.env || process.env);
+  const {validatorLifetimeArgs, sshPublicKey, referenceValidation} = validateValidationInputs(args);
+  const env = hooks.env || process.env;
+  assertCloudProvisionAuthorized(args.project, env);
   if (PATTERNS.aptCommand.test(PREPARED_VALIDATION_STARTUP_SCRIPT)) {
     throw new Error(ERRORS.preparedStartupHasApt);
   }
   const runtime = buildRuntimeHooks(hooks);
+  const runId = resolveRunId(hooks.runId ?? hooks.validatorSuffix);
+  const validatorName = buildOwnedVmName(args.image, C.validatorMarker, runId);
+  const options = {
+    ...pickDefined(args, VALIDATE_OPTION_DEFAULTS),
+    project: args.project, sshUser: args.sshUser, sshKey: args.sshKey, validatorName, runId,
+    maxRunDurationSeconds: args.maxRunDurationSeconds,
+  };
+  const spendPlan = buildImageOperationSpendPlan({
+    operation: C.spendOpValidate, ...options, imageName: args.image,
+  });
+  const spendCustody = loadAndVerifySpendCustody({
+    args, env, spendPlan, nowMs: runtime.now(),
+  });
   const imageDesc = requireReadyImage(
     args.project, args.image, runtime.runCommand,
     `Image ${args.image} in ${args.project} is not READY or does not exist`,
   );
-  const suffix = hooks.validatorSuffix || randomBytes(C.validatorRandomBytes).toString(C.hashEnc);
-  const maxPrefix = C.maxGceNameLen - C.validatorMarker.length - suffix.length;
-  const validatorName =
-    `${imageDesc.name.slice(0, maxPrefix).replace(PATTERNS.trailingHyphens, '')}${C.validatorMarker}${suffix}`;
-  const options = {
-    ...pickDefined(args, VALIDATE_OPTION_DEFAULTS),
-    project: args.project, sshUser: args.sshUser, sshKey: args.sshKey, validatorName,
+  const cleanup = {
+    project: options.project, zone: options.zone, instanceName: validatorName,
+    expectedPurpose: VALIDATOR_PURPOSE, expectedRunId: runId,
   };
-  const cleanupTarget = {
-    project: options.project, zone: options.zone,
-    instanceName: validatorName, expectedPurpose: VALIDATOR_PURPOSE,
-  };
+  const reservationId = commitImageSpendReservation({
+    ledgerPath: spendCustody.ledgerPath, approval: spendCustody.approval,
+    spendPlan, instanceName: validatorName, nowMs: runtime.now(),
+  });
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), C.tempDirPrefix));
   const startupPath = path.join(tempDir, C.preparedStartupFile);
   const knownHostsPath = path.join(tempDir, C.knownHostsFile);
   fs.writeFileSync(startupPath, PREPARED_VALIDATION_STARTUP_SCRIPT, C.encoding);
-  const session = await runWithCleanup(
-    C.validatorCleanupLabel,
-    () => {
-      fs.rmSync(tempDir, {recursive: true, force: true});
-      removeOwnedInstanceAndVerifyAbsent(cleanupTarget, runtime.runCommand);
-    },
-    () => runValidatorSession({
+  const session = await runOwnedVmWithSpendCustody({
+    label: C.validatorCleanupLabel, cleanup, spendCustody, reservationId, runtime,
+    preCleanup: () => fs.rmSync(tempDir, {recursive: true, force: true}),
+    body: () => runValidatorSession({
       options, imageDesc, sshPublicKey, validatorLifetimeArgs, startupPath, knownHostsPath,
+      spendCustody, reservationId, referenceValidation,
     }, runtime),
-  );
+  });
   const {dockerActive: _d, ...probeFields} = session.probe;
   return {
     mode: C.modeValidate, imageName: imageDesc.name, imageId: String(imageDesc.id), validatorName,
-    zone: options.zone, machineType: options.machineType, readyElapsedSeconds: session.elapsedSec,
-    preparedStartupAptFree: true, ...probeFields, containerCheck: session.containerCheck,
-    validatorCleaned: true,
+    runId, spendReservationId: reservationId, zone: options.zone, machineType: options.machineType,
+    readyElapsedSeconds: session.elapsedSec, preparedStartupAptFree: true, ...probeFields,
+    ...(session.cloneComparison ? {
+      cloneIdentityComparison: {
+        comparedAgainst: args.compareValidationJson, ...session.cloneComparison,
+      },
+    } : {}),
+    containerCheck: session.containerCheck, validatorCleaned: true,
   };
 }
 
@@ -642,6 +781,6 @@ export {
   DEFAULT_VALIDATOR_MACHINE_TYPE, DEFAULT_VALIDATOR_MAX_RUN_DURATION_SECONDS,
   DEFAULT_ZONE, IMAGE_FAMILY, IMAGE_PURPOSE, NODE_VERSION,
   PREPARED_VALIDATION_STARTUP_SCRIPT, READY_MARKER, STARTUP_SCRIPT_PATH, VALIDATOR_PURPOSE,
-  buildBenchHostImage, buildBenchHostImagePlan, defaultImageName, definitionHash,
-  parseArgs, recipeSha256, validateBenchHostImage,
+  assertCloneIdentityUniqueness, buildBenchHostImage, buildBenchHostImagePlan, defaultImageName,
+  definitionHash, parseArgs, recipeSha256, validateBenchHostImage,
 };

@@ -1362,8 +1362,12 @@ gcloud compute instances create "${NODES[@]}" \
   "${LIFETIME_ARGS[@]}" \
   "${META_ARGS[@]}"
 
-echo "[gcp] Verifying post-create provider lifetime, boot-disk auto-delete, and addresses..."
+echo "[gcp] Verifying post-create provider lifetime, boot-disk auto-delete, source image, and addresses..."
 READBACK_DIR="$(mktemp -d)"
+verify_boot_disk_image=0
+if [ -n "${RESOLVED_IMAGE_ID}" ] || [ -n "${RESOLVED_IMAGE_NAME}" ]; then
+  verify_boot_disk_image=1
+fi
 describe_pids=()
 for idx in "${!NODES[@]}"; do
   node="${NODES[${idx}]}"
@@ -1375,6 +1379,15 @@ for idx in "${!NODES[@]}"; do
       --format=json \
       >"${READBACK_DIR}/${idx}.json" 2>"${READBACK_DIR}/${idx}.err" || rc=$?
     printf '%s\n' "${rc}" > "${READBACK_DIR}/${idx}.rc"
+    if [ "${verify_boot_disk_image}" -eq 1 ]; then
+      disk_rc=0
+      gcloud compute disks describe "${node}" \
+        --project="${PROJECT_ID}" \
+        --zone="${ZONE}" \
+        --format=json \
+        >"${READBACK_DIR}/${idx}.disk.json" 2>"${READBACK_DIR}/${idx}.disk.err" || disk_rc=$?
+      printf '%s\n' "${disk_rc}" > "${READBACK_DIR}/${idx}.disk.rc"
+    fi
   ) &
   describe_pids+=("$!")
   if [ "${#describe_pids[@]}" -ge "${PARALLEL_GCLOUD_MAX}" ]; then
@@ -1387,7 +1400,9 @@ if [ "${#describe_pids[@]}" -gt 0 ]; then
 fi
 
 readback_entry_args=()
+boot_disk_readback_args=()
 failed_describe_nodes=()
+failed_disk_describe_nodes=()
 for idx in "${!NODES[@]}"; do
   node="${NODES[${idx}]}"
   desc_rc="$(cat "${READBACK_DIR}/${idx}.rc" 2>/dev/null || echo 1)"
@@ -1399,7 +1414,25 @@ for idx in "${!NODES[@]}"; do
     continue
   fi
   readback_entry_args+=(--readback-entry "${node}=${READBACK_DIR}/${idx}.json")
+  if [ "${verify_boot_disk_image}" -eq 1 ]; then
+    disk_rc="$(cat "${READBACK_DIR}/${idx}.disk.rc" 2>/dev/null || echo 1)"
+    if [ "${disk_rc}" -ne 0 ]; then
+      if [ -s "${READBACK_DIR}/${idx}.disk.err" ]; then
+        cat "${READBACK_DIR}/${idx}.disk.err" >&2
+      fi
+      failed_disk_describe_nodes+=("${node}")
+    else
+      boot_disk_readback_args+=(--boot-disk-readback-entry "${node}=${READBACK_DIR}/${idx}.disk.json")
+    fi
+  fi
 done
+
+if [ "${verify_boot_disk_image}" -eq 1 ]; then
+  boot_disk_readback_args+=(
+    --expected-source-image-id "${RESOLVED_IMAGE_ID}"
+    --expected-source-image-name "${RESOLVED_IMAGE_NAME}"
+  )
+fi
 
 readback_addresses=""
 readback_batch_rc=0
@@ -1410,13 +1443,17 @@ if [ "${#readback_entry_args[@]}" -gt 0 ]; then
     --ledger-file "${GCP_SPEND_LEDGER_FILE}" \
     --reservation-id "${SPEND_RESERVATION_ID}" \
     --expected-max-run-duration-seconds "${VM_MAX_RUN_DURATION_SECONDS}" \
-    "${readback_entry_args[@]}")" || readback_batch_rc=$?
+    "${readback_entry_args[@]}" \
+    "${boot_disk_readback_args[@]+"${boot_disk_readback_args[@]}"}")" || readback_batch_rc=$?
 fi
 if [ "${#failed_describe_nodes[@]}" -gt 0 ]; then
   fail "could not read back created VM ${failed_describe_nodes[0]} for lifetime verification"
 fi
+if [ "${#failed_disk_describe_nodes[@]}" -gt 0 ]; then
+  fail "could not read back boot disk for created VM ${failed_disk_describe_nodes[0]} for sourceImageId verification"
+fi
 if [ "${readback_batch_rc}" -ne 0 ]; then
-  fail "provider lifetime / bootDisk.autoDelete / address readback verification failed"
+  fail "provider lifetime / bootDisk.autoDelete / sourceImage / address readback verification failed"
 fi
 
 INTERNAL_IPS=()
