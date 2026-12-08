@@ -13,6 +13,7 @@
 //      and coalesced/deduplicated LightReady `putCommitIndex`.
 
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import os from 'node:os';
@@ -28,9 +29,17 @@ import {sha256Digest} from '../../src/runtime/oci-host-agent-durable-files.js';
 import {RAFT_COMPACTION_OUTCOME} from '../../src/raft/compaction-policy.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {
+  compactRaftRsCommittedPrefixAsync,
+} from '../../src/raft/raft-rs-snapshot-witness.js';
+import {
   RaftRsPeerIdentityRegistry,
   deriveRaftRsPeerId,
 } from '../../src/raft/raft-rs-peer-identity.js';
+import {
+  SNAPSHOT_WORKER_TASK,
+  SnapshotIoWorkerHost,
+  runSnapshotWorkerTask,
+} from '../../src/raft/snapshot-io-worker.js';
 import {computeRaftRsMaxCommittedHlc} from
   '../../src/raft/snapshot-application-content.js';
 import {
@@ -578,4 +587,262 @@ test('raft_ready_persist commit-only fast path avoids FULL flips and LightReady 
 
 test('deriveRaftRsPeerId helper remains deterministic for compact_log replica identity sync', () => {
   assert.equal(deriveRaftRsPeerId('track-a1-p1-r1'), deriveRaftRsPeerId('track-a1-p1-r1'));
+});
+
+test('SnapshotIoWorkerHost isolates stale W1 exit from replacement W2 and cleans up sync DataCloneError', async (t) => {
+  class FakeWorker extends EventEmitter {
+    refCount = 0;
+    unrefCount = 0;
+    posted = [];
+    throwOnPost = null;
+
+    ref() {
+      this.refCount += 1;
+    }
+
+    unref() {
+      this.unrefCount += 1;
+    }
+
+    postMessage(msg) {
+      if (this.throwOnPost) {
+        const err = this.throwOnPost;
+        this.throwOnPost = null;
+        throw err;
+      }
+      this.posted.push(msg);
+    }
+  }
+
+  // 1. Stale W1 EXIT after W1 ERROR and replacement W2 spawn must NOT reject W2's in-flight promise.
+  const workers = [];
+  const host = new SnapshotIoWorkerHost({
+    createWorker: () => {
+      const worker = new FakeWorker();
+      workers.push(worker);
+      return worker;
+    },
+  });
+
+  const p1 = host.run('task-w1', {n: 1});
+  assert.equal(workers.length, 1);
+  const w1 = workers[0];
+  w1.emit('error', new Error('w1 fatal crash'));
+  await assert.rejects(p1, /w1 fatal crash/);
+
+  const p2 = host.run('task-w2', {n: 2});
+  assert.equal(workers.length, 2, 'spawns replacement worker W2 after W1 error');
+  const w2 = workers[1];
+  assert.equal(w2.posted.length, 1);
+  assert.equal(w2.refCount, 1);
+  assert.equal(w2.unrefCount, 0);
+
+  // Delayed W1 EXIT must NOT reject p2 or clear active worker W2!
+  w1.emit('exit', 1);
+  let p2SettledEarly = false;
+  p2.then(() => {
+    p2SettledEarly = true;
+  }, () => {
+    p2SettledEarly = true;
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(p2SettledEarly, false, 'stale W1 exit must leave W2 promise pending');
+
+  // Completing W2's request resolves p2 cleanly and unrefs W2!
+  w2.emit('message', {id: w2.posted[0].id, ok: true, value: 'w2-healthy'});
+  assert.equal(await p2, 'w2-healthy');
+  assert.equal(w2.unrefCount, 1, 'W2 unrefs cleanly once idle');
+
+  // 2. Synchronous postMessage throw (DataCloneError) cleans pending map and unrefs worker.
+  w2.throwOnPost = new globalThis.DOMException('Functions cannot be cloned', 'DataCloneError');
+  await assert.rejects(
+    host.run('task-bad', {fn: () => {}}),
+    (err) => err && err.name === 'DataCloneError',
+  );
+  assert.equal(w2.unrefCount, 2, 'sync postMessage throw unrefs idle worker immediately');
+
+  // Subsequent request on W2 still succeeds cleanly (no leaked pending entry).
+  const p3 = host.run('task-after-clone-err', {ok: true});
+  assert.equal(w2.posted.length, 2);
+  w2.emit('message', {id: w2.posted[1].id, ok: true, value: 'recovered'});
+  assert.equal(await p3, 'recovered');
+  assert.equal(w2.unrefCount, 3);
+
+  // 3. Real production SnapshotIoWorkerHost rejects real DataCloneError cleanly
+  //    and remains healthy for a subsequent real worker task.
+  await assert.rejects(
+    runSnapshotWorkerTask(SNAPSHOT_WORKER_TASK.READ_CHECKPOINT, {
+      checkpointDir: '/nonexistent',
+      nonCloneable: () => {},
+    }),
+    (err) => err && err.name === 'DataCloneError',
+  );
+  const workDir = makeTempDir(t, 'track-a1-worker-clone-');
+  const missingResult = await runSnapshotWorkerTask(
+    SNAPSHOT_WORKER_TASK.READ_CHECKPOINT,
+    {checkpointDir: path.join(workDir, 'absent')},
+  );
+  assert.equal(missingResult.outcome, RAFT_CHECKPOINT_VALIDATION_OUTCOME.PARTIAL);
+});
+
+test('snapshot-transfer-receiver cancel() closes staging handle and releases root ownership when flushDurabilityAsync throws', async (t) => {
+  const workDir = makeTempDir(t, 'track-a1-cancel-err-');
+  const sourceDbPath = path.join(workDir, 'src.db');
+  const senderRoot = path.join(workDir, 'sender');
+  const receiverRoot = path.join(workDir, 'receiver');
+  const sourceDb = new Database(sourceDbPath);
+  t.after(() => {
+    if (sourceDb.open) sourceDb.close();
+  });
+  seedLargeReplica(sourceDb, 15, 512);
+  const created = await createSqliteStateMachineCheckpoint({
+    db: sourceDb,
+    identity: IDENTITY,
+    checkpointsRoot: senderRoot,
+    raftRsGroupId: PARTITION_ID,
+  });
+  assert.equal(created.outcome, 'created');
+  const payloadBytes = fs.readFileSync(
+    path.join(created.checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE),
+  );
+  const chunkSizeBytes = 4096;
+  const chunkCount = snapshotTransferChunkCount(payloadBytes.length, chunkSizeBytes);
+  assert.ok(chunkCount >= 2);
+
+  let failNextSync = false;
+  let closeCalls = 0;
+  const origOpen = fs.promises.open;
+  const openMock = t.mock.method(fs.promises, 'open', async (file, ...rest) => {
+    const handle = await Reflect.apply(origOpen, fs.promises, [file, ...rest]);
+    if (String(file).endsWith('transfer-payload')) {
+      const origSync = handle.sync.bind(handle);
+      const origClose = handle.close.bind(handle);
+      handle.sync = async () => {
+        if (failNextSync) {
+          failNextSync = false;
+          throw new Error('simulated cancel sync EIO');
+        }
+        return origSync();
+      };
+      handle.close = async () => {
+        closeCalls += 1;
+        return origClose();
+      };
+    }
+    return handle;
+  });
+
+  const makeOffer = (transferId) => ({
+    kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER,
+    protocolName: RAFT_SNAPSHOT_TRANSFER_PROTOCOL_NAME,
+    protocolVersion: RAFT_SNAPSHOT_TRANSFER_PROTOCOL_VERSION,
+    transferId,
+    descriptor: created.descriptor,
+    chunkSizeBytes,
+    chunkCount,
+  });
+
+  const receiverA = createSnapshotTransferReceiver({
+    checkpointsRoot: receiverRoot,
+    expectedIdentity: IDENTITY,
+    chunkSizeBytes,
+    durabilityFlushIntervalBytes: 1024 * 1024,
+  });
+  assert.equal(
+    (await receiverA.acceptOffer(makeOffer('tx-cancel-fail'))).outcome,
+    RAFT_SNAPSHOT_TRANSFER_ACCEPT_OUTCOME.ACCEPTED,
+  );
+  const chunk0 = payloadBytes.subarray(0, chunkSizeBytes);
+  assert.equal(
+    (await receiverA.receiveChunkFrame({
+      transferId: 'tx-cancel-fail',
+      chunkIndex: 0,
+      byteLength: chunk0.length,
+      chunkDigest: sha256Digest(chunk0),
+    }, chunk0)).outcome,
+    RAFT_SNAPSHOT_TRANSFER_CHUNK_OUTCOME.VERIFIED,
+  );
+
+  // Trigger sync failure during cancel() — must STILL close handle & release root ownership!
+  failNextSync = true;
+  await assert.rejects(
+    () => receiverA.cancel(),
+    /simulated cancel sync EIO/,
+  );
+  assert.equal(closeCalls, 1, 'cancel() must close staging handle in finally even when sync throws');
+  openMock.mock.restore();
+
+  // Subsequent receiver on the same checkpointsRoot acquires ownership cleanly and completes!
+  const receiverB = createSnapshotTransferReceiver({
+    checkpointsRoot: receiverRoot,
+    expectedIdentity: IDENTITY,
+    chunkSizeBytes,
+    durabilityFlushIntervalBytes: 1024 * 1024,
+  });
+  const acceptB = await receiverB.acceptOffer(makeOffer('tx-after-cancel-fail'));
+  assert.equal(acceptB.outcome, RAFT_SNAPSHOT_TRANSFER_ACCEPT_OUTCOME.ACCEPTED);
+  for (let i = acceptB.resumeChunkCount; i < chunkCount; i += 1) {
+    const start = i * chunkSizeBytes;
+    const slice = payloadBytes.subarray(
+      start, Math.min(payloadBytes.length, start + chunkSizeBytes));
+    const res = await receiverB.receiveChunkFrame({
+      transferId: 'tx-after-cancel-fail',
+      chunkIndex: i,
+      byteLength: slice.length,
+      chunkDigest: sha256Digest(slice),
+    }, slice);
+    assert.equal(res.outcome, RAFT_SNAPSHOT_TRANSFER_CHUNK_OUTCOME.VERIFIED);
+  }
+  const done = await receiverB.complete();
+  assert.equal(done.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED);
+});
+
+test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user transaction between chunks instead of stranding rows', async (t) => {
+  const workDir = makeTempDir(t, 'track-a1-chunk-wait-');
+  const dbPath = path.join(workDir, 'chunk-wait.db');
+  const db = new Database(dbPath);
+  t.after(() => {
+    if (db.open) db.close();
+  });
+  const totalEntries = 2500;
+  seedLargeReplica(db, totalEntries, 16);
+
+  const store = new RaftRsDurableStore(db);
+  let txNumber = 0;
+  let userTxInjected = false;
+  let userTxCommitted = false;
+  const origTx = store.transaction.bind(store);
+  store.transaction = (...args) => {
+    const result = origTx(...args);
+    txNumber += 1;
+    // Immediately after chunk 1 commits, open a brief real user transaction
+    // for 24 ms so chunk 2 initially sees USER_TRANSACTION_OPEN, then ADMITTED.
+    if (txNumber === 1) {
+      userTxInjected = true;
+      db.exec('BEGIN');
+      setTimeout(() => {
+        if (db.open && db.inTransaction) {
+          db.exec('COMMIT');
+          userTxCommitted = true;
+        }
+      }, 24);
+    }
+    return result;
+  };
+
+  const result = await compactRaftRsCommittedPrefixAsync(
+    store,
+    PARTITION_ID,
+    {toIndex: totalEntries, deleteChunkSize: 500},
+    pruneCompactedStatementOutcomeEffectsIn,
+  );
+  assert.equal(userTxInjected, true);
+  assert.equal(userTxCommitted, true, 'chunk drain waited for the brief user transaction to commit');
+  assert.equal(result.outcome, RAFT_COMPACTION_OUTCOME.COMPACTED);
+  assert.equal(result.removedEntryCount, totalEntries, 'all 2500 compacted rows deleted across chunks');
+  assert.equal(result.deletedChunks, 5, 'all 5 chunks completed cleanly');
+  const remaining = db.prepare(
+    'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
+  ).get(PARTITION_ID).n;
+  assert.equal(remaining, 0, 'zero compacted log rows stranded on disk after transient USER_TRANSACTION_OPEN');
 });

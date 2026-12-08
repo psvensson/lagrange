@@ -50,6 +50,10 @@ import {
 } from './snapshot-catchup-constants.js';
 import {requestSnapshotInstall} from './snapshot-install.js';
 import {snapshotImageNamesReceiver} from './snapshot-receiver-admission.js';
+import {
+  pinCatchupInstallRoot,
+  pinGenerationInProcess,
+} from './snapshot-retention.js';
 import {RAFT_SNAPSHOT_INSTALL_OUTCOME} from './snapshot-install-constants.js';
 import {
   RAFT_SNAPSHOT_TRANSFER_OUTCOME,
@@ -427,13 +431,14 @@ function resolveExpectedIdentityValue(expectedIdentity) {
  *   the new service (registry handoff — the caller swaps its own maps)
  * @return {Promise<Object>} typed frozen orchestration result
  */
-async function orchestrateSnapshotCatchupInstall(options) {
+async function executeCatchupInstallOrchestration(options, pinGeneration) {
   const {service, receiveOptions} = options;
   const transfer = await receiveSnapshotTransfer(receiveOptions);
   if (transfer.outcome !== RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED) {
     return orchestrationResult(INSTALL_ORCHESTRATION.RECEIVE_FAILED,
       {transfer});
   }
+  pinGeneration(transfer.descriptor.lastIncludedIndex);
   try {
     await service.shutdown();
   } catch (error) {
@@ -480,6 +485,24 @@ async function orchestrateSnapshotCatchupInstall(options) {
     install,
     service: replacement,
   });
+}
+
+async function orchestrateSnapshotCatchupInstall(options) {
+  const {checkpointsRoot} = options.receiveOptions;
+  const releaseRootPin = pinCatchupInstallRoot(checkpointsRoot);
+  const generationPins = [];
+  const pinGeneration = (generationIndex) => {
+    generationPins.push(
+      pinGenerationInProcess(checkpointsRoot, generationIndex));
+  };
+  try {
+    return await executeCatchupInstallOrchestration(options, pinGeneration);
+  } finally {
+    for (const release of generationPins) {
+      release();
+    }
+    releaseRootPin();
+  }
 }
 
 export {

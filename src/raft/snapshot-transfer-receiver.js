@@ -28,6 +28,7 @@ import {
   validateCheckpointDescriptor,
 } from './snapshot-checkpoint-format.js';
 import {readCheckpointAsync} from './snapshot-checkpoint-store.js';
+import {pinGenerationInProcess} from './snapshot-retention.js';
 import {
   ensureDirectoryAsync,
   fsyncDirectoryAsync,
@@ -384,17 +385,23 @@ function createSnapshotTransferReceiver(options) {
   };
 
   const discardStagingAsync = async () => {
-    await closeStagingHandle();
-    if (session.transferDir && isActiveOwner()) {
-      await fs.promises.rm(session.transferDir, {recursive: true, force: true});
+    try {
+      await closeStagingHandle();
+      if (session.transferDir && isActiveOwner()) {
+        await fs.promises.rm(session.transferDir, {recursive: true, force: true});
+      }
+    } finally {
+      releaseActiveOwnership();
     }
-    releaseActiveOwnership();
   };
 
   session.supersedeAsync = async () => {
     session.state = RECEIVER_STATE.ABORTED;
-    await closeStagingHandle();
-    releaseActiveOwnership();
+    try {
+      await closeStagingHandle();
+    } finally {
+      releaseActiveOwnership();
+    }
   };
 
   const openStagingAsync = async (boundary) => {
@@ -433,38 +440,43 @@ function createSnapshotTransferReceiver(options) {
   };
 
   const publishGenerationAsync = async () => {
-    const generationDir = path.join(
-      checkpointsRoot, String(session.descriptor.lastIncludedIndex));
-    const staged = stagingPath();
-    const stagedSize = await statSizeOrNull(staged);
-    if (stagedSize !== session.descriptor.payloadByteLength) {
-      return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
+    const generationIndex = session.descriptor.lastIncludedIndex;
+    const generationDir = path.join(checkpointsRoot, String(generationIndex));
+    const releasePin = pinGenerationInProcess(checkpointsRoot, generationIndex);
+    try {
+      const staged = stagingPath();
+      const stagedSize = await statSizeOrNull(staged);
+      if (stagedSize !== session.descriptor.payloadByteLength) {
+        return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
+      }
+      const {digest: wholeDigest} = await streamedFileDigestAsync(staged);
+      if (wholeDigest !== session.descriptor.payloadDigest) {
+        return completionAbortAsync(ABORT.PAYLOAD_DIGEST_MISMATCH);
+      }
+      await ensureDirectoryAsync(generationDir);
+      await fs.promises.rename(
+        staged, path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE));
+      await fsyncDirectoryAsync(generationDir);
+      await writeAtomicDurableAsync(
+        path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
+        session.descriptor);
+      const published = await readCheckpointAsync({
+        checkpointDir: generationDir,
+        expectedIdentity: identityOf(),
+        skipDigest: true,
+      });
+      if (published.outcome !== VALIDATION.VALID) {
+        return completionAbortAsync(ABORT.PUBLICATION_INVALID, published.reasons);
+      }
+      session.state = RECEIVER_STATE.COMPLETED;
+      await discardStagingAsync();
+      return snapshotTransferResult(OUTCOME.COMPLETED, {
+        checkpointDir: generationDir,
+        descriptor: published.descriptor,
+      });
+    } finally {
+      releasePin();
     }
-    const {digest: wholeDigest} = await streamedFileDigestAsync(staged);
-    if (wholeDigest !== session.descriptor.payloadDigest) {
-      return completionAbortAsync(ABORT.PAYLOAD_DIGEST_MISMATCH);
-    }
-    await ensureDirectoryAsync(generationDir);
-    await fs.promises.rename(
-      staged, path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE));
-    await fsyncDirectoryAsync(generationDir);
-    await writeAtomicDurableAsync(
-      path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
-      session.descriptor);
-    const published = await readCheckpointAsync({
-      checkpointDir: generationDir,
-      expectedIdentity: identityOf(),
-      skipDigest: true,
-    });
-    if (published.outcome !== VALIDATION.VALID) {
-      return completionAbortAsync(ABORT.PUBLICATION_INVALID, published.reasons);
-    }
-    session.state = RECEIVER_STATE.COMPLETED;
-    await discardStagingAsync();
-    return snapshotTransferResult(OUTCOME.COMPLETED, {
-      checkpointDir: generationDir,
-      descriptor: published.descriptor,
-    });
   };
 
   return Object.freeze({
@@ -577,12 +589,18 @@ function createSnapshotTransferReceiver(options) {
     cancel() {
       return transferRootCoordinator.serialize(rootKey, async () => {
         session.state = RECEIVER_STATE.ABORTED;
-        if (isActiveOwner() && session.handle !== null &&
-            session.bytesSinceFlush > 0) {
-          await flushDurabilityAsync();
+        try {
+          if (isActiveOwner() && session.handle !== null &&
+              session.bytesSinceFlush > 0) {
+            await flushDurabilityAsync();
+          }
+        } finally {
+          try {
+            await closeStagingHandle();
+          } finally {
+            releaseActiveOwnership();
+          }
         }
-        await closeStagingHandle();
-        releaseActiveOwnership();
       });
     },
     abandon() {

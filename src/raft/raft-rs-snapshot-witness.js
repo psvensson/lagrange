@@ -584,8 +584,35 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
     first.maxCommittedHlc, deletedChunks);
 }
 
+// ends-on: concurrent user transaction finishes and store persistence admission returns to ADMITTED
+const CHUNK_ADMISSION_WAIT_POLL_MS = 8;
+const CHUNK_ADMISSION_MAX_POLLS = 10;
+
 function yieldEventLoopTurn() {
   return new Promise((resolve) => setImmediate(resolve));
+}
+
+function waitChunkAdmissionPollMs(delayMs) {
+  return new Promise((resolve) => setTimeout(resolve, delayMs));
+}
+
+async function awaitChunkPersistenceAdmission(store) {
+  if (!store.db.open) {
+    return false;
+  }
+  if (store.persistenceAdmission() === RAFT_RS_PERSISTENCE_ADMISSION.ADMITTED) {
+    return true;
+  }
+  for (let poll = 0; poll < CHUNK_ADMISSION_MAX_POLLS; poll += 1) {
+    await waitChunkAdmissionPollMs(CHUNK_ADMISSION_WAIT_POLL_MS);
+    if (!store.db.open) {
+      return false;
+    }
+    if (store.persistenceAdmission() === RAFT_RS_PERSISTENCE_ADMISSION.ADMITTED) {
+      return true;
+    }
+  }
+  return false;
 }
 
 async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
@@ -607,8 +634,7 @@ async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
   let deletedChunks = 1;
   while (lastChunkRemoved >= chunkSize && store.db.open) {
     await yieldEventLoopTurn();
-    if (!store.db.open ||
-        store.persistenceAdmission() !== RAFT_RS_PERSISTENCE_ADMISSION.ADMITTED) {
+    if (!(await awaitChunkPersistenceAdmission(store))) {
       break;
     }
     lastChunkRemoved = store.transaction(

@@ -37,7 +37,23 @@ import {WORKFLOW_FAMILY} from '../../src/partition/partition-constants.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RAFT_LEADERSHIP_TRANSFER_SUCCESSOR} from '../../src/raft/raft-operation-port-constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
+import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
+import {RaftRsReplicaLifecycleOwner} from '../../src/raft/raft-rs-replica-lifecycle-owner.js';
+import {
+  buildSnapshotCatchupIdentity,
+  orchestrateSnapshotCatchupInstall,
+} from '../../src/raft/snapshot-catchup.js';
+import {
+  RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME,
+} from '../../src/raft/snapshot-catchup-constants.js';
+import {
+  createSqliteStateMachineCheckpoint,
+  listCheckpointGenerations,
+} from '../../src/raft/snapshot-checkpoint-store.js';
+import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
+import {serveSnapshotTransfer} from '../../src/raft/snapshot-transfer.js';
 import {REPLICA_DB_PRAGMA} from '../../src/storage/storage-constants.js';
+import {createInProcWebSocketPair} from '../../src/transport/inproc-transport.js';
 import {PartitionNodeCluster} from '../raft/raft-rs-backend/partition-node-cluster.js';
 
 function makeTempDir(t, prefix) {
@@ -309,4 +325,207 @@ test('measurePartitionLogicalDataSizeBytes isolates small tables from internal c
   const secondBytes = measurePartitionLogicalDataSizeBytes(largeReplica, {force: true});
   assert.equal(secondBytes, expectedAllocated);
   assert.equal(dbstatCalls, 0, 'steady-state large-table measurement executes 0 dbstat queries (pure O(1))');
+});
+
+test('follower cadence never deletes incoming catch-up generations > committedIndex or races orchestrateSnapshotCatchupInstall', async (t) => {
+  const workDir = makeTempDir(t, 'track-a1-catchup-race-');
+  const partitionId = 'catchup-race-p1';
+  const tableName = 'catchup_race_rows';
+  const leaderReplicaId = `${partitionId}-r1`;
+  const followerReplicaId = `${partitionId}-r2`;
+  const identity = buildSnapshotCatchupIdentity({
+    partitionId,
+    tableName,
+    membershipEpoch: 1,
+    clusterId: 'cluster-catchup-race',
+  });
+
+  const seedReplicaDb = (dbPath, appliedCount, localReplicaId) => {
+    fs.mkdirSync(path.dirname(dbPath), {recursive: true});
+    const db = new Database(dbPath);
+    db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
+    db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+    db.exec(`CREATE TABLE ${tableName} (id INTEGER PRIMARY KEY, val TEXT)`);
+    const store = new RaftRsDurableStore(db);
+    const registry = new RaftRsPeerIdentityRegistry(db);
+    const p1 = registry.registerReplica(leaderReplicaId);
+    const p2 = registry.registerReplica(followerReplicaId);
+    const localPeerId = localReplicaId === leaderReplicaId ? p1 : p2;
+    const lifecycle = new RaftRsReplicaLifecycleOwner({
+      db,
+      groupId: partitionId,
+      peerId: localPeerId,
+      replicaIdentity: localReplicaId,
+    });
+    const confState = {
+      voters: [p1, p2],
+      learners: [],
+      votersOutgoing: [],
+      learnersNext: [],
+      autoLeave: false,
+    };
+    const insertRow = db.prepare(`INSERT INTO ${tableName} (id, val) VALUES (?, ?)`);
+    const entries = [];
+    for (let i = 1; i <= appliedCount; i += 1) {
+      entries.push({
+        index: String(i),
+        term: '1',
+        entryType: 0,
+        data: Buffer.from(JSON.stringify({id: i})).toString('base64'),
+      });
+    }
+    store.transaction(() => {
+      lifecycle.recordOpeningHistory(lifecycle.incarnation);
+      store.putBootstrapAppliedState(partitionId, confState, {
+        bootstrapIndex: '0',
+        admissionIndex: '0',
+        membershipGenerationIndex: '1',
+      });
+      store.appendEntries(partitionId, entries);
+      for (let i = 1; i <= appliedCount; i += 1) {
+        insertRow.run(i, `row-${i}`);
+      }
+      store.putAppliedState(partitionId, String(appliedCount), confState, undefined, '1');
+      store.putHardState(partitionId, {term: '1', vote: p1, commit: String(appliedCount)});
+    });
+    return db;
+  };
+
+  // Leader at committedIndex = 20 seals generation 20.
+  const leaderDbPath = path.join(workDir, 'leader', 'replica.db');
+  const leaderDb = seedReplicaDb(leaderDbPath, 20, leaderReplicaId);
+  t.after(() => {
+    if (leaderDb.open) leaderDb.close();
+  });
+  const leaderCheckpointsRoot = resolveReplicaCheckpointsRoot(leaderDbPath);
+  const leaderCreated = await createSqliteStateMachineCheckpoint({
+    db: leaderDb,
+    identity,
+    checkpointsRoot: leaderCheckpointsRoot,
+    raftRsGroupId: partitionId,
+  });
+  assert.equal(leaderCreated.outcome, 'created');
+  assert.equal(leaderCreated.descriptor.lastIncludedIndex, 20);
+
+  // Lagging follower at committedIndex = 5.
+  const followerDbPath = path.join(workDir, 'follower', 'replica.db');
+  const followerDb = seedReplicaDb(followerDbPath, 5, followerReplicaId);
+  t.after(() => {
+    if (followerDb.open) followerDb.close();
+  });
+  const followerCheckpointsRoot = resolveReplicaCheckpointsRoot(followerDbPath);
+  let followerCadence = null;
+  const followerService = {
+    partitionId,
+    tableId: tableName,
+    tableName,
+    replicaId: followerReplicaId,
+    dbPath: followerDbPath,
+    db: followerDb,
+    role: RAFT_ROLE.FOLLOWER,
+    isShutdown: false,
+    isShuttingDown: false,
+    systemTableCache: null,
+    async shutdown() {
+      this.isShuttingDown = true;
+      // Fire follower cadence right in the dangerous gap AFTER transfer/20
+      // progress marker deletion and BEFORE install-marker.json publication.
+      const duringShutdown = await followerCadence.tick(Date.now());
+      assert.ok(
+        duringShutdown.outcome === RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT ||
+          duringShutdown.outcome === RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER,
+        `cadence tick during shutdown must not prune catch-up gen (got ${duringShutdown.outcome})`,
+      );
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      if (this.db.open) this.db.close();
+      this.isShutdown = true;
+    },
+  };
+  followerCadence = createPartitionSnapshotCadence({
+    service: followerService,
+    entryThreshold: 100,
+  });
+
+  // Scenario A: Even without orchestrateSnapshotCatchupInstall active, a received
+  // generation > committedIndex sitting on disk must NEVER be deleted by follower cadence.
+  const preCopiedDir = path.join(followerCheckpointsRoot, '20');
+  fs.cpSync(leaderCreated.checkpointDir, preCopiedDir, {recursive: true});
+  const preTick = await followerCadence.tick(Date.now());
+  assert.equal(preTick.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD);
+  assert.ok(
+    fs.existsSync(preCopiedDir),
+    'follower cadence must NEVER delete generation 20 when local committedIndex is 5',
+  );
+  fs.rmSync(preCopiedDir, {recursive: true, force: true});
+
+  // Scenario B: Full serveSnapshotTransfer + orchestrateSnapshotCatchupInstall
+  // racing aggressively with concurrent follower cadence ticks across receive ->
+  // transfer-marker removal -> service.shutdown() -> requestSnapshotInstall!
+  const {a: leaderSocket, b: followerSocket} = createInProcWebSocketPair();
+  let ticking = true;
+  const raceLoop = (async () => {
+    while (ticking) {
+      await followerCadence.tick(Date.now());
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+
+  let replacementDb = null;
+  let registered = null;
+  t.after(() => {
+    if (replacementDb && replacementDb.open) replacementDb.close();
+  });
+
+  let served;
+  let installed;
+  try {
+    [served, installed] = await Promise.all([
+      serveSnapshotTransfer({
+        socket: leaderSocket,
+        checkpointsRoot: leaderCheckpointsRoot,
+        generationIndex: 20,
+        transferId: 'race-transfer-20',
+        chunkSizeBytes: 8192,
+      }),
+      orchestrateSnapshotCatchupInstall({
+        service: followerService,
+        receiveOptions: {
+          socket: followerSocket,
+          checkpointsRoot: followerCheckpointsRoot,
+          expectedIdentity: identity,
+          chunkSizeBytes: 8192,
+        },
+        async createPartitionService(reopenOpts) {
+          replacementDb = new Database(reopenOpts.dbPath);
+          return {
+            partitionId: reopenOpts.partitionId,
+            dbPath: reopenOpts.dbPath,
+            db: replacementDb,
+            isShutdown: false,
+          };
+        },
+        async registerReplacementService(svc) {
+          registered = svc;
+        },
+      }),
+    ]);
+  } finally {
+    ticking = false;
+    await raceLoop;
+    leaderSocket.close();
+    followerSocket.close();
+  }
+
+  assert.equal(served.outcome, 'completed');
+  assert.equal(
+    installed.outcome,
+    RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME.INSTALLED_AND_RECREATED,
+    `catch-up install must succeed despite concurrent follower cadence (got ${JSON.stringify(installed)})`,
+  );
+  assert.ok(registered && replacementDb);
+  assert.ok(listCheckpointGenerations(followerCheckpointsRoot).includes(20));
+  const rowCount = replacementDb.prepare(`SELECT COUNT(*) AS n FROM ${tableName}`).get().n;
+  assert.equal(rowCount, 20, 'recreated follower has all 20 installed rows');
+  const meta = RaftRsDurableStore.readDurableMetadataIn(replacementDb, partitionId);
+  assert.equal(meta.appliedIndex, '20', 'recreated follower appliedIndex advanced to 20');
 });

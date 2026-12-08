@@ -569,31 +569,40 @@ if (!isMainThread && workerData?.[SNAPSHOT_WORKER_FLAG] === true && parentPort) 
 // Owner-held lazy persistent worker host (unref'd when idle).
 // ---------------------------------------------------------------------------
 
-class SnapshotIoWorkerHost {
-  #worker = null;
-  #nextRequestId = 1;
-  #pending = new Map();
+function createDefaultSnapshotIoWorker() {
+  return new Worker(WORKER_SCRIPT_PATH, {
+    workerData: {[SNAPSHOT_WORKER_FLAG]: true},
+  });
+}
 
-  #rejectAllPending(error) {
-    const entries = [...this.#pending.values()];
-    this.#pending.clear();
+class SnapshotIoWorkerHost {
+  #active = null;
+  #nextRequestId = 1;
+  #createWorker;
+
+  constructor({createWorker = createDefaultSnapshotIoWorker} = {}) {
+    this.#createWorker = createWorker;
+  }
+
+  #rejectWorkerPending(workerState, error) {
+    const entries = [...workerState.pending.values()];
+    workerState.pending.clear();
     for (const entry of entries) {
       entry.reject(error);
     }
   }
 
-  #ensureWorker() {
-    if (this.#worker !== null) {
-      return this.#worker;
+  #ensureWorkerState() {
+    if (this.#active !== null) {
+      return this.#active;
     }
-    const worker = new Worker(WORKER_SCRIPT_PATH, {
-      workerData: {[SNAPSHOT_WORKER_FLAG]: true},
-    });
+    const worker = this.#createWorker();
+    const workerState = {worker, pending: new Map()};
     worker.on(WORKER_EVENT.MESSAGE, (message) => {
-      const entry = this.#pending.get(message.id);
+      const entry = workerState.pending.get(message.id);
       if (!entry) return;
-      this.#pending.delete(message.id);
-      if (this.#pending.size === 0 && this.#worker === worker) {
+      workerState.pending.delete(message.id);
+      if (workerState.pending.size === 0 && this.#active === workerState) {
         worker.unref();
       }
       if (message.ok) {
@@ -603,32 +612,41 @@ class SnapshotIoWorkerHost {
       }
     });
     worker.on(WORKER_EVENT.ERROR, (error) => {
-      if (this.#worker === worker) {
-        this.#worker = null;
+      if (this.#active === workerState) {
+        this.#active = null;
       }
-      this.#rejectAllPending(error);
+      this.#rejectWorkerPending(workerState, error);
     });
     worker.on(WORKER_EVENT.EXIT, (code) => {
-      if (this.#worker === worker) {
-        this.#worker = null;
+      if (this.#active === workerState) {
+        this.#active = null;
       }
-      if (this.#pending.size > 0) {
-        this.#rejectAllPending(
+      if (workerState.pending.size > 0) {
+        this.#rejectWorkerPending(
+          workerState,
           new Error(`Snapshot I/O worker exited unexpectedly with code ${code}`));
       }
     });
-    this.#worker = worker;
-    return worker;
+    this.#active = workerState;
+    return workerState;
   }
 
   run(task, payload) {
-    const worker = this.#ensureWorker();
+    const workerState = this.#ensureWorkerState();
     const id = this.#nextRequestId;
     this.#nextRequestId += 1;
-    worker.ref();
+    workerState.worker.ref();
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, {resolve, reject});
-      worker.postMessage({id, task, payload});
+      workerState.pending.set(id, {resolve, reject});
+      try {
+        workerState.worker.postMessage({id, task, payload});
+      } catch (error) {
+        workerState.pending.delete(id);
+        if (workerState.pending.size === 0 && this.#active === workerState) {
+          workerState.worker.unref();
+        }
+        reject(error);
+      }
     });
   }
 }
@@ -646,6 +664,7 @@ export {
   readCheckpointDescriptorSync,
   runSnapshotWorkerTask,
   SNAPSHOT_WORKER_TASK,
+  SnapshotIoWorkerHost,
   streamedFileDigestAsync,
   streamedFileDigestSync,
   validateCheckpointSync,

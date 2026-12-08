@@ -42,6 +42,86 @@ const NO_GENERATION_INDEX = 0;
 const DECIMAL_RADIX = 10;
 const UTF8 = 'utf8';
 
+// Owner-held in-process retention pins (ref-counted per resolved checkpointsRoot).
+// Protects active catch-up installs and receiver publish transitions across the
+// window between transfer staging deletion and install marker publication.
+class InProcessRetentionPinRegistry {
+  #generationPinCountsByRoot = new Map();
+  #activeCatchupCountByRoot = new Map();
+
+  #normalizeRoot(checkpointsRoot) {
+    return path.resolve(checkpointsRoot);
+  }
+
+  pinGeneration(checkpointsRoot, generationIndex) {
+    const rootKey = this.#normalizeRoot(checkpointsRoot);
+    let counts = this.#generationPinCountsByRoot.get(rootKey);
+    if (!counts) {
+      counts = new Map();
+      this.#generationPinCountsByRoot.set(rootKey, counts);
+    }
+    counts.set(generationIndex, (counts.get(generationIndex) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const current = this.#generationPinCountsByRoot.get(rootKey);
+      if (!current) return;
+      const next = (current.get(generationIndex) ?? 0) - 1;
+      if (next <= 0) {
+        current.delete(generationIndex);
+        if (current.size === 0) {
+          this.#generationPinCountsByRoot.delete(rootKey);
+        }
+      } else {
+        current.set(generationIndex, next);
+      }
+    };
+  }
+
+  pinCatchupRoot(checkpointsRoot) {
+    const rootKey = this.#normalizeRoot(checkpointsRoot);
+    this.#activeCatchupCountByRoot.set(
+      rootKey, (this.#activeCatchupCountByRoot.get(rootKey) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const next = (this.#activeCatchupCountByRoot.get(rootKey) ?? 0) - 1;
+      if (next <= 0) {
+        this.#activeCatchupCountByRoot.delete(rootKey);
+      } else {
+        this.#activeCatchupCountByRoot.set(rootKey, next);
+      }
+    };
+  }
+
+  listPinnedGenerations(checkpointsRoot) {
+    const counts = this.#generationPinCountsByRoot.get(
+      this.#normalizeRoot(checkpointsRoot));
+    return counts ? [...counts.keys()] : [];
+  }
+
+  isCatchupActive(checkpointsRoot) {
+    return (this.#activeCatchupCountByRoot.get(
+      this.#normalizeRoot(checkpointsRoot)) ?? 0) > 0;
+  }
+}
+
+const inProcessRetentionPins = new InProcessRetentionPinRegistry();
+
+function pinGenerationInProcess(checkpointsRoot, generationIndex) {
+  return inProcessRetentionPins.pinGeneration(checkpointsRoot, generationIndex);
+}
+
+function pinCatchupInstallRoot(checkpointsRoot) {
+  return inProcessRetentionPins.pinCatchupRoot(checkpointsRoot);
+}
+
+function isCatchupInstallActive(checkpointsRoot) {
+  return inProcessRetentionPins.isCatchupActive(checkpointsRoot);
+}
+
 // Install-marker states that pin their generation (an active install). A
 // REJECTED marker is not an active install per R4 and does NOT pin — its
 // generation stays protected only by the newest/bounded rules.
@@ -157,6 +237,10 @@ function gatherRetentionPins(options) {
   for (const index of readTransferMarkerPins(options.checkpointsRoot)) {
     pins.add(index);
   }
+  for (const index of inProcessRetentionPins.listPinnedGenerations(
+    options.checkpointsRoot)) {
+    pins.add(index);
+  }
   for (const index of options.inProcessPins ?? []) {
     if (Number.isSafeInteger(index)) {
       pins.add(index);
@@ -218,7 +302,11 @@ function collectGarbage(checkpointsRoot, partial, pinned, transferPins) {
 function sweepCheckpointGenerations(options) {
   const {checkpointsRoot} = options;
   const retainedCount = resolveRetainedCount(options.retainedGenerationCount);
-  const pinned = new Set(options.pinnedGenerationIndexes ?? []);
+  const catchupActive = inProcessRetentionPins.isCatchupActive(checkpointsRoot);
+  const pinned = new Set([
+    ...(options.pinnedGenerationIndexes ?? []),
+    ...inProcessRetentionPins.listPinnedGenerations(checkpointsRoot),
+  ]);
   const transferPins = new Set(readTransferMarkerPins(checkpointsRoot));
   const complete = [];
   const partial = [];
@@ -226,8 +314,9 @@ function sweepCheckpointGenerations(options) {
     (hasGenerationDescriptor(checkpointsRoot, index) ? complete : partial)
       .push(index);
   }
-  const garbageCollected = collectGarbage(
-    checkpointsRoot, partial, pinned, transferPins);
+  const garbageCollected = catchupActive ?
+    [] :
+    collectGarbage(checkpointsRoot, partial, pinned, transferPins);
   const soleSourceKept = complete.length > 0 ?
     complete[complete.length - 1] :
     NO_GENERATION_INDEX;
@@ -241,7 +330,7 @@ function sweepCheckpointGenerations(options) {
       kept.push(index);
       continue;
     }
-    if (pinned.has(index)) {
+    if (catchupActive || pinned.has(index)) {
       kept.push(index);
       pinnedKept.push(index);
       continue;
@@ -255,7 +344,10 @@ function sweepCheckpointGenerations(options) {
 
 export {
   gatherRetentionPins,
+  isCatchupInstallActive,
   listCheckpointGenerations,
+  pinCatchupInstallRoot,
+  pinGenerationInProcess,
   RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT,
   sweepCheckpointGenerations,
 };

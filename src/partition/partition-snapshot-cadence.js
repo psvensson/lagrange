@@ -66,6 +66,7 @@ import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
 import {
   gatherRetentionPins,
+  isCatchupInstallActive,
   sweepCheckpointGenerations,
 } from '../raft/snapshot-retention.js';
 
@@ -224,6 +225,22 @@ function pruneVerifiedDescriptors(verifiedDescriptors, compactedIndex, generatio
   }
 }
 
+async function pruneInvalidLocalCheckpointAsync(
+  service, checkpointsRoot, checkpointDir, generationIndex,
+) {
+  if (!canMutateCheckpoints(service, checkpointsRoot)) {
+    return;
+  }
+  const refreshedPins = new Set(gatherRetentionPins({
+    checkpointsRoot,
+    inProcessPins: listInFlightGenerationIndexes(),
+  }));
+  if (!refreshedPins.has(generationIndex) &&
+      canMutateCheckpoints(service, checkpointsRoot)) {
+    await fs.promises.rm(checkpointDir, {recursive: true, force: true});
+  }
+}
+
 async function inspectCheckpointCoverageAsync(
   service,
   checkpointsRoot,
@@ -244,15 +261,19 @@ async function inspectCheckpointCoverageAsync(
       verifiedDescriptors?.delete(generationIndex);
       continue;
     }
+    // Generations ahead of local committedIndex may be incoming catch-up
+    // snapshots awaiting install on a lagging follower; never prune them here.
+    if (generationIndex > committedIndex) {
+      continue;
+    }
     const checkpointDir = path.join(checkpointsRoot, String(generationIndex));
-    const valid = generationIndex <= committedIndex ?
-      await isValidUncompactedCheckpointAsync(
-        service, checkpointDir, generationIndex, verifiedDescriptors) :
-      null;
+    const valid = await isValidUncompactedCheckpointAsync(
+      service, checkpointDir, generationIndex, verifiedDescriptors);
     if (valid) {
       uncompactedCheckpoint = valid;
     } else if (!pinned.has(generationIndex)) {
-      await fs.promises.rm(checkpointDir, {recursive: true, force: true});
+      await pruneInvalidLocalCheckpointAsync(
+        service, checkpointsRoot, checkpointDir, generationIndex);
     }
   }
   const checkpointedIndex = uncompactedCheckpoint ?
@@ -289,7 +310,22 @@ function isUnsupportedPartition(service) {
 function isCompactionRoleReady(service) {
   return COMPACTION_ELIGIBLE_ROLES.has(service.role) &&
     !service.isShutdown &&
+    !service.isShuttingDown &&
     Boolean(service.db?.open);
+}
+
+function canMutateCheckpoints(service, checkpointsRoot) {
+  return isCompactionRoleReady(service) &&
+    !isCatchupInstallActive(checkpointsRoot);
+}
+
+function checkpointMutationPausedResult(service, checkpointsRoot) {
+  if (isCatchupInstallActive(checkpointsRoot)) {
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
+  }
+  return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
+    role: service.role,
+  });
 }
 
 async function compactToGenerationAsync(service, creation) {
@@ -374,6 +410,9 @@ function resolveCadenceIdentity(service) {
 }
 
 async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation) {
+  if (!canMutateCheckpoints(service, checkpointsRoot)) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
   const sweep = sweepCheckpointGenerations({
     checkpointsRoot,
     pinnedGenerationIndexes: gatherRetentionPins({
@@ -385,6 +424,11 @@ async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation
   const compacted =
     compaction.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED;
   const targetIndex = creation.descriptor.lastIncludedIndex;
+  if (!compacted && !service.db?.open) {
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
+      role: service.role,
+    });
+  }
   const compactedIndex = compacted &&
     Number.isSafeInteger(compaction.boundary?.lastIncludedIndex) ?
     compaction.boundary.lastIncludedIndex :
@@ -412,6 +456,9 @@ async function runCheckpointAndCompaction(
   options,
   startedAsLeader,
 ) {
+  if (!canMutateCheckpoints(service, checkpointsRoot)) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
   const creation = await createSqliteStateMachineCheckpoint({
     db: service.db,
     identity,
@@ -426,7 +473,7 @@ async function runCheckpointAndCompaction(
   }
   await options?.onAfterCreateCheckpoint?.(creation);
   const lostLeadership = startedAsLeader && service.role !== RAFT_ROLE.LEADER;
-  if (lostLeadership || !isCompactionRoleReady(service)) {
+  if (lostLeadership || !canMutateCheckpoints(service, checkpointsRoot)) {
     return tickResult(
       RAFT_SNAPSHOT_CADENCE_OUTCOME.LEADERSHIP_LOST_MID_CREATION,
       {
@@ -489,6 +536,9 @@ function createPartitionSnapshotCadence(options) {
     }
     const startedAsLeader = service.role === RAFT_ROLE.LEADER;
     const checkpointsRoot = resolveReplicaCheckpointsRoot(service.dbPath);
+    if (isCatchupInstallActive(checkpointsRoot)) {
+      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
+    }
     state.inFlight = true;
     try {
       const metadata = trackRaftSnapshotCadenceEvaluate(() =>
@@ -496,10 +546,8 @@ function createPartitionSnapshotCadence(options) {
           service.db, service.partitionId));
       const thresholds = await evaluateCadenceThresholdsAsync(
         service, options, checkpointsRoot, metadata, state.validatedUncompacted);
-      if (!isCompactionRoleReady(service)) {
-        return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
-          role: service.role,
-        });
+      if (!canMutateCheckpoints(service, checkpointsRoot)) {
+        return checkpointMutationPausedResult(service, checkpointsRoot);
       }
       const uncompactedPinned = thresholds.belowThreshold &&
         isCompactionPinnedByMirrorBarrier(
