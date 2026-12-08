@@ -13,6 +13,9 @@ import {
   ArtifactPayloadStoreError,
 } from '../../src/service/artifact-payload-store.js';
 import {
+  buildSystemTableMutationRoutingGapFailure,
+} from '../../src/control-plane/control-plane-mutation-readiness.js';
+import {
   createPayloadStoreFixture,
   TEST_CHUNK_SIZE,
 } from '../test-helpers/artifact-payload-store-fixture.js';
@@ -115,6 +118,14 @@ test('runWrite maps server-typed transient participant failures to STORE_UNAVAIL
           participantFailures: [{deferRetry: true}],
         },
       },
+      {
+        name: 'real buildSystemTableMutationRoutingGapFailure',
+        result: buildSystemTableMutationRoutingGapFailure({
+          tableName: 'artifact_payload_chunks',
+          error: {errorCode: 'ROUTER_MESSAGE_TIMEOUT', retryAfterMs: 1000},
+        }),
+        expectedRetryAfterMs: 1000,
+      },
     ];
 
     const bytes = Buffer.from('a'.repeat(TEST_CHUNK_SIZE), 'utf8');
@@ -139,16 +150,30 @@ test('runWrite maps server-typed transient participant failures to STORE_UNAVAIL
           t.ok(error instanceof ArtifactPayloadStoreError, `${tc.name}: typed error`);
           t.equal(error.code, ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
             `${tc.name}: mapped to STORE_UNAVAILABLE`);
+          if (tc.expectedRetryAfterMs !== undefined) {
+            t.equal(error.detail.retryAfterMs, tc.expectedRetryAfterMs,
+              `${tc.name}: preserves server retryAfterMs hint`);
+          }
         },
       );
     }
 
     const nonTransientCases = [
       {
-        name: 'SQLITE_CONSTRAINT participant error',
+        name: 'top-level SQLITE_CONSTRAINT even with deferRetry true',
         result: {
           success: false,
           error: 'constraint',
+          errorCode: 'SQLITE_CONSTRAINT',
+          deferRetry: true,
+        },
+      },
+      {
+        name: 'SQLITE_CONSTRAINT participant error overrides top-level deferRetry true',
+        result: {
+          success: false,
+          error: 'constraint',
+          deferRetry: true,
           participantFailures: [{errorCode: 'SQLITE_CONSTRAINT', deferRetry: true}],
         },
       },

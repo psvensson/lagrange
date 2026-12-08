@@ -57,12 +57,15 @@ function attachMirroredWriteErrorMetadata(error, result) {
   return error;
 }
 
+function isSqliteErrorCode(code) {
+  return typeof code === 'string' && code.startsWith(SQLITE_ERROR_PREFIX);
+}
+
 function isTransientFailureRecord(record) {
   if (!record || typeof record !== 'object') {
     return false;
   }
-  if (typeof record.errorCode === 'string' &&
-      record.errorCode.startsWith(SQLITE_ERROR_PREFIX)) {
+  if (isSqliteErrorCode(record.errorCode)) {
     return false;
   }
   return record.failureCode === TRANSIENT_FAILURE_CODE.OUTCOME_UNKNOWN ||
@@ -75,12 +78,14 @@ function isTransientSnapshotBatchError(error) {
   if (!error || typeof error !== 'object') {
     return false;
   }
-  if (isTransientFailureRecord(error)) {
-    return true;
+  if (isSqliteErrorCode(error.errorCode)) {
+    return false;
   }
-  return Array.isArray(error.participantFailures) &&
-    error.participantFailures.length > 0 &&
-    error.participantFailures.every(isTransientFailureRecord);
+  if (Array.isArray(error.participantFailures) &&
+      error.participantFailures.length > 0) {
+    return error.participantFailures.every(isTransientFailureRecord);
+  }
+  return isTransientFailureRecord(error);
 }
 
 function buildSnapshotBatchEntryId(

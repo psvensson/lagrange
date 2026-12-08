@@ -37,7 +37,6 @@ import {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ARTIFACT_PAYLOAD_MESSAGE,
   ArtifactPayloadStoreError,
-  WRITE_UNAVAILABLE_REASON,
   buildChunkLayout,
   expectedChunkSize,
   failTyped,
@@ -49,6 +48,7 @@ import {
   payloadIdentityConflicts,
   projectPayloadRow,
   sha256DigestOf,
+  transientWriteDetailsOf,
   validateBeginRequest,
   validatePutRequest,
   validateReclaimRequest,
@@ -291,7 +291,7 @@ function createArtifactPayloadStore(options = {}) {
         failTyped(
           ARTIFACT_PAYLOAD_ERROR_CODE.STORE_UNAVAILABLE,
           ARTIFACT_PAYLOAD_MESSAGE.OWNER_FACT_UNAVAILABLE,
-          {reason: result.failureCode || result.code || WRITE_UNAVAILABLE_REASON},
+          transientWriteDetailsOf(result),
         );
       }
       failTyped(

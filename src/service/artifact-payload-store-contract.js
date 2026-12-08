@@ -453,12 +453,13 @@ function validatePutRequest(request, maxPayloadBytes) {
   return buffer;
 }
 
+function isSqliteErrorCode(code) {
+  return typeof code === TYPE_STRING && code.startsWith(SQLITE_ERROR_PREFIX);
+}
+
 function isTransientParticipantFailure(failure) {
   if (!failure || typeof failure !== 'object') return false;
-  if (typeof failure.errorCode === TYPE_STRING &&
-      failure.errorCode.startsWith(SQLITE_ERROR_PREFIX)) {
-    return false;
-  }
+  if (isSqliteErrorCode(failure.errorCode)) return false;
   return failure.failureCode === TRANSIENT_WRITE_FAILURE_CODE.OUTCOME_UNKNOWN ||
     TRANSIENT_WRITE_ERROR_CODES.has(failure.errorCode) ||
     failure.backpressured === true ||
@@ -467,13 +468,32 @@ function isTransientParticipantFailure(failure) {
 
 function isTransientWriteResult(result) {
   if (!result || typeof result !== 'object') return false;
-  if (result.failureCode === TRANSIENT_WRITE_FAILURE_CODE.OUTCOME_UNKNOWN) {
-    return true;
-  }
+  if (isSqliteErrorCode(result.errorCode)) return false;
   const failures = result.participantFailures;
-  return Array.isArray(failures) &&
-    failures.length > 0 &&
-    failures.every(isTransientParticipantFailure);
+  if (Array.isArray(failures) && failures.length > 0) {
+    return failures.every(isTransientParticipantFailure);
+  }
+  return isTransientParticipantFailure(result);
+}
+
+function transientWriteReasonOf(result) {
+  for (const field of [
+    result?.failureCode,
+    result?.errorCode,
+    result?.code,
+    result?.reasonCode,
+  ]) {
+    if (typeof field === TYPE_STRING && field.length > 0) return field;
+  }
+  return WRITE_UNAVAILABLE_REASON;
+}
+
+function transientWriteDetailsOf(result) {
+  const details = {reason: transientWriteReasonOf(result)};
+  if (Number.isSafeInteger(result?.retryAfterMs) && result.retryAfterMs > 0) {
+    details.retryAfterMs = result.retryAfterMs;
+  }
+  return details;
 }
 
 export {
@@ -485,7 +505,6 @@ export {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ARTIFACT_PAYLOAD_MESSAGE,
   ArtifactPayloadStoreError,
-  WRITE_UNAVAILABLE_REASON,
   buildChunkLayout,
   expectedChunkSize,
   failTyped,
@@ -498,6 +517,7 @@ export {
   projectPayloadRow,
   sha256DigestOf,
   sqlLiteral,
+  transientWriteDetailsOf,
   validateBeginRequest,
   validatePutRequest,
   validateReclaimRequest,
