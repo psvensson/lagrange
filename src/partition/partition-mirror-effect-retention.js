@@ -5,8 +5,6 @@ import {isKnownSystemTable} from '../cache/cdc-table-policy.js';
 import {materializeTypedRowSetObjects} from '../query/sql-value-codec.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
-  COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL,
-  PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL,
   PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
   MIRROR_CUSTODY_FORMAT,
   MIRROR_RELEASE_SQL,
@@ -38,7 +36,6 @@ function registerMirrorRetentionRaftHooks(hooks = {}) {
 
 const CUSTODY_ENTRY_ID_PREFIX = 'mirror-retention';
 const MIRROR_RETENTION_CUSTODY_FACT = 'partition-mirror-retention-custody';
-const TYPED_PARAMS_KEY = 'typedParams';
 const COMPACTION_ZERO_INDEX = 0n;
 const MIRROR_REPLAY_OPTIONAL_STRING_FIELDS = Object.freeze([
   'operationId', 'idempotencyKey', 'tableName', 'splitMirrorOrigin',
@@ -95,17 +92,6 @@ function capturedRowEffectsTableExistsIn(db) {
   );
 }
 
-function committedStatementOutcomesTableExistsIn(db) {
-  const state = sqliteConnectionState(db);
-  return state.committedFact(
-    PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE,
-    PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE,
-    () => state
-      .statement(PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE_EXISTS)
-      .get(PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE) !== undefined,
-  );
-}
-
 function normalizeCompactionFloor(throughLogIndex) {
   if (typeof throughLogIndex === 'bigint') {
     return throughLogIndex > COMPACTION_ZERO_INDEX ? throughLogIndex : COMPACTION_ZERO_INDEX;
@@ -128,7 +114,7 @@ function ensureCapturedRowEffectsTableIn(db, state) {
 function compactMirrorReplayCommand(command) {
   if (!command || typeof command !== 'object') return command;
   const compacted = {type: command.type, entryId: command.entryId, sql: command.sql};
-  if (Object.hasOwn(command, TYPED_PARAMS_KEY)) {
+  if (command.typedParams !== undefined && command.typedParams !== null) {
     compacted.typedParams = command.typedParams;
   } else if (Array.isArray(command.params)) {
     compacted.params = command.params;
@@ -177,44 +163,14 @@ function readMirrorReplayCommandsIn(db, watermark) {
   }));
 }
 
-/**
- * Compact ordinary settled SQL statement outcomes (`command_digest IS NULL`)
- * at or below `throughLogIndex`, clamped at any active durable mirror-retention
- * barrier so pinned replay outcomes and permanent owner receipts survive.
- * @param {Object} db - Open partition SQLite connection.
- * @param {number|bigint} throughLogIndex - Inclusive log-index compaction bound.
- * @return {number} Number of outcome rows removed.
- */
-function compactCommittedStatementOutcomesIn(db, throughLogIndex) {
-  if (!db?.open) return 0;
-  const target = normalizeCompactionFloor(throughLogIndex);
-  if (target <= COMPACTION_ZERO_INDEX || !committedStatementOutcomesTableExistsIn(db)) {
-    return 0;
-  }
-  const custody = readDurableMirrorRetentionCustodyIn(db);
-  const floor = custody !== null && BigInt(custody.barrierIndex) < target ?
-    BigInt(custody.barrierIndex) : target;
-  if (floor <= COMPACTION_ZERO_INDEX) return 0;
-  const info = sqliteConnectionState(db).runNonApplication(
-    PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.DELETE_THROUGH_LOG_INDEX,
-    floor,
-  );
-  return Number.isSafeInteger(info?.changes) ? info.changes : 0;
-}
-
 function pruneCompactedStatementOutcomeEffectsIn(db, compactedIndex) {
+  if (!capturedRowEffectsTableExistsIn(db)) return;
   const exactCompacted = normalizeCompactionFloor(compactedIndex);
   if (exactCompacted <= COMPACTION_ZERO_INDEX) return;
   const custody = readDurableMirrorRetentionCustodyIn(db);
   const floor = custody !== null && BigInt(custody.barrierIndex) < exactCompacted ?
     BigInt(custody.barrierIndex) : exactCompacted;
-  if (capturedRowEffectsTableExistsIn(db)) {
-    pruneEffectsThroughFloorIn(sqliteConnectionState(db), floor);
-  }
-  const outcomeFloor = floor - BigInt(COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL);
-  if (outcomeFloor > COMPACTION_ZERO_INDEX) {
-    compactCommittedStatementOutcomesIn(db, outcomeFloor);
-  }
+  pruneEffectsThroughFloorIn(sqliteConnectionState(db), floor);
 }
 
 function readCapturedRowEffectsIn(db, entryKey) {
@@ -468,7 +424,6 @@ function releaseSourceMirrorRetentionCustody(service, metadata, options) {
 
 export {
   applyMirrorRetentionCustodyCommand,
-  compactCommittedStatementOutcomesIn,
   isPinnedMirrorRetentionCustodyCommand,
   partitionOwesDurableMirrorEffects,
   readCapturedRowEffectsIn,

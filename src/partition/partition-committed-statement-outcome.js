@@ -39,7 +39,6 @@ import {LOCKING_READ_ERROR_CODE, LOCKING_READ_SQL_STATE} from
   '../query/sql-locking-read-constants.js';
 import {
   applyMirrorRetentionCustodyCommand,
-  compactCommittedStatementOutcomesIn,
   partitionOwesDurableMirrorEffects,
   readCapturedRowEffectsIn,
   readDurableMirrorRetentionCustodyIn,
@@ -148,10 +147,6 @@ function createCommittedStatementOutcomeTable(db, partitionId = null, tableName 
       throw committedStatementOutcomeFormatError(format, partitionId);
     }
     db.exec(PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.CREATE_TABLE);
-    sqliteConnectionState(db).forgetFact(
-      PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE,
-      PARTITION_COMMITTED_STATEMENT_OUTCOME_SQL.TABLE,
-    );
   }
 }
 
@@ -677,7 +672,7 @@ export {
   SETTLED_REMOTE_WRITE_STATE,
   answerSettledRemoteWrite,
   applyMirrorRetentionCustodyCommand,
-  committedStatementEntryKey, compactCommittedStatementOutcomesIn, isCommittedStatementKeyed,
+  committedStatementEntryKey, isCommittedStatementKeyed,
   ownerCommandPrelude, pendingOwnerDigestOf,
   readCommittedStatementCensusIn,
   readDurableMirrorRetentionCustodyIn,

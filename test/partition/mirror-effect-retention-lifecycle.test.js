@@ -15,6 +15,7 @@ import {admitCommittedCommand, PARTITION_COMMITTED_COMMAND_ORIGIN} from
 import {sourceMirrorReservationFixture} from './source-mirror-reservation-fixture.js';
 import {
   pruneCompactedStatementOutcomeEffectsIn,
+  readMirrorReplayCommandsIn,
   releaseSourceMirrorRetentionCustody,
   replicateSourceMirrorRetentionCustody,
 } from '../../src/partition/partition-mirror-effect-retention.js';
@@ -44,7 +45,6 @@ import {
   PARTITION_SERVICE_OPERATION,
 } from '../../src/partition/partition-service-constants.js';
 import {
-  COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL,
   MIRROR_CUSTODY_FORMAT,
   MIRROR_RETENTION_BARRIER_ENTRY_KEY,
   MIRROR_RETENTION_BARRIER_KIND,
@@ -52,7 +52,6 @@ import {
 } from '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {
   committedStatementEntryKey,
-  compactCommittedStatementOutcomesIn,
   createCommittedStatementOutcomeTable,
   readCommittedStatementOutcome,
   readDurableMirrorRetentionCustodyIn,
@@ -73,7 +72,7 @@ import {
   noteExcludedRecoveryServiceReplica,
 } from '../../src/partition/partition-membership-recovery-store.js';
 import {SQLParser} from '../../src/query/sql-parser.js';
-import {encodeTypedParams} from '../../src/query/sql-value-codec.js';
+import {encodeTypedParams, encodeTypedRowSet} from '../../src/query/sql-value-codec.js';
 import {
   createPartitionSnapshotCadence,
   RAFT_SNAPSHOT_CADENCE_OUTCOME,
@@ -1089,93 +1088,157 @@ test('transient CDC subscribers and services excluded-recovery protection still 
   }, {tableName: 'services', tableId: 'services', schema: servicesSchema});
 });
 
-test('compactCommittedStatementOutcomesIn and pruneCompactedStatementOutcomeEffectsIn bound ' +
-  '_partition_statement_outcomes while preserving owner receipts, recent tail, and pinned ranges',
+test('pruneCompactedStatementOutcomeEffectsIn prunes effects while preserving ' +
+  '_partition_statement_outcomes (entry: and txop: rows) and compactMirrorReplayCommand ' +
+  'preserves params when typedParams is undefined or null',
 () => {
   const db = new Database(':memory:');
   try {
     createCommittedStatementOutcomeTable(db);
-    const service = {db, tableName: GATING_USER_TABLE};
-    const totalOrdinary = COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL + 400;
-    const ownerIndexes = new Set([10, 50, 200]);
-
-    db.transaction(() => {
-      for (let i = 1; i <= totalOrdinary; i += 1) {
-        const isOwner = ownerIndexes.has(i);
-        recordCommittedStatementOutcome(service, {
-          entryKey: isOwner ? `entry:owner-${i}` : `entry:sql-${i}`,
-          outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
-          index: i,
-          term: 1,
-          result: {changes: 1, lastInsertRowid: i},
-          ...(isOwner ? {ownerResultText: '{"ok":true}', commandDigest: 'a'.repeat(64)} : {}),
-        });
-      }
-    })();
-
-    const compactAt = COMMITTED_STATEMENT_OUTCOME_COMPACTION_TAIL + 276;
-    pruneCompactedStatementOutcomeEffectsIn(db, BigInt(compactAt));
-    assert.equal(readCommittedStatementOutcome(service, 'entry:sql-276').state, 'unsettled');
-    assert.equal(readCommittedStatementOutcome(service, 'entry:sql-277').state, 'settled');
-    for (const ownerIdx of ownerIndexes) {
-      assert.equal(readCommittedStatementOutcome(service, `entry:owner-${ownerIdx}`).state,
-        'settled');
-    }
-
-    const explicitlyRemoved = compactCommittedStatementOutcomesIn(db, totalOrdinary - 10);
-    assert.ok(explicitlyRemoved > 0);
-    assert.equal(
-      readCommittedStatementOutcome(service, `entry:sql-${totalOrdinary - 10}`).state,
-      'unsettled',
-    );
-    assert.equal(
-      readCommittedStatementOutcome(service, `entry:sql-${totalOrdinary - 9}`).state,
-      'settled',
-    );
-    for (const ownerIdx of ownerIndexes) {
-      assert.equal(readCommittedStatementOutcome(service, `entry:owner-${ownerIdx}`).state,
-        'settled');
-    }
-  } finally {
-    db.close();
-  }
-
-  const pinnedDb = new Database(':memory:');
-  try {
-    createCommittedStatementOutcomeTable(pinnedDb);
-    pinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
-    pinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
-    pinnedDb.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.UPSERT_RETENTION_BARRIER).run(
+    db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
+    db.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
+    db.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.UPSERT_RETENTION_BARRIER).run(
       MIRROR_RETENTION_BARRIER_ENTRY_KEY,
       MIRROR_RETENTION_BARRIER_KIND,
       JSON.stringify({
         format: MIRROR_CUSTODY_FORMAT,
-        barrierIndex: 50,
-        workflowId: 'wf-compact-clamp',
+        barrierIndex: 30,
+        workflowId: 'wf-prune-preserve',
         workflowAttempt: 1,
         workflowFenceToken: 1,
         targetPartitionVersion: 2,
         family: 'split',
       }),
     );
-    const svc = {db: pinnedDb, tableName: GATING_USER_TABLE};
-    pinnedDb.transaction(() => {
-      for (let i = 1; i <= 100; i += 1) {
+    const service = {db, tableName: GATING_USER_TABLE};
+    const typedEffects = encodeTypedRowSet(['id'], [[1n]]);
+    const sql = `INSERT INTO ${GATING_USER_TABLE} (id, payload) VALUES (?, ?)`;
+
+    db.transaction(() => {
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:pre-barrier',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 10,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 10},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'txop:tx-1:0',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 12,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 12},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:owner-15',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 15,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: null},
+        ownerResultText: '{"ok":true}',
+        commandDigest: 'a'.repeat(64),
+      });
+      // Seed an older retained effect below the barrier (log_index 20).
+      db.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.INSERT).run(
+        'entry:stale-effect-20',
+        20,
+        PARTITION_SERVICE_OPERATION.INSERT,
+        JSON.stringify({typedEffects, command: {type: PARTITION_SERVICE_OPERATION.INSERT,
+          entryId: 'stale-effect-20', sql, params: [20, 'old']}}),
+      );
+      // Record pinned post-barrier outcomes with undefined, null, and defined typedParams.
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:undef-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 35,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 35,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'undef-typed', sql,
+          typedParams: undefined, params: [1], timestamp: '999'},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:null-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 36,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 36,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'null-typed', sql,
+          typedParams: null, params: [2]},
+      });
+      recordCommittedStatementOutcome(service, {
+        entryKey: 'entry:real-typed',
+        outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
+        index: 37,
+        term: 1,
+        result: {changes: 1, lastInsertRowid: 37,
+          mutationKind: PARTITION_SERVICE_OPERATION.INSERT, typedEffects},
+        command: {type: PARTITION_SERVICE_OPERATION.INSERT, entryId: 'real-typed', sql,
+          typedParams: encodeTypedParams([3, 'v']), params: [3, 'v']},
+      });
+    })();
+
+    // Compaction at 100n prunes stale effect <= barrierIndex (20) while keeping pinned effects
+    // (35..37) and leaving EVERY _partition_statement_outcomes row (entry:, txop:, owner) intact.
+    pruneCompactedStatementOutcomeEffectsIn(db, 100n);
+    const replayed = readMirrorReplayCommandsIn(db, 0);
+    assert.deepEqual(replayed.map((r) => r.index), [35, 36, 37]);
+    assert.deepEqual(replayed[0].command.params, [1]);
+    assert.equal(Object.hasOwn(replayed[0].command, 'typedParams'), false);
+    assert.equal(Object.hasOwn(replayed[0].command, 'timestamp'), false);
+    assert.deepEqual(replayed[1].command.params, [2]);
+    assert.equal(Object.hasOwn(replayed[1].command, 'typedParams'), false);
+    assert.equal(Object.hasOwn(replayed[2].command, 'params'), false);
+    assert.deepEqual(replayed[2].command.typedParams, encodeTypedParams([3, 'v']));
+
+    for (const key of [
+      'entry:pre-barrier', 'txop:tx-1:0', 'entry:owner-15',
+      'entry:undef-typed', 'entry:null-typed', 'entry:real-typed',
+    ]) {
+      assert.equal(readCommittedStatementOutcome(service, key).state, 'settled',
+        `expected ${key} to survive effect pruning`);
+    }
+  } finally {
+    db.close();
+  }
+
+  // Without an active pin, pruning removes all effects <= compactedIndex while preserving
+  // every _partition_statement_outcomes row (entry: and txop:).
+  const unpinnedDb = new Database(':memory:');
+  try {
+    createCommittedStatementOutcomeTable(unpinnedDb);
+    unpinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_TABLE);
+    unpinnedDb.exec(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.CREATE_LOG_INDEX_IDX);
+    const svc = {db: unpinnedDb, tableName: GATING_USER_TABLE};
+    const typedEffects = encodeTypedRowSet(['id'], [[1n]]);
+    unpinnedDb.transaction(() => {
+      for (const [entryKey, idx] of [['entry:sql-1', 1], ['txop:tx-2:0', 2], ['entry:sql-3', 3]]) {
         recordCommittedStatementOutcome(svc, {
-          entryKey: `entry:pinned-sql-${i}`,
+          entryKey,
           outcome: PARTITION_COMMITTED_COMMAND_OUTCOME.APPLIED,
-          index: i,
+          index: idx,
           term: 1,
-          result: {changes: 1, lastInsertRowid: i},
+          result: {changes: 1, lastInsertRowid: idx},
         });
+        unpinnedDb.prepare(PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL.INSERT).run(
+          entryKey,
+          idx,
+          PARTITION_SERVICE_OPERATION.INSERT,
+          JSON.stringify({typedEffects, command: {type: PARTITION_SERVICE_OPERATION.INSERT,
+            entryId: entryKey, sql: 'INSERT INTO t VALUES (1)', params: [1]}}),
+        );
       }
     })();
-    const removed = compactCommittedStatementOutcomesIn(pinnedDb, 90);
-    assert.equal(removed, 50);
-    assert.equal(readCommittedStatementOutcome(svc, 'entry:pinned-sql-50').state, 'unsettled');
-    assert.equal(readCommittedStatementOutcome(svc, 'entry:pinned-sql-51').state, 'settled');
+    pruneCompactedStatementOutcomeEffectsIn(unpinnedDb, 100n);
+    assert.equal(unpinnedDb.prepare(
+      'SELECT COUNT(*) AS n FROM _partition_statement_outcome_effects WHERE log_index > 0',
+    ).get().n, 0);
+    for (const key of ['entry:sql-1', 'txop:tx-2:0', 'entry:sql-3']) {
+      assert.equal(readCommittedStatementOutcome(svc, key).state, 'settled');
+    }
   } finally {
-    pinnedDb.close();
+    unpinnedDb.close();
   }
 });
 
