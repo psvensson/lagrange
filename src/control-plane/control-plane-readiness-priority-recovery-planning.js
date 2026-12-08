@@ -2,9 +2,8 @@ import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {readPublicationRecordStatus} from './system-row-normalizers.js';
 import {CONTROL_PLANE_READINESS_PLANNING_SHARED as SHARED} from './control-plane-readiness-planning-shared.js';
 import {trackSyncSection} from '../diagnostics/event-loop-gap-watchdog.js';
-import {
-  PRIORITY_RECOVERY_PLANNING_PROJECTION,
-} from './control-plane-readiness-constants.js';
+import {PRIORITY_RECOVERY_PLANNING_PROJECTION} from './control-plane-readiness-constants.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 import {planningIdentitiesEqual} from
   './readiness-planning-semantic-generation.js';
 import {
@@ -965,18 +964,14 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       publicationRecoveryGate,
     );
   }
-  const priorityRecoveryReasonCodes =
-    service.filterPriorityRecoveryReasonCodesForPublicationGate(
-      [
-        ...(Array.isArray(publicationRecoveryGate?.reasonCodes) ?
-          publicationRecoveryGate.reasonCodes :
-          []),
-        ...(Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
-          planningSnapshot.priorityRecoveryReasonCodes :
-          []),
-      ],
-      publicationRecoveryGate,
-    );
+  const priorityRecoveryReasonCodes = Object.freeze(
+    service.filterPriorityRecoveryReasonCodesForPublicationGate([
+      ...(Array.isArray(publicationRecoveryGate?.reasonCodes) ?
+        publicationRecoveryGate.reasonCodes : []),
+      ...(Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
+        planningSnapshot.priorityRecoveryReasonCodes : []),
+    ], publicationRecoveryGate),
+  );
   const priorityPartitionSummary =
     planningSnapshot.priorityPartitionSummary &&
     typeof planningSnapshot.priorityPartitionSummary === 'object' ?
@@ -1011,18 +1006,16 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       typeof localPlanningAdmission?.admissionState === 'string' ?
         localPlanningAdmission.admissionState :
         null;
-  const admissionReasonCodes = Array.isArray(
-    planningSnapshot.admissionReasonCodes,
-  ) ?
+  const admissionReasonCodes = Array.isArray(planningSnapshot.admissionReasonCodes) ?
     planningSnapshot.admissionReasonCodes :
-    Array.isArray(localPlanningAdmission?.admissionReasonCodes) ?
-      localPlanningAdmission.admissionReasonCodes :
-      null;
+    (Array.isArray(localPlanningAdmission?.admissionReasonCodes) ?
+      localPlanningAdmission.admissionReasonCodes : null);
+  const localFence = localPlanningAdmission?.clusterIncarnationFence || null;
   const clusterIncarnationFence =
     planningSnapshot.clusterIncarnationFence &&
       typeof planningSnapshot.clusterIncarnationFence === 'object' ?
       planningSnapshot.clusterIncarnationFence :
-      localPlanningAdmission?.clusterIncarnationFence || null;
+      (localFence ? freezeImmutableOwnData(localFence) : null);
   const projection = {
     ...planningSnapshot,
     publicationEpoch,

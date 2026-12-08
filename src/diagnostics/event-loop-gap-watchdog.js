@@ -787,8 +787,6 @@ export {
   GapSamplingProfiler,
   SyncSectionRegistry,
   configureSharedSyncSectionClock,
-  enterSyncSection,
-  exitSyncSection,
   getSharedSyncSectionRegistry,
   observeHeartbeat,
   trackSyncSection,

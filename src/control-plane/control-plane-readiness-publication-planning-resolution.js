@@ -10,6 +10,8 @@ import {
   isResolvedNodePlanningAnswerForContext,
   rememberResolvedNodePlanningAnswer,
 } from './readiness-resolved-planning-answer-context.js';
+import {readPriorityRecoveryPlanningAnswerCallRetention} from './priority-recovery-planning-answer-origin.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const {
   MEMBERSHIP_PUBLICATION_PLANNING_SOURCE,
@@ -162,7 +164,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     directCanAcceptProvidedCountOnlyAckDebt;
   const publicationConvergenceForEvidence =
     shouldUseProvidedAckNodeList ?
-      Object.freeze({
+      freezeImmutableOwnData({
         ...directPlanningSnapshot,
         requiredAckNodeIds: providedPlanningSnapshot.requiredAckNodeIds,
         acknowledgedNodeIds: Array.isArray(
@@ -216,7 +218,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
         })(),
       }) :
       shouldUseProvidedCountOnlyAckDebt ?
-        Object.freeze({
+        freezeImmutableOwnData({
           ...directPlanningSnapshot,
           pendingAckCount: providedPendingAckCount,
           pendingAckEvidenceState:
@@ -316,7 +318,7 @@ function resolveMembershipPublicationPlanningSnapshot(service, context = {}) {
     diagnosticPublicationEvidence?.priorityRecoveryObservation ||
     publicationEvidence.priorityRecoveryObservation ||
     null;
-  const mergedInput = Object.freeze({
+  const mergedInput = freezeImmutableOwnData({
     ...providedPlanningSnapshot,
     ...directPlanningSnapshot,
     ...(shouldUseProvidedAckNodeList ?
@@ -621,10 +623,17 @@ async function resolveNodeMembershipPublicationPlanningAnswer(
   }
   // The caller has already performed the async direct publication read;
   // the AVAILABLE planning projection itself has no reason to be async.
-  return rememberResolvedNodePlanningAnswer(
-    service, nodeId, observedAt, membershipPublication,
-    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication),
-  );
+  return finalizeAvailableNodePlanningAnswer(service, nodeId, observedAt,
+    membershipPublication,
+    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication));
+}
+
+function finalizeAvailableNodePlanningAnswer(
+  service, nodeId, observedAt, membershipPublication, answer,
+) {
+  return readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId) === true ?
+    forgetResolvedNodePlanningAnswer(answer) :
+    rememberResolvedNodePlanningAnswer(service, nodeId, observedAt, membershipPublication, answer);
 }
 
 /**
@@ -705,13 +714,9 @@ function resolveNodeMembershipPublicationPlanningAnswerSync(
       ),
     );
   }
-  return forgetResolvedNodePlanningAnswer(
-    service.resolveAvailableNodePlanningAnswer(
-      nodeId,
-      observedAt,
-      membershipPublication,
-    ),
-  );
+  return finalizeAvailableNodePlanningAnswer(service, nodeId, observedAt,
+    membershipPublication,
+    service.resolveAvailableNodePlanningAnswer(nodeId, observedAt, membershipPublication));
 }
 
 function buildMembershipPublicationReadOptions(service, readOptions = {}) {

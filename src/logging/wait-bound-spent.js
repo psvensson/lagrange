@@ -186,6 +186,73 @@ function resolveLogger(logger) {
     LoggingService.getInstance();
 }
 
+const TARGET_SERVICE_PARTITION_MARKER = '/partition/';
+const TARGET_SERVICE_PATH_SEPARATOR = '/';
+const DELIVERY_SOURCE_COLON_DELIMITER = ':';
+const DELIVERY_SOURCE_QUERY_PREFIX = 'query';
+const DELIVERY_SOURCE_CDC_PREFIX = 'cdc';
+const DELIVERY_SOURCE_CDC_BATCH_PREFIX = 'cdc_batch';
+const DELIVERY_SOURCE_TARGET_PREFIX = 'target:';
+const LOGS_DELIVERY_SOURCE_PREFIXES = Object.freeze([
+  'control-plane:write:logs',
+  'control-plane:read:logs',
+  'control-plane:table:logs',
+  'transport:logs-writer',
+  'control-plane:logs-table:',
+]);
+
+function isLogsDeliverySource(value) {
+  if (typeof value !== 'string' || value.length === 0) {
+    return false;
+  }
+  const normalized = value.toLowerCase();
+  for (let index = 0; index < LOGS_DELIVERY_SOURCE_PREFIXES.length; index += 1) {
+    const prefix = LOGS_DELIVERY_SOURCE_PREFIXES[index];
+    if (normalized === prefix ||
+        normalized.startsWith(`${prefix}${DELIVERY_SOURCE_COLON_DELIMITER}`) ||
+        (prefix.endsWith(DELIVERY_SOURCE_COLON_DELIMITER) &&
+          normalized.startsWith(prefix))) {
+      return true;
+    }
+  }
+  if (normalized.startsWith(DELIVERY_SOURCE_TARGET_PREFIX)) {
+    const targetPartitionId = extractTargetServicePartitionId(
+      normalized.slice(DELIVERY_SOURCE_TARGET_PREFIX.length),
+    );
+    return targetPartitionId !== null &&
+      resolvePartitionTableId({partitionId: targetPartitionId}) ===
+        SYSTEM_TABLE_NAME.LOGS;
+  }
+  const segments = normalized.split(DELIVERY_SOURCE_COLON_DELIMITER);
+  const [sourceKind, secondSegment, thirdSegment] = segments;
+  if ((sourceKind === DELIVERY_SOURCE_QUERY_PREFIX ||
+       sourceKind === DELIVERY_SOURCE_CDC_PREFIX) &&
+      thirdSegment === SYSTEM_TABLE_NAME.LOGS) {
+    return true;
+  }
+  if (sourceKind === DELIVERY_SOURCE_CDC_BATCH_PREFIX &&
+      secondSegment === SYSTEM_TABLE_NAME.LOGS) {
+    return true;
+  }
+  return false;
+}
+
+function extractTargetServicePartitionId(targetService) {
+  if (typeof targetService !== 'string' || targetService.length === 0) {
+    return null;
+  }
+  const markerIndex = targetService.indexOf(TARGET_SERVICE_PARTITION_MARKER);
+  if (markerIndex < 0) {
+    return null;
+  }
+  const remainder = targetService.slice(
+    markerIndex + TARGET_SERVICE_PARTITION_MARKER.length,
+  );
+  const slashIndex = remainder.indexOf(TARGET_SERVICE_PATH_SEPARATOR);
+  const partitionId = slashIndex >= 0 ? remainder.slice(0, slashIndex) : remainder;
+  return partitionId.length > 0 ? partitionId : null;
+}
+
 /**
  * Whether a resolved scope names the logs table or one of its partitions.
  * @param {Object} scope - A resolved scope.
@@ -196,8 +263,17 @@ function isLogsTableScope(scope) {
       scope.tableId === SYSTEM_TABLE_NAME.LOGS) {
     return true;
   }
-  return typeof scope.partitionId === 'string' &&
-    resolvePartitionTableId({partitionId: scope.partitionId}) ===
+  if (typeof scope.partitionId === 'string' &&
+      resolvePartitionTableId({partitionId: scope.partitionId}) ===
+        SYSTEM_TABLE_NAME.LOGS) {
+    return true;
+  }
+  if (isLogsDeliverySource(scope.deliverySource)) {
+    return true;
+  }
+  const targetPartitionId = extractTargetServicePartitionId(scope.targetService);
+  return targetPartitionId !== null &&
+    resolvePartitionTableId({partitionId: targetPartitionId}) ===
       SYSTEM_TABLE_NAME.LOGS;
 }
 

@@ -36,6 +36,7 @@ import {
   filterProvidedPriorityRecoveryReasonCodes,
 } from './publication-recovery-priority-spread.js';
 import {trackSyncSection} from '../diagnostics/event-loop-gap-watchdog.js';
+import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const PUBLICATION_RECOVERY_GATE_SNAPSHOT_BUILD_SECTION =
   'publication_recovery_gate_snapshot_build';
@@ -391,7 +392,7 @@ function buildPublicationRecoveryGateSnapshotUntracked(options = {}) {
       streamCompatibilityEvidence.prioritySpreadEvidenceUnavailable,
   });
 
-  return Object.freeze({
+  return freezeImmutableOwnData({
     state,
     ready: state === PUBLICATION_RECOVERY_GATE_STATE.READY,
     active: state !== PUBLICATION_RECOVERY_GATE_STATE.READY,

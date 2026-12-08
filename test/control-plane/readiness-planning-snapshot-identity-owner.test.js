@@ -75,18 +75,21 @@ import {
 const PRE_CHANGE_HEAVY_BUILDS = 1724;
 // Measured after giving the canonical planning snapshot one VERIFIED identity
 // owner plus Q2 semantic source classification was 585 heavy builds. The
-// direct-publication custody repair tightens this to 565 (113/s), with every
-// fresh node evaluation retained. Each remaining build is either
-// the first projection of genuinely new content, or the one verification
-// rebuild that makes a snapshot canonical.
-const AFTER_HEAVY_BUILDS = 565;
+// direct-publication custody repair tightened this to 565 (113/s). Keying the
+// sync candidate memo on semantic planning currency (not raw TABLES.NODES
+// heartbeats), preserving resolved sync planning answer identity, and
+// deep-freezing canonical projection/gate outputs tightens this to 60 (12/s),
+// with every fresh node evaluation on genuine semantic/publication advances
+// retained.
+const AFTER_HEAVY_BUILDS = 60;
 // The publication recovery gate snapshot was the largest instrumented site on
 // the failing seed (586/s). It must not regress: measured 4118 -> 3184 builds
 // over the same sequence after frozen observation gates gained identity reuse.
 const PRE_CHANGE_GATE_BUILDS = 4118;
 // R09 direct-publication custody tightened 3184 -> 3164; per-publisher sync
-// candidate reuse across unchanged global planning state tightens to 1500.
-const AFTER_GATE_BUILDS = 1500;
+// candidate reuse tightened to 1500; semantic candidate memo keying + deep-frozen
+// immutable outputs enabling WeakMap cache hits tightens this to 150.
+const AFTER_GATE_BUILDS = 150;
 // The publications winner read is the one live read the planning memo version
 // key performs. The identity owner adds none: it reuses the floored source
 // generation the normalizer already computed.
@@ -1002,13 +1005,15 @@ test('protocol reuse respects semantic currency and admission denial then recove
   assertFullPublicationProjection(readiness, context);
   assert.ok(builds.length > before, 'changed semantic currency engages fresh normalization');
   const deniedFence = Object.freeze({allowed: false, state: 'identity_mismatch',
-    reasonCodes: ['cluster_incarnation_identity_mismatch']});
+    reasonCodes: Object.freeze(['cluster_incarnation_identity_mismatch'])});
   readiness.syncOwnerDependencies({localClusterIncarnationFenceProvider: () => deniedFence});
   const denied = assertFullPublicationProjection(readiness, context);
   assert.equal(denied.admissionState, 'blocked');
   assert.deepEqual(denied.admissionReasonCodes, ['cluster_incarnation_identity_mismatch']);
   assert.equal(denied.clusterIncarnationFence, deniedFence);
-  const admittedFence = Object.freeze({allowed: true, state: 'ready', reasonCodes: []});
+  const admittedFence = Object.freeze({
+    allowed: true, state: 'ready', reasonCodes: Object.freeze([]),
+  });
   readiness.syncOwnerDependencies({localClusterIncarnationFenceProvider: () => admittedFence});
   const admitted = assertFullPublicationProjection(readiness, context);
   assert.equal(admitted.admissionState, 'admitted');

@@ -76,6 +76,7 @@ documentClass: generated
 - [raft-rs-replica-lifecycle-constants.js](raft-rs-replica-lifecycle-constants.js) - Owned by the replica lifecycle owner (raft-rs-replica-lifecycle-owner.js): the durable table its rows live in and... (importers: many)
 - [raft-rs-replica-lifecycle-owner.js](raft-rs-replica-lifecycle-owner.js) - Read the monotonic opening fact of exactly the admitted incarnation. (importers: hub)
 - [raft-rs-retained-history.js](raft-rs-retained-history.js) - Pure validation and observation within RaftRsDurableStore's read boundary. (importers: one)
+- [raft-rs-retirement-cancellation.js](raft-rs-retirement-cancellation.js) - Propagates the owning RaftRsReplicaLifecycleOwner's retirement AbortSignal across every synchronous and asynchronous... (importers: few)
 - [raft-rs-runtime-fault-log.js](raft-rs-runtime-fault-log.js) - The structured log line of a fault the raft-rs runtime observed, written at ERROR: a delivered envelope the... (importers: few)
 - [raft-rs-runtime-faults.js](raft-rs-runtime-faults.js) - What the runtime owner does with a fault it observes: a delivered envelope the local-log guard refused (recorded... (importers: one)
 - [raft-rs-runtime-owner-constants.js](raft-rs-runtime-owner-constants.js) - The raft-rs runtime owner's private vocabulary: runtime health and group usability, the leader and role names read... (importers: hub)

@@ -75,6 +75,10 @@ function defaultRetryAttemptResetClassifier() {
   return false;
 }
 
+function defaultShouldWakeDeferredRetry() {
+  return true;
+}
+
 function normalizeMaxRetryAttempts(value) {
   return numberIsSafeInteger(value) && value > 0 ?
     value :
@@ -100,6 +104,8 @@ function normalizeReconcileQueueRetryPolicy(policy = {}) {
       typeof source.shouldResetAttempts === LOCAL_STR_FUNCTION ?
         source.shouldResetAttempts :
         defaultRetryAttemptResetClassifier,
+    shouldWakeDeferredRetry:
+      source.shouldWakeDeferredRetry ?? defaultShouldWakeDeferredRetry,
     maxAttempts: normalizeMaxRetryAttempts(source.maxAttempts),
   });
 }
@@ -354,26 +360,26 @@ function deferRetryableDrainFailure(queue, ownerKey, item, reasons, error) {
   const merged = mergeConcurrentEnqueue(queue, ownerKey, item, reasons);
   if (merged.state === CONCURRENT_MERGE_STATE.RESET) return false;
   reasons = merged.reasons;
+  const previousState = mapGet(queue.retryStates, ownerKey);
+  const failureCount = numberIsFinite(previousState?.failureCount) ?
+    previousState.failureCount + 1 : 1;
   const baseRetryAfterMs = normalizeRetryAfterMs(resolvePolicyValue(
     queue.retryPolicy.getRetryAfterMs,
     LOCAL_NUM_THOUSAND,
     stableError,
     item.context,
-    {ownerKey, queue: queue.name},
+    {ownerKey, queue: queue.name, failureCount},
   ));
   const failureReasonValue = resolvePolicyValue(
     queue.retryPolicy.getFailureReason,
     RETRYABLE_FAILURE,
     stableError,
     item.context,
-    {ownerKey, queue: queue.name},
+    {ownerKey, queue: queue.name, failureCount},
   );
   const failureReason = typeof failureReasonValue === LOCAL_STR_STRING &&
     failureReasonValue.length > 0 ? failureReasonValue : RETRYABLE_FAILURE;
   const timestamp = queue.now();
-  const previousState = mapGet(queue.retryStates, ownerKey);
-  const failureCount = numberIsFinite(previousState?.failureCount) ?
-    previousState.failureCount + 1 : 1;
   const errorCode = readFailureCode(stableError);
   const retryState = {
     type: RETRYABLE_FAILURE,
@@ -412,10 +418,27 @@ function deferRetryableDrainFailure(queue, ownerKey, item, reasons, error) {
   return true;
 }
 
+function shouldWakeDeferredRetryWork(
+  queue,
+  ownerKey,
+  previousContext,
+  nextContext,
+  reason,
+) {
+  return resolvePolicyValue(
+    queue.retryPolicy.shouldWakeDeferredRetry,
+    true,
+    previousContext,
+    nextContext,
+    {ownerKey, queue: queue.name, reason},
+  ) !== false;
+}
+
 export {
   clearRetryState,
   clearRetryTimer,
   deferRetryableDrainFailure,
   normalizeReconcileQueueRetryPolicy,
+  shouldWakeDeferredRetryWork,
   wakeRetryWorkItem,
 };

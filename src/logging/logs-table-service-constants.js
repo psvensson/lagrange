@@ -80,7 +80,13 @@ const LOG_PRESSURE_FAMILY = Object.freeze({
   QUERY_ROUTING_FAILED: 'query_routing_failed',
   PARTICIPANT_FAILURE: 'participant_failure',
   FORWARD_WRITE_FAILED: 'forward_write_failed',
+  WAIT_BOUND_SPENT: 'wait_bound_spent',
 });
+const WAIT_BOUND_SPENT_PRESSURE_RATE_LIMIT_WINDOW_MS = 10000;
+const WAIT_BOUND_SPENT_PRESSURE_MAX_FINGERPRINTS = 128;
+const WAIT_BOUND_SPENT_PRESSURE_SUMMARY_INTERVAL_MS = 10000;
+const WAIT_BOUND_SPENT_PRESSURE_DROP_SUMMARY_MSG =
+  'Shedding repetitive wait_bound_spent logs while logs table is under pressure';
 const LOG_PRESSURE_MESSAGE_FRAGMENT = Object.freeze({
   CONNECTION_CLOSED: 'Connection to node',
   NO_CONNECTION: 'No connection to node',
@@ -104,6 +110,7 @@ const LOG_PRESSURE_MESSAGE_FRAGMENT = Object.freeze({
   RECONNECTION_FAILED: 'Reconnection failed',
   WEBSOCKET_ERROR: 'WebSocket error',
   FORWARD_WRITE_FAILED: 'Failed to forward write to leader',
+  WAIT_BOUND_SPENT: 'Wait bound spent',
 });
 
 export {
@@ -145,4 +152,8 @@ export {
   MIN_SLEEP_MS,
   LOG_PRESSURE_FAMILY,
   LOG_PRESSURE_MESSAGE_FRAGMENT,
+  WAIT_BOUND_SPENT_PRESSURE_DROP_SUMMARY_MSG,
+  WAIT_BOUND_SPENT_PRESSURE_MAX_FINGERPRINTS,
+  WAIT_BOUND_SPENT_PRESSURE_RATE_LIMIT_WINDOW_MS,
+  WAIT_BOUND_SPENT_PRESSURE_SUMMARY_INTERVAL_MS,
 };

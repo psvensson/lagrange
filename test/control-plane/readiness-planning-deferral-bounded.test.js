@@ -63,8 +63,10 @@ const ALL_FILTERED = 'all_services_filtered_by_readiness';
 // floor. The shared rig is deterministic, so these exact counts make any
 // future amplification visible instead of preserving the superseded pre-Q2
 // write-driven baseline.
-// R09 direct-publication custody tightens the same complete rig from 585.
-const SEALED_RIG_HEAVY_BUILDS = 565;
+// R09 direct-publication custody tightened 585 -> 565; semantic candidate memo
+// keying + preserved sync planning answer identity + deep-frozen immutable
+// projection/gate outputs tighten the same complete rig to 60.
+const SEALED_RIG_HEAVY_BUILDS = 60;
 // The number of serve admissions this audit OBSERVES on this drive (23
 // routing samples x 3 replicas = 69 reuse admissions under semantic
 // planning, down from 646 when the retired legacy lane re-checked

@@ -5,6 +5,7 @@ import {CONTROL_PLANE_AUTHORITATIVE_READ_MODE} from
   './control-plane-system-table-gateway-constants.js';
 import {SERVICE_INSTANCE_OUTCOME as LEGACY_AUTHORITY} from
   '../constants/service-instance.js';
+import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {UNIFIED_SERVICE_TYPE, WORKFLOW_STEP} from '../constants/index.js';
 import {OperationType} from '../rebalancer/replica-status.js';
 import {isIncompleteOperationRowStep} from
@@ -117,6 +118,18 @@ class ReplicaDispatchService extends ReplicaDispatchReadinessCapture {
     }
     this.readinessPlanningSnapshotUnsubscribe = null;
 
+    if (this.transportPeerConnectedListener && this.messageRouter?.off) {
+      this.messageRouter.off(
+        TRANSPORT_EVENT.CONNECTION_ESTABLISHED,
+        this.transportPeerConnectedListener,
+      );
+      this.messageRouter.off(
+        TRANSPORT_EVENT.NODE_CONNECTED,
+        this.transportPeerConnectedListener,
+      );
+    }
+    this.transportPeerConnectedListener = null;
+
     for (const [mgService, handlers] of this.messageGroupHandlers) {
       unregisterMessageGroupHandlers(mgService, handlers);
     }
@@ -132,6 +145,7 @@ class ReplicaDispatchService extends ReplicaDispatchReadinessCapture {
     for (const operationId of this.operationDispatchDeferredRetries.keys()) {
       this.clearDeferredOperationDispatchRetry(operationId);
     }
+    this.operationDispatchDeferralBackoffByOperationId?.clear();
     for (
       const deferredAckRetry of
       this.membershipPublicationAckDeferredRetries.values()

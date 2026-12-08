@@ -4,31 +4,31 @@
   "counts": {
     "admin-diagnostics": 128,
     "architecture-governance": 21,
-    "bootstrap-membership": 371,
+    "bootstrap-membership": 372,
     "cdc-metadata": 100,
     "cli-tooling": 99,
-    "control-plane": 247,
+    "control-plane": 248,
     "convergence-topology": 88,
     "distributed-harness": 250,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 320,
+    "placement-rebalance": 321,
     "query-sql": 257,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 178,
     "solver-tooling": 8,
-    "storage-partition": 290,
-    "storage-raft": 174,
+    "storage-partition": 294,
+    "storage-raft": 176,
     "test-infrastructure": 193,
     "transactions": 19,
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3021,
-  "digest": "fnv1a32-a9fec5c7",
+  "censusSize": 3030,
+  "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-f23ba62d",
+  "observationDigest": "fnv1a32-e6944256",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -585,6 +585,7 @@
     "test/control-plane/cl-034b-context-merge-memo.test.js": "control-plane",
     "test/control-plane/cl-035-voter-ready-row-seed.test.js": "control-plane",
     "test/control-plane/cl-036-local-leader-row-seed.test.js": "control-plane",
+    "test/control-plane/control-plane-amplification-defects.test.js": "control-plane",
     "test/control-plane/control-plane-error-classification.test.js": "control-plane",
     "test/control-plane/control-plane-gateway-owner-completion.test.js": "control-plane",
     "test/control-plane/control-plane-gateway-registry.test.js": "control-plane",
@@ -1453,6 +1454,7 @@
     "test/node/replica-removal-consensus-exit.test.js": "bootstrap-membership",
     "test/node/replica-removal-deferred-row-write.test.js": "bootstrap-membership",
     "test/node/replica-removal-leader-source.test.js": "bootstrap-membership",
+    "test/node/replica-remove-concurrent-cleanup-guard.test.js": "bootstrap-membership",
     "test/node/replica-runtime-cleanup-custody.integration.test.js": "bootstrap-membership",
     "test/node/replica-state-delegation.test.js": "bootstrap-membership",
     "test/node/replica-state-machine-authoritative-transition.test.js": "bootstrap-membership",
@@ -1511,6 +1513,7 @@
     "test/partition/exact-shape-system-table-replacement.test.js": "storage-partition",
     "test/partition/extracted-module-api-equivalence.property.test.js": "storage-partition",
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": "storage-partition",
+    "test/partition/group-retirement-committed-node-and-lease-liveness.test.js": "storage-partition",
     "test/partition/group-retirement-epoch-decode.test.js": "storage-partition",
     "test/partition/group-retirement-provisioning-mark.test.js": "storage-partition",
     "test/partition/group-retirement-resume-claim.test.js": "storage-partition",
@@ -1591,6 +1594,7 @@
     "test/partition/partition-coordinator-settlement.test.js": "storage-partition",
     "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js": "storage-partition",
     "test/partition/partition-descriptor-epoch-contract.test.js": "storage-partition",
+    "test/partition/partition-follower-compaction-and-o1-size.test.js": "storage-partition",
     "test/partition/partition-leader-address-from-raft-status.test.js": "storage-partition",
     "test/partition/partition-leader-row-publication-integrity.test.js": "storage-partition",
     "test/partition/partition-legacy-consensus-state.test.js": "storage-partition",
@@ -1709,6 +1713,7 @@
     "test/partition/split-merge-cross-node-cutover-handoff.test.js": "storage-partition",
     "test/partition/split-merge-hysteresis.test.js": "storage-partition",
     "test/partition/split-merge-overlap-guard.test.js": "storage-partition",
+    "test/partition/split-merge-ownership-deferral-and-budget.test.js": "storage-partition",
     "test/partition/split-merge-post-abort-fresh-targets.test.js": "storage-partition",
     "test/partition/split-mirror-flush-ordering.test.js": "storage-partition",
     "test/partition/split-mirror-write-identity.test.js": "storage-partition",
@@ -1716,6 +1721,7 @@
     "test/partition/split-rebalance-trigger.test.js": "storage-partition",
     "test/partition/split-recovery-after-restart.test.js": "storage-partition",
     "test/partition/split-redelivered-source-failure.test.js": "storage-partition",
+    "test/partition/split-replication-typed-errors-and-wal-unpin.test.js": "storage-partition",
     "test/partition/split-sibling-descriptor-finalization.test.js": "storage-partition",
     "test/partition/split-sibling-workflow-recovery.test.js": "storage-partition",
     "test/partition/split-source-participant-ack.test.js": "storage-partition",
@@ -2104,6 +2110,7 @@
     "test/raft/raft-rs-original-opening.test.js": "storage-raft",
     "test/raft/raft-rs-peer-delivery-transport-outcome.test.js": "storage-raft",
     "test/raft/raft-rs-quiet-ready-cost.test.js": "storage-raft",
+    "test/raft/raft-rs-retirement-delivery-cancel.test.js": "storage-raft",
     "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js": "storage-raft",
     "test/raft/raft-rs-turn-answer.test.js": "storage-raft",
     "test/raft/replica-voter-readiness.test.js": "storage-raft",
@@ -2130,6 +2137,7 @@
     "test/raft/snapshot-retention-sweep.test.js": "storage-raft",
     "test/raft/snapshot-transfer-protocol.test.js": "storage-raft",
     "test/raft/snapshot-transfer-receiver-failure.test.js": "storage-raft",
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "storage-raft",
     "test/raft/thrown-value-description.test.js": "storage-raft",
     "test/random/dt5-jitter-seam.test.js": "runtime-primitives",
     "test/random/random-source.test.js": "runtime-primitives",
@@ -2345,6 +2353,7 @@
     "test/rebalancer/replica-operation-insert-retry-idempotency.test.js": "placement-rebalance",
     "test/rebalancer/replica-operation-liveness.test.js": "placement-rebalance",
     "test/rebalancer/replica-operation-membership-epoch-binding.test.js": "placement-rebalance",
+    "test/rebalancer/replica-operation-non-hosting-cleanup-read.test.js": "placement-rebalance",
     "test/rebalancer/replica-operation-observation-contract.test.js": "placement-rebalance",
     "test/rebalancer/replica-operation-repository-owner-clock-waits.test.js": "placement-rebalance",
     "test/rebalancer/replica-operation-repository-time-authority.test.js": "placement-rebalance",
@@ -5873,6 +5882,11 @@
         "src/raft/replica-leadership-state.js"
       ]
     },
+    "test/control-plane/control-plane-amplification-defects.test.js": {
+      "files": [
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
+      ]
+    },
     "test/control-plane/control-plane-error-classification.test.js": {
       "files": [
         "src/bootstrap/shared/retryable-control-plane-write.js",
@@ -8083,6 +8097,7 @@
       "files": [
         "src/bootstrap/bootstrap-service-replica-registration-methods.js",
         "src/bootstrap/shared/startup-runtime-surface-owner.js",
+        "src/diagnostics/event-loop-gap-watchdog.js",
         "src/diagnostics/raft-churn-sync-sections.js",
         "src/rebalancer/rebalance-coordinator-reservation-lifecycle-methods.js"
       ]
@@ -14936,7 +14951,9 @@
     "test/logging/wait-bound-spent-logs-path.test.js": {
       "files": [
         "src/cdc/cdc-integration-service.js",
-        "src/cdc/cdc-system-table-mutation-sql-helpers.js"
+        "src/cdc/cdc-system-table-mutation-sql-helpers.js",
+        "src/query/sql-query-engine-statement-execution.js",
+        "src/transport/message-router-pending-response-ledger.js"
       ]
     },
     "test/logging/wait-bound-spent.test.js": {
@@ -15204,7 +15221,11 @@
     "test/message-group/message-group-proposal-deadline-wait-bound-spent.test.js": {
       "files": [
         "src/logging/wait-bound-spent.js",
-        "src/message-group/message-group-proposal-routing.js"
+        "src/message-group/message-group-proposal-routing.js",
+        "src/message-group/message-group-service.js",
+        "src/transport/message-router-delivery-lifetime.js",
+        "src/transport/transport-error-codes.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/message-group/message-group-rebalancer-leadership-readiness-hysteresis.test.js": {
@@ -18519,6 +18540,16 @@
     "test/partition/partition-deferred-evaluation-obligation-scheduler.test.js": {
       "files": [
         "src/partition/partition-split-merge-manager.js"
+      ]
+    },
+    "test/partition/partition-follower-compaction-and-o1-size.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
       ]
     },
     "test/partition/partition-leader-address-from-raft-status.test.js": {
@@ -25349,6 +25380,18 @@
         "test/test-helpers/boot-incarnation-fixture.js"
       ]
     },
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": {
+      "files": [
+        "src/partition/partition-mirror-effect-retention.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/raft/snapshot-application-content.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
     "test/rebalancer/active-handoff-operation-visibility.integration.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -28851,6 +28894,7 @@
         "src/partition/partition-placement-retained-repair.js",
         "src/partition/partition-replica-membership-constants.js",
         "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/rebalance-coordinator-reservation-adoption.js",
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",

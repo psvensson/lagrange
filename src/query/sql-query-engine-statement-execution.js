@@ -1,5 +1,6 @@
 import {resolveClientStatementRefusal} from './sql-statement-ingress.js';
 import {resolveSystemTableName} from '../bootstrap/system-table-schema-shared-constants.js';
+import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {
   SQLQueryEngineServiceLifecycleExecution,
@@ -30,6 +31,7 @@ const LOCAL_STR_MAXIMUM_CALL_STACK_SIZE_EXCEEDED = 'Maximum call stack size exce
 const LOCAL_STR_QUERY_PLANE_WRITE = 'query-plane:write';
 const LOCAL_STR_QUERY_PLANE_READ = 'query-plane:read';
 const LOCAL_STR_UNKNOWN = 'unknown';
+const LOCAL_STR_ERROR = 'error';
 
 const {
   EXPLAIN_DISTRIBUTED_PREFIX_REGEX,
@@ -476,7 +478,7 @@ class SQLQueryEngineStatementExecution extends
       }
 
       const failureResult = this.buildCaughtQueryExecutionFailure(error);
-      this.logger.error(QUERY_LOG_MSG.QUERY_EXECUTION_FAILED, {
+      const executionFailureContext = {
         sql: sql.substring(0, LOCAL_NUM_ONE_HUNDRED),
         error: failureResult.error,
         errorCode: failureResult.errorCode || null,
@@ -489,7 +491,26 @@ class SQLQueryEngineStatementExecution extends
         ) ?
           error?.stack || null :
           null,
-      });
+      };
+      const targetsLogsTable =
+        (typeof ast?.table === LOCAL_STR_STRING &&
+          resolveSystemTableName(ast.table.toLowerCase()) ===
+            SYSTEM_TABLE_NAME.LOGS) ||
+        (typeof ast?.from?.name === LOCAL_STR_STRING &&
+          resolveSystemTableName(ast.from.name.toLowerCase()) ===
+            SYSTEM_TABLE_NAME.LOGS);
+      if (targetsLogsTable && this.logger?.logConsoleOnly) {
+        this.logger.logConsoleOnly(
+          LOCAL_STR_ERROR,
+          QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
+          executionFailureContext,
+        );
+      } else {
+        this.logger.error(
+          QUERY_LOG_MSG.QUERY_EXECUTION_FAILED,
+          executionFailureContext,
+        );
+      }
       return failureResult;
     }
   }

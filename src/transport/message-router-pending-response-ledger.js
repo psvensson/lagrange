@@ -50,6 +50,7 @@ function reportPendingResponseSpent(router, messageId, pending, timeoutMs) {
       nodeId: router.nodeId ?? null,
       targetNodeId: pending.targetNodeId,
       messageId,
+      deliverySource: pending.deliverySource ?? null,
     },
   });
 }

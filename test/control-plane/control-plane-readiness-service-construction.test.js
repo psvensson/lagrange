@@ -263,24 +263,35 @@ test('a second wiring is the named replacement transition', async (t) => {
     PLANNING_MEMO_KEY), 'the replacement clears the memos the previous owner derived');
 });
 
-test('the cache apply-change channel is optional, both members or neither',
-  async (t) => {
-    const writable = new SystemTableCache();
-    const readOnly = new ReadOnlySystemTableCache(writable);
-    const service = new ControlPlaneReadinessService(completeOptions());
-    t.teardown(() => service.shutdown());
-    service.syncOwnerDependencies({systemTableCache: readOnly});
-    t.equal(service.systemTableCache, readOnly,
-      'the joiner read-only cache (no apply-change channel) is wired');
-    t.equal(service.cacheApplyChangeListener, null,
-      'and no apply-time listener is registered on it');
-    const halfChannel = Object.create(writable);
-    halfChannel.offCacheApplyChange = undefined;
-    t.throws(
-      () => service.syncOwnerDependencies({systemTableCache: halfChannel}),
-      {
-        code: CONTROL_PLANE_READINESS_ERROR_CODE.COLLABORATOR_INVALID,
-        collaborator: COLLABORATOR.SYSTEM_TABLE_CACHE,
-      },
-      'a cache with half the apply-change channel is refused');
-  });
+test('ReadOnlySystemTableCache wires the apply-change channel; optional ' +
+  'channel still requires both members or neither',
+async (t) => {
+  const writable = new SystemTableCache();
+  const readOnly = new ReadOnlySystemTableCache(writable);
+  const service = new ControlPlaneReadinessService(completeOptions());
+  t.teardown(() => service.shutdown());
+  service.syncOwnerDependencies({systemTableCache: readOnly});
+  t.equal(service.systemTableCache, readOnly,
+    'the joiner read-only cache is wired');
+  t.equal(typeof service.cacheApplyChangeListener, 'function',
+    'ReadOnlySystemTableCache exposes and wires the apply-change listener');
+
+  const cacheWithoutApplyChannel = Object.create(writable);
+  cacheWithoutApplyChannel.onCacheApplyChange = undefined;
+  cacheWithoutApplyChannel.offCacheApplyChange = undefined;
+  service.syncOwnerDependencies({systemTableCache: cacheWithoutApplyChannel});
+  t.equal(service.systemTableCache, cacheWithoutApplyChannel,
+    'a cache omitting both apply-change methods is accepted');
+  t.equal(service.cacheApplyChangeListener, null,
+    'and no apply-time listener is registered on it');
+
+  const halfChannel = Object.create(writable);
+  halfChannel.offCacheApplyChange = undefined;
+  t.throws(
+    () => service.syncOwnerDependencies({systemTableCache: halfChannel}),
+    {
+      code: CONTROL_PLANE_READINESS_ERROR_CODE.COLLABORATOR_INVALID,
+      collaborator: COLLABORATOR.SYSTEM_TABLE_CACHE,
+    },
+    'a cache with half the apply-change channel is refused');
+});

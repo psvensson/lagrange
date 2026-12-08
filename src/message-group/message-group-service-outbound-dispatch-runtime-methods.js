@@ -1,4 +1,5 @@
 import {TRANSPORT_EVENT} from '../constants/transport.js';
+import {ROUTER_MESSAGE_TIMEOUT_ERROR_CODE} from '../transport/transport-error-codes.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {MESSAGE_GROUP_COMMAND_TYPE} from './constants.js';
 import {proposeMessageGroupCommand} from './message-group-proposal-routing.js';
@@ -14,8 +15,43 @@ const DIRECT_DELIVERY_RETRY_WAIT = Object.freeze({
   awaited: 'acknowledged direct transport delivery to the target service',
 });
 
-function logDirectOnlyFailure(logger, logMessage, fields, error, signal) {
-  const callerAborted = signal?.aborted === true || error?.hedgeSuperseded === true;
+function isDeliveryTimeoutError(error, deliveryLifetime) {
+  if (!error) {
+    return false;
+  }
+  if (deliveryLifetime?.ownsTimeout?.(error) === true) {
+    return true;
+  }
+  return error.code === ROUTER_MESSAGE_TIMEOUT_ERROR_CODE;
+}
+
+function isCallerAbortedDirectDelivery(signal, error, deliveryLifetime = null) {
+  if (error?.hedgeSuperseded === true) {
+    return true;
+  }
+  if (signal?.aborted !== true) {
+    return false;
+  }
+  if (isDeliveryTimeoutError(signal.reason, deliveryLifetime) ||
+      isDeliveryTimeoutError(error, deliveryLifetime)) {
+    return false;
+  }
+  return true;
+}
+
+function logDirectOnlyFailure(
+  logger,
+  logMessage,
+  fields,
+  error,
+  signal,
+  deliveryLifetime = null,
+) {
+  const callerAborted = isCallerAbortedDirectDelivery(
+    signal,
+    error,
+    deliveryLifetime,
+  );
   const logLevel = error?.deferRetry === true || callerAborted ? 'debug' : 'error';
   logger[logLevel](logMessage, {
     ...fields,
@@ -209,7 +245,13 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
           options.maxAttempts :
           this.retryMaxAttempts;
       const disableRetryDelay = options?.disableRetryDelay === true;
+      const signal = options?.transportDeliveryOptions?.signal;
+      const deliveryLifetime =
+        options?.transportDeliveryOptions?.deliveryLifetime ?? null;
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        if (isCallerAbortedDirectDelivery(signal, lastError, deliveryLifetime)) {
+          break;
+        }
         messageEnvelope.attempts++;
         try {
           // Calculate delay with exponential backoff and jitter
@@ -264,10 +306,15 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
               error: error.message,
             },
           );
+          if (isCallerAbortedDirectDelivery(signal, error, deliveryLifetime)) {
+            break;
+          }
         }
       }
-      reportDirectDeliveryExhausted(
-        this, messageEnvelope, maxAttempts, lastError);
+      if (!isCallerAbortedDirectDelivery(signal, lastError, deliveryLifetime)) {
+        reportDirectDeliveryExhausted(
+          this, messageEnvelope, maxAttempts, lastError);
+      }
       return lastDelivery;
     }
     /**
@@ -332,6 +379,8 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
       // The local router grant can retire before raw ingress settles.
       // Its signal retires only this direct-only envelope, not the handler.
       const signal = options.transportDeliveryOptions?.signal;
+      const deliveryLifetime =
+        options.transportDeliveryOptions?.deliveryLifetime ?? null;
       const retire = () => this.pendingMessages.delete(messageId);
       if (signal?.aborted) retire();
       signal?.addEventListener(TRANSPORT_EVENT.ABORT, retire, {once: true});
@@ -363,6 +412,7 @@ function createMessageGroupServiceOutboundDispatchRuntimeMethods(deps = {}) {
           {messageId, targetService},
           error,
           signal,
+          deliveryLifetime,
         );
         messageEnvelope.status = MessageStatus.FAILED;
         throw error;

@@ -32,6 +32,11 @@ import {
 import {resolvePartitionExecutionBuilders} from './query-executor-partition-request-builders.js';
 import {publishedLeaderGapOf} from '../control-plane/control-plane-owner-fact-read-contract.js';
 import {
+  resolvePartitionTableId,
+} from '../bootstrap/system-partition-classification.js';
+import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
+const CONSOLE_ONLY_ERROR_LEVEL = 'error';
+import {
   UNKNOWN_OUTCOME_DECISION,
   createUnknownOutcomeRedelivery,
   withWriteEntryIdentity,
@@ -741,11 +746,24 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               );
               continue;
             }
-            this.logger.error(QUERY_LOG_MSG.QUERY_ROUTING_FAILED, {
+            const routingFailureContext = {
               partitionId,
               address,
               error: errorMessage,
-            });
+            };
+            if (resolvePartitionTableId({partitionId}) === SYSTEM_TABLE_NAME.LOGS &&
+                this.logger?.logConsoleOnly) {
+              this.logger.logConsoleOnly(
+                CONSOLE_ONLY_ERROR_LEVEL,
+                QUERY_LOG_MSG.QUERY_ROUTING_FAILED,
+                routingFailureContext,
+              );
+            } else {
+              this.logger.error(
+                QUERY_LOG_MSG.QUERY_ROUTING_FAILED,
+                routingFailureContext,
+              );
+            }
             if (unknownOutcome.isUnresolved()) {
               const unresolvedResult = settleUnresolvedCaughtWriteError({
                 executor: this, forRead, executionOptions, errorMessage, error,

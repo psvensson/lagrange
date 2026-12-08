@@ -168,7 +168,6 @@
   "src/control-plane/membership-publication-planning-evidence.js::deriveMembershipPublicationId",
   "src/control-plane/membership-publication-planning-evidence.js::MEMBERSHIP_PUBLICATION_PLANNING_HELPERS",
   "src/control-plane/membership-publication-planning-evidence.js::mergePublicationRows",
-  "src/control-plane/membership-publication-planning-evidence.js::resolveMembershipEvidenceAuthoritativeReadMode",
   "src/control-plane/membership-publication-planning-evidence.js::resolveMembershipPublicationReadProfile",
   "src/control-plane/membership-publication-planning-evidence.js::resolveObservedActiveNodeIds",
   "src/control-plane/membership-publication-planning-evidence.js::resolvePlanningEvidenceRowKey",

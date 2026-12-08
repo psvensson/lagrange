@@ -66,11 +66,19 @@ function recordPriorityRecoveryTransportGrace(service, context, state) {
   }
   const hasTransportGrace = state?.active === true &&
     service.shouldAllowTransportBackedRecoveryGrace(context);
-  return service.nodeLivenessSemanticProjectionOwner
+  const recordGrace = () => service.nodeLivenessSemanticProjectionOwner
     ?.recordTransportGraceEvidence(nodeId, {
       eligible: hasTransportGrace,
       startedAtMs: Number(state?.enteredAt),
     }, service.now());
+  const planningOwner = (
+    context.readinessPlanningOwnerBuild === true ||
+    context.readinessPlanningColdBootstrapBuild === true
+  ) ? service.readinessPlanningSnapshotOwner : null;
+  if (planningOwner) {
+    return planningOwner.runWithOwnedTransportGrace(nodeId, recordGrace);
+  }
+  return recordGrace();
 }
 
 function hasActivePriorityRecoveryTransportGrace(state, liveness) {

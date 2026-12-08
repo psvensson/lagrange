@@ -9,6 +9,7 @@ import {
 import {copyMapValuesToArray} from '../utils/map-values-array.js';
 import {isTerminalReplicaOperationRecord} from
   './replica-operation-progress.js';
+import {PRESSURE_STATE} from './storage-capacity-constants.js';
 
 const CAPACITY_SOURCE_TABLES = Object.freeze([
   TABLES.NODES,
@@ -55,6 +56,28 @@ function normalizeNowMs(value) {
 
 function normalizeNodeId(value) {
   return typeof value === 'string' ? value : '';
+}
+
+function hasPositiveBudget(capacity) {
+  const budgetBytes = Number(capacity?.budgetBytes);
+  return numberIsFinite(budgetBytes) && budgetBytes > 0;
+}
+
+function canAdmitPlacementCapacity(capacity) {
+  if (!capacity || !hasPositiveBudget(capacity)) return false;
+  return capacity.pressureState !== PRESSURE_STATE.HARD &&
+    capacity.pressureState !== PRESSURE_STATE.EXHAUSTED;
+}
+
+function readinessCapacitySemanticsChanged(previous, current) {
+  if (!previous || !current) return true;
+  const left = previous.capacity;
+  const right = current.capacity;
+  if (!left || !right) return left !== right;
+  return left.nodeId !== right.nodeId ||
+    hasPositiveBudget(left) !== hasPositiveBudget(right) ||
+    left.pressureState !== right.pressureState ||
+    canAdmitPlacementCapacity(left) !== canAdmitPlacementCapacity(right);
 }
 
 function capacityProjectionChanged(previous, current) {
@@ -307,7 +330,11 @@ class StorageCapacitySemanticProjectionOwner {
   getIdentity(nodeId, nowMs = this.now()) {
     const key = normalizeNodeId(nodeId);
     if (this.stopped) {
-      return objectFreeze({generation: 0, projection: null});
+      return objectFreeze({
+        generation: 0,
+        readinessGeneration: 0,
+        projection: null,
+      });
     }
     const normalizedNowMs = normalizeNowMs(nowMs);
     this.establishSourceShadow();
@@ -319,6 +346,7 @@ class StorageCapacitySemanticProjectionOwner {
     const current = mapGet(this.recordsByNodeId, key);
     return objectFreeze({
       generation: current?.generation || 0,
+      readinessGeneration: current?.readinessGeneration || 0,
       projection: current?.projection || null,
     });
   }
@@ -424,20 +452,36 @@ class StorageCapacitySemanticProjectionOwner {
     );
     const previous = mapGet(this.recordsByNodeId, nodeId);
     const changed = capacityProjectionChanged(previous?.projection, projection);
+    const readinessSemanticChanged = readinessCapacitySemanticsChanged(
+      previous?.projection,
+      projection,
+    );
     const current = objectFreeze({
       generation: changed ? nextGeneration(previous?.generation) :
         previous.generation,
+      readinessGeneration: readinessSemanticChanged ?
+        nextGeneration(previous?.readinessGeneration) :
+        previous.readinessGeneration,
       projection,
     });
     mapSet(this.recordsByNodeId, nodeId, current);
     if (rearm) this.armEarliestTimer(nowMs);
-    if (changed) this.publishChange(nodeId, previous || null, current);
+    if (changed) {
+      this.publishChange(
+        nodeId,
+        previous || null,
+        current,
+        readinessSemanticChanged,
+      );
+    }
     return projection;
   }
 
-  publishChange(nodeId, previous, current) {
+  publishChange(nodeId, previous, current, readinessSemanticChanged = true) {
     const change = objectFreeze({
       generation: current.generation,
+      readinessGeneration: current.readinessGeneration,
+      readinessSemanticChanged: readinessSemanticChanged === true,
       nodeId,
       previousProjection: previous?.projection || null,
       projection: current.projection,

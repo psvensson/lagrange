@@ -37,6 +37,7 @@ import {
   clearRetryTimer,
   deferRetryableDrainFailure,
   normalizeReconcileQueueRetryPolicy,
+  shouldWakeDeferredRetryWork,
   wakeRetryWorkItem,
 } from './reconcile-queue-retry-ownership.js';
 import {
@@ -320,29 +321,23 @@ class OwnerKeyReconcileQueue extends EventEmitter {
     );
   }
 
-  _mergeDeferredWork(
-    ownerKey,
-    reason,
-    context,
-    fenceToken,
-    completionWaiter,
-  ) {
+  _mergeDeferredWork(ownerKey, reason, context, fenceToken, completionWaiter) {
     const retrying = mapGet(this.retryWorkItems, ownerKey);
     if (retrying) {
+      const previousContext = retrying.context;
       const reset = this._maybeResetRetryAttempts(
         ownerKey, retrying, reason, context,
       );
+      const shouldWake = reset || shouldWakeDeferredRetryWork(
+        this, ownerKey, previousContext, context, reason,
+      );
       this._mergeEnqueuedWork(
-        retrying,
-        reason,
-        context,
-        fenceToken,
-        completionWaiter,
+        retrying, reason, context, fenceToken, completionWaiter,
       );
       if (reset) {
         mapSet(this.pending, ownerKey, retrying);
         this.scheduleDrain();
-      } else {
+      } else if (shouldWake) {
         this._wakeRetryWorkItem(ownerKey);
       }
       return true;

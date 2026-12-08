@@ -264,6 +264,10 @@ class LogsTableService extends EventEmitter {
     this.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
     this.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     this.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
+    this.waitBoundSpentPressureLastAdmittedAtMs = new Map();
+    this.waitBoundSpentPressureDroppedCount = LOCAL_NUM_ZERO;
+    this.waitBoundSpentPressureDroppedSinceSummary = LOCAL_NUM_ZERO;
+    this.waitBoundSpentPressureLastSummaryAtMs = -Infinity;
 
     // Logging (use console until we're fully initialized to avoid recursion)
     this.logger = console;
@@ -303,6 +307,10 @@ class LogsTableService extends EventEmitter {
     instance.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
     instance.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     instance.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
+    instance.waitBoundSpentPressureLastAdmittedAtMs = new Map();
+    instance.waitBoundSpentPressureDroppedCount = LOCAL_NUM_ZERO;
+    instance.waitBoundSpentPressureDroppedSinceSummary = LOCAL_NUM_ZERO;
+    instance.waitBoundSpentPressureLastSummaryAtMs = -Infinity;
     instance.removeAllListeners();
     LogsTableService.instance = null;
   }
@@ -407,17 +415,17 @@ class LogsTableService extends EventEmitter {
     this.applySharedPressureDeferWindow();
 
     if (this.isPressureModeActive()) {
-      if (this.shouldApplyRetainedBacklogCap() &&
-          this.pendingWrites.length >= this.getRetainedPressureBacklogCap()) {
-        const droppedPendingEntry = this.dropPendingQueuedEntryForAdmission(entry);
-        if (!droppedPendingEntry || this.shouldDropEntryUnderPressure(entry)) {
-          this.recordDroppedWrite();
-          return;
-        }
-      }
       if (this.shouldDropEntryUnderPressure(entry)) {
         this.recordDroppedWrite();
         return;
+      }
+      if (this.shouldApplyRetainedBacklogCap() &&
+          this.pendingWrites.length >= this.getRetainedPressureBacklogCap()) {
+        const droppedPendingEntry = this.dropPendingQueuedEntryForAdmission(entry);
+        if (!droppedPendingEntry) {
+          this.recordDroppedWrite();
+          return;
+        }
       }
     }
 

@@ -32,7 +32,9 @@ import {
 // checker hint after consuming countSqlParameterPlaceholders and
 // extractUpdateWhereColumns in parameterized CDC extraction and de-exporting
 // PUBLICATION_RECOVERY_TERMINAL_PUBLICATION_STATUSES.
-const BASELINE_UNUSED_EXPORT_COUNT = 1283;
+// 2026-12-08 (Track C control-plane amplification fix): tightened 1283 -> 1282
+// on the checker hint after consuming resolveMembershipEvidenceAuthoritativeReadMode.
+const BASELINE_UNUSED_EXPORT_COUNT = 1282;
 const EXIT_FAILURE = 1;
 const ZERO_COUNT = 0;
 const JSON_INDENT = 2;

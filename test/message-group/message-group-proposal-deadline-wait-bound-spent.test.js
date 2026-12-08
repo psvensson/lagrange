@@ -116,3 +116,175 @@ test('a proposal deadline whose observation throws still rejects the ' +
   t.match(spent[0]?.context.scope, {groupId: 'mg-1', replicaId: 'mg-1-r1'},
     'the scope is still reported');
 });
+
+test('caller-aborted and hedge-superseded direct delivery does not emit ' +
+  'false wait_bound_spent ERROR logs while genuine exhaustion still does',
+async (t) => {
+  const {MessageGroupService} = await import(
+    '../../src/message-group/message-group-service.js'
+  );
+  const {
+    buildTransportDeliveryOutcome,
+    TRANSPORT_DELIVERY_OUTCOME_STATE,
+  } = await import(
+    '../../src/transport/transport-semantic-outcome.js'
+  );
+  const capture = captureLogger();
+  const baseService = (mode) => Object.assign(
+    Object.create(MessageGroupService.prototype),
+    {
+      groupId: 'mg-direct',
+      replicaId: 'mg-direct-r1',
+      logger: capture.logger,
+      pendingMessages: new Map(),
+      retryMaxAttempts: 2,
+      retryInitialDelayMs: 1,
+      retryBackoffMultiplier: 1,
+      retryMaxDelayMs: 1,
+      retryJitterFactor: 0,
+      now: () => 5000,
+      sleep: async () => {},
+      transport: {
+        async deliver(_target, _envelope, deliveryOptions) {
+          if (deliveryOptions?.signal?.aborted) {
+            throw new Error('Recovery read delivery closed');
+          }
+          if (mode === 'hedge') {
+            throw Object.assign(new Error('Recovery read delivery closed'), {
+              hedgeSuperseded: true,
+            });
+          }
+          return {
+            delivered: false,
+            error: 'target unreachable',
+            transport: buildTransportDeliveryOutcome({
+              deliveryState: TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED,
+              error: 'target unreachable',
+            }),
+          };
+        },
+      },
+    },
+  );
+
+  // 1. Caller-aborted signal: 0 wait_bound_spent ERRORs.
+  const abortController = new AbortController();
+  abortController.abort(new Error('hedged read settled'));
+  const abortedService = baseService('abort');
+  await t.rejects(
+    abortedService.deliverDirectOnlyMessage(
+      {id: 'm-aborted', targetService: 'node-2/partition/user-p1',
+        payload: {type: 'QUERY'}, attempts: 0, createdAt: 4900},
+      {transportDeliveryOptions: {signal: abortController.signal}},
+    ),
+    /Recovery read delivery closed|Query message delivery failed/u,
+    'aborted direct-only delivery still rejects',
+  );
+  t.equal(capture.spent().length, 0,
+    'caller-aborted direct delivery emits 0 wait_bound_spent ERRORs');
+
+  // 2. hedgeSuperseded error: 0 wait_bound_spent ERRORs.
+  const hedgeService = baseService('hedge');
+  await t.rejects(
+    hedgeService.deliverDirectOnlyMessage(
+      {id: 'm-hedge', targetService: 'node-2/partition/user-p1',
+        payload: {type: 'QUERY'}, attempts: 0, createdAt: 4900},
+      {},
+    ),
+    /Recovery read delivery closed|Query message delivery failed/u,
+    'hedge-superseded direct-only delivery still rejects',
+  );
+  t.equal(capture.spent().length, 0,
+    'hedge-superseded direct delivery emits 0 wait_bound_spent ERRORs');
+
+  // 3. Inverse witness: genuine non-aborted exhaustion still emits wait_bound_spent.
+  const exhaustedService = baseService('fail');
+  await t.rejects(
+    exhaustedService.deliverDirectOnlyMessage(
+      {id: 'm-real-fail', targetService: 'node-2/partition/user-p1',
+        payload: {type: 'QUERY'}, attempts: 0, createdAt: 4900},
+      {},
+    ),
+    /target unreachable|Query message delivery failed/u,
+  );
+  t.equal(capture.spent().length, 1,
+    'genuine non-aborted direct delivery exhaustion still emits wait_bound_spent');
+
+  // 4. Real withDeliveryLifetime ROUTER_MESSAGE_TIMEOUT inverse witness:
+  // when MessageRouter's deliveryLifetime aborts the signal due to timeout,
+  // direct delivery MUST STILL emit wait_bound_spent ERROR (not classify it as
+  // caller-aborted!).
+  const {withDeliveryLifetime} = await import(
+    '../../src/transport/message-router-delivery-lifetime.js'
+  );
+  const {ROUTER_MESSAGE_TIMEOUT_ERROR_CODE} = await import(
+    '../../src/transport/transport-error-codes.js'
+  );
+  let clockNowMs = 5000;
+  const timers = [];
+  const fakeRouter = {
+    messageTimeoutMs: 50,
+    timeSource: {
+      now: () => clockNowMs,
+      setTimeout: (fn) => {
+        const entry = {fn, cleared: false};
+        timers.push(entry);
+        return entry;
+      },
+      clearTimeout: (entry) => {
+        if (entry) entry.cleared = true;
+      },
+    },
+    connectionAuthorityOwner: {
+      captureDeliveryLifetime: () => ({
+        isCurrent: () => true,
+        signal: new AbortController().signal,
+      }),
+    },
+  };
+  const timeoutService = Object.assign(baseService('timeout'), {
+    transport: {
+      deliver(_target, _envelope, deliveryOptions) {
+        return new Promise((_resolve, reject) => {
+          const onAbort = () => reject(deliveryOptions.signal.reason);
+          if (deliveryOptions.signal.aborted) {
+            onAbort();
+            return;
+          }
+          deliveryOptions.signal.addEventListener('abort', onAbort, {once: true});
+          clockNowMs += 100;
+          const activeTimer = timers.find((entry) => !entry.cleared);
+          activeTimer?.fn();
+        });
+      },
+    },
+  });
+  await t.rejects(
+    withDeliveryLifetime(fakeRouter, {timeoutMs: 50}, (lifetimeOptions) =>
+      timeoutService.deliverDirectOnlyMessage(
+        {
+          id: 'm-router-timeout',
+          targetService: 'node-2/partition/user-p1',
+          payload: {type: 'QUERY'},
+          attempts: 0,
+          createdAt: 4900,
+        },
+        {
+          transportDeliveryOptions: {
+            signal: lifetimeOptions.signal,
+            deliveryLifetime: lifetimeOptions.deliveryLifetime,
+          },
+        },
+      ),
+    ),
+    {code: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE},
+    'real withDeliveryLifetime timeout rejects with ROUTER_MESSAGE_TIMEOUT',
+  );
+  t.equal(capture.spent().length, 2,
+    'real withDeliveryLifetime ROUTER_MESSAGE_TIMEOUT STILL emits wait_bound_spent ERROR');
+  t.equal(
+    capture.spent().at(-1)?.context?.lastObserved?.lastErrorCode,
+    ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+    'emitted wait_bound_spent records ROUTER_MESSAGE_TIMEOUT error code',
+  );
+});
