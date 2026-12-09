@@ -17,6 +17,12 @@ import {normalizeReplicaRemovalCompletionRecord} from
 import {inspectSnapshotInstallArtifactsForGeneration,
   removeSnapshotInstallArtifactsForGeneration,
   resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
+import {
+  retireExcludedFencedService,
+} from './replica-handler-membership-recovery-publication.js';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const CLEANUP_STORAGE_AUTHORITY_KIND = 'cleanup_owned';
 function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
@@ -366,6 +372,13 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
      */
     registerExistingReplica(replicaInfo) {
       const {replicaId, service} = replicaInfo;
+      if (service && isLocalReplicaExcludedFenced(service)) {
+        this.registerOperationTask(retireExcludedFencedService(this, service)
+          .catch((error) => this.logger.warn(
+            REPLICA_HANDLER_LOG_MSG.CLEANUP_FAILED,
+            {replicaId, error: error?.message || String(error)})));
+        return;
+      }
       // Idempotent: no error on duplicate registration
       if (this.localReplicas.has(replicaId)) {
         this.logger.debug(REPLICA_HANDLER_LOG_MSG.ALREADY_REGISTERED, {
@@ -411,6 +424,13 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
      * @return {Object} Updated local replica metadata.
      */
     replaceLocalReplicaService(replicaId, service) {
+      if (service && isLocalReplicaExcludedFenced(service)) {
+        this.registerOperationTask(retireExcludedFencedService(this, service)
+          .catch((error) => this.logger.warn(
+            REPLICA_HANDLER_LOG_MSG.CLEANUP_FAILED,
+            {replicaId, error: error?.message || String(error)})));
+        return null;
+      }
       this.localServices.set(replicaId, service);
       const merged = this.setLocalReplica(replicaId, {
         replicaId,

@@ -867,3 +867,74 @@ async (t) => {
   t.equal(engine.authoritativeRoutingOverlayCacheApplyListener, null);
   t.equal(engine.authoritativeRoutingOverlayCacheApplyUnsubscribe, null);
 });
+
+test('SQLQueryEngine refreshAuthoritativeRoutingOverlay with requireAuthoritativeOwnerRpc ' +
+  'uses readOwnerFact and guards partitions-p1 and services-p1 recursion', async (t) => {
+  const systemCache = new SystemTableCache();
+  systemCache.applySystemTableChange(TABLES.PARTITIONS, CACHE_CDC_OPERATIONS.INSERT, {
+    partition_id: 'services-p1', table_id: TABLES.SERVICES, table_name: TABLES.SERVICES,
+    leader_node_id: 'node-old', replica_count: 3, state: 'active',
+    partition_version: 1, updated_at: 10,
+  });
+  const calls = [];
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache,
+    messageRouter: createMockMessageRouter(),
+    authoritativeControlPlaneView: {
+      async readRows(tableName, sql, params, options) {
+        calls.push({tableName, sql, params, options});
+        return {
+          success: true,
+          rowSetComplete: true,
+          rows: [{
+            partition_id: 'services-p1', table_id: TABLES.SERVICES, table_name: TABLES.SERVICES,
+            leader_node_id: 'node-new', replica_count: 3, state: 'active',
+            partition_version: 1, updated_at: 20,
+          }],
+          readAuthorityWitness: {
+            state: 'observed',
+            partitionId: 'partitions-p1',
+            role: 'leader',
+            servingNodeId: 'node-partitions-leader',
+            servingReplicaId: 'partitions-p1-r1',
+            observedAtMs: 20,
+            term: 2,
+            appliedIndex: 5,
+            commitIndex: 5,
+            currentTermApplied: true,
+            leaderRead: {kind: 'owner_fact', floor: options.queryOptions.ownerFactFloor},
+          },
+        };
+      },
+    },
+    autoStartDistributedTransactionRecovery: false,
+  });
+  t.teardown(() => engine.shutdown());
+
+  t.equal(
+    await engine.refreshAuthoritativeRoutingOverlay('partitions-p1', {
+      requireAuthoritativeOwnerRpc: true,
+    }),
+    false,
+    'partitions-p1 never recurses into itself',
+  );
+  t.equal(calls.length, 0);
+
+  t.equal(
+    await engine.refreshAuthoritativeRoutingOverlay('services-p1', {
+      requireAuthoritativeOwnerRpc: true,
+      queryTimeoutMs: 1200,
+    }),
+    true,
+    'services-p1 refreshes its published leader from partitions-p1 via readOwnerFact',
+  );
+  t.equal(calls.length, 1, 'services-p1 refresh queries partitions-p1 only');
+  t.equal(calls[0].tableName, TABLES.PARTITIONS);
+  t.equal(calls[0].options.readAuthority.authoritativeReadMode, 'owner_rpc_required');
+  t.equal(calls[0].options.readAuthority.leaderMode, 'required');
+  t.equal(calls[0].options.queryOptions.allowPublishedLeaderRefresh, false);
+  const entry = engine.authoritativeRoutingOverlayEntries.get('services-p1');
+  t.equal(entry?.partition?.leader_node_id, 'node-new');
+  t.equal(entry?.cacheServiceState, AUTHORITATIVE_OVERLAY_CACHE_SERVICE_STATE.ELIGIBLE);
+});

@@ -25,12 +25,20 @@ import {
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
   clearPinnedCandidateAddress,
+  createPublishedLeaderRefreshState,
+  handleNoHandlerReply,
+  handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
+  isThrownNoHandlerFailure,
+  refreshPublishedLeaderForRead,
   resolveNoCandidateErrorMessage,
   settleUnresolvedCaughtWriteError,
+  shouldBreakForPublishedLeaderReadRefusal,
 } from './query-executor-partition-failure.js';
 import {resolvePartitionExecutionBuilders} from './query-executor-partition-request-builders.js';
-import {publishedLeaderGapOf} from '../control-plane/control-plane-owner-fact-read-contract.js';
+import {
+  publishedLeaderGapOf,
+} from '../control-plane/control-plane-owner-fact-read-contract.js';
 import {resolvePartitionTableId} from '../bootstrap/system-partition-classification.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {
@@ -219,6 +227,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
       let lastFailureDetails = null;
       let awaitedRoutingRepair = false;
       const runtimeRoutingRepairState = {awaited: false};
+      const publishedLeaderRefreshState = createPublishedLeaderRefreshState(
+        forRead, requireCanonicalLeader, executionOptions);
       let lastAttempt = 0;
       attemptBudget.observeSpent(() => ({
         attempts: lastAttempt, lastError,
@@ -312,6 +322,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             serviceCandidates, ownerHadCandidates, awaitedRoutingRepair, routingSnapshot) &&
           (await this.maybeAwaitDeniedPartitionRoutingRepair(routingSnapshot, {
             allowReadinessAuthoritativeRefresh,
+            requireAuthoritativeOwnerRpc: publishedLeaderRefreshState.allowed,
             timeoutMs: getRemainingExecutionBudgetMs(),
             timeoutBudget: executionOptions?.timeoutBudget || null,
             cancellationToken,
@@ -402,7 +413,23 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
         for (let candidateIndex = 0; candidateIndex < candidateQueue.length; candidateIndex++) {
           let serviceInfo = candidateQueue[candidateIndex];
           let address = serviceInfo?.address;
+          const tryRefreshPublishedLeader = async (candidateInfo) => {
+            const changed = await refreshPublishedLeaderForRead({
+              executor: this,
+              partitionId,
+              routingSnapshot: candidateState.getRoutingSnapshot(),
+              serviceInfo: candidateInfo,
+              routingReadinessDimension,
+              getRemainingExecutionBudgetMs,
+              resolveAttemptCandidates,
+              attemptedAddresses,
+              refreshState: publishedLeaderRefreshState,
+            });
+            if (changed) shouldRecheckRoutes = true;
+            return changed;
+          };
           const widenWriteCandidate = (candidateAddress = address) => {
+            if (forRead && requireCanonicalLeader) return;
             clearPinnedCandidateAddress(
               this,
               executionOptions,
@@ -578,17 +605,12 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
                 TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER) {
               const errorMessage =
                 response.error || `${ERRORS.NO_HANDLER_FOR_ADDRESS} ${address}`;
-              await candidateState.handleNoHandlerCandidate(
-                serviceInfo,
-                address,
-              );
-              recordCandidateFailure(
-                errorMessage,
-                response,
-                serviceInfo?.nodeId,
-                address,
-              );
-              widenWriteCandidate(address);
+              const shouldRefreshBreak = await handleNoHandlerReply({
+                candidateState, serviceInfo, address, errorMessage, response,
+                forRead, requireCanonicalLeader, recordCandidateFailure,
+                tryRefreshPublishedLeader, widenWriteCandidate,
+              });
+              if (shouldRefreshBreak) break;
               continue;
             }
             const errorMessage = response.error || ERRORS.QUERY_FAILED;
@@ -637,6 +659,12 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
                 address,
               });
               recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
+              if (await shouldBreakForPublishedLeaderReadRefusal({
+                requireCanonicalLeader, response, delivery, serviceInfo,
+                tryRefreshPublishedLeader,
+              })) {
+                break;
+              }
               continue;
             }
             return settle({
@@ -671,33 +699,14 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
               return settle(buildLastFailureResult());
             }
-            if (this.isNoHandlerFailure(errorMessage)) {
-              await candidateState.handleNoHandlerCandidate(
-                serviceInfo,
-                address,
-              );
-              recordCandidateFailure(
-                errorMessage,
-                error,
-                serviceInfo?.nodeId,
-                address,
-              );
-              candidateState.queueLeaderRecoveryCandidates(
-                candidateIndex,
-                serviceInfo?.nodeId || null,
-              );
-              if (isLeaderPinnedDelivery) {
-                clearPinnedCandidateAddress(
-                  this,
-                  executionOptions,
-                  partitionId,
-                  address,
-                );
-                candidateState.queueLeaderRecoveryCandidates(
-                  candidateIndex,
-                  serviceInfo?.nodeId || null,
-                );
-              }
+            if (isThrownNoHandlerFailure(this, errorMessage, error)) {
+              const shouldRefreshBreak = await handleNoHandlerThrownError({
+                candidateState, serviceInfo, address, errorMessage, error,
+                forRead, requireCanonicalLeader, isLeaderPinnedDelivery,
+                candidateIndex, executionOptions, executor: this, partitionId,
+                recordCandidateFailure, tryRefreshPublishedLeader,
+              });
+              if (shouldRefreshBreak) break;
               continue;
             }
             const controlPlaneWriteRetryDecision =

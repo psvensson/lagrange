@@ -185,6 +185,7 @@ function shutdownReplicaHandler(handler, options) {
     }
     handler.inProgressOperations.clear();
     handler.localServices.clear();
+    retireExcludedFenceTeardownSubscription(handler);
     handler.localReplicas.clear();
     options.ReplicaCreateAdmissionOwner?.release?.(handler.replicaCreateAdmissionOwner);
     handler.replicaCreateAdmissionOwner = RELEASED_REPLICA_CREATE_ADMISSION_OWNER;
@@ -195,6 +196,11 @@ function shutdownReplicaHandler(handler, options) {
     reject(error);
   });
   return promise;
+}
+
+function retireExcludedFenceTeardownSubscription(handler) {
+  handler.unsubscribeExcludedFenceTeardownHook?.();
+  handler.unsubscribeExcludedFenceTeardownHook = null;
 }
 
 export {settlePendingReplicaRuntimeCleanup, fenceFailedReplicaCreateRuntime,

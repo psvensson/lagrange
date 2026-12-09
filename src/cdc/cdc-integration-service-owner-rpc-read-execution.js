@@ -17,6 +17,12 @@ import {
 } from '../control-plane/control-plane-system-table-gateway-constants.js';
 import {CDC_TERMINAL_STAGE} from './cdc-constants.js';
 import {issueAuthoritativeReadStage} from './cdc-terminal-gate.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../partition/partition-membership-recovery-constants.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
 
 const {
   ADDRESS,
@@ -530,7 +536,9 @@ async function executeAuthoritativeOwnerRpcRead(
 }
 
 function isHostedCoreLeader(replica) {
-  return replica.readOwnRaftStatus()?.role === RAFT_ROLE.LEADER;
+  return replica?.isShutdown !== true &&
+    !isLocalReplicaExcludedFenced(replica) &&
+    replica.readOwnRaftStatus()?.role === RAFT_ROLE.LEADER;
 }
 
 function inProcessReadResult(answer, builders, nodeId) {
@@ -556,6 +564,19 @@ function inProcessReadResult(answer, builders, nodeId) {
  * @param {Object} baseDiagnostics - The read's diagnostics.
  * @return {Promise<Object|null>} The read result, or null to route.
  */
+function buildInProcessExecutionOptions(options, readAuthority) {
+  const queryOptions =
+    options?.queryOptions && typeof options.queryOptions === 'object' ?
+      options.queryOptions : {};
+  return {...queryOptions, readAuthority};
+}
+
+function isInProcessLeaderReadRefusedToRoute(answer) {
+  const code = answer?.failureCode;
+  return code === OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER ||
+    code === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED;
+}
+
 async function executeInProcessLeaderRead(
   service,
   tableName,
@@ -573,18 +594,14 @@ async function executeInProcessLeaderRead(
   const replica = hostedPartitionReplicasOf(service, partitionId)
     .find(isHostedCoreLeader);
   if (replica === undefined) return null;
-  const executionOptions = {
-    ...(options.queryOptions && typeof options.queryOptions === 'object' ?
-      options.queryOptions : {}),
-    readAuthority,
-  };
+  const executionOptions = buildInProcessExecutionOptions(options, readAuthority);
   const builders = resolvePartitionExecutionBuilders({
     executionOptions, forRead: true, params, partitionId, sql: statement});
   const answer = await issueAuthoritativeReadStage(service,
     CDC_TERMINAL_STAGE.OWNER_RPC_READ,
     () => replica.handleRemoteQuery(builders.buildRequest({partitionId,
       address: replica.unifiedAddress, sql: statement, params, executionOptions})));
-  if (answer?.failureCode === OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER) {
+  if (isInProcessLeaderReadRefusedToRoute(answer)) {
     return null;
   }
   return buildOwnerRpcReadResult({

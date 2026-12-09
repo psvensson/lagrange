@@ -20,6 +20,9 @@ import {
 } from '../partition/partition-statement-admission.js';
 import {PARTITION_STATEMENT_KIND} from
   '../partition/partition-statement-admission-constants.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
 
 const {
   CDC_INTEGRATION_SERVICE_LITERAL,
@@ -34,7 +37,7 @@ const {
 function selectDirectSqlCandidates(services, tableName, targetPartitionId) {
   const candidates = [];
   for (const service of services.values()) {
-    if (!service) {
+    if (!service || service.isShutdown === true || isLocalReplicaExcludedFenced(service)) {
       continue;
     }
     if (targetPartitionId) {

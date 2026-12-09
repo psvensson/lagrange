@@ -12,6 +12,12 @@ import {
   CONTROL_PLANE_READ_LEADER_MODE as LEADER,
 } from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
 import {test} from '../../src/test-helpers/tap.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../../src/partition/partition-membership-recovery-constants.js';
+import {
+  markLocalReplicaExcludedFence,
+} from '../../src/partition/partition-membership-recovery-store.js';
 import {PARTITION, READ_SQL, TABLE, openLedgerGroupSurface} from
   './cdc-owner-fact-group-fixture.js';
 
@@ -96,4 +102,54 @@ test('gateway.readAuthoritativeRows leader-REQUIRED: a stale published leader re
   t.ok(asked.some(({targetNodeId, answer}) =>
     targetNodeId === leader.nodeId && answer?.success === true),
   'the leading replica is asked and answers');
+});
+
+test('gateway.readAuthoritativeRows leader-REQUIRED: excluded-fenced published leader triggers one ' +
+  'authoritative partitions refresh and reaches the newly published leader without widening',
+{timeout: TEST_TIMEOUT_MS}, async (t) => {
+  const group = await openLedgerGroupSurface(t, import.meta.url);
+  const [evicted, leader, local] = group.services;
+  for (const service of group.services) group.seedRow(service, OPERATION);
+  await group.settleLeader(evicted);
+  const surface = await group.surfaceOf(local.nodeId, {leaderNodeId: evicted.nodeId});
+
+  await group.transferLeadership(evicted, leader);
+  await group.settleLeader(leader);
+  // Fence the evicted published leader so it refuses with RETIRED_MEMBER_FENCED (no redirect).
+  markLocalReplicaExcludedFence(evicted, {
+    decisionId: 'evict-old-leader',
+    partitionId: PARTITION,
+    sourceReplicaId: evicted.replicaId,
+    sourceNodeId: evicted.nodeId,
+  });
+
+  const refreshCalls = [];
+  surface.queryExecutor.routingMetadataOverlay = {
+    getPartitionById: () => null,
+    getServicesForPartition: () => [],
+    async refreshPartitionRouting(partitionId, options = {}) {
+      refreshCalls.push({
+        partitionId,
+        requireAuthoritativeOwnerRpc: options.requireAuthoritativeOwnerRpc,
+      });
+      surface.publishLeader(leader.nodeId);
+      return true;
+    },
+  };
+
+  const sentBefore = group.transit.length;
+  const answer = await surface.readLeaderRequired(TABLE, READ_SQL, [OPERATION], STRICT);
+  const asked = group.transit.slice(sentBefore);
+  t.equal(answer.success, true, 'strict read succeeds after refreshing stale published leader');
+  t.equal(answer.readAuthorityWitness?.servingReplicaId, leader.replicaId);
+  t.same(answer.rows, [{operation_id: OPERATION, workflow_step: leader.replicaId}]);
+  t.same(refreshCalls, [{partitionId: PARTITION, requireAuthoritativeOwnerRpc: true}],
+    'triggered exactly one OWNER_RPC_REQUIRED partitions refresh');
+  t.ok(asked.some(({targetNodeId, answer: sent}) =>
+    targetNodeId === evicted.nodeId &&
+    sent?.failureCode === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED &&
+    !carriesRows(sent)),
+  'evicted published leader refused with RETIRED_MEMBER_FENCED and no rows');
+  t.equal(asked.some(({targetNodeId}) => targetNodeId === local.nodeId), false,
+    'S0 Q1 preserved: non-published follower was never asked');
 });

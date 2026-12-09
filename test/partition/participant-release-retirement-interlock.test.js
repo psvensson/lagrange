@@ -52,6 +52,7 @@ import {OperationType} from '../../src/rebalancer/replica-operation-progress.js'
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
   participantCutoverPauseOf,
+  raiseParticipantCutoverPause,
   readParticipantReleaseFacts,
   resumeParticipantCutoverAdmission,
 } from '../../src/partition/partition-participant-transaction-pause.js';
@@ -1449,4 +1450,44 @@ test('committed recovery application is deterministic across divergent voter met
     null,
     'shared recovery publication fence must prevent a crashed old leader delayed INSERT from landing after a later recovery',
   );
+});
+
+test('tryAutonomousPermanentMemberLossRecovery does not await services publication ' +
+  'while leader is cutover-paused', {timeout: 60000}, async (t) => {
+  const transport = createLoopbackTransport();
+  const members = nodes.map((node, i) => [`sql_transactions-p1-r${i + 1}`, node]);
+  const control = await formAdmittedGroup({
+    partitionId: 'sql_transactions-p1', members, transport, budgetMs,
+    tempPrefix: 'paused-interlock-',
+    serviceOptions: {tableId: SQL_TRANSACTIONS_SCHEMA.tableName,
+      tableName: SQL_TRANSACTIONS_SCHEMA.tableName, schema: SQL_TRANSACTIONS_SCHEMA},
+  });
+  const handlers = new Map();
+  t.after(async () => {
+    for (const h of handlers.values()) {
+      await h.participantReleaseRecovery.shutdown();
+      h.unregisterFromRouter(transport);
+    }
+    await control.dispose();
+  });
+  registerControlGroupHandlers({control, groups: [control], transport, handlers});
+  const leader = leaderOf(control);
+  const leaderHandler = handlers.get(leader.nodeId);
+  let servicesWriteCalls = 0;
+  const blockWrite = () => {
+    servicesWriteCalls += 1;
+    return new Promise(() => {});
+  };
+  leaderHandler.controlPlaneSystemTableGateway = {
+    submitMutation: blockWrite, deleteSystemTableRow: blockWrite,
+  };
+  leader.lastCompletedMembershipRecovery = {decisionId: 'paused-unpublished-recovery'};
+  leader.lastCompletedMembershipRecoveryPersisted = false;
+  raiseParticipantCutoverPause(leader);
+  assert.notEqual(participantCutoverPauseOf(leader), null, 'setup: leader is cutover-paused');
+  const result = await leaderHandler.tryAutonomousPermanentMemberLossRecovery(leader);
+  assert.equal(servicesWriteCalls, 0,
+    'must not await services-p1 publication writes while leader is cutover-paused');
+  assert.deepEqual(result, {success: false, retry: true},
+    'returns retry immediately without circular 60s stall');
 });

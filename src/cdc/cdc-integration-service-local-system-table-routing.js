@@ -3,6 +3,9 @@ import {CDC_TERMINAL_STAGE} from './cdc-constants.js';
 import {issueAuthoritativeReadStage} from './cdc-terminal-gate.js';
 import {isValidLeaderReadAuthorityWitness} from
   '../control-plane/control-plane-authoritative-read-witness.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
 
 const {
   CDC_INTEGRATION_SERVICE_LITERAL,
@@ -287,7 +290,9 @@ function isUsablePartitionService(partitionService) {
   if (!partitionService) {
     return false;
   }
-  if (partitionService.initialized === false) {
+  if (partitionService.initialized === false ||
+      partitionService.isShutdown === true ||
+      isLocalReplicaExcludedFenced(partitionService)) {
     return false;
   }
   return typeof partitionService.executeLocalQuery === 'function';

@@ -320,3 +320,22 @@ test('L5 a replica opened with its record unreadable WARNs once',
     t.equal(warnings[0]?.replicaId, member, 'it names the replica');
     t.same(world.exitsOf(member), [], 'it stays un-retired');
   });
+
+test('L6 verified rowless group retirement completes split dissolution when a member lacks a services row',
+  async (t) => {
+    const world = openGroupWorld(t, {partitionId: 'live-l6-rowless', voters: 3});
+    const [, rowless] = world.members;
+    const source = world.sources.get(rowless);
+    // Durable services row absent (recovery-materialized replica before row publication),
+    // while committed membership and the local handler still hold the replica.
+    source.lifecycleStore.durable.services.delete(rowless);
+    source.handler.replicaStateMachine.replicas.delete(rowless);
+    const shape = install(world);
+    const owner = await openOwner(world, shape);
+    await drive(owner, shape);
+    t.equal(await driveUntilRemoved(world, world.members), true,
+      'every member including the rowless recovery-materialized replica completed removal');
+    t.ok(retired(world, rowless), 'rowless member retired durably as group-retired');
+    t.same(world.terminals, [WORKFLOW_ID], 'split dissolution reached terminal state');
+    t.same(owner.groupRetirementRedrive.unacknowledged(), [], 'nothing left unacknowledged');
+  });

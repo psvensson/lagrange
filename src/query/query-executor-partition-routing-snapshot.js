@@ -465,6 +465,8 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
         routingReadinessDimension:
           routingSnapshot.routingReadinessDimension ||
           this.defaultRoutingReadinessDimension,
+        requireAuthoritativeOwnerRpc: options.requireAuthoritativeOwnerRpc === true,
+        queryTimeoutMs: options.timeoutMs,
         refreshReason: QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
       },
     );

@@ -54,6 +54,14 @@ import {REPLICA_CONSENSUS_EXIT_REASON} from
   '../../src/node/replica-removal-consensus-exit.js';
 import {REPLICA_HANDLER_DEFAULT} from
   '../../src/node/replica-handler-constants.js';
+import {EXECUTOR_OUTCOME_TYPE} from
+  '../../src/rebalancer/executor-outcome-constants.js';
+import {
+  CREATE_ADMISSION_CLOSE_DEFERRAL,
+} from '../../src/node/replica-removal-debt-errors.js';
+import {
+  closeRetiringGenerationCreateAdmission,
+} from '../../src/node/replica-removal-create-admission-close.js';
 import {
   TABLE_ID,
   createWorkflowOwner,
@@ -315,8 +323,7 @@ test('W2 the sole-voter split source retires at once, nothing proposed',
       'REMOVES_LAST_VOTER refusal can arise');
   });
 
-function forgedRemove(world, evidenceOverrides = {}) {
-  const replicaId = world.members[0];
+function forgedRemove(world, evidenceOverrides = {}, replicaId = world.members[0]) {
   return {
     [ReplicaOperationField.TYPE]: 'REMOVE_REPLICA',
     [ReplicaOperationField.OPERATION_ID]:
@@ -434,4 +441,87 @@ test('W7 the consensus-exit backstop is a wait_bound_spent ERROR', async (t) => 
     'it names the group');
   t.equal(world.alarms[0]?.lastObserved?.lastObservation?.state, 'voter',
     'it says why no exit came: the replica is still a committed voter');
+});
+
+test('W8 verified rowless group retirement retires recovery-materialized replica without services row ' +
+  'while keeping ordinary REMOVE and open CREATE admissions fail-closed', async (t) => {
+  const world = openGroupWorld(t, {partitionId: 'retire-rowless-unit', voters: 2});
+  t.equal(world.elected, true, 'setup: the group has a leader');
+  await installRecord(world, 'split-source');
+  const rowlessMember = world.members[1];
+  const source = world.sources.get(rowlessMember);
+  // Simulate a recovery-materialized replica: durably absent from services table,
+  // no state-machine snapshot, tracked locally in localServices/localReplicas.
+  source.lifecycleStore.durable.services.delete(rowlessMember);
+  world.cache.delete('services', rowlessMember);
+  source.handler.replicaStateMachine.replicas.delete(rowlessMember);
+
+  // Guard 1: ordinary non-group-retirement REMOVE stays fail-closed with LIFECYCLE_ROW_ABSENT.
+  const ordinaryClose = await closeRetiringGenerationCreateAdmission(source.handler, {
+    operationId: 'op-ordinary-rowless',
+    replicaId: rowlessMember,
+    partitionId: world.partitionId,
+  });
+  t.equal(ordinaryClose.closed, false, 'ordinary REMOVE must fail closed when services row is absent');
+  t.equal(ordinaryClose.deferral.deferralReason,
+    CREATE_ADMISSION_CLOSE_DEFERRAL.LIFECYCLE_ROW_ABSENT);
+
+  // Guard 2: open CREATE admission defers rowless group retirement (CREATE/REMOVE serialization).
+  source.lifecycleStore.durable.replica_operations.set('op-open-create', {
+    operation_id: 'op-open-create',
+    type: 'ADD',
+    entity_type: 'partition',
+    entity_id: world.partitionId,
+    partition_id: world.partitionId,
+    replica_id: rowlessMember,
+    target_node_id: `${rowlessMember}-node`,
+    create_admission_state: 'MATERIALIZED',
+    create_admission_replica_created_at: 1,
+    create_admission_attempt_token: 'tok-1',
+    create_admission_attempt_seq: 1,
+  });
+  const heldClose = await closeRetiringGenerationCreateAdmission(source.handler, {
+    operationId: 'op-group-held',
+    replicaId: rowlessMember,
+    partitionId: world.partitionId,
+    groupRetirement: {retire: true, kind: 'split-source'},
+  });
+  t.equal(heldClose.closed, false, 'open CREATE admission defers rowless group retirement');
+  t.equal(heldClose.deferral.deferralReason, CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD);
+  source.lifecycleStore.durable.replica_operations.clear();
+
+  // Guard 3: LIFECYCLE_AUTHORITY_UNAVAILABLE fails closed for ALL removals including group retirement.
+  const origObserve = source.handler.replicaStateMachine.observeAuthoritativeReplicaLifecycle;
+  source.handler.replicaStateMachine.observeAuthoritativeReplicaLifecycle = async () => ({
+    available: false, row: null,
+  });
+  const unavailClose = await closeRetiringGenerationCreateAdmission(source.handler, {
+    operationId: 'op-group-unavail',
+    replicaId: rowlessMember,
+    partitionId: world.partitionId,
+    groupRetirement: {retire: true, kind: 'split-source'},
+  });
+  t.equal(unavailClose.closed, false, 'unavailable lifecycle authority fails closed');
+  t.equal(unavailClose.deferral.deferralReason,
+    CREATE_ADMISSION_CLOSE_DEFERRAL.LIFECYCLE_AUTHORITY_UNAVAILABLE);
+  source.handler.replicaStateMachine.observeAuthoritativeReplicaLifecycle = origObserve;
+
+  // Verified rowless group retirement with zero open CREATE admissions completes directly!
+  const answer = await source.handler.handleRemoveReplica(
+    forgedRemove(world, {kind: 'split-source'}, rowlessMember));
+  t.equal(answer.status, ReplicaOperationResponseStatus.INITIATED);
+  await driveUntilRemoved(world, [rowlessMember], 10);
+  t.same(world.exitsOf(rowlessMember), [GROUP_RETIRED],
+    'rowless group-retired member left consensus as group-retired');
+  t.same(durableLifecycleRow(world.cluster.replica(rowlessMember).dbFile, world.partitionId),
+    {state: 'retired', reason: GROUP_RETIRED},
+    'durable lifecycle row records group-retired');
+  t.equal(world.cluster.node(rowlessMember).readStatus().outcome,
+    RAFT_OPERATION_OUTCOME.CORE_REFUSED, 'port is closed');
+  t.equal(source.handler.localServices.has(rowlessMember), false,
+    'removed from localServices');
+  t.equal(source.handler.localReplicas.get(rowlessMember)?.status, ReplicaStatus.REMOVED,
+    'recorded removal completion in localReplicas');
+  t.ok(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_COMPLETED),
+    'emitted REPLICA_REMOVE_COMPLETED');
 });

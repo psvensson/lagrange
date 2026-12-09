@@ -1,6 +1,7 @@
 import {attachSnapshotCatchupDispatcher} from './shared/snapshot-catchup-wiring.js';
 import {exposePartitionConstruction} from './shared/partition-service-construction.js';
 import {PartitionService} from '../partition/partition-service.js';
+import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
 import {PARTICIPANT_CONCURRENCY_GRANULARITY} from
   '../partition/partition-participant-transaction-constants.js';
 import {ReplicaState} from '../node/replica-state-machine.js';
@@ -82,6 +83,31 @@ function assertBootstrapReplicaActiveState(
   );
   return state;
 }
+function handleExcludedFencedBootstrapPartition(
+  service,
+  replicaHandler,
+  partitions,
+  replicaId,
+  partition,
+) {
+  if (partitions === service.partitionServices) {
+    service.partitionServices.delete(replicaId);
+  }
+  replicaHandler.registerExistingReplica({
+    replicaId,
+    partitionId: partition.partitionId,
+    tableName: partition.tableName,
+    status: SERVICE_STATUS.ACTIVE,
+    service: partition,
+  });
+}
+
+function logBootstrapRegistrationProgress(logger, message, context) {
+  if (context.attemptedCount % BOOTSTRAP_REPLICA_REGISTRATION_PROGRESS_INTERVAL === 0) {
+    logger.info(message, context);
+  }
+}
+
 function createBootstrapServiceReplicaHandlerRuntimeMethods() {
   return {
     initializeReplicaStateMachine() {
@@ -295,6 +321,7 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
       // Attach actual live services before seed writes without publishing
       // lifecycle metadata or claiming ACTIVE authority from an empty cache.
       for (const [replicaId, partition] of this.partitionServices) {
+        if (isLocalReplicaExcludedFenced(partition)) continue;
         this.replicaHandler.localServices.set(replicaId, partition);
       }
       return this.replicaHandler;
@@ -463,6 +490,18 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
           continue;
         }
 
+        if (isLocalReplicaExcludedFenced(partition)) {
+          skippedCount++;
+          handleExcludedFencedBootstrapPartition(
+            this,
+            replicaHandler,
+            partitions,
+            replicaId,
+            partition,
+          );
+          continue;
+        }
+
         try {
           writeRegistrationTrace(
             BOOTSTRAP_REPLICA_REGISTRATION_TRACE.EVENT_ATTEMPT,
@@ -506,12 +545,10 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
           });
         }
 
-        if (
-          attemptedCount % BOOTSTRAP_REPLICA_REGISTRATION_PROGRESS_INTERVAL ===
-          0
-        ) {
-          this.logger.info(BOOTSTRAP_REPLICA_REGISTRATION_LOG_MSG
-            .PARTITION_REGISTRATION_PROGRESS, {
+        logBootstrapRegistrationProgress(
+          this.logger,
+          BOOTSTRAP_REPLICA_REGISTRATION_LOG_MSG.PARTITION_REGISTRATION_PROGRESS,
+          {
             nodeId: this.nodeId,
             attemptedCount,
             registeredCount,
@@ -519,8 +556,8 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
             totalPartitions,
             latestReplicaId: replicaId,
             elapsedMs: Date.now() - startedAt,
-          });
-        }
+          },
+        );
       }
 
       this.logger.debug(BootstrapLog.REPLICA_HANDLER_REGISTERED, {
@@ -628,6 +665,11 @@ function createBootstrapServiceReplicaStateRuntimeMethods() {
           continue;
         }
 
+        if (isLocalReplicaExcludedFenced(partition)) {
+          skippedCount++;
+          continue;
+        }
+
         try {
           assertBootstrapReplicaActiveState(
             stateMachine,
@@ -664,12 +706,10 @@ function createBootstrapServiceReplicaStateRuntimeMethods() {
           throw error;
         }
 
-        if (
-          attemptedCount % BOOTSTRAP_REPLICA_REGISTRATION_PROGRESS_INTERVAL ===
-          0
-        ) {
-          this.logger.info(BOOTSTRAP_REPLICA_REGISTRATION_LOG_MSG
-            .STATE_MACHINE_REGISTRATION_PROGRESS, {
+        logBootstrapRegistrationProgress(
+          this.logger,
+          BOOTSTRAP_REPLICA_REGISTRATION_LOG_MSG.STATE_MACHINE_REGISTRATION_PROGRESS,
+          {
             nodeId: this.nodeId,
             attemptedCount,
             registeredCount,
@@ -679,8 +719,8 @@ function createBootstrapServiceReplicaStateRuntimeMethods() {
             totalPartitions,
             latestReplicaId: replicaId,
             elapsedMs: Date.now() - startedAt,
-          });
-        }
+          },
+        );
       }
 
       const expectedPersistCount = 0;

@@ -1,11 +1,22 @@
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {pickTypedWriteAnswer} from '../partition/partition-write-kernel.js';
-import {classifyThrownDeliveryError} from '../transport/transport-semantic-outcome.js';
+import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../control-plane/control-plane-owner-fact-read-contract.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../partition/partition-membership-recovery-constants.js';
+import {
+  TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
+  classifyThrownDeliveryError,
+  deliveryTransportOf,
+} from '../transport/transport-semantic-outcome.js';
 
 const {
   ERRORS,
   QUERY_ERROR_MSG,
   QUERY_EXECUTOR_LITERAL,
+  QUERY_ROUTING_REPAIR_REASON,
   normalizeParticipantRetryAfterMs,
   resolveParticipantBackpressureState,
 } = QUERY_EXECUTOR_SHARED;
@@ -277,13 +288,123 @@ function settleUnresolvedCaughtWriteError({
   );
 }
 
+function isUnredirectedPublishedLeaderReadRefusal(response, delivery = null) {
+  if (response?.leaderAddress) return false;
+  const failureCode = response?.failureCode ?? null;
+  if (failureCode === OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER ||
+      failureCode === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED) {
+    return true;
+  }
+  return delivery !== null &&
+    deliveryTransportOf(delivery).reasonCode ===
+      TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER;
+}
+
+async function refreshPublishedLeaderForRead({
+  executor, partitionId, routingSnapshot, serviceInfo, routingReadinessDimension,
+  getRemainingExecutionBudgetMs, resolveAttemptCandidates, attemptedAddresses, refreshState,
+}) {
+  if (refreshState.awaited || refreshState.allowed !== true) return false;
+  refreshState.awaited = true;
+  const remainingMs = getRemainingExecutionBudgetMs();
+  if (remainingMs !== null && remainingMs <= 0) return false;
+  const refreshed = await executor.refreshRoutingMetadataOverlay(routingSnapshot, {
+    partitionId,
+    participantNodeId: serviceInfo?.nodeId || null,
+    routingReadinessDimension,
+    requireAuthoritativeOwnerRpc: true,
+    queryTimeoutMs: remainingMs,
+    refreshReason: QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
+  });
+  if (refreshed !== true) return false;
+  const nextResolution = resolveAttemptCandidates();
+  return nextResolution.routingSnapshot?.canonicalLeaderNodeId !==
+      routingSnapshot?.canonicalLeaderNodeId ||
+    nextResolution.candidates.some((candidate) =>
+      candidate?.address && !attemptedAddresses.has(candidate.address));
+}
+
+function createPublishedLeaderRefreshState(
+  forRead, requireCanonicalLeader, executionOptions,
+) {
+  return {
+    awaited: false,
+    allowed: forRead && requireCanonicalLeader &&
+      executionOptions?.allowPublishedLeaderRefresh !== false,
+  };
+}
+
+function resolveNoHandlerCandidateOptions(forRead, requireCanonicalLeader) {
+  return forRead && requireCanonicalLeader ?
+    {allowCandidateWidening: false, skipRoutingRepair: true} :
+    {};
+}
+
+function isThrownNoHandlerFailure(executor, errorMessage, error) {
+  return executor.isNoHandlerFailure(errorMessage) ||
+    classifyThrownDeliveryError(error).reasonCode ===
+      TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER;
+}
+
+async function handleNoHandlerReply({
+  candidateState, serviceInfo, address, errorMessage, response,
+  forRead, requireCanonicalLeader, recordCandidateFailure,
+  tryRefreshPublishedLeader, widenWriteCandidate,
+}) {
+  await candidateState.handleNoHandlerCandidate(
+    serviceInfo, address, resolveNoHandlerCandidateOptions(forRead, requireCanonicalLeader),
+  );
+  recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
+  if (forRead && requireCanonicalLeader) {
+    return await tryRefreshPublishedLeader(serviceInfo);
+  }
+  widenWriteCandidate(address);
+  return false;
+}
+
+async function handleNoHandlerThrownError({
+  candidateState, serviceInfo, address, errorMessage, error,
+  forRead, requireCanonicalLeader, isLeaderPinnedDelivery, candidateIndex,
+  executionOptions, executor, partitionId, recordCandidateFailure, tryRefreshPublishedLeader,
+}) {
+  await candidateState.handleNoHandlerCandidate(
+    serviceInfo, address, resolveNoHandlerCandidateOptions(forRead, requireCanonicalLeader),
+  );
+  recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
+  if (forRead && requireCanonicalLeader) {
+    return await tryRefreshPublishedLeader(serviceInfo);
+  }
+  const nodeId = serviceInfo?.nodeId || null;
+  candidateState.queueLeaderRecoveryCandidates(candidateIndex, nodeId);
+  if (isLeaderPinnedDelivery) {
+    clearPinnedCandidateAddress(executor, executionOptions, partitionId, address);
+    candidateState.queueLeaderRecoveryCandidates(candidateIndex, nodeId);
+  }
+  return false;
+}
+
+async function shouldBreakForPublishedLeaderReadRefusal({
+  requireCanonicalLeader, response, delivery, serviceInfo, tryRefreshPublishedLeader,
+}) {
+  if (!requireCanonicalLeader || !isUnredirectedPublishedLeaderReadRefusal(response, delivery)) {
+    return false;
+  }
+  return await tryRefreshPublishedLeader(serviceInfo);
+}
+
 export {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
   clearPinnedCandidateAddress,
+  createPublishedLeaderRefreshState,
+  handleNoHandlerReply,
+  handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
+  isThrownNoHandlerFailure,
+  refreshPublishedLeaderForRead,
   resolveNoCandidateErrorMessage,
   resolveRedirectParticipantNodeId,
   settleUnresolvedCaughtWriteError,
+  shouldBreakForPublishedLeaderReadRefusal,
 };

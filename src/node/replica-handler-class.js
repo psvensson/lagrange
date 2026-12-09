@@ -43,6 +43,12 @@ import {
   stagePermanentMemberLossRecovery,
   tryAutonomousPermanentMemberLossRecovery,
 } from './replica-handler-membership-recovery.js';
+import {
+  retireExcludedFencedService,
+} from './replica-handler-membership-recovery-publication.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
 import {assignReplicaHandlerCommittedMembershipMethods} from
   './replica-handler-committed-membership-methods.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
@@ -192,6 +198,19 @@ class ReplicaHandler extends EventEmitter {
     // voter-readiness); the registry also relays each tracked service's
     // consensus observations to the REPLACE owner (design S5.2).
     this.localServices = new TrackedServiceRegistry();
+    this.excludedFenceTeardownHook = (fencedService, recovery) =>
+      retireExcludedFencedService(this, fencedService, recovery);
+    this.unsubscribeExcludedFenceTeardownHook =
+      this.localServices.subscribeServiceChanges(({service, previous}) => {
+        if (previous && previous !== service &&
+            previous.onExcludedMemberFenced === this.excludedFenceTeardownHook) {
+          previous.onExcludedMemberFenced = null;
+        }
+        if (service && typeof service === REPLICA_HANDLER_TYPEOF.OBJECT &&
+            !service.onExcludedMemberFenced) {
+          service.onExcludedMemberFenced = this.excludedFenceTeardownHook;
+        }
+      });
     // This registry is the one owner of the replicas the node hosts: the CDC
     // service's leader-qualified reads find a hosted leader through it.
     bindHostedReplicaOwner(this.cdcIntegrationService, this);
@@ -257,7 +276,7 @@ Object.assign(ReplicaHandler.prototype, {
   hostedPartitionReplicas(partitionId) {
     return [...this.localServices.values()].filter((service) =>
       service?.partitionId === partitionId && service.initialized === true &&
-      service.isShutdown !== true);
+      service.isShutdown !== true && !isLocalReplicaExcludedFenced(service));
   },
   handleMaterializeRecoveryLearner(request) {
     return handleMaterializeRecoveryLearner(this, request);

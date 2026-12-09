@@ -162,7 +162,7 @@ function createPartitionCandidateDeliveryState({
         ...retainedTailCandidates,
       );
     },
-    async handleNoHandlerCandidate(serviceInfo, address) {
+    async handleNoHandlerCandidate(serviceInfo, address, repairOptions = {}) {
       const witnessedService = executor.findRoutingSnapshotService(
         routingSnapshot,
         serviceInfo,
@@ -188,6 +188,9 @@ function createPartitionCandidateDeliveryState({
           partitionId,
         );
       }
+      if (repairOptions.skipRoutingRepair === true) {
+        return;
+      }
       if (
         runtimeRoutingRepairState.awaited !== true &&
         (await executor.maybeAwaitRuntimeRoutingRepair(routingSnapshot, {
@@ -195,11 +198,16 @@ function createPartitionCandidateDeliveryState({
           participantNodeId: serviceInfo?.nodeId || null,
           routingReadinessDimension,
           allowReadinessAuthoritativeRefresh,
+          requireAuthoritativeOwnerRpc:
+            repairOptions.requireAuthoritativeOwnerRpc === true,
+          queryTimeoutMs: repairOptions.queryTimeoutMs,
           refreshReason: QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
         }))
       ) {
         runtimeRoutingRepairState.awaited = true;
-        if (inspectEligibleCandidates) return; // The next inspection reads the owner again.
+        if (inspectEligibleCandidates || repairOptions.allowCandidateWidening === false) {
+          return; // The next inspection reads the owner again.
+        }
         refreshRoutingSnapshot();
         const refreshedRecoveryCandidates = executor.getLeaderRecoveryCandidates(
           routingSnapshot,

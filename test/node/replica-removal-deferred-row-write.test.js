@@ -34,6 +34,12 @@ import {RAFT_OPERATION_OUTCOME} from
   '../../src/raft/raft-operation-port-constants.js';
 import {REPLICA_CONSENSUS_EXIT_REASON} from
   '../../src/node/replica-removal-consensus-exit.js';
+import {
+  closeRemovalCreateAdmission,
+} from '../../src/node/replica-removal-create-admission-close.js';
+import {
+  CREATE_ADMISSION_CLOSE_DEFERRAL,
+} from '../../src/node/replica-removal-debt-errors.js';
 import {durableAppliedState} from
   '../raft/raft-rs-backend/committed-membership-oracles.js';
 import {createMockCache} from '../rebalancer/test-helpers.js';
@@ -269,3 +275,58 @@ test('a CREATE admission census that does not answer defers the REMOVE ' +
   t.equal(source.handler.replicaStateMachine.getState(SOURCE), null,
     'no REMOVING residue in lifecycle tracking');
 });
+
+test('closeAdmissionRow classifies retryable update failures and thrown errors as CENSUS_UNAVAILABLE rather than ADMISSION_HELD',
+  async (t) => {
+    const attemptToken = `create-attempt:${SOURCE}:9`;
+    const admissionOperationId = `add-${SOURCE}-classify`;
+    const {source} = setupLeaderRemovalFixture(t, {
+      createAttemptToken: attemptToken,
+      replicaOperations: [{
+        operation_id: admissionOperationId, type: 'ADD',
+        entity_type: 'partition', entity_id: PARTITION_ID,
+        partition_id: PARTITION_ID, replica_id: SOURCE,
+        target_node_id: `${SOURCE}-node`, workflow_step: 'ACTIVE',
+        completed_at: 1, create_admission_state: 'ACTIVE',
+        create_admission_token: `admission:${SOURCE}`,
+        create_admission_replica_created_at: 1,
+        create_admission_attempt_token: attemptToken,
+        create_admission_attempt_seq: 1,
+      }],
+    });
+    const generation = {replicaId: SOURCE, createdAt: 1, createAttemptToken: attemptToken};
+    const gateway = source.lifecycleStore.gateway;
+    const origUpdate = gateway.updateSystemTableRow.bind(gateway);
+
+    // Case 1: updateSystemTableRow throws retryably and readOperation confirms row still open -> CENSUS_UNAVAILABLE.
+    gateway.updateSystemTableRow = async () => {
+      throw Object.assign(new Error('Message timeout while closing admission'), {deferRetry: true});
+    };
+    const thrownOutcome = await closeRemovalCreateAdmission(source.handler, generation);
+    t.equal(thrownOutcome.closed, false);
+    t.equal(thrownOutcome.deferral.deferralReason,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.CENSUS_UNAVAILABLE,
+      'thrown retryable update failure classifies as CENSUS_UNAVAILABLE');
+
+    // Case 2: updateSystemTableRow returns a retryable failure object and row still open -> CENSUS_UNAVAILABLE.
+    gateway.updateSystemTableRow = async () => ({
+      success: false,
+      deferRetry: true,
+      error: 'control-plane write deferred',
+    });
+    const failedOutcome = await closeRemovalCreateAdmission(source.handler, generation);
+    t.equal(failedOutcome.closed, false);
+    t.equal(failedOutcome.deferral.deferralReason,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.CENSUS_UNAVAILABLE,
+      'retryable failed update result classifies as CENSUS_UNAVAILABLE');
+
+    // Case 3: clean CAS mismatch (affectedRows: 0, success: true) -> ADMISSION_HELD.
+    gateway.updateSystemTableRow = async () => ({success: true, affectedRows: 0});
+    const casMissOutcome = await closeRemovalCreateAdmission(source.handler, generation);
+    t.equal(casMissOutcome.closed, false);
+    t.equal(casMissOutcome.deferral.deferralReason,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD,
+      'clean CAS mismatch still classifies as ADMISSION_HELD');
+
+    gateway.updateSystemTableRow = origUpdate;
+  });

@@ -55,6 +55,7 @@ import {
 } from '../../src/partition/partition-membership-recovery-store.js';
 import {
   applyPartitionMembershipRecoveryCommand,
+  handleMembershipRecoveryFenceNotice,
   stagePartitionMembershipRecoveryIntent,
 } from '../../src/partition/partition-membership-recovery.js';
 import {driveReplicaAdmission} from '../../src/partition/partition-replica-admission.js';
@@ -799,4 +800,41 @@ test('precedence: the partition before write leadership', async (t) => {
   const w = world(t, {status: {role: RAFT_ROLE.FOLLOWER}});
   assert.deepEqual(await stagePartitionMembershipRecoveryIntent(w.service,
     binding(w.key, {partitionId: 'users-p2'})), refusalAnswer(ERROR.PARTITION_MISMATCH));
+});
+
+test('fence notice persists durable local fence and invokes teardown hook', async (t) => {
+  const w = world(t);
+  const teardowns = [];
+  w.service.onExcludedMemberFenced = async (svc, rec) => {
+    teardowns.push({replicaId: svc.replicaId, decisionId: rec.decisionId});
+  };
+  const mismatched = await handleMembershipRecoveryFenceNotice(w.service, {
+    recovery: {partitionId: PARTITION, sourceReplicaId: OTHER, decisionId: DECISION_ID},
+  });
+  assert.deepEqual(mismatched, {success: false, fenced: false});
+  assert.equal(isLocalReplicaExcludedFenced(w.service), false);
+  assert.deepEqual(teardowns, []);
+
+  const recovery = {
+    decisionId: DECISION_ID,
+    partitionId: PARTITION,
+    sourceReplicaId: SELF,
+    sourcePeerId: peer(SELF),
+    sourceNodeId: 'node-a',
+    sourceNodeBootIncarnation: 2,
+    sourceReplicaCreatedAt: 100,
+    configurationKey: w.key,
+    membershipGenerationIndex: 3,
+  };
+  const answer = await handleMembershipRecoveryFenceNotice(w.service, {recovery});
+  assert.deepEqual(answer, {
+    success: true,
+    fenced: true,
+    partitionId: PARTITION,
+    replicaId: SELF,
+  });
+  assert.equal(isLocalReplicaExcludedFenced(w.service), true);
+  const fenceRow = w.db.prepare(SQL.SELECT_LOCAL_FENCE).get(SELF);
+  assert.equal(fenceRow?.decision_id, DECISION_ID);
+  assert.deepEqual(teardowns, [{replicaId: SELF, decisionId: DECISION_ID}]);
 });

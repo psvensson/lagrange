@@ -284,6 +284,12 @@ function requireReplicaCreateRotationWorkerClaim(owner, evidence, claim) {
   throw error;
 }
 
+function hasReplicaCreatePhysicalWorkerForReplica(owner, replicaId) {
+  if (!owner?.activePhysicalWorkerOperationIds || !replicaId) return false;
+  return [...owner.activePhysicalWorkerOperationIds.values()].some((claim) =>
+    replicaCreatePhysicalWorkerEvidence(claim)?.replicaId === replicaId);
+}
+
 function hasReplicaCreatePhysicalWorkerForGeneration(owner, generation) {
   return [...owner.activePhysicalWorkerOperationIds.values()].some((claim) => {
     const evidence = replicaCreatePhysicalWorkerEvidence(claim);
@@ -348,6 +354,7 @@ export {
   claimReplicaCreateDurablePhysicalWorker,
   commitReplicaCreateSnapshotInstall,
   hasReplicaCreatePhysicalWorkerForGeneration,
+  hasReplicaCreatePhysicalWorkerForReplica,
   isReplicaCreateProgressRowSuperseded,
   ownsReplicaCreatePhysicalWorker,
   releaseReplicaCreatePhysicalWorker,

@@ -3,6 +3,10 @@ import {SYSTEM_TABLE_NAME} from
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {
+  isControlPlaneWriterShutDown,
+  isRetryableControlPlaneError,
+} from '../control-plane/control-plane-error-classification.js';
+import {
   isAbandonedRotationTerminalFailedAttempt,
   isTerminalFailedCreateOperationState,
 } from '../rebalancer/failed-create-cleanup-token.js';
@@ -10,6 +14,7 @@ import {hasReplicaCreatePhysicalWorkerForGeneration} from
   './replica-create-process-owner.js';
 
 const CLOSED_ADMISSION_STATE = 'CLOSED';
+const CREATE_ADMISSION_DEFERRED_CODE = 'REPLICA_CREATE_ADMISSION_DEFERRED';
 
 function nullableSafeInteger(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -87,8 +92,40 @@ function rowRetainsClosedIdentity(current, row, createdAt) {
       current?.[field] === value);
 }
 
+function isRetryableCloseAdmissionFailure(result, thrownError) {
+  if (thrownError !== null) {
+    return !isControlPlaneWriterShutDown(thrownError);
+  }
+  const effect = classifyControlPlaneMutationResult(result);
+  if (effect.deferred === true) return true;
+  if (!result || result.success !== false || effect.terminal === true) {
+    return false;
+  }
+  return result.deferRetry === true ||
+    isRetryableControlPlaneError(result) ||
+    !effect.known;
+}
+
+function closeAdmissionDeferredError(operationId, result, thrownError) {
+  let message = `CREATE admission close deferred for ${operationId}`;
+  if (thrownError !== null && typeof thrownError.message === 'string' &&
+      thrownError.message.length > 0) {
+    message = thrownError.message;
+  } else if (typeof result?.error === 'string' && result.error.length > 0) {
+    message = result.error;
+  }
+  const error = new Error(message);
+  error.code = CREATE_ADMISSION_DEFERRED_CODE;
+  error.errorCode = CREATE_ADMISSION_DEFERRED_CODE;
+  error.operationId = operationId;
+  error.deferRetry = true;
+  if (thrownError !== null) error.cause = thrownError;
+  return error;
+}
+
 async function closeAdmissionRow(owner, row, createdAt, attemptToken) {
   let result = null;
+  let thrownError = null;
   try {
     result = await owner.gateway.updateSystemTableRow(
       SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
@@ -100,14 +137,19 @@ async function closeAdmissionRow(owner, row, createdAt, attemptToken) {
       {allowCoalescing: false, deliveryPriority: 'critical',
         workClass: 'critical'},
     );
-  } catch (_error) {
+  } catch (error) {
     // The answer may have been lost after apply: as for every CAS of this
     // owner, the authoritative read below is the only decision.
+    thrownError = error;
     result = null;
   }
   if (classifyControlPlaneMutationResult(result).applied) return true;
   const current = await owner.readOperation(row.operation_id);
-  return rowRetainsClosedIdentity(current, row, createdAt);
+  if (rowRetainsClosedIdentity(current, row, createdAt)) return true;
+  if (isRetryableCloseAdmissionFailure(result, thrownError)) {
+    throw closeAdmissionDeferredError(row.operation_id, result, thrownError);
+  }
+  return false;
 }
 
 async function closeAdmissionRowInLane(

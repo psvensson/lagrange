@@ -61,7 +61,10 @@ import {
 } from './partition-consensus-port-opening.js';
 import {createCommittedStatementOutcomeTable} from
   './partition-committed-statement-outcome.js';
-import {ensureMembershipRecoveryTables} from './partition-membership-recovery.js';
+import {
+  ensureMembershipRecoveryTables,
+  isLocalReplicaExcludedFenced,
+} from './partition-membership-recovery.js';
 import {openParticipantTransactionStore} from
   './partition-participant-transaction-store.js';
 import {REPLICA_DB_PRAGMA} from '../storage/storage-constants.js';
@@ -78,7 +81,6 @@ const {
   PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON,
   PARTITION_SERVICE_LOG_MSG,
   PARTITION_SERVICE_ROLE,
-  PARTITION_SERVICE_TYPE,
   PARTITION_SERVICE_VALUE,
   RaftRole,
   assertCritical,
@@ -121,6 +123,48 @@ function queueInitialPartitionRoleUpdate(service) {
       service.queueRoleUpdate(service.role);
     }
   }, () => undefined);
+}
+
+function registerTransportHandlerIfPermitted(service, locallyExcludedFenced) {
+  if (!service.transport || locallyExcludedFenced) return;
+  // Kept as this replica's exact handler identity (owner decision N2).
+  service.transportHandler = service.handleTransportMessage.bind(service);
+  service.transport.register(service.unifiedAddress, service.transportHandler);
+}
+
+async function activateInitialReplicaLeadership(service, locallyExcludedFenced) {
+  // A lone replica below its participation gate (a restore that has not
+  // replayed to its gate) does not campaign; its scheduling is armed for
+  // the gate's opening instead (owner decision O1).
+  if (locallyExcludedFenced) {
+    service.raft.stopScheduling();
+    return;
+  }
+  if (service.replicaIds.length !== 1) {
+    queueInitialPartitionRoleUpdate(service);
+    return;
+  }
+  if (service.raft.readStatus()?.gateOpen === false) {
+    service.raft.startScheduling();
+    return;
+  }
+  assertCritical(
+    Boolean(service.raft?.campaign),
+    PARTITION_SERVICE_ERROR_MSG.SINGLE_REPLICA_RAFT_OWNER_REQUIRED,
+    {partitionId: service.partitionId, replicaId: service.replicaId},
+  );
+  // The campaign's outcome is the port's answer to "can this replica
+  // lead its own group": a refusal is a partition that can never serve a
+  // write, so initialization fails closed with a typed outcome and
+  // releases what it acquired (R11) instead of reporting a leader.
+  const campaign = await turnChainValue(service.raft.campaign());
+  if (campaign?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
+    await refusePartitionConsensusStartup(service, campaign);
+  }
+  service.logger.info(PARTITION_SERVICE_LOG_MSG.SINGLE_REPLICA_LEADER, {
+    replicaId: service.replicaId,
+    partitionId: service.partitionId,
+  });
 }
 
 class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
@@ -314,11 +358,9 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         throw error;
       }
     });
-    if (this.transport) {
-      // Kept as this replica's exact handler identity (owner decision N2).
-      this.transportHandler = this.handleTransportMessage.bind(this);
-      this.transport.register(this.unifiedAddress, this.transportHandler);
-    }
+    const locallyExcludedFenced = isLocalReplicaExcludedFenced(this);
+    const shouldDeferScheduling = locallyExcludedFenced || this.defersElectionScheduling();
+    registerTransportHandlerIfPermitted(this, locallyExcludedFenced);
     this.role = RaftRole.FOLLOWER;
     const config = ConfigurationManager.getInstance();
     const heartbeatMs =
@@ -379,8 +421,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
       [RAFT_OPERATION_PORT_REQUEST.DURABLE_STORAGE]: this.db,
       [RAFT_OPERATION_PORT_REQUEST.TIMING]: this.raftTimingConfig,
       [RAFT_OPERATION_PORT_REQUEST.SUBSTRATE]: hostedConsensusSubstrate(this),
-      [RAFT_OPERATION_PORT_REQUEST.DEFER_ELECTION]:
-        this.defersElectionScheduling(),
+      [RAFT_OPERATION_PORT_REQUEST.DEFER_ELECTION]: shouldDeferScheduling,
       [RAFT_OPERATION_PORT_REQUEST.SEND_TO_PEER]: (peerAddress, envelope) =>
         sendRaftEnvelope(this.transport, peerAddress, envelope),
       // Every peer is addressed from its committed node (C3): never a row.
@@ -420,7 +461,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         );
       },
     );
-    if (this.defersElectionScheduling() && this.raft) {
+    if (shouldDeferScheduling && this.raft) {
       this.raft.stopScheduling();
       this.logger.debug(
         PARTITION_SERVICE_LOG_MSG.STOPPED_SCHEDULING_FOR_DEFERRED_ELECTION, {
@@ -488,34 +529,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
       );
     }
     this.maybeInitializeRebalancer();
-    // A lone replica below its participation gate (a restore that has not
-    // replayed to its gate) does not campaign; its scheduling is armed for
-    // the gate's opening instead (owner decision O1).
-    if (this.replicaIds.length === 1 &&
-        this.raft.readStatus()?.gateOpen === false) {
-      this.raft.startScheduling();
-    } else if (this.replicaIds.length === 1) {
-      assertCritical(
-        this.raft &&
-          typeof this.raft.campaign === PARTITION_SERVICE_TYPE.FUNCTION,
-        PARTITION_SERVICE_ERROR_MSG.SINGLE_REPLICA_RAFT_OWNER_REQUIRED,
-        {partitionId: this.partitionId, replicaId: this.replicaId},
-      );
-      // The campaign's outcome is the port's answer to "can this replica
-      // lead its own group": a refusal is a partition that can never serve a
-      // write, so initialization fails closed with a typed outcome and
-      // releases what it acquired (R11) instead of reporting a leader.
-      const campaign = await turnChainValue(this.raft.campaign());
-      if (campaign?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
-        await refusePartitionConsensusStartup(this, campaign);
-      }
-      this.logger.info(PARTITION_SERVICE_LOG_MSG.SINGLE_REPLICA_LEADER, {
-        replicaId: this.replicaId,
-        partitionId: this.partitionId,
-      });
-    } else {
-      queueInitialPartitionRoleUpdate(this);
-    }
+    await activateInitialReplicaLeadership(this, locallyExcludedFenced);
     this.startPeriodicSizeUpdates();
     this.startPreparedStateHoldTimeoutSweep();
     await this.updatePartitionSize();
@@ -571,6 +585,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
    * If deferElection was false, this is a no-op (election already started).
    */
   startElection() {
+    if (isLocalReplicaExcludedFenced(this)) return;
     startPartitionElectionScheduling(this);
   }
   /**

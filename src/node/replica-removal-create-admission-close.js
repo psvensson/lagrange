@@ -20,11 +20,24 @@
  * close of any generation but the one the intent names.
  */
 import {SERVICE_TYPE} from '../constants/index.js';
+import {GROUP_RETIREMENT_REASON} from
+  '../partition/group-retirement-evidence.js';
+import {raftRsLifecycleAdministration} from
+  '../raft/raft-rs-lifecycle-administration.js';
+import {REPLICA_CLEANUP_ACQUIRE_OUTCOME} from
+  './replica-cleanup-tombstone-owner.js';
 import {REPLICA_HANDLER_LOG_MSG} from './replica-handler-constants.js';
+import {hasReplicaCreatePhysicalWorkerForReplica} from
+  './replica-create-process-owner.js';
+import {recordReplicaRemovalCompletion} from
+  './replica-removal-completion-record.js';
+import {leaveConsensus} from './replica-removal-consensus-exit.js';
 import {
   CREATE_ADMISSION_CLOSE_DEFERRAL,
   createAdmissionCloseDeferred,
 } from './replica-removal-debt-errors.js';
+
+const CLOSED_ADMISSION_STATE = 'CLOSED';
 
 function closeDeferred(replicaId, reason, cause = null) {
   return Object.freeze({closed: false,
@@ -70,7 +83,32 @@ async function closeRemovalCreateAdmission(handler, generation) {
   })});
 }
 
-async function closeRetiringGeneration(handler, replicaId, partitionId) {
+async function verifyRowlessGroupRetirementCreateAdmissions(handler, replicaId) {
+  const owner = handler.getReplicaCreateAdmissionOwner();
+  if (hasReplicaCreatePhysicalWorkerForReplica(owner, replicaId)) {
+    return closeDeferred(replicaId,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD);
+  }
+  let rows;
+  try {
+    rows = await owner.readReplicaAdmissions(replicaId);
+  } catch (error) {
+    if (error?.deferRetry !== true) throw error;
+    return closeDeferred(replicaId,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.CENSUS_UNAVAILABLE, error);
+  }
+  const hasOpenAdmission = rows.some((row) =>
+    row?.create_admission_state !== CLOSED_ADMISSION_STATE ||
+    owner.activePhysicalWorkerOperationIds?.has(row?.operation_id));
+  if (hasOpenAdmission || hasReplicaCreatePhysicalWorkerForReplica(owner, replicaId)) {
+    return closeDeferred(replicaId,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD);
+  }
+  return Object.freeze({closed: true, rowlessGroupRetirement: true, generation: null});
+}
+
+async function closeRetiringGeneration(handler, replicaId, partitionId,
+  groupRetirement = null) {
   const observation = await handler.replicaStateMachine
     .observeAuthoritativeReplicaLifecycle(replicaId);
   if (observation?.available !== true) {
@@ -78,6 +116,9 @@ async function closeRetiringGeneration(handler, replicaId, partitionId) {
       CREATE_ADMISSION_CLOSE_DEFERRAL.LIFECYCLE_AUTHORITY_UNAVAILABLE);
   }
   const row = observation.row;
+  if (row === null && groupRetirement?.retire === true) {
+    return verifyRowlessGroupRetirementCreateAdmissions(handler, replicaId);
+  }
   if (!isRetiringGenerationRow(row, replicaId, partitionId, handler.nodeId)) {
     return closeDeferred(replicaId,
       CREATE_ADMISSION_CLOSE_DEFERRAL.LIFECYCLE_ROW_ABSENT);
@@ -95,13 +136,13 @@ async function closeRetiringGeneration(handler, replicaId, partitionId) {
  * is logged with its typed reason; the caller defers the REMOVE without a
  * durable row (its operation owner re-dispatches it).
  * @param {Object} handler - The ReplicaHandler.
- * @param {Object} context - {operationId, replicaId, partitionId}.
+ * @param {Object} context - {operationId, replicaId, partitionId, groupRetirement}.
  * @return {Promise<Object>} As closeRemovalCreateAdmission.
  */
 async function closeRetiringGenerationCreateAdmission(handler,
-  {operationId, replicaId, partitionId}) {
+  {operationId, replicaId, partitionId, groupRetirement = null}) {
   const closure = await closeRetiringGeneration(handler, replicaId,
-    partitionId);
+    partitionId, groupRetirement);
   if (closure.closed !== true) {
     handler.logger.warn(REPLICA_HANDLER_LOG_MSG.REMOVE_CREATE_ADMISSION_DEFERRED,
       {operationId, replicaId, partitionId, nodeId: handler.nodeId,
@@ -111,4 +152,70 @@ async function closeRetiringGenerationCreateAdmission(handler,
   return closure;
 }
 
-export {closeRemovalCreateAdmission, closeRetiringGenerationCreateAdmission};
+async function cleanupRowlessGroupRetirementLocalRuntime(
+  handler, replicaId, partitionId, service, execution,
+) {
+  const owner = handler.getReplicaCleanupTombstoneOwner?.() ?? null;
+  let acquired = null;
+  if (owner?.acquire) {
+    try {
+      acquired = await owner.acquire({
+        replicaId,
+        partitionId,
+        nodeId: handler.nodeId,
+        reason: GROUP_RETIREMENT_REASON,
+      });
+    } catch (error) {
+      execution.cleanupError = error;
+    }
+  }
+  if (acquired?.outcome === REPLICA_CLEANUP_ACQUIRE_OUTCOME.ACQUIRED &&
+      acquired.authority) {
+    try {
+      await handler.cleanupRemovedReplicaLocalRuntime(
+        replicaId,
+        partitionId,
+        service,
+        acquired.authority,
+      );
+      await owner.release(acquired.authority, {artifactsAbsent: true});
+    } catch (error) {
+      execution.cleanupError = error;
+      handler.logger.warn(
+        REPLICA_HANDLER_LOG_MSG.LOCAL_CLEANUP_RETRY_REQUIRED,
+        {replicaId, partitionId, nodeId: handler.nodeId, error: error.message},
+      );
+    }
+    return;
+  }
+  await service?.shutdown?.();
+}
+
+async function performRowlessGroupRetirement(handler, request, service, execution) {
+  const {operationId, partitionId, replicaId} = request;
+  await leaveConsensus(handler, request, service);
+  handler.throwIfShuttingDown();
+  await raftRsLifecycleAdministration.retireReplica(
+    replicaId,
+    GROUP_RETIREMENT_REASON,
+    {groupId: partitionId, runtime: service?.raft ?? null,
+      evidence: request.groupRetirementEvidence},
+  );
+  handler.recordGroupRetiredTombstone({partitionId, replicaId,
+    evidence: request.groupRetirementEvidence});
+  await cleanupRowlessGroupRetirementLocalRuntime(
+    handler, replicaId, partitionId, service, execution,
+  );
+  handler.localServices.delete(replicaId);
+  handler.localReplicas.delete(replicaId);
+  recordReplicaRemovalCompletion(handler, {replicaId, partitionId,
+    operationId, service: null});
+  execution.serviceRowRemoved = true;
+  return true;
+}
+
+export {
+  closeRemovalCreateAdmission,
+  closeRetiringGenerationCreateAdmission,
+  performRowlessGroupRetirement,
+};

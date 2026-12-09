@@ -29,8 +29,10 @@ import {
   removalRowDeleteDeferred,
   retryableRemovalDebtError,
 } from './replica-removal-debt-errors.js';
-import {closeRetiringGenerationCreateAdmission} from
-  './replica-removal-create-admission-close.js';
+import {
+  closeRetiringGenerationCreateAdmission,
+  performRowlessGroupRetirement,
+} from './replica-removal-create-admission-close.js';
 import {isRecordedReplicaRemovalCompletion, recordReplicaRemovalCompletion} from
   './replica-removal-completion-record.js';
 import {GROUP_RETIREMENT_REASON} from
@@ -250,15 +252,24 @@ async function runRemovalEffectsOrThrow(
   return true;
 }
 
+function resolveRemovalTriggerReason(request) {
+  if (request.groupRetirement?.retire === true) return GROUP_RETIREMENT_REASON;
+  return request.learnerRetirement === undefined ?
+    null : LEARNER_MEMBERSHIP_CLEARED_REASON;
+}
+
+function isRowlessGroupRetirementReady(retiringRow, request) {
+  return retiringRow.rowlessGroupRetirement === true &&
+    request.groupRetirement?.retire === true;
+}
+
 async function performReplicaRemoval(handler, request, service, lifecycle,
   execution) {
   const {operationId, partitionId, replicaId} = request;
   // A group retired as a unit records its retirement as such - on the
   // REMOVING row (the row-driven reconcile proposes no conf change for it)
   // and on the durable lifecycle row.
-  const triggerReason = request.groupRetirement?.retire === true ?
-    GROUP_RETIREMENT_REASON : request.learnerRetirement === undefined ?
-      null : LEARNER_MEMBERSHIP_CLEARED_REASON;
+  const triggerReason = resolveRemovalTriggerReason(request);
   const reason = triggerReason ?? request.reason;
   handler.throwIfShuttingDown();
   if (request.learnerRetirement !== undefined &&
@@ -273,11 +284,15 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
     service,
     removalLifecycleSnapshot: lifecycle,
     triggerReason,
+    groupRetirement: request.groupRetirement ?? null,
   });
   if (retiringRow.deferred) {
     handler.deferReplicaRemovalWithoutDurableRow({operationId, replicaId,
       partitionId, service, removalLifecycleSnapshot: lifecycle});
     return false;
+  }
+  if (isRowlessGroupRetirementReady(retiringRow, request)) {
+    return performRowlessGroupRetirement(handler, request, service, execution);
   }
   execution.retiringRowDurable = true;
   await leaveConsensus(handler, request, service);
@@ -548,17 +563,25 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
      * @private
      */
     async publishReplicaRetiringRow({operationId, replicaId, partitionId,
-      service: _service, removalLifecycleSnapshot, triggerReason = null}) {
+      service: _service, removalLifecycleSnapshot, triggerReason = null,
+      groupRetirement = null}) {
       if (removalLifecycleSnapshot.skipRemovingStatusWrite === true) {
         return {
           skipRemovingStatusWrite: true,
           deferred: false,
+          rowlessGroupRetirement: false,
         };
       }
-      const {closed, generation: closedCreateGeneration} =
+      const admissionClosure =
         await closeRetiringGenerationCreateAdmission(this,
-          {operationId, replicaId, partitionId});
-      if (!closed) return {skipRemovingStatusWrite: false, deferred: true};
+          {operationId, replicaId, partitionId, groupRetirement});
+      if (!admissionClosure.closed) {
+        return {skipRemovingStatusWrite: false, deferred: true, rowlessGroupRetirement: false};
+      }
+      if (admissionClosure.rowlessGroupRetirement === true) {
+        return {skipRemovingStatusWrite: true, deferred: false, rowlessGroupRetirement: true};
+      }
+      const {generation: closedCreateGeneration} = admissionClosure;
       try {
         await this.persistReplicaStatusWithRetry(
           replicaId,
@@ -567,7 +590,7 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
             {partitionId, closedCreateGeneration, triggerReason},
         );
         return {skipRemovingStatusWrite: false,
-          deferred: false};
+          deferred: false, rowlessGroupRetirement: false};
       } catch (error) {
         if (!isRetryableControlPlaneError(error)) {
           throw error;
@@ -580,7 +603,7 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
           error: error.message,
         });
         return {skipRemovingStatusWrite: false,
-          deferred: true};
+          deferred: true, rowlessGroupRetirement: false};
       }
     }
     /**
