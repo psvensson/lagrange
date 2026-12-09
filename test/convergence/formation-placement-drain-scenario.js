@@ -65,7 +65,10 @@ import {
 import {
   CDC_OPERATION, COLUMN, SERVICE_STATUS, TABLES, WORKFLOW_STEP,
 } from '../../src/constants/index.js';
-import {isNodeRecordReady} from '../../src/node/node-readiness-policy.js';
+import {
+  getNodeReadyLeaseExpiresAt,
+  isNodeRecordReady,
+} from '../../src/node/node-readiness-policy.js';
 import {
   LEDGER_PARTITION_ID,
 } from '../../src/partition/partition-placement-admission-decision.js';
@@ -1107,7 +1110,7 @@ function createFloorWatch(world, {singleVoterFounding = false} = {}) {
   const evenVoterViolations = [];
   const colocationViolations = [];
   let lastVersionKey = null;
-  let minReadyLeaseExpiresAt = Infinity;
+  let nextReadyLeaseExpiryAt = Infinity;
   return {
     violations, evenVoterViolations, colocationViolations,
     check(step) {
@@ -1115,11 +1118,12 @@ function createFloorWatch(world, {singleVoterFounding = false} = {}) {
       const versionKey = `${cache.getTableMutationVersion(TABLES.SERVICES)}:` +
         `${cache.getTableMutationVersion(TABLES.PARTITIONS)}:` +
         `${cache.getTableMutationVersion(TABLES.NODES)}`;
-      if (versionKey === lastVersionKey && world.clock.now() <= minReadyLeaseExpiresAt) return;
+      const now = world.clock.now();
+      if (versionKey === lastVersionKey && now < nextReadyLeaseExpiryAt) return;
       lastVersionKey = versionKey;
-      minReadyLeaseExpiresAt = Math.min(Infinity, ...cache.getAll(TABLES.NODES)
-        .map((row) => Number(row[COLUMN.READY_LEASE_EXPIRES_AT]))
-        .filter(Number.isFinite));
+      nextReadyLeaseExpiryAt = Math.min(Infinity, ...cache.getAll(TABLES.NODES)
+        .map(getNodeReadyLeaseExpiresAt)
+        .filter((exp) => exp !== null && exp > now));
       for (const placement of partitionPlacement(world)) {
         if (!baseline.has(placement.partitionId)) {
           baseline.set(placement.partitionId, placement.voterReady);
