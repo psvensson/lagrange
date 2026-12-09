@@ -8,6 +8,7 @@ const {
   ConnectionState,
   INCOMING_CONNECTION_ADOPTION,
   MESSAGE_ROUTER_LITERAL,
+  OutboundDeliveryPriority,
   ROUTER_ERROR_MSG,
   ROUTER_LOG_MSG,
   RouterMessageType,
@@ -15,6 +16,7 @@ const {
   TRANSPORT_EVENT,
   TRANSPORT_NUM,
   TRANSPORT_TYPEOF,
+  normalizeOutboundDeliveryPriority,
   normalizeToWebSocketAddress,
 } = MESSAGE_ROUTER_SHARED;
 
@@ -495,6 +497,14 @@ class MessageRouterInboundDispatch {
       messageId,
       acknowledged: true,
     });
+    const responsePriority = normalizeOutboundDeliveryPriority(
+      message.deliveryPriority,
+      targetAddress,
+    );
+    const responseSendOptions =
+      responsePriority === OutboundDeliveryPriority.BACKGROUND ?
+        undefined :
+        {deliveryPriority: responsePriority};
     const handler = this.handlers.get(targetAddress);
     if (!handler) {
       this.emit(TRANSPORT_EVENT.MESSAGE, {
@@ -511,7 +521,7 @@ class MessageRouterInboundDispatch {
         sourceAddress: message.sourceAddress,
         noHandler: true,
         error: ROUTER_ERROR_MSG.noHandlerForAddress(targetAddress),
-      });
+      }, responseSendOptions);
       return;
     }
     const envelope = {
@@ -538,7 +548,7 @@ class MessageRouterInboundDispatch {
           messageId,
           sourceAddress: message.sourceAddress,
           result,
-        });
+        }, responseSendOptions);
       })
       .catch((error) => {
         if (delivery && !delivery.isCurrent()) {
@@ -554,7 +564,7 @@ class MessageRouterInboundDispatch {
           messageId,
           sourceAddress: message.sourceAddress,
           error: error.message,
-        });
+        }, responseSendOptions);
       });
   }
   /**

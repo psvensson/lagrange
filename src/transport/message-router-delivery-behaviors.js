@@ -522,12 +522,12 @@ export async function resolveRecoverableDeliveryError(
   return null;
 }
 
-export function sendRaw(router, ws, message) {
+export function sendRaw(router, ws, message, options = undefined) {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     return;
   }
   if (router?.serviceResponseWriter && message?.type === ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE) {
-    router.serviceResponseWriter.enqueue(ws, message);
+    router.serviceResponseWriter.enqueue(ws, message, options);
     return;
   }
   ws.send(JSON.stringify(message));

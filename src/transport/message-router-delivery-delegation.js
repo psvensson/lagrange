@@ -322,8 +322,8 @@ class MessageRouterDeliveryDelegation {
     );
   }
 
-  sendRaw(ws, message) {
-    return sendRaw(this, ws, message);
+  sendRaw(ws, message, options = undefined) {
+    return sendRaw(this, ws, message, options);
   }
 
   isRegistered(address) {

@@ -5,11 +5,14 @@ import WebSocket from 'ws';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {
   CONSENSUS_SEND_REFUSAL,
+  OUTBOUND_DELIVERY_PRIORITY,
   ROUTER_MESSAGE_TYPE,
   SERVICE_RESPONSE_WRITER_RESET_REASON,
   TRANSPORT_DEFAULT,
   TRANSPORT_EVENT,
 } from '../../src/constants/transport.js';
+import {PARTICIPANT_RELEASE_PRIORITY} from
+  '../../src/partition/partition-participant-transaction-cutover-constants.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {createPortAllocator} from '../../src/test-helpers/port-allocator.js';
@@ -189,15 +192,11 @@ test('sendRaw writes first SERVICE_RESPONSE immediately and lets ACK/PONG jump q
       );
       assert.equal(writer.getQueueDepth(ws), 2);
 
-      // Drain remaining two responses one per event-loop turn.
-      await nextImmediate();
-      assert.equal(ws.sent.length, 4);
-      assert.equal(ws.sent[3].messageId, 'r2');
-      assert.equal(writer.getQueueDepth(ws), 1);
-
+      // Queued responses that fit within the turn batch budget drain together
+      // in one event-loop turn while bufferedAmount === 0.
       await nextImmediate();
       assert.equal(ws.sent.length, 5);
-      assert.equal(ws.sent[4].messageId, 'r3');
+      assert.deepEqual(ws.sent.slice(3).map((frame) => frame.messageId), ['r2', 'r3']);
       assert.equal(writer.getQueueDepth(ws), 0);
     } finally {
       writer.clearAll();
@@ -302,14 +301,10 @@ test('ServiceResponseWriter isolates serialization errors per frame without drop
       assert.equal(writer.getQueueDepth(ws), 2);
 
       await nextImmediate();
-      assert.equal(ws.sent.length, 2);
+      assert.equal(ws.sent.length, 3);
       assert.equal(ws.sent[1].messageId, 'bad-2');
       assert.equal(ws.sent[1].type, ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE);
       assert.equal(typeof ws.sent[1].error, 'string');
-      assert.equal(writer.getQueueDepth(ws), 1);
-
-      await nextImmediate();
-      assert.equal(ws.sent.length, 3);
       assert.deepEqual(ws.sent[2], {
         type: ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE,
         messageId: 'ok-3',
@@ -1296,5 +1291,181 @@ test('legitimate ~1.8 MiB SERVICE_RESPONSE (> 1 MiB highWater, <= 4 MiB maxFrame
       await requester.shutdown();
       await responder.shutdown();
       resetRouterProcess();
+    }
+  });
+
+test('ServiceResponseWriter drains byte- and frame-bounded batches when bufferedAmount === 0 while respecting Raft headroom',
+  async () => {
+    const writer = new ServiceResponseWriter({
+      highWaterBytes: 1024, maxSocketBufferedBytes: 4096, maxTotalSocketBufferedBytes: 8192,
+      maxDrainBatchBytes: 600, maxDrainBatchFrames: 4,
+    });
+    const ws = new MockBufferedSocket(0);
+    try {
+      for (let i = 1; i <= 8; i += 1) {
+        writer.enqueue(ws, buildServiceResponse(`b-${i}`, 'a'.repeat(30)));
+      }
+      assert.equal(ws.sent.length, 1);
+      assert.equal(writer.getQueueDepth(ws), 7);
+      await nextImmediate();
+      assert.equal(ws.sent.length, 5, 'drains exactly maxDrainBatchFrames=4 in first turn');
+      assert.equal(writer.getQueueDepth(ws), 3);
+      await nextImmediate();
+      assert.equal(ws.sent.length, 8);
+      assert.equal(writer.getQueueDepth(ws), 0);
+
+      // Byte cap bounds larger frames (~300B each, budget 600B => 1 frame/turn) at buffered=0.
+      writer.enqueue(ws, buildServiceResponse('lg-0', 'ok'));
+      for (let i = 1; i <= 3; i += 1) {
+        writer.enqueue(ws, buildServiceResponse(`lg-${i}`, 'x'.repeat(230)));
+      }
+      await nextImmediate();
+      assert.deepEqual(ws.sent.slice(8).map((f) => f.messageId), ['lg-0', 'lg-1']);
+      await nextImmediate();
+      await nextImmediate();
+      assert.deepEqual(ws.sent.slice(8).map((f) => f.messageId), ['lg-0', 'lg-1', 'lg-2', 'lg-3']);
+    } finally {
+      writer.clearAll();
+    }
+  });
+
+test('ServiceResponseWriter prioritizes CRITICAL/READINESS over BACKGROUND with starvation-free fairness and non-wire options',
+  async () => {
+    const writer = new ServiceResponseWriter({
+      highWaterBytes: 4096, maxDrainBatchBytes: 4096, maxDrainBatchFrames: 16,
+      priorityFairnessBurst: 3,
+    });
+    const ws = new MockBufferedSocket(0);
+    try {
+      writer.enqueue(ws, buildServiceResponse('first-imm', 'ok'));
+      writer.enqueue(ws, buildServiceResponse('bg-1', 'bulk'));
+      writer.enqueue(ws, buildServiceResponse('bg-2', 'bulk'));
+      writer.enqueue(ws, buildServiceResponse('readiness-1', 'ready'),
+        {deliveryPriority: OUTBOUND_DELIVERY_PRIORITY.READINESS});
+      for (let i = 1; i <= 5; i += 1) {
+        writer.enqueue(ws, buildServiceResponse(`crit-${i}`, 'release'),
+          {deliveryPriority: PARTICIPANT_RELEASE_PRIORITY});
+      }
+      await nextImmediate();
+      assert.deepEqual(
+        ws.sent.map((frame) => frame.messageId),
+        ['first-imm', 'crit-1', 'crit-2', 'crit-3', 'bg-1', 'crit-4', 'crit-5', 'readiness-1', 'bg-2'],
+        'CRITICAL drains ahead of READINESS and BACKGROUND with 3:1 starvation-freedom',
+      );
+      assert.equal(ws.sent.every((frame) => !Object.hasOwn(frame, 'deliveryPriority')), true,
+        'deliveryPriority stays internal and never appears on wire SERVICE_RESPONSE frames');
+    } finally {
+      writer.clearAll();
+    }
+  });
+
+test('MessageRouter propagates inbound deliveryPriority to ServiceResponseWriter so CRITICAL release replies jump queued bulk replies',
+  async () => {
+    configureRouterProcess('prio-resp');
+    const ports = createPortAllocator(import.meta.url);
+    const respPort = ports.getPort();
+    const responder = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION, nodeId: 'prio-resp', wsHost: HOST, wsPort: respPort,
+      serviceResponseBufferHighWaterBytes: 1024, serviceResponseMaxDrainBatchFrames: 16,
+    });
+    const requester = new MessageRouter({
+      bootIncarnation: TEST_BOOT_INCARNATION, nodeId: 'prio-req', wsHost: HOST, wsPort: ports.getPort(),
+    });
+    try {
+      await responder.initialize({startServer: true});
+      await requester.initialize({startServer: true});
+      const releaseGates = [];
+      responder.register('prio-resp/service/bulk', () => new Promise((resolve) => {
+        releaseGates.push(() => resolve({kind: 'bulk'}));
+      }));
+      responder.register('prio-resp/service/replica-handler', () => ({kind: 'release'}));
+      await requester.connectToNode('prio-resp', `ws://${HOST}:${respPort}`);
+      await waitUntil(
+        () => responder.getCurrentPrimaryConnectionBootIncarnation('prio-req') !== null,
+        'responder adopted requester connection',
+      );
+      const responderWs = responder.nodeConnections.get('prio-req').ws;
+      const sentResponseOrder = [];
+      const origSend = responderWs.send.bind(responderWs);
+      responderWs.send = (data, ...rest) => {
+        const parsed = JSON.parse(String(data));
+        if (parsed.type === ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE) sentResponseOrder.push(parsed);
+        return origSend(data, ...rest);
+      };
+
+      const bulkDeliveries = [1, 2, 3].map((i) =>
+        requester.deliver('prio-resp/service/bulk', {messageId: `bulk-${i}`, kind: 'q'}));
+      await waitUntil(() => releaseGates.length === 3, 'all 3 bulk requests arrived');
+      Object.defineProperty(responderWs, 'bufferedAmount', {configurable: true, get: () => 2048});
+      for (const release of releaseGates) release();
+      await waitUntil(
+        () => responder.serviceResponseWriter.getQueueDepth(responderWs) === 3,
+        'bulk responses queued under backpressure',
+      );
+      const criticalDelivery = requester.deliver(
+        'prio-resp/service/replica-handler',
+        {messageId: 'crit-release-1', type: 'PARTICIPANT_RELEASE'},
+        {deliveryPriority: PARTICIPANT_RELEASE_PRIORITY},
+      );
+      await waitUntil(
+        () => responder.serviceResponseWriter.getQueueDepth(responderWs) === 4,
+        'critical release response queued behind bulk responses',
+      );
+      delete responderWs.bufferedAmount;
+      const [critResult, ...bulkResults] = await Promise.all([criticalDelivery, ...bulkDeliveries]);
+      assert.equal(critResult.answer.kind, 'release');
+      assert.equal(bulkResults.every((item) => item.answer.kind === 'bulk'), true);
+      assert.equal(sentResponseOrder[0].messageId, 'crit-release-1',
+        'CRITICAL participant-release response drained ahead of queued bulk replies');
+      assert.equal(Object.hasOwn(sentResponseOrder[0], 'deliveryPriority'), false,
+        'wire SERVICE_RESPONSE frame carries no deliveryPriority field');
+    } finally {
+      await requester.shutdown();
+      await responder.shutdown();
+      resetRouterProcess();
+    }
+  });
+
+test('ServiceResponseWriter never falsely resets healthy bufferedBytes === 0 peers on bursts while real bufferedAmount > 0 backpressure still resets',
+  async () => {
+    const resets = [];
+    const writer = new ServiceResponseWriter({
+      highWaterBytes: 1024, maxSocketBufferedBytes: 4096, maxTotalSocketBufferedBytes: 8192,
+      maxQueuedResponses: 4, maxQueuedBytes: 1024, maxTotalQueuedBytes: 1500,
+      maxDrainBatchBytes: 1024, maxDrainBatchFrames: 4,
+      onSocketReset: (ws, reason, details) => {
+        resets.push({ws, reason, details});
+        ws.terminate();
+      },
+    });
+    const wsHealthyA = new MockBufferedSocket(0);
+    const wsHealthyB = new MockBufferedSocket(0);
+    const wsRealSlow = new MockBufferedSocket(0, {
+      onSend: (raw, sock) => {
+        sock.bufferedAmount += Buffer.byteLength(raw, 'utf8');
+      },
+    });
+    try {
+      for (let i = 1; i <= 20; i += 1) {
+        writer.enqueue(wsHealthyA, buildServiceResponse(`fast-a-${i}`, 'a'.repeat(180)));
+      }
+      for (let i = 1; i <= 10; i += 1) {
+        writer.enqueue(wsHealthyB, buildServiceResponse(`fast-b-${i}`, 'b'.repeat(180)));
+      }
+      for (let turn = 0; turn < 10; turn += 1) await nextImmediate();
+      assert.equal(resets.length, 0, 'zero resets on healthy peers with bufferedBytes === 0');
+      assert.equal(wsHealthyA.sent.length, 20);
+      assert.equal(wsHealthyB.sent.length, 10);
+      assert.equal(writer.getStats().socketResets, 0);
+
+      for (let i = 1; i <= 10; i += 1) {
+        writer.enqueue(wsRealSlow, buildServiceResponse(`slow-${i}`, 's'.repeat(450)));
+      }
+      assert.equal(resets.length, 1, 'real bufferedAmount > 0 slow peer still resets');
+      assert.equal(resets[0].ws, wsRealSlow);
+      assert.ok(resets[0].details.bufferedBytes >= 1024, 'reset reports real bufferedBytes > 0');
+      assert.ok(wsRealSlow.bufferedAmount <= 4096, 'Raft headroom cap respected on slow-peer burst');
+    } finally {
+      writer.clearAll();
     }
   });
