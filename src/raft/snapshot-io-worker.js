@@ -7,7 +7,6 @@
 import {createHash, randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {isMainThread, parentPort, workerData, Worker} from 'node:worker_threads';
 
 import Database from 'better-sqlite3';
@@ -17,6 +16,10 @@ import {
   readCanonicalJson,
   writeAtomicDurable,
 } from '../runtime/oci-host-agent-durable-files.js';
+import {
+  resolveModuleDirectory,
+  resolvePackagedRuntimeFile,
+} from '../sea/runtime-file-resolution.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {readRaftRsPeerIdentityReservations} from './raft-rs-peer-identity.js';
 import {
@@ -34,7 +37,6 @@ import {
   RAFT_CHECKPOINT_PAYLOAD_VERSION,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
   RAFT_RS_CHECKPOINT_REASON,
-  SNAPSHOT_IO_WORKER_FLAG,
 } from './snapshot-checkpoint-constants.js';
 import {
   buildCheckpointDescriptor,
@@ -43,7 +45,10 @@ import {
   validateCheckpointDescriptor,
 } from './snapshot-checkpoint-format.js';
 
-const SEA_BUILD_FLAG = 'true';
+const WORKER_DATA_FLAG = '__lagrangeSnapshotIoWorker';
+const SNAPSHOT_IO_WORKER_SOURCE_FILE = 'snapshot-io-worker.js';
+const SNAPSHOT_IO_WORKER_BUNDLE_FILE = 'snapshot-io-worker.bundle.cjs';
+const SNAPSHOT_IO_MODULE_DIR = resolveModuleDirectory(resolveModuleDirectory);
 const STREAM_CHUNK_BYTES = 1024 * 1024;
 const HASH_ALGORITHM = 'sha256';
 const DIGEST_PREFIX = 'sha256:';
@@ -54,11 +59,12 @@ const TEMP_TOKEN_BYTES = 8;
 const NO_COMMITTED_HLC = '0';
 const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
 
-function resolveWorkerScriptPath() {
-  if (process.env.SEA_BUILD === SEA_BUILD_FLAG) {
-    return process.argv[1];
-  }
-  return fileURLToPath(import.meta.url);
+function resolveSnapshotIoWorkerScriptPath() {
+  return resolvePackagedRuntimeFile({
+    moduleDir: SNAPSHOT_IO_MODULE_DIR,
+    sourceFileName: SNAPSHOT_IO_WORKER_SOURCE_FILE,
+    bundledFileName: SNAPSHOT_IO_WORKER_BUNDLE_FILE,
+  });
 }
 
 const CREATION = RAFT_CHECKPOINT_CREATION_OUTCOME;
@@ -561,7 +567,7 @@ function deserializeWorkerError(serialized) {
   return err;
 }
 
-if (!isMainThread && workerData?.[SNAPSHOT_IO_WORKER_FLAG] === true && parentPort) {
+if (!isMainThread && workerData?.[WORKER_DATA_FLAG] === true && parentPort) {
   parentPort.on(WORKER_EVENT.MESSAGE, ({id, task, payload}) => {
     try {
       const value = executeWorkerTask(task, payload);
@@ -577,9 +583,8 @@ if (!isMainThread && workerData?.[SNAPSHOT_IO_WORKER_FLAG] === true && parentPor
 // ---------------------------------------------------------------------------
 
 function createDefaultSnapshotIoWorker() {
-  return new Worker(resolveWorkerScriptPath(), {
-    argv: [],
-    workerData: {[SNAPSHOT_IO_WORKER_FLAG]: true},
+  return new Worker(resolveSnapshotIoWorkerScriptPath(), {
+    workerData: {[WORKER_DATA_FLAG]: true},
   });
 }
 
