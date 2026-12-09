@@ -248,6 +248,72 @@ function didDeferredCatchupSummaryFail(summary) {
     summary.tablesFailed.length > 0;
 }
 
+function createDeferredPropagatedTableBackoffMap() {
+  const map = new Map();
+  for (const tableName of DEFERRED_PROPAGATED_CATCHUP_TABLES) {
+    map.set(tableName, {
+      consecutiveFailures: 0,
+      lastCompletedAtMs: null,
+      nextEligibleAtMs: null,
+    });
+  }
+  return map;
+}
+
+function isDeferredPropagatedTableDue(entry, nowMs, baseCooldownMs) {
+  if (!entry || !Number.isFinite(entry.lastCompletedAtMs)) {
+    return true;
+  }
+  const effectiveCooldownMs = applyDeferredCatchupFailureBackoff(
+    baseCooldownMs,
+    entry.consecutiveFailures,
+  );
+  const dynamicDueAtMs = entry.lastCompletedAtMs + effectiveCooldownMs;
+  const dueAtMs = Number.isFinite(entry.nextEligibleAtMs) ?
+    Math.max(dynamicDueAtMs, entry.nextEligibleAtMs) :
+    dynamicDueAtMs;
+  return nowMs >= dueAtMs;
+}
+
+function selectDueDeferredPropagatedTables(backoffMap, nowMs, baseCooldownMs) {
+  const dueTables = [];
+  for (const tableName of DEFERRED_PROPAGATED_CATCHUP_TABLES) {
+    if (isDeferredPropagatedTableDue(
+      backoffMap.get(tableName),
+      nowMs,
+      baseCooldownMs,
+    )) {
+      dueTables.push(tableName);
+    }
+  }
+  return dueTables;
+}
+
+function recordDeferredPropagatedTableOutcomes(
+  backoffMap,
+  attemptedTables,
+  failedTables,
+  completedAtMs,
+  baseCooldownMs,
+) {
+  const failedSet = new Set(Array.isArray(failedTables) ? failedTables : []);
+  for (const tableName of attemptedTables) {
+    const entry = backoffMap.get(tableName);
+    if (!entry) {
+      continue;
+    }
+    const nextFailures = failedSet.has(tableName) ?
+      entry.consecutiveFailures + 1 :
+      0;
+    entry.lastCompletedAtMs = completedAtMs;
+    entry.consecutiveFailures = nextFailures;
+    entry.nextEligibleAtMs = nextFailures > 0 ?
+      completedAtMs +
+        applyDeferredCatchupFailureBackoff(baseCooldownMs, nextFailures) :
+      null;
+  }
+}
+
 function resolveDeferredPropagatedCatchupCooldownMs(
   systemTableCache,
   cdcIntegrationService,
@@ -486,12 +552,15 @@ export {
   PRIORITY_SUMMARY_REFRESHED_REASON,
   applyDeferredCatchupFailureBackoff,
   buildPublicationReadinessTraceFields,
+  createDeferredPropagatedTableBackoffMap,
   didDeferredCatchupSummaryFail,
   hasCandidateAcknowledgementRefresh,
   hasCandidateStatusRefresh,
   hasPrioritySummaryRefreshClearedGap,
+  recordDeferredPropagatedTableOutcomes,
   reportOwnerMembershipReconcileSpent,
   resolveDeferredPropagatedCatchupCooldownMs,
   resolveOwnerAckCompletionPendingNodeIds,
+  selectDueDeferredPropagatedTables,
   shouldDeferMembershipReconcileToWriteLeader,
 };

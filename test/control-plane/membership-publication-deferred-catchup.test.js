@@ -820,9 +820,9 @@ async (t) => {
   );
 });
 
-test('consecutive deferred propagated catch-up failures back off exponentially ' +
-  '(5s -> 10s -> 20s -> 40s -> 80s -> 120s cap) instead of pinning at 5s and ' +
-  'reset immediately on success',
+test('B2: per-table deferred propagated catch-up backoff isolates failing ' +
+  'replica_operations (10s -> 20s -> 40s -> 80s -> 120s cap) without starving ' +
+  'healthy routing tables and resets immediately on success',
 async (t) => {
   const cache = new SystemTableCache();
   cache.applySystemTableChange(TABLES.REPLICA_OPERATIONS, 'UPSERT', {
@@ -835,19 +835,21 @@ async (t) => {
   }, {causeId: 'seed-op-stuck'});
 
   let clock = 1000;
-  let shouldFailMode = 'tablesFailed';
+  let replicaOpsFailing = true;
+  let throwAll = false;
   const sweeps = [];
   const spyService = {
     canWriteSystemTableLocally: () => false,
     hydrateCdcPropagatedTablesFromAuthority: async (opts) => {
-      sweeps.push({at: clock, tables: opts.tables});
-      if (shouldFailMode === 'tablesFailed') {
-        return {tablesFailed: [TABLES.REPLICA_OPERATIONS], tablesAttempted: 7};
-      }
-      if (shouldFailMode === 'throw') {
+      sweeps.push({at: clock, tables: [...opts.tables]});
+      if (throwAll) {
         throw new Error('simulated remote read failure');
       }
-      return {tablesFailed: [], tablesAttempted: 7};
+      const failed = replicaOpsFailing &&
+        opts.tables.includes(TABLES.REPLICA_OPERATIONS) ?
+        [TABLES.REPLICA_OPERATIONS] :
+        [];
+      return {tablesFailed: failed, tablesAttempted: opts.tables.length};
     },
   };
   const coordinator = makeDeferringCoordinator({
@@ -870,51 +872,174 @@ async (t) => {
     DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
   );
 
-  // Failure #1 at t=1000 -> next cooldown is 10s (not 5s).
+  // Tick 1 at t=1000: all 7 tables run; only replica_operations fails (next due at t=11000).
   await coordinator.refreshDeferredPropagatedCachesFromAuthority();
-  t.equal(sweeps.length, 1, 'initial attempt runs at t=1000');
-
-  clock += 5500; // +5.5s: old 5s loop would hammer here; 10s backoff blocks it.
-  const blockedAt5s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
-  t.equal(blockedAt5s.reason, 'cooldown_active', '5s pinning prevented after failure #1');
   t.equal(sweeps.length, 1);
+  t.equal(sweeps[0].tables.includes(TABLES.REPLICA_OPERATIONS), true);
+  t.equal(sweeps[0].tables.includes(TABLES.SERVICES), true);
 
-  // Failure #2 (thrown error) at +10s -> next cooldown is 20s.
-  shouldFailMode = 'throw';
-  clock += 5000; // +10.5s since t=1000
-  const failedTwo = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
-  t.equal(failedTwo.reason, 'authoritative_read_failed');
-  t.equal(sweeps.length, 2);
+  // At t=6500 (+5.5s): healthy routing tables refresh immediately without waiting
+  // on replica_operations' 10s backoff, while replica_operations is excluded!
+  clock = 6500;
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 2, 'healthy tables are never starved by one failing table');
+  t.equal(
+    sweeps[1].tables.includes(TABLES.SERVICES),
+    true,
+    'services refreshes on 5s cadence',
+  );
+  t.equal(
+    sweeps[1].tables.includes(TABLES.PARTITIONS),
+    true,
+    'partitions refreshes on 5s cadence',
+  );
+  t.equal(
+    sweeps[1].tables.includes(TABLES.NODES),
+    true,
+    'nodes refreshes on 5s cadence',
+  );
+  t.equal(
+    sweeps[1].tables.includes(TABLES.REPLICA_OPERATIONS),
+    false,
+    'failing replica_operations is still backed off at +5.5s (10s backoff)',
+  );
 
-  clock += 15000; // +15s < 20s backoff
-  const blockedAt15s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
-  t.equal(blockedAt15s.reason, 'cooldown_active', '20s backoff active after failure #2');
-  t.equal(sweeps.length, 2);
-
-  // Failure #3 at +20.5s -> next cooldown is 40s.
-  shouldFailMode = 'tablesFailed';
-  clock += 5500;
+  // At t=11500 (+10.5s after failure #1): replica_operations is due again and fails #2 -> 20s backoff (due at 31500).
+  clock = 11500;
   await coordinator.refreshDeferredPropagatedCachesFromAuthority();
   t.equal(sweeps.length, 3);
+  t.equal(
+    sweeps[2].tables.includes(TABLES.REPLICA_OPERATIONS),
+    true,
+    'replica_operations retries after 10s backoff',
+  );
 
-  clock += 35000; // +35s < 40s backoff
-  const blockedAt35s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
-  t.equal(blockedAt35s.reason, 'cooldown_active', '40s backoff active after failure #3');
-  t.equal(sweeps.length, 3);
-
-  // Success at +40.5s -> immediately resets failure counter back to 5s fast cooldown!
-  shouldFailMode = 'success';
-  clock += 5500;
+  // At t=26500 (+15s after failure #2): healthy tables still refresh, replica_operations excluded (20s backoff).
+  clock = 26500;
   await coordinator.refreshDeferredPropagatedCachesFromAuthority();
   t.equal(sweeps.length, 4);
-
-  clock += 5500; // +5.5s after clean success -> runs immediately at 5s base cooldown!
-  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps[3].tables.includes(TABLES.SERVICES), true);
   t.equal(
-    sweeps.length,
-    5,
-    'clean success immediately resets backoff back to the 5s fast cooldown',
+    sweeps[3].tables.includes(TABLES.REPLICA_OPERATIONS),
+    false,
+    'replica_operations stays backed off at +15s (< 20s)',
   );
+
+  // At t=32000 (+20.5s after failure #2): replica_operations retries and succeeds -> resets to 5s!
+  replicaOpsFailing = false;
+  clock = 32000;
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 5);
+  t.equal(sweeps[4].tables.includes(TABLES.REPLICA_OPERATIONS), true);
+
+  // At t=37500 (+5.5s after clean recovery): replica_operations runs again at fast 5s cadence.
+  clock = 37500;
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 6);
+  t.equal(
+    sweeps[5].tables.includes(TABLES.REPLICA_OPERATIONS),
+    true,
+    'clean success immediately resets per-table backoff back to 5s',
+  );
+
+  // When all due tables throw, subsequent calls within 10s return cooldown_active.
+  throwAll = true;
+  clock = 43000;
+  const failedAll = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(failedAll.reason, 'authoritative_read_failed');
+  t.equal(sweeps.length, 7);
+
+  clock = 49000; // +6s < 10s backoff on all tables
+  const blockedAll = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(
+    blockedAll.reason,
+    'cooldown_active',
+    'all tables in cooldown returns COOLDOWN_ACTIVE without invoking hydrate',
+  );
+  t.equal(sweeps.length, 7);
+});
+
+test('B2: slow timeout failure enforces full backoff quiet window after ' +
+  'completion for both propagated and publications catch-up',
+async (t) => {
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(TABLES.REPLICA_OPERATIONS, 'UPSERT', {
+    operation_id: 'op-slow-1',
+    partition_id: 'tables-p1',
+    replica_id: 'tables-p1-r3',
+    type: 'ADD',
+    status: 'syncing',
+    workflow_step: 'SYNCING',
+  }, {causeId: 'seed-op-slow'});
+
+  let clock = 1000;
+  const propSweeps = [];
+  const pubSweeps = [];
+  const spyService = {
+    canWriteSystemTableLocally: () => false,
+    hydrateCdcPropagatedTablesFromAuthority: async (opts) => {
+      if (opts.tables.includes(PUBLICATIONS)) {
+        pubSweeps.push({startedAt: clock, tables: [...opts.tables]});
+        // Simulate a 15s slow timeout failure before returning.
+        clock += 15000;
+        return {tablesFailed: [PUBLICATIONS], tablesAttempted: 1};
+      }
+      propSweeps.push({startedAt: clock, tables: [...opts.tables]});
+      clock += 15000;
+      throw new Error('simulated 15s RPC timeout');
+    },
+  };
+  const coordinator = makeDeferringCoordinator({
+    cache,
+    cdcIntegrationService: spyService,
+    now: () => clock,
+  });
+
+  // Propagated slow timeout: starts at t=1000, finishes at t=16000 -> 10s backoff until t=26000.
+  const propOutcome = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(propOutcome.reason, 'authoritative_read_failed');
+  t.equal(clock, 16000);
+  t.equal(propSweeps.length, 1);
+
+  clock = 16001; // +1ms after completion (+15001ms after start) -> MUST still be backed off!
+  const propImmediate = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(
+    propImmediate.reason,
+    'cooldown_active',
+    'slow propagated timeout still enforces quiet window immediately after completion',
+  );
+  t.equal(propSweeps.length, 1);
+
+  clock = 25999; // +9999ms after completion (< 10000ms backoff)
+  const propStillQuiet = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(propStillQuiet.reason, 'cooldown_active');
+  t.equal(propSweeps.length, 1);
+
+  clock = 26000; // +10000ms after completion -> eligible again
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(propSweeps.length, 2, 'propagated catch-up resumes after full post-completion quiet window');
+
+  // Publications slow failure: starts at t=41000, finishes at t=56000 -> 10s backoff until t=66000.
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(clock, 56000);
+  t.equal(pubSweeps.length, 1);
+
+  clock = 56001; // +1ms after completion (+15001ms after start) -> MUST still be backed off!
+  const pubImmediate = await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(
+    pubImmediate,
+    null,
+    'slow publications failure still enforces quiet window immediately after completion',
+  );
+  t.equal(pubSweeps.length, 1);
+
+  clock = 65999;
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(pubSweeps.length, 1);
+
+  clock = 66000; // +10000ms after completion -> eligible again
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(pubSweeps.length, 2, 'publications catch-up resumes after full post-completion quiet window');
 });
 
 test('consecutive deferred publications catch-up failures back off ' +

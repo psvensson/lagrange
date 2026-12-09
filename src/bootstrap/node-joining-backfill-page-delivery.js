@@ -147,6 +147,7 @@ async function executeBackfillRoutedTableRead(sqlQueryEngine, tableName, sql, op
   const baseOptions = {
     deliveryPriority: options.deliveryPriority,
     timeoutMs: options.queryTimeoutMs,
+    budgets: options.budgets,
     resultMaxBytes: options.resultMaxBytes,
     pageRows: options.pageRows,
   };
