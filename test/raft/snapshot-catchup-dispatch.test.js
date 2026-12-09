@@ -24,6 +24,12 @@ import {
   dispatchSnapshotCatchup,
 } from '../../src/raft/snapshot-catchup.js';
 import {
+  removeReplicaCheckpointArtifactsForGeneration,
+} from '../../src/raft/snapshot-install.js';
+import {
+  hasInProcessCheckpointPins,
+} from '../../src/raft/snapshot-retention.js';
+import {
   RAFT_SNAPSHOT_TRANSFER_OUTCOME,
 } from '../../src/raft/snapshot-transfer-constants.js';
 import {receiveSnapshotTransfer} from '../../src/raft/snapshot-transfer.js';
@@ -318,3 +324,92 @@ test('a below-boundary generation is skipped and an eligible one is created',
       fs.rmSync(workDir, {recursive: true, force: true});
     }
   });
+
+test('B2-2: leader dispatchSnapshotCatchup holds in-process generation pin ' +
+  'blocking retired-replica checkpoint deletion until transfer settles',
+async (t) => {
+  const workDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'raft-catchup-dispatch-pin-'));
+  const receiverDir = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'raft-catchup-dispatch-pin-recv-'));
+  try {
+    const checkpointsRoot = path.join(workDir, 'checkpoints');
+    const source = await createSealedSourceGeneration({
+      workDir,
+      checkpointsRoot,
+      partitionId: PARTITION_ID,
+      stateTable: STATE_TABLE,
+      term: TERM,
+      identity: IDENTITY,
+      entryCount: ENTRY_COUNT,
+    });
+    const payloadPath = path.join(
+      checkpointsRoot, String(source.boundaryIndex), 'payload.db');
+    t.equal(fs.existsSync(payloadPath), true, 'setup: sealed payload.db exists');
+    t.equal(hasInProcessCheckpointPins(checkpointsRoot), false,
+      'setup: no in-process checkpoint pin before dispatch');
+
+    const {a, b} = createInProcWebSocketPair();
+    let releaseSocket;
+    let enteredSocketProvider;
+    const socketGate = new Promise((resolve) => {
+      releaseSocket = resolve;
+    });
+    const atSocketProvider = new Promise((resolve) => {
+      enteredSocketProvider = resolve;
+    });
+
+    const dispatchPromise = dispatchSnapshotCatchup({
+      decision: buildSnapshotCatchupDecision({
+        outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+        followerAddress: FOLLOWER_ADDRESS,
+        startIndex: 1,
+        failedIndex: source.boundaryIndex,
+        leaderBoundary: source.boundaryIndex,
+      }),
+      checkpointsRoot,
+      identity: IDENTITY,
+      db: null,
+      socketProvider: async () => {
+        enteredSocketProvider();
+        await socketGate;
+        return a;
+      },
+    });
+
+    await atSocketProvider;
+    t.equal(hasInProcessCheckpointPins(checkpointsRoot), true,
+      'leader dispatchSnapshotCatchup holds in-process generation pin while serving');
+    const blockedCleanup = await removeReplicaCheckpointArtifactsForGeneration({
+      checkpointsRoot,
+      replicaId: `${PARTITION_ID}-r1`,
+      replicaCreatedAt: null,
+      attemptToken: null,
+    });
+    t.equal(blockedCleanup.allAbsent, false,
+      'checkpoint cleanup fails closed while leader dispatch streams generation');
+    t.equal(blockedCleanup.outcomes[0]?.outcome, 'checkpoint_generation_pinned',
+      'refusal reports checkpoint_generation_pinned');
+    t.equal(fs.existsSync(payloadPath), true,
+      'served payload.db survives cleanup attempt during active leader transfer');
+
+    releaseSocket();
+    const [dispatched, received] = await Promise.all([
+      dispatchPromise,
+      receiveSnapshotTransfer({
+        socket: b,
+        checkpointsRoot: receiverDir,
+        expectedIdentity: IDENTITY,
+      }),
+    ]);
+    t.equal(dispatched.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.SERVED,
+      'leader dispatch completes serving after pin protection');
+    t.equal(received.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED,
+      'follower receives complete snapshot');
+    t.equal(hasInProcessCheckpointPins(checkpointsRoot), false,
+      'leader dispatch releases in-process generation pin in finally');
+  } finally {
+    fs.rmSync(receiverDir, {recursive: true, force: true});
+    fs.rmSync(workDir, {recursive: true, force: true});
+  }
+});

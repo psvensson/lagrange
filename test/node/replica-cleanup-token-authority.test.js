@@ -24,10 +24,12 @@ import {
   ReplicaCleanupTombstoneOwner,
 } from '../../src/node/replica-cleanup-tombstone-owner.js';
 import {
+  removeReplicaCheckpointArtifactsForGeneration,
   resolveReplicaCheckpointsRoot,
 } from '../../src/raft/snapshot-install.js';
 import {
   pinCatchupInstallRoot,
+  pinGenerationInProcess,
 } from '../../src/raft/snapshot-retention.js';
 import {
   createLifecycleServiceRow,
@@ -262,11 +264,37 @@ async (t) => {
     await t.rejects(
       handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', acquired1.authority),
       /cleanup incomplete/u,
-      'active catch-up install pin preserves sealed checkpoints',
+      'active catch-up install pin refuses cleanup before deleting db or checkpoints',
     );
-    t.equal(fs.existsSync(path.join(retired.checkpointsRoot, '100', 'payload.db')), true);
+    t.equal(fs.existsSync(retired.dbPath), true,
+      'active catch-up install pin preserves replica.db');
+    t.equal(fs.existsSync(`${retired.dbPath}-wal`), true,
+      'active catch-up install pin preserves replica.db-wal');
+    t.equal(fs.existsSync(`${retired.dbPath}-shm`), true,
+      'active catch-up install pin preserves replica.db-shm');
+    t.equal(fs.existsSync(path.join(retired.checkpointsRoot, '100', 'payload.db')), true,
+      'active catch-up install pin preserves sealed checkpoints');
   } finally {
     releasePin();
+  }
+
+  const releaseGenPin = pinGenerationInProcess(retired.checkpointsRoot, 100);
+  try {
+    await t.rejects(
+      handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', acquired1.authority),
+      /cleanup incomplete/u,
+      'in-process generation pin refuses cleanup before deleting db or checkpoints',
+    );
+    t.equal(fs.existsSync(retired.dbPath), true,
+      'in-process generation pin preserves replica.db');
+    t.equal(fs.existsSync(`${retired.dbPath}-wal`), true,
+      'in-process generation pin preserves replica.db-wal');
+    t.equal(fs.existsSync(`${retired.dbPath}-shm`), true,
+      'in-process generation pin preserves replica.db-shm');
+    t.equal(fs.existsSync(path.join(retired.checkpointsRoot, '100', 'payload.db')), true,
+      'in-process generation pin preserves sealed checkpoints');
+  } finally {
+    releaseGenPin();
   }
 
   await handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', acquired1.authority);
@@ -310,3 +338,80 @@ test('startup orphan sweep discovers and deletes checkpoint-only retired replica
   t.equal(fs.existsSync(seeded.checkpointsRoot), false, 'orphaned checkpoints removed');
   t.equal(fs.existsSync(seeded.partitionDir), false, 'empty partition dir removed');
 });
+
+test('B2-2 TOCTOU: pin acquired during await beforeRemove aborts checkpoint deletion',
+  async (t) => {
+    initializeEnvironment();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-toctou-'));
+    t.teardown(() => fs.rmSync(dataDir, {recursive: true, force: true}));
+
+    const seeded = seedReplicaCheckpoints(dataDir, 'r-ckpt-toctou', {generations: [100, 200]});
+    let releaseMidFlightPin = null;
+    try {
+      const result = await removeReplicaCheckpointArtifactsForGeneration({
+        checkpointsRoot: seeded.checkpointsRoot,
+        replicaId: 'r-ckpt-toctou',
+        replicaCreatedAt: null,
+        attemptToken: null,
+        beforeRemove: async () => {
+          if (!releaseMidFlightPin) {
+            releaseMidFlightPin = pinGenerationInProcess(seeded.checkpointsRoot, 100);
+          }
+        },
+      });
+      t.equal(result.allAbsent, false, 'mid-await pin causes fail-closed incomplete outcome');
+      t.equal(
+        result.outcomes.some((entry) => entry.outcome === 'checkpoint_generation_pinned'),
+        true,
+        'reports checkpoint_generation_pinned outcome',
+      );
+      t.equal(fs.existsSync(path.join(seeded.checkpointsRoot, '100', 'payload.db')), true,
+        'generation 100 payload.db survives mid-await pin');
+      t.equal(fs.existsSync(path.join(seeded.checkpointsRoot, '200', 'payload.db')), true,
+        'generation 200 payload.db survives mid-await pin');
+    } finally {
+      releaseMidFlightPin?.();
+    }
+  });
+
+test('B2-3: concurrent checkpointsRoot ENOENT never masks failed dbPath removal',
+  async (t) => {
+    initializeEnvironment();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-enoent-'));
+    t.teardown(() => fs.rmSync(dataDir, {recursive: true, force: true}));
+
+    const store = createLifecycleStateStore();
+    const handler = storageHandler(store, dataDir);
+    const seeded = seedReplicaCheckpoints(dataDir, 'r-enoent-mask', {
+      skipDbFiles: true,
+      generations: [100],
+    });
+    // Make dbPath an un-unlinkable directory so removeReplicaStorageArtifacts
+    // records allAbsent: false with dbPath genuinely still on disk.
+    fs.mkdirSync(seeded.dbPath, {recursive: true});
+    fs.writeFileSync(path.join(seeded.dbPath, 'lock'), 'held');
+
+    const acquired = await acquireFor(cleanupOwner(store, 'tok-enoent-1', 3000), 'r-enoent-mask');
+    t.equal(acquired.outcome, REPLICA_CLEANUP_ACQUIRE_OUTCOME.ACQUIRED);
+
+    const owner = handler.getReplicaCleanupTombstoneOwner();
+    const origRequireCurrent = owner.requireCurrent.bind(owner);
+    let callCount = 0;
+    owner.requireCurrent = async (authority) => {
+      callCount += 1;
+      // Calls 1-2: preflight + pre-storage; call 3: dbPath unlink; call 4: first
+      // checkpoint generation beforeRemove -> delete checkpointsRoot concurrently
+      // so fs.readdirSync(checkpointsRoot) observes ENOENT on the next step.
+      if (callCount === 4 && fs.existsSync(seeded.checkpointsRoot)) {
+        fs.rmSync(seeded.checkpointsRoot, {recursive: true, force: true});
+      }
+      return origRequireCurrent(authority);
+    };
+
+    await t.rejects(
+      handler.cleanupReplicaResources(PARTITION_ID, 'r-enoent-mask', acquired.authority),
+      /cleanup incomplete/u,
+      'concurrent checkpointsRoot ENOENT must NOT mask failed dbPath unlink',
+    );
+    t.equal(fs.existsSync(seeded.dbPath), true, 'unremoved dbPath still observed on disk');
+  });

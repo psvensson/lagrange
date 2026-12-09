@@ -335,8 +335,65 @@ async function acquireDispatchSocket(
  * @param {Map} [options.inflightByFollower] injected single-flight registry
  * @return {Promise<Object>} typed frozen dispatch result
  */
-async function dispatchSnapshotCatchup(options) {
+async function executePinnedSnapshotDispatch(options, follower, inflightByFollower) {
   const {decision, checkpointsRoot, identity, db} = options;
+  let releaseGenerationPin = null;
+  const pinResolvedGeneration = (generationIndex) => {
+    inflightByFollower.set(follower.nodeId, generationIndex);
+    releaseGenerationPin?.();
+    releaseGenerationPin = pinGenerationInProcess(checkpointsRoot, generationIndex);
+  };
+  try {
+    const generation = await resolveServableGeneration({
+      checkpointsRoot,
+      leaderBoundary: decision.leaderBoundary,
+      identity,
+      db,
+      inflightByFollower,
+      replicaIdentity: follower.replicaIdentity,
+      recordInFlightGeneration: pinResolvedGeneration,
+    });
+    if (!generation.ok) {
+      return generationRefusal(follower, generation);
+    }
+    if (!releaseGenerationPin) {
+      pinResolvedGeneration(generation.generationIndex);
+    }
+    const acquired = await acquireDispatchSocket(
+      options.socketProvider, follower, decision, generation.generationIndex);
+    if (!acquired.ok) {
+      return acquired.result;
+    }
+    const transferId = options.transferId || [
+      TRANSFER_ID_PREFIX,
+      follower.nodeId,
+      String(generation.generationIndex),
+    ].join(TRANSFER_ID_SEPARATOR);
+    const transfer = await serveSnapshotTransfer({
+      socket: acquired.socket,
+      checkpointsRoot,
+      generationIndex: generation.generationIndex,
+      transferId,
+      chunkSizeBytes: options.chunkSizeBytes,
+      tokenBucket: options.tokenBucket,
+      signal: options.signal,
+    });
+    const served =
+      transfer.outcome === RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED;
+    return dispatchResult(
+      served ? DISPATCH.SERVED : DISPATCH.TRANSFER_ABORTED, {
+        followerNodeId: follower.nodeId,
+        generationIndex: generation.generationIndex,
+        transfer,
+      });
+  } finally {
+    releaseGenerationPin?.();
+    inflightByFollower.delete(follower.nodeId);
+  }
+}
+
+async function dispatchSnapshotCatchup(options) {
+  const {decision} = options;
   if (decision?.outcome !==
       RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT) {
     return dispatchResult(DISPATCH.NOT_INSTALL_DECISION, {
@@ -358,51 +415,7 @@ async function dispatchSnapshotCatchup(options) {
     });
   }
   inflightByFollower.set(follower.nodeId, INFLIGHT_SELECTION_PENDING);
-  try {
-    const generation = await resolveServableGeneration({
-      checkpointsRoot,
-      leaderBoundary: decision.leaderBoundary,
-      identity,
-      db,
-      inflightByFollower,
-      replicaIdentity: follower.replicaIdentity,
-      recordInFlightGeneration: (generationIndex) =>
-        inflightByFollower.set(follower.nodeId, generationIndex),
-    });
-    if (!generation.ok) {
-      return generationRefusal(follower, generation);
-    }
-    const acquired = await acquireDispatchSocket(
-      options.socketProvider, follower, decision, generation.generationIndex);
-    if (!acquired.ok) {
-      return acquired.result;
-    }
-    const {socket} = acquired;
-    const transferId = options.transferId || [
-      TRANSFER_ID_PREFIX,
-      follower.nodeId,
-      String(generation.generationIndex),
-    ].join(TRANSFER_ID_SEPARATOR);
-    const transfer = await serveSnapshotTransfer({
-      socket,
-      checkpointsRoot,
-      generationIndex: generation.generationIndex,
-      transferId,
-      chunkSizeBytes: options.chunkSizeBytes,
-      tokenBucket: options.tokenBucket,
-      signal: options.signal,
-    });
-    const served =
-      transfer.outcome === RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED;
-    return dispatchResult(
-      served ? DISPATCH.SERVED : DISPATCH.TRANSFER_ABORTED, {
-        followerNodeId: follower.nodeId,
-        generationIndex: generation.generationIndex,
-        transfer,
-      });
-  } finally {
-    inflightByFollower.delete(follower.nodeId);
-  }
+  return executePinnedSnapshotDispatch(options, follower, inflightByFollower);
 }
 
 function resolveExpectedIdentityValue(expectedIdentity) {

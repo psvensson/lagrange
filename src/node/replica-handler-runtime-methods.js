@@ -234,9 +234,6 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
           storageAuthority,
         );
       } catch (error) {
-        if (error?.code === REPLICA_HANDLER_ERRNO.ENOENT) {
-          return;
-        }
         this.logger.warn(REPLICA_HANDLER_LOG_MSG.CLEANUP_FAILED, {
           replicaId,
           dbPath,

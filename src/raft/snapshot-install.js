@@ -20,28 +20,19 @@ import {prepareReplicaLifecycleForSnapshot} from
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {readRaftRsPeerIdentityReservations} from './raft-rs-peer-identity.js';
 import {readCheckpoint, readCheckpointAsync} from './snapshot-checkpoint-store.js';
-import {
-  fsyncFileAsync,
-  runSnapshotWorkerTask,
-  SNAPSHOT_WORKER_TASK,
-  streamedFileDigestSync,
-} from './snapshot-io-worker.js';
+import {fsyncFileAsync, runSnapshotWorkerTask, SNAPSHOT_WORKER_TASK,
+  streamedFileDigestSync} from './snapshot-io-worker.js';
 import {isReplicaCreateInstallAuthority, replicaCreateInstallAuthoritiesEqual}
   from '../node/replica-create-admission-evidence.js';
-import {RAFT_SNAPSHOT_INSTALL_DIRNAME,
-  RAFT_SNAPSHOT_INSTALL_DETAIL, RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME,
-  RAFT_SNAPSHOT_INSTALL_MARKER_FIELDS, RAFT_SNAPSHOT_INSTALL_MARKER_FILE,
-  RAFT_SNAPSHOT_INSTALL_MARKER_KIND, RAFT_SNAPSHOT_INSTALL_NO_REJECTION,
-  RAFT_SNAPSHOT_INSTALL_OUTCOME, RAFT_SNAPSHOT_INSTALL_REJECTION,
-  RAFT_SNAPSHOT_INSTALL_STAGING_FILE, RAFT_SNAPSHOT_INSTALL_STATE} from
-  './snapshot-install-constants.js';
-import {assertStorageArtifactsUnlinkSafe} from
-  '../storage/retained-read-view-custody.js';
-import {
-  isCatchupInstallActive,
-  listCheckpointGenerations,
-  removeGenerationDirectory,
-} from './snapshot-retention.js';
+import {RAFT_SNAPSHOT_INSTALL_DIRNAME, RAFT_SNAPSHOT_INSTALL_DETAIL,
+  RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME, RAFT_SNAPSHOT_INSTALL_MARKER_FIELDS,
+  RAFT_SNAPSHOT_INSTALL_MARKER_FILE, RAFT_SNAPSHOT_INSTALL_MARKER_KIND,
+  RAFT_SNAPSHOT_INSTALL_NO_REJECTION, RAFT_SNAPSHOT_INSTALL_OUTCOME,
+  RAFT_SNAPSHOT_INSTALL_REJECTION, RAFT_SNAPSHOT_INSTALL_STAGING_FILE,
+  RAFT_SNAPSHOT_INSTALL_STATE} from './snapshot-install-constants.js';
+import {assertStorageArtifactsUnlinkSafe} from '../storage/retained-read-view-custody.js';
+import {hasInProcessCheckpointPins, isCatchupInstallActive,
+  listCheckpointGenerations, removeGenerationDirectory} from './snapshot-retention.js';
 
 const OUTCOME = RAFT_SNAPSHOT_INSTALL_OUTCOME;
 const STATE = RAFT_SNAPSHOT_INSTALL_STATE;
@@ -51,6 +42,8 @@ const MARKER_ERROR_CODE = 'RAFT_SNAPSHOT_INSTALL_MARKER_CORRUPT';
 const DB_EXTENSION = '.db';
 const RAFT_CHECKPOINTS_DIRNAME = 'checkpoints';
 const CATCHUP_INSTALL_ACTIVE_OUTCOME = 'catchup_install_active';
+const CHECKPOINT_GENERATION_PINNED_OUTCOME = 'checkpoint_generation_pinned';
+const CHECKPOINT_PIN_CLEAR = Object.freeze({pinned: false, entry: null});
 const ERRNO_ENOENT = 'ENOENT';
 const ERRNO_ENOTEMPTY = 'ENOTEMPTY';
 const INSTALL_BINDING_TABLE = '_raft_snapshot_install_binding';
@@ -268,8 +261,33 @@ function removeStaging(checkpointsRoot) {
   }
 }
 
+function inspectActiveCheckpointPin(checkpointsRoot) {
+  if (!hasInProcessCheckpointPins(checkpointsRoot)) return CHECKPOINT_PIN_CLEAR;
+  return Object.freeze({
+    pinned: true,
+    entry: {
+      artifactPath: checkpointsRoot,
+      outcome: isCatchupInstallActive(checkpointsRoot) ?
+        CATCHUP_INSTALL_ACTIVE_OUTCOME : CHECKPOINT_GENERATION_PINNED_OUTCOME,
+    },
+  });
+}
+
+function readDirNamesIfPresent(dirPath) {
+  try {
+    return fs.readdirSync(dirPath);
+  } catch (error) {
+    if (error?.code === ERRNO_ENOENT) return null;
+    throw error;
+  }
+}
+
 function inspectSnapshotInstallArtifactsForGeneration(options) {
   const {checkpointsRoot, replicaId, replicaCreatedAt, attemptToken} = options;
+  const pin = inspectActiveCheckpointPin(checkpointsRoot);
+  if (pin.pinned) {
+    return Object.freeze({allAbsent: false, outcomes: Object.freeze([pin.entry])});
+  }
   if (!fs.existsSync(markerPath(checkpointsRoot))) {
     return Object.freeze({allAbsent: !fs.existsSync(stagingPath(checkpointsRoot)),
       outcomes: Object.freeze([])});
@@ -295,6 +313,8 @@ async function removeSnapshotInstallArtifactsForGeneration(options) {
   for (const artifactPath of artifacts) {
     if (!fs.existsSync(artifactPath)) continue;
     await beforeRemove?.(artifactPath);
+    const pin = inspectActiveCheckpointPin(checkpointsRoot);
+    if (pin.pinned) return incompleteCheckpointCleanup(removedArtifacts, pin.entry);
     fs.rmSync(artifactPath, {force: true});
     removedArtifacts.push({artifactPath,
       outcome: RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME.DELETED});
@@ -307,60 +327,54 @@ async function removeSnapshotInstallArtifactsForGeneration(options) {
 
 async function removeEmptyCheckpointsParentDir(checkpointsRoot, beforeRemove) {
   const checkpointsParent = path.dirname(checkpointsRoot);
-  if (path.basename(checkpointsParent) !== RAFT_CHECKPOINTS_DIRNAME ||
-      !fs.existsSync(checkpointsParent)) {
-    return;
-  }
-  if (fs.readdirSync(checkpointsParent).length !== 0) return;
+  if (path.basename(checkpointsParent) !== RAFT_CHECKPOINTS_DIRNAME) return;
+  const entries = readDirNamesIfPresent(checkpointsParent);
+  if (!entries || entries.length !== 0) return;
   await beforeRemove?.(checkpointsParent);
+  if (hasInProcessCheckpointPins(checkpointsRoot)) return;
   try {
     fs.rmdirSync(checkpointsParent);
   } catch (error) {
-    if (error?.code !== ERRNO_ENOENT && error?.code !== ERRNO_ENOTEMPTY) {
-      throw error;
-    }
+    if (error?.code !== ERRNO_ENOENT && error?.code !== ERRNO_ENOTEMPTY) throw error;
   }
+}
+
+async function deleteCheckpointsPath(checkpointsRoot, targetPath, beforeRemove,
+  removedArtifacts, deleteFn) {
+  await beforeRemove?.(targetPath);
+  const pin = inspectActiveCheckpointPin(checkpointsRoot);
+  if (pin.pinned) return pin;
+  deleteFn(targetPath);
+  removedArtifacts.push({artifactPath: targetPath,
+    outcome: RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME.DELETED});
+  return CHECKPOINT_PIN_CLEAR;
 }
 
 async function removeCheckpointsRootContents(checkpointsRoot, beforeRemove, removedArtifacts) {
+  const rmRecursive = (target) => fs.rmSync(target, {recursive: true, force: true});
   for (const generationIndex of listCheckpointGenerations(checkpointsRoot)) {
-    const generationDir = path.join(checkpointsRoot, String(generationIndex));
-    await beforeRemove?.(generationDir);
-    removeGenerationDirectory(generationDir);
-    removedArtifacts.push({
-      artifactPath: generationDir,
-      outcome: RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME.DELETED,
-    });
+    const pin = await deleteCheckpointsPath(checkpointsRoot,
+      path.join(checkpointsRoot, String(generationIndex)), beforeRemove,
+      removedArtifacts, removeGenerationDirectory);
+    if (pin.pinned) return pin;
   }
-  for (const entryName of fs.readdirSync(checkpointsRoot)) {
-    const entryPath = path.join(checkpointsRoot, entryName);
-    await beforeRemove?.(entryPath);
-    fs.rmSync(entryPath, {recursive: true, force: true});
-    removedArtifacts.push({
-      artifactPath: entryPath,
-      outcome: RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME.DELETED,
-    });
+  for (const entryName of readDirNamesIfPresent(checkpointsRoot) ?? []) {
+    const pin = await deleteCheckpointsPath(checkpointsRoot,
+      path.join(checkpointsRoot, entryName), beforeRemove, removedArtifacts, rmRecursive);
+    if (pin.pinned) return pin;
   }
   if (fs.existsSync(checkpointsRoot)) {
-    await beforeRemove?.(checkpointsRoot);
-    fs.rmSync(checkpointsRoot, {recursive: true, force: true});
-    removedArtifacts.push({
-      artifactPath: checkpointsRoot,
-      outcome: RAFT_SNAPSHOT_INSTALL_ARTIFACT_OUTCOME.DELETED,
-    });
+    return deleteCheckpointsPath(checkpointsRoot, checkpointsRoot,
+      beforeRemove, removedArtifacts, rmRecursive);
   }
+  return CHECKPOINT_PIN_CLEAR;
 }
 
-/**
- * Remove all sealed checkpoint generations, transfer/staging leftovers,
- * install artifacts, the replica's checkpoints root, and an empty parent
- * `checkpoints/` directory for one retired replica generation without touching
- * sibling replicas. Fails closed if a foreign install generation owns the
- * install marker or if a catch-up install is active on this root.
- * @param {Object} options - {checkpointsRoot, replicaId, replicaCreatedAt,
- *   attemptToken, beforeRemove}.
- * @return {Promise<Object>} Frozen {allAbsent, outcomes}.
- */
+function incompleteCheckpointCleanup(removedArtifacts, extraOutcome = null) {
+  if (extraOutcome) removedArtifacts.push(extraOutcome);
+  return Object.freeze({allAbsent: false, outcomes: Object.freeze(removedArtifacts)});
+}
+
 async function removeReplicaCheckpointArtifactsForGeneration(options) {
   const {checkpointsRoot, beforeRemove} = options;
   const inspection = inspectSnapshotInstallArtifactsForGeneration(options);
@@ -369,27 +383,19 @@ async function removeReplicaCheckpointArtifactsForGeneration(options) {
     await removeEmptyCheckpointsParentDir(checkpointsRoot, beforeRemove);
     return Object.freeze({allAbsent: true, outcomes: Object.freeze([])});
   }
-  if (isCatchupInstallActive(checkpointsRoot)) {
-    return Object.freeze({
-      allAbsent: false,
-      outcomes: Object.freeze([{
-        artifactPath: checkpointsRoot,
-        outcome: CATCHUP_INSTALL_ACTIVE_OUTCOME,
-      }]),
-    });
-  }
   const removedArtifacts = [];
   if (inspection.owned === true) {
     const installRemoval = await removeSnapshotInstallArtifactsForGeneration(options);
     removedArtifacts.push(...installRemoval.outcomes);
-    if (!installRemoval.allAbsent) {
-      return Object.freeze({
-        allAbsent: false,
-        outcomes: Object.freeze(removedArtifacts),
-      });
-    }
+    if (!installRemoval.allAbsent) return incompleteCheckpointCleanup(removedArtifacts);
   }
-  await removeCheckpointsRootContents(checkpointsRoot, beforeRemove, removedArtifacts);
+  const postInstallPin = inspectActiveCheckpointPin(checkpointsRoot);
+  if (postInstallPin.pinned) {
+    return incompleteCheckpointCleanup(removedArtifacts, postInstallPin.entry);
+  }
+  const contentPin = await removeCheckpointsRootContents(
+    checkpointsRoot, beforeRemove, removedArtifacts);
+  if (contentPin.pinned) return incompleteCheckpointCleanup(removedArtifacts, contentPin.entry);
   await removeEmptyCheckpointsParentDir(checkpointsRoot, beforeRemove);
   return Object.freeze({
     allAbsent: !fs.existsSync(checkpointsRoot),

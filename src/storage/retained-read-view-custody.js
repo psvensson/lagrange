@@ -193,12 +193,8 @@ class RetainedReadViewCustodyRegistry {
     const activeViewIds = [];
     const unclosedViewIds = [];
     if (!normalized) {
-      return Object.freeze({
-        activeViewIds: Object.freeze(activeViewIds),
-        dbPath: null,
-        hasLiveOrUnclosedReaders: false,
-        unclosedViewIds: Object.freeze(unclosedViewIds),
-      });
+      return Object.freeze({activeViewIds: Object.freeze(activeViewIds), dbPath: null,
+        hasLiveOrUnclosedReaders: false, unclosedViewIds: Object.freeze(unclosedViewIds)});
     }
     if (options.preserveIdleTermReaders !== true) {
       this.closeIdleTermReadersForDbPath(normalized);
@@ -212,12 +208,23 @@ class RetainedReadViewCustodyRegistry {
       }
     }
     return Object.freeze({
-      activeViewIds: Object.freeze(activeViewIds),
-      dbPath: normalized,
-      hasLiveOrUnclosedReaders:
-        activeViewIds.length > 0 || unclosedViewIds.length > 0,
+      activeViewIds: Object.freeze(activeViewIds), dbPath: normalized,
+      hasLiveOrUnclosedReaders: activeViewIds.length > 0 || unclosedViewIds.length > 0,
       unclosedViewIds: Object.freeze(unclosedViewIds),
     });
+  }
+
+  hasBlockingWalTruncateReaders(dbPath) {
+    const normalized = normalizeCustodyDbPath(dbPath);
+    if (!normalized) return false;
+    for (const entry of this.custodyEntries.values()) {
+      if (entry.dbPath !== normalized) continue;
+      if (entry.custodyState === CUSTODY_STATE.CLOSING_FAILED) return true;
+      if (entry.custodyState !== CUSTODY_STATE.ACTIVE) continue;
+      if (entry.policyDomain !== POLICY_DOMAIN.PERSISTED_TERM_READER) return true;
+      if (entry.incarnation?.dbInstance?.inTransaction === true) return true;
+    }
+    return false;
   }
 
   endIncarnation(target, reason = DEFAULT_END_REASON) {
@@ -743,53 +750,33 @@ function createPersistedPartitionTermObserver(options = {}) {
 
 const DEFAULT_PERSISTED_TERM_OBSERVER = createPersistedPartitionTermObserver();
 
-function observePersistedPartitionTerm(exactReplicaIdentity) {
-  return DEFAULT_PERSISTED_TERM_OBSERVER.observePersistedPartitionTerm(exactReplicaIdentity);
-}
-function invalidatePartitionPersistedTermReaders(dataDir, partitionId, reason) {
-  return DEFAULT_PERSISTED_TERM_OBSERVER.invalidatePartition(dataDir, partitionId, reason);
-}
-function getRetainedPersistedTermReader(exactReplicaIdentity) {
-  return DEFAULT_PERSISTED_TERM_OBSERVER.getRetainedReader(exactReplicaIdentity);
-}
-function getPersistedTermReaderStats() {
-  return DEFAULT_PERSISTED_TERM_OBSERVER.stats();
-}
-function resetPersistedTermReaders(reason) {
-  return DEFAULT_PERSISTED_TERM_OBSERVER.reset(reason);
-}
-function mintStorageIncarnationId(scopeLabel) {
-  return CUSTODY_REGISTRY.mintIncarnationId(scopeLabel);
-}
-function isIncarnationAdmissible(incarnation) {
-  return CUSTODY_REGISTRY.isIncarnationCurrent(incarnation);
-}
-function registerRetainedReaderCustody(entry) {
-  return CUSTODY_REGISTRY.register(entry);
-}
-function markCustodyCloseFailed(viewId, error) {
-  return CUSTODY_REGISTRY.markCloseFailed(viewId, error);
-}
-function recordUnclosedReaderCustody(entry) {
-  return CUSTODY_REGISTRY.recordUnclosed(entry);
-}
-function unregisterRetainedReaderCustody(viewId) {
-  return CUSTODY_REGISTRY.unregister(viewId);
-}
-function inspectDbPathCustody(dbPath, options) {
-  return CUSTODY_REGISTRY.inspectDbPath(dbPath, options);
-}
-function endStorageIncarnationCustody(target, reason) {
-  return CUSTODY_REGISTRY.endIncarnation(target, reason);
-}
+const observePersistedPartitionTerm = (id) =>
+  DEFAULT_PERSISTED_TERM_OBSERVER.observePersistedPartitionTerm(id);
+const invalidatePartitionPersistedTermReaders = (dataDir, partitionId, reason) =>
+  DEFAULT_PERSISTED_TERM_OBSERVER.invalidatePartition(dataDir, partitionId, reason);
+const getRetainedPersistedTermReader = (id) =>
+  DEFAULT_PERSISTED_TERM_OBSERVER.getRetainedReader(id);
+const getPersistedTermReaderStats = () => DEFAULT_PERSISTED_TERM_OBSERVER.stats();
+const resetPersistedTermReaders = (reason) => DEFAULT_PERSISTED_TERM_OBSERVER.reset(reason);
+const mintStorageIncarnationId = (label) => CUSTODY_REGISTRY.mintIncarnationId(label);
+const isIncarnationAdmissible = (inc) => CUSTODY_REGISTRY.isIncarnationCurrent(inc);
+const registerRetainedReaderCustody = (entry) => CUSTODY_REGISTRY.register(entry);
+const markCustodyCloseFailed = (viewId, err) => CUSTODY_REGISTRY.markCloseFailed(viewId, err);
+const recordUnclosedReaderCustody = (entry) => CUSTODY_REGISTRY.recordUnclosed(entry);
+const unregisterRetainedReaderCustody = (viewId) => CUSTODY_REGISTRY.unregister(viewId);
+const inspectDbPathCustody = (dbPath, opts) => CUSTODY_REGISTRY.inspectDbPath(dbPath, opts);
+const hasBlockingWalTruncateReaders = (dbPath) =>
+  CUSTODY_REGISTRY.hasBlockingWalTruncateReaders(dbPath);
+const endStorageIncarnationCustody = (target, reason) =>
+  CUSTODY_REGISTRY.endIncarnation(target, reason);
 
 export {
   CUSTODY_ERROR_CODE, CUSTODY_STATE, PERSISTED_TERM_STATE,
   PERSISTED_TERM_UNAVAILABLE_REASON, POLICY_DOMAIN, RetainedReadViewCustodyError,
   assertStorageArtifactsUnlinkSafe, createPersistedPartitionTermObserver,
   endStorageIncarnationCustody, getPersistedTermReaderStats,
-  getRetainedPersistedTermReader, inspectDbPathCustody,
-  invalidatePartitionPersistedTermReaders,
+  getRetainedPersistedTermReader, hasBlockingWalTruncateReaders,
+  inspectDbPathCustody, invalidatePartitionPersistedTermReaders,
   isIncarnationAdmissible, markCustodyCloseFailed, mintStorageIncarnationId,
   observePersistedPartitionTerm,
   recordUnclosedReaderCustody, registerRetainedReaderCustody,
