@@ -415,3 +415,59 @@ test('B2-3: concurrent checkpointsRoot ENOENT never masks failed dbPath removal'
     );
     t.equal(fs.existsSync(seeded.dbPath), true, 'unremoved dbPath still observed on disk');
   });
+
+test('A3.4: sweep ignores concurrent ENOENT on checkpoints parent dir but fails closed on EACCES',
+  async (t) => {
+    initializeEnvironment();
+    const {sweepRemovedReplicaCleanupDebt} = await import(
+      '../../src/node/replica-handler-removed-cleanup-sweep.js'
+    );
+    const {REPLICA_HANDLER_LOG_MSG} = await import(
+      '../../src/node/replica-handler-constants.js'
+    );
+    const {STORAGE_DEFAULT} = await import('../../src/storage/storage-constants.js');
+    const {SYSTEM_TABLE_NAME} = await import(
+      '../../src/bootstrap/system-table-schemas-constants.js'
+    );
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-parent-enoent-'));
+    t.teardown(() => fs.rmSync(dataDir, {recursive: true, force: true}));
+
+    const store = createLifecycleStateStore();
+    const seeded = seedReplicaCheckpoints(dataDir, 'r-orphan-db', {generations: [10]});
+    const checkpointsParent = path.dirname(seeded.checkpointsRoot);
+    fs.rmSync(checkpointsParent, {recursive: true, force: true});
+
+    const enoentFs = {
+      ...fs,
+      readdirSync(targetPath, opts) {
+        if (targetPath === checkpointsParent) {
+          throw Object.assign(new Error('ENOENT'), {code: 'ENOENT'});
+        }
+        return fs.readdirSync(targetPath, opts);
+      },
+    };
+    const enoentReport = await sweepRemovedReplicaCleanupDebt(
+      storageHandler(store, dataDir),
+      {fs: enoentFs, path, REPLICA_HANDLER_LOG_MSG, STORAGE_DEFAULT, SYSTEM_TABLE_NAME},
+    );
+    t.equal(enoentReport.sweepCompleted, true, 'ENOENT on checkpoints parent does not abort sweep');
+    t.equal(enoentReport.deleted, 1, 'orphan replica db still cleaned up');
+
+    const seeded2 = seedReplicaCheckpoints(dataDir, 'r-orphan-eacces', {generations: [10]});
+    const checkpointsParent2 = path.dirname(seeded2.checkpointsRoot);
+    const eaccesFs = {
+      ...fs,
+      readdirSync(targetPath, opts) {
+        if (targetPath === checkpointsParent2) {
+          throw Object.assign(new Error('EACCES'), {code: 'EACCES'});
+        }
+        return fs.readdirSync(targetPath, opts);
+      },
+    };
+    const eaccesReport = await sweepRemovedReplicaCleanupDebt(
+      storageHandler(store, dataDir),
+      {fs: eaccesFs, path, REPLICA_HANDLER_LOG_MSG, STORAGE_DEFAULT, SYSTEM_TABLE_NAME},
+    );
+    t.equal(eaccesReport.sweepCompleted, false, 'EACCES on checkpoints parent fails closed');
+    t.equal(fs.existsSync(seeded2.dbPath), true, 'files untouched when sweep fails closed');
+  });

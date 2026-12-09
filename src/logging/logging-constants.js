@@ -118,6 +118,8 @@ const LOG_RETENTION_ERROR_MSG = Object.freeze({
   INITIAL_CLEANUP_FAILED: 'Initial cleanup failed:',
   SCHEDULED_CLEANUP_FAILED: 'Scheduled cleanup failed:',
   CLEANUP_FAILED: 'Log cleanup failed:',
+  LEADERSHIP_CHECK_FAILED: 'Log retention leadership check failed:',
+  LEADERSHIP_CHECKER_MISSING: 'Log retention leadership checker not configured',
   CLEANUP_IN_PROGRESS: 'Cleanup already in progress',
   ENGINE_NOT_AVAILABLE: 'SQL query engine not available',
   RETENTION_PERIOD_NEGATIVE: 'Retention period must be non-negative',

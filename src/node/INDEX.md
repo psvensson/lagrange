@@ -70,7 +70,7 @@ documentClass: generated
 - [replica-handler-release-recovery.js](replica-handler-release-recovery.js) - No leading comment; first export: FRESH_CREATE_RELEASE_UNAVAILABLE. (importers: few)
 - [replica-handler-remove-execution-methods.js](replica-handler-remove-execution-methods.js) - Log one consensus-exit outcome: the backstop elapsing is a spent wait and an alarm, never a normal exit (owner... (importers: few)
 - [replica-handler-remove-request-methods.js](replica-handler-remove-request-methods.js) - No leading comment; first export: assignReplicaHandlerRemoveRequestMethods. (importers: one)
-- [replica-handler-removed-cleanup-sweep.js](replica-handler-removed-cleanup-sweep.js) - Startup sweep owning removed-replica cleanup debt (rebalancer safety-audit finding 12). (importers: one)
+- [replica-handler-removed-cleanup-sweep.js](replica-handler-removed-cleanup-sweep.js) - Startup sweep owning removed-replica cleanup debt (rebalancer safety-audit finding 12). (importers: few)
 - [replica-handler-runtime-metadata-methods.js](replica-handler-runtime-metadata-methods.js) - The replica-context metadata wait spent its bound: one wait_bound_spent ERROR with the last transient resolution... (importers: one)
 - [replica-handler-runtime-methods.js](replica-handler-runtime-methods.js) - Fence a PartitionService created by a failed CREATE before the failure becomes visible to the operation owner. (importers: one)
 - [replica-handler-status-methods.js](replica-handler-status-methods.js) - ReplicaHandler replica-status persistence methods. (importers: few)

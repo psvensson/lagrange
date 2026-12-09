@@ -368,6 +368,27 @@ function readMigrationPartitionsPage(owner, cutoffMs, cursor) {
   );
 }
 
+async function readParentSchemaMigrationsForPage(owner, migrationIds) {
+  if (migrationIds.length === 0) {
+    return {state: RETENTION_AUTHORITY_STATE.READY, migrationsById: new Map()};
+  }
+  const parentsSql =
+    OPERATIONAL_RETENTION_SQL.SELECT_SCHEMA_MIGRATIONS_BY_IDS_PREFIX +
+    buildSqlPlaceholders(migrationIds.length) +
+    OPERATIONAL_RETENTION_SQL.SQL_CLOSING_PAREN;
+  const parentsRead = await owner.readOwnerFactTable(
+    SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS,
+    parentsSql,
+    migrationIds,
+  );
+  return parentsRead.state === RETENTION_AUTHORITY_STATE.READY ?
+    {
+      state: RETENTION_AUTHORITY_STATE.READY,
+      migrationsById: mapRowsByField(parentsRead.rows, FIELD_MIGRATION_ID),
+    } :
+    {state: RETENTION_AUTHORITY_STATE.UNAVAILABLE};
+}
+
 async function pruneSchemaMigrationPartitions(owner, cutoffMs) {
   const tableName = SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS;
   const scan = await owner.scanBoundedCursorPages({
@@ -376,23 +397,21 @@ async function pruneSchemaMigrationPartitions(owner, cutoffMs) {
     cursorFromRow: migrationPartitionCursorFromRow,
     evaluatePage: async (rows, remainingBudget) => {
       const migrationIds = distinctNonEmptyFieldValues(rows, FIELD_MIGRATION_ID);
-      const parentsSql =
-        OPERATIONAL_RETENTION_SQL.SELECT_SCHEMA_MIGRATIONS_BY_IDS_PREFIX +
-        buildSqlPlaceholders(migrationIds.length) +
-        OPERATIONAL_RETENTION_SQL.SQL_CLOSING_PAREN;
-      const parentsRead = await owner.readOwnerFactTable(
-        SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS,
-        parentsSql,
+      const parentsState = await readParentSchemaMigrationsForPage(
+        owner,
         migrationIds,
       );
-      if (parentsRead.state !== RETENTION_AUTHORITY_STATE.READY) {
+      if (parentsState.state !== RETENTION_AUTHORITY_STATE.READY) {
         return {authorityUnavailable: true, eligibleItems: []};
       }
-      const migrationsById = mapRowsByField(parentsRead.rows, FIELD_MIGRATION_ID);
       return filterRowsBounded(
         rows,
         remainingBudget,
-        (row) => isSchemaMigrationPartitionSafeToPrune(row, cutoffMs, migrationsById),
+        (row) => isSchemaMigrationPartitionSafeToPrune(
+          row,
+          cutoffMs,
+          parentsState.migrationsById,
+        ),
         (row) => row,
       );
     },

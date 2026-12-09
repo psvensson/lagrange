@@ -263,9 +263,6 @@ function resolveMinimumAllowedAppliedIndex(baselineWitness, maxObservedAppliedIn
   if (Number.isSafeInteger(maxObservedAppliedIndex)) {
     return maxObservedAppliedIndex;
   }
-  if (hasSafeAppliedIndex(maxObservedAppliedIndex)) {
-    return maxObservedAppliedIndex.appliedIndex;
-  }
   return hasSafeAppliedIndex(baselineWitness) ?
     baselineWitness.appliedIndex :
     null;
@@ -293,7 +290,7 @@ function areSweepWitnessesConsistent(baselineWitness, pageWitness, maxObservedAp
 function haveConsistentParticipantNode(baselineResult, pageResult) {
   const baselineNode = baselineResult?.participantNodeId ?? null;
   const pageNode = pageResult?.participantNodeId ?? null;
-  return baselineNode === null || pageNode === null || baselineNode === pageNode;
+  return baselineNode === pageNode;
 }
 
 function isPageCompletenessConsistent(baselineResult, pageResult) {

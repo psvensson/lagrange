@@ -1199,6 +1199,7 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
   it('B12: LogRetentionService fails closed on failed SELECT/DELETE and honors affectedRows=0', async () => {
     ensureSingletons();
     const failSelect = new LogRetentionService({
+      isLogsLeader: () => true,
       sqlQueryEngine: {
         async executeQuery() {
           return {success: false, error: 'logs select failed'};
@@ -1212,6 +1213,7 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
     );
 
     const failDelete = new LogRetentionService({
+      isLogsLeader: () => true,
       sqlQueryEngine: {
         async executeQuery(sql) {
           if (sql.includes('SELECT')) return {success: true, results: [{log_id: 'l1'}]};
@@ -1226,6 +1228,7 @@ describe('B8–B13: Fail-closed metadata readers & canonical CLI key resolution'
     );
 
     const zeroAffected = new LogRetentionService({
+      isLogsLeader: () => true,
       sqlQueryEngine: {
         async executeQuery(sql) {
           if (sql.includes('SELECT')) return {success: true, results: [{log_id: 'l1'}]};

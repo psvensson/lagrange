@@ -28,7 +28,7 @@
   "censusSize": 3036,
   "digest": "fnv1a32-f10854a1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-42ed5de3",
+  "observationDigest": "fnv1a32-6ec7c74b",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -16313,6 +16313,13 @@
         "src/node/participant-release-authorization-owner.js",
         "src/node/replica-handler-release-recovery.js",
         "src/partition/partition-participant-transaction-cutover-constants.js"
+      ]
+    },
+    "test/node/replica-cleanup-token-authority.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/node/replica-handler-constants.js",
+        "src/node/replica-handler-removed-cleanup-sweep.js"
       ]
     },
     "test/node/replica-create-abandoned-rotation-recovery.test.js": {

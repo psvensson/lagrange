@@ -190,7 +190,7 @@ function applyEvaluatedCursorPage(state, pageRows, evalResult, batchSize, cursor
   };
 }
 
-async function scanSingleCursorPage(owner, config, state, page) {
+async function scanSingleCursorPage(owner, config, state) {
   const {tableName, readPage, evaluatePage, cursorFromRow} = config;
   if (!owner.isLeaderAndActive(tableName)) {
     state.holdCursor = true;
@@ -198,7 +198,7 @@ async function scanSingleCursorPage(owner, config, state, page) {
   }
   const pageRead = await readPage(state.scanCursor);
   if (pageRead.state !== RETENTION_AUTHORITY_STATE.READY) {
-    const result = page === 0 ?
+    const result = state.collected.length === 0 ?
       buildAuthorityUnavailableScanResult(state, pageRead.error) :
       buildCursorScanResult(state);
     return {done: true, result};
@@ -486,7 +486,7 @@ class OperationalSystemTableRetentionOwner {
       wrapped: false,
     };
     for (let page = 0; page < this.maxScanPagesPerSweep; page += 1) {
-      const outcome = await scanSingleCursorPage(this, config, state, page);
+      const outcome = await scanSingleCursorPage(this, config, state);
       if (outcome.result !== null) {
         return outcome.result;
       }

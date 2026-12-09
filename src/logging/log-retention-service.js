@@ -31,13 +31,16 @@ const LOG_RETENTION_FAILURE_DETAIL = Object.freeze({
   SELECT_UNAVAILABLE: 'Failed to read expired log entries',
   DELETE_FAILED: 'Failed to delete expired log entries',
 });
-const LOG_RETENTION_SKIP_REASON = Object.freeze({
-  NOT_LEADER: 'not_leader',
+const LOG_RETENTION_CLEANUP_GATE = Object.freeze({
+  RUN: 'run',
+  SKIP_STOPPED: 'stopped',
+  SKIP_NOT_LEADER: 'not_leader',
+  SKIP_AUTHORITY_UNAVAILABLE: 'authority_unavailable',
 });
 const LOG_RETENTION_LEADERSHIP_STATE = Object.freeze({
   LEADER: 'leader',
   NOT_LEADER: 'not_leader',
-  UNGATED: 'ungated',
+  UNAVAILABLE: 'unavailable',
 });
 
 const INITIAL_CLEANUP_DELAY_MS = 5000;
@@ -264,20 +267,38 @@ class LogRetentionService extends EventEmitter {
 
   resolveLeadershipState() {
     if (!this.logsLeadershipChecker) {
-      return LOG_RETENTION_LEADERSHIP_STATE.UNGATED;
+      this.logger.warn(LOG_RETENTION_ERROR_MSG.LEADERSHIP_CHECKER_MISSING);
+      return LOG_RETENTION_LEADERSHIP_STATE.UNAVAILABLE;
     }
     try {
       return this.logsLeadershipChecker() === true ?
         LOG_RETENTION_LEADERSHIP_STATE.LEADER :
         LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
-    } catch {
-      return LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
+    } catch (error) {
+      this.logger.warn(
+        LOG_RETENTION_ERROR_MSG.LEADERSHIP_CHECK_FAILED,
+        error?.message ?? String(error),
+      );
+      return LOG_RETENTION_LEADERSHIP_STATE.UNAVAILABLE;
     }
   }
 
   canRunCleanupBatch() {
     return !this.stopped &&
-      this.resolveLeadershipState() !== LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
+      this.resolveLeadershipState() === LOG_RETENTION_LEADERSHIP_STATE.LEADER;
+  }
+
+  resolveCleanupGate() {
+    if (this.stopped) {
+      return LOG_RETENTION_CLEANUP_GATE.SKIP_STOPPED;
+    }
+    const state = this.resolveLeadershipState();
+    if (state === LOG_RETENTION_LEADERSHIP_STATE.LEADER) {
+      return LOG_RETENTION_CLEANUP_GATE.RUN;
+    }
+    return state === LOG_RETENTION_LEADERSHIP_STATE.UNAVAILABLE ?
+      LOG_RETENTION_CLEANUP_GATE.SKIP_AUTHORITY_UNAVAILABLE :
+      LOG_RETENTION_CLEANUP_GATE.SKIP_NOT_LEADER;
   }
 
   /**
@@ -342,11 +363,12 @@ class LogRetentionService extends EventEmitter {
         deleted: 0,
       };
     }
-    if (!this.canRunCleanupBatch()) {
+    const cleanupGate = this.resolveCleanupGate();
+    if (cleanupGate !== LOG_RETENTION_CLEANUP_GATE.RUN) {
       return {
         success: true,
         skipped: true,
-        reason: LOG_RETENTION_SKIP_REASON.NOT_LEADER,
+        reason: cleanupGate,
         deleted: 0,
       };
     }

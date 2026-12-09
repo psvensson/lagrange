@@ -135,7 +135,7 @@ function doesMergeTransitionMatchSourcePartitions(transition, sourcePartitionIds
 function doesTransitionOwnCandidateSources(transition, candidateSourcePartitionIds) {
   if (!Array.isArray(candidateSourcePartitionIds) ||
       candidateSourcePartitionIds.length === 0) {
-    return true;
+    return false;
   }
   if (candidateSourcePartitionIds.length === 1) {
     return doesSplitTransitionMatchSourcePartition(

@@ -18,7 +18,7 @@
  * evidence.
  */
 
-import {SERVICE_TYPE} from '../constants/index.js';
+import {ERRNO, SERVICE_TYPE} from '../constants/index.js';
 import {
   REPLICA_CLEANUP_ACQUIRE_OUTCOME, cleanupReceiptOperationId,
 } from './replica-cleanup-tombstone-owner.js';
@@ -81,6 +81,17 @@ function addOrphanCheckpointKeys(
   }
 }
 
+function readOptionalCheckpointsDir(checkpointsParentDir, fs) {
+  try {
+    return fs.readdirSync(checkpointsParentDir, {withFileTypes: true});
+  } catch (error) {
+    if (error?.code === ERRNO.ENOENT) {
+      return [];
+    }
+    throw error;
+  }
+}
+
 function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
   const files = [];
   let partitionEntries;
@@ -96,18 +107,13 @@ function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
     const partitionDir = path.join(partitionsDir, partitionEntry.name);
     const checkpointsParentDir = path.join(partitionDir, RAFT_CHECKPOINTS_DIRNAME);
     let replicaEntries;
-    let checkpointEntries = [];
+    let checkpointEntries;
     try {
       replicaEntries = fs.readdirSync(
         partitionDir,
         {withFileTypes: true},
       );
-      if (fs.existsSync(checkpointsParentDir)) {
-        checkpointEntries = fs.readdirSync(
-          checkpointsParentDir,
-          {withFileTypes: true},
-        );
-      }
+      checkpointEntries = readOptionalCheckpointsDir(checkpointsParentDir, fs);
     } catch (_error) {
       return {files, partitionsDirReadable: false};
     }

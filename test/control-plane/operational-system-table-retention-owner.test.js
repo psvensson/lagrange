@@ -113,9 +113,9 @@ function createSqliteRetentionHarness(t, options = {}) {
       );
       const fault = readFaults.get(tableName);
       if (typeof fault === 'function') {
-        return fault({tableName, sql, params, readOptions});
-      }
-      if (fault) {
+        const injected = fault({tableName, sql, params, readOptions});
+        if (injected) return injected;
+      } else if (fault) {
         return fault;
       }
       const rows = db.prepare(sql).all(...params);
@@ -1092,17 +1092,21 @@ test('schema_operations, schema_migration_partitions, and wasm_operations enforc
     assert.equal(sweep2.tables[SYSTEM_TABLE_NAME.WASM_OPERATIONS].deleted, 1);
 
     assert.deepEqual(
-      readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'),
-      ['job-fresh', 'job-running'],
-    );
+      readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'), ['job-fresh', 'job-running']);
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS, 'migration_id'),
-      ['mig-active', 'mig-lane-held', 'mig-missing-parent'],
-    );
+      ['mig-active', 'mig-lane-held', 'mig-missing-parent']);
     assert.deepEqual(
-      readIds(db, SYSTEM_TABLE_NAME.WASM_OPERATIONS, 'operation_id'),
-      ['wasm-fresh', 'wasm-running'],
-    );
+      readIds(db, SYSTEM_TABLE_NAME.WASM_OPERATIONS, 'operation_id'), ['wasm-fresh', 'wasm-running']);
+    // A3.3: empty migration_id page must not construct invalid `IN ()` SQL.
+    insertMigPart.run('', 'orders-p0', 'pending', OLD_TS - 1);
+    const emptyMigOwner = harness.createOwner({
+      targetTables: [SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS],
+      batchSize: 1, maxScanPagesPerSweep: 1,
+    });
+    const emptyMigSweep = await emptyMigOwner.runSweep();
+    assert.equal(emptyMigSweep.tables.schema_migration_partitions.outcome,
+      RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
   });
 
 test('NodeOperationalRetentionLifecycle starts both retention owners and stops on NodeService shutdown',
@@ -1400,10 +1404,9 @@ test('B5: avoids head-of-line stalls across sweeps and commits cursors only to l
 test('B5: workload tables advance keyset cursors past protected older head rows without stalling',
   async (t) => {
     const harness = createSqliteRetentionHarness(t);
-    const {db} = harness;
-    const {
-      insertTx, insertParticipant: insertPart, insertWriteOp,
-    } = prepareTxWorkloadStatements(db);
+    const {db, readFaults} = harness;
+    const {insertTx, insertParticipant: insertPart, insertWriteOp} =
+      prepareTxWorkloadStatements(db);
     const insertSchemaOp = prepareSchemaOpStatement(db);
 
     // 1. sql_transactions: 2 protected COMMITTED rows (missing participant discharge) ahead of 1 prunable row.
@@ -1436,9 +1439,8 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
 
     // 4. schema_operations: 2 protected BACKFILLING GSI rows ahead of 1 prunable row.
     db.prepare(
-      'INSERT INTO indices (index_id, table_id, table_name, index_name, ' +
-      'column_names, is_unique, is_global, state, created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)',
+      'INSERT INTO indices (index_id, table_id, table_name, index_name, column_names, ' +
+      'is_unique, is_global, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)',
     ).run('idx-hol', 't1', 'orders', 'idx_hol', '["c"]', GLOBAL_INDEX_STATE.BACKFILLING, OLD_TS, OLD_TS);
     for (const [id, tbl, ts] of [
       ['job-prot-1', '__idx_orders_idx_hol', OLD_TS + 1],
@@ -1447,48 +1449,50 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
     ]) {
       insertSchemaOp.run(
         id, `wf-${id}`, `owner-${id}`, `idem-${id}`, 'CREATE_TABLE', 'global',
-        `global.${tbl}:${id}`, `tid-${id}`, tbl, '{}', `h-${id}`,
-        'SUCCEEDED', 'SUCCEEDED', '[]', '{}', OLD_TS, ts, ts,
-      );
+        `global.${tbl}:${id}`, `tid-${id}`, tbl, '{}', `h-${id}`, 'SUCCEEDED', 'SUCCEEDED',
+        '[]', '{}', OLD_TS, ts, ts);
     }
+
+    // A3.2: page > 0 read failure with 0 collected rows reports SKIPPED_AUTHORITY_UNAVAILABLE & holds cursor.
+    readFaults.set(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, ({sql}) => (
+      sql.includes('transaction_id > ?') ? {success: false, error: 'page 1 unavailable'} : null
+    ));
+    const page1Owner = harness.createOwner({
+      targetTables: [SYSTEM_TABLE_NAME.SQL_TRANSACTIONS], batchSize: 2, maxScanPagesPerSweep: 2,
+    });
+    const page1Fail = await page1Owner.runSweep();
+    assert.equal(page1Fail.tables.sql_transactions.outcome,
+      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE);
+    assert.equal(page1Owner.getTableCursor(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS), null);
+    readFaults.delete(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS);
 
     const owner = harness.createOwner({
       targetTables: [
-        SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
-        SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
-        SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
-        SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS,
+        SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
+        SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS,
       ],
-      batchSize: 2,
-      maxScanPagesPerSweep: 1,
+      batchSize: 2, maxScanPagesPerSweep: 1,
     });
 
     // Sweep 1 advances cursors past protected heads; sql_write_operations prunes 2 oldest eligible directly.
     const s1 = await owner.runSweep();
-    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 0);
-    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 0);
-    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 2);
-    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 0);
     assert.deepEqual(
-      readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
-      ['wop-fresh', 'wop-ok-3', 'wop-pending'],
-    );
+      [s1.tables.sql_transactions.deleted, s1.tables.sql_transaction_participants.deleted,
+        s1.tables.sql_write_operations.deleted, s1.tables.schema_operations.deleted], [0, 0, 2, 0]);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
+      ['wop-fresh', 'wop-ok-3', 'wop-pending']);
 
     // Sweep 2 resumes from cursors and deletes the 3rd eligible write op; sweep 3 reports NO_CANDIDATES.
     const s2 = await owner.runSweep();
-    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 1);
-    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 2);
-    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 1);
-    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 1);
+    assert.deepEqual(
+      [s2.tables.sql_transactions.deleted, s2.tables.sql_transaction_participants.deleted,
+        s2.tables.sql_write_operations.deleted, s2.tables.schema_operations.deleted], [1, 2, 1, 1]);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id'), ['tx-prot-1', 'tx-prot-2']);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS, 'participant_id'), ['part-prot-1', 'part-prot-2']);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'), ['wop-fresh', 'wop-pending']);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'), ['job-prot-1', 'job-prot-2']);
 
     const s3 = await owner.runSweep();
-    assert.equal(
-      s3.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].outcome,
-      RETENTION_TABLE_OUTCOME.NO_CANDIDATES,
-    );
+    assert.equal(s3.tables.sql_write_operations.outcome, RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
     assertZeroWriteOpReads(harness);
   });

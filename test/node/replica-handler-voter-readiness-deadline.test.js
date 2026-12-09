@@ -7,8 +7,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  LEARNER_ADMISSION_WAIT_OUTCOME,
   awaitBoundedReplicaAdmission,
 } from '../../src/node/replica-handler-voter-readiness-methods.js';
+import {ReplicaHandler} from '../../src/node/replica-handler.js';
 
 test('awaitBoundedReplicaAdmission re-arms when timer fires early and settles at exact deadlineAtMs', async () => {
   let nowMs = 10_000;
@@ -105,4 +107,87 @@ test('awaitBoundedReplicaAdmission resolves true when work completes during the 
   const result = await pending;
   assert.equal(result, true);
   assert.equal(scheduled[1].cleared, true);
+});
+
+test('waitForLearnerAdmissionActivation reads entry clock once: ticking clock checks readiness, unready polls once, expired skips', async () => {
+  const waitForLearner = ReplicaHandler.prototype.waitForLearnerAdmissionActivation;
+  const syncTimeoutMs = 1;
+  const makeTickingClock = (startMs = 1000) => {
+    let nowMs = startMs;
+    return {
+      now() {
+        const current = nowMs;
+        nowMs += syncTimeoutMs;
+        return current;
+      },
+    };
+  };
+  const makeHandler = (service, timeSource) => ({
+    syncTimeoutMs,
+    timeSource,
+    isRealRaftMode: () => true,
+    throwIfShuttingDown() {},
+    getTrackedService: () => service,
+    isReplicaVoterReady: () => false,
+    getTrackedReplicaRole: () => 'learner',
+  });
+
+  // 1. Already-admitted learner with omitted deadlineAtMs succeeds on first iteration despite 1ms ticking clock.
+  const readyService = {
+    isShutdown: false,
+    raft: {
+      readStatus: () => ({
+        role: 'follower', memberRole: 'LEARNER', leaderAddress: '127.0.0.1:9001', peers: [],
+      }),
+    },
+    replicaAdmissionRequest: {state: 'admitted'},
+  };
+  const readyOutcome = await waitForLearner.call(
+    makeHandler(readyService, makeTickingClock()),
+    'orders-p1-r2', 'orders-p1',
+  );
+  assert.equal(readyOutcome.ready, true);
+  assert.equal(readyOutcome.outcome, LEARNER_ADMISSION_WAIT_OUTCOME.READY);
+  assert.equal(readyOutcome.remainingBudgetMs, syncTimeoutMs);
+
+  // 2. Unready learner with omitted deadlineAtMs polls once before returning DEADLINE_EXCEEDED.
+  let unreadyChecks = 0;
+  const unreadyService = {
+    isShutdown: false,
+    raft: {
+      readStatus: () => {
+        unreadyChecks += 1;
+        return {role: 'follower', memberRole: 'UNKNOWN', leaderAddress: '', peers: []};
+      },
+    },
+    replicaAdmissionRequest: {state: 'admitted'},
+  };
+  const timeoutOutcome = await waitForLearner.call(
+    makeHandler(unreadyService, makeTickingClock()),
+    'orders-p1-r3', 'orders-p1',
+  );
+  assert.equal(timeoutOutcome.ready, false);
+  assert.equal(timeoutOutcome.outcome, LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED);
+  assert.equal(unreadyChecks, 1, 'unready learner executes 1 poll before deadline expiry');
+
+  // 3. Already-expired deadlineAtMs returns DEADLINE_EXCEEDED immediately with 0 polls.
+  let expiredChecks = 0;
+  const expiredService = {
+    isShutdown: false,
+    raft: {
+      readStatus: () => {
+        expiredChecks += 1;
+        return {role: 'follower', memberRole: 'LEARNER', leaderAddress: '127.0.0.1:9001', peers: []};
+      },
+    },
+    replicaAdmissionRequest: {state: 'admitted'},
+  };
+  const expiredOutcome = await waitForLearner.call(
+    makeHandler(expiredService, {now: () => 5000}),
+    'orders-p1-r4', 'orders-p1',
+    {deadlineAtMs: 5000},
+  );
+  assert.equal(expiredOutcome.ready, false);
+  assert.equal(expiredOutcome.outcome, LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED);
+  assert.equal(expiredChecks, 0, 'already-expired deadline skips readiness poll');
 });

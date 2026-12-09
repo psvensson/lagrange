@@ -772,6 +772,7 @@ test('overlap guard honors nowMs for expired-lease pre-cutover transitions', (t)
   });
   const baseGuardOptions = {
     candidateRanges: [{start: null, end: null}],
+    sourcePartitionIds: ['orders-p1'],
     tableId: 'tbl-orders',
     workflowId: 'split-tbl-orders-orders-p1-v3',
     listTableInfos: () => [tableRow],
@@ -788,6 +789,26 @@ test('overlap guard honors nowMs for expired-lease pre-cutover transitions', (t)
     liveConflict?.conflictingWorkflowId,
     'split-tbl-orders-orders-p1-v2',
     'live-lease pre-cutover transition remains an active overlap conflict',
+  );
+  const omittedSourcesConflict = findPersistedTransitionOverlap({
+    ...baseGuardOptions,
+    sourcePartitionIds: undefined,
+    nowMs,
+  });
+  t.equal(
+    omittedSourcesConflict?.conflictingWorkflowId,
+    'split-tbl-orders-orders-p1-v2',
+    'omitted sourcePartitionIds fails closed and treats retryable transition as blocking',
+  );
+  const emptySourcesConflict = findPersistedTransitionOverlap({
+    ...baseGuardOptions,
+    sourcePartitionIds: [],
+    nowMs,
+  });
+  t.equal(
+    emptySourcesConflict?.conflictingWorkflowId,
+    'split-tbl-orders-orders-p1-v2',
+    'empty sourcePartitionIds fails closed and treats retryable transition as blocking',
   );
   t.end();
 });

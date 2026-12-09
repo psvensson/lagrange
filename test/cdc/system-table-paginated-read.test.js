@@ -1085,6 +1085,30 @@ async (t) => {
     PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE.SWEEP_AUTHORITY_CHANGED,
   );
 
+  // A3.1: mismatched null vs non-null participantNodeId across pages fails closed.
+  for (const [firstNode, secondNode] of [['node-1', null], [null, 'node-1']]) {
+    let call = 0;
+    const nodeMismatch = await executePaginatedSystemTableRead(
+      plan,
+      async () => {
+        call += 1;
+        return {
+          success: true,
+          rows: [{operation_id: `op-nm-${call}`}],
+          rowSetComplete: true,
+          participantNodeId: call === 1 ? firstNode : secondNode,
+          readAuthorityWitness: baseWitness,
+        };
+      },
+      {pageRows: 1, maxSweepRestarts: 0},
+    );
+    t.equal(nodeMismatch.success, false, `participantNodeId ${firstNode}->${secondNode} aborts`);
+    t.equal(
+      nodeMismatch.errorCode,
+      PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE.SWEEP_AUTHORITY_CHANGED,
+    );
+  }
+
   // NB-2: strictly decreasing cursor aborts with CURSOR_STALLED (not just equality).
   let nb2Call = 0;
   const regressedSingle = await executePaginatedSystemTableRead(

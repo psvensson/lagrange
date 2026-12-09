@@ -198,6 +198,63 @@ function buildLearnerAdmissionWaitOutcome(
   });
 }
 
+const LEARNER_ADMISSION_WAIT_PENDING = Object.freeze({
+  settled: false,
+});
+
+function settledLearnerAdmissionWait(ready, outcome, deadlineAtMs, nowMs) {
+  return Object.freeze({
+    settled: true,
+    result: buildLearnerAdmissionWaitOutcome(ready, outcome, deadlineAtMs, nowMs),
+  });
+}
+
+function checkLearnerAdmissionWaitState(
+  handler,
+  replicaId,
+  expectedService,
+  deadline,
+  nowMs,
+) {
+  const service = handler.getTrackedService(replicaId);
+  if (!service || service !== expectedService || service.isShutdown === true) {
+    return settledLearnerAdmissionWait(
+      false,
+      LEARNER_ADMISSION_WAIT_OUTCOME.SERVICE_DISAPPEARED,
+      deadline,
+      nowMs,
+    );
+  }
+  if (nowMs >= deadline) {
+    return settledLearnerAdmissionWait(
+      false,
+      LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED,
+      deadline,
+      deadline,
+    );
+  }
+  if (isReplicaAdmissionRefused(service)) {
+    return settledLearnerAdmissionWait(
+      false,
+      LEARNER_ADMISSION_WAIT_OUTCOME.ADMISSION_REFUSED,
+      deadline,
+      nowMs,
+    );
+  }
+  if (
+    isLearnerAdmittedToGroup(service, replicaId) ||
+    handler.isReplicaVoterReady(replicaId)
+  ) {
+    return settledLearnerAdmissionWait(
+      true,
+      LEARNER_ADMISSION_WAIT_OUTCOME.READY,
+      deadline,
+      nowMs,
+    );
+  }
+  return LEARNER_ADMISSION_WAIT_PENDING;
+}
+
 function isLearnerAdmittedToGroup(service, replicaId) {
   const raftSnapshot = service?.raft?.readStatus?.();
   const hasLeader =
@@ -502,16 +559,16 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
       _partitionId,
       options = {},
     ) {
-      const initialNowMs = readHandlerNowMs(this);
+      let nowMs = readHandlerNowMs(this);
       const deadline = Number.isFinite(options?.deadlineAtMs) ?
         options.deadlineAtMs :
-        initialNowMs + this.syncTimeoutMs;
+        nowMs + this.syncTimeoutMs;
       if (!this.isRealRaftMode()) {
         return buildLearnerAdmissionWaitOutcome(
           true,
           LEARNER_ADMISSION_WAIT_OUTCOME.NOT_APPLICABLE,
           deadline,
-          initialNowMs,
+          nowMs,
         );
       }
       this.throwIfShuttingDown();
@@ -521,7 +578,7 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
           false,
           LEARNER_ADMISSION_WAIT_OUTCOME.SERVICE_DISAPPEARED,
           deadline,
-          readHandlerNowMs(this),
+          nowMs,
         );
       }
       if (!expectedService.raft) {
@@ -529,110 +586,41 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
           true,
           LEARNER_ADMISSION_WAIT_OUTCOME.NOT_APPLICABLE,
           deadline,
-          readHandlerNowMs(this),
+          nowMs,
         );
       }
       while (true) {
         this.throwIfShuttingDown();
-        const service = this.getTrackedService(replicaId);
-        if (
-          !service ||
-          service !== expectedService ||
-          service.isShutdown === true
-        ) {
-          return buildLearnerAdmissionWaitOutcome(
-            false,
-            LEARNER_ADMISSION_WAIT_OUTCOME.SERVICE_DISAPPEARED,
-            deadline,
-            readHandlerNowMs(this),
-          );
+        const beforeDrive = checkLearnerAdmissionWaitState(
+          this, replicaId, expectedService, deadline, nowMs,
+        );
+        if (beforeDrive.settled) {
+          return beforeDrive.result;
         }
         const requestState = readLowerStateField(
-          service.replicaAdmissionRequest?.state,
+          expectedService.replicaAdmissionRequest?.state,
         );
-        const nowBeforeDriveMs = readHandlerNowMs(this);
-        if (nowBeforeDriveMs >= deadline) {
-          return buildLearnerAdmissionWaitOutcome(
-            false,
-            LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED,
-            deadline,
-            deadline,
-          );
-        }
-        if (isReplicaAdmissionRefused(service)) {
-          return buildLearnerAdmissionWaitOutcome(
-            false,
-            LEARNER_ADMISSION_WAIT_OUTCOME.ADMISSION_REFUSED,
-            deadline,
-            readHandlerNowMs(this),
-          );
-        }
-        if (
-          isLearnerAdmittedToGroup(service, replicaId) ||
-          this.isReplicaVoterReady(replicaId)
-        ) {
-          return buildLearnerAdmissionWaitOutcome(
-            true,
-            LEARNER_ADMISSION_WAIT_OUTCOME.READY,
-            deadline,
-            nowBeforeDriveMs,
-          );
-        }
         if (
           requestState === LEARNER_ADMISSION_WAIT_TOKEN.STATE_PENDING &&
-          !service.learnerPromotionTimer &&
-          !service.learnerPromotionWake?.checkInFlight
+          !expectedService.learnerPromotionTimer &&
+          !expectedService.learnerPromotionWake?.checkInFlight
         ) {
           await awaitBoundedReplicaAdmission(
             this,
-            () => service.driveReplicaAdmission(),
+            () => expectedService.driveReplicaAdmission(),
             deadline,
           );
           this.throwIfShuttingDown();
-          const currentService = this.getTrackedService(replicaId);
-          if (
-            !currentService ||
-            currentService !== expectedService ||
-            currentService.isShutdown === true
-          ) {
-            return buildLearnerAdmissionWaitOutcome(
-              false,
-              LEARNER_ADMISSION_WAIT_OUTCOME.SERVICE_DISAPPEARED,
-              deadline,
-              readHandlerNowMs(this),
-            );
-          }
-          const nowAfterDriveMs = readHandlerNowMs(this);
-          if (nowAfterDriveMs >= deadline) {
-            return buildLearnerAdmissionWaitOutcome(
-              false,
-              LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED,
-              deadline,
-              deadline,
-            );
-          }
-          if (isReplicaAdmissionRefused(currentService)) {
-            return buildLearnerAdmissionWaitOutcome(
-              false,
-              LEARNER_ADMISSION_WAIT_OUTCOME.ADMISSION_REFUSED,
-              deadline,
-              readHandlerNowMs(this),
-            );
-          }
-          if (
-            isLearnerAdmittedToGroup(currentService, replicaId) ||
-            this.isReplicaVoterReady(replicaId)
-          ) {
-            return buildLearnerAdmissionWaitOutcome(
-              true,
-              LEARNER_ADMISSION_WAIT_OUTCOME.READY,
-              deadline,
-              nowAfterDriveMs,
-            );
+          nowMs = readHandlerNowMs(this);
+          const afterDrive = checkLearnerAdmissionWaitState(
+            this, replicaId, expectedService, deadline, nowMs,
+          );
+          if (afterDrive.settled) {
+            return afterDrive.result;
           }
         }
-        const nowAfterCheckMs = readHandlerNowMs(this);
-        if (nowAfterCheckMs >= deadline) {
+        nowMs = readHandlerNowMs(this);
+        if (nowMs >= deadline) {
           return buildLearnerAdmissionWaitOutcome(
             false,
             LEARNER_ADMISSION_WAIT_OUTCOME.DEADLINE_EXCEEDED,
@@ -642,7 +630,7 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
         }
         const sleepMs = Math.min(
           VOTER_READY_CHECK_INTERVAL_MS,
-          Math.max(1, deadline - nowAfterCheckMs),
+          Math.max(1, deadline - nowMs),
         );
         await waitForReadinessEventOrTimeout(
           this,
@@ -655,6 +643,7 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
               isVoterRaftRole(this.getTrackedReplicaRole(replicaId)),
           },
         );
+        nowMs = readHandlerNowMs(this);
       }
     }
     /**

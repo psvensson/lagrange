@@ -89,7 +89,7 @@ test('LogRetentionService setRetentionPeriod rejects negative', async (t) => {
 test('LogRetentionService runCleanup without engine throws error', async (t) => {
   LogRetentionService.resetInstance();
   const service = LogRetentionService.getInstance();
-  service.initialize();
+  service.initialize({isLogsLeader: () => true});
 
   try {
     await service.runCleanup();
@@ -118,7 +118,7 @@ test('LogRetentionService runCleanup with mock engine - no logs to delete', asyn
   };
 
   const service = LogRetentionService.getInstance();
-  service.initialize({sqlQueryEngine: mockEngine});
+  service.initialize({sqlQueryEngine: mockEngine, isLogsLeader: () => true});
 
   const result = await service.runCleanup();
 
@@ -163,7 +163,7 @@ test('LogRetentionService runCleanup with mock engine - deletes logs', async (t)
   };
 
   const service = LogRetentionService.getInstance();
-  service.initialize({sqlQueryEngine: mockEngine});
+  service.initialize({sqlQueryEngine: mockEngine, isLogsLeader: () => true});
 
   const result = await service.runCleanup();
 
@@ -194,7 +194,7 @@ test('LogRetentionService runCleanup prevents concurrent runs', async (t) => {
   };
 
   const service = LogRetentionService.getInstance();
-  service.initialize({sqlQueryEngine: mockEngine});
+  service.initialize({sqlQueryEngine: mockEngine, isLogsLeader: () => true});
 
   // Start two cleanups concurrently
   const [result1, result2] = await Promise.all([
@@ -245,6 +245,7 @@ test('LogRetentionService runCleanup batches deletes', async (t) => {
     sqlQueryEngine: mockEngine,
     batchSize: 10,
     maxRetainedRows: 0,
+    isLogsLeader: () => true,
   });
   service.initialize();
 
@@ -288,6 +289,7 @@ test('LogRetentionService uses table policy retention period', async (t) => {
   service.initialize({
     sqlQueryEngine: mockEngine,
     tablePolicyService: mockPolicyService,
+    isLogsLeader: () => true,
   });
 
   const beforeCleanup = Date.now();
@@ -313,7 +315,7 @@ test('LogRetentionService emits cleanup event', async (t) => {
   };
 
   const service = LogRetentionService.getInstance();
-  service.initialize({sqlQueryEngine: mockEngine});
+  service.initialize({sqlQueryEngine: mockEngine, isLogsLeader: () => true});
 
   let eventReceived = false;
   service.on('cleanup', (data) => {
@@ -448,6 +450,70 @@ test('LogRetentionService skips cleanup on non-leader and clears timers on shutd
   service.shutdown();
   t.equal(service.initialCleanupTimer, null, 'initial timer should be cleared on shutdown');
   t.equal(service.cleanupTimer, null, 'interval timer should be cleared on shutdown');
+});
+
+test('LogRetentionService fails closed with authority_unavailable and warns when leadership checker is missing or throws', async (t) => {
+  let queryCalls = 0;
+  const mockEngine = {
+    async executeQuery() {
+      queryCalls += 1;
+      return {success: true, results: []};
+    },
+  };
+  const missingWarnings = [];
+  const missingLogger = {
+    log() {},
+    warn(...args) {
+      missingWarnings.push(args.join(' '));
+    },
+    error() {},
+  };
+  const missingCheckerService = new LogRetentionService({
+    sqlQueryEngine: mockEngine,
+    logger: missingLogger,
+  });
+  missingCheckerService.initialize();
+  t.equal(missingCheckerService.canRunCleanupBatch(), false,
+    'missing leadership checker must fail closed in canRunCleanupBatch');
+  const missingResult = await missingCheckerService.runCleanup();
+  t.equal(missingResult.success, true, 'missing checker returns structured skip result');
+  t.equal(missingResult.skipped, true, 'missing checker marks run skipped');
+  t.equal(missingResult.reason, 'authority_unavailable',
+    'missing checker reports explicit authority_unavailable reason');
+  t.equal(missingResult.deleted, 0, 'missing checker deletes zero rows');
+  t.ok(missingWarnings.length >= 1, 'missing checker logs explicit warning');
+  missingCheckerService.shutdown();
+
+  const throwingWarnings = [];
+  const throwingLogger = {
+    log() {},
+    warn(...args) {
+      throwingWarnings.push(args.join(' '));
+    },
+    error() {},
+  };
+  const throwingCheckerService = new LogRetentionService({
+    sqlQueryEngine: mockEngine,
+    logger: throwingLogger,
+    isLogsLeader: () => {
+      throw new Error('leadership oracle unreachable');
+    },
+  });
+  throwingCheckerService.initialize();
+  t.equal(throwingCheckerService.canRunCleanupBatch(), false,
+    'throwing leadership checker must fail closed in canRunCleanupBatch');
+  const throwingResult = await throwingCheckerService.runCleanup();
+  t.equal(throwingResult.success, true, 'throwing checker returns structured skip result');
+  t.equal(throwingResult.skipped, true, 'throwing checker marks run skipped');
+  t.equal(throwingResult.reason, 'authority_unavailable',
+    'throwing checker reports explicit authority_unavailable reason');
+  t.equal(throwingResult.deleted, 0, 'throwing checker deletes zero rows');
+  t.ok(
+    throwingWarnings.some((msg) => msg.includes('leadership oracle unreachable')),
+    'throwing checker logs warning with failure detail',
+  );
+  t.equal(queryCalls, 0, 'neither missing nor throwing checker executes any cleanup query');
+  throwingCheckerService.shutdown();
 });
 
 test('cleanup', async (t) => {

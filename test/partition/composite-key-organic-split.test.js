@@ -979,6 +979,7 @@ test('partition-transition-overlap-guard decodes persisted composite JSON bounds
   t.equal(
     findPersistedTransitionOverlap({
       ...baseGuard,
+      sourcePartitionIds: [disjointCandidate.partition_id],
       candidateRanges: [resolvePartitionRowKeyRange(disjointCandidate)],
     }),
     null,
@@ -986,6 +987,7 @@ test('partition-transition-overlap-guard decodes persisted composite JSON bounds
   );
   const overlap = findPersistedTransitionOverlap({
     ...baseGuard,
+    sourcePartitionIds: [overlappingCandidate.partition_id],
     candidateRanges: [resolvePartitionRowKeyRange(overlappingCandidate)],
   });
   t.equal(

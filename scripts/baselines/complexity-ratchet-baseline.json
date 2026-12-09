@@ -575,7 +575,7 @@
   "src/node/replica-handler-runtime-methods.js::Method 'getPendingRequestTrackerAggregate'#1": 19,
   "src/node/replica-handler-status-methods.js::Async method 'updateReplicaStatus'#1": 53,
   "src/node/replica-handler-transition-policy.js::Function 'isReplicaJoinNodeViable'#1": 17,
-  "src/node/replica-handler-voter-readiness-methods.js::Async method 'waitForLearnerAdmissionActivation'#1": 29,
+  "src/node/replica-handler-voter-readiness-methods.js::Async method 'waitForLearnerAdmissionActivation'#1": 17,
   "src/node/replica-handler-voter-readiness-methods.js::Async method 'waitForVoterReadyActivation'#1": 16,
   "src/node/replica-handler-voter-readiness-methods.js::Function 'isLearnerAdmittedToGroup'#1": 17,
   "src/node/replica-handler-voter-readiness-methods.js::Function 'isLearnerFirstGrowthAdd'#1": 32,
