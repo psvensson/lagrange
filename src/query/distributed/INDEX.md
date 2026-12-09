@@ -32,7 +32,7 @@ documentClass: generated
 - [distributed-transaction-prepare-evidence.js](distributed-transaction-prepare-evidence.js) - The single positive PREPARE-evidence predicate of a participant's PREPARE answer, shared by the participant wire and... (importers: few)
 - [distributed-transaction-protocol.js](distributed-transaction-protocol.js) - Check whether participant failures include a timeout condition. (importers: few)
 - [distributed-transaction-records.js](distributed-transaction-records.js) - Persist selected participants for a transaction. (importers: one)
-- [distributed-transaction-recovery-authority.js](distributed-transaction-recovery-authority.js) - A discovered ID is an obligation, not an execution snapshot. (importers: few)
+- [distributed-transaction-recovery-authority.js](distributed-transaction-recovery-authority.js) - A discovered ID is an obligation, not an execution snapshot. (importers: many)
 - [distributed-transaction-recovery-discovery.js](distributed-transaction-recovery-discovery.js) - Restoring what one recovery discovery pass found (lever 1, 2026-11-28: discovery reads the node's own replicas of... (importers: one)
 - [distributed-transaction-recovery-validation.js](distributed-transaction-recovery-validation.js) - Validation of distributed transaction recovery rows before any coordinator state changes: every non-terminal row... (importers: few)
 - [distributed-transaction-recovery.js](distributed-transaction-recovery.js) - No leading comment; first export: distributedTransactionRecoveryMethods. (importers: few)

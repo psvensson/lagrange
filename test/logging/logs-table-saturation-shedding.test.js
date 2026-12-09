@@ -171,10 +171,145 @@ test('LogsTableService defers timeout/leadership/raft errors and sheds non-criti
     const written = await service.flush({scheduleThroughWorkClass: false});
     assert.equal(written, 2, 'retained ERROR entries flush on recovery');
     assert.equal(service.getStats().saturationModeActive, false, 'saturation mode clears on recovery');
-    assert.equal(service.getStats().consecutiveWriteFailures, 0);
+    assert.equal(service.getStats().consecutiveDeferredWriteFailures, 0);
 
     await service.writeLogEntry(createLogEntry(6, 'INFO', 'info-after-recovery'));
     assert.equal(service.getStats().pendingWrites, 1, 'INFO accepted again after recovery');
+    await service.shutdown();
+  });
+
+test('LogsTableService recovers from saturation under INFO/WARN-only traffic via single half-open probe after backoff expires',
+  async (t) => {
+    ConfigurationManager.resetInstance();
+    LogsTableService.resetInstance();
+    const config = ConfigurationManager.getInstance();
+    config.initialize({node: {id: 'node-1'}});
+
+    t.after(() => {
+      LogsTableService.resetInstance();
+      ConfigurationManager.resetInstance();
+    });
+
+    const clock = createFakeClock();
+    let failWrites = true;
+    const writtenBatches = [];
+    const logsOwner = {
+      async upsertLogs(rows) {
+        if (failWrites) {
+          // Mixed-case message without error.code verifies NB3 case-insensitive matching.
+          throw new Error('QUERY TIMEOUT waiting for RAFT PROPOSAL');
+        }
+        writtenBatches.push(rows);
+        return {success: true};
+      },
+    };
+
+    const service = new LogsTableService({
+      rolloutControls: ROLLOUT_CONTROLS,
+      logsOwner,
+      batchSize: 100,
+      flushChunkSize: 10,
+      retryDelayMs: 500,
+      pressureMaxRetryDelayMs: 5000,
+      saturationFailureThreshold: 3,
+      saturationMaxRetryDelayMs: 30000,
+      now: clock.now,
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      setIntervalFn: clock.setIntervalFn,
+      clearIntervalFn: clock.clearIntervalFn,
+    });
+    service.initialize({logsOwner});
+
+    // Trigger 3 deferrable failures with ONLY INFO/WARN traffic (zero ERROR entries).
+    await service.writeLogEntry(createLogEntry(1, 'INFO', 'info-1'));
+    await service.writeLogEntry(createLogEntry(2, 'WARN', 'warn-1'));
+    await service.flush({scheduleThroughWorkClass: false});
+    clock.advance(5000);
+    await service.flush({scheduleThroughWorkClass: false});
+    clock.advance(5000);
+    await service.flush({scheduleThroughWorkClass: false});
+
+    assert.equal(service.getStats().saturationModeActive, true);
+    assert.equal(service.getStats().pendingWrites, 0, 'all INFO/WARN shed on 3rd failure');
+
+    // Inside backoff window, incoming INFO/WARN entries are shed immediately.
+    await service.writeLogEntry(createLogEntry(3, 'INFO', 'shed-during-backoff'));
+    assert.equal(service.getStats().pendingWrites, 0);
+
+    // Backoff expires while logs-p1 is STILL unhealthy: admit 1 probe, shed 2nd, probe fails -> stays saturated.
+    clock.advance(60_000);
+    await service.writeLogEntry(createLogEntry(4, 'INFO', 'probe-while-still-down'));
+    await service.writeLogEntry(createLogEntry(5, 'WARN', 'shed-while-probe-queued'));
+    assert.equal(service.getStats().pendingWrites, 1, 'at most 1 half-open probe admitted');
+    await service.flush({scheduleThroughWorkClass: false});
+    assert.equal(service.getStats().saturationModeActive, true, 'failed probe keeps saturation active');
+    assert.equal(service.getStats().pendingWrites, 0, 'failed non-critical probe is shed');
+
+    // Now logs-p1 recovers and backoff expires: single INFO probe succeeds and clears saturation!
+    failWrites = false;
+    clock.advance(60_000);
+    await service.writeLogEntry(createLogEntry(6, 'INFO', 'probe-on-recovery'));
+    assert.equal(service.getStats().pendingWrites, 1, 'recovery probe admitted after backoff');
+    const written = await service.flush({scheduleThroughWorkClass: false});
+    assert.equal(written, 1, 'recovery probe flushes cleanly');
+    assert.equal(service.getStats().saturationModeActive, false, 'saturation cleared without ERROR traffic');
+    assert.equal(service.getStats().consecutiveDeferredWriteFailures, 0);
+
+    await service.writeLogEntry(createLogEntry(7, 'INFO', 'normal-info-resumed'));
+    await service.writeLogEntry(createLogEntry(8, 'WARN', 'normal-warn-resumed'));
+    assert.equal(service.getStats().pendingWrites, 2, 'INFO/WARN flow resumes normally');
+    await service.shutdown();
+  });
+
+test('LogsTableService never masks non-deferrable logic errors as logs-p1 saturation',
+  async (t) => {
+    ConfigurationManager.resetInstance();
+    LogsTableService.resetInstance();
+    const config = ConfigurationManager.getInstance();
+    config.initialize({node: {id: 'node-1'}});
+
+    t.after(() => {
+      LogsTableService.resetInstance();
+      ConfigurationManager.resetInstance();
+    });
+
+    const clock = createFakeClock();
+    const logsOwner = {
+      async upsertLogs() {
+        throw new TypeError('Unexpected payload serialization bug');
+      },
+    };
+
+    const service = new LogsTableService({
+      rolloutControls: ROLLOUT_CONTROLS,
+      logsOwner,
+      batchSize: 100,
+      flushChunkSize: 1,
+      maxRetries: 1,
+      retryDelayMs: 10,
+      saturationFailureThreshold: 3,
+      now: clock.now,
+      setTimeoutFn: clock.setTimeoutFn,
+      clearTimeoutFn: clock.clearTimeoutFn,
+      setIntervalFn: clock.setIntervalFn,
+      clearIntervalFn: clock.clearIntervalFn,
+    });
+    service.initialize({logsOwner});
+
+    for (let i = 1; i <= 4; i += 1) {
+      await service.writeLogEntry(createLogEntry(i, 'INFO', `logic-err-${i}`));
+      await service.flush({scheduleThroughWorkClass: false});
+    }
+
+    const stats = service.getStats();
+    assert.equal(stats.saturationModeActive, false, 'logic bugs must NEVER activate saturation shedding');
+    assert.equal(stats.consecutiveDeferredWriteFailures, 0, 'non-deferrable errors must not count as deferred');
+    assert.equal(stats.saturationShedWrites, 0, 'non-deferrable errors must not shed INFO logs');
+    assert.equal(stats.errorCount, 4, 'all 4 non-deferrable errors must be counted explicitly');
+
+    await service.writeLogEntry(createLogEntry(5, 'INFO', 'still-admitted'));
+    assert.equal(service.getStats().pendingWrites, 1, 'new INFO logs remain admitted');
     await service.shutdown();
   });
 

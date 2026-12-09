@@ -43,6 +43,7 @@ import {
 const ZERO_RAFT_POSITION = 0;
 const SQL_OR_SEPARATOR = ' OR ';
 const EMPTY_ERROR_DETAIL = 'Operational retention query failed';
+const TABLE_SCAN_START_CURSOR = null;
 const BACKGROUND_QUERY_OPTIONS = Object.freeze({
   workClass: PRESSURE_WORK_CLASS.BACKGROUND,
   allowCoalescing: false,
@@ -52,9 +53,9 @@ const TABLE_PRUNER_BY_TABLE = Object.freeze({
   [SYSTEM_TABLE_NAME.REPLICA_OPERATIONS]: pruneReplicaOperations,
   [SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS]: pruneStorageReservations,
   [SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS]: pruneControlPlanePublications,
+  [SYSTEM_TABLE_NAME.SQL_TRANSACTIONS]: pruneSqlTransactions,
   [SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS]: pruneSqlTransactionParticipants,
   [SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS]: pruneSqlWriteOperations,
-  [SYSTEM_TABLE_NAME.SQL_TRANSACTIONS]: pruneSqlTransactions,
   [SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS]: pruneSchemaOperations,
   [SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS]: pruneSchemaMigrationPartitions,
   [SYSTEM_TABLE_NAME.WASM_OPERATIONS]: pruneWasmOperations,
@@ -134,6 +135,98 @@ function countQueryDeleteRows(deleteResult, selectedCount) {
     selectedCount;
 }
 
+function resolveNextPageCursor(pageRows, evalResult, batchSize, cursorFromRow) {
+  const reachedTableEnd = !evalResult.truncated && pageRows.length < batchSize;
+  if (reachedTableEnd) {
+    return {reachedTableEnd: true, cursor: null};
+  }
+  const cursor = evalResult.lastProcessedRow ?
+    cursorFromRow(evalResult.lastProcessedRow) :
+    null;
+  return {reachedTableEnd: false, cursor};
+}
+
+function buildCursorScanResult(state, overrides = {}) {
+  return {
+    authorityUnavailable: false,
+    error: null,
+    collected: state.collected,
+    nextCursor: state.nextCursor,
+    protectedCount: state.protectedCount,
+    authorityUnavailableBlocks: state.authorityUnavailableBlocks,
+    holdCursor: state.holdCursor,
+    ...overrides,
+  };
+}
+
+function buildAuthorityUnavailableScanResult(state, error) {
+  return buildCursorScanResult(state, {
+    authorityUnavailable: true,
+    error: error ?? null,
+    holdCursor: true,
+  });
+}
+
+function applyEvaluatedCursorPage(state, pageRows, evalResult, batchSize, cursorFromRow) {
+  if (evalResult.authorityUnavailable) {
+    const result = state.collected.length === 0 ?
+      buildAuthorityUnavailableScanResult(state, evalResult.error) :
+      buildCursorScanResult(state);
+    return {done: true, result};
+  }
+  state.collected.push(...evalResult.eligibleItems);
+  state.protectedCount += evalResult.protectedCount ?? 0;
+  state.authorityUnavailableBlocks += evalResult.authorityUnavailableBlocks ?? 0;
+  if (evalResult.holdCursor === true) {
+    state.holdCursor = true;
+    return {done: true, result: null};
+  }
+  const step = resolveNextPageCursor(pageRows, evalResult, batchSize, cursorFromRow);
+  state.nextCursor = step.cursor;
+  state.scanCursor = step.cursor;
+  return {
+    done: state.collected.length >= batchSize || step.reachedTableEnd,
+    result: null,
+  };
+}
+
+async function scanSingleCursorPage(owner, config, state, page) {
+  const {tableName, readPage, evaluatePage, cursorFromRow} = config;
+  if (!owner.isLeaderAndActive(tableName)) {
+    state.holdCursor = true;
+    return {done: true, result: null};
+  }
+  const pageRead = await readPage(state.scanCursor);
+  if (pageRead.state !== RETENTION_AUTHORITY_STATE.READY) {
+    const result = page === 0 ?
+      buildAuthorityUnavailableScanResult(state, pageRead.error) :
+      buildCursorScanResult(state);
+    return {done: true, result};
+  }
+  if (pageRead.rows.length === 0) {
+    state.nextCursor = TABLE_SCAN_START_CURSOR;
+    const shouldWrap = state.collected.length === 0 &&
+      state.scanCursor !== TABLE_SCAN_START_CURSOR && !state.wrapped;
+    if (shouldWrap) {
+      state.wrapped = true;
+      state.scanCursor = TABLE_SCAN_START_CURSOR;
+      return {done: false, result: null};
+    }
+    return {done: true, result: null};
+  }
+  const evalResult = await evaluatePage(
+    pageRead.rows,
+    owner.batchSize - state.collected.length,
+  );
+  return applyEvaluatedCursorPage(
+    state,
+    pageRead.rows,
+    evalResult,
+    owner.batchSize,
+    cursorFromRow,
+  );
+}
+
 /**
  * Leader-driven, bounded-batch operational system-table retention owner.
  *
@@ -188,13 +281,24 @@ class OperationalSystemTableRetentionOwner {
     this.isSweeping = false;
     this.initialTimer = null;
     this.sweepTimer = null;
-    this.replicaOpsCursor = null;
-    this.migrationPartitionsCursor = null;
+    this.tableCursors = new Map();
     this.sweepCount = 0;
     this.lastSweepAtMs = null;
     this.totalDeleted = 0;
     this.skippedAuthorityUnavailableCount = 0;
     this.deletedByTable = initializeDeletedCounters(this.targetTables);
+  }
+
+  getTableCursor(tableName) {
+    return this.tableCursors.get(tableName) ?? null;
+  }
+
+  setTableCursor(tableName, cursor) {
+    if (cursor === null || cursor === undefined) {
+      this.tableCursors.delete(tableName);
+      return;
+    }
+    this.tableCursors.set(tableName, cursor);
   }
 
   start() {
@@ -241,8 +345,7 @@ class OperationalSystemTableRetentionOwner {
       this.timeSource.clearInterval(this.sweepTimer);
       this.sweepTimer = null;
     }
-    this.replicaOpsCursor = null;
-    this.migrationPartitionsCursor = null;
+    this.tableCursors.clear();
     this.logger.info?.(OPERATIONAL_RETENTION_LOG_MSG.STOPPED);
   }
 
@@ -371,6 +474,29 @@ class OperationalSystemTableRetentionOwner {
     }
   }
 
+  async scanBoundedCursorPages(config) {
+    const initialCursor = this.getTableCursor(config.tableName);
+    const state = {
+      scanCursor: initialCursor,
+      nextCursor: initialCursor,
+      collected: [],
+      protectedCount: 0,
+      authorityUnavailableBlocks: 0,
+      holdCursor: false,
+      wrapped: false,
+    };
+    for (let page = 0; page < this.maxScanPagesPerSweep; page += 1) {
+      const outcome = await scanSingleCursorPage(this, config, state, page);
+      if (outcome.result !== null) {
+        return outcome.result;
+      }
+      if (outcome.done) {
+        break;
+      }
+    }
+    return buildCursorScanResult(state);
+  }
+
   async readOwnerFactTable(tableName, sql, params = []) {
     const answer = await readOwnerFact(
       (targetTable, statement, values, readOptions) =>
@@ -402,32 +528,51 @@ class OperationalSystemTableRetentionOwner {
     };
   }
 
-  async deletePropagatedRowsBounded(tableName, whereClauses) {
+  async deletePropagatedRowsBounded(tableName, deleteEntries) {
     let deleted = 0;
-    for (const whereClause of whereClauses) {
+    let attemptedCount = 0;
+    let lastAttemptedRow = null;
+    let stoppedEarly = false;
+    for (const entry of deleteEntries) {
       if (!this.isLeaderAndActive(tableName)) {
+        stoppedEarly = true;
         break;
       }
       const deleteResult = await this.gateway.deleteSystemTableRow(
         tableName,
-        whereClause,
+        entry.whereClause,
         BACKGROUND_QUERY_OPTIONS,
       );
       if (deleteResult?.success !== true) {
         throw createRetentionError(
           OPERATIONAL_RETENTION_ERROR_CODE.DELETE_FAILED,
           deleteResult?.error ?? EMPTY_ERROR_DETAIL,
-          {tableName, whereClause},
+          {tableName, whereClause: entry.whereClause},
         );
       }
+      attemptedCount += 1;
+      lastAttemptedRow = entry.row ?? null;
       deleted += countPropagatedDeleteRows(deleteResult);
     }
-    return deleted;
+    return {deleted, attemptedCount, lastAttemptedRow, stoppedEarly};
+  }
+
+  commitPropagatedCursor(tableName, scan, deleteSummary, cursorFromRow) {
+    if (scan.holdCursor) {
+      return;
+    }
+    if (deleteSummary.stoppedEarly) {
+      if (deleteSummary.lastAttemptedRow !== null) {
+        this.setTableCursor(tableName, cursorFromRow(deleteSummary.lastAttemptedRow));
+      }
+      return;
+    }
+    this.setTableCursor(tableName, scan.nextCursor);
   }
 
   async deleteNonPropagatedBySingleKey(tableName, keyColumn, keyValues) {
     if (keyValues.length === 0 || !this.isLeaderAndActive(tableName)) {
-      return 0;
+      return {deleted: 0, executed: false};
     }
     const sql = `DELETE FROM ${tableName} WHERE ${keyColumn} ` +
       `IN (${buildSqlPlaceholders(keyValues.length)})`;
@@ -443,13 +588,16 @@ class OperationalSystemTableRetentionOwner {
         {tableName, count: keyValues.length},
       );
     }
-    return countQueryDeleteRows(deleteResult, keyValues.length);
+    return {
+      deleted: countQueryDeleteRows(deleteResult, keyValues.length),
+      executed: true,
+    };
   }
 
   async deleteNonPropagatedMigrationPartitions(rows) {
     const tableName = SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS;
     if (rows.length === 0 || !this.isLeaderAndActive(tableName)) {
-      return 0;
+      return {deleted: 0, executed: false};
     }
     const predicates = rows.map(
       () => OPERATIONAL_RETENTION_SQL.MIGRATION_PARTITION_KEY_PREDICATE,
@@ -471,7 +619,10 @@ class OperationalSystemTableRetentionOwner {
         {tableName, count: rows.length},
       );
     }
-    return countQueryDeleteRows(deleteResult, rows.length);
+    return {
+      deleted: countQueryDeleteRows(deleteResult, rows.length),
+      executed: true,
+    };
   }
 
   getStats() {

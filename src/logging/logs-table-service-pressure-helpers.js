@@ -24,6 +24,7 @@ import {
   LOGS_TABLE_SHARED_PRESSURE_RESOURCE_KEYS,
   LOGGING_PIPELINE_METRIC_PREFIXES,
   MIN_CHUNK_SIZE,
+  MIN_YIELD_MS,
   MIN_SLEEP_MS,
   LOG_PRESSURE_FAMILY,
   LOG_PRESSURE_MESSAGE_FRAGMENT,
@@ -134,14 +135,40 @@ function isPressureModeActive() {
 }
 
 /**
- * Determine whether sustained logs-p1 write failures have activated
+ * Determine whether sustained deferrable logs-p1 write failures have activated
  * background saturation shedding.
  * @return {boolean}
  * @private
  */
 function isSaturationSheddingActive() {
-  return this.consecutiveDeferredWriteFailures >= this.saturationFailureThreshold ||
-    this.consecutiveWriteFailures >= this.saturationFailureThreshold;
+  return this.consecutiveDeferredWriteFailures >= this.saturationFailureThreshold;
+}
+
+/**
+ * Once a saturation backoff window expires, allow a single bounded non-metrics
+ * probe entry when the pending queue is empty so healthy logs-p1 recovers even
+ * without ERROR traffic.
+ * @return {boolean}
+ * @private
+ */
+function canAdmitSaturationRecoveryProbe() {
+  return this.isSaturationSheddingActive() &&
+    !this.isWriteDeferred() &&
+    !this.isWriting &&
+    this.pendingWrites.length === LOCAL_NUM_ZERO;
+}
+
+/**
+ * Schedule an immediate continuation flush when a single half-open saturation
+ * recovery probe entry is admitted.
+ * @private
+ */
+function maybeScheduleSaturationRecoveryProbeFlush() {
+  if (this.isSaturationSheddingActive() &&
+      !this.isWriteDeferred() &&
+      this.pendingWrites.length === LOCAL_NUM_ONE) {
+    this.scheduleContinuationFlush(MIN_YIELD_MS);
+  }
 }
 
 /**
@@ -455,6 +482,9 @@ function hasPendingPressureEquivalentEntry(entry) {
 function shouldDropEntryUnderPressure(entry) {
   if (this.isSaturationSheddingActive() &&
       this.getLogPriority(entry) < LOG_LEVEL_ORDER.ERROR) {
+    if (this.canAdmitSaturationRecoveryProbe() && !this.isMetricsLogEntry(entry)) {
+      return false;
+    }
     this.saturationShedWrites += LOCAL_NUM_ONE;
     return true;
   }
@@ -664,6 +694,8 @@ export {
   getLogPriority,
   isPressureModeActive,
   isSaturationSheddingActive,
+  canAdmitSaturationRecoveryProbe,
+  maybeScheduleSaturationRecoveryProbeFlush,
   shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,

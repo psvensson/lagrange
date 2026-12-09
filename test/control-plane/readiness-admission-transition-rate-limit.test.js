@@ -109,3 +109,33 @@ test('repeated identical freshness_not_current flip-flops are rate-limited withi
       drive.shutdown();
     }
   });
+
+test('after >= 2 quiet rate-limit windows, post-calm recovery transitions are not suppressed for 60s',
+  async () => {
+    const drive = await createAdmittedDrive();
+    try {
+      for (let cycle = 0; cycle < 15; cycle += 1) {
+        await runFreshnessFlipFlopCycle(drive);
+      }
+      assert.equal(transitionLines(drive).length, MAX_EMITS);
+
+      // Advance past 2 full windows (calm period >= 1 quiet window):
+      // burst budget resets so both deferred AND its recovery admitted transition emit immediately.
+      drive.sink.clear();
+      drive.advance(WINDOW_MS * 2 + 1);
+      await runFreshnessFlipFlopCycle(drive);
+
+      const postCalmLines = transitionLines(drive);
+      assert.equal(
+        postCalmLines.length,
+        2,
+        'after a calm window, both the deferred transition and its admitted recovery must emit',
+      );
+      assert.equal(postCalmLines[0].state, READINESS_ADMISSION_STATE.DEFERRED);
+      assert.equal(postCalmLines[0].suppressedTransitions, 15 * 2 - MAX_EMITS);
+      assert.equal(postCalmLines[1].state, READINESS_ADMISSION_STATE.ADMITTED);
+      assert.equal(postCalmLines[1].suppressedTransitions, 0);
+    } finally {
+      drive.shutdown();
+    }
+  });

@@ -1,3 +1,5 @@
+import {ERRORS} from '../constants/errors.js';
+
 const LOCAL_NUM_ZERO = 0;
 const LOCAL_NUM_ONE = 1;
 const LOCAL_STR_FUNCTION = 'function';
@@ -9,13 +11,14 @@ const LOCAL_STR_LOGSOWNER = 'logsOwner';
 const LOCAL_STR_LOGS = 'logs';
 const LOCAL_STR_WRITE = 'write';
 const LOCAL_STR_12XVB = 'CONTROL_PLANE_PRESSURE_DEGRADED';
-const LOCAL_STR_OV8OK = 'Distributed operation failed due to participant failures';
-const LOCAL_STR_CONNECTION_TO_NODE = 'Connection to node';
+const FRAGMENT_PARTICIPANT_FAILURES =
+  'distributed operation failed due to participant failures';
+const LOCAL_STR_CONNECTION_TO_NODE = 'connection to node';
 const LOCAL_STR_CLOSED = 'closed';
-const LOCAL_STR_10U11 = 'No connection to node';
-const LOCAL_STR_MESSAGE_TIMEOUT = 'Message timeout';
-const LOCAL_STR_1Y4H5 = 'Query routing failed';
-const LOCAL_STR_10811 = 'Failed to forward write to leader';
+const FRAGMENT_NO_CONNECTION_TO_NODE = 'no connection to node';
+const LOCAL_STR_MESSAGE_TIMEOUT = 'message timeout';
+const FRAGMENT_QUERY_ROUTING_FAILED = 'query routing failed';
+const FRAGMENT_FORWARD_WRITE_TO_LEADER = 'failed to forward write to leader';
 const DEFERRABLE_WRITE_ERROR_CODES = Object.freeze(new Set([
   LOCAL_STR_12XVB,
   'QUERY_TIMEOUT',
@@ -27,16 +30,21 @@ const DEFERRABLE_WRITE_ERROR_CODES = Object.freeze(new Set([
   'OVERLOADED',
 ]));
 const DEFERRABLE_WRITE_ERROR_FRAGMENTS = Object.freeze([
-  LOCAL_STR_OV8OK,
-  LOCAL_STR_10U11,
+  FRAGMENT_PARTICIPANT_FAILURES,
+  FRAGMENT_NO_CONNECTION_TO_NODE,
   LOCAL_STR_MESSAGE_TIMEOUT,
-  LOCAL_STR_1Y4H5,
-  LOCAL_STR_10811,
-  'Query timeout',
+  FRAGMENT_QUERY_ROUTING_FAILED,
+  FRAGMENT_FORWARD_WRITE_TO_LEADER,
+  ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE.toLowerCase(),
+  ERRORS.CONSENSUS_RECOVERY_IN_PROGRESS.toLowerCase(),
+  ERRORS.WRITE_CONSENSUS_REFUSED.toLowerCase(),
+  ERRORS.WRITE_COMMIT_DEADLINE_EXCEEDED.toLowerCase(),
+  ERRORS.WRITE_CDC_CAPACITY.toLowerCase(),
+  'no leader service found for partition',
+  'query timeout',
   'timed out',
-  'Not leader',
-  'No leader',
-  'Raft proposal',
+  'not leader',
+  'raft proposal',
   'backpressure',
   'saturated',
   'overloaded',
