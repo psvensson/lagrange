@@ -207,6 +207,7 @@ const SEED_BENCHMARK_PUBLICATION_PRODUCER_PATHS = Object.freeze([
   'test/distributed/harness/real-product-lagrange-readiness-evaluation.js',
   'test/distributed/harness/real-product-network-impairment.js',
   'test/distributed/harness/real-product-readiness.js',
+  'test/distributed/harness/real-product-remote-detached.js',
   'test/distributed/harness/real-product-remote-shell.js',
   'test/distributed/harness/real-product-sql-clients.js',
   'test/distributed/harness/real-product-workload-drivers.js',

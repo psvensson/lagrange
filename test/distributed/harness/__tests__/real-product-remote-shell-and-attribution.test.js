@@ -829,6 +829,27 @@ function createNativeCampaignHarness({
   return {deps, records, inspectInitial};
 }
 
+function detachedHealthyChildScript(command) {
+  if (stringIncludes(command, '__detached_launch=')) {
+    const match = command.match(/--run-token '([0-9a-f]+)'/u);
+    const token = match ? match[1] : '';
+    const line = `\n__detached_launch=pgid:4242 token:${token}\n`;
+    return `process.stdout.write(${JSON.stringify(line)});`;
+  }
+  if (stringIncludes(command, '__detached_status=')) {
+    const match = command.match(/grep -Fq -- '([0-9a-f]+)'/u);
+    const token = match ? match[1] : '';
+    const line = `\n__detached_status=${JSON.stringify({
+      alive: 0, exitCode: 0, exitToken: token, status: null,
+    })}\n`;
+    return `process.stdout.write(${JSON.stringify(line)});`;
+  }
+  if (stringIncludes(command, '__detached_cancel=')) {
+    return 'process.stdout.write("\\n__detached_cancel=not_launched\\n");';
+  }
+  return null;
+}
+
 function defaultHealthyChildScript(command) {
   if (stringIncludes(command, 'docker inspect --type container')) {
     return `process.stdout.write(${JSON.stringify(buildHealthyContainerInspectJson())});`;
@@ -842,9 +863,8 @@ function defaultHealthyChildScript(command) {
   if (stringIncludes(command, 'git rev-parse HEAD')) {
     return `process.stdout.write("${'f'.repeat(40)}\\n");`;
   }
-  if (stringIncludes(command, '--manifest')) {
-    return 'process.stdout.write("\\n__exit_code=0\\n");';
-  }
+  const detachedScript = detachedHealthyChildScript(command);
+  if (detachedScript !== null) return detachedScript;
   if (stringIncludes(command, 'records.ndjson')) {
     return `process.stdout.write(${JSON.stringify(buildHealthyWorkloadRecordJson())});`;
   }

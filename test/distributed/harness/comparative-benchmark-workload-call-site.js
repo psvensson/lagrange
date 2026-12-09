@@ -33,11 +33,13 @@ import {
 import {BENCHMARK_SCENARIO} from './raw-observation-record.js';
 import {TABLE_TO_DATASET_KEY} from './scenario-b-risk-oracle.js';
 import {
+  DateConstructor,
   arrayFilter,
   arrayIncludes,
   arrayJoin,
   arrayMap,
   dateNow,
+  dateToISOString,
   numberIsFinite,
   stringIncludes,
   stringLastIndexOf,
@@ -53,6 +55,10 @@ import {
   isDeploymentFailure,
   withExplicitSignalOption,
 } from './real-product-deployment-contract.js';
+import {
+  retryOnSshTransportError,
+  runDetachedRemoteProcess,
+} from './real-product-remote-detached.js';
 import {
   classifyRemoteCommandError,
   errorText,
@@ -80,6 +86,7 @@ const TIDB_SYSTEM = 'tidb-tikv';
 const WORKTREE_CLOSURE = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete'});
 const LOAD_GENERATOR_EXIT = Object.freeze({OK: 0, REFUSED: 2});
 const REFUSED_RECORD_KIND = 'benchmark-dispatch-refused';
+const WORKLOAD_SSH_REATTACHED_EVENT = 'workload-ssh-reattached';
 const WORKLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const SHA_PREFIX = /^sha256:/u;
 const PRODUCT_FAILURE_STATUSES = Object.freeze([BENCHMARK_RUN_STATUS.SETUP_FAILED,
@@ -280,31 +287,49 @@ async function assertCheckoutAtHarnessCommit({sshRun, host, cd, effectiveOpts, t
 async function stageLoadGeneratorRequest({sshRun, host, cd, effectiveOpts, timeoutMs,
   dir, request}) {
   const encoded = Buffer.from(JSON.stringify(request), 'utf8').toString('base64');
+  const target = `${dir}/request.json`;
+  const tmpTarget = `${dir}/request.json.tmp`;
   await sshRun(host.ip, effectiveOpts, `${cd} && mkdir -p ${shellQuote(dir)} && printf %s ` +
-    `${shellQuote(encoded)} | base64 -d > ${shellQuote(`${dir}/request.json`)}`, timeoutMs);
+    `${shellQuote(encoded)} | base64 -d > ${shellQuote(tmpTarget)} && ` +
+    `mv -f ${shellQuote(tmpTarget)} ${shellQuote(target)}`, timeoutMs);
 }
 
 async function runLoadGeneratorCliProcess({sshRun, host, cd, effectiveOpts, timeoutMs,
-  signal, dir}) {
+  deadlineAtMs, signal, dir, clock, detachedOpts}) {
   const stderrLog = `${dir}/stderr.log`;
-  const result = await execWithStatus(sshRun, host.ip, effectiveOpts, `${cd} && ` +
-    `${shellQuote(host.nodePath)} ${LOAD_GENERATOR_CLI} --manifest ` +
-    `${shellQuote(`${dir}/request.json`)} --out ${shellQuote(`${dir}/records.ndjson`)}` +
-    ` 2> ${shellQuote(stderrLog)}`,
-  timeoutMs, signal);
-  if (!arrayIncludes(Object.values(LOAD_GENERATOR_EXIT), result.exitCode)) {
-    const stderr = String(await sshRun(host.ip, effectiveOpts,
-      `${cd} && tail -n ${LOAD_GENERATOR_STDERR_TAIL_LINES} ${shellQuote(stderrLog)}`,
-      timeoutMs));
+  const detached = await runDetachedRemoteProcess({
+    sshRun, host, effectiveOpts, dir, cliPath: LOAD_GENERATOR_CLI,
+    args: ['--manifest', `${dir}/request.json`, '--out', `${dir}/records.ndjson`],
+    timeoutMs, deadlineAtMs, signal, now: clock,
+    pollIntervalMs: detachedOpts.pollIntervalMs,
+    maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs,
+    sleep: detachedOpts.sleep,
+  });
+  const retryOpts = {
+    signal, deadlineAtMs: detached.deadlineAtMs, host, now: clock,
+    maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs,
+    sleep: detachedOpts.sleep, reconnectStats: detached.reconnectStats,
+  };
+  if (!arrayIncludes(Object.values(LOAD_GENERATOR_EXIT), detached.exitCode)) {
+    const stderr = String(await retryOnSshTransportError(
+      ({controlTimeoutMs}) => sshRun(host.ip, effectiveOpts,
+        `${cd} && tail -n ${LOAD_GENERATOR_STDERR_TAIL_LINES} ${shellQuote(stderrLog)}`,
+        controlTimeoutMs),
+      retryOpts,
+    ));
     const failure = deploymentFailure(DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
-      `load generator exited ${result.exitCode}`,
-      {exitCode: result.exitCode, stdout: result.stdout, stderr});
-    failure.exitCode = result.exitCode;
-    if (result.observerInfrastructure === true) failure.observerInfrastructure = true;
+      `load generator exited ${detached.exitCode}`,
+      {exitCode: detached.exitCode, stdout: '', stderr, lastStatus: detached.lastStatus,
+        pgid: detached.pgid, reconnectStats: detached.reconnectStats});
+    failure.exitCode = detached.exitCode;
     throw failure;
   }
-  return JSON.parse(String(await sshRun(host.ip, effectiveOpts,
-    `${cd} && tail -n 1 ${shellQuote(`${dir}/records.ndjson`)}`, timeoutMs)));
+  const rawRecord = String(await retryOnSshTransportError(
+    ({controlTimeoutMs}) => sshRun(host.ip, effectiveOpts,
+      `${cd} && tail -n 1 ${shellQuote(`${dir}/records.ndjson`)}`, controlTimeoutMs),
+    retryOpts,
+  ));
+  return {record: JSON.parse(rawRecord), detached, retryOpts};
 }
 
 function retainedEvidenceRequests(record) {
@@ -316,10 +341,15 @@ function retainedEvidenceRequests(record) {
 // verified against the digest and size the load generator recorded, and kept
 // in the campaign evidence beside the raw record. A missing or different file
 // is a typed evidence failure; the request's statements are never lost silently.
-async function fetchRetainedEvidence({sshRun, host, cd, effectiveOpts, timeoutMs, request}) {
+async function fetchRetainedEvidence({sshRun, host, cd, effectiveOpts, timeoutMs, request,
+  retryOpts}) {
   const evidence = request.responseEvidence;
-  const result = await execWithStatus(sshRun, host.ip, effectiveOpts,
-    `${cd} && base64 -w0 ${shellQuote(evidence.path)}`, timeoutMs);
+  const effectiveRetry = retryOpts || {signal: effectiveOpts?.signal ?? null, timeoutMs, host};
+  const result = await retryOnSshTransportError(
+    ({controlTimeoutMs}) => execWithStatus(sshRun, host.ip, effectiveOpts,
+      `${cd} && base64 -w0 ${shellQuote(evidence.path)}`, controlTimeoutMs),
+    effectiveRetry,
+  );
   if (result.exitCode !== EXIT_OK) {
     throw deploymentFailure(FAILURE.EVIDENCE_MISSING,
       `statement evidence ${evidence.path} of ${request.opId} is not on ${host.ip}`,
@@ -355,15 +385,39 @@ async function bringEvidenceIntoCampaign({record, runId, campaignEvidenceDir, fe
   }
 }
 
+function resolveDetachedCallOptions(defaults, callOpts) {
+  return {
+    pollIntervalMs: callOpts.pollIntervalMs ?? defaults.pollIntervalMs,
+    maxDisconnectWindowMs: callOpts.maxDisconnectWindowMs ?? defaults.maxDisconnectWindowMs,
+    sleep: callOpts.sleep ?? defaults.sleep,
+  };
+}
+
+function emitReattachedEventIfNeeded({onEvent, host, run, detached, clock}) {
+  const stats = detached.reconnectStats;
+  if (typeof onEvent !== 'function' || !stats || stats.disconnectCount <= 0) return;
+  onEvent({
+    kind: WORKLOAD_SSH_REATTACHED_EVENT, host: host.ip, runId: run.runId ?? null,
+    pgid: detached.pgid, disconnectCount: stats.disconnectCount,
+    reconnectCount: stats.reconnectCount, totalDisconnectMs: stats.totalDisconnectMs,
+    observedAt: dateToISOString(new DateConstructor(clock())),
+  });
+}
+
 /**
  * Run B1's load-generator CLI on the load-generator host, from its checkout,
  * after proving that checkout is at the harness commit.
  */
-function createRemoteWorkloadRunner({sshRun, opts, host, harnessCommit, campaignId,
-  campaignEvidenceDir = null, now = dateNow, settleInFlight = null,
-  workloadTimeoutMs = WORKLOAD_TIMEOUT_MS}) {
+function createRemoteWorkloadRunner(config) {
+  const {sshRun, opts, host, harnessCommit, campaignId} = config;
+  const campaignEvidenceDir = config.campaignEvidenceDir ?? null;
+  const clock = typeof config.now === 'function' ? config.now : dateNow;
+  const settleInFlight = config.settleInFlight ?? null;
+  const workloadTimeoutMs = config.workloadTimeoutMs ?? WORKLOAD_TIMEOUT_MS;
+  const runnerOnEvent = typeof config.onEvent === 'function' ? config.onEvent : null;
+  const detachedDefaults = {pollIntervalMs: config.pollIntervalMs,
+    maxDisconnectWindowMs: config.maxDisconnectWindowMs, sleep: config.sleep};
   const cd = `cd ${shellQuote(host.repoPath)}`;
-  const clock = typeof now === 'function' ? now : dateNow;
   return async (request, runOrOpts = {}, perRunOpts = {}) => {
     const run = resolveRunTarget(request, runOrOpts);
     const callOpts = extractCallerOptions(runOrOpts, perRunOpts);
@@ -372,16 +426,20 @@ function createRemoteWorkloadRunner({sshRun, opts, host, harnessCommit, campaign
     const settle = resolveSettleFunction(callOpts, settleInFlight, opts);
     const effectiveOpts = withExplicitSignalOption(opts, signal);
     const timeoutMs = resolveRunTimeoutMs(deadlineAtMs, clock, workloadTimeoutMs);
+    const detachedOpts = resolveDetachedCallOptions(detachedDefaults, callOpts);
+    const onEvent = typeof callOpts.onEvent === 'function' ? callOpts.onEvent : runnerOnEvent;
     try {
       if (request.system === TIDB_SYSTEM) refuseWithoutDrivers(host);
       await assertCheckoutAtHarnessCommit({sshRun, host, cd, effectiveOpts, timeoutMs,
         harnessCommit});
       const dir = `test-output/bench/${campaignId}/${run.runId}`;
       await stageLoadGeneratorRequest({sshRun, host, cd, effectiveOpts, timeoutMs, dir, request});
-      const record = await runLoadGeneratorCliProcess({sshRun, host, cd, effectiveOpts,
-        timeoutMs, signal, dir});
+      const {record, detached, retryOpts} = await runLoadGeneratorCliProcess({
+        sshRun, host, cd, effectiveOpts, timeoutMs, deadlineAtMs, signal, dir, clock, detachedOpts,
+      });
       await bringEvidenceIntoCampaign({record, runId: run.runId, campaignEvidenceDir,
-        fetchContext: {sshRun, host, cd, effectiveOpts, timeoutMs}});
+        fetchContext: {sshRun, host, cd, effectiveOpts, timeoutMs, retryOpts}});
+      emitReattachedEventIfNeeded({onEvent, host, run, detached, clock});
       return record;
     } finally {
       if (settle) await settle();
@@ -652,16 +710,45 @@ function optionalRecordProvenanceFields(record) {
   };
 }
 
+function buildWorkloadCallOptions({signal, deadlineAtMs, onEvent, detachedDefaults, callParams}) {
+  const detachedOpts = resolveDetachedCallOptions(detachedDefaults, callParams);
+  return {
+    signal, deadlineAtMs, onEvent,
+    ...(detachedOpts.pollIntervalMs !== undefined ?
+      {pollIntervalMs: detachedOpts.pollIntervalMs} : {}),
+    ...(detachedOpts.maxDisconnectWindowMs !== undefined ?
+      {maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs} : {}),
+    ...(detachedOpts.sleep !== undefined ? {sleep: detachedOpts.sleep} : {}),
+  };
+}
+
+function normalizeExecuteParams(params) {
+  return {
+    run: params.run, manifest: params.manifest, deployment: params.deployment,
+    semanticGate: params.semanticGate ?? null, setupFailure: params.setupFailure ?? null,
+    groupState: params.groupState ?? null, retainedDeployment: params.retainedDeployment ?? null,
+    signal: params.signal ?? null, deadlineAtMs: params.deadlineAtMs ?? null,
+  };
+}
+
 /**
  * @param {{runWorkload: Function, describeLoadGenerator: Function,
- *   clientHost: string, colocationAllowed?: boolean, evidenceDirOf?: Function}} input
+ *   clientHost: string, colocationAllowed?: boolean, evidenceDirOf?: Function,
+ *   pollIntervalMs?: number, maxDisconnectWindowMs?: number, sleep?: Function}} input
  * @return {Function} executeWorkloadRun({run, manifest, deployment,
  *   semanticGate, setupFailure?}): setupFailure runs the deployment unopened
  */
-function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHost,
-  colocationAllowed = false, evidenceDirOf = (run) => `test-output/bench/${run.runId}`}) {
-  return async ({run, manifest, deployment, semanticGate = null, setupFailure = null,
-    groupState = null, retainedDeployment = null, signal = null, deadlineAtMs = null}) => {
+function createWorkloadRunExecutor(input) {
+  const {runWorkload, describeLoadGenerator, clientHost} = input;
+  const colocationAllowed = input.colocationAllowed ?? false;
+  const evidenceDirOf = input.evidenceDirOf ?? ((run) => `test-output/bench/${run.runId}`);
+  const detachedDefaults = {pollIntervalMs: input.pollIntervalMs,
+    maxDisconnectWindowMs: input.maxDisconnectWindowMs, sleep: input.sleep};
+  return async (params) => {
+    const {
+      run, manifest, deployment, semanticGate, setupFailure, groupState,
+      retainedDeployment, signal, deadlineAtMs,
+    } = normalizeExecuteParams(params);
     const productHosts = productHostsOf(deployment);
     if (!colocationAllowed && arrayIncludes(productHosts, clientHost)) {
       throw deploymentFailure(DEPLOYMENT_FAILURE.LOAD_GENERATOR_COLOCATED,
@@ -669,9 +756,14 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
     }
     const unopened = setupFailure !== null;
     const resolvedRetained = resolveRetainedDeploymentContext(run, groupState, retainedDeployment);
+    const events = [];
+    const callOpts = buildWorkloadCallOptions({
+      signal, deadlineAtMs, onEvent: (event) => events.push(event),
+      detachedDefaults, callParams: params,
+    });
     const record = await executedRecord(runWorkload, workloadRequestOf({run, manifest,
       deployment, evidenceDir: evidenceDirOf(run), setupFailure,
-      retainedDeployment: resolvedRetained}), run, {signal, deadlineAtMs});
+      retainedDeployment: resolvedRetained}), run, callOpts);
     const outcome = outcomeOf(record, manifest, deployment, unopened);
     const requiredTables = isScenarioBRun(run) ?
       arrayMap(TABLE_TO_DATASET_KEY, ([tableName]) => tableName) : null;
@@ -689,7 +781,7 @@ function createWorkloadRunExecutor({runWorkload, describeLoadGenerator, clientHo
         productHosts, generator: record.loadGenerator}),
       ...optionalRecordProvenanceFields(record),
       cleanup: record.cleanup,
-      events: [],
+      events,
       failure: outcome.failure ?? null,
       productFailure: outcome.productFailure ?? null,
     };

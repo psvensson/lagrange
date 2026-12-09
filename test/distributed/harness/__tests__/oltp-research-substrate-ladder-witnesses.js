@@ -433,9 +433,10 @@ async function witnessResetMethod() {
 const HARNESS_COMMIT = 'c'.repeat(40);
 const LOAD_GENERATOR_CLI = 'run-benchmark-workload.js';
 const GIT_HEAD_COMMAND = 'git rev-parse HEAD';
-const EXIT_MARKER = '__exit_code=';
+const DETACHED_LAUNCH_MARKER = '__detached_launch=';
+const FAKE_DETACHED_PGID = 4242;
 const CLI_EXIT_OK = 0;
-const QUOTED_ARGUMENT = /--(manifest|out) '([^']+)'/gu;
+const QUOTED_ARGUMENT = /--(manifest|out|status-file|run-token) '([^']+)'/gu;
 const SHELL = 'bash';
 const SHELL_COMMAND_FLAG = '-c';
 const CUSTODY_CAMPAIGN = 'bench-research-custody';
@@ -458,10 +459,19 @@ function fakeLoadGeneratorHost({repoDir, product, afterRun}) {
       runtime: {setWatchdogTimer: fixtureTimer}});
     const record = {...output, loadGenerator: {hostname: GUARD_HOST,
       nodeVersion: process.version, checkout: null, nativeClients: {}}};
-    fs.appendFileSync(path.resolve(repoDir, argument.out),
-      `${JSON.stringify(record)}${LINE_SEPARATOR}`);
+    const outAbs = path.resolve(repoDir, argument.out);
+    fs.writeFileSync(outAbs, `${JSON.stringify(record)}${LINE_SEPARATOR}`);
+    const runToken = argument['run-token'];
+    const runDir = path.dirname(outAbs);
+    fs.writeFileSync(path.join(runDir, 'pid'), `${FAKE_DETACHED_PGID} ${runToken}\n`);
+    fs.writeFileSync(path.join(runDir, 'exit-code'), `${CLI_EXIT_OK} ${runToken}\n`);
+    if (argument['status-file']) {
+      fs.writeFileSync(path.resolve(repoDir, argument['status-file']),
+        `${JSON.stringify({runToken, phase: 'completed', exitCode: CLI_EXIT_OK})}\n`);
+    }
     if (afterRun) afterRun(request);
-    return `${LINE_SEPARATOR}${EXIT_MARKER}${CLI_EXIT_OK}`;
+    return `${LINE_SEPARATOR}${DETACHED_LAUNCH_MARKER}pgid:${FAKE_DETACHED_PGID} ` +
+      `token:${runToken}${LINE_SEPARATOR}`;
   };
   return async (_host, _opts, command) => {
     if (stringIncludes(command, GIT_HEAD_COMMAND)) return `${HARNESS_COMMIT}${LINE_SEPARATOR}`;

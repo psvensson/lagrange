@@ -30,6 +30,22 @@ const IMAGE = `sha256:${'a'.repeat(64)}`;
 // presence probe answers exit 0); listed last so a combined command never matches it first.
 const COMMIT_PRESENT = [/git cat-file -e/u, '\n__exit_code=0'];
 
+function detachedWorkloadRules(exitCode = 0) {
+  return [
+    [/__detached_launch=/u, (command) => {
+      const match = command.match(/--run-token '([0-9a-f]+)'/u);
+      return `\n__detached_launch=pgid:4242 token:${match ? match[1] : ''}\n`;
+    }],
+    [/__detached_status=/u, (command) => {
+      const match = command.match(/grep -Fq -- '([0-9a-f]+)'/u);
+      const token = match ? match[1] : '';
+      return `\n__detached_status=${JSON.stringify({
+        alive: 0, exitCode, exitToken: token, status: null,
+      })}\n`;
+    }],
+  ];
+}
+
 function deployment() {
   return {roles: [{role: 'n', host: '10.0.0.1', containerId: 'c1'}],
     endpoint: {protocol: 'postgresql', host: '10.0.0.1', port: 5433, containerId: 'c1'},
@@ -158,7 +174,7 @@ test('the remote runner refuses a checkout off the harness commit and runs the B
       harnessCommit: 'abc', campaignId: 'bench-x'})({}, RUN),
     (error) => error.code === 'load_generator_commit_mismatch');
     const good = createScriptedSsh([[/git rev-parse HEAD/u, 'abc'],
-      [/run-benchmark-workload\.js/u, '\n__exit_code=0'],
+      ...detachedWorkloadRules(0),
       [/tail -n 1/u, JSON.stringify(b1Record())]]);
     const record = await createRemoteWorkloadRunner({sshRun: good.sshRun, opts: {}, host,
       harnessCommit: 'abc', campaignId: 'bench-x'})({system: 'lagrange'}, RUN);
@@ -202,7 +218,7 @@ test('the load generator runs from a worktree at the harness commit, never the s
   async () => {
     const host = {ip: '10.0.0.9', repoPath: '/srv/lagrange', nodePath: '/usr/bin/node'};
     const ssh = createScriptedSsh([[/git worktree add/u, 'abc'],
-      [/run-benchmark-workload\.js/u, '\n__exit_code=0'],
+      ...detachedWorkloadRules(0),
       [/tail -n 1/u, JSON.stringify(b1Record())],
       [/git rev-parse HEAD/u, 'abc'], COMMIT_PRESENT]);
     const checkout = await prepareLoadGeneratorCheckout({sshRun: ssh.sshRun, opts: {}, host,
@@ -242,14 +258,16 @@ test('a load generator that exits non-zero reports its stderr', async () => {
   const host = {ip: '10.0.0.9', repoPath: '/srv/wt', nodePath: '/usr/bin/node',
     driverInstall: {status: 'installed', exitCode: 0, output: ''}};
   const ssh = createScriptedSsh([[/git rev-parse HEAD/u, 'abc'],
-    [/run-benchmark-workload\.js/u, '\n__exit_code=1'],
+    ...detachedWorkloadRules(1),
     [/tail -n \d+ '[^']*stderr\.log'/u, 'run-benchmark-workload: Error: boom at x.js:1']]);
   await assert.rejects(createRemoteWorkloadRunner({sshRun: ssh.sshRun, opts: {}, host,
     harnessCommit: 'abc', campaignId: 'bench-x'})({system: 'tidb-tikv'}, RUN),
   (error) => error.code === 'workload_failed' &&
     /boom at x\.js:1/u.test(error.diagnostic.stderr) && /exited 1/u.test(error.message));
   const cli = arrayFind(ssh.calls, (call) => stringIncludes(call.command, 'run-benchmark'));
-  assert.match(cli.command, / 2> 'test-output\/bench\/bench-x\/[^']+\/stderr\.log'/u);
+  assert.match(cli.command, /2> "\$dir\/stderr\.log"/u);
+  const stderrTail = arrayFind(ssh.calls, (call) => stringIncludes(call.command, 'tail -n '));
+  assert.match(stderrTail.command, /'test-output\/bench\/bench-x\/[^']+\/stderr\.log'/u);
 });
 
 // Coordinator decision 3: the load generator's worktree installs the
@@ -270,7 +288,7 @@ test('the load-generator worktree installs the reference-client drivers; a faile
   const failed = createScriptedSsh([[/git worktree add/u, 'abc'],
     [/npm ci/u, 'npm ERR! network\n__exit_code=1'],
     [/git rev-parse HEAD/u, 'abc'],
-    [/run-benchmark-workload\.js/u, '\n__exit_code=0'],
+    ...detachedWorkloadRules(0),
     [/tail -n 1 /u, JSON.stringify(b1Record())], COMMIT_PRESENT]);
   const prepared = await prepareLoadGeneratorCheckout({sshRun: failed.sshRun, opts: {}, host,
     harnessCommit: 'abc', campaignId: 'bench-x'});
@@ -364,7 +382,7 @@ test('a failed checkout preparation keeps its cause and records the cleanup it a
 test('a TiDB run on a load generator with no driver-install record is refused', async () => {
   const host = {ip: '10.0.0.9', repoPath: '/srv/wt', nodePath: '/usr/bin/node'};
   const ssh = createScriptedSsh([[/git rev-parse HEAD/u, 'abc'],
-    [/run-benchmark-workload\.js/u, '\n__exit_code=0'],
+    ...detachedWorkloadRules(0),
     [/tail -n 1 /u, JSON.stringify(b1Record())]]);
   const runner = createRemoteWorkloadRunner({sshRun: ssh.sshRun, opts: {}, host,
     harnessCommit: 'abc', campaignId: 'bench-x'});
