@@ -1,15 +1,10 @@
 /**
  * Router-owned bounded per-socket writer for outbound SERVICE_RESPONSE frames.
- *
- * Control frames (ACK, PING, PONG, IDENTIFY) and CONSENSUS_ENVELOPE Raft
- * batches bypass this queue. SERVICE_RESPONSE frames are serialized once at
- * admission, ordered by internal non-wire delivery priority (CRITICAL >
- * READINESS > BACKGROUND with bounded starvation-freedom), drained in byte-
- * and frame-bounded batches per turn, and held whenever ws.bufferedAmount
- * reaches highWaterBytes (1 MiB) or writing would cut into per-peer (2 MiB)
- * or cross-peer (8 MiB) Raft headroom. Healthy sockets with socket headroom
- * drain writable queued frames before queue caps can falsely reset them;
- * genuinely stalled/buffered peers still hit deterministic hard bounds.
+ * Control frames and CONSENSUS_ENVELOPE Raft batches bypass this queue.
+ * SERVICE_RESPONSE frames serialize once, order by internal priority
+ * (CRITICAL > READINESS > BACKGROUND with bounded starvation-freedom), drain in
+ * byte/frame-bounded batches, and respect per-peer (2 MiB) and cross-peer
+ * (8 MiB) Raft headroom without falsely resetting healthy bufferedBytes===0 peers.
  */
 
 import WebSocket from 'ws';
@@ -31,13 +26,9 @@ const STALL_UNSET = null;
 const NOOP_CALLBACK = () => {};
 const PRIORITY_TIER_ORDER = Object.freeze([PRIO.CRITICAL, PRIO.READINESS, PRIO.BACKGROUND]);
 const WRITER_PHASE = Object.freeze({IDLE: 'idle', ACTIVE: 'active'});
-const SCHEDULE_KIND = Object.freeze({
-  NONE: 'none', IMMEDIATE: 'immediate', BACKPRESSURE: 'backpressure',
-});
+const SCHEDULE_KIND = Object.freeze({NONE: 'none', IMMEDIATE: 'immediate', BACKPRESSURE: 'backpressure'});
 const SERIALIZE_OUTCOME = Object.freeze({SERIALIZED: 'serialized', FAILED: 'failed'});
-const FRAME_WRITE_OUTCOME = Object.freeze({
-  WRITTEN: 'written', SOCKET_WRITE_FAILED: 'socket_write_failed',
-});
+const FRAME_WRITE_OUTCOME = Object.freeze({WRITTEN: 'written', SOCKET_WRITE_FAILED: 'socket_write_failed'});
 const DRAIN_STEP = Object.freeze({EMPTY: 'empty', WRITTEN: 'written', CLOSED: 'closed'});
 
 function resolvePositiveInt(value, defaultValue) {
@@ -59,7 +50,8 @@ function createPriorityQueues() {
 function clearPriorityQueues(state) {
   for (const tier of PRIORITY_TIER_ORDER) state.queues[tier].length = ZERO;
   state.queuedCount = ZERO;
-  state.consecutivePriorityWrites = ZERO;
+  state.consecutiveCriticalWrites = ZERO;
+  state.consecutiveElevatedWrites = ZERO;
 }
 
 function normalizeResponsePriority(options) {
@@ -69,19 +61,20 @@ function normalizeResponsePriority(options) {
   return PRIO.BACKGROUND;
 }
 
-function selectFairnessOverrideTier(queues, consecutivePriorityWrites, priorityFairnessBurst) {
-  if (consecutivePriorityWrites < priorityFairnessBurst) return null;
-  if (queues[PRIO.BACKGROUND].length > ZERO) return PRIO.BACKGROUND;
-  if (queues[PRIO.READINESS].length > ZERO && queues[PRIO.CRITICAL].length > ZERO) {
-    return PRIO.READINESS;
+function selectFairnessOverrideTier(state, burst) {
+  const {queues, consecutiveCriticalWrites, consecutiveElevatedWrites} = state;
+  const hasCritical = queues[PRIO.CRITICAL].length > ZERO;
+  const hasReadiness = queues[PRIO.READINESS].length > ZERO;
+  const hasBackground = queues[PRIO.BACKGROUND].length > ZERO;
+  if (hasReadiness && hasCritical && consecutiveCriticalWrites >= burst) return PRIO.READINESS;
+  if (hasBackground && (hasCritical || hasReadiness) && consecutiveElevatedWrites >= burst) {
+    return PRIO.BACKGROUND;
   }
   return null;
 }
 
 function selectNextPriorityTier(state, priorityFairnessBurst) {
-  const override = selectFairnessOverrideTier(
-    state.queues, state.consecutivePriorityWrites, priorityFairnessBurst,
-  );
+  const override = selectFairnessOverrideTier(state, priorityFairnessBurst);
   if (override !== null) return override;
   for (const tier of PRIORITY_TIER_ORDER) {
     if (state.queues[tier].length > ZERO) return tier;
@@ -94,16 +87,14 @@ function peekNextQueuedFrame(state, priorityFairnessBurst) {
   return tier === null ? null : state.queues[tier][ZERO];
 }
 
-function updatePriorityFairnessCounter(state, tier, priorityFairnessBurst) {
+function updatePriorityFairnessCounter(state, tier) {
+  const hasReadiness = state.queues[PRIO.READINESS].length > ZERO;
   const hasBackground = state.queues[PRIO.BACKGROUND].length > ZERO;
-  const resetByFairness = tier === PRIO.BACKGROUND || (
-    tier === PRIO.READINESS && !hasBackground &&
-    state.consecutivePriorityWrites >= priorityFairnessBurst
-  );
-  const hasLowerWaiting = hasBackground ||
-    (tier === PRIO.CRITICAL && state.queues[PRIO.READINESS].length > ZERO);
-  if (resetByFairness) state.consecutivePriorityWrites = ZERO;
-  else if (hasLowerWaiting) state.consecutivePriorityWrites += ONE;
+  state.consecutiveCriticalWrites = tier === PRIO.CRITICAL ?
+    (hasReadiness || hasBackground ? state.consecutiveCriticalWrites + ONE :
+      state.consecutiveCriticalWrites) : ZERO;
+  state.consecutiveElevatedWrites = tier === PRIO.BACKGROUND ? ZERO :
+    (hasBackground ? state.consecutiveElevatedWrites + ONE : state.consecutiveElevatedWrites);
 }
 
 function cancelWriterSchedule(state, timeSource) {
@@ -188,23 +179,29 @@ function isBetterBufferedVictim(candidate, best) {
   return candidateStalled && candidate.stalledSinceMs < best.stalledSinceMs;
 }
 
-function selectBufferedSocketEvictionVictim(peerSockets, socketStates, currentWs, evicted) {
+function buildBufferedEvictionCandidate(candidateWs, socketStates, maxStalledSinceMs) {
+  const bufferedBytes = socketBufferedBytes(candidateWs);
+  if (bufferedBytes <= ZERO) return null;
+  const st = socketStates.get(candidateWs);
+  const stalledSinceMs = st ? st.stalledSinceMs : STALL_UNSET;
+  if (maxStalledSinceMs !== null &&
+      (stalledSinceMs === STALL_UNSET || stalledSinceMs > maxStalledSinceMs)) return null;
+  const queuedBytes = st ? st.queuedBytes : ZERO;
+  return {
+    ws: candidateWs, bufferedBytes, queuedBytes,
+    queuedResponses: st ? st.queuedCount : ZERO,
+    totalBytes: bufferedBytes + queuedBytes, stalledSinceMs,
+  };
+}
+
+function selectBufferedSocketEvictionVictim(
+  peerSockets, socketStates, currentWs, evicted, maxStalledSinceMs = null,
+) {
   let best = null;
   for (const candidateWs of peerSockets) {
     if (!candidateWs || candidateWs === currentWs || evicted.has(candidateWs)) continue;
-    const bufferedBytes = socketBufferedBytes(candidateWs);
-    if (bufferedBytes <= ZERO) continue;
-    const st = socketStates.get(candidateWs);
-    const queuedBytes = st ? st.queuedBytes : ZERO;
-    const candidate = {
-      ws: candidateWs,
-      bufferedBytes,
-      queuedBytes,
-      queuedResponses: st ? st.queuedCount : ZERO,
-      totalBytes: bufferedBytes + queuedBytes,
-      stalledSinceMs: st ? st.stalledSinceMs : STALL_UNSET,
-    };
-    if (isBetterBufferedVictim(candidate, best)) best = candidate;
+    const candidate = buildBufferedEvictionCandidate(candidateWs, socketStates, maxStalledSinceMs);
+    if (candidate && isBetterBufferedVictim(candidate, best)) best = candidate;
   }
   return best;
 }
@@ -364,15 +361,10 @@ class ServiceResponseWriter {
     if (existing) return existing;
     const onClose = () => this.clear(ws);
     const created = {
-      queues: createPriorityQueues(),
-      queuedCount: ZERO,
-      queuedBytes: ZERO,
-      consecutivePriorityWrites: ZERO,
-      stalledSinceMs: STALL_UNSET,
-      lastObservedBufferedBytes: ZERO,
-      phase: WRITER_PHASE.IDLE,
-      schedule: {kind: SCHEDULE_KIND.NONE, handle: undefined},
-      onClose,
+      queues: createPriorityQueues(), queuedCount: ZERO, queuedBytes: ZERO,
+      consecutiveCriticalWrites: ZERO, consecutiveElevatedWrites: ZERO,
+      stalledSinceMs: STALL_UNSET, lastObservedBufferedBytes: ZERO,
+      phase: WRITER_PHASE.IDLE, schedule: {kind: SCHEDULE_KIND.NONE, handle: undefined}, onClose,
     };
     this.socketStates.set(ws, created);
     ws.once?.(TRANSPORT_EVENT.CLOSE, onClose);
@@ -391,21 +383,19 @@ class ServiceResponseWriter {
     state.schedule = {kind: SCHEDULE_KIND.BACKPRESSURE, handle};
   }
 
-  reclaimOtherBufferedSockets(ws, requiredBytes) {
+  reclaimOtherBufferedSockets(ws, requiredBytes, maxStalledSinceMs = null) {
     const evicted = new Set();
     while (!this.hasTotalSocketBufferedHeadroom(requiredBytes)) {
       const victim = selectBufferedSocketEvictionVictim(
-        this.listCandidatePeerSockets(), this.socketStates, ws, evicted,
+        this.listCandidatePeerSockets(), this.socketStates, ws, evicted, maxStalledSinceMs,
       );
       if (!victim) return false;
       evicted.add(victim.ws);
       this.failAndResetSocket(victim.ws, RESET.TOTAL_SOCKET_BUFFERED_BYTES_EXCEEDED, {
-        queuedResponses: victim.queuedResponses,
-        queuedBytes: victim.queuedBytes,
+        queuedResponses: victim.queuedResponses, queuedBytes: victim.queuedBytes,
         bufferedBytes: victim.bufferedBytes,
         totalSocketBufferedBytes: this.readTotalSocketBufferedBytes(),
-        maxTotalSocketBufferedBytes: this.maxTotalSocketBufferedBytes,
-        evictedForOtherSocket: true,
+        maxTotalSocketBufferedBytes: this.maxTotalSocketBufferedBytes, evictedForOtherSocket: true,
       });
     }
     return true;
@@ -494,7 +484,7 @@ class ServiceResponseWriter {
     state.queuedCount = Math.max(ZERO, state.queuedCount - ONE);
     state.queuedBytes = Math.max(ZERO, state.queuedBytes - frame.byteLength);
     this.totalQueuedBytes = Math.max(ZERO, this.totalQueuedBytes - frame.byteLength);
-    updatePriorityFairnessCounter(state, tier, this.priorityFairnessBurst);
+    updatePriorityFairnessCounter(state, tier);
     return frame;
   }
 
@@ -521,10 +511,13 @@ class ServiceResponseWriter {
     return step;
   }
 
-  canDrainHealthyHead(ws, state, byteLength) {
+  canDrainHealthyHead(ws, state, byteLength, allowExpiredStalledReclaim) {
     if (!this.canWriteFramePerSocket(ws, byteLength)) return false;
-    if (!this.hasTotalSocketBufferedHeadroom(byteLength) &&
-        !this.reclaimOtherBufferedSockets(ws, byteLength)) return false;
+    if (!this.hasTotalSocketBufferedHeadroom(byteLength)) {
+      if (!allowExpiredStalledReclaim) return false;
+      const maxStalledSinceMs = this.timeSource.now() - this.maxStallMs;
+      if (!this.reclaimOtherBufferedSockets(ws, byteLength, maxStalledSinceMs)) return false;
+    }
     return this.isSocketStateActive(ws, state) && this.canWriteFrame(ws, byteLength);
   }
 
@@ -532,11 +525,12 @@ class ServiceResponseWriter {
     let drainedFrames = ZERO;
     let drainedBytes = ZERO;
     while (state.queuedCount > ZERO) {
-      if (!needsMoreRoom() &&
+      const stillTight = needsMoreRoom();
+      if (!stillTight &&
           (drainedFrames >= this.maxDrainBatchFrames ||
            drainedBytes >= this.maxDrainBatchBytes)) break;
       const head = peekNextQueuedFrame(state, this.priorityFairnessBurst);
-      if (!this.canDrainHealthyHead(ws, state, head.byteLength)) break;
+      if (!this.canDrainHealthyHead(ws, state, head.byteLength, stillTight)) break;
       const step = this.writeOneQueuedFrame(ws, state);
       if (step.status !== DRAIN_STEP.WRITTEN) return false;
       drainedFrames += ONE;
@@ -752,13 +746,19 @@ class ServiceResponseWriter {
     else if (wakeBackpressured) this.scheduleDrain(ws, state, true);
   }
 
-  enqueuePreparedFrame(ws, state, wirePayload, byteLength, priority) {
-    if (state.queuedCount === ZERO &&
-        (byteLength > this.maxQueuedBytes || byteLength > this.maxTotalQueuedBytes) &&
-        this.canDrainHealthyHead(ws, state, byteLength)) {
+  tryDirectWriteOversizedQueueFrame(ws, state, wirePayload, byteLength) {
+    if (byteLength <= this.maxQueuedBytes && byteLength <= this.maxTotalQueuedBytes) return false;
+    if (state.queuedCount > ZERO &&
+        !this.drainHealthySocketForRoom(ws, state, () => state.queuedCount > ZERO)) return true;
+    if (state.queuedCount === ZERO && this.canDrainHealthyHead(ws, state, byteLength, true)) {
       this.writeImmediateFrame(ws, state, wirePayload, byteLength);
-      return;
+      return true;
     }
+    return false;
+  }
+
+  enqueuePreparedFrame(ws, state, wirePayload, byteLength, priority) {
+    if (this.tryDirectWriteOversizedQueueFrame(ws, state, wirePayload, byteLength)) return;
     if (!this.ensurePerSocketEnqueueRoom(ws, state, byteLength)) return;
     const wsPerSocketStalled = !this.canWriteFramePerSocket(ws, byteLength);
     if (this.totalQueuedBytes + byteLength > this.maxTotalQueuedBytes &&
