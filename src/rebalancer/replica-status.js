@@ -20,6 +20,10 @@ import {
   ReplicaStatus,
   WORKFLOW_STEP_TO_STATUS,
 } from './replica-operation-progress.js';
+import {
+  isGenesisFoundingCreateOperation,
+  ReplicaOperationField,
+} from './replica-operation-constants.js';
 
 const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_OBJECT = 'object';
@@ -82,6 +86,14 @@ function readOriginalCreateMetadata(rawHistory, metadataKey) {
 
 function readOriginalCreateBootstrapMembership(rawHistory) {
   return readOriginalCreateMetadata(rawHistory, OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP);
+}
+
+function isGenesisFoundingCreateOperationHistory(type, rawHistory) {
+  return isGenesisFoundingCreateOperation({
+    type,
+    [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]:
+      readOriginalCreateBootstrapMembership(rawHistory),
+  });
 }
 
 function readOriginalCreatePlacementAdmission(rawHistory) {
@@ -511,6 +523,7 @@ export {
   getAllStatusValues,
   isValidStatus,
   getOperationMetadataValue,
+  isGenesisFoundingCreateOperationHistory,
   readOriginalCreateBootstrapMembership,
   readOriginalCreatePlacementAdmission,
   getOperationMetadataString,

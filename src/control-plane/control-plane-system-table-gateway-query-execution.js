@@ -44,7 +44,7 @@ import {
 } from './control-plane-write-identity.js';
 import {
   executeSqlEngineReadWithPagination,
-} from '../cdc/system-table-paginated-read.js';
+} from './control-plane-system-table-gateway-paginated-read.js';
 
 const SQL_SYNTAX_ERROR = QUERY_ERROR_CODE.SYNTAX_ERROR;
 const SQL_WRITE_AST_TYPES = new Set([AST_TYPE.INSERT, AST_TYPE.UPDATE, AST_TYPE.DELETE]);

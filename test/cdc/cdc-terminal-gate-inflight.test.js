@@ -42,6 +42,15 @@ import {INITIAL_PARTITION_IDS} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {ERRORS} from '../../src/constants/errors.js';
 import {TABLES} from '../../src/constants/index.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+} from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  DEFAULT_PAGINATED_READ_PAGE_ROWS,
+} from '../../src/control-plane/control-plane-system-table-gateway-paginated-read.js';
+import {
+  buildControlPlaneReadAuthority,
+} from '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
 
 const TURNS = 60;
 const CLOCK_STEP_LIMIT = 5000;
@@ -52,6 +61,14 @@ const SHUT_DOWN = CDC_CONSTANTS.CDC_ERROR_CODE?.SHUT_DOWN ??
 const NODE_ROW = Object.freeze({
   node_id: 'n-1', node_address: 'ws://n-1', status: 'ACTIVE',
 });
+
+function buildOrderedNodeRows(count) {
+  return Array.from({length: count}, (_, index) => ({
+    ...NODE_ROW,
+    node_id: `n-${String(index).padStart(4, '0')}`,
+    node_address: `ws://n-${String(index).padStart(4, '0')}`,
+  }));
+}
 
 async function turns(count = TURNS) {
   for (let turn = count; turn > 0; turn -= 1) {
@@ -281,3 +298,55 @@ for (const variant of ['thrown', 'returned']) {
       'the leg\'s own answer stays the cause');
   });
 }
+
+test('K5 (paginated): owner-RPC page 1 in flight at the mark answers a ' +
+  'full page: page 2 is never issued and no repair is applied', async () => {
+  const owner = composeOwner();
+  const box = catchupNodes(owner);
+  await untilHeld(owner, 'owner-rpc-read');
+  owner.service.markShuttingDown();
+  const fullPageRows = buildOrderedNodeRows(DEFAULT_PAGINATED_READ_PAGE_ROWS);
+  owner.answer({success: true, rows: fullPageRows});
+  await turns();
+  assert.deepEqual(callsAfterMark(owner), [],
+    'page 2 is never issued and no cache repair is applied after terminal');
+  assert.equal(owner.cache.has(TABLES.NODES, fullPageRows[0].node_id), false,
+    'no row from page 1 is applied to the cache after terminal');
+  assertCatchupTerminal(box);
+});
+
+test('S8: preferred-owner-RPC read whose local read succeeded before the ' +
+  'mark propagates SHUT_DOWN instead of falling back to the local snapshot',
+async () => {
+  const owner = composeOwner({local: true});
+  const readBox = track(owner.service.executeAuthoritativeSystemTableRead(
+    TABLES.NODES,
+    'SELECT * FROM nodes',
+    [],
+    {
+      readAuthority: buildControlPlaneReadAuthority({
+        authoritativeReadMode:
+          CONTROL_PLANE_AUTHORITATIVE_READ_MODE
+            .OWNER_RPC_PREFERRED_SQL_FALLBACK,
+      }),
+    },
+  ));
+  await untilHeld(owner, 'local-read');
+  owner.answer({success: true, rows: [{...NODE_ROW}]});
+  await untilHeld(owner, 'owner-rpc-read');
+  owner.service.markShuttingDown();
+  owner.answer({
+    success: true,
+    rows: buildOrderedNodeRows(DEFAULT_PAGINATED_READ_PAGE_ROWS),
+  });
+  await turns();
+  assert.deepEqual(callsAfterMark(owner), [],
+    'no page 2 or SQL fallback is issued after terminal');
+  assert.notEqual(readBox.outcome, null, 'the read settles at terminal');
+  assert.equal(readBox.outcome.value?.success, false,
+    'shutdown does not fall back to the pre-mark local snapshot');
+  assert.equal(readBox.outcome.value?.code, SHUT_DOWN,
+    'propagates typed SHUT_DOWN code');
+  assert.equal(readBox.outcome.value?.errorCode, SHUT_DOWN,
+    'propagates typed SHUT_DOWN errorCode');
+});

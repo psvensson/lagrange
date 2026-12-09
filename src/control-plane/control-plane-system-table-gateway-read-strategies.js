@@ -15,7 +15,7 @@ import {isValidLeaderReadAuthorityWitness} from
   './control-plane-authoritative-read-witness.js';
 import {
   executeSqlEngineReadWithPagination,
-} from '../cdc/system-table-paginated-read.js';
+} from './control-plane-system-table-gateway-paginated-read.js';
 
 const COMPLETE_TABLE_READ_SQL_PATTERN =
   /^SELECT\s+\*\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)\s*;?$/iu;

@@ -18,7 +18,7 @@ import {
   executePaginatedSystemTableRead,
   executeSqlEngineReadWithPagination,
   parseUnpaginatedSystemTableFullRead,
-} from '../cdc/system-table-paginated-read.js';
+} from '../control-plane/control-plane-system-table-gateway-paginated-read.js';
 
 const BACKFILL_REDIRECT_LOOP_ERROR_CODE = 'BACKFILL_REDIRECT_LOOP';
 

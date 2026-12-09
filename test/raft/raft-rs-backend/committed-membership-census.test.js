@@ -226,7 +226,6 @@ test('T7: the stamp is carried, never re-derived: the set of files that ' +
     'src/rebalancer/operation-workflow-dispatch-response-reconcile.js',
     'src/rebalancer/operation-workflow-owner-ports.js',
     'src/rebalancer/operation-workflow-replace-target-binding.js',
-    'src/rebalancer/replica-operation-repository-incomplete-read-methods.js',
     'src/rebalancer/replica-operation-repository-row-methods.js',
     'src/rebalancer/replica-status.js',
     // The target: request intake, validation, the partition, the port.

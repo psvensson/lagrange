@@ -8,7 +8,7 @@ import {LoggingService} from '../logging/logging-service.js';
 import {CDC_OPERATION, METRICS_LOG_TAG} from '../constants/index.js';
 import {
   executeSqlEngineReadWithPagination,
-} from '../cdc/system-table-paginated-read.js';
+} from '../control-plane/control-plane-system-table-gateway-paginated-read.js';
 import {
   CACHE_HYDRATION_ERROR_MSG,
   CACHE_HYDRATION_DEFAULT_OPTIONS,

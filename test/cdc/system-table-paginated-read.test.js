@@ -56,7 +56,7 @@ import {
   executeSqlEngineReadWithPagination,
   isOversizedPageFailure,
   parseUnpaginatedSystemTableFullRead,
-} from '../../src/cdc/system-table-paginated-read.js';
+} from '../../src/control-plane/control-plane-system-table-gateway-paginated-read.js';
 import {
   ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
   ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,

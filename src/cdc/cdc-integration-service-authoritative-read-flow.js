@@ -27,10 +27,11 @@ import {
 import {
   CONTROL_PLANE_READ_LEADER_MODE,
 } from '../control-plane/control-plane-system-table-gateway-constants.js';
+import {CDC_ERROR_CODE} from './cdc-constants.js';
 import {
   executeAuthoritativeReadWithPagination,
   parseUnpaginatedSystemTableFullRead,
-} from './system-table-paginated-read.js';
+} from '../control-plane/control-plane-system-table-gateway-paginated-read.js';
 const {
   AUTHORITATIVE_READ_SOURCE,
   AUTHORITATIVE_ROW_VERSION_FIELD_CANDIDATES,
@@ -518,6 +519,15 @@ function attachAuthoritativeReadQueryOptions(deliveryOptions, options) {
   };
 }
 
+function isShutDownAuthoritativeReadResult(result) {
+  return result?.code === CDC_ERROR_CODE.SHUT_DOWN ||
+    result?.errorCode === CDC_ERROR_CODE.SHUT_DOWN;
+}
+
+function canUsePreferredLocalReadAfterOwnerRpc(ownerRpcResult, canServePreferredLocalRead) {
+  return ownerRpcResult.success !== true && canServePreferredLocalRead;
+}
+
 async function executeAuthoritativeSystemTableRead(
   service,
   tableName,
@@ -714,7 +724,11 @@ async function executeAuthoritativeSystemTableRead(
   );
 
   if (ownerRpcResult !== null) {
-    if (ownerRpcResult.success !== true && canServePreferredLocalRead) {
+    if (isShutDownAuthoritativeReadResult(ownerRpcResult)) {
+      return ownerRpcResult;
+    }
+
+    if (canUsePreferredLocalReadAfterOwnerRpc(ownerRpcResult, canServePreferredLocalRead)) {
       return buildLocalReadResult();
     }
 

@@ -1,8 +1,6 @@
 import {GROWTH_PROMOTION_COHORT_UNRESOLVED} from './growth-promotion-subject.js';
 import {memoizedParseStepsHistoryString} from './steps-history-parse-memo.js';
-import {isGenesisFoundingCreateOperation, ReplicaOperationField} from
-  './replica-operation-constants.js';
-import {readOriginalCreateBootstrapMembership} from './replica-status.js';
+import {isGenesisFoundingCreateOperationHistory} from './replica-status.js';
 import {assertCanonicalRebalancerEntityIdentity} from './rebalancer-entity-identity.js';
 import {
   PRIORITY_RECOVERY_INCOMPLETE_OPERATION_STEP_ORDER,
@@ -29,11 +27,7 @@ function readOperationOccupancy(row) {
     entityType: row.entity_type, entityId: row.entity_id,
   });
   const stepsHistory = memoizedParseStepsHistoryString(row.steps_history);
-  const founder = isGenesisFoundingCreateOperation({
-    type: row.type,
-    [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]:
-      readOriginalCreateBootstrapMembership(stepsHistory),
-  });
+  const founder = isGenesisFoundingCreateOperationHistory(row.type, stepsHistory);
   return Object.freeze({
     operationId: row.operation_id,
     type: row.type,

@@ -11,11 +11,7 @@ import {
 } from '../rebalancer/replica-operation-progress.js';
 import {isIncompleteOperationRowStep} from
   '../rebalancer/replica-operation-step-policy.js';
-import {
-  ReplicaOperationField,
-  isGenesisFoundingCreateOperation,
-} from '../rebalancer/replica-operation-constants.js';
-import {readOriginalCreateBootstrapMembership} from
+import {isGenesisFoundingCreateOperationHistory} from
   '../rebalancer/replica-status.js';
 import {MEMBERSHIP_OBLIGATION} from
   '../rebalancer/replica-operation-message-group-membership-permit.js';
@@ -135,12 +131,7 @@ function isFailedOrSupersededCreateOrReplaceRow(row) {
 }
 
 function isActiveFounderCreateRow(row, history) {
-  const bootstrapMembership = readOriginalCreateBootstrapMembership(history);
-  const founder = isGenesisFoundingCreateOperation({
-    type: row.type,
-    [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]: bootstrapMembership,
-  });
-  if (!founder) {
+  if (!isGenesisFoundingCreateOperationHistory(row.type, history)) {
     return false;
   }
   return row.workflow_step === WORKFLOW_STEP.ACTIVE ||
