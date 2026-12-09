@@ -6,6 +6,10 @@ import {
   PRESSURE_GOVERNOR_ERROR_CODE,
 } from './pressure-governor.js';
 import {ROUTER_ERROR_MSG} from '../constants/transport.js';
+import {
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+} from '../transport/transport-error-codes.js';
+import {QUERY_RESULT_BUDGET_ERROR_CODE} from '../query/query-result-budget.js';
 import {CDC_ERROR_CODE} from '../cdc/cdc-constants.js';
 import {
   isPartitionWriteFailureCode,
@@ -281,6 +285,12 @@ function isControlPlaneWriterShutDown(value) {
     isControlPlaneWriterShutDownCandidate);
 }
 
+function isDeterministicOversizedFailureCandidate(candidate) {
+  const errorCode = getDirectControlPlaneErrorCode(candidate);
+  return errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED ||
+    errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE;
+}
+
 function isTypedCommittedStatementFailure(candidate) {
   return candidate?.committed === true &&
     candidate?.outcome === COMMITTED_STATEMENT_FAILURE_OUTCOME &&
@@ -293,9 +303,12 @@ function classifyTypedDistributedFailureCandidate(value) {
     value.participantFailures :
     (Array.isArray(value?.partitionErrors) ? value.partitionErrors : null);
   if (!failures || failures.length === 0) {
-    return TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
+    return isDeterministicOversizedFailureCandidate(value?.firstFailedParticipant) ?
+      TYPED_DISTRIBUTED_FAILURE_DECISION.TERMINAL :
+      TYPED_DISTRIBUTED_FAILURE_DECISION.UNCLASSIFIED;
   }
-  if (failures.some(isTypedCommittedStatementFailure)) {
+  if (failures.some(isTypedCommittedStatementFailure) ||
+      failures.every(isDeterministicOversizedFailureCandidate)) {
     return TYPED_DISTRIBUTED_FAILURE_DECISION.TERMINAL;
   }
   if (failures.some(isRetryableControlPlaneCandidate)) {

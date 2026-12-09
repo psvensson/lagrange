@@ -24,9 +24,14 @@ import {
 } from '../../src/transport/message-router.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
 import {QueryExecutor} from '../../src/query/query-executor.js';
+import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {SQLParser} from '../../src/query/sql-parser.js';
+import {QUERY_ERROR_CODE} from '../../src/query/query-constants.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE} from '../../src/query/query-result-budget.js';
-import {isNormalizedQueryBudget} from '../../src/wasm-service/query-budget-constants.js';
+import {
+  isNormalizedQueryBudget,
+  normalizeQueryBudget,
+} from '../../src/wasm-service/query-budget-constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {getSystemCachePrimaryKeyField} from '../../src/cache/system-cache-key-descriptor.js';
 import {
@@ -42,11 +47,19 @@ import {
   DEFAULT_PAGINATED_READ_PAGE_MAX_BYTES,
   DEFAULT_PAGINATED_READ_PAGE_ROWS,
   PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE,
+  areSweepWitnessesConsistent,
   buildKeysetPageQuery,
   buildSqlEnginePageQueryOptions,
+  executeAuthoritativeReadWithPagination,
   executePaginatedSystemTableRead,
+  executeSqlEngineReadWithPagination,
+  isOversizedPageFailure,
   parseUnpaginatedSystemTableFullRead,
 } from '../../src/cdc/system-table-paginated-read.js';
+import {
+  ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+} from '../../src/transport/transport-error-codes.js';
 import {
   buildControlPlaneReadAuthority,
 } from '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
@@ -67,6 +80,9 @@ import {
 } from '../control-plane/serve-eligibility-test-support.js';
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
+import {
+  createCanonicalSystemCache,
+} from '../test-helpers/canonical-system-metadata-seed.js';
 
 const HOST = '127.0.0.1';
 const TWO_MIB = 2 * 1024 * 1024;
@@ -827,4 +843,336 @@ test('real-transport >5 MiB paginated authoritative hydration for ' +
     await leaderRouter.shutdown();
     resetProcess();
   }
+});
+
+test('B1: isOversizedPageFailure unwraps DISTRIBUTED_PARTICIPANT_FAILURE and ' +
+  'real SQLQueryEngine + QueryExecutor + PartitionService adapts 200 -> 100 ' +
+  'over >5 MiB replica_operations', {timeout: 30000}, async (t) => {
+  // Unit discrimination: wrapped oversized vs mixed transient failures.
+  t.equal(
+    isOversizedPageFailure({
+      success: false,
+      errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+      participantFailures: [{errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED}],
+    }),
+    true,
+    'unwraps DISTRIBUTED_PARTICIPANT_FAILURE when all participants hit BYTES_EXHAUSTED',
+  );
+  t.equal(
+    isOversizedPageFailure({
+      success: false,
+      errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+      participantFailures: [{errorCode: ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE}],
+    }),
+    true,
+    'unwraps DISTRIBUTED_PARTICIPANT_FAILURE when all participants hit ROUTER_RESPONSE_FRAME_OVERSIZED',
+  );
+  t.equal(
+    isOversizedPageFailure({
+      success: false,
+      errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+      firstFailedParticipant: {errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED},
+    }),
+    true,
+    'unwraps firstFailedParticipant when participantFailures is absent',
+  );
+  t.equal(
+    isOversizedPageFailure({
+      success: false,
+      errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+      participantFailures: [
+        {errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED},
+        {errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE},
+      ],
+    }),
+    false,
+    'never misclassifies mixed transient + oversized participantFailures as oversized',
+  );
+
+  // Real SQLQueryEngine + QueryExecutor + PartitionService over real WebSocket.
+  configureProcess('s3-b1-sql-engine-leader');
+  const ports = createPortAllocator();
+  const leaderPort = ports.getPort();
+  const followerPort = ports.getPort();
+  const leaderRouter = new MessageRouter({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId: 's3-b1-sql-engine-leader',
+    wsHost: HOST,
+    wsPort: leaderPort,
+  });
+  const followerRouter = new MessageRouter({
+    bootIncarnation: TEST_BOOT_INCARNATION,
+    nodeId: 's3-b1-sql-engine-follower',
+    wsHost: HOST,
+    wsPort: followerPort,
+  });
+
+  const opsPartitionId = INITIAL_PARTITION_IDS[TABLES.REPLICA_OPERATIONS];
+  const opsAddress = `s3-b1-sql-engine-leader/partition/${opsPartitionId}-r1`;
+  const opsHost = createSqlitePartitionHost({
+    nodeId: 's3-b1-sql-engine-leader',
+    tableName: TABLES.REPLICA_OPERATIONS,
+    partitionId: opsPartitionId,
+    replicaId: `${opsPartitionId}-r1`,
+  });
+  const opsRowCount = 520;
+  seedLargeReplicaOperations(opsHost.db, opsRowCount, 10_500);
+
+  const routingCache = createCanonicalSystemCache({
+    tables: [{
+      table_id: TABLES.REPLICA_OPERATIONS,
+      table_name: TABLES.REPLICA_OPERATIONS,
+      schema_json: JSON.stringify(getSchemaByTableName(TABLES.REPLICA_OPERATIONS)),
+    }],
+    partitions: [{
+      partition_id: opsPartitionId,
+      table_id: TABLES.REPLICA_OPERATIONS,
+      table_name: TABLES.REPLICA_OPERATIONS,
+      leader_node_id: 's3-b1-sql-engine-leader',
+      replica_count: 1,
+      partition_key_start: null,
+      partition_key_end: null,
+    }],
+    services: [{
+      service_id: `${opsPartitionId}-r1`,
+      service_type: SERVICE_TYPE.PARTITION,
+      partition_id: opsPartitionId,
+      node_id: 's3-b1-sql-engine-leader',
+      raft_role: RAFT_ROLE.LEADER,
+      status: SERVICE_STATUS.ACTIVE,
+      address: opsAddress,
+    }],
+  });
+
+  const sqlEngine = new SQLQueryEngine({
+    messageRouter: followerRouter,
+    systemCache: routingCache,
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner({
+      defaultAnswer: serveEligibilityAnswer(true),
+    }),
+    autoStartDistributedTransactionRecovery: false,
+  });
+
+  try {
+    await leaderRouter.initialize({startServer: true});
+    await followerRouter.initialize({startServer: true});
+    bindDirectWebSocketQueryTransport(followerRouter);
+    leaderRouter.register(opsAddress, (envelope) =>
+      opsHost.handleRemoteQuery(envelope.payload));
+    await followerRouter.connectToNode(
+      's3-b1-sql-engine-leader',
+      `ws://${HOST}:${leaderPort}`,
+    );
+    await waitUntil(
+      () => leaderRouter.nodeConnections.get('s3-b1-sql-engine-follower')?.state ===
+        ConnectionState.CONNECTED,
+      'leader adopted SQLQueryEngine follower connection',
+    );
+
+    const observedPageOutcomes = [];
+    const origExecuteQuery = sqlEngine.executeQuery.bind(sqlEngine);
+    sqlEngine.executeQuery = async (sql, params, opts) => {
+      const res = await origExecuteQuery(sql, params, opts);
+      observedPageOutcomes.push({
+        limit: params[params.length - 1],
+        success: res?.success === true,
+        errorCode: res?.errorCode ?? null,
+        firstParticipantCode: res?.firstFailedParticipant?.errorCode ?? null,
+      });
+      return res;
+    };
+
+    const result = await executeSqlEngineReadWithPagination(
+      sqlEngine,
+      TABLES.REPLICA_OPERATIONS,
+      'SELECT * FROM replica_operations',
+      [],
+      {},
+    );
+
+    t.equal(
+      observedPageOutcomes[0].limit,
+      200,
+      'first page starts at default 200 rows',
+    );
+    t.equal(
+      observedPageOutcomes[0].success,
+      false,
+      'first 200-row page (~2.1 MiB) hits per-page byte budget',
+    );
+    t.equal(
+      observedPageOutcomes[0].errorCode,
+      QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+      'SQLQueryEngine wraps partition BYTES_EXHAUSTED in DISTRIBUTED_PARTICIPANT_FAILURE',
+    );
+    t.equal(
+      observedPageOutcomes[0].firstParticipantCode,
+      QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED,
+      'wrapped participant carries typed BYTES_EXHAUSTED',
+    );
+    t.equal(
+      observedPageOutcomes[1].limit,
+      100,
+      'pagination adapts 200 -> 100 after unwrapping DISTRIBUTED_PARTICIPANT_FAILURE',
+    );
+    t.equal(result.success, true, 'real SQLQueryEngine paginated read completes cleanly');
+    t.equal(result.rows.length, opsRowCount, 'returned all 520 rows without loss');
+    t.equal(result.paginationStats.finalPageRows, 100, 'settled on adapted 100-row pages');
+    t.equal(
+      leaderRouter.getStats().serviceResponseWriter.oversizedFrames,
+      0,
+      'zero oversized frames on real SQLQueryEngine path',
+    );
+  } finally {
+    await sqlEngine.shutdown();
+    opsHost.db.close();
+    await followerRouter.shutdown();
+    await leaderRouter.shutdown();
+    resetProcess();
+  }
+});
+
+test('NB-1/NB-2/NB-4: monotonic appliedIndex presence fence, strict cursor ' +
+  'monotonicity, and tighter caller budgets.RESULT_MAX_BYTES ceiling',
+async (t) => {
+  // NB-1: null middle page cannot hide appliedIndex regression.
+  const baseWitness = {
+    partitionId: INITIAL_PARTITION_IDS[TABLES.REPLICA_OPERATIONS],
+    servingNodeId: 'node-1',
+    servingReplicaId: 'ops-r1',
+    term: 4,
+    role: RAFT_ROLE.LEADER,
+    appliedIndex: 100,
+  };
+  t.equal(
+    areSweepWitnessesConsistent(baseWitness, {...baseWitness, appliedIndex: null}, 100),
+    false,
+    'NB-1: witness dropping appliedIndex to null fails consistency fence',
+  );
+  t.equal(
+    areSweepWitnessesConsistent(baseWitness, {...baseWitness, appliedIndex: 99}, 100),
+    false,
+    'NB-1: witness regressing below maxObservedAppliedIndex fails fence',
+  );
+
+  const plan = parseUnpaginatedSystemTableFullRead(
+    TABLES.REPLICA_OPERATIONS,
+    'SELECT * FROM replica_operations',
+    [],
+  );
+  let nb1Call = 0;
+  const nb1Result = await executePaginatedSystemTableRead(
+    plan,
+    async () => {
+      nb1Call += 1;
+      const appliedIndex = nb1Call === 1 ? 100 : (nb1Call === 2 ? null : 90);
+      return {
+        success: true,
+        rows: [{operation_id: `op-${String(nb1Call).padStart(3, '0')}`}],
+        rowSetComplete: true,
+        readAuthorityWitness: {...baseWitness, appliedIndex},
+      };
+    },
+    {pageRows: 1, maxSweepRestarts: 0},
+  );
+  t.equal(nb1Result.success, false, 'NB-1: null middle appliedIndex aborts sweep');
+  t.equal(
+    nb1Result.errorCode,
+    PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE.SWEEP_AUTHORITY_CHANGED,
+  );
+
+  // NB-2: strictly decreasing cursor aborts with CURSOR_STALLED (not just equality).
+  let nb2Call = 0;
+  const regressedSingle = await executePaginatedSystemTableRead(
+    plan,
+    async () => {
+      nb2Call += 1;
+      return {
+        success: true,
+        rows: [{operation_id: nb2Call === 1 ? 'op-010' : 'op-005'}],
+        rowSetComplete: true,
+        readAuthorityWitness: baseWitness,
+      };
+    },
+    {pageRows: 1},
+  );
+  t.equal(regressedSingle.success, false, 'NB-2: regressed single-PK cursor aborts');
+  t.equal(
+    regressedSingle.errorCode,
+    PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE.CURSOR_STALLED,
+  );
+
+  const compositePlan = parseUnpaginatedSystemTableFullRead(
+    TABLES.MODULE_MANIFESTS,
+    'SELECT * FROM module_manifests',
+    [],
+  );
+  let nb2CompCall = 0;
+  const regressedComposite = await executePaginatedSystemTableRead(
+    compositePlan,
+    async () => {
+      nb2CompCall += 1;
+      return {
+        success: true,
+        rows: [{
+          namespace: 'ns-a',
+          name: nb2CompCall === 1 ? 'mod-02' : 'mod-01',
+          version: '1.0.0',
+        }],
+        rowSetComplete: true,
+        readAuthorityWitness: baseWitness,
+      };
+    },
+    {pageRows: 1},
+  );
+  t.equal(regressedComposite.success, false, 'NB-2: regressed composite-PK cursor aborts');
+  t.equal(
+    regressedComposite.errorCode,
+    PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE.CURSOR_STALLED,
+  );
+
+  // NB-4: tighter caller budgets.RESULT_MAX_BYTES is never widened to 1.5 MiB.
+  const tightCeiling = 262_144;
+  const tightBudget = normalizeQueryBudget({RESULT_MAX_BYTES: tightCeiling});
+  const seenSqlEngineMaxBytes = [];
+  await executeSqlEngineReadWithPagination(
+    {
+      executeQuery: async (_sql, _params, opts) => {
+        seenSqlEngineMaxBytes.push({
+          resultMaxBytes: opts.resultMaxBytes,
+          budgetMaxBytes: opts.budgets?.RESULT_MAX_BYTES,
+        });
+        return {success: true, rows: [], rowSetComplete: true};
+      },
+    },
+    TABLES.REPLICA_OPERATIONS,
+    'SELECT * FROM replica_operations',
+    [],
+    {budgets: tightBudget},
+  );
+  t.same(
+    seenSqlEngineMaxBytes,
+    [{resultMaxBytes: tightCeiling, budgetMaxBytes: tightCeiling}],
+    'NB-4: executeSqlEngineReadWithPagination honors tighter caller budgets.RESULT_MAX_BYTES',
+  );
+
+  const seenAuthMaxBytes = [];
+  await executeAuthoritativeReadWithPagination(
+    plan,
+    'SELECT * FROM replica_operations',
+    [],
+    {queryOptions: {budgets: tightBudget}},
+    async (_sql, _params, opts) => {
+      seenAuthMaxBytes.push({
+        resultMaxBytes: opts.queryOptions.resultMaxBytes,
+        budgetMaxBytes: opts.queryOptions.budgets?.RESULT_MAX_BYTES,
+      });
+      return {success: true, rows: [], rowSetComplete: true};
+    },
+  );
+  t.same(
+    seenAuthMaxBytes,
+    [{resultMaxBytes: tightCeiling, budgetMaxBytes: tightCeiling}],
+    'NB-4: executeAuthoritativeReadWithPagination honors tighter caller budgets.RESULT_MAX_BYTES',
+  );
 });

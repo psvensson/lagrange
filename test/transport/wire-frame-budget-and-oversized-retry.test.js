@@ -36,6 +36,11 @@ import {
 import {PartitionService} from '../../src/partition/partition-service.js';
 import {QueryExecutor} from '../../src/query/query-executor.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE} from '../../src/query/query-result-budget.js';
+import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from '../../src/query/query-constants.js';
+import {
+  isRetryableControlPlaneError,
+  isTerminalTypedDistributedFailure,
+} from '../../src/control-plane/control-plane-error-classification.js';
 import {RESULT_MAX_BYTES} from '../../src/wasm-service/query-budget-constants.js';
 import {withFoundingStamp} from '../partition/partition-founding-stamp.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
@@ -549,4 +554,69 @@ test('executeRemoteQuery (wireRead: true) enforces WIRE_SAFE_RESULT_MAX_BYTES ' 
     await leaderRouter.shutdown();
     resetProcess();
   }
+});
+
+test('NB-5: control-plane error classification treats deterministic oversized ' +
+  'DISTRIBUTED_PARTICIPANT_FAILURE as terminal (non-retryable) while keeping ' +
+  'mixed transient failures retryable', (t) => {
+  const bytesExhaustedWrapped = {
+    success: false,
+    errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+    error: QUERY_ERROR_MSG.DISTRIBUTED_PARTICIPANT_FAILURE,
+    participantFailures: [{
+      errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED,
+      error: 'Query result byte budget exhausted',
+    }],
+  };
+  t.equal(
+    isTerminalTypedDistributedFailure(bytesExhaustedWrapped),
+    true,
+    'BYTES_EXHAUSTED wrapped in DISTRIBUTED_PARTICIPANT_FAILURE is terminal',
+  );
+  t.equal(
+    isRetryableControlPlaneError(bytesExhaustedWrapped),
+    false,
+    'outer control-plane retry loops do not retry BYTES_EXHAUSTED participant failure',
+  );
+
+  const frameOversizedWrapped = {
+    success: false,
+    errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+    error: QUERY_ERROR_MSG.DISTRIBUTED_PARTICIPANT_FAILURE,
+    firstFailedParticipant: {
+      errorCode: ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+      error: 'Serialized SERVICE_RESPONSE exceeds max limit 4194304 bytes',
+    },
+  };
+  t.equal(
+    isTerminalTypedDistributedFailure(frameOversizedWrapped),
+    true,
+    'ROUTER_RESPONSE_FRAME_OVERSIZED wrapped in firstFailedParticipant is terminal',
+  );
+  t.equal(
+    isRetryableControlPlaneError(frameOversizedWrapped),
+    false,
+    'outer control-plane retry loops do not retry oversized frame participant failure',
+  );
+
+  const mixedTransient = {
+    success: false,
+    errorCode: QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE,
+    error: QUERY_ERROR_MSG.DISTRIBUTED_PARTICIPANT_FAILURE,
+    participantFailures: [
+      {errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED},
+      {error: 'Message timeout'},
+    ],
+  };
+  t.equal(
+    isTerminalTypedDistributedFailure(mixedTransient),
+    false,
+    'mixed oversized + transient timeout is not classified terminal',
+  );
+  t.equal(
+    isRetryableControlPlaneError(mixedTransient),
+    true,
+    'mixed oversized + transient timeout remains retryable',
+  );
+  t.end();
 });

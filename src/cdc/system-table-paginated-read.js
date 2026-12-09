@@ -19,6 +19,7 @@ import {WIRE_SAFE_RESULT_MAX_BYTES} from '../constants/transport.js';
 import {
   ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
 } from '../transport/transport-error-codes.js';
+import {QUERY_ERROR_CODE} from '../query/query-constants.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE} from '../query/query-result-budget.js';
 import {normalizeQueryBudget} from '../wasm-service/query-budget-constants.js';
 
@@ -32,17 +33,8 @@ const DEFAULT_PAGINATED_READ_PAGE_MAX_BYTES = Math.floor(
 const FULL_TABLE_SELECT_PATTERN =
   /^SELECT\s+\*\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+ORDER\s+BY\s+([A-Za-z_][A-Za-z0-9_]*)(?:\s+(ASC|DESC))?)?\s*;?$/iu;
 const DESC_ORDER_KEYWORD = 'DESC';
-const MATCH_GROUP = Object.freeze({
-  TABLE_NAME: 1,
-  ORDER_COLUMN: 2,
-  ORDER_DIRECTION: 3,
-});
-const SQL_TOKEN = Object.freeze({
-  COLUMN_SEPARATOR: ', ',
-  AND_SEPARATOR: ' AND ',
-  OR_SEPARATOR: ' OR ',
-});
-const CURSOR_BINARY_ENCODING = 'base64';
+const MATCH_GROUP = Object.freeze({TABLE_NAME: 1, ORDER_COLUMN: 2, ORDER_DIRECTION: 3});
+const SQL_TOKEN = Object.freeze({COLUMN_SEPARATOR: ', ', AND_SEPARATOR: ' AND ', OR_SEPARATOR: ' OR '});
 
 const PAGINATED_SYSTEM_TABLE_READ_ERROR_CODE = Object.freeze({
   SWEEP_AUTHORITY_CHANGED: 'PAGINATED_READ_SWEEP_AUTHORITY_CHANGED',
@@ -60,50 +52,27 @@ const PAGINATED_SYSTEM_TABLE_READ_ERROR_MSG = Object.freeze({
     'Paginated system-table read aborted: keyset cursor did not advance across pages',
 });
 
-const SQLITE_SORT_CLASS = Object.freeze({
-  NULL: 0,
-  NUMERIC: 1,
-  TEXT: 2,
-  BLOB: 3,
-  OTHER: 4,
-});
+const SQLITE_SORT_CLASS = Object.freeze({NULL: 0, NUMERIC: 1, TEXT: 2, BLOB: 3, OTHER: 4});
 
 const SWEEP_WITNESS_IDENTITY_FIELDS = Object.freeze([
-  'partitionId',
-  'servingNodeId',
-  'servingReplicaId',
-  'term',
-  'role',
+  'partitionId', 'servingNodeId', 'servingReplicaId', 'term', 'role',
 ]);
 const SWEEP_STEP_OUTCOME = Object.freeze({
-  CONTINUE: 'continue',
-  RESTART: 'restart',
-  RETURN: 'return',
+  CONTINUE: 'continue', RESTART: 'restart', RETURN: 'return',
 });
 
 function lookupSystemTablePrimaryKeyColumns(tableName) {
-  if (!hasSystemCacheKeyDescriptor(tableName)) {
-    return null;
-  }
-  return getSystemCachePrimaryKeyFields(tableName);
+  return hasSystemCacheKeyDescriptor(tableName) ?
+    getSystemCachePrimaryKeyFields(tableName) : null;
 }
 
 function parseUnpaginatedSystemTableFullRead(tableName, sql, params = []) {
   const pkColumns = lookupSystemTablePrimaryKeyColumns(tableName);
-  if (!pkColumns) {
-    return null;
-  }
-  if (Array.isArray(params) && params.length > 0) {
-    return null;
-  }
+  if (!pkColumns || (Array.isArray(params) && params.length > 0)) return null;
   const trimmedSql = typeof sql === 'string' ? sql.trim() : '';
-  if (trimmedSql.length === 0) {
-    return Object.freeze({tableName, pkColumns, orderBy: null});
-  }
+  if (trimmedSql.length === 0) return Object.freeze({tableName, pkColumns, orderBy: null});
   const match = trimmedSql.match(FULL_TABLE_SELECT_PATTERN);
-  if (!match || match[MATCH_GROUP.TABLE_NAME] !== tableName) {
-    return null;
-  }
+  if (!match || match[MATCH_GROUP.TABLE_NAME] !== tableName) return null;
   const orderBy = match[MATCH_GROUP.ORDER_COLUMN] ?
     Object.freeze({
       column: match[MATCH_GROUP.ORDER_COLUMN],
@@ -169,12 +138,39 @@ function buildKeysetPageQuery(tableName, pkColumns, cursor, limit) {
   };
 }
 
-function isOversizedPageFailure(result) {
-  const errorCode = result?.errorCode || result?.code || null;
+function isOversizedPageErrorCode(errorCode) {
   return (
     errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED ||
     errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE
   );
+}
+
+function isOversizedParticipantEntry(entry) {
+  if (!entry || typeof entry !== 'object') {
+    return false;
+  }
+  return isOversizedPageErrorCode(entry.errorCode) ||
+    isOversizedPageErrorCode(entry.code);
+}
+
+function isOversizedPageFailure(result) {
+  if (!result || typeof result !== 'object') {
+    return false;
+  }
+  if (isOversizedPageErrorCode(result.errorCode) ||
+      isOversizedPageErrorCode(result.code)) {
+    return true;
+  }
+  if (result.errorCode !== QUERY_ERROR_CODE.DISTRIBUTED_PARTICIPANT_FAILURE) {
+    return false;
+  }
+  const participantFailures = Array.isArray(result.participantFailures) ?
+    result.participantFailures :
+    null;
+  if (participantFailures && participantFailures.length > 0) {
+    return participantFailures.every(isOversizedParticipantEntry);
+  }
+  return isOversizedParticipantEntry(result.firstFailedParticipant);
 }
 
 function extractCursorFromRow(pkColumns, row) {
@@ -190,22 +186,6 @@ function extractCursorFromRow(pkColumns, row) {
     cursor.push(value);
   }
   return cursor;
-}
-
-function encodeCursorComponent(value) {
-  if (typeof value === 'bigint') {
-    return `bi:${value.toString()}`;
-  }
-  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value)) {
-    return `bl:${Buffer.from(
-      value.buffer, value.byteOffset, value.byteLength,
-    ).toString(CURSOR_BINARY_ENCODING)}`;
-  }
-  return `${typeof value}:${JSON.stringify(value)}`;
-}
-
-function encodeCursorIdentity(cursor) {
-  return JSON.stringify(cursor.map(encodeCursorComponent));
 }
 
 function sqliteSortClassOf(value) {
@@ -244,6 +224,16 @@ function compareSqliteOrderValues(left, right) {
   return leftText > rightText ? 1 : 0;
 }
 
+function compareCursors(leftCursor, rightCursor) {
+  for (let index = 0; index < leftCursor.length; index += 1) {
+    const cmp = compareSqliteOrderValues(leftCursor[index], rightCursor[index]);
+    if (cmp !== 0) {
+      return cmp;
+    }
+  }
+  return 0;
+}
+
 function applyRequestedOrderBy(rows, orderBy) {
   if (!orderBy || rows.length <= 1) {
     return rows;
@@ -259,35 +249,45 @@ function hasWitnessObject(witness) {
   return Boolean(witness && typeof witness === 'object' && !Array.isArray(witness));
 }
 
+function hasSafeAppliedIndex(witness) {
+  return Number.isSafeInteger(witness?.appliedIndex);
+}
+
 function haveSameSweepWitnessAuthority(baselineWitness, pageWitness) {
   return SWEEP_WITNESS_IDENTITY_FIELDS.every(
     (field) => baselineWitness[field] === pageWitness[field],
   );
 }
 
-function didAppliedIndexRegress(previousWitness, pageWitness) {
-  const prevIndex = previousWitness?.appliedIndex;
-  const nextIndex = pageWitness?.appliedIndex;
-  return Number.isSafeInteger(prevIndex) &&
-    Number.isSafeInteger(nextIndex) &&
-    nextIndex < prevIndex;
+function resolveMinimumAllowedAppliedIndex(baselineWitness, maxObservedAppliedIndex) {
+  if (Number.isSafeInteger(maxObservedAppliedIndex)) {
+    return maxObservedAppliedIndex;
+  }
+  if (hasSafeAppliedIndex(maxObservedAppliedIndex)) {
+    return maxObservedAppliedIndex.appliedIndex;
+  }
+  return hasSafeAppliedIndex(baselineWitness) ?
+    baselineWitness.appliedIndex :
+    null;
 }
 
-function areSweepWitnessesConsistent(
-  baselineWitness,
-  pageWitness,
-  previousWitness,
-) {
+function isAppliedIndexConsistent(baselineWitness, pageWitness, maxObservedAppliedIndex) {
+  const minAllowedIndex = resolveMinimumAllowedAppliedIndex(
+    baselineWitness, maxObservedAppliedIndex,
+  );
+  const pageHasIndex = hasSafeAppliedIndex(pageWitness);
+  if (minAllowedIndex !== null && !pageHasIndex) return false;
+  return !pageHasIndex || minAllowedIndex === null ||
+    pageWitness.appliedIndex >= minAllowedIndex;
+}
+
+function areSweepWitnessesConsistent(baselineWitness, pageWitness, maxObservedAppliedIndex = null) {
   const hasBaseline = hasWitnessObject(baselineWitness);
   const hasPage = hasWitnessObject(pageWitness);
-  if (hasBaseline !== hasPage) {
-    return false;
-  }
-  if (!hasBaseline) {
-    return true;
-  }
+  if (hasBaseline !== hasPage) return false;
+  if (!hasBaseline) return true;
   return haveSameSweepWitnessAuthority(baselineWitness, pageWitness) &&
-    !didAppliedIndexRegress(previousWitness, pageWitness);
+    isAppliedIndexConsistent(baselineWitness, pageWitness, maxObservedAppliedIndex);
 }
 
 function haveConsistentParticipantNode(baselineResult, pageResult) {
@@ -297,31 +297,24 @@ function haveConsistentParticipantNode(baselineResult, pageResult) {
 }
 
 function isPageCompletenessConsistent(baselineResult, pageResult) {
-  return baselineResult?.rowSetComplete !== true ||
-    pageResult?.rowSetComplete === true;
+  return baselineResult?.rowSetComplete !== true || pageResult?.rowSetComplete === true;
 }
 
-function areSweepPagesConsistent(baselineResult, pageResult, previousWitness) {
+function areSweepPagesConsistent(baselineResult, pageResult, maxObservedAppliedIndex) {
   return areSweepWitnessesConsistent(
     baselineResult?.readAuthorityWitness ?? null,
     pageResult?.readAuthorityWitness ?? null,
-    previousWitness,
+    maxObservedAppliedIndex,
   ) &&
     haveConsistentParticipantNode(baselineResult, pageResult) &&
     isPageCompletenessConsistent(baselineResult, pageResult);
 }
 
 function stripSinglePagePayloadFields(result) {
-  if (!result || typeof result !== 'object') {
-    return {};
-  }
+  if (!result || typeof result !== 'object') return {};
   const {
-    rowSet: _rowSet,
-    rawRows: _rawRows,
-    columns: _columns,
-    byteLength: _byteLength,
-    residentBytes: _residentBytes,
-    ...rest
+    rowSet: _rowSet, rawRows: _rawRows, columns: _columns,
+    byteLength: _byteLength, residentBytes: _residentBytes, ...rest
   } = result;
   return rest;
 }
@@ -376,12 +369,11 @@ function resolvePageByteBudgetBounds(requestedMaxBytes) {
 function createSweepState() {
   return {
     cursor: null,
-    prevCursorKey: null,
     collectedRows: [],
     seenKeys: new Set(),
     baselineResult: null,
     baselineWitness: null,
-    previousWitness: null,
+    maxObservedAppliedIndex: null,
     allPagesComplete: true,
     pageCount: 0,
   };
@@ -459,8 +451,7 @@ function advanceSweepCursor(plan, sweep, pageRows, budget, sweepRestarts) {
       ),
     };
   }
-  const nextCursorKey = encodeCursorIdentity(nextCursor);
-  if (sweep.prevCursorKey !== null && nextCursorKey === sweep.prevCursorKey) {
+  if (sweep.cursor !== null && compareCursors(nextCursor, sweep.cursor) <= 0) {
     return {
       errorResult: buildPaginatedAbortResult(
         sweep.baselineResult,
@@ -471,7 +462,6 @@ function advanceSweepCursor(plan, sweep, pageRows, budget, sweepRestarts) {
     };
   }
   sweep.cursor = nextCursor;
-  sweep.prevCursorKey = nextCursorKey;
   return {errorResult: null};
 }
 
@@ -499,6 +489,15 @@ function buildSweepReturnStep(result) {
   return {outcome: SWEEP_STEP_OUTCOME.RETURN, result};
 }
 
+function recordObservedAppliedIndex(sweep, pageWitness) {
+  if (!hasSafeAppliedIndex(pageWitness)) {
+    return;
+  }
+  sweep.maxObservedAppliedIndex = sweep.maxObservedAppliedIndex === null ?
+    pageWitness.appliedIndex :
+    Math.max(sweep.maxObservedAppliedIndex, pageWitness.appliedIndex);
+}
+
 function validateAndRecordPageAuthority(
   sweep,
   pageResult,
@@ -512,10 +511,14 @@ function validateAndRecordPageAuthority(
   if (sweep.baselineResult === null) {
     sweep.baselineResult = pageResult;
     sweep.baselineWitness = pageWitness;
-    sweep.previousWitness = pageWitness;
+    recordObservedAppliedIndex(sweep, pageWitness);
     return SWEEP_CONTINUE_STEP;
-  } else if (areSweepPagesConsistent(sweep.baselineResult, pageResult, sweep.previousWitness)) {
-    sweep.previousWitness = pageWitness;
+  } else if (areSweepPagesConsistent(
+    sweep.baselineResult,
+    pageResult,
+    sweep.maxObservedAppliedIndex,
+  )) {
+    recordObservedAppliedIndex(sweep, pageWitness);
     return SWEEP_CONTINUE_STEP;
   } else if (sweepRestarts < maxSweepRestarts) {
     return SWEEP_RESTART_STEP;
@@ -658,6 +661,25 @@ function withPaginatedReadQueryOptions(baseOptions, pageQueryOptions) {
   };
 }
 
+function resolveStrictestPositiveLimit(firstLimit, secondLimit) {
+  const hasFirst = Number.isSafeInteger(firstLimit) && firstLimit > 0;
+  const hasSecond = Number.isSafeInteger(secondLimit) && secondLimit > 0;
+  if (hasFirst && hasSecond) {
+    return Math.min(firstLimit, secondLimit);
+  }
+  if (hasFirst) {
+    return firstLimit;
+  }
+  return hasSecond ? secondLimit : undefined;
+}
+
+function resolveRequestedPageMaxBytes(queryOptions) {
+  return resolveStrictestPositiveLimit(
+    queryOptions?.resultMaxBytes,
+    queryOptions?.budgets?.RESULT_MAX_BYTES,
+  );
+}
+
 function executeAuthoritativeReadWithPagination(
   fullTablePlan,
   statement,
@@ -676,7 +698,7 @@ function executeAuthoritativeReadWithPagination(
       withPaginatedReadQueryOptions(baseOptions, pageQueryOptions),
     ),
     {
-      pageMaxBytes: baseOptions?.queryOptions?.resultMaxBytes,
+      pageMaxBytes: resolveRequestedPageMaxBytes(baseOptions?.queryOptions),
       pageRows: baseOptions?.queryOptions?.pageRows,
     },
   );
@@ -705,7 +727,7 @@ function executeSqlEngineReadWithPagination(
       buildSqlEnginePageQueryOptions(queryOptions, pageQueryOptions),
     ),
     {
-      pageMaxBytes: queryOptions?.resultMaxBytes,
+      pageMaxBytes: resolveRequestedPageMaxBytes(queryOptions),
       pageRows: queryOptions?.pageRows,
     },
   );
@@ -722,5 +744,6 @@ export {
   executeAuthoritativeReadWithPagination,
   executePaginatedSystemTableRead,
   executeSqlEngineReadWithPagination,
+  isOversizedPageFailure,
   parseUnpaginatedSystemTableFullRead,
 };
