@@ -684,8 +684,9 @@ async function waitForProcessGroupExit(groupId, maxPolls = 40) {
     try {
       process.kill(-groupId, 0);
       await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch {
-      return true;
+    } catch (error) {
+      if (error?.code === 'ESRCH') return true;
+      throw error;
     }
   }
   return false;
