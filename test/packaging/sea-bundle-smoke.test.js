@@ -1,4 +1,5 @@
 import {basename, dirname, join} from 'path';
+import {createHash} from 'node:crypto';
 import {fileURLToPath, pathToFileURL} from 'url';
 import {createRequire} from 'module';
 import {spawn} from 'child_process';
@@ -7,6 +8,7 @@ import os from 'os';
 import fs from 'fs';
 import {test} from '../../src/test-helpers/tap.js';
 import {isolatedCensusNodeOptions} from '../test-helpers/census-pre-kill-flush.js';
+import {resolvePackagedRuntimeFile} from '../../src/sea/runtime-file-resolution.js';
 
 function runEntrypoint(entryPath, opts = {}) {
   const {args = [], env = {}, timeoutMs = 15000} = opts;
@@ -34,6 +36,8 @@ const requestCellWorkerBundle =
   join(projectRoot, 'dist/request-cell-worker.bundle.mjs');
 const componentDerivationWorkerBundle =
   join(projectRoot, 'dist/component-derivation-worker.bundle.mjs');
+const snapshotIoWorkerBundle =
+  join(projectRoot, 'dist/snapshot-io-worker.bundle.cjs');
 const WORKER_PHASE_MESSAGE = 'phase';
 const mainEntrypoint = join(projectRoot, 'src/index.js');
 const stagedBindingDigest =
@@ -125,6 +129,11 @@ test('SEA bundle smoke test', {timeout: SEA_BUNDLE_SMOKE_TIMEOUT_MS}, async (t) 
     fs.existsSync(requestCellWorkerBundle),
     true,
     'request Cell worker bundle exists after build',
+  );
+  t.equal(
+    fs.existsSync(snapshotIoWorkerBundle),
+    true,
+    'snapshot I/O worker bundle exists after build',
   );
 
   const requestCellWorker = new Worker(requestCellWorkerBundle, {
@@ -491,6 +500,172 @@ test(
       negResult.stderr,
       /Cannot find module 'bindings'/u,
       'isolated merge worker does not borrow bindings from checkout node_modules',
+    );
+  },
+);
+
+const SNAPSHOT_WORKER_RUNTIME_PACKAGES = Object.freeze([
+  'better-sqlite3',
+  'bindings',
+  'file-uri-to-path',
+]);
+const FAKE_ELF_HEADER = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]);
+const SNAPSHOT_WITNESS_SCRIPT = [
+  'import {createRequire} from "node:module";',
+  'const [, , bundlePath, fakeElfPath, sampleFile, missingDir] = process.argv;',
+  'process.argv[1] = fakeElfPath;',
+  'const bundled = createRequire(bundlePath)(bundlePath);',
+  'const digestResult = await bundled.runSnapshotWorkerTask(',
+  '  bundled.SNAPSHOT_WORKER_TASK.FILE_DIGEST,',
+  '  {filePath: sampleFile},',
+  ');',
+  'const readResult = await bundled.runSnapshotWorkerTask(',
+  '  bundled.SNAPSHOT_WORKER_TASK.READ_CHECKPOINT,',
+  '  {checkpointDir: missingDir},',
+  ');',
+  'process.stdout.write(JSON.stringify({digestResult, readResult}));',
+].join('\n');
+
+function layOutIsolatedSnapshotIoBundle(root, {omitPackages = []} = {}) {
+  const omitted = new Set(omitPackages);
+  const bundle = join(root, basename(snapshotIoWorkerBundle));
+  fs.copyFileSync(snapshotIoWorkerBundle, bundle);
+  const targetNodeModules = join(root, 'node_modules');
+  fs.mkdirSync(targetNodeModules, {recursive: true});
+  for (const packageName of SNAPSHOT_WORKER_RUNTIME_PACKAGES) {
+    if (omitted.has(packageName)) continue;
+    fs.cpSync(
+      join(distNodeModules, packageName),
+      join(targetNodeModules, packageName),
+      {recursive: true, dereference: true},
+    );
+  }
+  return bundle;
+}
+
+test(
+  'SnapshotIoWorkerHost executes runSnapshotWorkerTask against isolated SEA bundle',
+  {timeout: SEA_BUNDLE_SMOKE_TIMEOUT_MS},
+  async (t) => {
+    if (!fs.existsSync(snapshotIoWorkerBundle) || !fs.existsSync(distNodeModules)) {
+      const build = await runEntrypoint(buildEntrypoint, {
+        timeoutMs: SEA_BUNDLE_SMOKE_TIMEOUT_MS,
+      });
+      t.equal(build.exitCode, 0, 'build script exits cleanly before snapshot worker witness');
+    }
+
+    const tmpDir = fs.mkdtempSync(join(os.tmpdir(), 'lagrange-sea-snapshot-worker-'));
+    t.teardown(() => fs.rmSync(tmpDir, {recursive: true, force: true}));
+    const isolatedBundle = layOutIsolatedSnapshotIoBundle(tmpDir);
+    const fakeElfPath = join(tmpDir, 'lagrange');
+    const sampleFile = join(tmpDir, 'payload.bin');
+    const missingDir = join(tmpDir, 'missing-checkpoint');
+    const sampleBytes = Buffer.from('snapshot-sea-worker-payload\n', 'utf8');
+    const expectedDigest = `sha256:${createHash('sha256').update(sampleBytes).digest('hex')}`;
+    fs.writeFileSync(fakeElfPath, FAKE_ELF_HEADER);
+    fs.writeFileSync(sampleFile, sampleBytes);
+
+    const witnessPath = join(tmpDir, 'snapshot-witness.mjs');
+    fs.writeFileSync(witnessPath, SNAPSHOT_WITNESS_SCRIPT, 'utf8');
+    const result = await runNodeScript(
+      [witnessPath, isolatedBundle, fakeElfPath, sampleFile, missingDir],
+      {cwd: tmpDir, env: {SEA_BUILD: 'true'}, timeoutMs: MERGE_WITNESS_TIMEOUT_MS},
+    );
+
+    t.equal(result.exitCode, 0, `snapshot worker witness exits cleanly: ${result.stderr}`);
+    const outcome = JSON.parse(result.stdout.trim());
+    t.same(
+      outcome.digestResult,
+      {exists: true, byteLength: sampleBytes.length, digest: expectedDigest},
+      'isolated SEA snapshot worker computes exact streaming SHA-256 digest with ELF argv[1]',
+    );
+    t.equal(
+      outcome.readResult.outcome,
+      'partial',
+      'isolated SEA snapshot worker executes READ_CHECKPOINT task cleanly',
+    );
+    t.same(
+      outcome.readResult.reasons,
+      ['descriptor_missing'],
+      'isolated SEA snapshot worker returns typed partial reason for absent checkpoint',
+    );
+
+    // Compiled SEA executable sibling resolution: execDir holds the worker bundle while
+    // moduleDir is empty (matching an embedded SEA blob running beside dist/lagrange).
+    const seaExecDir = fs.mkdtempSync(join(os.tmpdir(), 'lagrange-sea-exec-dir-'));
+    const emptyModuleDir = fs.mkdtempSync(join(os.tmpdir(), 'lagrange-sea-mod-dir-'));
+    t.teardown(() => fs.rmSync(seaExecDir, {recursive: true, force: true}));
+    t.teardown(() => fs.rmSync(emptyModuleDir, {recursive: true, force: true}));
+    const siblingBundle = join(seaExecDir, basename(snapshotIoWorkerBundle));
+    fs.copyFileSync(snapshotIoWorkerBundle, siblingBundle);
+    t.equal(
+      resolvePackagedRuntimeFile({
+        execDir: seaExecDir,
+        moduleDir: emptyModuleDir,
+        sourceFileName: 'snapshot-io-worker.js',
+        bundledFileName: basename(snapshotIoWorkerBundle),
+      }),
+      siblingBundle,
+      'compiled SEA layout resolves snapshot-io-worker.bundle.cjs beside the executable',
+    );
+
+    // Negative control 1: omit `better-sqlite3` so the isolated snapshot worker fails closed
+    // rather than borrowing native modules from checkout node_modules.
+    const negDir = fs.mkdtempSync(join(os.tmpdir(), 'lagrange-sea-snapshot-neg-'));
+    t.teardown(() => fs.rmSync(negDir, {recursive: true, force: true}));
+    const negBundle = layOutIsolatedSnapshotIoBundle(negDir, {omitPackages: ['better-sqlite3']});
+    const negWitnessPath = join(negDir, 'snapshot-witness.mjs');
+    fs.writeFileSync(negWitnessPath, SNAPSHOT_WITNESS_SCRIPT, 'utf8');
+    const negResult = await runNodeScript(
+      [negWitnessPath, negBundle, fakeElfPath, sampleFile, missingDir],
+      {cwd: negDir, env: {SEA_BUILD: 'true'}, timeoutMs: MERGE_WITNESS_TIMEOUT_MS},
+    );
+    t.not(
+      negResult.exitCode,
+      0,
+      'isolated snapshot worker fails closed when better-sqlite3 is omitted',
+    );
+    t.match(
+      negResult.stderr,
+      /Cannot find module 'better-sqlite3'/u,
+      'isolated snapshot worker does not borrow better-sqlite3 from checkout node_modules',
+    );
+
+    // Negative control 2: when the sibling worker bundle is removed before spawn,
+    // runSnapshotWorkerTask fails closed instead of falling back to src/ or process.argv[1].
+    const missingBundleDir = fs.mkdtempSync(join(os.tmpdir(), 'lagrange-sea-snapshot-absent-'));
+    t.teardown(() => fs.rmSync(missingBundleDir, {recursive: true, force: true}));
+    const removableBundle = layOutIsolatedSnapshotIoBundle(missingBundleDir);
+    const absentWitnessPath = join(missingBundleDir, 'snapshot-absent-witness.mjs');
+    fs.writeFileSync(
+      absentWitnessPath,
+      [
+        'import fs from "node:fs";',
+        'import {createRequire} from "node:module";',
+        'const [, , bundlePath, elfPath, samplePath] = process.argv;',
+        'process.argv[1] = elfPath;',
+        'const bundled = createRequire(bundlePath)(bundlePath);',
+        'fs.unlinkSync(bundlePath);',
+        'await bundled.runSnapshotWorkerTask(',
+        '  bundled.SNAPSHOT_WORKER_TASK.FILE_DIGEST,',
+        '  {filePath: samplePath},',
+        ');',
+      ].join('\n'),
+      'utf8',
+    );
+    const absentResult = await runNodeScript(
+      [absentWitnessPath, removableBundle, fakeElfPath, sampleFile],
+      {cwd: missingBundleDir, env: {SEA_BUILD: 'true'}, timeoutMs: MERGE_WITNESS_TIMEOUT_MS},
+    );
+    t.not(
+      absentResult.exitCode,
+      0,
+      'runSnapshotWorkerTask fails closed when snapshot-io-worker.bundle.cjs is absent',
+    );
+    t.match(
+      absentResult.stderr,
+      /Cannot find module|ENOENT/u,
+      'missing worker bundle reports missing module instead of executing ELF argv[1]',
     );
   },
 );

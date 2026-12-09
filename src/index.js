@@ -2,7 +2,6 @@
  * Daemon-only process adapter. Reusable startup lives in
  * `lagrange-runtime-startup.js` and owns no process lifecycle policy.
  */
-import {isMainThread, workerData} from 'node:worker_threads';
 import './boot/load-env.js';
 import {EventLoopGapWatchdog} from './diagnostics/event-loop-gap-watchdog.js';
 import {
@@ -14,7 +13,6 @@ import {
   scheduleStartupLivenessPulse,
 } from './entrypoint-runtime-helpers.js';
 import {ENTRYPOINT_TEXT} from './constants/entrypoint.js';
-import {SNAPSHOT_IO_WORKER_FLAG} from './raft/snapshot-checkpoint-constants.js';
 import {VERSION} from './public-api.js';
 import {startLagrangeRuntime} from './lagrange-runtime-startup.js';
 
@@ -32,7 +30,6 @@ const COORDINATOR_MERGE_WORKER_FLAG = '--lagrange-coordinator-merge-worker';
 
 async function main() {
   if (process.argv.includes(COORDINATOR_MERGE_WORKER_FLAG)) return;
-  if (!isMainThread && workerData?.[SNAPSHOT_IO_WORKER_FLAG] === true) return;
   if (checkVersionFlag(VERSION)) return;
 
   const cliArgs = parseCommandLineArgs();

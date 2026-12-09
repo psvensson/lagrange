@@ -73,8 +73,6 @@ const RAFT_CHECKPOINT_CREATION_OUTCOME = Object.freeze({
   PUBLISH_FENCED: 'publish_fenced',
 });
 
-const SNAPSHOT_IO_WORKER_FLAG = '__lagrangeSnapshotIoWorker';
-
 // Typed validation outcomes (R1: partial, corrupt, unsupported, stale, and
 // foreign checkpoints SHALL be typed and never advertised as progress).
 const RAFT_CHECKPOINT_VALIDATION_OUTCOME = Object.freeze({
@@ -131,5 +129,4 @@ export {
   RAFT_RS_CHECKPOINT_PEER_RESERVATION_FIELDS,
   RAFT_RS_CHECKPOINT_PEER_RESERVATION_OPTIONAL_FIELDS,
   RAFT_RS_CHECKPOINT_REASON,
-  SNAPSHOT_IO_WORKER_FLAG,
 };

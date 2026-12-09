@@ -101,6 +101,12 @@ const BUNDLES = [
     external: MAIN_RUNTIME_EXTERNALS,
   },
   {
+    entryPoint: join(projectRoot, 'src/raft/snapshot-io-worker.js'),
+    outputFile: 'snapshot-io-worker.bundle.cjs',
+    name: 'Snapshot I/O Worker',
+    external: MAIN_RUNTIME_EXTERNALS,
+  },
+  {
     entryPoint: join(
       projectRoot,
       'src/runtime/wasi-component-cell-worker.js',
