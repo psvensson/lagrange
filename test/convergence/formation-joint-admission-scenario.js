@@ -51,7 +51,7 @@ const LEDGER_PARTITION_ID = 'replica_operations-p1';
 const PARTITION_SERVICE_TYPE = 'partition';
 const ARRIVAL_WORKER_FLAG = '__formationArrivalWorker';
 const MAX_BATCH_WORKERS = 4;
-const BYTES_PER_WORKER_BUDGET = 3 * 1024 * 1024 * 1024;
+const BYTES_PER_WORKER_BUDGET = 2 * 1024 * 1024 * 1024;
 const WORKER_EVENT = Object.freeze({
   MESSAGE: 'message',
   ERROR: 'error',
@@ -822,9 +822,10 @@ function resolveBatchWorkerCount(taskCount) {
   const cpuCount = typeof os.availableParallelism === 'function' ?
     os.availableParallelism() :
     os.cpus().length;
+  const availableMemBytes = Math.min(os.totalmem(), os.freemem());
   const memBudgetWorkers = Math.max(
     1,
-    Math.floor(os.totalmem() / BYTES_PER_WORKER_BUDGET),
+    Math.floor(availableMemBytes / BYTES_PER_WORKER_BUDGET),
   );
   return Math.max(
     1,
@@ -889,11 +890,17 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
     entriesByKey.set(spec.key, {settled: false, ok: false, value: null, waiters: []});
   }
   const activeWorkers = new Set();
+  const retiringWorkers = new WeakSet();
   const state = {started: false, closed: false, remaining: queue.length, nextIndex: 0};
 
+  const retireWorker = (worker) => {
+    retiringWorkers.add(worker);
+    activeWorkers.delete(worker);
+    return worker.terminate();
+  };
+
   const terminateAll = () => {
-    const terminations = [...activeWorkers].map((worker) => worker.terminate());
-    activeWorkers.clear();
+    const terminations = [...activeWorkers].map(retireWorker);
     return Promise.all(terminations);
   };
 
@@ -905,8 +912,7 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
 
   const dispatchNext = (worker, inflight) => {
     if (state.closed || state.nextIndex >= queue.length) {
-      activeWorkers.delete(worker);
-      void worker.terminate();
+      void retireWorker(worker);
       return;
     }
     const task = queue[state.nextIndex];
@@ -945,14 +951,17 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
     });
     worker.on(WORKER_EVENT.EXIT, (code) => {
       activeWorkers.delete(worker);
-      if (inflight.size === 0) return;
+      if (state.closed || retiringWorkers.has(worker)) return;
+      if (code === 0 && inflight.size === 0 &&
+          (activeWorkers.size > 0 || state.remaining === 0)) {
+        return;
+      }
       const error = new Error(
         `Scenario worker exited unexpectedly with code ${code}`,
       );
-      for (const task of inflight.values()) {
-        settleBatchEntry(entriesByKey.get(task.key), false, error);
-      }
       inflight.clear();
+      failAllUnsettled(error);
+      void terminateAll();
     });
     dispatchNext(worker, inflight);
   };
@@ -975,6 +984,7 @@ function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
     async close() {
       state.closed = true;
       await terminateAll();
+      failAllUnsettled(new Error('Scenario batch runner closed'));
     },
   };
 }
