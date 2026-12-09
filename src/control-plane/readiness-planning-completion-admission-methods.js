@@ -39,31 +39,22 @@ import {
   noteReadinessAdmissionTerms,
   noteReadinessPublicationOutcome,
 } from './readiness-admission-transition-record.js';
+import {
+  RECONCILE_QUEUE_ERROR_CODE,
+} from '../workflow/reconcile-queue-constants.js';
 
 const DEFAULT_ROUTED_DIMENSION = 'serveEligible';
 const NO_ADMISSION_TERMS = 0;
 const INITIAL_BOOTSTRAP_RECAPTURE_LIMIT = 1;
 const MapConstructor = Map;
-const PromiseConstructor = Promise;
-const mapDelete = Function.call.bind(Map.prototype.delete);
 const mapForEach = Function.call.bind(Map.prototype.forEach);
 const mapGet = Function.call.bind(Map.prototype.get);
 const mapSet = Function.call.bind(Map.prototype.set);
-const mapClear = Function.call.bind(Map.prototype.clear);
 const objectFreeze = Object.freeze;
 
-function resolveBuildWaiters(waiters, value) {
-  if (!waiters) return;
-  for (let index = 0; index < waiters.length; index += 1) {
-    waiters[index].resolve(value);
-  }
-}
-
-function rejectBuildWaiters(waiters, error) {
-  if (!waiters) return;
-  for (let index = 0; index < waiters.length; index += 1) {
-    waiters[index].reject(error);
-  }
+function isReconcileQueueCancellationError(error) {
+  return error?.code === RECONCILE_QUEUE_ERROR_CODE.STOPPED ||
+    error?.code === RECONCILE_QUEUE_ERROR_CODE.DISCARDED;
 }
 
 function namedGenerationsEqual(names, previous, current) {
@@ -156,56 +147,24 @@ function isOwnedFeedbackTokenAdvance(previous, current) {
 }
 
 const readinessPlanningCompletionAdmissionMethods = {
-  takeBuildWaiters(queueOwnerKey) {
-    if (!this.buildWaitersByQueueOwnerKey) return null;
-    const waiters = mapGet(this.buildWaitersByQueueOwnerKey, queueOwnerKey);
-    if (!waiters) return null;
-    mapDelete(this.buildWaitersByQueueOwnerKey, queueOwnerKey);
-    return waiters;
-  },
-
-  settleBuildWaiters(queueOwnerKey, value) {
-    resolveBuildWaiters(this.takeBuildWaiters(queueOwnerKey), value);
-  },
-
-  settleAllBuildWaiters(value) {
-    if (!this.buildWaitersByQueueOwnerKey) return;
-    const allWaiters = [];
-    mapForEach(this.buildWaitersByQueueOwnerKey, (waiters) => {
-      for (let index = 0; index < waiters.length; index += 1) {
-        allWaiters.push(waiters[index]);
-      }
-    });
-    mapClear(this.buildWaitersByQueueOwnerKey);
-    resolveBuildWaiters(allWaiters, value);
-  },
-
-  enqueueBuildAndWait(ownerKey, reason, options = {}, token = this.captureToken()) {
-    if (this.stopped || !ownerKey) return PromiseConstructor.resolve(null);
-    const {queueOwnerKey, context} = this.prepareBuildEnqueue(ownerKey, options, token);
-    if (!this.buildWaitersByQueueOwnerKey) {
-      this.buildWaitersByQueueOwnerKey = new MapConstructor();
-    }
-    let waiters = mapGet(this.buildWaitersByQueueOwnerKey, queueOwnerKey);
-    if (!waiters) {
-      waiters = [];
-      mapSet(this.buildWaitersByQueueOwnerKey, queueOwnerKey, waiters);
-    }
-    const promise = new PromiseConstructor((resolve, reject) => {
-      waiters.push({resolve, reject});
-    });
-    this.queue.enqueue(queueOwnerKey, reason, context);
-    return promise;
-  },
-
-  runQueuedReconcile(queueOwnerKey, context) {
-    const waiters = this.takeBuildWaiters(queueOwnerKey);
+  async enqueueBuildAndWait(
+    ownerKey,
+    reason,
+    options = {},
+    token = this.captureToken(),
+  ) {
+    if (this.stopped || !ownerKey) return null;
+    const {queueOwnerKey, context} = this.prepareBuildEnqueue(
+      ownerKey,
+      options,
+      token,
+    );
     try {
-      const result = this.reconcile(context?.ownerKey, context);
-      resolveBuildWaiters(waiters, result);
-      return result;
+      return await this.queue.enqueueAndWait(queueOwnerKey, reason, context);
     } catch (error) {
-      rejectBuildWaiters(waiters, error);
+      if (isReconcileQueueCancellationError(error)) {
+        return null;
+      }
       throw error;
     }
   },

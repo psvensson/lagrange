@@ -1047,3 +1047,166 @@ test('UnifiedRebalancer - Readiness Owner Queue Discipline (No Inline Reconcile 
       'enqueueBuildAndWait resolves cleanly to null on concurrent owner.shutdown()',
     );
   });
+
+async function drainPendingQueueWork(pendingDrains, pendingTimers) {
+  let steps = 0;
+  while ((pendingDrains.length > 0 || pendingTimers.length > 0) && steps < 40) {
+    if (pendingDrains.length > 0) {
+      pendingDrains.shift()();
+    } else {
+      pendingTimers.shift()();
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    steps += 1;
+  }
+}
+
+test('Finding 6: enqueueBuildAndWait delegates directly to OwnerKeyReconcileQueue across retries, exhaustion, discard, shutdown, and fatal errors',
+  async (t) => {
+    initializeTestEnvironment();
+    const NOW_MS = 1_700_000_000_000;
+    const nodeIds = ['node-1', 'node-2'];
+    const cache = new SystemTableCache();
+    for (const nodeId of nodeIds) {
+      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
+        [COLUMN.NODE_ID]: nodeId,
+        node_address: `ws://${nodeId}:9000`,
+        [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+        [COLUMN.CONNECTION_STATE]: STATE.READY,
+        [COLUMN.LAST_HEARTBEAT]: NOW_MS,
+        [COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + 60_000,
+      });
+    }
+    const pendingDrains = [];
+    const pendingTimers = [];
+    const readiness = createReadinessServiceForTest({
+      nodeId: 'node-1',
+      systemTableCache: cache,
+      now: () => NOW_MS,
+      readinessPlanningScheduleDrainFn: (fn) => {
+        pendingDrains.push(fn);
+        return null;
+      },
+      setTimeoutFn: (fn) => {
+        pendingTimers.push(fn);
+        return pendingTimers.length;
+      },
+      clearTimeoutFn: () => {},
+      messageRouter: {
+        getConnectionState: () => 'connected',
+        getConnectedNodes: () => new Set(nodeIds),
+      },
+    });
+    const owner = readiness.readinessPlanningSnapshotOwner;
+    owner.initialBootstrapConsumed = true;
+    const realReconcile = owner.reconcile.bind(owner);
+
+    try {
+      // (b) Transient retryable failure on attempt 1 + success on attempt 2
+      // resolves cleanly with attempt 2's snapshot (never prematurely rejects).
+      let transientAttempts = 0;
+      owner.reconcile = (ownerKey, context) => {
+        transientAttempts += 1;
+        if (transientAttempts === 1) {
+          const err = new Error('transient_build_failure');
+          err.retryAfterMs = 1;
+          throw err;
+        }
+        return realReconcile(ownerKey, context);
+      };
+      const retryPromise = owner.enqueueBuildAndWait('node-1', 'live_veto', {
+        decisionDimension: 'repairEligible',
+      });
+      await drainPendingQueueWork(pendingDrains, pendingTimers);
+      const retrySnapshot = await retryPromise;
+      t.equal(transientAttempts, 2, 'retryable attempt 1 retries and succeeds on attempt 2');
+      t.equal(
+        retrySnapshot?.nodeId,
+        'node-1',
+        'enqueueBuildAndWait resolves with attempt 2 snapshot after transient retry',
+      );
+
+      // (a) Exhausted queueOwnerKey rejects with retry_exhausted (both the
+      // exhausting waiter and a subsequent waiter on the already-exhausted key).
+      owner.reconcile = () => {
+        const err = new Error('persistent_retryable_failure');
+        err.retryAfterMs = 1;
+        throw err;
+      };
+      const exhaustOpts = {decisionDimension: 'serveEligible'};
+      const exhaustingWait = owner.enqueueBuildAndWait(
+        'node-2',
+        'live_veto',
+        exhaustOpts,
+      ).catch((error) => error);
+      await drainPendingQueueWork(pendingDrains, pendingTimers);
+      const exhaustedError = await exhaustingWait;
+      t.equal(
+        exhaustedError?.code,
+        'retryable_drain_exhausted',
+        'exhausted retry sequence rejects enqueueBuildAndWait with retryable_drain_exhausted',
+      );
+      const alreadyExhaustedError = await owner.enqueueBuildAndWait(
+        'node-2',
+        'live_veto',
+        exhaustOpts,
+      ).catch((error) => error);
+      t.equal(
+        alreadyExhaustedError?.code,
+        'retryable_drain_exhausted',
+        'subsequent enqueueBuildAndWait on exhausted key rejects immediately instead of hanging',
+      );
+
+      // (d) Direct queue.discard(queueOwnerKey) resolves enqueueBuildAndWait to null.
+      owner.reconcile = realReconcile;
+      const discardOpts = {decisionDimension: 'controlPlaneRecoveryEligible'};
+      const discardWait = owner.enqueueBuildAndWait(
+        'node-1',
+        'live_veto',
+        discardOpts,
+      );
+      const discardKey = `${'node-1'.length}:node-1` +
+        owner.captureBuildOptionsKey('node-1', discardOpts);
+      t.equal(owner.queue.discard(discardKey), true, 'direct queue.discard removes pending item');
+      t.equal(
+        await discardWait,
+        null,
+        'direct queue.discard settles enqueueBuildAndWait cleanly to null',
+      );
+
+      // (e) Genuine non-retryable build error propagates directly to the caller.
+      const fatalError = new Error('fatal_non_retryable_build_error');
+      const originalRetryPolicy = owner.queue.retryPolicy;
+      owner.queue.retryPolicy = {
+        ...originalRetryPolicy,
+        isRetryableError: () => false,
+      };
+      owner.reconcile = () => {
+        throw fatalError;
+      };
+      const fatalWait = owner.enqueueBuildAndWait('node-1', 'live_veto', {
+        decisionDimension: 'repairEligible',
+        allowStaleOnCacheChange: false,
+      }).catch((error) => error);
+      await drainPendingQueueWork(pendingDrains, pendingTimers);
+      owner.queue.retryPolicy = originalRetryPolicy;
+      t.equal(
+        await fatalWait,
+        fatalError,
+        'non-retryable build failure propagates without being swallowed',
+      );
+
+      // (c) Stopped queue (queue.stopped === true while owner.stopped === false)
+      // resolves enqueueBuildAndWait cleanly to null instead of hanging.
+      owner.queue.shutdown();
+      t.equal(
+        await owner.enqueueBuildAndWait('node-1', 'live_veto', {
+          decisionDimension: 'repairEligible',
+        }),
+        null,
+        'stopped queue resolves enqueueBuildAndWait cleanly to null instead of hanging',
+      );
+    } finally {
+      readiness.shutdown();
+    }
+  });

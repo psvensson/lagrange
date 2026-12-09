@@ -42,6 +42,7 @@ import {
 } from './reconcile-queue-retry-ownership.js';
 import {
   appendCompletionWaiter,
+  createQueueDiscardedError,
   enqueueAndWaitForOwner,
   mergeWorkItemCompletionWaiters,
   rejectAllQueueCompletionWaiters,
@@ -714,7 +715,7 @@ class OwnerKeyReconcileQueue extends EventEmitter {
       mapHas(this.retryWorkItems, ownerKey) ||
       mapHas(this.exhaustedWorkItems, ownerKey);
     this._clearRetryState(ownerKey);
-    const discardError = new Error(`${this.name} discarded ${ownerKey}`);
+    const discardError = createQueueDiscardedError(this.name, ownerKey);
     for (let index = 0; index < discardedItems.length; index++) {
       rejectWorkItemCompletionWaiters(
         discardedItems[index],

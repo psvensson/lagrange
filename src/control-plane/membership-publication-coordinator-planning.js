@@ -106,24 +106,25 @@ function formatNodeRowSemanticFingerprint(row) {
     `${nodeAddress}|${bootIncarnation}`;
 }
 
-function collectNodesMemoSnapshot(cache) {
+function collectNodesMemoSnapshot(cache, localNodeId) {
   const rows = cache?.getAll?.(TABLES.NODES);
-  if (!Array.isArray(rows) || rows.length === 0) {
-    return {nodeIds: [], fingerprint: ''};
-  }
-  const parts = new Array(rows.length);
-  const nodeIds = [];
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index];
-    parts[index] = formatNodeRowSemanticFingerprint(row);
-    if (typeof row?.node_id === 'string' && row.node_id.length > 0) {
-      nodeIds.push(row.node_id);
+  const parts = Array.isArray(rows) ? new Array(rows.length) : [];
+  const nodeIdSet = new Set();
+  if (Array.isArray(rows)) {
+    for (let index = 0; index < rows.length; index += 1) {
+      const row = rows[index];
+      parts[index] = formatNodeRowSemanticFingerprint(row);
+      if (typeof row?.node_id === 'string' && row.node_id.length > 0) {
+        nodeIdSet.add(row.node_id);
+      }
     }
   }
+  if (typeof localNodeId === 'string' && localNodeId.length > 0) {
+    nodeIdSet.add(localNodeId);
+  }
   parts.sort();
-  nodeIds.sort();
   return {
-    nodeIds,
+    nodeIds: Array.from(nodeIdSet).sort(),
     fingerprint: parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR),
   };
 }
@@ -216,7 +217,7 @@ function readClusterCandidateSyncMemoKeys(coordinator, options, publisherNodeId)
   );
   if (!state.available) return null;
   const {readiness, owner, nowMs, identity, token} = state;
-  const nodesSnapshot = collectNodesMemoSnapshot(cache);
+  const nodesSnapshot = collectNodesMemoSnapshot(cache, readiness?.nodeId);
   const liveGuard = captureClusterLiveGuardFingerprint(
     readiness,
     owner,

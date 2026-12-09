@@ -3,7 +3,10 @@
  * completion are different events; this module owns the one waiter state and
  * the only settlement rules connecting them.
  */
-import {RECONCILE_QUEUE_ERROR_MSG} from './reconcile-queue-constants.js';
+import {
+  RECONCILE_QUEUE_ERROR_CODE,
+  RECONCILE_QUEUE_ERROR_MSG,
+} from './reconcile-queue-constants.js';
 import {appendSnapshotValue} from './owner-key-reconcile-queue-snapshots.js';
 
 const PromiseConstructor = Promise;
@@ -14,7 +17,16 @@ const COMPLETION_WAITER_METHOD = Object.freeze({
 });
 
 function createQueueStoppedError(queueName) {
-  return new Error(`${queueName} is stopped`);
+  const error = new Error(`${queueName} is stopped`);
+  error.code = RECONCILE_QUEUE_ERROR_CODE.STOPPED;
+  return error;
+}
+
+function createQueueDiscardedError(queueName, ownerKey) {
+  const error = new Error(`${queueName} discarded ${ownerKey}`);
+  error.code = RECONCILE_QUEUE_ERROR_CODE.DISCARDED;
+  error.ownerKey = ownerKey;
+  return error;
 }
 
 function appendCompletionWaiter(item, waiter) {
@@ -112,6 +124,7 @@ function rejectStaleFenceCompletionWaiter(waiter) {
 
 export {
   createExhaustedCompletionError,
+  createQueueDiscardedError,
   rejectExhaustedCompletionWaiter,
   appendCompletionWaiter,
   enqueueAndWaitForOwner,
