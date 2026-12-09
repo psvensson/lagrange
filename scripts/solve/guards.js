@@ -60,11 +60,12 @@ const LIST_SEPARATOR = ', ';
 const ARGUMENT_SEPARATOR = ' ';
 const GIT_ARGUMENTS = Object.freeze({
   HEAD: Object.freeze(['rev-parse', '--verify', 'HEAD^{commit}']),
-  DIFF_NAMES: Object.freeze(['diff', '--no-renames', '--name-only', '-z', 'HEAD']),
-  STAGED_NAMES: Object.freeze(['diff', '--cached', '--no-renames', '--name-only', '-z', 'HEAD']),
-  UNTRACKED: Object.freeze(['ls-files', '--others', '--exclude-standard', '-z']),
+  STATUS_PATHS: Object.freeze([
+    'status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames',
+  ]),
   INDEXED: Object.freeze(['--literal-pathspecs', 'ls-files', '-z', '--']),
 });
+const STATUS_PATH_OFFSET = 3;
 const REGISTRY_UNAVAILABLE = 'coupled-pair registry could not be loaded';
 const OUTSIDE_SCOPE_PREFIX = 'paths outside epic ';
 const OUTSIDE_SCOPE_INFIX = ' authorizes: ';
@@ -112,10 +113,8 @@ function pathList(output) {
  * @return {string[]}
  */
 function changedPaths(root) {
-  const tracked = pathList(git(root, [...GIT_ARGUMENTS.DIFF_NAMES]));
-  const staged = pathList(git(root, [...GIT_ARGUMENTS.STAGED_NAMES]));
-  const untracked = pathList(git(root, [...GIT_ARGUMENTS.UNTRACKED]));
-  return [...new Set([...tracked, ...staged, ...untracked])].sort();
+  const entries = pathList(git(root, [...GIT_ARGUMENTS.STATUS_PATHS]));
+  return [...new Set(entries.map((entry) => entry.slice(STATUS_PATH_OFFSET)))].sort();
 }
 
 /**

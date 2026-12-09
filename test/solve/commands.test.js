@@ -1093,14 +1093,21 @@ test('staged hook is sole static-quality owner on normal land while fixture repo
 });
 
 test('each of the 6 staged JS quality checker failures refuses landing and unstages index', (t) => {
-  for (const [failingName] of SIX_STAGED_JS_CHECKERS) {
-    const root = repo(t, {legacy: true});
-    write(root, '.gitignore', 'checker-log.ndjson\n');
-    const logPath = path.join(root, 'checker-log.ndjson');
-    installSixCheckerStubs(root, logPath, failingName);
-    installStagedSixCheckerHook(root);
-    git(root, ['add', '.gitignore', '.githooks/pre-commit',
-      ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  const base = repo(t, {legacy: true});
+  write(base, '.gitignore', 'checker-log.ndjson\n');
+  installSixCheckerStubs(base, 'checker-log.ndjson');
+  installStagedSixCheckerHook(base);
+  git(base, ['add', '.gitignore', '.githooks/pre-commit',
+    ...SIX_STAGED_JS_CHECKERS.map(([, p]) => p)]);
+  seedGenerated(base);
+  git(base, ['commit', '-q', '-m', 'seed passing checkers']);
+  for (const [failingName, failingScript] of SIX_STAGED_JS_CHECKERS) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-'));
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    fs.cpSync(base, root, {recursive: true});
+    write(root, failingScript,
+      `process.stderr.write(${JSON.stringify(`${failingName} failed\n`)}); process.exit(1);\n`);
+    git(root, ['add', failingScript]);
     seedGenerated(root);
     git(root, ['commit', '-q', '-m', 'seed failing checker']);
     start(root, {id: QUEST_ID});

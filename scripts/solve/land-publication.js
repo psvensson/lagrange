@@ -96,10 +96,11 @@ function stagedContentIdentity(root, id) {
  * @param {string[]} paths the changed paths outside the quest directory
  * @return {string[]}
  */
-function candidateContentProblems(root, quest, log, paths) {
+function candidateContentProblems(root, quest, log, paths, allChanged = null) {
   if (paths.length > 0) return [];
   const own = `${QUESTS_DIR}/${quest.id}${PATH_SEPARATOR}`;
-  const record = changedPaths(root).filter((filePath) => filePath !== questLog(quest.id));
+  const current = allChanged === null ? changedPaths(root) : allChanged;
+  const record = current.filter((filePath) => filePath !== questLog(quest.id));
   if (record.length === 0) return [PROBLEM.LOG_ONLY];
   const assigned = latestAssignment(log)?.assignment?.paths ?? [];
   return assigned.length > 0 && assigned.every((filePath) => filePath.startsWith(own)) ?
