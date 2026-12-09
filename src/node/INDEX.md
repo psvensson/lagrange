@@ -23,6 +23,7 @@ documentClass: generated
 - [node-host-statistics-sampler.js](node-host-statistics-sampler.js) - Sample process-host statistics once per source, clock, and collection interval. (importers: few)
 - [node-lifecycle-state-machine-constants.js](node-lifecycle-state-machine-constants.js) - No leading comment; first export: NODE_LIFECYCLE_DEFAULT_OPTIONS. (importers: few)
 - [node-lifecycle-state-machine.js](node-lifecycle-state-machine.js) - Node Lifecycle State Machine - Manages explicit node lifecycle states. (importers: hub)
+- [node-operational-retention-lifecycle.js](node-operational-retention-lifecycle.js) - Node-level lifecycle coordinator owning both the leader-driven operational system-table retention owner and the... (importers: few)
 - [node-readiness-policy.js](node-readiness-policy.js) - Check if a node record is ready based on lease and state fields. (importers: hub)
 - [node-reintegration-reconciliation.js](node-reintegration-reconciliation.js) - No leading comment; first export: buildPostRejoinReconciliationDecisionForNode. (importers: one)
 - [node-reintegration-service.js](node-reintegration-service.js) - Node Reintegration Service - Reintegrates recovered nodes into the cluster. (importers: few)

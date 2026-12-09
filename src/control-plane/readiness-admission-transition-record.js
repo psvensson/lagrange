@@ -83,9 +83,17 @@ const PARTICIPATION_KIND_TYPE = 'string';
 const READINESS_ADMISSION_PARTICIPATION_UNSTATED = 'unstated';
 const NO_TERMS = 0;
 const NO_SUPPRESSED_READS = 0;
+const NO_SUPPRESSED_TRANSITIONS = 0;
 const NO_DROPPED_LINES = 0;
 const NO_TERMS_WITHHELD = 0;
 const FIRST_BIT = 1;
+const UNSET_RATE_LIMIT_TERMS = -1;
+const TRANSITION_RATE_LIMIT_WINDOW_MS = 60000;
+const TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW = 8;
+const READINESS_ADMISSION_TRANSITION_RATE_LIMIT = objectFreeze({
+  WINDOW_MS: TRANSITION_RATE_LIMIT_WINDOW_MS,
+  MAX_EMITS_PER_WINDOW: TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW,
+});
 
 /**
  * The state a planning owner is in for one owner key and build variant.
@@ -227,6 +235,11 @@ function buildRecord(ownerKey, buildOptionsKey, participationKind, variant) {
     admissionState: READINESS_ADMISSION_STATE.UNOBSERVED,
     suppressedReads: NO_SUPPRESSED_READS,
     deferredSinceMs: null,
+    lastDeferredFailedTerms: NO_TERMS,
+    rateLimitTerms: UNSET_RATE_LIMIT_TERMS,
+    rateLimitWindowStartMs: null,
+    rateLimitWindowEmitCount: NO_SUPPRESSED_TRANSITIONS,
+    suppressedTransitions: NO_SUPPRESSED_TRANSITIONS,
     publicationSignature: NO_TERMS,
     publicationState: READINESS_PUBLICATION_STATE.UNOBSERVED,
     suppressedRefusals: NO_SUPPRESSED_READS,
@@ -337,6 +350,7 @@ function emitAdmissionTransition(owner, record, context) {
     inheritedRecordAgeMs: resolveAgeMs(context.nowMs, context.completedAtMs),
     deferredForMs: context.deferredForMs,
     suppressedReads: context.suppressedReads,
+    suppressedTransitions: context.suppressedTransitions,
     droppedLineCount: record.droppedLineCount,
   });
 }
@@ -420,6 +434,39 @@ function readReadinessAdmissionEvaluatedTerms(record) {
   return record ? record.variant.evaluatedTerms : NO_TERMS;
 }
 
+function evaluateAdmissionTransitionRateLimit(record, episodeTerms, nowMs) {
+  if (episodeTerms !== record.rateLimitTerms) {
+    const suppressedTransitions = record.suppressedTransitions;
+    record.rateLimitTerms = episodeTerms;
+    record.rateLimitWindowStartMs = nowMs;
+    record.rateLimitWindowEmitCount = FIRST_BIT;
+    record.suppressedTransitions = NO_SUPPRESSED_TRANSITIONS;
+    return {emit: true, suppressedTransitions};
+  }
+  const windowExpired = nowMs !== null &&
+    record.rateLimitWindowStartMs !== null &&
+    nowMs - record.rateLimitWindowStartMs >= TRANSITION_RATE_LIMIT_WINDOW_MS;
+  if (windowExpired) {
+    const suppressedTransitions = record.suppressedTransitions;
+    record.rateLimitWindowStartMs = nowMs;
+    record.suppressedTransitions = NO_SUPPRESSED_TRANSITIONS;
+    record.rateLimitWindowEmitCount =
+      suppressedTransitions > NO_SUPPRESSED_TRANSITIONS ?
+        TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW :
+        FIRST_BIT;
+    return {emit: true, suppressedTransitions};
+  }
+  if (record.rateLimitWindowEmitCount < TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW) {
+    record.rateLimitWindowEmitCount += FIRST_BIT;
+    if (record.rateLimitWindowStartMs === null) {
+      record.rateLimitWindowStartMs = nowMs;
+    }
+    return {emit: true, suppressedTransitions: NO_SUPPRESSED_TRANSITIONS};
+  }
+  record.suppressedTransitions += FIRST_BIT;
+  return {emit: false, suppressedTransitions: NO_SUPPRESSED_TRANSITIONS};
+}
+
 function applyAdmissionTransition(owner, record, context) {
   const previousState = record.admissionState;
   const suppressedReads = record.suppressedReads;
@@ -427,6 +474,9 @@ function applyAdmissionTransition(owner, record, context) {
   const silentFirstAdmission =
     previousState === READINESS_ADMISSION_STATE.UNOBSERVED && !context.deferred;
   const nowMs = context.nowMs;
+  const episodeTerms = context.deferred ?
+    context.failedTerms :
+    record.lastDeferredFailedTerms;
   // The record is advanced BEFORE the line is handed to the logger, so a sink
   // that throws cannot make the next read emit the same transition again.
   record.admissionSignature = context.signature;
@@ -438,7 +488,16 @@ function applyAdmissionTransition(owner, record, context) {
     (previousState === READINESS_ADMISSION_STATE.DEFERRED ?
       deferredSinceMs : nowMs) :
     null;
+  if (context.deferred) {
+    record.lastDeferredFailedTerms = context.failedTerms;
+  }
   if (silentFirstAdmission) return;
+  const rateLimit = evaluateAdmissionTransitionRateLimit(
+    record,
+    episodeTerms,
+    nowMs,
+  );
+  if (!rateLimit.emit) return;
   emitAdmissionTransition(owner, record, {
     previousState,
     state: record.admissionState,
@@ -449,6 +508,7 @@ function applyAdmissionTransition(owner, record, context) {
       null :
       resolveAgeMs(nowMs, deferredSinceMs),
     suppressedReads,
+    suppressedTransitions: rateLimit.suppressedTransitions,
   });
 }
 
@@ -611,6 +671,7 @@ export {
   READINESS_ADMISSION_TERM,
   READINESS_ADMISSION_TERM_BIT,
   READINESS_ADMISSION_TERM_NAMES,
+  READINESS_ADMISSION_TRANSITION_RATE_LIMIT,
   READINESS_PUBLICATION_REFUSAL_TERM,
   READINESS_PUBLICATION_REFUSAL_TERM_BIT,
   READINESS_PUBLICATION_REFUSAL_TERM_NAMES,

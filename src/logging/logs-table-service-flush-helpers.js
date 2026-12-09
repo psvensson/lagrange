@@ -5,14 +5,10 @@ import {
 import {
   LOCAL_NUM_ZERO,
   LOCAL_NUM_ONE,
-  LOCAL_STR_12XVB,
-  LOCAL_STR_OV8OK,
   LOCAL_STR_CONNECTION_TO_NODE,
   LOCAL_STR_CLOSED,
-  LOCAL_STR_10U11,
-  LOCAL_STR_MESSAGE_TIMEOUT,
-  LOCAL_STR_1Y4H5,
-  LOCAL_STR_10811,
+  DEFERRABLE_WRITE_ERROR_CODES,
+  DEFERRABLE_WRITE_ERROR_FRAGMENTS,
   MIN_YIELD_MS,
   MIN_SLEEP_MS,
 } from './logs-table-service-constants.js';
@@ -61,7 +57,7 @@ function shouldDeferWriteError(error) {
     return false;
   }
   if (error?.deferRetry === true ||
-      error?.code === LOCAL_STR_12XVB) {
+      DEFERRABLE_WRITE_ERROR_CODES.has(error?.code)) {
     return true;
   }
   if (Number.isFinite(error?.retryAfterMs) &&
@@ -69,13 +65,13 @@ function shouldDeferWriteError(error) {
     return true;
   }
   const message = error?.message || String(error);
-  return message.includes(LOCAL_STR_OV8OK) ||
-    message.includes(LOCAL_STR_CONNECTION_TO_NODE) &&
-    message.includes(LOCAL_STR_CLOSED) ||
-    message.includes(LOCAL_STR_10U11) ||
-    message.includes(LOCAL_STR_MESSAGE_TIMEOUT) ||
-    message.includes(LOCAL_STR_1Y4H5) ||
-    message.includes(LOCAL_STR_10811);
+  if (message.includes(LOCAL_STR_CONNECTION_TO_NODE) &&
+      message.includes(LOCAL_STR_CLOSED)) {
+    return true;
+  }
+  return DEFERRABLE_WRITE_ERROR_FRAGMENTS.some((fragment) =>
+    message.includes(fragment),
+  );
 }
 
 const logsTableServiceFlushHelperMethods = {
@@ -204,15 +200,19 @@ const logsTableServiceFlushHelperMethods = {
     const exponent = Math.max(0, this.consecutiveDeferredWriteFailures - 1);
     const scaledRetryAfterMs =
       baseRetryAfterMs * (this.pressureDeferBackoffMultiplier ** exponent);
+    const maxRetryDelayMs = this.isSaturationSheddingActive() ?
+      this.saturationMaxRetryDelayMs :
+      this.pressureMaxRetryDelayMs;
     return Math.min(
-      this.pressureMaxRetryDelayMs,
+      maxRetryDelayMs,
       Math.max(MIN_SLEEP_MS, Math.floor(scaledRetryAfterMs)),
     );
   },
 
   /**
    * Requeue the remaining batch and pause the logs-table writer briefly after
-   * one transient control-plane failure.
+   * one transient control-plane failure. Under sustained logs-p1 saturation,
+   * shed non-critical (< ERROR) log batches instead of piling up retries.
    * @param {Array<Object>} entries
    * @param {Error} error
    * @private
@@ -222,12 +222,21 @@ const logsTableServiceFlushHelperMethods = {
       this.pendingWrites.length = LOCAL_NUM_ZERO;
       return;
     }
-    const requeuedEntries = Array.isArray(entries) ? entries.length : 0;
-    if (Array.isArray(entries) && entries.length > LOCAL_NUM_ZERO) {
-      this.pendingWrites = entries.concat(this.pendingWrites);
-    }
     this.consecutiveDeferredWriteFailures += LOCAL_NUM_ONE;
-    const droppedEntries = this.trimPendingWritesUnderPressure();
+    this.consecutiveWriteFailures += LOCAL_NUM_ONE;
+    const saturationActive = this.isSaturationSheddingActive();
+    let entriesToRequeue = Array.isArray(entries) ? entries : [];
+    let saturationShedCount = LOCAL_NUM_ZERO;
+    if (saturationActive) {
+      const shedResult = this.shedNonCriticalEntriesForSaturation(entriesToRequeue);
+      entriesToRequeue = shedResult.retainedEntries;
+      saturationShedCount = shedResult.shedCount;
+    }
+    const requeuedEntries = entriesToRequeue.length;
+    if (requeuedEntries > LOCAL_NUM_ZERO) {
+      this.pendingWrites = entriesToRequeue.concat(this.pendingWrites);
+    }
+    const droppedEntries = saturationShedCount + this.trimPendingWritesUnderPressure();
     const retryAfterMs = this.resolveWriteDeferMs(error);
     const desiredUntilMs = this.now() + retryAfterMs;
     this.writeDeferredUntilMs = Math.max(
@@ -235,6 +244,23 @@ const logsTableServiceFlushHelperMethods = {
       desiredUntilMs,
     );
     this.scheduleContinuationFlush(retryAfterMs);
+    if (saturationActive && saturationShedCount > LOCAL_NUM_ZERO) {
+      console.warn(
+        LOGGING_LOG_MSG.logsShedBySaturation(
+          saturationShedCount,
+          this.consecutiveWriteFailures,
+          retryAfterMs,
+        ),
+        {
+          shedCount: saturationShedCount,
+          totalSaturationShedWrites: this.saturationShedWrites,
+          consecutiveWriteFailures: this.consecutiveWriteFailures,
+          consecutiveDeferredWriteFailures: this.consecutiveDeferredWriteFailures,
+          retryAfterMs,
+          pendingWrites: this.pendingWrites.length,
+        },
+      );
+    }
     console.warn(
       LOGGING_LOG_MSG.logsWriteDeferred(
         retryAfterMs,
@@ -249,6 +275,8 @@ const logsTableServiceFlushHelperMethods = {
         isWriting: false,
         requeuedEntries,
         droppedEntries,
+        saturationModeActive: saturationActive,
+        saturationShedWrites: this.saturationShedWrites,
       },
     );
   },
@@ -263,7 +291,10 @@ const logsTableServiceFlushHelperMethods = {
     }
 
     this.flushTimer = this.setIntervalFn(() => {
-      this.flush().catch((error) => {
+      this.flush({
+        maxEntries: this.flushChunkSize,
+        yieldPending: true,
+      }).catch((error) => {
         console.error(LOGGING_ERROR_MSG.PERIODIC_FLUSH_FAILED, error.message);
       });
     }, this.flushIntervalMs);

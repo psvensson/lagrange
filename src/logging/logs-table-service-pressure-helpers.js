@@ -129,7 +129,54 @@ function getLogPriority(entry) {
  */
 function isPressureModeActive() {
   return this.isWriteDeferred() ||
+    this.isSaturationSheddingActive() ||
     this.pendingWrites.length >= this.pressureHighWatermark;
+}
+
+/**
+ * Determine whether sustained logs-p1 write failures have activated
+ * background saturation shedding.
+ * @return {boolean}
+ * @private
+ */
+function isSaturationSheddingActive() {
+  return this.consecutiveDeferredWriteFailures >= this.saturationFailureThreshold ||
+    this.consecutiveWriteFailures >= this.saturationFailureThreshold;
+}
+
+/**
+ * Filter non-critical (< ERROR) entries out of both the failed batch and the
+ * currently queued backlog when logs-p1 saturation shedding engages.
+ * @param {Array<Object>} failedEntries
+ * @return {{retainedEntries: Array<Object>, shedCount: number}}
+ * @private
+ */
+function shedNonCriticalEntriesForSaturation(failedEntries) {
+  let shedCount = LOCAL_NUM_ZERO;
+  const retainedEntries = [];
+  for (const entry of failedEntries) {
+    if (this.getLogPriority(entry) < LOG_LEVEL_ORDER.ERROR) {
+      shedCount += LOCAL_NUM_ONE;
+      this.saturationShedWrites += LOCAL_NUM_ONE;
+      this.recordDroppedWrite();
+    } else {
+      retainedEntries.push(entry);
+    }
+  }
+  if (this.pendingWrites.length > LOCAL_NUM_ZERO) {
+    const keptPending = [];
+    for (const pendingEntry of this.pendingWrites) {
+      if (this.getLogPriority(pendingEntry) < LOG_LEVEL_ORDER.ERROR) {
+        shedCount += LOCAL_NUM_ONE;
+        this.saturationShedWrites += LOCAL_NUM_ONE;
+        this.recordDroppedWrite();
+      } else {
+        keptPending.push(pendingEntry);
+      }
+    }
+    this.pendingWrites = keptPending;
+  }
+  return {retainedEntries, shedCount};
 }
 
 /**
@@ -406,6 +453,11 @@ function hasPendingPressureEquivalentEntry(entry) {
  * @private
  */
 function shouldDropEntryUnderPressure(entry) {
+  if (this.isSaturationSheddingActive() &&
+      this.getLogPriority(entry) < LOG_LEVEL_ORDER.ERROR) {
+    this.saturationShedWrites += LOCAL_NUM_ONE;
+    return true;
+  }
   if (this.shouldApplyRetainedBacklogCap() &&
       this.pendingWrites.length >= this.getRetainedPressureBacklogCap() &&
       this.getLogPriority(entry) < LOG_LEVEL_ORDER.ERROR) {
@@ -611,6 +663,8 @@ export {
   isMetricsLogEntry,
   getLogPriority,
   isPressureModeActive,
+  isSaturationSheddingActive,
+  shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,
   buildPressureFingerprint,

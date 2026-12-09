@@ -89,7 +89,6 @@
     "!src/function/context-manager.js",
     "!src/function/function-constants.js",
     "!src/logging/log-query-service.js",
-    "!src/logging/log-retention-service.js",
     "!src/node/services-p1-diagnostic-logger.js",
     "!src/partition/message-handler-registry.js",
     "!src/query/emit-primitive.js",

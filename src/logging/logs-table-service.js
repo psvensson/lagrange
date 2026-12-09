@@ -68,12 +68,17 @@ import {
   sleep,
 } from './logs-table-service-flush-helpers.js';
 import {
+  startNodeOperationalRetentionLifecycle,
+} from '../node/node-operational-retention-lifecycle.js';
+import {
   getPressureGovernor,
   applySharedPressureDeferWindow,
   isSharedPressureBackpressured,
   isMetricsLogEntry,
   getLogPriority,
   isPressureModeActive,
+  isSaturationSheddingActive,
+  shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,
   buildPressureFingerprint,
@@ -128,6 +133,18 @@ function resolveLogsOperationBudgetMs(options, config) {
     DEFAULT_CONFIG.timeout.controlPlaneOperationBudgetMs;
 }
 
+function configureLogsTableBackoffOptions(service, options) {
+  service.pressureMaxRetryDelayMs =
+    normalizePositiveLogBudget(options.pressureMaxRetryDelayMs) ??
+    LOGS_TABLE_DEFAULT.PRESSURE_MAX_RETRY_DELAY_MS;
+  service.saturationFailureThreshold =
+    normalizePositiveLogBudget(options.saturationFailureThreshold) ??
+    LOGS_TABLE_DEFAULT.SATURATION_FAILURE_THRESHOLD;
+  service.saturationMaxRetryDelayMs =
+    normalizePositiveLogBudget(options.saturationMaxRetryDelayMs) ??
+    LOGS_TABLE_DEFAULT.SATURATION_MAX_RETRY_DELAY_MS;
+}
+
 /**
  * LogsTableService manages writing log entries to the logs system table.
  * It integrates with LoggingService to flush buffered entries after bootstrap.
@@ -149,6 +166,12 @@ function handleLogsFlushBatchWriteError(
     service.shutdownFlushAborted = true;
     return true;
   }
+  if (service.consecutiveWriteFailures + LOCAL_NUM_ONE >=
+      service.saturationFailureThreshold) {
+    service.deferPendingWrites(entriesToWrite.slice(index + batch.length), writeError);
+    return true;
+  }
+  service.consecutiveWriteFailures += LOCAL_NUM_ONE;
   console.warn(LOGGING_ERROR_MSG.WRITE_ENTRY_FAILED, writeError);
   return false;
 }
@@ -224,11 +247,7 @@ class LogsTableService extends EventEmitter {
       options.pressureDeferBackoffMultiplier >= LOCAL_NUM_ONE ?
         options.pressureDeferBackoffMultiplier :
         LOGS_TABLE_DEFAULT.PRESSURE_DEFER_BACKOFF_MULTIPLIER;
-    this.pressureMaxRetryDelayMs =
-      Number.isFinite(options.pressureMaxRetryDelayMs) &&
-      options.pressureMaxRetryDelayMs > LOCAL_NUM_ZERO ?
-        Math.floor(options.pressureMaxRetryDelayMs) :
-        LOGS_TABLE_DEFAULT.PRESSURE_MAX_RETRY_DELAY_MS;
+    configureLogsTableBackoffOptions(this, options);
     this.workClassScheduler = options.workClassScheduler ||
       new WorkClassScheduler();
     this.now = typeof options.now === LOCAL_STR_FUNCTION ?
@@ -260,8 +279,11 @@ class LogsTableService extends EventEmitter {
     this.writeCount = LOCAL_NUM_ZERO;
     this.errorCount = LOCAL_NUM_ZERO;
     this.droppedWrites = LOCAL_NUM_ZERO;
+    this.saturationShedWrites = LOCAL_NUM_ZERO;
     this.selfLoopPreventedWrites = LOCAL_NUM_ZERO;
     this.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
+    this.consecutiveWriteFailures = LOCAL_NUM_ZERO;
+    this.retentionCoordinator = null;
     this.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     this.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
     this.waitBoundSpentPressureLastAdmittedAtMs = new Map();
@@ -297,6 +319,8 @@ class LogsTableService extends EventEmitter {
     // Avoid launching async shutdown work that can outlive the test process.
     instance.isShuttingDown = true;
     instance.stopFlushTimer();
+    instance.retentionCoordinator?.stop();
+    instance.retentionCoordinator = null;
     instance.pendingWrites = [];
     instance.flushWorkScheduled = false;
     instance.isWriting = false;
@@ -305,6 +329,8 @@ class LogsTableService extends EventEmitter {
     instance.initialized = false;
     instance.isShuttingDown = false;
     instance.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
+    instance.consecutiveWriteFailures = LOCAL_NUM_ZERO;
+    instance.saturationShedWrites = LOCAL_NUM_ZERO;
     instance.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     instance.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
     instance.waitBoundSpentPressureLastAdmittedAtMs = new Map();
@@ -338,6 +364,15 @@ class LogsTableService extends EventEmitter {
 
     // Start periodic flush timer
     this.startFlushTimer();
+    if (options.cdcIntegrationService &&
+        options.controlPlaneSystemTableGateway &&
+        options.enableOperationalRetention !== false) {
+      this.retentionCoordinator = startNodeOperationalRetentionLifecycle({
+        cdcIntegrationService: options.cdcIntegrationService,
+        controlPlaneSystemTableGateway: options.controlPlaneSystemTableGateway,
+        logger: this.logger,
+      });
+    }
 
     this.initialized = true;
     this.logger.log(LOGGING_LOG_MSG.LOGS_TABLE_SERVICE_INITIALIZED);
@@ -521,6 +556,7 @@ class LogsTableService extends EventEmitter {
           const success = await this.writeBatchWithRetry(batch);
           if (success) {
             this.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
+            this.consecutiveWriteFailures = LOCAL_NUM_ZERO;
             writtenCount += batch.length;
             this.writeCount += batch.length;
           } else {
@@ -620,10 +656,13 @@ class LogsTableService extends EventEmitter {
       pressureHighWatermark: this.pressureHighWatermark,
       pressureRetainedPendingWrites: this.pressureRetainedPendingWrites,
       droppedWrites: this.droppedWrites,
+      saturationShedWrites: this.saturationShedWrites,
+      saturationModeActive: this.isSaturationSheddingActive(),
       selfLoopPreventedWrites: this.selfLoopPreventedWrites,
       flushWorkScheduled: this.flushWorkScheduled,
       workClassSchedulerEnabled: Boolean(this.workClassScheduler),
       consecutiveDeferredWriteFailures: this.consecutiveDeferredWriteFailures,
+      consecutiveWriteFailures: this.consecutiveWriteFailures,
       pendingWriteGrowthCount: this.pendingWriteGrowthCount,
       retainedBacklogGrowthCount: this.retainedBacklogGrowthCount,
       sharedPressureBackpressured: this.isSharedPressureBackpressured(),
@@ -664,6 +703,8 @@ class LogsTableService extends EventEmitter {
     this.shutdownFlushDeadlineMs =
       this.now() + Math.min(this.operationBudgetMs, SHUTDOWN_FLUSH_BUDGET_MS);
     this.stopFlushTimer();
+    this.retentionCoordinator?.stop();
+    this.retentionCoordinator = null;
     this.writeDeferredUntilMs = LOCAL_NUM_ZERO;
     this.flushContinuationDueAtMs = null;
     this.flushWorkScheduled = false;
@@ -728,6 +769,8 @@ for (const [methodName, method] of Object.entries({
   isMetricsLogEntry,
   getLogPriority,
   isPressureModeActive,
+  isSaturationSheddingActive,
+  shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,
   buildPressureFingerprint,

@@ -1,6 +1,6 @@
 /**
  * Log Retention Service - Automatic cleanup of old log entries.
- * Uses table policies to manage log retention.
+ * Uses table policies and a bounded row-count backstop to keep logs-p1 bounded.
  * Requirements: 27.8
  */
 
@@ -14,16 +14,15 @@ import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {
   createSystemMetadataGatewayRequiredError,
 } from '../control-plane/system-metadata-access-error.js';
+import {resolveTimeSource} from '../time/time-source.js';
 import {
   LOG_RETENTION_DEFAULT,
   LOG_RETENTION_ERROR_MSG,
   LOG_RETENTION_LOG_MSG,
 } from './logging-constants.js';
 
-const LOCAL_STR_LOGRETENTIONSERVICE = 'LogRetentionService';
-const LOCAL_STR_WRITE = 'write';
-const LOCAL_STR_NUMBER = 'number';
-const LOCAL_STR_STRING = 'string';
+const SERVICE_NAME = 'LogRetentionService';
+const WRITE_OPERATION = 'write';
 const LOG_RETENTION_ERROR_CODE = Object.freeze({
   SELECT_FAILED: 'LOG_RETENTION_SELECT_FAILED',
   DELETE_FAILED: 'LOG_RETENTION_DELETE_FAILED',
@@ -32,15 +31,49 @@ const LOG_RETENTION_FAILURE_DETAIL = Object.freeze({
   SELECT_UNAVAILABLE: 'Failed to read expired log entries',
   DELETE_FAILED: 'Failed to delete expired log entries',
 });
+const LOG_RETENTION_SKIP_REASON = Object.freeze({
+  NOT_LEADER: 'not_leader',
+});
+const LOG_RETENTION_LEADERSHIP_STATE = Object.freeze({
+  LEADER: 'leader',
+  NOT_LEADER: 'not_leader',
+  UNGATED: 'ungated',
+});
+
+const INITIAL_CLEANUP_DELAY_MS = 5000;
+const CLEANUP_EVENT_NAME = 'cleanup';
+const SQL_PLACEHOLDER = '?';
+const SQL_LIST_SEPARATOR = ', ';
+const BACKGROUND_WORK_OPTIONS = Object.freeze({
+  workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+});
+
+const DEFAULT_CONFIG = Object.freeze({
+  retentionPeriodMs: LOG_RETENTION_DEFAULT.RETENTION_PERIOD_MS,
+  cleanupIntervalMs: LOG_RETENTION_DEFAULT.CLEANUP_INTERVAL_MS,
+  batchSize: LOG_RETENTION_DEFAULT.BATCH_SIZE,
+  maxDeletesPerRun: LOG_RETENTION_DEFAULT.MAX_DELETES_PER_RUN,
+  maxRetainedRows: LOG_RETENTION_DEFAULT.MAX_RETAINED_ROWS,
+});
+
+const retentionLogMessages = Object.freeze({
+  initialized: LOG_RETENTION_LOG_MSG.INITIALIZED,
+  shutdown: LOG_RETENTION_LOG_MSG.SHUTDOWN,
+  schedulerStart: LOG_RETENTION_LOG_MSG.SCHEDULER_START,
+  schedulerStopped: LOG_RETENTION_LOG_MSG.SCHEDULER_STOPPED,
+  runningCleanup: LOG_RETENTION_LOG_MSG.RUNNING_CLEANUP,
+  cleanupCompleted: LOG_RETENTION_LOG_MSG.CLEANUP_COMPLETED,
+  retentionSet: LOG_RETENTION_LOG_MSG.RETENTION_SET,
+});
 
 function createLogRetentionQueryError(code, defaultDetail, queryResult = null) {
   const detail =
-    typeof queryResult?.error === LOCAL_STR_STRING && queryResult.error.length > 0 ?
+    typeof queryResult?.error === 'string' && queryResult.error.length > 0 ?
       queryResult.error :
       defaultDetail;
   const error = new Error(detail);
   error.code = code;
-  if (typeof queryResult?.errorCode === LOCAL_STR_STRING) {
+  if (typeof queryResult?.errorCode === 'string') {
     error.sourceErrorCode = queryResult.errorCode;
   }
   error.retryable = true;
@@ -68,29 +101,70 @@ function extractSelectedLogRows(selectResult) {
   );
 }
 
-const INITIAL_CLEANUP_DELAY_MS = 5000;
-const CLEANUP_EVENT_NAME = 'cleanup';
+function resolvePositiveRetentionOption(explicitValue, configValue, defaultValue) {
+  if (Number.isFinite(explicitValue) && explicitValue > 0) {
+    return Math.floor(explicitValue);
+  }
+  if (Number.isFinite(configValue) && configValue > 0) {
+    return Math.floor(configValue);
+  }
+  return defaultValue;
+}
 
-const DEFAULT_CONFIG = Object.freeze({
-  retentionPeriodMs: LOG_RETENTION_DEFAULT.RETENTION_PERIOD_MS,
-  cleanupIntervalMs: LOG_RETENTION_DEFAULT.CLEANUP_INTERVAL_MS,
-  batchSize: LOG_RETENTION_DEFAULT.BATCH_SIZE,
-  maxDeletesPerRun: LOG_RETENTION_DEFAULT.MAX_DELETES_PER_RUN,
-});
+function resolveNonNegativeRetentionOption(explicitValue, defaultValue) {
+  if (Number.isFinite(explicitValue) && explicitValue >= 0) {
+    return Math.floor(explicitValue);
+  }
+  return defaultValue;
+}
 
-const retentionLogMessages = Object.freeze({
-  initialized: LOG_RETENTION_LOG_MSG.INITIALIZED,
-  shutdown: LOG_RETENTION_LOG_MSG.SHUTDOWN,
-  schedulerStart: LOG_RETENTION_LOG_MSG.SCHEDULER_START,
-  schedulerStopped: LOG_RETENTION_LOG_MSG.SCHEDULER_STOPPED,
-  runningCleanup: LOG_RETENTION_LOG_MSG.RUNNING_CLEANUP,
-  cleanupCompleted: LOG_RETENTION_LOG_MSG.CLEANUP_COMPLETED,
-  retentionSet: LOG_RETENTION_LOG_MSG.RETENTION_SET,
-});
+function bindLogsLeadershipChecker(options) {
+  if (options.isLogsLeader) {
+    return options.isLogsLeader;
+  }
+  const cdc = options.cdcIntegrationService;
+  if (cdc) {
+    return () => cdc.canWriteSystemTableLocally(SYSTEM_TABLE_NAME.LOGS) === true;
+  }
+  return null;
+}
+
+function resolveLogRetentionSettings(options, config) {
+  return {
+    retentionPeriodMs: resolvePositiveRetentionOption(
+      options.retentionPeriodMs,
+      config.get(CONFIG_KEY.LOGGING_RETENTION_PERIOD_MS),
+      LOG_RETENTION_DEFAULT.RETENTION_PERIOD_MS,
+    ),
+    cleanupIntervalMs: resolvePositiveRetentionOption(
+      options.cleanupIntervalMs,
+      config.get(CONFIG_KEY.LOGGING_CLEANUP_INTERVAL_MS),
+      LOG_RETENTION_DEFAULT.CLEANUP_INTERVAL_MS,
+    ),
+    batchSize: resolvePositiveRetentionOption(
+      options.batchSize,
+      config.get(CONFIG_KEY.LOGGING_CLEANUP_BATCH_SIZE),
+      LOG_RETENTION_DEFAULT.BATCH_SIZE,
+    ),
+    maxDeletesPerRun: resolvePositiveRetentionOption(
+      options.maxDeletesPerRun,
+      config.get(CONFIG_KEY.LOGGING_MAX_DELETES_PER_RUN),
+      LOG_RETENTION_DEFAULT.MAX_DELETES_PER_RUN,
+    ),
+    maxRetainedRows: resolveNonNegativeRetentionOption(
+      options.maxRetainedRows,
+      LOG_RETENTION_DEFAULT.MAX_RETAINED_ROWS,
+    ),
+  };
+}
+
+function unrefTimer(handle) {
+  handle?.unref?.();
+}
 
 /**
- * LogRetentionService manages automatic cleanup of old log entries.
- * It uses table policies to determine retention periods.
+ * LogRetentionService manages automatic cleanup of old and excess log entries.
+ * It uses table policies and a bounded row-count backstop.
  */
 class LogRetentionService extends EventEmitter {
   static instance = null;
@@ -103,35 +177,34 @@ class LogRetentionService extends EventEmitter {
   constructor(options = {}) {
     super();
 
-    this.sqlQueryEngine = options.sqlQueryEngine || null;
-    this.tablePolicyService = options.tablePolicyService || null;
+    this.sqlQueryEngine = options.sqlQueryEngine ?? null;
+    this.tablePolicyService = options.tablePolicyService ?? null;
     this.controlPlaneSystemTableGateway =
-      options.controlPlaneSystemTableGateway || null;
+      options.controlPlaneSystemTableGateway ?? null;
+    this.logsLeadershipChecker = bindLogsLeadershipChecker(options);
+    this.timeSource = resolveTimeSource(options);
 
-    // Configuration
     const config = ConfigurationManager.getInstance();
-    this.retentionPeriodMs = options.retentionPeriodMs ||
-      config.get(CONFIG_KEY.LOGGING_RETENTION_PERIOD_MS) ||
-      LOG_RETENTION_DEFAULT.RETENTION_PERIOD_MS;
-    this.cleanupIntervalMs = options.cleanupIntervalMs ||
-      config.get(CONFIG_KEY.LOGGING_CLEANUP_INTERVAL_MS) ||
-      LOG_RETENTION_DEFAULT.CLEANUP_INTERVAL_MS;
-    this.batchSize = options.batchSize ||
-      config.get(CONFIG_KEY.LOGGING_CLEANUP_BATCH_SIZE) || LOG_RETENTION_DEFAULT.BATCH_SIZE;
-    this.maxDeletesPerRun = options.maxDeletesPerRun ||
-      config.get(CONFIG_KEY.LOGGING_MAX_DELETES_PER_RUN) ||
-      LOG_RETENTION_DEFAULT.MAX_DELETES_PER_RUN;
+    const settings = resolveLogRetentionSettings(options, config);
+    this.retentionPeriodMs = settings.retentionPeriodMs;
+    this.cleanupIntervalMs = settings.cleanupIntervalMs;
+    this.batchSize = settings.batchSize;
+    this.maxDeletesPerRun = settings.maxDeletesPerRun;
+    this.maxRetainedRows = settings.maxRetainedRows;
 
     // State
     this.initialized = false;
+    this.stopped = false;
+    this.initialCleanupTimer = null;
     this.cleanupTimer = null;
     this.isRunning = false;
     this.lastCleanupTime = null;
     this.totalDeleted = 0;
+    this.totalOverflowDeleted = 0;
     this.cleanupCount = 0;
 
     // Logging (use console to avoid recursion)
-    this.logger = console;
+    this.logger = options.logger ?? console;
   }
 
   /**
@@ -166,19 +239,41 @@ class LogRetentionService extends EventEmitter {
       return;
     }
 
+    this.stopped = false;
     if (options.sqlQueryEngine) {
       this.sqlQueryEngine = options.sqlQueryEngine;
     }
-
     if (options.tablePolicyService) {
       this.tablePolicyService = options.tablePolicyService;
     }
     if (options.controlPlaneSystemTableGateway) {
       this.controlPlaneSystemTableGateway = options.controlPlaneSystemTableGateway;
     }
+    const checker = bindLogsLeadershipChecker(options);
+    if (checker) {
+      this.logsLeadershipChecker = checker;
+    }
 
     this.initialized = true;
     this.logger.log(retentionLogMessages.initialized);
+  }
+
+  resolveLeadershipState() {
+    if (!this.logsLeadershipChecker) {
+      return LOG_RETENTION_LEADERSHIP_STATE.UNGATED;
+    }
+    try {
+      return this.logsLeadershipChecker() === true ?
+        LOG_RETENTION_LEADERSHIP_STATE.LEADER :
+        LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
+    } catch {
+      return LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
+    }
+  }
+
+  canRunCleanupBatch() {
+    return !this.stopped &&
+      this.resolveLeadershipState() !== LOG_RETENTION_LEADERSHIP_STATE.NOT_LEADER;
   }
 
   /**
@@ -189,41 +284,50 @@ class LogRetentionService extends EventEmitter {
       return;
     }
 
+    this.stopped = false;
     this.logger.log(retentionLogMessages.schedulerStart(this.cleanupIntervalMs));
 
     // Run initial cleanup after a short delay
-    setTimeout(() => {
+    this.initialCleanupTimer = this.timeSource.setTimeout(() => {
+      this.initialCleanupTimer = null;
+      if (this.stopped) {
+        return;
+      }
       this.runCleanup().catch((error) => {
         this.logger.error(LOG_RETENTION_ERROR_MSG.INITIAL_CLEANUP_FAILED, error.message);
       });
     }, INITIAL_CLEANUP_DELAY_MS);
+    unrefTimer(this.initialCleanupTimer);
 
     // Schedule periodic cleanup
-    this.cleanupTimer = setInterval(() => {
+    this.cleanupTimer = this.timeSource.setInterval(() => {
+      if (this.stopped) {
+        return;
+      }
       this.runCleanup().catch((error) => {
         this.logger.error(LOG_RETENTION_ERROR_MSG.SCHEDULED_CLEANUP_FAILED, error.message);
       });
     }, this.cleanupIntervalMs);
-
-    // Don't prevent process exit
-    if (this.cleanupTimer.unref) {
-      this.cleanupTimer.unref();
-    }
+    unrefTimer(this.cleanupTimer);
   }
 
   /**
    * Stop the automatic cleanup scheduler.
    */
   stopScheduler() {
+    if (this.initialCleanupTimer) {
+      this.timeSource.clearTimeout(this.initialCleanupTimer);
+      this.initialCleanupTimer = null;
+    }
     if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer);
+      this.timeSource.clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
       this.logger.log(retentionLogMessages.schedulerStopped);
     }
   }
 
   /**
-   * Run a cleanup cycle.
+   * Run a cleanup cycle (time-based expiration + bounded row-count backstop).
    * @return {Promise<Object>} Cleanup result.
    */
   async runCleanup() {
@@ -234,35 +338,38 @@ class LogRetentionService extends EventEmitter {
         deleted: 0,
       };
     }
+    if (!this.canRunCleanupBatch()) {
+      return {
+        success: true,
+        skipped: true,
+        reason: LOG_RETENTION_SKIP_REASON.NOT_LEADER,
+        deleted: 0,
+      };
+    }
 
     this.isRunning = true;
-    const startTime = Date.now();
-    let totalDeleted = 0;
+    const startTime = this.timeSource.now();
 
     try {
-      // Get retention period from table policy if available
       const retentionPeriodMs = await this.getRetentionPeriod();
-      const cutoffTime = Date.now() - retentionPeriodMs;
+      const cutoffTime = this.timeSource.now() - retentionPeriodMs;
 
       this.logger.log(
         retentionLogMessages.runningCleanup(new Date(cutoffTime).toISOString()),
       );
 
-      // Delete in batches to avoid overwhelming the system
-      let deletedInBatch = 0;
-      let iterations = 0;
-      const maxIterations = Math.ceil(this.maxDeletesPerRun / this.batchSize);
+      const timeExpiredDeleted = await this.runTimeExpiredDeleteLoop(cutoffTime);
+      const remainingBudget = Math.max(0, this.maxDeletesPerRun - timeExpiredDeleted);
+      const overflowDeleted = remainingBudget > 0 && this.maxRetainedRows > 0 ?
+        await this.runOverflowDeleteLoop(remainingBudget) :
+        0;
+      const totalDeleted = timeExpiredDeleted + overflowDeleted;
 
-      do {
-        deletedInBatch = await this.deleteOldLogs(cutoffTime, this.batchSize);
-        totalDeleted += deletedInBatch;
-        iterations++;
-      } while (deletedInBatch >= this.batchSize && iterations < maxIterations);
-
-      const duration = Date.now() - startTime;
-      this.lastCleanupTime = Date.now();
+      const duration = this.timeSource.now() - startTime;
+      this.lastCleanupTime = this.timeSource.now();
       this.totalDeleted += totalDeleted;
-      this.cleanupCount++;
+      this.totalOverflowDeleted += overflowDeleted;
+      this.cleanupCount += 1;
 
       this.logger.log(
         retentionLogMessages.cleanupCompleted(totalDeleted, duration),
@@ -270,6 +377,8 @@ class LogRetentionService extends EventEmitter {
 
       this.emit(CLEANUP_EVENT_NAME, {
         deleted: totalDeleted,
+        timeExpiredDeleted,
+        overflowDeleted,
         duration,
         cutoffTime,
       });
@@ -277,6 +386,8 @@ class LogRetentionService extends EventEmitter {
       return {
         success: true,
         deleted: totalDeleted,
+        timeExpiredDeleted,
+        overflowDeleted,
         duration,
         cutoffTime,
       };
@@ -288,55 +399,74 @@ class LogRetentionService extends EventEmitter {
     }
   }
 
-  /**
-   * Delete old log entries.
-   * @param {number} cutoffTime - Timestamp before which to delete.
-   * @param {number} limit - Maximum number to delete.
-   * @return {Promise<number>} Number of entries deleted.
-   * @private
-   */
-  async deleteOldLogs(cutoffTime, limit) {
+  async runTimeExpiredDeleteLoop(cutoffTime) {
+    let deleted = 0;
+    let iterations = 0;
+    const maxIterations = Math.ceil(this.maxDeletesPerRun / this.batchSize);
+
+    while (iterations < maxIterations && this.canRunCleanupBatch()) {
+      const batchLimit = Math.min(this.batchSize, this.maxDeletesPerRun - deleted);
+      if (batchLimit <= 0) {
+        break;
+      }
+      const deletedInBatch = await this.deleteExpiredLogs(cutoffTime, batchLimit);
+      deleted += deletedInBatch;
+      iterations += 1;
+      if (deletedInBatch < batchLimit) {
+        break;
+      }
+    }
+    return deleted;
+  }
+
+  async runOverflowDeleteLoop(budget) {
+    let deleted = 0;
+    let iterations = 0;
+    const maxIterations = Math.ceil(budget / this.batchSize);
+
+    while (iterations < maxIterations && this.canRunCleanupBatch()) {
+      const batchLimit = Math.min(this.batchSize, budget - deleted);
+      if (batchLimit <= 0) {
+        break;
+      }
+      const deletedInBatch = await this.deleteOverflowLogs(
+        this.maxRetainedRows,
+        batchLimit,
+      );
+      deleted += deletedInBatch;
+      iterations += 1;
+      if (deletedInBatch < batchLimit) {
+        break;
+      }
+    }
+    return deleted;
+  }
+
+  requireGateway() {
     const gateway = this.getControlPlaneSystemTableGateway();
     if (!gateway) {
       throw createSystemMetadataGatewayRequiredError({
-        serviceName: LOCAL_STR_LOGRETENTIONSERVICE,
+        serviceName: SERVICE_NAME,
         tableName: SYSTEM_TABLE_NAME.LOGS,
-        operation: LOCAL_STR_WRITE,
+        operation: WRITE_OPERATION,
         message: LOG_RETENTION_ERROR_MSG.ENGINE_NOT_AVAILABLE,
       });
     }
+    return gateway;
+  }
 
-    // First, get the IDs of logs to delete
-    const selectSQL =
-      `SELECT log_id FROM ${SYSTEM_TABLE_NAME.LOGS}` +
-      ' WHERE timestamp < ? ORDER BY timestamp ASC LIMIT ?';
-
-    const selectResult = await gateway.executeQuery(
-      selectSQL,
-      [cutoffTime, limit],
-      {
-        workClass: PRESSURE_WORK_CLASS.BACKGROUND,
-      },
-    );
-    const selectedRows = extractSelectedLogRows(selectResult);
+  async deleteSelectedLogRows(gateway, selectedRows) {
     if (selectedRows.length === 0) {
       return 0;
     }
-
-    // Delete the selected logs
-    const placeholders = selectedRows
-      .map(() => '?').join(', ');
-    const logIds = selectedRows.map((r) => r.log_id);
+    const placeholders = selectedRows.map(() => SQL_PLACEHOLDER).join(SQL_LIST_SEPARATOR);
+    const logIds = selectedRows.map((row) => row.log_id);
     const deleteSQL =
-      `DELETE FROM ${SYSTEM_TABLE_NAME.LOGS}` +
-      ` WHERE log_id IN (${placeholders})`;
-
+      `DELETE FROM ${SYSTEM_TABLE_NAME.LOGS} WHERE log_id IN (${placeholders})`;
     const deleteResult = await gateway.executeQuery(
       deleteSQL,
       logIds,
-      {
-        workClass: PRESSURE_WORK_CLASS.BACKGROUND,
-      },
+      BACKGROUND_WORK_OPTIONS,
     );
     if (deleteResult?.success !== true) {
       throw createLogRetentionQueryError(
@@ -345,10 +475,51 @@ class LogRetentionService extends EventEmitter {
         deleteResult,
       );
     }
-
-    return typeof deleteResult.affectedRows === LOCAL_STR_NUMBER ?
+    return typeof deleteResult.affectedRows === 'number' ?
       deleteResult.affectedRows :
       selectedRows.length;
+  }
+
+  /**
+   * Delete old log entries.
+   * @param {number} cutoffTime - Timestamp before which to delete.
+   * @param {number} limit - Maximum number to delete.
+   * @return {Promise<number>} Number of entries deleted.
+   * @private
+   */
+  async deleteExpiredLogs(cutoffTime, limit) {
+    const gateway = this.requireGateway();
+    const selectSQL =
+      `SELECT log_id FROM ${SYSTEM_TABLE_NAME.LOGS}` +
+      ' WHERE timestamp < ? ORDER BY timestamp ASC LIMIT ?';
+    const selectResult = await gateway.executeQuery(
+      selectSQL,
+      [cutoffTime, limit],
+      BACKGROUND_WORK_OPTIONS,
+    );
+    const selectedRows = extractSelectedLogRows(selectResult);
+    return this.deleteSelectedLogRows(gateway, selectedRows);
+  }
+
+  /**
+   * Delete oldest log entries exceeding the bounded row-count cap.
+   * @param {number} maxRetainedRows - Maximum log rows to retain.
+   * @param {number} limit - Maximum number to delete in this batch.
+   * @return {Promise<number>} Number of overflow entries deleted.
+   * @private
+   */
+  async deleteOverflowLogs(maxRetainedRows, limit) {
+    const gateway = this.requireGateway();
+    const selectSQL =
+      `SELECT log_id FROM ${SYSTEM_TABLE_NAME.LOGS}` +
+      ' ORDER BY timestamp DESC, log_id DESC LIMIT ? OFFSET ?';
+    const selectResult = await gateway.executeQuery(
+      selectSQL,
+      [limit, maxRetainedRows],
+      BACKGROUND_WORK_OPTIONS,
+    );
+    const selectedRows = extractSelectedLogRows(selectResult);
+    return this.deleteSelectedLogRows(gateway, selectedRows);
   }
 
   /**
@@ -398,9 +569,11 @@ class LogRetentionService extends EventEmitter {
       isRunning: this.isRunning,
       lastCleanupTime: this.lastCleanupTime,
       totalDeleted: this.totalDeleted,
+      totalOverflowDeleted: this.totalOverflowDeleted,
       cleanupCount: this.cleanupCount,
       retentionPeriodMs: this.retentionPeriodMs,
       cleanupIntervalMs: this.cleanupIntervalMs,
+      maxRetainedRows: this.maxRetainedRows,
     };
   }
 
@@ -416,6 +589,7 @@ class LogRetentionService extends EventEmitter {
    * Shutdown the service.
    */
   shutdown() {
+    this.stopped = true;
     this.stopScheduler();
     this.initialized = false;
     this.removeAllListeners();

@@ -3,7 +3,14 @@
  * Requirements: 27.8
  */
 
+import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
+import {
+  SYSTEM_TABLE_NAME,
+  SYSTEM_TABLE_SCHEMAS,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
+import {generateCreateTableSQL} from '../../src/bootstrap/system-table-schema-sql.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
   LogRetentionService,
   DEFAULT_CONFIG,
@@ -47,10 +54,11 @@ test('LogRetentionService initialization', async (t) => {
 });
 
 test('LogRetentionService default config', async (t) => {
-  t.equal(DEFAULT_CONFIG.retentionPeriodMs, 7 * 24 * 60 * 60 * 1000, 'should have 7 day retention');
-  t.equal(DEFAULT_CONFIG.cleanupIntervalMs, 60 * 60 * 1000, 'should have 1 hour interval');
-  t.equal(DEFAULT_CONFIG.batchSize, 1000, 'should have batch size');
-  t.equal(DEFAULT_CONFIG.maxDeletesPerRun, 10000, 'should have max deletes per run');
+  t.equal(DEFAULT_CONFIG.retentionPeriodMs, 24 * 60 * 60 * 1000, 'should have 24 hour retention');
+  t.equal(DEFAULT_CONFIG.cleanupIntervalMs, 5 * 60 * 1000, 'should have 5 minute interval');
+  t.equal(DEFAULT_CONFIG.batchSize, 100, 'should have bounded batch size');
+  t.equal(DEFAULT_CONFIG.maxDeletesPerRun, 1000, 'should have bounded max deletes per run');
+  t.equal(DEFAULT_CONFIG.maxRetainedRows, 20000, 'should have bounded row-count backstop');
 });
 
 test('LogRetentionService setRetentionPeriod', async (t) => {
@@ -136,6 +144,9 @@ test('LogRetentionService runCleanup with mock engine - deletes logs', async (t)
   const mockEngine = {
     executeQuery: async (sql, params) => {
       if (sql.includes('SELECT')) {
+        if (sql.includes('OFFSET')) {
+          return {success: true, results: [], count: 0};
+        }
         selectCalled = true;
         return {success: true, results: mockLogs, count: 3};
       }
@@ -233,6 +244,7 @@ test('LogRetentionService runCleanup batches deletes', async (t) => {
   const service = new LogRetentionService({
     sqlQueryEngine: mockEngine,
     batchSize: 10,
+    maxRetainedRows: 0,
   });
   service.initialize();
 
@@ -328,6 +340,107 @@ test('LogRetentionService shutdown', async (t) => {
   t.notOk(service.isInitialized(), 'should not be initialized after shutdown');
 
   LogRetentionService.resetInstance();
+});
+
+test('LogRetentionService enforces maxRetainedRows row cap with real SQLite schema', async (t) => {
+  const db = new Database(':memory:');
+  t.teardown(() => db.close());
+  const logsSchema = SYSTEM_TABLE_SCHEMAS.find(
+    (schema) => schema.tableName === SYSTEM_TABLE_NAME.LOGS,
+  );
+  db.exec(generateCreateTableSQL(logsSchema));
+
+  const nowMs = 1_700_000_000_000;
+  const timeSource = new VirtualTimeSource({startMs: nowMs});
+  const insertLog = db.prepare(
+    'INSERT INTO logs (log_id, timestamp, level, node_id, message, created_at) ' +
+    'VALUES (?, ?, ?, ?, ?, ?)',
+  );
+  // Insert 12 fresh rows (all well within 24h TTL!) so ONLY maxRetainedRows triggers cleanup.
+  for (let i = 1; i <= 12; i += 1) {
+    insertLog.run(
+      `log-${String(i).padStart(2, '0')}`,
+      nowMs - (13 - i) * 1000,
+      'INFO',
+      'node-1',
+      `msg-${i}`,
+      nowMs - (13 - i) * 1000,
+    );
+  }
+
+  const sqliteEngine = {
+    async executeQuery(sql, params = []) {
+      if (/^SELECT\b/iu.test(sql.trim())) {
+        const results = db.prepare(sql).all(...params);
+        return {success: true, results, count: results.length};
+      }
+      const info = db.prepare(sql).run(...params);
+      return {success: true, affectedRows: info.changes};
+    },
+  };
+
+  const service = new LogRetentionService({
+    sqlQueryEngine: sqliteEngine,
+    timeSource,
+    retentionPeriodMs: 24 * 60 * 60 * 1000,
+    batchSize: 3,
+    maxDeletesPerRun: 5,
+    maxRetainedRows: 4,
+    isLogsLeader: () => true,
+  });
+  service.initialize();
+
+  // First run is bounded by maxDeletesPerRun=5 (deletes 5 of 8 overflow rows).
+  const firstRun = await service.runCleanup();
+  t.equal(firstRun.success, true, 'first bounded cleanup should succeed');
+  t.equal(firstRun.deleted, 5, 'first run should honor maxDeletesPerRun cap');
+  t.equal(firstRun.overflowDeleted, 5, 'all 5 deletes should come from overflow backstop');
+
+  // Second run removes the remaining 3 overflow rows, leaving the newest 4 rows.
+  const secondRun = await service.runCleanup();
+  t.equal(secondRun.success, true, 'second cleanup should succeed');
+  t.equal(secondRun.deleted, 3, 'second run should delete remaining overflow rows');
+
+  const remaining = db.prepare('SELECT log_id FROM logs ORDER BY timestamp ASC')
+    .all()
+    .map((row) => row.log_id);
+  t.same(
+    remaining,
+    ['log-09', 'log-10', 'log-11', 'log-12'],
+    'newest maxRetainedRows rows should be preserved',
+  );
+  service.shutdown();
+});
+
+test('LogRetentionService skips cleanup on non-leader and clears timers on shutdown', async (t) => {
+  let queryCalls = 0;
+  const mockEngine = {
+    async executeQuery() {
+      queryCalls += 1;
+      return {success: true, results: []};
+    },
+  };
+  const timeSource = new VirtualTimeSource({startMs: 1_700_000_000_000});
+  const service = new LogRetentionService({
+    sqlQueryEngine: mockEngine,
+    timeSource,
+    cdcIntegrationService: {canWriteSystemTableLocally: () => false},
+  });
+  service.initialize();
+  service.startScheduler();
+  t.ok(service.initialCleanupTimer !== null, 'initial timer should be scheduled');
+  t.ok(service.cleanupTimer !== null, 'interval timer should be scheduled');
+
+  const result = await service.runCleanup();
+  t.equal(result.success, true, 'non-leader run should succeed without error');
+  t.equal(result.skipped, true, 'non-leader run should be marked skipped');
+  t.equal(result.reason, 'not_leader', 'non-leader skip reason should be explicit');
+  t.equal(result.deleted, 0, 'non-leader should delete zero rows');
+  t.equal(queryCalls, 0, 'non-leader should execute zero queries');
+
+  service.shutdown();
+  t.equal(service.initialCleanupTimer, null, 'initial timer should be cleared on shutdown');
+  t.equal(service.cleanupTimer, null, 'interval timer should be cleared on shutdown');
 });
 
 test('cleanup', async (t) => {
