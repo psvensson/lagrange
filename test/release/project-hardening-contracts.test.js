@@ -315,6 +315,7 @@ describe('project hardening contracts', () => {
     assertProofRangeHandover(gate, analysis);
     assertAnalysisConsumesGateReports(gate, analysis, health);
     assertAnalysisConsumesGateImportGraph(gate, analysis);
+    assertAnalysisConsumesFastStaticReceipt(gate, analysis);
     assertAdvisoryTimingCache(gate, 'ci gate');
   }
 
@@ -365,6 +366,74 @@ describe('project hardening contracts', () => {
     assert.match(prepareRun,
       /git diff --exit-code -- test\/shards\/impact-graph-seal\.json/u,
       'fallback regeneration cannot silently overwrite the committed seal');
+  }
+
+  function assertAnalysisConsumesFastStaticReceipt(gate, analysis) {
+    const receiptPath = 'test-output/analysis/fast-static-receipt.json';
+    const stepIndex = (job, name) => job.steps.findIndex((step) => step.name === name);
+    const ordinary = gate.steps[stepIndex(gate, 'Ordinary proof')];
+    assert.equal(ordinary.env?.LAGRANGE_STATIC_AUDIT_RECEIPT_OUT, receiptPath);
+    const digest = gate.steps[stepIndex(gate, 'Emit fast-static audit receipt digest')];
+    assert.ok(digest);
+    assert.equal(digest.id, 'fast_static_receipt');
+    assert.equal(digest.if, 'github.event_name != \'pull_request\'');
+    assert.match(String(digest.run), /sha256sum/u);
+    assert.match(String(digest.run), /fast_static_receipt_sha256=/u);
+    assert.equal(gate.outputs.fast_static_receipt_sha256,
+      '${{ steps.fast_static_receipt.outputs.fast_static_receipt_sha256 }}');
+    const upload = gate.steps[stepIndex(gate, 'Upload the fast-static audit receipt')];
+    assert.ok(upload);
+    assert.match(String(upload.uses), /^actions\/upload-artifact@/u);
+    assert.equal(upload.if, 'github.event_name != \'pull_request\'');
+    assert.equal(upload['continue-on-error'], undefined);
+    assert.equal(upload.with.name, 'gate-fast-static-receipt');
+    assert.equal(upload.with.path, receiptPath);
+    assert.equal(upload.with['retention-days'], 1);
+    assert.equal(upload.with['if-no-files-found'], 'error');
+
+    const downloadIdx = stepIndex(analysis, 'Download the gate\'s fast-static audit receipt');
+    const verifyIdx = stepIndex(analysis, 'Verify the gate\'s fast-static audit receipt digest');
+    const healthIdx = stepIndex(analysis, 'Whole-repository structural analysis');
+    assert.ok(downloadIdx >= 0 && downloadIdx < verifyIdx && verifyIdx < healthIdx);
+    const download = analysis.steps[downloadIdx];
+    assert.match(String(download.uses), /^actions\/download-artifact@/u);
+    assert.equal(download.with.name, upload.with.name);
+    assert.equal(download.with.path, 'test-output/analysis');
+    assert.equal(download['continue-on-error'], undefined,
+      'missing gate-fast-static-receipt fails closed');
+    const verify = analysis.steps[verifyIdx];
+    assert.equal(verify['continue-on-error'], undefined);
+    assert.match(String(verify.env?.GATE_FAST_STATIC_RECEIPT_SHA256),
+      /needs\.gate\.outputs\.fast_static_receipt_sha256/u);
+    assert.match(String(verify.run), /sha256sum --check --status/u);
+    const health = analysis.steps[healthIdx];
+    assert.match(String(health.env?.LAGRANGE_CHECK_BASE), /needs\.gate\.outputs\.base/u);
+    assert.ok(
+      String(health.run).includes(
+        `npm run test:static:from-reports -- --verified-receipt ${receiptPath}`,
+      ),
+      'analysis consumes the verified fast-static receipt',
+    );
+  }
+
+  function assertHostedExecutionReporting(ci, fullGate, canary) {
+    const gateExecUpload = ci.jobs.gate.steps.find(
+      (step) => step.name === 'Upload execution report evidence');
+    assert.ok(gateExecUpload);
+    assert.match(String(gateExecUpload.uses), /^actions\/upload-artifact@/u);
+    assert.equal(gateExecUpload.if, 'always()');
+    assert.equal(gateExecUpload.with['if-no-files-found'], 'ignore');
+    assert.deepEqual(gateExecUpload.with.path.split('\n').filter(Boolean), [
+      'test-output/reports/execution-report.json',
+      'test-output/reports/execution-sections.ndjson',
+    ]);
+    const canaryCorpus = canary.jobs.corpus.steps.find(
+      (step) => step.name === 'Whole behavioural corpus');
+    assert.equal(canaryCorpus?.env?.LAGRANGE_EXECUTION_REPORT,
+      'test-output/reports/execution-sections.ndjson');
+    const fullGateProof = fullGate.jobs.gate.steps.find(
+      (step) => step.name === 'Full release proof, single pass');
+    assert.equal(fullGateProof?.env?.LAGRANGE_EXECUTION_RUNNER_KIND, 'gcp-self-hosted');
   }
 
   // The analysis judges the range the gate resolved and refuses to guess one.
@@ -545,6 +614,7 @@ describe('project hardening contracts', () => {
     assertCanaryRunsOnlyByHand(canary);
     assertUserNamespaceStepFirst(canary.jobs.corpus, 'canary corpus');
     assertAdvisoryTimingCache(canary.jobs.corpus, 'canary corpus');
+    assertHostedExecutionReporting(ci, fullGate, canary);
     const canaryRuns = canary.jobs.corpus.steps
       .filter((step) => typeof step.run === 'string' &&
         /npm run /u.test(step.run))

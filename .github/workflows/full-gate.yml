@@ -172,6 +172,8 @@ jobs:
           echo "06416e597f82b7342361e41163890c81036900f418ad91315590814211dca490  data/examples/movielens-100k/u.data" | sha256sum --check
 
       - name: Full release proof, single pass
+        env:
+          LAGRANGE_EXECUTION_RUNNER_KIND: gcp-self-hosted
         run: node scripts/run-release-proof.js
 
       # The receipt is recorded only from this run's validated execution

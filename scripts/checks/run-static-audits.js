@@ -23,10 +23,15 @@ import {fileURLToPath} from 'node:url';
 import Ajv from 'ajv';
 import {
   changedRecords,
+  resolvedCheckBaseCommit,
   resolvedCheckRange,
   semanticPaths,
 } from './changed-paths.js';
-import {RANGE_SOURCE} from './change-selection-constants.js';
+import {
+  PACKAGE_MANIFEST_PATH,
+  RANGE_SOURCE,
+} from './change-selection-constants.js';
+import {verifyFastStaticReceipt} from '../check-fast-static.js';
 import process from 'node:process';
 
 // Module-load intrinsic captures (adversarial-js-intrinsics guideline).
@@ -52,6 +57,8 @@ const NPM_BINARY = 'npm';
 const NPM_RUN_ARGUMENTS = Object.freeze(['run', '-s']);
 const FAST_FAIL_FLAG = '--fast-fail';
 const CHAIN_FLAG = '--chain';
+const VERIFIED_RECEIPT_FLAG = '--verified-receipt';
+const FLAG_PREFIX = '--';
 const CHAIN_SCRIPT_PATTERN = /npm run (?:-s )?([A-Za-z0-9:_-]+)/gu;
 const MAXIMUM_PARALLEL_AUDITS = 8;
 const MAXIMUM_HEAVY_PARALLEL_AUDITS = 4;
@@ -69,10 +76,26 @@ const ERROR_EVENT = 'error';
 const UTF_EIGHT_ENCODING = 'utf8';
 const EMPTY_OUTPUT = '';
 const NEWLINE = '\n';
-const STATUS_LABEL = Object.freeze({FAIL: 'FAIL', PASS: 'PASS'});
+const STATUS_LABEL = Object.freeze({
+  FAIL: 'FAIL',
+  PASS: 'PASS',
+  REUSED: 'REUSED',
+  SKIPPED: 'SKIPPED',
+});
 const SUMMARY_HEADER = '\nstatic-audits summary:\n';
 const FAILURE_TAIL =
   'every failure above is independently fixable before the next run\n';
+const RECEIPT_MSG = Object.freeze({
+  REFUSAL_PREFIX: 'static-audits: refusing --verified-receipt ',
+  MISSING_PATH: '(--verified-receipt requires a receipt file path)',
+  MISSING_BASE: '(LAGRANGE_CHECK_BASE or publication merge-base is required)',
+  MISSING_SCRIPTS: '(package.json scripts table is missing or unreadable)',
+  NOTICE_PREFIX: 'static-audits: NOTICE refusing fast-static receipt reuse (',
+  NOTICE_MIDDLE: '): ',
+  NOTICE_TAIL: '; executing all ',
+  LIVE_SUFFIX: ' audits live\n',
+  REUSED_REASON: ' (verified fast-static receipt)\n',
+});
 
 // Which audits this run owes, from the obligations registry: an audit whose
 // declared inputs the pushed range did not touch proves the same bytes it
@@ -159,7 +182,7 @@ const ajv = new Ajv({allErrors: true, strict: true});
 const validateProofObligationsSchema = ajv.compile(PROOF_OBLIGATIONS_JSON_SCHEMA);
 const NPM_RUN_PREFIX = 'npm run ';
 const PATTERN_SUFFIX = '/**';
-const SKIP_LABEL = 'SKIP';
+const SKIP_LABEL = STATUS_LABEL.SKIPPED;
 const SKIP_REASON = ' (no declared input changed in ';
 const SKIP_REASON_TAIL = ')\n';
 
@@ -317,14 +340,104 @@ function resolveChainScripts(argv) {
   return scripts;
 }
 
+function resolveVerifiedReceiptFlag(argv) {
+  const flagIndex = arrayIndexOf(argv, VERIFIED_RECEIPT_FLAG);
+  if (flagIndex < 0) return {path: null, present: false};
+  const value = argv[flagIndex + 1];
+  if (typeof value !== 'string' || value.length === 0 ||
+      stringStartsWith(value, FLAG_PREFIX)) {
+    return {path: null, present: true};
+  }
+  return {path: value, present: true};
+}
+
+function readRepositoryPackageScripts(root) {
+  try {
+    const raw = fs.readFileSync(
+      path.join(root, PACKAGE_MANIFEST_PATH), UTF_EIGHT_ENCODING);
+    const manifest = JSON.parse(raw);
+    if (!manifest || typeof manifest.scripts !== 'object' ||
+        manifest.scripts === null || Array.isArray(manifest.scripts)) {
+      return null;
+    }
+    return manifest.scripts;
+  } catch {
+    return null;
+  }
+}
+
+function resolveReceiptContext(flag, root) {
+  if (!flag.path) {
+    return {message: `${RECEIPT_MSG.REFUSAL_PREFIX}${RECEIPT_MSG.MISSING_PATH}`, ok: false};
+  }
+  let expectedCheckBase;
+  try {
+    expectedCheckBase = resolvedCheckBaseCommit(null, process.env, root);
+  } catch (error) {
+    return {message: `${RECEIPT_MSG.REFUSAL_PREFIX}${error.message}`, ok: false};
+  }
+  if (!expectedCheckBase) {
+    return {message: `${RECEIPT_MSG.REFUSAL_PREFIX}${RECEIPT_MSG.MISSING_BASE}`, ok: false};
+  }
+  const packageScripts = readRepositoryPackageScripts(root);
+  if (!packageScripts) {
+    return {message: `${RECEIPT_MSG.REFUSAL_PREFIX}${RECEIPT_MSG.MISSING_SCRIPTS}`, ok: false};
+  }
+  return {expectedCheckBase, ok: true, packageScripts, receiptPath: flag.path};
+}
+
+function evaluateVerifiedReceipt(argv, root, totalScriptCount) {
+  const flag = resolveVerifiedReceiptFlag(argv);
+  if (!flag.present) return {ok: true, reusedScripts: new Set()};
+  const context = resolveReceiptContext(flag, root);
+  if (!context.ok) return context;
+  const verification = verifyFastStaticReceipt({
+    cwd: root,
+    expectedCheckBase: context.expectedCheckBase,
+    packageScripts: context.packageScripts,
+    receiptPath: context.receiptPath,
+  });
+  if (verification.selfAdmission === true) {
+    process.stdout.write(
+      `${RECEIPT_MSG.NOTICE_PREFIX}${verification.reason}${RECEIPT_MSG.NOTICE_MIDDLE}` +
+      `${verification.detail}${RECEIPT_MSG.NOTICE_TAIL}${totalScriptCount}` +
+      `${RECEIPT_MSG.LIVE_SUFFIX}`,
+    );
+    return {ok: true, reusedScripts: new Set()};
+  }
+  if (!verification.ok) {
+    return {
+      message: `${RECEIPT_MSG.REFUSAL_PREFIX}(${verification.reason}): ${verification.detail}`,
+      ok: false,
+    };
+  }
+  return {ok: true, reusedScripts: new Set(verification.verifiedScripts)};
+}
+
 function runLeafAudit(scriptName, extraArguments = []) {
   return new Promise((resolve) => {
+    const startedAtMs = Date.now();
+    const startedAt = new Date(startedAtMs).toISOString();
     const child = spawn(
       NPM_BINARY,
       [...NPM_RUN_ARGUMENTS, scriptName, ...extraArguments],
       {stdio: STREAM_MODES},
     );
     let output = EMPTY_OUTPUT;
+    let settled = false;
+    function finish(exitCode) {
+      if (settled) return;
+      settled = true;
+      const finishedAtMs = Date.now();
+      resolve({
+        durationMs: Math.max(0, finishedAtMs - startedAtMs),
+        exitCode,
+        finishedAt: new Date(finishedAtMs).toISOString(),
+        output,
+        scriptName,
+        startedAt,
+      });
+    }
     child.stdout.on(DATA_EVENT, (chunk) => {
       output += String(chunk);
     });
@@ -333,10 +446,10 @@ function runLeafAudit(scriptName, extraArguments = []) {
     });
     child.on(ERROR_EVENT, (err) => {
       output += `${String(err)}${NEWLINE}`;
-      resolve({exitCode: 1, output, scriptName});
+      finish(1);
     });
     child.on(CLOSE_EVENT, (code) => {
-      resolve({exitCode: code ?? 1, output, scriptName});
+      finish(code ?? 1);
     });
   });
 }
@@ -352,18 +465,23 @@ function shouldSkipAudit(maySkip, obligation, changedPaths) {
   return !auditIsOwed(obligation, changedPaths);
 }
 
-function selectOwedAudits(scripts, maySkip, inputsByCommand, changedPaths) {
+function selectOwedAudits(
+  scripts, maySkip, inputsByCommand, changedPaths, reusedScripts = new Set(),
+) {
   const owed = [];
+  const reused = [];
   const skipped = [];
   for (const scriptName of scripts) {
     const obligation = inputsByCommand.get(`${NPM_RUN_PREFIX}${scriptName}`);
     if (shouldSkipAudit(maySkip, obligation, changedPaths)) {
       arrayPush(skipped, scriptName);
+    } else if (reusedScripts.has(scriptName)) {
+      arrayPush(reused, scriptName);
     } else {
       arrayPush(owed, scriptName);
     }
   }
-  return {owed, skipped};
+  return {owed, reused, skipped};
 }
 
 function expandAuditTasks(owed) {
@@ -410,6 +528,27 @@ function hasEmptySubResults(subResults) {
   return subResults.length === 0;
 }
 
+function mergeSubTiming(subResults) {
+  let minStart = Infinity;
+  let maxFinish = 0;
+  for (const sub of subResults) {
+    const startMs = Date.parse(sub.startedAt);
+    const finishMs = Date.parse(sub.finishedAt);
+    if (Number.isFinite(startMs) && startMs < minStart) minStart = startMs;
+    if (Number.isFinite(finishMs) && finishMs > maxFinish) maxFinish = finishMs;
+  }
+  if (!Number.isFinite(minStart)) {
+    return {durationMs: 0, finishedAt: null, startedAt: null};
+  }
+  return {
+    durationMs: subResults.length === 1 ?
+      subResults[0].durationMs :
+      Math.max(0, maxFinish - minStart),
+    finishedAt: new Date(maxFinish).toISOString(),
+    startedAt: new Date(minStart).toISOString(),
+  };
+}
+
 function combineParentResult(scriptName, subResults) {
   if (hasEmptySubResults(subResults)) return null;
   let exitCode = 0;
@@ -419,7 +558,8 @@ function combineParentResult(scriptName, subResults) {
     output += sub.output;
     if (sub.exitCode !== 0) exitCode = sub.exitCode;
   }
-  return {exitCode, output, scriptName};
+  const timing = mergeSubTiming(subResults);
+  return {...timing, exitCode, output, scriptName};
 }
 
 function shouldAbortFastFail(fastFail, result) {
@@ -503,7 +643,32 @@ async function executeOwedAudits(owed, fastFail) {
   return completed;
 }
 
-function writeSummary(skipped, results, changedPaths) {
+function writeSummaryFooter(failures, results, reused, skipped) {
+  if (failures.length > 0) {
+    if (reused.length > 0) {
+      process.stdout.write(
+        `static-audits: ${failures.length}/${results.length} executed audits ` +
+        `FAILED (${reused.length} reused, ${skipped.length} skipped) - ` +
+        FAILURE_TAIL);
+    } else {
+      process.stdout.write(
+        `static-audits: ${failures.length}/${results.length} audits FAILED - ` +
+          FAILURE_TAIL);
+    }
+    process.exit(1);
+  }
+  if (reused.length > 0) {
+    process.stdout.write(
+      `static-audits: all ${results.length + reused.length} audits satisfied ` +
+      `(${results.length} passed, ${reused.length} reused, ` +
+      `${skipped.length} skipped)\n`);
+    return;
+  }
+  process.stdout.write(
+    `static-audits: all ${results.length} audits passed\n`);
+}
+
+function writeSummary(skipped, results, changedPaths, reused = []) {
   const failures = arrayFilter(
     results, (result) => result.exitCode !== 0);
   process.stdout.write(SUMMARY_HEADER);
@@ -512,20 +677,17 @@ function writeSummary(skipped, results, changedPaths) {
       `${changedPaths ? changedPaths.length : 0} changed path(s)` +
       SKIP_REASON_TAIL);
   }
+  for (const scriptName of reused) {
+    process.stdout.write(
+      `  ${STATUS_LABEL.REUSED}  ${scriptName}${RECEIPT_MSG.REUSED_REASON}`);
+  }
   for (const result of results) {
     const label = result.exitCode === 0 ?
       STATUS_LABEL.PASS :
       STATUS_LABEL.FAIL;
     process.stdout.write(`  ${label}  ${result.scriptName}\n`);
   }
-  if (failures.length > 0) {
-    process.stdout.write(
-      `static-audits: ${failures.length}/${results.length} audits FAILED - ` +
-        FAILURE_TAIL);
-    process.exit(1);
-  }
-  process.stdout.write(
-    `static-audits: all ${results.length} audits passed\n`);
+  writeSummaryFooter(failures, results, reused, skipped);
 }
 
 async function main() {
@@ -538,14 +700,16 @@ async function main() {
     false :
     skippingIsAdmissible(changedPaths, inputsByCommand);
   const scripts = chainScripts || STATIC_AUDIT_SCRIPTS;
-  const {owed, skipped} = selectOwedAudits(
-    scripts,
-    maySkip,
-    inputsByCommand,
-    changedPaths,
+  const receiptDecision = evaluateVerifiedReceipt(process.argv, root, scripts.length);
+  if (!receiptDecision.ok) {
+    process.stderr.write(`${receiptDecision.message}${NEWLINE}`);
+    process.exit(1);
+  }
+  const {owed, reused, skipped} = selectOwedAudits(
+    scripts, maySkip, inputsByCommand, changedPaths, receiptDecision.reusedScripts,
   );
   const results = await executeOwedAudits(owed, fastFail);
-  writeSummary(skipped, results, changedPaths);
+  writeSummary(skipped, results, changedPaths, reused);
 }
 
 // Only when run as a command: the skip decision above is imported by its

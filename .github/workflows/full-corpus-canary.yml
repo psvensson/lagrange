@@ -185,6 +185,8 @@ jobs:
       # (2026-09-13: three canary runs in a row stopped at a unit red and
       # never reached a red integration test). Never pass --fail-fast here.
       - name: Whole behavioural corpus
+        env:
+          LAGRANGE_EXECUTION_REPORT: test-output/reports/execution-sections.ndjson
         run: npm run test:all
 
       # The convergence-probe class (test/shards/convergence-probes.txt) is

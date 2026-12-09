@@ -5,8 +5,17 @@
 // range runs everything. Under-running is the failure this registry must
 // never cause; over-running costs minutes.
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
+import {
+  GLOBAL_FAST_STATIC_CHECKS,
+  buildFastStaticReceipt,
+} from '../../scripts/check-fast-static.js';
+import {execGit} from '../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {
   COMPOSITE_SUBTASKS,
   PRIORITY_AUDIT_SCRIPTS,
@@ -24,6 +33,7 @@ import {
 } from '../../scripts/generate-global-owner-debt-inventory.js';
 
 const REGISTRY_PATH = 'test/manifests/proof-obligations.json';
+const RUN_STATIC_AUDITS_SCRIPT = path.resolve('scripts/checks/run-static-audits.js');
 const UTF8 = 'utf8';
 
 function registry() {
@@ -273,4 +283,133 @@ test('logicalOwnerAndAmbiguitySummary aggregates logical-owner footprint and uno
   assert.equal(summary.contractAmbiguity.unownedSourceFileCount, 3);
   assert.equal(summary.contractAmbiguity.unownedSourceSignalCount, 5);
   assert.equal(summary.contractAmbiguity.unownedSourceScore, 29);
+});
+
+function createChainReceiptFixture() {
+  const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-static-audit-receipt-'));
+  const gitEnv = gitProcessEnvironment();
+  const git = (...args) => execGit(args, {cwd: repoDir, encoding: UTF8, env: gitEnv}).trim();
+  const put = (rel, body) => {
+    const abs = path.join(repoDir, rel);
+    fs.mkdirSync(path.dirname(abs), {recursive: true});
+    fs.writeFileSync(abs, body, UTF8);
+  };
+  const scripts = {'audit:unique-fixture': 'node -e "console.log(\'ran:audit:unique-fixture\')"'};
+  for (const name of GLOBAL_FAST_STATIC_CHECKS) {
+    scripts[name] = `node -e "console.log('ran:${name}')"`;
+  }
+  git('-c', 'init.defaultBranch=main', 'init');
+  git('config', 'user.name', 'Audit Fixture');
+  git('config', 'user.email', 'audit@lagrange.invalid');
+  put('.gitignore', 'node_modules\ntest-output/\n');
+  put('package.json', JSON.stringify({name: 'audit-fixture', version: '1.0.0', scripts}, null, 2));
+  put('package-lock.json', '{"lockfileVersion":3}\n');
+  put('node_modules/.package-lock.json', '{"lockfileVersion":3,"packages":{}}\n');
+  put('node_modules/dependency-cruiser/package.json', '{"version":"17.3.8"}\n');
+  put('scripts/check-fast-static.js', '// static fixture v1\n');
+  put('scripts/checks/run-static-audits.js', '// runner fixture v1\n');
+  put('notes.txt', 'v1\n');
+  git('add', '.');
+  git('-c', 'commit.gpgsign=false', 'commit', '-m', 'base');
+  const baseSha = git('rev-parse', 'HEAD');
+  put('notes.txt', 'v2\n');
+  git('add', 'notes.txt');
+  git('-c', 'commit.gpgsign=false', 'commit', '-m', 'non-machinery change');
+  return {repoDir, baseSha, git, put, gitEnv};
+}
+
+function writeValidChainReceipt(repoDir, baseSha, receiptPath) {
+  const receipt = buildFastStaticReceipt({
+    cwd: repoDir,
+    checkBase: baseSha,
+    results: GLOBAL_FAST_STATIC_CHECKS.map((scriptName) => ({
+      scriptName, exitCode: 0, signal: null, durationMs: 4,
+    })),
+  });
+  fs.mkdirSync(path.dirname(receiptPath), {recursive: true});
+  fs.writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, UTF8);
+  return receipt;
+}
+
+function runAuditsChain(repoDir, gitEnv, checkBase, receiptPath) {
+  const chain = 'npm run test:deps && npm run audit:doc-ascii && npm run audit:unique-fixture';
+  return spawnSync(
+    process.execPath,
+    [RUN_STATIC_AUDITS_SCRIPT, '--chain', chain, '--verified-receipt', receiptPath],
+    {
+      cwd: repoDir,
+      encoding: UTF8,
+      env: {...gitEnv, LAGRANGE_CHECK_BASE: checkBase},
+    },
+  );
+}
+
+test('run-static-audits --verified-receipt reuses verified checks and executes only remaining unique checks', () => {
+  const fixture = createChainReceiptFixture();
+  try {
+    const receiptPath = path.join(fixture.repoDir, 'test-output/analysis/fast-static-receipt.json');
+    writeValidChainReceipt(fixture.repoDir, fixture.baseSha, receiptPath);
+    const result = runAuditsChain(fixture.repoDir, fixture.gitEnv, fixture.baseSha, receiptPath);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.ok(result.stdout.includes('ran:audit:unique-fixture'));
+    assert.equal(result.stdout.includes('ran:test:deps'), false);
+    assert.equal(result.stdout.includes('ran:audit:doc-ascii'), false);
+    assert.ok(result.stdout.includes('  REUSED  test:deps'));
+    assert.ok(result.stdout.includes('  REUSED  audit:doc-ascii'));
+    assert.ok(result.stdout.includes('  PASS  audit:unique-fixture'));
+    assert.ok(result.stdout.includes('all 3 audits satisfied (1 passed, 2 reused, 0 skipped)'));
+  } finally {
+    fs.rmSync(fixture.repoDir, {recursive: true, force: true});
+  }
+});
+
+test('run-static-audits --verified-receipt fails closed on tampered, mismatched, or missing receipt', () => {
+  const fixture = createChainReceiptFixture();
+  try {
+    const receiptPath = path.join(fixture.repoDir, 'test-output/analysis/fast-static-receipt.json');
+    const missing = runAuditsChain(fixture.repoDir, fixture.gitEnv, fixture.baseSha, receiptPath);
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /receipt-missing/u);
+    assert.equal(missing.stdout.includes('ran:audit:unique-fixture'), false);
+
+    const receipt = writeValidChainReceipt(fixture.repoDir, fixture.baseSha, receiptPath);
+    fs.writeFileSync(receiptPath, `${JSON.stringify({...receipt, checkBase: 'f'.repeat(40)})}\n`,
+      UTF8);
+    const tampered = runAuditsChain(fixture.repoDir, fixture.gitEnv, fixture.baseSha, receiptPath);
+    assert.equal(tampered.status, 1);
+    assert.match(tampered.stderr, /digest-mismatch/u);
+    assert.equal(tampered.stdout.includes('ran:audit:unique-fixture'), false);
+
+    writeValidChainReceipt(fixture.repoDir, fixture.baseSha, receiptPath);
+    const headSha = fixture.git('rev-parse', 'HEAD');
+    const wrongBase = runAuditsChain(fixture.repoDir, fixture.gitEnv, headSha, receiptPath);
+    assert.equal(wrongBase.status, 1);
+    assert.match(wrongBase.stderr, /check-base-mismatch/u);
+    assert.equal(wrongBase.stdout.includes('ran:audit:unique-fixture'), false);
+  } finally {
+    fs.rmSync(fixture.repoDir, {recursive: true, force: true});
+  }
+});
+
+test('run-static-audits --verified-receipt refuses self-admission and runs all audits live when receipt machinery changed', () => {
+  const fixture = createChainReceiptFixture();
+  try {
+    fixture.put('scripts/checks/run-static-audits.js', '// runner fixture v2\n');
+    fixture.git('add', 'scripts/checks/run-static-audits.js');
+    fixture.git('-c', 'commit.gpgsign=false', 'commit', '-m', 'touch static audit machinery');
+    const receiptPath = path.join(fixture.repoDir, 'test-output/analysis/fast-static-receipt.json');
+    writeValidChainReceipt(fixture.repoDir, fixture.baseSha, receiptPath);
+    const result = runAuditsChain(fixture.repoDir, fixture.gitEnv, fixture.baseSha, receiptPath);
+    assert.equal(result.status, 0, result.stderr || result.stdout);
+    assert.match(result.stdout, /proof-machinery-changed/u);
+    assert.ok(result.stdout.includes('ran:test:deps'));
+    assert.ok(result.stdout.includes('ran:audit:doc-ascii'));
+    assert.ok(result.stdout.includes('ran:audit:unique-fixture'));
+    assert.equal(result.stdout.includes('  REUSED  '), false);
+    assert.ok(result.stdout.includes('  PASS  test:deps'));
+    assert.ok(result.stdout.includes('  PASS  audit:doc-ascii'));
+    assert.ok(result.stdout.includes('  PASS  audit:unique-fixture'));
+  } finally {
+    fs.rmSync(fixture.repoDir, {recursive: true, force: true});
+  }
 });

@@ -84,6 +84,7 @@ jobs:
     outputs:
       base: ${{ steps.range.outputs.base }}
       import_graph_sha256: ${{ steps.metadata.outputs.import_graph_sha256 }}
+      fast_static_receipt_sha256: ${{ steps.fast_static_receipt.outputs.fast_static_receipt_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -254,7 +255,23 @@ jobs:
       # and one live local 3-node MovieLens E2E cluster run. Full 2,941-test
       # corpus runs in Tier 2 nightly and Tier 3 release cuts.
       - name: Ordinary proof
+        env:
+          LAGRANGE_STATIC_AUDIT_RECEIPT_OUT: test-output/analysis/fast-static-receipt.json
         run: npm run check:daily
+
+      - name: Emit fast-static audit receipt digest
+        id: fast_static_receipt
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          RECEIPT="test-output/analysis/fast-static-receipt.json"
+          test -f "$RECEIPT" || {
+            echo "::error::missing fast-static audit receipt at $RECEIPT"
+            exit 1
+          }
+          RECEIPT_SHA="$(sha256sum "$RECEIPT" | awk '{print $1}')"
+          test -n "$RECEIPT_SHA"
+          echo "fast_static_receipt_sha256=$RECEIPT_SHA" >> "$GITHUB_OUTPUT"
 
       # The reports the three ratchets above sealed, handed to the `analysis`
       # job so each report is produced once per workflow, here. The seal binds
@@ -287,6 +304,15 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+      - name: Upload the fast-static audit receipt
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-fast-static-receipt
+          path: test-output/analysis/fast-static-receipt.json
+          retention-days: 1
+          if-no-files-found: error
+
       # The proof writes test-output/proof-scope.json itself, saying which sha
       # it proved and whether it ran the whole corpus; the canary reads it
       # rather than inferring the scope from this job's log.
@@ -298,6 +324,17 @@ jobs:
           path: test-output/proof-scope.json
           retention-days: 7
           if-no-files-found: warn
+
+      - name: Upload execution report evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-execution-report
+          path: |
+            test-output/reports/execution-report.json
+            test-output/reports/execution-sections.ndjson
+          retention-days: 14
+          if-no-files-found: ignore
 
       # `npm run check` prints its failures directly, so there is no receipt to
       # decode here. The artifacts still carry per-test detail that a bounded
@@ -433,12 +470,36 @@ jobs:
           npm run test:unused:ratchet:from-report
           npm run audit:file-size:from-report
 
+      - name: Download the gate's fast-static audit receipt
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gate-fast-static-receipt
+          path: test-output/analysis
+
+      - name: Verify the gate's fast-static audit receipt digest
+        env:
+          GATE_FAST_STATIC_RECEIPT_SHA256: ${{ needs.gate.outputs.fast_static_receipt_sha256 }}
+        run: |
+          set -euo pipefail
+          RECEIPT="test-output/analysis/fast-static-receipt.json"
+          if [ ! -f "$RECEIPT" ] || [[ ! "$GATE_FAST_STATIC_RECEIPT_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::missing fast-static audit receipt or invalid gate digest; refusing unverified reuse"
+            exit 1
+          fi
+          printf '%s  %s\n' "$GATE_FAST_STATIC_RECEIPT_SHA256" "$RECEIPT" | sha256sum --check --status || {
+            echo "::error::fast-static audit receipt sha256 mismatch against gate output; refusing unverified reuse"
+            exit 1
+          }
+          echo "verified gate fast-static audit receipt ($GATE_FAST_STATIC_RECEIPT_SHA256)"
+
       - name: Whole-repository structural analysis
         # Its own bound, tighter than the job's install-inclusive one.
         timeout-minutes: 45
+        env:
+          LAGRANGE_CHECK_BASE: ${{ needs.gate.outputs.base }}
         run: |
           npm run test:owner-debt:prepare
-          npm run test:static:from-reports
+          npm run test:static:from-reports -- --verified-receipt test-output/analysis/fast-static-receipt.json
           npm run model:contracts
 
       - name: Upload health evidence
