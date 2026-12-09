@@ -230,7 +230,9 @@ async function readCachedNodeReadinessSkip(
   }
   if (!readinessByNodeId.has(nodeId)) {
     const skipDetail = rebalancer.normalizePreExecutionSkipDetail(
-      await rebalancer.getNodeReadinessSkipReason(nodeId),
+      await rebalancer.getNodeReadinessSkipReason(nodeId, {
+        awaitDeferredRefresh: false,
+      }),
     );
     readinessByNodeId.set(nodeId, skipDetail);
   }

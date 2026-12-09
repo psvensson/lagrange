@@ -91,7 +91,9 @@ async function checkMidBatchNodeReadinessSkip(
   if (!nodeId || groupHasDeferredTargetReadiness === true) {
     return false;
   }
-  const midBatchSkip = await rebalancer.getNodeReadinessSkipReason(nodeId);
+  const midBatchSkip = await rebalancer.getNodeReadinessSkipReason(nodeId, {
+    awaitDeferredRefresh: false,
+  });
   if (midBatchSkip === null) {
     return false;
   }

@@ -54,6 +54,8 @@ import {
   createMockMessageRouter,
   createMockPolicyService,
   createMockControlPlaneReadinessService,
+  createNodeEndpoint,
+  createPostgresWireEndpoint,
   initializeTestEnvironment,
 } from './unified-rebalancer-test-support.js';
 import {
@@ -855,22 +857,54 @@ test('UnifiedRebalancer - Replica State', async (t) => {
   });
 });
 
+function seedReadinessTestSystemTableCache(nodeIds, nowMs) {
+  const cache = new SystemTableCache();
+  for (const nodeId of nodeIds) {
+    const nodeEndpoint = {
+      endpoint_id: `${nodeId}-ws`,
+      ...createNodeEndpoint(nodeId),
+    };
+    const serviceEndpoint = {
+      endpoint_id: `${nodeId}-pg`,
+      ...createPostgresWireEndpoint(nodeId),
+    };
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
+      [COLUMN.NODE_ID]: nodeId,
+      node_address: `ws://${nodeId}:9000`,
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+      [COLUMN.CONNECTION_STATE]: STATE.READY,
+      [COLUMN.LAST_HEARTBEAT]: nowMs,
+      [COLUMN.READY_LEASE_EXPIRES_AT]: nowMs + 60_000,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000_000_000,
+      boot_incarnation: nodeEndpoint.boot_incarnation,
+    });
+    cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATIONS.UPSERT, {
+      [COLUMN.SERVICE_ID]: `mg-${nodeId}`,
+      [COLUMN.NODE_ID]: nodeId,
+      [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.MESSAGE_GROUP,
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+      [COLUMN.ADDRESS]: `${nodeId}/message-group/mg-${nodeId}`,
+    });
+    cache.applySystemTableChange(
+      TABLES.NODE_ENDPOINTS,
+      CDC_OPERATIONS.UPSERT,
+      nodeEndpoint,
+    );
+    cache.applySystemTableChange(
+      TABLES.SERVICE_ENDPOINTS,
+      CDC_OPERATIONS.UPSERT,
+      serviceEndpoint,
+    );
+  }
+  return cache;
+}
+
 test('UnifiedRebalancer - Readiness Owner Queue Discipline (No Inline Reconcile Bypass)',
   async (t) => {
     initializeTestEnvironment();
     const NOW_MS = 1_700_000_000_000;
     const nodeIds = ['node-1', 'node-2'];
-    const cache = new SystemTableCache();
-    for (const nodeId of nodeIds) {
-      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
-        [COLUMN.NODE_ID]: nodeId,
-        node_address: `ws://${nodeId}:9000`,
-        [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
-        [COLUMN.CONNECTION_STATE]: STATE.READY,
-        [COLUMN.LAST_HEARTBEAT]: NOW_MS,
-        [COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + 60_000,
-      });
-    }
+    const cache = seedReadinessTestSystemTableCache(nodeIds, NOW_MS);
     const pendingDrains = [];
     const readiness = createReadinessServiceForTest({
       nodeId: 'node-1',
@@ -1066,17 +1100,7 @@ test('Finding 6: enqueueBuildAndWait delegates directly to OwnerKeyReconcileQueu
     initializeTestEnvironment();
     const NOW_MS = 1_700_000_000_000;
     const nodeIds = ['node-1', 'node-2'];
-    const cache = new SystemTableCache();
-    for (const nodeId of nodeIds) {
-      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
-        [COLUMN.NODE_ID]: nodeId,
-        node_address: `ws://${nodeId}:9000`,
-        [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
-        [COLUMN.CONNECTION_STATE]: STATE.READY,
-        [COLUMN.LAST_HEARTBEAT]: NOW_MS,
-        [COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + 60_000,
-      });
-    }
+    const cache = seedReadinessTestSystemTableCache(nodeIds, NOW_MS);
     const pendingDrains = [];
     const pendingTimers = [];
     const readiness = createReadinessServiceForTest({
@@ -1209,4 +1233,172 @@ test('Finding 6: enqueueBuildAndWait delegates directly to OwnerKeyReconcileQueu
     } finally {
       readiness.shutdown();
     }
+  });
+
+test('rebalanceCheckQueue and move-execution readiness skips never deadlock on paused deferred readiness drain',
+  async (t) => {
+    initializeTestEnvironment();
+    const NOW_MS = Date.now();
+    const nodeIds = ['node-1', 'node-2'];
+    const cache = seedReadinessTestSystemTableCache(nodeIds, NOW_MS);
+    const pendingDrains = [];
+    const readiness = createReadinessServiceForTest({
+      nodeId: 'node-1',
+      systemTableCache: cache,
+      now: () => NOW_MS,
+      readinessPlanningScheduleDrainFn: (fn) => {
+        pendingDrains.push(fn);
+        return null;
+      },
+      cdcGroupPropagationService: {
+        getPublicationModeDiagnostics: () => ({
+          currentMode: 'grouped',
+          reasonCode: null,
+        }),
+      },
+      storageAccountingService: {
+        getCapacitySnapshotForNodeSync: (id) => ({
+          nodeId: id,
+          budgetBytes: 1_000_000_000,
+          pressureState: 'normal',
+        }),
+        getCapacitySnapshotForNode: async (id) => ({
+          nodeId: id,
+          budgetBytes: 1_000_000_000,
+          pressureState: 'normal',
+        }),
+      },
+      messageRouter: {
+        getConnectionState: () => 'connected',
+        getConnectedNodes: () => new Set(nodeIds),
+      },
+    });
+    const owner = readiness.readinessPlanningSnapshotOwner;
+    owner.initialBootstrapConsumed = true;
+
+    const rebalancer = new UnifiedRebalancer({
+      entityId: 'partition-deferred-move',
+      entityType: EntityType.PARTITION,
+      nodeId: 'node-1',
+      systemTableCache: cache,
+      cdcIntegrationService: createMockCdcService(),
+      tablePolicyService: createMockPolicyService(),
+      messageRouter: createMockMessageRouter('connected'),
+      rebalanceCoordinator: createMockCoordinator({
+        controlPlaneReadinessService: readiness,
+      }),
+      sqlQueryEngine: {async executeQuery() {
+        return {success: true, rows: []};
+      }},
+      controlPlaneReadinessService: readiness,
+    });
+    rebalancer.moveBatchSize = 1;
+    rebalancer.interBatchDelayMs = 0;
+    t.teardown(() => {
+      rebalancer.shutdown();
+      readiness.shutdown();
+    });
+
+    rebalancer.setLeader(true);
+    rebalancer.getCurrentReplicas = () => [{nodeId: 'node-1', status: ReplicaStatus.ACTIVE}];
+    rebalancer.getAvailableNodes = () => [{node_id: 'node-1'}, {node_id: 'node-2'}];
+    rebalancer.movePlanner.calculateTargetState = async () => ({targetReplicaCount: 2});
+    rebalancer.movePlanner.calculateMoves = () => ([
+      {
+        type: MoveType.ADD,
+        nodeId: 'node-2',
+        replicaId: 'partition-deferred-move-r2',
+      },
+    ]);
+    rebalancer.movePlanner.applyPressureGating = async (moves) => moves;
+
+    // 1. Inside rebalanceCheckQueue (readCachedNodeReadinessSkip): node-2 is
+    // deferred and pendingDrains is paused. awaitCurrentWorkIdle() must settle
+    // cleanly while enqueuing the deferred readiness build.
+    t.equal(rebalancer.enqueueRebalanceCheck('test_deferred_target'), true);
+    await rebalancer.awaitCurrentWorkIdle();
+    t.ok(
+      pendingDrains.length > 0,
+      'rebalanceCheckQueue path enqueues deferred readiness build without awaiting paused drain',
+    );
+
+    // 2. Direct executeMove (resolveMoveTargetReadinessSkip) with deferred
+    // target and paused drain returns a clean NODE_NOT_READY skip without hanging.
+    await drainPendingQueueWork(pendingDrains, []);
+    owner.recordRecoveryEpochChange();
+    const directMoveSkip = await rebalancer.executeMove({
+      type: MoveType.ADD,
+      nodeId: 'node-2',
+      replicaId: 'partition-deferred-move-r2',
+    });
+    t.equal(directMoveSkip.skipped, true, 'executeMove skips deferred target cleanly');
+    t.equal(
+      directMoveSkip.reason,
+      REBALANCER_SKIP_REASON.NODE_NOT_READY,
+      'executeMove reports NODE_NOT_READY on deferred target',
+    );
+    t.ok(
+      pendingDrains.length > 0,
+      'executeMove enqueues deferred readiness build without awaiting paused drain',
+    );
+
+    // 3. Mid-batch readiness check (checkMidBatchNodeReadinessSkip): warm
+    // node-2 so batch 1 passes preflight, invalidate planning during batch 1,
+    // and verify batch 2 skips cleanly with paused drain instead of deadlocking.
+    await drainPendingQueueWork(pendingDrains, []);
+    let executedCount = 0;
+    rebalancer.executeMoveViaCoordinator = async (move) => {
+      executedCount += 1;
+      owner.recordRecoveryEpochChange();
+      return {
+        success: true,
+        skipped: false,
+        operation: move.type,
+        nodeId: move.nodeId,
+        replicaId: move.replicaId,
+      };
+    };
+    const batchResults = await rebalancer.executeRebalancingMoves([
+      {
+        type: MoveType.ADD,
+        nodeId: 'node-2',
+        replicaId: 'partition-deferred-move-r2a',
+      },
+      {
+        type: MoveType.ADD,
+        nodeId: 'node-2',
+        replicaId: 'partition-deferred-move-r2b',
+      },
+    ]);
+    t.equal(executedCount, 1, 'first move in batch executes before epoch invalidation');
+    t.equal(batchResults.length, 2, 'multi-batch execution settles both moves without hanging');
+    t.equal(batchResults[1].skipped, true, 'second move is skipped after mid-batch invalidation');
+    t.equal(
+      batchResults[1].reason,
+      REBALANCER_SKIP_REASON.NODE_NOT_READY,
+      'mid-batch deferred readiness reports NODE_NOT_READY',
+    );
+    t.ok(
+      pendingDrains.length > 0,
+      'mid-batch readiness check enqueues deferred build without awaiting paused drain',
+    );
+
+    // 4. Standalone external isNodeReady() keeps awaiting deferred refresh by default.
+    let standaloneSettled = false;
+    const standalonePromise = rebalancer.isNodeReady('node-2').then((ready) => {
+      standaloneSettled = true;
+      return ready;
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    t.equal(
+      standaloneSettled,
+      false,
+      'standalone isNodeReady() still awaits deferred readiness drain by default',
+    );
+    await drainPendingQueueWork(pendingDrains, []);
+    t.equal(
+      await standalonePromise,
+      true,
+      'standalone isNodeReady() resolves true once deferred readiness drains',
+    );
   });

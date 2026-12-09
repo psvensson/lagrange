@@ -75,14 +75,27 @@ const TERMINAL_CREATE_TARGET_PROJECTABLE_STATUSES = new Set([
   ReplicaStatus.SYNCING,
 ]);
 
+function prepareDeferredReadinessForNodeCheck(rebalancer, nodeId, options) {
+  if (options && options.awaitDeferredRefresh === false) {
+    rebalancer.enqueueDeferredAvailableNodeReadiness?.([nodeId]);
+    return null;
+  }
+  return rebalancer.refreshDeferredAvailableNodeReadiness?.([nodeId]);
+}
+
 class UnifiedRebalancerReplicaState extends UnifiedRebalancerAvailableNodes {
   /**
    * Check if a node is ready to receive replica operations.
    * @param {string} nodeId - Node ID.
+   * @param {Object} [options] - Readiness check options.
+   * @param {boolean} [options.awaitDeferredRefresh=true] - Whether to await
+   *   deferred readiness planning reconciliation before evaluating readiness.
+   *   Pass false inside rebalanceCheckQueue so virtual-clock idle barriers
+   *   never deadlock on a scheduled readiness drain.
    * @return {Promise<boolean>} True if ready.
    */
-  async isNodeReady(nodeId) {
-    await this.refreshDeferredAvailableNodeReadiness?.([nodeId]);
+  async isNodeReady(nodeId, options) {
+    await prepareDeferredReadinessForNodeCheck(this, nodeId, options);
     const readinessDecisionDimension =
       this.resolveNodeReadinessDecisionDimension();
     const readinessOptions = {
@@ -140,11 +153,13 @@ class UnifiedRebalancerReplicaState extends UnifiedRebalancerAvailableNodes {
    * (Requirement 5.3, Design D6.3).
    *
    * @param {string} nodeId - Node ID.
+   * @param {Object} [options={}] - Readiness check options forwarded to
+   *   isNodeReady.
    * @return {Promise<string|null>} Skip detail from
    *   READINESS_SKIP_DETAIL, or null when node is ready.
    */
-  async getNodeReadinessSkipReason(nodeId) {
-    if (await this.isNodeReady(nodeId)) {
+  async getNodeReadinessSkipReason(nodeId, options) {
+    if (await this.isNodeReady(nodeId, options)) {
       return null;
     }
 

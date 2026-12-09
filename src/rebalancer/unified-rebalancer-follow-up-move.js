@@ -739,7 +739,9 @@ class UnifiedRebalancerFollowUpMove extends UnifiedRebalancerFollowUpDecision {
     if (!move?.nodeId || !this.shouldRequireMoveTargetReadiness(move)) {
       return null;
     }
-    const skipDetail = await this.getNodeReadinessSkipReason(move.nodeId);
+    const skipDetail = await this.getNodeReadinessSkipReason(move.nodeId, {
+      awaitDeferredRefresh: false,
+    });
     if (skipDetail === null) {
       return null;
     }
@@ -752,9 +754,7 @@ class UnifiedRebalancerFollowUpMove extends UnifiedRebalancerFollowUpDecision {
     return this.buildSkippedMoveResult(
       REBALANCER_SKIP_REASON.NODE_NOT_READY,
       move,
-      {
-        skipDetail,
-      },
+      {skipDetail},
     );
   }
 
