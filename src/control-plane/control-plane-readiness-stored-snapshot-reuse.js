@@ -5,6 +5,14 @@ import {isStoredNodeLivenessCurrent} from
 import {
   READINESS_PLANNING_OWNER_DEPENDENCIES,
 } from './readiness-planning-version-contract.js';
+import {
+  captureCapacitySemanticMemoKey,
+  captureLocalIncarnationFenceSignature,
+  capturePositiveDecisionPublicationGuard,
+} from './readiness-planning-publication-contract.js';
+import {
+  withIsolatedPriorityRecoveryPlanningCallFacts,
+} from './priority-recovery-planning-answer-origin.js';
 
 const {
   COLUMN,
@@ -16,16 +24,22 @@ const stringConstructor = String;
 const OWNER_DEP_KEY_SEPARATOR = ':';
 const DIRECT_PUBLICATION_STAMP_FIELDS = Object.freeze([
   'cache',
+  'cacheGeneration',
   'membershipOwner',
+  'membershipOwnerGeneration',
+  'buildOptionsKey',
   'nodeRow',
   'pubVersion',
-  'servicesVersion',
   'endpointsVersion',
   'nodePlanningGeneration',
   'transportTopologyGeneration',
   'recoveryEpochRevision',
   'ownerDepsKey',
   'publicationMode',
+  'publicationGuard',
+  'incarnationFenceKey',
+  'capacityKey',
+  'activeRetainedRecoverySnapshot',
 ]);
 
 const DIRECT_PUBLICATION_MEMO_UNAVAILABLE = Object.freeze({available: false});
@@ -34,18 +48,13 @@ function readDirectPublicationCacheVersions(cache) {
   const pubVersion = cache?.getTableMutationVersion?.(
     TABLES.CONTROL_PLANE_PUBLICATIONS,
   );
-  const servicesVersion = cache?.getTableMutationVersion?.(TABLES.SERVICES);
   const endpointsVersion = cache?.getTableMutationVersion?.(
     TABLES.NODE_ENDPOINTS,
   );
-  if (
-    pubVersion === undefined ||
-    servicesVersion === undefined ||
-    endpointsVersion === undefined
-  ) {
+  if (pubVersion === undefined || endpointsVersion === undefined) {
     return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
   }
-  return {available: true, pubVersion, servicesVersion, endpointsVersion};
+  return {available: true, pubVersion, endpointsVersion};
 }
 
 function readDirectPublicationOwnerToken(service, owner, nodeId, observedAtMs) {
@@ -78,7 +87,12 @@ function formatDirectPublicationModeKey(service, observedAtMs) {
   return `${publication?.currentMode ?? ''}:${publication?.reasonCode ?? ''}`;
 }
 
-function captureDirectPublicationReadinessStamp(service, nodeId, observedAtMs) {
+function captureDirectPublicationReadinessStamp(
+  service,
+  nodeId,
+  observedAtMs,
+  options,
+) {
   const owner = service.readinessPlanningSnapshotOwner;
   if (!owner || owner.stopped) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
   const cache = service.systemTableCache;
@@ -91,21 +105,38 @@ function captureDirectPublicationReadinessStamp(service, nodeId, observedAtMs) {
     observedAtMs,
   );
   if (!ownerState.available) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  const capacityStamp = captureCapacitySemanticMemoKey(
+    service,
+    owner,
+    nodeId,
+    observedAtMs,
+  );
+  if (!capacityStamp.available) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
   const {identity, token} = ownerState;
   return {
     available: true,
     stamp: {
       cache,
+      cacheGeneration: owner.cacheGeneration,
       membershipOwner: service.membershipPublicationService,
+      membershipOwnerGeneration: owner.membershipOwnerGeneration,
+      buildOptionsKey: service.buildReadinessEvaluationKey(nodeId, options),
       nodeRow: service.getNodeRow(nodeId),
       pubVersion: versions.pubVersion,
-      servicesVersion: versions.servicesVersion,
       endpointsVersion: versions.endpointsVersion,
       nodePlanningGeneration: identity.nodePlanningGeneration ?? 0,
       transportTopologyGeneration: token.transportTopologyGeneration,
       recoveryEpochRevision: owner.recoveryEpochRevision,
       ownerDepsKey: formatOwnerDependencyGenerationsKey(token),
       publicationMode: formatDirectPublicationModeKey(service, observedAtMs),
+      publicationGuard: capturePositiveDecisionPublicationGuard(
+        service,
+        nodeId,
+      ),
+      incarnationFenceKey: captureLocalIncarnationFenceSignature(service),
+      capacityKey: capacityStamp.key,
+      activeRetainedRecoverySnapshot:
+        service.getActivePriorityRecoveryPlanningSnapshot(nodeId, observedAtMs),
     },
   };
 }
@@ -399,6 +430,7 @@ const controlPlaneReadinessStoredSnapshotReuseMethods = {
       this,
       nodeId,
       observedAtMs,
+      options,
     );
     const memoized = readMemoizedDirectPublicationReadinessSync(
       this,
@@ -408,7 +440,11 @@ const controlPlaneReadinessStoredSnapshotReuseMethods = {
       stampResult,
     );
     if (memoized.available) return memoized.snapshot;
-    const currentSnapshot = this.buildNodeReadinessSyncCurrent(nodeId, options);
+    const currentSnapshot = withIsolatedPriorityRecoveryPlanningCallFacts(
+      this,
+      nodeId || this.nodeId,
+      () => this.buildNodeReadinessSyncCurrent(nodeId, options),
+    );
     if (currentSnapshot && stampResult.available) {
       if (!this.directPublicationReadinessMemoByNodeId) {
         this.directPublicationReadinessMemoByNodeId = new Map();

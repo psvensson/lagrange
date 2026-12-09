@@ -21,6 +21,9 @@ import {
 } from './entity-service-row-read.js';
 import {isValidLeaderReadAuthorityWitness} from
   '../control-plane/control-plane-authoritative-read-witness.js';
+import {
+  isDeferredReadinessPlanningSnapshot,
+} from '../control-plane/readiness-planning-version-contract.js';
 import {INITIAL_PARTITION_IDS} from
   '../bootstrap/system-table-schemas-constants.js';
 
@@ -42,6 +45,34 @@ const {
 } = SHARED;
 
 const AUTHORITATIVE_READ_AVAILABLE_PROP = 'authoritativeReadAvailable';
+const NODE_ROUTING_READINESS_STATE = Object.freeze({
+  READY: 'ready',
+  DEFERRED: 'deferred',
+  NOT_READY: 'not_ready',
+});
+const NODE_ROUTING_READINESS_OUTCOME = Object.freeze({
+  READY: Object.freeze({
+    state: NODE_ROUTING_READINESS_STATE.READY,
+    ready: true,
+    deferred: false,
+  }),
+  DEFERRED: Object.freeze({
+    state: NODE_ROUTING_READINESS_STATE.DEFERRED,
+    ready: false,
+    deferred: true,
+  }),
+  NOT_READY: Object.freeze({
+    state: NODE_ROUTING_READINESS_STATE.NOT_READY,
+    ready: false,
+    deferred: false,
+  }),
+});
+
+function classifyIneligibleRoutingReadinessSnapshot(snapshot) {
+  return isDeferredReadinessPlanningSnapshot(snapshot) ?
+    NODE_ROUTING_READINESS_OUTCOME.DEFERRED :
+    NODE_ROUTING_READINESS_OUTCOME.NOT_READY;
+}
 
 function createCriticalReplicaRowsList(
   rows = [],
@@ -322,44 +353,65 @@ class PriorityPublicationSafetyRows extends PriorityPublicationSafetyTopology {
     return requirePolicyMinimumReplicaCount(decision);
   }
 
-  isNodeReadyForRouting(nodeId, options = {}) {
-    if (!nodeId) {
-      return false;
-    }
-    const decisionDimension =
-      typeof options?.decisionDimension === 'string' &&
-      options.decisionDimension.length > 0 ?
-        options.decisionDimension :
-        this.resolveOperationReadinessDecisionDimension(
-          options?.partitionId || null,
-        );
-    const participationKind = options?.participationKind || null;
+  resolveRoutingReadinessDecisionDimension(options = {}) {
     if (
-      participationKind &&
-      this.controlPlaneReadinessService &&
-      typeof this.controlPlaneReadinessService
-        .getControlPlaneParticipationSync === 'function'
+      typeof options?.decisionDimension === 'string' &&
+      options.decisionDimension.length > 0
     ) {
-      const participationOptions = {
-        decisionDimension,
-        participationKind,
-        partitionId: options?.partitionId || null,
-      };
-      const participation =
-        this.controlPlaneReadinessService.getControlPlaneParticipationSync(
-          nodeId,
-          participationOptions,
-        );
-      return participation?.eligible === true;
+      return options.decisionDimension;
     }
-    const readinessOptions = {
-      decisionDimension: decisionDimension,
-    };
+    return this.resolveOperationReadinessDecisionDimension(
+      options?.partitionId || null,
+    );
+  }
+
+  observeParticipationRoutingReadiness(nodeId, decisionDimension, options) {
+    const participation =
+      this.controlPlaneReadinessService.getControlPlaneParticipationSync(
+        nodeId,
+        {
+          decisionDimension,
+          participationKind: options.participationKind,
+          partitionId: options.partitionId || null,
+        },
+      );
+    return participation?.eligible === true ?
+      NODE_ROUTING_READINESS_OUTCOME.READY :
+      classifyIneligibleRoutingReadinessSnapshot(participation?.snapshot);
+  }
+
+  observeNodeRoutingReadiness(nodeId, options = {}) {
+    if (!nodeId) {
+      return NODE_ROUTING_READINESS_OUTCOME.NOT_READY;
+    }
+    const decisionDimension = this.resolveRoutingReadinessDecisionDimension(
+      options,
+    );
+    if (
+      options?.participationKind &&
+      this.controlPlaneReadinessService?.getControlPlaneParticipationSync
+    ) {
+      return this.observeParticipationRoutingReadiness(
+        nodeId,
+        decisionDimension,
+        options,
+      );
+    }
     const readiness = this.controlPlaneReadinessService.getNodeReadinessSync(
       nodeId,
-      readinessOptions,
+      {decisionDimension},
     );
-    return this.isReadinessDimensionSatisfied(readiness, decisionDimension);
+    return this.isReadinessDimensionSatisfied(readiness, decisionDimension) ?
+      NODE_ROUTING_READINESS_OUTCOME.READY :
+      classifyIneligibleRoutingReadinessSnapshot(readiness);
+  }
+
+  isNodeReadyForRouting(nodeId, options = {}) {
+    const observation = this.observeNodeRoutingReadiness(nodeId, options);
+    if (options?.treatDeferredAsAvailable === true) {
+      return observation.state !== NODE_ROUTING_READINESS_STATE.NOT_READY;
+    }
+    return observation.ready === true;
   }
 
   /**

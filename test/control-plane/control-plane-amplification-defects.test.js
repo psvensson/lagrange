@@ -1323,23 +1323,36 @@ async (t) => {
     'real publication epoch advance invalidates direct-publication memo and rebuilds once per node',
   );
 
-  // 3. When ReadinessPlanningSnapshotOwner holds warm current snapshots,
-  // direct-publication getAllNodeReadinessSync reuses them with 0 builds.
+  // 3. Warm owner_answer completed snapshots satisfy same-mode owner_answer
+  // bulk reads with 0 builds, and never cross-serve into DIRECT_PUBLICATION_ROW.
   const owner = readiness.readinessPlanningSnapshotOwner;
   for (const nodeId of nodeIds) {
     owner.reconcile(nodeId, {options: {}});
   }
+  await owner.queue.awaitCurrentWorkIdle();
+  readiness.lastReadinessSnapshotByNodeId?.clear();
   readiness.directPublicationReadinessMemoByNodeId?.clear();
   coldBuildCalls = 0;
-  const warmBulk = readiness.getAllNodeReadinessSync({
-    membershipPublicationPlanningSource:
-      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
-  });
-  t.equal(warmBulk.length, nodeIds.length, 'warm bulk read covers all 7 nodes');
+  const warmOwnerBulk = readiness.getAllNodeReadinessSync({});
+  t.equal(warmOwnerBulk.length, nodeIds.length, 'warm owner_answer bulk read covers all 7 nodes');
   t.equal(
     coldBuildCalls,
     0,
-    'warm owner snapshots satisfy DIRECT_PUBLICATION_ROW bulk read with 0 builds',
+    'warm owner snapshots satisfy same-mode owner_answer bulk read with 0 builds',
+  );
+  const directBulkAfterWarmOwner = readiness.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(
+    directBulkAfterWarmOwner.length,
+    nodeIds.length,
+    'DIRECT_PUBLICATION_ROW bulk read covers all 7 nodes without cross-serving owner_answer',
+  );
+  t.equal(
+    coldBuildCalls,
+    nodeIds.length,
+    'DIRECT_PUBLICATION_ROW builds fresh instead of cross-serving owner_answer snapshots',
   );
 });
 

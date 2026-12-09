@@ -287,6 +287,16 @@ function hasAuthoritativeBulkRows(service, options, collaborator) {
 }
 
 function resolveSyncBulkNodeReadiness(service, nodeId, maxCachedAgeMs, options) {
+  const usesDirectPublication =
+    service.resolveMembershipPublicationPlanningSource(options) ===
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW;
+  if (usesDirectPublication) {
+    return service.resolveDirectPublicationReadinessSync(
+      nodeId,
+      maxCachedAgeMs,
+      options,
+    );
+  }
   const cachedSnapshot = service.getCachedReadinessSnapshot(
     nodeId,
     maxCachedAgeMs,
@@ -303,17 +313,7 @@ function resolveSyncBulkNodeReadiness(service, nodeId, maxCachedAgeMs, options) 
   const planningSnapshot = service.readinessPlanningSnapshotOwner
     ?.readReusableCompletedSnapshotSync?.(nodeId, options, maxCachedAgeMs);
   if (planningSnapshot) return planningSnapshot;
-  const usesDirectPublication =
-    service.resolveMembershipPublicationPlanningSource(options) ===
-      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW;
-  if (!usesDirectPublication) {
-    return service.buildNodeReadinessSyncCurrent(nodeId, options);
-  }
-  return service.resolveDirectPublicationReadinessSync(
-    nodeId,
-    maxCachedAgeMs,
-    options,
-  );
+  return service.buildNodeReadinessSyncCurrent(nodeId, options);
 }
 
 const controlPlaneReadinessNodeMethods = {

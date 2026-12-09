@@ -209,6 +209,10 @@ test('ordinary observations remain mutation-free during degradation through prod
     releaseBlockedResolve();
     await blockedResolveFinished;
   }
+  assert.ok(
+    blockedResolveFinished,
+    'controlled deferred resolve should have been entered and settled',
+  );
   assert.equal(boundedResult.count, 1);
 
   // 4. Drain delayed tasks (virtual clock timers, real timers, and microtasks/immediates)

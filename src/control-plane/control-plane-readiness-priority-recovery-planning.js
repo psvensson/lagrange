@@ -177,10 +177,8 @@ function readMemoizedPlanningAnswer(
   if (generation === null) {
     return null;
   }
-  const byNode = service.planningAnswerMemoByInputSnapshot.get(
-    planningSnapshot,
-  );
-  const cached = byNode ? byNode.get(nodeId) : undefined;
+  const byNode = service.planningAnswerMemoByInputSnapshot.get(planningSnapshot);
+  const cached = byNode ? byNode.get(nodeId || service.nodeId) : undefined;
   if (
     cached &&
     planningCurrencyEquals(cached.generation, generation) &&
@@ -209,7 +207,7 @@ function storeMemoizedPlanningAnswer(
   }
   // `retained` rides in the VALUE, never the key: readMemoizedPlanningAnswer
   // still matches on the generation and the retained witness alone.
-  byNode.set(nodeId, {generation, retainedAtEntry, answer,
+  byNode.set(nodeId || service.nodeId, {generation, retainedAtEntry, answer,
     retained: readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId || service.nodeId)});
 }
 

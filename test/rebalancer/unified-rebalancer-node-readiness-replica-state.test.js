@@ -995,4 +995,55 @@ test('UnifiedRebalancer - Readiness Owner Queue Discipline (No Inline Reconcile 
       drainTicks >= nodeIds.length,
       'queued refreshes yield across separate drain ticks (maxItemsPerDrain: 1)',
     );
+
+    // 3. Finding 4: variant eviction via rememberBuildOptions settles evicted
+    // pending enqueueBuildAndWait waiters cleanly to null without rejecting.
+    owner.recordRecoveryEpochChange();
+    const evictedWaiter = owner.enqueueBuildAndWait('node-2', 'live_veto', {
+      decisionDimension: 'serveEligible',
+      allowStaleOnCacheChange: false,
+      requireFreshOnIneligible: false,
+    });
+    for (let variantIndex = 0; variantIndex < 20; variantIndex += 1) {
+      owner.rememberBuildOptions(
+        'node-2',
+        `eviction-variant-${variantIndex}`,
+        {decisionDimension: `dim-${variantIndex}`},
+      );
+    }
+    const evictedResult = await evictedWaiter;
+    t.equal(
+      evictedResult,
+      null,
+      'variant eviction settles evicted enqueueBuildAndWait waiter cleanly to null',
+    );
+
+    // 4. Finding 4: concurrent owner.shutdown() while enqueueBuildAndWait and
+    // refreshDeferredAvailableNodeReadiness are awaiting settles cleanly
+    // without throwing or leaking unhandled rejections.
+    owner.recordRecoveryEpochChange();
+    const pendingRefresh = rebalancers[0].refreshDeferredAvailableNodeReadiness(
+      nodeIds,
+    );
+    const pendingDirectWait = owner.enqueueBuildAndWait(
+      'node-1',
+      'live_veto',
+      {decisionDimension: 'repairEligible'},
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    owner.shutdown();
+    const [refreshOutcome, directWaitOutcome] = await Promise.all([
+      pendingRefresh,
+      pendingDirectWait,
+    ]);
+    t.equal(
+      refreshOutcome,
+      undefined,
+      'refreshDeferredAvailableNodeReadiness resolves cleanly on concurrent owner.shutdown()',
+    );
+    t.equal(
+      directWaitOutcome,
+      null,
+      'enqueueBuildAndWait resolves cleanly to null on concurrent owner.shutdown()',
+    );
   });

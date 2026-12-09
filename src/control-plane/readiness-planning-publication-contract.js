@@ -33,6 +33,164 @@ const setAdd = Function.call.bind(Set.prototype.add);
 const setForEach = Function.call.bind(Set.prototype.forEach);
 const SetConstructor = Set;
 const CAPTURE_UNAVAILABLE = 'unavailable';
+const LIVE_GUARD_UNAVAILABLE = objectFreeze({available: false, key: ''});
+const EMPTY_SIGNATURE = '';
+const NODE_CAPACITY_EMPTY = objectFreeze({available: true, key: EMPTY_SIGNATURE});
+
+function captureLocalIncarnationFenceSignature(service) {
+  const fence = service?.getLocalClusterIncarnationFence?.();
+  if (!fence || typeof fence !== 'object') {
+    return EMPTY_SIGNATURE;
+  }
+  const reasons = ArrayConstructor.isArray(fence.reasonCodes) ?
+    fence.reasonCodes :
+    [];
+  return encodeSignatureValues([
+    fence.allowed === true,
+    fence.state ?? EMPTY_SIGNATURE,
+    fence.localIdentityState ?? EMPTY_SIGNATURE,
+    fence.durableMembershipState ?? EMPTY_SIGNATURE,
+    fence.peerProofState ?? EMPTY_SIGNATURE,
+    ...reasons,
+  ]);
+}
+
+function captureCapacitySemanticMemoKey(service, owner, nodeId, observedAtMs) {
+  if (!service?.storageAccountingService) {
+    return NODE_CAPACITY_EMPTY;
+  }
+  if (!owner?.capacitySemanticPlanningEnabled) {
+    return LIVE_GUARD_UNAVAILABLE;
+  }
+  const identity = service.storageAccountingService
+    .getCapacitySemanticIdentity(nodeId, observedAtMs);
+  if (!identity || typeof identity !== 'object') {
+    return LIVE_GUARD_UNAVAILABLE;
+  }
+  return {
+    available: true,
+    key: encodeSignatureValues([
+      identity.generation,
+      identity.semanticSignature,
+    ]),
+  };
+}
+
+function collectRetainedRecoveryCandidateNodeIds(readiness, nodeIds) {
+  const candidateSet = new SetConstructor();
+  for (let index = 0; index < nodeIds.length; index += 1) {
+    if (nodeIds[index]) setAdd(candidateSet, nodeIds[index]);
+  }
+  if (readiness?.nodeId) {
+    setAdd(candidateSet, readiness.nodeId);
+  }
+  const map = readiness?.lastActivePriorityRecoveryPlanningSnapshotByNodeId;
+  if (map) {
+    map.forEach((_value, key) => {
+      if (key) setAdd(candidateSet, key);
+    });
+  }
+  const sorted = [];
+  setForEach(candidateSet, (nodeId) => appendArrayValue(sorted, nodeId));
+  sorted.sort();
+  return sorted;
+}
+
+function collectActiveRetainedRecoverySnapshots(readiness, nodeIds, observedAtMs) {
+  const candidateNodeIds = collectRetainedRecoveryCandidateNodeIds(
+    readiness,
+    nodeIds,
+  );
+  const snapshots = [];
+  for (let index = 0; index < candidateNodeIds.length; index += 1) {
+    const nodeId = candidateNodeIds[index];
+    const snapshot = readiness?.getActivePriorityRecoveryPlanningSnapshot?.(
+      nodeId,
+      observedAtMs,
+    );
+    if (snapshot) {
+      appendArrayValue(snapshots, {nodeId, snapshot});
+    }
+  }
+  return snapshots;
+}
+
+function captureClusterCapacityFingerprint(readiness, owner, nodeIds, observedAtMs) {
+  if (!readiness?.storageAccountingService) {
+    return NODE_CAPACITY_EMPTY;
+  }
+  if (!owner?.capacitySemanticPlanningEnabled) {
+    return LIVE_GUARD_UNAVAILABLE;
+  }
+  const parts = [];
+  for (let index = 0; index < nodeIds.length; index += 1) {
+    const nodeId = nodeIds[index];
+    const entry = captureCapacitySemanticMemoKey(
+      readiness,
+      owner,
+      nodeId,
+      observedAtMs,
+    );
+    if (!entry.available) {
+      return LIVE_GUARD_UNAVAILABLE;
+    }
+    appendArrayValue(parts, nodeId);
+    appendArrayValue(parts, entry.key);
+  }
+  return {available: true, key: encodeSignatureValues(parts)};
+}
+
+function captureLocalQueryTransportEvidenceSignature(readiness, nodeId) {
+  const evidence = readiness?.getLocalQueryTransportEvidence?.(nodeId);
+  if (!evidence || typeof evidence !== 'object') {
+    return EMPTY_SIGNATURE;
+  }
+  return encodeSignatureValues([
+    evidence.state ?? EMPTY_SIGNATURE,
+    evidence.ready === true,
+    evidence.reasonCode ?? EMPTY_SIGNATURE,
+    evidence.retryAfterMs ?? EMPTY_SIGNATURE,
+  ]);
+}
+
+function captureClusterPerNodeGuardFingerprint(readiness, nodeIds, observedAtMs) {
+  const parts = [];
+  for (let index = 0; index < nodeIds.length; index += 1) {
+    const nodeId = nodeIds[index];
+    appendArrayValue(parts, nodeId);
+    appendArrayValue(
+      parts,
+      captureNodeLivenessSemanticIdentity(readiness, nodeId, observedAtMs),
+    );
+    appendArrayValue(parts, captureLiveTransportVeto(readiness, nodeId));
+  }
+  return encodeSignatureValues(parts);
+}
+
+function captureClusterLiveGuardFingerprint(readiness, owner, nodeIds, observedAtMs) {
+  const capacity = captureClusterCapacityFingerprint(
+    readiness,
+    owner,
+    nodeIds,
+    observedAtMs,
+  );
+  if (!capacity.available) {
+    return LIVE_GUARD_UNAVAILABLE;
+  }
+  const fingerprint = encodeSignatureValues([
+    capturePositiveDecisionPublicationGuard(readiness, readiness?.nodeId),
+    captureLocalIncarnationFenceSignature(readiness),
+    captureLocalQueryTransportEvidenceSignature(readiness, readiness?.nodeId),
+    captureClusterPerNodeGuardFingerprint(readiness, nodeIds, observedAtMs),
+    capacity.key,
+  ]);
+  const retainedSnapshots = collectActiveRetainedRecoverySnapshots(
+    readiness,
+    nodeIds,
+    observedAtMs,
+  );
+  return {available: true, fingerprint, retainedSnapshots};
+}
 
 function defineRecordValue(record, key, value) {
   objectDefineProperty(record, key, {
@@ -423,6 +581,9 @@ function buildDeferredSnapshot(
 
 export {
   buildDeferredSnapshot,
+  captureCapacitySemanticMemoKey,
+  captureClusterLiveGuardFingerprint,
+  captureLocalIncarnationFenceSignature,
   capturePositiveDecisionLiveVeto,
   capturePositiveDecisionPublicationGuard,
   defineRecordValue,
