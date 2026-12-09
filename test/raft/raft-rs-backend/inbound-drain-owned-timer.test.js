@@ -15,6 +15,8 @@ import {setActualCoreEntryObserver, setCoreFaultInjector,
 import {PartitionNodeCluster} from './partition-node-cluster.js';
 import {coreTrappingAppend} from './core-trap-envelope.js';
 import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
+import {createGroupInboundDrainBudget} from
+  '../../../src/raft/raft-rs-inbound-timer-custody.js';
 
 function observedClock(clock = new VirtualTimeSource({startMs: 1000})) {
   const originalSet = clock.setTimeout.bind(clock);
@@ -935,4 +937,57 @@ test('shared pass enforces hard 64-step upper bound mid-group (30 + 30 + 4), ' +
     assert.equal(observed.steps.length, 90,
       'remaining 27 envelopes of g4 drain cleanly on pass 2');
   });
+});
+
+test('direct synchronous command turns stay settled even when RealTimeSource steps exceed 16ms, ' +
+  'while already-async microtask hops still yield across macrotasks', {timeout: 10000}, async () => {
+  let simulatedNowMs = 1_000;
+  const elapsedClock = observedClock(new RealTimeSource());
+  elapsedClock.clock.now = () => simulatedNowMs;
+
+  // 1. Direct synchronous turn through the actual raft-rs runtime owner:
+  await withNativeInboundGroups([
+    {partitionId: 'sync-turn-elapsed-g1', timeSource: elapsedClock.clock},
+  ], async (groups) => {
+    const observed = observeNativeSteps(6);
+    admitNativeEnvelopes([groups[0]], 6);
+    setCoreFaultInjector((groupId, operation) => {
+      if (groupId === 'sync-turn-elapsed-g1' && operation === 'step') {
+        simulatedNowMs += 8;
+      }
+    });
+    const turn = groups[0].recipient.node.tick();
+    setCoreFaultInjector(null);
+    assert.equal(turn.settled, true,
+      'direct synchronous tick() remains settled when synchronous inbound steps exceed 16ms');
+    assert.equal(turn.result.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    assert.equal(observed.steps.length, 6,
+      'all 6 queued inbound envelopes drained synchronously without yielding to setImmediate');
+  });
+
+  // 2. Unit contract on createGroupInboundDrainBudget: async microtask-only
+  // resumes (after beforeAsyncWait) still trigger shouldYieldMacrotask().
+  let unitNowMs = 2_000;
+  const unitClock = new RealTimeSource();
+  unitClock.now = () => unitNowMs;
+  const budget = createGroupInboundDrainBudget({
+    clockSource: unitClock,
+    queueLength: 10,
+    isScheduledDrain: false,
+    maxBatchSteps: 64,
+    hasQueuedInbound: () => true,
+  });
+  for (let i = 0; i < 3; i += 1) {
+    budget.consume();
+    unitNowMs += 8;
+  }
+  assert.equal(budget.shouldYieldMacrotask(), false,
+    'pure synchronous !isScheduledDrain turn never yields across macrotasks');
+  const waitEpoch = budget.beforeAsyncWait();
+  budget.onAsyncResume(waitEpoch);
+  assert.equal(budget.shouldYieldMacrotask(), true,
+    'already-async !isScheduledDrain turn yields after microtask-only resume exceeds 16ms');
+  budget.onMacrotaskYield();
+  assert.equal(budget.shouldYieldMacrotask(), false,
+    'macrotask yield resets turn elapsed budget cleanly');
 });

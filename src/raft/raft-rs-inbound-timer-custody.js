@@ -149,21 +149,24 @@ function createGroupInboundDrainBudget({
       stepsTaken: 0,
       turnStepsTaken: 0,
       turnStartedAtMs: readClockNowMs(clockSource),
+      asyncTurn: false,
       canContinue() {
         return this.stepsTaken < this.maxGroupSteps && hasQueuedInbound();
       },
       shouldYieldMacrotask() {
-        return isRealTimeClock(clockSource) && isElapsedTurnBudgetReached(
-          clockSource,
-          this.turnStartedAtMs,
-          this.turnStepsTaken,
-        );
+        return this.asyncTurn && isRealTimeClock(clockSource) &&
+          isElapsedTurnBudgetReached(
+            clockSource,
+            this.turnStartedAtMs,
+            this.turnStepsTaken,
+          );
       },
       consume() {
         this.stepsTaken += 1;
         this.turnStepsTaken += 1;
       },
       beforeAsyncWait() {
+        this.asyncTurn = true;
         return captureMacrotaskEpoch(clockSource);
       },
       onAsyncResume(waitEpoch) {
