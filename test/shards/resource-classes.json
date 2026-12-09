@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3003,
+    "ordinary": 3005,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3030,
-  "digest": "fnv1a32-94702e05",
+  "censusSize": 3032,
+  "digest": "fnv1a32-2875a483",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -414,6 +414,7 @@
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "ordinary",
     "test/cdc/runtime-cdc-wiring.test.js": "ordinary",
     "test/cdc/schema-default-application.property.test.js": "ordinary",
+    "test/cdc/system-table-paginated-read.test.js": "ordinary",
     "test/cdc/unique-constraint-handling.property.test.js": "ordinary",
     "test/cdc/websocket-address-derivation.property.test.js": "ordinary",
     "test/cdc/write-then-read-projection-census.test.js": "ordinary",
@@ -2940,6 +2941,7 @@
     "test/transport/transport-semantic-outcome.test.js": "ordinary",
     "test/transport/uniform-message-routing.property.test.js": "ordinary",
     "test/transport/uniform-websocket-delivery.property.test.js": "ordinary",
+    "test/transport/wire-frame-budget-and-oversized-retry.test.js": "ordinary",
     "test/utils/assert.property.test.js": "ordinary",
     "test/utils/canonical-json-data.test.js": "ordinary",
     "test/utils/correlation-id-presence.property.test.js": "ordinary",

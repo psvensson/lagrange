@@ -3,6 +3,8 @@ import {
   MembershipPublicationCoordinatorReconcile,
 } from '../../src/control-plane/membership-publication-coordinator-reconcile.js';
 import {
+  DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
+  applyDeferredCatchupFailureBackoff,
   resolveDeferredPropagatedCatchupCooldownMs,
 } from '../../src/control-plane/membership-publication-coordinator-reconcile-helpers.js';
 import {PRIORITY_CONTROL_PLANE_TABLE_IDS} from
@@ -816,4 +818,139 @@ async (t) => {
     5000,
     'non-terminal replica_operations row keeps the fast 5000ms catch-up cooldown active',
   );
+});
+
+test('consecutive deferred propagated catch-up failures back off exponentially ' +
+  '(5s -> 10s -> 20s -> 40s -> 80s -> 120s cap) instead of pinning at 5s and ' +
+  'reset immediately on success',
+async (t) => {
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(TABLES.REPLICA_OPERATIONS, 'UPSERT', {
+    operation_id: 'op-stuck-1',
+    partition_id: 'tables-p1',
+    replica_id: 'tables-p1-r3',
+    type: 'ADD',
+    status: 'syncing',
+    workflow_step: 'SYNCING',
+  }, {causeId: 'seed-op-stuck'});
+
+  let clock = 1000;
+  let shouldFailMode = 'tablesFailed';
+  const sweeps = [];
+  const spyService = {
+    canWriteSystemTableLocally: () => false,
+    hydrateCdcPropagatedTablesFromAuthority: async (opts) => {
+      sweeps.push({at: clock, tables: opts.tables});
+      if (shouldFailMode === 'tablesFailed') {
+        return {tablesFailed: [TABLES.REPLICA_OPERATIONS], tablesAttempted: 7};
+      }
+      if (shouldFailMode === 'throw') {
+        throw new Error('simulated remote read failure');
+      }
+      return {tablesFailed: [], tablesAttempted: 7};
+    },
+  };
+  const coordinator = makeDeferringCoordinator({
+    cache,
+    cdcIntegrationService: spyService,
+    now: () => clock,
+  });
+
+  t.equal(applyDeferredCatchupFailureBackoff(5000, 0), 5000);
+  t.equal(applyDeferredCatchupFailureBackoff(5000, 1), 10000);
+  t.equal(applyDeferredCatchupFailureBackoff(5000, 2), 20000);
+  t.equal(applyDeferredCatchupFailureBackoff(5000, 3), 40000);
+  t.equal(applyDeferredCatchupFailureBackoff(5000, 4), 80000);
+  t.equal(
+    applyDeferredCatchupFailureBackoff(5000, 5),
+    DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
+  );
+  t.equal(
+    applyDeferredCatchupFailureBackoff(5000, 9),
+    DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
+  );
+
+  // Failure #1 at t=1000 -> next cooldown is 10s (not 5s).
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 1, 'initial attempt runs at t=1000');
+
+  clock += 5500; // +5.5s: old 5s loop would hammer here; 10s backoff blocks it.
+  const blockedAt5s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(blockedAt5s.reason, 'cooldown_active', '5s pinning prevented after failure #1');
+  t.equal(sweeps.length, 1);
+
+  // Failure #2 (thrown error) at +10s -> next cooldown is 20s.
+  shouldFailMode = 'throw';
+  clock += 5000; // +10.5s since t=1000
+  const failedTwo = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(failedTwo.reason, 'authoritative_read_failed');
+  t.equal(sweeps.length, 2);
+
+  clock += 15000; // +15s < 20s backoff
+  const blockedAt15s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(blockedAt15s.reason, 'cooldown_active', '20s backoff active after failure #2');
+  t.equal(sweeps.length, 2);
+
+  // Failure #3 at +20.5s -> next cooldown is 40s.
+  shouldFailMode = 'tablesFailed';
+  clock += 5500;
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 3);
+
+  clock += 35000; // +35s < 40s backoff
+  const blockedAt35s = await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(blockedAt35s.reason, 'cooldown_active', '40s backoff active after failure #3');
+  t.equal(sweeps.length, 3);
+
+  // Success at +40.5s -> immediately resets failure counter back to 5s fast cooldown!
+  shouldFailMode = 'success';
+  clock += 5500;
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(sweeps.length, 4);
+
+  clock += 5500; // +5.5s after clean success -> runs immediately at 5s base cooldown!
+  await coordinator.refreshDeferredPropagatedCachesFromAuthority();
+  t.equal(
+    sweeps.length,
+    5,
+    'clean success immediately resets backoff back to the 5s fast cooldown',
+  );
+});
+
+test('consecutive deferred publications catch-up failures back off ' +
+  'exponentially and reset on success',
+async (t) => {
+  let clock = 1000;
+  let shouldFail = true;
+  const sweeps = [];
+  const spyService = {
+    hydrateCdcPropagatedTablesFromAuthority: async (opts) => {
+      sweeps.push({at: clock, tables: opts.tables});
+      if (shouldFail) {
+        return {tablesFailed: [PUBLICATIONS], tablesAttempted: 1};
+      }
+      return {tablesFailed: [], tablesAttempted: 1};
+    },
+  };
+  const coordinator = makeDeferringCoordinator({
+    cache: new SystemTableCache(),
+    cdcIntegrationService: spyService,
+    now: () => clock,
+  });
+
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(sweeps.length, 1);
+
+  clock += 6000; // >5s base cooldown, but <10s backoff after 1 failure
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(sweeps.length, 1, 'publications catch-up backs off to 10s after 1 failure');
+
+  shouldFail = false;
+  clock += 5000; // +11s >= 10s backoff -> succeeds and resets
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(sweeps.length, 2);
+
+  clock += 5500; // +5.5s -> base 5s cooldown restored immediately
+  await coordinator.refreshDeferredPublicationsCacheFromAuthority();
+  t.equal(sweeps.length, 3, 'publications catch-up resets to 5s cooldown after success');
 });

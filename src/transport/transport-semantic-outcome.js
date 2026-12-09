@@ -5,6 +5,7 @@ import {
   ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
   ROUTER_NO_CONNECTION_ERROR_CODE,
   ROUTER_QUERY_TRANSPORT_NOT_READY_ERROR_CODE,
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
   WEBSOCKET_CONNECT_TIMEOUT_ERROR_CODE,
 } from './transport-error-codes.js';
 
@@ -57,6 +58,7 @@ const TRANSPORT_DELIVERY_OUTCOME_REASON_CODE = Object.freeze({
   SUPERSEDED: 'superseded',
   OUTBOUND_QUEUE_BACKPRESSURED: 'outbound_queue_backpressured',
   QUERY_TRANSPORT_NOT_READY: 'query_transport_not_ready',
+  RESPONSE_FRAME_OVERSIZED: 'response_frame_oversized',
   TRANSPORT_DEFERRED: 'transport_deferred',
   WEBSOCKET_CONNECT_TIMEOUT: 'websocket_connect_timeout',
 });
@@ -80,7 +82,8 @@ function isTransportDeliveryErrorCode(errorCode) {
     errorCode === ROUTER_MESSAGE_TIMEOUT_ERROR_CODE ||
     errorCode === ROUTER_NO_CONNECTION_ERROR_CODE ||
     errorCode === WEBSOCKET_CONNECT_TIMEOUT_ERROR_CODE ||
-    errorCode === ROUTER_QUERY_TRANSPORT_NOT_READY_ERROR_CODE;
+    errorCode === ROUTER_QUERY_TRANSPORT_NOT_READY_ERROR_CODE ||
+    errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE;
 }
 
 function isDeferredTransportDeliveryErrorCode(errorCode) {
@@ -168,6 +171,9 @@ function resolveTransportDeliveryReasonCode(
   }
   if (errorCode === ROUTER_QUERY_TRANSPORT_NOT_READY_ERROR_CODE) {
     return TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.QUERY_TRANSPORT_NOT_READY;
+  }
+  if (errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE) {
+    return TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.RESPONSE_FRAME_OVERSIZED;
   }
   if (deferred) {
     return TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.TRANSPORT_DEFERRED;
@@ -307,6 +313,15 @@ function buildHandlerFailedError(text) {
   return Object.assign(new Error(text), {code: ROUTER_HANDLER_FAILED_ERROR_CODE});
 }
 
+// A responder's ServiceResponseWriter refused an outbound SERVICE_RESPONSE
+// frame exceeding maxFrameBytes: deterministic FAILED with reasonCode
+// response_frame_oversized (never collapsed into handler_failed).
+function buildResponseFrameOversizedError(text) {
+  return Object.assign(new Error(text), {
+    code: ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+  });
+}
+
 // A queued delivery replaced by a newer one under the same replace key before
 // it was sent (decision D3): DELIVERED, with no answer, named superseded. The
 // one named state is the reason code (finding F-V4).
@@ -341,6 +356,7 @@ export {
   TRANSPORT_DELIVERY_OUTCOME_STATE,
   buildDeliveryEnvelope,
   buildHandlerFailedError,
+  buildResponseFrameOversizedError,
   buildSupersededDeliveryOutcome,
   buildTransportDeliveryOutcome,
   classifyThrownDeliveryError,

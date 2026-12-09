@@ -11,6 +11,10 @@ import {
   classifyThrownDeliveryError,
   deliveryTransportOf,
 } from '../transport/transport-semantic-outcome.js';
+import {
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+} from '../transport/transport-error-codes.js';
+import {QUERY_RESULT_BUDGET_ERROR_CODE} from './query-result-budget.js';
 
 const {
   ERRORS,
@@ -392,6 +396,45 @@ async function shouldBreakForPublishedLeaderReadRefusal({
   return await tryRefreshPublishedLeader(serviceInfo);
 }
 
+function isDeterministicNonRetryableReadErrorCode(errorCode) {
+  return errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE ||
+    errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED;
+}
+
+// Deterministic payload/frame size refusals will fail identically on every
+// replica and retry round; abort read delivery immediately on the first answer.
+function isDeterministicNonRetryableReadFailure(failure, delivery = null) {
+  const transportErrorCode = delivery ?
+    deliveryTransportOf(delivery).errorCode :
+    null;
+  const failureErrorCode = failureFactsOf(failure).errorCode ?? null;
+  return isDeterministicNonRetryableReadErrorCode(transportErrorCode) ||
+    isDeterministicNonRetryableReadErrorCode(failureErrorCode);
+}
+
+function shouldAbortFailedRedirectResponse(
+  forRead,
+  redirectUnknownDecision,
+  unresolvableDecision,
+  redirectResponse,
+  transport,
+) {
+  if (redirectUnknownDecision === unresolvableDecision) {
+    return true;
+  }
+  return forRead && (
+    isDeterministicNonRetryableReadFailure(redirectResponse) ||
+    isDeterministicNonRetryableReadErrorCode(transport?.errorCode)
+  );
+}
+
+function resolveCaughtDeliveryErrorMessage(error) {
+  return typeof error?.message === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
+    error.message.length > 0 ?
+    error.message :
+    ERRORS.QUERY_FAILED;
+}
+
 export {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
@@ -401,10 +444,14 @@ export {
   handleNoHandlerReply,
   handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
+  isDeterministicNonRetryableReadErrorCode,
+  isDeterministicNonRetryableReadFailure,
   isThrownNoHandlerFailure,
   refreshPublishedLeaderForRead,
+  resolveCaughtDeliveryErrorMessage,
   resolveNoCandidateErrorMessage,
   resolveRedirectParticipantNodeId,
   settleUnresolvedCaughtWriteError,
+  shouldAbortFailedRedirectResponse,
   shouldBreakForPublishedLeaderReadRefusal,
 };

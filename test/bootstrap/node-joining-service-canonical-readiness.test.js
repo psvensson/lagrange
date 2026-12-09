@@ -789,7 +789,7 @@ test('NodeJoiningService - authoritative cache backfill closes the CDC blind win
       service.cdcIntegrationService = {
         sqlQueryEngine: {
           executeQuery: async (sql) => {
-            const tableName = sql.replace(/^SELECT \* FROM /, '');
+            const tableName = sql.match(/^SELECT \* FROM (\S+)/)?.[1] || '';
             queriedTables.push(tableName);
             switch (tableName) {
             case TABLES.NODES:
@@ -920,8 +920,8 @@ test('NodeJoiningService - authoritative backfill merges divergent replica snaps
           t.equal(payload.type, 'QUERY', 'replica fanout should issue partition queries');
           t.equal(
             payload.sql,
-            `SELECT * FROM ${TABLES.SERVICE_ENDPOINTS}`,
-            'replica fanout should query the propagated table directly',
+            `SELECT * FROM ${TABLES.SERVICE_ENDPOINTS} ORDER BY ${COLUMN.ENDPOINT_ID} ASC LIMIT ?`,
+            'replica fanout should query the propagated table via canonical keyset pagination',
           );
           if (address === 'seed/partition/service_endpoints-p1-r1') {
             return buildDeliveryEnvelope({acknowledged: true}, {
@@ -942,7 +942,7 @@ test('NodeJoiningService - authoritative backfill merges divergent replica snaps
       service.cdcIntegrationService = {
         sqlQueryEngine: {
           async executeQuery(sql) {
-            if (sql === `SELECT * FROM ${TABLES.SERVICE_ENDPOINTS}`) {
+            if (sql.startsWith(`SELECT * FROM ${TABLES.SERVICE_ENDPOINTS}`)) {
               return {
                 success: true,
                 rows: incompleteSeedRows,
@@ -1024,7 +1024,7 @@ async (t) => {
     service.cdcIntegrationService = {
       sqlQueryEngine: {
         async executeQuery(sql) {
-          if (sql === `SELECT * FROM ${TABLES.CONTROL_PLANE_PUBLICATIONS}`) {
+          if (sql.startsWith(`SELECT * FROM ${TABLES.CONTROL_PLANE_PUBLICATIONS}`)) {
             return {
               success: true,
               rows: [{
@@ -1295,8 +1295,8 @@ test('NodeJoiningService - authoritative backfill coalesces concurrent identical
             executeCount += 1;
             t.equal(
               sql,
-              `SELECT * FROM ${TABLES.SERVICE_ENDPOINTS}`,
-              'single-flight test should query the requested propagated table',
+              `SELECT * FROM ${TABLES.SERVICE_ENDPOINTS} ORDER BY ${COLUMN.ENDPOINT_ID} ASC LIMIT ?`,
+              'single-flight test should query the requested propagated table via keyset pagination',
             );
             await queryGate;
             return {

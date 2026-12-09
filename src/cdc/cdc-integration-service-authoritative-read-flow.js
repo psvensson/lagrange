@@ -27,6 +27,10 @@ import {
 import {
   CONTROL_PLANE_READ_LEADER_MODE,
 } from '../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  executeAuthoritativeReadWithPagination,
+  parseUnpaginatedSystemTableFullRead,
+} from './system-table-paginated-read.js';
 const {
   AUTHORITATIVE_READ_SOURCE,
   AUTHORITATIVE_ROW_VERSION_FIELD_CANDIDATES,
@@ -536,6 +540,7 @@ async function executeAuthoritativeSystemTableRead(
     options,
   );
   const statement = sql || `SELECT * FROM ${tableName}`;
+  const fullTablePlan = parseUnpaginatedSystemTableFullRead(tableName, statement, params);
   const requireOwnerRpcRead =
     authoritativeReadModeContract.requireOwnerRpcRead;
   const leaderRequired =
@@ -624,8 +629,12 @@ async function executeAuthoritativeSystemTableRead(
   // A leader-REQUIRED read on the node hosting the leader asks it in process
   // (the same receiver entry), before needing a transport or a query engine.
   const inProcessLeaderRead = (requireOwnerRpcRead || leaderRequired) ?
-    await executeInProcessLeaderRead(service, tableName, statement, params,
-      canonicalOptions, baseDiagnostics) : null;
+    await executeAuthoritativeReadWithPagination(
+      fullTablePlan, statement, params, canonicalOptions,
+      (pageSql, pageParams, pageOptions) => executeInProcessLeaderRead(
+        service, tableName, pageSql, pageParams, pageOptions, baseDiagnostics,
+      ),
+    ) : null;
   if (inProcessLeaderRead !== null) return inProcessLeaderRead;
 
   const localQueryTransportReadiness = getLocalQueryTransportReadiness(service);
@@ -696,14 +705,12 @@ async function executeAuthoritativeSystemTableRead(
     };
   }
 
-  const ownerRpcResult = await executeAuthoritativeOwnerRpcRead(
-    service,
-    tableName,
-    statement,
-    params,
-    canonicalOptions,
-    baseDiagnostics,
-    localQueryTransportReadiness,
+  const ownerRpcResult = await executeAuthoritativeReadWithPagination(
+    fullTablePlan, statement, params, canonicalOptions,
+    (pageSql, pageParams, pageOptions) => executeAuthoritativeOwnerRpcRead(
+      service, tableName, pageSql, pageParams, pageOptions,
+      baseDiagnostics, localQueryTransportReadiness,
+    ),
   );
 
   if (ownerRpcResult !== null) {
@@ -718,14 +725,13 @@ async function executeAuthoritativeSystemTableRead(
         localQueryTransportReadiness,
       )
     ) {
-      const sqlFallbackResult = await executeAuthoritativeSqlFallbackRead(
-        service,
-        tableName,
-        statement,
-        params,
-        options,
-        baseDiagnostics,
-        localQueryTransportReadiness,
+      const executeSecondarySqlRead = executeAuthoritativeSqlFallbackRead;
+      const sqlFallbackResult = await executeAuthoritativeReadWithPagination(
+        fullTablePlan, statement, params, options,
+        (pageSql, pageParams, pageOptions) => executeSecondarySqlRead(
+          service, tableName, pageSql, pageParams, pageOptions,
+          baseDiagnostics, localQueryTransportReadiness,
+        ),
       );
 
       if (sqlFallbackResult !== null) {

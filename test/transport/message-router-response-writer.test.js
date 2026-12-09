@@ -23,8 +23,10 @@ import {
 import {sendRaw} from '../../src/transport/message-router-delivery-behaviors.js';
 import {ServiceResponseWriter} from
   '../../src/transport/message-router-response-writer.js';
-import {ROUTER_CONNECTION_CLOSED_ERROR_CODE} from
-  '../../src/transport/transport-error-codes.js';
+import {
+  ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+} from '../../src/transport/transport-error-codes.js';
 import {
   TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
   TRANSPORT_DELIVERY_OUTCOME_STATE,
@@ -536,7 +538,9 @@ test('oversized single SERVICE_RESPONSE settles requester with small error frame
       const delivery = await requester.deliver('ov-resp/service/oversized', {type: 'GET_BIG'});
       const facts = deliveryTransportOf(delivery);
       assert.equal(facts.deliveryState, TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED);
-      assert.equal(facts.reasonCode, TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.HANDLER_FAILED);
+      assert.equal(facts.errorCode, ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE);
+      assert.equal(facts.reasonCode,
+        TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.RESPONSE_FRAME_OVERSIZED);
       assert.match(delivery.transport.error, /exceeds max limit 1024 bytes/u);
       assert.ok(maxWrittenBytes <= 512, `oversized raw payload never written (max=${maxWrittenBytes})`);
       assert.ok(responderWs.bufferedAmount < TRANSPORT_DEFAULT.CONSENSUS_MAX_PEER_BUFFERED_BYTES);

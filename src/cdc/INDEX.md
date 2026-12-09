@@ -56,3 +56,4 @@ documentClass: generated
 - [cdc-system-table-mutation-sql-helpers.js](cdc-system-table-mutation-sql-helpers.js) - No leading comment; first export: buildSystemTableUpsert. (importers: many)
 - [cdc-terminal-gate.js](cdc-terminal-gate.js) - The choke points of the CDC integration service's operation classes. (importers: many)
 - [index.js](index.js) - CDC module exports. (importers: one)
+- [system-table-paginated-read.js](system-table-paginated-read.js) - Single canonical keyset-paginated reader for full-table authoritative system-table reads. (importers: many)

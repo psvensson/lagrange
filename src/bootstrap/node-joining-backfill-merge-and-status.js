@@ -1,5 +1,4 @@
 import {readLowerStateField} from '../utils/state-field-read.js';
-import {deliveryTransportOf, deliveryAnswerOf} from '../transport/transport-semantic-outcome.js';
 import {NODE_JOINING_SERVICE_SHARED} from './node-joining-service-shared.js';
 import {NodeJoiningPublicationActivation} from './node-joining-publication-activation.js';
 import {
@@ -9,9 +8,11 @@ import {
   readWaitClock,
   reportWaitBoundSpent,
 } from '../logging/wait-bound-spent.js';
-import {decodeTypedRowSet, encodeTypedParams} from '../query/sql-value-codec.js';
-import {materializeAndPresentRowObjects} from '../query/sql-value-presentation.js';
 import {resolveSystemCacheRowMergeKey} from '../cache/system-cache-key-descriptor.js';
+import {
+  executeBackfillRoutedTableRead,
+  queryBackfillReplicaTable,
+} from './node-joining-backfill-page-delivery.js';
 
 const JOIN_HTTP_POST_WAIT = Object.freeze({
   wait: 'httpTimeoutMs',
@@ -97,10 +98,12 @@ class NodeJoiningBackfillMergeAndStatus extends NodeJoiningPublicationActivation
     if (options.preferBootstrapSnapshot === true && hasBootstrapSnapshot) {
       return this.mergeBackfillRowSets(tableName, rowSets);
     }
-    const routedResult = await sqlQueryEngine.executeQuery(sql, [], {
-      deliveryPriority: options.deliveryPriority,
-      timeoutMs: options.queryTimeoutMs,
-    });
+    const routedResult = await executeBackfillRoutedTableRead(
+      sqlQueryEngine,
+      tableName,
+      sql,
+      options,
+    );
     if (routedResult?.success) {
       rowSets.push(Array.isArray(routedResult.rows) ? routedResult.rows : []);
     }
@@ -215,6 +218,7 @@ class NodeJoiningBackfillMergeAndStatus extends NodeJoiningPublicationActivation
           address,
           sql,
           options,
+          tableName,
         ),
       );
     }
@@ -224,10 +228,13 @@ class NodeJoiningBackfillMergeAndStatus extends NodeJoiningPublicationActivation
     return rowSets.length > 0 ? {partitionId, rowSets} : null;
   }
   /**
-   * Query one partition replica address for join backfill.
+   * Query one partition replica address for join backfill using canonical
+   * keyset pagination.
    * @param {Object} messageRouter
    * @param {string} address
    * @param {string} sql
+   * @param {Object} [options={}]
+   * @param {string|null} [tableName=null]
    * @return {Promise<{success: boolean, rows: Object[], error?: string}>}
    * @private
    */
@@ -236,48 +243,18 @@ class NodeJoiningBackfillMergeAndStatus extends NodeJoiningPublicationActivation
     address,
     sql,
     options = {},
-    seenAddresses = new Set(),
+    tableName = null,
   ) {
-    if (seenAddresses.has(address)) {
-      return {success: false, rows: [], error: `redirect loop detected for ${address}`};
-    }
-    const nextSeenAddresses = new Set(seenAddresses);
-    nextSeenAddresses.add(address);
-    try {
-      const deliveryEnvelope = await messageRouter.deliver(
-        address,
-        {
-          type: JOIN_BACKFILL_QUERY.MESSAGE_TYPE,
-          sql,
-          params: [],
-          typedParams: encodeTypedParams([]),
-        },
-        {deliveryPriority: options.deliveryPriority},
-      );
-      const transport = deliveryTransportOf(deliveryEnvelope);
-      const response = deliveryAnswerOf(deliveryEnvelope);
-      if (
-        response?.redirect ===
-          JOIN_BACKFILL_QUERY.RESPONSE_TYPE.LEADER_REDIRECT &&
-        response?.leaderAddress
-      ) {
-        return this.queryBackfillReplicaAddress(
-          messageRouter, response.leaderAddress, sql, options, nextSeenAddresses);
-      }
-      if (isDeliveredTransportDeliveryOutcome(transport) && response?.success) {
-        const decoded = response.rowSet ? decodeTypedRowSet(response.rowSet) : null;
-        const rows = decoded ?
-          materializeAndPresentRowObjects(decoded.columns, decoded.rows) :
-          (Array.isArray(response.rows) ? response.rows : []);
-        return {success: true, rows};
-      }
-      return {
-        success: false, rows: [],
-        error: (response ?? transport).error || NODE_JOINING_SERVICE_LITERAL.QUERY_FAILED,
-      };
-    } catch (error) {
-      return {success: false, rows: [], error: error.message};
-    }
+    return queryBackfillReplicaTable({
+      messageRouter,
+      address,
+      tableName,
+      sql,
+      options,
+      joinBackfillQuery: JOIN_BACKFILL_QUERY,
+      isDeliveredTransportDeliveryOutcome,
+      queryFailedText: NODE_JOINING_SERVICE_LITERAL.QUERY_FAILED,
+    });
   }
   /**
    * Merge replicated row sets by primary key, preferring the freshest row.

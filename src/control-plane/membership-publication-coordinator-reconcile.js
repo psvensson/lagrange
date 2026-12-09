@@ -69,7 +69,9 @@ import {
   OWNER_MEMBERSHIP_DRIVER_SNAP_MSG,
   OWNER_MEMBERSHIP_RECONCILE_TIMEOUT_MS,
   PRIORITY_SUMMARY_REFRESHED_REASON,
+  applyDeferredCatchupFailureBackoff,
   buildPublicationReadinessTraceFields,
+  didDeferredCatchupSummaryFail,
   hasCandidateAcknowledgementRefresh,
   hasCandidateStatusRefresh,
   hasPrioritySummaryRefreshClearedGap,
@@ -101,16 +103,20 @@ class MembershipPublicationCoordinatorReconcile extends
     }
     const nowMs = typeof this.now === 'function' ? this.now() : Date.now();
     const lastMs = this._lastDeferredPublicationsCatchupAtMs;
+    const publicationsCooldownMs = applyDeferredCatchupFailureBackoff(
+      DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS,
+      this._deferredPublicationsCatchupConsecutiveFailures || 0,
+    );
     if (
       Number.isFinite(lastMs) &&
-      nowMs - lastMs < DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS
+      nowMs - lastMs < publicationsCooldownMs
     ) {
       return null;
     }
     this._lastDeferredPublicationsCatchupAtMs = nowMs;
     const runPromise = (async () => {
       try {
-        return await service.hydrateCdcPropagatedTablesFromAuthority({
+        const summary = await service.hydrateCdcPropagatedTablesFromAuthority({
           tables: [TABLES.CONTROL_PLANE_PUBLICATIONS],
           readAuthority: buildControlPlaneReadAuthority({
             authoritativeReadMode:
@@ -118,11 +124,20 @@ class MembershipPublicationCoordinatorReconcile extends
             leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
           }),
         });
+        this._deferredPublicationsCatchupConsecutiveFailures =
+          didDeferredCatchupSummaryFail(summary) ?
+            (this._deferredPublicationsCatchupConsecutiveFailures || 0) + 1 :
+            0;
+        return summary;
       } catch (error) {
+        this._deferredPublicationsCatchupConsecutiveFailures =
+          (this._deferredPublicationsCatchupConsecutiveFailures || 0) + 1;
         this.logger?.warn?.(
           MEMBERSHIP_DEFERRED_PUBLICATIONS_CATCHUP_FAILED_MSG,
           {
             nodeId: this.nodeId,
+            consecutiveFailures:
+              this._deferredPublicationsCatchupConsecutiveFailures,
             error: error?.message || String(error),
           },
         );
@@ -143,7 +158,9 @@ class MembershipPublicationCoordinatorReconcile extends
   // leader-preferred owner read, best-effort: a row this node missed in the
   // leader's point-in-time fan-out converges within one cooldown instead of
   // never, and a leader-witnessed complete read may also sweep a missed DELETE.
-  // Never throws; returns a typed outcome.
+  // Consecutive hydration failures back off exponentially (capped at 120s) and
+  // reset immediately on success so persistent remote read failures do not pin
+  // the 5s fast-catchup loop. Never throws; returns a typed outcome.
   async refreshDeferredPropagatedCachesFromAuthority() {
     if (this.deferredPropagatedCatchupInFlight) {
       return this.deferredPropagatedCatchupInFlight;
@@ -161,6 +178,7 @@ class MembershipPublicationCoordinatorReconcile extends
     const cooldownMs = resolveDeferredPropagatedCatchupCooldownMs(
       this.systemTableCache,
       service,
+      this._deferredPropagatedCatchupConsecutiveFailures || 0,
     );
     if (
       Number.isFinite(lastMs) &&
@@ -171,7 +189,7 @@ class MembershipPublicationCoordinatorReconcile extends
     this._lastDeferredPropagatedCatchupAtMs = nowMs;
     const runPromise = (async () => {
       try {
-        return await service.hydrateCdcPropagatedTablesFromAuthority({
+        const summary = await service.hydrateCdcPropagatedTablesFromAuthority({
           tables: DEFERRED_PROPAGATED_CATCHUP_TABLES,
           maxAttemptsPerTable:
             DEFERRED_PROPAGATED_CATCHUP_MAX_ATTEMPTS_PER_TABLE,
@@ -181,9 +199,18 @@ class MembershipPublicationCoordinatorReconcile extends
             leaderMode: CONTROL_PLANE_READ_LEADER_MODE.PREFERRED,
           }),
         });
+        this._deferredPropagatedCatchupConsecutiveFailures =
+          didDeferredCatchupSummaryFail(summary) ?
+            (this._deferredPropagatedCatchupConsecutiveFailures || 0) + 1 :
+            0;
+        return summary;
       } catch (error) {
+        this._deferredPropagatedCatchupConsecutiveFailures =
+          (this._deferredPropagatedCatchupConsecutiveFailures || 0) + 1;
         this.logger?.warn?.(MEMBERSHIP_DEFERRED_PROPAGATED_CATCHUP_FAILED_MSG, {
           nodeId: this.nodeId,
+          consecutiveFailures:
+            this._deferredPropagatedCatchupConsecutiveFailures,
           error: error?.message || String(error),
         });
         return DEFERRED_PROPAGATED_CATCHUP_OUTCOME.READ_FAILED;

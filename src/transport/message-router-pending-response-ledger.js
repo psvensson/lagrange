@@ -2,8 +2,14 @@ import {createTimeoutBudget, getRemainingBudgetMs} from '../control-plane/timeou
 import {assertDeliveryOpen, deliveryAbortReason} from './message-router-delivery-lifetime.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {MESSAGE_ROUTER_SHARED} from './message-router-shared.js';
-import {ROUTER_MESSAGE_TIMEOUT_ERROR_CODE} from './transport-error-codes.js';
-import {buildHandlerFailedError} from './transport-semantic-outcome.js';
+import {
+  ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
+} from './transport-error-codes.js';
+import {
+  buildHandlerFailedError,
+  buildResponseFrameOversizedError,
+} from './transport-semantic-outcome.js';
 
 const {
   MESSAGE_ROUTER_LITERAL,
@@ -59,11 +65,16 @@ const DUPLICATE_PENDING_RESPONSE = 'router_duplicate_pending_response';
 
 // A SERVICE_RESPONSE that carries no answer settles its waiter as the router
 // fact it states: the target router had no handler (frame-level noHandler),
-// or the target handler threw (frame-level error text, decision D1).
-function unansweredServiceResponseError({error, noHandler}) {
-  return noHandler === true ?
-    Object.assign(new Error(error), {noHandler: true}) :
-    buildHandlerFailedError(error);
+// the responder's ServiceResponseWriter refused an oversized frame
+// (ROUTER_RESPONSE_FRAME_OVERSIZED), or the target handler threw (decision D1).
+function unansweredServiceResponseError({error, errorCode, noHandler}) {
+  if (noHandler === true) {
+    return Object.assign(new Error(error), {noHandler: true});
+  }
+  if (errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE) {
+    return buildResponseFrameOversizedError(error);
+  }
+  return buildHandlerFailedError(error);
 }
 
 function remainingResponseMs(pending) {
@@ -374,11 +385,11 @@ class MessageRouterPendingResponseLedger {
         settle(value);
         return true;
       };
-      pending.acceptResponse = ({result, error, noHandler}) => {
+      pending.acceptResponse = ({result, error, errorCode, noHandler}) => {
         try {
           remainingResponseMs(pending);
           return error || noHandler === true ?
-            finish(reject, unansweredServiceResponseError({error, noHandler})) :
+            finish(reject, unansweredServiceResponseError({error, errorCode, noHandler})) :
             finish(resolve, result);
         } catch (expired) {
           // A parent refusal can synchronously retire this exact entry. Only
@@ -463,9 +474,9 @@ class MessageRouterPendingResponseLedger {
   }
 
   /** Settle a response only while its original grant is still current. */
-  settlePendingResponse(messageId, {result, error, noHandler}) {
+  settlePendingResponse(messageId, {result, error, errorCode, noHandler}) {
     const pending = this.pendingResponses.get(messageId);
-    return pending ? pending.acceptResponse({result, error, noHandler}) : false;
+    return pending ? pending.acceptResponse({result, error, errorCode, noHandler}) : false;
   }
 
   /** Close local response custody even when the caller will use the ACK. */
