@@ -271,6 +271,7 @@ class StorageCapacitySemanticProjectionOwner {
       options.clearTimeoutFn :
       (handle) => this.timeSource.clearTimeout(handle);
     this.resetSourceShadow();
+    if (this.recordsByNodeId.size > 0) this.establishSourceShadow();
     this.reprojectKnownNodes(normalizeNowMs(this.now()));
   }
 
@@ -283,8 +284,8 @@ class StorageCapacitySemanticProjectionOwner {
     this.sourceShadowEstablished = false;
   }
 
-  hasShadowDiverged(currentCacheRef, currentGapEpoch) {
-    if (!this.sourceShadowEstablished) return false;
+  isShadowResetRequired(currentCacheRef, currentGapEpoch) {
+    if (!this.sourceShadowEstablished) return this.recordsByNodeId.size > 0;
     return this.shadowCacheRef !== currentCacheRef ||
       this.shadowGapEpoch !== currentGapEpoch;
   }
@@ -293,8 +294,11 @@ class StorageCapacitySemanticProjectionOwner {
     const currentCacheRef = this.service?.systemTableCache || null;
     const currentGapEpoch =
       this.service?.readSourceRevisionGapEpoch?.(pendingNonApplyTable) ?? 0;
-    const diverged = this.hasShadowDiverged(currentCacheRef, currentGapEpoch);
-    if (this.sourceShadowEstablished && !diverged) {
+    const resetOccurred = this.isShadowResetRequired(
+      currentCacheRef,
+      currentGapEpoch,
+    );
+    if (this.sourceShadowEstablished && !resetOccurred) {
       return {established: true, resetOccurred: false};
     }
     const candidate = new MapConstructor();
@@ -313,18 +317,18 @@ class StorageCapacitySemanticProjectionOwner {
       candidate,
       currentCacheRef,
       currentGapEpoch,
-      diverged,
+      resetOccurred,
     );
-    return {established: true, resetOccurred: diverged};
+    return {established: true, resetOccurred};
   }
 
   commitEstablishedShadow(
     candidate,
     currentCacheRef,
     currentGapEpoch,
-    diverged,
+    resetOccurred,
   ) {
-    if (diverged) {
+    if (resetOccurred) {
       this.shadowSwapEpoch += 1;
       mapClear(this.appliedEpochByNodeId);
     }
@@ -474,6 +478,7 @@ class StorageCapacitySemanticProjectionOwner {
   resetSourceShadowAndReproject(nowMs) {
     this.workCounts.sourceRevisionGapRebuilds += 1;
     this.resetSourceShadow();
+    if (this.recordsByNodeId.size > 0) this.establishSourceShadow();
     this.reprojectKnownNodes(nowMs);
   }
 
