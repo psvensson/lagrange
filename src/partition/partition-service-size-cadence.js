@@ -66,19 +66,17 @@ function measurePartitionLiveSizeBytes(replica) {
   return Math.max(pragmaSizeBytes, calculateOnDiskPartitionSize(replica));
 }
 
-const PRAGMA_FREELIST_COUNT = 'freelist_count';
 const USER_TABLE_OBJECTS_SQL =
   'SELECT name FROM sqlite_master WHERE ' +
   '(type = \'table\' AND name = ? COLLATE NOCASE) OR ' +
   '(type = \'index\' AND tbl_name = ? COLLATE NOCASE)';
-// Exact-name equality enables SQLite's `dbstat VIRTUAL TABLE INDEX 0x2` (only
-// walks the named object's B-tree) and LIMIT caps scanned pages strictly so
-// large tables never incur full B-tree scans.
-const BOUNDED_OBJECT_BTREE_BYTES_SQL =
-  'SELECT COUNT(*) AS pages, COALESCE(SUM(pgsize), 0) AS bytes ' +
-  'FROM (SELECT pgsize FROM dbstat WHERE name = ? LIMIT ?)';
-const SMALL_TABLE_PROBE_MAX_PAGES = 512;
-const SMALL_TABLE_PROBE_LIMIT_BYTES = 2 * 1024 * 1024;
+// Exact-name equality + aggregate mode (`dbstat('main', 1)`) engages SQLite's
+// `dbstat VIRTUAL TABLE INDEX 0x7`: walks ONLY the named user table / index
+// B-trees in C without ever touching `_raft_rs_log` or internal outcome/CDC
+// tables, preventing internal Raft log growth from triggering phantom splits.
+const EXACT_OBJECT_BTREE_BYTES_SQL =
+  'SELECT COALESCE(SUM(pgsize), 0) AS bytes ' +
+  'FROM dbstat(\'main\', 1) WHERE name = ?';
 const LOGICAL_SIZE_ADAPTIVE_THRESHOLD_MS = 20;
 const LOGICAL_SIZE_DUTY_CYCLE_MULTIPLIER = 50;
 const LOGICAL_SIZE_MAX_COOLDOWN_MS = 30_000;
@@ -99,21 +97,6 @@ function readCommittedWriteCount(replica) {
   return Number.isFinite(raw) && raw >= 0 ? raw : null;
 }
 
-function readAllocatedDatabaseBytes(db) {
-  const pageCount = db.pragma(PARTITION_SERVICE_DB.PRAGMA_PAGE_COUNT, {
-    simple: true,
-  });
-  const freelistCount = db.pragma(PRAGMA_FREELIST_COUNT, {
-    simple: true,
-  });
-  const pageSize = db.pragma(PARTITION_SERVICE_DB.PRAGMA_PAGE_SIZE, {
-    simple: true,
-  });
-  const allocatedPages = Math.max(0, Number(pageCount) - Number(freelistCount));
-  const bytes = allocatedPages * Number(pageSize);
-  return Number.isFinite(bytes) && bytes >= 0 ? bytes : 0;
-}
-
 function prepareLogicalSizeStatements(replica) {
   const retained = replica.logicalDataSizePreparedQuery;
   if (retained && retained.db === replica.db) {
@@ -122,7 +105,7 @@ function prepareLogicalSizeStatements(replica) {
   const statements = {
     db: replica.db,
     listObjects: replica.db.prepare(USER_TABLE_OBJECTS_SQL),
-    boundedBtreeBytes: replica.db.prepare(BOUNDED_OBJECT_BTREE_BYTES_SQL),
+    exactObjectBtreeBytes: replica.db.prepare(EXACT_OBJECT_BTREE_BYTES_SQL),
   };
   replica.logicalDataSizePreparedQuery = statements;
   return statements;
@@ -167,26 +150,18 @@ function readRetainedSplitDataSize(replica) {
     0;
 }
 
-function probeSmallTableBtreeBytes(replica) {
-  const {listObjects, boundedBtreeBytes} = prepareLogicalSizeStatements(replica);
+function measureExactUserTableBtreeBytes(replica) {
+  const {listObjects, exactObjectBtreeBytes} = prepareLogicalSizeStatements(replica);
   const objects = listObjects.all(replica.tableName, replica.tableName);
-  let totalPages = 0;
   let totalBytes = 0;
   for (const {name} of objects) {
-    const remainingBudget = SMALL_TABLE_PROBE_MAX_PAGES - totalPages;
-    if (remainingBudget <= 0) {
-      return {exceededSmallLimit: true, bytes: totalBytes};
-    }
-    const row = boundedBtreeBytes.get(name, remainingBudget);
-    const pages = Number(row?.pages ?? 0);
+    const row = exactObjectBtreeBytes.get(name);
     const bytes = Number(row?.bytes ?? 0);
-    totalPages += Number.isFinite(pages) && pages > 0 ? pages : 0;
-    totalBytes += Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
-    if (totalPages >= SMALL_TABLE_PROBE_MAX_PAGES) {
-      return {exceededSmallLimit: true, bytes: totalBytes};
+    if (Number.isFinite(bytes) && bytes > 0) {
+      totalBytes += bytes;
     }
   }
-  return {exceededSmallLimit: false, bytes: totalBytes};
+  return totalBytes;
 }
 
 function queryLogicalDataSizeMeasurement(
@@ -196,24 +171,7 @@ function queryLogicalDataSizeMeasurement(
   physicalSizeBytes,
 ) {
   const startedMs = performance.now();
-  const allocatedBytes = readAllocatedDatabaseBytes(replica.db);
-  const prior = replica.logicalDataSizeMeasurement;
-  let bytes;
-  let useHeaderPragmas;
-  if (prior?.useHeaderPragmas === true &&
-      allocatedBytes >= SMALL_TABLE_PROBE_LIMIT_BYTES) {
-    bytes = allocatedBytes;
-    useHeaderPragmas = true;
-  } else {
-    const probe = probeSmallTableBtreeBytes(replica);
-    if (probe.exceededSmallLimit) {
-      bytes = allocatedBytes;
-      useHeaderPragmas = true;
-    } else {
-      bytes = probe.bytes;
-      useHeaderPragmas = false;
-    }
-  }
+  const bytes = measureExactUserTableBtreeBytes(replica);
   const durationMs = Math.max(0, performance.now() - startedMs);
   replica.logicalDataSizeMeasurement = {
     bytes,
@@ -221,18 +179,14 @@ function queryLogicalDataSizeMeasurement(
     durationMs,
     writeCount,
     physicalSizeBytes,
-    useHeaderPragmas,
   };
   return bytes;
 }
 
 /**
  * Measure persistent user-table and user-index storage bytes for partition
- * split/merge sizing in O(1) via SQLite header pragmas
- * `(page_count - freelist_count) * page_size` once a table exceeds the small
- * dimension-table ceiling (2 MiB / 512 pages). Below that ceiling, a strictly
- * page-bounded indexed lookup isolates small dimension tables from internal
- * WAL/Raft/CDC churn without ever scanning large B-trees.
+ * split/merge sizing via SQLite exact-name aggregate `dbstat('main', 1)`,
+ * excluding `_raft_rs_log` and other internal tables at every table size.
  * @param {Object} replica - The PartitionService.
  * @param {Object} [options={}] - Measurement options ({force, physicalSizeBytes}).
  * @return {number} Persistent logical table storage size in bytes.

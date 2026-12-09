@@ -252,7 +252,7 @@ test('follower compaction respects active mirror retention barrier and TICK_FAIL
   assert.equal(Number(RaftRsDurableStore.readSnapshotIndexIn(db, partitionId)), 0);
 });
 
-test('measurePartitionLogicalDataSizeBytes isolates small tables from internal churn and uses O(1) header pragmas for large tables', (t) => {
+test('measurePartitionLogicalDataSizeBytes isolates both small and multi-MiB user tables from internal Raft log churn via exact-name aggregate dbstat', (t) => {
   const workDir = makeTempDir(t, 'track-a1-size-');
   const smallDb = new Database(path.join(workDir, 'small.db'));
   const largeDb = new Database(path.join(workDir, 'large.db'));
@@ -283,22 +283,33 @@ test('measurePartitionLogicalDataSizeBytes isolates small tables from internal c
   const smallBytes = measurePartitionLogicalDataSizeBytes(smallReplica, {force: true});
   assert.ok(smallBytes > 0 && smallBytes < 128 * 1024,
     `small user table bytes (${smallBytes}) excludes 4 MiB _raft_rs_log churn`);
-  assert.equal(smallReplica.logicalDataSizeMeasurement.useHeaderPragmas, false);
 
-  // 2. Multi-MiB user table (> 512 pages = > 2 MiB): switches to O(1) header pragmas
-  //    `(page_count - freelist_count) * page_size` with 0 dbstat queries on subsequent calls!
+  // 2. Multi-MiB user table (> 2 MiB) WITH 6 MiB internal _raft_rs_log in the same DB:
+  //    exact-name aggregate dbstat('main', 1) MUST exclude _raft_rs_log so Raft log
+  //    growth never inflates splitDataSizeBytes or triggers phantom splits!
   largeDb.exec('CREATE TABLE events (id INTEGER PRIMARY KEY, payload TEXT)');
+  largeDb.exec('CREATE INDEX idx_events_payload ON events(payload)');
+  largeDb.exec('CREATE TABLE _raft_rs_log (id INTEGER PRIMARY KEY, payload TEXT)');
   const insEvt = largeDb.prepare('INSERT INTO events (id, payload) VALUES (?, ?)');
+  const insLargeLog = largeDb.prepare('INSERT INTO _raft_rs_log (id, payload) VALUES (?, ?)');
   const bigBlob = 'E'.repeat(3500);
   largeDb.transaction(() => {
-    for (let i = 0; i < 900; i += 1) insEvt.run(i, bigBlob);
+    for (let i = 0; i < 900; i += 1) insEvt.run(i, `${bigBlob}-${i}`);
+    for (let i = 0; i < 1500; i += 1) insLargeLog.run(i, churnBlob);
   })();
 
-  const expectedAllocated =
+  const totalAllocated =
     (largeDb.pragma('page_count', {simple: true}) -
       largeDb.pragma('freelist_count', {simple: true})) *
     largeDb.pragma('page_size', {simple: true});
-  assert.ok(expectedAllocated > 2 * 1024 * 1024, 'large table exceeds 2 MiB probe ceiling');
+  const expectedUserBytes =
+    largeDb.prepare('SELECT COALESCE(SUM(pgsize), 0) AS b FROM dbstat(\'main\', 1) WHERE name = ?')
+      .get('events').b +
+    largeDb.prepare('SELECT COALESCE(SUM(pgsize), 0) AS b FROM dbstat(\'main\', 1) WHERE name = ?')
+      .get('idx_events_payload').b;
+  assert.ok(expectedUserBytes > 5 * 1024 * 1024, 'user table + index exceed 5 MiB');
+  assert.ok(totalAllocated - expectedUserBytes > 5 * 1024 * 1024,
+    'internal _raft_rs_log contributes > 5 MiB of non-user pages');
 
   const largeReplica = {
     db: largeDb,
@@ -306,25 +317,30 @@ test('measurePartitionLogicalDataSizeBytes isolates small tables from internal c
     tableName: 'events',
     isSystemTable: false,
     isLeader: true,
+    writeTraffic: {getSnapshot: () => ({committedWrites: 900})},
     timeSource: {now: () => 2000},
   };
-  const firstBytes = measurePartitionLogicalDataSizeBytes(largeReplica, {force: true});
-  assert.equal(firstBytes, expectedAllocated);
-  assert.equal(largeReplica.logicalDataSizeMeasurement.useHeaderPragmas, true,
-    'large table transitions to O(1) header-pragma mode');
+  const firstBytes = measurePartitionLogicalDataSizeBytes(largeReplica, {
+    force: true,
+    physicalSizeBytes: totalAllocated,
+  });
+  assert.equal(firstBytes, expectedUserBytes,
+    'multi-MiB logical size measures exact user table + index bytes without _raft_rs_log bloat');
 
-  // Verify subsequent forced measurements NEVER execute dbstat again!
+  // Verify unchanged writeCount + physicalSizeBytes reuses the cached measurement with 0 dbstat queries!
   let dbstatCalls = 0;
-  const origGet = largeReplica.logicalDataSizePreparedQuery.boundedBtreeBytes.get.bind(
-    largeReplica.logicalDataSizePreparedQuery.boundedBtreeBytes,
+  const origGet = largeReplica.logicalDataSizePreparedQuery.exactObjectBtreeBytes.get.bind(
+    largeReplica.logicalDataSizePreparedQuery.exactObjectBtreeBytes,
   );
-  largeReplica.logicalDataSizePreparedQuery.boundedBtreeBytes.get = (...args) => {
+  largeReplica.logicalDataSizePreparedQuery.exactObjectBtreeBytes.get = (...args) => {
     dbstatCalls += 1;
     return origGet(...args);
   };
-  const secondBytes = measurePartitionLogicalDataSizeBytes(largeReplica, {force: true});
-  assert.equal(secondBytes, expectedAllocated);
-  assert.equal(dbstatCalls, 0, 'steady-state large-table measurement executes 0 dbstat queries (pure O(1))');
+  const secondBytes = measurePartitionLogicalDataSizeBytes(largeReplica, {
+    physicalSizeBytes: totalAllocated,
+  });
+  assert.equal(secondBytes, expectedUserBytes);
+  assert.equal(dbstatCalls, 0, 'steady-state measurement with unchanged writes executes 0 dbstat queries');
 });
 
 test('follower cadence never deletes incoming catch-up generations > committedIndex or races orchestrateSnapshotCatchupInstall', async (t) => {
