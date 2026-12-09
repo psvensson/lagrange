@@ -1,23 +1,17 @@
 import {CDC_OPERATION, COLUMN, TABLES} from '../constants/index.js';
-import {getSystemCachePrimaryKeyField} from
-  '../cache/system-cache-key-descriptor.js';
 import {resolveTimeSource} from '../time/time-source.js';
 import {
   copyDenseOwnDataRecordArray,
   copyStrictOwnDataRecord,
 } from '../utils/strict-own-data.js';
-import {copyMapValuesToArray} from '../utils/map-values-array.js';
-import {isTerminalReplicaOperationRecord} from
-  './replica-operation-progress.js';
 import {PRESSURE_STATE} from './storage-capacity-constants.js';
+import {
+  CAPACITY_SOURCE_TABLES,
+  createCapacityWorkCounts,
+  isCapacityRowSemanticChange,
+  readCapacitySourceRowKey,
+} from './storage-capacity-semantic-classification.js';
 
-const CAPACITY_SOURCE_TABLES = Object.freeze([
-  TABLES.NODES,
-  TABLES.PARTITIONS,
-  TABLES.SERVICES,
-  TABLES.STORAGE_RESERVATIONS,
-  TABLES.REPLICA_OPERATIONS,
-]);
 const MapConstructor = Map;
 const SetConstructor = Set;
 const mapClear = Function.call.bind(Map.prototype.clear);
@@ -35,8 +29,6 @@ const setAdd = Function.call.bind(Set.prototype.add);
 const setClear = Function.call.bind(Set.prototype.clear);
 const setDelete = Function.call.bind(Set.prototype.delete);
 const setForEach = Function.call.bind(Set.prototype.forEach);
-const setHas = Function.call.bind(Set.prototype.has);
-const stringConstructor = String;
 
 function nextGeneration(previous) {
   if (previous === undefined || previous === null) return 1;
@@ -116,36 +108,16 @@ function buildNodeProjectionRecord(previous, projection) {
   return {changed, readinessSemanticChanged, current};
 }
 
-function readSourceRowKey(tableName, record) {
-  if (!record) return null;
-  let field;
-  try {
-    field = getSystemCachePrimaryKeyField(tableName);
-  } catch {
-    return null;
-  }
-  const value = record[field];
-  if ((typeof value !== 'string' && typeof value !== 'number') || value === '') {
-    return null;
-  }
-  return `${typeof value}:${stringConstructor(value)}`;
-}
-
 function copyRowsByKey(tableName, rows) {
   const copied = copyDenseOwnDataRecordArray(rows);
   if (!copied) return null;
   const byKey = new MapConstructor();
   for (let index = 0; index < copied.length; index += 1) {
-    const key = readSourceRowKey(tableName, copied[index]);
+    const key = readCapacitySourceRowKey(tableName, copied[index]);
     if (key === null || mapHas(byKey, key)) return null;
     mapSet(byKey, key, objectFreeze(copied[index]));
   }
   return byKey;
-}
-
-function readRows(sourceRowsByTable, tableName) {
-  const byKey = mapGet(sourceRowsByTable, tableName);
-  return byKey ? copyMapValuesToArray(byKey) : [];
 }
 
 function appendNodeId(nodeIds, value) {
@@ -163,15 +135,37 @@ function readOperationId(record) {
   return typeof value === 'string' ? value : '';
 }
 
-function readLiveCapacityOperationId(record) {
-  const operationId = readOperationId(record);
-  return operationId && !isTerminalReplicaOperationRecord(record) ?
-    operationId : '';
+function addRowKeyToReverseIndex(indexMap, joinId, rowKey) {
+  if (!joinId) return;
+  let keys = mapGet(indexMap, joinId);
+  if (!keys) {
+    keys = new SetConstructor();
+    mapSet(indexMap, joinId, keys);
+  }
+  setAdd(keys, rowKey);
 }
 
-function capacityOperationMembershipChanged(previousRecord, currentRecord) {
-  return readLiveCapacityOperationId(previousRecord) !==
-    readLiveCapacityOperationId(currentRecord);
+function removeRowKeyFromReverseIndex(indexMap, joinId, rowKey) {
+  if (!joinId) return;
+  const keys = mapGet(indexMap, joinId);
+  if (!keys) return;
+  setDelete(keys, rowKey);
+  if (keys.size === 0) mapDelete(indexMap, joinId);
+}
+
+function updateReverseIndex(indexMap, rowKey, previousJoinId, currentJoinId) {
+  if (previousJoinId === currentJoinId) return;
+  removeRowKeyFromReverseIndex(indexMap, previousJoinId, rowKey);
+  addRowKeyToReverseIndex(indexMap, currentJoinId, rowKey);
+}
+
+function buildReverseIndex(rowsByKey, readJoinId) {
+  const indexMap = new MapConstructor();
+  if (!rowsByKey) return indexMap;
+  mapForEach(rowsByKey, (row, rowKey) => {
+    addRowKeyToReverseIndex(indexMap, readJoinId(row), rowKey);
+  });
+  return indexMap;
 }
 
 function collectDirectNodeIds(nodeIds, previousRecord, currentRecord) {
@@ -193,18 +187,25 @@ function collectJoinIds(previousRecord, currentRecord, readJoinId) {
   return joinIds;
 }
 
-function collectJoinedRowNodeIds(
+function collectIndexedJoinNodeIds(
   nodeIds,
-  rows,
   joinIds,
-  readJoinId,
+  keysByJoinId,
+  rowsByKey,
   readNodeId,
+  onRowVisited,
 ) {
-  for (let index = 0; index < rows.length; index += 1) {
-    if (setHas(joinIds, readJoinId(rows[index]))) {
-      appendNodeId(nodeIds, readNodeId(rows[index]));
-    }
-  }
+  if (!keysByJoinId || !rowsByKey) return;
+  setForEach(joinIds, (joinId) => {
+    const rowKeys = mapGet(keysByJoinId, joinId);
+    if (!rowKeys) return;
+    setForEach(rowKeys, (rowKey) => {
+      const row = mapGet(rowsByKey, rowKey);
+      if (!row) return;
+      onRowVisited();
+      appendNodeId(nodeIds, readNodeId(row));
+    });
+  });
 }
 
 function collectPartitionServiceNodeIds(
@@ -212,13 +213,18 @@ function collectPartitionServiceNodeIds(
   previousRecord,
   currentRecord,
   sourceRowsByTable,
+  serviceKeysByPartitionId,
+  workCounts,
 ) {
-  collectJoinedRowNodeIds(
+  collectIndexedJoinNodeIds(
     nodeIds,
-    readRows(sourceRowsByTable, TABLES.SERVICES),
     collectJoinIds(previousRecord, currentRecord, readPartitionId),
-    readPartitionId,
+    serviceKeysByPartitionId,
+    mapGet(sourceRowsByTable, TABLES.SERVICES),
     (row) => row?.[COLUMN.NODE_ID],
+    () => {
+      workCounts.joinServiceRowsVisited += 1;
+    },
   );
 }
 
@@ -227,13 +233,18 @@ function collectOperationReservationNodeIds(
   previousRecord,
   currentRecord,
   sourceRowsByTable,
+  reservationKeysByOperationId,
+  workCounts,
 ) {
-  collectJoinedRowNodeIds(
+  collectIndexedJoinNodeIds(
     nodeIds,
-    readRows(sourceRowsByTable, TABLES.STORAGE_RESERVATIONS),
     collectJoinIds(previousRecord, currentRecord, readOperationId),
-    readOperationId,
+    reservationKeysByOperationId,
+    mapGet(sourceRowsByTable, TABLES.STORAGE_RESERVATIONS),
     (row) => row?.[COLUMN.TARGET_NODE_ID],
+    () => {
+      workCounts.joinReservationRowsVisited += 1;
+    },
   );
 }
 
@@ -242,7 +253,7 @@ function collectJoinedCapacityNodeIds(
   tableName,
   previousRecord,
   currentRecord,
-  sourceRowsByTable,
+  owner,
 ) {
   if (tableName === TABLES.NODES || tableName === TABLES.SERVICES) {
     collectDirectNodeIds(nodeIds, previousRecord, currentRecord);
@@ -257,7 +268,9 @@ function collectJoinedCapacityNodeIds(
       nodeIds,
       previousRecord,
       currentRecord,
-      sourceRowsByTable,
+      owner.sourceRowsByTable,
+      owner.serviceKeysByPartitionId,
+      owner.workCounts,
     );
     return;
   }
@@ -266,7 +279,9 @@ function collectJoinedCapacityNodeIds(
       nodeIds,
       previousRecord,
       currentRecord,
-      sourceRowsByTable,
+      owner.sourceRowsByTable,
+      owner.reservationKeysByOperationId,
+      owner.workCounts,
     );
   }
 }
@@ -274,13 +289,19 @@ function collectJoinedCapacityNodeIds(
 class StorageCapacitySemanticProjectionOwner {
   constructor(options = {}) {
     this.service = options.service;
+    this.workCounts = options.workCounts || createCapacityWorkCounts();
+    this.tracksProjectionBuildsLocally = !options.workCounts;
     this.recordsByNodeId = new MapConstructor();
+    this.appliedEpochByNodeId = new MapConstructor();
     this.listeners = new SetConstructor();
     this.pendingChangesBySequence = new MapConstructor();
     this.changeEnqueueSequence = 0;
     this.changeDispatchSequence = 0;
     this.dispatchingChanges = false;
     this.sourceRowsByTable = new MapConstructor();
+    this.serviceKeysByPartitionId = new MapConstructor();
+    this.reservationKeysByOperationId = new MapConstructor();
+    this.shadowCacheRef = null;
     this.sourceShadowEstablished = false;
     this.timeSource = resolveTimeSource(options);
     this.now = () => this.timeSource.now();
@@ -292,6 +313,10 @@ class StorageCapacitySemanticProjectionOwner {
     this.timerRevision = 0;
     this.stopped = false;
     this.configure(options);
+  }
+
+  getDiagnostics() {
+    return objectFreeze({...this.workCounts});
   }
 
   configure(options = {}) {
@@ -314,11 +339,18 @@ class StorageCapacitySemanticProjectionOwner {
 
   resetSourceShadow() {
     this.sourceRowsByTable = new MapConstructor();
+    this.serviceKeysByPartitionId = new MapConstructor();
+    this.reservationKeysByOperationId = new MapConstructor();
+    this.shadowCacheRef = null;
     this.sourceShadowEstablished = false;
   }
 
   establishSourceShadow() {
-    if (this.sourceShadowEstablished) return true;
+    const currentCacheRef = this.service?.systemTableCache || null;
+    if (this.sourceShadowEstablished &&
+        this.shadowCacheRef === currentCacheRef) {
+      return true;
+    }
     const candidate = new MapConstructor();
     try {
       for (let index = 0; index < CAPACITY_SOURCE_TABLES.length; index += 1) {
@@ -332,12 +364,22 @@ class StorageCapacitySemanticProjectionOwner {
       return false;
     }
     this.sourceRowsByTable = candidate;
+    this.serviceKeysByPartitionId = buildReverseIndex(
+      mapGet(candidate, TABLES.SERVICES),
+      readPartitionId,
+    );
+    this.reservationKeysByOperationId = buildReverseIndex(
+      mapGet(candidate, TABLES.STORAGE_RESERVATIONS),
+      readOperationId,
+    );
+    this.shadowCacheRef = currentCacheRef;
     this.sourceShadowEstablished = true;
     return true;
   }
 
   recordSourceReplacement(nowMs = this.now()) {
     if (this.stopped) return;
+    mapClear(this.appliedEpochByNodeId);
     this.resetSourceShadow();
     this.establishSourceShadow();
     this.reprojectKnownNodes(normalizeNowMs(nowMs));
@@ -349,28 +391,52 @@ class StorageCapacitySemanticProjectionOwner {
     return () => setDelete(this.listeners, listener);
   }
 
-  getIdentity(nodeId, nowMs = this.now()) {
-    const key = normalizeNodeId(nodeId);
-    if (this.stopped) {
-      return objectFreeze({
-        generation: 0,
-        readinessGeneration: 0,
-        projection: null,
-      });
-    }
-    const normalizedNowMs = normalizeNowMs(nowMs);
-    this.establishSourceShadow();
+  needsNodeReprojection(key, normalizedNowMs) {
     const existing = mapGet(this.recordsByNodeId, key);
-    if (!existing || (numberIsFinite(existing.projection.nextSemanticChangeAtMs) &&
-      normalizedNowMs >= existing.projection.nextSemanticChangeAtMs)) {
-      this.reprojectNode(key, normalizedNowMs);
-    }
-    const current = mapGet(this.recordsByNodeId, key);
+    if (!existing) return true;
+    const requiredApplyEpoch =
+      this.service?.readNodeRequiredApplyEpoch?.(key) ?? 0;
+    const existingApplyEpoch = mapGet(this.appliedEpochByNodeId, key) ?? 0;
+    if (existingApplyEpoch < requiredApplyEpoch) return true;
+    const deadline = existing.projection.nextSemanticChangeAtMs;
+    return numberIsFinite(deadline) && normalizedNowMs >= deadline;
+  }
+
+  formatIdentityRecord(current) {
     return objectFreeze({
       generation: current?.generation || 0,
       readinessGeneration: current?.readinessGeneration || 0,
       projection: current?.projection || null,
     });
+  }
+
+  getIdentity(nodeId, nowMs = this.now()) {
+    const key = normalizeNodeId(nodeId);
+    if (this.stopped) return this.formatIdentityRecord(null);
+    const normalizedNowMs = normalizeNowMs(nowMs);
+    this.establishSourceShadow();
+    if (this.needsNodeReprojection(key, normalizedNowMs)) {
+      this.reprojectNode(key, normalizedNowMs);
+    }
+    return this.formatIdentityRecord(mapGet(this.recordsByNodeId, key));
+  }
+
+  recordNonApplySourceClassification(
+    tableName,
+    key,
+    operation,
+    currentRecord,
+    semanticChanged,
+  ) {
+    if (this.service?.hasApplyObserverAttached?.()) return;
+    this.service?.recordClassifiedSourceDelta?.(
+      tableName,
+      key,
+      operation,
+      currentRecord,
+      semanticChanged,
+    );
+    if (!semanticChanged) this.workCounts.sourceSemanticNoops += 1;
   }
 
   recordSourceChange(
@@ -382,17 +448,19 @@ class StorageCapacitySemanticProjectionOwner {
     if (this.stopped) return;
     const normalizedNowMs = normalizeNowMs(nowMs);
     if (!this.establishSourceShadow()) {
+      this.workCounts.sourceRevisionGapRebuilds += 1;
       this.reprojectKnownNodes(normalizedNowMs);
       return;
     }
     const source = copyStrictOwnDataRecord(record);
     const byKey = mapGet(this.sourceRowsByTable, tableName);
-    const key = readSourceRowKey(tableName, source);
+    const key = readCapacitySourceRowKey(tableName, source);
     if (!source || !byKey || key === null) {
       this.resetSourceShadowAndReproject(normalizedNowMs);
       return;
     }
     const changedRows = this.applySourceShadowChange(
+      tableName,
       byKey,
       key,
       operation,
@@ -403,27 +471,38 @@ class StorageCapacitySemanticProjectionOwner {
       return;
     }
     const {previousRecord, currentRecord} = changedRows;
-    if (tableName === TABLES.REPLICA_OPERATIONS &&
-        !capacityOperationMembershipChanged(previousRecord, currentRecord)) {
-      return;
-    }
+    const semanticChanged = isCapacityRowSemanticChange(
+      tableName,
+      previousRecord,
+      currentRecord,
+    );
+    this.recordNonApplySourceClassification(
+      tableName,
+      key,
+      operation,
+      currentRecord,
+      semanticChanged,
+    );
+    if (!semanticChanged) return;
     const affectedNodeIds = new SetConstructor();
     collectJoinedCapacityNodeIds(
       affectedNodeIds,
       tableName,
       previousRecord,
       currentRecord,
-      this.sourceRowsByTable,
+      this,
     );
+    if (affectedNodeIds.size === 0) return;
     this.reprojectNodeIds(affectedNodeIds, normalizedNowMs);
   }
 
   resetSourceShadowAndReproject(nowMs) {
+    this.workCounts.sourceRevisionGapRebuilds += 1;
     this.resetSourceShadow();
     this.reprojectKnownNodes(nowMs);
   }
 
-  applySourceShadowChange(byKey, key, operation, source) {
+  applySourceShadowChange(tableName, byKey, key, operation, source) {
     const previousRecord = mapGet(byKey, key) || null;
     if (operation === CDC_OPERATION.DELETE) {
       mapDelete(byKey, key);
@@ -434,11 +513,38 @@ class StorageCapacitySemanticProjectionOwner {
     } else {
       return null;
     }
+    const currentRecord = operation === CDC_OPERATION.DELETE ?
+      null : mapGet(byKey, key);
+    this.syncShadowReverseIndexes(
+      tableName,
+      key,
+      previousRecord,
+      currentRecord,
+    );
     return objectFreeze({
       previousRecord,
-      currentRecord: operation === CDC_OPERATION.DELETE ?
-        null : mapGet(byKey, key),
+      currentRecord,
     });
+  }
+
+  syncShadowReverseIndexes(tableName, key, previousRecord, currentRecord) {
+    if (tableName === TABLES.SERVICES) {
+      updateReverseIndex(
+        this.serviceKeysByPartitionId,
+        key,
+        readPartitionId(previousRecord),
+        readPartitionId(currentRecord),
+      );
+      return;
+    }
+    if (tableName === TABLES.STORAGE_RESERVATIONS) {
+      updateReverseIndex(
+        this.reservationKeysByOperationId,
+        key,
+        readOperationId(previousRecord),
+        readOperationId(currentRecord),
+      );
+    }
   }
 
   reprojectKnownNodes(nowMs) {
@@ -466,16 +572,29 @@ class StorageCapacitySemanticProjectionOwner {
     if (firstError) throw firstError;
   }
 
+  recordProjectionTransitionCounts(changed, readinessSemanticChanged) {
+    if (changed) this.workCounts.projectionExactChanges += 1;
+    if (readinessSemanticChanged) {
+      this.workCounts.projectionReadinessChanges += 1;
+    }
+  }
+
   reprojectNode(nodeId, nowMs, rearm = true) {
     if (this.stopped || !nodeId) return null;
+    if (this.tracksProjectionBuildsLocally) {
+      this.workCounts.projectionBuilds += 1;
+    }
     const projection = this.service.buildCapacitySemanticProjection(
       nodeId,
       nowMs,
     );
+    const appliedEpoch = this.service?.readCurrentApplyEpoch?.() ?? 0;
     const previous = mapGet(this.recordsByNodeId, nodeId);
     const {changed, readinessSemanticChanged, current} =
       buildNodeProjectionRecord(previous, projection);
+    this.recordProjectionTransitionCounts(changed, readinessSemanticChanged);
     mapSet(this.recordsByNodeId, nodeId, current);
+    mapSet(this.appliedEpochByNodeId, nodeId, appliedEpoch);
     if (rearm) this.armEarliestTimer(nowMs);
     if (changed) {
       this.publishChange(
@@ -538,6 +657,7 @@ class StorageCapacitySemanticProjectionOwner {
   findEarliestDeadline() {
     let earliest = null;
     mapForEach(this.recordsByNodeId, (record) => {
+      this.workCounts.timerNodeRecordsVisited += 1;
       const deadline = record.projection.nextSemanticChangeAtMs;
       if (!numberIsFinite(deadline)) return;
       if (earliest === null || deadline < earliest) earliest = deadline;
@@ -612,6 +732,7 @@ class StorageCapacitySemanticProjectionOwner {
   reprojectDueNodes(nowMs) {
     const dueNodeIds = new SetConstructor();
     mapForEach(this.recordsByNodeId, (record, nodeId) => {
+      this.workCounts.timerNodeRecordsVisited += 1;
       const deadline = record.projection.nextSemanticChangeAtMs;
       if (numberIsFinite(deadline) && nowMs >= deadline) {
         setAdd(dueNodeIds, nodeId);
@@ -627,7 +748,11 @@ class StorageCapacitySemanticProjectionOwner {
     setClear(this.listeners);
     mapClear(this.pendingChangesBySequence);
     mapClear(this.recordsByNodeId);
+    mapClear(this.appliedEpochByNodeId);
     mapClear(this.sourceRowsByTable);
+    mapClear(this.serviceKeysByPartitionId);
+    mapClear(this.reservationKeysByOperationId);
+    this.shadowCacheRef = null;
   }
 }
 

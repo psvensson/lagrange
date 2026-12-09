@@ -1,10 +1,14 @@
 import {test} from '../../src/test-helpers/tap.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {
   CDC_OPERATION,
   COLUMN,
   SERVICE_TYPE,
   TABLES,
 } from '../../src/constants/index.js';
+import {PRESSURE_STATE, RESERVATION_STATUS} from
+  '../../src/rebalancer/storage-capacity-constants.js';
 import {StorageCapacityAccountingService} from
   '../../src/rebalancer/storage-capacity-accounting-service.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
@@ -533,3 +537,438 @@ test('stale and synchronously-fired timer callbacks cannot double-transition',
     fixture.service.shutdownCapacitySemanticProjection();
     t.end();
   });
+
+function createRealCacheProjectionFixture(startMs = NOW_MS, config = {}) {
+  ConfigurationManager.resetInstance();
+  ConfigurationManager.getInstance().initialize({
+    rebalancer: {
+      minimumReplicaBytes: 10,
+      partitionReplicaOverheadBytes: 5,
+      messageGroupReplicaOverheadBytes: 2,
+      serviceReplicaOverheadBytes: 1,
+      storageSoftPressurePercent: 70,
+      storageHardPressurePercent: 85,
+      ...config,
+    },
+  });
+  const timeSource = new VirtualTimeSource({startMs});
+  const deferred = [];
+  const cache = new SystemTableCache({
+    timeSource,
+    scheduleCacheChangeNotification: (cb) => deferred.push(cb),
+  });
+  const service = new StorageCapacityAccountingService({
+    systemTableCache: cache,
+    timeSource,
+  });
+  cache.onCacheChange((tableName, operation, record) => {
+    service.recordCapacitySourceChange(
+      tableName,
+      operation,
+      record,
+      timeSource.now(),
+    );
+  });
+  const flush = () => {
+    while (deferred.length > 0) deferred.shift()();
+  };
+  return {cache, flush, service, timeSource};
+}
+
+function measurePartitionJoinWork(unrelatedServiceCount) {
+  const fixture = createRealCacheProjectionFixture(NOW_MS);
+  const {cache, flush, service} = fixture;
+  try {
+    const replicaNodes = ['node-0', 'node-1', 'node-2'];
+    for (const nodeId of replicaNodes) {
+      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+        [COLUMN.NODE_ID]: nodeId,
+        [COLUMN.STORAGE_BUDGET_BYTES]: 100_000,
+      });
+    }
+    cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
+      [COLUMN.PARTITION_ID]: 'target-p',
+      [COLUMN.SIZE_BYTES]: 100,
+    });
+    for (let idx = 0; idx < replicaNodes.length; idx += 1) {
+      cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, {
+        [COLUMN.SERVICE_ID]: `target-svc-${idx}`,
+        [COLUMN.NODE_ID]: replicaNodes[idx],
+        [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.PARTITION,
+        [COLUMN.PARTITION_ID]: 'target-p',
+        [COLUMN.STATUS]: 'active',
+      });
+    }
+    for (let idx = 0; idx < unrelatedServiceCount; idx += 1) {
+      cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, {
+        [COLUMN.SERVICE_ID]: `other-svc-${idx}`,
+        [COLUMN.NODE_ID]: replicaNodes[idx % replicaNodes.length],
+        [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.PARTITION,
+        [COLUMN.PARTITION_ID]: `other-p-${idx % 50}`,
+        [COLUMN.STATUS]: 'active',
+      });
+    }
+    flush();
+    for (const nodeId of replicaNodes) {
+      service.getCapacitySemanticIdentity(nodeId, NOW_MS);
+    }
+    const before = service.getCapacityAccountingDiagnostics();
+    cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.UPDATE, {
+      [COLUMN.PARTITION_ID]: 'target-p',
+      [COLUMN.SIZE_BYTES]: 400,
+    });
+    flush();
+    const after = service.getCapacityAccountingDiagnostics();
+    return {
+      visited: after.joinServiceRowsVisited - before.joinServiceRowsVisited,
+      usedNode0: service.getCapacitySemanticIdentity('node-0', NOW_MS)
+        .projection.capacity.usedBytes,
+    };
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+}
+
+test('T3: partition size change visits O(fan-out) service rows independent ' +
+  'of total cluster services and preserves multi-replica node associations',
+(t) => {
+  const small = measurePartitionJoinWork(1_000);
+  const large = measurePartitionJoinWork(10_000);
+  t.equal(small.visited, 3,
+    '3-replica partition visits exactly 3 service rows at 1,000 unrelated');
+  t.equal(large.visited, 3,
+    '3-replica partition visits exactly 3 service rows at 10,000 unrelated');
+  t.ok(large.usedNode0 > 0, 'affected node reflects updated partition size');
+
+  // Row-keyed reverse index check: deleting 1 of 2 replicas on the same node
+  // must retain that node's association for subsequent partition updates.
+  const fixture = createRealCacheProjectionFixture(NOW_MS);
+  const {cache, flush, service} = fixture;
+  try {
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 10_000,
+    });
+    cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
+      [COLUMN.PARTITION_ID]: 'shared-p',
+      [COLUMN.SIZE_BYTES]: 100,
+    });
+    for (const svcId of ['replica-1', 'replica-2']) {
+      cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, {
+        [COLUMN.SERVICE_ID]: svcId,
+        [COLUMN.NODE_ID]: NODE_A,
+        [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.PARTITION,
+        [COLUMN.PARTITION_ID]: 'shared-p',
+        [COLUMN.STATUS]: 'active',
+      });
+    }
+    flush();
+    service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+
+    cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.DELETE, {
+      [COLUMN.SERVICE_ID]: 'replica-1',
+    });
+    flush();
+    const afterDelete = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(afterDelete.projection.capacity.usedBytes, 105);
+
+    const beforeResize = service.getCapacityAccountingDiagnostics();
+    cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.UPDATE, {
+      [COLUMN.PARTITION_ID]: 'shared-p',
+      [COLUMN.SIZE_BYTES]: 500,
+    });
+    flush();
+    const afterResize = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    const diagResize = service.getCapacityAccountingDiagnostics();
+    t.equal(afterResize.projection.capacity.usedBytes, 505,
+      'remaining replica on same node still attributes partition resize');
+    t.equal(
+      diagResize.joinServiceRowsVisited - beforeResize.joinServiceRowsVisited,
+      1,
+      'only the remaining 1 service row is visited after deletion',
+    );
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
+
+function measureOperationJoinWork(unrelatedReservationCount) {
+  const fixture = createRealCacheProjectionFixture(NOW_MS);
+  const {cache, flush, service, timeSource} = fixture;
+  try {
+    for (const nodeId of [NODE_A, NODE_B]) {
+      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+        [COLUMN.NODE_ID]: nodeId,
+        [COLUMN.STORAGE_BUDGET_BYTES]: 100_000,
+      });
+    }
+    cache.applySystemTableChange(
+      TABLES.REPLICA_OPERATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.OPERATION_ID]: 'target-op',
+        type: 'ADD',
+        workflow_step: 'syncing',
+        [COLUMN.STATUS]: 'syncing',
+      },
+    );
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'target-res-1',
+        [COLUMN.TARGET_NODE_ID]: NODE_A,
+        [COLUMN.OPERATION_ID]: 'target-op',
+        [COLUMN.ESTIMATED_BYTES]: 250,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.EXPIRES_AT]: NOW_MS + 1,
+      },
+    );
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'target-res-2',
+        [COLUMN.TARGET_NODE_ID]: NODE_B,
+        [COLUMN.OPERATION_ID]: 'target-op',
+        [COLUMN.ESTIMATED_BYTES]: 300,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.EXPIRES_AT]: NOW_MS + 1,
+      },
+    );
+    for (let idx = 0; idx < unrelatedReservationCount; idx += 1) {
+      cache.applySystemTableChange(
+        TABLES.STORAGE_RESERVATIONS,
+        CDC_OPERATION.INSERT,
+        {
+          [COLUMN.RESERVATION_ID]: `other-res-${idx}`,
+          [COLUMN.TARGET_NODE_ID]: idx % 2 === 0 ? NODE_A : NODE_B,
+          [COLUMN.OPERATION_ID]: `other-op-${idx % 100}`,
+          [COLUMN.ESTIMATED_BYTES]: 1,
+          [COLUMN.AMPLIFICATION_FACTOR]: 1,
+          [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+          [COLUMN.EXPIRES_AT]: NOW_MS + 60_000,
+        },
+      );
+    }
+    flush();
+    service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    service.getCapacitySemanticIdentity(NODE_B, NOW_MS);
+    timeSource.advance(10);
+
+    const before = service.getCapacityAccountingDiagnostics();
+    cache.applySystemTableChange(
+      TABLES.REPLICA_OPERATIONS,
+      CDC_OPERATION.UPDATE,
+      {
+        [COLUMN.OPERATION_ID]: 'target-op',
+        type: 'ADD',
+        workflow_step: 'active',
+        [COLUMN.STATUS]: 'active',
+      },
+    );
+    flush();
+    const after = service.getCapacityAccountingDiagnostics();
+    return {
+      visited:
+        after.joinReservationRowsVisited - before.joinReservationRowsVisited,
+      reservedA: service.getCapacitySemanticIdentity(NODE_A, timeSource.now())
+        .projection.capacity.reservedBytes,
+      reservedB: service.getCapacitySemanticIdentity(NODE_B, timeSource.now())
+        .projection.capacity.reservedBytes,
+    };
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+}
+
+test('T4: operation terminal transition visits O(fan-out) reservation rows ' +
+  'independent of 1,000 vs 10,000 unrelated reservations', (t) => {
+  const small = measureOperationJoinWork(1_000);
+  const large = measureOperationJoinWork(10_000);
+  t.equal(small.visited, 2,
+    '2-reservation operation visits exactly 2 rows at 1,000 unrelated');
+  t.equal(large.visited, 2,
+    '2-reservation operation visits exactly 2 rows at 10,000 unrelated');
+  t.equal(small.reservedA, 500,
+    'expired target reservation released on NODE_A');
+  t.equal(large.reservedB, 5_000,
+    'expired target reservation released on NODE_B');
+  t.end();
+});
+
+test('T5: pressure band transitions advance both generations while ' +
+  'intra-band changes advance exact generation only', (t) => {
+  const fixture = createRealCacheProjectionFixture(NOW_MS);
+  const {cache, flush, service} = fixture;
+  try {
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    });
+    flush();
+    const base = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(base.projection.capacity.pressureState, PRESSURE_STATE.NORMAL);
+
+    // Intra-band change: 0% -> 40% (stays NORMAL)
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-band',
+        [COLUMN.TARGET_NODE_ID]: NODE_A,
+        [COLUMN.ESTIMATED_BYTES]: 400,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.EXPIRES_AT]: NOW_MS + 10_000,
+      },
+    );
+    flush();
+    const intra = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(intra.projection.capacity.pressureState, PRESSURE_STATE.NORMAL);
+    t.equal(intra.generation, base.generation + 1,
+      'intra-band change advances exact generation');
+    t.equal(intra.readinessGeneration, base.readinessGeneration,
+      'intra-band change does not advance readinessGeneration');
+
+    // Cross normal -> soft (75%)
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.UPDATE,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-band',
+        [COLUMN.ESTIMATED_BYTES]: 750,
+      },
+    );
+    flush();
+    const soft = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(soft.projection.capacity.pressureState, PRESSURE_STATE.SOFT);
+    t.equal(soft.generation, intra.generation + 1,
+      'normal -> soft advances exact generation');
+    t.equal(soft.readinessGeneration, intra.readinessGeneration + 1,
+      'normal -> soft advances readinessGeneration');
+
+    // Cross soft -> hard (90%)
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.UPDATE,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-band',
+        [COLUMN.ESTIMATED_BYTES]: 900,
+      },
+    );
+    flush();
+    const hard = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(hard.projection.capacity.pressureState, PRESSURE_STATE.HARD);
+    t.equal(hard.generation, soft.generation + 1,
+      'soft -> hard advances exact generation');
+    t.equal(hard.readinessGeneration, soft.readinessGeneration + 1,
+      'soft -> hard advances readinessGeneration');
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
+
+test('T6: real SystemTableCache time-only expiry rebuilds reserved domain ' +
+  'only and live-op deadline cancellation preserves both generations', (t) => {
+  const fixture = createRealCacheProjectionFixture(NOW_MS);
+  const {cache, flush, service, timeSource} = fixture;
+  try {
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    });
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-exp',
+        [COLUMN.TARGET_NODE_ID]: NODE_A,
+        [COLUMN.ESTIMATED_BYTES]: 100,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.OPERATION_ID]: 'op-guard',
+        [COLUMN.EXPIRES_AT]: NOW_MS + 10,
+      },
+    );
+    flush();
+    const before = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(before.projection.nextSemanticChangeAtMs, NOW_MS + 10);
+
+    // Attach live operation before expiry: cancels deadline, keeps generations.
+    cache.applySystemTableChange(
+      TABLES.REPLICA_OPERATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.OPERATION_ID]: 'op-guard',
+        type: 'ADD',
+        workflow_step: 'pending',
+        [COLUMN.STATUS]: 'pending',
+      },
+    );
+    flush();
+    const guarded = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(guarded.generation, before.generation,
+      'deadline cancellation does not advance exact generation');
+    t.equal(guarded.readinessGeneration, before.readinessGeneration,
+      'deadline cancellation does not advance readinessGeneration');
+    t.equal(guarded.projection.nextSemanticChangeAtMs, null,
+      'live operation removes pending expiry deadline');
+    t.equal(timeSource.pendingTimerCount(), 0,
+      'pending expiry timer is cancelled');
+
+    // Advance past expiry: live operation retains reserved capacity.
+    timeSource.advance(15);
+    const postExpiryLive = service.getCapacitySemanticIdentity(
+      NODE_A,
+      timeSource.now(),
+    );
+    t.equal(postExpiryLive.projection.capacity.reservedBytes, 100,
+      'live operation keeps reservation counted past expiry');
+
+    // Add an unguarded expiring reservation and verify component-only expiry.
+    cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-unguarded',
+        [COLUMN.TARGET_NODE_ID]: NODE_A,
+        [COLUMN.ESTIMATED_BYTES]: 200,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.EXPIRES_AT]: timeSource.now() + 5,
+      },
+    );
+    flush();
+    const armed = service.getCapacitySemanticIdentity(NODE_A, timeSource.now());
+    t.equal(armed.projection.capacity.reservedBytes, 300);
+    const beforeExpiryDiag = service.getCapacityAccountingDiagnostics();
+    timeSource.advance(5);
+    const expired = service.getCapacitySemanticIdentity(
+      NODE_A,
+      timeSource.now(),
+    );
+    const afterExpiryDiag = service.getCapacityAccountingDiagnostics();
+    t.equal(expired.projection.capacity.reservedBytes, 100,
+      'unguarded reservation expires while live-op reservation stays counted');
+    t.equal(
+      afterExpiryDiag.aggregateFullRebuilds -
+        beforeExpiryDiag.aggregateFullRebuilds,
+      0,
+      'time-only expiry performs zero full aggregate rebuilds',
+    );
+    t.equal(
+      afterExpiryDiag.aggregateComponentRebuilds -
+        beforeExpiryDiag.aggregateComponentRebuilds,
+      1,
+      'time-only expiry performs one reserved-domain component rebuild',
+    );
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});

@@ -14,9 +14,7 @@ import {
   NUM,
   SERVICE_TYPE,
   TABLES,
-  isPartitionCleanupServiceRow,
 } from '../constants/index.js';
-import {ReplicaStatus} from './replica-status.js';
 import {
   isTerminalReplicaOperationRecord,
 } from './replica-operation-progress.js';
@@ -25,8 +23,18 @@ import {
   StorageCapacitySemanticProjectionOwner,
 } from './storage-capacity-semantic-projection-owner.js';
 import {
+  StorageCapacitySyncAggregateState,
+} from './storage-capacity-sync-aggregate.js';
+import {
+  aggregateReservedCapacity,
+  createCapacityWorkCounts,
+  normalizeNodeBudgetBytes,
+  normalizePartitionSizeBytes,
+  readFutureCapacityReservationExpiry,
+  shouldCountServiceForCapacity,
+} from './storage-capacity-semantic-classification.js';
+import {
   PRESSURE_STATE,
-  RESERVATION_STATUS,
   STORAGE_CAPACITY_CONFIG_KEY,
   STORAGE_CAPACITY_DEFAULT,
   STORAGE_CAPACITY_ERROR_MSG,
@@ -40,35 +48,6 @@ const STORAGE_ACCOUNTING_SQL = Object.freeze({
   [TABLES.STORAGE_RESERVATIONS]: 'SELECT * FROM storage_reservations',
   [TABLES.REPLICA_OPERATIONS]: 'SELECT * FROM replica_operations',
 });
-
-function isFutureCapacityDeadline(value, nowMs) {
-  return Number.isSafeInteger(value) && value > nowMs;
-}
-
-function isLiveReservationOperation(operationId, liveOperationIds) {
-  return Boolean(operationId && liveOperationIds?.has(operationId));
-}
-
-function hasPositiveEstimatedBytes(reservation) {
-  const estimatedBytes = Number(reservation?.[COLUMN.ESTIMATED_BYTES]);
-  return Number.isFinite(estimatedBytes) && estimatedBytes > 0;
-}
-
-function readFutureCapacityReservationExpiry(
-  reservation,
-  nodeId,
-  liveOperationIds,
-  nowMs,
-) {
-  if (reservation?.[COLUMN.TARGET_NODE_ID] !== nodeId) return null;
-  // storage_reservations.status is NOT NULL: only an explicit ACTIVE counts.
-  if (reservation?.[COLUMN.STATUS] !== RESERVATION_STATUS.ACTIVE) return null;
-  const expiresAt = Number(reservation?.[COLUMN.EXPIRES_AT]);
-  if (!isFutureCapacityDeadline(expiresAt, nowMs)) return null;
-  const operationId = reservation?.[COLUMN.OPERATION_ID];
-  if (isLiveReservationOperation(operationId, liveOperationIds)) return null;
-  return hasPositiveEstimatedBytes(reservation) ? expiresAt : null;
-}
 
 class StorageCapacityAccountingService {
   /**
@@ -92,15 +71,24 @@ class StorageCapacityAccountingService {
     this.logger = loggingService.isInitialized() ?
       loggingService.forSubsystem(STORAGE_CAPACITY_SUBSYSTEM) : console;
 
+    this.workCounts = createCapacityWorkCounts();
+    this.syncAggregate = new StorageCapacitySyncAggregateState(
+      this,
+      this.workCounts,
+    );
+    this._syncCapacityState = null;
+
     this.refreshConfig();
     this.capacitySemanticProjectionOwner =
       new StorageCapacitySemanticProjectionOwner({
         service: this,
+        workCounts: this.workCounts,
         timeSource: options.timeSource,
         now: options.now,
         setTimeoutFn: options.setTimeoutFn,
         clearTimeoutFn: options.clearTimeoutFn,
       });
+    this.syncAggregate.syncCacheObserver(this.systemTableCache);
   }
 
   /**
@@ -123,7 +111,9 @@ class StorageCapacityAccountingService {
     }
 
     this.refreshConfig();
+    this.resetSyncCapacityState();
     this.ensureDataSource();
+    this.syncAggregate.syncCacheObserver(this.systemTableCache);
     this.capacitySemanticProjectionOwner?.recordSourceReplacement();
   }
 
@@ -132,6 +122,7 @@ class StorageCapacityAccountingService {
    * @private
    */
   refreshConfig() {
+    const previousConfigIdentity = this.capacityConfigIdentity;
     this.softPressurePercent = this.getNumericConfig(
       STORAGE_CAPACITY_CONFIG_KEY.SOFT_PRESSURE_PERCENT,
       STORAGE_CAPACITY_DEFAULT.SOFT_PRESSURE_PERCENT,
@@ -155,6 +146,58 @@ class StorageCapacityAccountingService {
     this.serviceReplicaOverheadBytes = this.getNumericConfig(
       STORAGE_CAPACITY_CONFIG_KEY.SERVICE_REPLICA_OVERHEAD_BYTES,
       STORAGE_CAPACITY_DEFAULT.SERVICE_REPLICA_OVERHEAD_BYTES,
+    );
+    this.capacityConfigIdentity = this.readCapacityConfigIdentity();
+    if (previousConfigIdentity !== undefined &&
+        previousConfigIdentity !== this.capacityConfigIdentity) {
+      this.resetSyncCapacityState();
+    }
+  }
+
+  readCapacityConfigIdentity() {
+    return `${this.softPressurePercent}:${this.hardPressurePercent}:` +
+      `${this.minimumReplicaBytes}:${this.partitionReplicaOverheadBytes}:` +
+      `${this.messageGroupReplicaOverheadBytes}:` +
+      `${this.serviceReplicaOverheadBytes}`;
+  }
+
+  resetSyncCapacityState() {
+    this._syncCapacityState = null;
+    this.syncAggregate?.reset();
+  }
+
+  getCapacityAccountingDiagnostics() {
+    return Object.freeze({...this.workCounts});
+  }
+
+  hasApplyObserverAttached() {
+    return this.syncAggregate.hasApplyObserverAttached();
+  }
+
+  readNodeRequiredApplyEpoch(nodeId) {
+    if (!this.capacitySemanticProjectionOwner?.stopped) {
+      this.syncAggregate.syncCacheObserver(this.systemTableCache);
+    }
+    return this.syncAggregate.readNodeRequiredApplyEpoch(nodeId);
+  }
+
+  readCurrentApplyEpoch() {
+    return this.syncAggregate.readCurrentApplyEpoch();
+  }
+
+  recordClassifiedSourceDelta(
+    tableName,
+    key,
+    operation,
+    currentRecord,
+    semanticChanged,
+  ) {
+    this.syncAggregate.recordClassifiedSourceDelta(
+      tableName,
+      key,
+      operation,
+      currentRecord,
+      semanticChanged,
     );
   }
 
@@ -321,68 +364,12 @@ class StorageCapacityAccountingService {
     return this.buildSnapshot(node, usedBytes, reservedBytes);
   }
 
-  readSyncCapacityStamp() {
-    const cache = this.systemTableCache;
-    const nodesVersion = cache?.getTableMutationVersion?.(TABLES.NODES);
-    if (nodesVersion === undefined) return null;
-    return `${nodesVersion}:` +
-      `${cache.getTableMutationVersion(TABLES.PARTITIONS)}:` +
-      `${cache.getTableMutationVersion(TABLES.SERVICES)}:` +
-      `${cache.getTableMutationVersion(TABLES.STORAGE_RESERVATIONS)}:` +
-      `${cache.getTableMutationVersion(TABLES.REPLICA_OPERATIONS)}`;
-  }
-
-  findNextActiveReservationExpiry(reservations, nowMs) {
-    let nextExpiryAtMs = null;
-    for (const reservation of reservations) {
-      if (reservation?.[COLUMN.STATUS] !== RESERVATION_STATUS.ACTIVE) continue;
-      const exp = Number(reservation?.[COLUMN.EXPIRES_AT]);
-      if (isFutureCapacityDeadline(exp, nowMs) &&
-          (nextExpiryAtMs === null || exp < nextExpiryAtMs)) {
-        nextExpiryAtMs = exp;
-      }
-    }
-    return nextExpiryAtMs;
-  }
-
-  computeSyncCapacityState(stamp, nowMs) {
-    const nodes = this.getSystemTableRowsSync(TABLES.NODES);
-    const nodesById = new Map();
-    for (const row of nodes) {
-      const id = row?.[COLUMN.NODE_ID];
-      if (id) nodesById.set(id, row);
-    }
-    const partitions = this.getSystemTableRowsSync(TABLES.PARTITIONS);
-    const services = this.getSystemTableRowsSync(TABLES.SERVICES);
-    const reservations = this.getSystemTableRowsSync(TABLES.STORAGE_RESERVATIONS);
-    const operations = this.getSystemTableRowsSync(TABLES.REPLICA_OPERATIONS);
-    const partitionSizes = this.buildPartitionSizeMap(partitions);
-    const usedBytesByNode = this.calculateUsedBytes(services, partitionSizes);
-    const liveOperationIds = this.buildLiveOperationIds(operations);
-    const reservedBytesByNode = this.calculateReservedBytes(
-      reservations, liveOperationIds, nowMs);
-    return {
-      stamp,
-      nowMs,
-      nextExpiryAtMs: this.findNextActiveReservationExpiry(reservations, nowMs),
-      nodesById,
-      usedBytesByNode,
-      reservedBytesByNode,
-      reservations,
-      liveOperationIds,
-    };
-  }
-
   readSyncCapacityState(nowMs) {
-    const stamp = this.readSyncCapacityStamp();
-    const held = this._syncCapacityState;
-    if (stamp !== null && held && held.stamp === stamp &&
-        held.nowMs <= nowMs &&
-        (held.nextExpiryAtMs === null || nowMs < held.nextExpiryAtMs)) {
-      return held;
+    if (!this.capacitySemanticProjectionOwner?.stopped) {
+      this.syncAggregate.syncCacheObserver(this.systemTableCache);
     }
-    const state = this.computeSyncCapacityState(stamp, nowMs);
-    if (stamp !== null) this._syncCapacityState = state;
+    const state = this.syncAggregate.readState(nowMs);
+    this._syncCapacityState = this.syncAggregate.state;
     return state;
   }
 
@@ -415,10 +402,7 @@ class StorageCapacityAccountingService {
       if (!partitionId) {
         continue;
       }
-      const sizeBytes = Number(partition?.[COLUMN.SIZE_BYTES]);
-      const normalized = Number.isFinite(sizeBytes) && sizeBytes > 0 ?
-        Math.floor(sizeBytes) : 0;
-      sizes.set(partitionId, normalized);
+      sizes.set(partitionId, normalizePartitionSizeBytes(partition));
     }
 
     return sizes;
@@ -493,44 +477,11 @@ class StorageCapacityAccountingService {
     liveOperationIds,
     nowMs = this.readCapacitySemanticNowMs(),
   ) {
-    const reservedByNode = new Map();
-
-    for (const reservation of reservations) {
-      if (reservation?.[COLUMN.STATUS] !== RESERVATION_STATUS.ACTIVE) {
-        continue;
-      }
-
-      const expiresAt = Number(reservation?.[COLUMN.EXPIRES_AT]);
-      const operationId = reservation?.[COLUMN.OPERATION_ID];
-      const operationLive = Boolean(
-        operationId && liveOperationIds && liveOperationIds.has(operationId),
-      );
-      if (
-        Number.isFinite(expiresAt) && expiresAt <= nowMs && !operationLive
-      ) {
-        continue;
-      }
-
-      const nodeId = reservation?.[COLUMN.TARGET_NODE_ID];
-      if (!nodeId) {
-        continue;
-      }
-
-      const estimatedBytes = Number(reservation?.[COLUMN.ESTIMATED_BYTES]);
-      if (!Number.isFinite(estimatedBytes) || estimatedBytes <= 0) {
-        continue;
-      }
-
-      const amplification = Number(reservation?.[COLUMN.AMPLIFICATION_FACTOR]);
-      const multiplier = Number.isFinite(amplification) &&
-        amplification > 0 ? amplification : 1;
-      const reservedBytes = Math.ceil(estimatedBytes * multiplier);
-
-      const current = reservedByNode.get(nodeId) || 0;
-      reservedByNode.set(nodeId, current + reservedBytes);
-    }
-
-    return reservedByNode;
+    return aggregateReservedCapacity(
+      reservations,
+      liveOperationIds,
+      nowMs,
+    ).reservedBytesByNode;
   }
 
   readCapacitySemanticNowMs() {
@@ -542,6 +493,7 @@ class StorageCapacityAccountingService {
   }
 
   buildCapacitySemanticProjection(nodeId, nowMs) {
+    this.workCounts.projectionBuilds += 1;
     const state = this.readSyncCapacityState(nowMs);
     const node = nodeId ? state.nodesById.get(nodeId) : null;
     const capacity = node ?
@@ -551,14 +503,12 @@ class StorageCapacityAccountingService {
         state.reservedBytesByNode.get(nodeId) || 0,
       ) :
       null;
+    const nextSemanticChangeAtMs = capacity ?
+      (state.nextCapacityChangeAtMsByNodeId.get(nodeId) ?? null) :
+      null;
     return Object.freeze({
       capacity: capacity ? Object.freeze({...capacity}) : null,
-      nextSemanticChangeAtMs: this.findNextCapacityChangeAtMs(
-        nodeId,
-        state.reservations,
-        state.liveOperationIds,
-        nowMs,
-      ),
+      nextSemanticChangeAtMs,
       nodeId,
       projectedAtMs: nowMs,
     });
@@ -572,6 +522,7 @@ class StorageCapacityAccountingService {
   ) {
     let earliest = null;
     for (const reservation of reservations || []) {
+      this.workCounts.deadlineReservationRowsVisited += 1;
       const expiresAt = readFutureCapacityReservationExpiry(
         reservation,
         nodeId,
@@ -612,6 +563,7 @@ class StorageCapacityAccountingService {
   }
 
   shutdownCapacitySemanticProjection() {
+    this.syncAggregate.detachCacheObserver();
     this.capacitySemanticProjectionOwner.shutdown();
   }
 
@@ -622,9 +574,7 @@ class StorageCapacityAccountingService {
    * @private
    */
   shouldCountService(service) {
-    const status = service?.[COLUMN.STATUS];
-    return !isPartitionCleanupServiceRow(service) &&
-      status !== ReplicaStatus.REMOVED;
+    return shouldCountServiceForCapacity(service);
   }
 
   /**
@@ -675,9 +625,8 @@ class StorageCapacityAccountingService {
    */
   buildSnapshot(nodeRow, usedBytes, reservedBytes) {
     const nodeId = nodeRow?.[COLUMN.NODE_ID];
-    const budgetBytes = Number(nodeRow?.[COLUMN.STORAGE_BUDGET_BYTES]);
-    const hasBudget = Number.isFinite(budgetBytes) && budgetBytes > 0;
-    const normalizedBudget = hasBudget ? Math.floor(budgetBytes) : null;
+    const normalizedBudget = normalizeNodeBudgetBytes(nodeRow);
+    const hasBudget = normalizedBudget !== null;
     const normalizedUsed = Number.isFinite(usedBytes) ? usedBytes : 0;
     const normalizedReserved = Number.isFinite(reservedBytes) ? reservedBytes : 0;
     const totalAllocated = normalizedUsed + normalizedReserved;

@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.641Z",
-  "rawViolationCount": 345,
+  "generatedAt": "2026-12-09T12:14:16.700Z",
+  "rawViolationCount": 344,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-diagnostic-loss-accounting.js",
@@ -1382,7 +1382,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 596,
+      "line": 602,
       "column": 8,
       "functionName": "publishReplicaRetiringRow",
       "kind": "catch_returns_default",
@@ -2480,16 +2480,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 124,
-      "column": 4,
-      "functionName": "readSourceRowKey",
-      "kind": "catch_returns_default",
-      "reason": "catch that returns a default; surface a typed refusal instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 331,
+      "line": 363,
       "column": 6,
       "functionName": "establishSourceShadow",
       "kind": "catch_returns_default",
@@ -2516,7 +2507,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 513,
+      "line": 528,
       "column": 6,
       "functionName": "getReplicaOperationStepsHistory",
       "kind": "catch_returns_default",

@@ -897,7 +897,6 @@
   "src/rebalancer/storage-admission-service.js::Async method 'evaluateProvisioning'#1": 16,
   "src/rebalancer/storage-admission-service.js::Method 'normalizeBlockingReason'#1": 14,
   "src/rebalancer/storage-admission-service.js::Method 'summarizeNodeReadinessRow'#1": 13,
-  "src/rebalancer/storage-capacity-accounting-service.js::Method 'calculateReservedBytes'#1": 21,
   "src/rebalancer/unified-rebalancer-follow-up-augmentation-methods.js::Async method 'augmentMovesWithPriorityRecoveryFollowUp'#1": 15,
   "src/rebalancer/unified-rebalancer-follow-up-augmentation-methods.js::Method 'resolvePriorityRecoveryCurrentFollowUpPartitionId'#1": 14,
   "src/rebalancer/unified-rebalancer-lifecycle-base.js::Constructor#1": 45,
