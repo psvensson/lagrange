@@ -15,19 +15,22 @@ import {PARTITION_SERVICE_EVENT} from
   '../../src/partition/partition-service-constants.js';
 import {SYSTEM_TABLE_NAME} from
   '../../src/bootstrap/system-table-schemas-constants.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {captureLogger} from '../test-helpers/wait-bound-spent-capture.js';
 
 const REPLICA_ID = 'nodes-p1-r4';
 const PARTITION_ID = 'nodes-p1';
 const SYNC_TIMEOUT_MS = 1;
+const VIRTUAL_START_MS = 1000;
 
 const waitForVoterReady = ReplicaHandler.prototype.waitForVoterReadyActivation;
 
-function handlerThis(capture, {voterReady}) {
+function handlerThis(capture, {voterReady, timeSource}) {
   return {
     nodeId: 'node-a',
     logger: capture.logger,
     syncTimeoutMs: SYNC_TIMEOUT_MS,
+    timeSource,
     throwIfShuttingDown() {},
     isReplicaVoterReady: () => voterReady,
     getTrackedReplicaRole: () => 'learner',
@@ -44,21 +47,39 @@ function handlerThis(capture, {voterReady}) {
   };
 }
 
+function tickingTimeSource(startMs = VIRTUAL_START_MS) {
+  let nowMs = startMs;
+  return {
+    now() {
+      const current = nowMs;
+      nowMs += SYNC_TIMEOUT_MS;
+      return current;
+    },
+  };
+}
+
 test('a replica that never becomes voter-ready spends the bound: one ' +
   'wait_bound_spent ERROR and the same throw', async (t) => {
   const capture = captureLogger();
-  await t.rejects(
-    waitForVoterReady.call(
-      handlerThis(capture, {voterReady: false}), REPLICA_ID, PARTITION_ID),
+  const clock = new VirtualTimeSource({startMs: VIRTUAL_START_MS});
+  const wait = waitForVoterReady.call(
+    handlerThis(capture, {voterReady: false, timeSource: clock}),
+    REPLICA_ID, PARTITION_ID,
+  );
+  const rejection = t.rejects(
+    wait,
     new RegExp(`did not become voter-ready within ${SYNC_TIMEOUT_MS}ms`),
     'the expiry still throws the same error',
   );
+  clock.advance(SYNC_TIMEOUT_MS);
+  await rejection;
   const errors = capture.errors();
   t.equal(errors.length, 1, 'exactly one ERROR');
   const context = errors[0].context;
   t.equal(context.event, 'wait_bound_spent');
   t.equal(context.wait, 'REPLICA_HANDLER_DEFAULT.SYNC_TIMEOUT_MS');
   t.equal(context.boundMs, SYNC_TIMEOUT_MS);
+  t.equal(context.elapsedMs, SYNC_TIMEOUT_MS, 'elapsed time matches bound');
   t.match(context.lastObserved, {
     trackedRaftRole: 'learner',
     serviceRowPresent: true,
@@ -78,9 +99,67 @@ test('a replica that never becomes voter-ready spends the bound: one ' +
 
 test('a replica that becomes voter-ready logs no spent wait', async (t) => {
   const capture = captureLogger();
+  const clock = new VirtualTimeSource({startMs: VIRTUAL_START_MS});
   await waitForVoterReady.call(
-    handlerThis(capture, {voterReady: true}), REPLICA_ID, PARTITION_ID);
+    handlerThis(capture, {voterReady: true, timeSource: clock}),
+    REPLICA_ID, PARTITION_ID,
+  );
   t.equal(capture.errors().length, 0, 'no ERROR on normal completion');
+});
+
+test('entry clock is read once: ticking clock polls once, ready succeeds, ' +
+  'and expired deadline skips polling', async (t) => {
+  const timeoutPattern = new RegExp(`did not become voter-ready within ${SYNC_TIMEOUT_MS}ms`);
+
+  const unreadyCapture = captureLogger();
+  await t.rejects(
+    waitForVoterReady.call(
+      handlerThis(unreadyCapture, {
+        voterReady: false,
+        timeSource: tickingTimeSource(),
+      }),
+      REPLICA_ID, PARTITION_ID,
+    ),
+    timeoutPattern,
+    'ticking clock still times out after polling when never ready',
+  );
+  t.equal(unreadyCapture.errors().length, 1, 'one wait_bound_spent ERROR');
+  t.equal(unreadyCapture.errors()[0].context.event, 'wait_bound_spent');
+  t.equal(unreadyCapture.errors()[0].context.lastObserved.polls, 1,
+    'unready replica executes 1 poll before reporting spent bound');
+
+  const readyCapture = captureLogger();
+  await waitForVoterReady.call(
+    handlerThis(readyCapture, {
+      voterReady: true,
+      timeSource: tickingTimeSource(),
+    }),
+    REPLICA_ID, PARTITION_ID,
+  );
+  t.equal(readyCapture.errors().length, 0,
+    'ready replica succeeds without false expiry on a 1ms tick');
+
+  const expiredCapture = captureLogger();
+  const expiredClock = new VirtualTimeSource({startMs: VIRTUAL_START_MS});
+  let voterChecks = 0;
+  const expiredHandler = {
+    ...handlerThis(expiredCapture, {voterReady: true, timeSource: expiredClock}),
+    isReplicaVoterReady: () => {
+      voterChecks += 1;
+      return true;
+    },
+  };
+  await t.rejects(
+    waitForVoterReady.call(
+      expiredHandler, REPLICA_ID, PARTITION_ID,
+      {deadlineAtMs: expiredClock.now()},
+    ),
+    timeoutPattern,
+    'already-expired deadline throws immediately',
+  );
+  t.equal(voterChecks, 0, 'already-expired deadline does not poll');
+  t.equal(expiredCapture.errors()[0].context.lastObserved.polls, 0,
+    'already-expired deadline reports 0 polls');
 });
 
 test('waitForReadinessEventOrTimeout wakes immediately on consensus, ' +

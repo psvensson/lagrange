@@ -11,21 +11,13 @@ import {
   SQL_TRANSACTIONS_SCHEMA,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
-import {
-  registerRecoveryPublicationPartitionService,
-} from '../../src/partition/partition-membership-recovery-store.js';
-import {
-  openParticipantTransactionStore,
-} from '../../src/partition/partition-participant-transaction-store.js';
-import {
-  runCommittedPartitionStatement,
-} from '../../src/partition/partition-statement-admission.js';
+import {registerRecoveryPublicationPartitionService} from '../../src/partition/partition-membership-recovery-store.js';
+import {openParticipantTransactionStore} from '../../src/partition/partition-participant-transaction-store.js';
+import {runCommittedPartitionStatement} from '../../src/partition/partition-statement-admission.js';
 import {classifyPlacementClass} from '../../src/bootstrap/system-partition-classification.js';
 import {runtimeBuildProvenance} from '../../src/diagnostics/runtime-build-provenance.js';
 import {ReplicaHandler} from '../../src/node/replica-handler-class.js';
-import {
-  persistRecoveredServicesRowsAsync,
-} from '../../src/node/replica-handler-membership-recovery-publication.js';
+import {persistRecoveredServicesRowsAsync} from '../../src/node/replica-handler-membership-recovery-publication.js';
 import {
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as RECOVERY_ERROR,
   PARTITION_MEMBERSHIP_RECOVERY_OUTCOME as RECOVERY_OUTCOME,
@@ -48,6 +40,8 @@ import {PARTICIPANT_CUTOVER_OUTCOME as OUTCOME, PARTICIPANT_RELEASE_ACTION as AC
   PARTICIPANT_RELEASE_MISSING_FACT as MISSING} from
   '../../src/partition/partition-participant-transaction-cutover-constants.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
+import {RAFT_LEADERSHIP_TRANSFER_SUCCESSOR, RAFT_OPERATION_OUTCOME} from '../../src/raft/raft-operation-port-constants.js';
+import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {OperationType} from '../../src/rebalancer/replica-operation-progress.js';
 import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
@@ -56,20 +50,38 @@ import {
   readParticipantReleaseFacts,
   resumeParticipantCutoverAdmission,
 } from '../../src/partition/partition-participant-transaction-pause.js';
-import {
-  enableParticipantTransactionAdmission,
-} from '../../src/partition/partition-participant-transaction-request.js';
-import {
-  releaseIdentityOf,
-} from '../../src/partition/partition-participant-release-contract.js';
+import {enableParticipantTransactionAdmission} from '../../src/partition/partition-participant-transaction-request.js';
+import {releaseIdentityOf} from '../../src/partition/partition-participant-release-contract.js';
 import {formAdmittedGroup} from './partition-admitted-group-fixture.js';
 import {createLoopbackTransport} from './partition-service-test-support.js';
 import {NODE, placementStatement} from './placement-admission-fixture.js';
 
 const budgetMs = 15000;
+const transferRetryMs = 500;
 const nodes = [NODE.A, NODE.B, NODE.C];
 const leaderOf = (group) => group.services.find((service) =>
   !service.isShutdown && service.raft.readStatus().role === RAFT_ROLE.LEADER);
+
+async function electSurvivingFollower(group, crashedLeader, targetFollower) {
+  assert.ok(await group.waitFor(() => {
+    const next = leaderOf(group);
+    return Boolean(next && next !== crashedLeader);
+  }), 'surviving cohort elects a successor leader after driving leader crash');
+  let lastTransferAt = 0;
+  assert.ok(await group.waitFor(async () => {
+    const current = leaderOf(group);
+    if (current === targetFollower) return true;
+    if (!current || Date.now() - lastTransferAt < transferRetryMs) return false;
+    const answer = await turnChainValue(current.raft.transferLeadership({
+      successor: RAFT_LEADERSHIP_TRANSFER_SUCCESSOR.NAMED,
+      replicaIdentity: targetFollower.replicaId,
+    }));
+    if (answer?.outcome === RAFT_OPERATION_OUTCOME.CORE_OK) {
+      lastTransferAt = Date.now();
+    }
+    return leaderOf(group) === targetFollower;
+  }), 'surviving leader transfers leadership to divergent-cache follower');
+}
 
 function bindGroupMemberGenerations(group, memberNodes, {
   bootIncarnation = 1,
@@ -1010,19 +1022,12 @@ test('committed recovery application is deterministic across divergent voter met
   handlers.delete(firstLeader.nodeId);
   await firstLeader.shutdown();
 
-  // Elect the divergent-cache follower as successor leader on the surviving cohort {firstFollower, replacementService}.
-  assert.ok(await group.waitFor(async () => {
-    if (leaderOf(group) === firstFollower) return true;
-    await firstFollower.raft.campaign();
-    return leaderOf(group) === firstFollower;
-  }), 'surviving cohort elects divergent-cache follower as successor leader after driving leader crash');
+  // Elect a surviving leader on {firstFollower, replacementService}, then transfer to firstFollower.
+  await electSurvivingFollower(group, firstLeader, firstFollower);
   const successorLeader = leaderOf(group);
   const successorHandler = handlers.get(successorLeader.nodeId);
-  assert.equal(
-    successorLeader,
-    firstFollower,
-    'the follower with the divergent metadata cache is elected successor leader',
-  );
+  assert.equal(successorLeader, firstFollower,
+    'the follower with the divergent metadata cache is elected successor leader');
   const replayedBoot1AfterElection = await successorHandler
     .stagePermanentMemberLossRecovery(boot1Decision);
   assert.equal(replayedBoot1AfterElection.success, true);

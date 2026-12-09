@@ -401,11 +401,11 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
       });
       this.throwIfShuttingDown();
       const {expectedService = null} = options;
-      const deadline = options.deadlineAtMs ??
-        readHandlerNowMs(this) + this.syncTimeoutMs;
+      let nowMs = readHandlerNowMs(this);
+      const deadline = options.deadlineAtMs ?? nowMs + this.syncTimeoutMs;
       const startedAtMs = deadline - this.syncTimeoutMs;
       let polls = 0;
-      while (readHandlerNowMs(this) < deadline) {
+      while (nowMs < deadline) {
         this.throwIfShuttingDown();
         if (options.isCreateCurrent?.() === false ||
             (expectedService && (this.getTrackedService(replicaId) !== expectedService ||
@@ -439,7 +439,8 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
           });
           return;
         }
-        const remainingMs = deadline - readHandlerNowMs(this);
+        nowMs = readHandlerNowMs(this);
+        const remainingMs = deadline - nowMs;
         if (remainingMs <= 0) break;
         const activeService = expectedService ?? this.getTrackedService(replicaId);
         const alreadyVoter = isVoterRaftRole(this.getTrackedReplicaRole(replicaId));
@@ -459,6 +460,7 @@ function assignReplicaHandlerVoterReadinessMethods(ReplicaHandler) {
                 isVoterRaftRole(this.getTrackedReplicaRole(replicaId))),
           },
         );
+        nowMs = readHandlerNowMs(this);
       }
       reportVoterReadyActivationSpent(this, {
         replicaId,
