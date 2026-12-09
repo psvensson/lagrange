@@ -113,7 +113,9 @@ class StorageCapacityAccountingService {
     this.refreshConfig();
     this.resetSyncCapacityState();
     this.ensureDataSource();
-    this.syncAggregate.syncCacheObserver(this.systemTableCache);
+    if (!this.capacitySemanticProjectionOwner?.stopped) {
+      this.syncAggregate.syncCacheObserver(this.systemTableCache);
+    }
     this.capacitySemanticProjectionOwner?.recordSourceReplacement();
   }
 
@@ -174,30 +176,35 @@ class StorageCapacityAccountingService {
     return this.syncAggregate.hasApplyObserverAttached();
   }
 
+  readSourceRevisionGapEpoch(pendingNonApplyTable = null) {
+    if (!this.capacitySemanticProjectionOwner?.stopped) {
+      this.syncAggregate.syncCacheObserver(this.systemTableCache);
+    }
+    const epoch = this.syncAggregate.readSourceRevisionGapEpoch(
+      pendingNonApplyTable,
+    );
+    this._syncCapacityState = this.syncAggregate.state;
+    return epoch;
+  }
+
   readNodeRequiredApplyEpoch(nodeId) {
     if (!this.capacitySemanticProjectionOwner?.stopped) {
       this.syncAggregate.syncCacheObserver(this.systemTableCache);
     }
-    return this.syncAggregate.readNodeRequiredApplyEpoch(nodeId);
+    const epoch = this.syncAggregate.readNodeRequiredApplyEpoch(nodeId);
+    this._syncCapacityState = this.syncAggregate.state;
+    return epoch;
   }
 
   readCurrentApplyEpoch() {
     return this.syncAggregate.readCurrentApplyEpoch();
   }
 
-  recordClassifiedSourceDelta(
-    tableName,
-    key,
-    operation,
-    currentRecord,
-    semanticChanged,
-  ) {
-    this.syncAggregate.recordClassifiedSourceDelta(
+  recordClassifiedSourceDelta(tableName, operation, record) {
+    return this.syncAggregate.recordClassifiedSourceDelta(
       tableName,
-      key,
       operation,
-      currentRecord,
-      semanticChanged,
+      record,
     );
   }
 
