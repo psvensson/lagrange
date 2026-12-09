@@ -62,6 +62,7 @@ import {
 } from './managed-split-workflow-ownership-methods.js';
 import {markTargetProvisioningDispatched} from './target-provisioning-mark.js';
 import {refusesSplitSource} from './system-partition-split-refusal.js';
+import {pickBootstrapTableMetadataFields} from '../rebalancer/replica-operation-constants.js';
 import {
   registerWorkflowWithClaim,
   resolvePartitionWorkflowRoutingReadinessDimension,
@@ -650,7 +651,7 @@ class ManagedSplitWorkflow {
         partitionWorkflowId: workflowId,
         tableId,
         tableName,
-        tableMetadata: tableInfo,
+        tableMetadata: pickBootstrapTableMetadataFields(tableInfo),
         partitionId: splitPlan.leftPartition.partitionId,
         partitionMetadata: leftPartitionMetadata,
         replicaCount,
@@ -675,7 +676,7 @@ class ManagedSplitWorkflow {
         partitionWorkflowId: workflowId,
         tableId,
         tableName,
-        tableMetadata: tableInfo,
+        tableMetadata: pickBootstrapTableMetadataFields(tableInfo),
         partitionId: splitPlan.rightPartition.partitionId,
         partitionMetadata: rightPartitionMetadata,
         replicaCount,

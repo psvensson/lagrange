@@ -3,6 +3,7 @@ import {
   requireCreationReplayOutcome,
 } from './replica-operation-creation-request.js';
 import {REBALANCE_COORDINATOR_SHARED} from './rebalance-coordinator-shared.js';
+import {compactEligibilitySnapshotForHistory} from '../control-plane/eligibility-snapshot.js';
 import {CONTROL_PLANE_HINT_STATE} from '../control-plane/control-plane-owner-fact-read.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
@@ -86,7 +87,6 @@ const INVALID_RUNTIME_SERVICE_TARGET_IDENTITY =
   'INVALID_RUNTIME_SERVICE_TARGET_IDENTITY';
 
 const {
-  ControlPlaneReadinessService,
   OPERATION_METADATA_KEY,
   OperationType,
   REBALANCER_SKIP_REASON,
@@ -641,11 +641,10 @@ class RebalanceCoordinatorOperationCreation {
       this.controlPlaneReadinessService.getNodeReadinessSync(move.nodeId, {
         decisionDimension: readinessDecisionDimension,
       });
-    const readinessSnapshot =
-      ControlPlaneReadinessService.compactSnapshotSummary(
-        targetReadiness,
-        readinessDecisionDimension,
-      );
+    const readinessSnapshot = compactEligibilitySnapshotForHistory(
+      targetReadiness,
+      readinessDecisionDimension,
+    );
     if (readinessSnapshot && operation.stepsHistory.length > 0) {
       operation.stepsHistory[0][
         OPERATION_METADATA_KEY.READINESS_SNAPSHOT

@@ -26,6 +26,8 @@ import {
 } from '../../src/control-plane/timeout-budget.js';
 import {
 } from '../../src/workflow/workflow-constants.js';
+import {ReplicaHandler} from '../../src/node/replica-handler.js';
+import {genesisStamp} from '../../src/raft/raft-committed-membership-stamp.js';
 import {
   buildWorkflow,
   createAdmissionResult,
@@ -747,4 +749,120 @@ test('persistWorkflowTransition persists canonical split participants and ' +
     undefined,
     'metadata must not include sourceCheckpoint when none exist',
   );
+});
+
+test('ManagedSplitWorkflow strips partition_transition_metadata from ' +
+  'provisionInitialTablePartition tableMetadata while ReplicaHandler ' +
+  'resolves replica context cleanly', async (t) => {
+  const durableTableRow = {
+    table_id: 'tbl-users',
+    table_name: 'users',
+    schema_definition: JSON.stringify({
+      columns: [
+        {name: 'id', type: 'TEXT', primaryKey: true},
+        {name: 'val', type: 'TEXT'},
+      ],
+    }),
+    partition_key: 'id',
+    partition_key_type: 'TEXT',
+    table_policies: JSON.stringify({targetReplicaCount: 3}),
+    partition_count: 1,
+    active_partition_version: 1,
+    pending_partition_version: null,
+    partition_transition_state: null,
+    partition_transition_metadata: null,
+    partition_transition_generation: 0,
+    created_at: 100,
+    updated_at: 200,
+  };
+  let observedTransitionMetaBytes = 0;
+  const provisionCalls = [];
+  const {workflow} = buildWorkflow({
+    durableTableRows: [durableTableRow],
+    captureTopologySnapshot: () => ({
+      capturedAtMs: 1000,
+      padding: 'x'.repeat(24_000),
+    }),
+    provisionInitialTablePartition: async (context) => {
+      observedTransitionMetaBytes = Buffer.byteLength(
+        String(durableTableRow.partition_transition_metadata || ''),
+      );
+      provisionCalls.push(context);
+    },
+  });
+
+  const result = await workflow.execute('users-p1');
+  t.equal(result.success, true, 'split execution succeeds');
+  t.equal(provisionCalls.length, 2,
+    'left and right child partitions were provisioned');
+  t.ok(observedTransitionMetaBytes > 20_000,
+    'live tables row carries >20 KB partition_transition_metadata during provisioning ' +
+      `(${observedTransitionMetaBytes} B)`);
+
+  for (const call of provisionCalls) {
+    const meta = call.tableMetadata;
+    t.ok(meta, 'projected tableMetadata is passed to provisioning');
+    t.equal('partition_transition_metadata' in meta, false,
+      'partition_transition_metadata is excluded from bootstrap tableMetadata');
+    t.equal('pending_partition_version' in meta, false,
+      'pending_partition_version is excluded from bootstrap tableMetadata');
+    t.equal('partition_transition_state' in meta, false,
+      'partition_transition_state is excluded from bootstrap tableMetadata');
+    t.equal('partition_transition_generation' in meta, false,
+      'partition_transition_generation is excluded from bootstrap tableMetadata');
+    t.same(meta, {
+      table_id: 'tbl-users',
+      table_name: 'users',
+      schema_definition: durableTableRow.schema_definition,
+      partition_key: 'id',
+      table_policies: durableTableRow.table_policies,
+      active_partition_version: 1,
+      created_at: 100,
+      updated_at: durableTableRow.updated_at,
+    }, 'all static ReplicaHandler table fields are preserved');
+    t.ok(Buffer.byteLength(JSON.stringify(meta)) < 2048,
+      'projected bootstrap tableMetadata stays well below 2 KB');
+  }
+
+  // Real consumer proof: ReplicaHandler resolves replica context from the
+  // projected tableMetadata + partitionMetadata when local cache is empty.
+  const leftCall = provisionCalls[0];
+  const handler = Object.create(ReplicaHandler.prototype);
+  handler.hydratedMetadataByPartitionId = new Map();
+  handler.systemTableCache = {
+    get() {
+      return null;
+    },
+    filter() {
+      return [];
+    },
+  };
+  const founders = [
+    `${leftCall.partitionId}-r1`,
+    `${leftCall.partitionId}-r2`,
+    `${leftCall.partitionId}-r3`,
+  ];
+  const stamp = genesisStamp(founders, {
+    [founders[0]]: 'node-a',
+    [founders[1]]: 'node-b',
+    [founders[2]]: 'node-c',
+  });
+  handler.applyBootstrapMetadataPayload({
+    partitionId: leftCall.partitionId,
+    bootstrapTableMetadata: leftCall.tableMetadata,
+    bootstrapPartitionMetadata: leftCall.partitionMetadata,
+  });
+  const resolved = handler.resolveReplicaContext(
+    leftCall.partitionId,
+    founders[0],
+    {
+      bootstrapTableMetadata: leftCall.tableMetadata,
+      bootstrapPartitionMetadata: leftCall.partitionMetadata,
+      bootstrapMembership: stamp,
+    },
+  );
+  t.equal(resolved.tableId, 'tbl-users');
+  t.equal(resolved.tableName, 'users');
+  t.same(resolved.schema.columns.map((c) => c.name), ['id', 'val']);
+  t.same([...resolved.replicaIds].sort(), [...founders].sort());
 });

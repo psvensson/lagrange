@@ -363,6 +363,50 @@ test('SQLQueryEngine - provisionInitialTablePartition attaches bootstrap ' +
     partitionMetadata,
     'CREATE_REPLICA should carry the canonical partition metadata snapshot',
   );
+
+  // Bloated transition columns on tableMetadata must be stripped at the
+  // provisioning boundary before stamping onto CREATE_REPLICA operations.
+  executedOperations.length = 0;
+  await engine.provisionInitialTablePartition({
+    tableId,
+    tableName: 'bootstrap_metadata_events',
+    tableMetadata: {
+      ...tableMetadata,
+      partition_key: 'event_id',
+      table_policies: '{}',
+      active_partition_version: 2,
+      pending_partition_version: 3,
+      partition_transition_state: 'SPLIT_PREPARING',
+      partition_transition_metadata: JSON.stringify({padding: 'z'.repeat(24_000)}),
+      partition_transition_generation: 9,
+      created_at: 100,
+      updated_at: 200,
+    },
+    partitionId: `${tableId}-p2`,
+    partitionMetadata: {
+      ...partitionMetadata,
+      partition_id: `${tableId}-p2`,
+    },
+    replicaCount: 1,
+  });
+  t.equal(executedOperations.length, 1);
+  const projectedMeta = executedOperations[0]?.bootstrapTableMetadata;
+  t.equal('partition_transition_metadata' in projectedMeta, false,
+    'provisionInitialTablePartition strips partition_transition_metadata');
+  t.equal('pending_partition_version' in projectedMeta, false,
+    'provisionInitialTablePartition strips pending_partition_version');
+  t.equal('partition_transition_state' in projectedMeta, false,
+    'provisionInitialTablePartition strips partition_transition_state');
+  t.equal('partition_transition_generation' in projectedMeta, false,
+    'provisionInitialTablePartition strips partition_transition_generation');
+  t.same(projectedMeta, {
+    ...tableMetadata,
+    partition_key: 'event_id',
+    table_policies: '{}',
+    active_partition_version: 2,
+    created_at: 100,
+    updated_at: 200,
+  }, 'provisionInitialTablePartition preserves static table metadata fields');
 });
 
 // Re-derived for answers at commit (quest

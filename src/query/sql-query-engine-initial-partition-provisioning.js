@@ -19,6 +19,7 @@ import {buildFoundingAdmissionStatement} from
 import {PLACEMENT_OUTCOME} from '../rebalancer/replica-placement-owner-constants.js';
 import {isFoundingRefusalAdoptable} from '../partition/partition-placement-admission-decision.js';
 import {classifyPlacementClass} from '../rebalancer/replica-placement-owner-order.js';
+import {pickBootstrapTableMetadataFields} from '../rebalancer/replica-operation-constants.js';
 
 const PLACEMENT_FOUND_IDENTITY_REQUIRED = 'PLACEMENT_FOUND_IDENTITY_REQUIRED';
 const PLACEMENT_FOUND_IDENTITY_ERROR =
@@ -138,10 +139,9 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       );
     let enforceEveryProvisioningOperation =
       minimumRoutableReplicaCount >= targetReplicaCount;
-    const bootstrapTableMetadata =
-      context?.tableMetadata && typeof context.tableMetadata === 'object' ?
-        context.tableMetadata :
-        null;
+    const bootstrapTableMetadata = pickBootstrapTableMetadataFields(
+      context?.tableMetadata,
+    );
     const bootstrapPartitionMetadata =
       context?.partitionMetadata &&
       typeof context.partitionMetadata === 'object' ?

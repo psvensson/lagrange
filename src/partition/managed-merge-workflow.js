@@ -43,6 +43,7 @@ import {
   resolveRepairedSourceRoutableNodeIds,
 } from './managed-workflow-ownership-core.js';
 import {resolveDeclaredPartitionKeyType} from './partition-boundary-representation.js';
+import {pickBootstrapTableMetadataFields} from '../rebalancer/replica-operation-constants.js';
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const LOCAL_STR_MANAGED_MERGE = 'managed_merge';
@@ -681,7 +682,7 @@ class ManagedMergeWorkflow {
       partitionWorkflowId: input.workflowId,
       tableId: input.tableId,
       tableName: input.tableName,
-      tableMetadata: input.tableInfo,
+      tableMetadata: pickBootstrapTableMetadataFields(input.tableInfo),
       partitionId: input.mergedPartitionId,
       partitionMetadata: mergedPartitionMetadata,
       replicaCount: input.replicaCount,

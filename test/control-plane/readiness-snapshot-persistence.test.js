@@ -484,21 +484,42 @@ test('coordinator createOperation persists readiness snapshot in initial step',
       );
 
       const initialStep = persistedStepsHistory[0];
+      const initialSnapshot =
+        initialStep[OPERATION_METADATA_KEY.READINESS_SNAPSHOT];
       t.ok(
-        initialStep[OPERATION_METADATA_KEY.READINESS_SNAPSHOT],
+        initialSnapshot,
         'initial step has readinessSnapshot',
       );
       t.equal(
-        initialStep[OPERATION_METADATA_KEY.READINESS_SNAPSHOT][
-          READINESS_SNAPSHOT_KEY.NODE_ID
-        ],
+        initialSnapshot[READINESS_SNAPSHOT_KEY.NODE_ID],
         targetNodeId,
       );
       t.same(
-        initialStep[OPERATION_METADATA_KEY.READINESS_SNAPSHOT][
-          READINESS_SNAPSHOT_KEY.REASON_CODES
-        ],
+        initialSnapshot[READINESS_SNAPSHOT_KEY.REASON_CODES],
         ['test_reason'],
+      );
+      t.equal(
+        initialSnapshot[READINESS_SNAPSHOT_KEY.DECISION_DIMENSION],
+        CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE,
+      );
+      t.equal(initialSnapshot.eligible, true);
+      t.equal(initialSnapshot[READINESS_SNAPSHOT_KEY.LIFECYCLE_STATE], 'running');
+      t.equal(typeof initialSnapshot.publicationReady, 'boolean');
+      t.equal(READINESS_SNAPSHOT_KEY.DIMENSIONS in initialSnapshot, false,
+        'persisted creation step omits heavy dimensions map');
+      t.equal(READINESS_SNAPSHOT_KEY.RUNTIME_AUTHORITY in initialSnapshot, false,
+        'persisted creation step omits heavy runtimeAuthority object');
+      t.equal(
+        READINESS_SNAPSHOT_KEY.PROJECTION_READINESS_CONTRACT in initialSnapshot,
+        false,
+        'persisted creation step omits projectionReadinessContract',
+      );
+      const initialSnapshotBytes = Buffer.byteLength(
+        JSON.stringify(initialSnapshot),
+      );
+      t.ok(
+        initialSnapshotBytes <= 300,
+        `creation step readinessSnapshot stays <= 300 B (${initialSnapshotBytes} B)`,
       );
     } finally {
       await coordinator.shutdown();
@@ -849,17 +870,145 @@ test('coordinator updateStep persists readiness snapshot in step entry',
         (e) => e.step === WORKFLOW_STEP.SENDING,
       );
       t.ok(sendingEntry, 'SENDING step entry exists');
+      const sendingSnapshot =
+        sendingEntry[OPERATION_METADATA_KEY.READINESS_SNAPSHOT];
       t.ok(
-        sendingEntry[OPERATION_METADATA_KEY.READINESS_SNAPSHOT],
+        sendingSnapshot,
         'SENDING step has readinessSnapshot',
       );
       t.equal(
-        sendingEntry[OPERATION_METADATA_KEY.READINESS_SNAPSHOT][
-          READINESS_SNAPSHOT_KEY.NODE_ID
-        ],
+        sendingSnapshot[READINESS_SNAPSHOT_KEY.NODE_ID],
         targetNodeId,
+      );
+      t.equal(
+        sendingSnapshot[READINESS_SNAPSHOT_KEY.DECISION_DIMENSION],
+        CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE,
+      );
+      t.equal(sendingSnapshot.eligible, true);
+      t.equal(sendingSnapshot[READINESS_SNAPSHOT_KEY.LIFECYCLE_STATE], 'running');
+      t.equal(typeof sendingSnapshot.publicationReady, 'boolean');
+      t.equal(READINESS_SNAPSHOT_KEY.DIMENSIONS in sendingSnapshot, false,
+        'updateStep omits heavy dimensions map');
+      t.equal(READINESS_SNAPSHOT_KEY.RUNTIME_AUTHORITY in sendingSnapshot, false,
+        'updateStep omits heavy runtimeAuthority object');
+      t.equal(
+        READINESS_SNAPSHOT_KEY.PROJECTION_READINESS_CONTRACT in sendingSnapshot,
+        false,
+        'updateStep omits projectionReadinessContract',
+      );
+      const sendingSnapshotBytes = Buffer.byteLength(
+        JSON.stringify(sendingSnapshot),
+      );
+      t.ok(
+        sendingSnapshotBytes <= 300,
+        `updateStep readinessSnapshot stays <= 300 B (${sendingSnapshotBytes} B)`,
       );
     } finally {
       await coordinator.shutdown();
     }
   });
+
+test('claimPriorityDispatchTransition delegates to canonical bounded step ' +
+  'builder and persists <= 300 B readinessSnapshot', async (t) => {
+  initializeConfig();
+  const targetNodeId = '00000000-0000-4000-8000-000000000002';
+  const readiness = createReadiness(targetNodeId, {
+    lifecycleState: 'running',
+    dimensions: {
+      [CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE]: true,
+      [CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_PUBLISHED]: true,
+    },
+    reasons: [{code: 'planning_snapshot_refresh_pending'}],
+  });
+  const readinessService = createReadinessService({
+    [targetNodeId]: readiness,
+  });
+
+  const canonicalStore = createCanonicalOperationStore(t);
+  const coordinator = new RebalanceCoordinator({
+    nodeId: 'node-local',
+    systemTableCache: {
+      get() {
+        return null;
+      },
+    },
+    cdcIntegrationService: {},
+    tablePolicyService: {
+      async getPolicyForPartition() {
+        return {targetReplicaCount: 3, minReplicaCount: 1};
+      },
+    },
+    messageRouter: {
+      async deliver() {
+        return buildDeliveryEnvelope({acknowledged: true}, {status: 'initiated'});
+      },
+    },
+    sqlQueryEngine: {executeQuery: canonicalStore.executeQuery},
+    controlPlaneSystemTableGateway: canonicalStore.gateway,
+    controlPlaneReadinessService: readinessService,
+    transactionCoordinator: createTransactionCoordinator(),
+    enableTimeouts: false,
+  });
+  coordinator.initialize();
+
+  try {
+    const now = Date.now();
+    const operation = {
+      operationId: 'op-priority-claim-compact',
+      type: 'ADD',
+      partitionId: 'replica_operations-p1',
+      entityType: SERVICE_TYPE.PARTITION,
+      entityId: 'replica_operations-p1',
+      replicaId: 'replica_operations-p1-r2',
+      sourceNodeId: 'node-local',
+      targetNodeId,
+      status: ReplicaStatus.PENDING,
+      workflowStep: WORKFLOW_STEP.PENDING,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      errorMessage: null,
+      [OPERATION_METADATA_KEY.TARGET_NODE_BOOT_INCARNATION]: 4,
+      stepsHistory: [{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: now,
+        [OPERATION_METADATA_KEY.TARGET_NODE_BOOT_INCARNATION]: 4,
+      }],
+    };
+    const inserted = await coordinator.repository.persistNewOperation(operation);
+    t.equal(inserted, true);
+
+    const claimed = await coordinator.workflowOwner
+      .claimPriorityDispatchTransition(operation);
+    t.ok(claimed, 'priority claim succeeded');
+
+    const persisted = (await canonicalStore.executeQuery(
+      'SELECT * FROM replica_operations WHERE operation_id = ?',
+      [operation.operationId],
+    )).rows[0];
+    const sendingEntry = JSON.parse(persisted.steps_history).find(
+      (entry) => entry.step === WORKFLOW_STEP.SENDING,
+    );
+    t.ok(sendingEntry, 'priority claim persisted SENDING entry');
+    t.equal(
+      sendingEntry[OPERATION_METADATA_KEY.TARGET_NODE_BOOT_INCARNATION],
+      4,
+      'deduplicated step builder preserves targetNodeBootIncarnation',
+    );
+    const snapshot = sendingEntry[OPERATION_METADATA_KEY.READINESS_SNAPSHOT];
+    t.same(snapshot, {
+      nodeId: targetNodeId,
+      decisionDimension:
+        CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+      eligible: true,
+      lifecycleState: 'running',
+      publicationReady: true,
+      reasonCodes: ['planning_snapshot_refresh_pending'],
+    });
+    const bytes = Buffer.byteLength(JSON.stringify(snapshot));
+    t.ok(bytes <= 300,
+      `claimPriorityDispatchTransition snapshot stays <= 300 B (${bytes} B)`);
+  } finally {
+    await coordinator.shutdown();
+  }
+});

@@ -39,7 +39,7 @@ import {classifyPlacementClass, formationWaitingReasonOf} from
   './replica-placement-owner-order.js';
 import {COLLABORATOR, invalidCollaborator} from './replica-placement-owner-collaborators.js';
 import {isBootstrapTopologyDispatchDeferred} from './replica-status.js';
-import {ReplicaOperationField} from './replica-operation-constants.js';
+import {ReplicaOperationField, pickBootstrapTableMetadataFields} from './replica-operation-constants.js';
 import {resolvePlacementLedgerDelivery, resolvePlacementLedgerRoute} from
   './replica-placement-owner-transport.js';
 
@@ -137,10 +137,11 @@ function buildBootstrapTopologyReleasedOperation(durableOperation, stamp, now) {
   const released = structuredClone(durableOperation);
   const [creationEntry] = released.stepsHistory;
   for (const [operationField, metadataKey] of BOOTSTRAP_TOPOLOGY_STAMP_FIELDS) {
-    const existing = PRESERVED_FOUNDING_STAMP_KEYS.has(metadataKey) ?
-      creationEntry[metadataKey] : undefined;
-    const value = existing !== undefined && existing !== null ? existing : stamp[operationField];
-    if (value === null || value === undefined) continue;
+    const rawValue = (PRESERVED_FOUNDING_STAMP_KEYS.has(metadataKey) ?
+      creationEntry[metadataKey] : undefined) ?? stamp[operationField];
+    const value = operationField === ReplicaOperationField.BOOTSTRAP_TABLE_METADATA ?
+      pickBootstrapTableMetadataFields(rawValue) : rawValue;
+    if (value == null) continue;
     creationEntry[metadataKey] = structuredClone(value);
     released[operationField] = structuredClone(value);
   }
@@ -152,10 +153,8 @@ function buildBootstrapTopologyReleasedOperation(durableOperation, stamp, now) {
   return released;
 }
 function buildBootstrapTopologyHoldReleaseOutcome(released, operation, reason = null) {
-  return Object.freeze({
-    released, ...(reason ? {reason} : {}),
-    operation: operation ? structuredClone(operation) : null,
-  });
+  return Object.freeze({released, ...(reason ? {reason} : {}),
+    operation: operation ? structuredClone(operation) : null});
 }
 function isMatchingVoterReplicaRow(row, partitionId, move) {
   return row[COLUMN.REPLICA_ID] === move.replicaId &&

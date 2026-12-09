@@ -394,3 +394,49 @@ test('managed merge defers internal ABSOLUTE_DEADLINE_EXHAUSTED timeouts but pre
     'explicit caller-owned timeoutBudget expiry still rejects with errorCode TIMEOUT',
   );
 });
+
+test('managed merge strips partition_transition_metadata from ' +
+  'provisionInitialTablePartition tableMetadata', async (t) => {
+  const provisionedContexts = [];
+  const fixture = buildMergeWorkflow({
+    durableTableRow: {
+      table_id: FIXTURE_TABLE_ID,
+      table_name: FIXTURE_TABLE_NAME,
+      schema_definition: JSON.stringify({
+        columns: [{name: 'id', type: 'TEXT', primaryKey: true}],
+      }),
+      partition_key: 'id',
+      table_policies: JSON.stringify({targetReplicaCount: 3}),
+      partition_count: 2,
+      active_partition_version: 1,
+      pending_partition_version: null,
+      partition_transition_state: null,
+      partition_transition_metadata: null,
+      partition_transition_generation: 4,
+      created_at: 100,
+      updated_at: 200,
+    },
+    provisionInitialTablePartition: async (context) => {
+      provisionedContexts.push(context);
+    },
+  });
+
+  const result = await fixture.workflow.execute(buildMergeCandidate());
+  t.equal(result.success, true, 'merge preparation succeeds');
+  t.equal(provisionedContexts.length, 1, 'merged target was provisioned');
+  const meta = provisionedContexts[0].tableMetadata;
+  t.ok(meta, 'projected tableMetadata is passed to merge target provisioning');
+  t.equal('partition_transition_metadata' in meta, false,
+    'partition_transition_metadata is excluded');
+  t.equal('pending_partition_version' in meta, false,
+    'pending_partition_version is excluded');
+  t.equal('partition_transition_state' in meta, false,
+    'partition_transition_state is excluded');
+  t.equal('partition_transition_generation' in meta, false,
+    'partition_transition_generation is excluded');
+  t.equal(meta.table_id, FIXTURE_TABLE_ID);
+  t.equal(meta.table_name, FIXTURE_TABLE_NAME);
+  t.ok(meta.schema_definition, 'schema_definition is preserved');
+  t.ok(Buffer.byteLength(JSON.stringify(meta)) < 2048,
+    'projected merge bootstrap tableMetadata stays well below 2 KB');
+});
