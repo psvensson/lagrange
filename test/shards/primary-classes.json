@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2651,
+    "unit": 2652,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3035,
-  "digest": "fnv1a32-4e595652",
+  "censusSize": 3036,
+  "digest": "fnv1a32-aab5b467",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2046,6 +2046,7 @@
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "unit",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "unit",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "unit",
+    "test/raft/raft-rs-backend/recovery-timer-early-wake.test.js": "unit",
     "test/raft/raft-rs-backend/replica-image-checkpoint-transfer.test.js": "unit",
     "test/raft/raft-rs-backend/replica-membership-witness.test.js": "unit",
     "test/raft/raft-rs-backend/reseed-hold-durability.test.js": "unit",

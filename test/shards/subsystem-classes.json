@@ -19,16 +19,16 @@
     "services-runtime": 178,
     "solver-tooling": 8,
     "storage-partition": 294,
-    "storage-raft": 176,
+    "storage-raft": 177,
     "test-infrastructure": 193,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3035,
-  "digest": "fnv1a32-d955a7cf",
+  "censusSize": 3036,
+  "digest": "fnv1a32-f10854a1",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ea6c58aa",
+  "observationDigest": "fnv1a32-42ed5de3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2065,6 +2065,7 @@
     "test/raft/raft-rs-backend/raft-rs-ingress-fuzz.test.js": "storage-raft",
     "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "storage-raft",
     "test/raft/raft-rs-backend/real-partition-on-raft-rs.test.js": "storage-raft",
+    "test/raft/raft-rs-backend/recovery-timer-early-wake.test.js": "storage-raft",
     "test/raft/raft-rs-backend/replica-image-checkpoint-transfer.test.js": "storage-raft",
     "test/raft/raft-rs-backend/replica-membership-witness.test.js": "storage-raft",
     "test/raft/raft-rs-backend/reseed-hold-durability.test.js": "storage-raft",
@@ -21816,8 +21817,7 @@
     "test/query/query-executor-session-binding-and-build-sql.test.js": {
       "files": [
         "src/control-plane/control-plane-readiness-constants.js",
-        "src/control-plane/projection-readiness-constants.js",
-        "test/test-helpers/canonical-system-metadata-seed.js"
+        "src/control-plane/projection-readiness-constants.js"
       ]
     },
     "test/query/query-executor-warn-throttle.test.js": {
@@ -23504,7 +23504,6 @@
         "src/rebalancer/replica-operation-message-group-membership-authorization.js",
         "src/rebalancer/replica-operation-message-group-promotion.js",
         "src/rebalancer/replica-operation-progress.js",
-        "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
         "src/rebalancer/replica-operation-repository-row-methods.js",
         "src/rebalancer/replica-status.js",
         "src/wasm-service/wasm-creation-genesis.js",
@@ -24604,6 +24603,18 @@
         "src/raft/raft-rs-proposal-codec.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "src/raft/raft-rs-runtime-owner.js",
+        "src/transport/transport-semantic-outcome.js"
+      ]
+    },
+    "test/raft/raft-rs-backend/recovery-timer-early-wake.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/raft/raft-rs-runtime-tuning.js",
         "src/transport/transport-semantic-outcome.js"
       ]
     },
