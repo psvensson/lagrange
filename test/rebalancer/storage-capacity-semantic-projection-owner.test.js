@@ -1311,3 +1311,92 @@ test('Probe C: direct systemTableCache swaps from/to versionless stub ' +
   }
   t.end();
 });
+
+test('Probes E & F: configure(), resetSourceShadowAndReproject(), and ' +
+  'transient shadow recovery never drop subsequent real mutations', (t) => {
+  const fixture = createRealCacheProjectionFixture(10_000);
+  const {cache, flush, service, timeSource} = fixture;
+  const owner = service.capacitySemanticProjectionOwner;
+  try {
+    const changes = [];
+    service.subscribeCapacitySemanticChanges((change) => changes.push(change));
+    const nodeRow = {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    };
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, nodeRow);
+    flush();
+    const initial = service.getCapacitySemanticIdentity(NODE_A, 10_000);
+    t.equal(initial.projection.capacity.budgetBytes, 1_000);
+
+    // Probe E: configure() with known nodes keeps shadow established so the
+    // next mutation emits to subscribers and updates recordsByNodeId.
+    service.configureCapacitySemanticProjection({timeSource});
+    t.equal(owner.sourceShadowEstablished, true,
+      'Probe E: configure() re-establishes shadow when known nodes exist');
+    const beforeProbeE = changes.length;
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.UPDATE, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 2_000,
+    });
+    flush();
+    t.equal(changes.length, beforeProbeE + 1,
+      'Probe E: subscriber notification fires after configure()');
+    t.equal(
+      owner.recordsByNodeId.get(NODE_A).projection.capacity.budgetBytes,
+      2_000,
+      'Probe E: owner.recordsByNodeId updates to 2,000',
+    );
+
+    // Probe F: malformed recordCapacitySourceChange triggers
+    // resetSourceShadowAndReproject(); next mutation must still fire & update.
+    service.recordCapacitySourceChange(TABLES.NODES, null, nodeRow, 10_000);
+    t.equal(owner.sourceShadowEstablished, true,
+      'Probe F: resetSourceShadowAndReproject() re-establishes shadow');
+    const beforeProbeF = changes.length;
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.UPDATE, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 3_000,
+    });
+    flush();
+    t.equal(changes.length, beforeProbeF + 1,
+      'Probe F: subscriber notification fires after malformed source change');
+    t.equal(
+      owner.recordsByNodeId.get(NODE_A).projection.capacity.budgetBytes,
+      3_000,
+      'Probe F: owner.recordsByNodeId updates to 3,000',
+    );
+
+    // Transient establishSourceShadow() failure while known nodes exist:
+    // next mutation's recovery must still reproject and notify subscribers.
+    const originalGetRows = service.getSystemTableRowsSync.bind(service);
+    let failShadowOnce = true;
+    service.getSystemTableRowsSync = (tableName) => {
+      if (failShadowOnce) {
+        failShadowOnce = false;
+        throw new Error('transient cache read failure');
+      }
+      return originalGetRows(tableName);
+    };
+    owner.resetSourceShadow();
+    t.equal(owner.establishSourceShadow().established, false,
+      'transient failure leaves sourceShadowEstablished false');
+    service.getSystemTableRowsSync = originalGetRows;
+    const beforeRecovery = changes.length;
+    cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.UPDATE, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 4_000,
+    });
+    flush();
+    t.equal(changes.length, beforeRecovery + 1,
+      'recovery after transient shadow failure notifies subscribers');
+    t.equal(
+      owner.recordsByNodeId.get(NODE_A).projection.capacity.budgetBytes,
+      4_000,
+      'recovery after transient shadow failure updates recordsByNodeId',
+    );
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
