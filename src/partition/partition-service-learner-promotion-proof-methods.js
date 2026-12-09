@@ -263,6 +263,18 @@ class PartitionServiceLearnerPromotionProofMethods {
         {error: deliverError.message},
       );
     }
+    const transport = deliveryTransportOf(delivery);
+    if (!isDeliveredTransportDeliveryOutcome(transport)) {
+      return this.refuseLearnerPromotionProofResponse(
+        LEARNER_PROMOTION_PROOF_REASON.TRANSPORT_FAILED,
+        LEARNER_PROMOTION_PROOF_REFUSAL_CAUSE.DELIVERY_FAILED,
+        promotionObservation,
+        {
+          deliveryState: transport.deliveryState,
+          reasonCode: transport.reasonCode,
+        },
+      );
+    }
     const response = deliveryAnswerOf(delivery);
     if (!this.learnerPromotionProofResponseBindsThisLearner(delivery)) {
       return this.refuseLearnerPromotionProofResponse(

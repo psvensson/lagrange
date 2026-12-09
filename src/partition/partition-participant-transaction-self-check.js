@@ -11,6 +11,8 @@ import {runDeterminismSelfCheck} from './partition-transaction-determinism.js';
 import {readPartitionWriteOrigin} from './partition-participant-transaction-store.js';
 import {PARTICIPANT_TRANSACTION_LOG_MSG as LOG_MSG} from
   './partition-participant-transaction-constants.js';
+import {coordinatorTableParticipantRefusal} from
+  '../query/distributed/distributed-transaction-participant-admission.js';
 
 // Per partition service: its configured self-check.
 const CONFIGURED = new WeakMap();
@@ -67,6 +69,9 @@ function participantDeterminismSelfCheckOf(service) {
  */
 function runLeaderDeterminismSelfCheck(service) {
   try {
+    if (coordinatorTableParticipantRefusal(service.tableName) !== null) {
+      return;
+    }
     if (service.db?.open === true && readPartitionWriteOrigin(service.db) !== null) {
       participantDeterminismSelfCheckOf(service);
     }

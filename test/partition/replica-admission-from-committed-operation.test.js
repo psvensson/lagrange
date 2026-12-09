@@ -54,8 +54,14 @@ import {
   committedMembershipContext,
   encodeCommittedAdmissionContext,
 } from '../../src/raft/raft-rs-committed-membership-context.js';
-import {buildDeliveryEnvelope} from
-  '../../src/transport/transport-semantic-outcome.js';
+import {
+  TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
+  buildDeliveryEnvelope,
+} from '../../src/transport/transport-semantic-outcome.js';
+import {
+  ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+  ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+} from '../../src/transport/transport-error-codes.js';
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {raftRsConfStateKey} from '../../src/raft/raft-rs-conf-state-key.js';
 import {
@@ -869,4 +875,53 @@ test('(q) admitting leader answer carries its writeOrigin when present and targe
   await noOriginTarget.partition.requestReplicaAdmission(OPERATION_ID);
   t.equal(noOriginTarget.partition.replicaAdmissionRequest?.admittedWriteOrigin, null,
     'target keeps admittedWriteOrigin null when leader has no writeOrigin yet');
+});
+
+test('(r) non-throwing transport timeout/closed classifies with transport reasonCode, ' +
+  'not response_binding_mismatch; wrong replica/operation still classifies as ' +
+  'response_binding_mismatch', async (t) => {
+  const deliveries = [
+    buildDeliveryEnvelope({
+      errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+      error: 'Message timeout',
+    }),
+    buildDeliveryEnvelope({
+      errorCode: ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      error: 'Connection closed',
+    }),
+    buildDeliveryEnvelope({acknowledged: true}, {
+      partitionId: PARTITION_ID,
+      replicaIdentity: STRANGER_REPLICA,
+      operationId: OPERATION_ID,
+      admission: {outcome: OUTCOME.PROPOSED},
+    }),
+  ];
+  const {partition} = createTarget({answers: []});
+  partition.transport.deliver = async () => deliveries.shift();
+
+  await partition.requestReplicaAdmission(OPERATION_ID);
+  t.equal(partition.replicaAdmissionRequest?.lastOutcome, 'transport_failed');
+  t.equal(
+    partition.replicaAdmissionRequest?.reason,
+    TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT,
+    'timeout reports message_timeout, not response_binding_mismatch',
+  );
+
+  partition.replicaAdmissionRequest.rereadStamp = false;
+  await partition.driveReplicaAdmission();
+  t.equal(partition.replicaAdmissionRequest?.lastOutcome, 'transport_failed');
+  t.equal(
+    partition.replicaAdmissionRequest?.reason,
+    TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.CONNECTION_CLOSED,
+    'closed connection reports connection_closed, not response_binding_mismatch',
+  );
+
+  partition.replicaAdmissionRequest.rereadStamp = false;
+  await partition.driveReplicaAdmission();
+  t.equal(partition.replicaAdmissionRequest?.lastOutcome, 'transport_failed');
+  t.equal(
+    partition.replicaAdmissionRequest?.reason,
+    'response_binding_mismatch',
+    'delivered response bound to another replica reports response_binding_mismatch',
+  );
 });
