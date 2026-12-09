@@ -330,6 +330,20 @@ async (t) => {
       RaftRole.LEARNER,
       'no promotion while no proof reaches the learner',
     );
+    const observedGatedDeferral = await waitFor(
+      () => fixture.deferrals.some((entry) => typeof entry.proofReason === 'string'),
+      PROMOTION_BUDGET_MS,
+    );
+    const gatedDeferrals = fixture.deferrals.filter(
+      (entry) => typeof entry.proofReason === 'string',
+    );
+    t.ok(
+      observedGatedDeferral &&
+        gatedDeferrals.every(
+          (entry) => entry.proofReason === LEARNER_PROMOTION_PROOF_REASON.TRANSPORT_FAILED,
+        ),
+      'lost proof deliveries classify as TRANSPORT_FAILED, never REQUEST_INVALID',
+    );
     leaderTransport.state.dropToLearner = true;
 
     // Typed outcome 2: caught up - the probe observes the leader's own

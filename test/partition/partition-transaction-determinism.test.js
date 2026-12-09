@@ -20,6 +20,13 @@ import {
   runDeterminismSelfCheck,
 } from '../../src/partition/partition-transaction-determinism.js';
 import {
+  invalidateParticipantDeterminismSelfCheck,
+  runLeaderDeterminismSelfCheck,
+} from '../../src/partition/partition-participant-transaction-self-check.js';
+import {installTransactionSchemaEnforcement} from
+  '../../src/query/distributed/distributed-transaction-schema-enforcement.js';
+import {TABLES} from '../../src/constants/tables.js';
+import {
   TRANSACTION_ADMITTED_FUNCTIONS,
   TRANSACTION_CLASSIFIER_LAYER as LAYER,
   TRANSACTION_CLASSIFIER_LIST_VERSION,
@@ -341,3 +348,34 @@ test('self-check ceiling probe passes on production partitions system table ' +
   );
   assert.deepEqual(begin, {success: true, failureCode: null});
 }, Object.freeze({tableName: 'partitions', schema: getSchemaByTableName('partitions')})));
+
+test('runLeaderDeterminismSelfCheck skips coordinator table sql_transactions without warning ' +
+  'while beginParticipantSession still refuses it with transaction_coordinator_participant_unsupported',
+() => onLeader(async (leader) => {
+  installTransactionSchemaEnforcement(leader.db);
+  invalidateParticipantDeterminismSelfCheck(leader.db);
+  const warnings = [];
+  const originalWarn = leader.logger.warn.bind(leader.logger);
+  leader.logger.warn = (message, payload) => warnings.push({message, payload});
+  try {
+    runLeaderDeterminismSelfCheck(leader);
+  } finally {
+    leader.logger.warn = originalWarn;
+  }
+  assert.deepEqual(
+    warnings,
+    [],
+    'coordinator table sql_transactions must not log a false determinism self-check warning',
+  );
+  const begin = pick(
+    await send(leader, beginMessage(identityOf('sql-transactions-begin-refused'))),
+    ['success', 'failureCode'],
+  );
+  assert.deepEqual(begin, {
+    success: false,
+    failureCode: 'transaction_coordinator_participant_unsupported',
+  });
+}, Object.freeze({
+  tableName: TABLES.SQL_TRANSACTIONS,
+  schema: getSchemaByTableName(TABLES.SQL_TRANSACTIONS),
+})));

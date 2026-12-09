@@ -508,18 +508,20 @@ function acceptedLeaderHint(request, admission) {
 // response bound to another partition means the target's leader address
 // named another partition's replica: it re-discovers (B4).
 function deliveredAdmission(service, request, delivery) {
-  const response = deliveryAnswerOf(delivery);
-  if (!isDeliveredTransportDeliveryOutcome(deliveryTransportOf(delivery)) ||
-      typeof response?.admission?.outcome !== 'string') {
-    return answer(REPLICA_ADMISSION_OUTCOME.TRANSPORT_FAILED,
-      {reason: REPLICA_ADMISSION_REASON.RESPONSE_BINDING_MISMATCH});
+  const transport = deliveryTransportOf(delivery);
+  if (!isDeliveredTransportDeliveryOutcome(transport)) {
+    return answer(REPLICA_ADMISSION_OUTCOME.TRANSPORT_FAILED, {
+      reason: transport.reasonCode ?? transport.deliveryState,
+      deliveryState: transport.deliveryState});
   }
-  if (response.partitionId !== service.partitionId) {
+  const res = deliveryAnswerOf(delivery);
+  if (typeof res?.admission?.outcome === 'string' && res.partitionId !== service.partitionId) {
     return answer(REPLICA_ADMISSION_OUTCOME.NOT_LEADER,
       {reason: REPLICA_ADMISSION_REASON.PARTITION_MISMATCH, leaderId: null});
   }
-  return response.replicaIdentity === service.replicaId &&
-    response.operationId === request.operationId ? response.admission :
+  return typeof res?.admission?.outcome === 'string' &&
+    res.replicaIdentity === service.replicaId && res.operationId === request.operationId ?
+    res.admission :
     answer(REPLICA_ADMISSION_OUTCOME.TRANSPORT_FAILED,
       {reason: REPLICA_ADMISSION_REASON.RESPONSE_BINDING_MISMATCH});
 }

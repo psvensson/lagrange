@@ -1,4 +1,8 @@
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
+import {
+  ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+  ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+} from '../../src/transport/transport-error-codes.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {setTimeout as sleep} from 'node:timers/promises';
@@ -742,6 +746,40 @@ test(
         entry.payload?.learnerReplicaId === LEARNER_REPLICA &&
         entry.payload?.partitionId === PARTITION_ID),
       'response_binding_mismatch is logged at info with learner/partition');
+
+      // Non-throwing transport timeout/closed envelopes must classify as
+      // TRANSPORT_FAILED / delivery_failed, never RESPONSE_BINDING_MISMATCH.
+      const transportEnvelopes = [
+        buildDeliveryEnvelope({
+          errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+          error: 'Message timeout',
+        }),
+        buildDeliveryEnvelope({
+          errorCode: ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+          error: 'Connection closed',
+        }),
+      ];
+      learner.transport = {deliver: async () => transportEnvelopes.shift()};
+      let timeoutProof = null;
+      let closedProof = null;
+      try {
+        timeoutProof = await learner.requestLearnerPromotionProofFromLeader({
+          leaderReplicaId: LEADER_REPLICA,
+          membershipEpoch: BOOTSTRAP_EPOCH,
+        });
+        closedProof = await learner.requestLearnerPromotionProofFromLeader({
+          leaderReplicaId: LEADER_REPLICA,
+          membershipEpoch: BOOTSTRAP_EPOCH,
+        });
+      } finally {
+        learner.transport = realTransport;
+      }
+      assert.equal(timeoutProof.reason, TRANSPORT_FAILED,
+        'non-throwing message timeout classifies as TRANSPORT_FAILED');
+      assert.equal(timeoutProof.cause, 'delivery_failed');
+      assert.equal(closedProof.reason, TRANSPORT_FAILED,
+        'non-throwing connection closed classifies as TRANSPORT_FAILED');
+      assert.equal(closedProof.cause, 'delivery_failed');
       assert.equal(learner.role, RaftRole.LEARNER,
         'no refusal shape ever promotes');
     } finally {

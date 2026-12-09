@@ -26,8 +26,15 @@ import {
   PARTITION_SERVICE_LEARNER_PROMOTION_SCHEDULE_REASON,
 } from '../../src/partition/partition-service-constants.js';
 import {TRANSPORT_DEFAULT} from '../../src/constants/transport.js';
-import {buildDeliveryEnvelope} from
-  '../../src/transport/transport-semantic-outcome.js';
+import {
+  TRANSPORT_DELIVERY_OUTCOME_REASON_CODE,
+  TRANSPORT_DELIVERY_OUTCOME_STATE,
+  buildDeliveryEnvelope,
+} from '../../src/transport/transport-semantic-outcome.js';
+import {
+  ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+  ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+} from '../../src/transport/transport-error-codes.js';
 import {SERVICE_TYPE, TABLES} from '../../src/constants/index.js';
 import {CDC_OPERATION} from '../../src/constants/cdc.js';
 import {
@@ -348,4 +355,80 @@ test('the proof delivery timeout is the router-configured message timeout, ' +
     CONFIGURED_TIMEOUT_MS,
     'a configured transport.messageTimeoutMs resolves the way the router ' +
     'resolves it');
+});
+
+test('non-throwing transport timeout/closed classifies as TRANSPORT_FAILED; ' +
+  'delivered wrong binding classifies as RESPONSE_BINDING_MISMATCH', async (t) => {
+  const deliveries = [
+    buildDeliveryEnvelope({
+      errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+      error: 'Message timeout',
+    }),
+    buildDeliveryEnvelope({
+      errorCode: ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+      error: 'Connection closed',
+    }),
+    buildDeliveryEnvelope({acknowledged: true}, {
+      partitionId: 'other-partition',
+      learnerReplicaId: LEARNER_REPLICA_ID,
+      proof: refuseLearnerPromotionProof(
+        LEARNER_PROMOTION_PROOF_REASON.PROGRESS_BEHIND, null),
+    }),
+    buildDeliveryEnvelope({acknowledged: true}, {
+      partitionId: PARTITION_ID,
+      learnerReplicaId: OTHER_REPLICA_ID,
+      proof: refuseLearnerPromotionProof(
+        LEARNER_PROMOTION_PROOF_REASON.PROGRESS_BEHIND, null),
+    }),
+  ];
+  const infoLogs = [];
+  const partition = createLearner({
+    transport: {
+      async deliver() {
+        return deliveries.shift();
+      },
+    },
+  });
+  partition.logger = {
+    info: (message, payload) => infoLogs.push({message, payload}),
+    debug: () => {},
+    warn: () => {},
+    error: () => {},
+  };
+  partition.leaderId = OTHER_REPLICA_ID;
+  partition.resolveLeaderAddressForPromotionProof = () =>
+    'node-leader/partition/' + OTHER_REPLICA_ID;
+  const observation = {
+    leaderReplicaId: OTHER_REPLICA_ID,
+    membershipEpoch: BOOTSTRAP_EPOCH,
+  };
+
+  const timeoutProof = await partition.requestLearnerPromotionProofFromLeader(observation);
+  t.equal(timeoutProof.reason, LEARNER_PROMOTION_PROOF_REASON.TRANSPORT_FAILED);
+  t.equal(timeoutProof.cause, LEARNER_PROMOTION_PROOF_REFUSAL_CAUSE.DELIVERY_FAILED);
+  t.equal(infoLogs[0].payload.deliveryState, TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED);
+  t.equal(infoLogs[0].payload.reasonCode, TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT);
+
+  const closedProof = await partition.requestLearnerPromotionProofFromLeader(observation);
+  t.equal(closedProof.reason, LEARNER_PROMOTION_PROOF_REASON.TRANSPORT_FAILED);
+  t.equal(closedProof.cause, LEARNER_PROMOTION_PROOF_REFUSAL_CAUSE.DELIVERY_FAILED);
+  t.equal(infoLogs[1].payload.deliveryState, TRANSPORT_DELIVERY_OUTCOME_STATE.DEFERRED);
+  t.equal(
+    infoLogs[1].payload.reasonCode,
+    TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.CONNECTION_CLOSED,
+  );
+
+  const wrongPartitionProof = await partition.requestLearnerPromotionProofFromLeader(observation);
+  t.equal(wrongPartitionProof.reason, LEARNER_PROMOTION_PROOF_REASON.REQUEST_INVALID);
+  t.equal(
+    wrongPartitionProof.cause,
+    LEARNER_PROMOTION_PROOF_REFUSAL_CAUSE.RESPONSE_BINDING_MISMATCH,
+  );
+
+  const wrongReplicaProof = await partition.requestLearnerPromotionProofFromLeader(observation);
+  t.equal(wrongReplicaProof.reason, LEARNER_PROMOTION_PROOF_REASON.REQUEST_INVALID);
+  t.equal(
+    wrongReplicaProof.cause,
+    LEARNER_PROMOTION_PROOF_REFUSAL_CAUSE.RESPONSE_BINDING_MISMATCH,
+  );
 });
