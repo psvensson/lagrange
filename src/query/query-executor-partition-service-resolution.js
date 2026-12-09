@@ -433,6 +433,23 @@ class QueryExecutorPartitionServiceResolution extends QueryExecutorCancellationR
       null;
   }
 
+  getAuthoritativeOverlayPartitionRecord(partitionId) {
+    const partition = this.routingMetadataOverlay
+      ?.getAuthoritativePartitionById?.(partitionId) ?? null;
+    return partition &&
+      typeof partition === QUERY_EXECUTOR_LITERAL.STRING_OBJECT ?
+      partition :
+      null;
+  }
+
+  readOverlayPartitionLeaderNodeId(partition) {
+    const leaderNodeId = partition?.[COLUMN.LEADER_NODE_ID] ?? null;
+    return typeof leaderNodeId === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
+      leaderNodeId.length > 0 ?
+      leaderNodeId :
+      null;
+  }
+
   /**
    * Resolve the canonical partition record for routing decisions.
    * Overlay metadata outranks cache metadata while transition routing is active.
@@ -486,6 +503,12 @@ class QueryExecutorPartitionServiceResolution extends QueryExecutorCancellationR
    * @private
    */
   getPartitionLeaderNodeId(partitionId) {
+    const authoritativeOverlayLeader = this.readOverlayPartitionLeaderNodeId(
+      this.getAuthoritativeOverlayPartitionRecord(partitionId),
+    );
+    if (authoritativeOverlayLeader !== null) {
+      return authoritativeOverlayLeader;
+    }
     if (
       typeof this.bootstrapTopologySnapshotOwner
         ?.resolveCanonicalPartitionLeaderNodeId ===

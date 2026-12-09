@@ -34,10 +34,37 @@ const DURABLE_REJOIN_RECORD_MISSING_MSG =
   'Durable rejoin replica refused: no durable consensus record (O4)';
 const DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG =
   'Durable rejoin disk belongs to placement retirement';
+const DURABLE_REJOIN_EXCLUDED_FENCED = 'DURABLE_REJOIN_EXCLUDED_FENCED';
+const DURABLE_REJOIN_EXCLUDED_FENCED_MSG =
+  'Durable rejoin replica excluded by local membership-recovery fence';
 function isDurableRecordMissingRefusal(error) {
   return isConsensusInitRefusal(error, ENTITY_TYPE.PARTITION) &&
     error.consensus?.reason ===
       COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING;
+}
+
+function classifySkippedDurableRejoinError(error) {
+  if (error?.code === DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK) {
+    return DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG;
+  }
+  if (error?.code === DURABLE_REJOIN_EXCLUDED_FENCED) {
+    return DURABLE_REJOIN_EXCLUDED_FENCED_MSG;
+  }
+  return isDurableRecordMissingRefusal(error) ?
+    DURABLE_REJOIN_RECORD_MISSING_MSG : null;
+}
+
+function buildExcludedFencedRejoinError(replicaId) {
+  const error = new Error(
+    `${DURABLE_REJOIN_EXCLUDED_FENCED_MSG}: ${replicaId}`,
+  );
+  error.code = DURABLE_REJOIN_EXCLUDED_FENCED;
+  return error;
+}
+
+function forgetSkippedDurableRejoinReplica(service, replicaId) {
+  service.joinDesiredServiceDefinitions?.delete?.(replicaId);
+  service.joinReplicaOptionsByServiceId?.delete?.(replicaId);
 }
 
 const {
@@ -173,15 +200,13 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
       try {
         await this.createJoinPartitionReplica({replicaOptions: restorePlan});
       } catch (error) {
-        const ownedByPlacement =
-          error.code === DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK;
-        if (!ownedByPlacement && !isDurableRecordMissingRefusal(error)) {
+        const skipMessage = classifySkippedDurableRejoinError(error);
+        if (skipMessage === null) {
           throw error;
         }
         restored.pop();
-        this.logger.warn(ownedByPlacement ?
-          DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG :
-          DURABLE_REJOIN_RECORD_MISSING_MSG, {
+        forgetSkippedDurableRejoinReplica(this, replicaId);
+        this.logger.warn(skipMessage, {
           nodeId: this.nodeId, replicaId,
           partitionId: restorePlan.partitionId,
           phase: error.consensus?.phase,
@@ -302,6 +327,9 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
     });
     exposePartitionConstruction(options, partition, this.partitionServices);
     await partition.initialize();
+    if (isLocalReplicaExcludedFenced(partition)) {
+      throw buildExcludedFencedRejoinError(options.replicaId);
+    }
     // Dynamic CREATE, snapshot recreation, and direct restore all use
     // this factory, which wires only its exact initialized partition.
     attachSnapshotCatchupDispatcher({service: partition,
@@ -390,17 +418,7 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
    * @private
    */
   trackJoinPartitionReplica(replicaId, partitionId, partition) {
-    if (!this.replicaHandler) {
-      return;
-    }
-    if (isLocalReplicaExcludedFenced(partition)) {
-      if (this.partitionServices?.get?.(replicaId) === partition) {
-        this.partitionServices.delete(replicaId);
-      }
-      this.replicaHandler.registerExistingReplica?.({
-        replicaId, partitionId, tableName: partition?.tableName ?? null,
-        status: null, service: partition,
-      });
+    if (!this.replicaHandler || isLocalReplicaExcludedFenced(partition)) {
       return;
     }
     this.replicaHandler.localServices?.set?.(replicaId, partition);

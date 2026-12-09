@@ -292,7 +292,9 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
     return false;
   }
   if (isRowlessGroupRetirementReady(retiringRow, request)) {
-    return performRowlessGroupRetirement(handler, request, service, execution);
+    return performRowlessGroupRetirement(
+      handler, request, service, lifecycle, execution,
+    );
   }
   execution.retiringRowDurable = true;
   await leaveConsensus(handler, request, service);

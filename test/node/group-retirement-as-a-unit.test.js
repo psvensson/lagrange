@@ -525,3 +525,65 @@ test('W8 verified rowless group retirement retires recovery-materialized replica
   t.ok(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_COMPLETED),
     'emitted REPLICA_REMOVE_COMPLETED');
 });
+
+test('W9 rowless group retirement fails closed without fallback on LIVE_GENERATION, DEFERRED, ' +
+  'and cleanup/release failure', async (t) => {
+  const world = openGroupWorld(t, {partitionId: 'retire-rowless-failclosed', voters: 2});
+  t.equal(world.elected, true, 'setup: the group has a leader');
+  await installRecord(world, 'split-source');
+  const rowlessMember = world.members[1];
+  const source = world.sources.get(rowlessMember);
+  source.lifecycleStore.durable.services.delete(rowlessMember);
+  world.cache.delete('services', rowlessMember);
+  source.handler.replicaStateMachine.replicas.delete(rowlessMember);
+
+  const tombstoneOwner = source.handler.getReplicaCleanupTombstoneOwner();
+  const origAcquire = tombstoneOwner.acquire.bind(tombstoneOwner);
+  const origRelease = tombstoneOwner.release.bind(tombstoneOwner);
+  let shutdownCalled = false;
+  const origShutdown = source.service.shutdown?.bind(source.service);
+  source.service.shutdown = async () => {
+    shutdownCalled = true;
+    return origShutdown?.();
+  };
+
+  // Case 1: LIVE_GENERATION during acquire must defer BEFORE retireReplica (never retire live).
+  tombstoneOwner.acquire = async () => ({outcome: 'live_generation', authority: null});
+  const liveAns = await source.handler.handleRemoveReplica(
+    forgedRemove(world, {kind: 'split-source'}, rowlessMember));
+  t.equal(liveAns.status, ReplicaOperationResponseStatus.INITIATED);
+  await nextTurns(20);
+  t.same(world.exitsOf(rowlessMember), [], 'LIVE_GENERATION must never enter consensus exit');
+  t.same(durableLifecycleRow(world.cluster.replica(rowlessMember).dbFile, world.partitionId),
+    {state: 'active', reason: null},
+    'LIVE_GENERATION must never retire the replica durable lifecycle row');
+  t.equal(shutdownCalled, false, 'LIVE_GENERATION must never fall back to service.shutdown()');
+  t.equal(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_COMPLETED),
+    false, 'LIVE_GENERATION must never emit REPLICA_REMOVE_COMPLETED');
+
+  // Case 2: DEFERRED during acquire must defer without fallback shutdown or COMPLETED.
+  tombstoneOwner.acquire = async () => ({outcome: 'deferred', authority: null});
+  const defAns = await source.handler.handleRemoveReplica(
+    forgedRemove(world, {kind: 'split-source'}, rowlessMember));
+  t.equal(defAns.status, ReplicaOperationResponseStatus.INITIATED);
+  await nextTurns(20);
+  t.equal(shutdownCalled, false, 'DEFERRED must never fall back to service.shutdown()');
+  t.equal(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_COMPLETED),
+    false, 'DEFERRED must never emit REPLICA_REMOVE_COMPLETED');
+
+  // Case 3: owner.release failure after cleanup must propagate and NEVER emit COMPLETED.
+  tombstoneOwner.acquire = origAcquire;
+  tombstoneOwner.release = async () => false;
+  const relAns = await source.handler.handleRemoveReplica(
+    forgedRemove(world, {kind: 'split-source'}, rowlessMember));
+  t.equal(relAns.status, ReplicaOperationResponseStatus.INITIATED);
+  await nextTurns(20);
+  t.equal(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_COMPLETED),
+    false, 'release failure must NEVER emit REPLICA_REMOVE_COMPLETED');
+  t.ok(source.outcomes.some(([type]) => type === EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_FAILED),
+    'release failure surfaces REPLICA_REMOVE_FAILED');
+  t.equal(source.handler.localServices.has(rowlessMember), true,
+    'failed release retains localServices tracking for retry');
+
+  tombstoneOwner.release = origRelease;
+});

@@ -533,6 +533,9 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
 }
 
 function resolveInitialRemoteQueryRefusal(service, payload, isWriteOperation) {
+  if (isLocalReplicaExcludedFenced(service)) {
+    return excludedMemberFenceRefusalOf(service);
+  }
   const snapshotIdentityRefusal =
     refuseInvalidSnapshotBatchIdentity(payload, service.partitionId);
   if (snapshotIdentityRefusal !== null) return snapshotIdentityRefusal;

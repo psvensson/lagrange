@@ -35,6 +35,7 @@ import {leaveConsensus} from './replica-removal-consensus-exit.js';
 import {
   CREATE_ADMISSION_CLOSE_DEFERRAL,
   createAdmissionCloseDeferred,
+  removalRowDeleteDeferred,
 } from './replica-removal-debt-errors.js';
 
 const CLOSED_ADMISSION_STATE = 'CLOSED';
@@ -152,49 +153,75 @@ async function closeRetiringGenerationCreateAdmission(handler,
   return closure;
 }
 
-async function cleanupRowlessGroupRetirementLocalRuntime(
-  handler, replicaId, partitionId, service, execution,
+async function acquireRowlessGroupRetirementCleanupAuthority(
+  handler, replicaId, partitionId,
 ) {
-  const owner = handler.getReplicaCleanupTombstoneOwner?.() ?? null;
-  let acquired = null;
-  if (owner?.acquire) {
-    try {
-      acquired = await owner.acquire({
-        replicaId,
-        partitionId,
-        nodeId: handler.nodeId,
-        reason: GROUP_RETIREMENT_REASON,
-      });
-    } catch (error) {
-      execution.cleanupError = error;
-    }
+  const owner = handler.getReplicaCleanupTombstoneOwner?.();
+  if (!owner?.acquire) return Object.freeze({acquired: false});
+  const acquired = await owner.acquire({
+    replicaId,
+    partitionId,
+    nodeId: handler.nodeId,
+    reason: GROUP_RETIREMENT_REASON,
+  });
+  if (acquired?.outcome !== REPLICA_CLEANUP_ACQUIRE_OUTCOME.ACQUIRED ||
+      !acquired.authority) {
+    return Object.freeze({acquired: false});
   }
-  if (acquired?.outcome === REPLICA_CLEANUP_ACQUIRE_OUTCOME.ACQUIRED &&
-      acquired.authority) {
-    try {
-      await handler.cleanupRemovedReplicaLocalRuntime(
-        replicaId,
-        partitionId,
-        service,
-        acquired.authority,
-      );
-      await owner.release(acquired.authority, {artifactsAbsent: true});
-    } catch (error) {
-      execution.cleanupError = error;
-      handler.logger.warn(
-        REPLICA_HANDLER_LOG_MSG.LOCAL_CLEANUP_RETRY_REQUIRED,
-        {replicaId, partitionId, nodeId: handler.nodeId, error: error.message},
-      );
-    }
-    return;
-  }
-  await service?.shutdown?.();
+  return Object.freeze({
+    acquired: true,
+    owner,
+    cleanupAuthority: acquired.authority,
+  });
 }
 
-async function performRowlessGroupRetirement(handler, request, service, execution) {
+async function cleanupAndReleaseRowlessGroupRetirement(
+  handler, owner, cleanupAuthority, replicaId, partitionId, service, execution,
+) {
+  try {
+    await handler.cleanupRemovedReplicaLocalRuntime(
+      replicaId,
+      partitionId,
+      service,
+      cleanupAuthority,
+    );
+    const current = await owner.requireCurrent(cleanupAuthority);
+    const released = current &&
+      await owner.release(cleanupAuthority, {artifactsAbsent: true});
+    if (!released) {
+      throw removalRowDeleteDeferred(replicaId);
+    }
+  } catch (error) {
+    execution.cleanupError = error;
+    handler.logger.warn(
+      REPLICA_HANDLER_LOG_MSG.LOCAL_CLEANUP_RETRY_REQUIRED,
+      {replicaId, partitionId, nodeId: handler.nodeId, error: error.message},
+    );
+    throw error;
+  }
+}
+
+async function performRowlessGroupRetirement(
+  handler, request, service, lifecycle, execution,
+) {
   const {operationId, partitionId, replicaId} = request;
+  const acquired = await acquireRowlessGroupRetirementCleanupAuthority(
+    handler, replicaId, partitionId,
+  );
+  if (acquired.acquired !== true) {
+    handler.deferReplicaRemovalWithoutDurableRow({
+      operationId, replicaId, partitionId, service,
+      removalLifecycleSnapshot: lifecycle,
+    });
+    return false;
+  }
+  const {owner, cleanupAuthority} = acquired;
+  execution.retiringRowDurable = true;
   await leaveConsensus(handler, request, service);
   handler.throwIfShuttingDown();
+  if (!await owner.requireCurrent(cleanupAuthority)) {
+    throw removalRowDeleteDeferred(replicaId);
+  }
   await raftRsLifecycleAdministration.retireReplica(
     replicaId,
     GROUP_RETIREMENT_REASON,
@@ -203,8 +230,8 @@ async function performRowlessGroupRetirement(handler, request, service, executio
   );
   handler.recordGroupRetiredTombstone({partitionId, replicaId,
     evidence: request.groupRetirementEvidence});
-  await cleanupRowlessGroupRetirementLocalRuntime(
-    handler, replicaId, partitionId, service, execution,
+  await cleanupAndReleaseRowlessGroupRetirement(
+    handler, owner, cleanupAuthority, replicaId, partitionId, service, execution,
   );
   handler.localServices.delete(replicaId);
   handler.localReplicas.delete(replicaId);

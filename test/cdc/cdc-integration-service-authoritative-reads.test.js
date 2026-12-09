@@ -1476,4 +1476,13 @@ test('CDCIntegrationService excludes shutdown and locally excluded-fenced replic
       'refusal carries typed RETIRED_MEMBER_FENCED code');
     t.equal(leaderReadRefusal.rows, undefined, 'fenced refusal ships no rows');
     t.equal(leaderReadRefusal.rowSet, undefined, 'fenced refusal ships no rowSet');
+
+    const plainReadRefusal = await fencedReceiver.handleRemoteQuery({
+      sql: 'SELECT * FROM nodes',
+      params: [],
+    });
+    t.equal(plainReadRefusal.success, false, 'non-leaderRead remote query also refused');
+    t.equal(plainReadRefusal.failureCode,
+      PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED);
+    t.equal(plainReadRefusal.rows, undefined);
   });

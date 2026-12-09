@@ -31,6 +31,10 @@ import {
 } from '../../../src/bootstrap/shared/durable-rejoin-partition-restore-planner.js';
 import {NodeJoiningPublicationActivation} from
   '../../../src/bootstrap/node-joining-publication-activation.js';
+import {NodeJoiningMessageGroupRuntimeDelegation} from
+  '../../../src/bootstrap/node-joining-message-group-runtime-delegation.js';
+import {markLocalReplicaExcludedFence} from
+  '../../../src/partition/partition-membership-recovery-store.js';
 import {
   BOOTSTRAP_MEMBERSHIP_SOURCE,
   COMMITTED_MEMBERSHIP_REFUSAL,
@@ -276,6 +280,107 @@ async () => {
       'reseed, not retry');
     assert.notEqual(refused.consensus?.reason,
       COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING);
+  } finally {
+    await harness.dispose();
+  }
+});
+
+test('T6: durable rejoin cleanly skips a locally excluded-fenced replica on disk ' +
+  'through real createJoinLocalPartitionService without crashing assertCritical',
+async () => {
+  configure();
+  const harness = createCommittedMembershipHarness(PARTITION_ID);
+  try {
+    const founder = harness.build(REJOINER, {
+      replicaIds: [REJOINER[0]], peerAddresses: [addressOf(REJOINER)],
+      cache: metadataCache(PARTITION_ID, [REJOINER]), deferElection: false});
+    await founder.initialize();
+    markLocalReplicaExcludedFence(founder, {
+      decisionId: 'rejoin-fenced-decision',
+      partitionId: PARTITION_ID,
+      sourceReplicaId: REJOINER[0],
+      sourceNodeId: REJOINER[1],
+    });
+    await founder.shutdown();
+
+    const warned = [];
+    const plan = {
+      ...rejoinPlan(harness.directory),
+      nodeId: REJOINER[1],
+      restoringExistingReplica: false,
+      tableId: 'rejoin_table',
+      tableName: 'rejoin_table',
+      schema: {columns: [{name: 'id', type: 'TEXT', primaryKey: true}]},
+      replicaIds: [REJOINER[0]],
+    };
+    const healthyId = 'healthy-rejoin-r1';
+    const transport = {
+      handlers: new Map(),
+      register(address, fn) {
+        this.handlers.set(address, fn);
+      },
+      unregisterExact(address, fn) {
+        if (this.handlers.get(address) === fn) this.handlers.delete(address);
+      },
+      getRegisteredHandler(address) {
+        return this.handlers.get(address);
+      },
+    };
+    const context = {
+      nodeId: REJOINER[1],
+      shuttingDown: false,
+      aborted: false,
+      systemCacheHydrated: false,
+      partitionServices: new Map(),
+      joinDesiredServiceDefinitions: new Map([[REJOINER[0], {serviceId: REJOINER[0]}]]),
+      joinReplicaOptionsByServiceId: new Map([[REJOINER[0], plan]]),
+      replicaHandler: null,
+      replicaStateMachine: null,
+      rebalanceCoordinator: null,
+      bootstrapReadinessState: null,
+      tablePolicyService: {initialize() {}},
+      createCdcIntegrationService: () => ({sqlQueryEngine: null}),
+      getLeaderMessageGroupService: () => null,
+      transport,
+      messageRouter: transport,
+      logger: {
+        debug() {}, info() {}, error() {},
+        warn: (message, fields) => warned.push({message, fields}),
+      },
+    };
+    const realCreateLocal = NodeJoiningPublicationActivation.prototype
+      .createJoinLocalPartitionService.bind(context);
+    context.createJoinLocalPartitionService = async (options) => {
+      if (options.replicaId === healthyId) {
+        const healthy = {replicaId: healthyId, initialized: true, isShutdown: false};
+        options.onPartitionConstructed(healthy, () => {
+          context.partitionServices.set(healthyId, healthy);
+        });
+        return healthy;
+      }
+      return realCreateLocal(options);
+    };
+    context.trackJoinPartitionReplica =
+      NodeJoiningPublicationActivation.prototype.trackJoinPartitionReplica.bind(context);
+    context.createJoinPartitionReplica =
+      NodeJoiningMessageGroupRuntimeDelegation.prototype.createJoinPartitionReplica.bind(context);
+
+    const restored = await NodeJoiningPublicationActivation.prototype
+      .ensureDurableRejoinPartitionRuntimes.call(context, [
+        plan,
+        {replicaId: healthyId, partitionId: 'healthy-p1'},
+      ]);
+    assert.deepEqual(restored.map(({replicaId}) => replicaId), [healthyId],
+      'excluded-fenced replica is omitted from restored plans without crashing assertCritical');
+    assert.equal(context.partitionServices.has(REJOINER[0]), false,
+      'excluded-fenced replica is never published into partitionServices');
+    assert.equal(context.joinDesiredServiceDefinitions.has(REJOINER[0]), false,
+      'excluded-fenced replica is removed from desired join definitions');
+    assert.equal(context.joinReplicaOptionsByServiceId.has(REJOINER[0]), false,
+      'excluded-fenced replica is removed from join replica options');
+    assert.equal(warned.length, 1, 'excluded-fenced skip is logged');
+    assert.equal(transport.getRegisteredHandler(addressOf(REJOINER)), undefined,
+      'fenced replica never registered its transport endpoint on reload');
   } finally {
     await harness.dispose();
   }

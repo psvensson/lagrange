@@ -96,6 +96,7 @@ function isRetryableCloseAdmissionFailure(result, thrownError) {
   if (thrownError !== null) {
     return !isControlPlaneWriterShutDown(thrownError);
   }
+  if (isControlPlaneWriterShutDown(result)) return false;
   const effect = classifyControlPlaneMutationResult(result);
   if (effect.deferred === true) return true;
   if (!result || result.success !== false || effect.terminal === true) {

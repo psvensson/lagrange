@@ -1,7 +1,11 @@
 import {test} from '../../src/test-helpers/tap.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
+import {BootstrapTopologySnapshotOwner} from
+  '../../src/bootstrap/owners/bootstrap-topology-snapshot-owner.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {CACHE_CDC_OPERATIONS} from '../../src/cache/cache-constants.js';
+import {buildDeliveryEnvelope} from
+  '../../src/transport/transport-semantic-outcome.js';
 import {
   SERVICE_STATUS,
   SERVICE_TYPE,
@@ -937,4 +941,119 @@ test('SQLQueryEngine refreshAuthoritativeRoutingOverlay with requireAuthoritativ
   const entry = engine.authoritativeRoutingOverlayEntries.get('services-p1');
   t.equal(entry?.partition?.leader_node_id, 'node-new');
   t.equal(entry?.cacheServiceState, AUTHORITATIVE_OVERLAY_CACHE_SERVICE_STATE.ELIGIBLE);
+});
+
+test('SQLQueryEngine + real BootstrapTopologySnapshotOwner honors authoritative overlay ' +
+  'published leader over stale snapshot and retains partitionOnly overlay across SERVICES CDC',
+async (t) => {
+  const systemCache = new SystemTableCache();
+  systemCache.applySystemTableChange(TABLES.PARTITIONS, CACHE_CDC_OPERATIONS.INSERT, {
+    partition_id: 'services-p1', table_id: TABLES.SERVICES, table_name: TABLES.SERVICES,
+    leader_node_id: 'node-old', replica_count: 3, state: 'active',
+    partition_version: 1, updated_at: 10,
+  });
+  for (const [id, nodeId, role] of [
+    ['services-p1-r1', 'node-old', 'leader'],
+    ['services-p1-r2', 'node-new', 'follower'],
+    ['services-p1-r3', 'node-other', 'follower'],
+  ]) {
+    systemCache.applySystemTableChange(TABLES.SERVICES, CACHE_CDC_OPERATIONS.INSERT, {
+      service_id: id, service_type: SERVICE_TYPE.PARTITION, partition_id: 'services-p1',
+      node_id: nodeId, raft_role: role, address: `${nodeId}/partition/${id}`,
+      status: SERVICE_STATUS.ACTIVE, updated_at: 10,
+    });
+  }
+  const quietLogger = {debug() {}, info() {}, warn() {}, error() {}};
+  const snapshotOwner = new BootstrapTopologySnapshotOwner({
+    delegates: {
+      getSystemTableCache: () => systemCache,
+      getPartitionServices: () => new Map(),
+      getSeedNodeId: () => 'node-reader',
+      getLogger: () => quietLogger,
+    },
+  });
+  const delivered = [];
+  const messageRouter = {
+    ...createMockMessageRouter(),
+    async deliver(address) {
+      delivered.push(address);
+      if (address.startsWith('node-old/')) {
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          success: false,
+          failureCode: 'owner_fact_not_leader',
+          error: 'owner_fact_not_leader',
+        });
+      }
+      return buildDeliveryEnvelope({acknowledged: true}, {
+        success: true,
+        rows: [{service_id: 'ok'}],
+        rowSetComplete: true,
+      });
+    },
+  };
+  const engine = new SQLQueryEngine({
+    nodeId: 'node-reader',
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    bootstrapTopologySnapshotOwner: snapshotOwner,
+    systemCache,
+    messageRouter,
+    authoritativeControlPlaneView: {
+      async readRows(_tableName, _sql, _params, options) {
+        return {
+          success: true,
+          rowSetComplete: true,
+          rows: [{
+            partition_id: 'services-p1', table_id: TABLES.SERVICES, table_name: TABLES.SERVICES,
+            leader_node_id: 'node-new', replica_count: 3, state: 'active',
+            partition_version: 1, updated_at: 20,
+          }],
+          readAuthorityWitness: {
+            state: 'observed', partitionId: 'partitions-p1', role: 'leader',
+            servingNodeId: 'node-partitions-leader', servingReplicaId: 'partitions-p1-r1',
+            observedAtMs: 20, term: 2, appliedIndex: 5, commitIndex: 5,
+            currentTermApplied: true,
+            leaderRead: {kind: 'owner_fact', floor: options.queryOptions.ownerFactFloor},
+          },
+        };
+      },
+    },
+    autoStartDistributedTransactionRecovery: false,
+  });
+  t.teardown(() => engine.shutdown());
+
+  // Seed BootstrapTopologySnapshotOwner so its snapshot caches stale 'node-old'.
+  t.equal(snapshotOwner.resolveCanonicalPartitionLeaderNodeId('services-p1'), 'node-old');
+  const result = await engine.queryExecutor.executeOnPartition(
+    'services-p1', 'SELECT * FROM services', [], true, true, false, {requireLeader: true},
+  );
+  t.equal(result.success, true, 'requireCanonicalLeader read refreshes past stale snapshot owner');
+  t.equal(snapshotOwner.resolveCanonicalPartitionLeaderNodeId('services-p1'), 'node-old',
+    'bootstrapTopologySnapshotOwner itself still holds stale cached leader');
+  t.equal(engine.queryExecutor.getPartitionLeaderNodeId('services-p1'), 'node-new',
+    'getPartitionLeaderNodeId honors authoritative overlay over stale snapshot owner');
+  t.equal(engine.queryExecutor.resolveCanonicalPartitionLeaderIdentity('services-p1').leaderNodeId,
+    'node-new',
+    'resolveCanonicalPartitionLeaderIdentity honors authoritative overlay over stale snapshot');
+  t.same(delivered, ['node-old/partition/services-p1-r1', 'node-new/partition/services-p1-r2'],
+    'only stale published leader then newly published leader contacted (S0 Q1 preserved)');
+
+  // A newer SERVICES CDC event must NOT prematurely evict the partitionOnly overlay while
+  // cached PARTITIONS still carries stale leader_node_id = 'node-old'.
+  systemCache.applySystemTableChange(TABLES.SERVICES, CACHE_CDC_OPERATIONS.UPDATE, {
+    service_id: 'services-p1-r3', service_type: SERVICE_TYPE.PARTITION, partition_id: 'services-p1',
+    node_id: 'node-other', raft_role: 'follower', address: 'node-other/partition/services-p1-r3',
+    status: SERVICE_STATUS.ACTIVE, updated_at: 999,
+  });
+  t.equal(engine.authoritativeRoutingOverlayEntries.has('services-p1'), true,
+    'partitionOnly overlay stays active until cached PARTITIONS row converges');
+  t.equal(engine.queryExecutor.getPartitionLeaderNodeId('services-p1'), 'node-new');
+
+  // Once cached PARTITIONS converges to 'node-new', the overlay retires cleanly.
+  systemCache.applySystemTableChange(TABLES.PARTITIONS, CACHE_CDC_OPERATIONS.UPDATE, {
+    partition_id: 'services-p1', table_id: TABLES.SERVICES, table_name: TABLES.SERVICES,
+    leader_node_id: 'node-new', replica_count: 3, state: 'active',
+    partition_version: 1, updated_at: 20,
+  });
+  t.equal(engine.authoritativeRoutingOverlayEntries.has('services-p1'), false,
+    'partitionOnly overlay retires once cached PARTITIONS converges');
 });

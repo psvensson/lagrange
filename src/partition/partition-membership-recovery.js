@@ -460,7 +460,10 @@ async function handleMembershipRecoveryFenceNotice(service, payload) {
       recovery.sourceReplicaId !== service.replicaId) {
     return Object.freeze({success: false, fenced: false});
   }
-  markLocalReplicaExcludedFence(service, recovery);
+  const persisted = markLocalReplicaExcludedFence(service, recovery);
+  if (!persisted && !isLocalReplicaExcludedFenced(service)) {
+    return Object.freeze({success: false, fenced: false});
+  }
   await service.onExcludedMemberFenced?.(service, recovery);
   return Object.freeze({
     success: true,

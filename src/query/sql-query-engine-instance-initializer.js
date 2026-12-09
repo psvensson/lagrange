@@ -204,6 +204,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
   engine.authoritativeRoutingOverlay = {
     getPartitionById: (partitionId) =>
       engine.getAuthoritativeRoutingOverlayPartition(partitionId),
+    getAuthoritativePartitionById: (partitionId) =>
+      engine.getAuthoritativeRoutingOverlayPartition(partitionId),
     getServicesForPartition: (partitionId) =>
       engine.getAuthoritativeRoutingOverlayServices(partitionId),
     shouldMaskCacheServicesForPartition: (partitionId) =>
