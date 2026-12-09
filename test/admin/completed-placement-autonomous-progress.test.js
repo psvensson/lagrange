@@ -187,12 +187,29 @@ test('ordinary observations remain mutation-free during degradation through prod
   // 3. Bounded probe deadline expiration on ordinary observation
   const originalResolve =
     api.controlSnapshot.resolveLocalControlSnapshot.bind(api.controlSnapshot);
+  let releaseBlockedResolve;
+  let blockedResolveFinished;
+  const blockedResolveGate = new Promise((resolve) => {
+    releaseBlockedResolve = resolve;
+  });
   api.controlSnapshot.resolveLocalControlSnapshot = async (options = {}) => {
-    await new Promise((resolve) => setTimeout(resolve, 25));
-    return originalResolve(options);
+    blockedResolveFinished = (async () => {
+      await blockedResolveGate;
+      return originalResolve(options);
+    })();
+    return blockedResolveFinished;
   };
-  await api.controlSnapshot.buildControlSnapshotQueryResult({queryTimeoutMs: 6});
-  api.controlSnapshot.resolveLocalControlSnapshot = originalResolve;
+  let boundedResult;
+  try {
+    boundedResult = await api.controlSnapshot.buildControlSnapshotQueryResult({
+      queryTimeoutMs: 250,
+    });
+  } finally {
+    api.controlSnapshot.resolveLocalControlSnapshot = originalResolve;
+    releaseBlockedResolve();
+    await blockedResolveFinished;
+  }
+  assert.equal(boundedResult.count, 1);
 
   // 4. Drain delayed tasks (virtual clock timers, real timers, and microtasks/immediates)
   f.clock.advance(60_000);
