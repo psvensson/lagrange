@@ -29,6 +29,13 @@ import {
   SELECTION_SAFETY_FLOOR,
 } from './checks/impact-proof-cone-constants.js';
 import {execGit} from './checks/git-invocation.js';
+import {describeCheckout} from './test-execution-report.js';
+import {
+  CENSUS_EVENT_KIND, EXECUTION_CONTEXT_ENV, EXECUTION_ITEM_KIND, EXECUTION_SURFACE,
+  EXECUTION_VERDICT, PROOF_OBLIGATION, appendCensusEvent, describeEnvelope,
+  describeInvocationContext, envelopeFingerprint, readInvocationContext,
+  serializeInvocationContext,
+} from './test-execution-sections.js';
 
 const CHANGED_FLAG = '--changed';
 const DIFF_BASE_FLAG = '--diff-base';
@@ -39,6 +46,7 @@ const RUNNER_STDIO = Object.freeze(['pipe', 'inherit', 'inherit']);
 const UTF8_ENCODING = 'utf8';
 const GIT_DIFF_NAME_ONLY_ARGS = ['diff', '--name-only', '--end-of-options'];
 const GIT_HEAD_REF = 'HEAD';
+const COMMAND_RUN_QUEST_PROOF = 'run-quest-proof';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
@@ -119,12 +127,39 @@ if (dryRun) {
 if (!dryRun) {
   // Run the whole selection through the classified runner, which plans its
   // lanes and jobs and prepares its prerequisites before any test starts.
+  const inheritedSurface = readInvocationContext(process.env)?.surface ??
+    EXECUTION_SURFACE.AUTHOR_VERIFICATION;
+  const obligationMap = Object.fromEntries(selection.selectedTests.map((file) => [
+    file, [PROOF_OBLIGATION.IMPACT_WITNESS],
+  ]));
+  const context = describeInvocationContext({
+    surface: inheritedSurface, command: COMMAND_RUN_QUEST_PROOF,
+    obligations: [PROOF_OBLIGATION.IMPACT_WITNESS], obligationMap,
+  }, process.env);
+  const startedMs = Date.now();
   const result = spawnSync(
     process.execPath,
     [path.join(root, TEST_RUNNER), STDIN_FLAG],
-    {cwd: root, input: `${selection.selectedTests.join(NEWLINE_SEPARATOR)}${NEWLINE_SEPARATOR}`,
-      stdio: [...RUNNER_STDIO]});
+    {
+      cwd: root,
+      env: {...process.env, [EXECUTION_CONTEXT_ENV]: serializeInvocationContext(context)},
+      input: `${selection.selectedTests.join(NEWLINE_SEPARATOR)}${NEWLINE_SEPARATOR}`,
+      stdio: [...RUNNER_STDIO],
+    },
+  );
+  const finishedMs = Date.now();
   const status = result.status ?? 1;
+  const envelope = describeEnvelope(root, process.env);
+  appendCensusEvent(root, {
+    eventKind: CENSUS_EVENT_KIND.ITEM, itemKind: EXECUTION_ITEM_KIND.MANIFEST_COMMAND,
+    id: COMMAND_RUN_QUEST_PROOF, surface: context.surface, invocation: context,
+    obligation: PROOF_OBLIGATION.IMPACT_WITNESS,
+    verdict: status === 0 ? EXECUTION_VERDICT.PASS : EXECUTION_VERDICT.FAIL,
+    startedAt: new Date(startedMs).toISOString(),
+    finishedAt: new Date(finishedMs).toISOString(),
+    durationMs: Math.max(0, finishedMs - startedMs),
+    checkout: describeCheckout(root), envelope, envFingerprint: envelopeFingerprint(envelope),
+  });
   console.error(status === 0 ?
     `${OUTCOME_PASS} quest-proof: ${selection.counts.uniqueSelected} tests passed` :
     `${OUTCOME_FAIL} quest-proof: the classified runner exited ${status}`);

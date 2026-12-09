@@ -48,12 +48,72 @@ set -euo pipefail
 # names the stage that failed instead of dying silently mid-gate.
 GATE_STARTED_AT=$(date +%s)
 CURRENT_STAGE="preflight"
+STAGE_STARTED_MS="$(date +%s%3N)"
+STAGE_STARTED_ISO="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+CENSUS_STAGES_FILE=""
+if [ "${LAGRANGE_EXECUTION_CENSUS_FILE:-}" != "off" ]; then
+  CENSUS_STAGES_FILE="$(mktemp)"
+fi
+record_stage_census() {
+  local name="$1" verdict="$2"
+  [ -n "${CENSUS_STAGES_FILE}" ] || return 0
+  case "${name}" in
+    unused-files|lint|corpus-ratchets|circular-dependencies|unused-exports|cleanliness|thermal-headroom)
+      local end_ms finished_iso dur_ms
+      end_ms="$(date +%s%3N)"
+      finished_iso="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+      dur_ms=$((end_ms - STAGE_STARTED_MS))
+      printf '%s\t%s\t%s\t%s\t%s\n' "${name}" "${verdict}" "${dur_ms}" "${STAGE_STARTED_ISO}" "${finished_iso}" >> "${CENSUS_STAGES_FILE}"
+      ;;
+  esac
+}
+flush_prepush_census() {
+  if [ -n "${CENSUS_STAGES_FILE}" ] && [ -s "${CENSUS_STAGES_FILE}" ] && [ -f "scripts/test-execution-sections.js" ]; then
+    node --input-type=module -e "
+      import fs from 'node:fs';
+      import {describeCheckout} from './scripts/test-execution-report.js';
+      import {
+        CENSUS_EVENT_KIND, EXECUTION_ITEM_KIND, EXECUTION_SURFACE, PROOF_OBLIGATION,
+        appendCensusEvent, describeEnvelope, describeInvocationContext, envelopeFingerprint,
+      } from './scripts/test-execution-sections.js';
+      const cwd = process.cwd();
+      const inv = describeInvocationContext({surface: EXECUTION_SURFACE.PUBLICATION, command: 'pre-push'});
+      const checkout = describeCheckout(cwd);
+      const envelope = describeEnvelope(cwd);
+      const envFingerprint = envelopeFingerprint(envelope);
+      for (const line of fs.readFileSync(process.argv[1], 'utf8').split('\n')) {
+        if (!line) continue;
+        const [id, verdict, dur, startedAt, finishedAt] = line.split('\t');
+        const isGate = id === 'cleanliness' || id === 'thermal-headroom';
+        appendCensusEvent(cwd, {
+          eventKind: CENSUS_EVENT_KIND.ITEM,
+          itemKind: isGate ? EXECUTION_ITEM_KIND.GATE_CHECK : EXECUTION_ITEM_KIND.STATIC_AUDIT,
+          id: 'pre-push:' + id, surface: inv.surface, invocation: inv,
+          obligation: isGate ? PROOF_OBLIGATION.GATE_INTEGRITY : PROOF_OBLIGATION.PRE_PUSH_RATCHET,
+          verdict, durationMs: Number(dur), startedAt, finishedAt, checkout, envelope, envFingerprint,
+        });
+      }
+    " "${CENSUS_STAGES_FILE}" 2>/dev/null || true
+  fi
+  if [ -n "${CENSUS_STAGES_FILE}" ]; then
+    rm -f "${CENSUS_STAGES_FILE}"
+  fi
+}
 stage() {
+  record_stage_census "${CURRENT_STAGE}" "pass"
   CURRENT_STAGE="$1"
+  STAGE_STARTED_MS="$(date +%s%3N)"
+  STAGE_STARTED_ISO="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
   echo "[pre-push +$(( $(date +%s) - GATE_STARTED_AT ))s] >> ${CURRENT_STAGE}: ${2:-}"
 }
 report_gate_exit() {
   status="${1:-$?}"
+  if [ "${status}" -ne 0 ]; then
+    record_stage_census "${CURRENT_STAGE}" "fail"
+  else
+    record_stage_census "${CURRENT_STAGE}" "pass"
+  fi
+  flush_prepush_census
   elapsed=$(( $(date +%s) - GATE_STARTED_AT ))
   if [ "${status}" -ne 0 ]; then
     echo "" >&2

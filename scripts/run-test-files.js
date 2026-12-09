@@ -17,7 +17,9 @@ import {
   AUTOMATIC_RERUN_MAX_FILES, EXECUTION_SECTIONS_ENV, RETRY_FAILED_ONCE_ENABLED,
   RETRY_FAILED_ONCE_ENV, TAP_ASSERTIONS_FAILED,
 } from './test-execution-report.js';
-import {executionSections} from './test-execution-sections.js';
+import {
+  ATTEMPT_TRIGGER, EXECUTION_CENSUS_FILE_ENV, EXECUTION_CONTEXT_ENV, executionSections,
+} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
   DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
@@ -329,6 +331,8 @@ function prepareTestRun(file, options) {
   // repositories), and its sections would be read as this proof's
   // (proof-receipt-bound-to-validated-execution).
   delete env[EXECUTION_SECTIONS_ENV];
+  delete env[EXECUTION_CONTEXT_ENV];
+  delete env[EXECUTION_CENSUS_FILE_ENV];
   delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
   delete env[DISPATCH_GATE_REFUSAL_FILE_ENV];
   delete env[DISPATCH_GATE_THERMAL_ENV];
@@ -568,7 +572,7 @@ function launchFile(run, launch, limits) {
   }
 }
 
-function finalizeTestRun(run, processResult, elapsedMs) {
+function finalizeTestRun(run, processResult, elapsedMs, timing = null) {
   closeCapture(run);
   const parse = createTapAnalysis();
   let sawTopLevelTime = false;
@@ -614,6 +618,9 @@ function finalizeTestRun(run, processResult, elapsedMs) {
   return {
     ...analysis,
     elapsedMs,
+    startedAt: timing?.startedAt ?? null,
+    finishedAt: timing?.finishedAt ?? null,
+    trigger: timing?.trigger ?? null,
     file: run.relativeFile,
     firstFailureLine: reasons.length === 0 ? null :
       firstFailedAssertion ?? reasons[0],
@@ -692,15 +699,18 @@ function settleResult(result, options) {
 
 function preparationFailure(file, error) {
   return {
-    assertions: 0,
-    elapsedMs: 0,
-    file,
-    firstFailureLine: error.message,
-    ok: false,
-    output: '',
-    reasons: [error.message],
-    status: TEST_PROCESS_NOT_STARTED,
-    stderr: '',
+    assertions: 0, elapsedMs: 0, startedAt: null, finishedAt: null, trigger: null, file,
+    firstFailureLine: error.message, ok: false, output: '', reasons: [error.message],
+    status: TEST_PROCESS_NOT_STARTED, stderr: '',
+  };
+}
+
+function attemptTiming(startedAt, finishedAt, options) {
+  return {
+    startedAt: new Date(startedAt).toISOString(),
+    finishedAt: new Date(finishedAt).toISOString(),
+    trigger: options.trigger ??
+      (options.attempt === RETRY_ATTEMPT ? ATTEMPT_TRIGGER.IN_RUN_RETRY : null),
   };
 }
 
@@ -725,12 +735,11 @@ function runTestFileSync(file, {runProcess = spawnSync, ...options} = {}) {
   const startedAt = Date.now();
   const processResult = launchFile(run, runProcess, {
     timeout: run.budgetMs, killSignal: PROCESS_KILL_SIGNAL});
+  const finishedAt = Date.now();
   const result = finalizeTestRun(run, {
-    error: processResult.error,
-    signal: processResult.signal,
-    status: processResult.status,
-    timedOut: processResult.error?.code === 'ETIMEDOUT',
-  }, Date.now() - startedAt);
+    error: processResult.error, signal: processResult.signal,
+    status: processResult.status, timedOut: processResult.error?.code === 'ETIMEDOUT',
+  }, finishedAt - startedAt, attemptTiming(startedAt, finishedAt, options));
   return settleResult(result, options);
 }
 
@@ -757,12 +766,9 @@ function runTestFile(file, options = {}) {
     });
     child.on(PROCESS_EVENT.CLOSE, (status, signal) => {
       clearTimeout(timeout);
-      const result = finalizeTestRun(run, {
-        error: spawnError,
-        signal,
-        status,
-        timedOut,
-      }, Date.now() - startedAt);
+      const finishedAt = Date.now();
+      const result = finalizeTestRun(run, {error: spawnError, signal, status, timedOut},
+        finishedAt - startedAt, attemptTiming(startedAt, finishedAt, options));
       resolve(settleResult(result, options));
     });
   });
@@ -809,7 +815,7 @@ async function main() {
     process.stderr.write(`${FAILURE_REASON.NO_FILTER_MATCHES}\n`);
     return FAILURE_EXIT_CODE;
   }
-  const report = executionSections(files);
+  const report = executionSections(files, process.env, {jobs: options.jobs});
   const runOptions = {
     ...options, dispatchGate,
     ledgerFile: path.resolve(process.cwd(), TEST_RESULTS_LEDGER_FILE),
@@ -963,23 +969,8 @@ const IS_MAIN = path.resolve(process.argv[1] || '') === fileURLToPath(import.met
 if (IS_MAIN) process.exitCode = await main();
 
 export {
-  RETRY_FAILED_ONCE_ENABLED,
-  RETRY_FAILED_ONCE_ENV,
-  TEST_FILE_LINE,
-  TEST_HEAP_ENV,
-  TEST_NODE_ARGS,
-  TEST_RESULTS_LEDGER_ROTATE_BYTES,
-  analyzeTapOutput,
-  filterTestFiles,
-  formatBatchSignalLine,
-  formatPlannedLine,
-  formatTestFilesSummary,
-  parseOptions,
-  relayedLine,
-  retryFailedOnce,
-  runTestFile,
-  runTestFileSync,
-  runTestFiles,
-  testFileVerdictReader,
-  testNodeArgs,
+  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, TEST_FILE_LINE, TEST_HEAP_ENV,
+  TEST_NODE_ARGS, TEST_RESULTS_LEDGER_ROTATE_BYTES, analyzeTapOutput, filterTestFiles,
+  formatBatchSignalLine, formatPlannedLine, formatTestFilesSummary, parseOptions, relayedLine,
+  retryFailedOnce, runTestFile, runTestFileSync, runTestFiles, testFileVerdictReader, testNodeArgs,
 };

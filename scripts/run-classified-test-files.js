@@ -72,6 +72,9 @@ import {parseLaneArgs, planLane} from './plan-test-lane.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
 import {
+  EXECUTION_CONTEXT_ENV, describeInvocationContext, serializeInvocationContext,
+} from './test-execution-sections.js';
+import {
   appendArrayValue,
   appendArrayValues,
   copyOwnDataRecord,
@@ -509,12 +512,14 @@ function reportNotRun(plan, laneIndex, firstFile, write, refusal) {
 // prepareTestRun strips before launching individual tests). The lane cap is
 // consumed here too. A floor, not a cap: the runner owns the final TAP_TIMEOUT
 // and lifts it to the file's declared budget when that is larger.
-function laneEnv(env, resourceClass, gateIntervalMs, checkThermal, refusalFile) {
+function laneEnv(env, resourceClass, gateIntervalMs, checkThermal, refusalFile, jobs) {
   const gated = {
     ...env,
     [THERMAL_SKIP_ENV]: THERMAL_SKIP_VALUE,
     [DISPATCH_GATE_INTERVAL_MS_ENV]: `${gateIntervalMs}`,
     [DISPATCH_GATE_REFUSAL_FILE_ENV]: refusalFile,
+    [EXECUTION_CONTEXT_ENV]: serializeInvocationContext(
+      describeInvocationContext({lane: resourceClass, jobs}, env)),
   };
   delete gated[LANE_JOBS_CAP_ENV];
   if (checkThermal) {
@@ -614,7 +619,8 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
       laneResult(withDispatchRefusalFile((refusalFile) =>
         run.spawn(process.execPath, batchArgs(jobs, lane.files), {
           cwd: run.root,
-          env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
+          env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile,
+            jobs),
           stdio: 'inherit',
         })), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
@@ -682,6 +688,7 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
     return await runPlacedTestFiles(files, {...placementDeps({
       root,
       failFast,
+      ...(options.env ? {env: options.env} : {}),
       controllerCapability: prepared.capability,
       planCosts: (planned) => withRequirements(estimateFileCosts(
         planClassifiedTestFiles(root, planned), lastResultsRoots(root)), prepared.requires),

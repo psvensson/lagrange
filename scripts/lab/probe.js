@@ -24,7 +24,7 @@ import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
 import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-files.js';
 import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
-  executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
+  executionReportOption, failoverEnv, isRelayedMetadataLine, relayExecutionReportLines,
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
@@ -1699,9 +1699,9 @@ export async function runPlacedTestFiles(files, deps) {
   // the local child is cut first and every lab shard is aborted together,
   // synchronously.
   let here = null;
-  const runHere = (planned) => {
-    here = deps.runLocalChild ? deps.runLocalChild(planned) :
-      {done: Promise.resolve(deps.runLocal(planned, {}))};
+  const runHere = (planned, env = null) => {
+    here = deps.runLocalChild ? deps.runLocalChild(planned, env ? {envOverride: env} : undefined) :
+      {done: Promise.resolve(deps.runLocal(planned, env ? {env} : {}))};
     return here.done;
   };
   const release = abortOnSignals(deps, () => {
@@ -1798,7 +1798,7 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
     write(`${PLACEMENT_TEXT.PREFIX}${PLACEMENT_TEXT.OVER_CAP}`);
     statuses.push(1);
   } else if (redCount > 0) {
-    statuses.push(await runHere(reruns.flatMap((rerun) => rerun.red)));
+    statuses.push(await runHere(reruns.flatMap((rerun) => rerun.red), failoverEnv(deps.env)));
     for (const {shard, red} of reruns) {
       const misses = red.filter((file) => deps.lastGreen(file));
       if (misses.length === 0) continue;
@@ -1806,7 +1806,7 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
       await fleet.record(shard.machine.name, shard.machine.gapsKey, misses);
     }
   }
-  if (fallback.length > 0) statuses.push(await runHere(fallback));
+  if (fallback.length > 0) statuses.push(await runHere(fallback, failoverEnv(deps.env)));
   return statuses.find((status) => status !== 0) ?? 0;
 }
 
@@ -2447,20 +2447,20 @@ async function discoverPlacement(root, env, sha) {
 // this event loop had written found the non-blocking socket empty and died
 // with EAGAIN - every child, when this process was busy for 300 ms after the
 // spawn (found 2026-09-23). The file is unlinked once the child holds it.
-function runClassifiedChild(root, files, env, {onLine = null, checkBase = EMPTY} = {}) {
+function runClassifiedChild(root, files, env,
+  {onLine = null, checkBase = EMPTY, envOverride = null} = {}) {
   const output = onLine ? PLACEMENT_STDIO_PIPE : PLACEMENT_STDIO_INHERIT;
   const listDir = path.join(root, PLACEMENT_LOG_PARENT);
   fs.mkdirSync(listDir, {recursive: true});
   const list = path.join(listDir, `${PLACEMENT_CHILD_LIST_PREFIX}${process.pid}-` +
-    `${Date.now().toString(PLACEMENT_RUN_RADIX)}-${childListCount += 1}` +
-    `${PLACEMENT_CHILD_LIST_SUFFIX}`);
+    `${Date.now().toString(PLACEMENT_RUN_RADIX)}-${childListCount += 1}${PLACEMENT_CHILD_LIST_SUFFIX}`);
   fs.writeFileSync(list, files.join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE);
   const input = fs.openSync(list, PLACEMENT_READ_FLAG);
   let child;
   try {
     child = spawn(process.execPath, [PLACEMENT_RUNNER, PLACEMENT_RUNNER_STDIN], {
       cwd: root,
-      env: {...env, [PLACEMENT_ENV]: PLACEMENT_LOCAL,
+      env: {...(envOverride || env), [PLACEMENT_ENV]: PLACEMENT_LOCAL,
         ...(checkBase ? {[PLACEMENT_FORWARDED_ENV.CHECK_BASE]: checkBase} : {})},
       stdio: [input, output, output],
       detached: true,
@@ -2495,7 +2495,7 @@ export function placementDeps({root, failFast = false, env = process.env,
   planCosts, runLocal, lastGreen, controllerCapability}) {
   return {
     failFast, env, planCosts, runLocal, lastGreen, controllerCapability,
-    runLocalChild: (files) => runClassifiedChild(root, files, env),
+    runLocalChild: (files, options) => runClassifiedChild(root, files, env, options),
     commitAt: () => commitAt(root, env),
     checkBase: () => resolvedCheckBaseCommit(null, env, root),
     discover: (sha) => discoverPlacement(root, env, sha),

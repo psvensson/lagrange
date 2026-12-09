@@ -6,7 +6,7 @@ import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {readNightlyFile, assertNightlyDirectory, stockholmDate} from '../nightly-lab-admission.js';
-import {fileResultRecord} from '../test-execution-report.js';
+import {RUNNER_KIND, buildTimedFileResultRecord} from '../test-execution-sections.js';
 import {wholeCorpusFiles} from '../plan-test-lane.js';
 import {runTestFileSync} from '../run-test-files.js';
 import {startNightlyGuest} from './nightly-guest.js';
@@ -334,9 +334,11 @@ function corpus(request, checkout, evidenceDirectory, launch) {
         resultsDirectory: path.join(evidenceDirectory, TAP),
         ledgerFile: path.join(evidenceDirectory, LEDGER), runProcess: launch});
       const run = {runId: request.worker + SEPARATOR + file, elapsedMs: observed.elapsedMs,
+        durationMs: observed.elapsedMs, startedAt: observed.startedAt ?? null,
+        finishedAt: observed.finishedAt ?? null, runnerKind: RUNNER_KIND.NIGHTLY_JAIL,
         checkout, argv: [NIGHTLY_CORPUS],
-        planned: [file], results: [fileResultRecord(observed)], exitStatus: observed.ok ? 0 : 1,
-        complete: true};
+        planned: [file], results: [buildTimedFileResultRecord(file, observed)],
+        exitStatus: observed.ok ? 0 : 1, complete: true};
       fs.appendFileSync(path.join(evidenceDirectory, RESULTS), JSON.stringify(run) + NEWLINE);
       runs.push(run);
     } catch (error) {

@@ -489,6 +489,7 @@ for (const owner of [
   'scripts/publish-head.js',
   'scripts/checks/local-corpus-observation.js',
   'scripts/checks/local-corpus-execution.js',
+  'scripts/execution-census/census.js',
 ]) {
   test(`a range that changes ${owner} cannot be cleared by the continuation it changed`, (t) => {
     const fixture = repositoryFixture(t);

@@ -11,6 +11,9 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {requiresInventoryRefresh} from '../generate-integration-metadata.js';
+import {
+  CENSUS_EVENT_KIND, EXECUTION_SURFACE, appendCensusEvent,
+} from '../test-execution-sections.js';
 
 import {
   CERTIFICATION_ONLY_PROBES, CLASS_FIX, ENTRY_TYPE, EPIC_PROOF, EPIC_STATUS,
@@ -236,7 +239,20 @@ function note(root, options) {
     entry.at = headSha(root);
     entry.candidateDigest = computeCandidateDigest(root, quest, undefined, entry.at);
   }
-  return {id: quest.id, entry: appendEntry(root, quest.id, entry)};
+  const appended = appendEntry(root, quest.id, entry);
+  if (appended.type === ENTRY_TYPE.VERIFICATION) {
+    appendCensusEvent(root, {
+      eventKind: CENSUS_EVENT_KIND.VERIFICATION,
+      surface: EXECUTION_SURFACE.INDEPENDENT_REVIEW,
+      questId: quest.id,
+      verifier: appended.verifier,
+      verdict: appended.verdict,
+      at: appended.at,
+      candidateDigest: appended.candidateDigest,
+      recordedAt: appended.ts,
+    });
+  }
+  return {id: quest.id, entry: appended};
 }
 
 // --- probe ---------------------------------------------------------------------

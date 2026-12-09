@@ -119,11 +119,59 @@ if [ "$REGEN_INTEGRATION_METADATA" = "1" ] && [ "$SOLVER_AUTHORIZED" = "0" ] \
 fi
 
 FAILURES=0
+CENSUS_STAGES_FILE=""
+if [ "${LAGRANGE_EXECUTION_CENSUS_FILE:-}" != "off" ]; then
+  CENSUS_STAGES_FILE="$(mktemp)"
+fi
+flush_precommit_census() {
+  local exit_code="$1"
+  if [ -n "${CENSUS_STAGES_FILE}" ] && [ -s "${CENSUS_STAGES_FILE}" ] && [ -f "scripts/test-execution-sections.js" ]; then
+    node --input-type=module -e "
+      import fs from 'node:fs';
+      import {describeCheckout} from './scripts/test-execution-report.js';
+      import {
+        CENSUS_EVENT_KIND, EXECUTION_ITEM_KIND, EXECUTION_SURFACE, PROOF_OBLIGATION,
+        appendCensusEvent, describeEnvelope, describeInvocationContext, envelopeFingerprint,
+      } from './scripts/test-execution-sections.js';
+      const cwd = process.cwd();
+      const inv = describeInvocationContext({surface: EXECUTION_SURFACE.AUTHOR_VERIFICATION, command: 'pre-commit'});
+      const checkout = describeCheckout(cwd);
+      const envelope = describeEnvelope(cwd);
+      const envFingerprint = envelopeFingerprint(envelope);
+      for (const line of fs.readFileSync(process.argv[1], 'utf8').split('\n')) {
+        if (!line) continue;
+        const [id, verdict, dur, startedAt, finishedAt] = line.split('\t');
+        appendCensusEvent(cwd, {
+          eventKind: CENSUS_EVENT_KIND.ITEM, itemKind: EXECUTION_ITEM_KIND.STATIC_AUDIT,
+          id: 'pre-commit:' + id, surface: inv.surface, invocation: inv,
+          obligation: PROOF_OBLIGATION.PRE_COMMIT_STAGED, verdict, durationMs: Number(dur),
+          startedAt, finishedAt, checkout, envelope, envFingerprint,
+        });
+      }
+    " "${CENSUS_STAGES_FILE}" 2>/dev/null || true
+  fi
+  if [ -n "${CENSUS_STAGES_FILE}" ]; then
+    rm -f "${CENSUS_STAGES_FILE}"
+  fi
+  return "${exit_code}"
+}
+trap 'flush_precommit_census $?' EXIT
+
 run_check() {
   local label="$1"; shift
+  local start_ms end_ms dur_ms verdict="pass" started_iso finished_iso
+  start_ms="$(date +%s%3N)"
+  started_iso="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
   if ! "$@"; then
     echo "pre-commit: FAIL - ${label}"
     FAILURES=$((FAILURES + 1))
+    verdict="fail"
+  fi
+  end_ms="$(date +%s%3N)"
+  finished_iso="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
+  dur_ms=$((end_ms - start_ms))
+  if [ -n "${CENSUS_STAGES_FILE}" ]; then
+    printf '%s\t%s\t%s\t%s\t%s\n' "${label}" "${verdict}" "${dur_ms}" "${started_iso}" "${finished_iso}" >> "${CENSUS_STAGES_FILE}"
   fi
 }
 

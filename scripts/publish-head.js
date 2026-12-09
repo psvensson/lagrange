@@ -6,23 +6,31 @@ import {spawn, spawnSync} from 'node:child_process';
 
 import {ACTION, authorizeAction, isAuthorized} from './action-authority.js';
 import {fileURLToPath} from 'node:url';
-
 import {ACCEPTANCE_PROOF} from './checks/acceptance-proof-manifest-constants.js';
 import {PROOF_SCOPE_PATH, WORKSPACE_INJECTION_ENV} from './checks/change-selection-constants.js';
 import {prepareProofCheckout} from './checks/proof-checkout-preparation.js';
 import {wholeCorpusFiles} from './plan-test-lane.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {spawnGit} from './checks/git-invocation.js';
-import {EXECUTION_REPORT_PATH, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV}
-  from './test-execution-report.js';
-import {invalidateRetainedUnits, validateRerunRequest, withRerunRequest}
-  from './test-execution-retention.js';
+import {
+  EXECUTION_REPORT_PATH, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV,
+} from './test-execution-report.js';
+import {
+  EXECUTION_CONTEXT_ENV, EXECUTION_SURFACE, archiveExecutionReportToCensus,
+  describeInvocationContext, serializeInvocationContext,
+} from './test-execution-sections.js';
+import {
+  invalidateRetainedUnits, validateRerunRequest, withRerunRequest,
+} from './test-execution-retention.js';
 import {executeLocalCorpus} from './checks/local-corpus-execution.js';
-import {LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExecutionState,
+import {
+  LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExecutionState,
   corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
-  requireGroupTermination, withCorpusMutation} from './checks/local-corpus-observation.js';
-import {CONTROLLER_RESERVATION_KIND, acquireControllerReservation}
-  from './lab/controller-reservation.js';
+  requireGroupTermination, withCorpusMutation,
+} from './checks/local-corpus-observation.js';
+import {
+  CONTROLLER_RESERVATION_KIND, acquireControllerReservation,
+} from './lab/controller-reservation.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -196,6 +204,7 @@ const DIRECTORY_LINK_TYPE = 'dir';
 const FILE_LINK_TYPE = 'file';
 const PUBLISH_RESERVATION_PREFIX = 'publish ';
 const PUBLISH_RESERVATION_MINUTES = 15;
+const PUBLISH_COMMAND_NAME = 'publish-head';
 
 function childOptions(options) {
   return {
@@ -435,6 +444,8 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args, reservatio
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
   const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv};
   gateEnv[WORKSPACE_INJECTION_ENV] = GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
+  gateEnv[EXECUTION_CONTEXT_ENV] = serializeInvocationContext(describeInvocationContext(
+    {surface: EXECUTION_SURFACE.PUBLICATION, command: PUBLISH_COMMAND_NAME}, gateEnv));
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
   if (!preparation.ok) throw new Error(preparation.problem);
@@ -1141,14 +1152,12 @@ export function publishExactHead(root, args = {}, options = {}) {
   publishStage(PUBLISH_STAGE_LABEL.RESOLVE_HEAD);
   const head = git(root, [REV_PARSE_COMMAND, HEAD_REF]);
   const remoteBefore = remoteMainSha(root);
-  publishStage(PUBLISH_STAGE_LABEL.VALIDATE_REQUEST +
-    head.slice(0, PUBLISH_SHORT_SHA_LENGTH));
+  publishStage(PUBLISH_STAGE_LABEL.VALIDATE_REQUEST + head.slice(0, PUBLISH_SHORT_SHA_LENGTH));
   const runner = validatePublishRequest({runner: args.runner || null,
     fixesRed: args.fixesRed || null, reason: args.reason || null, remoteSha: remoteBefore});
   assertFastForward(root, remoteBefore, head);
   validateRerunRequest(root, head, args.rerunOutstanding);
-  assertWorkspaceDependencySources(root, args,
-    options.log || ((line) => process.stdout.write(line)));
+  assertWorkspaceDependencySources(root, args, options.log || ((l) => process.stdout.write(l)));
   const writeLine = options.write || ((line) => process.stdout.write(`${line}${NEWLINE}`));
   const localCorpus = {dir: ''};
   localCorpusBookkeeping(writeLine, () => {
@@ -1174,23 +1183,17 @@ export function publishExactHead(root, args = {}, options = {}) {
       {cwd: root});
     added = true;
     publishStage(PUBLISH_STAGE_LABEL.RUN_GATE);
-    // An operator's request holds for this gate alone, however it ends.
     const gateEnv = withRerunRequest(root, head, args.rerunOutstanding,
       () => gateExactHead(run, root, worktree, head, remoteBefore, args, reservation.env));
     publishStage(PUBLISH_STAGE_LABEL.PUSH);
     const {ciUrl, remoteAfter} = pushGatedHead(run, root, worktree, head, gateEnv, options.queryCi);
-    // Daytime publishes supersede any stale prior full-corpus run for an older
-    // head, without auto-spawning a detached full-corpus run (owner 3-tier
-    // policy 2026-12-04: Tier 2 nightly / explicit --post-merge owns full runs).
     if (localCorpus.dir) {
-      localCorpusBookkeeping(writeLine, () =>
-        supersedeLocalCorpus(localCorpus.dir, head, writeLine));
+      localCorpusBookkeeping(writeLine,
+        () => supersedeLocalCorpus(localCorpus.dir, head, writeLine));
     }
-    publishStage(PUBLISH_STAGE_LABEL.RECEIPT +
-      remoteAfter.slice(0, PUBLISH_SHORT_SHA_LENGTH));
+    publishStage(PUBLISH_STAGE_LABEL.RECEIPT + remoteAfter.slice(0, PUBLISH_SHORT_SHA_LENGTH));
     retained = null;
-    const receipt = buildPublishReceipt(
-      {head, remoteBefore, remoteAfter, runner, ciUrl}, args);
+    const receipt = buildPublishReceipt({head, remoteBefore, remoteAfter, runner, ciUrl}, args);
     const file = receiptPath(root, head);
     fs.mkdirSync(path.dirname(file), {recursive: true});
     fs.writeFileSync(file, `${JSON.stringify(receipt, null, 2)}\n`);
@@ -1200,13 +1203,15 @@ export function publishExactHead(root, args = {}, options = {}) {
     throw error;
   } finally {
     reservation.release();
+    if (worktree) {
+      archiveExecutionReportToCensus(root, path.join(worktree, EXECUTION_REPORT_PATH),
+        {surface: EXECUTION_SURFACE.PUBLICATION, command: PUBLISH_COMMAND_NAME});
+    }
     if (retained) process.stderr.write(`${RETAINED_PREFIX}${retained}\n`);
     if (added) {
       checkedGit([WORKTREE_COMMAND, WORKTREE_REMOVE, FORCE_ARGUMENT, worktree],
         {cwd: root, allowFailure: true});
-    } else if (worktree) {
-      fs.rmSync(worktree, {recursive: true, force: true});
-    }
+    } else if (worktree) fs.rmSync(worktree, {recursive: true, force: true});
   }
 }
 
@@ -1222,18 +1227,15 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index];
     if (token === RUNNER_ARGUMENT) parsed.runner = valueAfter(index++, token);
-    else if (token === FIXES_RED_ARGUMENT) {
-      parsed.fixesRed = valueAfter(index++, token);
-    } else if (token === REASON_ARGUMENT) parsed.reason = valueAfter(index++, token);
+    else if (token === FIXES_RED_ARGUMENT) parsed.fixesRed = valueAfter(index++, token);
+    else if (token === REASON_ARGUMENT) parsed.reason = valueAfter(index++, token);
     else if (token === ALLOW_MISSING_DATA_ARGUMENT) parsed.allowMissingData = true;
     else if (token === RERUN_OUTSTANDING_ARGUMENT) {
       parsed.rerunOutstanding = valueAfter(index++, token);
-    } else if (token === POST_MERGE_ARGUMENT) {
-      parsed.postMerge = valueAfter(index++, token);
-    } else throw new Error(`publish: unknown argument ${token}`);
+    } else if (token === POST_MERGE_ARGUMENT) parsed.postMerge = valueAfter(index++, token);
+    else throw new Error(`publish: unknown argument ${token}`);
   }
-  if (parsed.postMerge && Object.keys(parsed).some((key) =>
-    !POST_MERGE_OPTIONS.includes(key))) {
+  if (parsed.postMerge && Object.keys(parsed).some((key) => !POST_MERGE_OPTIONS.includes(key))) {
     throw new Error(POST_MERGE_TEXT.ONLY_OPTION);
   }
   return parsed;
@@ -1247,12 +1249,11 @@ function main() {
   const argv = process.argv.slice(2);
   if (argv[0] === LOCAL_CORPUS_ARGUMENT && argv.length === 2) {
     const root = process.cwd();
-    const stateDir = localCorpusPlaces(root).stateDir;
-    process.exitCode = runLocalCorpus(root, argv[1], {stateDir});
+    process.exitCode = runLocalCorpus(root, argv[1], {stateDir: localCorpusPlaces(root).stateDir});
     return;
   }
   try {
-    const args = parseArgs(process.argv.slice(2));
+    const args = parseArgs(argv);
     if (args.postMerge) {
       publishStage(PUBLISH_STAGE_LABEL.POST_MERGE +
         args.postMerge.slice(0, PUBLISH_SHORT_SHA_LENGTH));
@@ -1271,8 +1272,7 @@ function main() {
   }
 }
 
-if (process.argv[1] &&
-  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
     main();
   } catch (error) {

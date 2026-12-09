@@ -23,8 +23,6 @@ import {
 } from './test-execution-report.js';
 import {describeEnvelope} from './test-execution-sections.js';
 
-export {describeEnvelope};
-
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayJoin = Function.call.bind(Array.prototype.join);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
@@ -86,6 +84,7 @@ const CONTINUATION_OWNERS = Object.freeze([
   'scripts/publish-head.js',
   'scripts/checks/local-corpus-observation.js',
   'scripts/checks/local-corpus-execution.js',
+  'scripts/execution-census/census.js',
 ]);
 const AUTOMATIC_ROUND = Object.freeze({trigger: CONTINUATION_TRIGGER.AUTOMATIC});
 const REQUEST_REFUSED = 'continuation-request-refused';
@@ -789,3 +788,5 @@ export function executeWithContinuation(ops, reportedRun, unit) {
   }
   return runUnitWhole(settled, reportedRun, unit, directory, env);
 }
+
+export {CONTINUATION_OWNERS, describeEnvelope};

@@ -65,7 +65,9 @@ const RECEIPT_OUTCOME = Object.freeze({
 const TAP_ASSERTIONS_FAILED = 'TAP assertions failed (observed test point)';
 // A gate section carries no run: the obligations a gate around a run executed
 // itself, typed apart from its command's status (readGateSections).
-const SECTION_KIND = Object.freeze({START: 'start', FILE: 'file', END: 'end', GATE: 'gate'});
+const SECTION_KIND = Object.freeze({
+  START: 'start', FILE: 'file', END: 'end', GATE: 'gate', AUDIT: 'audit', REUSE: 'reuse',
+});
 const GIT_REV_PARSE = 'rev-parse';
 // The fields a report cannot be read without, and how a problem names them.
 const REPORT_FIELD = Object.freeze({
@@ -183,9 +185,21 @@ function appendExecutionSection(file, section) {
   fs.appendFileSync(file, `${JSON.stringify(section)}${NEWLINE}`, UTF8);
 }
 
+function finiteNonNegative(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 function attemptRecord(result, attempt) {
-  return {attempt, ok: result.ok === true, assertions: Number(result.assertions) || 0,
-    reasons: Array.isArray(result.reasons) ? [...result.reasons] : []};
+  return {
+    attempt, ok: result.ok === true, assertions: Number(result.assertions) || 0,
+    reasons: Array.isArray(result.reasons) ? [...result.reasons] : [],
+    durationMs: finiteNonNegative(result.durationMs ?? result.elapsedMs),
+    startedAt: isNonEmptyString(result.startedAt) ? result.startedAt : null,
+    finishedAt: isNonEmptyString(result.finishedAt) ? result.finishedAt : null,
+    cpuUserMs: finiteNonNegative(result.cpuUserMs),
+    cpuSystemMs: finiteNonNegative(result.cpuSystemMs),
+    trigger: isNonEmptyString(result.trigger) ? result.trigger : null,
+  };
 }
 
 /**
@@ -221,18 +235,29 @@ function readSectionLines(file) {
   return sections;
 }
 
+function startSectionFields(section) {
+  return {
+    checkout: section.checkout ?? null, argv: section.argv ?? [],
+    planned: section.planned ?? [], envelope: section.envelope ?? null,
+    startedAt: isNonEmptyString(section.startedAt) ? section.startedAt : null,
+    jobs: Number.isInteger(section.jobs) && section.jobs > 0 ? section.jobs : null,
+    lane: isNonEmptyString(section.lane) ? section.lane : null,
+    invocation: isPlainObject(section.invocation) ? section.invocation : null,
+    ...(isPlainObject(section.obligationMap) ? {obligationMap: section.obligationMap} : {}),
+  };
+}
+
 function sectionFields(section, run) {
-  if (section.kind === SECTION_KIND.START) {
-    return {
-      checkout: section.checkout ?? null, argv: section.argv ?? [],
-      planned: section.planned ?? [], envelope: section.envelope ?? null,
-    };
-  }
+  if (section.kind === SECTION_KIND.START) return startSectionFields(section);
   if (section.kind === SECTION_KIND.FILE) {
     return {settled: upsertSettledResult(run.settled, section.result)};
   }
   if (section.kind === SECTION_KIND.END) {
-    return {results: section.results ?? [], exitStatus: section.exitStatus, complete: true};
+    return {
+      results: section.results ?? [], exitStatus: section.exitStatus, complete: true,
+      finishedAt: isNonEmptyString(section.finishedAt) ? section.finishedAt : null,
+      durationMs: finiteNonNegative(section.durationMs),
+    };
   }
   return {};
 }
@@ -255,31 +280,36 @@ function readExecutionRuns(file) {
   return [...runs.values()];
 }
 
-function readGateSections(file) {
-  return readSectionLines(file).filter((section) => section?.kind === SECTION_KIND.GATE);
-}
+const readSectionsOf = (file, kind) =>
+  readSectionLines(file).filter((section) => section?.kind === kind);
+const readGateSections = (file) => readSectionsOf(file, SECTION_KIND.GATE);
+const readAuditSections = (file) => readSectionsOf(file, SECTION_KIND.AUDIT);
+const readReuseSections = (file) => readSectionsOf(file, SECTION_KIND.REUSE);
 
 /**
  * The report a producer writes: its candidate, commands, planned manifest,
  * reused proofs and the runs its sections recorded.
- * @param {{candidate: Object, producer: Object, commands: Object[],
- *   planned: string[], runs: Object[], reusedProofs?: Object[],
- *   continuation?: Object|null, deltaContinuation?: Object|null}} input
+ * @param {Object} input
  * @return {Object}
  */
-function buildExecutionReport({candidate, producer, commands, planned, runs,
-  reusedProofs = [], continuation = null, deltaContinuation = null}) {
-  return {
-    schema: EXECUTION_REPORT_SCHEMA,
-    candidate,
-    producer,
-    commands,
-    planned: [...planned],
-    reusedProofs: [...reusedProofs],
-    runs,
-    ...(continuation === null ? {} : {continuation}),
-    ...(deltaContinuation === null ? {} : {deltaContinuation}),
+const OPTIONAL_REPORT_ARRAY_KEYS = Object.freeze(['audits', 'reuses']);
+const OPTIONAL_REPORT_OBJECT_KEYS = Object.freeze([
+  'continuation', 'deltaContinuation', 'invocation', 'timing',
+]);
+
+function buildExecutionReport(input) {
+  const report = {
+    schema: EXECUTION_REPORT_SCHEMA, candidate: input.candidate, producer: input.producer,
+    commands: input.commands, planned: [...input.planned],
+    reusedProofs: [...(input.reusedProofs ?? [])], runs: input.runs,
   };
+  for (const key of OPTIONAL_REPORT_OBJECT_KEYS) {
+    if (input[key] !== undefined && input[key] !== null) report[key] = input[key];
+  }
+  for (const key of OPTIONAL_REPORT_ARRAY_KEYS) {
+    if (Array.isArray(input[key])) report[key] = [...input[key]];
+  }
+  return report;
 }
 
 function writeExecutionReport(file, report) {
@@ -750,39 +780,14 @@ function receiptExecutionStructureProblems({execution, outcome, contract} = {}) 
 }
 
 export {
-  AUTOMATIC_RERUN_MAX_FILES,
-  CONTINUATION_COMMAND_LABEL,
-  CONTINUATION_OUTCOME,
-  CONTINUATION_REFUSAL,
-  CONTINUATION_TRIGGER,
-  DELTA_CONTINUATION_COMMAND_LABEL,
-  EXECUTION_PROBLEM,
-  EXECUTION_REPORT_PATH,
-  EXECUTION_REPORT_SCHEMA,
-  EXECUTION_SECTIONS_ENV,
-  EXECUTION_SECTIONS_PATH,
-  RETRY_FAILED_ONCE_ENABLED,
-  RETRY_FAILED_ONCE_ENV,
-  RETRY_POLICY,
-  SECTION_KIND,
-  TAP_ASSERTIONS_FAILED,
-  TEST_EXECUTION_OBLIGATION,
-  appendExecutionSection,
-  buildExecutionReport,
-  citesContractProof,
-  continuationPlan,
-  describeCheckout,
-  executionReportProblems,
-  fileResultRecord,
-  hasProducerIdentity,
-  isHexDigest,
-  isNonEmptyString,
-  openExecutionSections,
-  outstandingObligations,
-  readExecutionReport,
-  readExecutionRuns,
-  readGateSections,
-  receiptExecutionStructureProblems,
-  receiptIdentityProblems,
+  AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME,
+  CONTINUATION_REFUSAL, CONTINUATION_TRIGGER, DELTA_CONTINUATION_COMMAND_LABEL, EXECUTION_PROBLEM,
+  EXECUTION_REPORT_PATH, EXECUTION_REPORT_SCHEMA, EXECUTION_SECTIONS_ENV, EXECUTION_SECTIONS_PATH,
+  RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, RETRY_POLICY, SECTION_KIND,
+  TAP_ASSERTIONS_FAILED, TEST_EXECUTION_OBLIGATION, appendExecutionSection, buildExecutionReport,
+  citesContractProof, continuationPlan, describeCheckout, executionReportProblems,
+  fileResultRecord, hasProducerIdentity, isHexDigest, isNonEmptyString, openExecutionSections,
+  outstandingObligations, readAuditSections, readExecutionReport, readExecutionRuns,
+  readGateSections, readReuseSections, receiptExecutionStructureProblems, receiptIdentityProblems,
   writeExecutionReport,
 };

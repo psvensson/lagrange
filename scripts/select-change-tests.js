@@ -58,31 +58,13 @@ import {
   vanishedPaths,
 } from './checks/changed-paths.js';
 import {
-  JSON_DIGIT_MAX,
-  JSON_DIGIT_MIN,
-  JSON_NUMBER_DECIMAL,
-  JSON_NUMBER_EXPONENT_LOWER,
-  JSON_NUMBER_EXPONENT_UPPER,
-  JSON_NUMBER_MINUS,
-  JSON_NUMBER_PLUS,
-  JSON_STRING_ESCAPE,
-  JSON_STRING_QUOTE,
-  INVALID_EXECUTION_PLAN_INPUT_PROBLEM,
-  INVALID_SELECTION_RESULT_PROBLEM,
-  LOCKFILE_PACKAGES_FIELD,
-  LOCKFILE_ROOT_PACKAGE_KEY,
-  PACKAGE_MANIFEST_PATH,
-  PACKAGE_LOCKFILE_PATH,
-  INVALID_SAFETY_SPINE_PROBLEM,
-  REASON_SAFETY_SPINE,
-  REFUSAL_RELEASE_PROOF_REQUIRED,
-  REFUSAL_BANNER,
-  RELEASE_PROOF_HINT,
-  SAFETY_SPINE_PATH,
-  SAFETY_SPINE_TESTS_FIELD,
-  SELECTION_PRECISE,
-  SELECTION_REFUSED,
-  SELECTION_WIDENED,
+  JSON_DIGIT_MAX, JSON_DIGIT_MIN, JSON_NUMBER_DECIMAL, JSON_NUMBER_EXPONENT_LOWER,
+  JSON_NUMBER_EXPONENT_UPPER, JSON_NUMBER_MINUS, JSON_NUMBER_PLUS, JSON_STRING_ESCAPE,
+  JSON_STRING_QUOTE, INVALID_EXECUTION_PLAN_INPUT_PROBLEM, INVALID_SELECTION_RESULT_PROBLEM,
+  LOCKFILE_PACKAGES_FIELD, LOCKFILE_ROOT_PACKAGE_KEY, PACKAGE_MANIFEST_PATH,
+  PACKAGE_LOCKFILE_PATH, INVALID_SAFETY_SPINE_PROBLEM, REASON_SAFETY_SPINE,
+  REFUSAL_RELEASE_PROOF_REQUIRED, REFUSAL_BANNER, RELEASE_PROOF_HINT, SAFETY_SPINE_PATH,
+  SAFETY_SPINE_TESTS_FIELD, SELECTION_PRECISE, SELECTION_REFUSED, SELECTION_WIDENED,
   PROOF_SCOPE_PATH,
 } from './checks/change-selection-constants.js';
 import {runPlacedClassifiedTestFiles} from './run-classified-test-files.js';
@@ -90,6 +72,11 @@ import {derivePrimaryClasses} from './checks/test-primary-classification.js';
 import {
   PRIMARY_CLASS_CONVERGENCE_PROBE,
 } from './checks/test-primary-classification-constants.js';
+import {
+  CENSUS_EVENT_KIND, EXECUTION_CONTEXT_ENV, EXECUTION_ITEM_KIND, EXECUTION_SURFACE,
+  PROOF_OBLIGATION, REUSE_MODE, appendCensusEvent, describeInvocationContext,
+  readInvocationContext, serializeInvocationContext,
+} from './test-execution-sections.js';
 
 const UTF8 = 'utf8';
 const BASE_FLAG = '--base';
@@ -126,6 +113,16 @@ const PROOF_CHECK_COMMAND = 'check';
 const JSON_FLAG = '--json';
 const RELEASE_PROOF_REUSED_PREFIX = 'RELEASE PROOF REUSED';
 const FULL_GIT_SHA_PATTERN = /^[0-9a-f]{40}$/u;
+const COMMAND_SELECT_CHANGE_TESTS = 'select-change-tests';
+const REASON_OBLIGATION_MAP = Object.freeze({
+  'safety-spine': PROOF_OBLIGATION.SAFETY_SPINE,
+  'changed-test': PROOF_OBLIGATION.CHANGED_TEST,
+  'direct-importer': PROOF_OBLIGATION.DIRECT_IMPORTER,
+  'helper-importer': PROOF_OBLIGATION.DIRECT_IMPORTER,
+  'observer': PROOF_OBLIGATION.OBSERVER,
+  'impact-witness': PROOF_OBLIGATION.IMPACT_WITNESS,
+  'coupled-pair-witness': PROOF_OBLIGATION.COUPLED_PAIR_WITNESS,
+});
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
@@ -660,6 +657,21 @@ export function releaseProofSatisfiesRefusal(
     check(sha) === true;
 }
 
+function planObligationMap(plan) {
+  const mapped = {};
+  for (let index = 0; index < plan.tests.length; index += 1) {
+    const entry = plan.tests[index];
+    const obligations = [];
+    for (let rIdx = 0; rIdx < entry.reasons.length; rIdx += 1) {
+      const obligation = REASON_OBLIGATION_MAP[entry.reasons[rIdx]] ??
+        PROOF_OBLIGATION.IMPACT_WITNESS;
+      if (!arrayIncludes(obligations, obligation)) appendArrayValue(obligations, obligation);
+    }
+    mapped[entry.path] = obligations;
+  }
+  return mapped;
+}
+
 async function main() {
   const invocation = parseInvocation(arraySlice(process.argv, 2));
   if (!invocation.valid) {
@@ -673,10 +685,17 @@ async function main() {
     if (plan.kind === SELECTION_REFUSED) process.exitCode = 1;
     return;
   }
+  const inheritedSurface = readInvocationContext(process.env)?.surface ??
+    EXECUTION_SURFACE.AUTHOR_VERIFICATION;
   if (plan.kind === SELECTION_REFUSED) {
     if (!invocation.list) clearProofScope();
     const sha = resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root);
     if (releaseProofSatisfiesRefusal(plan, {sha})) {
+      appendCensusEvent(root, {
+        eventKind: CENSUS_EVENT_KIND.REUSE, itemKind: EXECUTION_ITEM_KIND.MANIFEST_COMMAND,
+        id: RELEASE_PROOF_ID, sha, reuseMode: REUSE_MODE.EXACT_SHA_RECEIPT,
+        obligation: PROOF_OBLIGATION.FULL_CORPUS, surface: inheritedSurface,
+      });
       process.stdout.write(
         `${RELEASE_PROOF_REUSED_PREFIX}: ${RELEASE_PROOF_ID} ${sha}${NEWLINE}`,
       );
@@ -695,11 +714,14 @@ async function main() {
     `${plan.kind}: ${plan.tests.length}${TESTS_SUFFIX} ` +
     `(${plan.spineCount} spine, ${plan.selectedCount} selected, ` +
     `${plan.observedElsewhere.length}${OBSERVED_ELSEWHERE_SUFFIX})${NEWLINE}`);
-  // Clear any prior scope before running and write only after passing execution,
-  // so a failed, crashed, or refused run never leaves a claiming scope artifact.
   clearProofScope();
-  const exitCode = await runPlacedClassifiedTestFiles(
-    planTestPaths(plan), {root});
+  const context = describeInvocationContext({
+    surface: inheritedSurface, command: COMMAND_SELECT_CHANGE_TESTS,
+    baseSha: invocation.base, obligationMap: planObligationMap(plan),
+  }, process.env);
+  const exitCode = await runPlacedClassifiedTestFiles(planTestPaths(plan), {
+    root, env: {...process.env, [EXECUTION_CONTEXT_ENV]: serializeInvocationContext(context)},
+  });
   if (exitCode === 0) {
     writeProofScope({
       head: resolvedCheckBaseCommit(DEFAULT_HEAD, {}, root),

@@ -12,6 +12,14 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import {describeCheckout} from '../test-execution-report.js';
+import {
+  CENSUS_EVENT_KIND, EXECUTION_CONTEXT_ENV, EXECUTION_ITEM_KIND, EXECUTION_SURFACE,
+  EXECUTION_VERDICT, PROOF_OBLIGATION, appendCensusEvent, describeEnvelope,
+  describeInvocationContext, envelopeFingerprint, readInvocationContext,
+  serializeInvocationContext,
+} from '../test-execution-sections.js';
+
 const RECEIPT_SCHEMA = 'test-receipt/1';
 const DIGEST_ALGORITHM = 'sha256';
 const DIGEST_ENCODING = 'hex';
@@ -69,6 +77,8 @@ const OUTPUT_FLAG_ASSIGNMENT_PREFIX = `${OUTPUT_FLAG}=`;
 const ARGV_COMMAND_OFFSET = 2;
 const OUTPUT_FLAG_VALUE_REQUIRED_ERROR =
   `${OUTPUT_FLAG} requires a receipt file path`;
+const ITEM_KEY_COLON = ':';
+const HARNESS_COMMAND_LABEL = 'quest-evidence-harness';
 
 // `--output <path>` (or `--output=<path>`) redirects the receipt to a scratch
 // path so a verifier can regenerate a receipt without dirtying the tracked
@@ -92,21 +102,33 @@ function resolveReceiptOutputFile(declaredOutputFile, argv) {
   return declaredOutputFile;
 }
 
-function runReceipt(receipt) {
+function runReceipt(receipt, env) {
   const command = `${NPM_EXECUTABLE} ${TEST_RUNNER.join(' ')} ` +
     receipt.testFile;
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
   try {
     execFileSync(NPM_EXECUTABLE, [...TEST_RUNNER, receipt.testFile], {
       stdio: CHILD_STDIO_PIPE,
       encoding: UTF8_ENCODING,
+      env,
     });
-    return {id: receipt.id, passed: true, command, detail: receipt.detail};
+    const finishedMs = Date.now();
+    return {
+      id: receipt.id, passed: true, command, detail: receipt.detail,
+      startedAt, finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: Math.max(0, finishedMs - startedMs),
+    };
   } catch (error) {
+    const finishedMs = Date.now();
     return {
       id: receipt.id,
       passed: false,
       command,
       detail: receipt.detail,
+      startedAt,
+      finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: Math.max(0, finishedMs - startedMs),
       failure: String(error?.stderr || error?.message || error),
     };
   }
@@ -151,7 +173,10 @@ function classifySubtestSummary(receipt, stdout) {
         `${EXPECTED_TESTS_FAILURE_INFIX}${receipt.expectedTests}` :
         anyFailed ? `${failed}${TESTS_FAILED_SUFFIX}` :
           skippedOrTodo ? SKIPPED_OR_TODO_FAILURE : PASSED_REASON;
-  return {passed: reason === PASSED_REASON, reason};
+  return {
+    passed: reason === PASSED_REASON, reason,
+    assertions: Number.isInteger(tests) && tests >= 0 ? tests : 0,
+  };
 }
 
 function runSubtestProcess(receipt) {
@@ -179,16 +204,30 @@ function runSubtestReceipt(receipt) {
     throw new Error(
       `${UNANCHORED_PATTERN_ERROR_PREFIX}${receipt.testNamePattern}`);
   }
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
   const run = runSubtestProcess(receipt);
+  const finishedMs = Date.now();
+  const finishedAt = new Date(finishedMs).toISOString();
+  const durationMs = Math.max(0, finishedMs - startedMs);
   const summary = classifySubtestSummary(receipt, run.stdout);
   if (run.exited && summary.passed) {
-    return {id: receipt.id, passed: true, command, detail: receipt.detail};
+    return {
+      id: receipt.id, passed: true, command, detail: receipt.detail,
+      subtestPattern: receipt.testNamePattern, assertions: summary.assertions,
+      startedAt, finishedAt, durationMs,
+    };
   }
   return {
     id: receipt.id,
     passed: false,
     command,
     detail: receipt.detail,
+    subtestPattern: receipt.testNamePattern,
+    assertions: summary.assertions,
+    startedAt,
+    finishedAt,
+    durationMs,
     failure: summary.passed ? run.reason : summary.reason,
   };
 }
@@ -198,6 +237,8 @@ function runSubtestReceipt(receipt) {
 // exit naturally). A hang is a failure: the timeout kills the child and
 // execFileSync throws, flipping the receipt to failed.
 function runShellReceipt(receipt) {
+  const startedMs = Date.now();
+  const startedAt = new Date(startedMs).toISOString();
   try {
     execFileSync(
       SHELL_EXECUTABLE,
@@ -208,14 +249,22 @@ function runShellReceipt(receipt) {
         timeout: receipt.timeoutMs || DEFAULT_SHELL_TIMEOUT_MS,
       },
     );
-    return {id: receipt.id, passed: true, command: receipt.command,
-      detail: receipt.detail};
+    const finishedMs = Date.now();
+    return {
+      id: receipt.id, passed: true, command: receipt.command, detail: receipt.detail,
+      startedAt, finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: Math.max(0, finishedMs - startedMs),
+    };
   } catch (error) {
+    const finishedMs = Date.now();
     return {
       id: receipt.id,
       passed: false,
       command: receipt.command,
       detail: receipt.detail,
+      startedAt,
+      finishedAt: new Date(finishedMs).toISOString(),
+      durationMs: Math.max(0, finishedMs - startedMs),
       failure: String(error?.stderr || error?.message || error),
     };
   }
@@ -237,20 +286,53 @@ function runShellReceipt(receipt) {
  *   (or, with an integer `expectedTests`, on any other selected count)
  * @return {void} exits non-zero when any receipt command fails
  */
+function emitReceiptCensusEvent(receipt, run, {questId, context, checkout, envelope}) {
+  const isSubtest = typeof receipt.testNamePattern === 'string';
+  appendCensusEvent(process.cwd(), {
+    eventKind: CENSUS_EVENT_KIND.ITEM,
+    itemKind: isSubtest ? EXECUTION_ITEM_KIND.TEST_SUBTEST : EXECUTION_ITEM_KIND.MANIFEST_COMMAND,
+    id: isSubtest ? receipt.testFile : `${questId}${ITEM_KEY_COLON}${receipt.id}`,
+    subtestPattern: isSubtest ? receipt.testNamePattern : null,
+    surface: context.surface,
+    invocation: context,
+    obligation: PROOF_OBLIGATION.QUEST_RECEIPT,
+    verdict: run.passed ? EXECUTION_VERDICT.PASS : EXECUTION_VERDICT.FAIL,
+    assertions: isSubtest ? run.assertions : null,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
+    durationMs: run.durationMs,
+    checkout,
+    envelope,
+    envFingerprint: envelopeFingerprint(envelope),
+  });
+}
+
 function runQuestEvidenceHarness(options) {
   const outputFile = resolveReceiptOutputFile(
     options.outputFile,
     process.argv.slice(ARGV_COMMAND_OFFSET),
   );
+  const inheritedSurface = readInvocationContext(process.env)?.surface ??
+    EXECUTION_SURFACE.AUTHOR_VERIFICATION;
+  const context = describeInvocationContext({
+    surface: inheritedSurface, questId: options.questId, command: HARNESS_COMMAND_LABEL,
+    obligations: [PROOF_OBLIGATION.QUEST_RECEIPT],
+  }, process.env);
+  const runnerEnv = {...process.env, [EXECUTION_CONTEXT_ENV]: serializeInvocationContext(context)};
+  const checkout = describeCheckout(process.cwd());
+  const envelope = describeEnvelope(process.cwd(), process.env);
   const receipts = options.receipts.map((receipt) => {
-    const run = typeof receipt.command === 'string' ?
-      runShellReceipt(receipt) :
-      typeof receipt.testNamePattern === 'string' ?
-        runSubtestReceipt(receipt) :
-        runReceipt(receipt);
-    // The witness file the receipt speaks for, so a consumer can bind the
-    // receipt to that file's digest above.
-    return {...run, testFile: receipt.testFile ?? null};
+    const isShell = typeof receipt.command === 'string';
+    const isSubtest = !isShell && typeof receipt.testNamePattern === 'string';
+    const run = isShell ? runShellReceipt(receipt) :
+      isSubtest ? runSubtestReceipt(receipt) : runReceipt(receipt, runnerEnv);
+    if (isShell || isSubtest) {
+      emitReceiptCensusEvent(receipt, run, {
+        questId: options.questId, context, checkout, envelope,
+      });
+    }
+    return {...run, testFile: receipt.testFile ?? null,
+      subtestPattern: isSubtest ? receipt.testNamePattern : null};
   });
   const status = receipts.every((r) => r.passed) ?
     STATUS_PASS :
@@ -258,6 +340,7 @@ function runQuestEvidenceHarness(options) {
   const payload = {
     schema: RECEIPT_SCHEMA,
     quest: options.questId,
+    surface: context.surface,
     status,
     testFileDigests: testFileDigests(options.receipts),
     generatedAt: new Date().toISOString(),
