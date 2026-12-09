@@ -1,0 +1,227 @@
+{
+  "schema": "lagrange-scenario-b-seven-node-budget-preflight/v1",
+  "campaignId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209",
+  "campaignAllocationId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209:lagrange-bench-044-xover7-506583a3d",
+  "manifestDigest": "sha256:094f05348782fee0559ae9250616c5b26280aa1d3a377e3fd649b8a8bc6d8e07",
+  "stageId": "P1-lagrange-7node-preflight",
+  "executionTarget": "gcp",
+  "project": "something-2e584",
+  "authorizationStatus": "planning-only-requires-explicit-operator-approval",
+  "region": "europe-north1",
+  "zone": "europe-north1-a",
+  "machineType": "e2-standard-4",
+  "targets": [
+    "lagrange-7node-rf3"
+  ],
+  "candidate": {
+    "productCommitSha": "506583a3db75b4379b34de12d4d6e553244a09cd",
+    "harnessCommitSha": "506583a3db75b4379b34de12d4d6e553244a09cd",
+    "artifactIdentity": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:5d0c14e00d9e96b3d689b1f0a5084791c0133196b195712641ab5485ee9f342b"
+  },
+  "priceTable": {
+    "region": "europe-north1",
+    "zone": "europe-north1-a",
+    "machineType": "e2-standard-4",
+    "currency": "USD",
+    "priceSource": "gcp-compute-engine-published-on-demand-europe-north1-2026-11",
+    "priceTableDate": "2026-11-30",
+    "computeUsdPerVmHour": 0.148,
+    "pdSsdUsdPerGbMonth": 0.187,
+    "networkEgressUsdPerGb": 0.02,
+    "networkEgressUpperBoundGbPerArm": 5,
+    "iopsAndSnapshotOverheadAllowanceUsdPerArm": 0.25
+  },
+  "manifestSummary": {
+    "measuredRunCount": 3,
+    "deploymentCount": 1,
+    "retainedRunCount": 2,
+    "offeredRatesPerSec": [
+      10,
+      25,
+      50
+    ],
+    "graphVariants": [
+      "research"
+    ],
+    "repetitions": [
+      1
+    ],
+    "repetitionCount": 1,
+    "deploymentGroups": [
+      "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-7node-rf3-g001"
+    ],
+    "runsByTarget": {
+      "lagrange-7node-rf3": 3
+    },
+    "scenario": "scenarioB"
+  },
+  "topology": {
+    "clusterPrefix": "lagrange-bench-044-xover7-506583a3d",
+    "totalClusterVmCount": 8,
+    "dataNodeVmCount": 7,
+    "dedicatedLoadGeneratorVmCount": 1,
+    "bootDiskSizeGb": 100,
+    "bootDiskType": "pd-ssd",
+    "replicationFactor": 3,
+    "vmNames": [
+      "lagrange-bench-044-xover7-506583a3d-1",
+      "lagrange-bench-044-xover7-506583a3d-2",
+      "lagrange-bench-044-xover7-506583a3d-3",
+      "lagrange-bench-044-xover7-506583a3d-4",
+      "lagrange-bench-044-xover7-506583a3d-5",
+      "lagrange-bench-044-xover7-506583a3d-6",
+      "lagrange-bench-044-xover7-506583a3d-7",
+      "lagrange-bench-044-xover7-506583a3d-8"
+    ],
+    "arms": {
+      "lagrange-7node-rf3": {
+        "targetId": "lagrange-7node-rf3",
+        "configurationId": "lagrange-7node-rf3",
+        "systemId": "lagrange",
+        "engineFamily": "lagrange",
+        "executionMode": "colocated-compute-service",
+        "replicationModel": "raft-partition-quorum-rf3-7node",
+        "configuredReplicationFactor": 3,
+        "quorumDurableCommits": true,
+        "mandatoryRoles": [
+          {
+            "role": "lagrange-node",
+            "category": "colocated-service-runtime",
+            "count": 7,
+            "hasPersistentDisk": true,
+            "countedInProductBudget": true
+          }
+        ],
+        "productVmCount": 7,
+        "architectureNativeProductVmCount": 7,
+        "matchedBudgetProductVmCount": 7,
+        "dedicatedLoadGeneratorVmCount": 1,
+        "totalClusterVmCount": 8,
+        "allocatedVcpuProduct": 28,
+        "allocatedMemoryGibProduct": 112,
+        "allocatedVcpuWholeCluster": 32,
+        "allocatedMemoryGibWholeCluster": 128,
+        "accountingViews": {
+          "architecture-native": {
+            "view": "architecture-native",
+            "loadGeneratorExcluded": true,
+            "totalProductContainers": 7,
+            "totalPersistentVolumes": 7,
+            "totalVcpu": 28,
+            "totalMemoryGb": 112,
+            "totalDiskCapacityGb": 700
+          },
+          "matched-total-budget": {
+            "view": "matched-total-budget",
+            "loadGeneratorExcluded": true,
+            "matchedVmCount": 7,
+            "totalVcpu": 28,
+            "totalMemoryGb": 112,
+            "totalDiskCapacityGb": 700
+          }
+        }
+      }
+    }
+  },
+  "phaseBreakdown": {
+    "provisioningSeconds": 120,
+    "formationSeconds": 300,
+    "datasetLoadSeconds": 300,
+    "warmupSeconds": 60,
+    "measurementSeconds": 180,
+    "drainSeconds": 60,
+    "teardownSeconds": 180,
+    "reservedRetryAllowanceSeconds": 0
+  },
+  "retryPolicy": {
+    "automaticBillableRetries": 0,
+    "autoRetrySpendingPermitted": false,
+    "nightlyCloudPermitted": false,
+    "maxAttempts": 1
+  },
+  "vmHourAccounting": {
+    "vmProvisioningMode": "shared-campaign-cluster",
+    "vmClusterProvisionCount": 1,
+    "measuredRunCount": 3,
+    "deploymentCount": 1,
+    "retainedRunCount": 2,
+    "singleAttemptVmCreationCount": 8,
+    "vmCreationCount": 8,
+    "maxTotalVmCreationCount": 8,
+    "maxAttempts": 1,
+    "clusterLifecycleSeconds": 300,
+    "deploymentLifecycleSeconds": 300,
+    "measuredRunLifecycleSeconds": 1800,
+    "singleAttemptElapsedSeconds": 2400,
+    "totalElapsedSeconds": 2400,
+    "singleAttemptClusterVmHours": 5.3333,
+    "totalClusterVmHours": 5.3333,
+    "armCount": 1
+  },
+  "costEstimate": {
+    "currency": "USD",
+    "estimateOnly": true,
+    "isBilledCost": false,
+    "costBasis": "conservative-planning-upper-bound-estimate",
+    "singleAttemptExpectedComputeUsd": 0.79,
+    "singleAttemptConservativeUpperBoundUsd": 2.42,
+    "expectedComputeUsd": 0.79,
+    "proratedDiskUsd": 0.26,
+    "networkEgressUpperBoundUsd": 0.3,
+    "extraRoleAndIopsOverheadUsd": 0.75,
+    "diskAndNetworkUpperBoundUsd": 1.31,
+    "expectedTotalUsd": 1.05,
+    "conservativeUpperBoundTotalUsd": 2.42,
+    "note": "Conservative planning upper-bound estimate derived from canonical manifest and dated regional price table; not billed cost evidence."
+  },
+  "quotaRequirements": {
+    "requiredVmCount": 8,
+    "requiredVcpus": 32,
+    "requiredMemoryGib": 128,
+    "requiredSsdGb": 1500
+  },
+  "providerLifetimeContract": {
+    "ownerQuestId": "gcp-bounded-vm-lifetime",
+    "ownerModule": "test/distributed/harness/gcp-vm-lifetime.js",
+    "vmMaxRunDurationSeconds": 7200,
+    "providerLifetimeFlags": [
+      "--max-run-duration=7200s",
+      "--instance-termination-action=DELETE",
+      "--boot-disk-auto-delete"
+    ],
+    "pulumiInstanceArgs": {
+      "bootDisk": {
+        "autoDelete": true
+      },
+      "scheduling": {
+        "maxRunDuration": {
+          "seconds": 7200
+        },
+        "instanceTerminationAction": "DELETE"
+      }
+    },
+    "requireEffectiveTerminationReadback": true,
+    "requireBootDiskAutoDeleteReadback": true
+  },
+  "teardownPlan": {
+    "entrypoint": "docs/benchmarks/cloud/provision-gcp.sh --teardown",
+    "env": {
+      "CLUSTER_VM_COUNT": "8",
+      "CLUSTER_PREFIX": "lagrange-bench-044-xover7-506583a3d"
+    },
+    "expectedDeletedVms": [
+      "lagrange-bench-044-xover7-506583a3d-1",
+      "lagrange-bench-044-xover7-506583a3d-2",
+      "lagrange-bench-044-xover7-506583a3d-3",
+      "lagrange-bench-044-xover7-506583a3d-4",
+      "lagrange-bench-044-xover7-506583a3d-5",
+      "lagrange-bench-044-xover7-506583a3d-6",
+      "lagrange-bench-044-xover7-506583a3d-7",
+      "lagrange-bench-044-xover7-506583a3d-8"
+    ],
+    "expectedDeletedFirewallRule": "lagrange-bench-044-xover7-506583a3d-internal",
+    "projectScopedPrefixOnly": true,
+    "unrelatedDeletionForbidden": true
+  },
+  "planDigest": "sha256:a847162eb276a00d712d955f99bbe331af6af127e2c233c57e9a197b736f3f9c"
+}

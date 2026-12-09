@@ -1,0 +1,150 @@
+{
+  "schema": "lagrange-comparative-campaign-manifest/v1",
+  "campaignId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209",
+  "profileId": "comparative-scenario-b-v3-research-v1",
+  "comparable": false,
+  "runClass": "publishable",
+  "campaignBudgetMinutes": 180,
+  "targets": [
+    "lagrange-7node-rf3"
+  ],
+  "plan": {
+    "sweepProfileId": null,
+    "sweepPlanDigest": null,
+    "executionOrder": "recorded-not-counterbalanced",
+    "datasetDigest": "sha256:018735dfce36776f6d2988a6d67b35a4b253d6cf58457117ae0b73cb1e6aaba9",
+    "workloadPlanDigest": "sha256:7cc402400b6550f351a9c75ddc4c80e4de07690dfdb6f62d63a8629e116fd5d5",
+    "measurementPlanDigest": "sha256:7cc402400b6550f351a9c75ddc4c80e4de07690dfdb6f62d63a8629e116fd5d5",
+    "semanticProfileId": "scenario-b-risk-decision-semantic-v1",
+    "semanticProfileDigest": "sha256:9a1582857c9718625ca87425c9e138a7b292a17de803a5597c32b79f580b76a3",
+    "openLoopProfileId": "scenario-a-open-loop-v2",
+    "retryPolicyId": "scenario-a-retry-v2",
+    "workloadProfileId": "scenario-b-research-v1",
+    "systems": [
+      "lagrange"
+    ],
+    "profileClass": "research",
+    "slo": {
+      "p99Ms": 2000,
+      "maxErrorRate": 0.01
+    },
+    "workload": {
+      "profileId": "b1-primary-v3",
+      "seed": 20261130,
+      "workers": 8,
+      "warmupOperationsPerWorker": 2,
+      "measurementOperationsPerWorker": 8,
+      "targetGraphShape": "aggregate-mix"
+    },
+    "warmup": {
+      "operationsPerWorker": 2,
+      "beforeMeasurement": true
+    },
+    "formationWaitSeconds": 420,
+    "product": {
+      "declaredCommit": "506583a3db75b4379b34de12d4d6e553244a09cd",
+      "sourceFingerprintExpected": "e5b788b37115ba85"
+    },
+    "sweepPoints": [
+      {
+        "workers": 8,
+        "offeredRatePerSec": 10,
+        "scheduledDecisions": 64,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 2
+      },
+      {
+        "workers": 16,
+        "offeredRatePerSec": 25,
+        "scheduledDecisions": 128,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 2
+      },
+      {
+        "workers": 32,
+        "offeredRatePerSec": 50,
+        "scheduledDecisions": 256,
+        "measurementOperationsPerWorker": 8,
+        "warmupOperationsPerWorker": 2
+      }
+    ]
+  },
+  "runs": [
+    {
+      "runId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-r001",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/10/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 10,
+      "repetition": 1,
+      "orderIndex": 0,
+      "freshDeployment": true,
+      "deploymentGroup": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-7node-rf3-g001",
+      "trialIndex": 1,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 8,
+        "warmupOperationsPerWorker": 2,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 64
+    },
+    {
+      "runId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-r002",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/25/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 25,
+      "repetition": 1,
+      "orderIndex": 1,
+      "freshDeployment": false,
+      "deploymentGroup": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-7node-rf3-g001",
+      "trialIndex": 2,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 16,
+        "warmupOperationsPerWorker": 2,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 128
+    },
+    {
+      "runId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-r003",
+      "claimKey": "lagrange-7node-rf3/scenarioB/aggregate-mix/50/1",
+      "targetId": "lagrange-7node-rf3",
+      "system": "lagrange",
+      "scenario": "scenarioB",
+      "subkind": "aggregate-mix",
+      "workloadSubkind": "research",
+      "offeredRatePerSec": 50,
+      "repetition": 1,
+      "orderIndex": 2,
+      "freshDeployment": false,
+      "deploymentGroup": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-7node-rf3-g001",
+      "trialIndex": 3,
+      "trialCount": 3,
+      "workload": {
+        "profileId": "b1-primary-v3",
+        "seed": 20261130,
+        "workers": 32,
+        "warmupOperationsPerWorker": 2,
+        "measurementOperationsPerWorker": 8,
+        "targetGraphShape": "aggregate-mix"
+      },
+      "scheduledDecisions": 256
+    }
+  ],
+  "manifestDigest": "sha256:094f05348782fee0559ae9250616c5b26280aa1d3a377e3fd649b8a8bc6d8e07"
+}

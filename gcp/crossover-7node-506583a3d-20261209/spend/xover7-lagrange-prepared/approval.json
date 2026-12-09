@@ -1,0 +1,25 @@
+{
+  "approvalId": "appr-044-xover7-lagrange-506583a3d-prepared-20261209",
+  "approved": true,
+  "approvedBy": "operator:psvensson (2026-12-09 chat approval: Please continue, gcp run approved)",
+  "approvedAt": "2026-12-09T12:39:20.937Z",
+  "expiresAt": "2026-12-09T18:39:20.937Z",
+  "approvedPlanDigest": "sha256:a847162eb276a00d712d955f99bbe331af6af127e2c233c57e9a197b736f3f9c",
+  "manifestDigest": "sha256:094f05348782fee0559ae9250616c5b26280aa1d3a377e3fd649b8a8bc6d8e07",
+  "project": "something-2e584",
+  "account": "psvensson@gmail.com",
+  "zone": "europe-north1-a",
+  "stageId": "P1-lagrange-7node-preflight",
+  "campaignAllocationId": "gcp-xover7-lagrange-044-506583a3d-prepared-20261209:lagrange-bench-044-xover7-506583a3d",
+  "clusterPrefix": "lagrange-bench-044-xover7-506583a3d",
+  "candidate": {
+    "productCommitSha": "506583a3db75b4379b34de12d4d6e553244a09cd",
+    "harnessCommitSha": "506583a3db75b4379b34de12d4d6e553244a09cd",
+    "artifactIdentity": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:5d0c14e00d9e96b3d689b1f0a5084791c0133196b195712641ab5485ee9f342b"
+  },
+  "approvedMaxUsd": 2.42,
+  "approvedMaxVmHours": 5.3333,
+  "approvedMaxLifetimeSeconds": 7200,
+  "approvedMaxAttempts": 1,
+  "allowAutomaticBillableRetries": false
+}

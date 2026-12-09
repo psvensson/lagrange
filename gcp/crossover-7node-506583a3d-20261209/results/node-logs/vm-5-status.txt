@@ -1,0 +1,8 @@
+=== DOCKER PS ===
+CONTAINER ID                                                       IMAGE                                                                                                                                          COMMAND                           CREATED          STATUS          PORTS     NAMES
+d0eb1cb80baf7f750ff36a16996a719ac4b8f1e0dba8b05a5579388fc4e8a76d   europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:5d0c14e00d9e96b3d689b1f0a5084791c0133196b195712641ab5485ee9f342b   "/nodejs/bin/node src/index.js"   57 minutes ago   Up 57 minutes             bench-gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-node-5
+=== DOCKER STATS ===
+CONTAINER ID                                                       NAME                                                                        CPU %     MEM USAGE / LIMIT     MEM %     NET I/O   BLOCK I/O        PIDS
+d0eb1cb80baf7f750ff36a16996a719ac4b8f1e0dba8b05a5579388fc4e8a76d   bench-gcp-xover7-lagrange-044-506583a3d-prepared-20261209-lagrange-node-5   102.08%   3.024GiB / 15.61GiB   19.37%    0B / 0B   164MB / 25.2GB   14
+=== DISK USAGE ===
+1082	/var/tmp/lagrange-bench-data

@@ -1,0 +1,3298 @@
+{
+  "schema": "lagrange-comparative-campaign-summary/v1",
+  "executionTarget": "lab",
+  "rawObservationsPath": "/mnt/data/peter/projects/lagrange-acceleration-20261205/lab/crossover-b0-044-506583a3d-wired/lagrange/raw-observations.ndjson",
+  "campaignId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209",
+  "manifestDigest": "sha256:9e03d1099bb8cb9aea0cc0519bdbe40a9bfc9407f3518221475fd24bebeaa3f0",
+  "attempted": [
+    {
+      "runId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r001",
+      "claimKey": "lagrange/scenarioB/aggregate-mix/5/1",
+      "targetId": "lagrange",
+      "state": "completed",
+      "failureCode": null,
+      "closureComplete": false
+    },
+    {
+      "runId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r002",
+      "claimKey": "lagrange/scenarioB/aggregate-mix/10/1",
+      "targetId": "lagrange",
+      "state": "completed",
+      "failureCode": null,
+      "closureComplete": true
+    }
+  ],
+  "exitCode": 0,
+  "admission": {
+    "status": "not-admissible",
+    "note": "research: not admissible, published store refused; a run whose product commit differs from the harness commit is research only"
+  },
+  "substrate": {
+    "kind": "lab-multi-host",
+    "evidenceUse": "working-evidence",
+    "declaredHostIdentity": "observed",
+    "note": "working evidence: three separate hosts with the network as it is"
+  },
+  "sessionSummary": {
+    "campaignId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209",
+    "substrate": {
+      "kind": "lab-multi-host",
+      "evidenceUse": "working-evidence",
+      "declaredHostIdentity": "observed",
+      "interNodePath": "lan",
+      "hosts": [
+        {
+          "hostId": "adam-laptop",
+          "ip": "192.168.86.47",
+          "bootId": "fc5471ec-9073-4bf6-b461-3e12c00112a7",
+          "cpus": 8,
+          "memGb": 15.5,
+          "primaryIface": "enp2s0f1",
+          "linkType": "wired"
+        },
+        {
+          "hostId": "adams-gamla",
+          "ip": "192.168.86.44",
+          "bootId": "99ad7e2d-51a6-473b-8f32-e967bc33286b",
+          "cpus": 4,
+          "memGb": 15.3,
+          "primaryIface": "enp3s0",
+          "linkType": "wired"
+        },
+        {
+          "hostId": "lenovo-laptop",
+          "ip": "192.168.86.48",
+          "bootId": "687e04b9-c9e1-42ed-95d3-a9f8bc8e2cd8",
+          "cpus": 8,
+          "memGb": 15.5,
+          "primaryIface": "enp9s0",
+          "linkType": "wired"
+        }
+      ],
+      "loadGenerator": {
+        "hostId": "controller"
+      },
+      "nodeHostMap": [
+        {
+          "nodeIndex": 0,
+          "hostId": "adam-laptop",
+          "declaredHostId": "adam-Aspire-A515-52G",
+          "machineHostName": "adam-Aspire-A515-52G",
+          "declaredHostIdentity": "observed"
+        },
+        {
+          "nodeIndex": 1,
+          "hostId": "adams-gamla",
+          "declaredHostId": "peter-All-Series",
+          "machineHostName": "peter-All-Series",
+          "declaredHostIdentity": "observed"
+        },
+        {
+          "nodeIndex": 2,
+          "hostId": "lenovo-laptop",
+          "declaredHostId": "peter-Lenovo-Y50-70",
+          "machineHostName": "peter-Lenovo-Y50-70",
+          "declaredHostIdentity": "observed"
+        }
+      ],
+      "declaredHostCount": 3,
+      "storage": {
+        "root": "/var/tmp/lagrange-bench-data",
+        "kind": "bind"
+      },
+      "note": "working evidence: three separate hosts with the network as it is"
+    },
+    "product": {
+      "declaredCommit": "506583a3db75b4379b34de12d4d6e553244a09cd",
+      "sourceFingerprintExpected": "e5b788b37115ba85",
+      "harnessCommit": "506583a3db75b4379b34de12d4d6e553244a09cd"
+    },
+    "deploymentGroups": [
+      "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-lagrange-g001"
+    ],
+    "trialCount": 2,
+    "completedTrialCount": 2,
+    "notExecutedTrialCount": 0,
+    "stoppedReason": null,
+    "trials": [
+      {
+        "runId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r001",
+        "workers": 4,
+        "offeredRatePerSec": 5,
+        "scheduledDecisions": 16,
+        "deploymentGroup": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-lagrange-g001",
+        "trialIndex": 1,
+        "trialCount": 2,
+        "freshDeployment": true,
+        "placementEpoch": 2,
+        "state": "completed",
+        "failureCode": null,
+        "closureStatus": "kept",
+        "resetMethod": "created-and-loaded",
+        "seedVerified": true,
+        "finalStateStatus": "reconciled",
+        "strategy": null,
+        "settle": {
+          "settledAt": "2026-12-09T12:29:19.184Z",
+          "trialIndex": 1,
+          "previousTrialAccounted": true,
+          "identityVerified": true,
+          "productQuiescence": {
+            "status": "quiescent",
+            "activeTransactions": 0,
+            "authority": "non-authoritative",
+            "source": "sql_transactions"
+          },
+          "strategy": null
+        },
+        "committedPerSec": 4.639,
+        "terminalCompleted": 16,
+        "terminalCompletedPerSec": 4.639,
+        "conflictExhaustedPerSec": 0,
+        "conflictExhaustedRate": 0,
+        "rateDenominators": {
+          "windowBasis": "max(scheduledMs,drainMs)",
+          "accountingWindowMs": 3448.7166529999813,
+          "accountingWindowSec": 3.4487166529999813,
+          "scheduledMs": 3200,
+          "drainMs": 3448.7166529999813,
+          "drainOverrunMs": 248.7166529999813,
+          "offered": 16,
+          "issued": 16,
+          "terminalCompleted": 16,
+          "committed": 16,
+          "conflictExhausted": 0
+        },
+        "setupPhases": {
+          "failingPhase": null,
+          "phases": [
+            {
+              "phase": "dataset_loaded_and_verified",
+              "status": "completed",
+              "elapsedMs": 97042,
+              "detail": {
+                "datasetLoad": {
+                  "status": "completed",
+                  "startedAt": "2026-12-09T12:30:02.102Z",
+                  "endedAt": "2026-12-09T12:31:36.099Z",
+                  "elapsedMs": 93997
+                },
+                "datasetVerification": {
+                  "status": "verified",
+                  "method": "scenario-b-streaming-keyset-incremental-sha256",
+                  "startedAt": "2026-12-09T12:33:46.794Z",
+                  "endedAt": "2026-12-09T12:33:49.839Z",
+                  "elapsedMs": 3045
+                }
+              }
+            },
+            {
+              "phase": "partition_layout_settled",
+              "status": "completed",
+              "elapsedMs": 130695,
+              "detail": {
+                "polls": 63,
+                "stableSamplesObserved": 2,
+                "totalScenarioBPartitions": 16,
+                "expectedReplicaCount": 3
+              }
+            },
+            {
+              "phase": "service_definitions_deployed",
+              "status": "completed",
+              "elapsedMs": 19964,
+              "detail": {
+                "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9",
+                "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                "bindingCount": 5,
+                "serviceNames": [
+                  "related-account-risk",
+                  "device-risk",
+                  "merchant-risk",
+                  "account-risk"
+                ],
+                "services": [
+                  {
+                    "serviceName": "related-account-risk",
+                    "packageId": "service-package-78e95d14e6b1002adc3e98801d5f9c7190cabe0a9938a94ad0b70c2fbf5f2fdc",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:755934a632dd7b356f907f2dca425d9e53de98293dea2dd6b9f7c4af491c7aab"
+                  },
+                  {
+                    "serviceName": "device-risk",
+                    "packageId": "service-package-05ad143256f805c4f568d371ff11442aeff48b271d23ccde2e1caa76fcfb1871",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:3432734ddcaee7331ba629bc05ffe849b9a497b139b9a41745419db71c99afaf"
+                  },
+                  {
+                    "serviceName": "merchant-risk",
+                    "packageId": "service-package-4262f614a4c228ee5c92e11b15035c64a65c545892462a389e4e0760e4847251",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:c29bac55e00a64a664f0a1421a6a12957898a6f99c68c4c8c2e96dcec4efd02f"
+                  },
+                  {
+                    "serviceName": "account-risk",
+                    "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9"
+                  }
+                ],
+                "bindings": [
+                  {
+                    "bindingId": "binding-b238b84776939176c19404046d6377545b4dec69c0316b9c5020e263341551da",
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "serviceName": "related-account-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-1e23e3d1dc6ae0a574d8f91f1f99c37ad818198ed108556edd5520f751f9fadc",
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "serviceName": "device-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-f6a161c92105453aca3f8cff323b04517396aaa2516940b866287f4ee98a2a79",
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "serviceName": "merchant-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-65531a21155760ea29e4942b27f1ff3866a4b7836ca6fbe6e3ddcfd4eb2d6774",
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "serviceName": "account-risk",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingId": "binding-3f1a6a3e069032d305747beff41328009d577a73b843a1259703570a4f34ae2b",
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "serviceName": "account-risk",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            {
+              "phase": "binding_cells_ready",
+              "status": "completed",
+              "elapsedMs": 30997,
+              "detail": {
+                "expectedReplicaCount": 3,
+                "readyNodeIds": [
+                  "00000000-0000-4000-8000-000000000001",
+                  "00000000-0000-4000-8000-000000000002",
+                  "00000000-0000-4000-8000-000000000003"
+                ],
+                "servicesShowReady": true,
+                "bindings": [
+                  {
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            {
+              "phase": "ingress_verified",
+              "status": "completed",
+              "elapsedMs": 3929,
+              "detail": {
+                "httpClientCount": 3,
+                "oracleVerified": true,
+                "sampleAccountId": "acc-1",
+                "callBindingCount": 4
+              }
+            },
+            {
+              "phase": "warmup_completed",
+              "status": "completed",
+              "elapsedMs": 2264,
+              "detail": {
+                "committed": 8,
+                "planned": 8
+              }
+            },
+            {
+              "phase": "measurement_started",
+              "status": "completed",
+              "elapsedMs": 0,
+              "detail": {
+                "plannedOffered": 16,
+                "offeredRatePerSec": 5
+              }
+            }
+          ],
+          "byName": {
+            "dataset_loaded_and_verified": {
+              "phase": "dataset_loaded_and_verified",
+              "status": "completed",
+              "elapsedMs": 97042,
+              "detail": {
+                "datasetLoad": {
+                  "status": "completed",
+                  "startedAt": "2026-12-09T12:30:02.102Z",
+                  "endedAt": "2026-12-09T12:31:36.099Z",
+                  "elapsedMs": 93997
+                },
+                "datasetVerification": {
+                  "status": "verified",
+                  "method": "scenario-b-streaming-keyset-incremental-sha256",
+                  "startedAt": "2026-12-09T12:33:46.794Z",
+                  "endedAt": "2026-12-09T12:33:49.839Z",
+                  "elapsedMs": 3045
+                }
+              }
+            },
+            "partition_layout_settled": {
+              "phase": "partition_layout_settled",
+              "status": "completed",
+              "elapsedMs": 130695,
+              "detail": {
+                "polls": 63,
+                "stableSamplesObserved": 2,
+                "totalScenarioBPartitions": 16,
+                "expectedReplicaCount": 3
+              }
+            },
+            "service_definitions_deployed": {
+              "phase": "service_definitions_deployed",
+              "status": "completed",
+              "elapsedMs": 19964,
+              "detail": {
+                "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9",
+                "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                "bindingCount": 5,
+                "serviceNames": [
+                  "related-account-risk",
+                  "device-risk",
+                  "merchant-risk",
+                  "account-risk"
+                ],
+                "services": [
+                  {
+                    "serviceName": "related-account-risk",
+                    "packageId": "service-package-78e95d14e6b1002adc3e98801d5f9c7190cabe0a9938a94ad0b70c2fbf5f2fdc",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:755934a632dd7b356f907f2dca425d9e53de98293dea2dd6b9f7c4af491c7aab"
+                  },
+                  {
+                    "serviceName": "device-risk",
+                    "packageId": "service-package-05ad143256f805c4f568d371ff11442aeff48b271d23ccde2e1caa76fcfb1871",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:3432734ddcaee7331ba629bc05ffe849b9a497b139b9a41745419db71c99afaf"
+                  },
+                  {
+                    "serviceName": "merchant-risk",
+                    "packageId": "service-package-4262f614a4c228ee5c92e11b15035c64a65c545892462a389e4e0760e4847251",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:c29bac55e00a64a664f0a1421a6a12957898a6f99c68c4c8c2e96dcec4efd02f"
+                  },
+                  {
+                    "serviceName": "account-risk",
+                    "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9"
+                  }
+                ],
+                "bindings": [
+                  {
+                    "bindingId": "binding-b238b84776939176c19404046d6377545b4dec69c0316b9c5020e263341551da",
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "serviceName": "related-account-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-1e23e3d1dc6ae0a574d8f91f1f99c37ad818198ed108556edd5520f751f9fadc",
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "serviceName": "device-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-f6a161c92105453aca3f8cff323b04517396aaa2516940b866287f4ee98a2a79",
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "serviceName": "merchant-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-65531a21155760ea29e4942b27f1ff3866a4b7836ca6fbe6e3ddcfd4eb2d6774",
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "serviceName": "account-risk",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingId": "binding-3f1a6a3e069032d305747beff41328009d577a73b843a1259703570a4f34ae2b",
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "serviceName": "account-risk",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            "binding_cells_ready": {
+              "phase": "binding_cells_ready",
+              "status": "completed",
+              "elapsedMs": 30997,
+              "detail": {
+                "expectedReplicaCount": 3,
+                "readyNodeIds": [
+                  "00000000-0000-4000-8000-000000000001",
+                  "00000000-0000-4000-8000-000000000002",
+                  "00000000-0000-4000-8000-000000000003"
+                ],
+                "servicesShowReady": true,
+                "bindings": [
+                  {
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            "ingress_verified": {
+              "phase": "ingress_verified",
+              "status": "completed",
+              "elapsedMs": 3929,
+              "detail": {
+                "httpClientCount": 3,
+                "oracleVerified": true,
+                "sampleAccountId": "acc-1",
+                "callBindingCount": 4
+              }
+            },
+            "warmup_completed": {
+              "phase": "warmup_completed",
+              "status": "completed",
+              "elapsedMs": 2264,
+              "detail": {
+                "committed": 8,
+                "planned": 8
+              }
+            },
+            "measurement_started": {
+              "phase": "measurement_started",
+              "status": "completed",
+              "elapsedMs": 0,
+              "detail": {
+                "plannedOffered": 16,
+                "offeredRatePerSec": 5
+              }
+            }
+          }
+        },
+        "phaseSpansSec": {
+          "formationReadyMs": 157171,
+          "windowMs": 3448.717,
+          "drainMs": 3448.7166529999813,
+          "drainOverrunMs": 248.717,
+          "warmupSec": 2.26,
+          "totalScenarioSec": 555.54,
+          "semanticGateTotalSec": 330.7,
+          "postVerifySec": 59.21
+        },
+        "accounting": {
+          "offered": 16,
+          "issued": 16,
+          "unissued": 0,
+          "committed": 16,
+          "aborted": 0,
+          "unresolved": 0,
+          "ambiguousCommits": 0,
+          "totalAttempts": 16,
+          "retryableConflicts": 0,
+          "conflictExhausted": 0,
+          "transportFailures": 0,
+          "committedPerSec": 4.639,
+          "terminalCompleted": 16,
+          "terminalCompletedPerSec": 4.639,
+          "conflictExhaustedPerSec": 0,
+          "conflictExhaustedRate": 0,
+          "rateDenominators": {
+            "windowBasis": "max(scheduledMs,drainMs)",
+            "accountingWindowMs": 3448.7166529999813,
+            "accountingWindowSec": 3.4487166529999813,
+            "scheduledMs": 3200,
+            "drainMs": 3448.7166529999813,
+            "drainOverrunMs": 248.7166529999813,
+            "offered": 16,
+            "issued": 16,
+            "terminalCompleted": 16,
+            "committed": 16,
+            "conflictExhausted": 0
+          }
+        },
+        "latencyMs": {
+          "samples": 16,
+          "p50": 330.364,
+          "p95": 550.271,
+          "p99": 550.271
+        },
+        "endToEndLatencyMs": {
+          "samples": 16,
+          "p50": 330.364,
+          "p95": 550.271,
+          "p99": 550.271
+        },
+        "executionLatencyMs": {
+          "samples": 16,
+          "p50": 329.949,
+          "p95": 550.052,
+          "p99": 550.052
+        },
+        "queueDelayLatencyMs": {
+          "samples": 16,
+          "p50": 0.509,
+          "p95": 1.624,
+          "p99": 1.624
+        },
+        "executionLatencyByKind": {
+          "local-only": {
+            "samples": 2,
+            "p50": 135.701,
+            "p95": 195.236,
+            "p99": 195.236
+          },
+          "one-remote-stage": {
+            "samples": 2,
+            "p50": 193.388,
+            "p95": 329.949,
+            "p99": 329.949
+          },
+          "sequential": {
+            "samples": 2,
+            "p50": 259.202,
+            "p95": 471.712,
+            "p99": 471.712
+          },
+          "fan-out": {
+            "samples": 2,
+            "p50": 349.07,
+            "p95": 380.748,
+            "p99": 380.748
+          },
+          "nested-two-hop-fanout": {
+            "samples": 2,
+            "p50": 305.024,
+            "p95": 313.242,
+            "p99": 313.242
+          },
+          "nested-three-hop-chain": {
+            "samples": 2,
+            "p50": 321.026,
+            "p95": 463.696,
+            "p99": 463.696
+          },
+          "nested-cycle-bounded-dag": {
+            "samples": 2,
+            "p50": 432.806,
+            "p95": 550.052,
+            "p99": 550.052
+          },
+          "nested-wide-correlation": {
+            "samples": 2,
+            "p50": 383.005,
+            "p95": 448.208,
+            "p99": 448.208
+          }
+        },
+        "attemptLatencyMs": {
+          "samples": 16,
+          "p50": 330.364,
+          "p95": 550.271,
+          "p99": 550.271
+        },
+        "statementTimeline": {
+          "statementCount": 16,
+          "committedStatementCount": 16,
+          "discardedStatementCount": 0,
+          "totalStatementElapsedMs": 5425.984,
+          "committedStatementElapsedMs": 5425.984,
+          "discardedStatementElapsedMs": 0,
+          "bySql": [
+            {
+              "sql": "HTTP POST /risk/decision",
+              "count": 16,
+              "totalElapsedMs": 5425.984
+            }
+          ]
+        },
+        "clientStatementAndRetrySummary": {
+          "total": {
+            "count": 16,
+            "statementCount": 16,
+            "elapsedMs": 5425.984
+          },
+          "committedAttempts": {
+            "count": 16,
+            "statementCount": 16,
+            "elapsedMs": 5425.984
+          },
+          "discardedAttempts": {
+            "count": 0,
+            "statementCount": 0,
+            "elapsedMs": 0
+          },
+          "discardedShare": 0,
+          "discardedElapsedPerCommittedTxMs": 0,
+          "byCategory": {
+            "COMMIT": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "districtNextOrderIdUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "stockSelectAndUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "BEGIN": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "ROLLBACK": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "other": {
+              "count": 16,
+              "elapsedMs": 5425.984,
+              "shareOfTotalElapsed": 1,
+              "meanMs": 339.124
+            }
+          },
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "other": {
+            "count": 16,
+            "elapsedMs": 5425.984,
+            "shareOfTotalElapsed": 1,
+            "meanMs": 339.124
+          }
+        },
+        "roundTrip": {
+          "atDeployment": {
+            "pairCount": 7,
+            "medianAvgMs": 0.163,
+            "maxAvgMs": 0.203,
+            "maxLossPercent": 0
+          },
+          "before": {
+            "pairCount": 7,
+            "medianAvgMs": 0.138,
+            "maxAvgMs": 0.345,
+            "maxLossPercent": 0
+          },
+          "after": {
+            "pairCount": 7,
+            "medianAvgMs": 0.13,
+            "maxAvgMs": 0.282,
+            "maxLossPercent": 0
+          }
+        },
+        "transactionTelemetry": {
+          "status": "measured",
+          "observerOverhead": {
+            "preWindowCaptureElapsedMs": 405,
+            "collectionElapsedMs": 457,
+            "totalAnswerBuildMs": 23.578,
+            "totalObservationCountDelta": 46098,
+            "meanObservationsPerSample": 34
+          },
+          "joinSummary": {
+            "totalClientAttempts": 16,
+            "exactJoinedAttempts": 0,
+            "ambiguousAttempts": 0,
+            "unmatchedAttempts": 16,
+            "joinedAttempts": 0,
+            "joinedAttemptsByOutcome": {
+              "committed": 0,
+              "rolledBack": 0
+            },
+            "totalServerSamples": 8,
+            "warmupServerSamples": 0,
+            "measurementServerSamples": 8,
+            "joinedRequests": 0,
+            "exactJoinedRequests": 0,
+            "ambiguousRequests": 0,
+            "unmatchedRequests": 16,
+            "withoutSampleCount": 4
+          },
+          "metadataSubmissionsPerCommittedTx": {
+            "samples": 8,
+            "unit": "coordinator-metadata-submissions-per-committed-tx",
+            "scope": "committed-coordinator-transactions",
+            "mean": 5,
+            "p50": 5,
+            "p95": 5,
+            "byPurposeMean": {
+              "registration": 1,
+              "participantAdmission": 0,
+              "manifestFreeze": 1,
+              "preparing": 0,
+              "decisionAndCommitting": 1,
+              "settlement": 2
+            }
+          },
+          "metadataPersistMsPerCommittedTx": {
+            "samples": 8,
+            "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+            "scope": "committed-coordinator-transactions",
+            "meanTotalMs": 2214.216,
+            "byPurposeMeanMs": {
+              "registration": 471.892,
+              "participantAdmission": 0,
+              "manifestFreeze": 666.834,
+              "preparing": 0,
+              "decisionAndCommitting": 353.341,
+              "settlement": 722.15
+            }
+          },
+          "phaseTimingsMs": {
+            "BEGIN": {
+              "samples": 8,
+              "waitBehindOtherWorkMs": {
+                "samples": 8,
+                "mean": 0.01,
+                "p50": 0.007,
+                "p95": 0.022
+              },
+              "runMs": {
+                "samples": 8,
+                "mean": 1.174,
+                "p50": 0.923,
+                "p95": 2.81
+              }
+            },
+            "WRITE": {
+              "samples": 16,
+              "waitBehindOtherWorkMs": {
+                "samples": 16,
+                "mean": 0.009,
+                "p50": 0.008,
+                "p95": 0.021
+              },
+              "runMs": {
+                "samples": 16,
+                "mean": 297.095,
+                "p50": 80.209,
+                "p95": 2164.439
+              }
+            },
+            "READ": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "COMMIT": {
+              "samples": 8,
+              "waitBehindOtherWorkMs": {
+                "samples": 8,
+                "mean": 0.087,
+                "p50": 0.007,
+                "p95": 0.638
+              },
+              "runMs": {
+                "samples": 8,
+                "mean": 2017.717,
+                "p50": 1064.7,
+                "p95": 6933.146
+              }
+            },
+            "ROLLBACK": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            }
+          },
+          "commitSubPhaseTimingsMs": {
+            "FREEZE": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 667.337,
+              "mean": 667.337,
+              "p50": 178.609,
+              "p95": 2810.923,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 667.337,
+                "p50": 178.609,
+                "p95": 2810.923
+              }
+            },
+            "PREPARE_FANOUT": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 135.884,
+              "mean": 135.884,
+              "p50": 58.006,
+              "p95": 327.161,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 135.884,
+                "p50": 58.006,
+                "p95": 327.161
+              }
+            },
+            "PREPARED_STATUS": {
+              "samples": 0,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "DECISION": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 353.354,
+              "mean": 353.354,
+              "p50": 201.265,
+              "p95": 912.681,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 353.354,
+                "p50": 201.265,
+                "p95": 912.681
+              }
+            },
+            "COMMIT_FANOUT": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 330.763,
+              "mean": 330.763,
+              "p50": 264.269,
+              "p95": 527.699,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 330.763,
+                "p50": 264.269,
+                "p95": 527.699
+              }
+            },
+            "ROLLBACK_FANOUT": {
+              "samples": 0,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 0,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "SETTLEMENT": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 529.726,
+              "mean": 529.726,
+              "p50": 138.741,
+              "p95": 2631.297,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 529.726,
+                "p50": 138.741,
+                "p95": 2631.297
+              }
+            },
+            "commitUnattributedMs": {
+              "samples": 8,
+              "totalCommitSamples": 8,
+              "meanPerCommitMs": 0.653,
+              "mean": 0.653,
+              "p50": 0.484,
+              "p95": 1.155,
+              "whenEntered": {
+                "samples": 8,
+                "mean": 0.653,
+                "p50": 0.484,
+                "p95": 1.155
+              }
+            }
+          },
+          "byOperationKind": {
+            "local-only": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "one-remote-stage": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "sequential": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "fan-out": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-two-hop-fanout": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-three-hop-chain": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-cycle-bounded-dag": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-wide-correlation": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            }
+          },
+          "resourceDiagnostics": {
+            "status": "measured",
+            "coordinatorNodeId": "00000000-0000-4000-8000-000000000002",
+            "coordinatorSampleIntervalMs": 313929.597,
+            "coordinatorEventLoopDelayMs": 8.48,
+            "coordinatorEventLoopUtilizationPercent": 76.05,
+            "coordinatorMainThreadCpuPercent": 70.78,
+            "coordinatorWriteBytesDelta": 1316978688,
+            "clusterMeanEventLoopDelayMs": 12.833,
+            "clusterMeanEventLoopUtilizationPercent": 78.797,
+            "unavailableNodeCount": 0,
+            "nodes": [
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000001",
+                "sampleCount": 2,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 32,
+                "sampleIntervalMs": 313946.048,
+                "eventLoopDelayMs": 12.24,
+                "eventLoopUtilizationPercent": 78.8,
+                "mainThreadCpuPercent": 74.6,
+                "processCpuCores": 1.311,
+                "hostCpuUtilizationPercent": 16.873,
+                "writeBytesDelta": 1296326656,
+                "writeBytesPerSec": 4129138.95
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000002",
+                "sampleCount": 4,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 2,
+                "sampleIntervalMs": 313929.597,
+                "eventLoopDelayMs": 8.48,
+                "eventLoopUtilizationPercent": 76.05,
+                "mainThreadCpuPercent": 70.78,
+                "processCpuCores": 1.171,
+                "hostCpuUtilizationPercent": 29.71,
+                "writeBytesDelta": 1316978688,
+                "writeBytesPerSec": 4195108.14
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000003",
+                "sampleCount": 2,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 3,
+                "sampleIntervalMs": 313934.32,
+                "eventLoopDelayMs": 17.78,
+                "eventLoopUtilizationPercent": 81.54,
+                "mainThreadCpuPercent": 49.02,
+                "processCpuCores": 1.057,
+                "hostCpuUtilizationPercent": 20.092,
+                "writeBytesDelta": 1309114368,
+                "writeBytesPerSec": 4170030.54
+              }
+            ]
+          },
+          "raftDurability": {
+            "status": "measured",
+            "measuredNodeCount": 3,
+            "unavailableNodeCount": 0,
+            "completeCluster": true,
+            "clusterTotals": {
+              "readyCount": 591187,
+              "syncedReadyCount": 21422,
+              "unsyncedStorageReadyCount": 21082,
+              "emptyReadyCount": 548683,
+              "snapshotReadyCount": 0,
+              "entriesPersisted": 21564,
+              "multiEntryReadyCount": 193,
+              "commitDurablyCalls": 21518,
+              "syncFailureCount": 0,
+              "proposalTurns": 7042,
+              "batchedProposalTurns": 86,
+              "proposalsSubmitted": 7139,
+              "extraBatchedProposals": 97,
+              "inboundDrainTurns": 607509,
+              "inboundEnvelopesStepped": 783916,
+              "inboundReadiesDrained": 407210,
+              "inboundQueuedDepthSum": 808292,
+              "applySliceTxCount": 21387,
+              "applySliceEntryCount": 21566,
+              "commitIndexWrites": 0,
+              "syncMs": 126803.381,
+              "meanSyncMs": 5.893,
+              "meanEntriesPerSyncedReady": 1.007,
+              "applySliceMs": 45697.812,
+              "walCheckpoints": {
+                "count": 0,
+                "busyPages": 0,
+                "logPages": 0,
+                "checkpointedPages": 0,
+                "totalMs": 0
+              },
+              "groups": {
+                "activeCountStart": 150,
+                "activeCountEnd": 198,
+                "openedTotal": 72,
+                "closedTotal": 24
+              },
+              "byRole": {
+                "leader": {
+                  "readyTotalCount": 199150,
+                  "readySyncedCommitCount": 7091,
+                  "readyUnsyncedStorageCount": 7188,
+                  "readyEmptyCount": 184871,
+                  "batchedEntryCount": 7188,
+                  "multiEntryReadyCount": 86,
+                  "totalSyncMs": 34318.725
+                },
+                "follower": {
+                  "readyTotalCount": 391886,
+                  "readySyncedCommitCount": 14283,
+                  "readyUnsyncedStorageCount": 13894,
+                  "readyEmptyCount": 363709,
+                  "batchedEntryCount": 14376,
+                  "multiEntryReadyCount": 107,
+                  "totalSyncMs": 91861.6
+                },
+                "candidate": {
+                  "readyTotalCount": 151,
+                  "readySyncedCommitCount": 48,
+                  "readyUnsyncedStorageCount": 0,
+                  "readyEmptyCount": 103,
+                  "batchedEntryCount": 0,
+                  "multiEntryReadyCount": 0,
+                  "totalSyncMs": 275.748
+                },
+                "unknown": {
+                  "readyTotalCount": 0,
+                  "readySyncedCommitCount": 0,
+                  "readyUnsyncedStorageCount": 0,
+                  "readyEmptyCount": 0,
+                  "batchedEntryCount": 0,
+                  "multiEntryReadyCount": 0,
+                  "totalSyncMs": 0
+                }
+              }
+            },
+            "nodes": [
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000001",
+                "sampleCount": 2,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 197550,
+                "syncedReadyCount": 7105,
+                "unsyncedStorageReadyCount": 7009,
+                "emptyReadyCount": 183436,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 7188,
+                "multiEntryReadyCount": 105,
+                "commitDurablyCalls": 7137,
+                "syncFailureCount": 0,
+                "syncMs": 14049.705,
+                "meanSyncMs": 1.969,
+                "meanEntriesPerSyncedReady": 1.012,
+                "proposalTurns": 3334,
+                "batchedProposalTurns": 58,
+                "proposalsSubmitted": 3399,
+                "extraBatchedProposals": 65,
+                "inboundDrainTurns": 203456,
+                "inboundEnvelopesStepped": 270174,
+                "inboundReadiesDrained": 128928,
+                "inboundQueuedDepthSum": 280890,
+                "applySliceTxCount": 7136,
+                "applySliceEntryCount": 7188,
+                "applySliceMs": 14728.047,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 50,
+                  "activeCountEnd": 66,
+                  "openedTotal": 24,
+                  "closedTotal": 8
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 76202,
+                    "readySyncedCommitCount": 3354,
+                    "readyUnsyncedStorageCount": 3419,
+                    "readyEmptyCount": 69429,
+                    "batchedEntryCount": 3419,
+                    "multiEntryReadyCount": 58,
+                    "totalSyncMs": 7075.248
+                  },
+                  "follower": {
+                    "readyTotalCount": 121282,
+                    "readySyncedCommitCount": 3731,
+                    "readyUnsyncedStorageCount": 3590,
+                    "readyEmptyCount": 113961,
+                    "batchedEntryCount": 3769,
+                    "multiEntryReadyCount": 47,
+                    "totalSyncMs": 6936.906
+                  },
+                  "candidate": {
+                    "readyTotalCount": 66,
+                    "readySyncedCommitCount": 20,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 46,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 38.538
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000002",
+                "sampleCount": 4,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 197653,
+                "syncedReadyCount": 7223,
+                "unsyncedStorageReadyCount": 7190,
+                "emptyReadyCount": 183240,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 7188,
+                "multiEntryReadyCount": 12,
+                "commitDurablyCalls": 7255,
+                "syncFailureCount": 0,
+                "syncMs": 14037.229,
+                "meanSyncMs": 1.935,
+                "meanEntriesPerSyncedReady": 0.995,
+                "proposalTurns": 2248,
+                "batchedProposalTurns": 12,
+                "proposalsSubmitted": 2261,
+                "extraBatchedProposals": 13,
+                "inboundDrainTurns": 226980,
+                "inboundEnvelopesStepped": 277438,
+                "inboundReadiesDrained": 120987,
+                "inboundQueuedDepthSum": 280106,
+                "applySliceTxCount": 7190,
+                "applySliceEntryCount": 7190,
+                "applySliceMs": 14122.143,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 50,
+                  "activeCountEnd": 66,
+                  "openedTotal": 24,
+                  "closedTotal": 8
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 82180,
+                    "readySyncedCommitCount": 2266,
+                    "readyUnsyncedStorageCount": 2279,
+                    "readyEmptyCount": 77635,
+                    "batchedEntryCount": 2279,
+                    "multiEntryReadyCount": 12,
+                    "totalSyncMs": 4744.855
+                  },
+                  "follower": {
+                    "readyTotalCount": 115428,
+                    "readySyncedCommitCount": 4940,
+                    "readyUnsyncedStorageCount": 4911,
+                    "readyEmptyCount": 105577,
+                    "batchedEntryCount": 4909,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 9247.486
+                  },
+                  "candidate": {
+                    "readyTotalCount": 45,
+                    "readySyncedCommitCount": 17,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 28,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 34.905
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000003",
+                "sampleCount": 2,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 195984,
+                "syncedReadyCount": 7094,
+                "unsyncedStorageReadyCount": 6883,
+                "emptyReadyCount": 182007,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 7188,
+                "multiEntryReadyCount": 76,
+                "commitDurablyCalls": 7126,
+                "syncFailureCount": 0,
+                "syncMs": 98716.447,
+                "meanSyncMs": 13.853,
+                "meanEntriesPerSyncedReady": 1.013,
+                "proposalTurns": 1460,
+                "batchedProposalTurns": 16,
+                "proposalsSubmitted": 1479,
+                "extraBatchedProposals": 19,
+                "inboundDrainTurns": 177073,
+                "inboundEnvelopesStepped": 236304,
+                "inboundReadiesDrained": 157295,
+                "inboundQueuedDepthSum": 247296,
+                "applySliceTxCount": 7061,
+                "applySliceEntryCount": 7188,
+                "applySliceMs": 16847.622,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 50,
+                  "activeCountEnd": 66,
+                  "openedTotal": 24,
+                  "closedTotal": 8
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 40768,
+                    "readySyncedCommitCount": 1471,
+                    "readyUnsyncedStorageCount": 1490,
+                    "readyEmptyCount": 37807,
+                    "batchedEntryCount": 1490,
+                    "multiEntryReadyCount": 16,
+                    "totalSyncMs": 22498.622
+                  },
+                  "follower": {
+                    "readyTotalCount": 155176,
+                    "readySyncedCommitCount": 5612,
+                    "readyUnsyncedStorageCount": 5393,
+                    "readyEmptyCount": 144171,
+                    "batchedEntryCount": 5698,
+                    "multiEntryReadyCount": 60,
+                    "totalSyncMs": 75677.208
+                  },
+                  "candidate": {
+                    "readyTotalCount": 40,
+                    "readySyncedCommitCount": 11,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 29,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 202.305
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      {
+        "runId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r002",
+        "workers": 4,
+        "offeredRatePerSec": 10,
+        "scheduledDecisions": 32,
+        "deploymentGroup": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-lagrange-g001",
+        "trialIndex": 2,
+        "trialCount": 2,
+        "freshDeployment": false,
+        "placementEpoch": 2,
+        "state": "completed",
+        "failureCode": null,
+        "closureStatus": "complete",
+        "resetMethod": "verified-retained-dataset",
+        "seedVerified": true,
+        "finalStateStatus": "reconciled",
+        "strategy": null,
+        "settle": {
+          "settledAt": "2026-12-09T12:36:24.729Z",
+          "trialIndex": 2,
+          "previousTrialAccounted": true,
+          "identityVerified": true,
+          "productQuiescence": {
+            "status": "quiescent",
+            "activeTransactions": 0,
+            "authority": "non-authoritative",
+            "source": "sql_transactions"
+          },
+          "strategy": null
+        },
+        "committedPerSec": 8.291,
+        "terminalCompleted": 32,
+        "terminalCompletedPerSec": 8.291,
+        "conflictExhaustedPerSec": 0,
+        "conflictExhaustedRate": 0,
+        "rateDenominators": {
+          "windowBasis": "max(scheduledMs,drainMs)",
+          "accountingWindowMs": 3859.4499689999993,
+          "accountingWindowSec": 3.8594499689999995,
+          "scheduledMs": 3200,
+          "drainMs": 3859.4499689999993,
+          "drainOverrunMs": 659.4499689999993,
+          "offered": 32,
+          "issued": 32,
+          "terminalCompleted": 32,
+          "committed": 32,
+          "conflictExhausted": 0
+        },
+        "setupPhases": {
+          "failingPhase": null,
+          "phases": [
+            {
+              "phase": "dataset_loaded_and_verified",
+              "status": "completed",
+              "elapsedMs": 4135,
+              "detail": {
+                "reusedRetainedDataset": true,
+                "datasetLoad": {
+                  "status": "completed",
+                  "startedAt": "2026-12-09T12:37:06.645Z",
+                  "endedAt": "2026-12-09T12:37:06.645Z",
+                  "elapsedMs": 0,
+                  "reusedRetainedDataset": true
+                },
+                "datasetVerification": {
+                  "status": "verified",
+                  "method": "scenario-b-streaming-keyset-incremental-sha256",
+                  "startedAt": "2026-12-09T12:37:06.646Z",
+                  "endedAt": "2026-12-09T12:37:10.781Z",
+                  "elapsedMs": 4135
+                }
+              }
+            },
+            {
+              "phase": "partition_layout_settled",
+              "status": "completed",
+              "elapsedMs": 108,
+              "detail": {
+                "polls": 1,
+                "stableSamplesObserved": 1,
+                "totalScenarioBPartitions": 16,
+                "expectedReplicaCount": 3,
+                "reusedRetainedLayout": true
+              }
+            },
+            {
+              "phase": "service_definitions_deployed",
+              "status": "completed",
+              "elapsedMs": 74,
+              "detail": {
+                "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9",
+                "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                "bindingCount": 5,
+                "serviceNames": [
+                  "related-account-risk",
+                  "device-risk",
+                  "merchant-risk",
+                  "account-risk"
+                ],
+                "services": [
+                  {
+                    "serviceName": "related-account-risk",
+                    "packageId": "service-package-78e95d14e6b1002adc3e98801d5f9c7190cabe0a9938a94ad0b70c2fbf5f2fdc",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:755934a632dd7b356f907f2dca425d9e53de98293dea2dd6b9f7c4af491c7aab"
+                  },
+                  {
+                    "serviceName": "device-risk",
+                    "packageId": "service-package-05ad143256f805c4f568d371ff11442aeff48b271d23ccde2e1caa76fcfb1871",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:3432734ddcaee7331ba629bc05ffe849b9a497b139b9a41745419db71c99afaf"
+                  },
+                  {
+                    "serviceName": "merchant-risk",
+                    "packageId": "service-package-4262f614a4c228ee5c92e11b15035c64a65c545892462a389e4e0760e4847251",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:c29bac55e00a64a664f0a1421a6a12957898a6f99c68c4c8c2e96dcec4efd02f"
+                  },
+                  {
+                    "serviceName": "account-risk",
+                    "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9"
+                  }
+                ],
+                "bindings": [
+                  {
+                    "bindingId": "binding-b238b84776939176c19404046d6377545b4dec69c0316b9c5020e263341551da",
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "serviceName": "related-account-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-1e23e3d1dc6ae0a574d8f91f1f99c37ad818198ed108556edd5520f751f9fadc",
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "serviceName": "device-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-f6a161c92105453aca3f8cff323b04517396aaa2516940b866287f4ee98a2a79",
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "serviceName": "merchant-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-65531a21155760ea29e4942b27f1ff3866a4b7836ca6fbe6e3ddcfd4eb2d6774",
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "serviceName": "account-risk",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingId": "binding-3f1a6a3e069032d305747beff41328009d577a73b843a1259703570a4f34ae2b",
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "serviceName": "account-risk",
+                    "sourceKind": "call"
+                  }
+                ],
+                "reusedRetainedServices": true
+              }
+            },
+            {
+              "phase": "binding_cells_ready",
+              "status": "completed",
+              "elapsedMs": 17,
+              "detail": {
+                "expectedReplicaCount": 3,
+                "readyNodeIds": [
+                  "00000000-0000-4000-8000-000000000001",
+                  "00000000-0000-4000-8000-000000000002",
+                  "00000000-0000-4000-8000-000000000003"
+                ],
+                "servicesShowReady": true,
+                "bindings": [
+                  {
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            {
+              "phase": "ingress_verified",
+              "status": "completed",
+              "elapsedMs": 3727,
+              "detail": {
+                "httpClientCount": 3,
+                "oracleVerified": true,
+                "sampleAccountId": "acc-1",
+                "callBindingCount": 4
+              }
+            },
+            {
+              "phase": "warmup_completed",
+              "status": "completed",
+              "elapsedMs": 1967,
+              "detail": {
+                "committed": 8,
+                "planned": 8
+              }
+            },
+            {
+              "phase": "measurement_started",
+              "status": "completed",
+              "elapsedMs": 0,
+              "detail": {
+                "plannedOffered": 32,
+                "offeredRatePerSec": 10
+              }
+            }
+          ],
+          "byName": {
+            "dataset_loaded_and_verified": {
+              "phase": "dataset_loaded_and_verified",
+              "status": "completed",
+              "elapsedMs": 4135,
+              "detail": {
+                "reusedRetainedDataset": true,
+                "datasetLoad": {
+                  "status": "completed",
+                  "startedAt": "2026-12-09T12:37:06.645Z",
+                  "endedAt": "2026-12-09T12:37:06.645Z",
+                  "elapsedMs": 0,
+                  "reusedRetainedDataset": true
+                },
+                "datasetVerification": {
+                  "status": "verified",
+                  "method": "scenario-b-streaming-keyset-incremental-sha256",
+                  "startedAt": "2026-12-09T12:37:06.646Z",
+                  "endedAt": "2026-12-09T12:37:10.781Z",
+                  "elapsedMs": 4135
+                }
+              }
+            },
+            "partition_layout_settled": {
+              "phase": "partition_layout_settled",
+              "status": "completed",
+              "elapsedMs": 108,
+              "detail": {
+                "polls": 1,
+                "stableSamplesObserved": 1,
+                "totalScenarioBPartitions": 16,
+                "expectedReplicaCount": 3,
+                "reusedRetainedLayout": true
+              }
+            },
+            "service_definitions_deployed": {
+              "phase": "service_definitions_deployed",
+              "status": "completed",
+              "elapsedMs": 74,
+              "detail": {
+                "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9",
+                "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                "bindingCount": 5,
+                "serviceNames": [
+                  "related-account-risk",
+                  "device-risk",
+                  "merchant-risk",
+                  "account-risk"
+                ],
+                "services": [
+                  {
+                    "serviceName": "related-account-risk",
+                    "packageId": "service-package-78e95d14e6b1002adc3e98801d5f9c7190cabe0a9938a94ad0b70c2fbf5f2fdc",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:755934a632dd7b356f907f2dca425d9e53de98293dea2dd6b9f7c4af491c7aab"
+                  },
+                  {
+                    "serviceName": "device-risk",
+                    "packageId": "service-package-05ad143256f805c4f568d371ff11442aeff48b271d23ccde2e1caa76fcfb1871",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:3432734ddcaee7331ba629bc05ffe849b9a497b139b9a41745419db71c99afaf"
+                  },
+                  {
+                    "serviceName": "merchant-risk",
+                    "packageId": "service-package-4262f614a4c228ee5c92e11b15035c64a65c545892462a389e4e0760e4847251",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:c29bac55e00a64a664f0a1421a6a12957898a6f99c68c4c8c2e96dcec4efd02f"
+                  },
+                  {
+                    "serviceName": "account-risk",
+                    "packageId": "service-package-f19687c256cfca8abbe3d9abb1891f6db7a22a4a82beecd9e6187caf3af59f99",
+                    "artifactDigest": "sha256:871dbd5ff9b3081fa86d348c22c38a9332210c1fe2762b017d59b214f83eb865",
+                    "manifestDigest": "sha256:5c58a0e930e4769a955f7523dc3fcc0bedde4e8922b5e862459d1152cd1a07e9"
+                  }
+                ],
+                "bindings": [
+                  {
+                    "bindingId": "binding-b238b84776939176c19404046d6377545b4dec69c0316b9c5020e263341551da",
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "serviceName": "related-account-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-1e23e3d1dc6ae0a574d8f91f1f99c37ad818198ed108556edd5520f751f9fadc",
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "serviceName": "device-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-f6a161c92105453aca3f8cff323b04517396aaa2516940b866287f4ee98a2a79",
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "serviceName": "merchant-risk",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingId": "binding-65531a21155760ea29e4942b27f1ff3866a4b7836ca6fbe6e3ddcfd4eb2d6774",
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "serviceName": "account-risk",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingId": "binding-3f1a6a3e069032d305747beff41328009d577a73b843a1259703570a4f34ae2b",
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "serviceName": "account-risk",
+                    "sourceKind": "call"
+                  }
+                ],
+                "reusedRetainedServices": true
+              }
+            },
+            "binding_cells_ready": {
+              "phase": "binding_cells_ready",
+              "status": "completed",
+              "elapsedMs": 17,
+              "detail": {
+                "expectedReplicaCount": 3,
+                "readyNodeIds": [
+                  "00000000-0000-4000-8000-000000000001",
+                  "00000000-0000-4000-8000-000000000002",
+                  "00000000-0000-4000-8000-000000000003"
+                ],
+                "servicesShowReady": true,
+                "bindings": [
+                  {
+                    "bindingName": "related-account-risk--call--evaluate-related-account",
+                    "bindingVersionId": "binding-version-d311e06fd648c6e9f2f7de6fe27f660e73261e235c1d442915cd9f754c0a4bb0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-790f15b345b57feb1e4843d1160ff410068e1ba33db7a3810ed0b0fe1fa32a54",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "device-risk--call--evaluate-device",
+                    "bindingVersionId": "binding-version-97247f5ab6274eb4ad55ac4e8be6a9f82978ad21f8b6a87467f9473c35b5cef0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-d4783fd961925bf938693589536479a825de61500acfe81a54302b4d3d81e58f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "merchant-risk--call--evaluate-merchant",
+                    "bindingVersionId": "binding-version-2ac4213da39fee3c8ff36b1242760831496597849da279e60c69742bcadd49f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-4f326c2e7ddb452462ff8d18a0b212ab1a4a3a550d8f9f7082acebc4b4a5277f",
+                    "sourceKind": "call"
+                  },
+                  {
+                    "bindingName": "account-risk--request--fetch",
+                    "bindingVersionId": "binding-version-22a266c6237ef1751009e15e0becb689b87710a1dad4b73048465b158b350234",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-8fcc6ec5d29039b3e75525909adfcf217701d5f1952c62fe223b6cd9be7b1b02",
+                    "sourceKind": "request"
+                  },
+                  {
+                    "bindingName": "account-risk--call--evaluate-account",
+                    "bindingVersionId": "binding-version-81aeb626b76660869c08041b72cbef6fe8e7c28a72f693d65fc1f3b4fb7301f0",
+                    "readyCellCount": 3,
+                    "readyNodeIds": [
+                      "00000000-0000-4000-8000-000000000001",
+                      "00000000-0000-4000-8000-000000000002",
+                      "00000000-0000-4000-8000-000000000003"
+                    ],
+                    "serviceId": "binding-service-50d9868fe6fdff957123c36682eeab4082c6828db2248a2f04cb2426b8d1ae52",
+                    "sourceKind": "call"
+                  }
+                ]
+              }
+            },
+            "ingress_verified": {
+              "phase": "ingress_verified",
+              "status": "completed",
+              "elapsedMs": 3727,
+              "detail": {
+                "httpClientCount": 3,
+                "oracleVerified": true,
+                "sampleAccountId": "acc-1",
+                "callBindingCount": 4
+              }
+            },
+            "warmup_completed": {
+              "phase": "warmup_completed",
+              "status": "completed",
+              "elapsedMs": 1967,
+              "detail": {
+                "committed": 8,
+                "planned": 8
+              }
+            },
+            "measurement_started": {
+              "phase": "measurement_started",
+              "status": "completed",
+              "elapsedMs": 0,
+              "detail": {
+                "plannedOffered": 32,
+                "offeredRatePerSec": 10
+              }
+            }
+          }
+        },
+        "phaseSpansSec": {
+          "formationReadyMs": 157171,
+          "windowMs": 3859.45,
+          "drainMs": 3859.4499689999993,
+          "drainOverrunMs": 659.45,
+          "warmupSec": 1.96,
+          "totalScenarioSec": 151.2,
+          "semanticGateTotalSec": 480.57,
+          "postVerifySec": 60.48
+        },
+        "accounting": {
+          "offered": 32,
+          "issued": 32,
+          "unissued": 0,
+          "committed": 32,
+          "aborted": 0,
+          "unresolved": 0,
+          "ambiguousCommits": 0,
+          "totalAttempts": 32,
+          "retryableConflicts": 0,
+          "conflictExhausted": 0,
+          "transportFailures": 0,
+          "committedPerSec": 8.291,
+          "terminalCompleted": 32,
+          "terminalCompletedPerSec": 8.291,
+          "conflictExhaustedPerSec": 0,
+          "conflictExhaustedRate": 0,
+          "rateDenominators": {
+            "windowBasis": "max(scheduledMs,drainMs)",
+            "accountingWindowMs": 3859.4499689999993,
+            "accountingWindowSec": 3.8594499689999995,
+            "scheduledMs": 3200,
+            "drainMs": 3859.4499689999993,
+            "drainOverrunMs": 659.4499689999993,
+            "offered": 32,
+            "issued": 32,
+            "terminalCompleted": 32,
+            "committed": 32,
+            "conflictExhausted": 0
+          }
+        },
+        "latencyMs": {
+          "samples": 32,
+          "p50": 540.157,
+          "p95": 960.332,
+          "p99": 966.153
+        },
+        "endToEndLatencyMs": {
+          "samples": 32,
+          "p50": 540.157,
+          "p95": 960.332,
+          "p99": 966.153
+        },
+        "executionLatencyMs": {
+          "samples": 32,
+          "p50": 375.672,
+          "p95": 709.697,
+          "p99": 719.102
+        },
+        "queueDelayLatencyMs": {
+          "samples": 32,
+          "p50": 87.853,
+          "p95": 560.342,
+          "p99": 566.164
+        },
+        "executionLatencyByKind": {
+          "local-only": {
+            "samples": 4,
+            "p50": 122.868,
+            "p95": 272.784,
+            "p99": 272.784
+          },
+          "one-remote-stage": {
+            "samples": 4,
+            "p50": 365.342,
+            "p95": 467.946,
+            "p99": 467.946
+          },
+          "sequential": {
+            "samples": 4,
+            "p50": 375.672,
+            "p95": 431.661,
+            "p99": 431.661
+          },
+          "fan-out": {
+            "samples": 4,
+            "p50": 275.137,
+            "p95": 433.456,
+            "p99": 433.456
+          },
+          "nested-two-hop-fanout": {
+            "samples": 4,
+            "p50": 347.23,
+            "p95": 637.17,
+            "p99": 637.17
+          },
+          "nested-three-hop-chain": {
+            "samples": 4,
+            "p50": 442.881,
+            "p95": 496.71,
+            "p99": 496.71
+          },
+          "nested-cycle-bounded-dag": {
+            "samples": 4,
+            "p50": 395.744,
+            "p95": 719.102,
+            "p99": 719.102
+          },
+          "nested-wide-correlation": {
+            "samples": 4,
+            "p50": 435.565,
+            "p95": 709.697,
+            "p99": 709.697
+          }
+        },
+        "attemptLatencyMs": {
+          "samples": 32,
+          "p50": 540.157,
+          "p95": 960.332,
+          "p99": 966.153
+        },
+        "statementTimeline": {
+          "statementCount": 32,
+          "committedStatementCount": 32,
+          "discardedStatementCount": 0,
+          "totalStatementElapsedMs": 12637.798,
+          "committedStatementElapsedMs": 12637.798,
+          "discardedStatementElapsedMs": 0,
+          "bySql": [
+            {
+              "sql": "HTTP POST /risk/decision",
+              "count": 32,
+              "totalElapsedMs": 12637.798
+            }
+          ]
+        },
+        "clientStatementAndRetrySummary": {
+          "total": {
+            "count": 32,
+            "statementCount": 32,
+            "elapsedMs": 12637.798
+          },
+          "committedAttempts": {
+            "count": 32,
+            "statementCount": 32,
+            "elapsedMs": 12637.798
+          },
+          "discardedAttempts": {
+            "count": 0,
+            "statementCount": 0,
+            "elapsedMs": 0
+          },
+          "discardedShare": 0,
+          "discardedElapsedPerCommittedTxMs": 0,
+          "byCategory": {
+            "COMMIT": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "districtNextOrderIdUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "stockSelectAndUpdate": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "BEGIN": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "ROLLBACK": {
+              "count": 0,
+              "elapsedMs": 0,
+              "shareOfTotalElapsed": 0,
+              "meanMs": null
+            },
+            "other": {
+              "count": 32,
+              "elapsedMs": 12637.798,
+              "shareOfTotalElapsed": 1,
+              "meanMs": 394.931
+            }
+          },
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": 0,
+            "meanMs": null
+          },
+          "other": {
+            "count": 32,
+            "elapsedMs": 12637.798,
+            "shareOfTotalElapsed": 1,
+            "meanMs": 394.931
+          }
+        },
+        "roundTrip": {
+          "atDeployment": {
+            "pairCount": 7,
+            "medianAvgMs": 0.163,
+            "maxAvgMs": 0.203,
+            "maxLossPercent": 0
+          },
+          "before": {
+            "pairCount": 7,
+            "medianAvgMs": 0.14,
+            "maxAvgMs": 0.317,
+            "maxLossPercent": 0
+          },
+          "after": {
+            "pairCount": 7,
+            "medianAvgMs": 0.163,
+            "maxAvgMs": 0.433,
+            "maxLossPercent": 0
+          }
+        },
+        "transactionTelemetry": {
+          "status": "measured",
+          "observerOverhead": {
+            "preWindowCaptureElapsedMs": 396,
+            "collectionElapsedMs": 473,
+            "totalAnswerBuildMs": 11.093,
+            "totalObservationCountDelta": 3923,
+            "meanObservationsPerSample": null
+          },
+          "joinSummary": {
+            "totalClientAttempts": 32,
+            "exactJoinedAttempts": 0,
+            "ambiguousAttempts": 0,
+            "unmatchedAttempts": 32,
+            "joinedAttempts": 0,
+            "joinedAttemptsByOutcome": {
+              "committed": 0,
+              "rolledBack": 0
+            },
+            "totalServerSamples": 0,
+            "warmupServerSamples": 0,
+            "measurementServerSamples": 0,
+            "joinedRequests": 0,
+            "exactJoinedRequests": 0,
+            "ambiguousRequests": 0,
+            "unmatchedRequests": 32,
+            "withoutSampleCount": 0
+          },
+          "metadataSubmissionsPerCommittedTx": {
+            "samples": 0,
+            "unit": "coordinator-metadata-submissions-per-committed-tx",
+            "scope": "committed-coordinator-transactions",
+            "mean": null,
+            "p50": null,
+            "p95": null,
+            "byPurposeMean": {
+              "registration": null,
+              "participantAdmission": null,
+              "manifestFreeze": null,
+              "preparing": null,
+              "decisionAndCommitting": null,
+              "settlement": null
+            }
+          },
+          "metadataPersistMsPerCommittedTx": {
+            "samples": 0,
+            "unit": "coordinator-metadata-persist-ms-per-committed-tx",
+            "scope": "committed-coordinator-transactions",
+            "meanTotalMs": null,
+            "byPurposeMeanMs": {
+              "registration": null,
+              "participantAdmission": null,
+              "manifestFreeze": null,
+              "preparing": null,
+              "decisionAndCommitting": null,
+              "settlement": null
+            }
+          },
+          "phaseTimingsMs": {
+            "BEGIN": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "WRITE": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "READ": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "COMMIT": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "ROLLBACK": {
+              "samples": 0,
+              "waitBehindOtherWorkMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "runMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            }
+          },
+          "commitSubPhaseTimingsMs": {
+            "FREEZE": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "PREPARE_FANOUT": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "PREPARED_STATUS": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "DECISION": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "COMMIT_FANOUT": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "ROLLBACK_FANOUT": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "SETTLEMENT": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            },
+            "commitUnattributedMs": {
+              "samples": 0,
+              "totalCommitSamples": 0,
+              "meanPerCommitMs": null,
+              "mean": null,
+              "p50": null,
+              "p95": null,
+              "whenEntered": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              }
+            }
+          },
+          "byOperationKind": {
+            "local-only": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "one-remote-stage": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "sequential": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "fan-out": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-two-hop-fanout": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-three-hop-chain": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-cycle-bounded-dag": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            },
+            "nested-wide-correlation": {
+              "joinedCount": 0,
+              "samples": 0,
+              "rolledBackAttemptsCount": 0,
+              "rolledBackServerTotalMsMean": null,
+              "executionLatencyMs": null,
+              "totalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "serverTotalMs": {
+                "samples": 0,
+                "mean": null,
+                "p50": null,
+                "p95": null
+              },
+              "metadataSubmissionsMean": null,
+              "metadataPersistTotalMsMean": null,
+              "commitRunMsMean": null
+            }
+          },
+          "resourceDiagnostics": {
+            "status": "measured",
+            "coordinatorNodeId": "00000000-0000-4000-8000-000000000001",
+            "coordinatorSampleIntervalMs": 36395.387,
+            "coordinatorEventLoopDelayMs": 3.77,
+            "coordinatorEventLoopUtilizationPercent": 63.2,
+            "coordinatorMainThreadCpuPercent": 62.09,
+            "coordinatorWriteBytesDelta": 16195584,
+            "clusterMeanEventLoopDelayMs": 3.843,
+            "clusterMeanEventLoopUtilizationPercent": 61.75,
+            "unavailableNodeCount": 0,
+            "nodes": [
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000001",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 34,
+                "sampleIntervalMs": 36395.387,
+                "eventLoopDelayMs": 3.77,
+                "eventLoopUtilizationPercent": 63.2,
+                "mainThreadCpuPercent": 62.09,
+                "processCpuCores": 0.874,
+                "hostCpuUtilizationPercent": 11.479,
+                "writeBytesDelta": 16195584,
+                "writeBytesPerSec": 444982.53
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000002",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 4,
+                "sampleIntervalMs": 36465.921,
+                "eventLoopDelayMs": 4.55,
+                "eventLoopUtilizationPercent": 70.03,
+                "mainThreadCpuPercent": 68.56,
+                "processCpuCores": 0.89,
+                "hostCpuUtilizationPercent": 22.697,
+                "writeBytesDelta": 15167488,
+                "writeBytesPerSec": 415935.06
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000003",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "sampleId": 5,
+                "sampleIntervalMs": 36454.657,
+                "eventLoopDelayMs": 3.21,
+                "eventLoopUtilizationPercent": 52.02,
+                "mainThreadCpuPercent": 40.89,
+                "processCpuCores": 0.607,
+                "hostCpuUtilizationPercent": 16.1,
+                "writeBytesDelta": 16764928,
+                "writeBytesPerSec": 459880.07
+              }
+            ]
+          },
+          "raftDurability": {
+            "status": "measured",
+            "measuredNodeCount": 3,
+            "unavailableNodeCount": 0,
+            "completeCluster": true,
+            "clusterTotals": {
+              "readyCount": 96196,
+              "syncedReadyCount": 808,
+              "unsyncedStorageReadyCount": 808,
+              "emptyReadyCount": 94580,
+              "snapshotReadyCount": 0,
+              "entriesPersisted": 810,
+              "multiEntryReadyCount": 2,
+              "commitDurablyCalls": 808,
+              "syncFailureCount": 0,
+              "proposalTurns": 268,
+              "batchedProposalTurns": 2,
+              "proposalsSubmitted": 270,
+              "extraBatchedProposals": 2,
+              "inboundDrainTurns": 115214,
+              "inboundEnvelopesStepped": 128177,
+              "inboundReadiesDrained": 64470,
+              "inboundQueuedDepthSum": 128259,
+              "applySliceTxCount": 808,
+              "applySliceEntryCount": 808,
+              "commitIndexWrites": 0,
+              "syncMs": 5105.557,
+              "meanSyncMs": 6.319,
+              "meanEntriesPerSyncedReady": 1.002,
+              "applySliceMs": 768.776,
+              "walCheckpoints": {
+                "count": 0,
+                "busyPages": 0,
+                "logPages": 0,
+                "checkpointedPages": 0,
+                "totalMs": 0
+              },
+              "groups": {
+                "activeCountStart": 198,
+                "activeCountEnd": 198,
+                "openedTotal": 0,
+                "closedTotal": 0
+              },
+              "byRole": {
+                "leader": {
+                  "readyTotalCount": 32107,
+                  "readySyncedCommitCount": 268,
+                  "readyUnsyncedStorageCount": 270,
+                  "readyEmptyCount": 31569,
+                  "batchedEntryCount": 270,
+                  "multiEntryReadyCount": 2,
+                  "totalSyncMs": 2326.424
+                },
+                "follower": {
+                  "readyTotalCount": 64089,
+                  "readySyncedCommitCount": 540,
+                  "readyUnsyncedStorageCount": 538,
+                  "readyEmptyCount": 63011,
+                  "batchedEntryCount": 540,
+                  "multiEntryReadyCount": 0,
+                  "totalSyncMs": 2786.532
+                },
+                "candidate": {
+                  "readyTotalCount": 0,
+                  "readySyncedCommitCount": 0,
+                  "readyUnsyncedStorageCount": 0,
+                  "readyEmptyCount": 0,
+                  "batchedEntryCount": 0,
+                  "multiEntryReadyCount": 0,
+                  "totalSyncMs": 0
+                },
+                "unknown": {
+                  "readyTotalCount": 0,
+                  "readySyncedCommitCount": 0,
+                  "readyUnsyncedStorageCount": 0,
+                  "readyEmptyCount": 0,
+                  "batchedEntryCount": 0,
+                  "multiEntryReadyCount": 0,
+                  "totalSyncMs": 0
+                }
+              }
+            },
+            "nodes": [
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000001",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 32049,
+                "syncedReadyCount": 270,
+                "unsyncedStorageReadyCount": 270,
+                "emptyReadyCount": 31509,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 270,
+                "multiEntryReadyCount": 0,
+                "commitDurablyCalls": 270,
+                "syncFailureCount": 0,
+                "syncMs": 500.953,
+                "meanSyncMs": 1.855,
+                "meanEntriesPerSyncedReady": 1,
+                "proposalTurns": 72,
+                "batchedProposalTurns": 0,
+                "proposalsSubmitted": 72,
+                "extraBatchedProposals": 0,
+                "inboundDrainTurns": 39474,
+                "inboundEnvelopesStepped": 44233,
+                "inboundReadiesDrained": 19933,
+                "inboundQueuedDepthSum": 44243,
+                "applySliceTxCount": 270,
+                "applySliceEntryCount": 270,
+                "applySliceMs": 240.042,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 66,
+                  "activeCountEnd": 66,
+                  "openedTotal": 0,
+                  "closedTotal": 0
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 12221,
+                    "readySyncedCommitCount": 72,
+                    "readyUnsyncedStorageCount": 72,
+                    "readyEmptyCount": 12077,
+                    "batchedEntryCount": 72,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 152.166
+                  },
+                  "follower": {
+                    "readyTotalCount": 19828,
+                    "readySyncedCommitCount": 198,
+                    "readyUnsyncedStorageCount": 198,
+                    "readyEmptyCount": 19432,
+                    "batchedEntryCount": 198,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 351.632
+                  },
+                  "candidate": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000002",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 32019,
+                "syncedReadyCount": 270,
+                "unsyncedStorageReadyCount": 269,
+                "emptyReadyCount": 31480,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 270,
+                "multiEntryReadyCount": 0,
+                "commitDurablyCalls": 270,
+                "syncFailureCount": 0,
+                "syncMs": 489.009,
+                "meanSyncMs": 1.811,
+                "meanEntriesPerSyncedReady": 1,
+                "proposalTurns": 59,
+                "batchedProposalTurns": 0,
+                "proposalsSubmitted": 59,
+                "extraBatchedProposals": 0,
+                "inboundDrainTurns": 38737,
+                "inboundEnvelopesStepped": 43607,
+                "inboundReadiesDrained": 20475,
+                "inboundQueuedDepthSum": 43640,
+                "applySliceTxCount": 269,
+                "applySliceEntryCount": 269,
+                "applySliceMs": 272.922,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 66,
+                  "activeCountEnd": 66,
+                  "openedTotal": 0,
+                  "closedTotal": 0
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 11620,
+                    "readySyncedCommitCount": 59,
+                    "readyUnsyncedStorageCount": 59,
+                    "readyEmptyCount": 11502,
+                    "batchedEntryCount": 59,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 112.858
+                  },
+                  "follower": {
+                    "readyTotalCount": 20399,
+                    "readySyncedCommitCount": 211,
+                    "readyUnsyncedStorageCount": 210,
+                    "readyEmptyCount": 19978,
+                    "batchedEntryCount": 211,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 378.127
+                  },
+                  "candidate": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              },
+              {
+                "nodeId": "00000000-0000-4000-8000-000000000003",
+                "sampleCount": 0,
+                "status": "measured",
+                "state": "ANSWERED",
+                "schemaVersion": 1,
+                "censusEpoch": 1,
+                "readyCount": 32128,
+                "syncedReadyCount": 268,
+                "unsyncedStorageReadyCount": 269,
+                "emptyReadyCount": 31591,
+                "snapshotReadyCount": 0,
+                "entriesPersisted": 270,
+                "multiEntryReadyCount": 2,
+                "commitDurablyCalls": 268,
+                "syncFailureCount": 0,
+                "syncMs": 4115.595,
+                "meanSyncMs": 15.357,
+                "meanEntriesPerSyncedReady": 1.007,
+                "proposalTurns": 137,
+                "batchedProposalTurns": 2,
+                "proposalsSubmitted": 139,
+                "extraBatchedProposals": 2,
+                "inboundDrainTurns": 37003,
+                "inboundEnvelopesStepped": 40337,
+                "inboundReadiesDrained": 24062,
+                "inboundQueuedDepthSum": 40376,
+                "applySliceTxCount": 269,
+                "applySliceEntryCount": 269,
+                "applySliceMs": 255.812,
+                "commitIndexWrites": 0,
+                "walCheckpoints": {
+                  "count": 0,
+                  "totalMs": 0,
+                  "busyPages": 0,
+                  "logPages": 0,
+                  "checkpointedPages": 0
+                },
+                "groups": {
+                  "activeCountStart": 66,
+                  "activeCountEnd": 66,
+                  "openedTotal": 0,
+                  "closedTotal": 0
+                },
+                "byRole": {
+                  "leader": {
+                    "readyTotalCount": 8266,
+                    "readySyncedCommitCount": 137,
+                    "readyUnsyncedStorageCount": 139,
+                    "readyEmptyCount": 7990,
+                    "batchedEntryCount": 139,
+                    "multiEntryReadyCount": 2,
+                    "totalSyncMs": 2061.4
+                  },
+                  "follower": {
+                    "readyTotalCount": 23862,
+                    "readySyncedCommitCount": 131,
+                    "readyUnsyncedStorageCount": 130,
+                    "readyEmptyCount": 23601,
+                    "batchedEntryCount": 131,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 2056.773
+                  },
+                  "candidate": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  },
+                  "unknown": {
+                    "readyTotalCount": 0,
+                    "readySyncedCommitCount": 0,
+                    "readyUnsyncedStorageCount": 0,
+                    "readyEmptyCount": 0,
+                    "batchedEntryCount": 0,
+                    "multiEntryReadyCount": 0,
+                    "totalSyncMs": 0
+                  }
+                }
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "placementEpochs": {
+      "initialEpoch": 2,
+      "finalEpoch": 2,
+      "epochCount": 1,
+      "transitions": []
+    },
+    "byStrategy": [],
+    "drift": {
+      "firstTrialIndex": 1,
+      "lastTrialIndex": 2,
+      "firstRunId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r001",
+      "lastRunId": "bench-lab-v3-lagrange-044-506583a3d-wired-20261209-r002",
+      "sameStrategy": true,
+      "samePlacementEpoch": true,
+      "committedPerSecDelta": 3.652,
+      "committedPerSecRatio": 1.787,
+      "terminalCompletedPerSecDelta": 3.652,
+      "terminalCompletedPerSecRatio": 1.787,
+      "conflictExhaustedPerSecDelta": 0,
+      "conflictExhaustedRateDelta": 0,
+      "drainMsDelta": 410.733,
+      "executionP50DeltaMs": 45.723,
+      "executionP95DeltaMs": 159.645,
+      "latencyP50DeltaMs": 209.793,
+      "latencyP95DeltaMs": 410.061,
+      "statementElapsedDeltaMs": 7211.814
+    }
+  },
+  "sessionSummaryPath": "../../lagrange-acceleration-20261205/lab/crossover-b0-044-506583a3d-wired/lagrange/research-session-summary.json",
+  "closure": {
+    "loadGeneratorWorktree": {
+      "status": "complete",
+      "error": null
+    }
+  }
+}
