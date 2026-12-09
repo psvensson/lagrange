@@ -8,7 +8,7 @@ documentClass: generated
 ## Files
 
 - [config-constants.js](config-constants.js) - Default configuration values. (importers: hub)
-- [config-definitions.js](config-definitions.js) - Default configuration values and typed configuration definitions. (importers: few)
+- [config-definitions.js](config-definitions.js) - Default configuration values and typed configuration definitions. (importers: many)
 - [config-key-constants.js](config-key-constants.js) - Canonical string keys for configuration settings. (importers: many)
 - [config-latency-constants.js](config-latency-constants.js) - No leading comment; first export: LATENCY_PROPAGATION_MODE. (importers: few)
 - [config-schema-constants.js](config-schema-constants.js) - JSON Schema for configuration validation. (importers: one)

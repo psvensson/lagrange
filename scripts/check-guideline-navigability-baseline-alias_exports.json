@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.642Z",
+  "generatedAt": "2026-12-09T16:31:03.571Z",
   "rawViolationCount": 37,
   "violations": [
     {
@@ -41,7 +41,7 @@
     },
     {
       "filePath": "src/cache/cache-hydration-service.js",
-      "line": 218,
+      "line": 227,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",

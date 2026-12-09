@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.632Z",
+  "generatedAt": "2026-12-09T16:31:03.562Z",
   "rawViolationCount": 603,
   "violations": [
     {
@@ -446,7 +446,7 @@
     },
     {
       "filePath": "src/bootstrap/node-joining-backfill-merge-and-status.js",
-      "line": 173,
+      "line": 176,
       "column": 6,
       "functionName": "queryBackfillRowsAcrossReplicas",
       "kind": "row_field_alias_reads",
@@ -455,7 +455,7 @@
     },
     {
       "filePath": "src/bootstrap/node-joining-backfill-merge-and-status.js",
-      "line": 751,
+      "line": 728,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -464,7 +464,7 @@
     },
     {
       "filePath": "src/bootstrap/node-joining-backfill-merge-and-status.js",
-      "line": 751,
+      "line": 728,
       "column": 36,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -1112,7 +1112,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 413,
+      "line": 417,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -1121,7 +1121,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 437,
+      "line": 441,
       "column": 4,
       "functionName": "buildSystemTableOperationDiagnostics",
       "kind": "row_field_alias_reads",
@@ -2822,7 +2822,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 27,
+      "line": 49,
       "column": 9,
       "functionName": "resolvePartitionTableId",
       "kind": "row_field_alias_reads",
@@ -2831,7 +2831,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 32,
+      "line": 54,
       "column": 4,
       "functionName": "resolvePartitionRowId",
       "kind": "row_field_alias_reads",
@@ -2840,7 +2840,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 38,
+      "line": 60,
       "column": 4,
       "functionName": "resolvePartitionRowVersion",
       "kind": "row_field_alias_reads",
@@ -2849,7 +2849,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 129,
+      "line": 151,
       "column": 6,
       "functionName": "resolveMergeTableContext",
       "kind": "row_field_alias_reads",
@@ -2858,7 +2858,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 152,
+      "line": 169,
       "column": 6,
       "functionName": "resolveMergeTableContext",
       "kind": "row_field_alias_reads",
@@ -2867,7 +2867,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-plan-methods.js",
-      "line": 185,
+      "line": 202,
       "column": 8,
       "functionName": "resolveSize",
       "kind": "row_field_alias_reads",
@@ -2876,7 +2876,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 537,
+      "line": 538,
       "column": 10,
       "functionName": "planMergeTargetProvisioning",
       "kind": "row_field_alias_reads",
@@ -2885,7 +2885,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 640,
+      "line": 641,
       "column": 24,
       "functionName": "runAdmittedMergeExecution",
       "kind": "row_field_alias_reads",
@@ -2894,7 +2894,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 642,
+      "line": 643,
       "column": 25,
       "functionName": "runAdmittedMergeExecution",
       "kind": "row_field_alias_reads",
@@ -3074,7 +3074,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 446,
+      "line": 461,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3083,7 +3083,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 450,
+      "line": 465,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3092,7 +3092,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 454,
+      "line": 469,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3101,7 +3101,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 749,
+      "line": 765,
       "column": 6,
       "functionName": "defaultEstimateSplitAdmissionBytes",
       "kind": "row_field_alias_reads",
@@ -3128,7 +3128,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 497,
+      "line": 498,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3137,7 +3137,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 577,
+      "line": 578,
       "column": 8,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3236,7 +3236,7 @@
     },
     {
       "filePath": "src/partition/partition-service-remote-query-methods.js",
-      "line": 624,
+      "line": 634,
       "column": 6,
       "functionName": "resolveLocalActivePartitionVersion",
       "kind": "row_field_alias_reads",
@@ -4721,7 +4721,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 157,
+      "line": 64,
       "column": 16,
       "functionName": "readPartitionId",
       "kind": "row_field_alias_reads",
@@ -4730,7 +4730,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 162,
+      "line": 69,
       "column": 16,
       "functionName": "readOperationId",
       "kind": "row_field_alias_reads",
@@ -4802,7 +4802,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 712,
+      "line": 727,
       "column": 8,
       "functionName": "getNormalizedOperationType",
       "kind": "row_field_alias_reads",

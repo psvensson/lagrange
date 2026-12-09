@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.631Z",
+  "generatedAt": "2026-12-09T16:31:03.561Z",
   "rawViolationCount": 59,
   "violations": [
     {
@@ -203,7 +203,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 782,
+      "line": 788,
       "column": 27,
       "functionName": "assignReplicaHandlerRemoveExecutionMethods",
       "kind": "prototype_copy_bags",
@@ -230,7 +230,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 719,
+      "line": 720,
       "column": 27,
       "functionName": "assignReplicaHandlerRuntimeMethods",
       "kind": "prototype_copy_bags",

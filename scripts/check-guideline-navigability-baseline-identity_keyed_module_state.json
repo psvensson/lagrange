@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.630Z",
+  "generatedAt": "2026-12-09T16:31:03.561Z",
   "rawViolationCount": 76,
   "violations": [
     {
@@ -41,7 +41,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-system-table-gateway-read-strategies.js",
-      "line": 24,
+      "line": 27,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -671,7 +671,7 @@
     },
     {
       "filePath": "src/transport/transport-semantic-outcome.js",
-      "line": 18,
+      "line": 19,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",
@@ -680,7 +680,7 @@
     },
     {
       "filePath": "src/transport/transport-semantic-outcome.js",
-      "line": 19,
+      "line": 20,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "identity_keyed_module_state",

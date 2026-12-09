@@ -318,8 +318,10 @@ const RATCHET_TARGETS = [
     // consolidating test/scripts fixtures and heartbeat-service mock setup.
     // 2026-12-09 (4-track 7-node GCP stabilization stack): tightened
     // 582/20702 -> 577/20496 on the checker hint.
-    baselineCloneGroupCount: 577,
-    baselineDuplicatedLineCount: 20496,
+    // 2026-12-09 (Tracks S1-S4 scale stack): tightened 577/20496 -> 575/20447
+    // on the checker hint.
+    baselineCloneGroupCount: 575,
+    baselineDuplicatedLineCount: 20447,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

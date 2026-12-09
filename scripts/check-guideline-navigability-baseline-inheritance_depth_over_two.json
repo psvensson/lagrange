@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.631Z",
+  "generatedAt": "2026-12-09T16:31:03.561Z",
   "rawViolationCount": 56,
   "violations": [
     {
@@ -59,7 +59,7 @@
     },
     {
       "filePath": "src/bootstrap/node-joining-backfill-merge-and-status.js",
-      "line": 75,
+      "line": 76,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -113,7 +113,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reconcile.js",
-      "line": 82,
+      "line": 87,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -149,7 +149,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-retry-scheduling.js",
-      "line": 216,
+      "line": 230,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -248,7 +248,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-initial-partition-provisioning.js",
-      "line": 94,
+      "line": 95,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -473,7 +473,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-move-execution.js",
-      "line": 271,
+      "line": 273,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -482,7 +482,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-rebalance-loop.js",
-      "line": 272,
+      "line": 274,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",
@@ -491,7 +491,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 78,
+      "line": 86,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "inheritance_depth_over_two",

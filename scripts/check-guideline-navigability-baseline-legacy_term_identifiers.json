@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T09:23:25.644Z",
-  "rawViolationCount": 2502,
+  "generatedAt": "2026-12-09T16:31:03.573Z",
+  "rawViolationCount": 2500,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-local-diagnostics-methods.js",
@@ -2777,7 +2777,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 501,
+      "line": 505,
       "column": 4,
       "functionName": "buildAuthoritativeReadDeliveryOptions",
       "kind": "legacy_term_identifiers",
@@ -2786,7 +2786,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 547,
+      "line": 552,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2795,7 +2795,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 552,
+      "line": 557,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2804,7 +2804,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 567,
+      "line": 572,
       "column": 6,
       "functionName": "readLocalAuthoritativeRows",
       "kind": "legacy_term_identifiers",
@@ -2813,7 +2813,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 585,
+      "line": 590,
       "column": 4,
       "functionName": "buildLocalReadResult",
       "kind": "legacy_term_identifiers",
@@ -2822,7 +2822,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 590,
+      "line": 595,
       "column": 6,
       "functionName": "buildLocalReadResult",
       "kind": "legacy_term_identifiers",
@@ -2831,7 +2831,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 609,
+      "line": 614,
       "column": 4,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2840,7 +2840,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 635,
+      "line": 644,
       "column": 5,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2849,7 +2849,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 656,
+      "line": 665,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2858,7 +2858,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 661,
+      "line": 670,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2867,7 +2867,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 675,
+      "line": 684,
       "column": 7,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2876,7 +2876,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 688,
+      "line": 697,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2885,7 +2885,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 693,
+      "line": 702,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2894,7 +2894,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 715,
+      "line": 722,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2903,16 +2903,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 721,
-      "column": 12,
-      "functionName": "executeAuthoritativeSystemTableRead",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 721,
+      "line": 728,
       "column": 38,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2921,7 +2912,16 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 731,
+      "line": 729,
+      "column": 12,
+      "functionName": "executeAuthoritativeSystemTableRead",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
+      "line": 737,
       "column": 10,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2930,7 +2930,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 732,
+      "line": 738,
       "column": 15,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2939,7 +2939,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 751,
+      "line": 757,
       "column": 4,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2948,7 +2948,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 756,
+      "line": 762,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2957,7 +2957,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 763,
+      "line": 769,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2966,7 +2966,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 766,
+      "line": 772,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2975,7 +2975,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 774,
+      "line": 780,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -7979,7 +7979,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-retry-scheduling.js",
-      "line": 727,
+      "line": 738,
       "column": 49,
       "functionName": "clearDirectDispatchWakeupInFlight",
       "kind": "legacy_term_identifiers",
@@ -7988,7 +7988,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-retry-scheduling.js",
-      "line": 730,
+      "line": 741,
       "column": 65,
       "functionName": "clearDirectDispatchWakeupInFlight",
       "kind": "legacy_term_identifiers",
@@ -9922,24 +9922,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/logging/log-retention-service.js",
-      "line": 257,
-      "column": 36,
-      "functionName": "runCleanup",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/logging/log-retention-service.js",
-      "line": 298,
-      "column": 8,
-      "functionName": "<anonymous>",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/logging/logging-service-metrics-diagnostics.js",
       "line": 20,
       "column": 6,
@@ -10751,7 +10733,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 481,
+      "line": 487,
       "column": 42,
       "functionName": "lifecycleVerdictsOf",
       "kind": "legacy_term_identifiers",
@@ -10760,7 +10742,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 482,
+      "line": 488,
       "column": 8,
       "functionName": "lifecycleVerdictsOf",
       "kind": "legacy_term_identifiers",
@@ -10778,7 +10760,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 298,
+      "line": 299,
       "column": 16,
       "functionName": "getLocalReplica",
       "kind": "legacy_term_identifiers",
@@ -10787,7 +10769,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 309,
+      "line": 310,
       "column": 21,
       "functionName": "getLocalReplica",
       "kind": "legacy_term_identifiers",
@@ -10796,7 +10778,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 410,
+      "line": 411,
       "column": 38,
       "functionName": "registerExistingReplica",
       "kind": "legacy_term_identifiers",
@@ -11471,7 +11453,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 87,
+      "line": 88,
       "column": 39,
       "functionName": "resolvePositiveInteger",
       "kind": "legacy_term_identifiers",
@@ -11480,7 +11462,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 88,
+      "line": 89,
       "column": 67,
       "functionName": "resolvePositiveInteger",
       "kind": "legacy_term_identifiers",
@@ -11489,7 +11471,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 168,
+      "line": 169,
       "column": 6,
       "functionName": "initializeMergeCollaborators",
       "kind": "legacy_term_identifiers",
@@ -11498,7 +11480,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 169,
+      "line": 170,
       "column": 13,
       "functionName": "isParticipantTransitionAllowed",
       "kind": "legacy_term_identifiers",
@@ -11588,7 +11570,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 196,
+      "line": 211,
       "column": 42,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11597,7 +11579,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 199,
+      "line": 214,
       "column": 41,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11606,7 +11588,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 203,
+      "line": 218,
       "column": 39,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11615,7 +11597,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 490,
+      "line": 505,
       "column": 31,
       "functionName": "normalizeNodeIdList",
       "kind": "legacy_term_identifiers",
@@ -11624,7 +11606,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 494,
+      "line": 509,
       "column": 6,
       "functionName": "normalizeNodeIdList",
       "kind": "legacy_term_identifiers",
@@ -11633,7 +11615,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 603,
+      "line": 618,
       "column": 12,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11642,7 +11624,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 606,
+      "line": 621,
       "column": 6,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11651,7 +11633,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 625,
+      "line": 640,
       "column": 11,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11660,7 +11642,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 142,
+      "line": 143,
       "column": 6,
       "functionName": "constructor",
       "kind": "legacy_term_identifiers",
@@ -11669,7 +11651,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 143,
+      "line": 144,
       "column": 13,
       "functionName": "isParticipantTransitionAllowed",
       "kind": "legacy_term_identifiers",
@@ -12515,7 +12497,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 106,
+      "line": 213,
       "column": 2,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -12524,7 +12506,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 120,
+      "line": 227,
       "column": 4,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -12533,7 +12515,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 126,
+      "line": 233,
       "column": 4,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -15890,7 +15872,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 42,
+      "line": 46,
       "column": 45,
       "functionName": "normalizeOptionalQueryString",
       "kind": "legacy_term_identifiers",
@@ -15899,7 +15881,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 46,
+      "line": 50,
       "column": 4,
       "functionName": "normalizeOptionalQueryString",
       "kind": "legacy_term_identifiers",
@@ -15908,7 +15890,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 250,
+      "line": 254,
       "column": 57,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -15917,7 +15899,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 253,
+      "line": 257,
       "column": 54,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -15926,7 +15908,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 254,
+      "line": 258,
       "column": 4,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -17555,7 +17537,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation.js",
-      "line": 46,
+      "line": 47,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -17600,7 +17582,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation.js",
-      "line": 762,
+      "line": 761,
       "column": 39,
       "functionName": "createOperationRecordInternal",
       "kind": "legacy_term_identifiers",
@@ -18554,7 +18536,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-accounting-service.js",
-      "line": 168,
+      "line": 218,
       "column": 24,
       "functionName": "getNumericConfig",
       "kind": "legacy_term_identifiers",
@@ -18563,7 +18545,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-accounting-service.js",
-      "line": 173,
+      "line": 223,
       "column": 11,
       "functionName": "getNumericConfig",
       "kind": "legacy_term_identifiers",
@@ -18608,7 +18590,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 322,
+      "line": 354,
       "column": 8,
       "functionName": "resolvePriorityControlPlaneQuorumDistinctNodeCount",
       "kind": "legacy_term_identifiers",
@@ -18617,7 +18599,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 337,
+      "line": 369,
       "column": 13,
       "functionName": "getPriorityControlPlaneTargetReplicaCount",
       "kind": "legacy_term_identifiers",
@@ -18626,7 +18608,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 352,
+      "line": 384,
       "column": 11,
       "functionName": "getPriorityControlPlaneTargetReplicaCount",
       "kind": "legacy_term_identifiers",
@@ -18635,7 +18617,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 519,
+      "line": 551,
       "column": 11,
       "functionName": "getLatestPublishedMembershipRow",
       "kind": "legacy_term_identifiers",
@@ -18644,7 +18626,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 532,
+      "line": 564,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -18941,7 +18923,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 216,
+      "line": 231,
       "column": 18,
       "functionName": "getCurrentReplicas",
       "kind": "legacy_term_identifiers",
@@ -18950,7 +18932,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 233,
+      "line": 248,
       "column": 18,
       "functionName": "getCurrentReplicas",
       "kind": "legacy_term_identifiers",
@@ -18959,7 +18941,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 252,
+      "line": 267,
       "column": 11,
       "functionName": "getCurrentReplicas",
       "kind": "legacy_term_identifiers",
@@ -18968,7 +18950,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 312,
+      "line": 327,
       "column": 10,
       "functionName": "projectPriorityTerminalCreateTargets",
       "kind": "legacy_term_identifiers",
@@ -18977,7 +18959,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 312,
+      "line": 327,
       "column": 35,
       "functionName": "projectPriorityTerminalCreateTargets",
       "kind": "legacy_term_identifiers",
@@ -18986,7 +18968,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 325,
+      "line": 340,
       "column": 8,
       "functionName": "projectPriorityTerminalCreateTargets",
       "kind": "legacy_term_identifiers",
@@ -18995,7 +18977,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 583,
+      "line": 598,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19004,7 +18986,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 584,
+      "line": 599,
       "column": 10,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19013,7 +18995,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 606,
+      "line": 621,
       "column": 12,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19022,7 +19004,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 610,
+      "line": 625,
       "column": 10,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19031,7 +19013,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 611,
+      "line": 626,
       "column": 8,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19040,7 +19022,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 611,
+      "line": 626,
       "column": 30,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19049,7 +19031,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 614,
+      "line": 629,
       "column": 11,
       "functionName": "getTerminalRetiredReplicaIds",
       "kind": "legacy_term_identifiers",
@@ -19058,7 +19040,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 622,
+      "line": 637,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19067,7 +19049,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 624,
+      "line": 639,
       "column": 10,
       "functionName": "filterReplicasRetiredByTerminalOperations",
       "kind": "legacy_term_identifiers",
@@ -19076,7 +19058,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 624,
+      "line": 639,
       "column": 35,
       "functionName": "filterReplicasRetiredByTerminalOperations",
       "kind": "legacy_term_identifiers",
@@ -19085,7 +19067,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 625,
+      "line": 640,
       "column": 8,
       "functionName": "filterReplicasRetiredByTerminalOperations",
       "kind": "legacy_term_identifiers",
@@ -19094,7 +19076,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-replica-state.js",
-      "line": 632,
+      "line": 647,
       "column": 9,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21056,7 +21038,7 @@
     },
     {
       "filePath": "src/transport/message-router-inbound-dispatch.js",
-      "line": 602,
+      "line": 603,
       "column": 10,
       "functionName": "handleServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21065,7 +21047,7 @@
     },
     {
       "filePath": "src/transport/message-router-inbound-dispatch.js",
-      "line": 607,
+      "line": 608,
       "column": 8,
       "functionName": "handleServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21074,7 +21056,7 @@
     },
     {
       "filePath": "src/transport/message-router-inbound-dispatch.js",
-      "line": 609,
+      "line": 610,
       "column": 8,
       "functionName": "handleServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21272,7 +21254,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 10,
+      "line": 16,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21281,63 +21263,9 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 18,
+      "line": 24,
       "column": 2,
       "functionName": "<anonymous>",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 236,
-      "column": 10,
-      "functionName": "classifyUnmatchedServiceResponse",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 237,
-      "column": 11,
-      "functionName": "classifyUnmatchedServiceResponse",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 238,
-      "column": 8,
-      "functionName": "classifyUnmatchedServiceResponse",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 242,
-      "column": 24,
-      "functionName": "classifyUnmatchedServiceResponse",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 243,
-      "column": 10,
-      "functionName": "classifyUnmatchedServiceResponse",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 246,
-      "column": 8,
-      "functionName": "classifyUnmatchedServiceResponse",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -21354,7 +21282,7 @@
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
       "line": 248,
-      "column": 10,
+      "column": 11,
       "functionName": "classifyUnmatchedServiceResponse",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
@@ -21363,6 +21291,15 @@
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
       "line": 249,
+      "column": 8,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 253,
       "column": 24,
       "functionName": "classifyUnmatchedServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21371,7 +21308,52 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 250,
+      "line": 254,
+      "column": 10,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 257,
+      "column": 8,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 258,
+      "column": 10,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 259,
+      "column": 10,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 260,
+      "column": 24,
+      "functionName": "classifyUnmatchedServiceResponse",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/transport/message-router-pending-response-ledger.js",
+      "line": 261,
       "column": 22,
       "functionName": "classifyUnmatchedServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21380,7 +21362,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 251,
+      "line": 262,
       "column": 25,
       "functionName": "classifyUnmatchedServiceResponse",
       "kind": "legacy_term_identifiers",
@@ -21389,7 +21371,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 267,
+      "line": 278,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21398,7 +21380,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 276,
+      "line": 287,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21407,7 +21389,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 280,
+      "line": 291,
       "column": 42,
       "functionName": "pruneRetiredPendingResponses",
       "kind": "legacy_term_identifiers",
@@ -21416,7 +21398,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 287,
+      "line": 298,
       "column": 13,
       "functionName": "pruneRetiredPendingResponses",
       "kind": "legacy_term_identifiers",
@@ -21425,7 +21407,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 298,
+      "line": 309,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21434,7 +21416,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 301,
+      "line": 312,
       "column": 13,
       "functionName": "rememberRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21443,7 +21425,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 310,
+      "line": 321,
       "column": 9,
       "functionName": "rememberRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21452,7 +21434,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 311,
+      "line": 322,
       "column": 9,
       "functionName": "rememberRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21461,7 +21443,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 316,
+      "line": 327,
       "column": 10,
       "functionName": "rememberRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21470,7 +21452,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 320,
+      "line": 331,
       "column": 41,
       "functionName": "rememberRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21479,7 +21461,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 329,
+      "line": 340,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21488,7 +21470,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 335,
+      "line": 346,
       "column": 9,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21497,7 +21479,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 336,
+      "line": 347,
       "column": 10,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21506,7 +21488,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 336,
+      "line": 347,
       "column": 30,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21515,7 +21497,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 337,
+      "line": 348,
       "column": 9,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21524,7 +21506,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 340,
+      "line": 351,
       "column": 9,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21533,7 +21515,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 341,
+      "line": 352,
       "column": 11,
       "functionName": "consumeRetiredPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21542,7 +21524,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 387,
+      "line": 398,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21551,7 +21533,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 388,
+      "line": 399,
       "column": 34,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -21560,7 +21542,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 418,
+      "line": 429,
       "column": 9,
       "functionName": "abortPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21569,7 +21551,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 419,
+      "line": 430,
       "column": 39,
       "functionName": "abortPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21578,7 +21560,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 420,
+      "line": 431,
       "column": 8,
       "functionName": "abortPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21587,7 +21569,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 444,
+      "line": 455,
       "column": 11,
       "functionName": "expire",
       "kind": "legacy_term_identifiers",
@@ -21596,7 +21578,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 445,
+      "line": 456,
       "column": 28,
       "functionName": "expire",
       "kind": "legacy_term_identifiers",
@@ -21605,7 +21587,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 476,
+      "line": 487,
       "column": 11,
       "functionName": "cancelPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21614,7 +21596,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 477,
+      "line": 488,
       "column": 33,
       "functionName": "cancelPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21623,7 +21605,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 479,
+      "line": 490,
       "column": 29,
       "functionName": "cancelPendingResponse",
       "kind": "legacy_term_identifiers",
@@ -21632,7 +21614,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 486,
+      "line": 497,
       "column": 13,
       "functionName": "failPendingResponsesForNode",
       "kind": "legacy_term_identifiers",
@@ -21641,7 +21623,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 487,
+      "line": 498,
       "column": 30,
       "functionName": "failPendingResponsesForNode",
       "kind": "legacy_term_identifiers",
@@ -21821,7 +21803,7 @@
     },
     {
       "filePath": "src/transport/transport-semantic-outcome.js",
-      "line": 64,
+      "line": 66,
       "column": 46,
       "functionName": "normalizePositiveRetryAfterMs",
       "kind": "legacy_term_identifiers",
@@ -21830,7 +21812,7 @@
     },
     {
       "filePath": "src/transport/transport-semantic-outcome.js",
-      "line": 67,
+      "line": 69,
       "column": 4,
       "functionName": "normalizePositiveRetryAfterMs",
       "kind": "legacy_term_identifiers",

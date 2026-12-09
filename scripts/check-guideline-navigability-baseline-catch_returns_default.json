@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T12:14:16.700Z",
-  "rawViolationCount": 344,
+  "generatedAt": "2026-12-09T16:31:03.570Z",
+  "rawViolationCount": 343,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-diagnostic-loss-accounting.js",
@@ -206,15 +206,6 @@
       "line": 93,
       "column": 6,
       "functionName": "collectCanonicalJoinReadinessSnapshot",
-      "kind": "catch_returns_default",
-      "reason": "catch that returns a default; surface a typed refusal instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/bootstrap/node-joining-backfill-merge-and-status.js",
-      "line": 278,
-      "column": 6,
-      "functionName": "queryBackfillReplicaAddress",
       "kind": "catch_returns_default",
       "reason": "catch that returns a default; surface a typed refusal instead",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -761,7 +752,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reconcile-helpers.js",
-      "line": 272,
+      "line": 368,
       "column": 4,
       "functionName": "shouldDeferMembershipReconcileToWriteLeader",
       "kind": "catch_returns_default",
@@ -770,7 +761,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reconcile.js",
-      "line": 121,
+      "line": 135,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "catch_returns_default",
@@ -779,7 +770,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-reconcile.js",
-      "line": 576,
+      "line": 626,
       "column": 6,
       "functionName": "driveOwnerMembershipReconcile",
       "kind": "catch_returns_default",
@@ -1391,7 +1382,7 @@
     },
     {
       "filePath": "src/node/replica-handler-removed-cleanup-sweep.js",
-      "line": 69,
+      "line": 89,
       "column": 4,
       "functionName": "listOnDiskReplicaDbFiles",
       "kind": "catch_returns_default",
@@ -1400,7 +1391,7 @@
     },
     {
       "filePath": "src/node/replica-handler-removed-cleanup-sweep.js",
-      "line": 82,
+      "line": 111,
       "column": 6,
       "functionName": "listOnDiskReplicaDbFiles",
       "kind": "catch_returns_default",
@@ -1634,7 +1625,7 @@
     },
     {
       "filePath": "src/partition/partition-snapshot-cadence.js",
-      "line": 776,
+      "line": 781,
       "column": 4,
       "functionName": "evaluatePartitionSnapshotCadence",
       "kind": "catch_returns_default",
@@ -2021,7 +2012,7 @@
     },
     {
       "filePath": "src/raft/snapshot-install.js",
-      "line": 229,
+      "line": 230,
       "column": 4,
       "functionName": "stagedInstallBindingMatches",
       "kind": "catch_returns_default",
@@ -2030,7 +2021,7 @@
     },
     {
       "filePath": "src/raft/snapshot-install.js",
-      "line": 351,
+      "line": 457,
       "column": 4,
       "functionName": "raftRsInstalledImageMatches",
       "kind": "catch_returns_default",
@@ -2048,7 +2039,7 @@
     },
     {
       "filePath": "src/raft/snapshot-retention.js",
-      "line": 202,
+      "line": 215,
       "column": 4,
       "functionName": "readInstallMarkerPin",
       "kind": "catch_returns_default",
@@ -2273,7 +2264,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-operation-creation-support.js",
-      "line": 780,
+      "line": 779,
       "column": 6,
       "functionName": "runCoordinatorCreatedOperationProgressStep",
       "kind": "catch_returns_default",
@@ -2480,7 +2471,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 363,
+      "line": 313,
       "column": 6,
       "functionName": "establishSourceShadow",
       "kind": "catch_returns_default",
@@ -2930,7 +2921,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 383,
+      "line": 394,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "catch_returns_default",
@@ -2939,7 +2930,7 @@
     },
     {
       "filePath": "src/transport/message-router-pending-response-ledger.js",
-      "line": 505,
+      "line": 516,
       "column": 8,
       "functionName": "handleAcknowledgment",
       "kind": "catch_returns_default",
@@ -2966,7 +2957,7 @@
     },
     {
       "filePath": "src/utils/strict-own-data.js",
-      "line": 74,
+      "line": 138,
       "column": 4,
       "functionName": "copyStrictOwnDataRecord",
       "kind": "catch_returns_default",

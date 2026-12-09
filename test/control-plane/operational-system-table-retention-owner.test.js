@@ -253,7 +253,30 @@ const NON_FOUNDING_STEPS_HISTORY = JSON.stringify([
   },
 ]);
 
+const DEFAULT_REPLICA_OP_FIELDS = Object.freeze({
+  type: OperationType.ADD,
+  partition_id: 'orders-p1',
+  entity_type: 'partition',
+  entity_id: 'orders-p1',
+  target_claim_key: null,
+  source_node_id: 'node-1',
+  target_node_id: 'node-2',
+  workflow_step: WORKFLOW_STEP.ACTIVE,
+  status: ReplicaStatus.ACTIVE,
+  created_at: OLD_TS,
+  updated_at: OLD_TS,
+  completed_at: OLD_TS,
+  steps_history: NON_FOUNDING_STEPS_HISTORY,
+  create_admission_state: null,
+  message_group_membership_obligation_state: null,
+});
+
 function insertReplicaOp(db, operationId, overrides = {}) {
+  const row = {
+    ...DEFAULT_REPLICA_OP_FIELDS,
+    replica_id: `${operationId}-r`,
+    ...overrides,
+  };
   db.prepare(
     'INSERT INTO replica_operations (operation_id, type, partition_id, entity_type, ' +
     'entity_id, replica_id, target_claim_key, source_node_id, target_node_id, ' +
@@ -262,22 +285,22 @@ function insertReplicaOp(db, operationId, overrides = {}) {
     'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     operationId,
-    overrides.type ?? OperationType.ADD,
-    overrides.partition_id ?? 'orders-p1',
-    overrides.entity_type ?? 'partition',
-    overrides.entity_id ?? 'orders-p1',
-    overrides.replica_id ?? `${operationId}-r`,
-    overrides.target_claim_key ?? null,
-    overrides.source_node_id ?? 'node-1',
-    overrides.target_node_id ?? 'node-2',
-    overrides.workflow_step ?? WORKFLOW_STEP.ACTIVE,
-    overrides.status ?? ReplicaStatus.ACTIVE,
-    overrides.created_at ?? OLD_TS,
-    overrides.updated_at ?? OLD_TS,
-    overrides.completed_at !== undefined ? overrides.completed_at : OLD_TS,
-    overrides.steps_history ?? NON_FOUNDING_STEPS_HISTORY,
-    overrides.create_admission_state ?? null,
-    overrides.message_group_membership_obligation_state ?? null,
+    row.type,
+    row.partition_id,
+    row.entity_type,
+    row.entity_id,
+    row.replica_id,
+    row.target_claim_key,
+    row.source_node_id,
+    row.target_node_id,
+    row.workflow_step,
+    row.status,
+    row.created_at,
+    row.updated_at,
+    row.completed_at,
+    row.steps_history,
+    row.create_admission_state,
+    row.message_group_membership_obligation_state,
   );
 }
 

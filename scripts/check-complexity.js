@@ -50,7 +50,10 @@ const TARGET_THRESHOLD = 12;
 // 2026-12-09 (capacity-accounting Slices A-D): tightened 1547 -> 1546 on the
 // checker hint after extracting canonical reservation aggregation out of
 // StorageCapacityAccountingService.calculateReservedBytes.
-const BASELINE_COUNT = 1546;
+// 2026-12-09 (Tracks S1-S4 scale stack): tightened 1546 -> 1544 after
+// eliminating queryBackfillReplicaAddress and LogRetentionService constructor
+// baseline violations.
+const BASELINE_COUNT = 1544;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const WRITE_BASELINE_FLAG = '--write-baseline';

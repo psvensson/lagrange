@@ -444,7 +444,6 @@ export {
   handleNoHandlerReply,
   handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
-  isDeterministicNonRetryableReadErrorCode,
   isDeterministicNonRetryableReadFailure,
   isThrownNoHandlerFailure,
   refreshPublishedLeaderForRead,
