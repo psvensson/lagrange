@@ -245,6 +245,21 @@ function resolveRouterServiceResponseWriterBounds(router, options) {
     ),
     maxQueuedBytes,
     maxTotalQueuedBytes,
+    maxDrainBatchBytes: Math.min(
+      resolvePositiveWriterOption(
+        options.serviceResponseMaxDrainBatchBytes,
+        highWaterBytes,
+      ),
+      maxSocketBufferedBytes,
+    ),
+    maxDrainBatchFrames: resolvePositiveWriterOption(
+      options.serviceResponseMaxDrainBatchFrames,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_DRAIN_BATCH_FRAMES,
+    ),
+    priorityFairnessBurst: resolvePositiveWriterOption(
+      options.serviceResponsePriorityFairnessBurst,
+      TRANSPORT_DEFAULT.SERVICE_RESPONSE_PRIORITY_FAIRNESS_BURST,
+    ),
     maxStallMs: resolvePositiveWriterOption(
       options.serviceResponseMaxStallMs,
       TRANSPORT_DEFAULT.SERVICE_RESPONSE_MAX_STALL_MS,

@@ -6,8 +6,14 @@ import {encodeDeliveryMessage} from './message-router-delivery-encoding.js';
 
 const DELIVERY_SETTLEMENT_REJECTED = 'rejected';
 
-const {ROUTER_ADDRESS, ROUTER_LOG_MSG, RouterMessageType, WebSocket} =
-  MESSAGE_ROUTER_SHARED;
+const {
+  OutboundDeliveryPriority,
+  ROUTER_ADDRESS,
+  ROUTER_LOG_MSG,
+  RouterMessageType,
+  WebSocket,
+  normalizeOutboundDeliveryPriority,
+} = MESSAGE_ROUTER_SHARED;
 const ACK_WAIT = Object.freeze({
   wait: 'MESSAGE_TIMEOUT_MS (delivery ACK)',
   awaited: 'ACK from the target node for a sent SERVICE_MESSAGE',
@@ -80,7 +86,11 @@ function sendWithAck(router, connection, targetAddress, messageId, payload, targ
       return;
     }
     const {clock} = options.deliveryLifetime;
-    const encoded = encodeDeliveryMessage({
+    const wireDeliveryPriority = normalizeOutboundDeliveryPriority(
+      options.deliveryPriority,
+      targetAddress,
+    );
+    const serviceMessage = {
       type: RouterMessageType.SERVICE_MESSAGE,
       messageId,
       targetAddress,
@@ -88,7 +98,11 @@ function sendWithAck(router, connection, targetAddress, messageId, payload, targ
       sourceNodeId: router.nodeId,
       payload,
       timestamp: clock.now(),
-    }, options.deliveryLifetime);
+    };
+    if (wireDeliveryPriority !== OutboundDeliveryPriority.BACKGROUND) {
+      serviceMessage.deliveryPriority = wireDeliveryPriority;
+    }
+    const encoded = encodeDeliveryMessage(serviceMessage, options.deliveryLifetime);
     // Encoding can run user code or consume the whole grant. No timer callback
     // is required to reject an expired dispatch.
     assertDeliveryOpen(options);
