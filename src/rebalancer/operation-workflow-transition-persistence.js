@@ -37,6 +37,10 @@ import {
 import {
   REPLICA_OPERATION_UPDATE_DISPOSITION,
 } from './replica-operation-update-disposition.js';
+import {
+  compactTerminalOperationForPersistence,
+  stripTransientTerminalOperationFields,
+} from './replica-operation-constants.js';
 import {operationCarriesReplicaCreateAdmission} from
   './replica-operation-create-admission-fields.js';
 
@@ -45,10 +49,8 @@ const TERMINAL_RELEASE_OWNER_STOPPED = 'Terminal release owner is shutting down'
 const CREATE_FAILURE_TARGET_UNAVAILABLE = 'Create failure deferred while target lifecycle is unavailable';
 
 const {
-  ControlPlaneReadinessService,
   FAILURE_LOG_LEVEL,
   METRICS_LOG_TAG,
-  OPERATION_METADATA_KEY,
   OPERATION_TRANSITION_REASON,
   OPERATION_WORKFLOW_OWNER_LITERAL,
   OperationType,
@@ -176,35 +178,15 @@ class OperationWorkflowTransitionPersistence
         const previousStep = operation.workflowStep;
         const transitionReason = OPERATION_TRANSITION_REASON.DISPATCH_SENDING;
         const now = Date.now();
-        const readinessDecisionDimension =
-          this.resolveOperationReadinessDecisionDimension(operation);
-        const targetNodeId = operation.targetNodeId;
-        const targetReadiness = targetNodeId ?
-          this.controlPlaneReadinessService.getNodeReadinessSync(
-            targetNodeId,
-            {
-              decisionDimension: readinessDecisionDimension,
-            },
-          ) :
-          null;
-        const readinessSnapshot =
-          ControlPlaneReadinessService.compactSnapshotSummary(
-            targetReadiness,
-            readinessDecisionDimension,
-          );
         const persistedStatus =
           WORKFLOW_STEP_TO_STATUS[step] || operation.status;
-        const stepEntry = {
+        const stepEntry = this.buildOperationTransitionStepEntry(
+          operation,
           step,
-          timestamp: now,
+          transitionReason,
           previousStep,
-          reason: transitionReason,
-          ownerKey: operation.operationId,
-        };
-        if (readinessSnapshot) {
-          stepEntry[OPERATION_METADATA_KEY.READINESS_SNAPSHOT] =
-            readinessSnapshot;
-        }
+          now,
+        );
         const projectedOperation = {
           ...operation,
           workflowStep: step,
@@ -385,6 +367,7 @@ class OperationWorkflowTransitionPersistence
       throw new Error(TERMINAL_RELEASE_REQUIRES_DURABLE);
     }
     Object.assign(operation, structuredClone(outcome.operation));
+    stripTransientTerminalOperationFields(operation);
     // Register exact durable debt before attempting effects. Replay and reconstruction
     // re-enter this same release phase without asking admission for another write.
     armTerminalTransitionRepair(this, outcome.operation,
@@ -430,7 +413,9 @@ class OperationWorkflowTransitionPersistence
     armFailedCreateCleanupRelease(this, operation);
   }
 
-  async persistTerminalOperation(operation, projectedOperation, reason, persistOptions) {
+  async persistTerminalOperation(operation, rawProjectedOperation, reason, persistOptions) {
+    const projectedOperation =
+      compactTerminalOperationForPersistence(rawProjectedOperation);
     try {
       const outcome = await this.executeAtomicTransition(operation,
         projectedOperation.workflowStep, reason,

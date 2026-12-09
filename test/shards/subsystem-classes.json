@@ -28,7 +28,7 @@
   "censusSize": 3030,
   "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ec295007",
+  "observationDigest": "fnv1a32-05f1fe50",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -25682,7 +25682,6 @@
         "src/rebalancer/operation-workflow-reconcile-outcome.js",
         "src/rebalancer/operation-workflow-transition-outcome.js",
         "src/rebalancer/replica-create-admission-token.js",
-        "src/rebalancer/replica-operation-constants.js",
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-update-disposition.js",
         "src/rebalancer/replica-operation-update-outcome.js",
@@ -28541,15 +28540,21 @@
     },
     "test/rebalancer/replica-operation-terminal-cas.test.js": {
       "files": [
+        "src/admin/admin-replica-operation-summary-compaction.js",
         "src/bootstrap/system-table-schema-sql.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/control-plane-system-table-gateway-shared.js",
         "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/eligibility-snapshot.js",
+        "src/partition/partition-placement-founder-proof.js",
         "src/partition/partition-placement-repair-preparation-result.js",
         "src/partition/partition-replica-membership-constants.js",
-        "src/query/distributed/distributed-transaction-coordinator.js"
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/replica-operation-liveness.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-placement-owner-constants.js"
       ]
     },
     "test/rebalancer/replica-operations-single-writer.test.js": {

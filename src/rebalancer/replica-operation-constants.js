@@ -2,10 +2,10 @@
  * Replica operation message schema constants.
  */
 
-import {FIELD, MESSAGE_TYPE} from '../constants/index.js';
+import {FIELD, MESSAGE_TYPE, WORKFLOW_STEP} from '../constants/index.js';
 import {COMMITTED_MEMBERSHIP_STAMP_KIND} from
   '../raft/raft-committed-membership-constants.js';
-import {OperationType} from './replica-operation-progress.js';
+import {OPERATION_METADATA_KEY, OperationType} from './replica-operation-progress.js';
 
 const ReplicaOperationMessageType = Object.freeze({
   CREATE_REPLICA: MESSAGE_TYPE.CREATE_REPLICA,
@@ -164,12 +164,145 @@ const LEARNER_RETIREMENT_OUTCOME = Object.freeze({
   INTENT_UNSCOPED: 'placement_remove_intent_unscoped',
 });
 
+// Static schema/table fields consumed by ReplicaHandler when bootstrapping a
+// partition replica before CDC metadata visibility. Transition columns
+// (partition_transition_metadata, pending_partition_version,
+// partition_transition_state, partition_transition_generation) are volatile
+// workflow blobs (~20 KB during splits) and must never enter replica_operations.
+const BOOTSTRAP_TABLE_METADATA_FIELDS = Object.freeze([
+  'table_id',
+  'table_name',
+  'schema_definition',
+  'partition_key',
+  'table_policies',
+  'active_partition_version',
+  'created_at',
+  'updated_at',
+]);
+
+/**
+ * Project a tables row down to the static schema/table metadata fields that
+ * ReplicaHandler consumes during initial partition bootstrap, excluding
+ * volatile split/merge transition blobs such as partition_transition_metadata.
+ *
+ * @param {Object|null|undefined} tableRow - Raw tables row or metadata object.
+ * @return {Object|null} Projected static table metadata, or null if empty.
+ */
+function pickBootstrapTableMetadataFields(tableRow) {
+  if (!tableRow || typeof tableRow !== 'object' || Array.isArray(tableRow)) {
+    return null;
+  }
+  const projected = {};
+  for (const field of BOOTSTRAP_TABLE_METADATA_FIELDS) {
+    if (Object.hasOwn(tableRow, field) && tableRow[field] !== undefined) {
+      projected[field] = tableRow[field];
+    }
+  }
+  return Object.keys(projected).length > 0 ? projected : null;
+}
+
+const TRANSIENT_TERMINAL_STEPS_HISTORY_KEYS = Object.freeze([
+  OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA,
+  OPERATION_METADATA_KEY.BOOTSTRAP_PARTITION_METADATA,
+  OPERATION_METADATA_KEY.PEER_ADDRESSES,
+]);
+const TRANSIENT_TERMINAL_OPERATION_FIELDS = Object.freeze([
+  ReplicaOperationField.BOOTSTRAP_TABLE_METADATA,
+  ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA,
+  ReplicaOperationField.PEER_ADDRESSES,
+]);
+
+/**
+ * Strip transient bootstrap delivery blobs (bootstrapTableMetadata,
+ * bootstrapPartitionMetadata, peerAddresses) and superseded readinessSnapshot
+ * entries when an operation reaches a terminal state, while strictly preserving
+ * placementAdmission, bootstrapMembership, replicaIds, lifecycle preconditions,
+ * step progression timestamps, and (for FAILED terminals) the final step's
+ * compact readinessSnapshot.
+ *
+ * @param {Array<Object>|*} stepsHistory - Operation steps history array.
+ * @param {Object} [options={}]
+ * @param {boolean} [options.keepFinalReadinessSnapshot=false] - Preserve the
+ *   final entry's bounded readinessSnapshot (used for FAILED terminals).
+ * @return {Array<Object>|*} Compacted steps history.
+ */
+function compactTerminalStepsHistory(stepsHistory, options = {}) {
+  if (!Array.isArray(stepsHistory)) {
+    return stepsHistory;
+  }
+  const keepFinalReadinessSnapshot = options.keepFinalReadinessSnapshot === true;
+  const lastIndex = stepsHistory.length - 1;
+  return stepsHistory.map((entry, index) => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      return entry;
+    }
+    const stripReadiness = (!keepFinalReadinessSnapshot || index < lastIndex) &&
+      Object.hasOwn(entry, OPERATION_METADATA_KEY.READINESS_SNAPSHOT);
+    const stripTransient = TRANSIENT_TERMINAL_STEPS_HISTORY_KEYS.some(
+      (key) => Object.hasOwn(entry, key),
+    );
+    if (!stripTransient && !stripReadiness) {
+      return entry;
+    }
+    const compacted = {...entry};
+    for (const key of TRANSIENT_TERMINAL_STEPS_HISTORY_KEYS) {
+      delete compacted[key];
+    }
+    if (stripReadiness) {
+      delete compacted[OPERATION_METADATA_KEY.READINESS_SNAPSHOT];
+    }
+    return compacted;
+  });
+}
+
+/**
+ * Delete transient bootstrap delivery fields in-place from an operation object
+ * once it has reached a terminal state.
+ *
+ * @param {Object|null|undefined} operation - Terminal operation object.
+ * @return {Object|null|undefined} The mutated operation object.
+ */
+function stripTransientTerminalOperationFields(operation) {
+  if (!operation || typeof operation !== 'object') {
+    return operation;
+  }
+  for (const field of TRANSIENT_TERMINAL_OPERATION_FIELDS) {
+    delete operation[field];
+  }
+  return operation;
+}
+
+/**
+ * Return a shallow copy of a terminal projected operation with transient
+ * bootstrap delivery blobs stripped from both stepsHistory and top-level
+ * fields.
+ *
+ * @param {Object|null|undefined} projectedOperation - Terminal projection.
+ * @return {Object|null|undefined} Compacted terminal projection.
+ */
+function compactTerminalOperationForPersistence(projectedOperation) {
+  if (!projectedOperation || typeof projectedOperation !== 'object') {
+    return projectedOperation;
+  }
+  const compacted = {
+    ...projectedOperation,
+    stepsHistory: compactTerminalStepsHistory(projectedOperation.stepsHistory, {
+      keepFinalReadinessSnapshot:
+        projectedOperation.workflowStep === WORKFLOW_STEP.FAILED,
+    }),
+  };
+  return stripTransientTerminalOperationFields(compacted);
+}
+
 export {
   LEARNER_MEMBERSHIP_CLEARED_REASON,
   LEARNER_RETIREMENT_OUTCOME,
+  compactTerminalOperationForPersistence,
   isCompletedReplicaOperationAnswer,
   isGenesisFoundingCreateOperation,
   isRemoveDispatchReceipt,
+  pickBootstrapTableMetadataFields,
+  stripTransientTerminalOperationFields,
   ReplicaOperationMessageType,
   ReplicaOperationReason,
   ReplaceWitnessDeliveryOutcome,

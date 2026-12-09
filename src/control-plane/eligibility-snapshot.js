@@ -357,9 +357,57 @@ function compactEligibilitySnapshot(snapshot, decisionDimension = null) {
   });
 }
 
+/**
+ * Bounded decision summary for durable operation `steps_history` entries
+ * (CL-031(d) twin). The full compact snapshot embeds all 12 dimensions, the
+ * 15-field runtimeAuthority with 5 sub-objects, and projectionReadinessContract
+ * (~1.5 KB raw / ~2 KB JSON-escaped per step), multiplying across every step
+ * transition of every replica_operations row. Durable step history carries only
+ * the scalar decision verdict and reason codes (<= 250 B serialized), while
+ * live gates and in-memory events keep the full snapshot.
+ *
+ * @param {Object|null} snapshot - Eligibility snapshot.
+ * @param {string|null} [decisionDimension=null] - Dimension evaluated.
+ * @return {Object|null} Frozen bounded history summary, or null.
+ */
+function compactEligibilitySnapshotForHistory(snapshot, decisionDimension = null) {
+  if (!snapshot) {
+    return null;
+  }
+  const normalizedSnapshot = createEligibilitySnapshot(
+    snapshot,
+    snapshot.projectionReadinessContract &&
+      typeof snapshot.projectionReadinessContract === 'object' ?
+      {projectionReadinessContract: snapshot.projectionReadinessContract} :
+      undefined,
+  );
+  const resolvedDimension = decisionDimension || null;
+  const eligible = resolvedDimension ?
+    normalizedSnapshot.dimensions[resolvedDimension] === true :
+    null;
+  const contractPublicationReady =
+    normalizedSnapshot.projectionReadinessContract?.publication?.ready;
+  const publicationReady = typeof contractPublicationReady === 'boolean' ?
+    contractPublicationReady :
+    normalizedSnapshot.dimensions[
+      CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_PUBLISHED
+    ] === true;
+  return Object.freeze({
+    [READINESS_SNAPSHOT_KEY.NODE_ID]: normalizedSnapshot.nodeId || null,
+    [READINESS_SNAPSHOT_KEY.DECISION_DIMENSION]: resolvedDimension,
+    eligible,
+    [READINESS_SNAPSHOT_KEY.LIFECYCLE_STATE]:
+      normalizedSnapshot.lifecycleState || null,
+    publicationReady,
+    [READINESS_SNAPSHOT_KEY.REASON_CODES]:
+      collectReasonCodes(normalizedSnapshot),
+  });
+}
+
 export {
   buildProjectionReadinessContract,
   compactEligibilitySnapshot,
+  compactEligibilitySnapshotForHistory,
   createEligibilitySnapshot,
   evaluateEligibilityDecision,
   resolveReadinessObservedAgeMs,

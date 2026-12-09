@@ -1,4 +1,5 @@
 import {matchesRequestedCreateGrant, requiresPartitionCreateGrant} from './replica-operation-create-admission-fields.js';
+import {compactEligibilitySnapshotForHistory} from '../control-plane/eligibility-snapshot.js';
 import {SERVICE_TYPE} from '../constants/service.js';
 import {isTerminalTransitionOutcomeSettled} from './operation-workflow-terminal-reservation-release.js';
 import {buildOperationTransitionOutcome} from './operation-workflow-transition-outcome.js';
@@ -18,7 +19,6 @@ import {
 } from './replica-operation-step-policy.js';
 
 const {
-  ControlPlaneReadinessService,
   DISPATCH_RETRY_DELAY_MS,
   INITIAL_PARTITION_IDS,
   OPERATION_METADATA_KEY,
@@ -208,11 +208,10 @@ class OperationWorkflowTransitionOrchestration
         decisionDimension: readinessDecisionDimension,
       }) :
       null;
-    const readinessSnapshot =
-      ControlPlaneReadinessService.compactSnapshotSummary(
-        targetReadiness,
-        readinessDecisionDimension,
-      );
+    const readinessSnapshot = compactEligibilitySnapshotForHistory(
+      targetReadiness,
+      readinessDecisionDimension,
+    );
     const stepEntry = {
       step,
       timestamp: now,

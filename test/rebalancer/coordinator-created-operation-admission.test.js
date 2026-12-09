@@ -24,8 +24,12 @@ import {createTimeoutBudget} from '../../src/control-plane/timeout-budget.js';
 import {RebalanceCoordinator} from '../../src/rebalancer/rebalance-coordinator.js';
 import {WORKFLOW_STEP} from '../../src/constants/index.js';
 import {OperationType, ReplicaStatus} from '../../src/rebalancer/replica-status.js';
-import {ReplicaOperationResponseStatus} from
-  '../../src/rebalancer/replica-operation-constants.js';
+import {
+  ReplicaOperationField,
+  ReplicaOperationResponseStatus,
+} from '../../src/rebalancer/replica-operation-constants.js';
+import {buildCanonicalReplicaOperationRow} from
+  '../../src/rebalancer/replica-operation-repository-mutation-row-methods.js';
 import {OPERATION_METADATA_KEY} from '../../src/rebalancer/replica-operation-progress.js';
 import {
   OPERATION_WORKFLOW_OWNER_SHARED,
@@ -779,3 +783,143 @@ test('native placement founding, hold release, and exact creation observation re
       await coordinator.shutdown();
     }
   });
+
+test('releaseBootstrapTopologyDispatchHold canonically strips ' +
+  'partition_transition_metadata and keeps founding split row < 2 KB',
+async (t) => {
+  const coordinator = createAdmissionCoordinator();
+  coordinator.initialize();
+  try {
+    let persistedRelease = null;
+    const bloatedTransitionMetadata = JSON.stringify({
+      workflowId: 'split-tbl-user-1-v2',
+      transitionTopologySnapshot: {padding: 'x'.repeat(24_000)},
+    });
+    const founders = ['tbl-user-p2-r1', 'tbl-user-p2-r2', 'tbl-user-p2-r3'];
+    const bootstrapMembership = {
+      kind: 'genesis',
+      founders,
+      founderNodeIds: {
+        'tbl-user-p2-r1': 'node-1',
+        'tbl-user-p2-r2': 'node-2',
+        'tbl-user-p2-r3': 'node-3',
+      },
+    };
+    coordinator.repository.queryAuthoritativeOperationById = async () => ({
+      operationId: 'pl-tbl-user-p2-42-0',
+      type: OperationType.ADD,
+      entityType: 'partition',
+      entityId: 'tbl-user-p2',
+      partitionId: 'tbl-user-p2',
+      replicaId: founders[0],
+      sourceNodeId: 'node-1',
+      targetNodeId: 'node-1',
+      status: ReplicaStatus.PENDING,
+      workflowStep: WORKFLOW_STEP.PENDING,
+      createdAt: 100,
+      completedAt: null,
+      updatedAt: 100,
+      stepsHistory: [{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: 100,
+        [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {
+          entryId: 'found:wf-1:tbl-user-p2',
+          transitionKind: 'FOUND',
+          placementClass: 'USER',
+          repair: false,
+          formationLatchEpoch: 1,
+          foundingIntentId: 'wf-1:tbl-user-p2',
+        },
+        [OPERATION_METADATA_KEY.REPLICA_IDS]: founders,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP]: bootstrapMembership,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_TOPOLOGY_DISPATCH_DEFERRED]: true,
+      }],
+    });
+    coordinator.repository.persistOperationUpdate = async (op) => {
+      persistedRelease = op;
+      return buildOperationUpdateOutcome({
+        persisted: true,
+        operation: op,
+        disposition: REPLICA_OPERATION_UPDATE_DISPOSITION.UPDATED,
+      });
+    };
+
+    const rawTableRow = {
+      table_id: 'tbl-user',
+      table_name: 'bench_accounts',
+      schema_definition: JSON.stringify({
+        columns: [{name: 'id', type: 'TEXT', primaryKey: true}],
+      }),
+      partition_key: 'id',
+      table_policies: '{}',
+      partition_count: 2,
+      active_partition_version: 2,
+      pending_partition_version: 3,
+      partition_transition_state: 'SPLIT_PREPARING',
+      partition_transition_metadata: bloatedTransitionMetadata,
+      partition_transition_generation: 5,
+      created_at: 100,
+      updated_at: 200,
+    };
+    const outcome = await coordinator.releaseBootstrapTopologyDispatchHoldUnderLane(
+      'pl-tbl-user-p2-42-0',
+      {
+        [ReplicaOperationField.REPLICA_IDS]: founders,
+        [ReplicaOperationField.PEER_ADDRESSES]: [
+          'node-1/partition/tbl-user-p2-r1',
+          'node-2/partition/tbl-user-p2-r2',
+          'node-3/partition/tbl-user-p2-r3',
+        ],
+        [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]: bootstrapMembership,
+        [ReplicaOperationField.BOOTSTRAP_TABLE_METADATA]: rawTableRow,
+        [ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA]: {
+          partition_id: 'tbl-user-p2',
+          table_id: 'tbl-user',
+          table_name: 'bench_accounts',
+          partition_key_start: null,
+          partition_key_end: 'm',
+          partition_key_type: 'TEXT',
+          partition_version: 2,
+          replica_count: 3,
+          size_bytes: 0,
+          leader_node_id: null,
+          state: 'NORMAL',
+          created_at: 100,
+          updated_at: 100,
+        },
+      },
+    );
+
+    t.equal(outcome.released, true, 'hold release succeeded');
+    const step0Meta =
+      persistedRelease.stepsHistory[0][OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA];
+    t.same(step0Meta, {
+      table_id: 'tbl-user',
+      table_name: 'bench_accounts',
+      schema_definition: rawTableRow.schema_definition,
+      partition_key: 'id',
+      table_policies: '{}',
+      active_partition_version: 2,
+      created_at: 100,
+      updated_at: 200,
+    }, 'persisted stepsHistory[0].bootstrapTableMetadata excludes transition columns');
+    t.equal('partition_transition_metadata' in step0Meta, false);
+    t.equal('pending_partition_version' in step0Meta, false);
+    t.equal('partition_transition_state' in step0Meta, false);
+    t.equal('partition_transition_generation' in step0Meta, false);
+    t.same(persistedRelease[ReplicaOperationField.BOOTSTRAP_TABLE_METADATA], step0Meta);
+
+    const durableRow = buildCanonicalReplicaOperationRow(persistedRelease, null);
+    const stepsHistoryBytes = Buffer.byteLength(durableRow.steps_history);
+    const nonNullRow = Object.fromEntries(
+      Object.entries(durableRow).filter(([, value]) => value !== null),
+    );
+    const rowBytes = Buffer.byteLength(JSON.stringify(nonNullRow));
+    t.ok(stepsHistoryBytes < 2048,
+      `released founding split steps_history stays < 2 KB (measured ${stepsHistoryBytes} B)`);
+    t.ok(rowBytes < 2048,
+      `released founding split row stays < 2 KB (measured ${rowBytes} B)`);
+  } finally {
+    await coordinator.shutdown();
+  }
+});

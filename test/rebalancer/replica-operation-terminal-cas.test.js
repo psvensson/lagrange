@@ -26,9 +26,38 @@ import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
 } from '../../src/control-plane/control-plane-system-table-gateway.js';
 import {
+  FOUNDING_STATE,
+  censusRowOf,
+  readFoundingAnswer,
+} from '../../src/partition/partition-placement-admission-decision.js';
+import {provePlacementFounders} from
+  '../../src/partition/partition-placement-founder-proof.js';
+import {
+  placementOperationIdOf,
+  placementReplicaIdOf,
+} from '../../src/partition/partition-placement-admission-identity.js';
+import {PLACEMENT_TRANSITION_KIND} from
+  '../../src/rebalancer/replica-placement-owner-constants.js';
+import {genesisStamp} from '../../src/raft/raft-committed-membership-stamp.js';
+import {
+  OPERATION_METADATA_KEY,
   OperationType,
   ReplicaStatus,
 } from '../../src/rebalancer/replica-status.js';
+import {
+  ReplicaOperationField,
+  compactTerminalOperationForPersistence,
+} from '../../src/rebalancer/replica-operation-constants.js';
+import {buildCanonicalReplicaOperationRow} from
+  '../../src/rebalancer/replica-operation-repository-mutation-row-methods.js';
+import {compactEligibilitySnapshotForHistory} from
+  '../../src/control-plane/eligibility-snapshot.js';
+import {CONTROL_PLANE_READINESS_DIMENSION} from
+  '../../src/control-plane/control-plane-readiness-constants.js';
+import {compactReplicaOperationSummary} from
+  '../../src/admin/admin-replica-operation-summary-compaction.js';
+import {normalizeReplicaOperationRecord} from
+  '../../src/rebalancer/replica-operation-liveness.js';
 import {ReplicaOperationRepository} from '../../src/rebalancer/replica-operation-repository.js';
 import {
   REPLICA_OPERATION_UPDATE_DISPOSITION,
@@ -757,3 +786,468 @@ test(
     );
   },
 );
+
+function buildFounderCompactTestCohort({
+  partitionId,
+  logIndex,
+  foundingIntentId,
+  entryId,
+  targetNodes,
+  now,
+}) {
+  const opIds = targetNodes.map((_, ordinal) =>
+    placementOperationIdOf(partitionId, logIndex, ordinal),
+  );
+  const replicaIds = opIds.map((opId) => placementReplicaIdOf(opId));
+  const founderNodeIds = Object.fromEntries(
+    replicaIds.map((replicaId, ordinal) => [replicaId, targetNodes[ordinal]]),
+  );
+  const stamp = genesisStamp(replicaIds, founderNodeIds);
+  const peerAddresses = replicaIds.map(
+    (replicaId, ordinal) => `${targetNodes[ordinal]}/partition/${replicaId}`,
+  );
+  const bootstrapTableMetadata = {
+    table_id: 'tbl-compact',
+    table_name: 'bench_accounts',
+    schema_definition: JSON.stringify({
+      columns: [{name: 'id', type: 'TEXT', primaryKey: true}],
+    }),
+    partition_key: 'id',
+    table_policies: '{}',
+    active_partition_version: 2,
+    created_at: now,
+    updated_at: now,
+  };
+  const bootstrapPartitionMetadata = {
+    partition_id: partitionId,
+    table_id: 'tbl-compact',
+    table_name: 'bench_accounts',
+    partition_key_start: null,
+    partition_key_end: 'm',
+    partition_key_type: 'TEXT',
+    partition_version: 2,
+    replica_count: targetNodes.length,
+    size_bytes: 0,
+    leader_node_id: null,
+    state: 'NORMAL',
+    created_at: now,
+    updated_at: now,
+  };
+  const compactSnap = (nodeId) => compactEligibilitySnapshotForHistory({
+    nodeId,
+    lifecycleState: 'running',
+    dimensions: {
+      [CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE]: true,
+      [CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_PUBLISHED]: true,
+    },
+    reasons: [],
+  }, CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE);
+
+  return targetNodes.map((targetNodeId, ordinal) => ({
+    operationId: opIds[ordinal],
+    type: OperationType.ADD,
+    partitionId,
+    entityType: SERVICE_TYPE.PARTITION,
+    entityId: partitionId,
+    replicaId: replicaIds[ordinal],
+    sourceNodeId: targetNodes[0],
+    targetNodeId,
+    status: ReplicaStatus.SYNCING,
+    workflowStep: WORKFLOW_STEP.SYNCING,
+    createdAt: now,
+    updatedAt: now + 300,
+    completedAt: null,
+    errorMessage: null,
+    [ReplicaOperationField.REPLICA_IDS]: replicaIds,
+    [ReplicaOperationField.PEER_ADDRESSES]: peerAddresses,
+    [ReplicaOperationField.BOOTSTRAP_MEMBERSHIP]: stamp,
+    [ReplicaOperationField.BOOTSTRAP_TABLE_METADATA]: bootstrapTableMetadata,
+    [ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA]: bootstrapPartitionMetadata,
+    stepsHistory: [
+      {
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: now,
+        [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {
+          entryId,
+          transitionKind: PLACEMENT_TRANSITION_KIND.FOUND,
+          placementClass: 'USER',
+          repair: false,
+          formationLatchEpoch: 1,
+          foundingIntentId,
+        },
+        [OPERATION_METADATA_KEY.REPLICA_IDS]: replicaIds,
+        [OPERATION_METADATA_KEY.PEER_ADDRESSES]: peerAddresses,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP]: stamp,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA]: bootstrapTableMetadata,
+        [OPERATION_METADATA_KEY.BOOTSTRAP_PARTITION_METADATA]: bootstrapPartitionMetadata,
+      },
+      {
+        step: WORKFLOW_STEP.SENDING,
+        timestamp: now + 100,
+        previousStep: WORKFLOW_STEP.PENDING,
+        reason: 'dispatch_sending',
+        ownerKey: opIds[ordinal],
+        [OPERATION_METADATA_KEY.READINESS_SNAPSHOT]: compactSnap(targetNodeId),
+      },
+      {
+        step: WORKFLOW_STEP.CREATING,
+        timestamp: now + 200,
+        previousStep: WORKFLOW_STEP.SENDING,
+        reason: 'replica_creating',
+        ownerKey: opIds[ordinal],
+        [OPERATION_METADATA_KEY.READINESS_SNAPSHOT]: compactSnap(targetNodeId),
+      },
+      {
+        step: WORKFLOW_STEP.SYNCING,
+        timestamp: now + 300,
+        previousStep: WORKFLOW_STEP.CREATING,
+        reason: 'replica_syncing',
+        ownerKey: opIds[ordinal],
+        [OPERATION_METADATA_KEY.READINESS_SNAPSHOT]: compactSnap(targetNodeId),
+      },
+    ],
+  }));
+}
+
+test('terminal transitions strip transient bootstrap blobs while preserving ' +
+  'placementAdmission, bootstrapMembership, founder proofs, and copy stages',
+async (t) => {
+  const coordinator = createTestCoordinator({nodeId: 'node-1'});
+  const repository = coordinator.repository;
+  const owner = coordinator.workflowOwner;
+  repository.replicaOperationAuthoritativeVisibilityTimeoutMs = 20;
+  repository.replicaOperationAuthoritativeVisibilityRetryDelayMs = 1;
+  const now = 1_700_000_000_000;
+  const partitionId = 'tbl-compact-p2';
+  const foundingIntentId = 'split-wf-compact:tbl-compact-p2';
+  const entryId = 'found:split-wf-compact:tbl-compact-p2';
+  const targetNodes = ['node-1', 'node-2', 'node-3'];
+
+  try {
+    // 1. Complete a full 3-founder ADD cohort via real completeOperation -> ACTIVE.
+    const founders = buildFounderCompactTestCohort({
+      partitionId, logIndex: 77, foundingIntentId, entryId, targetNodes, now,
+    });
+    const completedDurableRows = [];
+    for (const founder of founders) {
+      await repository.persistNewOperation(founder, {confirmPersistence: false});
+      const outcome = await owner.completeOperation(founder);
+      t.equal(outcome.committed, true, `founder ${founder.operationId} committed ACTIVE`);
+      const durable = await repository.queryAuthoritativeOperationById(founder.operationId);
+      const step0 = durable.stepsHistory[0];
+      t.equal(OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA in step0, false,
+        'ACTIVE terminal strips bootstrapTableMetadata from stepsHistory[0]');
+      t.equal(OPERATION_METADATA_KEY.BOOTSTRAP_PARTITION_METADATA in step0, false,
+        'ACTIVE terminal strips bootstrapPartitionMetadata from stepsHistory[0]');
+      t.equal(OPERATION_METADATA_KEY.PEER_ADDRESSES in step0, false,
+        'ACTIVE terminal strips peerAddresses from stepsHistory[0]');
+      t.equal(ReplicaOperationField.BOOTSTRAP_TABLE_METADATA in durable, false);
+      t.equal(ReplicaOperationField.BOOTSTRAP_PARTITION_METADATA in durable, false);
+      t.equal(ReplicaOperationField.PEER_ADDRESSES in durable, false);
+      t.equal(ReplicaOperationField.BOOTSTRAP_TABLE_METADATA in founder, false,
+        'live operation object also sheds transient bootstrap blobs');
+      t.ok(step0[OPERATION_METADATA_KEY.PLACEMENT_ADMISSION],
+        'placementAdmission is strictly preserved on terminal founder row');
+      t.ok(step0[OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP],
+        'bootstrapMembership is strictly preserved on terminal founder row');
+      for (let idx = 0; idx < durable.stepsHistory.length; idx += 1) {
+        t.equal(OPERATION_METADATA_KEY.READINESS_SNAPSHOT in durable.stepsHistory[idx], false,
+          `settled ACTIVE step ${idx} drops redundant readinessSnapshot on terminal`);
+      }
+      t.ok(Buffer.byteLength(JSON.stringify(step0)) < 1024,
+        'compacted ACTIVE founder stepsHistory[0] shrinks below 1 KB');
+      completedDurableRows.push(buildCanonicalReplicaOperationRow(durable, null));
+    }
+
+    // Real readFoundingAnswer + provePlacementFounders must PASS on compacted rows.
+    const census = completedDurableRows.map((row) => censusRowOf(row));
+    const statement = {
+      partitionId,
+      entityType: SERVICE_TYPE.PARTITION,
+      entityId: partitionId,
+      foundingIntentId,
+    };
+    const foundingAnswer = readFoundingAnswer(census, statement);
+    t.equal(foundingAnswer.state, FOUNDING_STATE.FOUNDED,
+      'readFoundingAnswer still recognizes compacted ACTIVE founders as FOUNDED');
+    t.equal(foundingAnswer.adoptable, true,
+      'readFoundingAnswer still proves adoptable generation after compaction');
+    t.equal(foundingAnswer.foundingEntryId, entryId);
+    const proof = provePlacementFounders(census, {partitionId, foundingIntentId});
+    t.same(proof, {entryId},
+      'provePlacementFounders succeeds on compacted terminal founder rows');
+
+    // Real completedCopyStages must still derive copy stage durations.
+    const normalized = normalizeReplicaOperationRecord(completedDurableRows[0], {nowMs: now + 500});
+    const summary = compactReplicaOperationSummary({
+      livenessSummary: {rows: [normalized], operationTimelineById: {}},
+      livenessOptions: {nowMs: now + 500},
+    });
+    t.ok(summary.rows[0].completedCopyStages?.CREATING,
+      'compacted terminal row preserves CREATING copy-stage timing');
+    t.ok(summary.rows[0].completedCopyStages?.SYNCING,
+      'compacted terminal row preserves SYNCING copy-stage timing');
+
+    // 2. FAILED, REMOVED, and SUPERSEDED terminal transitions also strip transient blobs.
+    const failedFounder = buildFounderCompactTestCohort({
+      partitionId: 'tbl-fail-p2', logIndex: 88, foundingIntentId: 'wf-fail:tbl-fail-p2',
+      entryId: 'found:wf-fail:tbl-fail-p2', targetNodes, now,
+    })[0];
+    await repository.persistNewOperation(failedFounder, {confirmPersistence: false});
+    const failOutcome = await owner.failOperation(failedFounder, 'simulated failure');
+    t.equal(failOutcome.committed, true, 'FAILED terminal committed');
+    const durableFailed = await repository.queryAuthoritativeOperationById(
+      failedFounder.operationId,
+    );
+    t.equal(
+      OPERATION_METADATA_KEY.BOOTSTRAP_TABLE_METADATA in
+        durableFailed.stepsHistory[0],
+      false,
+    );
+    t.equal(OPERATION_METADATA_KEY.PEER_ADDRESSES in durableFailed.stepsHistory[0], false);
+    t.ok(durableFailed.stepsHistory[0][OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]);
+    t.ok(durableFailed.stepsHistory[0][OPERATION_METADATA_KEY.BOOTSTRAP_MEMBERSHIP]);
+    const failedTerminalSnap =
+      durableFailed.stepsHistory.at(-1)[OPERATION_METADATA_KEY.READINESS_SNAPSHOT];
+    t.ok(failedTerminalSnap,
+      'FAILED terminal preserves final step compact readinessSnapshot for diagnosis');
+    t.ok(Buffer.byteLength(JSON.stringify(failedTerminalSnap)) <= 300,
+      'FAILED terminal step readinessSnapshot stays <= 300 B');
+
+    const removeOp = {
+      operationId: 'op-remove-compact-1',
+      type: OperationType.REMOVE,
+      partitionId: 'tbl-remove-p1',
+      entityType: SERVICE_TYPE.PARTITION,
+      entityId: 'tbl-remove-p1',
+      replicaId: 'tbl-remove-p1-r1',
+      sourceNodeId: 'node-1',
+      targetNodeId: 'node-2',
+      status: ReplicaStatus.REMOVING,
+      workflowStep: WORKFLOW_STEP.STOPPING,
+      createdAt: now,
+      updatedAt: now + 100,
+      completedAt: null,
+      errorMessage: null,
+      stepsHistory: [{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: now,
+        [OPERATION_METADATA_KEY.PEER_ADDRESSES]: ['node-2/partition/tbl-remove-p1-r1'],
+        [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {entryId: 'placement-admit:rm-1'},
+      }],
+    };
+    await repository.persistNewOperation(removeOp, {confirmPersistence: false});
+    const removeOutcome = await owner.completeOperation(removeOp);
+    t.equal(removeOutcome.committed, true, 'REMOVED terminal committed');
+    const durableRemoved = await repository.queryAuthoritativeOperationById(removeOp.operationId);
+    t.equal(OPERATION_METADATA_KEY.PEER_ADDRESSES in durableRemoved.stepsHistory[0], false);
+    t.ok(durableRemoved.stepsHistory[0][OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]);
+
+    const supersedeOp = {
+      operationId: 'op-supersede-compact-1',
+      type: OperationType.REMOVE,
+      partitionId: 'tbl-sup-p1',
+      entityType: SERVICE_TYPE.PARTITION,
+      entityId: 'tbl-sup-p1',
+      replicaId: 'tbl-sup-p1-r1',
+      sourceNodeId: 'node-1',
+      targetNodeId: 'node-2',
+      status: ReplicaStatus.PENDING,
+      workflowStep: WORKFLOW_STEP.PENDING,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+      errorMessage: null,
+      stepsHistory: [{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: now,
+        [OPERATION_METADATA_KEY.PEER_ADDRESSES]: ['node-2/partition/tbl-sup-p1-r1'],
+        [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {entryId: 'placement-admit:sup-1'},
+      }],
+    };
+    await repository.persistNewOperation(supersedeOp, {confirmPersistence: false});
+    const supOutcome = await owner.supersedePlacementRemoval(supersedeOp, {
+      expectedWorkflowStep: WORKFLOW_STEP.PENDING,
+      reason: 'superseded_by_reconcile',
+    });
+    t.equal(supOutcome.committed, true, 'SUPERSEDED terminal committed');
+    const durableSup = await repository.queryAuthoritativeOperationById(supersedeOp.operationId);
+    t.equal(OPERATION_METADATA_KEY.PEER_ADDRESSES in durableSup.stepsHistory[0], false);
+    t.ok(durableSup.stepsHistory[0][OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]);
+
+    // 3. Non-terminal updateStep (including REPLACE at ACTIVE) preserves bootstrap blobs.
+    const replaceOp = {
+      operationId: 'op-replace-nonterminal-1',
+      type: OperationType.REPLACE,
+      partitionId: 'tbl-rep-p1',
+      entityType: SERVICE_TYPE.PARTITION,
+      entityId: 'tbl-rep-p1',
+      replicaId: 'tbl-rep-p1-r4',
+      sourceReplicaId: 'tbl-rep-p1-r1',
+      sourceNodeId: 'node-1',
+      targetNodeId: 'node-2',
+      status: ReplicaStatus.SYNCING,
+      workflowStep: WORKFLOW_STEP.SYNCING,
+      createdAt: now,
+      updatedAt: now + 100,
+      completedAt: null,
+      errorMessage: null,
+      stepsHistory: [{
+        step: WORKFLOW_STEP.PENDING,
+        timestamp: now,
+        [OPERATION_METADATA_KEY.SOURCE_REPLICA_ID]: 'tbl-rep-p1-r1',
+        [OPERATION_METADATA_KEY.PEER_ADDRESSES]: ['node-2/partition/tbl-rep-p1-r4'],
+      }],
+    };
+    await repository.persistNewOperation(replaceOp, {confirmPersistence: false});
+    await owner.updateStep(replaceOp, WORKFLOW_STEP.ACTIVE, 'target_voter_ready');
+    const durableActiveReplace = await repository.queryAuthoritativeOperationById(
+      replaceOp.operationId,
+    );
+    t.same(
+      durableActiveReplace.stepsHistory[0][OPERATION_METADATA_KEY.PEER_ADDRESSES],
+      ['node-2/partition/tbl-rep-p1-r4'],
+      'non-terminal REPLACE at ACTIVE does not strip peerAddresses prematurely',
+    );
+  } finally {
+    await coordinator.shutdown();
+  }
+});
+
+test('500 compacted terminal replica_operations rows stay well below 1 MiB ' +
+  'in SQLite storage and serialized payload (vs >5 MiB before)',
+async (t) => {
+  const now = 1_700_000_000_000;
+  const targetNodes = ['node-1', 'node-2', 'node-3'];
+  const db = new Database(':memory:');
+  t.teardown(() => db.close());
+  db.exec(generateCreateTableSQL(REPLICA_OPERATIONS_SCHEMA));
+  for (const idxSql of generateCreateIndexSQL(REPLICA_OPERATIONS_SCHEMA)) {
+    db.exec(idxSql);
+  }
+
+  const mixedRows = [];
+  let mixedStepsHistoryBytes = 0;
+  for (let idx = 0; idx < 500; idx += 1) {
+    const isFounder = idx % 5 < 2;
+    const partitionId = `tbl-scale-p${Math.floor(idx / 3) + 1}`;
+    const ordinal = idx % 3;
+    let terminalOp;
+    if (isFounder) {
+      const cohort = buildFounderCompactTestCohort({
+        partitionId,
+        logIndex: idx + 1,
+        foundingIntentId: `wf-split-${idx}:${partitionId}`,
+        entryId: `found:wf-split-${idx}:${partitionId}`,
+        targetNodes,
+        now: now + idx,
+      });
+      const op = cohort[ordinal];
+      terminalOp = compactTerminalOperationForPersistence({
+        ...op,
+        workflowStep: WORKFLOW_STEP.ACTIVE,
+        status: ReplicaStatus.ACTIVE,
+        updatedAt: now + idx + 400,
+        completedAt: now + idx + 400,
+        stepsHistory: [
+          ...op.stepsHistory,
+          {
+            step: WORKFLOW_STEP.ACTIVE,
+            timestamp: now + idx + 400,
+            previousStep: WORKFLOW_STEP.SYNCING,
+            reason: 'operation_completed',
+            ownerKey: op.operationId,
+            [OPERATION_METADATA_KEY.READINESS_SNAPSHOT]: compactEligibilitySnapshotForHistory({
+              nodeId: op.targetNodeId,
+              lifecycleState: 'running',
+              dimensions: {
+                [CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE]: true,
+                [CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_PUBLISHED]: true,
+              },
+              reasons: [],
+            }, CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE),
+          },
+        ],
+      });
+    } else {
+      const opId = `pl-${partitionId}-${idx + 1}-0`;
+      const replicaId = `${partitionId}-r${ordinal + 1}`;
+      terminalOp = compactTerminalOperationForPersistence({
+        operationId: opId,
+        type: idx % 2 === 0 ? OperationType.ADD : OperationType.REMOVE,
+        partitionId,
+        entityType: SERVICE_TYPE.PARTITION,
+        entityId: partitionId,
+        replicaId,
+        sourceNodeId: 'node-1',
+        targetNodeId: targetNodes[ordinal],
+        status: idx % 2 === 0 ? ReplicaStatus.ACTIVE : ReplicaStatus.REMOVED,
+        workflowStep: idx % 2 === 0 ? WORKFLOW_STEP.ACTIVE : WORKFLOW_STEP.REMOVED,
+        createdAt: now + idx,
+        updatedAt: now + idx + 400,
+        completedAt: now + idx + 400,
+        errorMessage: null,
+        stepsHistory: [
+          {
+            step: WORKFLOW_STEP.PENDING,
+            timestamp: now + idx,
+            [OPERATION_METADATA_KEY.PLACEMENT_ADMISSION]: {
+              entryId: `placement-admit:node-1:${idx}`,
+              transitionKind: PLACEMENT_TRANSITION_KIND.PLACEMENT,
+              placementClass: 'USER',
+              repair: false,
+              formationLatchEpoch: 1,
+              foundingIntentId: null,
+            },
+          },
+          {
+            step: WORKFLOW_STEP.SENDING,
+            timestamp: now + idx + 100,
+            previousStep: WORKFLOW_STEP.PENDING,
+            reason: 'dispatch_sending',
+            ownerKey: opId,
+          },
+          {
+            step: idx % 2 === 0 ? WORKFLOW_STEP.ACTIVE : WORKFLOW_STEP.REMOVED,
+            timestamp: now + idx + 200,
+            previousStep: WORKFLOW_STEP.SENDING,
+            reason: 'operation_completed',
+            ownerKey: opId,
+          },
+        ],
+      });
+    }
+    const row = buildCanonicalReplicaOperationRow(terminalOp, null);
+    const cols = Object.keys(row);
+    db.prepare(
+      `INSERT INTO replica_operations (${cols.join(', ')}) ` +
+        `VALUES (${cols.map(() => '?').join(', ')})`,
+    ).run(...cols.map((col) => row[col]));
+    mixedRows.push(row);
+    mixedStepsHistoryBytes += Buffer.byteLength(row.steps_history);
+  }
+
+  const sqliteBytes =
+    db.pragma('page_count', {simple: true}) * db.pragma('page_size', {simple: true});
+  const nonNullJsonBytes = Buffer.byteLength(JSON.stringify(
+    mixedRows.map((row) =>
+      Object.fromEntries(Object.entries(row).filter(([, value]) => value !== null)),
+    ),
+  ));
+  t.ok(
+    sqliteBytes < 1024 * 1024,
+    '500 compacted terminal rows in SQLite stay well below 1 MiB ' +
+      `(measured ${sqliteBytes} B)`,
+  );
+  t.ok(
+    mixedStepsHistoryBytes < 512 * 1024,
+    '500 compacted terminal steps_history payloads stay < 512 KiB ' +
+      `(measured ${mixedStepsHistoryBytes} B, avg ` +
+      `${Math.round(mixedStepsHistoryBytes / 500)} B/row)`,
+  );
+  t.ok(
+    nonNullJsonBytes < 1024 * 1024,
+    '500 compacted terminal non-null JSON rows serialize well below 1 MiB ' +
+      `(measured ${nonNullJsonBytes} B, avg ${Math.round(nonNullJsonBytes / 500)} B/row)`,
+  );
+});
