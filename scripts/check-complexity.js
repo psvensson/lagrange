@@ -47,7 +47,10 @@ const TARGET_THRESHOLD = 12;
 // baseline identities.
 // 2026-12-09 (4-track 7-node GCP stabilization stack): tightened 1550 -> 1547
 // on the checker hint after removing 3 baseline violations and improving 5.
-const BASELINE_COUNT = 1547;
+// 2026-12-09 (capacity-accounting Slices A-D): tightened 1547 -> 1546 on the
+// checker hint after extracting canonical reservation aggregation out of
+// StorageCapacityAccountingService.calculateReservedBytes.
+const BASELINE_COUNT = 1546;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const WRITE_BASELINE_FLAG = '--write-baseline';
