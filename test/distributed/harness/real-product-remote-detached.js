@@ -30,6 +30,7 @@ const MAX_LAUNCH_ATTEMPTS = 2;
 const RECONNECT_BACKOFF_MS = objectFreeze([2_000, 4_000, 8_000, 15_000]);
 const RUN_TOKEN_BYTES = 16;
 const RUN_TOKEN_PATTERN = /^[0-9a-f]{32}$/u;
+const SAFE_CLI_FLAG_PATTERN = /^--[A-Za-z0-9-]+$/u;
 const POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/u;
 const NON_NEGATIVE_INT_PATTERN = /^[0-9]+$/u;
 const LAUNCH_WAIT_POLLS = 100;
@@ -160,13 +161,18 @@ function computeControlBudget(runDeadlineAtMs, clock) {
   return {remainingMs, controlTimeoutMs, cappedByRunDeadline};
 }
 
+function quoteCliArg(value) {
+  const text = String(value);
+  return SAFE_CLI_FLAG_PATTERN.test(text) ? text : shellQuote(text);
+}
+
 function buildDetachedLaunchCommand({repoPath, dir, token, nodePath, cliPath, args}) {
   const qRepo = shellQuote(repoPath);
   const qDir = shellQuote(dir);
   const qToken = shellQuote(token);
   const rmTargets = arrayMap(STALE_CONTROL_FILES, (name) => shellQuote(`${dir}/${name}`)).join(' ');
   const fullArgs = [...args, '--status-file', `${dir}/status.json`, '--run-token', token];
-  const quotedArgs = arrayMap(fullArgs, shellQuote).join(' ');
+  const quotedArgs = arrayMap(fullArgs, quoteCliArg).join(' ');
   const launchBg = `setsid sh -c ${shellQuote(DETACHED_WRAPPER_SCRIPT)} sh ` +
     `${qRepo} ${qDir} ${qToken} ${shellQuote(nodePath)} ${shellQuote(cliPath)} ` +
     `${quotedArgs} </dev/null >/dev/null 2>&1 &`;
@@ -210,15 +216,16 @@ function buildDetachedStatusCommand({repoPath, dir, pgid, token}) {
 
 function buildDetachedCancelCommand({repoPath, dir, pgid, token}) {
   const qToken = shellQuote(token);
+  const groupDead = '! kill -0 -"$pgid" 2>/dev/null && ! kill -0 "$pgid" 2>/dev/null';
   const body = [
     `if ! kill -0 "$pgid" 2>/dev/null; then printf '\\n${CANCEL_MARKER}already_exited\\n'; exit 0; fi`,
     `if ! ps -ww -o args= -p "$pgid" 2>/dev/null | grep -Fq -- ${qToken}; then printf '\\n${CANCEL_MARKER}token_mismatch_before_term\\n'; exit 0; fi`,
-    `kill -TERM -- "-$pgid" 2>/dev/null || true; i=0; while [ "$i" -lt ${CANCEL_TERM_WAIT_POLLS} ]; do`,
-    `  if ! kill -0 -- "-$pgid" 2>/dev/null; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi; sleep 0.25; i=$((i + 1)); done`,
-    `if ! kill -0 -- "-$pgid" 2>/dev/null; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi`,
+    `kill -TERM -"$pgid" 2>/dev/null || true; i=0; while [ "$i" -lt ${CANCEL_TERM_WAIT_POLLS} ]; do`,
+    `  if ${groupDead}; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi; sleep 0.25; i=$((i + 1)); done`,
+    `if ${groupDead}; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi`,
     `if kill -0 "$pgid" 2>/dev/null && ! ps -ww -o args= -p "$pgid" 2>/dev/null | grep -Fq -- ${qToken}; then printf '\\n${CANCEL_MARKER}token_mismatch_before_kill\\n'; exit 0; fi`,
-    `kill -KILL -- "-$pgid" 2>/dev/null || true; j=0; while [ "$j" -lt ${CANCEL_KILL_WAIT_POLLS} ]; do`,
-    `  if ! kill -0 -- "-$pgid" 2>/dev/null; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi; sleep 0.1; j=$((j + 1)); done`,
+    `kill -KILL -"$pgid" 2>/dev/null || true; j=0; while [ "$j" -lt ${CANCEL_KILL_WAIT_POLLS} ]; do`,
+    `  if ${groupDead}; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi; sleep 0.1; j=$((j + 1)); done`,
     `printf '\\n${CANCEL_MARKER}kill_sent_still_alive\\n'`,
   ];
   if (numberIsInteger(pgid) && pgid > 0) return ['(', `pgid=${pgid}`, ...body, ')'].join('\n');
@@ -362,6 +369,8 @@ function buildReconnectExhaustedError({host, pgid, runToken, lastStatus, reconne
     message: `SSH reconnect window (${reconnectState.maxDisconnectWindowMs}ms) exhausted ` +
       `for ${host?.ip ?? 'remote host'}: ${classified.message}`,
     diagnostic: {host: host?.ip ?? null, pgid, runToken, lastStatus,
+      disconnectCount: reconnectState.disconnectCount,
+      reconnectCount: reconnectState.reconnectCount,
       disconnectDurationMs: disconnectedForMs, lastError: classified.message,
       reconnectStats: snapshotReconnectStats(reconnectState)},
     attribution: {exitCode: classified.exitCode, signal: classified.signal,
