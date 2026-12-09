@@ -1,8 +1,8 @@
 {
   "note": "The artifact the raft-rs-wasm backend loads, how it was built, and the raft-rs 0.7 sources the host contract is cited against. Integrity is required; reproducibility is measured and reported as found.",
-  "wasmSha256": "75d2ea28da6f6b837a7b718c657622eab095fb9ae6cb28f0621f54479e482e5e",
+  "wasmSha256": "eb81c9b91f575a7f248804ddf3a5111c3ffc25d9afdbda7cc0ce85d0fc02ef78",
   "glueSha256": "4ecf108577cc4ce659677d6bb77882c7b6519b5b20e0fd75f0696abd1fd23255",
-  "wasmBytes": 684815,
+  "wasmBytes": 685790,
   "rustc": "rustc 1.98.0 (88d9e12ae 2026-08-18)",
   "cargo": "cargo 1.98.0 (797e8a9bc 2026-08-05)",
   "wasmPack": "wasm-pack 0.13.1",
@@ -17,8 +17,8 @@
   "forkedFrom": "raft-logic 0.3.14 native/raft-wasm (repository head 918d481)",
   "upstreamed": false,
   "reproducibility": {
-    "attempts": 7,
-    "method": "the recorded build command run twice on one machine with `cargo clean` between them (attempts 1 and 2, one source); attempt 3 is the intermediate artifact after the first three fork fixes; attempt 4 is the artifact after the fourth fork fix (tagged recoverable binding refusals); attempts 5 and 6 are the recorded build command run twice from this directory with `cargo clean` between them on the source after the fifth fork fix (a leader that applies its own removal steps down); attempt 7 is the checked-in production artifact after the sixth fork fix (in-place MemStorage log compaction via `compact_log`)",
+    "attempts": 8,
+    "method": "the recorded build command run twice on one machine with `cargo clean` between them (attempts 1 and 2, one source); attempt 3 is the intermediate artifact after the first three fork fixes; attempt 4 is the artifact after the fourth fork fix (tagged recoverable binding refusals); attempts 5 and 6 are the recorded build command run twice from this directory with `cargo clean` between them on the source after the fifth fork fix (a leader that applies its own removal steps down); attempt 7 is the artifact after the sixth fork fix (in-place MemStorage log compaction via `compact_log`); attempt 8 is the checked-in production artifact after the seventh and eighth fork fixes (default `max_inflight_msgs = 8` with optional positive override, and `persist_ready` clamping MemStorage hard_state.commit to the compacted snapshot boundary before `advance_append`)",
     "builds": [
       {
         "attempt": 1,
@@ -58,18 +58,24 @@
         "attempt": 7,
         "wasmSha256": "75d2ea28da6f6b837a7b718c657622eab095fb9ae6cb28f0621f54479e482e5e",
         "glueSha256": "4ecf108577cc4ce659677d6bb77882c7b6519b5b20e0fd75f0696abd1fd23255",
-        "note": "checked-in production artifact after the sixth fork fix (in-place `compact_log` primitive advancing MemStorage snapshot_metadata and releasing compacted entry buffers and vector capacity)"
+        "note": "artifact after the sixth fork fix (in-place `compact_log` primitive advancing MemStorage snapshot_metadata and releasing compacted entry buffers and vector capacity); superseded by attempt 8"
+      },
+      {
+        "attempt": 8,
+        "wasmSha256": "eb81c9b91f575a7f248804ddf3a5111c3ffc25d9afdbda7cc0ce85d0fc02ef78",
+        "glueSha256": "4ecf108577cc4ce659677d6bb77882c7b6519b5b20e0fd75f0696abd1fd23255",
+        "note": "checked-in production artifact after the seventh and eighth fork fixes (default `max_inflight_msgs = 8` matching the 8 MiB per-peer consensus buffer with optional positive override, and `persist_ready` clamping MemStorage hard_state.commit to compacted_snapshot_index before `advance_append`)"
       }
     ],
-    "checkedInArtifactIsAttempt": 7,
+    "checkedInArtifactIsAttempt": 8,
     "glueIdentical": true,
     "wasmIdentical": false,
     "result": "differs",
-    "observation": "the generated JavaScript glue is byte-identical across builds of identical exports (attempt 7 adds the `compact_log` export); the .wasm is not. Two causes were read for attempts 5 and 6: wasm-bindgen 0.2.104 emits its cast imports in a different order per run, and the .wasm embeds the cargo target directory's absolute path (raft-proto's generated eraftpb.rs), so a build in another checkout differs in that string too. Reported as measured; byte-for-byte reproducibility is not assumed.",
-    "note": "attempts 1 and 2 measured reproducibility of the original source; attempt 3 recorded the three-fix intermediate build; attempt 4 recorded the four-fix build; attempts 5 and 6 measured reproducibility of the five-fix source; attempt 7 is the current checked-in artifact after all six fork fixes."
+    "observation": "the generated JavaScript glue is byte-identical across builds of identical exports (attempt 7 adds the `compact_log` export; attempt 8 keeps identical exports and byte-identical glue); the .wasm is not. Two causes were read for attempts 5 and 6: wasm-bindgen 0.2.104 emits its cast imports in a different order per run, and the .wasm embeds the cargo target directory's absolute path (raft-proto's generated eraftpb.rs), so a build in another checkout differs in that string too. Reported as measured; byte-for-byte reproducibility is not assumed.",
+    "note": "attempts 1 and 2 measured reproducibility of the original source; attempt 3 recorded the three-fix intermediate build; attempt 4 recorded the four-fix build; attempts 5 and 6 measured reproducibility of the five-fix source; attempt 7 recorded the six-fix build; attempt 8 is the current checked-in artifact after all eight fork fixes."
   },
   "sourceInputs": {
-    "src/lib.rs": "bbd7ccc098f82a137a0c898b588ebcd254e092e672739a622d6ce85606bd720d",
+    "src/lib.rs": "b80517ed78ce305e734b3c2a3fc06d2be74a8416fdd9e868a3b198632225a880",
     "Cargo.toml": "bac23df9887bc8e3c93f1bcfc20bdcc3acc80afdbd47ef0eef4199e3b97644af",
     "Cargo.lock": "6d16d0cff5143d0b30f51fc1d06110cf22b41c89e3311d756c88ae8d4974761f",
     "rust-toolchain.toml": "d9d51bbd4f251213d5420895ae01cc6d574275c64e2d8e2ef613b50bbfbe9c32"
@@ -98,6 +104,14 @@
     {
       "fix": "compact_log(handle, compact_index) compacts MemStorage in place by advancing snapshot_metadata, keeping only the in-memory suffix, pinning hard_state.commit to compact_index, and swapping in a fresh MemStorage",
       "why": "re-seeding MemStorage via seed_storage forced the host to read the entire remaining SQLite log across the JS/WASM boundary on every compaction and left MemStorageCore::entries capacity unshrunk when compacting; MemStorageCore::compact() alone does not advance snapshot_metadata so compacting up to last_index regresses first_index/last_index and panics MemStorage::snapshot(). Swapping in a fresh MemStorage with snapshot_metadata at compact_index plus the in-memory suffix frees compacted Entry buffers and Vec capacity back to the WASM allocator in O(suffix) without touching SQLite."
+    },
+    {
+      "fix": "create_node sets Config.max_inflight_msgs to 8 by default (with an optional positive maxInflightMsgs override and explicit refusal on 0)",
+      "why": "raft-rs Config::default() sets max_inflight_msgs = 256 (making the prior `if cfg.max_inflight_msgs == 0` guard dead code), which allowed up to 256 x 1 MiB outbound appends per peer against the 8 MiB per-peer consensus socket buffer cap (CONSENSUS_MAX_PEER_BUFFERED_BYTES). Defaulting explicitly to 8 aligns Raft's in-flight pipeline bound with the transport's 8 MiB per-peer budget."
+    },
+    {
+      "fix": "persist_ready clamps MemStorage hard_state.commit to compacted_snapshot_index whenever a compacted snapshot boundary is active",
+      "why": "persist_ready overwrote MemStorage hard_state.commit with rd.hs().commit before advance_append ran; when advance_append emitted a MsgSnapshot for a lagging follower, MemStorage::snapshot() advertised the higher commit index instead of the durable compacted snapshot boundary, mismatching leaderBoundary and livelocking follower catch-up acknowledgement."
     }
   ],
   "vendoredAt": "vendor/raft-rs-wasm — generated and vendored infrastructure for the production raft-rs-wasm consensus backend loaded by src/raft/raft-rs-binding-owner.js. It lives outside src/ because wasm-pack output is nobody's handwritten JavaScript source: keeping it out of the source tree lets every repository checker stay on its own default walk with no exclusion for it, while package.json files ships it.",

@@ -27,55 +27,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import {
-  readRaftDurabilityClockMs,
-  recordRaftWalCheckpoint,
-} from '../diagnostics/raft-durability-census.js';
-import {
-  trackRaftSnapshotCadenceEvaluate,
-} from '../diagnostics/raft-churn-sync-sections.js';
+import {readRaftDurabilityClockMs, recordRaftWalCheckpoint} from '../diagnostics/raft-durability-census.js';
+import {trackRaftSnapshotCadenceEvaluate} from '../diagnostics/raft-churn-sync-sections.js';
 import {CONFIG_KEY} from '../config/config-key-constants.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {LoggingService} from '../logging/logging-service.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {RAFT_COMPACTION_OUTCOME} from '../raft/compaction-policy.js';
 import {RaftRsDurableStore} from '../raft/raft-rs-durable-store.js';
+import {buildSnapshotCatchupIdentityFromCache, listInFlightGenerationIndexes} from '../raft/snapshot-catchup.js';
 import {
-  buildSnapshotCatchupIdentityFromCache,
-  listInFlightGenerationIndexes,
-} from '../raft/snapshot-catchup.js';
-import {
-  RAFT_CHECKPOINT_CREATION_OUTCOME,
-  RAFT_CHECKPOINT_DESCRIPTOR_FILE,
-  RAFT_CHECKPOINT_PAYLOAD_FILE,
-  RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
+  RAFT_CHECKPOINT_CREATION_OUTCOME, RAFT_CHECKPOINT_DESCRIPTOR_FILE,
+  RAFT_CHECKPOINT_PAYLOAD_FILE, RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from '../raft/snapshot-checkpoint-constants.js';
-import {
-  createSqliteStateMachineCheckpoint,
-  listCheckpointGenerations,
-  readCheckpointAsync,
-} from '../raft/snapshot-checkpoint-store.js';
-import {
-  compactRaftRsCommittedEntriesAsync as compactRaftRsCommittedEntries,
-} from '../raft/snapshot-compaction.js';
-import {
-  resolveActiveMirrorRetentionBarrierIndex,
-} from './partition-committed-statement-outcome.js';
+import {createSqliteStateMachineCheckpoint, listCheckpointGenerations, readCheckpointAsync} from '../raft/snapshot-checkpoint-store.js';
+import {compactRaftRsCommittedEntriesAsync as compactRaftRsCommittedEntries, drainCompactedRaftRsLogPrefixAsync} from '../raft/snapshot-compaction.js';
+import {resolveActiveMirrorRetentionBarrierIndex} from './partition-committed-statement-outcome.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect-retention.js';
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
-import {
-  gatherRetentionPins,
-  isCatchupInstallActive,
-  sweepCheckpointGenerations,
-} from '../raft/snapshot-retention.js';
-
+import {gatherRetentionPins, isCatchupInstallActive, sweepCheckpointGenerations} from '../raft/snapshot-retention.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 
-const {
-  CONTROL_PLANE_PARTITION_IDS,
-  PARTITION_SERVICE_DEFAULT,
-} = PARTITION_SERVICE_SHARED;
+const {CONTROL_PLANE_PARTITION_IDS, PARTITION_SERVICE_DEFAULT} = PARTITION_SERVICE_SHARED;
 
 // Typed outcomes of one cadence tick.
 const RAFT_SNAPSHOT_CADENCE_OUTCOME = Object.freeze({
@@ -95,6 +69,9 @@ const CADENCE_KIB = 1024;
 const CADENCE_MIB = CADENCE_KIB * CADENCE_KIB;
 const SNAPSHOT_CADENCE_LOG_SUBSYSTEM = 'raft-snapshot-cadence';
 const TICK_FAILED_LOG_MSG = 'Partition snapshot cadence tick failed';
+const COMPACTION_DRAIN_INCOMPLETE_LOG_MSG =
+  'Partition snapshot compaction log drain incomplete; resuming on subsequent ticks';
+const CLOSED_DB_ERROR_PATTERN = /database connection is not open/iu;
 const COMPACTION_ELIGIBLE_ROLES = Object.freeze(new Set([
   RAFT_ROLE.LEADER,
   RAFT_ROLE.FOLLOWER,
@@ -311,6 +288,7 @@ function isCompactionRoleReady(service) {
   return COMPACTION_ELIGIBLE_ROLES.has(service.role) &&
     !service.isShutdown &&
     !service.isShuttingDown &&
+    !service.shutdownSettlement &&
     Boolean(service.db?.open);
 }
 
@@ -328,7 +306,7 @@ function checkpointMutationPausedResult(service, checkpointsRoot) {
   });
 }
 
-async function compactToGenerationAsync(service, creation) {
+async function compactToGenerationAsync(service, creation, options = {}) {
   const mirrorBarrierIndex = resolveActiveMirrorRetentionBarrierIndex(service);
   const lastIncludedIndex = creation.descriptor.lastIncludedIndex;
   const retentionFloorIndex = mirrorBarrierIndex !== null ?
@@ -344,6 +322,8 @@ async function compactToGenerationAsync(service, creation) {
       toIndex,
       proof: {checkpointDir: creation.checkpointDir},
       ...(retentionFloorIndex !== undefined ? {retentionFloorIndex} : {}),
+      ...(options.deleteChunkSize !== undefined ?
+        {deleteChunkSize: options.deleteChunkSize} : {}),
     },
     pruneCompactedStatementOutcomeEffectsIn,
   );
@@ -373,6 +353,7 @@ async function evaluateCadenceThresholdsAsync(
   if (!service.db?.open) {
     return {
       ...coverage,
+      hasPendingCompactedLogDrain: false,
       pendingEntryCount: 0,
       pendingLogBytes: 0,
       entryThreshold: resolveEntryThreshold(options.entryThreshold),
@@ -380,6 +361,9 @@ async function evaluateCadenceThresholdsAsync(
       belowThreshold: true,
     };
   }
+  const hasPendingCompactedLogDrain = coverage.compactedIndex > 0 &&
+    RaftRsDurableStore.hasCompactedLogRowsIn(
+      service.db, service.partitionId, coverage.compactedIndex);
   const pendingEntryCount = Math.max(
     0, committedIndex - coverage.checkpointedIndex);
   const pendingLogBytes = trackRaftSnapshotCadenceEvaluate(() =>
@@ -392,6 +376,7 @@ async function evaluateCadenceThresholdsAsync(
   const overByteThreshold = pendingLogBytes >= byteThresholdBytes;
   return {
     ...coverage,
+    hasPendingCompactedLogDrain,
     pendingEntryCount,
     pendingLogBytes,
     entryThreshold,
@@ -409,80 +394,126 @@ function resolveCadenceIdentity(service) {
   });
 }
 
-async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation) {
+function logCompactionDrainIncomplete(service, compaction) {
+  LoggingService.getInstance().forSubsystem(SNAPSHOT_CADENCE_LOG_SUBSYSTEM)
+    .warn(COMPACTION_DRAIN_INCOMPLETE_LOG_MSG, {
+      partitionId: service?.partitionId,
+      role: service?.role,
+      logDeletePendingUpToIndex: compaction.logDeletePendingUpToIndex,
+      removedEntryCount: compaction.removedEntryCount,
+      deletedChunks: compaction.deletedChunks,
+    });
+}
+
+function compactionDrainFields(compaction) {
+  const complete = compaction.logDrainComplete !== false;
+  return complete ?
+    {logDrainComplete: true} :
+    {logDrainComplete: false, logDeletePendingUpToIndex: compaction.logDeletePendingUpToIndex};
+}
+
+async function resumeCompactedLogDrainAsync(service, checkpointsRoot, thresholds, options) {
+  if (!canMutateCheckpoints(service, checkpointsRoot)) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
+  const drainOpts = options.deleteChunkSize !== undefined ?
+    {deleteChunkSize: options.deleteChunkSize} : {};
+  const compaction = await drainCompactedRaftRsLogPrefixAsync(
+    service.db, service.partitionId, drainOpts);
+  if (!service.db?.open && !compaction.changed) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
+  if (compaction.logDrainComplete === false) logCompactionDrainIncomplete(service, compaction);
+  return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED, {
+    compaction,
+    checkpointedIndex: thresholds.checkpointedIndex,
+    compactedIndex: thresholds.compactedIndex,
+    compactedUpToIndex: thresholds.compactedIndex,
+    ...compactionDrainFields(compaction),
+  });
+}
+
+function resolveCompactedBoundaryIndex(service, compacted, compaction) {
+  return compacted && Number.isSafeInteger(compaction.boundary?.lastIncludedIndex) ?
+    compaction.boundary.lastIncludedIndex :
+    Number(RaftRsDurableStore.readSnapshotIndexIn(service.db, service.partitionId));
+}
+
+function buildSweepCompactionOutcome(service, creation, sweep, compaction) {
+  const compacted = compaction.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED;
+  const targetIndex = creation.descriptor.lastIncludedIndex;
+  if (!compacted && !service.db?.open) {
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {role: service.role});
+  }
+  if (compacted && compaction.logDrainComplete === false) {
+    logCompactionDrainIncomplete(service, compaction);
+  }
+  const compactedIndex = resolveCompactedBoundaryIndex(service, compacted, compaction);
+  return tickResult(
+    compacted ?
+      RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED :
+      RAFT_SNAPSHOT_CADENCE_OUTCOME.CHECKPOINTED,
+    {
+      creation, sweep, compaction, checkpointedIndex: targetIndex, compactedIndex,
+      ...(compacted ? {
+        compactedUpToIndex: compactedIndex,
+        ...compactionDrainFields(compaction),
+      } : {}),
+    },
+  );
+}
+
+async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation, options = {}) {
   if (!canMutateCheckpoints(service, checkpointsRoot)) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
   const sweep = sweepCheckpointGenerations({
     checkpointsRoot,
     pinnedGenerationIndexes: gatherRetentionPins({
-      checkpointsRoot,
-      inProcessPins: listInFlightGenerationIndexes(),
+      checkpointsRoot, inProcessPins: listInFlightGenerationIndexes(),
     }),
   });
-  const compaction = await compactToGenerationAsync(service, creation);
-  const compacted =
-    compaction.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED;
-  const targetIndex = creation.descriptor.lastIncludedIndex;
-  if (!compacted && !service.db?.open) {
-    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
-      role: service.role,
-    });
-  }
-  const compactedIndex = compacted &&
-    Number.isSafeInteger(compaction.boundary?.lastIncludedIndex) ?
-    compaction.boundary.lastIncludedIndex :
-    Number(RaftRsDurableStore.readSnapshotIndexIn(
-      service.db, service.partitionId));
-  return tickResult(
-    compacted ?
-      RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED :
-      RAFT_SNAPSHOT_CADENCE_OUTCOME.CHECKPOINTED,
-    {
-      creation,
-      sweep,
-      compaction,
-      checkpointedIndex: targetIndex,
-      compactedIndex,
-      ...(compacted ? {compactedUpToIndex: compactedIndex} : {}),
-    },
-  );
+  const compaction = await compactToGenerationAsync(service, creation, options);
+  return buildSweepCompactionOutcome(service, creation, sweep, compaction);
 }
 
 async function runCheckpointAndCompaction(
-  service,
-  checkpointsRoot,
-  identity,
-  options,
-  startedAsLeader,
+  service, checkpointsRoot, identity, options, startedAsLeader,
 ) {
   if (!canMutateCheckpoints(service, checkpointsRoot)) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
   const creation = await createSqliteStateMachineCheckpoint({
-    db: service.db,
-    identity,
-    checkpointsRoot,
-    raftRsGroupId: service.partitionId,
+    db: service.db, identity, checkpointsRoot, raftRsGroupId: service.partitionId,
     inProcessPins: listInFlightGenerationIndexes(),
+    isPublishFenced: () => !isCompactionRoleReady(service),
   });
+  if (creation.outcome === RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
   if (creation.outcome !== RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED) {
-    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.CREATION_REFUSED, {
-      creation,
-    });
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.CREATION_REFUSED, {creation});
   }
   await options?.onAfterCreateCheckpoint?.(creation);
   const lostLeadership = startedAsLeader && service.role !== RAFT_ROLE.LEADER;
   if (lostLeadership || !canMutateCheckpoints(service, checkpointsRoot)) {
-    return tickResult(
-      RAFT_SNAPSHOT_CADENCE_OUTCOME.LEADERSHIP_LOST_MID_CREATION,
-      {
-        creation,
-        checkpointedIndex: creation.descriptor.lastIncludedIndex,
-      },
-    );
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.LEADERSHIP_LOST_MID_CREATION, {
+      creation, checkpointedIndex: creation.descriptor.lastIncludedIndex,
+    });
   }
-  return sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation);
+  return sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation, options);
+}
+
+function isRetiringClosedDatabaseError(service, error) {
+  if (service?.db?.open) {
+    return false;
+  }
+  return Boolean(
+    service?.isShutdown ||
+    service?.isShuttingDown ||
+    service?.shutdownSettlement ||
+    CLOSED_DB_ERROR_PATTERN.test(String(error?.message || error)),
+  );
 }
 
 function logCadenceTickFailure(service, error) {
@@ -494,6 +525,30 @@ function logCadenceTickFailure(service, error) {
       cause: error?.cause?.message,
       stack: error?.stack,
     });
+}
+
+function isCatchupInstallBlockingPath(replicaPath) {
+  if (!replicaPath) {
+    return false;
+  }
+  return isCatchupInstallActive(resolveReplicaCheckpointsRoot(replicaPath));
+}
+
+function handleCadenceTickError(service, error) {
+  if (isRetiringClosedDatabaseError(service, error)) {
+    if (isCatchupInstallBlockingPath(service?.dbPath)) {
+      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
+    }
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
+      role: service?.role,
+    });
+  }
+  logCadenceTickFailure(service, error);
+  return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.TICK_FAILED, {
+    detail: error?.message,
+    cause: error?.cause?.message,
+    stack: error?.stack,
+  });
 }
 
 /**
@@ -509,9 +564,30 @@ function logCadenceTickFailure(service, error) {
  * @param {Function} [options.onAfterCreateCheckpoint] optional hook after creation
  * @return {Object} frozen {tick(nowMs), isInFlight()}
  */
+async function executeBelowThresholdTickAsync(service, checkpointsRoot, thresholds, options) {
+  const uncompactedPinned = isCompactionPinnedByMirrorBarrier(
+    service, thresholds.compactedIndex, thresholds.uncompactedCheckpoint);
+  if (!thresholds.uncompactedCheckpoint || uncompactedPinned) {
+    if (thresholds.hasPendingCompactedLogDrain) {
+      return resumeCompactedLogDrainAsync(service, checkpointsRoot, thresholds, options);
+    }
+    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD, {
+      checkpointedIndex: thresholds.checkpointedIndex,
+      compactedIndex: thresholds.compactedIndex,
+      pendingEntryCount: thresholds.pendingEntryCount,
+      pendingLogBytes: thresholds.pendingLogBytes,
+      entryThreshold: thresholds.entryThreshold,
+      byteThresholdBytes: thresholds.byteThresholdBytes,
+    });
+  }
+  return sweepAndCompactCheckpointAsync(
+    service, checkpointsRoot, thresholds.uncompactedCheckpoint, options);
+}
+
 function createPartitionSnapshotCadence(options) {
   const {service} = options;
   const state = {inFlight: false, validatedUncompacted: new Map()};
+  const activeTicks = new Set();
 
   const evaluate = async (_nowMs) => {
     if (isUnsupportedPartition(service)) {
@@ -519,20 +595,14 @@ function createPartitionSnapshotCadence(options) {
         partitionId: service.partitionId,
       });
     }
-    if (state.inFlight) {
-      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
-    }
+    if (state.inFlight) return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
     if (!isCompactionRoleReady(service)) {
-      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
-        role: service.role,
-      });
+      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {role: service.role});
     }
-    if (!RaftRsDurableStore.hasDurableRecordIn(
-      service.db, service.partitionId)) {
-      return tickResult(
-        RAFT_SNAPSHOT_CADENCE_OUTCOME.COMMITTED_LOG_UNSUPPORTED, {
-          partitionId: service.partitionId,
-        });
+    if (!RaftRsDurableStore.hasDurableRecordIn(service.db, service.partitionId)) {
+      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.COMMITTED_LOG_UNSUPPORTED, {
+        partitionId: service.partitionId,
+      });
     }
     const startedAsLeader = service.role === RAFT_ROLE.LEADER;
     const checkpointsRoot = resolveReplicaCheckpointsRoot(service.dbPath);
@@ -542,30 +612,15 @@ function createPartitionSnapshotCadence(options) {
     state.inFlight = true;
     try {
       const metadata = trackRaftSnapshotCadenceEvaluate(() =>
-        RaftRsDurableStore.readDurableMetadataIn(
-          service.db, service.partitionId));
+        RaftRsDurableStore.readDurableMetadataIn(service.db, service.partitionId));
       const thresholds = await evaluateCadenceThresholdsAsync(
         service, options, checkpointsRoot, metadata, state.validatedUncompacted);
       if (!canMutateCheckpoints(service, checkpointsRoot)) {
         return checkpointMutationPausedResult(service, checkpointsRoot);
       }
-      const uncompactedPinned = thresholds.belowThreshold &&
-        isCompactionPinnedByMirrorBarrier(
-          service, thresholds.compactedIndex, thresholds.uncompactedCheckpoint);
-      if (thresholds.belowThreshold &&
-          (!thresholds.uncompactedCheckpoint || uncompactedPinned)) {
-        return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD, {
-          checkpointedIndex: thresholds.checkpointedIndex,
-          compactedIndex: thresholds.compactedIndex,
-          pendingEntryCount: thresholds.pendingEntryCount,
-          pendingLogBytes: thresholds.pendingLogBytes,
-          entryThreshold: thresholds.entryThreshold,
-          byteThresholdBytes: thresholds.byteThresholdBytes,
-        });
-      }
       if (thresholds.belowThreshold) {
-        return await sweepAndCompactCheckpointAsync(
-          service, checkpointsRoot, thresholds.uncompactedCheckpoint);
+        return await executeBelowThresholdTickAsync(
+          service, checkpointsRoot, thresholds, options);
       }
       const identity = resolveCadenceIdentity(service);
       return await runCheckpointAndCompaction(
@@ -576,20 +631,31 @@ function createPartitionSnapshotCadence(options) {
   };
 
   return Object.freeze({
-    async tick(nowMs) {
-      try {
-        return await evaluate(nowMs);
-      } catch (error) {
-        logCadenceTickFailure(service, error);
-        return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.TICK_FAILED, {
-          detail: error?.message,
-          cause: error?.cause?.message,
-          stack: error?.stack,
-        });
+    tick(nowMs) {
+      if (state.inFlight) {
+        return Promise.resolve(
+          tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT));
       }
+      const run = (async () => {
+        try {
+          return await evaluate(nowMs);
+        } catch (error) {
+          return handleCadenceTickError(service, error);
+        }
+      })();
+      const tracked = run.finally(() => {
+        activeTicks.delete(tracked);
+      });
+      activeTicks.add(tracked);
+      return tracked;
     },
     isInFlight() {
       return state.inFlight;
+    },
+    whenIdle() {
+      return activeTicks.size === 0 ?
+        Promise.resolve() :
+        Promise.all([...activeTicks]).then(() => undefined);
     },
   });
 }

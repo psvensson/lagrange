@@ -19,6 +19,28 @@ const MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS = 64;
 const MIN_COMPACT_HEAD = 64;
 const COMPACT_HEAD_RATIO = 2;
 const SHARED_CLOCK_DRAINS = [];
+let macrotaskEpoch = 0;
+let macrotaskProbeArmed = false;
+
+function captureMacrotaskEpoch() {
+  if (!macrotaskProbeArmed) {
+    macrotaskProbeArmed = true;
+    const handle = setImmediate(() => {
+      macrotaskProbeArmed = false;
+      macrotaskEpoch += 1;
+    });
+    handle.unref?.();
+  }
+  return macrotaskEpoch;
+}
+
+function didMacrotaskAdvance(waitEpoch) {
+  return macrotaskEpoch !== waitEpoch;
+}
+
+function yieldInboundMacrotask() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
 
 function sharedQueueLength(clockDrain) {
   return clockDrain.queue.length - clockDrain.queueHead;
@@ -57,6 +79,7 @@ function createInboundTurnBudget(
   maxElapsedMs = MAX_INBOUND_ELAPSED_MS_PER_TURN,
 ) {
   const startedAtMs = readClockNowMs(clockSource);
+  const passMacrotaskEpoch = captureMacrotaskEpoch();
   return {
     clockSource,
     startedAtMs,
@@ -64,6 +87,9 @@ function createInboundTurnBudget(
     remainingSteps: maxSteps,
     stepsDrained: 0,
     activePass: true,
+    isActive() {
+      return this.activePass === true || macrotaskEpoch === passMacrotaskEpoch;
+    },
     isExhausted() {
       if (this.remainingSteps <= 0) return true;
       if (this.stepsDrained < MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD ||
@@ -90,6 +116,11 @@ function isElapsedTurnBudgetReached(clockSource, startedAtMs, stepsTaken) {
     nowMs - startedAtMs >= MAX_INBOUND_ELAPSED_MS_PER_TURN;
 }
 
+function resetTurnBudget(budget, clockSource) {
+  budget.turnStepsTaken = 0;
+  budget.turnStartedAtMs = readClockNowMs(clockSource);
+}
+
 function createGroupInboundDrainBudget({
   clockSource,
   queueLength,
@@ -102,16 +133,36 @@ function createGroupInboundDrainBudget({
     return {
       maxGroupSteps: queueLength,
       stepsTaken: 0,
+      turnStepsTaken: 0,
+      turnStartedAtMs: readClockNowMs(clockSource),
       canContinue() {
         return this.stepsTaken < this.maxGroupSteps && hasQueuedInbound();
       },
+      shouldYieldMacrotask() {
+        return isElapsedTurnBudgetReached(
+          clockSource,
+          this.turnStartedAtMs,
+          this.turnStepsTaken,
+        );
+      },
       consume() {
         this.stepsTaken += 1;
+        this.turnStepsTaken += 1;
       },
-      onAsyncResume() {},
+      beforeAsyncWait() {
+        return captureMacrotaskEpoch();
+      },
+      onAsyncResume(waitEpoch) {
+        if (didMacrotaskAdvance(waitEpoch)) {
+          resetTurnBudget(this, clockSource);
+        }
+      },
+      onMacrotaskYield() {
+        resetTurnBudget(this, clockSource);
+      },
     };
   }
-  const sharedBudget = passBudget?.activePass === true ? passBudget : null;
+  const sharedBudget = passBudget?.isActive?.() === true ? passBudget : null;
   const maxGroupSteps = Math.min(
     queueLength,
     maxBatchSteps,
@@ -126,7 +177,7 @@ function createGroupInboundDrainBudget({
       if (this.stepsTaken >= this.maxGroupSteps || !hasQueuedInbound()) {
         return false;
       }
-      if (sharedBudget?.activePass === true && sharedBudget.isExhausted()) {
+      if (sharedBudget?.isActive() === true && sharedBudget.isExhausted()) {
         return false;
       }
       return !isElapsedTurnBudgetReached(
@@ -135,16 +186,26 @@ function createGroupInboundDrainBudget({
         this.turnStepsTaken,
       );
     },
+    shouldYieldMacrotask() {
+      return false;
+    },
     consume() {
       this.stepsTaken += 1;
       this.turnStepsTaken += 1;
-      if (sharedBudget?.activePass === true) {
+      if (sharedBudget?.isActive() === true) {
         sharedBudget.consumeStep();
       }
     },
-    onAsyncResume() {
-      this.turnStepsTaken = 0;
-      this.turnStartedAtMs = readClockNowMs(clockSource);
+    beforeAsyncWait() {
+      return captureMacrotaskEpoch();
+    },
+    onAsyncResume(waitEpoch) {
+      if (didMacrotaskAdvance(waitEpoch)) {
+        resetTurnBudget(this, clockSource);
+      }
+    },
+    onMacrotaskYield() {
+      resetTurnBudget(this, clockSource);
     },
   };
 }
@@ -408,4 +469,5 @@ export {
   createGroupInboundDrainBudget,
   scheduleOwnedRecoveryTimer,
   scheduleOwnedResumptionTimer,
+  yieldInboundMacrotask,
 };

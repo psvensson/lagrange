@@ -114,6 +114,12 @@ const RAFT_RS_SQL = Object.freeze({
     WHERE group_id = ?
     LIMIT 1
   `,
+  SELECT_COMPACTED_LOG_ROW_EXISTS: `
+    SELECT 1 AS present
+    FROM ${RAFT_RS_TABLE.LOG}
+    WHERE group_id = ? AND log_index <= ?
+    LIMIT 1
+  `,
   SELECT_LOG_ENTRY_TERM_AT: `
     SELECT term
     FROM ${RAFT_RS_TABLE.LOG}

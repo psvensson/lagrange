@@ -19,6 +19,7 @@ import {RAFT_RS_ENTRY_TYPE} from './raft-rs-ready-loop-constants.js';
 const BASE64_ENCODING = 'base64';
 const UTF8_ENCODING = 'utf8';
 const NO_COMMITTED_HLC = '0';
+const ZERO_TERM_TEXT = '0';
 const DECIMAL_DIGITS = /^[1-9]\d*$/u;
 const MAX_SAFE_POSITION = BigInt(Number.MAX_SAFE_INTEGER);
 const HLC_SEPARATOR = '-';
@@ -459,6 +460,21 @@ function hasLogEntryIn(db, groupId) {
     .get(groupId) !== undefined);
 }
 
+function hasCompactedLogRowsIn(db, groupId, upToIndex = null) {
+  if (!db || !db.open) {
+    return false;
+  }
+  const target = upToIndex !== null && upToIndex !== undefined ?
+    BigInt(upToIndex) :
+    readSnapshotIndexIn(db, groupId);
+  if (target <= 0n) {
+    return false;
+  }
+  return readLogTable(() => sqliteConnectionState(db)
+    .exactStatement(RAFT_RS_SQL.SELECT_COMPACTED_LOG_ROW_EXISTS)
+    .get(groupId, target) !== undefined);
+}
+
 function readLogEntryTermIn(db, groupId, logIndex) {
   return readLogTable(() => {
     const row = sqliteConnectionState(db)
@@ -540,18 +556,46 @@ function advanceCompactedSnapshotTx(store, groupId, exactToIndex, options,
 }
 
 function compactedOutcome(exactToIndex, boundaryTerm, removedEntryCount,
-  maxCommittedHlc, deletedChunks) {
+  maxCommittedHlc, deletedChunks, logDrainComplete = true, changed = true) {
   return Object.freeze({
     outcome: RAFT_COMPACTION_OUTCOME.COMPACTED,
-    changed: true,
+    changed,
     removedEntryCount,
     deletedChunks,
+    logDrainComplete,
+    ...(logDrainComplete ? {} : {logDeletePendingUpToIndex: Number(exactToIndex)}),
     boundary: Object.freeze({
       lastIncludedIndex: Number(exactToIndex),
       lastIncludedTerm: Number(boundaryTerm),
     }),
     maxCommittedHlc,
   });
+}
+
+function deleteCompactedLogChunksSync(store, groupId, exactToIndex, chunkSize,
+  {initialRemoved = 0, initialChunks = 0, initialComplete = false} = {}) {
+  let removedEntryCount = initialRemoved;
+  let deletedChunks = initialChunks;
+  let logDrainComplete = initialComplete;
+  while (!logDrainComplete && store.db.open) {
+    const removed = store.transaction(
+      () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
+      RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
+    );
+    if (removed === 0) {
+      logDrainComplete = true;
+      break;
+    }
+    removedEntryCount += removed;
+    deletedChunks += 1;
+    if (removed < chunkSize) {
+      logDrainComplete = true;
+    }
+  }
+  if (!logDrainComplete && store.db.open) {
+    logDrainComplete = !hasCompactedLogRowsIn(store.db, groupId, exactToIndex);
+  }
+  return {removedEntryCount, deletedChunks, logDrainComplete};
 }
 
 function compactRaftRsCommittedPrefix(store, groupId, options = {},
@@ -568,20 +612,13 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
   if (first.refusal !== null) {
     return first.refusal;
   }
-  let removedEntryCount = first.removedInFirstChunk;
-  let lastChunkRemoved = first.removedInFirstChunk;
-  let deletedChunks = 1;
-  while (lastChunkRemoved >= chunkSize && store.db.open) {
-    lastChunkRemoved = store.transaction(
-      () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
-      RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
-    );
-    if (lastChunkRemoved === 0) break;
-    removedEntryCount += lastChunkRemoved;
-    deletedChunks += 1;
-  }
-  return compactedOutcome(exactToIndex, first.boundaryTerm, removedEntryCount,
-    first.maxCommittedHlc, deletedChunks);
+  const drained = deleteCompactedLogChunksSync(store, groupId, exactToIndex, chunkSize, {
+    initialRemoved: first.removedInFirstChunk,
+    initialChunks: 1,
+    initialComplete: first.removedInFirstChunk < chunkSize,
+  });
+  return compactedOutcome(exactToIndex, first.boundaryTerm, drained.removedEntryCount,
+    first.maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete);
 }
 
 // ends-on: concurrent user transaction finishes and store persistence admission returns to ADMITTED
@@ -615,6 +652,76 @@ async function awaitChunkPersistenceAdmission(store) {
   return false;
 }
 
+function finalizeDrainCompleteness(store, groupId, exactToIndex, logDrainComplete) {
+  return logDrainComplete ||
+    (store.db.open && !hasCompactedLogRowsIn(store.db, groupId, exactToIndex));
+}
+
+function runLogChunkDeleteTx(store, groupId, exactToIndex, chunkSize) {
+  return store.transaction(
+    () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
+    RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
+  );
+}
+
+async function deleteCompactedLogChunksAsync(store, groupId, exactToIndex, chunkSize,
+  {initialRemoved = 0, initialChunks = 0, initialComplete = false} = {}) {
+  let removedEntryCount = initialRemoved;
+  let deletedChunks = initialChunks;
+  let logDrainComplete = initialComplete;
+  while (!logDrainComplete && store.db.open) {
+    if (deletedChunks > 0) await yieldEventLoopTurn();
+    if (!(await awaitChunkPersistenceAdmission(store))) break;
+    const removed = runLogChunkDeleteTx(store, groupId, exactToIndex, chunkSize);
+    if (removed === 0) {
+      logDrainComplete = true;
+      break;
+    }
+    removedEntryCount += removed;
+    deletedChunks += 1;
+    logDrainComplete = removed < chunkSize;
+  }
+  return {
+    removedEntryCount,
+    deletedChunks,
+    logDrainComplete: finalizeDrainCompleteness(
+      store, groupId, exactToIndex, logDrainComplete),
+  };
+}
+
+function readSnapshotBoundaryInfo(store, groupId) {
+  const metadata = store.readDurableMetadata(groupId);
+  const snapTerm = metadata?.snapshot?.metadata?.term ?? ZERO_TERM_TEXT;
+  const maxCommittedHlc = readCompactedMaxHlcIn(store.db, groupId) ?? NO_COMMITTED_HLC;
+  return {snapTerm, maxCommittedHlc};
+}
+
+function drainCompactedLogPrefix(store, groupId, options = {}) {
+  const snapshotIndex = readSnapshotIndexIn(store.db, groupId);
+  if (snapshotIndex <= 0n || !hasCompactedLogRowsIn(store.db, groupId, snapshotIndex)) {
+    return refusal(RAFT_COMPACTION_OUTCOME.ALREADY_COMPACTED);
+  }
+  const chunkSize = resolveDeleteChunkSize(options);
+  const {snapTerm, maxCommittedHlc} = readSnapshotBoundaryInfo(store, groupId);
+  const drained = deleteCompactedLogChunksSync(store, groupId, snapshotIndex, chunkSize);
+  return compactedOutcome(snapshotIndex, snapTerm, drained.removedEntryCount,
+    maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete,
+    drained.removedEntryCount > 0);
+}
+
+async function drainCompactedLogPrefixAsync(store, groupId, options = {}) {
+  const snapshotIndex = readSnapshotIndexIn(store.db, groupId);
+  if (snapshotIndex <= 0n || !hasCompactedLogRowsIn(store.db, groupId, snapshotIndex)) {
+    return refusal(RAFT_COMPACTION_OUTCOME.ALREADY_COMPACTED);
+  }
+  const chunkSize = resolveDeleteChunkSize(options);
+  const {snapTerm, maxCommittedHlc} = readSnapshotBoundaryInfo(store, groupId);
+  const drained = await deleteCompactedLogChunksAsync(store, groupId, snapshotIndex, chunkSize);
+  return compactedOutcome(snapshotIndex, snapTerm, drained.removedEntryCount,
+    maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete,
+    drained.removedEntryCount > 0);
+}
+
 async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
   pruneCompactedEffectsIn) {
   const pruneCompactedEffects =
@@ -629,33 +736,25 @@ async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
   if (first.refusal !== null) {
     return first.refusal;
   }
-  let removedEntryCount = first.removedInFirstChunk;
-  let lastChunkRemoved = first.removedInFirstChunk;
-  let deletedChunks = 1;
-  while (lastChunkRemoved >= chunkSize && store.db.open) {
-    await yieldEventLoopTurn();
-    if (!(await awaitChunkPersistenceAdmission(store))) {
-      break;
-    }
-    lastChunkRemoved = store.transaction(
-      () => deleteLogChunkUpTo(store.db, groupId, exactToIndex, chunkSize),
-      RAFT_RS_COMMIT_DURABILITY.CONNECTION_DEFAULT,
-    );
-    if (lastChunkRemoved === 0) break;
-    removedEntryCount += lastChunkRemoved;
-    deletedChunks += 1;
-  }
-  return compactedOutcome(exactToIndex, first.boundaryTerm, removedEntryCount,
-    first.maxCommittedHlc, deletedChunks);
+  const drained = await deleteCompactedLogChunksAsync(store, groupId, exactToIndex, chunkSize, {
+    initialRemoved: first.removedInFirstChunk,
+    initialChunks: 1,
+    initialComplete: first.removedInFirstChunk < chunkSize,
+  });
+  return compactedOutcome(exactToIndex, first.boundaryTerm, drained.removedEntryCount,
+    first.maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete);
 }
 
 export {
   compactRaftRsCommittedPrefix,
   compactRaftRsCommittedPrefixAsync,
+  drainCompactedLogPrefix,
+  drainCompactedLogPrefixAsync,
   encodeSnapshotWitnessData,
   extractEntriesMaxHlc,
   forgetAppliedMaxHlcIn,
   forgetSnapshotIndexIn,
+  hasCompactedLogRowsIn,
   hasLogEntryIn,
   readCompactedMaxHlcIn,
   readLogDataBytesInRangeIn,

@@ -61,4 +61,4 @@ LABEL org.opencontainers.image.title="Lagrange" \
 EXPOSE 8080 8081 8082
 
 # distroless ENTRYPOINT is ["/nodejs/bin/node"]; these args are appended to it.
-CMD ["--max-old-space-size=1536", "src/index.js"]
+CMD ["src/index.js"]

@@ -34,6 +34,7 @@ import {
   RAFT_CHECKPOINT_PAYLOAD_VERSION,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
   RAFT_RS_CHECKPOINT_REASON,
+  SNAPSHOT_IO_WORKER_FLAG,
 } from './snapshot-checkpoint-constants.js';
 import {
   buildCheckpointDescriptor,
@@ -42,7 +43,7 @@ import {
   validateCheckpointDescriptor,
 } from './snapshot-checkpoint-format.js';
 
-const SNAPSHOT_WORKER_FLAG = '__lagrangeSnapshotIoWorker';
+const SEA_BUILD_FLAG = 'true';
 const STREAM_CHUNK_BYTES = 1024 * 1024;
 const HASH_ALGORITHM = 'sha256';
 const DIGEST_PREFIX = 'sha256:';
@@ -52,7 +53,13 @@ const DIRECTORY_MODE = 0o700;
 const TEMP_TOKEN_BYTES = 8;
 const NO_COMMITTED_HLC = '0';
 const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
-const WORKER_SCRIPT_PATH = fileURLToPath(import.meta.url);
+
+function resolveWorkerScriptPath() {
+  if (process.env.SEA_BUILD === SEA_BUILD_FLAG) {
+    return process.argv[1];
+  }
+  return fileURLToPath(import.meta.url);
+}
 
 const CREATION = RAFT_CHECKPOINT_CREATION_OUTCOME;
 const VALIDATION = RAFT_CHECKPOINT_VALIDATION_OUTCOME;
@@ -554,7 +561,7 @@ function deserializeWorkerError(serialized) {
   return err;
 }
 
-if (!isMainThread && workerData?.[SNAPSHOT_WORKER_FLAG] === true && parentPort) {
+if (!isMainThread && workerData?.[SNAPSHOT_IO_WORKER_FLAG] === true && parentPort) {
   parentPort.on(WORKER_EVENT.MESSAGE, ({id, task, payload}) => {
     try {
       const value = executeWorkerTask(task, payload);
@@ -570,8 +577,9 @@ if (!isMainThread && workerData?.[SNAPSHOT_WORKER_FLAG] === true && parentPort) 
 // ---------------------------------------------------------------------------
 
 function createDefaultSnapshotIoWorker() {
-  return new Worker(WORKER_SCRIPT_PATH, {
-    workerData: {[SNAPSHOT_WORKER_FLAG]: true},
+  return new Worker(resolveWorkerScriptPath(), {
+    argv: [],
+    workerData: {[SNAPSHOT_IO_WORKER_FLAG]: true},
   });
 }
 

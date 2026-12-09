@@ -3,7 +3,8 @@ import {
   runRaftApplySlice,
   runRaftProtocolActivity,
 } from '../diagnostics/raft-formation-attribution.js';
-import {trackRaftReadyPersist} from '../diagnostics/raft-churn-sync-sections.js';
+import {trackRaftAdvanceAppend, trackRaftReadyPersist, trackRaftTakeReady} from
+  '../diagnostics/raft-churn-sync-sections.js';
 import {createRaftOperationPort, deepFreeze} from './raft-operation-port.js';
 import {
   continueTurn,
@@ -42,11 +43,8 @@ import {
   RAFT_RS_PEER_IDENTITY_ERROR_MSG,
   RAFT_RS_PEER_IDENTITY_RESOLUTION,
 } from './raft-rs-peer-identity-constants.js';
-import {
-  RUNTIME_COMMAND,
-  RUNTIME_PHASE,
-  RUNTIME_REASON,
-} from './raft-rs-runtime-owner-constants.js';
+import {CORE_OPERATION, RUNTIME_COMMAND, RUNTIME_PHASE, RUNTIME_REASON} from
+  './raft-rs-runtime-owner-constants.js';
 import {
   decodeCommittedProposal,
   encodeProposal,
@@ -114,6 +112,10 @@ const TIMING_TURN_REASON = Object.freeze({
 // Default ports share the process clock identity, so the inbound-drain owner
 // can coalesce their wakes. Explicit node clocks keep their own identity.
 const HOST_TIME_SOURCE = new RealTimeSource();
+const RUN_CORE_OPERATION = Object.freeze({
+  [CORE_OPERATION.TAKE_READY]: trackRaftTakeReady,
+  [CORE_OPERATION.ADVANCE_APPEND]: trackRaftAdvanceAppend,
+});
 
 function isRecordObject(value) {
   return value !== null && typeof value === 'object';
@@ -573,6 +575,7 @@ function createRaftRsOperationPort(request) {
     // import closure stays free of diagnostics (restore-path fence).
     runApplySlice: runRaftApplySlice,
     runPersistReady: trackRaftReadyPersist,
+    runCoreOperation: RUN_CORE_OPERATION,
     // A core entry the runtime schedules itself (the drain of delivered
     // inbound) is admitted by this replica's lifecycle owner like every
     // operation the port is asked for, inside the same containment.

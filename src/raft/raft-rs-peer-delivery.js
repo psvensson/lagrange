@@ -132,25 +132,18 @@ function settlePeerDelivery(group, raftPeerId, delivery, failedPeers) {
   return null;
 }
 
-function resolveSnapshotIndex(group, message) {
-  return String(
-    message.snapshot?.metadata?.index ||
-    group.compactedSnapshotIndex ||
-    DEFAULT_SNAPSHOT_INDEX,
-  );
-}
-
-function resolveSnapshotLeaderBoundary(group, snapshotIndex) {
-  return Number(
-    group.compactedSnapshotIndex && group.compactedSnapshotIndex > 0n ?
-      group.compactedSnapshotIndex :
-      snapshotIndex,
-  );
+function resolveCanonicalSnapshotBoundary(group, message) {
+  if (group.compactedSnapshotIndex && group.compactedSnapshotIndex > 0n) {
+    return group.compactedSnapshotIndex;
+  }
+  const messageIndex = message.snapshot?.metadata?.index;
+  return messageIndex ? BigInt(messageIndex) : BigInt(DEFAULT_SNAPSHOT_INDEX);
 }
 
 function notifySnapshotCatchupNeeded(group, address, message) {
-  const snapshotIndex = resolveSnapshotIndex(group, message);
-  const leaderBoundary = resolveSnapshotLeaderBoundary(group, snapshotIndex);
+  const boundary = resolveCanonicalSnapshotBoundary(group, message);
+  const snapshotIndex = String(boundary);
+  const leaderBoundary = Number(boundary);
   if (typeof group.snapshotCatchupNeeded !== 'function' ||
       leaderBoundary <= 0) {
     recordPendingSnapshot(group, message, snapshotIndex, null);

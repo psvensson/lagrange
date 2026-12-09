@@ -385,3 +385,88 @@ test('(b) a node arms drain wakes independent of its idle groups, and ' +
   }, {measuredNode: true, allNodes: true},
   `drain wakes per second do not grow with the idle groups a node hosts: ${report}`);
 });
+
+test('microtask-only peer delivery hops do not reset drainInbound turn budget or starve macrotask timers',
+  {timeout: WITNESS_TIMEOUT_MS}, async () => {
+    const clock = new VirtualTimeSource({startMs: 0});
+    let elapsedPerStepMs = 0;
+    let steppedCount = 0;
+    let measuring = false;
+    let lastHeartbeat = null;
+    const replicaIds = NODES.map((n) => `mt-g0-${n}`);
+    const cluster = new PartitionNodeCluster({
+      partitionId: 'mt-g0',
+      replicaIds,
+      substrateFor: () => ({timeSource: clock}),
+      sendFor: (_from, address, envelope) => {
+        const to = cluster.replicaIdOf(address);
+        if (to === replicaIds[0] &&
+            envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT) {
+          lastHeartbeat = envelope;
+        }
+        if (!measuring) {
+          clock.setTimeout(() => cluster.node(to).step(envelope), LINK_DELAY_MS);
+          return DELIVERED_TO_PEER;
+        }
+        // Mirror message-router-consensus-delivery.js: resolve via queueMicrotask
+        // without yielding to the macrotask event loop!
+        return new Promise((resolve) => {
+          queueMicrotask(() => resolve(DELIVERED_TO_PEER));
+        });
+      },
+    });
+    setActualCoreEntryObserver(null);
+    setCoreFaultInjector((groupId, operation, args) => {
+      if (measuring && groupId === 'mt-g0' && operation === STEP_OPERATION &&
+          args[0]?.to === cluster.raftPeerIdOf(replicaIds[0])) {
+        steppedCount += 1;
+        // Advance clock by 6ms per step -> 3 steps = 18ms >= 16ms turn budget.
+        clock.nowMs += elapsedPerStepMs;
+      }
+    });
+    try {
+      for (const id of replicaIds) cluster.node(id).startScheduling();
+      await turnChainValue(cluster.node(replicaIds[1]).campaign());
+      for (let i = 0; i < SETTLE_MS; i += 1) {
+        clock.advance(1);
+        await settleHost();
+      }
+      assert.ok(lastHeartbeat, 'measured follower received a heartbeat to replay');
+      for (const id of replicaIds) cluster.node(id).stopScheduling();
+      for (let i = 0; i < TAIL_MS; i += 1) {
+        clock.advance(1);
+        await settleHost();
+      }
+
+      // Enqueue 24 envelopes onto replicaIds[0] (whose Ready sends a heartbeat
+      // response that resolves via queueMicrotask) and arm a 0ms macrotask timer.
+      measuring = true;
+      elapsedPerStepMs = 6;
+      const BURST = 24;
+      for (let i = 0; i < BURST; i += 1) {
+        cluster.node(replicaIds[0]).step(lastHeartbeat);
+      }
+      let stepsWhenMacrotaskTimerFired = -1;
+      clock.setTimeout(() => {
+        stepsWhenMacrotaskTimerFired = steppedCount;
+      }, 0);
+
+      for (let i = 0; i < TAIL_MS && steppedCount < BURST; i += 1) {
+        clock.advance(1);
+        await settleHost();
+      }
+      assert.equal(steppedCount, BURST, 'every queued envelope eventually drained');
+      assert.ok(
+        stepsWhenMacrotaskTimerFired > 0 && stepsWhenMacrotaskTimerFired < BURST,
+        `macrotask timer fired after ${stepsWhenMacrotaskTimerFired}/${BURST} steps ` +
+        '(microtask-only peer delivery did not starve macrotask timers)',
+      );
+      assert.ok(
+        stepsWhenMacrotaskTimerFired <= 4,
+        `drain yielded promptly at elapsed turn budget (saw ${stepsWhenMacrotaskTimerFired} steps)`,
+      );
+    } finally {
+      setCoreFaultInjector(null);
+      cluster.dispose();
+    }
+  });
