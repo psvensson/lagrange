@@ -5,6 +5,10 @@
 // periodically re-checking the single thermal and controller-reservation owners
 // before dispatching new files, never blocking active child processes.
 
+import {randomUUID} from 'node:crypto';
+import {readFileSync, rmSync, writeFileSync} from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import process from 'node:process';
 
 import {stringCollectionHas} from './checks/change-proof-string-collections.js';
@@ -29,6 +33,7 @@ const regExpExec = Function.call.bind(RegExp.prototype.exec);
 
 const DISPATCH_GATE_INTERVAL_MS_ENV = 'LAGRANGE_DISPATCH_GATE_INTERVAL_MS';
 const DISPATCH_GATE_THERMAL_ENV = 'LAGRANGE_DISPATCH_GATE_THERMAL';
+const DISPATCH_GATE_REFUSAL_FILE_ENV = 'LAGRANGE_DISPATCH_REFUSAL_FILE';
 const DISPATCH_GATE_THERMAL_ENABLED = '1';
 const DEFAULT_DISPATCH_GATE_INTERVAL_MS = 60000;
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/u;
@@ -36,11 +41,19 @@ const DECIMAL_RADIX = 10;
 const NEWLINE = '\n';
 const WORD_SEPARATOR = ' ';
 const NO_INDEX = -1;
+const UTF8_ENCODING = 'utf8';
+const REFUSAL_FILE_PREFIX = 'lagrange-dispatch-refusal-';
+const REFUSAL_FILE_SUFFIX = '.txt';
+const UNKNOWN_ADMISSION_REFUSAL = 'admission-refused';
 const INVALID_DISPATCH_GATE_INTERVAL_PROBLEM =
   `${DISPATCH_GATE_INTERVAL_MS_ENV} must be a positive integer, not: `;
 
 const GATE_DECISION = Object.freeze({PROCEED: 'proceed', REFUSE: 'refuse'});
 const PROCEED_GATE = Object.freeze({decision: GATE_DECISION.PROCEED});
+const DISPATCH_REFUSAL_LABELS = Object.freeze([
+  THERMAL_REFUSAL,
+  CONTROLLER_RESERVATION_REFUSAL,
+]);
 const THERMAL_ONCE_OUTCOMES = Object.freeze([
   HEADROOM.UNMEASURABLE,
   HEADROOM.SKIPPED,
@@ -71,6 +84,33 @@ function parseDispatchGateIntervalMs(env) {
 function formatNotRunLine(refusal, notRun) {
   return `# ${refusal}: ${notRun.length} file(s) not run: ` +
     `${notRun.join(WORD_SEPARATOR)}${NEWLINE}`;
+}
+
+function allocateDispatchRefusalPath() {
+  return path.join(
+    os.tmpdir(),
+    `${REFUSAL_FILE_PREFIX}${process.pid}-${randomUUID()}${REFUSAL_FILE_SUFFIX}`,
+  );
+}
+
+function writeDispatchRefusal(refusal, env = process.env) {
+  const filePath = env[DISPATCH_GATE_REFUSAL_FILE_ENV];
+  if (!filePath || !refusal || !stringCollectionHas(DISPATCH_REFUSAL_LABELS, refusal.refusal)) {
+    return;
+  }
+  writeFileSync(filePath, `${refusal.refusal}${NEWLINE}`, UTF8_ENCODING);
+}
+
+function consumeDispatchRefusal(filePath) {
+  if (!filePath) return null;
+  try {
+    const label = readFileSync(filePath, UTF8_ENCODING).trim();
+    return stringCollectionHas(DISPATCH_REFUSAL_LABELS, label) ? label : null;
+  } catch {
+    return null;
+  } finally {
+    rmSync(filePath, {force: true});
+  }
 }
 
 function reservationRefusal() {
@@ -254,14 +294,18 @@ async function runContinuousQueue(files, {jobs, runFile, onSettled = null,
 export {
   DEFAULT_DISPATCH_GATE_INTERVAL_MS,
   DISPATCH_GATE_INTERVAL_MS_ENV,
+  DISPATCH_GATE_REFUSAL_FILE_ENV,
   DISPATCH_GATE_THERMAL_ENABLED,
   DISPATCH_GATE_THERMAL_ENV,
   GATE_DECISION,
-  PROCEED_GATE,
   THERMAL_ONCE_OUTCOMES,
+  UNKNOWN_ADMISSION_REFUSAL,
+  allocateDispatchRefusalPath,
+  consumeDispatchRefusal,
   createPeriodicDispatchGate,
   dispatchGateFromEnv,
   formatNotRunLine,
   parseDispatchGateIntervalMs,
   runContinuousQueue,
+  writeDispatchRefusal,
 };

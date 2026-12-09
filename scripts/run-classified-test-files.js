@@ -53,16 +53,19 @@ import {
   CONTROLLER_RESERVATION_OUTCOME,
   CONTROLLER_RESERVATION_REFUSAL,
   CONTROLLER_RESERVATION_REFUSAL_EXIT,
-  activeForeignReservation,
   waitForControllerReservationClear,
 } from './lab/controller-reservation.js';
 import {
   DEFAULT_DISPATCH_GATE_INTERVAL_MS,
   DISPATCH_GATE_INTERVAL_MS_ENV,
+  DISPATCH_GATE_REFUSAL_FILE_ENV,
   DISPATCH_GATE_THERMAL_ENABLED,
   DISPATCH_GATE_THERMAL_ENV,
   GATE_DECISION,
   THERMAL_ONCE_OUTCOMES,
+  UNKNOWN_ADMISSION_REFUSAL,
+  allocateDispatchRefusalPath,
+  consumeDispatchRefusal,
   parseDispatchGateIntervalMs,
 } from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
@@ -506,11 +509,12 @@ function reportNotRun(plan, laneIndex, firstFile, write, refusal) {
 // prepareTestRun strips before launching individual tests). The lane cap is
 // consumed here too. A floor, not a cap: the runner owns the final TAP_TIMEOUT
 // and lifts it to the file's declared budget when that is larger.
-function laneEnv(env, resourceClass, gateIntervalMs, checkThermal) {
+function laneEnv(env, resourceClass, gateIntervalMs, checkThermal, refusalFile) {
   const gated = {
     ...env,
     [THERMAL_SKIP_ENV]: THERMAL_SKIP_VALUE,
     [DISPATCH_GATE_INTERVAL_MS_ENV]: `${gateIntervalMs}`,
+    [DISPATCH_GATE_REFUSAL_FILE_ENV]: refusalFile,
   };
   delete gated[LANE_JOBS_CAP_ENV];
   if (checkThermal) {
@@ -541,28 +545,36 @@ function isAdmissionRefusalExit(status) {
     status === CONTROLLER_RESERVATION_REFUSAL_EXIT;
 }
 
-function remainingRefusalLabel(run) {
-  const reserved = activeForeignReservation({...run.reservation, env: run.env});
-  return reserved === null ? THERMAL_REFUSAL : CONTROLLER_RESERVATION_REFUSAL;
-}
-
 function laneOutcome(result, status) {
   if (status === 0) return BATCH_OUTCOME.PASSED;
   if (!result.signal && isAdmissionRefusalExit(status)) return BATCH_OUTCOME.REFUSED;
   return BATCH_OUTCOME.FAILED;
 }
 
+function withDispatchRefusalFile(runLane) {
+  const refusalFile = allocateDispatchRefusalPath();
+  let spawnResult;
+  let refusalLabel = null;
+  try {
+    spawnResult = runLane(refusalFile);
+  } finally {
+    refusalLabel = consumeDispatchRefusal(refusalFile);
+  }
+  return {spawnResult, refusalLabel};
+}
+
 // A lane the runner started: its status, named passed, failed or refused. A
 // lane ended by a signal may have left files without a verdict, and says so.
 // A mid-lane admission refusal (exit 75) stops remaining lanes immediately and
-// reports every subsequent lane's unrun files.
-function laneResult(result, plan, laneIndex, run) {
+// reports every subsequent lane's unrun files using the exact typed reason the
+// child recorded (never re-querying live state post-exit).
+function laneResult({spawnResult: result, refusalLabel}, plan, laneIndex, run) {
   const files = plan[laneIndex].files;
   if (result.signal) run.write(`${formatBatchSignalLine(result.signal, files.length)}${NEWLINE}`);
   const status = result.status ?? 1;
   const outcome = laneOutcome(result, status);
   if (outcome === BATCH_OUTCOME.REFUSED && laneIndex + 1 < plan.length) {
-    reportNotRun(plan, laneIndex + 1, 0, run.write, remainingRefusalLabel(run));
+    reportNotRun(plan, laneIndex + 1, 0, run.write, refusalLabel ?? UNKNOWN_ADMISSION_REFUSAL);
   }
   return {outcome, status};
 }
@@ -599,11 +611,12 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
     const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
       admission.thermalOutcome === HEADROOM.OK;
     const outcome = admission.decision === GATE_DECISION.PROCEED ?
-      laneResult(run.spawn(process.execPath, batchArgs(jobs, lane.files), {
-        cwd: run.root,
-        env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal),
-        stdio: 'inherit',
-      }), plan, laneIndex, run) :
+      laneResult(withDispatchRefusalFile((refusalFile) =>
+        run.spawn(process.execPath, batchArgs(jobs, lane.files), {
+          cwd: run.root,
+          env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
+          stdio: 'inherit',
+        })), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
     const settled = settleBatch(firstFailure, outcome, run.failFast);
     if (settled.step === RUN_STEP.STOP) return settled.status;

@@ -28,7 +28,7 @@
   "censusSize": 3030,
   "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-02d24586",
+  "observationDigest": "fnv1a32-883a4e3d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -33253,7 +33253,8 @@
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/changes/priority-recovery-owner-inventory/inventory.json",
         "src/index.js",
-        "test/scripts/metric-report-fixture.js"
+        "test/scripts/metric-report-fixture.js",
+        "test/shards/impact-graph-seal.json"
       ],
       "directories": [
         "docs/benchmarks/cloud",

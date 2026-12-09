@@ -865,22 +865,73 @@ test('periodic dispatch-gate env honors skip/unmeasurable outcomes and refuses i
     }
   });
 
-test('a mid-lane admission refusal exit 75 stops remaining lanes and names their unrun files', () => {
-  const lines = [];
-  const spawned = [];
-  const status = runClassifiedTestFiles([INTEGRATION, ORDINARY], {
-    ...COOL,
-    root,
-    env: {},
-    write: (text) => lines.push(text),
-    spawn(_command, args) {
-      spawned.push(args.at(-1));
-      return {status: 75};
-    },
-  });
+test('a mid-lane admission refusal exit 75 stops remaining lanes and propagates the exact typed reason',
+  (t) => {
+    const resDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-classified-res-'));
+    t.after(() => fs.rmSync(resDir, {recursive: true, force: true}));
 
-  assert.equal(status, 75);
-  assert.deepEqual(spawned, [ORDINARY], 'a mid-lane exit 75 refusal never starts subsequent lanes');
-  assert.match(lines.join(''),
-    new RegExp(`^# thermal-headroom-exhausted: 1 file\\(s\\) not run: ${INTEGRATION}$`, 'mu'));
-});
+    // 1. Child records thermal-headroom-exhausted, and a foreign reservation
+    // appears before the parent inspects the exit — parent must NOT mislabel
+    // the thermal refusal as controller-reservation-active (no TOCTOU re-query).
+    const thermalLines = [];
+    const thermalSpawned = [];
+    let thermalRefusalFile = null;
+    const thermalStatus = runClassifiedTestFiles([INTEGRATION, ORDINARY], {
+      ...COOL,
+      root,
+      env: {},
+      reservationOptions: {dir: resDir},
+      write: (text) => thermalLines.push(text),
+      spawn(_command, args, options) {
+        thermalSpawned.push(args.at(-1));
+        thermalRefusalFile = options.env.LAGRANGE_DISPATCH_REFUSAL_FILE;
+        assert.ok(thermalRefusalFile, 'lane receives typed refusal side-channel path');
+        fs.writeFileSync(thermalRefusalFile, 'thermal-headroom-exhausted\n');
+        fs.writeFileSync(path.join(resDir, 'late-foreign.json'), JSON.stringify({
+          pid: process.pid,
+          kind: 'benchmark',
+          purpose: 'acquired after child thermal refusal',
+          startedAt: new Date().toISOString(),
+        }));
+        return {status: 75};
+      },
+    });
+    assert.equal(thermalStatus, 75);
+    assert.deepEqual(thermalSpawned, [ORDINARY],
+      'a mid-lane exit 75 refusal never starts subsequent lanes');
+    assert.equal(fs.existsSync(thermalRefusalFile), false,
+      'refusal side-channel file is cleaned up after consumption');
+    assert.match(thermalLines.join(''),
+      new RegExp(`^# thermal-headroom-exhausted: 1 file\\(s\\) not run: ${INTEGRATION}$`, 'mu'));
+
+    // 2. Child records controller-reservation-active even when no reservation
+    // file remains on disk after exit.
+    const reservationLines = [];
+    const reservationStatus = runClassifiedTestFiles([INTEGRATION, ORDINARY], {
+      ...COOL,
+      root,
+      env: {},
+      write: (text) => reservationLines.push(text),
+      spawn(_command, _args, options) {
+        fs.writeFileSync(options.env.LAGRANGE_DISPATCH_REFUSAL_FILE,
+          'controller-reservation-active\n');
+        return {status: 75};
+      },
+    });
+    assert.equal(reservationStatus, 75);
+    assert.match(reservationLines.join(''),
+      new RegExp(`^# controller-reservation-active: 1 file\\(s\\) not run: ${INTEGRATION}$`, 'mu'));
+
+    // 3. Untyped exit 75 without a recorded refusal file never guesses live state.
+    const untypedLines = [];
+    const untypedStatus = runClassifiedTestFiles([INTEGRATION, ORDINARY], {
+      ...COOL,
+      root,
+      env: {},
+      write: (text) => untypedLines.push(text),
+      spawn: () => ({status: 75}),
+    });
+    assert.equal(untypedStatus, 75);
+    assert.match(untypedLines.join(''),
+      new RegExp(`^# admission-refused: 1 file\\(s\\) not run: ${INTEGRATION}$`, 'mu'));
+  });

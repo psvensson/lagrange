@@ -706,15 +706,82 @@ function logicalOwnerAndAmbiguitySummary(boundaries) {
   };
 }
 
+const IMPORT_GRAPH_SEAL_INPUT_KEYS = Object.freeze([
+  'schemaVersion',
+  'importGraphSchemaVersion',
+  'sourceDigest',
+  'producerInputDigest',
+  'resolverStateDigest',
+]);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonNegativeInteger(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function hasValidDegrees(degrees) {
+  return isPlainObject(degrees) && Object.values(degrees).every((entry) =>
+    isPlainObject(entry) &&
+    isNonNegativeInteger(entry.in) &&
+    isNonNegativeInteger(entry.out));
+}
+
+function hasValidImporters(importers) {
+  return isPlainObject(importers) && Object.values(importers).every((entries) =>
+    Array.isArray(entries) && entries.every((item) => typeof item === 'string'));
+}
+
+function hasValidFileDigests(fileDigests, files) {
+  if (!isPlainObject(fileDigests)) return false;
+  const keys = Object.keys(fileDigests);
+  if (Array.isArray(files) && keys.length !== files.length) return false;
+  const targets = Array.isArray(files) ? files : keys;
+  return targets.every((file) =>
+    Object.hasOwn(fileDigests, file) && typeof fileDigests[file] === 'string');
+}
+
+function hasValidCachedImportGraphStructure(cached, files) {
+  return isPlainObject(cached) &&
+    Array.isArray(cached.resolverInputs) &&
+    typeof cached.snapshotDigest === 'string' &&
+    isNonNegativeInteger(cached.moduleCount) &&
+    isNonNegativeInteger(cached.edgeCount) &&
+    isNonNegativeInteger(cached.unresolvedCount) &&
+    hasValidDegrees(cached.degrees) &&
+    hasValidImporters(cached.importers) &&
+    hasValidFileDigests(cached.fileDigests, files);
+}
+
+function validateCachedFollowedFiles(root, followedFileDigests) {
+  if (!isPlainObject(followedFileDigests)) return false;
+  for (const [followedPath, digest] of Object.entries(followedFileDigests)) {
+    const fullPath = path.join(root, followedPath);
+    try {
+      const stat = fs.lstatSync(fullPath);
+      if (stat.isSymbolicLink() || !stat.isFile()) return false;
+      if (fileIdentity(root, followedPath).sha256 !== digest) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 export {
+  IMPORT_GRAPH_SEAL_INPUT_KEYS,
   classifyDebtPath,
   duplicationReportIdentity,
   fileIdentity,
   globPatternToRegex,
-  javascriptSourceDigest,
+  hasValidCachedImportGraphStructure,
   importGraphResolverStateDigest,
   isBarePackageSpecifier,
+  isPlainObject,
   isRepositoryModulePath,
+  javascriptSourceDigest,
   listImportGraphInputFiles,
   listJavaScriptFiles,
   logicalJsonIdentity,
@@ -726,4 +793,5 @@ export {
   reconcileAssignments,
   sha256,
   signalId,
+  validateCachedFollowedFiles,
 };

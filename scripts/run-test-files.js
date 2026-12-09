@@ -2,15 +2,8 @@
 import {resolveTestMachineFactor, scaleByMachineFactor} from './test-machine-factor.js';
 
 import {
-  appendFileSync,
-  closeSync,
-  existsSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  statSync,
+  appendFileSync, closeSync, existsSync, mkdirSync, openSync,
+  readFileSync, readSync, renameSync, statSync,
 } from 'node:fs';
 import {spawn, spawnSync} from 'node:child_process';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
@@ -27,8 +20,8 @@ import {
 import {executionSections} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
-  DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_THERMAL_ENV,
-  dispatchGateFromEnv, formatNotRunLine, runContinuousQueue,
+  DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
+  dispatchGateFromEnv, formatNotRunLine, runContinuousQueue, writeDispatchRefusal,
 } from './test-dispatch-gate.js';
 
 const DEFAULT_JOBS = 4;
@@ -337,6 +330,7 @@ function prepareTestRun(file, options) {
   // (proof-receipt-bound-to-validated-execution).
   delete env[EXECUTION_SECTIONS_ENV];
   delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
+  delete env[DISPATCH_GATE_REFUSAL_FILE_ENV];
   delete env[DISPATCH_GATE_THERMAL_ENV];
   // Honor per-test {timeout: N} options written in the file: this tap
   // version silently CAPS every test at the 30s default - neither the
@@ -825,6 +819,7 @@ async function main() {
   if (summary.reasons.length > 0) {
     process.stderr.write(`${summary.reasons.join(REASON_SEPARATOR)}\n`);
   }
+  if (summary.refusal) writeDispatchRefusal(summary.refusal);
   if (summary.refusal && summary.notRun.length > 0) {
     process.stdout.write(formatNotRunLine(summary.refusal.refusal, summary.notRun));
   }
@@ -919,6 +914,13 @@ function testFileVerdictReader() {
   };
 }
 
+function shouldRetryFailedOnce(summary, env) {
+  return env[RETRY_FAILED_ONCE_ENV] === RETRY_FAILED_ONCE_ENABLED &&
+    summary.failed > 0 &&
+    summary.failed <= AUTOMATIC_RERUN_MAX_FILES &&
+    summary.results.length > 0;
+}
+
 // The policy above, as one exported unit so a witness can hold it: the
 // rerun happens only under the declared environment and the cap, every
 // rerun is written to `write`, and a standalone failure stays red.
@@ -927,12 +929,8 @@ async function retryFailedOnce(summary, options = {}, {
   runFile = runTestFile,
   write = (line) => process.stdout.write(line),
 } = {}) {
-  const retryOnce =
-    env[RETRY_FAILED_ONCE_ENV] === RETRY_FAILED_ONCE_ENABLED &&
-    summary.failed > 0 &&
-    summary.failed <= AUTOMATIC_RERUN_MAX_FILES &&
-    summary.results.length > 0;
-  if (!retryOnce) return FAILURE_EXIT_CODE;
+  if (summary.refusal) return summary.refusal.status;
+  if (!shouldRetryFailedOnce(summary, env)) return FAILURE_EXIT_CODE;
   const failedResults = summary.results.filter((result) => !result.ok);
   write(
     `# retry-failed-once: rerunning ${failedResults.length}` +

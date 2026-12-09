@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {test} from 'node:test';
-import {collectLiveInputs, refreshImportGraphReport} from
+import {collectLiveInputs, refreshImportGraphReport, verifyImportGraphReport} from
   '../../scripts/generate-global-owner-debt-inventory.js';
 import {buildInventory as buildPriorityRecoveryInventory} from
   '../../scripts/generate-priority-recovery-owner-inventory.js';
-import {listJavaScriptFiles} from
+import {listJavaScriptFiles, sha256} from
   '../../scripts/global-owner-debt-inventory/helpers.js';
 import {METRIC_REPORTS, OWNER_DEBT_METRIC_IDS} from '../../scripts/metric-report-constants.js';
 import {
@@ -146,21 +146,6 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
       assert.deepEqual(siblingGraph.importers['src/admin/priority-recovery-evidence.js'],
         ['src/admin/priority-recovery-snapshot.js']);
 
-      // A tampered cached import graph with altered importers must be rejected
-      // (snapshotDigest mismatch) and cleanly regenerated from live sources.
-      const graphPath = path.join(siblingRoot,
-        'test-output/analysis/global-owner-debt-import-graph.json');
-      const tampered = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
-      tampered.importers['src/admin/priority-recovery-evidence.js'] = [];
-      fs.writeFileSync(graphPath, `${JSON.stringify(tampered)}\n`);
-      const regenerated = await refreshImportGraphReport(
-        siblingRoot, listJavaScriptFiles(siblingRoot),
-      );
-      assert.equal(regenerated.snapshotDigest, templateGraph.snapshotDigest);
-      assert.deepEqual(regenerated.importers['src/admin/priority-recovery-evidence.js'],
-        ['src/admin/priority-recovery-snapshot.js'],
-        'tampered cached import graph is rejected and regenerated from live sources');
-
       const priorityInventory = await buildPriorityRecoveryInventory(siblingRoot);
       assert.equal(priorityInventory.closure.unparsedImportEdgeCount, 0);
       assert.equal(priorityInventory.metrics.moduleCount, 2);
@@ -168,6 +153,106 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
     } finally {
       fs.rmSync(templateRoot, {recursive: true, force: true});
       fs.rmSync(siblingRoot, {recursive: true, force: true});
+    }
+  });
+
+test('import-graph verification is read-only and rejects forged or malformed cached reports',
+  async (t) => {
+    const root = createMetricFixture();
+    t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+    fs.mkdirSync(path.join(root, 'src/admin'), {recursive: true});
+    fs.writeFileSync(path.join(root, 'src/admin/priority-recovery-evidence.js'),
+      'export const buildEvidence = () => ({ok: true});\n');
+    fs.writeFileSync(path.join(root, 'src/admin/priority-recovery-snapshot.js'),
+      'import {buildEvidence} from \'./priority-recovery-evidence.js\';\n' +
+      'export const buildSnapshot = () => buildEvidence();\n');
+
+    const files = listJavaScriptFiles(root);
+    const graphPath = path.join(root,
+      'test-output/analysis/global-owner-debt-import-graph.json');
+    const sealPath = path.join(root, 'test/shards/impact-graph-seal.json');
+    const gitCachePath = path.join(root, '.git/lagrange-import-graph-cache.json');
+    const clearGitCache = () => fs.rmSync(gitCachePath, {force: true});
+
+    const baseline = await refreshImportGraphReport(root, files);
+    const originalSeal = fs.readFileSync(sealPath, 'utf8');
+    assert.deepEqual(baseline.importers['src/admin/priority-recovery-evidence.js'],
+      ['src/admin/priority-recovery-snapshot.js']);
+
+    // Read-only verification accepts a legitimate sealed graph without writing git cache.
+    clearGitCache();
+    const verified = await verifyImportGraphReport(root);
+    assert.equal(verified.snapshotDigest, baseline.snapshotDigest);
+    assert.equal(fs.existsSync(gitCachePath), false,
+      'verifyImportGraphReport must stay read-only and not write git common cache');
+
+    // Forged graph with altered importers AND recomputed snapshotDigest:
+    // verifyImportGraphReport must reject it against the committed seal without
+    // poisoning .git/lagrange-import-graph-cache.json, and regeneration must
+    // restore the true live graph matching the original seal.
+    const forgeReport = () => {
+      const {snapshotDigest: _unused, ...body} = structuredClone(baseline);
+      void _unused;
+      body.importers['src/admin/priority-recovery-evidence.js'] = [];
+      return {...body, snapshotDigest: sha256(JSON.stringify(body))};
+    };
+
+    clearGitCache();
+    fs.writeFileSync(graphPath, `${JSON.stringify(forgeReport())}\n`);
+    await assert.rejects(() => verifyImportGraphReport(root),
+      /import graph does not match the canonical live producer/u,
+      'forged graph with recomputed snapshotDigest must fail seal verification');
+    assert.equal(fs.existsSync(gitCachePath), false,
+      'rejected forged graph must never poison .git/lagrange-import-graph-cache.json');
+
+    // Deleting the forged graph and refreshing regenerates the true graph and seal.
+    fs.rmSync(graphPath, {force: true});
+    const rebuiltAfterDelete = await refreshImportGraphReport(root, files);
+    assert.equal(rebuiltAfterDelete.snapshotDigest, baseline.snapshotDigest);
+    assert.equal(fs.readFileSync(sealPath, 'utf8'), originalSeal);
+
+    // Even without deleting graphPath first, a forged graph contradicting the
+    // committed seal for identical live inputs is rejected and live-regenerated.
+    clearGitCache();
+    fs.writeFileSync(graphPath, `${JSON.stringify(forgeReport())}\n`);
+    const rebuiltOverForge = await refreshImportGraphReport(root, files);
+    assert.equal(rebuiltOverForge.snapshotDigest, baseline.snapshotDigest);
+    assert.deepEqual(rebuiltOverForge.importers['src/admin/priority-recovery-evidence.js'],
+      ['src/admin/priority-recovery-snapshot.js']);
+
+    // Tampered importers (stale snapshotDigest) and malformed cached structures
+    // must be rejected without crashing and cleanly regenerated from live sources.
+    const corruptCases = [
+      ['stale snapshotDigest on tampered importers', () => {
+        const copy = structuredClone(baseline);
+        copy.importers['src/admin/priority-recovery-evidence.js'] = [];
+        return copy;
+      }],
+      ['malformed non-array importers entry', () => {
+        const copy = structuredClone(baseline);
+        copy.importers['src/admin/priority-recovery-evidence.js'] = 123;
+        return copy;
+      }],
+      ['non-object degrees field', () => {
+        const copy = structuredClone(baseline);
+        copy.degrees = true;
+        return copy;
+      }],
+    ];
+    for (const [label, buildCorrupt] of corruptCases) {
+      clearGitCache();
+      fs.writeFileSync(graphPath, `${JSON.stringify(buildCorrupt())}\n`);
+      await assert.rejects(() => verifyImportGraphReport(root),
+        /import graph does not match the canonical live producer/u,
+        `${label}: verify rejects without crashing`);
+      assert.equal(fs.existsSync(gitCachePath), false,
+        `${label}: rejected cache does not populate git common cache`);
+      const regenerated = await refreshImportGraphReport(root, files);
+      assert.equal(regenerated.snapshotDigest, baseline.snapshotDigest,
+        `${label}: refresh regenerates exact live graph`);
+      assert.deepEqual(regenerated.importers['src/admin/priority-recovery-evidence.js'],
+        ['src/admin/priority-recovery-snapshot.js'],
+        `${label}: restored real importer edge`);
     }
   });
 

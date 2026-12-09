@@ -11,6 +11,7 @@ import {
 } from '../../scripts/lab/controller-reservation.js';
 import {
   DISPATCH_GATE_INTERVAL_MS_ENV,
+  DISPATCH_GATE_REFUSAL_FILE_ENV,
   DISPATCH_GATE_THERMAL_ENV,
   createPeriodicDispatchGate,
 } from '../../scripts/test-dispatch-gate.js';
@@ -888,50 +889,144 @@ describe('continuous work queue and periodic admission gating', () => {
       assert.match(lines.join(''), /^thermal: thermal-headroom-exhausted /mu);
     });
 
-  it('strips dispatch-gate env vars from child test processes and exits 75 on mid-lane reservation',
+  it('coalesces 4 concurrent workers hitting a due gate into one single-flight admission check',
+    async () => {
+      let nowMs = 0;
+      let admitCalls = 0;
+      let releaseGate;
+      const gateEntered = new Promise((resolve) => {
+        releaseGate = resolve;
+      });
+      let finishAdmit;
+      const gateDone = new Promise((resolve) => {
+        finishAdmit = resolve;
+      });
+      let firstWaveDone = 0;
+      let allFirstWaveDone;
+      const waveBarrier = new Promise((resolve) => {
+        allFirstWaveDone = resolve;
+      });
+
+      const dispatchGate = {
+        isDue: () => nowMs >= 100,
+        admit: async () => {
+          admitCalls += 1;
+          releaseGate();
+          await gateDone;
+          nowMs = 0;
+          return {decision: 'proceed'};
+        },
+      };
+
+      const files = ['w0', 'w1', 'w2', 'w3', 'w4', 'w5', 'w6', 'w7'];
+      let active = 0;
+      let maxActive = 0;
+      const runPromise = runTestFiles(files, {
+        jobs: 4,
+        dispatchGate,
+        runFile: async (file) => {
+          active += 1;
+          if (active > maxActive) maxActive = active;
+          if (files.indexOf(file) < 4) {
+            firstWaveDone += 1;
+            if (firstWaveDone === 4) {
+              nowMs = 150;
+              allFirstWaveDone();
+            }
+            await waveBarrier;
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 2));
+          }
+          active -= 1;
+          return stubResult(file);
+        },
+      });
+
+      await gateEntered;
+      // Give the other 3 workers a tick to reach claimer.claim() while pendingGate is active.
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      assert.equal(admitCalls, 1, 'all 4 concurrent workers share one in-flight admission check');
+      finishAdmit();
+
+      const summary = await runPromise;
+      assert.equal(summary.ok, true);
+      assert.equal(summary.total, 8);
+      assert.equal(admitCalls, 1);
+      assert.equal(maxActive, 4);
+    });
+
+  it('skips retryFailedOnce when a lane has both a failed test and a mid-lane exit 75 refusal',
+    async () => {
+      const emptyResDir = await emptyDir('rtf-fail-refuse-res-');
+      const emptySys = await emptyDir('rtf-fail-refuse-sys-');
+      let nowMs = 1000;
+      const dispatchGate = createPeriodicDispatchGate({
+        env: {},
+        intervalMs: 50,
+        now: () => nowMs,
+        write: () => {},
+        reservationOptions: {dir: emptyResDir},
+        thermalSources: {sysRoot: emptySys, sensors: () => sensorReading(50, 82)},
+        thermalSleep: async () => {},
+      });
+
+      const summary = await runTestFiles(['fail.test.js', 'unrun.test.js'], {
+        jobs: 1,
+        dispatchGate,
+        runFile: async (file) => {
+          nowMs += 100;
+          return {
+            ...stubResult(file, false),
+            status: 1,
+            firstFailureLine: 'not ok 1 - boom',
+          };
+        },
+      });
+
+      assert.equal(summary.ok, false);
+      assert.equal(summary.failed, 1);
+      assert.equal(summary.refusal?.refusal, 'thermal-headroom-exhausted');
+      assert.equal(summary.refusal?.status, 75);
+      assert.deepEqual(summary.notRun, ['unrun.test.js']);
+
+      let retryCalls = 0;
+      const lines = [];
+      const retryExit = await retryFailedOnce(summary, {}, {
+        env: {[RETRY_FAILED_ONCE_ENV]: RETRY_FAILED_ONCE_ENABLED},
+        runFile: async () => {
+          retryCalls += 1;
+          return stubResult('fail.test.js');
+        },
+        write: (line) => lines.push(line),
+      });
+      assert.equal(retryExit, 75, 'mid-lane refusal exit 75 takes precedence over retry');
+      assert.equal(retryCalls, 0, 'retryFailedOnce never reruns files after a mid-lane refusal');
+      assert.deepEqual(lines, []);
+    });
+
+  it('strips dispatch-gate env vars from child test processes and stops cleanly on mid-lane reservation',
     async () => {
       const workDir = await emptyDir('rtf-cli-gate-');
       const labLockDir = path.join(workDir, 'lab');
       const sectionsFile = path.join(workDir, 'sections.ndjson');
-      const envProbeFile = path.join(workDir, 'env-probe.test.js');
-      const secondFile = path.join(workDir, 'second.test.js');
-      const secondRanMarker = path.join(workDir, 'second-ran');
-      const relativeProbe = path.relative(process.cwd(), envProbeFile);
+      const refusalFile = path.join(workDir, 'refusal.txt');
       const fixtureDir = await emptyDir('rtf-cli-gate-root-');
       const probePath = path.join(fixtureDir, 'probe.test.js');
-      const nextPath = path.join(fixtureDir, 'next.test.js');
       fs.writeFileSync(probePath, [
         'import assert from "node:assert/strict";',
         'import {test} from "node:test";',
         'test("child does not inherit dispatch gate env", () => {',
         `  assert.equal(process.env.${DISPATCH_GATE_INTERVAL_MS_ENV}, undefined);`,
+        `  assert.equal(process.env.${DISPATCH_GATE_REFUSAL_FILE_ENV}, undefined);`,
         `  assert.equal(process.env.${DISPATCH_GATE_THERMAL_ENV}, undefined);`,
         '});',
       ].join('\n'));
-      fs.writeFileSync(nextPath, [
-        'import fs from "node:fs";',
-        'import {test} from "node:test";',
-        `fs.writeFileSync(${JSON.stringify(secondRanMarker)}, "ran");`,
-        'test("never reached", () => {});',
-      ].join('\n'));
-      void relativeProbe;
-      void secondFile;
-
-      const lease = acquireControllerReservation({
-        kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
-        purpose: 'publish cli-gate-test',
-        env: {LAB_LOCK_DIR: labLockDir},
-        registerSignalHandlers: false,
-      });
-      // Release after short timeout would take too long with 120s default; instead
-      // verify through createPeriodicDispatchGate + short maxWaitMs, AND verify
-      // CLI env-stripping + execution sections on the real runner with no lease.
-      lease.release();
 
       const cleanEnv = {
         ...process.env,
         LAB_LOCK_DIR: labLockDir,
         [DISPATCH_GATE_INTERVAL_MS_ENV]: '1',
+        [DISPATCH_GATE_REFUSAL_FILE_ENV]: refusalFile,
         [DISPATCH_GATE_THERMAL_ENV]: '0',
         [EXECUTION_SECTIONS_ENV]: sectionsFile,
       };
@@ -942,12 +1037,13 @@ describe('continuous work queue and periodic admission gating', () => {
         'probe.test.js',
       ], {cwd: fixtureDir, env: cleanEnv, encoding: 'utf8', timeout: 30000});
       assert.equal(run.status, 0, run.stdout + run.stderr);
+      assert.equal(fs.existsSync(refusalFile), false, 'passing run writes no refusal file');
       const runs = readExecutionRuns(sectionsFile);
       assert.equal(runs.length, 1);
       assert.equal(runs[0].complete, true);
       assert.equal(runs[0].exitStatus, 0);
 
-      // Now verify mid-queue controller-reservation refusal stops dispatching.
+      // Verify mid-queue controller-reservation refusal stops dispatching.
       const activeLease = acquireControllerReservation({
         kind: CONTROLLER_RESERVATION_KIND.BENCHMARK,
         purpose: 'bench mid-lane',
@@ -982,6 +1078,5 @@ describe('continuous work queue and periodic admission gating', () => {
       } finally {
         activeLease.release();
       }
-      assert.equal(fs.existsSync(secondRanMarker), false);
     });
 });
