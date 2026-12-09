@@ -331,28 +331,40 @@ describe('project hardening contracts', () => {
 
   function assertAnalysisConsumesGateImportGraph(gate, analysis) {
     const metadata = gate.steps.find((step) => step.name === 'Prepare generated test metadata');
-    assert.equal(metadata?.id, 'metadata');
-    assert.match(String(metadata?.run), /import_graph_sha256=/u);
-    assert.equal(gate.outputs?.import_graph_sha256,
+    assert.ok(metadata);
+    assert.equal(metadata.id, 'metadata');
+    assert.match(String(metadata.run), /import_graph_sha256=/u);
+    assert.equal(gate.outputs.import_graph_sha256,
       '${{ steps.metadata.outputs.import_graph_sha256 }}');
     const upload = gate.steps.find((step) => step.name === 'Upload the generated import graph');
-    assert.match(String(upload?.uses), /^actions\/upload-artifact@/u);
+    assert.ok(upload);
+    assert.match(String(upload.uses), /^actions\/upload-artifact@/u);
     assert.equal(upload.if, 'github.event_name != \'pull_request\'');
     assert.equal(upload.with.name, 'gate-import-graph');
     assert.equal(upload.with.path, 'test-output/analysis/global-owner-debt-import-graph.json');
     assert.equal(upload.with['if-no-files-found'], 'error');
     const download = analysis.steps.find((step) =>
       step.name === 'Download the gate\'s generated import graph');
-    assert.match(String(download?.uses), /^actions\/download-artifact@/u);
+    assert.ok(download);
+    assert.match(String(download.uses), /^actions\/download-artifact@/u);
     assert.equal(download.with.name, upload.with.name);
     assert.equal(download.with.path, 'test-output/analysis');
+    assert.equal(download['continue-on-error'], undefined,
+      'missing gate-import-graph artifact fails closed');
     const prepare = analysis.steps.find((step) => step.name === 'Prepare generated test metadata');
-    assert.match(String(prepare?.env?.GATE_IMPORT_GRAPH_SHA256),
+    assert.ok(prepare);
+    const prepareRun = String(prepare.run);
+    assert.match(String(prepare.env.GATE_IMPORT_GRAPH_SHA256),
       /needs\.gate\.outputs\.import_graph_sha256/u);
-    assert.match(String(prepare?.run), /sha256sum --check --status/u);
-    assert.match(String(prepare?.run), /--verify-import-graph/u);
-    assert.match(String(prepare?.run), /npm run -s test:metadata:refresh/u,
-      'a missing or mismatched import graph triggers normal regeneration');
+    assert.match(prepareRun, /sha256sum --check --status/u);
+    assert.match(prepareRun, /--verify-import-graph/u);
+    assert.match(prepareRun, /lagrange-import-graph-cache\.json/u,
+      'fallback regeneration clears git common cache too');
+    assert.match(prepareRun, /npm run -s test:metadata:refresh/u,
+      'a hash or verification mismatch discards caches and regenerates normally');
+    assert.match(prepareRun,
+      /git diff --exit-code -- test\/shards\/impact-graph-seal\.json/u,
+      'fallback regeneration cannot silently overwrite the committed seal');
   }
 
   // The analysis judges the range the gate resolved and refuses to guess one.

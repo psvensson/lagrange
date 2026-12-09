@@ -26,12 +26,15 @@ import {
   OWNER_DEBT_SOURCE_DIRECTORIES as SOURCE_DIRECTORIES,
 } from './global-owner-debt-inventory/constants.js';
 import {
+  IMPORT_GRAPH_SEAL_INPUT_KEYS,
   classifyDebtPath,
   duplicationReportIdentity,
   fileIdentity,
   globPatternToRegex,
+  hasValidCachedImportGraphStructure,
   importGraphResolverStateDigest,
   isBarePackageSpecifier,
+  isPlainObject,
   isRepositoryModulePath,
   javascriptSourceDigest,
   listImportGraphInputFiles,
@@ -45,6 +48,7 @@ import {
   reconcileAssignments,
   sha256,
   signalId,
+  validateCachedFollowedFiles,
 } from './global-owner-debt-inventory/helpers.js';
 import {
   classifyDependencySpecifier,
@@ -821,39 +825,10 @@ function tryReadCachedReport(filePath) {
   }
 }
 
-function validateCachedFollowedFiles(root, followedFileDigests) {
-  if (!followedFileDigests || typeof followedFileDigests !== 'object') {
-    return false;
-  }
-  for (const [followedPath, digest] of Object.entries(followedFileDigests)) {
-    const fullPath = path.join(root, followedPath);
-    try {
-      const stat = fs.lstatSync(fullPath);
-      if (stat.isSymbolicLink() || !stat.isFile()) {
-        return false;
-      }
-      if (fileIdentity(root, followedPath).sha256 !== digest) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
-}
-
 function hasValidCachedDigests(cached, sourceDigest, producerInputDigest) {
   if (cached.schemaVersion !== OWNER_DEBT.importGraphSchemaVersion) return false;
   if (cached.sourceDigest !== sourceDigest) return false;
   return cached.producerInputDigest === producerInputDigest;
-}
-
-function hasValidCachedStructure(cached, files) {
-  if (!cached || typeof cached !== 'object' || !cached.degrees || !cached.importers ||
-      !cached.fileDigests || !Array.isArray(cached.resolverInputs)) return false;
-  if (!Array.isArray(files)) return true;
-  return Object.keys(cached.fileDigests).length === files.length &&
-    files.every((file) => Object.hasOwn(cached.fileDigests, file));
 }
 
 function isCachedResolverValid(root, cached) {
@@ -865,13 +840,28 @@ function isCachedResolverValid(root, cached) {
   }
 }
 
-function isValidCachedReport(root, cached, files, sourceDigest, producerInputDigest) {
-  if (!hasValidCachedStructure(cached, files) ||
+function sealContradictsReport(root, canonical) {
+  const seal = tryReadCachedReport(path.join(root, IMPORT_GRAPH_SEAL_PATH));
+  if (!isPlainObject(seal)) return false;
+  const expected = importGraphSeal(canonical);
+  const sameInputs = IMPORT_GRAPH_SEAL_INPUT_KEYS.every((key) => seal[key] === expected[key]);
+  return sameInputs && seal.snapshotDigest !== expected.snapshotDigest;
+}
+
+function validatedCanonicalReport(root, cached, files, sourceDigest, producerInputDigest) {
+  if (!hasValidCachedImportGraphStructure(cached, files) ||
       !hasValidCachedDigests(cached, sourceDigest, producerInputDigest) ||
       !isCachedResolverValid(root, cached) ||
-      !validateCachedFollowedFiles(root, cached.followedFileDigests)) return false;
-  return typeof cached.snapshotDigest === 'string' &&
-    cached.snapshotDigest === serializeImportGraph(reconstructImportGraph(cached)).snapshotDigest;
+      !validateCachedFollowedFiles(root, cached.followedFileDigests)) return null;
+  try {
+    const canonical = serializeImportGraph(reconstructImportGraph(cached));
+    if (cached.snapshotDigest !== canonical.snapshotDigest ||
+        JSON.stringify(cached) !== JSON.stringify(canonical) ||
+        sealContradictsReport(root, canonical)) return null;
+    return canonical;
+  } catch {
+    return null;
+  }
 }
 
 function reconstructImportGraph(cached) {
@@ -897,8 +887,7 @@ function tryGetCachedImportGraph(root, files, sourceDigest, producerInputDigest)
   ];
   for (const candidatePath of candidatePaths) {
     const cached = tryReadCachedReport(candidatePath);
-    if (isValidCachedReport(root, cached, files, sourceDigest, producerInputDigest)) {
-      saveImportGraphToGitCommonCache(root, cached);
+    if (validatedCanonicalReport(root, cached, files, sourceDigest, producerInputDigest) !== null) {
       return reconstructImportGraph(cached);
     }
   }
@@ -1024,13 +1013,19 @@ async function refreshImportGraphReport(root, files) {
 }
 
 async function verifyImportGraphReport(root, expectedReport = null) {
-  const expected = expectedReport ??
-    serializeImportGraph(await buildImportGraph(root, listJavaScriptFiles(root)));
   const graphBytes = fs.readFileSync(path.join(root, REPORTS.importGraph));
   const sealBytes = fs.readFileSync(path.join(root, IMPORT_GRAPH_SEAL_PATH));
   const actual = JSON.parse(graphBytes);
   const seal = JSON.parse(sealBytes);
-  if (JSON.stringify(actual) !== JSON.stringify(expected) ||
+  let expected = expectedReport;
+  if (expected === null) {
+    const files = listJavaScriptFiles(root);
+    expected = validatedCanonicalReport(
+      root, actual, files, javascriptSourceDigest(root, files),
+      javascriptSourceDigest(root, listImportGraphInputFiles(root)));
+  }
+  if (expected === null ||
+      JSON.stringify(actual) !== JSON.stringify(expected) ||
       JSON.stringify(seal) !== JSON.stringify(importGraphSeal(expected))) {
     throw new Error(IMPORT_GRAPH_PRODUCER_MISMATCH_ERROR);
   }
