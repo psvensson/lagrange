@@ -1,0 +1,619 @@
+{
+  "campaignId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208",
+  "substrate": {
+    "kind": "gcp-same-zone",
+    "evidenceUse": "final-verification",
+    "declaredHostIdentity": "observed",
+    "interNodePath": "vpc-same-zone",
+    "hosts": [
+      {
+        "hostId": "10.166.0.52",
+        "ip": "10.166.0.52",
+        "bootId": "8f6ddd77-c143-45d2-98fc-9182a0c36bf3",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.0.53",
+        "ip": "10.166.0.53",
+        "bootId": "7fb5d681-4f25-4a17-a6be-8f58b7f869f0",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.0.50",
+        "ip": "10.166.0.50",
+        "bootId": "5aaca3e7-319b-40e4-b4f4-f32cfa19e460",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.15.237",
+        "ip": "10.166.15.237",
+        "bootId": "bdd99fed-2848-482c-8e13-7677413ea9ab",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.0.59",
+        "ip": "10.166.0.59",
+        "bootId": "b41fb4b3-f856-4606-9cf6-c30ed313fcee",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.0.51",
+        "ip": "10.166.0.51",
+        "bootId": "77b1d024-f042-40a4-bdcb-4eaff0a54467",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      },
+      {
+        "hostId": "10.166.15.193",
+        "ip": "10.166.15.193",
+        "bootId": "87fa8cde-a40a-469f-b3b1-b7102ad84a55",
+        "cpus": 4,
+        "memGb": 15.6,
+        "primaryIface": "ens4",
+        "linkType": "wired"
+      }
+    ],
+    "loadGenerator": {
+      "hostId": "10.166.0.49"
+    },
+    "nodeHostMap": [
+      {
+        "nodeIndex": 0,
+        "hostId": "10.166.0.52",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-1",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-1",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 1,
+        "hostId": "10.166.0.53",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-2",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-2",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 2,
+        "hostId": "10.166.0.50",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-3",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-3",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 3,
+        "hostId": "10.166.15.237",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-4",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-4",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 4,
+        "hostId": "10.166.0.59",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-5",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-5",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 5,
+        "hostId": "10.166.0.51",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-6",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-6",
+        "declaredHostIdentity": "observed"
+      },
+      {
+        "nodeIndex": 6,
+        "hostId": "10.166.15.193",
+        "declaredHostId": "lagrange-bench-044-xover7-362c067ff-7",
+        "machineHostName": "lagrange-bench-044-xover7-362c067ff-7",
+        "declaredHostIdentity": "observed"
+      }
+    ],
+    "declaredHostCount": 7,
+    "storage": {
+      "root": "/var/tmp/lagrange-bench-data",
+      "kind": "bind"
+    },
+    "note": "final verification: same-zone cloud hosts",
+    "hostImage": {
+      "hostMode": "prepared",
+      "imageProject": "something-2e584",
+      "imageFamily": "lagrange-bench-host-ubuntu2404",
+      "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+      "imageId": "661734139853379102"
+    }
+  },
+  "product": {
+    "declaredCommit": "362c067ff6e54b03f5ad4eaa8b10821e29d958ee",
+    "sourceFingerprintExpected": "82e75aecc21d6dd6",
+    "harnessCommit": "f8fd1eb8da9241b4972a233fc17914c45eb43e6c"
+  },
+  "deploymentGroups": [
+    "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-lagrange-7node-rf3-g001"
+  ],
+  "trialCount": 3,
+  "completedTrialCount": 0,
+  "notExecutedTrialCount": 0,
+  "stoppedReason": "workload_failed",
+  "trials": [
+    {
+      "runId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-r001",
+      "workers": 8,
+      "offeredRatePerSec": 10,
+      "scheduledDecisions": 64,
+      "deploymentGroup": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-lagrange-7node-rf3-g001",
+      "trialIndex": 1,
+      "trialCount": 3,
+      "freshDeployment": true,
+      "placementEpoch": 1,
+      "state": "failed",
+      "failureCode": "workload_failed",
+      "closureStatus": "complete",
+      "resetMethod": null,
+      "seedVerified": false,
+      "finalStateStatus": null,
+      "strategy": null,
+      "settle": {
+        "settledAt": "2026-12-08T18:33:44.200Z",
+        "trialIndex": 1,
+        "previousTrialAccounted": true,
+        "identityVerified": true,
+        "productQuiescence": {
+          "status": "quiescent",
+          "activeTransactions": 0,
+          "authority": "non-authoritative",
+          "source": "sql_transactions"
+        },
+        "strategy": null
+      },
+      "committedPerSec": null,
+      "terminalCompleted": null,
+      "terminalCompletedPerSec": null,
+      "conflictExhaustedPerSec": null,
+      "conflictExhaustedRate": null,
+      "rateDenominators": null,
+      "phaseSpansSec": {
+        "formationReadyMs": 370333,
+        "windowMs": null,
+        "drainMs": null,
+        "drainOverrunMs": null,
+        "warmupSec": null,
+        "totalScenarioSec": 4123.58,
+        "semanticGateTotalSec": null,
+        "postVerifySec": null
+      },
+      "accounting": null,
+      "latencyMs": null,
+      "endToEndLatencyMs": null,
+      "executionLatencyMs": null,
+      "queueDelayLatencyMs": null,
+      "executionLatencyByKind": null,
+      "attemptLatencyMs": null,
+      "statementTimeline": {
+        "statementCount": 0,
+        "committedStatementCount": 0,
+        "discardedStatementCount": 0,
+        "totalStatementElapsedMs": 0,
+        "committedStatementElapsedMs": 0,
+        "discardedStatementElapsedMs": 0,
+        "bySql": []
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "committedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedShare": 0,
+        "discardedElapsedPerCommittedTxMs": null,
+        "byCategory": {
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "other": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          }
+        },
+        "COMMIT": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "stockSelectAndUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "BEGIN": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "ROLLBACK": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "other": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        }
+      },
+      "roundTrip": {
+        "atDeployment": {
+          "pairCount": 43,
+          "medianAvgMs": 0.364,
+          "maxAvgMs": 0.433,
+          "maxLossPercent": 0
+        },
+        "before": null,
+        "after": null
+      }
+    },
+    {
+      "runId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-r002",
+      "workers": 16,
+      "offeredRatePerSec": 25,
+      "scheduledDecisions": 128,
+      "deploymentGroup": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-lagrange-7node-rf3-g001",
+      "trialIndex": 2,
+      "trialCount": 3,
+      "freshDeployment": false,
+      "placementEpoch": 1,
+      "state": "interrupted",
+      "failureCode": "stopped_after_trial_1:workload_failed",
+      "closureStatus": null,
+      "resetMethod": null,
+      "seedVerified": false,
+      "finalStateStatus": null,
+      "strategy": null,
+      "settle": null,
+      "committedPerSec": null,
+      "terminalCompleted": null,
+      "terminalCompletedPerSec": null,
+      "conflictExhaustedPerSec": null,
+      "conflictExhaustedRate": null,
+      "rateDenominators": null,
+      "phaseSpansSec": {
+        "formationReadyMs": null,
+        "windowMs": null,
+        "drainMs": null,
+        "drainOverrunMs": null,
+        "warmupSec": null,
+        "totalScenarioSec": 0,
+        "semanticGateTotalSec": null,
+        "postVerifySec": null
+      },
+      "accounting": null,
+      "latencyMs": null,
+      "endToEndLatencyMs": null,
+      "executionLatencyMs": null,
+      "queueDelayLatencyMs": null,
+      "executionLatencyByKind": null,
+      "attemptLatencyMs": null,
+      "statementTimeline": {
+        "statementCount": 0,
+        "committedStatementCount": 0,
+        "discardedStatementCount": 0,
+        "totalStatementElapsedMs": 0,
+        "committedStatementElapsedMs": 0,
+        "discardedStatementElapsedMs": 0,
+        "bySql": []
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "committedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedShare": 0,
+        "discardedElapsedPerCommittedTxMs": null,
+        "byCategory": {
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "other": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          }
+        },
+        "COMMIT": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "stockSelectAndUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "BEGIN": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "ROLLBACK": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "other": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        }
+      },
+      "roundTrip": null
+    },
+    {
+      "runId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-r003",
+      "workers": 32,
+      "offeredRatePerSec": 50,
+      "scheduledDecisions": 256,
+      "deploymentGroup": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208-lagrange-7node-rf3-g001",
+      "trialIndex": 3,
+      "trialCount": 3,
+      "freshDeployment": false,
+      "placementEpoch": 1,
+      "state": "interrupted",
+      "failureCode": "stopped_after_trial_1:workload_failed",
+      "closureStatus": null,
+      "resetMethod": null,
+      "seedVerified": false,
+      "finalStateStatus": null,
+      "strategy": null,
+      "settle": null,
+      "committedPerSec": null,
+      "terminalCompleted": null,
+      "terminalCompletedPerSec": null,
+      "conflictExhaustedPerSec": null,
+      "conflictExhaustedRate": null,
+      "rateDenominators": null,
+      "phaseSpansSec": {
+        "formationReadyMs": null,
+        "windowMs": null,
+        "drainMs": null,
+        "drainOverrunMs": null,
+        "warmupSec": null,
+        "totalScenarioSec": 0,
+        "semanticGateTotalSec": null,
+        "postVerifySec": null
+      },
+      "accounting": null,
+      "latencyMs": null,
+      "endToEndLatencyMs": null,
+      "executionLatencyMs": null,
+      "queueDelayLatencyMs": null,
+      "executionLatencyByKind": null,
+      "attemptLatencyMs": null,
+      "statementTimeline": {
+        "statementCount": 0,
+        "committedStatementCount": 0,
+        "discardedStatementCount": 0,
+        "totalStatementElapsedMs": 0,
+        "committedStatementElapsedMs": 0,
+        "discardedStatementElapsedMs": 0,
+        "bySql": []
+      },
+      "clientStatementAndRetrySummary": {
+        "total": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "committedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedAttempts": {
+          "count": 0,
+          "statementCount": 0,
+          "elapsedMs": 0
+        },
+        "discardedShare": 0,
+        "discardedElapsedPerCommittedTxMs": null,
+        "byCategory": {
+          "COMMIT": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "districtNextOrderIdUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "stockSelectAndUpdate": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "BEGIN": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "ROLLBACK": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          },
+          "other": {
+            "count": 0,
+            "elapsedMs": 0,
+            "shareOfTotalElapsed": null,
+            "meanMs": null
+          }
+        },
+        "COMMIT": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "districtNextOrderIdUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "stockSelectAndUpdate": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "BEGIN": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "ROLLBACK": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        },
+        "other": {
+          "count": 0,
+          "elapsedMs": 0,
+          "shareOfTotalElapsed": null,
+          "meanMs": null
+        }
+      },
+      "roundTrip": null
+    }
+  ],
+  "placementEpochs": {
+    "initialEpoch": 1,
+    "finalEpoch": 1,
+    "epochCount": 1,
+    "transitions": []
+  },
+  "byStrategy": [],
+  "drift": null
+}

@@ -1,0 +1,2 @@
+bench-gcp-xover7-lagrange-044-c8f690f24-prepared-20261209-lagrange-node-5 cpu=46.43% mem=1.914GiB / 15.61GiB
+2.1G	/var/tmp/lagrange-bench-data/gcp-xover7-lagrange-044-c8f690f24-prepared-20261209-r001-d1

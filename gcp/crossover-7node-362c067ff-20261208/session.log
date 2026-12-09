@@ -1,0 +1,530 @@
+CREATE_START 2026-12-08T18:19:59Z 1796753999
+=== [18:19:59Z] Step 1: Provisioning 8 prepared VMs (lagrange-bench-044-xover7-362c067ff, e2-standard-4, 100GB pd-ssd, lagrange-bench-host-u2404-20261208-d62d1884, 7200s) ===
+[gcp] gcloud account psvensson@gmail.com, project something-2e584
+[gcp] spend custody admitted: reservation gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff#a1-cfeab9c5
+[gcp] project something-2e584, zone europe-north1-a, machine type e2-standard-4, prefix lagrange-bench-044-xover7-362c067ff, network default
+[gcp] VM host mode: prepared
+[gcp] VM image: name lagrange-bench-host-u2404-20261208-d62d1884 (id 661734139853379102, family lagrange-bench-host-ubuntu2404) in project something-2e584
+[gcp] boot disk 100GB pd-ssd, firewall allows tcp:1-65535,udp:1-65535,icmp
+[gcp] ssh user peter, key /home/peter/.ssh/id_rsa.pub
+[gcp] VM lifetime: every VM is created with --max-run-duration=7200s --instance-termination-action=DELETE --boot-disk-auto-delete
+[gcp] Creating internal benchmark firewall rule lagrange-bench-044-xover7-362c067ff-internal in something-2e584...
+Creating firewall...
+..Created [https://www.googleapis.com/compute/v1/projects/something-2e584/global/firewalls/lagrange-bench-044-xover7-362c067ff-internal].
+done.
+NAME                                          NETWORK  DIRECTION  PRIORITY  ALLOW                         DENY  DISABLED
+lagrange-bench-044-xover7-362c067ff-internal  default  INGRESS    1000      tcp:1-65535,udp:1-65535,icmp        False
+[gcp] Creating 8 identical benchmark VMs (e2-standard-4) in europe-north1-a...
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-1].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-2].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-3].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-4].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-5].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-6].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-7].
+Created [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-8].
+WARNING: Some requests generated warnings:
+ - Disk size: '100 GB' is larger than image size: '20 GB'. You might need to resize the root repartition manually if the operating system does not support automatic resizing. See https://cloud.google.com/compute/docs/disks/add-persistent-disk#resize_pd for details.
+
+NAME                                   ZONE             MACHINE_TYPE   PREEMPTIBLE  INTERNAL_IP    EXTERNAL_IP     STATUS
+lagrange-bench-044-xover7-362c067ff-1  europe-north1-a  e2-standard-4               10.166.0.52    35.228.253.226  RUNNING
+lagrange-bench-044-xover7-362c067ff-2  europe-north1-a  e2-standard-4               10.166.0.53    35.228.191.229  RUNNING
+lagrange-bench-044-xover7-362c067ff-3  europe-north1-a  e2-standard-4               10.166.0.50    35.228.70.249   RUNNING
+lagrange-bench-044-xover7-362c067ff-4  europe-north1-a  e2-standard-4               10.166.15.237  34.88.210.149   RUNNING
+lagrange-bench-044-xover7-362c067ff-5  europe-north1-a  e2-standard-4               10.166.0.59    34.88.163.216   RUNNING
+lagrange-bench-044-xover7-362c067ff-6  europe-north1-a  e2-standard-4               10.166.0.51    35.228.32.111   RUNNING
+lagrange-bench-044-xover7-362c067ff-7  europe-north1-a  e2-standard-4               10.166.15.193  34.88.11.116    RUNNING
+lagrange-bench-044-xover7-362c067ff-8  europe-north1-a  e2-standard-4               10.166.0.49    35.228.147.216  RUNNING
+[gcp] Verifying post-create provider lifetime, boot-disk auto-delete, source image, and addresses...
+
+[gcp] 8-VM GCP benchmark cluster provisioned (7 cluster VMs + 1 dedicated client VM).
+export HOSTS="10.166.0.52,10.166.0.53,10.166.0.50,10.166.15.237,10.166.0.59,10.166.0.51,10.166.15.193,10.166.0.49"
+export SSH_HOSTS="35.228.253.226,35.228.191.229,35.228.70.249,34.88.210.149,34.88.163.216,35.228.32.111,34.88.11.116,35.228.147.216"
+export SSH_USER="peter"
+export IMAGE_FAMILY="lagrange-bench-host-ubuntu2404"
+export IMAGE_PROJECT="something-2e584"
+export BOOT_DISK_SIZE="100GB"
+export BOOT_DISK_TYPE="pd-ssd"
+export FIREWALL_ALLOW="tcp:1-65535,udp:1-65535,icmp"
+export VM_HOST_MODE="prepared"
+export IMAGE_NAME="lagrange-bench-host-u2404-20261208-d62d1884"
+export IMAGE_ID="661734139853379102"
+
+Prepared host image lagrange-bench-host-u2404-20261208-d62d1884 (id 661734139853379102) already carries Docker, git, Node and curl.
+Grant Docker access to ${SSH_USER} on each VM yourself (the script does not), then place what the campaign needs:
+  ./docs/benchmarks/cloud/provision-gcp.sh --place --client-checkout <abs path on the client VM> --client-node <node path> [--targets ...] [--lagrange-image <repo@sha256:...>]
+Then preview and run with the same options (recording the prepared host image in substrate.hostImage):
+  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts "${HOSTS}" --ssh-hosts "${SSH_HOSTS}" --ssh-user "${SSH_USER}" --vm-host-mode "${VM_HOST_MODE}" --vm-image-name "${IMAGE_NAME}" --vm-image-id "${IMAGE_ID}" --vm-image-family "${IMAGE_FAMILY}" --vm-image-project "${IMAGE_PROJECT}" --dry-run
+  node docs/benchmarks/cloud/run-comparative-benchmarks.mjs --execution-target gcp --hosts "${HOSTS}" --ssh-hosts "${SSH_HOSTS}" --ssh-user "${SSH_USER}" --vm-host-mode "${VM_HOST_MODE}" --vm-image-name "${IMAGE_NAME}" --vm-image-id "${IMAGE_ID}" --vm-image-family "${IMAGE_FAMILY}" --vm-image-project "${IMAGE_PROJECT}" --formation-fail-fast-state "/tmp/lagrange-bench-044-xover7-362c067ff-formation-fail-fast.json"
+
+When finished, tear down all resources with:
+  ./docs/benchmarks/cloud/provision-gcp.sh --teardown
+CREATE_DONE 2026-12-08T18:20:25Z 1796754025
+HOSTS=10.166.0.52,10.166.0.53,10.166.0.50,10.166.15.237,10.166.0.59,10.166.0.51,10.166.15.193,10.166.0.49
+SSH_HOSTS=35.228.253.226,35.228.191.229,35.228.70.249,34.88.210.149,34.88.163.216,35.228.32.111,34.88.11.116,35.228.147.216
+VM_HOST_MODE=prepared IMAGE_NAME=lagrange-bench-host-u2404-20261208-d62d1884 IMAGE_ID=661734139853379102
+VM_BOOTSTRAP_START 2026-12-08T18:20:25Z 1796754025
+=== [18:20:25Z] Step 2: Parallel prepared-host check + docker group + AR login on all 8 VMs (zero apt) ===
+[vm-6 35.228.32.111] SSH ready; verifying prepared host startup...
+[vm-5 34.88.163.216] SSH ready; verifying prepared host startup...
+[vm-1 35.228.253.226] SSH ready; verifying prepared host startup...
+Warning: Permanently added '34.88.163.216' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.32.111' (ED25519) to the list of known hosts.
+[vm-3 35.228.70.249] SSH ready; verifying prepared host startup...
+Warning: Permanently added '35.228.253.226' (ED25519) to the list of known hosts.
+Warning: Permanently added '34.88.163.216' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.32.111' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.70.249' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.253.226' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.70.249' (ED25519) to the list of known hosts.
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '34.88.163.216' (ED25519) to the list of known hosts.
+[vm-7 34.88.11.116] SSH ready; verifying prepared host startup...
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '35.228.32.111' (ED25519) to the list of known hosts.
+[vm-4 34.88.210.149] SSH ready; verifying prepared host startup...
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Login Succeeded
+Warning: Permanently added '35.228.253.226' (ED25519) to the list of known hosts.
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '34.88.11.116' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.70.249' (ED25519) to the list of known hosts.
+[vm-5 34.88.163.216] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+Warning: Permanently added '34.88.210.149' (ED25519) to the list of known hosts.
+[vm-6 35.228.32.111] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+Warning: Permanently added '34.88.11.116' (ED25519) to the list of known hosts.
+Warning: Permanently added '34.88.210.149' (ED25519) to the list of known hosts.
+[vm-1 35.228.253.226] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+[vm-3 35.228.70.249] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '34.88.210.149' (ED25519) to the list of known hosts.
+Warning: Permanently added '34.88.11.116' (ED25519) to the list of known hosts.
+[vm-4 34.88.210.149] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+[vm-7 34.88.11.116] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+[vm-8 35.228.147.216] SSH ready; verifying prepared host startup...
+Warning: Permanently added '35.228.147.216' (ED25519) to the list of known hosts.
+Warning: Permanently added '35.228.147.216' (ED25519) to the list of known hosts.
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '35.228.147.216' (ED25519) to the list of known hosts.
+[vm-2 35.228.191.229] SSH ready; verifying prepared host startup...
+Warning: Permanently added '35.228.191.229' (ED25519) to the list of known hosts.
+[vm-8 35.228.147.216] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+Warning: Permanently added '35.228.191.229' (ED25519) to the list of known hosts.
+Login Succeeded
+
+WARNING! Your credentials are stored unencrypted in '/home/peter/.docker/config.json'.
+Configure a credential helper to remove this warning. See
+https://docs.docker.com/go/credential-store/
+
+Warning: Permanently added '35.228.191.229' (ED25519) to the list of known hosts.
+[vm-2 35.228.191.229] READY (29.1.3 v22.23.2 /dev/root        96G  3.1G   93G   4% / )
+VM_BOOTSTRAP_DONE 2026-12-08T18:21:05Z 1796754065
+PLACE_START 2026-12-08T18:21:05Z 1796754065
+=== [18:21:05Z] Step 3: Parallel placement across all 7 data VMs + client VM 8 via provision-gcp.sh --place ===
+[gcp] Placing images, the harness commit and the reference-client cache...
+{
+  "provisioned": {
+    "data": [
+      {
+        "host": "10.166.0.52",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.52",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.52",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.53",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.53",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.53",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.50",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.50",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.50",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.15.237",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.15.237",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.15.237",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.59",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.59",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.59",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.51",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.51",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.51",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      },
+      {
+        "host": "10.166.15.193",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.15.193",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.15.193",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+            "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+          }
+        ]
+      }
+    ],
+    "pinned": {
+      "10.166.0.52": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.0.53": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.0.50": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.15.237": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.0.59": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.0.51": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      },
+      "10.166.15.193": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageId": "sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:98d5d180c63223ceca585517f942db728774ed8bbed54bbaf5ed858925ab1fab",
+        "configDigest": "sha256:ecc921207170730aa028f049ac0c009cec94460882cecf62c018cfb546ec6516",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:7f0179fe6572c29cf07ad799ece31d88bf0d9c1932621755b8d6dd2ff140cfe1"
+      }
+    },
+    "client": {
+      "host": "10.166.0.49",
+      "vm": {
+        "imageFamily": "lagrange-bench-host-ubuntu2404",
+        "imageProject": "something-2e584",
+        "bootDiskSize": "100GB",
+        "bootDiskType": "pd-ssd",
+        "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+        "hostMode": "prepared",
+        "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+        "imageId": "661734139853379102"
+      },
+      "dockerServer": "29.1.3",
+      "git": "git version 2.43.0",
+      "node": "v22.23.2",
+      "curl": "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.10",
+      "images": [
+        {
+          "host": "10.166.0.49",
+          "role": "client",
+          "image": "postgres:17-alpine",
+          "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+        }
+      ],
+      "repoPath": "/home/peter/lagrange-bench",
+      "head": "f8fd1eb8da9241b4972a233fc17914c45eb43e6c",
+      "tarballs": [
+        "https://registry.npmjs.org/@types/node/-/node-22.20.2.tgz",
+        "https://registry.npmjs.org/aws-ssl-profiles/-/aws-ssl-profiles-1.1.2.tgz",
+        "https://registry.npmjs.org/generate-function/-/generate-function-2.3.1.tgz",
+        "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz",
+        "https://registry.npmjs.org/is-property/-/is-property-1.0.2.tgz",
+        "https://registry.npmjs.org/long/-/long-5.3.2.tgz",
+        "https://registry.npmjs.org/lru.min/-/lru.min-1.1.5.tgz",
+        "https://registry.npmjs.org/mysql2/-/mysql2-3.24.4.tgz",
+        "https://registry.npmjs.org/named-placeholders/-/named-placeholders-1.1.6.tgz",
+        "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
+        "https://registry.npmjs.org/sql-escaper/-/sql-escaper-1.5.1.tgz",
+        "https://registry.npmjs.org/undici-types/-/undici-types-6.21.0.tgz"
+      ],
+      "driverInstall": "installed"
+    }
+  }
+}
+PLACE_DONE 2026-12-08T18:27:11Z 1796754431
+ARM_XOVER7_START 2026-12-08T18:27:11Z 1796754431
+
+=== [18:27:11Z] Step 4: Primary 7-node lagrange-7node-rf3 Scenario B v3 (b1-primary-v3 1 GiB, w8@10x64,w16@25x128,w32@50x256, timeout=6348s) [elapsed=432s] ===
+[bench] gcp-same-zone (host identities observed): final verification: same-zone cloud hosts
+[bench] campaign gcp-xover7-lagrange-044-362c067ff-prepared-20261208: 3 runs attempted, summary /mnt/data/peter/projects/lagrange-acceleration-20261205/gcp/crossover-7node-362c067ff-20261208/results/summary-xover7-lagrange.json
+ARM_XOVER7_DONE 2026-12-08T19:36:12Z 1796758572
+xover7-lagrange: rc=1 elapsed=4573s
+
+=== Final Campaign Statuses ===
+xover7-lagrange: rc=1 elapsed=4573s
+TEARDOWN_START 2026-12-08T19:36:12Z 1796758572
+
+=== [19:36:12Z] Tearing down 8-VM GCP cluster lagrange-bench-044-xover7-362c067ff (script rc=1, elapsed=4573s) ===
+[gcp] gcloud account psvensson@gmail.com, project something-2e584
+[gcp] Teardown: VMs lagrange-bench-044-xover7-362c067ff-1 lagrange-bench-044-xover7-362c067ff-2 lagrange-bench-044-xover7-362c067ff-3 lagrange-bench-044-xover7-362c067ff-4 lagrange-bench-044-xover7-362c067ff-5 lagrange-bench-044-xover7-362c067ff-6 lagrange-bench-044-xover7-362c067ff-7 lagrange-bench-044-xover7-362c067ff-8 and firewall rule lagrange-bench-044-xover7-362c067ff-internal in something-2e584/europe-north1-a
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-1].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-1
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-2].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-2
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-3].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-3
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-4].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-4
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-5].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-5
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-6].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-6
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-7].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-7
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/zones/europe-north1-a/instances/lagrange-bench-044-xover7-362c067ff-8].
+[gcp] deleted VM lagrange-bench-044-xover7-362c067ff-8
+WARNING: The following filter keys were not present in any resource : name, zone
+Deleted [https://www.googleapis.com/compute/v1/projects/something-2e584/global/firewalls/lagrange-bench-044-xover7-362c067ff-internal].
+[gcp] deleted firewall rule lagrange-bench-044-xover7-362c067ff-internal
+[gcp] Teardown complete: no VM of lagrange-bench-044-xover7-362c067ff remains in something-2e584/europe-north1-a.
+TEARDOWN_DONE 2026-12-08T19:37:21Z 1796758641
+=== Post-teardown GCP verification ===
+-- instances:
+Listed 0 items.
+-- disks:
+Listed 0 items.
+-- firewall-rules:
+
+To show all fields of the firewall, please show in JSON format: --format=json
+To show all fields in table format, please see the examples in --help.
+
+=== [19:37:24Z] Teardown & verification finished ===

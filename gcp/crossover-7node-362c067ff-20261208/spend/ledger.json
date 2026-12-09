@@ -1,0 +1,126 @@
+{
+  "schema": "lagrange-gcp-spend-ledger/v1",
+  "plans": {
+    "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c": {
+      "key": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "planDigest": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "manifestDigest": "sha256:a5951ea6778eb820ec3e8310cd1185aee8077d484bebc2a668f39dcde8b14238",
+      "approvedMaxAttempts": 1,
+      "approvedMaxVmHours": 5.3333,
+      "approvedMaxUsd": 2.42,
+      "attemptsUsed": 1,
+      "activeReservationIds": [],
+      "reservedVmHours": 5.3333,
+      "reservedConservativeUsd": 2.42
+    }
+  },
+  "allocations": {
+    "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff": {
+      "key": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff",
+      "planDigest": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "manifestDigest": "sha256:a5951ea6778eb820ec3e8310cd1185aee8077d484bebc2a668f39dcde8b14238",
+      "approvedMaxAttempts": 1,
+      "approvedMaxVmHours": 5.3333,
+      "approvedMaxUsd": 2.42,
+      "attemptsUsed": 1,
+      "activeReservationIds": [],
+      "reservedVmHours": 5.3333,
+      "reservedConservativeUsd": 2.42
+    }
+  },
+  "approvals": {
+    "appr-044-xover7-lagrange-362c067ff-prepared-20261208": {
+      "key": "appr-044-xover7-lagrange-362c067ff-prepared-20261208",
+      "planDigest": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "manifestDigest": "sha256:a5951ea6778eb820ec3e8310cd1185aee8077d484bebc2a668f39dcde8b14238",
+      "approvedMaxAttempts": 1,
+      "approvedMaxVmHours": 5.3333,
+      "approvedMaxUsd": 2.42,
+      "attemptsUsed": 1,
+      "activeReservationIds": [],
+      "reservedVmHours": 5.3333,
+      "reservedConservativeUsd": 2.42
+    }
+  },
+  "prefixes": {
+    "lagrange-bench-044-xover7-362c067ff": {
+      "clusterPrefix": "lagrange-bench-044-xover7-362c067ff",
+      "campaignAllocationId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff",
+      "approvalKey": "appr-044-xover7-lagrange-362c067ff-prepared-20261208",
+      "planDigest": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "active": false,
+      "lastReservationId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff#a1-cfeab9c5",
+      "updatedAt": "2026-12-08T19:37:21.462Z"
+    }
+  },
+  "reservations": {
+    "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff#a1-cfeab9c5": {
+      "reservationId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff#a1-cfeab9c5",
+      "approvalKey": "appr-044-xover7-lagrange-362c067ff-prepared-20261208",
+      "attemptNumber": 1,
+      "campaignId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208",
+      "campaignAllocationId": "gcp-xover7-lagrange-044-362c067ff-prepared-20261208:lagrange-bench-044-xover7-362c067ff",
+      "clusterPrefix": "lagrange-bench-044-xover7-362c067ff",
+      "project": "something-2e584",
+      "account": "psvensson@gmail.com",
+      "zone": "europe-north1-a",
+      "planDigest": "sha256:d399ce414d80043391e97502087a930f331c4a66e27d242e2c6bf77b57d9499c",
+      "manifestDigest": "sha256:a5951ea6778eb820ec3e8310cd1185aee8077d484bebc2a668f39dcde8b14238",
+      "reservedVmHours": 5.3333,
+      "reservedConservativeUsd": 2.42,
+      "state": "torn-down",
+      "reservedAt": "2026-12-08T18:20:00.270Z",
+      "reconciledAt": "2026-12-08T19:37:21.462Z",
+      "cleanupVerified": true,
+      "note": "teardown verified complete",
+      "resources": {
+        "project": "something-2e584",
+        "zone": "europe-north1-a",
+        "firewallRule": "lagrange-bench-044-xover7-362c067ff-internal",
+        "instances": [
+          "lagrange-bench-044-xover7-362c067ff-1",
+          "lagrange-bench-044-xover7-362c067ff-2",
+          "lagrange-bench-044-xover7-362c067ff-3",
+          "lagrange-bench-044-xover7-362c067ff-4",
+          "lagrange-bench-044-xover7-362c067ff-5",
+          "lagrange-bench-044-xover7-362c067ff-6",
+          "lagrange-bench-044-xover7-362c067ff-7",
+          "lagrange-bench-044-xover7-362c067ff-8"
+        ],
+        "disks": [
+          "lagrange-bench-044-xover7-362c067ff-1",
+          "lagrange-bench-044-xover7-362c067ff-2",
+          "lagrange-bench-044-xover7-362c067ff-3",
+          "lagrange-bench-044-xover7-362c067ff-4",
+          "lagrange-bench-044-xover7-362c067ff-5",
+          "lagrange-bench-044-xover7-362c067ff-6",
+          "lagrange-bench-044-xover7-362c067ff-7",
+          "lagrange-bench-044-xover7-362c067ff-8"
+        ],
+        "observedInstances": [
+          "lagrange-bench-044-xover7-362c067ff-1",
+          "lagrange-bench-044-xover7-362c067ff-2",
+          "lagrange-bench-044-xover7-362c067ff-3",
+          "lagrange-bench-044-xover7-362c067ff-4",
+          "lagrange-bench-044-xover7-362c067ff-5",
+          "lagrange-bench-044-xover7-362c067ff-6",
+          "lagrange-bench-044-xover7-362c067ff-7",
+          "lagrange-bench-044-xover7-362c067ff-8"
+        ],
+        "observedDisks": [
+          "lagrange-bench-044-xover7-362c067ff-1",
+          "lagrange-bench-044-xover7-362c067ff-2",
+          "lagrange-bench-044-xover7-362c067ff-3",
+          "lagrange-bench-044-xover7-362c067ff-4",
+          "lagrange-bench-044-xover7-362c067ff-5",
+          "lagrange-bench-044-xover7-362c067ff-6",
+          "lagrange-bench-044-xover7-362c067ff-7",
+          "lagrange-bench-044-xover7-362c067ff-8"
+        ],
+        "observedFirewallRule": "lagrange-bench-044-xover7-362c067ff-internal",
+        "observedAt": "2026-12-08T18:20:25.704Z"
+      },
+      "actualElapsedSeconds": 4641
+    }
+  }
+}

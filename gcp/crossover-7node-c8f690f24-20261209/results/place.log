@@ -1,0 +1,324 @@
+[gcp] Placing images, the harness commit and the reference-client cache...
+{
+  "provisioned": {
+    "data": [
+      {
+        "host": "10.166.15.238",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.15.238",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.15.238",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.57",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.57",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.57",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.56",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.56",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.56",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.54",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.54",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.54",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.55",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.55",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.55",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.15.198",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.15.198",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.15.198",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      },
+      {
+        "host": "10.166.0.61",
+        "vm": {
+          "imageFamily": "lagrange-bench-host-ubuntu2404",
+          "imageProject": "something-2e584",
+          "bootDiskSize": "100GB",
+          "bootDiskType": "pd-ssd",
+          "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+          "hostMode": "prepared",
+          "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+          "imageId": "661734139853379102"
+        },
+        "dockerServer": "29.1.3",
+        "images": [
+          {
+            "host": "10.166.0.61",
+            "role": "data",
+            "image": "postgres:17-alpine",
+            "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+          },
+          {
+            "host": "10.166.0.61",
+            "role": "data",
+            "image": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+            "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+          }
+        ]
+      }
+    ],
+    "pinned": {
+      "10.166.15.238": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.0.57": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.0.56": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.0.54": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.0.55": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.15.198": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      },
+      "10.166.0.61": {
+        "runRef": "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageId": "sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e",
+        "imageStore": "containerd",
+        "contentIdentity": "sha256:d10cefda5982ee99854c9dbb671612ef34856e90bd3bb75668a672b7de7fb80f",
+        "configDigest": "sha256:a89b26d9e95dfe49cdb0b8d060f8f2f1f25b66a927b0282c59731285888092e8",
+        "repoDigests": [
+          "europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+        ],
+        "provenance": "registry:europe-north1-docker.pkg.dev/something-2e584/lagrange-bench/lagrange@sha256:e89683447174ac69be99adb32f8550a4d2f0782d59cb5b2f163c0a98bcb5cd6e"
+      }
+    },
+    "client": {
+      "host": "10.166.0.58",
+      "vm": {
+        "imageFamily": "lagrange-bench-host-ubuntu2404",
+        "imageProject": "something-2e584",
+        "bootDiskSize": "100GB",
+        "bootDiskType": "pd-ssd",
+        "firewallAllow": "tcp:1-65535,udp:1-65535,icmp",
+        "hostMode": "prepared",
+        "imageName": "lagrange-bench-host-u2404-20261208-d62d1884",
+        "imageId": "661734139853379102"
+      },
+      "dockerServer": "29.1.3",
+      "git": "git version 2.43.0",
+      "node": "v22.23.2",
+      "curl": "curl 8.5.0 (x86_64-pc-linux-gnu) libcurl/8.5.0 OpenSSL/3.0.13 zlib/1.3 brotli/1.1.0 zstd/1.5.5 libidn2/2.3.7 libpsl/0.21.2 (+libidn2/2.3.7) libssh/0.10.6/openssl/zlib nghttp2/1.59.0 librtmp/2.3 OpenLDAP/2.6.10",
+      "images": [
+        {
+          "host": "10.166.0.58",
+          "role": "client",
+          "image": "postgres:17-alpine",
+          "imageId": "sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0"
+        }
+      ],
+      "repoPath": "/home/peter/lagrange-bench",
+      "head": "c8f690f24ff427034183b1496733eefca548d157",
+      "tarballs": [
+        "https://registry.npmjs.org/@types/node/-/node-22.20.2.tgz",
+        "https://registry.npmjs.org/aws-ssl-profiles/-/aws-ssl-profiles-1.1.2.tgz",
+        "https://registry.npmjs.org/generate-function/-/generate-function-2.3.1.tgz",
+        "https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz",
+        "https://registry.npmjs.org/is-property/-/is-property-1.0.2.tgz",
+        "https://registry.npmjs.org/long/-/long-5.3.2.tgz",
+        "https://registry.npmjs.org/lru.min/-/lru.min-1.1.5.tgz",
+        "https://registry.npmjs.org/mysql2/-/mysql2-3.24.4.tgz",
+        "https://registry.npmjs.org/named-placeholders/-/named-placeholders-1.1.6.tgz",
+        "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
+        "https://registry.npmjs.org/sql-escaper/-/sql-escaper-1.5.1.tgz",
+        "https://registry.npmjs.org/undici-types/-/undici-types-6.21.0.tgz"
+      ],
+      "driverInstall": "installed"
+    }
+  }
+}

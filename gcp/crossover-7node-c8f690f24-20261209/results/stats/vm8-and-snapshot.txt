@@ -1,0 +1,8 @@
+=== WORK DIR ===
+total 12
+drwxrwxr-x 2 peter peter 4096 Dec  9 05:39 .
+drwxrwxr-x 3 peter peter 4096 Dec  9 05:39 ..
+-rw-rw-r-- 1 peter peter 1871 Dec  9 05:39 request.json
+-rw-rw-r-- 1 peter peter    0 Dec  9 05:39 stderr.log
+=== STDERR ===
+=== ADMIN CONTROL SNAPSHOT (node-1) ===
