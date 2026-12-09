@@ -28,7 +28,7 @@
   "censusSize": 3030,
   "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-883a4e3d",
+  "observationDigest": "fnv1a32-ec295007",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -29483,7 +29483,8 @@
     },
     "test/rebalancer/storage-capacity-semantic-projection-owner.test.js": {
       "files": [
-        "src/rebalancer/storage-capacity-accounting-service.js"
+        "src/rebalancer/storage-capacity-accounting-service.js",
+        "src/rebalancer/storage-capacity-constants.js"
       ],
       "directories": [
         "src/rebalancer"
