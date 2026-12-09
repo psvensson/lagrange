@@ -42,6 +42,9 @@ import {
   isNamedControlPlaneWrite,
   runControlPlaneWrite,
 } from './control-plane-write-identity.js';
+import {
+  executeSqlEngineReadWithPagination,
+} from '../cdc/system-table-paginated-read.js';
 
 const SQL_SYNTAX_ERROR = QUERY_ERROR_CODE.SYNTAX_ERROR;
 const SQL_WRITE_AST_TYPES = new Set([AST_TYPE.INSERT, AST_TYPE.UPDATE, AST_TYPE.DELETE]);
@@ -512,13 +515,25 @@ const controlPlaneSystemTableGatewayQueryExecutionMethods = {
         idempotencyKey, timeoutBudget, timeoutMs,
       });
     };
+    const executeRead = () => {
+      const sqlEngine = this.assertSqlQueryEngine();
+      return descriptor.isSystemTable ?
+        executeSqlEngineReadWithPagination(
+          sqlEngine,
+          descriptor.tableName,
+          sql,
+          params,
+          queryOptions,
+        ) :
+        sqlEngine.executeQuery(sql, params, queryOptions);
+    };
     const result = await this.runSingleFlight(
       this.inFlightQueryRequestsByKey,
       queryKey,
       () => (descriptor.operationKind === CONTROL_PLANE_SQL_OPERATION.WRITE ?
         runControlPlaneWrite({...options, timeoutMs: queryOptions.timeoutMs, now: this.now},
           command, route, execute) :
-        this.assertSqlQueryEngine().executeQuery(sql, params, queryOptions)),
+        executeRead()),
       {
         joinMetricName: 'querySingleFlightJoinCount',
         bypassMetricName: 'queryTrackingBypassCount',

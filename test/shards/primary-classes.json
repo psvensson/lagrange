@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2646,
+    "unit": 2648,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3030,
-  "digest": "fnv1a32-25078043",
+  "censusSize": 3032,
+  "digest": "fnv1a32-b2fec2a1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -415,6 +415,7 @@
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "unit",
     "test/cdc/runtime-cdc-wiring.test.js": "unit",
     "test/cdc/schema-default-application.property.test.js": "unit",
+    "test/cdc/system-table-paginated-read.test.js": "unit",
     "test/cdc/unique-constraint-handling.property.test.js": "unit",
     "test/cdc/websocket-address-derivation.property.test.js": "unit",
     "test/cdc/write-then-read-projection-census.test.js": "unit",
@@ -2941,6 +2942,7 @@
     "test/transport/transport-semantic-outcome.test.js": "unit",
     "test/transport/uniform-message-routing.property.test.js": "unit",
     "test/transport/uniform-websocket-delivery.property.test.js": "unit",
+    "test/transport/wire-frame-budget-and-oversized-retry.test.js": "unit",
     "test/utils/assert.property.test.js": "unit",
     "test/utils/canonical-json-data.test.js": "unit",
     "test/utils/correlation-id-presence.property.test.js": "unit",

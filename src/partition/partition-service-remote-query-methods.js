@@ -18,6 +18,7 @@ import {bindRowKeyWaitServiceNotifier, classifyRowKeyReevaluationAnswer, complet
 import {prepareWaitingRowKeySessionForReevaluation} from './partition-participant-transaction-staging.js';
 import {coordinatorTableSchemaRefusal} from '../query/distributed/distributed-transaction-schema-enforcement.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE, QUERY_RESULT_REQUEST_FIELD} from '../query/query-result-budget.js';
+import {WIRE_SAFE_RESULT_MAX_BYTES} from '../constants/transport.js';
 import {decodeTypedParams} from '../query/sql-value-codec.js';
 import {admitPartitionStatement, classifyPartitionStatementHead, partitionStatementRefusalAnswer} from './partition-statement-admission.js';
 import {PARTITION_STATEMENT_KIND, PARTITION_STATEMENT_PATH} from './partition-statement-admission-constants.js';
@@ -271,6 +272,13 @@ function executeRemoteMigrationAlter(service, payload, sql, params) {
   });
 }
 
+function resolveWireSafeResultMaxBytes(requestedMaxBytes) {
+  if (Number.isSafeInteger(requestedMaxBytes) && requestedMaxBytes >= 0) {
+    return Math.min(requestedMaxBytes, WIRE_SAFE_RESULT_MAX_BYTES);
+  }
+  return WIRE_SAFE_RESULT_MAX_BYTES;
+}
+
 // appliedPositionRead: an owner fact's read at the store's applied position.
 async function executeRemoteQuery(service, payload, appliedPositionRead) {
   const sql = payload.sql;
@@ -292,7 +300,9 @@ async function executeRemoteQuery(service, payload, appliedPositionRead) {
     sessionId: payload.sessionId || null,
     [STATEMENT_INGRESS_FIELD]: payload[STATEMENT_INGRESS_FIELD] || null,
     resultDeadlineMs: payload[QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS],
-    resultMaxBytes: payload[QUERY_RESULT_REQUEST_FIELD.MAX_BYTES],
+    resultMaxBytes: resolveWireSafeResultMaxBytes(
+      payload[QUERY_RESULT_REQUEST_FIELD.MAX_BYTES],
+    ),
     resultMaxRows: payload[QUERY_RESULT_REQUEST_FIELD.MAX_ROWS],
     timeSource: service.timeSource,
     nowFn,

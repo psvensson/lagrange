@@ -29,8 +29,10 @@ import {
   handleNoHandlerReply,
   handleNoHandlerThrownError,
   hasPlanningRefreshPendingDenial,
+  isDeterministicNonRetryableReadFailure,
   isThrownNoHandlerFailure,
   refreshPublishedLeaderForRead,
+  resolveCaughtDeliveryErrorMessage,
   resolveNoCandidateErrorMessage,
   settleUnresolvedCaughtWriteError,
   shouldBreakForPublishedLeaderReadRefusal,
@@ -651,20 +653,19 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               continue;
             }
 
-            // §1.12: For reads, treat transient failures as reasons
-            // to try the next candidate rather than hard-failing.
+            // §1.12: For reads, treat transient failures as reasons to try
+            // the next candidate, except deterministic payload/frame refusals.
             if (forRead) {
-              this.logger.debug(QUERY_LOG_MSG.READ_CANDIDATE_TRANSIENT_FAILURE, {
-                partitionId,
-                address,
-              });
               recordCandidateFailure(errorMessage, response, serviceInfo?.nodeId, address);
+              if (isDeterministicNonRetryableReadFailure(response, delivery)) {
+                return settle(buildLastFailureResult());
+              }
+              this.logger.debug(QUERY_LOG_MSG.READ_CANDIDATE_TRANSIENT_FAILURE,
+                {partitionId, address});
               if (await shouldBreakForPublishedLeaderReadRefusal({
                 requireCanonicalLeader, response, delivery, serviceInfo,
                 tryRefreshPublishedLeader,
-              })) {
-                break;
-              }
+              })) break;
               continue;
             }
             return settle({
@@ -680,11 +681,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               ),
             });
           } catch (error) {
-            const errorMessage =
-              typeof error?.message === 'string' &&
-              error.message.length > 0 ?
-                error.message :
-                ERRORS.QUERY_FAILED;
+            const errorMessage = resolveCaughtDeliveryErrorMessage(error);
             if (pendingWrite) {
               pendingWrite = false;
               if (!this.isNoHandlerFailure(errorMessage)) {
@@ -747,20 +744,15 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               continue;
             }
 
-            // §1.12: For reads, catch transient transport errors
-            // and try the next candidate.
+            // §1.12: For reads, catch transient transport errors and try the
+            // next candidate, except deterministic payload/frame refusals.
             if (forRead) {
-              this.logger.debug(QUERY_LOG_MSG.READ_CANDIDATE_TRANSIENT_FAILURE, {
-                partitionId,
-                address,
-                error: errorMessage,
-              });
-              recordCandidateFailure(
-                errorMessage,
-                error,
-                serviceInfo?.nodeId,
-                address,
-              );
+              recordCandidateFailure(errorMessage, error, serviceInfo?.nodeId, address);
+              if (isDeterministicNonRetryableReadFailure(error)) {
+                return settle(buildLastFailureResult());
+              }
+              this.logger.debug(QUERY_LOG_MSG.READ_CANDIDATE_TRANSIENT_FAILURE,
+                {partitionId, address, error: errorMessage});
               continue;
             }
             logQueryRoutingFailure(this.logger, partitionId, address, errorMessage);

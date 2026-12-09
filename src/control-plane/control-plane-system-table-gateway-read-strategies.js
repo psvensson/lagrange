@@ -13,6 +13,9 @@ import {
 } from './control-plane-system-table-gateway-shared.js';
 import {isValidLeaderReadAuthorityWitness} from
   './control-plane-authoritative-read-witness.js';
+import {
+  executeSqlEngineReadWithPagination,
+} from '../cdc/system-table-paginated-read.js';
 
 const COMPLETE_TABLE_READ_SQL_PATTERN =
   /^SELECT\s+\*\s+FROM\s+([A-Za-z_][A-Za-z0-9_]*)\s*;?$/iu;
@@ -472,7 +475,9 @@ const controlPlaneSystemTableGatewayReadStrategyMethods = {
         CONTROL_PLANE_SYSTEM_TABLE_GATEWAY_ERROR.SQL_QUERY_ENGINE_UNAVAILABLE,
       );
     }
-    const result = await sqlQueryEngine.executeQuery(
+    const result = await executeSqlEngineReadWithPagination(
+      sqlQueryEngine,
+      tableName,
       sql,
       params,
       queryOptions,

@@ -4,6 +4,7 @@ import {readLowerStateField} from '../utils/state-field-read.js';
 import {
   applySuccessfulCandidateAffinity,
   resolveRedirectParticipantNodeId,
+  shouldAbortFailedRedirectResponse,
 } from './query-executor-partition-failure.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {UNKNOWN_OUTCOME_DECISION} from './query-executor-unknown-outcome.js';
@@ -351,7 +352,13 @@ function handleFailedRedirectResponse(context, redirectAddress,
   } = context;
   candidateState.markAttemptedAddress?.(redirectAddress);
   const redirectFailureMessage = resolveRedirectFailureMessage(redirectResponse);
-  if (redirectUnknownDecision === UNKNOWN_OUTCOME_DECISION.UNRESOLVABLE) {
+  if (shouldAbortFailedRedirectResponse(
+    forRead,
+    redirectUnknownDecision,
+    UNKNOWN_OUTCOME_DECISION.UNRESOLVABLE,
+    redirectResponse,
+    transport,
+  )) {
     recordCandidateFailure(
       redirectFailureMessage, redirectResponse, redirectParticipantNodeId, redirectAddress);
     return {action: REDIRECT_STEP_ACTION.RETURN, useLastFailure: true};

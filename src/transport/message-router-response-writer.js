@@ -19,6 +19,7 @@ import {
   TRANSPORT_TYPEOF,
 } from '../constants/transport.js';
 import {resolveTimeSource} from '../time/time-source.js';
+import {ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE} from './transport-error-codes.js';
 
 const {ZERO, ONE} = TRANSPORT_NUM;
 const UTF8_ENCODING = 'utf8';
@@ -123,12 +124,16 @@ function capErrorText(error, maxErrorTextChars) {
   return raw.length <= maxErrorTextChars ? raw : raw.slice(ZERO, maxErrorTextChars);
 }
 
-function serializeQueuedErrorResponseFrame(message, error, maxErrorTextChars) {
+function serializeQueuedErrorResponseFrame(
+  message, error, maxErrorTextChars, errorCode = null,
+) {
   return JSON.stringify({
     type: ROUTER_MESSAGE_TYPE.SERVICE_RESPONSE,
     messageId: message?.messageId,
     sourceAddress: message?.sourceAddress,
     error: capErrorText(error, maxErrorTextChars),
+    ...(typeof errorCode === TRANSPORT_TYPEOF.STRING && errorCode.length > ZERO ?
+      {errorCode} : {}),
   });
 }
 
@@ -657,6 +662,7 @@ class ServiceResponseWriter {
         message,
         ROUTER_ERROR_MSG.serviceResponseFrameOversized(byteLength, this.maxFrameBytes),
         this.maxErrorTextChars,
+        ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
       );
       byteLength = Buffer.byteLength(wirePayload, UTF8_ENCODING);
     }

@@ -5,7 +5,7 @@
     "admin-diagnostics": 128,
     "architecture-governance": 21,
     "bootstrap-membership": 372,
-    "cdc-metadata": 100,
+    "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 248,
     "convergence-topology": 88,
@@ -22,13 +22,13 @@
     "storage-raft": 176,
     "test-infrastructure": 193,
     "transactions": 19,
-    "transport-messaging": 125,
+    "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3030,
-  "digest": "fnv1a32-90ed83a6",
+  "censusSize": 3032,
+  "digest": "fnv1a32-972201a8",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ec295007",
+  "observationDigest": "fnv1a32-fd8c00c8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -434,6 +434,7 @@
     "test/cdc/routed-system-table-write-answers-at-commit.test.js": "cdc-metadata",
     "test/cdc/runtime-cdc-wiring.test.js": "cdc-metadata",
     "test/cdc/schema-default-application.property.test.js": "cdc-metadata",
+    "test/cdc/system-table-paginated-read.test.js": "cdc-metadata",
     "test/cdc/unique-constraint-handling.property.test.js": "cdc-metadata",
     "test/cdc/websocket-address-derivation.property.test.js": "cdc-metadata",
     "test/cdc/write-then-read-projection-census.test.js": "cdc-metadata",
@@ -2960,6 +2961,7 @@
     "test/transport/transport-semantic-outcome.test.js": "transport-messaging",
     "test/transport/uniform-message-routing.property.test.js": "transport-messaging",
     "test/transport/uniform-websocket-delivery.property.test.js": "transport-messaging",
+    "test/transport/wire-frame-budget-and-oversized-retry.test.js": "transport-messaging",
     "test/utils/assert.property.test.js": "runtime-primitives",
     "test/utils/canonical-json-data.test.js": "runtime-primitives",
     "test/utils/correlation-id-presence.property.test.js": "runtime-primitives",
@@ -5471,6 +5473,12 @@
       ],
       "directories": [
         "src"
+      ]
+    },
+    "test/cdc/system-table-paginated-read.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js"
       ]
     },
     "test/cdc/write-then-read-projection-census.test.js": {
@@ -36047,8 +36055,7 @@
     "test/transport/message-router-response-writer.test.js": {
       "files": [
         "src/partition/partition-participant-transaction-cutover-constants.js",
-        "src/transport/message-router-response-writer.js",
-        "src/transport/transport-error-codes.js"
+        "src/transport/message-router-response-writer.js"
       ]
     },
     "test/transport/message-router-superseded-delivery-completion.test.js": {
@@ -36240,6 +36247,12 @@
     "test/transport/transport-semantic-outcome.test.js": {
       "files": [
         "src/rebalancer/replica-operation-constants.js"
+      ]
+    },
+    "test/transport/wire-frame-budget-and-oversized-retry.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js"
       ]
     },
     "test/utils/formation-hot-path-fast-paths.test.js": {

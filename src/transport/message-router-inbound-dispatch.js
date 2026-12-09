@@ -573,7 +573,7 @@ class MessageRouterInboundDispatch {
    * @private
    */
   handleServiceResponse(message) {
-    const {messageId, result, error, noHandler} = message;
+    const {messageId, result, error, errorCode, noHandler} = message;
     this.logger.debug(ROUTER_LOG_MSG.SERVICE_RESPONSE_RECEIVED, {
       messageId,
       hasError: Boolean(error),
@@ -581,6 +581,7 @@ class MessageRouterInboundDispatch {
     const disposition = this.resolveServiceResponseDisposition(messageId, {
       result,
       error,
+      errorCode,
       noHandler,
     });
     this.recordServiceResponseDisposition(disposition);

@@ -69,6 +69,8 @@ const DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS = 5000;
 const MEMBERSHIP_DEFERRED_PROPAGATED_CATCHUP_FAILED_MSG =
   'Deferred non-write-leader propagated cache catch-up failed';
 const DEFERRED_PROPAGATED_CATCHUP_COOLDOWN_MS = 30000;
+const DEFERRED_CATCHUP_FAILURE_BACKOFF_MULTIPLIER = 2;
+const DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS = 120000;
 const DEFERRED_PROPAGATED_CATCHUP_MAX_ATTEMPTS_PER_TABLE = 1;
 const DEFERRED_PROPAGATED_CATCHUP_OUTCOME = Object.freeze({
   CATCHUP_UNAVAILABLE:
@@ -222,22 +224,50 @@ function canWriteTableLocally(cdcIntegrationService, tableName) {
   );
 }
 
+function applyDeferredCatchupFailureBackoff(
+  baseCooldownMs,
+  consecutiveFailures = 0,
+) {
+  const failures =
+    Number.isSafeInteger(consecutiveFailures) && consecutiveFailures > 0 ?
+      consecutiveFailures :
+      0;
+  if (failures === 0) {
+    return baseCooldownMs;
+  }
+  const backedOffMs = Math.min(
+    DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
+    DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS *
+      (DEFERRED_CATCHUP_FAILURE_BACKOFF_MULTIPLIER ** failures),
+  );
+  return Math.max(baseCooldownMs, backedOffMs);
+}
+
+function didDeferredCatchupSummaryFail(summary) {
+  return Array.isArray(summary?.tablesFailed) &&
+    summary.tablesFailed.length > 0;
+}
+
 function resolveDeferredPropagatedCatchupCooldownMs(
   systemTableCache,
   cdcIntegrationService,
+  consecutiveFailures = 0,
 ) {
+  let baseCooldownMs = DEFERRED_PROPAGATED_CATCHUP_COOLDOWN_MS;
   if (canWriteTableLocally(cdcIntegrationService, TABLES.SERVICES)) {
     if (
       !canWriteTableLocally(cdcIntegrationService, TABLES.REPLICA_OPERATIONS) &&
       hasLocalNonTerminalReplicaOperations(systemTableCache)
     ) {
-      return DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS;
+      baseCooldownMs = DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS;
     }
-    return DEFERRED_PROPAGATED_CATCHUP_COOLDOWN_MS;
+  } else if (hasLocalServicesConvergenceGap(systemTableCache)) {
+    baseCooldownMs = DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS;
   }
-  return hasLocalServicesConvergenceGap(systemTableCache) ?
-    DEFERRED_PUBLICATIONS_CATCHUP_COOLDOWN_MS :
-    DEFERRED_PROPAGATED_CATCHUP_COOLDOWN_MS;
+  return applyDeferredCatchupFailureBackoff(
+    baseCooldownMs,
+    consecutiveFailures,
+  );
 }
 
 // The owner drive's bound was spent: the driver carries on unchanged (the
@@ -435,6 +465,8 @@ export {
   CONVERGENCE_OUTCOME,
   CONVERGENCE_REASON,
   CONVERGENCE_TRACE_LEVEL,
+  DEFERRED_CATCHUP_FAILURE_BACKOFF_MAX_MS,
+  DEFERRED_CATCHUP_FAILURE_BACKOFF_MULTIPLIER,
   DEFERRED_PROPAGATED_CATCHUP_MAX_ATTEMPTS_PER_TABLE,
   DEFERRED_PROPAGATED_CATCHUP_OUTCOME,
   DEFERRED_PROPAGATED_CATCHUP_TABLES,
@@ -452,7 +484,9 @@ export {
   OWNER_MEMBERSHIP_DRIVER_SNAP_MSG,
   OWNER_MEMBERSHIP_RECONCILE_TIMEOUT_MS,
   PRIORITY_SUMMARY_REFRESHED_REASON,
+  applyDeferredCatchupFailureBackoff,
   buildPublicationReadinessTraceFields,
+  didDeferredCatchupSummaryFail,
   hasCandidateAcknowledgementRefresh,
   hasCandidateStatusRefresh,
   hasPrioritySummaryRefreshClearedGap,
