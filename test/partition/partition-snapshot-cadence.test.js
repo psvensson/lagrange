@@ -7,6 +7,8 @@ import {describe, it} from 'node:test';
 
 import Database from 'better-sqlite3';
 
+import {CONFIG_KEY} from '../../src/config/config-key-constants.js';
+import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {
   readRaftDurabilityCensusSnapshot,
@@ -16,6 +18,17 @@ import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
 import {listCheckpointGenerations} from '../../src/raft/snapshot-checkpoint-store.js';
 import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
+import {
+  PERSISTED_TERM_STATE,
+  POLICY_DOMAIN,
+  getPersistedTermReaderStats,
+  hasBlockingWalTruncateReaders,
+  observePersistedPartitionTerm,
+  registerRetainedReaderCustody,
+  resetPersistedTermReaders,
+  resolveStorageIncarnation,
+  unregisterRetainedReaderCustody,
+} from '../../src/storage/retained-read-view-custody.js';
 import {createPartitionServiceLifecycleMethods} from
   '../../src/partition/partition-service-lifecycle-methods.js';
 import {
@@ -437,6 +450,155 @@ describe('partition snapshot cadence', () => {
     it('exports bounded default thresholds (16 MiB byte ceiling, 2,500 entry ceiling)', () => {
       assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 16 * 1024 * 1024);
       assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD, 2500);
+    });
+
+    it('B3-1: default ConfigurationManager snapshotThreshold (2500) is not shadowed by 10000', async (t) => {
+      ConfigurationManager.resetInstance();
+      ConfigurationManager.getInstance().initialize({});
+      t.after(() => ConfigurationManager.resetInstance());
+
+      assert.equal(
+        ConfigurationManager.getInstance().get(CONFIG_KEY.RAFT_SNAPSHOT_THRESHOLD),
+        2500,
+        'ConfigurationManager canonical default matches 2500',
+      );
+      const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-b3-1-default-p1');
+      const smallPayload = Buffer.from('{"k":1}', 'utf8').toString('base64');
+      db.transaction(() => {
+        const ins = db.prepare(
+          'INSERT OR REPLACE INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+        );
+        for (let idx = 1; idx <= 2600; idx += 1) {
+          ins.run(partitionId, idx, smallPayload);
+        }
+        db.prepare('UPDATE _raft_rs_hard_state SET commit_index = 2600 WHERE group_id = ?')
+          .run(partitionId);
+        db.prepare('UPDATE _raft_rs_applied_state SET applied_index = 2600 WHERE group_id = ?')
+          .run(partitionId);
+      })();
+
+      const service = {
+        partitionId,
+        tableName: 'items',
+        dbPath,
+        db,
+        role: RAFT_ROLE.LEADER,
+        isShutdown: false,
+        isShuttingDown: false,
+      };
+      // No entryThreshold override: exercises real production ConfigurationManager default.
+      const cadence = createPartitionSnapshotCadence({service});
+      const outcome = await cadence.tick(Date.now());
+      assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED,
+        '2,600 small entries (< 16 MiB) must trigger compaction under default 2,500 threshold');
+      assert.ok(outcome.compaction.removedEntryCount >= 2600);
+
+      // evaluatePartitionSnapshotCadence also defaults to 2,500 (not 10,000).
+      let compactedAt = null;
+      const syncEval = evaluatePartitionSnapshotCadence({
+        raftBackend: null,
+        committedWritesSinceSnapshot: 2500,
+        lastCommittedIndex: 2500,
+        raft: {
+          compactLog: (idx) => {
+            compactedAt = idx;
+            return {compacted: true};
+          },
+        },
+      });
+      assert.equal(syncEval.status, 'compacted');
+      assert.equal(compactedAt, 2500);
+    });
+
+    it('B3-2: idle PERSISTED_TERM_READER allows WAL TRUNCATE while active QUERY_READ_VIEW blocks it', async (t) => {
+      resetPersistedTermReaders();
+      t.after(() => resetPersistedTermReaders());
+
+      const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-b3-2-wal-p1');
+      db.pragma('journal_mode = WAL');
+      const payload = Buffer.from('W'.repeat(4096), 'utf8').toString('base64');
+      const appendLogBatch = (fromIdx, toIdx) => {
+        db.transaction(() => {
+          const ins = db.prepare(
+            'INSERT OR REPLACE INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+          );
+          for (let idx = fromIdx; idx <= toIdx; idx += 1) {
+            ins.run(partitionId, idx, payload);
+          }
+          db.prepare('UPDATE _raft_rs_hard_state SET commit_index = ? WHERE group_id = ?')
+            .run(toIdx, partitionId);
+          db.prepare('UPDATE _raft_rs_applied_state SET applied_index = ? WHERE group_id = ?')
+            .run(toIdx, partitionId);
+        })();
+      };
+
+      // (a) Open a real cached idle PERSISTED_TERM_READER on this replica's dbPath.
+      appendLogBatch(1, 30);
+      const termIdentity = {
+        dbPath,
+        partitionId,
+        replicaId: `${partitionId}-r1`,
+      };
+      const obsBefore = observePersistedPartitionTerm(termIdentity);
+      assert.equal(obsBefore.state, PERSISTED_TERM_STATE.OBSERVED);
+      assert.equal(obsBefore.term, 1);
+      const opensBefore = getPersistedTermReaderStats().openCount;
+      assert.equal(hasBlockingWalTruncateReaders(dbPath), false,
+        'idle PERSISTED_TERM_READER must not block WAL truncation');
+
+      const walPath = `${dbPath}-wal`;
+      assert.ok(fs.existsSync(walPath) && fs.statSync(walPath).size > 0,
+        'setup: replica -wal is non-empty before first compaction');
+
+      const service = {
+        partitionId,
+        tableName: 'items',
+        dbPath,
+        db,
+        role: RAFT_ROLE.LEADER,
+        isShutdown: false,
+        isShuttingDown: false,
+      };
+      const cadence = createPartitionSnapshotCadence({service, entryThreshold: 10});
+      const outcome1 = await cadence.tick(Date.now());
+      assert.equal(outcome1.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+      assert.equal(fs.existsSync(walPath) ? fs.statSync(walPath).size : 0, 0,
+        'idle PERSISTED_TERM_READER allows post-compaction wal_checkpoint(TRUNCATE) to 0 bytes');
+
+      const obsAfter = observePersistedPartitionTerm(termIdentity);
+      assert.equal(obsAfter.state, PERSISTED_TERM_STATE.OBSERVED,
+        'cached PERSISTED_TERM_READER remains healthy after WAL truncation');
+      assert.equal(obsAfter.term, 1);
+      assert.equal(getPersistedTermReaderStats().openCount, opensBefore,
+        'cached PERSISTED_TERM_READER handle was preserved, not closed and reopened');
+
+      // (b) With an active QUERY_READ_VIEW registered on dbPath, TRUNCATE must be skipped.
+      appendLogBatch(31, 60);
+      assert.ok(fs.existsSync(walPath) && fs.statSync(walPath).size > 0,
+        'setup: replica -wal is non-empty before second compaction');
+      const viewId = 'test-query-read-view-b3-2';
+      const incarnation = resolveStorageIncarnation({db, dbPath});
+      registerRetainedReaderCustody({
+        viewId,
+        incarnation,
+        policyDomain: POLICY_DOMAIN.QUERY_READ_VIEW,
+        closeHandler: () => true,
+      });
+      t.after(() => unregisterRetainedReaderCustody(viewId));
+      assert.equal(hasBlockingWalTruncateReaders(dbPath), true,
+        'active QUERY_READ_VIEW must block WAL truncation');
+
+      const walCountBefore = readRaftDurabilityCensusSnapshot().walCheckpoints.count;
+      const outcome2 = await cadence.tick(Date.now());
+      assert.equal(outcome2.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+      const walCountAfter = readRaftDurabilityCensusSnapshot().walCheckpoints.count;
+      assert.equal(walCountAfter - walCountBefore, 1,
+        'active QUERY_READ_VIEW runs PASSIVE only (1 checkpoint) and skips TRUNCATE');
+      assert.ok(fs.existsSync(walPath) && fs.statSync(walPath).size > 0,
+        'active QUERY_READ_VIEW preserves replica -wal (untruncated)');
+
+      unregisterRetainedReaderCustody(viewId);
+      assert.equal(hasBlockingWalTruncateReaders(dbPath), false);
     });
 
     it('truncates replica -wal and records durability census after async log compaction drain', async (t) => {

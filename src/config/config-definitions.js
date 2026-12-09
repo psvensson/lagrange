@@ -56,7 +56,7 @@ const DEFAULT_CONFIG = {
     adaptiveTimingIdleElectionTimeoutMaxMs: 5000,
     leaderActivationStabilizationMs: 250,
     leaderActivationNodeSpacingMs: 25,
-    snapshotThreshold: 10000,
+    snapshotThreshold: 2500,
     maxLogEntriesPerAppend: 100,
     leadershipWaitTimeoutMs: 30000,
     leadershipWaitBackoffMs: 100,

@@ -9,6 +9,7 @@ import path from 'node:path';
 
 import {readRaftDurabilityClockMs, recordRaftWalCheckpoint} from '../diagnostics/raft-durability-census.js';
 import {trackRaftSnapshotCadenceEvaluate} from '../diagnostics/raft-churn-sync-sections.js';
+import {DEFAULT_CONFIG} from '../config/config-definitions.js';
 import {CONFIG_KEY} from '../config/config-key-constants.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {LoggingService} from '../logging/logging-service.js';
@@ -27,7 +28,7 @@ import {resolveActiveMirrorRetentionBarrierIndex} from './partition-committed-st
 import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect-retention.js';
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
 import {gatherRetentionPins, isCatchupInstallActive, sweepCheckpointGenerations} from '../raft/snapshot-retention.js';
-import {inspectDbPathCustody} from '../storage/retained-read-view-custody.js';
+import {hasBlockingWalTruncateReaders} from '../storage/retained-read-view-custody.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 
 const {CONTROL_PLANE_PARTITION_IDS, PARTITION_SERVICE_DEFAULT} = PARTITION_SERVICE_SHARED;
@@ -67,7 +68,7 @@ const LOCAL_STR_FUNCTION = 'function';
 const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
 const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 const RAFT_SNAPSHOT_CADENCE_DEFAULT = Object.freeze({
-  ENTRY_THRESHOLD: 2500,
+  ENTRY_THRESHOLD: DEFAULT_CONFIG.raft.snapshotThreshold,
   BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB,
 });
 
@@ -97,8 +98,7 @@ function isWalCheckpointDbReady(db) {
 function canTruncatePassiveWal(dbPath, passive) {
   return Boolean(passive) && passive.busy === 0 && passive.log > 0 &&
     passive.checkpointed === passive.log &&
-    !inspectDbPathCustody(dbPath, {preserveIdleTermReaders: true})
-      .hasLiveOrUnclosedReaders;
+    !hasBlockingWalTruncateReaders(dbPath);
 }
 
 function checkpointCompactedReplicaWal(service, compaction) {
@@ -681,7 +681,6 @@ function createPartitionSnapshotCadence(options) {
   });
 }
 
-const DEFAULT_SERVICE_SNAPSHOT_THRESHOLD = 10000;
 const CADENCE_STATUS_COMPACTED = 'compacted';
 const CADENCE_STATUS_SKIPPED = 'skipped';
 const CADENCE_STATUS_FAILED = 'failed';
@@ -728,7 +727,7 @@ function resolveServiceSnapshotThreshold(service) {
   return Number.isSafeInteger(service?.snapshotThreshold) &&
     service.snapshotThreshold > 0 ?
     service.snapshotThreshold :
-    DEFAULT_SERVICE_SNAPSHOT_THRESHOLD;
+    RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD;
 }
 
 function resolveServiceCommitIndex(service) {

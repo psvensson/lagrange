@@ -41,6 +41,7 @@ const NO_GENERATION_INDEX = 0;
 
 const DECIMAL_RADIX = 10;
 const UTF8 = 'utf8';
+const ERRNO_ENOENT = 'ENOENT';
 
 // Owner-held in-process retention pins (ref-counted per resolved checkpointsRoot).
 // Protects active catch-up installs and receiver publish transitions across the
@@ -122,6 +123,11 @@ function isCatchupInstallActive(checkpointsRoot) {
   return inProcessRetentionPins.isCatchupActive(checkpointsRoot);
 }
 
+function hasInProcessCheckpointPins(checkpointsRoot) {
+  return inProcessRetentionPins.isCatchupActive(checkpointsRoot) ||
+    inProcessRetentionPins.listPinnedGenerations(checkpointsRoot).length > 0;
+}
+
 // Install-marker states that pin their generation (an active install). A
 // REJECTED marker is not an active install per R4 and does NOT pin — its
 // generation stays protected only by the newest/bounded rules.
@@ -142,11 +148,18 @@ function listNumericDirectories(root) {
   if (!fs.existsSync(root)) {
     return [];
   }
-  return fs.readdirSync(root, {withFileTypes: true})
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => parseGenerationDirName(entry.name))
-    .filter((index) => index !== null)
-    .sort((left, right) => left - right);
+  try {
+    return fs.readdirSync(root, {withFileTypes: true})
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => parseGenerationDirName(entry.name))
+      .filter((index) => index !== null)
+      .sort((left, right) => left - right);
+  } catch (error) {
+    if (error?.code === ERRNO_ENOENT) {
+      return [];
+    }
+    throw error;
+  }
 }
 
 /**
@@ -344,6 +357,7 @@ function sweepCheckpointGenerations(options) {
 
 export {
   gatherRetentionPins,
+  hasInProcessCheckpointPins,
   isCatchupInstallActive,
   listCheckpointGenerations,
   pinCatchupInstallRoot,

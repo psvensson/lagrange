@@ -562,9 +562,12 @@ function assertSplitOverlapRefusal(owner, partitionInfo, options) {
   const sourcePartitionId = resolvePartitionInfoId(
     options.partitionId ?? partitionInfo,
   );
+  if (!sourcePartitionId) {
+    throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_ALREADY_IN_PROGRESS);
+  }
   const guardOptions = {
     candidateRanges: [resolvePartitionRowKeyRange(partitionInfo)],
-    sourcePartitionIds: sourcePartitionId ? [sourcePartitionId] : null,
+    sourcePartitionIds: [sourcePartitionId],
     tableId: options.tableId,
     workflowId: options.workflowId,
     listTableInfos: owner.listTableInfos,
@@ -686,9 +689,15 @@ function assertSplitRegistrationOverlapGuardClear(owner, options) {
  * @return {void}
  */
 function assertMergeRegistrationOverlapGuardClear(owner, options) {
+  const normalizedSourceIds = normalizePartitionIdList(
+    options.sourcePartitionIds,
+  );
+  if (normalizedSourceIds.length < 2) {
+    throw new Error(MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS);
+  }
   const guardOptions = {
     candidateRanges: [options.leftRange, options.rightRange],
-    sourcePartitionIds: options.sourcePartitionIds,
+    sourcePartitionIds: normalizedSourceIds,
     tableId: options.tableId,
     workflowId: options.workflowId,
     listTableInfos: owner.listTableInfos,
