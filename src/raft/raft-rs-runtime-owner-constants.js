@@ -55,6 +55,8 @@ const CORE_OPERATION = Object.freeze({
   SET_CONF_STATE: 'set_conf_state',
   PERSIST_COMMIT_INDEX: 'persist_commit_index',
   STATUS: 'status',
+  TAKE_READY: 'take_ready',
+  ADVANCE_APPEND: 'advance_append',
 });
 const RUNTIME_COMMAND = Object.freeze({
   READ_STATUS: 'read-status',

@@ -57,6 +57,9 @@ const RAFT_RS_CHECKPOINT_REASON = Object.freeze({
   PAYLOAD_TABLES: 'raft_rs_payload_tables',
   PREPARED_TRANSACTIONS: 'prepared_participant_transactions',
   LOCAL_TRANSACTION_OPEN: 'local_transaction_open',
+  CATCHUP_INSTALL_ACTIVE: 'catchup_install_active',
+  REPLICA_RETIRING: 'replica_retiring',
+  DATABASE_CLOSED: 'database_closed',
 });
 
 // Typed creation outcomes. CREATED is the only success; every other outcome
@@ -67,7 +70,10 @@ const RAFT_CHECKPOINT_CREATION_OUTCOME = Object.freeze({
   UNSUPPORTED_ADAPTER: 'unsupported_adapter',
   APPLY_WATERMARK_DIVERGENCE: 'apply_watermark_divergence',
   PREPARED_TRANSACTIONS_PENDING: 'prepared_transactions_pending',
+  PUBLISH_FENCED: 'publish_fenced',
 });
+
+const SNAPSHOT_IO_WORKER_FLAG = '__lagrangeSnapshotIoWorker';
 
 // Typed validation outcomes (R1: partial, corrupt, unsupported, stale, and
 // foreign checkpoints SHALL be typed and never advertised as progress).
@@ -125,4 +131,5 @@ export {
   RAFT_RS_CHECKPOINT_PEER_RESERVATION_FIELDS,
   RAFT_RS_CHECKPOINT_PEER_RESERVATION_OPTIONAL_FIELDS,
   RAFT_RS_CHECKPOINT_REASON,
+  SNAPSHOT_IO_WORKER_FLAG,
 };

@@ -13,9 +13,13 @@ Its immediate history is the fork initially created during the quest
 `raft-backend-evaluation` (tag `raft-backend-evaluation/round-3-rejected-tree`
 for the three-fix intermediate build), then extended with the fourth fork fix
 (tagged recoverable binding refusals `{kind: "raft-rs-refusal", message}`),
-the fifth (a leader that applies its own removal steps down), and the sixth
-(in-place `MemStorage` compaction via `compact_log`).
-`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in seventh
+the fifth (a leader that applies its own removal steps down), the sixth
+(in-place `MemStorage` compaction via `compact_log`), the seventh (default
+`max_inflight_msgs = 8` matching the 8 MiB per-peer consensus buffer, with
+optional positive `maxInflightMsgs` override), and the eighth (`persist_ready`
+clamping `MemStorage` `hard_state.commit` to `compacted_snapshot_index` before
+`advance_append`).
+`pkg/raft_wasm_bg.wasm` and `pkg/raft_wasm.js` here are the checked-in eighth
 build attempt recorded in `artifact-digest.json`, and a test re-computes their
 digests and verifies agreement with `reproducibility.checkedInArtifactIsAttempt`.
 
@@ -187,3 +191,14 @@ Each was found by driving the binding and is measured before and after:
    suffix, pins `hard_state.commit` to `compact_index`, and swaps it into
    `RawNode`, freeing compacted entry buffers and vector capacity back to the
    WASM allocator without touching SQLite.
+7. **`create_node` caps `max_inflight_msgs` to `8` by default** (with an
+   optional positive `maxInflightMsgs` override; `0` is refused explicitly).
+   `raft::Config::default()` sets `max_inflight_msgs = 256`, which allowed up to
+   256 × 1 MiB outbound appends per peer against the 8 MiB per-peer consensus
+   buffer cap (`CONSENSUS_MAX_PEER_BUFFERED_BYTES`).
+8. **`persist_ready` clamps `MemStorage` `hard_state.commit` to
+   `compacted_snapshot_index` before `advance_append`.** Without clamping prior
+   to `advance_append`, `MemStorage::snapshot()` read the higher `rd.hs().commit`
+   when emitting `MsgSnapshot` to a lagging follower, producing a snapshot index
+   ahead of the durable compacted snapshot boundary and livelocking catch-up
+   acknowledgement.

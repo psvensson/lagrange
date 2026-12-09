@@ -5,7 +5,7 @@ import {COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE, PAR
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {extractEntriesMaxHlc} from './raft-rs-snapshot-witness.js';
-import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer} from './raft-rs-inbound-timer-custody.js';
+import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer, yieldInboundMacrotask} from './raft-rs-inbound-timer-custody.js';
 import {RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_COMMIT_DURABILITY} from './raft-rs-durable-store-constants.js';
 import {admitRaftRsMessage} from './raft-rs-ingress.js';
 import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
@@ -249,7 +249,9 @@ function invokeCore(group, operation, ...args) {
     const parameters = CORE_CALL_WITHOUT_HANDLE.has(operation) ?
       args : [group.handle, ...args];
     coreFaultInjector?.(group.groupId, operation, args);
-    return {ok: true, value: core[operation](...parameters)};
+    const run = group.runCoreOperation?.[operation];
+    const value = run ? run(() => core[operation](...parameters)) : core[operation](...parameters);
+    return {ok: true, value};
   } catch (error) {
     return coreCallFailure(group, operation, args, error);
   }
@@ -1141,14 +1143,9 @@ function applyEntries(group, expectedGeneration, entries) {
   return ENTRIES_APPLIED_OK;
 }
 
-function persistMemCommitIndex(group, expectedGeneration, ready, lightValue) {
-  if (group.compactedSnapshotIndex > 0n) {
-    return ready.hardState === undefined ? ENTRY_APPLY_DURABLE_OK :
-      invokeCoreAt(group, expectedGeneration,
-        CORE_OPERATION.PERSIST_COMMIT_INDEX, String(group.compactedSnapshotIndex));
-  }
-  return lightValue.commitIndex === undefined ? ENTRY_APPLY_DURABLE_OK :
-    invokeCoreAt(group, expectedGeneration,
+function persistMemCommitIndex(group, expectedGeneration, lightValue) {
+  return group.compactedSnapshotIndex > 0n || lightValue.commitIndex === undefined ?
+    ENTRY_APPLY_DURABLE_OK : invokeCoreAt(group, expectedGeneration,
       CORE_OPERATION.PERSIST_COMMIT_INDEX, lightValue.commitIndex);
 }
 
@@ -1185,13 +1182,13 @@ function applyLightEntries(group, expectedGeneration, entries, pendingCommit, co
   }
 }
 
-function finishLightReady(group, expectedGeneration, ready, lightValue) {
+function finishLightReady(group, expectedGeneration, lightValue) {
   const {pendingCommit, coalesce} = planLightCommitPersistence(group, lightValue);
   if (pendingCommit !== null && !coalesce) {
     const failed = persistLightCommitOrFail(group, pendingCommit);
     if (failed !== null) return settledTurn(failed);
   }
-  const memCommitted = persistMemCommitIndex(group, expectedGeneration, ready, lightValue);
+  const memCommitted = persistMemCommitIndex(group, expectedGeneration, lightValue);
   if (!memCommitted.ok) {
     if (coalesce) persistLightCommitOrFail(group, pendingCommit);
     return settledTurn(memCommitted.result);
@@ -1218,7 +1215,7 @@ function finishReady(group, expectedGeneration, ready, drainState) {
     const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
     if (!light.ok) return settledTurn(light.result);
     if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
-    return finishLightReady(group, expectedGeneration, ready, light.value);
+    return finishLightReady(group, expectedGeneration, light.value);
   }, admissionWaitOutcomes(group)));
   return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
     (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
@@ -1836,48 +1833,50 @@ function stepInboundBatch(group, expectedGeneration, firstEnvelope, budget) {
   })};
 }
 
+function stopDrain(group, value) {
+  group.draining = false;
+  return value;
+}
+
+function continueInboundAfterAsync(group, expectedGeneration, budget, continuation,
+  pending, onResume) {
+  return pendingTurn(pending.then((result) => {
+    if (result !== undefined && result.outcome !== CORE_OK) return stopDrain(group, result);
+    onResume();
+    return turnChainValue(drainInbound(group, expectedGeneration, budget, continuation));
+  }, (error) => {
+    group.draining = false;
+    throw error;
+  }));
+}
+
 function drainInbound(group, expectedGeneration, budget, continuation) {
   group.draining = true;
   try {
     while (budget.canContinue()) {
       const refused = refusedExecution(group, expectedGeneration);
-      if (refused !== null) {
-        group.draining = false;
-        return settledTurn(refused);
-      }
+      if (refused !== null) return stopDrain(group, settledTurn(refused));
       if (!group.identityRecorded) {
         clearInboundQueue(group);
         break;
       }
+      if (budget.shouldYieldMacrotask()) {
+        return continueInboundAfterAsync(group, expectedGeneration, budget, continuation,
+          yieldInboundMacrotask(), () => budget.onMacrotaskYield());
+      }
       budget.consume();
       const envelope = dequeueInboundEnvelope(group);
       const stepResult = stepInboundBatch(group, expectedGeneration, envelope, budget);
-      if (stepResult.done) {
-        group.draining = false;
-        return settledTurn(stepResult.result);
-      }
-      // A guarded envelope was never stepped and drained no Ready.
-      const ready = stepResult.ready;
+      if (stepResult.done) return stopDrain(group, settledTurn(stepResult.result));
+      const {ready} = stepResult;
       if (ready !== undefined && !ready.settled) {
-        return pendingTurn(ready.pending.then((readyResult) => {
-          if (readyResult.outcome !== CORE_OK) {
-            group.draining = false;
-            return readyResult;
-          }
-          return budget.onAsyncResume(), turnChainValue(drainInbound(
-            group, expectedGeneration, budget, continuation));
-        }, (error) => {
-          group.draining = false;
-          throw error;
-        }));
+        const waitEpoch = budget.beforeAsyncWait();
+        return continueInboundAfterAsync(group, expectedGeneration, budget, continuation,
+          ready.pending, () => budget.onAsyncResume(waitEpoch));
       }
-      if (ready !== undefined && ready.result.outcome !== CORE_OK) {
-        group.draining = false;
-        return ready;
-      }
+      if (ready !== undefined && ready.result.outcome !== CORE_OK) return stopDrain(group, ready);
     }
-    group.draining = false;
-    return continuation();
+    return stopDrain(group, continuation());
   } catch (error) {
     group.draining = false;
     throw error;
@@ -2150,6 +2149,7 @@ function createRuntimeDispatcher(request) {
     applyTransactionRolledBack: request.applyTransactionRolledBack,
     snapshotCatchupNeeded: request.snapshotCatchupNeeded,
     runApplySlice: request.runApplySlice,
+    runCoreOperation: request.runCoreOperation,
     admitScheduledEntry: request.admitScheduledEntry,
     holdForReseed: request.holdForReseed,
     reportFault: request.reportFault,

@@ -48,6 +48,7 @@ import {
   recordPendingSnapshot,
   settlePendingSnapshotAnswer,
 } from '../../src/raft/raft-rs-pending-snapshot.js';
+import {sendMessages} from '../../src/raft/raft-rs-peer-delivery.js';
 import {RUNTIME_FAULT_REPORT} from '../../src/raft/raft-rs-runtime-owner-constants.js';
 import {setActualCoreEntryObserver} from '../../src/raft/raft-rs-runtime-owner.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
@@ -955,4 +956,52 @@ test('w-response-term-validated: higher-term responses retire pre-step without o
     {msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE, from: '7', to: '1', commit: '5'}),
   OUTCOME.STALE_MESSAGE_TERM);
   assert.equal(lowGroup.pendingSnapshotPeers.has('7'), true);
+});
+
+test('w-d1-post-compaction-commit-advance: lagging voter converges when leader commits past compacted snapshot before MsgSnapshot',
+  {timeout: TEST_TIMEOUT_MS}, () =>
+    withLaggingVoter({
+      plan: ['serve'],
+      beforeReopen: async (context) => {
+        // Advance leader commit strictly past compactedAt BEFORE R3 reopens so
+        // persist_ready sees a higher rd.hs().commit prior to advance_append.
+        await write(context.leader, 500, 505);
+        assert.ok(
+          commitOf(context.leader) > context.compactedAt,
+          'leader commit advanced past compacted snapshot boundary',
+        );
+      },
+    }, async (context) => {
+      await answered(context, 1);
+      await converged(context);
+      assert.equal(context.offers.length, 1,
+        'single snapshot offer acknowledged at compactedAt without livelock');
+      assert.equal(context.offers[0].outcome, DISPATCH.SERVED);
+      assert.equal(context.offers[0].install, 'installed_and_recreated');
+      assert.deepEqual(unacknowledged(), []);
+      await appendsResume(context);
+    }));
+
+test('w-d1-canonical-boundary: sendMessages derives pending.index and leaderBoundary from one canonical boundary', () => {
+  const group = ownerGroup();
+  group.compactedSnapshotIndex = 42n;
+  group.resolvePeerAddress = () => 'node-2/partition/g-r2';
+  sendMessages(group, [{
+    msgType: RAFT_RS_MESSAGE_TYPE.SNAPSHOT,
+    from: '1',
+    to: '7',
+    term: '3',
+    snapshot: {metadata: {index: '99', term: '3'}},
+  }]);
+  const pending = group.pendingSnapshotPeers.get('7');
+  assert.ok(pending);
+  assert.equal(pending.index, '42', 'pending.index anchored to canonical compactedSnapshotIndex');
+  assert.equal(group.offered.length, 1);
+  assert.equal(group.offered[0].leaderBoundary, 42,
+    'decision.leaderBoundary matches pending.index identically');
+  assert.equal(
+    pendingSnapshotAckMessage(group, heartbeatFrom('7', '42'))?.index,
+    '42',
+    'follower commit at leaderBoundary acknowledges pending snapshot immediately',
+  );
 });

@@ -142,7 +142,7 @@ function stepBatchableInboundResponses(
   if (!isBatchableInboundEnvelope(group, firstEnvelope)) {
     return null;
   }
-  while (budget.canContinue() && canContinueBatch() &&
+  while (budget.canContinue() && !budget.shouldYieldMacrotask?.() && canContinueBatch() &&
       isBatchableInboundEnvelope(group, peekInboundEnvelope(group))) {
     budget.consume();
     const nextEnvelope = dequeueInboundEnvelope(group);

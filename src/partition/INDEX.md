@@ -150,7 +150,7 @@ documentClass: generated
 - [partition-service-learner-promotion-methods.js](partition-service-learner-promotion-methods.js) - Schedule the next learner promotion check. (importers: few)
 - [partition-service-learner-promotion-proof-methods.js](partition-service-learner-promotion-proof-methods.js) - The refusal a committed-membership answer gives a proof request, or null when the configuration names the learner as... (importers: few)
 - [partition-service-learner-promotion-wake-methods.js](partition-service-learner-promotion-wake-methods.js) - Per-service learner-promotion wake bookkeeping, created by the service constructor. (importers: few)
-- [partition-service-lifecycle-methods.js](partition-service-lifecycle-methods.js) - Stop all rebalancing activity for this partition. (importers: one)
+- [partition-service-lifecycle-methods.js](partition-service-lifecycle-methods.js) - Stop all rebalancing activity for this partition. (importers: few)
 - [partition-service-merge-replication-methods.js](partition-service-merge-replication-methods.js) - Failure acknowledgement per local phase at the moment a merge replication run fails. (importers: few)
 - [partition-service-merge-replication-resumption-methods.js](partition-service-merge-replication-resumption-methods.js) - Merge replication worker resumption for the source PartitionService: after a source restart or leader transition,... (importers: one)
 - [partition-service-merge-replication-state.js](partition-service-merge-replication-state.js) - Merge replication state helpers for the source PartitionService, mirroring... (importers: few)

@@ -36,8 +36,9 @@ import {
 } from './raft-rs-record-integer.js';
 import {
   compactRaftRsCommittedPrefix, compactRaftRsCommittedPrefixAsync,
+  drainCompactedLogPrefix, drainCompactedLogPrefixAsync,
   encodeSnapshotWitnessData, forgetAppliedMaxHlcIn, forgetSnapshotIndexIn,
-  hasLogEntryIn, readCompactedMaxHlcIn, readLogDataBytesInRangeIn,
+  hasCompactedLogRowsIn, hasLogEntryIn, readCompactedMaxHlcIn, readLogDataBytesInRangeIn,
   readLogEntryTermIn, readSnapshotIndexIn, resolveAppliedMaxHlcUpdate,
   syncSnapshotMaxHlcIn,
 } from './raft-rs-snapshot-witness.js';
@@ -657,6 +658,9 @@ class RaftRsDurableStore {
   static readSnapshotIndexIn(db, groupId) {
     return readSnapshotIndexIn(db, groupId);
   }
+  static hasCompactedLogRowsIn(db, groupId, upToIndex = null) {
+    return hasCompactedLogRowsIn(db, groupId, upToIndex);
+  }
   readSnapshotIndex(groupId) {
     return readSnapshotIndexIn(this.db, groupId);
   }
@@ -665,6 +669,12 @@ class RaftRsDurableStore {
   }
   compactCommittedPrefixAsync(groupId, options, pruneCompactedEffectsIn) {
     return compactRaftRsCommittedPrefixAsync(this, groupId, options, pruneCompactedEffectsIn);
+  }
+  drainCompactedLogPrefix(groupId, options) {
+    return drainCompactedLogPrefix(this, groupId, options);
+  }
+  drainCompactedLogPrefixAsync(groupId, options) {
+    return drainCompactedLogPrefixAsync(this, groupId, options);
   }
 
   /**

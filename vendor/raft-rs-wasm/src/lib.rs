@@ -45,6 +45,9 @@ struct HandleMap {
     map: HashMap<u32, NodeCtx>,
 }
 
+const DEFAULT_MAX_SIZE_PER_MSG: u64 = 1 * 1024 * 1024;
+const DEFAULT_MAX_INFLIGHT_MSGS: usize = 8;
+
 struct NodeCtx {
     _id: u64,
     rn: RawNode<MemStorage>,
@@ -54,6 +57,11 @@ struct NodeCtx {
     // was outstanding (see step_down_removed_leader); handed out with that
     // Ready's LightReady by advance_append.
     removed_leader_messages: Vec<Message>,
+    // FORK: durable compacted snapshot boundary pinned in MemStorage (0 when
+    // uncompacted). While > 0, persist_ready clamps MemStorage hard_state.commit
+    // to this boundary before advance_append runs so MemStorage::snapshot()
+    // never advertises a commit index ahead of the durable snapshot.
+    compacted_snapshot_index: u64,
     logger: Logger,
 }
 
@@ -77,6 +85,8 @@ struct CreateOpts {
     pre_vote: bool,
     #[serde(default)]
     check_quorum: bool,
+    #[serde(default)]
+    max_inflight_msgs: Option<usize>,
     #[serde(default)]
     bootstrap: Option<JsBootstrapIn>,
 }
@@ -405,6 +415,7 @@ pub fn create_node(opts: JsValue) -> Result<u32, JsValue> {
     }
 
     let storage = MemStorage::new_with_conf_state(conf_state);
+    let mut compacted_snapshot_index: u64 = 0;
 
     // If a bootstrap state is provided, seed the MemStorage BEFORE creating RawNode
     if let Some(ref bs) = opts.bootstrap {
@@ -414,9 +425,11 @@ pub fn create_node(opts: JsValue) -> Result<u32, JsValue> {
             // 1) Apply snapshot (if any)
             if let Some(ref snap_in) = bs.snapshot {
                 let s = json_to_snapshot(snap_in)?;
-                if s.get_metadata().get_index() > 0 {
+                let snap_index = s.get_metadata().get_index();
+                if snap_index > 0 {
                     wl.apply_snapshot(s)
                         .map_err(|e| jserr(&format!("apply_snapshot: {e}")))?;
+                    compacted_snapshot_index = snap_index;
                 }
             }
 
@@ -454,22 +467,22 @@ pub fn create_node(opts: JsValue) -> Result<u32, JsValue> {
         Some(ref a) => parse_u64(a).map_err(|e| jserr(&format!("applied parse: {e}")))?,
         None => 0,
     };
-    let mut cfg = Config {
+    let max_inflight_msgs = match opts.max_inflight_msgs {
+        Some(0) => return Err(jserr("max_inflight_msgs must be positive")),
+        Some(v) => v,
+        None => DEFAULT_MAX_INFLIGHT_MSGS,
+    };
+    let cfg = Config {
         id,
         election_tick: opts.election_tick as usize,
         heartbeat_tick: opts.heartbeat_tick as usize,
         pre_vote: opts.pre_vote,
         check_quorum: opts.check_quorum,
         applied,
+        max_size_per_msg: DEFAULT_MAX_SIZE_PER_MSG,
+        max_inflight_msgs,
         ..Default::default()
     };
-    // Set sane defaults
-    if cfg.max_size_per_msg == 0 {
-        cfg.max_size_per_msg = 1 * 1024 * 1024;
-    }
-    if cfg.max_inflight_msgs == 0 {
-        cfg.max_inflight_msgs = 256;
-    }
 
     let logger = Logger::root(Discard, o!());
 
@@ -487,6 +500,7 @@ pub fn create_node(opts: JsValue) -> Result<u32, JsValue> {
                 rn,
                 pending_ready: None,
                 removed_leader_messages: Vec::new(),
+                compacted_snapshot_index,
                 logger,
             },
         );
@@ -507,9 +521,11 @@ pub fn seed_storage(handle: u32, bootstrap: JsValue) -> Result<(), JsValue> {
         // 1) Apply snapshot (if any)
         if let Some(ref snap_in) = bs.snapshot {
             let s = json_to_snapshot(snap_in)?;
-            if s.get_metadata().get_index() > 0 {
+            let snap_index = s.get_metadata().get_index();
+            if snap_index > 0 {
                 wl.apply_snapshot(s)
                     .map_err(|e| jserr(&format!("apply_snapshot: {e}")))?;
+                n.compacted_snapshot_index = snap_index;
             }
         }
 
@@ -620,6 +636,7 @@ pub fn compact_log(handle: u32, compact_index: String) -> Result<(), JsValue> {
             wl.set_hardstate(hs);
         }
         *n.rn.mut_store() = fresh;
+        n.compacted_snapshot_index = target;
         Ok(())
     })
 }
@@ -683,9 +700,11 @@ pub fn persist_ready(handle: u32) -> Result<(), JsValue> {
 
             // Order matters: apply snapshot -> append entries -> set hard state
             let snap = rd.snapshot();
-            if snap.get_metadata().get_index() > 0 {
+            let snap_index = snap.get_metadata().get_index();
+            if snap_index > 0 {
                 wl.apply_snapshot(snap.clone())
                     .map_err(|e| jserr(&format!("apply_snapshot: {e}")))?;
+                n.compacted_snapshot_index = snap_index;
             }
 
             let ents = rd.entries();
@@ -695,7 +714,11 @@ pub fn persist_ready(handle: u32) -> Result<(), JsValue> {
             }
 
             if let Some(hs) = rd.hs() {
-                wl.set_hardstate(hs.clone());
+                let mut stored_hs = hs.clone();
+                if n.compacted_snapshot_index > 0 {
+                    stored_hs.set_commit(n.compacted_snapshot_index);
+                }
+                wl.set_hardstate(stored_hs);
             }
         }
 

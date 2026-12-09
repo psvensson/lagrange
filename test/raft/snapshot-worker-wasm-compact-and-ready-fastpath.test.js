@@ -23,11 +23,22 @@ import {test} from 'node:test';
 import Database from 'better-sqlite3';
 
 import {HLCTimestamp} from '../../src/hlc/hlc-timestamp.js';
+import {getSharedSyncSectionRegistry} from
+  '../../src/diagnostics/event-loop-gap-watchdog.js';
+import {RAFT_CHURN_SYNC_SECTION} from
+  '../../src/diagnostics/raft-churn-sync-sections.js';
+import {LoggingService} from '../../src/logging/logging-service.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from
   '../../src/partition/partition-mirror-effect-retention.js';
+import {
+  RAFT_SNAPSHOT_CADENCE_OUTCOME,
+  createPartitionSnapshotCadence,
+} from '../../src/partition/partition-snapshot-cadence.js';
 import {sha256Digest} from '../../src/runtime/oci-host-agent-durable-files.js';
 import {RAFT_COMPACTION_OUTCOME} from '../../src/raft/compaction-policy.js';
+import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
+import {RAFT_RS_MESSAGE_TYPE} from '../../src/raft/raft-rs-ingress-constants.js';
 import {
   compactRaftRsCommittedPrefixAsync,
 } from '../../src/raft/raft-rs-snapshot-witness.js';
@@ -43,20 +54,25 @@ import {
 import {computeRaftRsMaxCommittedHlc} from
   '../../src/raft/snapshot-application-content.js';
 import {
+  RAFT_CHECKPOINT_CREATION_OUTCOME,
   RAFT_CHECKPOINT_PAYLOAD_FILE,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
+  RAFT_RS_CHECKPOINT_REASON,
 } from '../../src/raft/snapshot-checkpoint-constants.js';
 import {
   createSqliteStateMachineCheckpoint,
+  listCheckpointGenerations,
   readCheckpoint,
   readCheckpointAsync,
 } from '../../src/raft/snapshot-checkpoint-store.js';
 import {
   compactRaftRsCommittedEntriesAsync,
 } from '../../src/raft/snapshot-compaction.js';
+import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
 import {
   RAFT_SNAPSHOT_INSTALL_OUTCOME,
 } from '../../src/raft/snapshot-install-constants.js';
+import {pinCatchupInstallRoot} from '../../src/raft/snapshot-retention.js';
 import {
   RAFT_SNAPSHOT_TRANSFER_ACCEPT_OUTCOME,
   RAFT_SNAPSHOT_TRANSFER_CHUNK_OUTCOME,
@@ -888,4 +904,371 @@ test('withCoalescedCommitIndex durably flushes commit_index when coalesced apply
     db.close();
     fs.rmSync(dir, {recursive: true, force: true});
   }
+});
+
+function drainRawNode(core, handle) {
+  const outbound = [];
+  while (core.has_ready(handle)) {
+    const rd = core.take_ready(handle);
+    if (rd.messages?.length) outbound.push(...rd.messages);
+    if (rd.persistedMessages?.length) outbound.push(...rd.persistedMessages);
+    if (rd.snapshot || rd.hardState || rd.entries?.length) {
+      core.persist_ready(handle);
+    }
+    const lr = core.advance_append(handle);
+    if (lr.messages?.length) outbound.push(...lr.messages);
+    core.advance_apply(handle);
+  }
+  return outbound;
+}
+
+function measureUnackedAppendBurst(core, createExtraOpts = {}) {
+  const h1 = core.create_node({
+    id: '1', peers: ['1', '2'], learners: [], applied: '0',
+    electionTick: 10, heartbeatTick: 2, preVote: false, checkQuorum: false,
+    ...createExtraOpts,
+  });
+  const h2 = core.create_node({
+    id: '2', peers: ['1', '2'], learners: [], applied: '0',
+    electionTick: 10, heartbeatTick: 2, preVote: false, checkQuorum: false,
+    ...createExtraOpts,
+  });
+  const handles = new Map([['1', h1], ['2', h2]]);
+  const pump = (msgs) => {
+    const queue = [...msgs];
+    while (queue.length > 0) {
+      const msg = queue.shift();
+      const target = handles.get(msg.to);
+      if (target === undefined) continue;
+      core.step(target, msg);
+      queue.push(...drainRawNode(core, target));
+    }
+  };
+  try {
+    core.campaign(h1);
+    pump(drainRawNode(core, h1));
+    assert.equal(core.status(h1).raftState, 2, 'node 1 elected leader');
+    // Replicate one entry so peer 2 transitions from Probe to Replicate state.
+    core.propose(h1, new Uint8Array([1]));
+    pump(drainRawNode(core, h1));
+    assert.equal(
+      core.status(h1).progress.find((p) => p.id === '2')?.state,
+      'Replicate',
+      'peer 2 is in Replicate state before burst',
+    );
+    // Propose 20 independent entries without delivering acks from peer 2.
+    let appendsToPeer2 = 0;
+    const payload = new Uint8Array(1024).fill(7);
+    for (let i = 0; i < 20; i += 1) {
+      core.propose(h1, payload);
+      const msgs = drainRawNode(core, h1);
+      appendsToPeer2 += msgs.filter(
+        (m) => m.to === '2' && m.msgType === RAFT_RS_MESSAGE_TYPE.APPEND,
+      ).length;
+    }
+    return appendsToPeer2;
+  } finally {
+    core.free(h1);
+    core.free(h2);
+  }
+}
+
+test('WASM max_inflight_msgs defaults to 8, supports positive override, and refuses 0', () => {
+  const requireBinding = createRequire(import.meta.url);
+  const core = requireBinding(raftRsBindingPaths().glue);
+
+  assert.equal(
+    measureUnackedAppendBurst(core),
+    8,
+    'default max_inflight_msgs caps unacked MsgAppend burst per peer at 8',
+  );
+  assert.equal(
+    measureUnackedAppendBurst(core, {maxInflightMsgs: 3}),
+    3,
+    'positive maxInflightMsgs override caps unacked MsgAppend burst at configured value',
+  );
+  assert.throws(
+    () => core.create_node({
+      id: '1', peers: ['1'], learners: [], applied: '0',
+      electionTick: 10, heartbeatTick: 2, preVote: false, checkQuorum: false,
+      maxInflightMsgs: 0,
+    }),
+    (err) => err && err.kind === 'raft-rs-refusal',
+    'maxInflightMsgs: 0 is explicitly refused with no silent fallback',
+  );
+});
+
+function pumpRawNodes(core, active, msgs) {
+  const queue = [...msgs];
+  const seen = [];
+  while (queue.length > 0) {
+    const msg = queue.shift();
+    seen.push(msg);
+    const target = active.get(msg.to);
+    if (target === undefined) continue;
+    core.step(target, msg);
+    queue.push(...drainRawNode(core, target));
+  }
+  return seen;
+}
+
+function proposeAndReplicateRaw(core, active, leader, count, baseByte) {
+  for (let i = 0; i < count; i += 1) {
+    core.propose(leader, new Uint8Array([baseByte + i]));
+    pumpRawNodes(core, active, drainRawNode(core, leader));
+  }
+}
+
+function stepPeer2ProposalAck(core, h1, h2) {
+  core.propose(h1, new Uint8Array([99]));
+  const propMsgs = drainRawNode(core, h1).filter((m) => m.to === '2');
+  for (const msg of propMsgs) {
+    core.step(h2, msg);
+    for (const reply of drainRawNode(core, h2).filter((m) => m.to === '1')) {
+      core.step(h1, reply);
+    }
+  }
+}
+
+test('D1 persist_ready clamps MemStorage commit before advance_append so MsgSnapshot matches compacted boundary', () => {
+  const requireBinding = createRequire(import.meta.url);
+  const core = requireBinding(raftRsBindingPaths().glue);
+  const baseOpts = {
+    peers: ['1', '2', '3'], learners: [], applied: '0',
+    electionTick: 10, heartbeatTick: 2, preVote: false, checkQuorum: false,
+  };
+  const h1 = core.create_node({id: '1', ...baseOpts});
+  const h2 = core.create_node({id: '2', ...baseOpts});
+  const h3 = core.create_node({id: '3', ...baseOpts});
+  const active = new Map([['1', h1], ['2', h2], ['3', h3]]);
+  try {
+    core.campaign(h1);
+    pumpRawNodes(core, active, drainRawNode(core, h1));
+    assert.equal(core.status(h1).raftState, 2);
+    proposeAndReplicateRaw(core, active, h1, 4, 1);
+    active.delete('3');
+    proposeAndReplicateRaw(core, active, h1, 3, 10);
+    const compactAt = core.status(h1).commit;
+    core.compact_log(h1, compactAt);
+    assert.equal(core.export_persisted_state(h1).hardState.commit, compactAt);
+
+    proposeAndReplicateRaw(core, active, h1, 3, 20);
+    assert.ok(BigInt(core.status(h1).commit) > BigInt(compactAt));
+    assert.equal(
+      core.export_persisted_state(h1).hardState.commit,
+      compactAt,
+      'persist_ready keeps MemStorage hard_state.commit clamped to compacted_snapshot_index',
+    );
+
+    const term = core.status(h1).term;
+    const p3Before = core.status(h1).progress.find((p) => p.id === '3');
+    const rejectedIdx = String(BigInt(p3Before.nextIdx) - 1n);
+    stepPeer2ProposalAck(core, h1, h2);
+    core.step(h1, {
+      msgType: RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE,
+      from: '3', to: '1', term, index: rejectedIdx, reject: true, rejectHint: '1',
+    });
+    const emitted = pumpRawNodes(core, active, drainRawNode(core, h1));
+    const snapMsg = emitted.find(
+      (m) => m.to === '3' && m.msgType === RAFT_RS_MESSAGE_TYPE.SNAPSHOT,
+    );
+    assert.ok(snapMsg, 'leader emits MsgSnapshot to lagging peer 3');
+    assert.equal(
+      snapMsg.snapshot.metadata.index,
+      compactAt,
+      'MsgSnapshot index equals compacted snapshot boundary, never post-compaction commit',
+    );
+    assert.equal(core.status(h1).progress.find((p) => p.id === '3')?.state, 'Snapshot');
+    core.step(h1, {
+      msgType: RAFT_RS_MESSAGE_TYPE.APPEND_RESPONSE,
+      from: '3', to: '1', term, index: compactAt, reject: false,
+    });
+    drainRawNode(core, h1);
+    assert.notEqual(
+      core.status(h1).progress.find((p) => p.id === '3')?.state,
+      'Snapshot',
+      'peer 3 exits Snapshot state on compactAt ack without livelocking',
+    );
+  } finally {
+    core.free(h1);
+    core.free(h2);
+    core.free(h3);
+  }
+});
+
+test('WASM take_ready and advance_append calls are attributed as event-loop sync sections', () => {
+  const registry = getSharedSyncSectionRegistry();
+  const takeBefore = registry.snapshot().sites[RAFT_CHURN_SYNC_SECTION.RAFT_TAKE_READY]?.count || 0;
+  const advBefore =
+    registry.snapshot().sites[RAFT_CHURN_SYNC_SECTION.RAFT_ADVANCE_APPEND]?.count || 0;
+  const cluster = new PartitionNodeCluster({
+    partitionId: 'sync-attr-p1',
+    replicaIds: ['sync-attr-p1-r1'],
+  });
+  try {
+    assert.ok(cluster.settle(() => cluster.leaderReplicaId() === 'sync-attr-p1-r1'));
+    assert.equal(cluster.propose('sync-attr-p1-r1', 'attr-cmd').result.outcome, 'CORE_OK');
+    assert.ok(cluster.settle(() =>
+      cluster.replica('sync-attr-p1-r1').appliedCommands.includes('attr-cmd')));
+    const snap = registry.snapshot().sites;
+    assert.ok(
+      (snap[RAFT_CHURN_SYNC_SECTION.RAFT_TAKE_READY]?.count || 0) > takeBefore,
+      'raft_take_ready sync section is recorded during real Raft Ready cycles',
+    );
+    assert.ok(
+      (snap[RAFT_CHURN_SYNC_SECTION.RAFT_ADVANCE_APPEND]?.count || 0) > advBefore,
+      'raft_advance_append sync section is recorded during real Raft Ready cycles',
+    );
+  } finally {
+    cluster.dispose();
+  }
+});
+
+test('D2 interrupted chunked compaction surfaces logDrainComplete=false and cadence resumes without new writes', async (t) => {
+  const workDir = makeTempDir(t, 'track-w1-d2-');
+  const dbPath = path.join(workDir, 'replica.db');
+  const checkpointsRoot = resolveReplicaCheckpointsRoot(dbPath);
+  const db = new Database(dbPath);
+  t.after(() => {
+    if (db.open) db.close();
+  });
+  const totalEntries = 2500;
+  seedLargeReplica(db, totalEntries, 16);
+
+  // Create a valid sealed checkpoint up front so tick 1 exercises chunked compaction.
+  const created = await createSqliteStateMachineCheckpoint({
+    db, identity: IDENTITY, checkpointsRoot, raftRsGroupId: PARTITION_ID,
+  });
+  assert.equal(created.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED);
+
+  // Intercept the first compaction commit so a user transaction stays open past
+  // awaitChunkPersistenceAdmission's 80ms poll window (~150ms), forcing early exit.
+  const origTx = db.transaction.bind(db);
+  let holdUserTxOnFirstCompact = true;
+  db.transaction = (fn) => {
+    const wrapped = origTx(fn);
+    return (...args) => {
+      const res = wrapped(...args);
+      if (holdUserTxOnFirstCompact && res && res.removedInFirstChunk !== undefined) {
+        holdUserTxOnFirstCompact = false;
+        db.exec('BEGIN');
+      }
+      return res;
+    };
+  };
+
+  LoggingService.resetInstance();
+  const logger = LoggingService.getInstance();
+  logger.initialize({level: 'warn'});
+  const warnLogs = [];
+  const origForSub = logger.forSubsystem.bind(logger);
+  logger.forSubsystem = (sub) => {
+    const child = origForSub(sub);
+    return {
+      ...child,
+      warn: (msg, ctx) => warnLogs.push({sub, msg, ctx}),
+      error: (msg, ctx) => warnLogs.push({sub, msg, ctx, level: 'error'}),
+    };
+  };
+  t.after(() => LoggingService.resetInstance());
+
+  const service = {
+    partitionId: PARTITION_ID,
+    tableName: STATE_TABLE,
+    dbPath,
+    db,
+    role: RAFT_ROLE.LEADER,
+    isShutdown: false,
+    isShuttingDown: false,
+  };
+  const cadence1 = createPartitionSnapshotCadence({
+    service,
+    entryThreshold: 10000,
+    deleteChunkSize: 500,
+  });
+  const tick1 = await cadence1.tick(Date.now());
+  assert.equal(tick1.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+  assert.equal(tick1.logDrainComplete, false, 'interrupted drain reports logDrainComplete=false');
+  assert.equal(tick1.logDeletePendingUpToIndex, totalEntries);
+  assert.equal(tick1.compaction.logDrainComplete, false);
+  assert.equal(tick1.compaction.removedEntryCount, 500);
+  assert.ok(
+    warnLogs.some((entry) => entry.ctx?.logDeletePendingUpToIndex === totalEntries),
+    'emits typed warning diagnostic when compacted log drain exits early',
+  );
+  const remainingAfterTick1 = db.prepare(
+    'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
+  ).get(PARTITION_ID).n;
+  assert.equal(remainingAfterTick1, 2000, '2,000 compacted rows still on disk after interruption');
+
+  // Release the user transaction and run a fresh cadence instance with ZERO new writes
+  // and full 10,000-entry / 256 MiB thresholds: durable snapshot_index check resumes drain!
+  db.exec('COMMIT');
+  const cadence2 = createPartitionSnapshotCadence({
+    service,
+    entryThreshold: 10000,
+    byteThresholdBytes: 256 * 1024 * 1024,
+    deleteChunkSize: 500,
+  });
+  const tick2 = await cadence2.tick(Date.now());
+  assert.equal(tick2.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+  assert.equal(tick2.logDrainComplete, true, 'subsequent tick finishes physical prefix drain');
+  assert.equal(tick2.compaction.removedEntryCount, 2000);
+  const remainingAfterTick2 = db.prepare(
+    'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
+  ).get(PARTITION_ID).n;
+  assert.equal(remainingAfterTick2, 0, 'all stranded _raft_rs_log rows reclaimed without new writes');
+
+  const tick3 = await cadence2.tick(Date.now());
+  assert.equal(tick3.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD);
+});
+
+test('D3 SEAL_CHECKPOINT publish is fenced against catchup install and replica retirement', async (t) => {
+  const workDir = makeTempDir(t, 'track-w1-d3-');
+  const dbPath = path.join(workDir, 'replica.db');
+  const checkpointsRoot = path.join(workDir, 'checkpoints');
+  const db = new Database(dbPath);
+  t.after(() => {
+    if (db.open) db.close();
+  });
+  seedLargeReplica(db, 30, 512);
+
+  // Case A: catchup install activates AFTER db.backup completes (while off-thread
+  // SEAL_CHECKPOINT is running) -> publish is fenced, no generation dir, no staging left.
+  let releaseCatchupPin = null;
+  const origBackup = db.backup.bind(db);
+  let activatePinAfterBackup = true;
+  db.backup = async (target) => {
+    await origBackup(target);
+    if (activatePinAfterBackup) {
+      activatePinAfterBackup = false;
+      releaseCatchupPin = pinCatchupInstallRoot(checkpointsRoot);
+    }
+  };
+  const fencedCatchup = await createSqliteStateMachineCheckpoint({
+    db, identity: IDENTITY, checkpointsRoot, raftRsGroupId: PARTITION_ID,
+  });
+  releaseCatchupPin?.();
+  assert.equal(fencedCatchup.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
+  assert.deepEqual(fencedCatchup.reasons, [RAFT_RS_CHECKPOINT_REASON.CATCHUP_INSTALL_ACTIVE]);
+  assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
+  assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging directory cleaned up when fenced');
+
+  // Case B: replica shutdown/retirement fence trips after db.backup completes.
+  let retired = false;
+  db.backup = async (target) => {
+    await origBackup(target);
+    retired = true;
+  };
+  const fencedRetire = await createSqliteStateMachineCheckpoint({
+    db,
+    identity: IDENTITY,
+    checkpointsRoot,
+    raftRsGroupId: PARTITION_ID,
+    isPublishFenced: () => retired,
+  });
+  assert.equal(fencedRetire.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
+  assert.deepEqual(fencedRetire.reasons, [RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING]);
+  assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
+  assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging directory cleaned up on retire');
 });

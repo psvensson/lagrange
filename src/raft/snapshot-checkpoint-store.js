@@ -26,6 +26,7 @@ import {
 } from './snapshot-io-worker.js';
 import {
   gatherRetentionPins,
+  isCatchupInstallActive,
   listCheckpointGenerations,
   sweepCheckpointGenerations,
 } from './snapshot-retention.js';
@@ -49,6 +50,88 @@ function freezeValidationResult(result) {
   });
 }
 
+const NOT_FENCED = Object.freeze({fenced: false});
+const NEVER_PUBLISH_FENCED = () => false;
+
+function fencedPublish(reason) {
+  return Object.freeze({fenced: true, reason});
+}
+
+function evaluateCheckpointPublishFence({db, checkpointsRoot, isPublishFenced}) {
+  if (isCatchupInstallActive(checkpointsRoot)) {
+    return fencedPublish(RAFT_RS_CHECKPOINT_REASON.CATCHUP_INSTALL_ACTIVE);
+  }
+  if (isPublishFenced()) {
+    return fencedPublish(RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING);
+  }
+  if (!db?.open) {
+    return fencedPublish(RAFT_RS_CHECKPOINT_REASON.DATABASE_CLOSED);
+  }
+  return NOT_FENCED;
+}
+
+async function runFencedSqliteBackup(db, stagingPayload, fenceContext) {
+  const beforeFence = evaluateCheckpointPublishFence(fenceContext);
+  if (beforeFence.fenced) {
+    return beforeFence;
+  }
+  try {
+    await db.backup(stagingPayload);
+    return NOT_FENCED;
+  } catch (error) {
+    const afterFence = evaluateCheckpointPublishFence(fenceContext);
+    if (afterFence.fenced) {
+      return afterFence;
+    }
+    throw error;
+  }
+}
+
+async function publishSealedCheckpoint(
+  {stagingDir, stagingPayload, checkpointsRoot, sealed, inProcessPins},
+  fenceContext,
+) {
+  const preDirFence = evaluateCheckpointPublishFence(fenceContext);
+  if (preDirFence.fenced) {
+    return creationResult(CREATION.PUBLISH_FENCED, [preDirFence.reason]);
+  }
+  const generationDir = path.join(
+    checkpointsRoot, String(sealed.committedIndex));
+  await ensureDirectoryAsync(generationDir);
+  const preRenameFence = evaluateCheckpointPublishFence(fenceContext);
+  if (preRenameFence.fenced) {
+    return creationResult(CREATION.PUBLISH_FENCED, [preRenameFence.reason]);
+  }
+  const finalPayload = path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
+  const stagedDescriptor = path.join(
+    stagingDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE);
+  await fs.promises.rename(stagingPayload, finalPayload);
+  await fsyncDirectoryAsync(generationDir);
+  await fs.promises.rename(
+    stagedDescriptor,
+    path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
+  );
+  await fsyncDirectoryAsync(generationDir);
+  sweepCheckpointGenerations({
+    checkpointsRoot,
+    pinnedGenerationIndexes: gatherRetentionPins({
+      checkpointsRoot,
+      inProcessPins,
+    }),
+  });
+  return creationResult(CREATION.CREATED, [], {
+    checkpointDir: generationDir,
+    descriptor: deepFreeze(sealed.descriptor),
+  });
+}
+
+function buildSealedRefusal(sealed) {
+  const extra = sealed.validation ?
+    {validation: freezeValidationResult(sealed.validation)} :
+    {};
+  return creationResult(sealed.outcome, sealed.reasons || [], extra);
+}
+
 /**
  * Create one sealed raft-rs checkpoint generation from a live file-backed
  * SQLite replica database. Backup runs asynchronously via SQLite's online
@@ -65,7 +148,13 @@ function freezeValidationResult(result) {
  * @return {Promise<Object>} typed creation result
  */
 async function createSqliteStateMachineCheckpoint(options) {
-  const {db, identity, checkpointsRoot, raftRsGroupId} = options;
+  const {
+    db,
+    identity,
+    checkpointsRoot,
+    raftRsGroupId,
+    isPublishFenced = NEVER_PUBLISH_FENCED,
+  } = options;
   if (!db || db.memory || !db.open) {
     return creationResult(CREATION.UNSUPPORTED_ADAPTER, ['memory_backed_db']);
   }
@@ -77,6 +166,11 @@ async function createSqliteStateMachineCheckpoint(options) {
     return creationResult(CREATION.PREPARED_TRANSACTIONS_PENDING,
       [RAFT_RS_CHECKPOINT_REASON.LOCAL_TRANSACTION_OPEN]);
   }
+  const fenceContext = {db, checkpointsRoot, isPublishFenced};
+  const preFence = evaluateCheckpointPublishFence(fenceContext);
+  if (preFence.fenced) {
+    return creationResult(CREATION.PUBLISH_FENCED, [preFence.reason]);
+  }
   await ensureDirectoryAsync(checkpointsRoot);
   const stagingDir = path.join(
     checkpointsRoot,
@@ -85,40 +179,25 @@ async function createSqliteStateMachineCheckpoint(options) {
   await ensureDirectoryAsync(stagingDir);
   const stagingPayload = path.join(stagingDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
   try {
-    await db.backup(stagingPayload);
+    const backupFence = await runFencedSqliteBackup(
+      db, stagingPayload, fenceContext);
+    if (backupFence.fenced) {
+      return creationResult(CREATION.PUBLISH_FENCED, [backupFence.reason]);
+    }
     const sealed = await runSnapshotWorkerTask(
       SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT,
       {stagingDir, stagingPayload, raftRsGroupId, identity},
     );
     if (sealed.outcome !== CREATION.CREATED) {
-      return creationResult(sealed.outcome, sealed.reasons || [],
-        sealed.validation ?
-          {validation: freezeValidationResult(sealed.validation)} : {});
+      return buildSealedRefusal(sealed);
     }
-    const generationDir = path.join(
-      checkpointsRoot, String(sealed.committedIndex));
-    await ensureDirectoryAsync(generationDir);
-    const finalPayload = path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
-    const stagedDescriptor = path.join(
-      stagingDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE);
-    await fs.promises.rename(stagingPayload, finalPayload);
-    await fsyncDirectoryAsync(generationDir);
-    await fs.promises.rename(
-      stagedDescriptor,
-      path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
-    );
-    await fsyncDirectoryAsync(generationDir);
-    sweepCheckpointGenerations({
+    return await publishSealedCheckpoint({
+      stagingDir,
+      stagingPayload,
       checkpointsRoot,
-      pinnedGenerationIndexes: gatherRetentionPins({
-        checkpointsRoot,
-        inProcessPins: options.inProcessPins,
-      }),
-    });
-    return creationResult(CREATION.CREATED, [], {
-      checkpointDir: generationDir,
-      descriptor: deepFreeze(sealed.descriptor),
-    });
+      sealed,
+      inProcessPins: options.inProcessPins,
+    }, fenceContext);
   } finally {
     await fs.promises.rm(stagingDir, {recursive: true, force: true});
   }

@@ -220,6 +220,7 @@ class PartitionServiceLifecycleMethods {
       await closePartitionConsensusResources(this);
       this.stopPeriodicSizeUpdates();
       this.stopPreparedStateHoldTimeoutSweep();
+      await this.snapshotCadence?.whenIdle?.();
       this.roleMutationHelper.shutdown();
       this.leaderNodeMutationHelper.shutdown();
       clearPartitionLifecycleListeners(this);

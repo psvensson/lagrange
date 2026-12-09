@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {describe, it} from 'node:test';
 
+import Database from 'better-sqlite3';
+
+import {LoggingService} from '../../src/logging/logging-service.js';
+import {RAFT_ROLE} from '../../src/raft/constants.js';
+import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
+import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
+import {listCheckpointGenerations} from '../../src/raft/snapshot-checkpoint-store.js';
+import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
+import {createPartitionServiceLifecycleMethods} from
+  '../../src/partition/partition-service-lifecycle-methods.js';
 import {
+  RAFT_SNAPSHOT_CADENCE_OUTCOME,
   canCompactPartitionRaftLog,
+  createPartitionSnapshotCadence,
   evaluatePartitionSnapshotCadence,
 } from '../../src/partition/partition-snapshot-cadence.js';
 import {
@@ -250,6 +266,166 @@ describe('partition snapshot cadence', () => {
       assert.equal(service.committedWritesSinceSnapshot, 2);
       assert.equal(service.lastSnapshotCadenceOutcome, outcome);
       assert.equal(warnings.length, 0);
+    });
+  });
+
+  describe('shutdown awaits in-flight snapshotCadence and guards closed-DB backup', () => {
+    function seedCadenceFixture(t, partitionId = 'cadence-d3-p1') {
+      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadence-d3-'));
+      t.after(() => fs.rmSync(workDir, {recursive: true, force: true}));
+      const dbPath = path.join(workDir, 'replica.db');
+      const db = new Database(dbPath);
+      t.after(() => {
+        if (db.open) db.close();
+      });
+      const registry = new RaftRsPeerIdentityRegistry(db);
+      const r1 = registry.registerReplica(`${partitionId}-r1`);
+      const confState = {
+        voters: [r1], learners: [], votersOutgoing: [], learnersNext: [], autoLeave: false,
+      };
+      const store = new RaftRsDurableStore(db);
+      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)');
+      db.prepare('INSERT INTO items (id, val) VALUES (1, ?)').run('hello');
+      store.transaction(() => {
+        store.putBootstrapAppliedState(partitionId, confState, {
+          bootstrapIndex: '0', admissionIndex: '0', membershipGenerationIndex: '0',
+        });
+        store.appendEntries(partitionId, [{
+          index: '1', term: '1', entryType: 0,
+          data: Buffer.from(JSON.stringify({sql: 'INSERT'})).toString('base64'),
+        }]);
+        store.putAppliedState(partitionId, '1', confState, undefined, '1');
+        store.putHardState(partitionId, {term: '1', vote: r1, commit: '1'});
+      });
+      return {dbPath, db, partitionId, checkpointsRoot: resolveReplicaCheckpointsRoot(dbPath)};
+    }
+
+    it('shutdown() awaits in-flight snapshotCadence tick before closing DB and logs zero errors', async (t) => {
+      const {dbPath, db, partitionId, checkpointsRoot} = seedCadenceFixture(t);
+      LoggingService.resetInstance();
+      const logging = LoggingService.getInstance();
+      logging.initialize({level: 'error'});
+      const loggedErrors = [];
+      const origForSub = logging.forSubsystem.bind(logging);
+      logging.forSubsystem = (sub) => {
+        const child = origForSub(sub);
+        return {
+          ...child,
+          error: (msg, ctx) => loggedErrors.push({sub, msg, ctx}),
+        };
+      };
+      t.after(() => LoggingService.resetInstance());
+
+      let backupStarted;
+      const backupEntered = new Promise((resolve) => {
+        backupStarted = resolve;
+      });
+      let releaseBackup;
+      const backupGate = new Promise((resolve) => {
+        releaseBackup = resolve;
+      });
+      const origBackup = db.backup.bind(db);
+      let dbOpenWhenBackupResumed = null;
+      db.backup = async (target) => {
+        backupStarted();
+        await backupGate;
+        dbOpenWhenBackupResumed = db.open;
+        return origBackup(target);
+      };
+
+      const service = new EventEmitter();
+      Object.assign(
+        service,
+        createPartitionServiceLifecycleMethods(),
+        PARTITION_SERVICE_PARTICIPANT_TRANSACTION_CADENCE_METHODS,
+        {
+          partitionId,
+          replicaId: `${partitionId}-r1`,
+          tableName: 'items',
+          dbPath,
+          db,
+          role: RAFT_ROLE.LEADER,
+          isShutdown: false,
+          isShuttingDown: false,
+          initialized: true,
+          leaderActivationGate: {shutdown: () => {}},
+          logger: {info: () => {}, warn: () => {}, error: () => {}, debug: () => {}},
+          stopPeriodicSizeUpdates: () => {},
+          roleMutationHelper: {shutdown: () => {}},
+          leaderNodeMutationHelper: {shutdown: () => {}},
+          releasePendingCommittedWrites: () => {},
+          pendingCDCEventDeliveries: new Set(),
+          cdcSubscribers: new Map(),
+          cdcSubscriberWrappers: new Map(),
+          cdcSubscriberStates: new Map(),
+          transport: null,
+          unifiedAddress: `node-1/partition/${partitionId}-r1`,
+          transportHandler: null,
+        },
+      );
+      service.snapshotCadence = createPartitionSnapshotCadence({service, entryThreshold: 1});
+
+      const tickPromise = service.snapshotCadence.tick(Date.now());
+      await backupEntered;
+      assert.equal(service.snapshotCadence.isInFlight(), true);
+
+      let shutdownResolved = false;
+      const shutdownPromise = service.shutdown().then(() => {
+        shutdownResolved = true;
+      });
+      // Give shutdown microtasks a chance to advance — it MUST wait on snapshotCadence!
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(shutdownResolved, false, 'shutdown waits for in-flight snapshotCadence tick');
+      assert.equal(db.open, true, 'DB stays open while in-flight snapshotCadence tick drains');
+
+      releaseBackup();
+      const [tickOutcome] = await Promise.all([tickPromise, shutdownPromise]);
+      assert.equal(dbOpenWhenBackupResumed, true, 'DB remained open until backup completed');
+      assert.equal(shutdownResolved, true, 'shutdown completed cleanly after cadence tick settled');
+      assert.equal(db.open, false, 'DB closed after in-flight cadence tick finished');
+      assert.equal(tickOutcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER);
+      assert.deepEqual(listCheckpointGenerations(checkpointsRoot), [],
+        'fenced shutdown tick never publishes checkpoint generation');
+      assert.deepEqual(loggedErrors, [], 'zero cadence tick errors logged during shutdown');
+    });
+
+    it('closed-DB db.backup() on retiring replica returns typed NOT_LEADER without logging error', async (t) => {
+      const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-close-p1');
+      LoggingService.resetInstance();
+      const logging = LoggingService.getInstance();
+      logging.initialize({level: 'error'});
+      const loggedErrors = [];
+      const origForSub = logging.forSubsystem.bind(logging);
+      logging.forSubsystem = (sub) => {
+        const child = origForSub(sub);
+        return {
+          ...child,
+          error: (msg, ctx) => loggedErrors.push({sub, msg, ctx}),
+        };
+      };
+      t.after(() => LoggingService.resetInstance());
+
+      const service = {
+        partitionId,
+        tableName: 'items',
+        dbPath,
+        db,
+        role: RAFT_ROLE.LEADER,
+        isShutdown: false,
+        isShuttingDown: false,
+      };
+      const origBackup = db.backup.bind(db);
+      db.backup = async (target) => {
+        service.isShuttingDown = true;
+        db.close();
+        return origBackup(target);
+      };
+
+      const cadence = createPartitionSnapshotCadence({service, entryThreshold: 1});
+      const outcome = await cadence.tick(Date.now());
+      assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER);
+      assert.deepEqual(loggedErrors, [],
+        'closed-DB backup during teardown logs zero Partition snapshot cadence tick failed errors');
     });
   });
 });

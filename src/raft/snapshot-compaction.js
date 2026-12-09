@@ -108,7 +108,7 @@ async function validateRaftRsCompactionProofAsync(db, groupId, toIndex, proof) {
   return validateProofDescriptor(db, groupId, toIndex, proofRead);
 }
 
-function buildRaftRsCompactionSpec(descriptor, toIndex, retentionFloorIndex) {
+function buildRaftRsCompactionSpec(descriptor, toIndex, retentionFloorIndex, deleteChunkSize) {
   const exactBoundaryMatch = descriptor.lastIncludedIndex === toIndex;
   return {
     toIndex,
@@ -123,6 +123,7 @@ function buildRaftRsCompactionSpec(descriptor, toIndex, retentionFloorIndex) {
       undefined,
     maxCommittedHlc: descriptor.maxCommittedHlc,
     retentionFloorIndex,
+    ...(deleteChunkSize !== undefined ? {deleteChunkSize} : {}),
   };
 }
 
@@ -153,10 +154,16 @@ function precheckCompactionRequest(db, groupId, request, pruneCompactedEffectsIn
   }
   const currentBoundary = Number(
     RaftRsDurableStore.readSnapshotIndexIn(db, groupId));
-  if (toIndex <= currentBoundary) {
+  if (toIndex < currentBoundary) {
     return {refusal: compactionRefusal(OUTCOME.ALREADY_COMPACTED)};
   }
-  return {refusal: null, toIndex, proof};
+  if (toIndex === currentBoundary) {
+    if (!RaftRsDurableStore.hasCompactedLogRowsIn(db, groupId, currentBoundary)) {
+      return {refusal: compactionRefusal(OUTCOME.ALREADY_COMPACTED)};
+    }
+    return {refusal: null, toIndex, proof, resumeDrainOnly: true};
+  }
+  return {refusal: null, toIndex, proof, resumeDrainOnly: false};
 }
 
 function compactRaftRsCommittedEntries(db, groupId, request,
@@ -172,10 +179,19 @@ function compactRaftRsCommittedEntries(db, groupId, request,
     return validated.refusal;
   }
   const store = new RaftRsDurableStore(db);
+  if (checked.resumeDrainOnly) {
+    return store.drainCompactedLogPrefix(groupId, {
+      deleteChunkSize: request.deleteChunkSize,
+    });
+  }
   return store.compactCommittedPrefix(
     groupId,
     buildRaftRsCompactionSpec(
-      validated.descriptor, checked.toIndex, request.retentionFloorIndex),
+      validated.descriptor,
+      checked.toIndex,
+      request.retentionFloorIndex,
+      request.deleteChunkSize,
+    ),
     pruneCompactedEffectsIn,
   );
 }
@@ -206,15 +222,42 @@ async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
     return unsupportedRaftCompactionResult();
   }
   const store = new RaftRsDurableStore(db);
+  if (checked.resumeDrainOnly) {
+    return store.drainCompactedLogPrefixAsync(groupId, {
+      deleteChunkSize: request.deleteChunkSize,
+    });
+  }
   return store.compactCommittedPrefixAsync(
     groupId,
     buildRaftRsCompactionSpec(
-      validated.descriptor, checked.toIndex, request.retentionFloorIndex),
+      validated.descriptor,
+      checked.toIndex,
+      request.retentionFloorIndex,
+      request.deleteChunkSize,
+    ),
     pruneCompactedEffectsIn,
   );
+}
+
+/**
+ * Resume physical deletion of `_raft_rs_log` rows at or below the already
+ * durably recorded `_raft_rs_snapshot.snapshot_index` boundary.
+ * @param {Object} db - Open better-sqlite3 database.
+ * @param {string} groupId - Raft group identifier.
+ * @param {Object} [options] - `{deleteChunkSize?}`.
+ * @return {Promise<Object>} Frozen typed compaction outcome.
+ */
+async function drainCompactedRaftRsLogPrefixAsync(db, groupId, options = {}) {
+  if (!db?.open || db.memory ||
+      !RaftRsDurableStore.hasDurableRecordIn(db, groupId)) {
+    return unsupportedRaftCompactionResult();
+  }
+  const store = new RaftRsDurableStore(db);
+  return store.drainCompactedLogPrefixAsync(groupId, options);
 }
 
 export {
   compactRaftRsCommittedEntries,
   compactRaftRsCommittedEntriesAsync,
+  drainCompactedRaftRsLogPrefixAsync,
 };
