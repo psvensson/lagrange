@@ -691,3 +691,97 @@ test('a witness that is a convergence probe is observed elsewhere and not counte
   assert.deepEqual(plan.observedElsewhere.map((entry) => entry.path), ['test/contract/alpha.test.js']);
   assert.equal(plan.witnessCount, 2);
 });
+
+const SCENARIO_A_CONTRACT_ID = 'lagrange-scenario-a-live-admission';
+const IMPORT_GRAPH_CONTRACT_ID = 'import-graph-producer-binding';
+const SCENARIO_A_WITNESS_TESTS = Object.freeze([
+  'test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js',
+  'test/distributed/reference-client/lagrange-visibility-probe.test.js',
+  'test/distributed/reference-client/lagrange-scenario-a-slices.test.js',
+]);
+const IMPORT_GRAPH_WITNESS_TESTS = Object.freeze([
+  'test/scripts/dependency-policy-producer-binding.test.js',
+  'test/scripts/impact-proof-cone-producer.test.js',
+]);
+const SCENARIO_A_INDIRECT_PATHS = Object.freeze([
+  'test/distributed/run-runtime-helpers.js',
+  'scripts/checks/oltp-scenario-a-lagrange-live-admission-guard.js',
+  'test/distributed/harness/oltp-scenario-a-lagrange-runtime-preflight.js',
+]);
+const IMPORT_GRAPH_INDIRECT_PATHS = Object.freeze([
+  'scripts/global-owner-debt-inventory/constants.js',
+]);
+
+test(
+  'real impact contracts select Scenario A and import-graph witnesses for indirect paths in Tier 1',
+  (t) => {
+    const realRegistry = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, IMPACT_CONTRACTS_PATH), UTF8),
+    );
+    const realSubsystems = JSON.parse(
+      fs.readFileSync(path.join(REPO_ROOT, SUBSYSTEM_MANIFEST_PATH), UTF8),
+    );
+    const scenarioAContract = realRegistry.contracts[SCENARIO_A_CONTRACT_ID];
+    const importGraphContract = realRegistry.contracts[IMPORT_GRAPH_CONTRACT_ID];
+    assert.ok(scenarioAContract, `real registry declares ${SCENARIO_A_CONTRACT_ID}`);
+    assert.ok(importGraphContract, `real registry declares ${IMPORT_GRAPH_CONTRACT_ID}`);
+
+    const classes = {
+      'test/smoke/core.test.js': 'test-infrastructure',
+      'test/spine/core.test.js': 'test-infrastructure',
+    };
+    const extraFiles = {};
+    for (const contract of [scenarioAContract, importGraphContract]) {
+      for (const ownerPath of contract.owners) {
+        assert.equal(fs.existsSync(path.join(REPO_ROOT, ownerPath)), true,
+          `real contract owner exists: ${ownerPath}`);
+        extraFiles[ownerPath] = '// contract owner\n';
+      }
+      for (const testPath of contract.tests) {
+        assert.ok(realSubsystems.classes[testPath],
+          `real contract witness is classified: ${testPath}`);
+        classes[testPath] = realSubsystems.classes[testPath];
+      }
+    }
+
+    const dir = createSyntheticRepo(t, {
+      classes,
+      extraFiles,
+      importers: {},
+      impactRegistry: {
+        ...SENTINEL_REGISTRY,
+        contracts: {
+          ...SENTINEL_REGISTRY.contracts,
+          [SCENARIO_A_CONTRACT_ID]: scenarioAContract,
+          [IMPORT_GRAPH_CONTRACT_ID]: importGraphContract,
+        },
+      },
+    });
+
+    for (const changedPath of SCENARIO_A_INDIRECT_PATHS) {
+      const plan = selectDailyProofPlan({root: dir, changedPaths: [changedPath]});
+      assert.equal(plan.kind, SELECTION_PRECISE, changedPath);
+      assert.equal(plan.witnessCount, SCENARIO_A_WITNESS_TESTS.length, changedPath);
+      for (const witness of SCENARIO_A_WITNESS_TESTS) {
+        assert.deepEqual(
+          reasonsOf(plan, witness),
+          [`${REASON_IMPACT_WITNESS}: ${SCENARIO_A_CONTRACT_ID}`],
+          `${changedPath} selects ${witness}`,
+        );
+      }
+    }
+
+    for (const changedPath of IMPORT_GRAPH_INDIRECT_PATHS) {
+      const plan = selectDailyProofPlan({root: dir, changedPaths: [changedPath]});
+      assert.equal(plan.kind, SELECTION_PRECISE, changedPath);
+      assert.equal(plan.witnessCount, IMPORT_GRAPH_WITNESS_TESTS.length, changedPath);
+      for (const witness of IMPORT_GRAPH_WITNESS_TESTS) {
+        assert.deepEqual(
+          reasonsOf(plan, witness),
+          [`${REASON_IMPACT_WITNESS}: ${IMPORT_GRAPH_CONTRACT_ID}`],
+          `${changedPath} selects ${witness}`,
+        );
+      }
+    }
+  },
+);

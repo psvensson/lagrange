@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
+import {parse as parseYaml} from 'yaml';
 
 import {runScenarios} from '../../run.js';
 import {computeSourceFingerprint} from '../../../../src/diagnostics/source-fingerprint.js';
@@ -19,6 +20,12 @@ import {
   clearEvents,
   events,
 } from '../__fixtures__/scenario-with-prestart.js';
+import {
+  evaluateLagrangeScenarioALiveAdmissionGuard,
+} from '../../../scripts/oltp-scenario-a-lagrange-live-admission-guard-witness.js';
+
+const SCENARIO_A_WORKFLOW_PATH = '.github/workflows/lagrange-scenario-a-live-admission.yml';
+const UTF8_ENCODING = 'utf8';
 
 const SCENARIO_PATH = new URL('../../scenarios/scenario-a-visibility-lagrange.js',
   import.meta.url).pathname;
@@ -172,3 +179,38 @@ test('the runner consumes preStart before constructing and starting its cluster'
   assert.equal(result.report.scenarios[0].passed, true);
   assert.deepEqual(events.slice(0, 4), ['preStart', 'construct', 'start', 'run']);
 });
+
+test('Scenario A live admission guard passes with zero pre-start boundary deficit', () => {
+  const result = evaluateLagrangeScenarioALiveAdmissionGuard();
+  assert.equal(Object.isFrozen(result), true);
+  assert.equal(result.metric, 0);
+  assert.match(
+    result.summary,
+    /^oltp-scenario-a-lagrange-live-admission-guard: PASS \{"admissions":9,"proofIds":\d+\}$/u,
+  );
+});
+
+test(
+  'Scenario A workflow is manual-dispatch only without duplicate import-graph runs',
+  async () => {
+    const workflowText = await readFile(SCENARIO_A_WORKFLOW_PATH, UTF8_ENCODING);
+    const workflow = parseYaml(workflowText);
+    assert.ok(workflow && typeof workflow.on === 'object' && workflow.on !== null);
+    assert.equal(Object.hasOwn(workflow.on, 'push'), false,
+      'ordinary ci.yml enforces Scenario A admission via impact-contracts.json');
+    assert.equal(Object.hasOwn(workflow.on, 'pull_request'), false,
+      'Scenario A workflow must not duplicate pull_request CI');
+    assert.equal(Object.hasOwn(workflow.on, 'workflow_dispatch'), true,
+      'Scenario A workflow remains available for manual dispatch');
+    assert.doesNotMatch(workflowText, /generate-global-owner-debt-inventory\.js/u,
+      'Scenario A workflow must not run independent import-graph generation');
+    assert.doesNotMatch(workflowText, /impact-graph-seal\.json/u,
+      'Scenario A workflow must not duplicate import-graph seal verification');
+    assert.doesNotMatch(workflowText, /dependency-policy-producer-binding\.test\.js/u,
+      'Scenario A workflow must not duplicate import-graph producer binding tests');
+    assert.doesNotMatch(workflowText, /impact-proof-cone-producer\.test\.js/u,
+      'Scenario A workflow must not duplicate impact-proof-cone producer tests');
+    assert.match(workflowText, /scripts\/checks\/oltp-scenario-a-lagrange-live-admission-guard\.js/u,
+      'manual workflow keeps the Scenario A admission guard reachable');
+  },
+);

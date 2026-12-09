@@ -2523,6 +2523,57 @@
         "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js",
         "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js"
       ]
+    },
+    "lagrange-scenario-a-live-admission": {
+      "description": "Lagrange Scenario A live admission proof plan, pre-start admission boundary, runtime preflight, public-PG context, nine Scenario A Lagrange scenarios, reference-client probes/observers, live admission guard and its witness, and the manual dispatch workflow form one ordinary-CI contract.",
+      "owners": [
+        ".github/workflows/lagrange-scenario-a-live-admission.yml",
+        "scripts/checks/oltp-scenario-a-lagrange-live-admission-guard.js",
+        "test/scripts/oltp-scenario-a-lagrange-live-admission-guard-witness.js",
+        "test/distributed/run-runtime-helpers.js",
+        "test/distributed/harness/oltp-scenario-a-comparison-systems.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-gate.js",
+        "test/distributed/harness/oltp-scenario-a-proof-cases.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-proof-plan.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-live-admission.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-runtime-preflight.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-visibility-case.js",
+        "test/distributed/harness/__fixtures__/scenario-with-prestart.js",
+        "test/distributed/scenarios/scenario-a-visibility-lagrange.js",
+        "test/distributed/scenarios/scenario-a-new-order-contention-lagrange.js",
+        "test/distributed/scenarios/scenario-a-payment-lagrange.js",
+        "test/distributed/scenarios/scenario-a-order-status-lagrange.js",
+        "test/distributed/scenarios/scenario-a-delivery-lagrange.js",
+        "test/distributed/scenarios/scenario-a-stock-level-lagrange.js",
+        "test/distributed/scenarios/scenario-a-failure-atomicity-lagrange.js",
+        "test/distributed/scenarios/scenario-a-retryable-conflict-lagrange.js",
+        "test/distributed/scenarios/scenario-a-durability-lagrange.js",
+        "test/distributed/reference-client/lagrange-visibility-probe.js",
+        "test/distributed/reference-client/lagrange-payment-observer.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/lagrange-delivery-observer.js",
+        "test/distributed/reference-client/lagrange-retryable-conflict-probe.js"
+      ],
+      "tests": [
+        "test/distributed/harness/__tests__/scenario-a-prestart-admission.test.js",
+        "test/distributed/reference-client/lagrange-visibility-probe.test.js",
+        "test/distributed/reference-client/lagrange-scenario-a-slices.test.js"
+      ]
+    },
+    "import-graph-producer-binding": {
+      "description": "The canonical import-graph producer, its inventory constants/helpers, dependency-policy classifier, and dependency-policy.json bind directly to the dependency-policy producer and impact-proof-cone producer witness tests.",
+      "owners": [
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/global-owner-debt-inventory/constants.js",
+        "scripts/global-owner-debt-inventory/helpers.js",
+        "scripts/global-owner-debt-inventory/dependency-policy.js",
+        "dependency-policy.json"
+      ],
+      "tests": [
+        "test/scripts/dependency-policy-producer-binding.test.js",
+        "test/scripts/impact-proof-cone-producer.test.js"
+      ]
     }
   },
   "coupledPairs": {
