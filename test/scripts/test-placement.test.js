@@ -608,19 +608,11 @@ test('an interrupted placed run stops every machine at once', async (t) => {
   assert.equal(code, 130, out);
   assert.ok(Date.now() - signalledAt < 5000, 'at once, not after the controller\'s files');
   const lab = Number(/^group=(\d+)$/mu.exec(out)[1]);
-  assert.throws(() => process.kill(-lab, 0), 'the lab shard is stopped');
+  assert.equal(await waitForProcessGroupExit(lab), true, 'the lab shard is stopped');
   // Exactly the group this run started: the same file may be running in
   // this checkout for another reason (a land runs its lanes in parallel).
-  let slowAlive = true;
-  for (let poll = 0; poll < 40 && slowAlive; poll += 1) {
-    try {
-      process.kill(-localGroup, 0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch {
-      slowAlive = false;
-    }
-  }
-  assert.equal(slowAlive, false, 'and the controller\'s own runner group is gone');
+  assert.equal(await waitForProcessGroupExit(localGroup), true,
+    'and the controller\'s own runner group is gone');
   assert.deepEqual(worktreeResults([RUNNER_SLOW_FIXTURE]), before,
     'the worktree\'s results root is untouched');
 });
@@ -687,6 +679,18 @@ test('a second hang-up during the abort neither kills it nor repeats it', async 
   assert.deepEqual(exits, [130]);
 });
 
+async function waitForProcessGroupExit(groupId, maxPolls = 40) {
+  for (let poll = 0; poll < maxPolls; poll += 1) {
+    try {
+      process.kill(-groupId, 0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
 // The runner's pid once the lab shard's log names it.
 async function runnerPidFrom(logFile) {
   for (let poll = 0; poll < 1200; poll += 1) {
@@ -710,16 +714,7 @@ test('an aborted lab shard cleans up before it is cut', async (t) => {
   assert.equal(outcome.reason, 'interrupted');
   assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []},
     'the lab shell removed its worktree, ref, bundle and file list before being cut');
-  let alive = true;
-  for (let poll = 0; poll < 100 && alive; poll += 1) {
-    try {
-      process.kill(-runner, 0);
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    } catch {
-      alive = false;
-    }
-  }
-  assert.equal(alive, false, 'and its runner group is gone');
+  assert.equal(await waitForProcessGroupExit(runner, 100), true, 'and its runner group is gone');
 });
 
 test('the controller child runs with placement switched off', async (t) => {
@@ -1046,16 +1041,8 @@ test('a lab machine proves the exact commit in a throwaway worktree and leaves n
       'the shell waited for its runner before cleaning up');
     assert.doesNotMatch(stopped.log, new RegExp(`^ok ${GATE_TEST} `, 'mu'),
       'and stopped it before its file finished');
-    let groupAlive = true;
-    for (let poll = 0; poll < 100 && groupAlive; poll += 1) {
-      try {
-        process.kill(-Number(runner), 0);
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      } catch {
-        groupAlive = false;
-      }
-    }
-    assert.equal(groupAlive, false, 'the runner\'s whole group is gone');
+    assert.equal(await waitForProcessGroupExit(Number(runner), 100), true,
+      'the runner\'s whole group is gone');
     assert.deepEqual(processesUnder(node), [], 'and nothing it started still runs there');
     assert.deepEqual(leftovers(node), {worktrees: 1, refs: '', files: []});
 

@@ -360,6 +360,7 @@ test('Property 14: Code Path Uniqueness', async (t) => {
       'trust',
       'certificate',
       'join-token',
+      'wire-codec',
     ];
     const belongsToTransport = (transportFile) =>
       transportTokens.some((token) => transportFile.includes(token));
