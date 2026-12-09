@@ -5,7 +5,7 @@ import {COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE, PAR
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {extractEntriesMaxHlc} from './raft-rs-snapshot-witness.js';
-import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer, yieldInboundMacrotask} from './raft-rs-inbound-timer-custody.js';
+import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, rearmRuntimeRecoveryTimerIfIdle, scheduleHeldGroupRecoveries, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer, yieldInboundMacrotask} from './raft-rs-inbound-timer-custody.js';
 import {RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_COMMIT_DURABILITY} from './raft-rs-durable-store-constants.js';
 import {admitRaftRsMessage} from './raft-rs-ingress.js';
 import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
@@ -154,9 +154,7 @@ function groupFailed(group, failed) {
   } : freshRecovery(group, failure, now);
   group.health = RECOVERY_REQUIRED;
   announceNoRole(group);
-  if (runtimeHealth === HEALTHY) {
-    scheduleGroupRecovery(group, retryAfterMsOf(group));
-  }
+  if (runtimeHealth === HEALTHY) scheduleGroupRecovery(group, retryAfterMsOf(group));
   return failed;
 }
 
@@ -545,9 +543,7 @@ function invalidateRuntimeGroups() {
 function failedRuntimeReplacement(trigger, failure) {
   invalidateRuntimeGroups();
   const windowMs = recoveryRetryWindowMsOf(trigger.timing);
-  runtimeRecovery.failure = {
-    phase: failure.phase, reason: failure.reason,
-  };
+  runtimeRecovery.failure = {phase: failure.phase, reason: failure.reason};
   runtimeRecovery.retryNotBefore = runtimeRecovery.clock.now() + windowMs;
   scheduleGroupRecovery(trigger, windowMs);
   return runtimeRecoveryOutcome(trigger);
@@ -658,9 +654,7 @@ function restoreGroupsIntoNewCore(trigger, restoredGroups) {
       const opening = openingForReplacement(group);
       if (opening === null || group.closed) continue;
       const restored = openGroupInCurrentRuntime(group, opening);
-      if (restored.outcome === CORE_FATAL) {
-        return failedRuntimeReplacement(trigger, restored);
-      }
+      if (restored.outcome === CORE_FATAL) return failedRuntimeReplacement(trigger, restored);
       if (restored.outcome !== CORE_OK) {
         groupHostFailure(group, restored.phase, restored.reason);
         continue;
@@ -692,13 +686,16 @@ function settleAbandonedReplacement() {
   }
 }
 
-// Every restored group other than the trigger still owed this generation's
-// resumption gets it on its own clock.
+// Every restored group other than the trigger gets its resumption on its own
+// clock; any live group left held during replacement gets its recovery timer.
 function scheduleRestoredResumptions(trigger, restoredGroups, generation) {
   for (const group of restoredGroups) {
     if (group === trigger || group.closed ||
         group.pendingRuntimeResume !== generation) continue;
     scheduleRuntimeResumption(group, generation);
+  }
+  if (runtimeHealth === HEALTHY && generation === runtimeGeneration) {
+    scheduleHeldGroupRecoveries(groups, RECOVERY_REQUIRED, retryAfterMsOf, scheduleGroupRecovery);
   }
 }
 
@@ -706,8 +703,9 @@ function scheduleRestoredResumptions(trigger, restoredGroups, generation) {
 // native refusal holds only its group; a trap aborts the shared attempt and
 // invalidates even handles already rebuilt in that attempt.
 function replaceRuntime(trigger) {
-  if (runtimeHealth === REPLACING || (runtimeRecovery !== null &&
-      runtimeRecovery.clock.now() < runtimeRecovery.retryNotBefore)) {
+  if (runtimeHealth === REPLACING) return settledTurn(runtimeRecoveryOutcome(trigger));
+  if (runtimeRecovery !== null && runtimeRecovery.clock.now() < runtimeRecovery.retryNotBefore) {
+    rearmRuntimeRecoveryTimerIfIdle(groups, trigger, runtimeRecovery, scheduleGroupRecovery);
     return settledTurn(runtimeRecoveryOutcome(trigger));
   }
   runtimeRecovery ??= {clock: trigger.timers,
@@ -821,9 +819,7 @@ function settleReconstruction(group, attemptedAt, result) {
       durableProgress: durableProgressOf(group),
     };
   }
-  if (runtimeHealth === HEALTHY) {
-    scheduleGroupRecovery(group, retryAfterMsOf(group));
-  }
+  if (runtimeHealth === HEALTHY) scheduleGroupRecovery(group, retryAfterMsOf(group));
   // A core outcome other than a host failure (a refusal, a trap) is answered
   // as it is; otherwise the group is held by the failure it recorded.
   return result.outcome === CORE_OK || result.outcome === HOST_FAILURE ?
@@ -893,8 +889,10 @@ function runReconstruction(group, attemptedAt) {
 
 function reconstructGroup(group) {
   if (insideRetryWindow(group)) {
-    return settledTurn(
-      recoveryOutcome(group, RUNTIME_REASON.RECOVERY_DEFERRED));
+    if (runtimeHealth === HEALTHY && group.recoveryTimer === null) {
+      scheduleGroupRecovery(group, Math.max(1, Math.ceil(retryAfterMsOf(group))));
+    }
+    return settledTurn(recoveryOutcome(group, RUNTIME_REASON.RECOVERY_DEFERRED));
   }
   if (!persistenceAdmitted(group)) {
     scheduleGroupRecovery(group, PERSISTENCE_ADMISSION_WAIT.POLL_INTERVAL_MS);

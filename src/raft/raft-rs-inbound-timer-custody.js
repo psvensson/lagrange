@@ -457,6 +457,41 @@ function scheduleOwnedRecoveryTimer(group, delayMs, isNeeded, onWake, onThrow) {
   group.tail.then(arm, arm).catch((error) => onThrow(group, error));
 }
 
+function isRecoverableLiveGroup(group) {
+  return !group.closed && group.reseedHold === null;
+}
+
+function selectRuntimeRecoveryOwner(groups, trigger, clock) {
+  let matchingClock = null;
+  let eligible = null;
+  for (const group of groups.values()) {
+    if (!isRecoverableLiveGroup(group)) continue;
+    if (group[TIMER_SLOT.RECOVERY] !== null) return null;
+    if (matchingClock === null && group.timers === clock) matchingClock = group;
+    if (eligible === null) eligible = group;
+  }
+  if (matchingClock !== null) return matchingClock;
+  return isRecoverableLiveGroup(trigger) ? trigger : eligible;
+}
+
+function rearmRuntimeRecoveryTimerIfIdle(groups, trigger, runtimeRecovery, schedule) {
+  const owner = selectRuntimeRecoveryOwner(groups, trigger, runtimeRecovery.clock);
+  if (owner === null) return;
+  const remainingMs = runtimeRecovery.retryNotBefore - runtimeRecovery.clock.now();
+  schedule(owner, Math.max(1, Math.ceil(remainingMs)));
+}
+
+function scheduleHeldGroupRecoveries(groups, recoveryRequiredHealth, delayOf, schedule) {
+  for (const group of groups.values()) {
+    if (isRecoverableLiveGroup(group) &&
+        group.health === recoveryRequiredHealth &&
+        group.pendingRuntimeResume === null &&
+        group[TIMER_SLOT.RECOVERY] === null) {
+      schedule(group, delayOf(group));
+    }
+  }
+}
+
 function cancelOwnedResumptionTimer(group) {
   cancelGroupTimer(group, TIMER_SLOT.RESUME);
 }
@@ -484,6 +519,8 @@ export {
   cancelOwnedRecoveryTimer,
   cancelOwnedResumptionTimer,
   createGroupInboundDrainBudget,
+  rearmRuntimeRecoveryTimerIfIdle,
+  scheduleHeldGroupRecoveries,
   scheduleOwnedRecoveryTimer,
   scheduleOwnedResumptionTimer,
   yieldInboundMacrotask,
