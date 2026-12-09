@@ -8,6 +8,9 @@ import {
 import {
   CONTROL_PLANE_PUBLICATION_MODE,
 } from '../../src/control-plane/control-plane-readiness-constants.js';
+import {
+  MEMBERSHIP_PUBLICATION_PLANNING_SOURCE,
+} from '../../src/control-plane/control-plane-readiness-service.js';
 
 import {
   readSharedNodeRows,
@@ -100,5 +103,77 @@ test('one planning enqueue performs one node-table read and the consumed ' +
   t.ok(counters.getAllNodeReads <= 3,
     'one cache change plus one readiness read stay within three node-table ' +
       `reads (observed ${counters.getAllNodeReads})`);
+  t.end();
+});
+
+test('getAllNodeReadinessSync reuses warm owner snapshots and memoizes ' +
+  'DIRECT_PUBLICATION_ROW across readinessSnapshotGeneration advances',
+async (t) => {
+  const {service, cache, nodeIds} = createCountingService();
+  t.teardown(() => service.shutdown());
+  const owner = service.readinessPlanningSnapshotOwner;
+  let buildCount = 0;
+  const origBuild = service.buildNodeReadinessSyncCurrent;
+  service.buildNodeReadinessSyncCurrent = function(...args) {
+    buildCount += 1;
+    return origBuild.apply(this, args);
+  };
+
+  // Cold DIRECT_PUBLICATION_ROW builds each node once, then repeated calls
+  // (including across readinessSnapshotGeneration increments) reuse the memo.
+  const firstBulk = service.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(firstBulk.length, NODE_COUNT, 'cold bulk read returns all nodes');
+  t.equal(buildCount, NODE_COUNT, 'cold bulk read builds each node once');
+
+  buildCount = 0;
+  service.readinessSnapshotGeneration += 1;
+  service.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(
+    buildCount,
+    0,
+    'repeated DIRECT_PUBLICATION_ROW bulk read after readinessSnapshotGeneration advance builds 0 times',
+  );
+
+  // Semantic node row change invalidates memo for the changed node.
+  cache.applySystemTableChange(TABLES.NODES, 'UPDATE', {
+    [COLUMN.NODE_ID]: nodeIds[0],
+    status: 'active',
+    revision: 9,
+  });
+  service.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(
+    buildCount,
+    1,
+    'single node row update invalidates only the affected node in direct-publication memo',
+  );
+
+  // Warm owner completed snapshots satisfy DIRECT_PUBLICATION_ROW with 0 builds
+  // even when directPublicationReadinessMemoByNodeId and stored snapshots are empty.
+  for (const nodeId of nodeIds) {
+    owner.reconcile(nodeId, {options: {}});
+  }
+  await owner.queue.awaitCurrentWorkIdle();
+  service.directPublicationReadinessMemoByNodeId?.clear();
+  service.lastReadinessSnapshotByNodeId?.clear();
+  buildCount = 0;
+  const warmBulk = service.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(warmBulk.length, NODE_COUNT, 'warm owner bulk read returns all nodes');
+  t.equal(
+    buildCount,
+    0,
+    'warm owner snapshots satisfy DIRECT_PUBLICATION_ROW bulk read with 0 builds',
+  );
   t.end();
 });

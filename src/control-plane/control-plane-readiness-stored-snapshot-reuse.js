@@ -1,5 +1,10 @@
 import {CONTROL_PLANE_READINESS_SERVICE_SHARED} from
   './control-plane-readiness-service-shared.js';
+import {isStoredNodeLivenessCurrent} from
+  './control-plane-readiness-node-liveness-methods.js';
+import {
+  READINESS_PLANNING_OWNER_DEPENDENCIES,
+} from './readiness-planning-version-contract.js';
 
 const {
   COLUMN,
@@ -8,6 +13,148 @@ const {
   normalizeIsoTimestamp,
 } = CONTROL_PLANE_READINESS_SERVICE_SHARED;
 const stringConstructor = String;
+const OWNER_DEP_KEY_SEPARATOR = ':';
+const DIRECT_PUBLICATION_STAMP_FIELDS = Object.freeze([
+  'cache',
+  'membershipOwner',
+  'nodeRow',
+  'pubVersion',
+  'servicesVersion',
+  'endpointsVersion',
+  'nodePlanningGeneration',
+  'transportTopologyGeneration',
+  'recoveryEpochRevision',
+  'ownerDepsKey',
+  'publicationMode',
+]);
+
+const DIRECT_PUBLICATION_MEMO_UNAVAILABLE = Object.freeze({available: false});
+
+function readDirectPublicationCacheVersions(cache) {
+  const pubVersion = cache?.getTableMutationVersion?.(
+    TABLES.CONTROL_PLANE_PUBLICATIONS,
+  );
+  const servicesVersion = cache?.getTableMutationVersion?.(TABLES.SERVICES);
+  const endpointsVersion = cache?.getTableMutationVersion?.(
+    TABLES.NODE_ENDPOINTS,
+  );
+  if (
+    pubVersion === undefined ||
+    servicesVersion === undefined ||
+    endpointsVersion === undefined
+  ) {
+    return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  }
+  return {available: true, pubVersion, servicesVersion, endpointsVersion};
+}
+
+function readDirectPublicationOwnerToken(service, owner, nodeId, observedAtMs) {
+  const identity = service.readCurrentPlanningProjectionIdentity?.(
+    nodeId,
+    observedAtMs,
+  );
+  if (!identity) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  const token = owner.captureToken();
+  if (
+    !token ||
+    token.transportTopologyValid === false ||
+    token.generationSaturated
+  ) {
+    return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  }
+  return {available: true, identity, token};
+}
+
+function formatOwnerDependencyGenerationsKey(token) {
+  const deps = token.ownerDependencyGenerations || {};
+  return READINESS_PLANNING_OWNER_DEPENDENCIES
+    .map((depName) => deps[depName] ?? 0)
+    .join(OWNER_DEP_KEY_SEPARATOR);
+}
+
+function formatDirectPublicationModeKey(service, observedAtMs) {
+  const publication =
+    service.getPublicationDiagnostics(normalizeIsoTimestamp(observedAtMs));
+  return `${publication?.currentMode ?? ''}:${publication?.reasonCode ?? ''}`;
+}
+
+function captureDirectPublicationReadinessStamp(service, nodeId, observedAtMs) {
+  const owner = service.readinessPlanningSnapshotOwner;
+  if (!owner || owner.stopped) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  const cache = service.systemTableCache;
+  const versions = readDirectPublicationCacheVersions(cache);
+  if (!versions.available) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  const ownerState = readDirectPublicationOwnerToken(
+    service,
+    owner,
+    nodeId,
+    observedAtMs,
+  );
+  if (!ownerState.available) return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  const {identity, token} = ownerState;
+  return {
+    available: true,
+    stamp: {
+      cache,
+      membershipOwner: service.membershipPublicationService,
+      nodeRow: service.getNodeRow(nodeId),
+      pubVersion: versions.pubVersion,
+      servicesVersion: versions.servicesVersion,
+      endpointsVersion: versions.endpointsVersion,
+      nodePlanningGeneration: identity.nodePlanningGeneration ?? 0,
+      transportTopologyGeneration: token.transportTopologyGeneration,
+      recoveryEpochRevision: owner.recoveryEpochRevision,
+      ownerDepsKey: formatOwnerDependencyGenerationsKey(token),
+      publicationMode: formatDirectPublicationModeKey(service, observedAtMs),
+    },
+  };
+}
+
+function directPublicationReadinessStampsEqual(left, right) {
+  if (!left || !right) return false;
+  return DIRECT_PUBLICATION_STAMP_FIELDS.every(
+    (field) => left[field] === right[field],
+  );
+}
+
+function isDirectPublicationMemoSnapshotFresh(
+  service,
+  nodeId,
+  snapshot,
+  observedAtMs,
+) {
+  if (service.hasStoredSnapshotLocalQueryTransportDrift?.(nodeId, snapshot)) {
+    return false;
+  }
+  return isStoredNodeLivenessCurrent(service, snapshot, observedAtMs);
+}
+
+function readMemoizedDirectPublicationReadinessSync(
+  service,
+  nodeId,
+  observedAtMs,
+  maxCachedAgeMs,
+  stampResult,
+) {
+  if (!stampResult.available || !service.directPublicationReadinessMemoByNodeId) {
+    return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  }
+  const entry = service.directPublicationReadinessMemoByNodeId.get(nodeId);
+  if (!entry || observedAtMs - entry.capturedAtMs > maxCachedAgeMs) {
+    return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  }
+  if (!directPublicationReadinessStampsEqual(entry.stamp, stampResult.stamp)) {
+    return DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+  }
+  return isDirectPublicationMemoSnapshotFresh(
+    service,
+    nodeId,
+    entry.snapshot,
+    observedAtMs,
+  ) ?
+    {available: true, snapshot: entry.snapshot} :
+    DIRECT_PUBLICATION_MEMO_UNAVAILABLE;
+}
 
 const controlPlaneReadinessStoredSnapshotReuseMethods = {
   /**
@@ -244,6 +391,35 @@ const controlPlaneReadinessStoredSnapshotReuseMethods = {
       );
     }
     return snapshot;
+  },
+
+  resolveDirectPublicationReadinessSync(nodeId, maxCachedAgeMs, options) {
+    const observedAtMs = this.now();
+    const stampResult = captureDirectPublicationReadinessStamp(
+      this,
+      nodeId,
+      observedAtMs,
+    );
+    const memoized = readMemoizedDirectPublicationReadinessSync(
+      this,
+      nodeId,
+      observedAtMs,
+      maxCachedAgeMs,
+      stampResult,
+    );
+    if (memoized.available) return memoized.snapshot;
+    const currentSnapshot = this.buildNodeReadinessSyncCurrent(nodeId, options);
+    if (currentSnapshot && stampResult.available) {
+      if (!this.directPublicationReadinessMemoByNodeId) {
+        this.directPublicationReadinessMemoByNodeId = new Map();
+      }
+      this.directPublicationReadinessMemoByNodeId.set(nodeId, {
+        capturedAtMs: observedAtMs,
+        snapshot: currentSnapshot,
+        stamp: stampResult.stamp,
+      });
+    }
+    return currentSnapshot;
   },
 };
 

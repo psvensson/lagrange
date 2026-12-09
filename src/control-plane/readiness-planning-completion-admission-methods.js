@@ -407,29 +407,47 @@ const readinessPlanningCompletionAdmissionMethods = {
     return reusable;
   },
 
+  isCompletedSnapshotWithinMaxAge(completed, observedAtMs, maxCachedAgeMs) {
+    return !(
+      Number.isFinite(maxCachedAgeMs) &&
+      maxCachedAgeMs > 0 &&
+      observedAtMs - completed.completedAtMs > maxCachedAgeMs
+    );
+  },
+
+  isPlanningSourceUnblocked(currentSource) {
+    return currentSource.token.transportTopologyValid !== false &&
+      !this.hasUnclassifiedSourceChange(currentSource.observation);
+  },
+
   readReusableCompletedSnapshotSync(ownerKey, options = {}, maxCachedAgeMs = 0) {
     if (this.stopped || !ownerKey) return null;
     const observedAtMs = this.now();
     const buildOptionsKey = this.captureBuildOptionsKey(ownerKey, options);
-    const completed = this.readCompleted(ownerKey, buildOptionsKey);
-    if (!completed) return null;
-    if (Number.isFinite(maxCachedAgeMs) && maxCachedAgeMs > 0 &&
-        observedAtMs - completed.completedAtMs > maxCachedAgeMs) {
+    const completed = this.readCompleted(ownerKey, buildOptionsKey) ||
+      mapGet(this.completedSnapshotsByOwnerKey, ownerKey);
+    if (
+      !completed ||
+      !this.isCompletedSnapshotWithinMaxAge(
+        completed,
+        observedAtMs,
+        maxCachedAgeMs,
+      )
+    ) {
       return null;
     }
     const currentSource = this.captureCurrentPlanningSource(
       ownerKey,
       observedAtMs,
     );
-    if (currentSource.token.transportTopologyValid === false ||
-        this.hasUnclassifiedSourceChange(currentSource.observation)) {
+    if (!this.isPlanningSourceUnblocked(currentSource)) {
       return null;
     }
     return this.canReuseCompletedSnapshot(
       ownerKey,
       completed,
       currentSource.token,
-      buildOptionsKey,
+      completed.buildOptionsKey,
     ) ? completed.snapshot : null;
   },
 

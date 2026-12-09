@@ -26,13 +26,11 @@ import {MEMBERSHIP_PUBLICATION_READ_SOURCE} from
 import {hasPriorityRecoverySpreadGap} from './priority-recovery-snapshot.js';
 import {buildPrioritySpreadDecision} from
   './publication-recovery-priority-spread.js';
-import {buildRecoveryProtocolSnapshot} from './recovery-protocol-snapshot.js';
 import {
   buildMembershipEpochFence,
   buildMembershipEpochSnapshot,
 } from './membership-epoch-contract.js';
 import {
-  areMembershipLifecycleSummariesEqual,
   buildProjectionDiagnosticsSummary,
   buildPublishedMemberStates,
   chooseMembershipLifecycleSummaryBase,
@@ -55,6 +53,7 @@ import {
   buildMembershipPublicationTargetSnapshot,
   buildPublicationAckProjectionDiagnostics,
   buildPublicationAckTargetSnapshot,
+  finalizeMembershipPublicationCandidateForTarget,
   hasRecoveryEligiblePublicationRepairEvidence,
   resolveMembershipPublicationAcknowledgedNodeIds,
 } from './membership-publication-target-selection.js';
@@ -701,73 +700,25 @@ function deriveMembershipPublicationCandidate(options = {}, helperFns = {}) {
     priorityPartitionSummary,
     helperFns,
   );
-  const recoveryProtocolSnapshot = buildRecoveryProtocolSnapshot({
-    publicationEpoch: candidatePublicationEpoch,
-    publicationStatus: candidatePublicationStatus,
-    targetNodeId: planningSnapshot.targetNodeId,
-    admissionState: planningSnapshot.admissionState,
-    admissionReasonCodes: planningSnapshot.admissionReasonCodes,
-    clusterIncarnationFence: planningSnapshot.clusterIncarnationFence,
-    publishedActiveNodeIdsPresent: true,
+  const base = {
+    planningSnapshot,
+    latestPublicationRow,
+    candidatePublicationEpoch,
+    candidatePublicationStatus,
+    candidateLifecycleState,
     durablePublishedActiveNodeIds,
     publishedActiveNodeIds,
     requiredAckNodeIds,
     acknowledgedNodeIds,
     sourceTopologyEpoch,
     sourceSnapshotVersion,
-    priorityPartitionSummary,
-    priorityRecoveryClosureWitness,
-    membershipLifecycleSummary: membershipLifecycleSummaryBase,
-    projectionDiagnostics,
-  });
-  const membershipLifecycleSummary = buildMembershipLifecycleSummary({
-    ...membershipLifecycleSummaryBase,
-    lifecycleState: candidateLifecycleState,
-    formationPlacementNodeIds,
-    participationByNodeId: recoveryProtocolSnapshot.participationByNodeId,
-    participationStateCounts: recoveryProtocolSnapshot.participationStateCounts,
-    recoveryProtocolState: recoveryProtocolSnapshot.recoveryProtocolState,
-    recoveryProtocolReasonCodes: recoveryProtocolSnapshot.priorityRecoveryReasonCodes,
-  });
-  return {
-    publicationKind: helperFns.publicationKind,
-    publicationEpoch: candidatePublicationEpoch,
-    publicationStatus: candidatePublicationStatus,
-    publicationObservationState: recoveryProtocolSnapshot.publicationObservationState,
-    publisherNodeId: planningSnapshot.publisherNodeId,
-    sourceTopologyEpoch,
-    sourceSnapshotVersion,
     membershipEpochSnapshot,
     membershipEpochFence,
-    publishedPlanningEpoch: recoveryProtocolSnapshot.publishedPlanningEpoch,
-    publishedActiveNodeIdsPresent: recoveryProtocolSnapshot.publishedActiveNodeIdsPresent,
-    publishedActiveNodeIds,
-    requiredAckNodeIds,
-    acknowledgedNodeIds,
     priorityPartitionSummary,
-    membershipLifecycleSummary,
+    membershipLifecycleSummaryBase,
+    formationPlacementNodeIds,
     projectedServingNodeIds,
-    locallyEligibleNodeIds: publicationLocallyEligibleNodeIds,
-    recoveryEligibleIncludedNodeIds: recoveryProtocolSnapshot.recoveryEligibleIncludedNodeIds,
-    recoveryActiveNodeIds: recoveryProtocolSnapshot.recoveryActiveNodeIds,
-    recoveryActiveNodeSource: recoveryProtocolSnapshot.recoveryActiveNodeSource,
-    missingPublishedRecoveryActiveNodeIds:
-      recoveryProtocolSnapshot.missingPublishedRecoveryActiveNodeIds,
-    participationByNodeId: recoveryProtocolSnapshot.participationByNodeId,
-    participationStateCounts: recoveryProtocolSnapshot.participationStateCounts,
-    recoveryProtocolState: recoveryProtocolSnapshot.recoveryProtocolState,
-    targetParticipation: recoveryProtocolSnapshot.targetParticipation,
-    priorityRecoveryReasonCodes: recoveryProtocolSnapshot.priorityRecoveryReasonCodes,
-    targetNodeId: planningSnapshot.targetNodeId,
-    admissionState: planningSnapshot.admissionState || null,
-    admissionReasonCodes: Array.isArray(planningSnapshot.admissionReasonCodes) ?
-      planningSnapshot.admissionReasonCodes :
-      [],
-    clusterIncarnationFence:
-      planningSnapshot.clusterIncarnationFence &&
-        typeof planningSnapshot.clusterIncarnationFence === 'object' ?
-        planningSnapshot.clusterIncarnationFence :
-        null,
+    publicationLocallyEligibleNodeIds,
     priorityRecoveryClosureWitness,
     priorityRecoveryDecisionSnapshots,
     projectionDiagnostics,
@@ -775,15 +726,18 @@ function deriveMembershipPublicationCandidate(options = {}, helperFns = {}) {
     reasonCode,
     changed,
     priorityPartitionSummaryChanged,
-    membershipLifecycleSummaryChanged: !areMembershipLifecycleSummariesEqual(
-      latestPublicationRow?.membershipLifecycleSummary,
-      membershipLifecycleSummary,
-    ),
   };
+  const candidate = finalizeMembershipPublicationCandidateForTarget(
+    base,
+    {},
+    helperFns,
+  );
+  return options.returnWithBase === true ? {base, candidate} : candidate;
 }
 
 export {
   buildPublicationMetadataRefreshRow,
   deriveMembershipPublicationCandidate,
+  finalizeMembershipPublicationCandidateForTarget,
   shouldPreferAuthoritativeMembershipState,
 };

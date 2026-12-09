@@ -145,38 +145,24 @@ function resolvePriorityRecoveryPlanningAnswer(
   if (!service.planningAnswerMemoByInputSnapshot) {
     service.planningAnswerMemoByInputSnapshot = new WeakMap();
   }
-  const generation = service.readPlanningProjectionGenerationForCall(
-    observedAt,
-    nodeId,
-  );
+  const targetId = nodeId || service.nodeId;
+  const generation = service.readPlanningProjectionGenerationForCall(observedAt, targetId);
   // The answer also depends on the retained active snapshot, which other
   // paths (the async best-effort flow) mutate between calls — key on its
   // identity at entry so a fresher retained witness always re-merges.
-  const retainedAtEntry = service.getActivePriorityRecoveryPlanningSnapshot(
-    nodeId,
-    observedAt,
-  );
+  const retainedAtEntry = service.getActivePriorityRecoveryPlanningSnapshot(targetId, observedAt);
   const cached = service.readMemoizedPlanningAnswer(
-    planningSnapshot,
-    nodeId,
-    generation,
-    retainedAtEntry,
+    planningSnapshot, targetId, generation, retainedAtEntry,
   );
   if (cached) {
     return notePriorityRecoveryPlanningAnswerRetention(
-      service, nodeId, cached.answer, cached.retained === true);
+      service, targetId, cached.answer, cached.retained === true);
   }
   const answer = service.resolvePriorityRecoveryPlanningAnswerUncached(
-    nodeId,
-    observedAt,
-    planningSnapshot,
+    targetId, observedAt, planningSnapshot,
   );
   service.storeMemoizedPlanningAnswer(
-    planningSnapshot,
-    nodeId,
-    generation,
-    retainedAtEntry,
-    answer,
+    planningSnapshot, targetId, generation, retainedAtEntry, answer,
   );
   return answer;
 }
@@ -224,7 +210,7 @@ function storeMemoizedPlanningAnswer(
   // `retained` rides in the VALUE, never the key: readMemoizedPlanningAnswer
   // still matches on the generation and the retained witness alone.
   byNode.set(nodeId, {generation, retainedAtEntry, answer,
-    retained: readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId)});
+    retained: readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId || service.nodeId)});
 }
 
 function resolvePriorityRecoveryPlanningAnswerUncached(
@@ -238,16 +224,17 @@ function resolvePriorityRecoveryPlanningAnswerUncached(
       planningSnapshot,
       observedAt,
     );
+  const retentionNodeId = nodeId || service.nodeId;
   if (service.isPriorityControlPlaneRecoveryActive(resolvedPlanningSnapshot)) {
     service.storeActivePriorityRecoveryPlanningSnapshot(
-      nodeId,
+      retentionNodeId,
       resolvedPlanningSnapshot,
       observedAt,
     );
     return resolvedPlanningSnapshot;
   }
   const retainedSnapshot = service.getActivePriorityRecoveryPlanningSnapshot(
-    nodeId,
+    retentionNodeId,
     observedAt,
   );
   // Retention is noted against THIS CALL, never onto the answer object: the
@@ -261,7 +248,7 @@ function resolvePriorityRecoveryPlanningAnswerUncached(
       retainedSnapshot,
     ) ?
       notePriorityRecoveryPlanningAnswerRetention(
-        service, nodeId, retainedSnapshot) :
+        service, retentionNodeId, retainedSnapshot) :
       resolvedPlanningSnapshot;
   }
   if (!retainedSnapshot) {
@@ -272,10 +259,10 @@ function resolvePriorityRecoveryPlanningAnswerUncached(
     typeof resolvedPlanningSnapshot !== 'object'
   ) {
     return notePriorityRecoveryPlanningAnswerRetention(
-      service, nodeId, retainedSnapshot);
+      service, retentionNodeId, retainedSnapshot);
   }
   return notePriorityRecoveryPlanningAnswerRetention(
-    service, nodeId, service.buildPriorityRecoveryPlanningProjection({
+    service, retentionNodeId, service.buildPriorityRecoveryPlanningProjection({
       ...resolvedPlanningSnapshot,
       publicationRecoveryGate: service.buildRetainedPriorityRecoveryPlanningGate(
         resolvedPlanningSnapshot,
@@ -290,57 +277,37 @@ function isPriorityRecoveryPlanningSnapshotIncomplete(service, planningSnapshot 
 }
 
 function storeActivePriorityRecoveryPlanningSnapshot(
-  service,
-  nodeId,
-  planningSnapshot,
-  observedAt,
+  service, nodeId, planningSnapshot, observedAt,
 ) {
-  if (
-    !nodeId ||
-    !planningSnapshot ||
-    typeof planningSnapshot !== 'object'
-  ) {
-    return;
-  }
-  const observedAtMs =
-    normalizeDiagnosticTimestampMs(observedAt) ?? service.now();
-  service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.set(
-    nodeId,
-    planningSnapshot,
-  );
-  service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.set(
-    nodeId,
-    observedAtMs,
-  );
+  const targetId = nodeId || service.nodeId;
+  if (!targetId || !planningSnapshot || typeof planningSnapshot !== 'object') return;
+  const observedAtMs = normalizeDiagnosticTimestampMs(observedAt) ?? service.now();
+  service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.set(targetId, planningSnapshot);
+  service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.set(targetId, observedAtMs);
 }
 
 function getActivePriorityRecoveryPlanningSnapshot(service, nodeId, observedAt) {
+  const targetId = nodeId || service.nodeId;
   const planningSnapshot =
-    service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.get(nodeId) ||
-    null;
+    service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.get(targetId) || null;
   const observedAtMs =
-    service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.get(nodeId) ||
-    null;
+    service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.get(targetId) || null;
   if (!planningSnapshot || !Number.isFinite(observedAtMs)) {
     return null;
   }
-  const referenceObservedAtMs =
-    normalizeDiagnosticTimestampMs(observedAt) ?? service.now();
-  if (
-    referenceObservedAtMs - observedAtMs >
-    service.membershipPublicationPlanningActiveStaleGraceMs
-  ) {
+  const referenceObservedAtMs = normalizeDiagnosticTimestampMs(observedAt) ?? service.now();
+  const staleGraceMs = service.membershipPublicationPlanningActiveStaleGraceMs;
+  if (referenceObservedAtMs - observedAtMs > staleGraceMs) {
     return null;
   }
   return planningSnapshot;
 }
 
 function clearActivePriorityRecoveryPlanningSnapshot(service, nodeId) {
-  if (!nodeId) {
-    return;
-  }
-  service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.delete(nodeId);
-  service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.delete(nodeId);
+  const targetId = nodeId || service.nodeId;
+  if (!targetId) return;
+  service.lastActivePriorityRecoveryPlanningSnapshotByNodeId.delete(targetId);
+  service.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.delete(targetId);
 }
 
 function getPriorityRecoveryPlanningPublicationEpoch(service, planningSnapshot = null) {

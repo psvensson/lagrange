@@ -11,6 +11,7 @@ import {
   SERVICE_STATUS,
   STATE,
   TABLES,
+  WORKFLOW_STEP,
 } from '../../src/constants/index.js';
 import {TRANSPORT_EVENT} from '../../src/constants/transport.js';
 import {
@@ -40,6 +41,10 @@ import {freezeImmutableOwnData} from '../../src/utils/deep-freeze.js';
 import {
   CONTROL_PLANE_READINESS_REASON,
 } from '../../src/control-plane/control-plane-readiness-constants.js';
+import {
+  MEMBERSHIP_PUBLICATION_PLANNING_SOURCE,
+} from '../../src/control-plane/control-plane-readiness-service.js';
+import {OperationType} from '../../src/rebalancer/replica-status.js';
 import {
   buildPublicationActiveGateHandoffContract,
 } from '../../src/control-plane/publication-active-gate-handoff-contract.js';
@@ -825,19 +830,148 @@ test('Defect 6: replica-dispatch dead-peer deferrals back off exponentially, ' +
   t.equal(deferredDebugLogs.length, 6,
     'suppressed repeats are downgraded to debug');
 
-  // Reconnect event for node-dead resets backoff streak immediately without
-  // tearing down an armed fenced retry.
+  const enqueuedDispatches = [];
+  const origQueue = dispatch.operationDispatchQueue;
+  dispatch.operationDispatchQueue = {
+    enqueue(operationId, reason, context) {
+      enqueuedDispatches.push({operationId, reason, context});
+      return true;
+    },
+    shutdown() {
+      origQueue.shutdown();
+    },
+  };
+
+  // Unrelated peer reconnect must NOT cancel armed retries or clear backoff.
   dispatch.deferOperationDispatchRetry(opId, retryableError, row);
+  const armedBeforeUnrelated = scheduled.at(-1);
+  messageRouter.emit(TRANSPORT_EVENT.CONNECTION_ESTABLISHED, {
+    nodeId: 'node-unrelated',
+  });
+  t.equal(
+    armedBeforeUnrelated.cleared,
+    false,
+    'unrelated peer reconnect leaves armed retry timer intact',
+  );
+  t.equal(
+    enqueuedDispatches.length,
+    0,
+    'unrelated peer reconnect does not wake deferred retries for another peer',
+  );
+
+  // Reconnect event for node-dead cancels the already-armed backoff timer,
+  // immediately wakes/re-enqueues the deferred retry, and resets backoff to 250ms.
   messageRouter.emit(TRANSPORT_EVENT.CONNECTION_ESTABLISHED, {
     nodeId: 'node-dead',
   });
-  dispatch.operationDispatchDeferredRetries.delete(opId);
+  t.equal(
+    armedBeforeUnrelated.cleared,
+    true,
+    'peer reconnect cancels already-armed 5s backoff timer immediately',
+  );
+  t.equal(
+    dispatch.operationDispatchDeferredRetries.has(opId),
+    false,
+    'peer reconnect clears deferred retry slot on immediate wake',
+  );
+  t.equal(
+    enqueuedDispatches.length,
+    1,
+    'peer reconnect immediately re-enqueues the deferred operation',
+  );
+  t.equal(
+    enqueuedDispatches[0].operationId,
+    opId,
+    'immediate reconnect wake enqueues the waiting operation id',
+  );
+  t.equal(
+    enqueuedDispatches[0].reason,
+    RECONCILE_REASON.RETRYABLE_OPERATION_DISPATCH,
+    'immediate reconnect wake preserves RETRYABLE_OPERATION_DISPATCH reason',
+  );
+  t.equal(
+    enqueuedDispatches[0].context?.deferredRetryProvenance,
+    true,
+    'immediate reconnect wake preserves deferredRetryProvenance',
+  );
+
   dispatch.deferOperationDispatchRetry(opId, retryableError, row);
   t.equal(
     scheduled.at(-1).delayMs,
     250,
     'peer reconnect resets backoff streak back to 250ms',
   );
+  dispatch.clearDeferredOperationDispatchRetry(opId);
+
+  // ACTIVE REPLACE targets source_node_id for source removal, so reconnect of
+  // source_node_id must wake and reset its armed retry timer; PENDING REPLACE
+  // targets target_node_id only and must NOT wake on source_node_id reconnect.
+  enqueuedDispatches.length = 0;
+  const activeReplaceId = 'op-active-replace-source-dead';
+  const activeReplaceRow = {
+    operation_id: activeReplaceId,
+    type: OperationType.REPLACE,
+    workflow_step: WORKFLOW_STEP.ACTIVE,
+    source_node_id: 'node-dead-source',
+    target_node_id: 'node-healthy-target',
+  };
+  const pendingReplaceId = 'op-pending-replace-source-dead';
+  const pendingReplaceRow = {
+    operation_id: pendingReplaceId,
+    type: OperationType.REPLACE,
+    workflow_step: WORKFLOW_STEP.PENDING,
+    source_node_id: 'node-dead-source',
+    target_node_id: 'node-healthy-target',
+  };
+  const sourceError = new Error('No connection to node-dead-source');
+  dispatch.deferOperationDispatchRetry(
+    activeReplaceId,
+    sourceError,
+    activeReplaceRow,
+  );
+  const activeReplaceTimer = scheduled.at(-1);
+  dispatch.deferOperationDispatchRetry(
+    pendingReplaceId,
+    sourceError,
+    pendingReplaceRow,
+  );
+  const pendingReplaceTimer = scheduled.at(-1);
+
+  messageRouter.emit(TRANSPORT_EVENT.NODE_CONNECTED, {
+    nodeId: 'node-dead-source',
+  });
+  t.equal(
+    activeReplaceTimer.cleared,
+    true,
+    'source_node_id reconnect cancels armed timer for ACTIVE REPLACE',
+  );
+  t.equal(
+    dispatch.operationDispatchDeferredRetries.has(activeReplaceId),
+    false,
+    'source_node_id reconnect removes deferred retry entry for ACTIVE REPLACE',
+  );
+  t.equal(
+    pendingReplaceTimer.cleared,
+    false,
+    'source_node_id reconnect does NOT wake PENDING REPLACE bound to target_node_id',
+  );
+  t.same(
+    enqueuedDispatches.map((entry) => entry.operationId),
+    [activeReplaceId],
+    'source_node_id reconnect wakes only the ACTIVE REPLACE source-removal operation',
+  );
+  dispatch.deferOperationDispatchRetry(
+    activeReplaceId,
+    sourceError,
+    activeReplaceRow,
+  );
+  t.equal(
+    scheduled.at(-1).delayMs,
+    250,
+    'source_node_id reconnect resets ACTIVE REPLACE backoff streak to 250ms',
+  );
+  dispatch.clearDeferredOperationDispatchRetry(activeReplaceId);
+  dispatch.clearDeferredOperationDispatchRetry(pendingReplaceId);
 });
 
 test('Defect 7: cross-leader PLANNING+CACHE_PREFERRED uses OWNER_RPC_PREFERRED, ' +
@@ -1054,5 +1188,257 @@ async (t) => {
     timerAfterOpenV2.cleared,
     true,
     'cache update context without latestPublicationRow is NEVER falsely treated as unchanged echo',
+  );
+});
+
+test('Group 5: deriveClusterMembershipCandidateSync coalesces across ' +
+  'publisherNodeIds and getAllNodeReadinessSync avoids N-way fan-out',
+async (t) => {
+  const cache = new SystemTableCache();
+  const nodeIds = Array.from({length: 7}, (_, idx) => `node-${idx + 1}`);
+  for (const nodeId of nodeIds) {
+    cache.applySystemTableChange(
+      TABLES.NODES,
+      CDC_OPERATIONS.UPSERT,
+      makeReadyNodeRow(nodeId),
+    );
+  }
+  cache.applySystemTableChange(
+    TABLES.CONTROL_PLANE_PUBLICATIONS,
+    CDC_OPERATIONS.UPSERT,
+    {
+      publication_id: 'pub-epoch-1',
+      publication_epoch: 1,
+      status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      published_active_node_ids: JSON.stringify(nodeIds),
+      required_ack_node_ids: JSON.stringify(nodeIds),
+      acknowledged_node_ids: JSON.stringify(nodeIds),
+      created_at: NOW_MS,
+      updated_at: NOW_MS,
+    },
+  );
+  const readiness = createReadinessServiceForTest({
+    nodeId: nodeIds[0],
+    systemTableCache: cache,
+    messageRouter: {
+      getConnectionState: () => 'connected',
+      getConnectedNodes: () => new Set(nodeIds),
+    },
+    now: () => NOW_MS,
+  });
+  const coordinator = new MembershipPublicationCoordinator({
+    nodeId: nodeIds[0],
+    systemTableCache: cache,
+    controlPlaneReadinessService: readiness,
+    now: () => NOW_MS,
+  });
+  readiness.syncOwnerDependencies({membershipPublicationService: coordinator});
+  t.teardown(() => {
+    coordinator.reconcileQueue.shutdown();
+    coordinator.stopOwnerMembershipDriver?.();
+    readiness.shutdown();
+  });
+
+  // 1. Cold deriveClusterMembershipCandidateSync across all 7 publisherNodeIds
+  // triggers only 1 readPublicationPlanningSnapshotSync per semantic generation
+  // while preserving distinct per-publisher targetNodeId/publisherNodeId.
+  let readPlanningSnapshotCalls = 0;
+  const origReadPlanning = coordinator.readPublicationPlanningSnapshotSync;
+  coordinator.readPublicationPlanningSnapshotSync = function(...args) {
+    readPlanningSnapshotCalls += 1;
+    return origReadPlanning.apply(this, args);
+  };
+  let coldBuildCalls = 0;
+  const origBuildCurrent = readiness.buildNodeReadinessSyncCurrent;
+  readiness.buildNodeReadinessSyncCurrent = function(...args) {
+    coldBuildCalls += 1;
+    return origBuildCurrent.apply(this, args);
+  };
+
+  const candidates = nodeIds.map((publisherNodeId) =>
+    coordinator.deriveClusterMembershipCandidateSync({
+      deferNestedPriorityRecoveryPlanning: true,
+      publisherNodeId,
+      nowMs: NOW_MS,
+    }));
+  t.equal(
+    readPlanningSnapshotCalls,
+    1,
+    '7 publishers in one semantic generation execute only 1 cold planning snapshot read',
+  );
+  t.equal(
+    coldBuildCalls,
+    nodeIds.length,
+    'cold 7-publisher derivation builds each node at most once instead of 7x7 times',
+  );
+  for (let idx = 0; idx < nodeIds.length; idx += 1) {
+    t.equal(
+      candidates[idx]?.publisherNodeId,
+      nodeIds[idx],
+      `coalesced candidate ${idx} preserves publisherNodeId=${nodeIds[idx]}`,
+    );
+    t.equal(
+      candidates[idx]?.targetNodeId,
+      nodeIds[idx],
+      `coalesced candidate ${idx} preserves targetNodeId=${nodeIds[idx]}`,
+    );
+  }
+
+  // 2. Repeating getAllNodeReadinessSync across readinessSnapshotGeneration
+  // advances reuses the direct-publication memo with 0 extra builds, while a
+  // real CONTROL_PLANE_PUBLICATIONS change invalidates it and rebuilds once per node.
+  coldBuildCalls = 0;
+  readiness.readinessSnapshotGeneration += 1;
+  readiness.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(
+    coldBuildCalls,
+    0,
+    'readinessSnapshotGeneration feedback does not force O(N^2) direct-publication rebuilds',
+  );
+
+  cache.applySystemTableChange(
+    TABLES.CONTROL_PLANE_PUBLICATIONS,
+    CDC_OPERATIONS.UPSERT,
+    {
+      publication_id: 'pub-epoch-2',
+      publication_epoch: 2,
+      status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      published_active_node_ids: JSON.stringify(nodeIds),
+      required_ack_node_ids: JSON.stringify(nodeIds),
+      acknowledged_node_ids: JSON.stringify(nodeIds),
+      created_at: NOW_MS + 1000,
+      updated_at: NOW_MS + 1000,
+    },
+  );
+  readiness.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(
+    coldBuildCalls,
+    nodeIds.length,
+    'real publication epoch advance invalidates direct-publication memo and rebuilds once per node',
+  );
+
+  // 3. When ReadinessPlanningSnapshotOwner holds warm current snapshots,
+  // direct-publication getAllNodeReadinessSync reuses them with 0 builds.
+  const owner = readiness.readinessPlanningSnapshotOwner;
+  for (const nodeId of nodeIds) {
+    owner.reconcile(nodeId, {options: {}});
+  }
+  readiness.directPublicationReadinessMemoByNodeId?.clear();
+  coldBuildCalls = 0;
+  const warmBulk = readiness.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  });
+  t.equal(warmBulk.length, nodeIds.length, 'warm bulk read covers all 7 nodes');
+  t.equal(
+    coldBuildCalls,
+    0,
+    'warm owner snapshots satisfy DIRECT_PUBLICATION_ROW bulk read with 0 builds',
+  );
+});
+
+test('Group 6B (R1): finalizeAvailableNodePlanningAnswer normalizes ' +
+  'nodeId || service.nodeId when checking call retention', async (t) => {
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(
+    TABLES.NODES,
+    CDC_OPERATIONS.UPSERT,
+    makeReadyNodeRow('node-1'),
+  );
+  const readiness = createReadinessServiceForTest({
+    nodeId: 'node-1',
+    systemTableCache: cache,
+    now: () => NOW_MS,
+  });
+  t.teardown(() => readiness.shutdown());
+
+  const observedAt = new Date(NOW_MS).toISOString();
+  const membershipPublication = {
+    publicationEpoch: 4,
+    status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+    publishedActiveNodeIds: ['node-1'],
+    requiredAckNodeIds: ['node-1'],
+    acknowledgedNodeIds: ['node-1'],
+  };
+
+  // Non-retained call with nodeId=null marks resolved under service.nodeId.
+  const nonRetainedAnswer =
+    readiness.resolveNodeMembershipPublicationPlanningAnswerSync(
+      null,
+      observedAt,
+      membershipPublication,
+      {},
+    );
+  t.equal(
+    isResolvedNodePlanningAnswerForContext(
+      readiness,
+      nonRetainedAnswer,
+      {nodeId: 'node-1', observedAt},
+      membershipPublication,
+    ),
+    true,
+    'non-retained null-nodeId answer is marked resolved under service.nodeId',
+  );
+
+  // Seed retained active recovery snapshot for service.nodeId ('node-1'), then
+  // resolve with nodeId=null: normalized lookup detects retention and refuses
+  // to mark the retained answer resolved.
+  const retainedActiveSnapshot = Object.freeze({
+    nodeId: 'node-1',
+    publicationEpoch: 4,
+    publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+    priorityRecoveryActive: true,
+    publicationRecoveryGate: Object.freeze({
+      state: 'priority_spread_pending',
+      ready: false,
+      active: true,
+      publicationEpoch: 4,
+      publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      priorityPartitionSummary: Object.freeze({satisfied: false}),
+    }),
+  });
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(
+    'node-1',
+    retainedActiveSnapshot,
+    observedAt,
+  );
+  const newerObservedAt = new Date(NOW_MS + 500).toISOString();
+  const newerPub = {
+    publicationEpoch: 4,
+    status: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    publishedActiveNodeIds: ['node-1'],
+  };
+  const origGetPlanning = readiness.getPriorityRecoveryPlanningAnswerSync;
+  readiness.getPriorityRecoveryPlanningAnswerSync = function(nodeId, ts) {
+    origGetPlanning.call(this, nodeId, ts);
+    return this.resolvePriorityRecoveryPlanningAnswer(nodeId, ts, {
+      nodeId,
+      publicationEpoch: 5,
+      status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+      publishedActiveNodeIds: ['node-1'],
+    });
+  };
+  const retainedNullAnswer =
+    readiness.resolveNodeMembershipPublicationPlanningAnswerSync(
+      null,
+      newerObservedAt,
+      newerPub,
+      {},
+    );
+  t.equal(
+    isResolvedNodePlanningAnswerForContext(
+      readiness,
+      retainedNullAnswer,
+      {nodeId: 'node-1', observedAt: newerObservedAt},
+      newerPub,
+    ),
+    false,
+    'retained null-nodeId planning answer is NOT marked resolved under service.nodeId',
   );
 });

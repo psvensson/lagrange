@@ -5,6 +5,18 @@ import {
 import {
   normalizeMembershipPublicationStringList,
 } from './membership-publication-normalizers.js';
+import {
+  buildMembershipLifecycleSummary,
+} from './membership-lifecycle-constants.js';
+import {
+  areMembershipLifecycleSummariesEqual,
+} from './membership-publication-lifecycle-summary.js';
+import {buildRecoveryProtocolSnapshot} from './recovery-protocol-snapshot.js';
+
+const CANDIDATE_TARGET_OVERRIDE_FIELD = Object.freeze({
+  TARGET_NODE_ID: 'targetNodeId',
+  PUBLISHER_NODE_ID: 'publisherNodeId',
+});
 
 const MEMBERSHIP_PUBLICATION_TARGET_STATE = Object.freeze({
   EXPLICIT_PUBLICATION: 'explicit_publication',
@@ -343,12 +355,117 @@ function buildMembershipPublicationRecoveryCohortSnapshot(options = {}, helperFn
   };
 }
 
+function finalizeMembershipPublicationCandidateForTarget(
+  base,
+  targetOverrides = {},
+  helperFns = {},
+) {
+  const planningSnapshot = base.planningSnapshot;
+  const targetNodeId = Object.hasOwn(
+    targetOverrides,
+    CANDIDATE_TARGET_OVERRIDE_FIELD.TARGET_NODE_ID,
+  ) ?
+    targetOverrides.targetNodeId :
+    planningSnapshot.targetNodeId;
+  const publisherNodeId = Object.hasOwn(
+    targetOverrides,
+    CANDIDATE_TARGET_OVERRIDE_FIELD.PUBLISHER_NODE_ID,
+  ) ?
+    targetOverrides.publisherNodeId :
+    planningSnapshot.publisherNodeId;
+  const recoveryProtocolSnapshot = buildRecoveryProtocolSnapshot({
+    publicationEpoch: base.candidatePublicationEpoch,
+    publicationStatus: base.candidatePublicationStatus,
+    targetNodeId,
+    admissionState: planningSnapshot.admissionState,
+    admissionReasonCodes: planningSnapshot.admissionReasonCodes,
+    clusterIncarnationFence: planningSnapshot.clusterIncarnationFence,
+    publishedActiveNodeIdsPresent: true,
+    durablePublishedActiveNodeIds: base.durablePublishedActiveNodeIds,
+    publishedActiveNodeIds: base.publishedActiveNodeIds,
+    requiredAckNodeIds: base.requiredAckNodeIds,
+    acknowledgedNodeIds: base.acknowledgedNodeIds,
+    sourceTopologyEpoch: base.sourceTopologyEpoch,
+    sourceSnapshotVersion: base.sourceSnapshotVersion,
+    priorityPartitionSummary: base.priorityPartitionSummary,
+    priorityRecoveryClosureWitness: base.priorityRecoveryClosureWitness,
+    membershipLifecycleSummary: base.membershipLifecycleSummaryBase,
+    projectionDiagnostics: base.projectionDiagnostics,
+  });
+  const membershipLifecycleSummary = buildMembershipLifecycleSummary({
+    ...base.membershipLifecycleSummaryBase,
+    lifecycleState: base.candidateLifecycleState,
+    formationPlacementNodeIds: base.formationPlacementNodeIds,
+    participationByNodeId: recoveryProtocolSnapshot.participationByNodeId,
+    participationStateCounts: recoveryProtocolSnapshot.participationStateCounts,
+    recoveryProtocolState: recoveryProtocolSnapshot.recoveryProtocolState,
+    recoveryProtocolReasonCodes:
+      recoveryProtocolSnapshot.priorityRecoveryReasonCodes,
+  });
+  return {
+    publicationKind: helperFns.publicationKind,
+    publicationEpoch: base.candidatePublicationEpoch,
+    publicationStatus: base.candidatePublicationStatus,
+    publicationObservationState:
+      recoveryProtocolSnapshot.publicationObservationState,
+    publisherNodeId,
+    sourceTopologyEpoch: base.sourceTopologyEpoch,
+    sourceSnapshotVersion: base.sourceSnapshotVersion,
+    membershipEpochSnapshot: base.membershipEpochSnapshot,
+    membershipEpochFence: base.membershipEpochFence,
+    publishedPlanningEpoch: recoveryProtocolSnapshot.publishedPlanningEpoch,
+    publishedActiveNodeIdsPresent:
+      recoveryProtocolSnapshot.publishedActiveNodeIdsPresent,
+    publishedActiveNodeIds: base.publishedActiveNodeIds,
+    requiredAckNodeIds: base.requiredAckNodeIds,
+    acknowledgedNodeIds: base.acknowledgedNodeIds,
+    priorityPartitionSummary: base.priorityPartitionSummary,
+    membershipLifecycleSummary,
+    projectedServingNodeIds: base.projectedServingNodeIds,
+    locallyEligibleNodeIds: base.publicationLocallyEligibleNodeIds,
+    recoveryEligibleIncludedNodeIds:
+      recoveryProtocolSnapshot.recoveryEligibleIncludedNodeIds,
+    recoveryActiveNodeIds: recoveryProtocolSnapshot.recoveryActiveNodeIds,
+    recoveryActiveNodeSource: recoveryProtocolSnapshot.recoveryActiveNodeSource,
+    missingPublishedRecoveryActiveNodeIds:
+      recoveryProtocolSnapshot.missingPublishedRecoveryActiveNodeIds,
+    participationByNodeId: recoveryProtocolSnapshot.participationByNodeId,
+    participationStateCounts: recoveryProtocolSnapshot.participationStateCounts,
+    recoveryProtocolState: recoveryProtocolSnapshot.recoveryProtocolState,
+    targetParticipation: recoveryProtocolSnapshot.targetParticipation,
+    priorityRecoveryReasonCodes:
+      recoveryProtocolSnapshot.priorityRecoveryReasonCodes,
+    targetNodeId,
+    admissionState: planningSnapshot.admissionState || null,
+    admissionReasonCodes: Array.isArray(planningSnapshot.admissionReasonCodes) ?
+      planningSnapshot.admissionReasonCodes :
+      [],
+    clusterIncarnationFence:
+      planningSnapshot.clusterIncarnationFence &&
+        typeof planningSnapshot.clusterIncarnationFence === 'object' ?
+        planningSnapshot.clusterIncarnationFence :
+        null,
+    priorityRecoveryClosureWitness: base.priorityRecoveryClosureWitness,
+    priorityRecoveryDecisionSnapshots: base.priorityRecoveryDecisionSnapshots,
+    projectionDiagnostics: base.projectionDiagnostics,
+    membershipSwimInputs: base.membershipSwimInputs,
+    reasonCode: base.reasonCode,
+    changed: base.changed,
+    priorityPartitionSummaryChanged: base.priorityPartitionSummaryChanged,
+    membershipLifecycleSummaryChanged: !areMembershipLifecycleSummariesEqual(
+      base.latestPublicationRow?.membershipLifecycleSummary,
+      membershipLifecycleSummary,
+    ),
+  };
+}
+
 export {
   buildMembershipPublicationAckCompletionSnapshot,
   buildMembershipPublicationRecoveryCohortSnapshot,
   buildMembershipPublicationTargetSnapshot,
   buildPublicationAckProjectionDiagnostics,
   buildPublicationAckTargetSnapshot,
+  finalizeMembershipPublicationCandidateForTarget,
   hasRecoveryEligiblePublicationRepairEvidence,
   resolveMembershipPublicationAcknowledgedNodeIds,
 };

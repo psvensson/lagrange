@@ -631,9 +631,12 @@ async function resolveNodeMembershipPublicationPlanningAnswer(
 function finalizeAvailableNodePlanningAnswer(
   service, nodeId, observedAt, membershipPublication, answer,
 ) {
-  return readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId) === true ?
+  const targetNodeId = nodeId || service.nodeId;
+  return readPriorityRecoveryPlanningAnswerCallRetention(service, targetNodeId) === true ?
     forgetResolvedNodePlanningAnswer(answer) :
-    rememberResolvedNodePlanningAnswer(service, nodeId, observedAt, membershipPublication, answer);
+    rememberResolvedNodePlanningAnswer(
+      service, targetNodeId, observedAt, membershipPublication, answer,
+    );
 }
 
 /**

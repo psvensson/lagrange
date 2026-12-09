@@ -235,23 +235,52 @@ class ReadinessPlanningSnapshotOwner {
     return this.service.buildReadinessEvaluationKey(ownerKey, options);
   }
 
-  enqueueBuild(ownerKey, reason, options, token = this.captureToken()) {
+  prepareBuildEnqueue(ownerKey, options, token) {
     const buildOptionsKey = this.captureBuildOptionsKey(ownerKey, options);
     this.rememberBuildOptions(ownerKey, buildOptionsKey, options);
     const queueOwnerKey = buildQueueOwnerKey(ownerKey, buildOptionsKey);
     mapSet(this.logicalOwnerKeyByQueueOwnerKey, queueOwnerKey, ownerKey);
-    this.queue.enqueue(queueOwnerKey, reason, {
+    return {
+      queueOwnerKey,
+      context: {
+        ownerKey,
+        options,
+        // Enqueue is an invalidation bookkeeping path, not an admission read.
+        // The semantic event has already rotated the tracker, so capture its
+        // current identity without forcing all-node P/C lazy projection here.
+        planningIdentity: this.semanticGenerationTracker.captureIdentity(
+          ownerKey,
+        ),
+        token,
+      },
+    };
+  }
+
+  enqueueBuild(ownerKey, reason, options, token = this.captureToken()) {
+    const {queueOwnerKey, context} = this.prepareBuildEnqueue(
       ownerKey,
       options,
-      // Enqueue is an invalidation bookkeeping path, not an admission read.
-      // The semantic event has already rotated the tracker, so capture its
-      // current identity without forcing all-node P/C lazy projection here.
-      planningIdentity: this.semanticGenerationTracker.captureIdentity(
-        ownerKey,
-      ),
       token,
-    });
+    );
+    this.queue.enqueue(queueOwnerKey, reason, context);
     return queueOwnerKey;
+  }
+
+  enqueueBuildAndWait(
+    ownerKey,
+    reason,
+    options = {},
+    token = this.captureToken(),
+  ) {
+    if (this.stopped || !ownerKey) {
+      return Promise.resolve(null);
+    }
+    const {queueOwnerKey, context} = this.prepareBuildEnqueue(
+      ownerKey,
+      options,
+      token,
+    );
+    return this.queue.enqueueAndWait(queueOwnerKey, reason, context);
   }
 
   rememberBuildOptions(ownerKey, buildOptionsKey, options) {

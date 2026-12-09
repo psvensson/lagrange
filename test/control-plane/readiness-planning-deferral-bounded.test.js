@@ -609,3 +609,91 @@ test('unchanged-control-rig-build-rate', async () => {
     'publication winner reads stay at the sealed measurement',
   );
 });
+
+test('coalesced-cluster-candidate-sync-never-amplifies-across-publishers', async () => {
+  const state = {clock: T0};
+  const cache = createFormationShapedCache(T0);
+  const pendingDrains = [];
+  const nodeIds = Array.from({length: NODE_COUNT}, (_, index) => `node-${index}`);
+  const readiness = createReadinessServiceForTest({
+    nodeId: LEADER_NODE_ID,
+    systemTableCache: cache,
+    now: () => state.clock,
+    clusterMemberStaleHeartbeatMaxAgeMs: STALE_HEARTBEAT_MAX_AGE_MS,
+    readinessPlanningScheduleDrainFn: (callback) => {
+      pendingDrains.push(callback);
+      return null;
+    },
+    messageRouter: {
+      getConnectionState: () => 'connected',
+      getConnectedNodes: () => new Set(nodeIds),
+    },
+  });
+  const coordinator = new MembershipPublicationCoordinator({
+    nodeId: LEADER_NODE_ID,
+    systemTableCache: cache,
+    cdcIntegrationService: {
+      updateSystemTableRow: async () => ({success: true}),
+      upsertSystemTableRow: async () => ({success: true}),
+    },
+    controlPlaneReadinessService: readiness,
+    now: () => state.clock,
+  });
+  readiness.syncOwnerDependencies({membershipPublicationService: coordinator});
+  try {
+    let planningReads = 0;
+    const origReadPlanning = coordinator.readPublicationPlanningSnapshotSync;
+    coordinator.readPublicationPlanningSnapshotSync = function(...args) {
+      planningReads += 1;
+      return origReadPlanning.apply(this, args);
+    };
+    const owner = readiness.readinessPlanningSnapshotOwner;
+    let inlineReconcileCalls = 0;
+    const origReconcile = owner.reconcile;
+    owner.reconcile = function(...args) {
+      inlineReconcileCalls += 1;
+      return origReconcile.apply(this, args);
+    };
+
+    const candidates = nodeIds.map((publisherNodeId) =>
+      coordinator.deriveClusterMembershipCandidateSync({
+        deferNestedPriorityRecoveryPlanning: true,
+        publisherNodeId,
+        nowMs: state.clock,
+      }));
+    assert.equal(
+      planningReads,
+      1,
+      'all publishers in one semantic generation share a single cold planning snapshot read',
+    );
+    assert.deepEqual(
+      candidates.map((candidate) => candidate?.publisherNodeId),
+      nodeIds,
+      'coalesced derivation preserves each publisher identity',
+    );
+    assert.equal(
+      inlineReconcileCalls,
+      0,
+      'sync planning candidate derivation never invokes owner.reconcile synchronously inline',
+    );
+
+    // Deferred sync readiness read on a non-bootstrap peer enqueues work on the
+    // owner queue without executing owner.reconcile synchronously inline.
+    owner.initialBootstrapConsumed = true;
+    const deferred = readiness.getNodeReadinessSync(nodeIds[1], {});
+    assert.equal(
+      inlineReconcileCalls,
+      0,
+      'deferred getNodeReadinessSync does not invoke owner.reconcile synchronously inline',
+    );
+    assert.ok(
+      deferred?.readinessPlanningTokenStatus === 'stale' ||
+        pendingDrains.length > 0,
+      'deferred readiness read fails closed and schedules asynchronous owner drain',
+    );
+  } finally {
+    coordinator.reconcileQueue.shutdown();
+    coordinator.stopOwnerMembershipDriver?.();
+    readiness.shutdownReadinessPlanningOwner();
+  }
+});

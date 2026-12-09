@@ -40,6 +40,7 @@ const controlPlaneReadinessLifecycleMethods = {
     this.membershipPublicationPlanningSnapshotMemoByNodeId?.clear();
     this.membershipPlanningSnapshotSyncMemoByPublisher?.clear();
     this.membershipPlanningSnapshotAsyncMemoByPublisher?.clear();
+    this.directPublicationReadinessMemoByNodeId?.clear();
   },
 };
 
