@@ -18,6 +18,28 @@ const {
 
 class QueryExecutorCanonicalLeaderRoutingMethods
   extends QueryExecutorPartitionDelivery {
+  resolveAuthoritativeOverlayLeaderIdentity(partitionId, resolvedServiceRows) {
+    const authoritativeOverlayPartition =
+      this.getAuthoritativeOverlayPartitionRecord(partitionId);
+    if (this.readOverlayPartitionLeaderNodeId(authoritativeOverlayPartition) === null) {
+      return null;
+    }
+    const identity = resolveCanonicalLeaderIdentitySnapshot({
+      partition: authoritativeOverlayPartition,
+      partitionPresent: true,
+      ownerLeaderNodeId: null,
+      retainedLeaderNodeId: null,
+      serviceRows: resolvedServiceRows,
+    });
+    this.rememberCanonicalLeaderIdentity(
+      partitionId,
+      authoritativeOverlayPartition,
+      resolvedServiceRows,
+      identity,
+    );
+    return identity;
+  }
+
   resolveCanonicalPartitionLeaderIdentity(
     partitionId,
     serviceRows = null,
@@ -28,6 +50,14 @@ class QueryExecutorCanonicalLeaderRoutingMethods
       Array.isArray(serviceRows) ?
         serviceRows :
         this.getPartitionServiceRows(partitionId);
+    const authoritativeOverlayIdentity =
+      this.resolveAuthoritativeOverlayLeaderIdentity(
+        partitionId,
+        resolvedServiceRows,
+      );
+    if (authoritativeOverlayIdentity !== null) {
+      return authoritativeOverlayIdentity;
+    }
     if (
       typeof this.bootstrapTopologySnapshotOwner
         ?.resolveCanonicalPartitionLeaderIdentity ===

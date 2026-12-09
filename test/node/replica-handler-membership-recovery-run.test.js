@@ -568,3 +568,95 @@ test('ReplicaHandler wires excluded-member fence teardown and refuses to registe
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(reopenedFenced.isShutdown, true, 'reopened fenced service is shut down');
 });
+
+test('permanently unreachable source does not block services publication and stops fence redrive ' +
+  'after bounded attempts', async () => {
+  const state = groupState([LEADER, PEER, TARGET]);
+  const order = [];
+  const scene = recoveryScene({
+    state,
+    gateway: {
+      async submitMutation(mutation) {
+        order.push(`publish:${mutation.row.service_id}`);
+        return {success: true};
+      },
+      async updateSystemTableRow() {
+        return {success: true};
+      },
+      async deleteSystemTableRow(_table, key) {
+        order.push(`delete:${key.service_id}`);
+        return {success: true};
+      },
+    },
+  });
+  const serviceRows = new Map([[TARGET, {service_id: TARGET, status: 'active'}]]);
+  scene.handler.systemTableCache = {
+    getAll: () => [...serviceRows.values()],
+    get: (_table, id) => serviceRows.get(id) ?? null,
+    filter: () => [...serviceRows.values()],
+  };
+  scene.leader.systemTableCache = scene.handler.systemTableCache;
+  let fenceCalls = 0;
+  scene.handler.messageRouter = {
+    async deliver(address) {
+      fenceCalls += 1;
+      order.push(`fence:${address}`);
+      return buildDeliveryEnvelope({acknowledged: false, errorCode: 'ROUTER_NO_CONNECTION'});
+    },
+  };
+
+  const first = await reconcileCompletedMembershipRecoveryPublications(scene.handler, scene.leader);
+  assert.equal(first.pendingPublication, true, 'attempt 1 keeps active fence redrive pending');
+  assert.equal(order[0], `publish:${TARGET}`,
+    'recovered SERVICES publication runs BEFORE fence-notice delivery');
+  assert.equal(order[1], `delete:${SOURCE}`);
+  assert.equal(order[2], `fence:${SOURCE_NODE}/partition/${SOURCE}`);
+
+  const second = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(second.pendingPublication, true, 'attempt 2 still within active redrive cap');
+
+  const third = await reconcileCompletedMembershipRecoveryPublications(scene.handler, scene.leader);
+  assert.equal(third.pendingPublication, false,
+    'attempt 3 exhausts bounded active redrive so dead node stops spinning');
+  assert.equal(hasUnpublishedCompletedMembershipRecovery(scene.handler, scene.leader), false,
+    'exhausted dead-node fence redrive clears pending recovery status');
+  assert.equal(fenceCalls, 3);
+
+  const fourth = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(fourth.pendingPublication, false);
+  assert.equal(fenceCalls, 3, 'no further active fence deliveries after cap reached');
+});
+
+test('superseded recovery records never poison hasUnpublishedCompletedMembershipRecovery',
+  async () => {
+    const SUPERSEDED_TARGET = 'recovery-p1-r9';
+    const state = groupState([LEADER, PEER, TARGET]);
+    const scene = recoveryScene({state});
+    // Insert an earlier superseded recovery R0 (SOURCE -> SUPERSEDED_TARGET) alongside R1 (DECISION).
+    scene.leader.db.prepare(RECOVERY_SQL.INSERT_RECOVERY).run(
+      'membership-recovery-superseded-r0', 'membership-recovery-superseded-r0', PARTITION,
+      membershipOf(groupState([LEADER, SOURCE, PEER])).configurationKey, 0,
+      peerOf(SOURCE), SOURCE, 10, SOURCE_NODE, 1,
+      peerOf(SUPERSEDED_TARGET), SUPERSEDED_TARGET, 15, NODE, 1, 2, 1,
+    );
+    // Ensure R0 appears BEFORE DECISION (ordering is by intent_log_index = 2 < 3).
+    scene.leader.settledSupersededTargetReplicaIds = new Set([SUPERSEDED_TARGET]);
+    const serviceRows = new Map([[TARGET, {service_id: TARGET, status: 'active'}]]);
+    scene.handler.systemTableCache = {
+      getAll: () => [...serviceRows.values()],
+      get: (_table, id) => serviceRows.get(id) ?? null,
+      filter: () => [...serviceRows.values()],
+    };
+    scene.leader.systemTableCache = scene.handler.systemTableCache;
+    scene.handler.messageRouter = {
+      async deliver() {
+        return buildDeliveryEnvelope({acknowledged: true}, {success: true, fenced: true});
+      },
+    };
+    const res = await reconcileCompletedMembershipRecoveryPublications(scene.handler, scene.leader);
+    assert.equal(res.pendingPublication, false);
+    assert.equal(hasUnpublishedCompletedMembershipRecovery(scene.handler, scene.leader), false,
+      'superseded R0 must not permanently poison hasUnpublishedCompletedMembershipRecovery');
+  });

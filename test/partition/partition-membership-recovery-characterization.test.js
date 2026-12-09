@@ -837,4 +837,16 @@ test('fence notice persists durable local fence and invokes teardown hook', asyn
   const fenceRow = w.db.prepare(SQL.SELECT_LOCAL_FENCE).get(SELF);
   assert.equal(fenceRow?.decision_id, DECISION_ID);
   assert.deepEqual(teardowns, [{replicaId: SELF, decisionId: DECISION_ID}]);
+
+  // Unpersistable local fence (null/closed DB) must return {success: false, fenced: false}.
+  const unpersistableTeardowns = [];
+  const noDbService = {
+    partitionId: PARTITION,
+    replicaId: SELF,
+    db: null,
+    onExcludedMemberFenced: () => unpersistableTeardowns.push(SELF),
+  };
+  assert.deepEqual(await handleMembershipRecoveryFenceNotice(noDbService, {recovery}),
+    {success: false, fenced: false});
+  assert.deepEqual(unpersistableTeardowns, []);
 });

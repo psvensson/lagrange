@@ -40,6 +40,7 @@ import {
 import {
   CREATE_ADMISSION_CLOSE_DEFERRAL,
 } from '../../src/node/replica-removal-debt-errors.js';
+import {CDC_ERROR_CODE} from '../../src/cdc/cdc-constants.js';
 import {durableAppliedState} from
   '../raft/raft-rs-backend/committed-membership-oracles.js';
 import {createMockCache} from '../rebalancer/test-helpers.js';
@@ -327,6 +328,18 @@ test('closeAdmissionRow classifies retryable update failures and thrown errors a
     t.equal(casMissOutcome.deferral.deferralReason,
       CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD,
       'clean CAS mismatch still classifies as ADMISSION_HELD');
+
+    // Case 4: writer-shutdown return value without outcome is NOT retryable CENSUS_UNAVAILABLE.
+    gateway.updateSystemTableRow = async () => ({
+      success: false,
+      errorCode: CDC_ERROR_CODE.SHUT_DOWN,
+      error: 'CDC writer shut down',
+    });
+    const shutDownOutcome = await closeRemovalCreateAdmission(source.handler, generation);
+    t.equal(shutDownOutcome.closed, false);
+    t.equal(shutDownOutcome.deferral.deferralReason,
+      CREATE_ADMISSION_CLOSE_DEFERRAL.ADMISSION_HELD,
+      'writer-shutdown result is not misclassified as retryable CENSUS_UNAVAILABLE');
 
     gateway.updateSystemTableRow = origUpdate;
   });

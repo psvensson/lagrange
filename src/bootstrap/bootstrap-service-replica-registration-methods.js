@@ -64,6 +64,7 @@ const OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_PREFIX =
 const OPERATIONAL_CDC_SUBSCRIPTION_NOT_READY_SUFFIX = ' CDC subscription';
 const BOOTSTRAP_CDC_SUBSCRIBER_PART_PREFIX = 'bootstrap';
 const MESSAGE_GROUP_CDC_SUBSCRIBER_FALLBACK = 'message-group';
+const EXCLUDED_FENCED_REPLICA_ERROR_CODE = 'DURABLE_REJOIN_EXCLUDED_FENCED';
 
 function assertBootstrapReplicaActiveState(
   stateMachine,
@@ -200,6 +201,13 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
           this.servicesCreated++;
         });
         await partition.initialize();
+        if (isLocalReplicaExcludedFenced(partition)) {
+          const error = new Error(
+            `Replica excluded by local membership-recovery fence: ${options.replicaId}`,
+          );
+          error.code = EXCLUDED_FENCED_REPLICA_ERROR_CODE;
+          throw error;
+        }
         attachSnapshotCatchupDispatcher({service: partition, systemTableCache,
           messageRouter: this.messageRouter});
 

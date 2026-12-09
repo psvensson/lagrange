@@ -288,6 +288,25 @@ function needsCompletedRecoveryPublication(handler, leaderService, record, allRe
   return targetRow === null || targetRow[COLUMN.STATUS] !== SERVICE_STATUS.ACTIVE;
 }
 
+const MAX_EXCLUDED_FENCE_REDRIVE_ATTEMPTS = 3;
+
+function buildLatestRecoveryBySource(records) {
+  const latestBySource = new Map();
+  for (const record of records) {
+    latestBySource.set(String(record.sourcePeerId), record);
+  }
+  return latestBySource;
+}
+
+function isSupersededRecoveryRecord(latestBySource, records, record) {
+  const latest = latestBySource.get(String(record.sourcePeerId));
+  if (!latest || record.decisionId === latest.decisionId ||
+      record.targetReplicaId === latest.targetReplicaId) {
+    return false;
+  }
+  return !isTargetSourceOfLaterRecovery(records, record);
+}
+
 function collectUnsettledSupersededRecoveries(
   leaderService, allRecoveries = null, voterPeerIds = null,
 ) {
@@ -295,27 +314,36 @@ function collectUnsettledSupersededRecoveries(
     allRecoveries : readCommittedMembershipRecoveriesIn(leaderService);
   if (records.length <= 1) return [];
   const settled = leaderService?.settledSupersededTargetReplicaIds;
-  const latestBySource = new Map();
-  for (const record of records) {
-    latestBySource.set(String(record.sourcePeerId), record);
-  }
+  const latestBySource = buildLatestRecoveryBySource(records);
   return records.filter((record) => {
-    const latest = latestBySource.get(String(record.sourcePeerId));
-    if (!latest || record.decisionId === latest.decisionId ||
-        record.targetReplicaId === latest.targetReplicaId) {
-      return false;
-    }
+    if (!isSupersededRecoveryRecord(latestBySource, records, record)) return false;
     if (settled instanceof Set && settled.has(record.targetReplicaId)) return false;
-    if (voterPeerIds && voterPeerIds.has(String(record.targetPeerId))) return false;
-    return !isTargetSourceOfLaterRecovery(records, record);
+    return !(voterPeerIds && voterPeerIds.has(String(record.targetPeerId)));
   });
 }
 
-function settledExcludedFenceNoticeIdsOf(leaderService) {
-  if (!(leaderService.settledExcludedFenceNoticeDecisionIds instanceof Set)) {
-    leaderService.settledExcludedFenceNoticeDecisionIds = new Set();
+function excludedFenceNoticeStatesOf(leaderService) {
+  if (!(leaderService.excludedFenceNoticeStates instanceof Map)) {
+    leaderService.excludedFenceNoticeStates = new Map();
   }
-  return leaderService.settledExcludedFenceNoticeDecisionIds;
+  return leaderService.excludedFenceNoticeStates;
+}
+
+function excludedFenceNoticeStateFor(leaderService, decisionId) {
+  const states = excludedFenceNoticeStatesOf(leaderService);
+  let state = states.get(decisionId);
+  if (!state) {
+    state = {settled: false, attempts: 0};
+    states.set(decisionId, state);
+  }
+  return state;
+}
+
+function isExcludedFenceNoticeActive(leaderService, decisionId) {
+  const state = leaderService?.excludedFenceNoticeStates?.get?.(decisionId);
+  if (!state) return true;
+  return state.settled !== true &&
+    state.attempts < MAX_EXCLUDED_FENCE_REDRIVE_ATTEMPTS;
 }
 
 function isExcludedSourceFenceNoticeSettled(delivery) {
@@ -340,8 +368,7 @@ function needsExcludedFenceNoticeRedrive(handler, leaderService, record) {
       !isNonEmptyString(record.sourceReplicaId)) {
     return false;
   }
-  const settled = leaderService?.settledExcludedFenceNoticeDecisionIds;
-  return !(settled instanceof Set && settled.has(record.decisionId));
+  return isExcludedFenceNoticeActive(leaderService, record.decisionId);
 }
 
 function resolveFenceNoticeTransport(handler) {
@@ -371,11 +398,22 @@ function logExcludedFenceNoticeError(handler, partitionId, error) {
   });
 }
 
+function recordExcludedFenceNoticeOutcome(state, settled) {
+  if (!state) return;
+  if (settled) {
+    state.settled = true;
+  } else {
+    state.attempts += 1;
+  }
+}
+
 async function notifyExcludedSourceFence(handler, recovery, leaderService = null) {
   const transport = resolveFenceNoticeTransport(handler);
   if (!transport || !recovery) return false;
-  const settled = leaderService ? settledExcludedFenceNoticeIdsOf(leaderService) : null;
-  if (settled && settled.has(recovery.decisionId)) return true;
+  const state = leaderService ?
+    excludedFenceNoticeStateFor(leaderService, recovery.decisionId) : null;
+  if (state?.settled === true) return true;
+  if (state && state.attempts >= MAX_EXCLUDED_FENCE_REDRIVE_ATTEMPTS) return false;
   const excludedAddress =
     `${recovery.sourceNodeId}/partition/${recovery.sourceReplicaId}`;
   try {
@@ -383,15 +421,15 @@ async function notifyExcludedSourceFence(handler, recovery, leaderService = null
       type: PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE,
       recovery,
     }, buildExcludedFenceDeliveryOptions(recovery.sourceNodeId, transport.signal));
-    if (isExcludedSourceFenceNoticeSettled(delivery)) {
-      if (settled) settled.add(recovery.decisionId);
-      return true;
-    }
+    const settled = isExcludedSourceFenceNoticeSettled(delivery);
+    recordExcludedFenceNoticeOutcome(state, settled);
+    return settled;
   } catch (error) {
     if (isExcludedSourceFenceNoticeSettledError(error)) {
-      if (settled) settled.add(recovery.decisionId);
+      recordExcludedFenceNoticeOutcome(state, true);
       return true;
     }
+    recordExcludedFenceNoticeOutcome(state, false);
     logExcludedFenceNoticeError(handler, recovery.partitionId, error);
   }
   return false;
@@ -405,18 +443,22 @@ async function reconcileCompletedRecoveryRecord(
   handler, leaderService, record, allRecoveries, gateway,
 ) {
   let pending = false;
+  // Publish recovered SERVICES rows first so an unreachable evicted source
+  // node timeout can never stall control-plane metadata convergence.
+  if (needsCompletedRecoveryPublication(handler, leaderService, record, allRecoveries)) {
+    leaderService.lastCompletedMembershipRecovery = record;
+    leaderService.lastCompletedMembershipRecoveryPersisted = false;
+    const published = await persistRecoveredServicesRowsAsync(
+      handler, record, `${record.targetNodeId}/partition/${record.targetReplicaId}`, leaderService);
+    if (publicationStillOwed(published, gateway)) pending = true;
+  }
   if (needsExcludedFenceNoticeRedrive(handler, leaderService, record)) {
-    const fenced = await notifyExcludedSourceFence(handler, record, leaderService);
-    if (!fenced) pending = true;
+    await notifyExcludedSourceFence(handler, record, leaderService);
+    if (needsExcludedFenceNoticeRedrive(handler, leaderService, record)) {
+      pending = true;
+    }
   }
-  if (!needsCompletedRecoveryPublication(handler, leaderService, record, allRecoveries)) {
-    return pending;
-  }
-  leaderService.lastCompletedMembershipRecovery = record;
-  leaderService.lastCompletedMembershipRecoveryPersisted = false;
-  const published = await persistRecoveredServicesRowsAsync(
-    handler, record, `${record.targetNodeId}/partition/${record.targetReplicaId}`, leaderService);
-  return pending || Boolean(publicationStillOwed(published, gateway));
+  return pending;
 }
 
 async function reconcileCompletedMembershipRecoveryPublications(handler, leaderService) {
@@ -460,9 +502,11 @@ function hasUnpublishedCompletedMembershipRecovery(handler, leaderService) {
   const records = readCommittedMembershipRecoveriesIn(leaderService);
   if (records.length === 0) return false;
   if (collectUnsettledSupersededRecoveries(leaderService, records).length > 0) return true;
+  const latestBySource = buildLatestRecoveryBySource(records);
   return records.some((record) =>
-    needsCompletedRecoveryPublication(handler, leaderService, record, records) ||
-    needsExcludedFenceNoticeRedrive(handler, leaderService, record));
+    !isSupersededRecoveryRecord(latestBySource, records, record) &&
+    (needsCompletedRecoveryPublication(handler, leaderService, record, records) ||
+      needsExcludedFenceNoticeRedrive(handler, leaderService, record)));
 }
 
 function unregisterFencedServiceHandler(router, service) {
