@@ -25,7 +25,7 @@
 // from the seed and starts the background wave while nodes-p1 still waits.
 
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {after, test} from 'node:test';
 
 import {COLUMN, SERVICE_STATUS, WORKFLOW_STEP} from '../../src/constants/index.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
@@ -45,8 +45,8 @@ import {
   STEP,
   TIMER_OR_POLL_STEPS,
   countBy,
+  createPlacementDrainBatch,
   formatDrainReport,
-  runPlacementDrain,
 } from './formation-placement-drain-scenario.js';
 
 const LEDGER_PARTITION_ID = 'replica_operations-p1';
@@ -56,19 +56,79 @@ const FAILED_STEP = WORKFLOW_STEP.FAILED;
 const COPIES_TO_SPREAD_SEED_ONLY_PARTITION = 2;
 const EXAMPLE_LIMIT = 8;
 const TABLE_PAD = 9;
+const FOUR_JOINER_SWEEP_PREFIX = 'four/';
+const BATCH_PRIORITY = Object.freeze({
+  FOUR_JOINER: 3,
+  TWO_JOINER: 2,
+  SINGLE_VOTER: 1,
+  TWO_HOST: 0,
+});
+const SCENARIO_KEY = Object.freeze({
+  DRAIN: 'drain',
+  FAILED_LEDGER_CREATE: 'failed-ledger-create',
+  TWO_HOST_SINGLE_VOTER: 'two-host-single-voter',
+  THREE_HOST_SINGLE_VOTER: 'three-host-single-voter',
+});
+const SWEEP_KEY_PREFIX = 'sweep:';
 
-const reports = new Map();
-function reportOf(name, run) {
-  if (!reports.has(name)) reports.set(name, run());
-  return reports.get(name);
+function sweepKeyFor(entry) {
+  // SWEEP[0] runs LOSING_ORDER; drainReport() runs the same LOSING_ORDER
+  // with strictly stronger checks (frozen + redelivery + probe), so reuse it.
+  return entry.order === LOSING_ORDER ?
+    SCENARIO_KEY.DRAIN :
+    `${SWEEP_KEY_PREFIX}${entry.name}`;
 }
-const drainReport = () =>
-  reportOf('drain', () => runPlacementDrain(LOSING_ORDER));
+
+const scenarioBatch = createPlacementDrainBatch([
+  {
+    key: SCENARIO_KEY.DRAIN,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {order: LOSING_ORDER, options: {}},
+  },
+  {
+    key: SCENARIO_KEY.FAILED_LEDGER_CREATE,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {
+      order: LOSING_ORDER,
+      options: {failFirstCreateOf: LEDGER_PARTITION_ID},
+    },
+  },
+  ...SWEEP
+    .filter((entry) => entry.order !== LOSING_ORDER)
+    .map((entry) => ({
+      key: sweepKeyFor(entry),
+      priority: entry.name.startsWith(FOUR_JOINER_SWEEP_PREFIX) ?
+        BATCH_PRIORITY.FOUR_JOINER :
+        BATCH_PRIORITY.TWO_JOINER,
+      payload: {order: entry.order, options: {timerProbeCap: 0}},
+    })),
+  {
+    key: SCENARIO_KEY.TWO_HOST_SINGLE_VOTER,
+    priority: BATCH_PRIORITY.TWO_HOST,
+    payload: {
+      order: [arrive('j1'), derive()],
+      options: {singleVoterFounding: true, timerProbeCap: 0},
+    },
+  },
+  {
+    key: SCENARIO_KEY.THREE_HOST_SINGLE_VOTER,
+    priority: BATCH_PRIORITY.SINGLE_VOTER,
+    payload: {
+      order: LOSING_ORDER,
+      options: {singleVoterFounding: true},
+    },
+  },
+]);
+
+after(async () => {
+  await scenarioBatch.close();
+});
+
+const drainReport = () => scenarioBatch.get(SCENARIO_KEY.DRAIN);
 // The first create of the ledger's own move fails, as the pre-gate's
 // ledger REPLACE did (FAILED, then created again 15 s later).
 const failedLedgerCreateReport = () =>
-  reportOf('failed-ledger-create', () => runPlacementDrain(LOSING_ORDER,
-    {failFirstCreateOf: LEDGER_PARTITION_ID}));
+  scenarioBatch.get(SCENARIO_KEY.FAILED_LEDGER_CREATE);
 
 function describeAdmission(entry) {
   return `#${entry.seq} ${entry.type} ${entry.partitionId}>` +
@@ -270,11 +330,10 @@ test('A7 accounting: one unresolved operation per partition, no FAILED ' +
 
 test('A8 sweep and safety: every arrival order drains in frozen time ' +
   'without a floor violation or an early cluster gate', async () => {
-  const rows = [];
-  for (const {name, order} of SWEEP) {
-    rows.push({name, report: await runPlacementDrain(order,
-      {timerProbeCap: 0})});
-  }
+  const rows = await Promise.all(SWEEP.map(async (entry) => ({
+    name: entry.name,
+    report: await scenarioBatch.get(sweepKeyFor(entry)),
+  })));
   process.stdout.write('PLACEMENT DRAIN SWEEP (frozen)\n' + rows.map(
     ({name, report}) => `${String(report.frozen.complete).padEnd(TABLE_PAD)}` +
       ` ${name} rounds=${report.frozen.rounds} formed=` +
@@ -300,10 +359,9 @@ test('WP-F1/WP-F2 single-voter founding & odd-voter growth witness: 1 voter on s
   'zero even voter sets, zero co-location, and 2-host window stability (F1-F5)', async () => {
   // F5: 2-host window (seed + j1 only, j2 withheld) converges priority partitions to
   // 1 voter on seed + 1 caught-up learner on j1 with zero GROWTH_PROMOTE and zero even voter sets:
-  const twoHostReport = await runPlacementDrain([arrive('j1'), derive()], {
-    singleVoterFounding: true,
-    timerProbeCap: 0,
-  });
+  const twoHostReport = await scenarioBatch.get(
+    SCENARIO_KEY.TWO_HOST_SINGLE_VOTER,
+  );
   assert.deepEqual(twoHostReport.evenVoterViolations, [],
     'F2/F5: no even voter set is ever committed in the 2-host window');
   assert.deepEqual(twoHostReport.colocationViolations, [],
@@ -321,9 +379,7 @@ test('WP-F1/WP-F2 single-voter founding & odd-voter growth witness: 1 voter on s
   ], 'F5: ledger partition holds 1 active voter on seed and 1 caught-up learner on j1');
 
   // F1-F4: Full 3-host formation from 1 founding voter on seed (LOSING_ORDER):
-  const report = await runPlacementDrain(LOSING_ORDER, {
-    singleVoterFounding: true,
-  });
+  const report = await scenarioBatch.get(SCENARIO_KEY.THREE_HOST_SINGLE_VOTER);
   process.stdout.write('SINGLE-VOTER FOUNDING & ODD-GROWTH DRAIN (losing order)\n' +
     `${formatDrainReport(report)}\n`);
   const {frozen, ledger} = report;

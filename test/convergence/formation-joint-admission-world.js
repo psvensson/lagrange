@@ -415,8 +415,8 @@ function simulatedHostIdOf(nodeId) {
 // that reads the platform clock against a world-clock lease, as the
 // background placement path's transport readiness does) pins the platform
 // clock to the world clock instead: one clock, as in production.
-function armingSourceFrames() {
-  return String(new Error().stack).split(STACK_LINE_SEPARATOR)
+function parseArmingSourceFrames(stack) {
+  return stack.split(STACK_LINE_SEPARATOR)
     .filter((line) => line.includes(SOURCE_FRAME_MARKER))
     .slice(0, ARMING_FRAME_LIMIT)
     .map((line) => SOURCE_FRAME_PREFIX + line.slice(
@@ -440,25 +440,20 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     dueNow.add(handle);
     return handle;
   };
-  const arm = (schedule, repeating) => (callback, delayMs, ...args) => {
+  const armWithStack = (schedule, repeating, callback, delayMs, args, stack) => {
     const delay = Number.isFinite(Number(delayMs)) && Number(delayMs) > 0 ?
       Number(delayMs) : DUE_NOW_DELAY_MS;
-    if (delay > DUE_NOW_DELAY_MS) {
-      const handle = schedule(callback, delay, ...args);
-      const frames = armingSourceFrames();
-      armed.set(handle, {
-        delayMs: delay,
-        repeating,
-        armedBy: frames[0] || UNKNOWN_ARMING_SOURCE,
-        frames,
-        armedAtMs: clock.now(),
-        callback,
-        args,
-      });
-      return handle;
-    }
-    return runDueNow(callback, args);
+    if (delay <= DUE_NOW_DELAY_MS) return runDueNow(callback, args);
+    const handle = schedule(callback, delay, ...args);
+    const frames = parseArmingSourceFrames(stack ?? String(new Error().stack));
+    armed.set(handle, {
+      delayMs: delay, repeating, armedBy: frames[0] || UNKNOWN_ARMING_SOURCE,
+      frames, armedAtMs: clock.now(), callback, args,
+    });
+    return handle;
   };
+  const arm = (schedule, repeating) => (callback, delayMs, ...args) =>
+    armWithStack(schedule, repeating, callback, delayMs, args, null);
   const clear = (handle) => {
     armed.delete(handle);
     dueNow.delete(handle);
@@ -481,19 +476,21 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     Date.now = () => clock.now();
   }
   const ownerHandles = new WeakSet();
-  const armedByOwner = () =>
-    String(new Error().stack).includes(SOURCE_FRAME_MARKER);
-  const ownerTimer = (worldArm, platformArm) => (callback, delayMs, ...args) => {
-    if (!armedByOwner()) return platformArm(callback, delayMs, ...args);
-    const handle = {
-      id: worldArm(callback, delayMs, ...args),
-      ref: () => handle,
-      unref: () => handle,
-      hasRef: () => false,
+  const ownerTimer = (schedule, repeating, platformArm) =>
+    (callback, delayMs, ...args) => {
+      const stack = String(new Error().stack);
+      if (!stack.includes(SOURCE_FRAME_MARKER)) {
+        return platformArm(callback, delayMs, ...args);
+      }
+      const handle = {
+        id: armWithStack(schedule, repeating, callback, delayMs, args, stack),
+        ref: () => handle,
+        unref: () => handle,
+        hasRef: () => false,
+      };
+      ownerHandles.add(handle);
+      return handle;
     };
-    ownerHandles.add(handle);
-    return handle;
-  };
   const ownerClear = (platformClear) => (handle) => {
     if (handle && typeof handle === 'object' && ownerHandles.has(handle)) {
       clear(handle.id);
@@ -501,8 +498,8 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
     }
     platformClear(handle);
   };
-  globalThis.setTimeout = ownerTimer(clock.setTimeout, platform.setTimeout);
-  globalThis.setInterval = ownerTimer(clock.setInterval, platform.setInterval);
+  globalThis.setTimeout = ownerTimer(baseSetTimeout, false, platform.setTimeout);
+  globalThis.setInterval = ownerTimer(baseSetInterval, true, platform.setInterval);
   globalThis.clearTimeout = ownerClear(platform.clearTimeout);
   globalThis.clearInterval = ownerClear(platform.clearInterval);
 
@@ -563,22 +560,46 @@ function createWorldClock({platformClockIsWorldClock = false} = {}) {
 // Consensus as the rows state it: the partition row names the leader, a
 // services row is a replica.
 function createRowPartitionAuthority(cache, hostsById, now) {
+  let localReplicasVersion = -1;
+  let localReplicasByNode = new Map();
+  const ensureLocalReplicaIndex = () => {
+    const version = cache.getTableMutationVersion(TABLES.SERVICES);
+    if (version === localReplicasVersion) return localReplicasByNode;
+    const next = new Map();
+    for (const row of cache.getAll(TABLES.SERVICES)) {
+      const partitionId = row[COLUMN.PARTITION_ID];
+      if (!partitionId || row[COLUMN.STATUS] !== ReplicaStatus.ACTIVE ||
+          row[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEARNER) continue;
+      const nodeId = row[COLUMN.NODE_ID];
+      let partitions = next.get(nodeId);
+      if (!partitions) {
+        partitions = new Set();
+        next.set(nodeId, partitions);
+      }
+      partitions.add(partitionId);
+    }
+    localReplicasVersion = version;
+    localReplicasByNode = next;
+    return next;
+  };
   return Object.freeze({
     resolvePartitionLeader(partitionId) {
       const leaderId =
-        cache.get(TABLES.PARTITIONS, partitionId)?.[COLUMN.LEADER_NODE_ID];
+        cache.getShared(TABLES.PARTITIONS, partitionId)?.[COLUMN.LEADER_NODE_ID];
       if (!leaderId) return null;
-      const leaderRows = cache.filter(TABLES.SERVICES, (row) =>
-        row[COLUMN.PARTITION_ID] === partitionId &&
-        row[COLUMN.NODE_ID] === leaderId &&
-        row[COLUMN.STATUS] === ReplicaStatus.ACTIVE);
-      const leaderRow = leaderRows.find((row) =>
-        row[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER) || leaderRows[0] || null;
+      let leaderRow = null;
+      for (const row of cache.servicesForPartition(partitionId)) {
+        if (row[COLUMN.NODE_ID] !== leaderId ||
+            row[COLUMN.STATUS] !== ReplicaStatus.ACTIVE) continue;
+        if (row[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER) {
+          leaderRow = row;
+          break;
+        }
+        if (!leaderRow) leaderRow = row;
+      }
       return Object.freeze({
-        leaderId,
-        replicaId: leaderRow?.[COLUMN.REPLICA_ID] || null,
-        term: LEADER_TERM,
-        commitIndex: LEADER_COMMIT_INDEX,
+        leaderId, replicaId: leaderRow?.[COLUMN.REPLICA_ID] || null,
+        term: LEADER_TERM, commitIndex: LEADER_COMMIT_INDEX,
         appliedIndex: LEADER_COMMIT_INDEX,
       });
     },
@@ -586,13 +607,8 @@ function createRowPartitionAuthority(cache, hostsById, now) {
     // replica of it; only the leader's answer carries the leader's read
     // authority (the node seam attaches the witness for the leader alone),
     // and a read that requires the leader is routed to the leader's node.
-    hasLocalReplica(nodeId, partitionId) {
-      return cache.filter(TABLES.SERVICES, (row) =>
-        row[COLUMN.PARTITION_ID] === partitionId &&
-        row[COLUMN.NODE_ID] === nodeId &&
-        row[COLUMN.STATUS] === ReplicaStatus.ACTIVE &&
-        row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEARNER).length > 0;
-    },
+    hasLocalReplica: (nodeId, partitionId) =>
+      ensureLocalReplicaIndex().get(nodeId)?.has(partitionId) === true,
     resolveNodeSqlEngine: (nodeId) =>
       hostsById.get(nodeId)?.sqlQueryEngine || null,
     resolveNodeNow: now,
@@ -693,7 +709,7 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
   // replica is NOT_FOUND. The accepted transfer completes at the next step.
   const answerStepDown = (nodeId, payload) => {
     const replicaId = payload[ReplicaOperationField.REPLICA_ID];
-    const row = cache.get(TABLES.SERVICES, replicaId);
+    const row = cache.getShared(TABLES.SERVICES, replicaId);
     if (!row || row[COLUMN.NODE_ID] !== nodeId) {
       return {status: ReplicaOperationResponseStatus.NOT_FOUND};
     }
@@ -719,14 +735,13 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
   // Leadership as the elected leader publishes it: the partition row names
   // the leader's node, the leader's replica row its role.
   const completeTransfer = (partitionId, replicaId) => {
-    const next = cache.get(TABLES.SERVICES, replicaId);
-    const partition = cache.get(TABLES.PARTITIONS, partitionId);
+    const next = cache.getShared(TABLES.SERVICES, replicaId);
+    const partition = cache.getShared(TABLES.PARTITIONS, partitionId);
     if (!next || !partition || next[COLUMN.STATUS] !== ReplicaStatus.ACTIVE) {
       return;
     }
-    for (const row of cache.filter(TABLES.SERVICES, (candidate) =>
-      candidate[COLUMN.PARTITION_ID] === partitionId &&
-      candidate[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER)) {
+    for (const row of cache.servicesForPartition(partitionId)) {
+      if (row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEADER) continue;
       cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE,
         {...row, [COLUMN.RAFT_ROLE]: RAFT_ROLE.FOLLOWER});
     }
@@ -739,7 +754,7 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
     const replicaId = payload[ReplicaOperationField.REPLICA_ID];
     const partitionId = payload[ReplicaOperationField.PARTITION_ID];
     const operationId = payload[ReplicaOperationField.OPERATION_ID] || null;
-    if (cache.get(TABLES.SERVICES, replicaId)) {
+    if (cache.has(TABLES.SERVICES, replicaId)) {
       return {status: learners.has(replicaId) ?
         ReplicaOperationResponseStatus.IN_PROGRESS :
         ReplicaOperationResponseStatus.ALREADY_EXISTS};
@@ -762,7 +777,7 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
   };
   const answerRemove = (nodeId, payload) => {
     const replicaId = payload[ReplicaOperationField.REPLICA_ID];
-    const row = cache.get(TABLES.SERVICES, replicaId);
+    const row = cache.getShared(TABLES.SERVICES, replicaId);
     if (!row) {
       return {status: ReplicaOperationResponseStatus.NOT_FOUND};
     }
@@ -823,7 +838,7 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
       }
       for (const [replicaId, learner] of [...learners]) {
         learners.delete(replicaId);
-        const row = cache.get(TABLES.SERVICES, replicaId);
+        const row = cache.getShared(TABLES.SERVICES, replicaId);
         if (row && row[COLUMN.STATUS] === ReplicaStatus.SYNCING) {
           reportExecutorOutcome(learner.nodeId,
             EXECUTOR_OUTCOME_TYPE.REPLICA_CREATE_ACTIVE, learner.operationId,
@@ -838,7 +853,7 @@ function createReplicaRuntime(cache, now, reportExecutorOutcome) {
       }
       for (const [replicaId, removal] of [...removals]) {
         removals.delete(replicaId);
-        const row = cache.get(TABLES.SERVICES, replicaId);
+        const row = cache.getShared(TABLES.SERVICES, replicaId);
         if (row) {
           cache.applySystemTableChange(
             TABLES.SERVICES, CDC_OPERATION.DELETE, row);
@@ -1343,17 +1358,16 @@ function createFormationWorld({
       for (const partition of cache.getAll(TABLES.PARTITIONS)) {
         if (partition[COLUMN.LEADER_NODE_ID] !== nodeId) continue;
         const partitionId = partition[COLUMN.PARTITION_ID];
-        const voters = cache.filter(TABLES.SERVICES, (row) =>
-          row[COLUMN.PARTITION_ID] === partitionId &&
+        const partitionServices = cache.servicesForPartition(partitionId);
+        const voters = partitionServices.filter((row) =>
           upNodeIds.has(row[COLUMN.NODE_ID]) &&
           row[COLUMN.STATUS] === ReplicaStatus.ACTIVE &&
           row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEARNER);
         const nextLeader = voters.find((row) =>
           row[COLUMN.NODE_ID] === SEED_NODE_ID) || voters[0];
         if (!nextLeader) continue;
-        for (const row of cache.filter(TABLES.SERVICES, (candidate) =>
-          candidate[COLUMN.PARTITION_ID] === partitionId &&
-          candidate[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER)) {
+        for (const row of partitionServices) {
+          if (row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEADER) continue;
           cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPDATE,
             {...row, [COLUMN.RAFT_ROLE]: RAFT_ROLE.FOLLOWER});
         }

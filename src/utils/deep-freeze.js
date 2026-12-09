@@ -27,6 +27,11 @@ const arrayIsArray = Array.isArray;
 const canonicalArrayPrototype = Array.prototype;
 const canonicalObjectPrototype = Object.prototype;
 const isProxy = types.isProxy.bind(types);
+const MapConstructor = Map;
+const mapForEach = Function.call.bind(Map.prototype.forEach);
+const mapGet = Function.call.bind(Map.prototype.get);
+const mapHas = Function.call.bind(Map.prototype.has);
+const mapSet = Function.call.bind(Map.prototype.set);
 const objectCreate = Object.create;
 const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
@@ -35,6 +40,17 @@ const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectHasOwn = Object.hasOwn;
 const objectIsFrozen = Object.isFrozen;
 const reflectOwnKeys = Reflect.ownKeys;
+const SetConstructor = Set;
+const setAdd = Function.call.bind(Set.prototype.add);
+const setForEach = Function.call.bind(Set.prototype.forEach);
+const setHas = Function.call.bind(Set.prototype.has);
+const WeakSetConstructor = WeakSet;
+const weakSetAdd = Function.call.bind(WeakSet.prototype.add);
+const weakSetHas = Function.call.bind(WeakSet.prototype.has);
+
+// Plain containers already proved frozen with zero unfrozen plain descendants.
+// Frozenness of every own data property is permanent, so subsequent checks are O(1).
+const verifiedImmutablePlainContainers = new WeakSetConstructor();
 
 /**
  * @param {*} value - JSON-shaped value to freeze in place.
@@ -61,16 +77,19 @@ function hasUnfrozenPlainDescendant(value, visited) {
   if (value === null || typeof value !== TYPE_OBJECT) {
     return false;
   }
+  if (weakSetHas(verifiedImmutablePlainContainers, value)) {
+    return false;
+  }
   if (isProxy(value) || !isOwnPlainDataContainer(value)) {
     return false;
   }
   if (!objectIsFrozen(value)) {
     return true;
   }
-  if (visited.has(value)) {
+  if (setHas(visited, value)) {
     return false;
   }
-  visited.add(value);
+  setAdd(visited, value);
   const keys = reflectOwnKeys(value);
   for (let index = 0; index < keys.length; index += 1) {
     const descriptor = objectGetOwnPropertyDescriptor(value, keys[index]);
@@ -84,12 +103,32 @@ function hasUnfrozenPlainDescendant(value, visited) {
   return false;
 }
 
+function markVerifiedContainer(container) {
+  weakSetAdd(verifiedImmutablePlainContainers, container);
+}
+
+function isRecursivelyFrozenPlainContainer(value) {
+  if (weakSetHas(verifiedImmutablePlainContainers, value)) {
+    return true;
+  }
+  const visited = new SetConstructor();
+  if (hasUnfrozenPlainDescendant(value, visited)) {
+    return false;
+  }
+  setForEach(visited, markVerifiedContainer);
+  return true;
+}
+
+function markSeenContainersFrozen(seen) {
+  mapForEach(seen, markVerifiedContainer);
+}
+
 function cloneAndFreezePlainValue(value, seen) {
   const isArr = arrayIsArray(value);
   const clone = isArr ?
     new Array(value.length) :
     (objectGetPrototypeOf(value) === null ? objectCreate(null) : {});
-  seen.set(value, clone);
+  mapSet(seen, value, clone);
   if (isArr) {
     for (let index = 0; index < value.length; index += 1) {
       const descriptor = objectGetOwnPropertyDescriptor(value, index);
@@ -121,16 +160,45 @@ function freezeImmutableOwnDataChild(value, seen) {
   if (value === null || typeof value !== TYPE_OBJECT) {
     return value;
   }
+  if (weakSetHas(verifiedImmutablePlainContainers, value)) {
+    return value;
+  }
   if (isProxy(value) || !isOwnPlainDataContainer(value)) {
     return value;
   }
-  if (seen.has(value)) {
-    return seen.get(value);
+  if (mapHas(seen, value)) {
+    return mapGet(seen, value);
   }
-  if (objectIsFrozen(value) && !hasUnfrozenPlainDescendant(value, new Set())) {
+  if (objectIsFrozen(value) && isRecursivelyFrozenPlainContainer(value)) {
     return value;
   }
   return cloneAndFreezePlainValue(value, seen);
+}
+
+function freezeUnfrozenRoot(root, seen) {
+  mapSet(seen, root, root);
+  const keys = reflectOwnKeys(root);
+  let allChildrenFrozen = true;
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    const descriptor = objectGetOwnPropertyDescriptor(root, key);
+    if (!descriptor || !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD)) {
+      continue;
+    }
+    const frozenChild = freezeImmutableOwnDataChild(descriptor.value, seen);
+    if (frozenChild !== descriptor.value) {
+      if (descriptor.writable) {
+        root[key] = frozenChild;
+      } else {
+        allChildrenFrozen = false;
+      }
+    }
+  }
+  objectFreeze(root);
+  if (allChildrenFrozen) {
+    markSeenContainersFrozen(seen);
+  }
+  return root;
 }
 
 /**
@@ -147,30 +215,22 @@ function freezeImmutableOwnData(root) {
   if (root === null || typeof root !== TYPE_OBJECT) {
     return root;
   }
+  if (weakSetHas(verifiedImmutablePlainContainers, root)) {
+    return root;
+  }
   if (isProxy(root) || !isOwnPlainDataContainer(root)) {
     return root;
   }
-  const seen = new Map();
-  if (objectIsFrozen(root)) {
-    if (!hasUnfrozenPlainDescendant(root, new Set())) {
-      return root;
-    }
-    return cloneAndFreezePlainValue(root, seen);
+  const seen = new MapConstructor();
+  if (!objectIsFrozen(root)) {
+    return freezeUnfrozenRoot(root, seen);
   }
-  seen.set(root, root);
-  const keys = reflectOwnKeys(root);
-  for (let index = 0; index < keys.length; index += 1) {
-    const key = keys[index];
-    const descriptor = objectGetOwnPropertyDescriptor(root, key);
-    if (!descriptor || !objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD)) {
-      continue;
-    }
-    const frozenChild = freezeImmutableOwnDataChild(descriptor.value, seen);
-    if (frozenChild !== descriptor.value && descriptor.writable) {
-      root[key] = frozenChild;
-    }
+  if (isRecursivelyFrozenPlainContainer(root)) {
+    return root;
   }
-  return objectFreeze(root);
+  const cloned = cloneAndFreezePlainValue(root, seen);
+  markSeenContainersFrozen(seen);
+  return cloned;
 }
 
 export {deepFreeze, freezeImmutableOwnData};

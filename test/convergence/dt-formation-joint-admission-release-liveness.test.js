@@ -33,23 +33,22 @@
 // (/readyz is read through the HARD priority-recovery health it consumes).
 
 import assert from 'node:assert/strict';
-import {test} from 'node:test';
+import {after, test} from 'node:test';
 
-import {COLUMN, SERVICE_STATUS, TABLES} from '../../src/constants/index.js';
-import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {COMMITTED_MEMBERSHIP_REFUSAL} from
   '../../src/raft/raft-committed-membership-constants.js';
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {
+  ARRIVAL_SCENARIO_KIND,
   LOSING_ORDER,
   OUTCOME,
   STEPPED_CADENCE_NAMES,
   SWEEP,
   VOTER_READY_FLOOR,
   WINNING_ORDER,
+  createArrivalScenarioBatch,
   describeOrder,
   formatStuckReport,
-  runArrivalOrder,
 } from './formation-joint-admission-scenario.js';
 
 const J1 = 'j1';
@@ -57,6 +56,32 @@ const J2 = 'j2';
 const J3 = 'j3';
 const J4 = 'j4';
 const TABLE_PAD = 9;
+const FOUR_JOINER_SWEEP_PREFIX = 'four/';
+const SWEEP_KEY_PREFIX = 'sweep:';
+const BATCH_PRIORITY = Object.freeze({
+  FOUR_JOINER: 3,
+  TWO_JOINER: 2,
+  SHORT: 1,
+  SINGLE_NODE: 0,
+});
+const SCENARIO_KEY = Object.freeze({
+  WINNING: 'winning',
+  LOSING: 'losing',
+  DEAD_READY_PRE: 'dead-ready-pre',
+  DEAD_READY_POST: 'dead-ready-post',
+  DURABLE_REJOIN: 'durable-rejoin',
+  ROLLING_RESTART_JOINER: 'rolling-restart-joiner',
+  ROLLING_RESTART_SEED: 'rolling-restart-seed',
+  WIPED_DATA_DIR: 'wiped-data-dir',
+  SINGLE_NODE: 'single-node',
+  SCALE_OUT: 'scale-out',
+});
+
+function sweepKeyFor(entry) {
+  if (entry.order === LOSING_ORDER) return SCENARIO_KEY.LOSING;
+  if (entry.order === WINNING_ORDER) return SCENARIO_KEY.WINNING;
+  return `${SWEEP_KEY_PREFIX}${entry.name}`;
+}
 
 function assertEveryAdmittedJoinerReady(report, label) {
   assert.equal(report.fixpoint, true,
@@ -97,16 +122,82 @@ function lowestFloor(report) {
   return Math.min(...Object.values(report.safety.lowestVoterReady));
 }
 
-const reports = new Map();
-function reportOf(name, order) {
-  if (!reports.has(name)) reports.set(name, runArrivalOrder(order));
-  return reports.get(name);
-}
-const losingReport = () => reportOf('losing', LOSING_ORDER);
+const scenarioBatch = createArrivalScenarioBatch([
+  {
+    key: SCENARIO_KEY.WINNING,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.ORDER, order: WINNING_ORDER},
+  },
+  {
+    key: SCENARIO_KEY.LOSING,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.ORDER, order: LOSING_ORDER},
+  },
+  ...SWEEP
+    .filter((entry) =>
+      entry.order !== LOSING_ORDER && entry.order !== WINNING_ORDER)
+    .map((entry) => ({
+      key: sweepKeyFor(entry),
+      priority: entry.name.startsWith(FOUR_JOINER_SWEEP_PREFIX) ?
+        BATCH_PRIORITY.FOUR_JOINER :
+        BATCH_PRIORITY.TWO_JOINER,
+      payload: {kind: ARRIVAL_SCENARIO_KIND.ORDER, order: entry.order},
+    })),
+  {
+    key: SCENARIO_KEY.DEAD_READY_PRE,
+    priority: BATCH_PRIORITY.SHORT,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.DEAD_READY_PRE},
+  },
+  {
+    key: SCENARIO_KEY.DEAD_READY_POST,
+    priority: BATCH_PRIORITY.SHORT,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.DEAD_READY_POST},
+  },
+  {
+    key: SCENARIO_KEY.DURABLE_REJOIN,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.DURABLE_REJOIN},
+  },
+  {
+    key: SCENARIO_KEY.ROLLING_RESTART_JOINER,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.ROLLING_RESTART_JOINER},
+  },
+  {
+    key: SCENARIO_KEY.ROLLING_RESTART_SEED,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.ROLLING_RESTART_SEED},
+  },
+  {
+    key: SCENARIO_KEY.WIPED_DATA_DIR,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {
+      kind: ARRIVAL_SCENARIO_KIND.WIPED_DATA_DIR,
+      failedStatus: ReplicaStatus.FAILED,
+      missingRecordReason: COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING,
+    },
+  },
+  {
+    key: SCENARIO_KEY.SINGLE_NODE,
+    priority: BATCH_PRIORITY.SINGLE_NODE,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.ORDER, order: []},
+  },
+  {
+    key: SCENARIO_KEY.SCALE_OUT,
+    priority: BATCH_PRIORITY.TWO_JOINER,
+    payload: {kind: ARRIVAL_SCENARIO_KIND.SCALE_OUT},
+  },
+]);
+
+after(async () => {
+  await scenarioBatch.close();
+});
+
+const losingReport = () => scenarioBatch.get(SCENARIO_KEY.LOSING);
 
 test('negative control: one joiner per derivation releases every joiner ' +
   'and completes the spread', async () => {
-  const report = await reportOf('winning', WINNING_ORDER);
+  const report = await scenarioBatch.get(SCENARIO_KEY.WINNING);
   assertEveryAdmittedJoinerReady(report, 'winning order');
   assert.deepEqual(report.admittedJoiners, [J1, J2]);
   assertSafety(report, 'winning order');
@@ -175,11 +266,10 @@ test('cadences are stepped by name and no bound expires', async () => {
 
 test('sweep: every arrival order releases every admitted joiner and ' +
   'completes the spread', async () => {
-  const rows = [];
-  for (const {name, order} of SWEEP) {
-    const report = await runArrivalOrder(order);
-    rows.push({name, report});
-  }
+  const rows = await Promise.all(SWEEP.map(async (entry) => ({
+    name: entry.name,
+    report: await scenarioBatch.get(sweepKeyFor(entry)),
+  })));
   process.stdout.write('ARRIVAL-ORDER SWEEP\n' + rows.map(({name, report}) =>
     `${report.outcome.padEnd(TABLE_PAD)} ${name} ` +
     `stuck=[${report.stuckJoiners}] rounds=${report.rounds} ` +
@@ -205,13 +295,9 @@ test('sweep: every arrival order releases every admitted joiner and ' +
 test('dead-ready-node-witnessed: pre-placement and post-placement death ' +
   'exclude expired READY lease from placement and removal floor', async () => {
   // 1. Pre-placement death: j2 dies after publishing READY before any placement.
-  const prePlacementReport = await runArrivalOrder(LOSING_ORDER, {
-    rounds: {
-      1: async (driver) => {
-        await driver.killJoiner(J2);
-      },
-    },
-  });
+  const prePlacementReport = await scenarioBatch.get(
+    SCENARIO_KEY.DEAD_READY_PRE,
+  );
   process.stdout.write('DEAD-READY-NODE (pre-placement)\n' +
     `membership=${JSON.stringify(prePlacementReport.membership)}\n` +
     `placement=${JSON.stringify(prePlacementReport.placement)}\n` +
@@ -233,34 +319,11 @@ test('dead-ready-node-witnessed: pre-placement and post-placement death ' +
   // Seed must refuse to remove its surplus voter down to 2 live READY voters
   // while j1's lease is expired, and converge once j1 recovers (or a
   // replacement node joins).
-  let seedLedgerVotersBeforeDeath = 0;
-  let seedLedgerVotersWhileDead = 0;
-  const postPlacementReport = await runArrivalOrder(LOSING_ORDER, {
-    rounds: {
-      7: async (driver, world) => {
-        seedLedgerVotersBeforeDeath = world.cache.filter(
-          TABLES.SERVICES,
-          (row) =>
-            row[COLUMN.PARTITION_ID] === 'replica_operations-p1' &&
-            row[COLUMN.NODE_ID] === 'seed' &&
-            row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
-            row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEARNER,
-        ).length;
-        await driver.killJoiner(J1);
-      },
-      9: async (driver, world) => {
-        seedLedgerVotersWhileDead = world.cache.filter(
-          TABLES.SERVICES,
-          (row) =>
-            row[COLUMN.PARTITION_ID] === 'replica_operations-p1' &&
-            row[COLUMN.NODE_ID] === 'seed' &&
-            row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
-            row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEARNER,
-        ).length;
-        await driver.restartJoiner(J1, {wipeDataDir: false});
-      },
-    },
-  });
+  const {
+    report: postPlacementReport,
+    seedLedgerVotersBeforeDeath,
+    seedLedgerVotersWhileDead,
+  } = await scenarioBatch.get(SCENARIO_KEY.DEAD_READY_POST);
   assert.equal(seedLedgerVotersBeforeDeath, 2,
     'seed holds 2 ACTIVE ledger voters before round 7 removal evaluation');
   assert.equal(seedLedgerVotersWhileDead, 2,
@@ -274,11 +337,7 @@ test('dead-ready-node-witnessed: pre-placement and post-placement death ' +
 
 test('join-core-coupling: durable-rejoin converges to TRAFFIC_READY',
   async () => {
-    const report = await runArrivalOrder(LOSING_ORDER, {
-      afterFixpoint: async (driver) => {
-        await driver.restartJoiner(J1, {wipeDataDir: false});
-      },
-    });
+    const report = await scenarioBatch.get(SCENARIO_KEY.DURABLE_REJOIN);
     assertEveryAdmittedJoinerReady(report, 'durable-rejoin');
     assertSafety(report, 'durable-rejoin');
     assertSpreadComplete(report, 'durable-rejoin');
@@ -294,13 +353,7 @@ test('join-core-coupling: durable-rejoin converges to TRAFFIC_READY',
 
 test('join-core-coupling: rolling-restart-joiner-during-formation converges ' +
   'to TRAFFIC_READY', async () => {
-  const report = await runArrivalOrder(LOSING_ORDER, {
-    rounds: {
-      4: async (driver) => {
-        await driver.restartJoiner(J1, {wipeDataDir: false});
-      },
-    },
-  });
+  const report = await scenarioBatch.get(SCENARIO_KEY.ROLLING_RESTART_JOINER);
   assertEveryAdmittedJoinerReady(
     report, 'rolling-restart-joiner-during-formation');
   assertSafety(report, 'rolling-restart-joiner-during-formation');
@@ -310,13 +363,7 @@ test('join-core-coupling: rolling-restart-joiner-during-formation converges ' +
 
 test('join-core-coupling: rolling-restart-seed-during-formation converges ' +
   'to TRAFFIC_READY', async () => {
-  const report = await runArrivalOrder(LOSING_ORDER, {
-    rounds: {
-      4: async (driver) => {
-        await driver.restartSeed();
-      },
-    },
-  });
+  const report = await scenarioBatch.get(SCENARIO_KEY.ROLLING_RESTART_SEED);
   assertEveryAdmittedJoinerReady(
     report, 'rolling-restart-seed-during-formation');
   assertSafety(report, 'rolling-restart-seed-during-formation');
@@ -336,45 +383,17 @@ async () => {
   // by one CAS. That fresh-storage registration fails j1's partition replicas
   // whose storage is gone, through their lifecycle owner, and placement
   // re-replicates them.
-  let servicesBefore = 0;
-  let servicesAfterStop = 0;
-  let failedAfterRegister = 0;
-  let opsBefore = 0;
-  let opsAfter = 0;
-  let bootIncarnationBefore = 0;
-  let bootIncarnationAfter = 0;
-  let superseded = [];
-  const isJ1PartitionRow = (row) => row[COLUMN.NODE_ID] === J1 &&
-    row[COLUMN.SERVICE_TYPE] === 'partition';
-  const report = await runArrivalOrder(LOSING_ORDER, {
-    rounds: {
-      7: async (driver, world) => {
-        servicesBefore = world.cache.filter(TABLES.SERVICES, (row) =>
-          isJ1PartitionRow(row) &&
-          row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE).length;
-        opsBefore = world.cache.filter(TABLES.REPLICA_OPERATIONS,
-          (row) => row[COLUMN.TARGET_NODE_ID] === J1).length;
-        bootIncarnationBefore =
-          world.cache.get(TABLES.NODES, J1)?.[COLUMN.BOOT_INCARNATION] || 0;
-        world.stopNode(J1, {expireLease: true, wipeDataDir: true});
-        servicesAfterStop = world.cache.filter(TABLES.SERVICES, (row) =>
-          isJ1PartitionRow(row) &&
-          row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE).length;
-        await driver.restartJoiner(J1, {wipeDataDir: true});
-        superseded = world.supersededLifecycles.filter(
-          (lifecycle) => lifecycle.nodeId === J1);
-        failedAfterRegister = world.cache.filter(TABLES.SERVICES, (row) =>
-          isJ1PartitionRow(row) &&
-          row[COLUMN.STATUS] === ReplicaStatus.FAILED &&
-          row.trigger_reason ===
-            COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING).length;
-        opsAfter = world.cache.filter(TABLES.REPLICA_OPERATIONS,
-          (row) => row[COLUMN.TARGET_NODE_ID] === J1).length;
-        bootIncarnationAfter =
-          world.cache.get(TABLES.NODES, J1)?.[COLUMN.BOOT_INCARNATION] || 0;
-      },
-    },
-  });
+  const {
+    report,
+    servicesBefore,
+    servicesAfterStop,
+    failedAfterRegister,
+    opsBefore,
+    opsAfter,
+    bootIncarnationBefore,
+    bootIncarnationAfter,
+    superseded,
+  } = await scenarioBatch.get(SCENARIO_KEY.WIPED_DATA_DIR);
   assert.ok(servicesBefore >= 2,
     'j1 held ACTIVE priority partition SERVICES rows before the wipe');
   assert.equal(servicesAfterStop, servicesBefore,
@@ -401,7 +420,7 @@ async () => {
 
 test('join-core-coupling: single-node-operation and ' +
   'two-nodes-added-at-once-to-formed-three-node-cluster', async () => {
-  const singleNodeReport = await runArrivalOrder([]);
+  const singleNodeReport = await scenarioBatch.get(SCENARIO_KEY.SINGLE_NODE);
   assertSafety(singleNodeReport, 'single-node-operation');
   assertSpreadComplete(singleNodeReport, 'single-node-operation');
   assert.equal(singleNodeReport.clusterGates.serve.seed?.decision, 'eligible');
@@ -411,16 +430,7 @@ test('join-core-coupling: single-node-operation and ' +
     true,
   );
 
-  const scaleOutReport = await runArrivalOrder(LOSING_ORDER, {
-    afterFixpoint: async (driver) => {
-      await driver.joinerArrives(J3);
-      await driver.joinerArrives(J4);
-      driver.startReadySignal(J3);
-      driver.startReadySignal(J4);
-      await driver.settle();
-      await driver.membershipDerivation();
-    },
-  });
+  const scaleOutReport = await scenarioBatch.get(SCENARIO_KEY.SCALE_OUT);
   assertEveryAdmittedJoinerReady(
     scaleOutReport, 'two-nodes-added-at-once-to-formed-three-node-cluster');
   assert.deepEqual(scaleOutReport.admittedJoiners, [J1, J2, J3, J4]);

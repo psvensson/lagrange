@@ -134,7 +134,9 @@ import {EntityType} from '../../src/rebalancer/unified-rebalancer.js';
 import {createRoundDriver} from './formation-joint-admission-rounds.js';
 import {
   applyEvent,
+  attachScenarioWorkerLoop,
   createObserver,
+  createScenarioBatchRunner,
   isSpreadPublished,
   worldDigest,
 } from './formation-joint-admission-scenario.js';
@@ -178,6 +180,7 @@ const ROUND_CAP = 160;
 const REDELIVERY_ROUNDS = 3;
 const TIMER_PROBE_CAP = 400;
 const INJECTED_CREATE_FAILURE = 'injected_replica_create_failure';
+const PLACEMENT_DRAIN_WORKER_FLAG = '__formationPlacementDrainWorker';
 const QUIET_LOGGER = Object.freeze({
   debug() {}, info() {}, warn() {}, error() {},
   child() {
@@ -272,16 +275,10 @@ function getOrCreateSimulatedLedgerStore(cache) {
       if (row?.[COLUMN.OPERATION_ID]) deleteStmt.run(row[COLUMN.OPERATION_ID]);
     } else {
       const current = row?.[COLUMN.OPERATION_ID] ?
-        cache.get(TABLES.REPLICA_OPERATIONS, row[COLUMN.OPERATION_ID]) || row :
+        cache.getShared(TABLES.REPLICA_OPERATIONS, row[COLUMN.OPERATION_ID]) || row :
         row;
       syncRowToDb(current);
     }
-  };
-  const baseApplyChange = cache.applySystemTableChange.bind(cache);
-  cache.applySystemTableChange = (tableName, operation, row, options) => {
-    const result = baseApplyChange(tableName, operation, row, options);
-    syncChangeToDb(tableName, operation, row);
-    return result;
   };
   cache.onCacheApplyChange(syncChangeToDb);
   LEDGER_STORE_BY_CACHE.set(cache, store);
@@ -567,7 +564,7 @@ function readyNodeIds(world) {
 }
 
 function partitionLeaderOf(world, partitionId) {
-  return world.cache.get(TABLES.PARTITIONS, partitionId)?.[
+  return world.cache.getShared(TABLES.PARTITIONS, partitionId)?.[
     COLUMN.LEADER_NODE_ID] || null;
 }
 
@@ -604,8 +601,12 @@ function unresolvedByPartition(world, excludeOperationId = null) {
       continue;
     }
     const partitionId = row[COLUMN.PARTITION_ID];
-    byPartition.set(partitionId,
-      [...(byPartition.get(partitionId) || []), row[COLUMN.OPERATION_ID]]);
+    let list = byPartition.get(partitionId);
+    if (!list) {
+      list = [];
+      byPartition.set(partitionId, list);
+    }
+    list.push(row[COLUMN.OPERATION_ID]);
   }
   return byPartition;
 }
@@ -616,14 +617,17 @@ function isVoterRow(row) {
 }
 
 // Every partition's placement against its declared RF on READY nodes.
-function partitionPlacement(world) {
-  const ready = readyNodeIds(world);
+function partitionPlacement(world, ready = readyNodeIds(world)) {
   const rowsByPartition = new Map();
   for (const row of world.cache.getAll(TABLES.SERVICES)) {
     const partitionId = row[COLUMN.PARTITION_ID];
     if (!partitionId) continue;
-    rowsByPartition.set(partitionId,
-      [...(rowsByPartition.get(partitionId) || []), row]);
+    let list = rowsByPartition.get(partitionId);
+    if (!list) {
+      list = [];
+      rowsByPartition.set(partitionId, list);
+    }
+    list.push(row);
   }
   const placements = [];
   for (const partition of world.cache.getAll(TABLES.PARTITIONS)) {
@@ -660,23 +664,25 @@ function partitionPlacement(world) {
 // spread, with no unresolved operation, of a class the formation gate
 // admits, while the ledger admits it, whose copy source is below K_SRC and
 // with a READY target that does not host it and is below K_TGT.
-function admissibleCopyCandidates(world, copySources, excludeOperationId) {
-  const formed = isSpreadPublished(world);
-  const unresolved = unresolvedByPartition(world, excludeOperationId);
+function isCopyCandidateEligible(placement, unresolved, ledgerBusy, formed) {
+  if (!placement.spreadDeficit || unresolved.has(placement.partitionId) || ledgerBusy) return false;
+  if (placement.placementClass === PLACEMENT_CLASS.LEDGER && unresolved.size > 0) return false;
+  return placement.placementClass < FIRST_FORMATION_GATED_CLASS || formed;
+}
+
+function admissibleCopyCandidates(
+  world, copySources, excludeOperationId, precomputed = {},
+) {
+  const formed = precomputed.formed ?? isSpreadPublished(world);
+  const unresolved = precomputed.unresolved ?? unresolvedByPartition(world, excludeOperationId);
   const ledgerBusy = [...unresolved.keys()].some((partitionId) =>
     placementClassOf(partitionId) === PLACEMENT_CLASS.LEDGER);
-  const ready = readyNodeIds(world);
+  const ready = precomputed.ready ?? readyNodeIds(world);
   const occupancy = copyOccupancy(world, copySources, excludeOperationId);
+  const placements = precomputed.placements ?? partitionPlacement(world, ready);
   const candidates = [];
-  for (const placement of partitionPlacement(world)) {
-    if (!placement.spreadDeficit ||
-        unresolved.has(placement.partitionId) ||
-        ledgerBusy ||
-        (placement.placementClass === PLACEMENT_CLASS.LEDGER &&
-          unresolved.size > 0) ||
-        (placement.placementClass >= FIRST_FORMATION_GATED_CLASS && !formed)) {
-      continue;
-    }
+  for (const placement of placements) {
+    if (!isCopyCandidateEligible(placement, unresolved, ledgerBusy, formed)) continue;
     const source = placement.leaderNodeId;
     if ((occupancy.bySource[source] || 0) >= SPREAD_SOURCE_CAPACITY) continue;
     const targets = [...ready].filter((nodeId) =>
@@ -960,10 +966,14 @@ function admissionRecord(world, ledger, copySources, row, where) {
   const operationId = row[COLUMN.OPERATION_ID];
   const partitionId = row[COLUMN.PARTITION_ID];
   const placementClass = placementClassOf(partitionId);
+  const formed = isSpreadPublished(world);
+  const ready = readyNodeIds(world);
   const others = unresolvedByPartition(world, operationId);
-  const waiting = admissibleCopyCandidates(world, copySources, operationId);
-  const own = partitionPlacement(world)
-    .find((placement) => placement.partitionId === partitionId);
+  const placements = partitionPlacement(world, ready);
+  const waiting = admissibleCopyCandidates(
+    world, copySources, operationId, {formed, unresolved: others, ready, placements},
+  );
+  const own = placements.find((p) => p.partitionId === partitionId);
   const targetNodeId = row[COLUMN.TARGET_NODE_ID] || null;
   return {
     seq: ledger.admissions.length + 1,
@@ -975,8 +985,8 @@ function admissionRecord(world, ledger, copySources, row, where) {
     messageGroup: isMessageGroupOperation(row),
     targetNodeId,
     targetReady: COPY_OPERATION_TYPES.has(row.type) ?
-      readyNodeIds(world).has(targetNodeId) : null,
-    formed: isSpreadPublished(world),
+      ready.has(targetNodeId) : null,
+    formed,
     distinctHosts: own ? own.distinctReadyVoterNodes : null,
     unresolvedOnPartition: others.get(partitionId) || [],
     ledgerUnresolved: [...others.entries()]
@@ -1046,7 +1056,7 @@ function observeLedger(world, driver, tracker, copySources) {
     if (tableName !== TABLES.REPLICA_OPERATIONS) return result;
     const operationId = data?.[COLUMN.OPERATION_ID];
     const row = operationId ?
-      world.cache.get(TABLES.REPLICA_OPERATIONS, operationId) : null;
+      world.cache.getShared(TABLES.REPLICA_OPERATIONS, operationId) : null;
     if (row && !seen.has(operationId)) {
       seen.add(operationId);
       ledger.admissions.push(
@@ -1071,16 +1081,45 @@ function observeLedger(world, driver, tracker, copySources) {
 // The voter-ready floor of every partition (ACTIVE or SYNCING voter rows on
 // READY nodes), checked after every driver step: no removal takes a
 // partition below min(VOTER_READY_FLOOR, the count it started from).
+function recordSingleVoterViolations(world, step, evenVoterViolations, colocationViolations) {
+  const rowsByPartition = new Map();
+  for (const row of world.cache.getAll(TABLES.SERVICES)) {
+    const partitionId = row[COLUMN.PARTITION_ID];
+    if (!partitionId) continue;
+    const list = rowsByPartition.get(partitionId);
+    if (list) list.push(row);
+    else rowsByPartition.set(partitionId, [row]);
+  }
+  for (const [partitionId, rows] of rowsByPartition.entries()) {
+    const activeVoters = rows.filter((row) =>
+      row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE && isVoterRow(row));
+    if (activeVoters.length > 0 && activeVoters.length % 2 === 0) {
+      evenVoterViolations.push({step, partitionId, voterCount: activeVoters.length});
+    }
+    const nodes = rows.map((row) => row[COLUMN.NODE_ID]);
+    if (new Set(nodes).size < nodes.length) colocationViolations.push({step, partitionId, nodes});
+  }
+}
+
 function createFloorWatch(world, {singleVoterFounding = false} = {}) {
   const baseline = new Map();
   const violations = [];
   const evenVoterViolations = [];
   const colocationViolations = [];
+  let lastVersionKey = null;
+  let minReadyLeaseExpiresAt = Infinity;
   return {
-    violations,
-    evenVoterViolations,
-    colocationViolations,
+    violations, evenVoterViolations, colocationViolations,
     check(step) {
+      const {cache} = world;
+      const versionKey = `${cache.getTableMutationVersion(TABLES.SERVICES)}:` +
+        `${cache.getTableMutationVersion(TABLES.PARTITIONS)}:` +
+        `${cache.getTableMutationVersion(TABLES.NODES)}`;
+      if (versionKey === lastVersionKey && world.clock.now() <= minReadyLeaseExpiresAt) return;
+      lastVersionKey = versionKey;
+      minReadyLeaseExpiresAt = Math.min(Infinity, ...cache.getAll(TABLES.NODES)
+        .map((row) => Number(row[COLUMN.READY_LEASE_EXPIRES_AT]))
+        .filter(Number.isFinite));
       for (const placement of partitionPlacement(world)) {
         if (!baseline.has(placement.partitionId)) {
           baseline.set(placement.partitionId, placement.voterReady);
@@ -1092,33 +1131,10 @@ function createFloorWatch(world, {singleVoterFounding = false} = {}) {
             voterReady: placement.voterReady});
         }
       }
-      if (!singleVoterFounding) return;
-      const rowsByPartition = new Map();
-      for (const row of world.cache.getAll(TABLES.SERVICES)) {
-        const partitionId = row[COLUMN.PARTITION_ID];
-        if (!partitionId) continue;
-        const list = rowsByPartition.get(partitionId) || [];
-        list.push(row);
-        rowsByPartition.set(partitionId, list);
-      }
-      for (const [partitionId, rows] of rowsByPartition.entries()) {
-        const activeVoters = rows.filter((row) =>
-          row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE && isVoterRow(row));
-        if (activeVoters.length > 0 && activeVoters.length % 2 === 0) {
-          evenVoterViolations.push({
-            step,
-            partitionId,
-            voterCount: activeVoters.length,
-          });
-        }
-        const nodes = rows.map((row) => row[COLUMN.NODE_ID]);
-        if (new Set(nodes).size < nodes.length) {
-          colocationViolations.push({
-            step,
-            partitionId,
-            nodes,
-          });
-        }
+      if (singleVoterFounding) {
+        recordSingleVoterViolations(
+          world, step, evenVoterViolations, colocationViolations,
+        );
       }
     },
   };
@@ -1289,7 +1305,7 @@ function stateAt(context, run) {
 function retryOutcome(world, ledger, injected) {
   if (!injected.failure) return null;
   const {operationId, partitionId} = injected.failure;
-  const failedRow = world.cache.get(TABLES.REPLICA_OPERATIONS, operationId);
+  const failedRow = world.cache.getShared(TABLES.REPLICA_OPERATIONS, operationId);
   const failedAt = ledger.failedOperations.get(operationId) || null;
   const retries = failedAt ? ledger.admissions.slice(failedAt.admissionsBefore)
     .filter((entry) => entry.partitionId === partitionId &&
@@ -1304,7 +1320,7 @@ function retryOutcome(world, ledger, injected) {
       operationId: entry.operationId,
       step: entry.step,
       round: entry.round,
-      workflowStep: world.cache.get(TABLES.REPLICA_OPERATIONS,
+      workflowStep: world.cache.getShared(TABLES.REPLICA_OPERATIONS,
         entry.operationId)?.workflow_step || null,
     })),
   };
@@ -1392,6 +1408,8 @@ async function runPlacementDrain(order, options = {}) {
     };
   } finally {
     driver.close();
+    const ledgerStore = LEDGER_STORE_BY_CACHE.get(world.cache);
+    if (ledgerStore?.db?.open) ledgerStore.db.close();
   }
 }
 
@@ -1454,14 +1472,16 @@ function formatDrainReport(report) {
   return lines.join('\n');
 }
 
+function createPlacementDrainBatch(specs) {
+  return createScenarioBatchRunner({
+    workerUrl: import.meta.url, workerFlag: PLACEMENT_DRAIN_WORKER_FLAG, specs,
+  });
+}
+
+attachScenarioWorkerLoop(PLACEMENT_DRAIN_WORKER_FLAG, ({order, options}) =>
+  runPlacementDrain(order, options));
+
 export {
-  FIRST_FORMATION_GATED_CLASS,
-  K_SRC,
-  K_TGT,
-  PLACEMENT_CLASS,
-  STEP,
-  TIMER_OR_POLL_STEPS,
-  countBy,
-  formatDrainReport,
-  runPlacementDrain,
+  FIRST_FORMATION_GATED_CLASS, K_SRC, K_TGT, PLACEMENT_CLASS, STEP,
+  TIMER_OR_POLL_STEPS, countBy, createPlacementDrainBatch, formatDrainReport,
 };
