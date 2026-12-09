@@ -362,6 +362,13 @@ function sleepSync(ms) {
   atomicsWait(new Int32Array(new SharedArrayBuffer(INT32_BYTES)), 0, 0, ms);
 }
 
+// Asynchronous: continuous dispatch waits without blocking active child tests.
+function sleepAsync(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 function measuredText(celsius, source) {
   return celsius === null ? UNMEASURED : `${degrees(celsius)} (${source})`;
 }
@@ -371,14 +378,30 @@ function readingText(reading) {
     `nvme ${measuredText(reading.nvmeCelsius, reading.nvmeSource)}`;
 }
 
+function formatHoldLine(reading, poll, polls, attempts) {
+  return `${LINE.PREFIX}${THERMAL_STATE.HOLD} ${readingText(reading)} - ${reading.reason}, ` +
+    `waiting ${poll / MS_PER_SECOND}s (poll ${polls}/${attempts})`;
+}
+
 function pollWhileHeld({poll, attempts, log, read, sleep, initialReading}) {
   let reading = initialReading;
   let polls = 0;
   while (reading.state === THERMAL_STATE.HOLD && polls < attempts) {
     polls += 1;
-    log(`${LINE.PREFIX}${THERMAL_STATE.HOLD} ${readingText(reading)} - ${reading.reason}, ` +
-      `waiting ${poll / MS_PER_SECOND}s (poll ${polls}/${attempts})`);
+    log(formatHoldLine(reading, poll, polls, attempts));
     sleep(poll);
+    if (polls < attempts) reading = read();
+  }
+  return reading;
+}
+
+async function pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading}) {
+  let reading = initialReading;
+  let polls = 0;
+  while (reading.state === THERMAL_STATE.HOLD && polls < attempts) {
+    polls += 1;
+    log(formatHoldLine(reading, poll, polls, attempts));
+    await sleep(poll);
     if (polls < attempts) reading = read();
   }
   return reading;
@@ -395,6 +418,21 @@ export function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_
   log = () => {}, read = readThermalHeadroom, sleep = sleepSync, env = process.env} = {}) {
   const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
   const reading = pollWhileHeld({poll, attempts, log, read, sleep, initialReading});
+  return {outcome: HEADROOM_OF_STATE[reading.state], reading, attempts, poll};
+}
+
+/**
+ * Asynchronous counterpart of `waitForThermalHeadroom` for continuous worker
+ * dispatch so waiting on thermal headroom never blocks in-flight test children.
+ * @param {{poll?: number, attempts?: number, log?: Function, read?: Function,
+ *   sleep?: Function, env?: Object}} [options]
+ * @return {Promise<{outcome: string, reading: Object, attempts: number, poll: number}>}
+ */
+export async function waitForThermalHeadroomAsync({poll = POLL_INTERVAL_MS,
+  attempts = MAX_POLL_ATTEMPTS, log = () => {}, read = readThermalHeadroom,
+  sleep = sleepAsync, env = process.env} = {}) {
+  const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
+  const reading = await pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading});
   return {outcome: HEADROOM_OF_STATE[reading.state], reading, attempts, poll};
 }
 

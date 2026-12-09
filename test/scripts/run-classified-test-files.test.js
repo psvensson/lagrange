@@ -787,3 +787,100 @@ test('a lane jobs cap lowers a lane, never raises one, and refuses garbage', () 
     assert.throws(() => jobsOf([ORDINARY], garbage), /LAGRANGE_LANE_JOBS_CAP/u, garbage);
   }
 });
+
+// Continuous lane dispatch removes the old 100-file chunk barrier: a large
+// ordinary lane spawns ONE continuous worker pool in longest-first order while
+// passing the periodic admission-gate env contract to run-test-files.js.
+test('a lane over 100 files dispatches continuously in one spawn with longest-first order', (t) => {
+  const fixtureRoot = fs.mkdtempSync(
+    path.join(os.tmpdir(), 'lagrange-classified-continuous-'));
+  t.after(() => fs.rmSync(fixtureRoot, {recursive: true, force: true}));
+  const count = 115;
+  const files = [];
+  for (let index = 0; index < count; index += 1) {
+    const file = `test/unit/case-${String(index).padStart(3, '0')}.test.js`;
+    files.push(file);
+    const fullPath = path.join(fixtureRoot, file);
+    fs.mkdirSync(path.dirname(fullPath), {recursive: true});
+    fs.writeFileSync(fullPath, '');
+    writeLastResult(fixtureRoot, file, `ok 1 - case\n# time=${(index + 1) * 10}ms\n`);
+  }
+
+  const spawns = [];
+  const status = runClassifiedTestFiles(files, {
+    ...COOL,
+    root: fixtureRoot,
+    env: {},
+    write: () => {},
+    spawn(_command, args, options) {
+      spawns.push({args, env: options.env});
+      return {status: 0};
+    },
+  });
+
+  assert.equal(status, 0);
+  assert.equal(spawns.length, 1, 'all 115 ordinary files dispatch in one continuous lane');
+  assert.equal(spawns[0].args[1], '--jobs=4');
+  assert.deepEqual(spawns[0].args.slice(2), [...files].reverse(),
+    'longest-first historical duration order is preserved across the entire lane');
+  assert.equal(spawns[0].env.LAGRANGE_DISPATCH_GATE_INTERVAL_MS, '60000');
+  assert.equal(spawns[0].env.LAGRANGE_DISPATCH_GATE_THERMAL, '1');
+  assert.equal(spawns[0].env.LAGRANGE_SKIP_THERMAL_GATE, '1');
+});
+
+test('periodic dispatch-gate env honors skip/unmeasurable outcomes and refuses invalid intervals',
+  (t) => {
+    const runEnv = (env, readings) => {
+      let seen = null;
+      const status = runClassifiedTestFiles([ORDINARY], {
+        root,
+        env,
+        reservationOptions: {dir: EMPTY_RESERVATION_DIR},
+        thermalSources: {sensors: readings, sysRoot: emptySysRoot(t)},
+        write: () => {},
+        spawn(_command, _args, options) {
+          seen = options.env;
+          return {status: 0};
+        },
+      });
+      assert.equal(status, 0);
+      return seen;
+    };
+
+    const custom = runEnv({LAGRANGE_DISPATCH_GATE_INTERVAL_MS: '15000'}, () => sensorsJson(40, 50));
+    assert.equal(custom.LAGRANGE_DISPATCH_GATE_INTERVAL_MS, '15000');
+    assert.equal(custom.LAGRANGE_DISPATCH_GATE_THERMAL, '1');
+
+    const skipped = runEnv({LAGRANGE_SKIP_THERMAL_GATE: '1'}, () => sensorsJson(99, 99));
+    assert.equal(skipped.LAGRANGE_DISPATCH_GATE_THERMAL, undefined,
+      'an explicit thermal skip never re-enables mid-lane thermal gating');
+
+    const unmeasurable = runEnv({}, () => null);
+    assert.equal(unmeasurable.LAGRANGE_DISPATCH_GATE_THERMAL, undefined,
+      'an unmeasurable host skips redundant mid-lane sensor polling');
+
+    for (const bad of ['0', '-10', 'abc', '1.5']) {
+      assert.throws(() => runEnv({LAGRANGE_DISPATCH_GATE_INTERVAL_MS: bad},
+        () => sensorsJson(40, 50)), /LAGRANGE_DISPATCH_GATE_INTERVAL_MS/u, bad);
+    }
+  });
+
+test('a mid-lane admission refusal exit 75 stops remaining lanes and names their unrun files', () => {
+  const lines = [];
+  const spawned = [];
+  const status = runClassifiedTestFiles([INTEGRATION, ORDINARY], {
+    ...COOL,
+    root,
+    env: {},
+    write: (text) => lines.push(text),
+    spawn(_command, args) {
+      spawned.push(args.at(-1));
+      return {status: 75};
+    },
+  });
+
+  assert.equal(status, 75);
+  assert.deepEqual(spawned, [ORDINARY], 'a mid-lane exit 75 refusal never starts subsequent lanes');
+  assert.match(lines.join(''),
+    new RegExp(`^# thermal-headroom-exhausted: 1 file\\(s\\) not run: ${INTEGRATION}$`, 'mu'));
+});

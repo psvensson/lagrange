@@ -28,7 +28,7 @@
   "censusSize": 3030,
   "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-50b6a632",
+  "observationDigest": "fnv1a32-02d24586",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -12329,6 +12329,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -26215,6 +26216,7 @@
     "test/rebalancer/formation-runtime-service-create-lane-budget-starvation.test.js": {
       "files": [
         "scripts/checks/guard-test-scenario-runner.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "src/bootstrap/shared/runtime-service-handler-setup.js",
         "src/bootstrap/shared/runtime-service-rebalancer-setup.js",
@@ -29143,6 +29145,7 @@
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": {
       "files": [
         "scripts/checks/guard-test-scenario-runner.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schema-sql.js",
@@ -30192,6 +30195,8 @@
         "scripts/lab/probe.js",
         "scripts/release-notes.js",
         "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/test-dispatch-gate.js",
         "src/public-api.js",
         "test/manifests/project-hardening-proof-manifest.json",
         "test/manifests/project-hardening-proof-postpush-manifest.json"
@@ -30291,6 +30296,7 @@
     "test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js": {
       "files": [
         "scripts/checks/guard-test-scenario-runner.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "src/node/runtime-service-handler.js",
         "src/runtime/runtime-driver-registry.js",
@@ -30733,6 +30739,7 @@
       "files": [
         "package.json",
         "scripts/run-test-files.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "test/admin/admin-websocket-external-bind-policy.test.js",
         "test/closure/CL-040.repro.test.js",
@@ -30783,6 +30790,7 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/solve/red-main-exemption.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -30885,6 +30893,7 @@
         "scripts/solve/schema.js",
         "scripts/solve/script-artifacts.js",
         "scripts/solve/store.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -32021,6 +32030,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -32113,6 +32123,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -32217,6 +32228,7 @@
     },
     "test/scripts/effective-placement-serial-priority-planner-scenario.test.js": {
       "files": [
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "test/convergence/dt-formation-priority-placement-before-active.test.js",
         "test/rebalancer/effective-placement-serial-priority-planner.test.js",
@@ -32384,6 +32396,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -32447,6 +32460,7 @@
         "scripts/checks/formation-health.js",
         "scripts/generate-source-owner-index.js",
         "scripts/run-classified-test-files.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js",
         "src/index.js",
         "src/raft/raft-rs-turn-answer.js",
@@ -32781,6 +32795,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -32963,8 +32978,10 @@
         "scripts/lab/probe.js",
         "scripts/lab/process.js",
         "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-machine-factor.js",
         "test/address/address-round-trip.property.test.js"
       ],
@@ -33072,6 +33089,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -33362,6 +33380,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -33761,6 +33780,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -33804,6 +33824,7 @@
         "scripts/run-test-files.js",
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -33914,6 +33935,7 @@
         "scripts/solve/nightly-admission-status.js",
         "scripts/solve/nightly-corpus-proof.js",
         "scripts/solve/nightly-evidence.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -34233,6 +34255,8 @@
     },
     "test/scripts/run-test-files.test.js": {
       "files": [
+        "scripts/run-test-files.js",
+        "scripts/solve/landing-lock.js",
         "scripts/test-machine-factor.js"
       ],
       "directories": [
@@ -34413,6 +34437,7 @@
         "scripts/select-change-tests.js",
         "scripts/solve/landing-lock.js",
         "scripts/summarize-distributed-failure-report.sh",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
@@ -35570,6 +35595,7 @@
         "scripts/select-change-tests.js",
         "scripts/solve/commands.js",
         "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",

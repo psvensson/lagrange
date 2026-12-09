@@ -53,8 +53,18 @@ import {
   CONTROLLER_RESERVATION_OUTCOME,
   CONTROLLER_RESERVATION_REFUSAL,
   CONTROLLER_RESERVATION_REFUSAL_EXIT,
+  activeForeignReservation,
   waitForControllerReservationClear,
 } from './lab/controller-reservation.js';
+import {
+  DEFAULT_DISPATCH_GATE_INTERVAL_MS,
+  DISPATCH_GATE_INTERVAL_MS_ENV,
+  DISPATCH_GATE_THERMAL_ENABLED,
+  DISPATCH_GATE_THERMAL_ENV,
+  GATE_DECISION,
+  THERMAL_ONCE_OUTCOMES,
+  parseDispatchGateIntervalMs,
+} from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
 import {formatBatchSignalLine, formatPlannedLine} from './run-test-files.js';
@@ -96,13 +106,12 @@ const RESOURCE_FLAG = '--resource';
 const EXCLUDE_FLAG = '--exclude';
 const EXCLUDE_PREFIX_FLAG = '--exclude-prefix';
 // Keep-going is the one policy for every invocation - the gate's cone, npm
-// test, the local corpus, a placed shard: every lane and batch runs and the
-// first non-zero status is reported at the end, so one red ordinary batch
-// cannot hide the exclusive lane that holds every integration and bootstrap
-// file, and a multi-red push learns every red in one run. Stopping at the
-// first red batch is the explicit opt-in.
+// test, the local corpus, a placed shard: every lane runs continuously without
+// chunk drain barriers and the first non-zero status is reported at the end, so
+// one red ordinary lane cannot hide the exclusive lane that holds every
+// integration and bootstrap file, and a multi-red push learns every red in one
+// run. Stopping at the first red lane is the explicit opt-in.
 const FAIL_FAST_FLAG = '--fail-fast';
-const MAX_FILES_PER_RUN = 100;
 const EXCLUSIVE_TAP_TIMEOUT_FLOOR_SECONDS = '120';
 const NEWLINE = '\n';
 const UTF8 = 'utf8';
@@ -148,23 +157,15 @@ const LANE_JOBS_CAP_PATTERN = /^[1-9]\d*$/u;
 const DECIMAL_RADIX = 10;
 // No cap: every lane runs at its own worker count.
 const NO_LANE_JOBS_CAP = Number.POSITIVE_INFINITY;
-// A batch the runner gated carries the one skip, so a runner nested inside
-// one of its tests does not gate a second time inside a gated batch.
+// A lane the runner gated carries the one skip, so a runner nested inside
+// one of its tests does not gate a second time inside a gated lane.
 const THERMAL_SKIP_VALUE = '1';
-// Decisions that cannot change between batches are said once per run.
-const THERMAL_ONCE_OUTCOMES = Object.freeze([
-  HEADROOM.UNMEASURABLE,
-  HEADROOM.SKIPPED,
-]);
 const WORD_SEPARATOR = ' ';
-// The gate's word on one batch.
-const GATE_DECISION = Object.freeze({PROCEED: 'proceed', REFUSE: 'refuse'});
-// What one lane batch came to, and what that does to the run.
+// What one lane came to, and what that does to the run.
 const BATCH_OUTCOME = Object.freeze({
   PASSED: 'passed', FAILED: 'failed', REFUSED: 'refused',
 });
 const RUN_STEP = Object.freeze({CONTINUE: 'continue', STOP: 'stop'});
-const PROCEED_GATE = Object.freeze({decision: GATE_DECISION.PROCEED});
 const MIXED_INPUT_PROBLEM =
   'classified test plan cannot combine filters and stdin';
 const UNEXPECTED_FILTER_ARGUMENT_PREFIX =
@@ -229,19 +230,6 @@ function effectiveResourceClass(primaryClass, resourceClass, file) {
     throw new Error(`${BOOTSTRAP_RESOURCE_PROBLEM}${file} is ${resourceClass}`);
   }
   return LANE_BOOTSTRAP;
-}
-
-function chunks(values, size) {
-  const result = [];
-  for (let index = 0; index < values.length; index += size) {
-    const batch = [];
-    const end = index + size < values.length ? index + size : values.length;
-    for (let valueIndex = index; valueIndex < end; valueIndex += 1) {
-      appendArrayValue(batch, values[valueIndex]);
-    }
-    appendArrayValue(result, batch);
-  }
-  return result;
 }
 
 // The last results decide dispatch order, never membership. The runner leaves
@@ -488,7 +476,7 @@ function createBatchGate({env, write, sources, sleep, reservation}) {
     if (once) announced = true;
     return result.outcome === HEADROOM.EXHAUSTED ?
       {decision: GATE_DECISION.REFUSE, refusal: THERMAL_REFUSAL, status: THERMAL_REFUSAL_EXIT} :
-      PROCEED_GATE;
+      {decision: GATE_DECISION.PROCEED, thermalOutcome: result.outcome};
   };
 }
 
@@ -497,7 +485,7 @@ function laneJobs(lane, cap) {
   return lane.jobs < cap ? lane.jobs : cap;
 }
 
-// The refusal's summary line: every file from the refused batch on, by name.
+// The refusal's summary line: every file from the refused lane on, by name.
 function reportNotRun(plan, laneIndex, firstFile, write, refusal) {
   const notRun = [];
   for (let index = laneIndex; index < plan.length; index += 1) {
@@ -512,23 +500,33 @@ function reportNotRun(plan, laneIndex, firstFile, write, refusal) {
     `${arrayJoin(notRun, WORD_SEPARATOR)}${NEWLINE}`);
 }
 
-// Every batch carries the skip: it is gated already. The lane cap is this
-// runner's own input, consumed here: a batch's tests never inherit the host's
-// ceiling. A floor, not a cap: the runner owns the final TAP_TIMEOUT and lifts
-// it to the file's declared budget when that is larger. An explicit caller
-// TAP_TIMEOUT flows through process.env and wins.
-function batchEnv(env, resourceClass) {
-  const gated = {...env, [THERMAL_SKIP_ENV]: THERMAL_SKIP_VALUE};
+// Every lane carries the skip for nested test processes: the top-level runner
+// gated the lane already, and periodic mid-lane admission runs inside
+// run-test-files.js through the runner-consumed dispatch-gate env vars (which
+// prepareTestRun strips before launching individual tests). The lane cap is
+// consumed here too. A floor, not a cap: the runner owns the final TAP_TIMEOUT
+// and lifts it to the file's declared budget when that is larger.
+function laneEnv(env, resourceClass, gateIntervalMs, checkThermal) {
+  const gated = {
+    ...env,
+    [THERMAL_SKIP_ENV]: THERMAL_SKIP_VALUE,
+    [DISPATCH_GATE_INTERVAL_MS_ENV]: `${gateIntervalMs}`,
+  };
   delete gated[LANE_JOBS_CAP_ENV];
+  if (checkThermal) {
+    gated[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_THERMAL_ENABLED;
+  } else {
+    delete gated[DISPATCH_GATE_THERMAL_ENV];
+  }
   if (stringCollectionHas(TIMEOUT_FLOOR_LANES, resourceClass)) {
     gated.TAP_TIMEOUT_FLOOR = EXCLUSIVE_TAP_TIMEOUT_FLOOR_SECONDS;
   }
   return gated;
 }
 
-// A refused batch starts nothing: every file from it on is reported not run.
-function refuseBatch(write, plan, laneIndex, batchIndex, gateResult) {
-  reportNotRun(plan, laneIndex, batchIndex * MAX_FILES_PER_RUN, write, gateResult.refusal);
+// A refused lane starts nothing: every file from it on is reported not run.
+function refuseLane(write, plan, laneIndex, gateResult) {
+  reportNotRun(plan, laneIndex, 0, write, gateResult.refusal);
   return {outcome: BATCH_OUTCOME.REFUSED, status: gateResult.status};
 }
 
@@ -538,15 +536,38 @@ function batchArgs(jobs, files) {
   return args;
 }
 
-// A batch the runner started: its status, named passed or failed. A batch
-// ended by a signal may have left files without a verdict, and says so.
-function batchResult(result, files, write) {
-  if (result.signal) write(`${formatBatchSignalLine(result.signal, files.length)}${NEWLINE}`);
-  const status = result.status ?? 1;
-  return {outcome: status === 0 ? BATCH_OUTCOME.PASSED : BATCH_OUTCOME.FAILED, status};
+function isAdmissionRefusalExit(status) {
+  return status === THERMAL_REFUSAL_EXIT ||
+    status === CONTROLLER_RESERVATION_REFUSAL_EXIT;
 }
 
-// What a batch does to the run. Keep-going keeps the first red as the status;
+function remainingRefusalLabel(run) {
+  const reserved = activeForeignReservation({...run.reservation, env: run.env});
+  return reserved === null ? THERMAL_REFUSAL : CONTROLLER_RESERVATION_REFUSAL;
+}
+
+function laneOutcome(result, status) {
+  if (status === 0) return BATCH_OUTCOME.PASSED;
+  if (!result.signal && isAdmissionRefusalExit(status)) return BATCH_OUTCOME.REFUSED;
+  return BATCH_OUTCOME.FAILED;
+}
+
+// A lane the runner started: its status, named passed, failed or refused. A
+// lane ended by a signal may have left files without a verdict, and says so.
+// A mid-lane admission refusal (exit 75) stops remaining lanes immediately and
+// reports every subsequent lane's unrun files.
+function laneResult(result, plan, laneIndex, run) {
+  const files = plan[laneIndex].files;
+  if (result.signal) run.write(`${formatBatchSignalLine(result.signal, files.length)}${NEWLINE}`);
+  const status = result.status ?? 1;
+  const outcome = laneOutcome(result, status);
+  if (outcome === BATCH_OUTCOME.REFUSED && laneIndex + 1 < plan.length) {
+    reportNotRun(plan, laneIndex + 1, 0, run.write, remainingRefusalLabel(run));
+  }
+  return {outcome, status};
+}
+
+// What a lane does to the run. Keep-going keeps the first red as the status;
 // a refusal ends the run with it (or with the refusal when nothing was red),
 // and a red ends it only under the explicit fail-fast.
 function settleBatch(firstFailure, batch, failFast) {
@@ -560,6 +581,8 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
   const run = runnerOptions(options);
   const plan = planClassifiedTestFiles(run.root, inputFiles);
   const cap = laneJobsCap(run.env);
+  const gateIntervalMs = parseDispatchGateIntervalMs(run.env) ??
+    DEFAULT_DISPATCH_GATE_INTERVAL_MS;
   const gate = createBatchGate(run);
   // Every file planned, before any runs: the reader of this stream calls the
   // run complete only when summaries cover it.
@@ -572,20 +595,19 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
       `classified lane ${lane.resourceClass}: ${lane.files.length} file(s), ` +
       `jobs=${jobs}${NEWLINE}`,
     );
-    const laneBatches = chunks(lane.files, MAX_FILES_PER_RUN);
-    for (let batchIndex = 0;
-      batchIndex < laneBatches.length;
-      batchIndex += 1) {
-      const admission = gate();
-      const batch = admission.decision === GATE_DECISION.PROCEED ?
-        batchResult(run.spawn(process.execPath, batchArgs(jobs, laneBatches[batchIndex]),
-          {cwd: run.root, env: batchEnv(run.env, lane.resourceClass), stdio: 'inherit'}),
-        laneBatches[batchIndex], run.write) :
-        refuseBatch(run.write, plan, laneIndex, batchIndex, admission);
-      const settled = settleBatch(firstFailure, batch, run.failFast);
-      if (settled.step === RUN_STEP.STOP) return settled.status;
-      firstFailure = settled.status;
-    }
+    const admission = gate();
+    const checkThermal = !run.env[THERMAL_SKIP_ENV] &&
+      admission.thermalOutcome === HEADROOM.OK;
+    const outcome = admission.decision === GATE_DECISION.PROCEED ?
+      laneResult(run.spawn(process.execPath, batchArgs(jobs, lane.files), {
+        cwd: run.root,
+        env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal),
+        stdio: 'inherit',
+      }), plan, laneIndex, run) :
+      refuseLane(run.write, plan, laneIndex, admission);
+    const settled = settleBatch(firstFailure, outcome, run.failFast);
+    if (settled.step === RUN_STEP.STOP) return settled.status;
+    firstFailure = settled.status;
   }
   return firstFailure;
 }

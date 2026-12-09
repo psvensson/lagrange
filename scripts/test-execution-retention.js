@@ -77,6 +77,7 @@ const CONTINUATION_OWNERS = Object.freeze([
   'scripts/test-execution-retention.js',
   'scripts/test-execution-sections.js',
   'scripts/test-execution-delta.js',
+  'scripts/test-dispatch-gate.js',
   'scripts/run-test-files.js',
   'scripts/checks/push-gate-change-proof.js',
   'scripts/checks/push-gate-corpus-worktree.js',

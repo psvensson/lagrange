@@ -50,6 +50,7 @@ export const CORE_METADATA_PREFIXES = Object.freeze([
 export const SELECTOR_SELF_PATHS = Object.freeze([
   'scripts/run-test-files.js',
   'scripts/run-classified-test-files.js',
+  'scripts/test-dispatch-gate.js',
   // Placement: the runner can hand files to lab machines, so the modules that
   // choose, send and run them execute the proof too (test-placement).
   'scripts/lab/placement-execution-report-relay.js',
