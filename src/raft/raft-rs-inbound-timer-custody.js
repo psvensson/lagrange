@@ -15,8 +15,11 @@ const TIMER_SLOT = Object.freeze({
 const MAX_SHARED_DRAIN_GROUPS_PER_PASS = 32;
 const MAX_INBOUND_STEPS_PER_TURN = 64;
 const MAX_SHARED_DRAIN_STEPS_PER_PASS = MAX_INBOUND_STEPS_PER_TURN;
+const MAX_DIRECT_INBOUND_STEPS_PER_TURN = MAX_INBOUND_STEPS_PER_TURN;
 const MAX_INBOUND_ELAPSED_MS_PER_TURN = 16;
 const MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD = 3;
+const MIN_DIRECT_SYNC_STEPS_BEFORE_ELAPSED_YIELD = 16;
+const MAX_DIRECT_SYNC_ELAPSED_MS_PER_TURN = 64;
 const MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS = 64;
 const MIN_COMPACT_HEAD = 64;
 const COMPACT_HEAD_RATIO = 2;
@@ -122,12 +125,18 @@ function createInboundTurnBudget(
   };
 }
 
-function isElapsedTurnBudgetReached(clockSource, startedAtMs, stepsTaken) {
-  if (stepsTaken < MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD) return false;
+function isElapsedTurnBudgetReached(
+  clockSource,
+  startedAtMs,
+  stepsTaken,
+  minSteps = MIN_INBOUND_STEPS_BEFORE_ELAPSED_YIELD,
+  maxElapsedMs = MAX_INBOUND_ELAPSED_MS_PER_TURN,
+) {
+  if (stepsTaken < minSteps) return false;
   const nowMs = readClockNowMs(clockSource);
   return Number.isFinite(nowMs) &&
     Number.isFinite(startedAtMs) &&
-    nowMs - startedAtMs >= MAX_INBOUND_ELAPSED_MS_PER_TURN;
+    nowMs - startedAtMs >= maxElapsedMs;
 }
 
 function resetTurnBudget(budget, clockSource) {
@@ -154,12 +163,22 @@ function createGroupInboundDrainBudget({
         return this.stepsTaken < this.maxGroupSteps && hasQueuedInbound();
       },
       shouldYieldMacrotask() {
-        return this.asyncTurn && isRealTimeClock(clockSource) &&
-          isElapsedTurnBudgetReached(
+        if (!isRealTimeClock(clockSource)) return false;
+        if (this.turnStepsTaken >= MAX_DIRECT_INBOUND_STEPS_PER_TURN) return true;
+        if (this.asyncTurn) {
+          return isElapsedTurnBudgetReached(
             clockSource,
             this.turnStartedAtMs,
             this.turnStepsTaken,
           );
+        }
+        return isElapsedTurnBudgetReached(
+          clockSource,
+          this.turnStartedAtMs,
+          this.turnStepsTaken,
+          MIN_DIRECT_SYNC_STEPS_BEFORE_ELAPSED_YIELD,
+          MAX_DIRECT_SYNC_ELAPSED_MS_PER_TURN,
+        );
       },
       consume() {
         this.stepsTaken += 1;
@@ -175,6 +194,7 @@ function createGroupInboundDrainBudget({
         }
       },
       onMacrotaskYield() {
+        this.asyncTurn = true;
         resetTurnBudget(this, clockSource);
       },
     };

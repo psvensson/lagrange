@@ -1736,9 +1736,7 @@ function performCommand(group, command, expectedGeneration) {
   }[command.type];
   if (primitive && !group.gateOpen) {
     const refused = gatedCommandRefusal(group, command, expectedGeneration);
-    if (refused !== null) {
-      return settledTurn(refused);
-    }
+    if (refused !== null) return settledTurn(refused);
   }
   if (!primitive) {
     return settledTurn(outcome(CORE_REFUSED, {
@@ -1836,6 +1834,11 @@ function stopDrain(group, value) {
   return value;
 }
 
+function finishDrain(group, expectedGeneration, continuation) {
+  const refused = refusedExecution(group, expectedGeneration);
+  return stopDrain(group, refused !== null ? settledTurn(refused) : continuation());
+}
+
 function continueInboundAfterAsync(group, expectedGeneration, budget, continuation,
   pending, onResume) {
   return pendingTurn(pending.then((result) => {
@@ -1874,7 +1877,7 @@ function drainInbound(group, expectedGeneration, budget, continuation) {
       }
       if (ready !== undefined && ready.result.outcome !== CORE_OK) return stopDrain(group, ready);
     }
-    return stopDrain(group, continuation());
+    return finishDrain(group, expectedGeneration, continuation);
   } catch (error) {
     group.draining = false;
     throw error;
@@ -1889,12 +1892,9 @@ function perform(group, command) {
       RUNTIME_PHASE.READY_PERSISTENCE, RUNTIME_REASON.USER_TRANSACTION_OPEN));
   }
   return continueTurn(ensureExecution(group), (ready) => {
-    if (ready.outcome !== CORE_OK) {
-      return settledTurn(ready);
-    }
+    if (ready.outcome !== CORE_OK) return settledTurn(ready);
     const expectedGeneration = runtimeGeneration;
-    // Capture only after reconstruction admits execution. Scheduled inbound
-    // drains cap each turn to yield to the event loop.
+    // Capture only after reconstruction admits execution; inbound drains cap each turn.
     const initialQueueLength = inboundQueueLength(group);
     if (initialQueueLength > 0) recordRaftInboundDrainTurn(initialQueueLength);
     const budget = createGroupInboundDrainBudget({

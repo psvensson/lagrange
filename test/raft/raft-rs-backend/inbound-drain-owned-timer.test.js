@@ -7,7 +7,9 @@ import {test} from 'node:test';
 import {RealTimeSource, VirtualTimeSource} from '../../../src/time/time-source.js';
 import {RAFT_OPERATION_OUTCOME} from
   '../../../src/raft/raft-operation-port-constants.js';
-import {PERSISTENCE_ADMISSION_WAIT} from
+import {RAFT_RS_MESSAGE_TYPE} from
+  '../../../src/raft/raft-rs-ingress-constants.js';
+import {PERSISTENCE_ADMISSION_WAIT, RUNTIME_PHASE, RUNTIME_REASON} from
   '../../../src/raft/raft-rs-runtime-owner-constants.js';
 import {setActualCoreEntryObserver, setCoreFaultInjector,
   setNativeInboundStageObserver} from
@@ -67,11 +69,22 @@ function freshNativeInboundGroup({partitionId, timeSource}) {
   const sender = cluster.node(replicaIds[0]).readStatus();
   assert.equal(status.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
   assert.equal(sender.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+  const term = String(Math.max(1, sender.term, status.term));
   const envelope = coreTrappingAppend({dbFile: recipient.dbFile,
-    groupId: partitionId, status, from: sender.peerId,
-    term: String(Math.max(1, sender.term, status.term))});
+    groupId: partitionId, status, from: sender.peerId, term});
+  const heartbeatResponse = {
+    groupId: partitionId,
+    to: status.peerId,
+    message: {
+      from: sender.peerId,
+      to: status.peerId,
+      msgType: RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE,
+      term,
+      commit: String(status.commitIndex),
+    },
+  };
   setCoreFaultInjector(null);
-  return {cluster, recipient, envelope};
+  return {cluster, recipient, envelope, heartbeatResponse};
 }
 
 async function withNativeInboundGroups(configurations, body) {
@@ -88,15 +101,92 @@ async function withNativeInboundGroups(configurations, body) {
   }
 }
 
-function admitNativeEnvelopes(groups, countPerGroup = 1) {
-  for (const {recipient, envelope} of groups) {
+function admitNativeEnvelopes(groups, countPerGroup = 1, envelopeOf = null) {
+  for (const group of groups) {
+    const envelope = envelopeOf ? envelopeOf(group) : group.envelope;
     for (let index = 0; index < countPerGroup; index += 1) {
-      const accepted = turnChainValue(recipient.node.step(envelope));
+      const accepted = turnChainValue(group.recipient.node.step(envelope));
       assert.notEqual(typeof accepted?.then, 'function');
       assert.equal(accepted.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
       assert.equal(accepted.reason, 'inbound-enqueued');
     }
   }
+}
+
+function simulatedRealClock(readNow) {
+  const clock = new RealTimeSource();
+  clock.now = readNow;
+  return clock;
+}
+
+function observeGroupCoreOperations(partitionId) {
+  const operations = [];
+  let steps = 0;
+  let ticks = 0;
+  setActualCoreEntryObserver((event) => {
+    if (event.groupId !== partitionId) return;
+    operations.push(event.operation);
+    if (event.operation === 'step') steps += 1;
+    else if (event.operation === 'tick') ticks += 1;
+  });
+  return {
+    operations,
+    stepCount: () => steps,
+    tickCount: () => ticks,
+  };
+}
+
+function captureImmediateSlices(sliceCount, sample) {
+  const slices = [];
+  return new Promise((resolve) => {
+    const schedule = () => {
+      setImmediate(() => {
+        slices.push(sample());
+        if (slices.length >= sliceCount) {
+          resolve(slices);
+          return;
+        }
+        schedule();
+      });
+    };
+    schedule();
+  });
+}
+
+async function runDirectBoundedTickBurst(options) {
+  const {partitionId, count, sliceCount, envelopeOf, readNow, onStep, afterFirstSlice} = options;
+  let result;
+  let slices;
+  let obs;
+  await withNativeInboundGroups([
+    {partitionId, timeSource: simulatedRealClock(readNow)},
+  ], async (groups) => {
+    obs = observeGroupCoreOperations(partitionId);
+    admitNativeEnvelopes([groups[0]], count, envelopeOf);
+    if (onStep) {
+      setCoreFaultInjector((groupId, operation) => {
+        if (groupId === partitionId && operation === 'step') onStep();
+      });
+    }
+    const slicesPromise = captureImmediateSlices(sliceCount, () => ({
+      steps: obs.stepCount(),
+      ticks: obs.tickCount(),
+    }));
+    const turn = groups[0].recipient.node.tick();
+    afterFirstSlice({turn, obs, group: groups[0]});
+    [slices, result] = await Promise.all([slicesPromise, turnChainValue(turn)]);
+    setCoreFaultInjector(null);
+  });
+  return {slices, result, obs};
+}
+
+function assertTickRanAfterAllSteps(obs, expectedSteps, label) {
+  assert.equal(obs.stepCount(), expectedSteps, `${label}: all ${expectedSteps} steps drained`);
+  assert.equal(obs.tickCount(), 1, `${label}: direct tick ran once`);
+  const tickIdx = obs.operations.indexOf('tick');
+  const lastStepIdx = obs.operations.lastIndexOf('step');
+  assert.ok(lastStepIdx >= 0 && tickIdx > lastStepIdx,
+    `${label}: F1/CA1 order holds (tick strictly after all pre-command steps)`);
 }
 
 function observeNativeSteps(expectedCount) {
@@ -702,9 +792,6 @@ test('a failed timer clear is typed without skipping actual native group close',
 
 test('scheduled inbound drain bounds batches to 32 entries per turn and avoids ' +
   '0ms spin when an attempt does not succeed with CORE_OK', async () => {
-  const {RAFT_RS_MESSAGE_TYPE} = await import(
-    '../../../src/raft/raft-rs-ingress-constants.js'
-  );
   const REPLICAS = ['drain-a', 'drain-b', 'drain-c'];
   const [A, B] = REPLICAS;
   const setupBoundedDrainCluster = () => {
@@ -990,4 +1077,166 @@ test('direct synchronous command turns stay settled even when RealTimeSource ste
   budget.onMacrotaskYield();
   assert.equal(budget.shouldYieldMacrotask(), false,
     'macrotask yield resets turn elapsed budget cleanly');
+});
+
+test('direct synchronous turn caps unbatched inbound drain at 64 steps per macrotask ' +
+  'and runs the command after all queued envelopes drain', {timeout: 10000}, async () => {
+  const {slices, result, obs} = await runDirectBoundedTickBurst({
+    partitionId: 'direct-step-cap-g1',
+    count: 150,
+    sliceCount: 2,
+    readNow: () => 1_000,
+    afterFirstSlice: ({turn, obs: firstObs}) => {
+      assert.equal(turn.settled, false,
+        'direct tick() yields after 64 unbatched inbound steps on RealTimeSource');
+      assert.equal(firstObs.stepCount(), 64,
+        'first synchronous slice stops at exactly 64 inbound steps');
+      assert.equal(firstObs.tickCount(), 0,
+        'tick does not enter core before the queued inbound burst finishes draining');
+    },
+  });
+  assert.deepEqual(slices, [
+    {steps: 64, ticks: 0},
+    {steps: 128, ticks: 0},
+  ], 'setImmediate probes interleave after each 64-step slice before tick runs');
+  assert.equal(result.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+  assertTickRanAfterAllSteps(obs, 150, 'unbatched step cap');
+});
+
+test('direct synchronous turn caps batched HEARTBEAT_RESPONSE drain at 64 steps per macrotask',
+  {timeout: 10000}, async () => {
+    const {slices, result, obs} = await runDirectBoundedTickBurst({
+      partitionId: 'direct-batch-cap-g1',
+      count: 150,
+      sliceCount: 2,
+      envelopeOf: (group) => group.heartbeatResponse,
+      readNow: () => 1_000,
+      afterFirstSlice: ({turn, obs: firstObs}) => {
+        assert.equal(turn.settled, false,
+          'batched HEARTBEAT_RESPONSE drain yields after 64 steps instead of stepping 150 inline');
+        assert.equal(firstObs.stepCount(), 64,
+          'stepBatchableInboundResponses stops at 64 steps in the first synchronous slice');
+        assert.equal(firstObs.operations.indexOf('has_ready'), 64,
+          'first 64 HEARTBEAT_RESPONSE envelopes step as one batch before drainReady');
+      },
+    });
+    assert.deepEqual(slices, [
+      {steps: 64, ticks: 0},
+      {steps: 128, ticks: 0},
+    ], 'batched HEARTBEAT_RESPONSE drain yields across macrotasks at 64-step boundaries');
+    assert.equal(result.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    assertTickRanAfterAllSteps(obs, 150, 'batched heartbeat-response cap');
+  });
+
+test('direct synchronous turn yields after 16 steps / 64ms on slow RealTimeSource steps ' +
+  'and tightens continuation slices to the 3-step / 16ms async budget',
+{timeout: 10000}, async () => {
+  let simulatedNowMs = 1_000;
+  const {slices, result, obs} = await runDirectBoundedTickBurst({
+    partitionId: 'direct-slow-cap-g1',
+    count: 24,
+    sliceCount: 2,
+    readNow: () => simulatedNowMs,
+    onStep: () => {
+      simulatedNowMs += 4;
+    },
+    afterFirstSlice: ({turn, obs: firstObs}) => {
+      assert.equal(turn.settled, false,
+        'direct synchronous tick() yields after 16 steps / 64ms on RealTimeSource');
+      assert.equal(firstObs.stepCount(), 16,
+        'first synchronous slice stops at 16 steps once elapsed time reaches 64ms');
+    },
+  });
+  assert.deepEqual(slices, [
+    {steps: 16, ticks: 0},
+    {steps: 20, ticks: 0},
+  ], 'continuation slice tightens to async 16ms budget (4 steps at 4ms/step) before final slice');
+  assert.equal(result.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+  assertTickRanAfterAllSteps(obs, 24, 'slow-step real-clock cap');
+
+  // Unit contract: onMacrotaskYield() switches direct budget to asyncTurn (3 steps / 16ms).
+  let unitNowMs = 3_000;
+  const budget = createGroupInboundDrainBudget({
+    clockSource: simulatedRealClock(() => unitNowMs),
+    queueLength: 32,
+    isScheduledDrain: false,
+    maxBatchSteps: 64,
+    hasQueuedInbound: () => true,
+  });
+  for (let i = 0; i < 16; i += 1) {
+    assert.equal(budget.shouldYieldMacrotask(), false,
+      'direct sync budget stays below elapsed yield threshold before 16 steps / 64ms');
+    budget.consume();
+    unitNowMs += 4;
+  }
+  assert.equal(budget.shouldYieldMacrotask(), true,
+    'direct sync budget yields at 16 steps / 64ms');
+  budget.onMacrotaskYield();
+  assert.equal(budget.asyncTurn, true,
+    'onMacrotaskYield promotes a yielded direct turn to asyncTurn');
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(budget.shouldYieldMacrotask(), false);
+    budget.consume();
+    unitNowMs += 6;
+  }
+  assert.equal(budget.shouldYieldMacrotask(), true,
+    'yielded direct turn tightens to 3 steps / 16ms async elapsed budget');
+});
+
+test('direct synchronous turn on VirtualTimeSource drains 150 envelopes synchronously ' +
+  'with zero setImmediate yields', {timeout: 10000}, async (context) => {
+  const virtualClock = new VirtualTimeSource({startMs: 1_000});
+  await withNativeInboundGroups([
+    {partitionId: 'virtual-direct-no-yield-g1', timeSource: virtualClock},
+  ], async (groups) => {
+    const obs = observeGroupCoreOperations('virtual-direct-no-yield-g1');
+    admitNativeEnvelopes([groups[0]], 150);
+    const immediateSpy = context.mock.method(globalThis, 'setImmediate');
+    let turn;
+    try {
+      turn = groups[0].recipient.node.tick();
+      assert.equal(immediateSpy.mock.callCount(), 0,
+        'VirtualTimeSource direct drain never schedules setImmediate yields');
+    } finally {
+      immediateSpy.mock.restore();
+    }
+    assert.equal(turn.settled, true,
+      'VirtualTimeSource direct tick() remains synchronously settled for 150 envelopes');
+    assert.equal(turn.result.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+    assertTickRanAfterAllSteps(obs, 150, 'VirtualTimeSource isolation');
+  });
+});
+
+test('closing a group while a direct drainInbound is yielded settles with typed ' +
+  'GENERATION_CHANGED without running performCommand', {timeout: 10000}, async () => {
+  await withNativeInboundGroups([
+    {partitionId: 'direct-close-yielded-g1', timeSource: simulatedRealClock(() => 1_000)},
+  ], async (groups) => {
+    const obs = observeGroupCoreOperations('direct-close-yielded-g1');
+    admitNativeEnvelopes([groups[0]], 150);
+    const turn = groups[0].recipient.node.tick();
+    assert.equal(turn.settled, false,
+      'direct tick() yields at 64 steps before close');
+    assert.equal(obs.stepCount(), 64, 'first slice stepped 64 envelopes before yield');
+    assert.equal(obs.tickCount(), 0, 'tick has not entered core while yielded');
+
+    const closed = groups[0].recipient.node.close();
+    assert.equal(closed.outcome, RAFT_OPERATION_OUTCOME.CORE_OK);
+
+    const opsAtClose = obs.operations.length;
+    const result = await turnChainValue(turn);
+    assert.equal(result.outcome, RAFT_OPERATION_OUTCOME.HOST_FAILURE,
+      'closed yielded turn settles with typed host-failure');
+    assert.equal(result.phase, RUNTIME_PHASE.GENERATION_CHANGED,
+      'closed yielded turn reports runtime-generation-changed phase');
+    assert.equal(result.reason, RUNTIME_REASON.GENERATION_CHANGED,
+      'closed yielded turn reports execution generation changed reason');
+    assert.equal(result.retryable, true);
+    assert.equal(obs.stepCount(), 64,
+      'no further inbound envelopes are stepped after close');
+    assert.equal(obs.tickCount(), 0,
+      'performCommand tick never enters core after close while yielded');
+    assert.deepEqual(obs.operations.slice(opsAtClose), [],
+      'resuming the closed yielded drain enters zero core operations');
+  });
 });
