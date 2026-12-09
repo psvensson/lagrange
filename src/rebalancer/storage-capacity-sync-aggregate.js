@@ -530,6 +530,13 @@ class StorageCapacitySyncAggregateState {
     return state;
   }
 
+  clearTableTracking(state, tableName, observedVersions) {
+    state.revisionGapTables.delete(tableName);
+    state.dirtyTables.delete(tableName);
+    delete state.notedGapVersions[tableName];
+    state.appliedVersions[tableName] = observedVersions[tableName];
+  }
+
   refreshBudgetsDomain(state, observedVersions) {
     const gapNodes = state.revisionGapTables.has(TABLES.NODES);
     const nodes = this.service.getSystemTableRowsSync(TABLES.NODES);
@@ -540,12 +547,9 @@ class StorageCapacitySyncAggregateState {
         TABLES.NODES,
         budgets.shadow.fingerprints,
       );
-      state.revisionGapTables.delete(TABLES.NODES);
     }
-    state.appliedVersions[TABLES.NODES] = observedVersions[TABLES.NODES];
+    this.clearTableTracking(state, TABLES.NODES, observedVersions);
     state.dirtyDomains.budgets = false;
-    state.dirtyTables.delete(TABLES.NODES);
-    delete state.notedGapVersions[TABLES.NODES];
   }
 
   refreshUsedDomain(state, observedVersions) {
@@ -569,7 +573,6 @@ class StorageCapacitySyncAggregateState {
         TABLES.PARTITIONS,
         used.partitionsShadow.fingerprints,
       );
-      state.revisionGapTables.delete(TABLES.PARTITIONS);
     }
     if (gapServices) {
       state.shadowFingerprintsByTable.set(
@@ -580,16 +583,10 @@ class StorageCapacitySyncAggregateState {
         TABLES.SERVICES,
         used.servicesShadow.nodeIdByKey,
       );
-      state.revisionGapTables.delete(TABLES.SERVICES);
     }
-    state.appliedVersions[TABLES.PARTITIONS] =
-      observedVersions[TABLES.PARTITIONS];
-    state.appliedVersions[TABLES.SERVICES] = observedVersions[TABLES.SERVICES];
+    this.clearTableTracking(state, TABLES.PARTITIONS, observedVersions);
+    this.clearTableTracking(state, TABLES.SERVICES, observedVersions);
     state.dirtyDomains.used = false;
-    state.dirtyTables.delete(TABLES.PARTITIONS);
-    state.dirtyTables.delete(TABLES.SERVICES);
-    delete state.notedGapVersions[TABLES.PARTITIONS];
-    delete state.notedGapVersions[TABLES.SERVICES];
   }
 
   refreshReservedDomain(state, observedVersions, nowMs) {
@@ -629,24 +626,24 @@ class StorageCapacitySyncAggregateState {
         reserved.reservationsShadow.operationIdByKey;
       state.shadowReservationKeysByOperationId =
         reserved.reservationsShadow.reservationKeysByOperationId;
-      state.revisionGapTables.delete(TABLES.STORAGE_RESERVATIONS);
     }
     if (gapOperations) {
       state.shadowFingerprintsByTable.set(
         TABLES.REPLICA_OPERATIONS,
         reserved.operationsShadow.fingerprints,
       );
-      state.revisionGapTables.delete(TABLES.REPLICA_OPERATIONS);
     }
-    state.appliedVersions[TABLES.STORAGE_RESERVATIONS] =
-      observedVersions[TABLES.STORAGE_RESERVATIONS];
-    state.appliedVersions[TABLES.REPLICA_OPERATIONS] =
-      observedVersions[TABLES.REPLICA_OPERATIONS];
+    this.clearTableTracking(
+      state,
+      TABLES.STORAGE_RESERVATIONS,
+      observedVersions,
+    );
+    this.clearTableTracking(
+      state,
+      TABLES.REPLICA_OPERATIONS,
+      observedVersions,
+    );
     state.dirtyDomains.reserved = false;
-    state.dirtyTables.delete(TABLES.STORAGE_RESERVATIONS);
-    state.dirtyTables.delete(TABLES.REPLICA_OPERATIONS);
-    delete state.notedGapVersions[TABLES.STORAGE_RESERVATIONS];
-    delete state.notedGapVersions[TABLES.REPLICA_OPERATIONS];
   }
 
   needsReservedRefresh(state, nowMs) {
