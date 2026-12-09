@@ -45,9 +45,9 @@ const MESSAGE = Object.freeze({
   LOG_REWRITTEN: 'quest log is append-only; existing bytes and file mode must remain unchanged during landing',
 });
 
-function pathsOutsideQuest(root, id) {
+function pathsOutsideQuest(root, id, allChanged = changedPaths(root)) {
   const ownDirectory = `${QUESTS_DIR}/${id}/`;
-  return changedPaths(root).filter((filePath) => !filePath.startsWith(ownDirectory));
+  return allChanged.filter((filePath) => !filePath.startsWith(ownDirectory));
 }
 
 function acceptanceContract(quest) {
@@ -56,7 +56,7 @@ function acceptanceContract(quest) {
     constraints: quest.constraints, verificationTemplates: quest.verificationTemplates};
 }
 
-function candidateReviewPaths(root, quest, paths) {
+function candidateReviewPaths(root, quest, paths, allChanged = changedPaths(root)) {
   const questPath = `${QUESTS_DIR}/${quest.id}/${QUEST_FILE}`;
   let original;
   try {
@@ -69,7 +69,7 @@ function candidateReviewPaths(root, quest, paths) {
       JSON.stringify(acceptanceContract(quest))) {
     return [...paths, questPath];
   }
-  return proofInputs(root, quest).some((input) => proofInputChanged(root, input)) ?
+  return proofInputs(root, quest).some((input) => proofInputChanged(root, input, allChanged)) ?
     [...paths, questPath] : paths;
 }
 
@@ -116,11 +116,11 @@ function readProofInput(root, relative) {
   }
 }
 
-function proofInputChanged(root, input) {
+function proofInputChanged(root, input, allChanged = changedPaths(root)) {
   if (input.problem) return true;
   // A linked proof input needs review even if its current target is tracked:
   // HEAD's link blob alone does not establish the consumed target's identity.
-  if (input.relative !== input.resolved || changedPaths(root).includes(input.relative)) return true;
+  if (input.relative !== input.resolved || allChanged.includes(input.relative)) return true;
   const previous = git(root, [...GIT_ARGUMENTS.RESOLVE, `${GIT_HEAD_PATH_PREFIX}${input.relative}`],
     {allowFailure: true}).trim();
   return previous !== git(root, [...GIT_ARGUMENTS.HASH_CONTENT], {input: input.bytes}).trim();
@@ -157,18 +157,23 @@ function proofInputProblems(root, quest) {
     .map((input) => `proof input ${JSON.stringify(input.relative)}: ${input.problem}`);
 }
 
-function computeCandidateDigest(root, quest) {
+function computeCandidateDigest(
+  root,
+  quest,
+  allChanged = changedPaths(root),
+  head = headSha(root),
+) {
   const proof = proofInputs(root, quest);
   if (proof.some((input) => input.problem)) return null;
   const hash = crypto.createHash(HASH_ALGORITHM);
-  hash.update(`head:${headSha(root)}\n`);
+  hash.update(`head:${head}\n`);
   hash.update(`acceptance:${JSON.stringify(acceptanceContract(quest))}\n`);
   const log = readLog(root, quest.id);
   const assignment = latestAssignment(log);
   hash.update(`assignment:${JSON.stringify(assignment ? {
     entry: assignment, index: log.indexOf(assignment),
   } : null)}\n`);
-  const inputs = new Set(pathsOutsideQuest(root, quest.id));
+  const inputs = new Set(pathsOutsideQuest(root, quest.id, allChanged));
   for (const filePath of [...inputs].sort()) {
     hash.update(`input:${JSON.stringify([filePath, contentIdentity(root, filePath)])}\n`);
   }

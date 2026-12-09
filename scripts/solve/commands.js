@@ -234,7 +234,7 @@ function note(root, options) {
       refuse(`note: ${inputProblems.join(PROBLEM_SEPARATOR)}`);
     }
     entry.at = headSha(root);
-    entry.candidateDigest = computeCandidateDigest(root, quest);
+    entry.candidateDigest = computeCandidateDigest(root, quest, undefined, entry.at);
   }
   return {id: quest.id, entry: appendEntry(root, quest.id, entry)};
 }
@@ -437,12 +437,13 @@ function recheckLandingCandidate(root, id, expected, checkIndex = false, expecte
   if (logProblems.length > 0) refuse(`${MESSAGE.LAND_REFUSED} ${logProblems.join(PROBLEM_SEPARATOR)}`);
   const current = landingState(root, id);
   const {quest, state, log} = current;
-  const paths = pathsOutsideQuest(root, id);
-  const digest = computeCandidateDigest(root, quest);
+  const allChanged = changedPaths(root);
+  const paths = pathsOutsideQuest(root, id, allChanged);
+  const digest = computeCandidateDigest(root, quest, allChanged);
   const problems = [
-    ...packageScopeProblems(quest, log, changedPaths(root)),
+    ...packageScopeProblems(quest, log, allChanged),
     ...epicScopeProblems(quest, loadEpic(root, quest), paths),
-    ...verificationProblems(state, candidateReviewPaths(root, quest, paths), digest),
+    ...verificationProblems(state, candidateReviewPaths(root, quest, paths, allChanged), digest),
     ...altitudeProblems(state),
     ...(checkIndex ? stagedCandidateProblems(root, id, expectedTree) : []),
   ];
@@ -504,15 +505,17 @@ function prepareCandidate(root, landing, options) {
   const measured = measure(root, quest.doneWhen);
   const problems = [];
   if (!measured.done) problems.push(notGreenProblem(measured));
-  const paths = pathsOutsideQuest(root, quest.id);
-  const digest = computeCandidateDigest(root, quest);
-  problems.push(...packageScopeProblems(quest, log, changedPaths(root)));
-  problems.push(...verificationProblems(state, candidateReviewPaths(root, quest, paths), digest));
+  const allChanged = changedPaths(root);
+  const paths = pathsOutsideQuest(root, quest.id, allChanged);
+  const digest = computeCandidateDigest(root, quest, allChanged);
+  problems.push(...packageScopeProblems(quest, log, allChanged));
+  problems.push(...verificationProblems(
+    state, candidateReviewPaths(root, quest, paths, allChanged), digest));
   problems.push(...altitudeProblems(state));
   problems.push(...epicScopeProblems(quest, epic, paths));
   problems.push(...coupledPairProblems(root, paths));
   problems.push(...preLandingStaticProblems(root, paths));
-  problems.push(...candidateContentProblems(root, quest, log, paths));
+  problems.push(...candidateContentProblems(root, quest, log, paths, allChanged));
   if (problems.length > 0) {
     refuse(`${MESSAGE.LAND_REFUSED}${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}` +
       problems.join(`${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}`));

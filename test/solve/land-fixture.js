@@ -27,6 +27,11 @@ const DOC_FILE = 'docs/thing.md';
 const TEXT = 'note';
 const GIT_USER = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
 
+const LOAD_GATE_SKIP_ENV = 'LAGRANGE_SKIP_LOAD_GATE';
+const LOAD_GATE_SKIP_VALUE = '1';
+const templateRoots = Object.create(null);
+let templateParent = null;
+
 function git(root, args) {
   return execGit([...GIT_USER, ...args], {cwd: root, encoding: 'utf8'});
 }
@@ -37,9 +42,25 @@ function write(root, relative, content) {
   fs.writeFileSync(file, content);
 }
 
-function repo(t, {metric = 1, legacy = false, assigned = true} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-'));
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+function skipHostLoadGate(t) {
+  if (process.env[LOAD_GATE_SKIP_ENV] === LOAD_GATE_SKIP_VALUE) return;
+  const previous = process.env[LOAD_GATE_SKIP_ENV];
+  process.env[LOAD_GATE_SKIP_ENV] = LOAD_GATE_SKIP_VALUE;
+  t.after(() => {
+    if (previous === undefined) delete process.env[LOAD_GATE_SKIP_ENV];
+    else process.env[LOAD_GATE_SKIP_ENV] = previous;
+  });
+}
+
+function templateFor({metric, legacy, assigned}) {
+  const key = `${metric}:${legacy ? 1 : 0}:${assigned ? 1 : 0}`;
+  if (Object.hasOwn(templateRoots, key)) return templateRoots[key];
+  if (templateParent === null) {
+    templateParent = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-tpl-'));
+    process.on('exit', () => fs.rmSync(templateParent, {recursive: true, force: true}));
+  }
+  const root = path.join(templateParent, key.replaceAll(':', '-'));
+  fs.mkdirSync(root, {recursive: true});
   git(root, ['init', '-q']);
   // The code under test commits through this repository, and a machine
   // without a global git identity (any CI runner) would otherwise refuse.
@@ -63,6 +84,15 @@ function repo(t, {metric = 1, legacy = false, assigned = true} = {}) {
     assign(root, ['src/', 'docs/', 'other/', 'scripts/', 'test/',
       'test-output/', '.githooks/', 'package.json', 'solve/epics/demo-epic.md']);
   }
+  templateRoots[key] = root;
+  return root;
+}
+
+function repo(t, {metric = 1, legacy = false, assigned = true} = {}) {
+  skipHostLoadGate(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.cpSync(templateFor({metric, legacy, assigned}), root, {recursive: true});
   return root;
 }
 

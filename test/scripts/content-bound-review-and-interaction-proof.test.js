@@ -43,9 +43,30 @@ function goGreen(root) {
   write(root, ORACLE_FILE, JSON.stringify({metric: 0, target: 0}));
 }
 
-function setupTestRepo(t, {withCoupledPairs = false} = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bound-review-repo-'));
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+const LOAD_GATE_SKIP_ENV = 'LAGRANGE_SKIP_LOAD_GATE';
+const LOAD_GATE_SKIP_VALUE = '1';
+const repoTemplates = Object.create(null);
+let repoTemplateParent = null;
+
+function skipHostLoadGate(t) {
+  if (process.env[LOAD_GATE_SKIP_ENV] === LOAD_GATE_SKIP_VALUE) return;
+  const previous = process.env[LOAD_GATE_SKIP_ENV];
+  process.env[LOAD_GATE_SKIP_ENV] = LOAD_GATE_SKIP_VALUE;
+  t.after(() => {
+    if (previous === undefined) delete process.env[LOAD_GATE_SKIP_ENV];
+    else process.env[LOAD_GATE_SKIP_ENV] = previous;
+  });
+}
+
+function repoTemplateFor(withCoupledPairs) {
+  const key = withCoupledPairs ? 'coupled' : 'plain';
+  if (Object.hasOwn(repoTemplates, key)) return repoTemplates[key];
+  if (repoTemplateParent === null) {
+    repoTemplateParent = fs.mkdtempSync(path.join(os.tmpdir(), 'bound-review-tpl-'));
+    process.on('exit', () => fs.rmSync(repoTemplateParent, {recursive: true, force: true}));
+  }
+  const root = path.join(repoTemplateParent, key);
+  fs.mkdirSync(root, {recursive: true});
 
   git(root, ['init', '-q']);
   git(root, ['config', 'user.name', 'lagrange-tester']);
@@ -124,6 +145,15 @@ function setupTestRepo(t, {withCoupledPairs = false} = {}) {
   solveCommands.note(root, {id: QUEST_ID, type: 'finding', text: 'Assign the test package.',
     assignment: {paths: ['src/', 'test/', 'scripts/', 'test-output/'], authority: 'test task authorization'}});
 
+  repoTemplates[key] = root;
+  return root;
+}
+
+function setupTestRepo(t, {withCoupledPairs = false} = {}) {
+  skipHostLoadGate(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bound-review-repo-'));
+  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
+  fs.cpSync(repoTemplateFor(withCoupledPairs), root, {recursive: true});
   return root;
 }
 

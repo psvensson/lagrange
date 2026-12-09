@@ -43,6 +43,9 @@ import {CORPUS_FULL_PROOF} from '../../scripts/proof-authority.js';
 import {
   buildExecutionReport, executionReportProblems,
 } from '../../scripts/test-execution-report.js';
+import {
+  FAILING_TEST, FIXTURE_FILES, PASSING_TEST, candidateCheckout, commitAll, testOf, writeFiles,
+} from './push-gate-change-proof-fixture.js';
 
 const UTF8 = 'utf8';
 const CORPUS_SIZE = 2000;
@@ -468,10 +471,16 @@ const EXEMPTIONS = Object.freeze(PROOF_MACHINERY_RULES.flatMap((rule) =>
     ({rule, file, reason}))));
 const EXEMPT_FILES = Object.freeze(EXEMPTIONS.map(({file}) => file));
 
+const repoCache = {
+  tracked: null, scripts: null, manifest: null, asserters: null, code: new Map(), grep: null,
+};
+
 function trackedFiles() {
+  if (repoCache.tracked !== null) return repoCache.tracked;
   const result = spawnGit(['ls-files', '-z'], {encoding: UTF8});
   assert.equal(result.status, 0, result.stderr);
-  return result.stdout.split('\0').filter(Boolean);
+  repoCache.tracked = result.stdout.split('\0').filter(Boolean);
+  return repoCache.tracked;
 }
 
 // The declaration carries each exempted path and its reason as DATA: both
@@ -507,7 +516,10 @@ function codeOf(file, text) {
 }
 
 function codeText(file) {
-  return codeOf(file, fs.readFileSync(file, UTF8));
+  if (!repoCache.code.has(file)) {
+    repoCache.code.set(file, codeOf(file, fs.readFileSync(file, UTF8)));
+  }
+  return repoCache.code.get(file);
 }
 
 // The package scripts an acceptance manifest runs through npm.
@@ -521,7 +533,10 @@ function manifestNpmRuns(file, text, packageScripts) {
 }
 
 function packageScripts() {
-  return JSON.parse(fs.readFileSync(PACKAGE_JSON, UTF8)).scripts;
+  if (repoCache.scripts === null) {
+    repoCache.scripts = JSON.parse(fs.readFileSync(PACKAGE_JSON, UTF8)).scripts;
+  }
+  return repoCache.scripts;
 }
 
 // Everything the push gate reads as code, keyed by reader: every tracked file
@@ -569,12 +584,16 @@ function gateReadCode() {
 // no less.
 function codeNaming(file) {
   const name = path.posix.basename(file);
-  const result = spawnGit(
-    ['grep', '-l', '-z', '-F', name, '--', ...CONSUMER_ROOTS], {encoding: UTF8});
-  assert.ok(result.status === 0 || result.status === GIT_GREP_NO_MATCH,
-    result.stderr);
-  return result.stdout.split('\0').filter((reader) => reader !== '' &&
-    reader !== file && codeText(reader).includes(name)).sort();
+  if (repoCache.grep === null) {
+    const patterns = EXEMPT_FILES.flatMap((exemptFile) => ['-e', path.posix.basename(exemptFile)]);
+    const result = spawnGit(
+      ['grep', '-l', '-z', '-F', ...patterns, '--', ...CONSUMER_ROOTS], {encoding: UTF8});
+    assert.ok(result.status === 0 || result.status === GIT_GREP_NO_MATCH,
+      result.stderr);
+    repoCache.grep = result.stdout.split('\0').filter(Boolean);
+  }
+  return repoCache.grep.filter((reader) => reader !== file &&
+    codeText(reader).includes(name)).sort();
 }
 
 // The readers a reason names: script paths, and a package script by name
@@ -592,7 +611,10 @@ function readersNamedBy(file, reason) {
 }
 
 function subsystemManifest() {
-  return JSON.parse(fs.readFileSync(SUBSYSTEM_MANIFEST_PATH, UTF8));
+  if (repoCache.manifest === null) {
+    repoCache.manifest = JSON.parse(fs.readFileSync(SUBSYSTEM_MANIFEST_PATH, UTF8));
+  }
+  return repoCache.manifest;
 }
 
 // The tests that assert ABOUT the exemptions rather than observe the files:
@@ -601,7 +623,8 @@ function subsystemManifest() {
 // an exempted file there is a claim about the map, so it never counts as an
 // observation - this witness is one of them.
 function exemptionAsserters() {
-  return (loadSealedImporters(process.cwd()).importers[EXEMPTION_DECLARATION] ??
+  if (repoCache.asserters !== null) return repoCache.asserters;
+  repoCache.asserters = (loadSealedImporters(process.cwd()).importers[EXEMPTION_DECLARATION] ??
     []).filter((importer) => TEST_FILE_PATTERN.test(importer) &&
     [...fs.readFileSync(importer, UTF8).matchAll(NAMED_IMPORT_PATTERN)].some(
       ([, names, specifier]) => path.posix.normalize(path.posix.join(
@@ -609,6 +632,7 @@ function exemptionAsserters() {
         names.split(',').map((name) => name.trim())
           .includes(EXEMPTION_MAP_EXPORT)))
     .sort();
+  return repoCache.asserters;
 }
 
 // The tests that observe a file by name; a directory observation is not one,
@@ -1149,52 +1173,7 @@ test('Tier 1 runDecision executes live 3-node E2E after cone passes, fails close
 // Each witness below is the candidate's machinery mutated, run through the
 // gate's decision; the predecessor is this checkout's own machinery, bound to
 // a real candidate checkout with one passing and one failing test file.
-const PASSING_TEST = 'test/fx/passes.test.js';
-const FAILING_TEST = 'test/fx/fails.test.js';
 const MACHINERY_CHANGE = 'scripts/checks/daily-change-selection.js';
-const GIT_IDENTITY = Object.freeze(['-c', 'user.email=gate@example.invalid',
-  '-c', 'user.name=gate']);
-
-const testOf = (assertion, imports = '') => 'import assert from \'node:assert/strict\';\n' +
-  `import {test} from 'node:test';\n${imports}test('witness', () => ${assertion});\n`;
-const FIXTURE_FILES = Object.freeze({
-  'package.json': '{"type":"module"}\n',
-  '.gitignore': 'test-output/\n',
-  [PASSING_TEST]: testOf('assert.equal(1, 1)'),
-  [FAILING_TEST]: testOf('assert.equal(1, 2)'),
-});
-
-function writeFiles(root, files) {
-  for (const [file, text] of Object.entries(files)) {
-    const target = path.join(root, file);
-    if (text === null) {
-      fs.rmSync(target);
-      continue;
-    }
-    fs.mkdirSync(path.dirname(target), {recursive: true});
-    fs.writeFileSync(target, text);
-  }
-}
-
-function commitAll(root, message) {
-  for (const args of [['add', '-A'], [...GIT_IDENTITY, 'commit', '-qm', message]]) {
-    const result = spawnGit(args, {cwd: root, encoding: UTF8});
-    assert.equal(result.status, 0, result.stderr);
-  }
-  return spawnGit(['rev-parse', 'HEAD'], {cwd: root, encoding: UTF8}).stdout.trim();
-}
-
-// A real candidate checkout: `base` committed first, then `files` over it.
-function candidateCheckout(t, files = {}, base = null) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-predecessor-'));
-  t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  assert.equal(spawnGit(['init', '-q'], {cwd: root, encoding: UTF8}).status, 0);
-  writeFiles(root, {...FIXTURE_FILES, ...base});
-  const baseSha = commitAll(root, 'base');
-  writeFiles(root, files);
-  const sha = base === null ? baseSha : commitAll(root, 'candidate');
-  return {root, sha, baseSha};
-}
 
 async function predecessorSelecting(root, tests) {
   const {predecessor, problem} = await predecessorIn({directory: process.cwd(), root,
