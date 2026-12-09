@@ -658,8 +658,9 @@ test('B1: classified runner reads >128 KB --stdin without EAGAIN and run-quest-p
   }
   for (const link of [
     'node_modules', 'package.json', 'package-lock.json', 'scripts/checks', 'scripts/lab',
-    'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-machine-factor.js',
-    'scripts/test-execution-report.js', 'scripts/proof-authority.js',
+    'scripts/plan-test-lane.js', 'scripts/run-test-files.js', 'scripts/test-dispatch-gate.js',
+    'scripts/test-machine-factor.js', 'scripts/test-execution-report.js',
+    'scripts/proof-authority.js',
   ]) {
     fs.symlinkSync(path.join(root, link), path.join(questRoot, link));
   }

@@ -146,6 +146,21 @@ test('import-graph and priority-recovery generators cruise sibling roots sharing
       assert.deepEqual(siblingGraph.importers['src/admin/priority-recovery-evidence.js'],
         ['src/admin/priority-recovery-snapshot.js']);
 
+      // A tampered cached import graph with altered importers must be rejected
+      // (snapshotDigest mismatch) and cleanly regenerated from live sources.
+      const graphPath = path.join(siblingRoot,
+        'test-output/analysis/global-owner-debt-import-graph.json');
+      const tampered = JSON.parse(fs.readFileSync(graphPath, 'utf8'));
+      tampered.importers['src/admin/priority-recovery-evidence.js'] = [];
+      fs.writeFileSync(graphPath, `${JSON.stringify(tampered)}\n`);
+      const regenerated = await refreshImportGraphReport(
+        siblingRoot, listJavaScriptFiles(siblingRoot),
+      );
+      assert.equal(regenerated.snapshotDigest, templateGraph.snapshotDigest);
+      assert.deepEqual(regenerated.importers['src/admin/priority-recovery-evidence.js'],
+        ['src/admin/priority-recovery-snapshot.js'],
+        'tampered cached import graph is rejected and regenerated from live sources');
+
       const priorityInventory = await buildPriorityRecoveryInventory(siblingRoot);
       assert.equal(priorityInventory.closure.unparsedImportEdgeCount, 0);
       assert.equal(priorityInventory.metrics.moduleCount, 2);

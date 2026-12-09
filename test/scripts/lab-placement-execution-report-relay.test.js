@@ -76,6 +76,9 @@ function createRelayFixture(t) {
     'scripts/lab/controller-reservation.js',
     'scripts/solve/landing-lock.js',
     'scripts/checks/wait-for-load-headroom.js',
+    'scripts/checks/wait-for-thermal-headroom.js',
+    'scripts/test-dispatch-gate.js',
+    'scripts/run-test-files.js',
     'scripts/run-classified-test-files.js',
   ];
   for (const relative of candidateFiles) {

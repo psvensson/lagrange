@@ -849,14 +849,11 @@ function hasValidCachedDigests(cached, sourceDigest, producerInputDigest) {
 }
 
 function hasValidCachedStructure(cached, files) {
-  if (!cached || typeof cached !== 'object') return false;
-  if (!cached.degrees || typeof cached.degrees !== 'object') return false;
-  if (!cached.importers || typeof cached.importers !== 'object') return false;
-  if (!cached.fileDigests || typeof cached.fileDigests !== 'object') return false;
-  if (Array.isArray(files) && Object.keys(cached.fileDigests).length !== files.length) {
-    return false;
-  }
-  return Array.isArray(cached.resolverInputs);
+  if (!cached || typeof cached !== 'object' || !cached.degrees || !cached.importers ||
+      !cached.fileDigests || !Array.isArray(cached.resolverInputs)) return false;
+  if (!Array.isArray(files)) return true;
+  return Object.keys(cached.fileDigests).length === files.length &&
+    files.every((file) => Object.hasOwn(cached.fileDigests, file));
 }
 
 function isCachedResolverValid(root, cached) {
@@ -869,10 +866,12 @@ function isCachedResolverValid(root, cached) {
 }
 
 function isValidCachedReport(root, cached, files, sourceDigest, producerInputDigest) {
-  if (!hasValidCachedStructure(cached, files)) return false;
-  if (!hasValidCachedDigests(cached, sourceDigest, producerInputDigest)) return false;
-  if (!isCachedResolverValid(root, cached)) return false;
-  return validateCachedFollowedFiles(root, cached.followedFileDigests);
+  if (!hasValidCachedStructure(cached, files) ||
+      !hasValidCachedDigests(cached, sourceDigest, producerInputDigest) ||
+      !isCachedResolverValid(root, cached) ||
+      !validateCachedFollowedFiles(root, cached.followedFileDigests)) return false;
+  return typeof cached.snapshotDigest === 'string' &&
+    cached.snapshotDigest === serializeImportGraph(reconstructImportGraph(cached)).snapshotDigest;
 }
 
 function reconstructImportGraph(cached) {

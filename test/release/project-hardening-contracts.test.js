@@ -183,22 +183,34 @@ describe('project hardening contracts', () => {
   });
 
   // Thermal headroom is gated by the runner on every host it runs on, lab
-  // hosts included (owner directive 2026-09-23): the one classified runner
-  // imports the one thermal owner and asks it before every lane batch, so no
-  // placed, local or corpus run can start a batch on a hot machine.
-  it('gates thermal headroom in the classified runner before every batch', async () => {
-    const runner = await readFile('scripts/run-classified-test-files.js', UTF8);
-    assert.match(runner,
-      /^import \{[^}]*\bwaitForThermalHeadroom\b[^}]*\} from '\.\/checks\/wait-for-thermal-headroom\.js';$/mu,
-      'the runner consumes the thermal owner, never a copy of its thresholds');
-    assert.doesNotMatch(runner, /wait-for-thermal-headroom\.js'\]|spawn[^\n]*wait-for-thermal/u,
-      'it calls the owner, never spawns its script');
-    const batchLoop = /for \(let batchIndex = 0;[\s\S]*?\n {4}\}\n/u.exec(runner)?.[0] ?? '';
-    const gateAt = batchLoop.search(/\bgate\(\)/u);
-    const spawnAt = batchLoop.search(/\bspawn\(process\.execPath/u);
-    assert.ok(gateAt >= 0 && spawnAt > gateAt,
-      'inside the batch loop, the gate is asked before the batch is spawned');
-  });
+  // hosts included (owner directive 2026-09-23): the classified runner asks
+  // the thermal owner before every lane and delegates periodic mid-lane
+  // thermal admission to the shared dispatch-gate owner inside continuous
+  // worker dispatch, so no placed, local or corpus run can start tests hot.
+  it('gates thermal headroom in the classified runner before every lane and periodically mid-lane',
+    async () => {
+      const [runner, leafRunner, dispatchGate] = await Promise.all([
+        readFile('scripts/run-classified-test-files.js', UTF8),
+        readFile('scripts/run-test-files.js', UTF8),
+        readFile('scripts/test-dispatch-gate.js', UTF8),
+      ]);
+      assert.match(runner,
+        /^import \{[^}]*\bwaitForThermalHeadroom\b[^}]*\} from '\.\/checks\/wait-for-thermal-headroom\.js';$/mu,
+        'the runner consumes the thermal owner, never a copy of its thresholds');
+      assert.doesNotMatch(runner, /wait-for-thermal-headroom\.js'\]|spawn[^\n]*wait-for-thermal/u,
+        'it calls the owner, never spawns its script');
+      const runBody = /export function runClassifiedTestFiles[\s\S]*?\n\}\n/u.exec(runner)?.[0] ?? '';
+      const laneLoop = /for \(let laneIndex = 0;[\s\S]*?\n {2}\}\n/u.exec(runBody)?.[0] ?? '';
+      const gateAt = laneLoop.search(/\bgate\(\)/u);
+      const spawnAt = laneLoop.search(/\bspawn\(process\.execPath/u);
+      assert.ok(gateAt >= 0 && spawnAt > gateAt,
+        'inside the lane loop, the gate is asked before the lane is spawned');
+      assert.match(dispatchGate,
+        /^import \{[^}]*\bwaitForThermalHeadroomAsync\b[^}]*\} from '\.\/checks\/wait-for-thermal-headroom\.js';$/mu,
+        'periodic mid-lane admission consumes the same thermal owner');
+      assert.match(leafRunner, /\brunContinuousQueue\b/u,
+        'the leaf runner drives continuous dispatch through the shared queue owner');
+    });
 
   it('runs the golden-capability guard-scenario tier in every push gate',
     async () => {
@@ -302,6 +314,45 @@ describe('project hardening contracts', () => {
       'repository health must not become a behavioural gate under another name');
     assertProofRangeHandover(gate, analysis);
     assertAnalysisConsumesGateReports(gate, analysis, health);
+    assertAnalysisConsumesGateImportGraph(gate, analysis);
+    assertAdvisoryTimingCache(gate, 'ci gate');
+  }
+
+  function assertAdvisoryTimingCache(job, label) {
+    const cacheStep = job.steps.find((step) =>
+      String(step?.uses).startsWith('actions/cache@'));
+    assert.ok(cacheStep, `${label} caches advisory historical test timings`);
+    assert.match(String(cacheStep.with?.path), /\.tap\/test-results/u);
+    assert.ok(String(cacheStep.with?.key).startsWith('tap-timings-'));
+    assert.match(String(cacheStep.with?.['restore-keys']), /tap-timings-/u);
+    assert.equal(cacheStep.with?.['fail-on-cache-miss'], undefined,
+      'timing cache stays strictly advisory on miss');
+  }
+
+  function assertAnalysisConsumesGateImportGraph(gate, analysis) {
+    const metadata = gate.steps.find((step) => step.name === 'Prepare generated test metadata');
+    assert.equal(metadata?.id, 'metadata');
+    assert.match(String(metadata?.run), /import_graph_sha256=/u);
+    assert.equal(gate.outputs?.import_graph_sha256,
+      '${{ steps.metadata.outputs.import_graph_sha256 }}');
+    const upload = gate.steps.find((step) => step.name === 'Upload the generated import graph');
+    assert.match(String(upload?.uses), /^actions\/upload-artifact@/u);
+    assert.equal(upload.if, 'github.event_name != \'pull_request\'');
+    assert.equal(upload.with.name, 'gate-import-graph');
+    assert.equal(upload.with.path, 'test-output/analysis/global-owner-debt-import-graph.json');
+    assert.equal(upload.with['if-no-files-found'], 'error');
+    const download = analysis.steps.find((step) =>
+      step.name === 'Download the gate\'s generated import graph');
+    assert.match(String(download?.uses), /^actions\/download-artifact@/u);
+    assert.equal(download.with.name, upload.with.name);
+    assert.equal(download.with.path, 'test-output/analysis');
+    const prepare = analysis.steps.find((step) => step.name === 'Prepare generated test metadata');
+    assert.match(String(prepare?.env?.GATE_IMPORT_GRAPH_SHA256),
+      /needs\.gate\.outputs\.import_graph_sha256/u);
+    assert.match(String(prepare?.run), /sha256sum --check --status/u);
+    assert.match(String(prepare?.run), /--verify-import-graph/u);
+    assert.match(String(prepare?.run), /npm run -s test:metadata:refresh/u,
+      'a missing or mismatched import graph triggers normal regeneration');
   }
 
   // The analysis judges the range the gate resolved and refuses to guess one.
@@ -481,6 +532,7 @@ describe('project hardening contracts', () => {
     const canary = parse(canaryText);
     assertCanaryRunsOnlyByHand(canary);
     assertUserNamespaceStepFirst(canary.jobs.corpus, 'canary corpus');
+    assertAdvisoryTimingCache(canary.jobs.corpus, 'canary corpus');
     const canaryRuns = canary.jobs.corpus.steps
       .filter((step) => typeof step.run === 'string' &&
         /npm run /u.test(step.run))

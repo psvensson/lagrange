@@ -26,6 +26,10 @@ import {
 } from './test-execution-report.js';
 import {executionSections} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
+import {
+  DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_THERMAL_ENV,
+  dispatchGateFromEnv, formatNotRunLine, runContinuousQueue,
+} from './test-dispatch-gate.js';
 
 const DEFAULT_JOBS = 4;
 const DEFAULT_TIMEOUT_MS = 600000;
@@ -332,6 +336,8 @@ function prepareTestRun(file, options) {
   // repositories), and its sections would be read as this proof's
   // (proof-receipt-bound-to-validated-execution).
   delete env[EXECUTION_SECTIONS_ENV];
+  delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
+  delete env[DISPATCH_GATE_THERMAL_ENV];
   // Honor per-test {timeout: N} options written in the file: this tap
   // version silently CAPS every test at the 30s default - neither the
   // test option nor t.setTimeout() can extend past it (verified
@@ -770,39 +776,20 @@ function runTestFile(file, options = {}) {
 
 async function runTestFiles(files, options = {}) {
   if (files.length === 0) {
-    return {
-      assertions: 0,
-      failed: 1,
-      ok: false,
-      passed: 0,
-      reasons: [FAILURE_REASON.NO_TEST_FILES],
-      results: [],
-      total: 0,
-    };
+    return {assertions: 0, failed: 1, notRun: [], ok: false, passed: 0,
+      reasons: [FAILURE_REASON.NO_TEST_FILES], refusal: null, results: [], total: 0};
   }
   if (options.ledgerFile) rotateLedger(options.ledgerFile);
-  const jobs = Math.min(options.jobs ?? DEFAULT_JOBS, files.length);
-  const results = new Array(files.length);
-  let nextFileIndex = 0;
-  const worker = async () => {
-    while (nextFileIndex < files.length) {
-      const index = nextFileIndex++;
-      results[index] = await runTestFile(files[index], options);
-      options.onSettled?.(results[index]);
-    }
-  };
-  await Promise.all(Array.from({length: jobs}, worker));
+  const runFile = options.runFile ?? ((file) => runTestFile(file, options));
+  const {results, notRun, refusal} = await runContinuousQueue(files, {
+    jobs: options.jobs ?? DEFAULT_JOBS, runFile,
+    onSettled: options.onSettled, dispatchGate: options.dispatchGate ?? null,
+  });
   const failed = results.filter((result) => !result.ok).length;
   const assertions = results.reduce((total, result) => total + result.assertions, 0);
-  return {
-    assertions,
-    failed,
-    ok: failed === 0,
-    passed: results.length - failed,
-    reasons: NO_FAILURE_REASONS,
-    results,
-    total: results.length,
-  };
+  return {assertions, failed, notRun, ok: failed === 0 && refusal === null,
+    passed: results.length - failed, reasons: NO_FAILURE_REASONS, refusal, results,
+    total: results.length};
 }
 
 // Substring filter over the provided test file paths (`--filter <substring>`).
@@ -815,8 +802,10 @@ function filterTestFiles(files, filter) {
 
 async function main() {
   let options;
+  let dispatchGate;
   try {
     options = parseOptions(process.argv.slice(2));
+    dispatchGate = dispatchGateFromEnv(process.env);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     return FAILURE_EXIT_CODE;
@@ -828,7 +817,7 @@ async function main() {
   }
   const report = executionSections(files);
   const runOptions = {
-    ...options,
+    ...options, dispatchGate,
     ledgerFile: path.resolve(process.cwd(), TEST_RESULTS_LEDGER_FILE),
     onSettled: report.settled,
   };
@@ -836,17 +825,21 @@ async function main() {
   if (summary.reasons.length > 0) {
     process.stderr.write(`${summary.reasons.join(REASON_SEPARATOR)}\n`);
   }
+  if (summary.refusal && summary.notRun.length > 0) {
+    process.stdout.write(formatNotRunLine(summary.refusal.refusal, summary.notRun));
+  }
   process.stdout.write(`${formatTestFilesSummary(summary)}\n`);
   const firstByFile = new Map(summary.results.map((result) => [result.file, result]));
   const retried = new Map();
-  const status = summary.ok ? SUCCESS_EXIT_CODE : await retryFailedOnce(summary, runOptions,
-    {runFile: async (file, fileOptions) => {
-      const result = await runTestFile(file, fileOptions);
-      retried.set(file, result);
-      const first = firstByFile.get(file);
-      if (first) report.settled(first, result);
-      return result;
-    }});
+  const status = summary.refusal ? summary.refusal.status :
+    summary.ok ? SUCCESS_EXIT_CODE : await retryFailedOnce(summary, runOptions,
+      {runFile: async (file, fileOptions) => {
+        const result = await runTestFile(file, fileOptions);
+        retried.set(file, result);
+        const first = firstByFile.get(file);
+        if (first) report.settled(first, result);
+        return result;
+      }});
   report.end(summary, retried, status);
   return status;
 }

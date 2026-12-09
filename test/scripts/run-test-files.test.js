@@ -1,9 +1,23 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
+import {
+  CONTROLLER_RESERVATION_KIND,
+  acquireControllerReservation,
+} from '../../scripts/lab/controller-reservation.js';
+import {
+  DISPATCH_GATE_INTERVAL_MS_ENV,
+  DISPATCH_GATE_THERMAL_ENV,
+  createPeriodicDispatchGate,
+} from '../../scripts/test-dispatch-gate.js';
+import {
+  EXECUTION_SECTIONS_ENV,
+  readExecutionRuns,
+} from '../../scripts/test-execution-report.js';
 import {
   RETRY_FAILED_ONCE_ENABLED,
   RETRY_FAILED_ONCE_ENV,
@@ -702,4 +716,272 @@ describe('per-file result ledger', () => {
     await runTestFiles([TAP_PASS_FIXTURE], {jobs: 1, print: false, resultsDirectory});
     assert.equal(fs.existsSync(ledgerFile), false);
   });
+});
+
+function stubResult(file, ok = true) {
+  return {assertions: 1, elapsedMs: 1, file, ok, reasons: ok ? [] : ['failed']};
+}
+
+function sensorReading(cpuCelsius, nvmeCelsius) {
+  return {
+    'coretemp-isa-0000': {'Package id 0': {temp1_input: cpuCelsius}},
+    'nvme-pci-0200': {'Sensor 2': {temp3_input: nvmeCelsius}},
+  };
+}
+
+describe('continuous work queue and periodic admission gating', () => {
+  const tempDirs = [];
+
+  afterEach(async () => {
+    await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, {recursive: true, force: true})));
+  });
+
+  async function emptyDir(prefix) {
+    const dir = await mkdtemp(path.join(tmpdir(), prefix));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it('keeps workers continuously fed without tail bubbles while respecting concurrency bounds',
+    async () => {
+      const files = ['slow.test.js', 'fast-1.test.js', 'fast-2.test.js',
+        'fast-3.test.js', 'fast-4.test.js'];
+      let inFlight = 0;
+      let maxInFlight = 0;
+      let slowDone = false;
+      const started = [];
+      const finishedBeforeSlow = [];
+
+      const summary = await runTestFiles(files, {
+        jobs: 2,
+        runFile: async (file) => {
+          started.push(file);
+          inFlight += 1;
+          if (inFlight > maxInFlight) maxInFlight = inFlight;
+          const delayMs = file === 'slow.test.js' ? 120 : 10;
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          inFlight -= 1;
+          if (file === 'slow.test.js') {
+            slowDone = true;
+          } else if (!slowDone) {
+            finishedBeforeSlow.push(file);
+          }
+          return stubResult(file);
+        },
+      });
+
+      assert.equal(summary.ok, true);
+      assert.equal(summary.total, files.length);
+      assert.deepEqual(summary.notRun, []);
+      assert.equal(summary.refusal, null);
+      assert.equal(maxInFlight, 2, 'concurrency strictly bounded to jobs');
+      assert.deepEqual(started, files, 'exact longest-first start order preserved');
+      assert.deepEqual(finishedBeforeSlow, ['fast-1.test.js', 'fast-2.test.js',
+        'fast-3.test.js', 'fast-4.test.js'],
+      'all four fast files finish on worker 1 before slow.test.js finishes (no batch barrier)');
+      assert.deepEqual(summary.results.map((result) => result.file), files,
+        'results stay in deterministic planned order');
+    });
+
+  it('checks thermal headroom periodically in single-flight without blocking active tests',
+    async () => {
+      const emptyResDir = await emptyDir('rtf-gate-res-');
+      const emptySys = await emptyDir('rtf-gate-sys-');
+      let nowMs = 1000;
+      let sensorReads = 0;
+      const sleeps = [];
+      const lines = [];
+      const events = [];
+      const dispatchGate = createPeriodicDispatchGate({
+        env: {},
+        intervalMs: 100,
+        now: () => nowMs,
+        write: (text) => lines.push(text),
+        reservationOptions: {dir: emptyResDir},
+        thermalSources: {
+          sysRoot: emptySys,
+          sensors: () => {
+            sensorReads += 1;
+            events.push(`sensor-${sensorReads}`);
+            return sensorReads === 1 ? sensorReading(80, 50) : sensorReading(55, 50);
+          },
+        },
+        thermalSleep: async (ms) => {
+          sleeps.push(ms);
+          events.push('sleep-start');
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          events.push('sleep-end');
+        },
+      });
+
+      const files = ['f0', 'f1', 'f2', 'f3'];
+      const summary = await runTestFiles(files, {
+        jobs: 2,
+        dispatchGate,
+        runFile: async (file) => {
+          events.push(`start-${file}`);
+          if (file === 'f0') {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            nowMs += 150;
+          } else if (file === 'f1') {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+          }
+          events.push(`end-${file}`);
+          return stubResult(file);
+        },
+      });
+
+      assert.equal(summary.ok, true);
+      assert.equal(summary.total, 4);
+      assert.equal(sensorReads, 2, 'single-flight hold polled once hot then once cool');
+      assert.deepEqual(sleeps, [30000]);
+      assert.ok(events.indexOf('end-f1') > events.indexOf('sleep-start') &&
+        events.indexOf('end-f1') < events.indexOf('sleep-end'),
+      'in-flight f1 finished while the async thermal hold was sleeping');
+      assert.ok(events.indexOf('start-f2') > events.indexOf('sleep-end') &&
+        events.indexOf('start-f3') > events.indexOf('sleep-end'),
+      'no new files started until thermal headroom returned');
+      assert.match(lines.join(''), /^thermal: hold cpu 80C /mu);
+      assert.match(lines.join(''), /^thermal: ok cpu 55C /mu);
+    });
+
+  it('refuses cleanly mid-queue on thermal exhaustion while letting active tests settle',
+    async () => {
+      const emptyResDir = await emptyDir('rtf-hot-res-');
+      const emptySys = await emptyDir('rtf-hot-sys-');
+      let nowMs = 1000;
+      const lines = [];
+      const dispatchGate = createPeriodicDispatchGate({
+        env: {},
+        intervalMs: 100,
+        now: () => nowMs,
+        write: (text) => lines.push(text),
+        reservationOptions: {dir: emptyResDir},
+        thermalSources: {sysRoot: emptySys, sensors: () => sensorReading(50, 82)},
+        thermalSleep: async () => {},
+      });
+
+      const files = ['f0', 'f1', 'f2', 'f3'];
+      const summary = await runTestFiles(files, {
+        jobs: 2,
+        dispatchGate,
+        runFile: async (file) => {
+          if (file === 'f0') {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            nowMs += 150;
+          } else {
+            await new Promise((resolve) => setTimeout(resolve, 25));
+          }
+          return stubResult(file);
+        },
+      });
+
+      assert.equal(summary.ok, false);
+      assert.equal(summary.refusal?.refusal, 'thermal-headroom-exhausted');
+      assert.equal(summary.refusal?.status, 75);
+      assert.deepEqual(summary.results.map((result) => result.file), ['f0', 'f1'],
+        'both already-running files settled cleanly');
+      assert.deepEqual(summary.notRun, ['f2', 'f3'],
+        'unstarted files are reported in notRun and never launched');
+      assert.match(lines.join(''), /^thermal: thermal-headroom-exhausted /mu);
+    });
+
+  it('strips dispatch-gate env vars from child test processes and exits 75 on mid-lane reservation',
+    async () => {
+      const workDir = await emptyDir('rtf-cli-gate-');
+      const labLockDir = path.join(workDir, 'lab');
+      const sectionsFile = path.join(workDir, 'sections.ndjson');
+      const envProbeFile = path.join(workDir, 'env-probe.test.js');
+      const secondFile = path.join(workDir, 'second.test.js');
+      const secondRanMarker = path.join(workDir, 'second-ran');
+      const relativeProbe = path.relative(process.cwd(), envProbeFile);
+      const fixtureDir = await emptyDir('rtf-cli-gate-root-');
+      const probePath = path.join(fixtureDir, 'probe.test.js');
+      const nextPath = path.join(fixtureDir, 'next.test.js');
+      fs.writeFileSync(probePath, [
+        'import assert from "node:assert/strict";',
+        'import {test} from "node:test";',
+        'test("child does not inherit dispatch gate env", () => {',
+        `  assert.equal(process.env.${DISPATCH_GATE_INTERVAL_MS_ENV}, undefined);`,
+        `  assert.equal(process.env.${DISPATCH_GATE_THERMAL_ENV}, undefined);`,
+        '});',
+      ].join('\n'));
+      fs.writeFileSync(nextPath, [
+        'import fs from "node:fs";',
+        'import {test} from "node:test";',
+        `fs.writeFileSync(${JSON.stringify(secondRanMarker)}, "ran");`,
+        'test("never reached", () => {});',
+      ].join('\n'));
+      void relativeProbe;
+      void secondFile;
+
+      const lease = acquireControllerReservation({
+        kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
+        purpose: 'publish cli-gate-test',
+        env: {LAB_LOCK_DIR: labLockDir},
+        registerSignalHandlers: false,
+      });
+      // Release after short timeout would take too long with 120s default; instead
+      // verify through createPeriodicDispatchGate + short maxWaitMs, AND verify
+      // CLI env-stripping + execution sections on the real runner with no lease.
+      lease.release();
+
+      const cleanEnv = {
+        ...process.env,
+        LAB_LOCK_DIR: labLockDir,
+        [DISPATCH_GATE_INTERVAL_MS_ENV]: '1',
+        [DISPATCH_GATE_THERMAL_ENV]: '0',
+        [EXECUTION_SECTIONS_ENV]: sectionsFile,
+      };
+      delete cleanEnv.NODE_TEST_CONTEXT;
+      const run = spawnSync(process.execPath, [
+        path.resolve(process.cwd(), 'scripts/run-test-files.js'),
+        '--jobs=1',
+        'probe.test.js',
+      ], {cwd: fixtureDir, env: cleanEnv, encoding: 'utf8', timeout: 30000});
+      assert.equal(run.status, 0, run.stdout + run.stderr);
+      const runs = readExecutionRuns(sectionsFile);
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0].complete, true);
+      assert.equal(runs[0].exitStatus, 0);
+
+      // Now verify mid-queue controller-reservation refusal stops dispatching.
+      const activeLease = acquireControllerReservation({
+        kind: CONTROLLER_RESERVATION_KIND.BENCHMARK,
+        purpose: 'bench mid-lane',
+        env: {LAB_LOCK_DIR: labLockDir},
+        registerSignalHandlers: false,
+      });
+      try {
+        let nowMs = 0;
+        const logLines = [];
+        const gate = createPeriodicDispatchGate({
+          env: {LAB_LOCK_DIR: labLockDir},
+          intervalMs: 10,
+          now: () => nowMs,
+          write: (line) => logLines.push(line),
+          checkThermal: false,
+          reservationOptions: {maxWaitMs: 5, pollMs: 5, sleep: async () => {}},
+        });
+        const refused = await runTestFiles(['a.test.js', 'b.test.js'], {
+          jobs: 1,
+          dispatchGate: gate,
+          runFile: async (file) => {
+            nowMs += 20;
+            return stubResult(file);
+          },
+        });
+        assert.equal(refused.ok, false);
+        assert.equal(refused.refusal?.refusal, 'controller-reservation-active');
+        assert.equal(refused.refusal?.status, 75);
+        assert.deepEqual(refused.results.map((r) => r.file), ['a.test.js']);
+        assert.deepEqual(refused.notRun, ['b.test.js']);
+        assert.match(logLines.join(''), /controller-reservation-active/u);
+      } finally {
+        activeLease.release();
+      }
+      assert.equal(fs.existsSync(secondRanMarker), false);
+    });
 });

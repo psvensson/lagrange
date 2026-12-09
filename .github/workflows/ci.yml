@@ -79,9 +79,11 @@ jobs:
     concurrency:
       group: ci-gate-${{ github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-    # The proof range, handed to `analysis` so both jobs judge the same range.
+    # The proof range and generated import-graph digest, handed to `analysis`
+    # so both jobs judge the exact same range and validated metadata.
     outputs:
       base: ${{ steps.range.outputs.base }}
+      import_graph_sha256: ${{ steps.metadata.outputs.import_graph_sha256 }}
     steps:
       - name: Checkout
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -210,6 +212,7 @@ jobs:
       # its name rather than silently widen the proof (the seal would appear
       # as a changed path).
       - name: Prepare generated test metadata
+        id: metadata
         run: |
           npm run -s test:metadata:refresh
           git diff --exit-code -- \
@@ -220,6 +223,25 @@ jobs:
             echo "::error::generated test metadata is stale; run 'npm run test:metadata:refresh' and commit all four derived artifacts"
             exit 1
           }
+          GRAPH_SHA="$(sha256sum test-output/analysis/global-owner-debt-import-graph.json | awk '{print $1}')"
+          test -n "$GRAPH_SHA"
+          echo "import_graph_sha256=$GRAPH_SHA" >> "$GITHUB_OUTPUT"
+
+      # Advisory historical test durations for longest-first parallel dispatch
+      # in scripts/run-classified-test-files.js. Strictly ordering-only: a cache
+      # miss or eviction cleanly uses default ordering and never affects test
+      # membership or pass/fail verdicts. Saved only on green runs (post-if).
+      - name: Restore historical test timings (advisory dispatch order)
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            .tap/test-results/**/*.tap
+            !.tap/test-results/**/*.attempt-*.tap
+          key: tap-timings-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            tap-timings-${{ runner.os }}-${{ github.ref_name }}-
+            tap-timings-${{ runner.os }}-main-
+            tap-timings-${{ runner.os }}-
 
       - name: Structural regression ratchets (new or worsened debt fails)
         run: |
@@ -249,6 +271,19 @@ jobs:
             test-output/analysis/complexity-src-test.json
             test-output/analysis/unused-exports.json
             test-output/analysis/file-size-src-test.json
+          retention-days: 1
+          if-no-files-found: error
+
+      # Hand the generated, seal-verified import graph to `analysis` so it avoids
+      # re-cruising all 3,000+ JS modules on the exact same commit. Verified in
+      # `analysis` by exact SHA-256 and live checkout/seal checks; any missing or
+      # mismatched artifact triggers normal regeneration, never synthetic success.
+      - name: Upload the generated import graph
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: gate-import-graph
+          path: test-output/analysis/global-owner-debt-import-graph.json
           retention-days: 1
           if-no-files-found: error
 
@@ -353,11 +388,32 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # The analyses read the sealed import graph, a generated artefact a
-      # fresh checkout does not have. The gate's stale-seal check is the
-      # gate's to make; here the artefacts are only regenerated.
+      # Transfer the gate's generated import graph so `analysis` avoids redundant
+      # ~1m44s dependency-cruiser regeneration on the exact same commit. Validated
+      # strictly by SHA-256 against gate output AND against this checkout's live
+      # sources, node_modules resolver state, and committed seal; a missing or
+      # mismatched artifact is discarded and regenerated normally.
+      - name: Download the gate's generated import graph
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: gate-import-graph
+          path: test-output/analysis
+
       - name: Prepare generated test metadata
-        run: npm run -s test:metadata:refresh
+        env:
+          GATE_IMPORT_GRAPH_SHA256: ${{ needs.gate.outputs.import_graph_sha256 }}
+        run: |
+          set -euo pipefail
+          GRAPH="test-output/analysis/global-owner-debt-import-graph.json"
+          if [ -f "$GRAPH" ] && [[ "$GATE_IMPORT_GRAPH_SHA256" =~ ^[0-9a-f]{64}$ ]] && \
+             printf '%s  %s\n' "$GATE_IMPORT_GRAPH_SHA256" "$GRAPH" | sha256sum --check --status && \
+             node scripts/generate-global-owner-debt-inventory.js --verify-import-graph >/dev/null; then
+            echo "verified gate import graph ($GATE_IMPORT_GRAPH_SHA256); reusing validated metadata"
+          else
+            echo "::warning::gate import graph missing or failed validation; running full metadata refresh"
+            rm -f "$GRAPH"
+            npm run -s test:metadata:refresh
+          fi
 
       # The gate's reports land where the readers look for them. The three
       # files share one directory, so the artifact unpacks flat into it.

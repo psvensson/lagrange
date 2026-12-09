@@ -68,6 +68,12 @@ function sleepSync(ms) {
   atomicsWait(new Int32Array(new SharedArrayBuffer(INT32_BYTES)), 0, 0, ms);
 }
 
+function sleepAsync(ms) {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
 const DEFAULT_QUERY = objectFreeze({dir: null, now: Date.now, inspectPid: inspectPidIdentity});
 const DEFAULT_ACQUIRE = objectFreeze({
   ...DEFAULT_QUERY, sha: null, expectedMinutes: null, registerSignalHandlers: true,
@@ -278,26 +284,48 @@ function acquireControllerReservation(options = {}) {
     release: entry.release};
 }
 
-function waitForControllerReservationClear(options = {}) {
-  const opts = {...DEFAULT_WAIT, env: process.env, ...options};
-  let waitedMs = 0;
-  let active = activeForeignReservation(opts);
-  while (active !== null && waitedMs < opts.maxWaitMs) {
-    opts.log(`${LINE_PREFIX}${HOLD_LABEL}${formatReservationReason(active)}` +
-      `${OPEN_PAREN}${waitedMs}${BUDGET_SEPARATOR}${opts.maxWaitMs}${MS_CLOSE}`);
-    const step = mathMin(opts.pollMs, opts.maxWaitMs - waitedMs);
-    opts.sleep(step);
-    waitedMs += step;
-    active = activeForeignReservation(opts);
-  }
+function formatWaitHoldLine(active, waitedMs, maxWaitMs) {
+  return `${LINE_PREFIX}${HOLD_LABEL}${formatReservationReason(active)}` +
+    `${OPEN_PAREN}${waitedMs}${BUDGET_SEPARATOR}${maxWaitMs}${MS_CLOSE}`;
+}
+
+function finishReservationWait(active, waitedMs, log) {
   if (active === null) {
     return {outcome: CONTROLLER_RESERVATION_OUTCOME.CLEAR, waitedMs,
       reservation: null, reason: CLEAR_REASON};
   }
   const refused = {outcome: CONTROLLER_RESERVATION_OUTCOME.REFUSED, waitedMs,
     reservation: active, reason: formatReservationReason(active)};
-  opts.log(formatReservationOutcome(refused));
+  log(formatReservationOutcome(refused));
   return refused;
+}
+
+function waitForControllerReservationClear(options = {}) {
+  const opts = {...DEFAULT_WAIT, env: process.env, ...options};
+  let waitedMs = 0;
+  let active = activeForeignReservation(opts);
+  while (active !== null && waitedMs < opts.maxWaitMs) {
+    opts.log(formatWaitHoldLine(active, waitedMs, opts.maxWaitMs));
+    const step = mathMin(opts.pollMs, opts.maxWaitMs - waitedMs);
+    opts.sleep(step);
+    waitedMs += step;
+    active = activeForeignReservation(opts);
+  }
+  return finishReservationWait(active, waitedMs, opts.log);
+}
+
+async function waitForControllerReservationClearAsync(options = {}) {
+  const opts = {...DEFAULT_WAIT, sleep: sleepAsync, env: process.env, ...options};
+  let waitedMs = 0;
+  let active = activeForeignReservation(opts);
+  while (active !== null && waitedMs < opts.maxWaitMs) {
+    opts.log(formatWaitHoldLine(active, waitedMs, opts.maxWaitMs));
+    const step = mathMin(opts.pollMs, opts.maxWaitMs - waitedMs);
+    await opts.sleep(step);
+    waitedMs += step;
+    active = activeForeignReservation(opts);
+  }
+  return finishReservationWait(active, waitedMs, opts.log);
 }
 
 export {
@@ -305,5 +333,5 @@ export {
   CONTROLLER_RESERVATION_REFUSAL_EXIT, CONTROLLER_RESERVATION_REFUSAL_LINE,
   CONTROLLER_WINDOW_TOKEN_ENV, acquireControllerReservation, activeForeignReservation,
   formatReservationOutcome, formatReservationReason, resolveReservationDir,
-  waitForControllerReservationClear,
+  waitForControllerReservationClear, waitForControllerReservationClearAsync,
 };
