@@ -22,14 +22,27 @@ import {COMMITTED_MEMBERSHIP_STAMP_KIND} from
   '../../src/raft/raft-committed-membership-constants.js';
 import {
   OperationType,
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
   ReplicaStatus,
 } from '../../src/rebalancer/replica-operation-progress.js';
 import {ReplicaOperationField} from
   '../../src/rebalancer/replica-operation-constants.js';
+import {CREATE_ADMISSION_STATE} from
+  '../../src/node/replica-create-admission-state.js';
 import {learnerRetirementToken} from
   '../../src/node/replica-learner-retirement-lifecycle.js';
+import {GLOBAL_INDEX_STATE} from
+  '../../src/index-management/index-constants.js';
 import {WRITE_OPERATION_STATUS} from
   '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
+import {participantSetTextOf} from
+  '../../src/query/distributed/distributed-transaction-participant-manifest.js';
+import {
+  buildDecisionRecord,
+  participantIdOf,
+} from '../../src/partition/partition-participant-transaction-bytes.js';
+import {PARTICIPANT_TRANSACTION_DECISION} from
+  '../../src/partition/partition-participant-transaction-constants.js';
 import {
   OPERATIONAL_RETENTION_DEFAULT,
   OperationalSystemTableRetentionOwner,
@@ -46,6 +59,7 @@ import {EventEmitter} from 'node:events';
 const REQUIRED_TABLES = Object.freeze([
   SYSTEM_TABLE_NAME.PARTITIONS,
   SYSTEM_TABLE_NAME.SERVICES,
+  SYSTEM_TABLE_NAME.INDICES,
   SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
   SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
   SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS,
@@ -85,6 +99,7 @@ function createSqliteRetentionHarness(t, options = {}) {
   const timeSource = new VirtualTimeSource({startMs: options.nowMs ?? NOW_MS});
   const leaderTables = new Set(options.leaderTables ?? REQUIRED_TABLES);
   const readFaults = new Map();
+  const deleteFaults = new Map();
   const deleteHooks = [];
   const deleteLog = [];
 
@@ -125,6 +140,13 @@ function createSqliteRetentionHarness(t, options = {}) {
     },
 
     async deleteSystemTableRow(tableName, whereClause) {
+      const deleteFault = deleteFaults.get(tableName);
+      if (typeof deleteFault === 'function') {
+        const override = deleteFault({tableName, whereClause});
+        if (override) {
+          return override;
+        }
+      }
       const columns = Object.keys(whereClause);
       const predicates = columns.map((column) => `${column} = ?`).join(' AND ');
       const values = columns.map((column) => whereClause[column]);
@@ -175,6 +197,7 @@ function createSqliteRetentionHarness(t, options = {}) {
     timeSource,
     leaderTables,
     readFaults,
+    deleteFaults,
     deleteHooks,
     deleteLog,
     createOwner,
@@ -235,8 +258,8 @@ function insertReplicaOp(db, operationId, overrides = {}) {
     'INSERT INTO replica_operations (operation_id, type, partition_id, entity_type, ' +
     'entity_id, replica_id, target_claim_key, source_node_id, target_node_id, ' +
     'workflow_step, status, created_at, updated_at, completed_at, steps_history, ' +
-    'message_group_membership_obligation_state) ' +
-    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'create_admission_state, message_group_membership_obligation_state) ' +
+    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     operationId,
     overrides.type ?? OperationType.ADD,
@@ -253,8 +276,27 @@ function insertReplicaOp(db, operationId, overrides = {}) {
     overrides.updated_at ?? OLD_TS,
     overrides.completed_at !== undefined ? overrides.completed_at : OLD_TS,
     overrides.steps_history ?? NON_FOUNDING_STEPS_HISTORY,
+    overrides.create_admission_state ?? null,
     overrides.message_group_membership_obligation_state ?? null,
   );
+}
+
+function buildCanonicalTxRow(txId, partitionIds, decision) {
+  const participantSetText = participantSetTextOf(txId, partitionIds);
+  const digest = decision === PARTICIPANT_TRANSACTION_DECISION.COMMIT ?
+    'a'.repeat(64) :
+    null;
+  const record = buildDecisionRecord(
+    txId,
+    decision,
+    partitionIds.map((partitionId) => [participantIdOf(txId, partitionId), digest]),
+  );
+  assert.ok(record, `canonical TX1 decision record must build for ${txId}`);
+  return {
+    participantSetText,
+    decisionText: record.decisionText,
+    decisionDigest: record.decisionDigest,
+  };
 }
 
 function readIds(db, tableName, idColumn) {
@@ -755,16 +797,17 @@ test('control_plane_publications keeps formation record, latest K epochs, latest
     );
   });
 
-test('sql_transactions, participants, and write_operations prune only after participant discharge and fail closed',
+test('sql_transactions, participants, and write_operations obey TX1 isFullyTerminalTransactionRow and parent-before-child deletion',
   async (t) => {
     const harness = createSqliteRetentionHarness(t);
-    const {db, readFaults} = harness;
+    const {db, readFaults, deleteLog} = harness;
 
     const insertTx = db.prepare(
       'INSERT INTO sql_transactions (transaction_id, session_id, status, ' +
-      'transaction_mode, participant_set_state, commit_mode, frozen_participant_count, ' +
-      'decision, created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      'transaction_mode, participant_set_state, participant_set_text, commit_mode, ' +
+      'frozen_participant_count, decision, decision_text, decision_digest, ' +
+      'created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     );
     const insertParticipant = db.prepare(
       'INSERT INTO sql_transaction_participants (participant_id, transaction_id, ' +
@@ -776,38 +819,98 @@ test('sql_transactions, participants, and write_operations prune only after part
       'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
     );
 
-    // tx-settled: COMMITTED + all participants COMMITTED + write APPLIED -> PRUNABLE!
-    insertTx.run('tx-settled', 'sess-1', 'COMMITTED', 'explicit', 'FROZEN', '2pc', 1, 'COMMIT', OLD_TS, OLD_TS);
-    insertParticipant.run('p-settled', 'tx-settled', 't-p1', 'COMMITTED', OLD_TS, OLD_TS);
-    insertWriteOp.run('w-settled', 'tx-settled', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'idem-1', 'hash-1', OLD_TS, OLD_TS);
+    // tx-settled: canonical TX1 COMMITTED + all participants COMMITTED + write SUCCEEDED -> PRUNABLE!
+    const settledBytes = buildCanonicalTxRow(
+      'tx-settled',
+      ['t-p1'],
+      PARTICIPANT_TRANSACTION_DECISION.COMMIT,
+    );
+    const settledPid = participantIdOf('tx-settled', 't-p1');
+    insertTx.run(
+      'tx-settled', 'sess-1', 'COMMITTED', 'explicit', 'FROZEN',
+      settledBytes.participantSetText, '2pc', 1, 'COMMIT',
+      settledBytes.decisionText, settledBytes.decisionDigest, OLD_TS, OLD_TS,
+    );
+    insertParticipant.run(settledPid, 'tx-settled', 't-p1', 'COMMITTED', OLD_TS, OLD_TS);
+    insertWriteOp.run(
+      'w-settled', 'tx-settled', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED,
+      'idem-1', 'hash-1', OLD_TS, OLD_TS,
+    );
 
-    // tx-undischarged: COMMITTED but participant still COMMITTING -> BLOCKED!
-    insertTx.run('tx-undischarged', 'sess-2', 'COMMITTED', 'explicit', 'FROZEN', '2pc', 1, 'COMMIT', OLD_TS, OLD_TS);
-    insertParticipant.run('p-committing', 'tx-undischarged', 't-p1', 'COMMITTING', OLD_TS, OLD_TS);
+    // tx-elided: COMMITTED naming 2 participants, but 2nd participant row missing -> BLOCKED (B1)!
+    const elidedBytes = buildCanonicalTxRow(
+      'tx-elided',
+      ['t-p1', 't-p2'],
+      PARTICIPANT_TRANSACTION_DECISION.COMMIT,
+    );
+    const elidedPid1 = participantIdOf('tx-elided', 't-p1');
+    insertTx.run(
+      'tx-elided', 'sess-2', 'COMMITTED', 'explicit', 'FROZEN',
+      elidedBytes.participantSetText, '2pc', 2, 'COMMIT',
+      elidedBytes.decisionText, elidedBytes.decisionDigest, OLD_TS, OLD_TS,
+    );
+    insertParticipant.run(elidedPid1, 'tx-elided', 't-p1', 'COMMITTED', OLD_TS, OLD_TS);
 
-    // tx-pending-write: ROLLED_BACK but write op still PENDING -> BLOCKED!
-    insertTx.run('tx-pending-write', 'sess-3', 'ROLLED_BACK', 'explicit', 'FROZEN', '2pc', 1, 'ROLLBACK', OLD_TS, OLD_TS);
-    insertParticipant.run('p-rb', 'tx-pending-write', 't-p1', 'ROLLED_BACK', OLD_TS, OLD_TS);
+    // tx-pending-write: canonical ROLLED_BACK but write op still PENDING -> BLOCKED (and child kept)!
+    const pendingBytes = buildCanonicalTxRow(
+      'tx-pending-write',
+      ['t-p1'],
+      PARTICIPANT_TRANSACTION_DECISION.ROLLBACK,
+    );
+    const pendingPid = participantIdOf('tx-pending-write', 't-p1');
+    insertTx.run(
+      'tx-pending-write', 'sess-3', 'ROLLED_BACK', 'explicit', 'FROZEN',
+      pendingBytes.participantSetText, '2pc', 1, 'ROLLBACK',
+      pendingBytes.decisionText, pendingBytes.decisionDigest, OLD_TS, OLD_TS,
+    );
+    insertParticipant.run(pendingPid, 'tx-pending-write', 't-p1', 'ROLLED_BACK', OLD_TS, OLD_TS);
     insertWriteOp.run('w-pending', 'tx-pending-write', 'INSERT', 'PENDING', 'idem-2', 'hash-2', OLD_TS, OLD_TS);
 
-    // tx-failed-ambiguous: FAILED without ROLLBACK decision and frozen_participant_count > 0 -> BLOCKED!
-    insertTx.run('tx-failed-ambiguous', 'sess-4', 'FAILED', 'explicit', 'FROZEN', '2pc', 2, null, OLD_TS, OLD_TS);
+    // tx-failed-rb: FAILED + ROLLBACK decision with FAILED participant -> NEVER pruned (B1)!
+    const failedRbBytes = buildCanonicalTxRow(
+      'tx-failed-rb',
+      ['t-p1'],
+      PARTICIPANT_TRANSACTION_DECISION.ROLLBACK,
+    );
+    const failedRbPid = participantIdOf('tx-failed-rb', 't-p1');
+    insertTx.run(
+      'tx-failed-rb', 'sess-4', 'FAILED', 'explicit', 'FROZEN',
+      failedRbBytes.participantSetText, '2pc', 1, 'ROLLBACK',
+      failedRbBytes.decisionText, failedRbBytes.decisionDigest, OLD_TS, OLD_TS,
+    );
+    insertParticipant.run(failedRbPid, 'tx-failed-rb', 't-p1', 'FAILED', OLD_TS, OLD_TS);
+    // Standalone FAILED participant even without parent MUST NEVER be treated as discharged!
+    insertParticipant.run('p-orphan-failed', 'tx-gone', 't-p1', 'FAILED', OLD_TS, OLD_TS);
 
-    // tx-active: ACTIVE -> BLOCKED (along with its settled participant)!
-    insertTx.run('tx-active', 'sess-5', 'ACTIVE', 'explicit', 'OPEN', '2pc', 0, null, OLD_TS, OLD_TS);
+    // tx-failed-open: FAILED + OPEN + frozen_participant_count=0 + participant_set_text -> NEVER pruned (B1)!
+    insertTx.run(
+      'tx-failed-open', 'sess-5', 'FAILED', 'explicit', 'OPEN',
+      participantSetTextOf('tx-failed-open', ['t-p1']), '2pc', 0, null, null, null, OLD_TS, OLD_TS,
+    );
+
+    // tx-active: ACTIVE -> BLOCKED (along with its COMMITTED participant)!
+    insertTx.run(
+      'tx-active', 'sess-6', 'ACTIVE', 'explicit', 'OPEN',
+      '[]', '2pc', 0, null, null, null, OLD_TS, OLD_TS,
+    );
     insertParticipant.run('p-under-active', 'tx-active', 't-p1', 'COMMITTED', OLD_TS, OLD_TS);
 
+    // Default order runs SQL_TRANSACTIONS BEFORE SQL_TRANSACTION_PARTICIPANTS and SQL_WRITE_OPERATIONS!
     const owner = harness.createOwner({
       targetTables: [
+        SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
         SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
         SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
-        SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
       ],
     });
 
     // Fail closed when parent/child authorities are unavailable.
     readFaults.set(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, {success: false, error: 'tx leader down'});
     const blocked = await owner.runSweep();
+    assert.equal(
+      blocked.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].outcome,
+      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
+    );
     assert.equal(
       blocked.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].outcome,
       RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
@@ -816,21 +919,28 @@ test('sql_transactions, participants, and write_operations prune only after part
       blocked.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].outcome,
       RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
     );
-    assert.equal(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id').length, 5);
+    assert.equal(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id').length, 6);
 
     readFaults.delete(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS);
+    deleteLog.length = 0;
     const sweep = await owner.runSweep();
-    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 2);
-    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 1);
     assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 1);
+    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 1);
+    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 1);
+
+    // Verify exact parent-before-child deletion order!
+    const sqlDeleteOrder = deleteLog.map((entry) => entry.sql);
+    assert.match(sqlDeleteOrder[0], /^DELETE FROM sql_transactions\b/);
+    assert.match(sqlDeleteOrder[1], /^DELETE FROM sql_transaction_participants\b/);
+    assert.match(sqlDeleteOrder[2], /^DELETE FROM sql_write_operations\b/);
 
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id'),
-      ['tx-active', 'tx-failed-ambiguous', 'tx-pending-write', 'tx-undischarged'],
+      ['tx-active', 'tx-elided', 'tx-failed-open', 'tx-failed-rb', 'tx-pending-write'],
     );
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS, 'participant_id'),
-      ['p-committing', 'p-under-active'],
+      [elidedPid1, 'p-orphan-failed', 'p-under-active', failedRbPid, pendingPid].sort(),
     );
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
@@ -955,4 +1065,377 @@ test('NodeOperationalRetentionLifecycle starts both retention owners and stops o
     assert.equal(lifecycle.getStats().logs.initialized, false);
     assert.equal(lifecycle.logRetentionService.cleanupTimer, null);
     assert.equal(lifecycle.logRetentionService.initialCleanupTimer, null);
+  });
+
+test('B4: replica_operations protects unclosed create_admission_state and SUPERSEDED create rows with live services',
+  async (t) => {
+    const harness = createSqliteRetentionHarness(t);
+    const {db} = harness;
+    insertPartition(db, 'live-p1');
+    insertService(db, 'svc-superseded-add', {
+      replica_id: 'superseded-add-r1',
+      status: 'provisioning',
+    });
+
+    insertReplicaOp(db, 'op-admission-materialized', {
+      type: OperationType.ADD,
+      workflow_step: WORKFLOW_STEP.FAILED,
+      status: ReplicaStatus.FAILED,
+      completed_at: OLD_TS,
+      create_admission_state: CREATE_ADMISSION_STATE.MATERIALIZED,
+    });
+    insertReplicaOp(db, 'op-admission-closed', {
+      type: OperationType.ADD,
+      workflow_step: WORKFLOW_STEP.FAILED,
+      status: ReplicaStatus.FAILED,
+      completed_at: OLD_TS,
+      create_admission_state: CREATE_ADMISSION_STATE.CLOSED,
+    });
+    insertReplicaOp(db, 'op-superseded-add-live-svc', {
+      type: OperationType.ADD,
+      replica_id: 'superseded-add-r1',
+      workflow_step: WORKFLOW_STEP.SUPERSEDED,
+      status: ReplicaStatus.FAILED,
+      completed_at: OLD_TS,
+    });
+    insertReplicaOp(db, 'op-superseded-add-pure', {
+      type: OperationType.ADD,
+      replica_id: 'superseded-add-r1',
+      workflow_step: WORKFLOW_STEP.SUPERSEDED,
+      status: REPLICA_OPERATION_SUPERSEDED_STATUS,
+      completed_at: OLD_TS,
+    });
+
+    const owner = harness.createOwner({
+      targetTables: [SYSTEM_TABLE_NAME.REPLICA_OPERATIONS],
+    });
+    const sweep1 = await owner.runSweep();
+    assert.equal(sweep1.tables[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS].deleted, 1);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, 'operation_id'),
+      [
+        'op-admission-materialized',
+        'op-superseded-add-live-svc',
+        'op-superseded-add-pure',
+      ],
+    );
+
+    // Closing create_admission_state and removing live service unlocks deletion.
+    db.prepare(
+      'UPDATE replica_operations SET create_admission_state = ? WHERE operation_id = ?',
+    ).run(CREATE_ADMISSION_STATE.CLOSED, 'op-admission-materialized');
+    db.prepare('DELETE FROM services WHERE service_id = ?').run('svc-superseded-add');
+
+    const sweep2 = await owner.runSweep();
+    assert.equal(sweep2.tables[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS].deleted, 2);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, 'operation_id'),
+      ['op-superseded-add-pure'],
+    );
+  });
+
+test('B3: schema_operations protects SUCCEEDED rows for incomplete GSIs and fails closed when indices is unavailable',
+  async (t) => {
+    const harness = createSqliteRetentionHarness(t);
+    const {db, readFaults} = harness;
+
+    const insertIndex = db.prepare(
+      'INSERT INTO indices (index_id, table_id, table_name, index_name, column_names, ' +
+      'is_global, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)',
+    );
+    insertIndex.run(
+      'idx-1', 'tbl-orders', 'orders', 'idx_email', '["email"]',
+      GLOBAL_INDEX_STATE.BACKFILLING, OLD_TS, OLD_TS,
+    );
+    insertIndex.run(
+      'idx-2', 'tbl-orders', 'orders', 'idx_status', '["status"]',
+      GLOBAL_INDEX_STATE.CREATING, OLD_TS, OLD_TS,
+    );
+    insertIndex.run(
+      'idx-3', 'tbl-orders', 'orders', 'idx_created', '["created_at"]',
+      GLOBAL_INDEX_STATE.READ_WRITE, OLD_TS, OLD_TS,
+    );
+
+    const insertSchemaOp = db.prepare(
+      'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
+      'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
+      'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
+      'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
+      'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
+      'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
+    );
+    const addJob = (jobId, tableName, identityKey, status) => {
+      insertSchemaOp.run(
+        jobId, `wf-${jobId}`, `owner-${jobId}`, `idem-${jobId}`, 'CREATE_TABLE', 'global',
+        identityKey, `tid-${jobId}`, tableName, '{}', `hash-${jobId}`,
+        status, 'SUCCEEDED', '[]', '{}', OLD_TS, OLD_TS, OLD_TS,
+      );
+    };
+    addJob('job-gsi-backfill', '__idx_orders_idx_email', 'global.__idx_orders_idx_email', 'SUCCEEDED');
+    addJob('job-gsi-creating-gen2', 'other_alias', 'global.__idx_orders_idx_status:gen-2', 'SUCCEEDED');
+    addJob('job-gsi-ready', '__idx_orders_idx_created', 'global.__idx_orders_idx_created', 'SUCCEEDED');
+
+    const owner = harness.createOwner({
+      targetTables: [SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS],
+    });
+
+    // Fail closed when indices authority is unavailable!
+    readFaults.set(SYSTEM_TABLE_NAME.INDICES, {success: false, error: 'indices leader down'});
+    const blocked = await owner.runSweep();
+    assert.equal(
+      blocked.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].outcome,
+      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
+    );
+    assert.equal(readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id').length, 3);
+
+    // Restore indices authority: only READ_WRITE GSI job is pruned; BACKFILLING + CREATING protected!
+    readFaults.delete(SYSTEM_TABLE_NAME.INDICES);
+    const sweep1 = await owner.runSweep();
+    assert.equal(sweep1.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 1);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'),
+      ['job-gsi-backfill', 'job-gsi-creating-gen2'],
+    );
+
+    // Completing backfill to READ_WRITE unlocks pruning on the next sweep!
+    db.prepare('UPDATE indices SET state = ? WHERE index_id = ?').run(
+      GLOBAL_INDEX_STATE.READ_WRITE,
+      'idx-1',
+    );
+    const sweep2 = await owner.runSweep();
+    assert.equal(sweep2.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 1);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'),
+      ['job-gsi-creating-gen2'],
+    );
+  });
+
+test('B5: avoids head-of-line stalls across sweeps and commits cursors only to last processed/deleted row',
+  async (t) => {
+    const harness = createSqliteRetentionHarness(t);
+    const {db, deleteFaults} = harness;
+    insertPartition(db, 'live-p1');
+
+    // 1. control_plane_publications: 2 older OPEN rows ahead of older SUPERSEDED rows below floorEpoch.
+    const insertPub = db.prepare(
+      'INSERT INTO control_plane_publications (publication_id, publication_kind, ' +
+      'publication_epoch, publisher_node_id, published_active_node_ids, ' +
+      'required_ack_node_ids, acknowledged_node_ids, status, created_at, updated_at, ' +
+      'transition_history) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    insertPub.run('pub-open-1', 'membership', 1, 'node-1', '[]', '[]', '[]', CONTROL_PLANE_PUBLICATION_STATUS.OPEN, OLD_TS, OLD_TS, '[]');
+    insertPub.run('pub-open-2', 'membership', 2, 'node-1', '[]', '[]', '[]', CONTROL_PLANE_PUBLICATION_STATUS.OPEN, OLD_TS, OLD_TS, '[]');
+    insertPub.run('pub-sup-3', 'membership', 3, 'node-1', '[]', '[]', '[]', CONTROL_PLANE_PUBLICATION_STATUS.SUPERSEDED, OLD_TS, OLD_TS, '[]');
+    insertPub.run('pub-sup-4', 'membership', 4, 'node-1', '[]', '[]', '[]', CONTROL_PLANE_PUBLICATION_STATUS.SUPERSEDED, OLD_TS, OLD_TS, '[]');
+    insertPub.run('pub-top-5', 'membership', 5, 'node-1', '[]', '[]', '[]', CONTROL_PLANE_PUBLICATION_STATUS.PUBLISHED, OLD_TS, OLD_TS, '[]');
+
+    // 2. storage_reservations: 2 older protected rows ahead of 2 prunable rows with batchSize=2, maxScanPagesPerSweep=1.
+    insertReplicaOp(db, 'op-inflight', {
+      type: OperationType.ADD,
+      workflow_step: WORKFLOW_STEP.CREATING,
+      status: ReplicaStatus.CREATING,
+      completed_at: null,
+    });
+    const insertRes = db.prepare(
+      'INSERT INTO storage_reservations (reservation_id, operation_id, entity_type, ' +
+      'entity_id, partition_id, target_node_id, estimated_bytes, status, expires_at, ' +
+      'created_at, updated_at, released_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    insertRes.run('res-prot-1', 'op-inflight', 'partition', 'p1', 'p1', 'node-1', 100, 'expired', OLD_TS, OLD_TS, OLD_TS + 1, null);
+    insertRes.run('res-prot-2', 'op-inflight', 'partition', 'p1', 'p1', 'node-1', 100, 'expired', OLD_TS, OLD_TS, OLD_TS + 2, null);
+    insertRes.run('res-ok-3', 'op-gone', 'partition', 'p1', 'p1', 'node-1', 100, 'released', OLD_TS, OLD_TS, OLD_TS + 3, OLD_TS);
+    insertRes.run('res-ok-4', 'op-gone', 'partition', 'p1', 'p1', 'node-1', 100, 'released', OLD_TS, OLD_TS, OLD_TS + 4, OLD_TS);
+
+    const holOwner = harness.createOwner({
+      targetTables: [
+        SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS,
+        SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
+      ],
+      publicationRetainEpochs: 1,
+      batchSize: 2,
+      maxScanPagesPerSweep: 1,
+    });
+    const s1 = await holOwner.runSweep();
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS].deleted, 2, 'SQL status filter bypasses older OPEN publications immediately');
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS].deleted, 0, 'sweep 1 advances reservation cursor past 2 older protected rows');
+    const s2 = await holOwner.runSweep();
+    assert.equal(s2.tables[SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS].deleted, 2, 'sweep 2 resumes from cursor and prunes rows behind protected head');
+
+    // 3. Mid-page truncation & delete-failure exact cursor witness on replica_operations!
+    insertReplicaOp(db, 'op-1-prot', {
+      type: OperationType.ADD,
+      partition_id: 'live-p1',
+      workflow_step: WORKFLOW_STEP.ACTIVE,
+      status: ReplicaStatus.ACTIVE,
+      completed_at: OLD_TS + 10,
+      steps_history: FOUNDING_STEPS_HISTORY,
+    });
+    insertReplicaOp(db, 'op-2-ok', {
+      type: OperationType.REMOVE,
+      workflow_step: WORKFLOW_STEP.REMOVED,
+      status: ReplicaStatus.REMOVED,
+      completed_at: OLD_TS + 11,
+    });
+    insertReplicaOp(db, 'op-3-ok', {
+      type: OperationType.REMOVE,
+      workflow_step: WORKFLOW_STEP.REMOVED,
+      status: ReplicaStatus.REMOVED,
+      completed_at: OLD_TS + 12,
+    });
+    insertReplicaOp(db, 'op-4-tail', {
+      type: OperationType.REMOVE,
+      workflow_step: WORKFLOW_STEP.REMOVED,
+      status: ReplicaStatus.REMOVED,
+      completed_at: OLD_TS + 13,
+    });
+
+    const cursorOwner = harness.createOwner({
+      targetTables: [SYSTEM_TABLE_NAME.REPLICA_OPERATIONS],
+      batchSize: 2,
+      maxScanPagesPerSweep: 4,
+    });
+
+    // Inject delete failure on op-3-ok -> cursor MUST NOT advance past op-3-ok!
+    deleteFaults.set(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, ({whereClause}) => {
+      if (whereClause.operation_id === 'op-3-ok') {
+        return {success: false, error: 'transient delete failure'};
+      }
+      return null;
+    });
+    const failedSweep = await cursorOwner.runSweep();
+    assert.equal(
+      failedSweep.tables[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS].outcome,
+      RETENTION_TABLE_OUTCOME.FAILED,
+    );
+    assert.equal(
+      cursorOwner.getTableCursor(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS),
+      null,
+      'cursor must NOT advance when delete fails mid-batch',
+    );
+
+    // Clear fault: sweep truncates mid-page after op-3-ok (op-2-ok already gone -> deletes op-3-ok + op-4-tail)!
+    // Add one more row op-5-after-tail so page 1 truncates after op-4-tail!
+    insertReplicaOp(db, 'op-5-after-tail', {
+      type: OperationType.REMOVE,
+      workflow_step: WORKFLOW_STEP.REMOVED,
+      status: ReplicaStatus.REMOVED,
+      completed_at: OLD_TS + 14,
+    });
+    deleteFaults.delete(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS);
+    const truncSweep = await cursorOwner.runSweep();
+    assert.equal(truncSweep.tables[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS].deleted, 2);
+    assert.deepEqual(
+      cursorOwner.getTableCursor(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS),
+      {completedAt: OLD_TS + 13, operationId: 'op-4-tail'},
+      'mid-page truncation must set cursor to last processed row (op-4-tail), NOT skip op-5-after-tail',
+    );
+
+    const nextSweep = await cursorOwner.runSweep();
+    assert.equal(nextSweep.tables[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS].deleted, 1);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, 'operation_id'),
+      ['op-1-prot', 'op-inflight'],
+    );
+  });
+
+test('B5: workload tables advance keyset cursors past protected older head rows without stalling',
+  async (t) => {
+    const harness = createSqliteRetentionHarness(t);
+    const {db} = harness;
+    const insertTx = db.prepare(
+      'INSERT INTO sql_transactions (transaction_id, session_id, status, ' +
+      'transaction_mode, participant_set_state, participant_set_text, commit_mode, ' +
+      'frozen_participant_count, decision, decision_text, decision_digest, ' +
+      'created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const insertPart = db.prepare(
+      'INSERT INTO sql_transaction_participants (participant_id, transaction_id, ' +
+      'partition_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    const insertWriteOp = db.prepare(
+      'INSERT INTO sql_write_operations (operation_id, transaction_id, statement_type, ' +
+      'status, idempotency_key, payload_hash, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const insertSchemaOp = db.prepare(
+      'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
+      'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
+      'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
+      'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
+      'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
+      'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
+    );
+
+    // 1. sql_transactions: 2 protected COMMITTED rows (missing participant discharge) ahead of 1 prunable row.
+    for (const [id, ts] of [['tx-prot-1', OLD_TS + 1], ['tx-prot-2', OLD_TS + 2]]) {
+      const b = buildCanonicalTxRow(id, ['p-missing'], PARTICIPANT_TRANSACTION_DECISION.COMMIT);
+      insertTx.run(
+        id, 's1', 'COMMITTED', 'explicit', 'FROZEN', b.participantSetText, '2pc', 1,
+        'COMMIT', b.decisionText, b.decisionDigest, OLD_TS, ts,
+      );
+    }
+    const okBytes = buildCanonicalTxRow('tx-ok-3', ['p-ok-3'], PARTICIPANT_TRANSACTION_DECISION.COMMIT);
+    const okPid = participantIdOf('tx-ok-3', 'p-ok-3');
+    insertTx.run(
+      'tx-ok-3', 's1', 'COMMITTED', 'explicit', 'FROZEN', okBytes.participantSetText, '2pc', 1,
+      'COMMIT', okBytes.decisionText, okBytes.decisionDigest, OLD_TS, OLD_TS + 3,
+    );
+
+    // 2. sql_transaction_participants: 2 protected rows (live parents) ahead of 2 prunable rows.
+    insertPart.run('part-prot-1', 'tx-prot-1', 'p-live', 'COMMITTED', OLD_TS, OLD_TS + 1);
+    insertPart.run('part-prot-2', 'tx-prot-2', 'p-live', 'COMMITTED', OLD_TS, OLD_TS + 2);
+    insertPart.run('part-ok-3', 'tx-absent', 'p-old', 'COMMITTED', OLD_TS, OLD_TS + 3);
+    insertPart.run(okPid, 'tx-ok-3', 'p-ok-3', 'COMMITTED', OLD_TS, OLD_TS + 4);
+
+    // 3. sql_write_operations: 2 protected rows (live parents) ahead of 1 prunable row.
+    insertWriteOp.run('wop-prot-1', 'tx-prot-1', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i1', 'h1', OLD_TS, OLD_TS + 1);
+    insertWriteOp.run('wop-prot-2', 'tx-prot-2', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i2', 'h2', OLD_TS, OLD_TS + 2);
+    insertWriteOp.run('wop-ok-3', 'tx-absent', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i3', 'h3', OLD_TS, OLD_TS + 3);
+
+    // 4. schema_operations: 2 protected BACKFILLING GSI rows ahead of 1 prunable row.
+    db.prepare(
+      'INSERT INTO indices (index_id, table_id, table_name, index_name, ' +
+      'column_names, is_unique, is_global, state, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, 0, 1, ?, ?, ?)',
+    ).run('idx-hol', 't1', 'orders', 'idx_hol', '["c"]', GLOBAL_INDEX_STATE.BACKFILLING, OLD_TS, OLD_TS);
+    for (const [id, tbl, ts] of [
+      ['job-prot-1', '__idx_orders_idx_hol', OLD_TS + 1],
+      ['job-prot-2', '__idx_orders_idx_hol', OLD_TS + 2],
+      ['job-ok-3', 'regular_table', OLD_TS + 3],
+    ]) {
+      insertSchemaOp.run(
+        id, `wf-${id}`, `owner-${id}`, `idem-${id}`, 'CREATE_TABLE', 'global',
+        `global.${tbl}:${id}`, `tid-${id}`, tbl, '{}', `h-${id}`,
+        'SUCCEEDED', 'SUCCEEDED', '[]', '{}', OLD_TS, ts, ts,
+      );
+    }
+
+    const owner = harness.createOwner({
+      targetTables: [
+        SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
+        SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
+        SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
+        SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS,
+      ],
+      batchSize: 2,
+      maxScanPagesPerSweep: 1,
+    });
+
+    // Sweep 1 hits the 2 protected head rows on every table and advances cursors past them.
+    const s1 = await owner.runSweep();
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 0);
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 0);
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 0);
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 0);
+
+    // Sweep 2 resumes from each table's keyset cursor and prunes the tail rows!
+    const s2 = await owner.runSweep();
+    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 1);
+    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 2);
+    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 1);
+    assert.equal(s2.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 1);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id'), ['tx-prot-1', 'tx-prot-2']);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS, 'participant_id'), ['part-prot-1', 'part-prot-2']);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'), ['wop-prot-1', 'wop-prot-2']);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'), ['job-prot-1', 'job-prot-2']);
   });

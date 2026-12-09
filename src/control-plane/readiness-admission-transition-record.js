@@ -90,6 +90,7 @@ const FIRST_BIT = 1;
 const UNSET_RATE_LIMIT_TERMS = -1;
 const TRANSITION_RATE_LIMIT_WINDOW_MS = 60000;
 const TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW = 8;
+const STORM_CONTINUATION_WINDOW_MULTIPLIER = 2;
 const READINESS_ADMISSION_TRANSITION_RATE_LIMIT = objectFreeze({
   WINDOW_MS: TRANSITION_RATE_LIMIT_WINDOW_MS,
   MAX_EMITS_PER_WINDOW: TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW,
@@ -443,17 +444,20 @@ function evaluateAdmissionTransitionRateLimit(record, episodeTerms, nowMs) {
     record.suppressedTransitions = NO_SUPPRESSED_TRANSITIONS;
     return {emit: true, suppressedTransitions};
   }
-  const windowExpired = nowMs !== null &&
-    record.rateLimitWindowStartMs !== null &&
-    nowMs - record.rateLimitWindowStartMs >= TRANSITION_RATE_LIMIT_WINDOW_MS;
+  const elapsedMs = nowMs !== null && record.rateLimitWindowStartMs !== null ?
+    nowMs - record.rateLimitWindowStartMs :
+    null;
+  const windowExpired = elapsedMs !== null &&
+    elapsedMs >= TRANSITION_RATE_LIMIT_WINDOW_MS;
   if (windowExpired) {
     const suppressedTransitions = record.suppressedTransitions;
+    const ongoingStorm = suppressedTransitions > NO_SUPPRESSED_TRANSITIONS &&
+      elapsedMs < TRANSITION_RATE_LIMIT_WINDOW_MS * STORM_CONTINUATION_WINDOW_MULTIPLIER;
     record.rateLimitWindowStartMs = nowMs;
     record.suppressedTransitions = NO_SUPPRESSED_TRANSITIONS;
-    record.rateLimitWindowEmitCount =
-      suppressedTransitions > NO_SUPPRESSED_TRANSITIONS ?
-        TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW :
-        FIRST_BIT;
+    record.rateLimitWindowEmitCount = ongoingStorm ?
+      TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW :
+      FIRST_BIT;
     return {emit: true, suppressedTransitions};
   }
   if (record.rateLimitWindowEmitCount < TRANSITION_RATE_LIMIT_MAX_EMITS_PER_WINDOW) {

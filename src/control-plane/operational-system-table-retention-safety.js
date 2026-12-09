@@ -1,10 +1,11 @@
 import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
-import {PARTICIPANT_SET_STATE} from '../constants/transactions.js';
-import {PARTICIPANT_TRANSACTION_DECISION} from
-  '../partition/partition-participant-transaction-constants.js';
+import {GLOBAL_INDEX_STATE} from '../index-management/index-constants.js';
+import {getGlobalIndexDatasetName} from '../index-management/global-index-dataset-manager.js';
+import {CREATE_ADMISSION_STATE} from '../node/replica-create-admission-state.js';
 import {
   OperationType,
+  REPLICA_OPERATION_SUPERSEDED_STATUS,
   ReplicaStatus,
   isTerminalReplicaOperationRecord,
 } from '../rebalancer/replica-operation-progress.js';
@@ -29,9 +30,11 @@ import {
 } from '../node/replica-cleanup-tombstone-owner.js';
 import {
   PARTICIPANT_STATUS,
-  TRANSACTION_STATUS,
   WRITE_OPERATION_STATUS,
 } from '../query/distributed/distributed-transaction-coordinator-constants.js';
+import {isFullyTerminalTransactionRow} from
+  '../query/distributed/distributed-transaction-recovery-authority.js';
+import {SCHEMA_PROVISIONING_JOB_STATUS} from '../query/schema-provisioning-job-constants.js';
 import {MIGRATION_TERMINAL_STATUSES} from '../migration/migration-constants.js';
 import {
   FORMATION_PUBLICATION_ID,
@@ -52,6 +55,10 @@ const CORRUPT_HISTORY_RESULT = Object.freeze({
   valid: false,
   history: Object.freeze([]),
 });
+const IDENTITY_DOT_SEPARATOR = '.';
+const IDENTITY_QUALIFIER_SEPARATOR = ':';
+const PLACEHOLDER_TOKEN = '?';
+const SQL_PLACEHOLDER_SEPARATOR = ', ';
 
 function protectedDecision(reason) {
   return Object.freeze({eligible: false, reason});
@@ -108,12 +115,24 @@ function hasUnresolvedMembershipObligation(row) {
   return obligationState !== MEMBERSHIP_OBLIGATION.SETTLED;
 }
 
-function isFailedCreateOrReplaceRow(row) {
+function hasUnclosedCreateAdmission(row) {
+  const admissionState = row.create_admission_state;
+  if (admissionState === null || admissionState === undefined || admissionState === '') {
+    return false;
+  }
+  return admissionState !== CREATE_ADMISSION_STATE.CLOSED;
+}
+
+function isFailedOrSupersededCreateOrReplaceRow(row) {
   const isCreateType =
     row.type === OperationType.ADD || row.type === OperationType.REPLACE;
-  const isFailed =
-    row.status === ReplicaStatus.FAILED || row.workflow_step === WORKFLOW_STEP.FAILED;
-  return isCreateType && isFailed;
+  if (!isCreateType) {
+    return false;
+  }
+  return row.status === ReplicaStatus.FAILED ||
+    row.workflow_step === WORKFLOW_STEP.FAILED ||
+    row.status === REPLICA_OPERATION_SUPERSEDED_STATUS ||
+    row.workflow_step === WORKFLOW_STEP.SUPERSEDED;
 }
 
 function isActiveFounderCreateRow(row, history) {
@@ -146,7 +165,7 @@ function addCleanupTokenReference(operationIds, cleanupToken) {
 
 /**
  * Build an immutable index from authoritative `services` rows for replica_operations
- * safety invariants #4 (failed-create live service) and #5 (cleanup tombstones).
+ * safety invariants #4 (failed/superseded create live service) and #5 (tombstones).
  * @param {Array<Object>} serviceRows - Complete authoritative rows from `services`.
  * @return {Object} Frozen service reference sets.
  */
@@ -217,7 +236,7 @@ function evaluateServicesAndTombstoneSafety(row, servicesIndex) {
       servicesIndex.tombstoneReplicaIds.has(row.replica_id)) {
     return protectedDecision(REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_ACTIVE_TOMBSTONE);
   }
-  if (isFailedCreateOrReplaceRow(row) &&
+  if (isFailedOrSupersededCreateOrReplaceRow(row) &&
       isNonEmptyText(row.replica_id) &&
       servicesIndex.liveServiceReplicaIds.has(row.replica_id)) {
     return protectedDecision(
@@ -227,20 +246,11 @@ function evaluateServicesAndTombstoneSafety(row, servicesIndex) {
   return null;
 }
 
-/**
- * Evaluate all 5 canonical safety invariants before deleting a `replica_operations` row.
- * @param {Object} row - Candidate row from `replica_operations`.
- * @param {Object} context
- * @param {number} context.cutoffMs - Inclusive terminal grace cutoff (`now - retentionMs`).
- * @param {Set<string>|null} context.livePartitionIds - Authoritative live `partitions` IDs.
- * @param {Object|null} context.servicesIndex - Index from `buildAuthoritativeServicesReferenceIndex`.
- * @return {{eligible: boolean, reason: string}}
- */
-function evaluateReplicaOperationPruneSafety(row, context) {
+function evaluateStaticReplicaOperationGuards(row, cutoffMs) {
   if (!isRowStrictlyTerminalReplicaOperation(row)) {
     return protectedDecision(REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_NON_TERMINAL);
   }
-  if (row.completed_at > context.cutoffMs) {
+  if (row.completed_at > cutoffMs) {
     return protectedDecision(REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_WITHIN_TTL);
   }
   if (isNonEmptyText(row.target_claim_key)) {
@@ -250,6 +260,28 @@ function evaluateReplicaOperationPruneSafety(row, context) {
     return protectedDecision(
       REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_MEMBERSHIP_OBLIGATION,
     );
+  }
+  if (hasUnclosedCreateAdmission(row)) {
+    return protectedDecision(
+      REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_UNCLOSED_CREATE_ADMISSION,
+    );
+  }
+  return null;
+}
+
+/**
+ * Evaluate all canonical safety invariants before deleting a `replica_operations` row.
+ * @param {Object} row - Candidate row from `replica_operations`.
+ * @param {Object} context
+ * @param {number} context.cutoffMs - Inclusive terminal grace cutoff (`now - retentionMs`).
+ * @param {Set<string>|null} context.livePartitionIds - Authoritative live `partitions` IDs.
+ * @param {Object|null} context.servicesIndex - Index from `buildAuthoritativeServicesReferenceIndex`.
+ * @return {{eligible: boolean, reason: string}}
+ */
+function evaluateReplicaOperationPruneSafety(row, context) {
+  const staticBlock = evaluateStaticReplicaOperationGuards(row, context.cutoffMs);
+  if (staticBlock) {
+    return staticBlock;
   }
   const parsed = parseStepsHistoryStrict(row.steps_history);
   if (!parsed.valid) {
@@ -292,13 +324,6 @@ function buildLiveOperationIdSet(operationRows) {
   return liveIds;
 }
 
-/**
- * Determine whether a `storage_reservations` row is safe to delete.
- * @param {Object} row
- * @param {number} cutoffMs
- * @param {Set<string>} liveOperationIds
- * @return {boolean}
- */
 function isReservationStatusPastCutoff(row, cutoffMs) {
   if (row.status === RESERVATION_STATUS.RELEASED) {
     return row.released_at === null ||
@@ -311,6 +336,13 @@ function isReservationStatusPastCutoff(row, cutoffMs) {
   return false;
 }
 
+/**
+ * Determine whether a `storage_reservations` row is safe to delete.
+ * @param {Object} row
+ * @param {number} cutoffMs
+ * @param {Set<string>} liveOperationIds
+ * @return {boolean}
+ */
 function isStorageReservationSafeToPrune(row, cutoffMs, liveOperationIds) {
   if (!row || !isNonEmptyText(row.reservation_id)) {
     return false;
@@ -351,43 +383,14 @@ function isPublicationSafeToPrune(row, retainedFloorEpoch, protectedLatestPublis
     row.publication_epoch < retainedFloorEpoch;
 }
 
-function isSettledFailedTransactionRow(txRow) {
-  if (txRow.status !== TRANSACTION_STATUS.FAILED) {
-    return false;
-  }
-  if (txRow.decision === PARTICIPANT_TRANSACTION_DECISION.ROLLBACK) {
-    return true;
-  }
-  return txRow.participant_set_state === PARTICIPANT_SET_STATE.OPEN &&
-    txRow.frozen_participant_count === 0;
-}
-
-function isTransactionRowSettledTerminal(txRow, cutoffMs) {
-  if (!txRow || !Number.isFinite(txRow.updated_at) || txRow.updated_at > cutoffMs) {
-    return false;
-  }
-  if (txRow.status === TRANSACTION_STATUS.COMMITTED ||
-      txRow.status === TRANSACTION_STATUS.ROLLED_BACK) {
-    return true;
-  }
-  return isSettledFailedTransactionRow(txRow);
-}
-
-function isParticipantStatusDischargedForTransaction(txStatus, participantStatus) {
-  if (txStatus === TRANSACTION_STATUS.COMMITTED) {
-    return participantStatus === PARTICIPANT_STATUS.COMMITTED;
-  }
-  return participantStatus === PARTICIPANT_STATUS.ROLLED_BACK ||
-    participantStatus === PARTICIPANT_STATUS.FAILED;
-}
-
 function isWriteOperationTerminalStatus(status) {
   return status === WRITE_OPERATION_STATUS.SUCCEEDED ||
     status === WRITE_OPERATION_STATUS.FAILED;
 }
 
 /**
- * Determine whether a `sql_transactions` row has discharged all participants and writes.
+ * Determine whether a `sql_transactions` row is canonically settled terminal
+ * per TX1 `isFullyTerminalTransactionRow` with all write operations terminal.
  * @param {Object} txRow
  * @param {number} cutoffMs
  * @param {Map<string, Array<Object>>} participantsByTxId
@@ -395,14 +398,13 @@ function isWriteOperationTerminalStatus(status) {
  * @return {boolean}
  */
 function isSqlTransactionSafeToPrune(txRow, cutoffMs, participantsByTxId, writeOpsByTxId) {
-  if (!isTransactionRowSettledTerminal(txRow, cutoffMs)) {
+  if (!txRow || !isNonEmptyText(txRow.transaction_id) ||
+      !Number.isFinite(txRow.updated_at) || txRow.updated_at > cutoffMs) {
     return false;
   }
   const participants = participantsByTxId.get(txRow.transaction_id) || [];
-  for (const participant of participants) {
-    if (!isParticipantStatusDischargedForTransaction(txRow.status, participant.status)) {
-      return false;
-    }
+  if (!isFullyTerminalTransactionRow(txRow, participants)) {
+    return false;
   }
   const writeOps = writeOpsByTxId.get(txRow.transaction_id) || [];
   for (const writeOp of writeOps) {
@@ -415,41 +417,38 @@ function isSqlTransactionSafeToPrune(txRow, cutoffMs, participantsByTxId, writeO
 
 /**
  * Determine whether a `sql_transaction_participants` row is safe to delete.
+ * Participants may ONLY be pruned once their parent `sql_transactions` row is
+ * already absent and their status is canonically discharged (`COMMITTED` or
+ * `ROLLED_BACK`; `FAILED` participants still require rollback re-drive).
  * @param {Object} row
  * @param {number} cutoffMs
- * @param {Map<string, Object>} txById
+ * @param {Set<string>} existingTxIds
  * @return {boolean}
  */
-function isSqlParticipantSafeToPrune(row, cutoffMs, txById) {
+function isSqlParticipantSafeToPrune(row, cutoffMs, existingTxIds) {
   if (!row || !isNonEmptyText(row.participant_id)) {
     return false;
   }
   if (!Number.isFinite(row.updated_at) || row.updated_at > cutoffMs) {
     return false;
   }
-  const isTerminalParticipant =
-    row.status === PARTICIPANT_STATUS.COMMITTED ||
-    row.status === PARTICIPANT_STATUS.ROLLED_BACK ||
-    row.status === PARTICIPANT_STATUS.FAILED;
-  if (!isTerminalParticipant) {
+  if (row.status !== PARTICIPANT_STATUS.COMMITTED &&
+      row.status !== PARTICIPANT_STATUS.ROLLED_BACK) {
     return false;
   }
-  const parentTx = txById.get(row.transaction_id);
-  if (!parentTx) {
-    return true;
-  }
-  return isTransactionRowSettledTerminal(parentTx, cutoffMs) &&
-    isParticipantStatusDischargedForTransaction(parentTx.status, row.status);
+  return !(isNonEmptyText(row.transaction_id) && existingTxIds.has(row.transaction_id));
 }
 
 /**
  * Determine whether a `sql_write_operations` row is safe to delete.
+ * Transaction-linked write operations are pruned only after their parent
+ * `sql_transactions` row is already absent.
  * @param {Object} row
  * @param {number} cutoffMs
- * @param {Map<string, Object>} txById
+ * @param {Set<string>} existingTxIds
  * @return {boolean}
  */
-function isSqlWriteOperationSafeToPrune(row, cutoffMs, txById) {
+function isSqlWriteOperationSafeToPrune(row, cutoffMs, existingTxIds) {
   if (!row || !isNonEmptyText(row.operation_id)) {
     return false;
   }
@@ -459,14 +458,75 @@ function isSqlWriteOperationSafeToPrune(row, cutoffMs, txById) {
   if (!Number.isFinite(row.updated_at) || row.updated_at > cutoffMs) {
     return false;
   }
-  if (!isNonEmptyText(row.transaction_id)) {
+  return !(isNonEmptyText(row.transaction_id) && existingTxIds.has(row.transaction_id));
+}
+
+/**
+ * Build the set of global index dataset names (`__idx_<table>_<index>`) whose
+ * catalog state in `indices` is not yet `READ_WRITE`.
+ * @param {Array<Object>} indexRows - Authoritative rows from `indices`.
+ * @return {Set<string>}
+ */
+function buildIncompleteGsiDatasetNameSet(indexRows) {
+  const datasets = new Set();
+  for (const row of indexRows) {
+    if (!row || typeof row !== 'object' || row.state === GLOBAL_INDEX_STATE.READ_WRITE) {
+      continue;
+    }
+    if (isNonEmptyText(row.table_name) && isNonEmptyText(row.index_name)) {
+      datasets.add(getGlobalIndexDatasetName(row.table_name, row.index_name));
+    }
+  }
+  return datasets;
+}
+
+function extractIdentityDatasetName(tableIdentityKey) {
+  if (!isNonEmptyText(tableIdentityKey)) {
+    return null;
+  }
+  const dotIndex = tableIdentityKey.indexOf(IDENTITY_DOT_SEPARATOR);
+  const withoutNamespace = dotIndex >= 0 ?
+    tableIdentityKey.slice(dotIndex + 1) :
+    tableIdentityKey;
+  const colonIndex = withoutNamespace.indexOf(IDENTITY_QUALIFIER_SEPARATOR);
+  return colonIndex >= 0 ?
+    withoutNamespace.slice(0, colonIndex) :
+    withoutNamespace;
+}
+
+function isSchemaOperationWithinCutoff(row, cutoffMs) {
+  if (!Number.isFinite(row.updated_at) || row.updated_at > cutoffMs) {
+    return false;
+  }
+  return row.completed_at === null ||
+    row.completed_at === undefined ||
+    (Number.isFinite(row.completed_at) && row.completed_at <= cutoffMs);
+}
+
+/**
+ * Determine whether a `schema_operations` row is safe to delete without
+ * stranding an incomplete global secondary index recovery.
+ * @param {Object} row
+ * @param {number} cutoffMs
+ * @param {Set<string>|null} incompleteGsiDatasets
+ * @return {boolean}
+ */
+function isSchemaOperationSafeToPrune(row, cutoffMs, incompleteGsiDatasets) {
+  if (!row || !isNonEmptyText(row.job_id) || !isSchemaOperationWithinCutoff(row, cutoffMs)) {
+    return false;
+  }
+  if (row.status === SCHEMA_PROVISIONING_JOB_STATUS.FAILED) {
     return true;
   }
-  const parentTx = txById.get(row.transaction_id);
-  if (!parentTx) {
-    return true;
+  if (row.status !== SCHEMA_PROVISIONING_JOB_STATUS.SUCCEEDED ||
+      !(incompleteGsiDatasets instanceof Set)) {
+    return false;
   }
-  return isTransactionRowSettledTerminal(parentTx, cutoffMs);
+  if (isNonEmptyText(row.table_name) && incompleteGsiDatasets.has(row.table_name)) {
+    return false;
+  }
+  const identityDataset = extractIdentityDatasetName(row.table_identity_key);
+  return !(isNonEmptyText(identityDataset) && incompleteGsiDatasets.has(identityDataset));
 }
 
 /**
@@ -485,10 +545,7 @@ function isSchemaMigrationPartitionSafeToPrune(row, cutoffMs, migrationsById) {
     return false;
   }
   const parent = migrationsById.get(row.migration_id);
-  if (!parent) {
-    return false;
-  }
-  if (!MIGRATION_TERMINAL_STATUSES.has(parent.status)) {
+  if (!parent || !MIGRATION_TERMINAL_STATUSES.has(parent.status)) {
     return false;
   }
   if (parent.active_lane_key !== null && parent.active_lane_key !== undefined) {
@@ -499,9 +556,6 @@ function isSchemaMigrationPartitionSafeToPrune(row, cutoffMs, migrationsById) {
     parent.updated_at;
   return Number.isFinite(settledAt) && settledAt <= cutoffMs;
 }
-
-const PLACEHOLDER_TOKEN = '?';
-const SQL_PLACEHOLDER_SEPARATOR = ', ';
 
 function buildSqlPlaceholders(count) {
   return Array.from({length: count}, () => PLACEHOLDER_TOKEN)
@@ -558,6 +612,7 @@ function distinctNonEmptyFieldValues(rows, fieldName) {
 
 export {
   buildAuthoritativeServicesReferenceIndex,
+  buildIncompleteGsiDatasetNameSet,
   buildLiveOperationIdSet,
   buildRetentionTableOutcome,
   buildSqlPlaceholders,
@@ -566,6 +621,7 @@ export {
   groupRowsByField,
   isPublicationSafeToPrune,
   isSchemaMigrationPartitionSafeToPrune,
+  isSchemaOperationSafeToPrune,
   isSqlParticipantSafeToPrune,
   isSqlTransactionSafeToPrune,
   isSqlWriteOperationSafeToPrune,

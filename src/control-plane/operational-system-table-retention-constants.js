@@ -37,13 +37,17 @@ const OPERATIONAL_RETENTION_DEFAULT = Object.freeze({
   AUTHORITATIVE_READ_TIMEOUT_MS: RETENTION_AUTHORITATIVE_READ_TIMEOUT_MS,
 });
 
+// Parent `sql_transactions` MUST prune before its child tables
+// (`sql_transaction_participants`, `sql_write_operations`) so participant rows
+// stay durable for TX1 `isFullyTerminalTransactionRow` checks until the parent
+// transaction row is deleted.
 const RETENTION_TARGET_TABLES = Object.freeze([
   SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
   SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
   SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS,
+  SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
   SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
   SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
-  SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
   SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS,
   SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS,
   SYSTEM_TABLE_NAME.WASM_OPERATIONS,
@@ -81,6 +85,7 @@ const REPLICA_OPERATION_PRUNE_DECISION = Object.freeze({
   PROTECTED_WITHIN_TTL: 'protected_within_ttl',
   PROTECTED_TARGET_CLAIM_KEY: 'protected_target_claim_key',
   PROTECTED_MEMBERSHIP_OBLIGATION: 'protected_membership_obligation',
+  PROTECTED_UNCLOSED_CREATE_ADMISSION: 'protected_unclosed_create_admission',
   PROTECTED_CORRUPT_HISTORY: 'protected_corrupt_history',
   PROTECTED_LIVE_FOUNDER: 'protected_live_founder',
   PROTECTED_FOUNDER_AUTHORITY_UNAVAILABLE: 'protected_founder_authority_unavailable',
@@ -94,22 +99,24 @@ const TERMINAL_RESERVATION_STATUS_LIST = Object.freeze([
   RESERVATION_STATUS.EXPIRED,
 ]);
 
-const PRUNABLE_PUBLICATION_STATUS_SET = Object.freeze(new Set([
+const PRUNABLE_PUBLICATION_STATUS_LIST = Object.freeze([
   CONTROL_PLANE_PUBLICATION_STATUS.PUBLISHED,
   CONTROL_PLANE_PUBLICATION_STATUS.SUPERSEDED,
   CONTROL_PLANE_PUBLICATION_STATUS.ABANDONED,
-]));
+]);
+
+const PRUNABLE_PUBLICATION_STATUS_SET = Object.freeze(
+  new Set(PRUNABLE_PUBLICATION_STATUS_LIST),
+);
 
 const PRUNABLE_TRANSACTION_STATUS_LIST = Object.freeze([
   TRANSACTION_STATUS.COMMITTED,
   TRANSACTION_STATUS.ROLLED_BACK,
-  TRANSACTION_STATUS.FAILED,
 ]);
 
 const PRUNABLE_PARTICIPANT_STATUS_LIST = Object.freeze([
   PARTICIPANT_STATUS.COMMITTED,
   PARTICIPANT_STATUS.ROLLED_BACK,
-  PARTICIPANT_STATUS.FAILED,
 ]);
 
 const PRUNABLE_WRITE_OPERATION_STATUS_LIST = Object.freeze([
@@ -133,16 +140,56 @@ const OPERATIONAL_RETENTION_ERROR_MSG = Object.freeze({
     'OperationalSystemTableRetentionOwner requires controlPlaneSystemTableGateway',
 });
 
+const REPLICA_OPS_SELECT_COLUMNS =
+  'SELECT operation_id, type, partition_id, entity_type, entity_id, ' +
+  'replica_id, target_claim_key, workflow_step, status, completed_at, ' +
+  'steps_history, create_admission_state, ' +
+  'message_group_membership_lane_key, ' +
+  'message_group_membership_obligation_state ' +
+  `FROM ${SYSTEM_TABLE_NAME.REPLICA_OPERATIONS} ` +
+  'WHERE completed_at IS NOT NULL AND completed_at <= ? ' +
+  'AND target_claim_key IS NULL ' +
+  'AND (message_group_membership_obligation_state IS NULL ' +
+  'OR message_group_membership_obligation_state = ?) ' +
+  'AND (create_admission_state IS NULL OR create_admission_state = ?) ';
+
+const STORAGE_RESERVATIONS_SELECT_BASE =
+  'SELECT reservation_id, operation_id, status, updated_at, expires_at, released_at ' +
+  `FROM ${SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ';
+
+const SQL_TRANSACTIONS_SELECT_BASE =
+  'SELECT transaction_id, status, commit_mode, participant_set_state, ' +
+  'participant_set_text, frozen_participant_count, decision, decision_text, ' +
+  'decision_digest, updated_at ' +
+  `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTIONS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ';
+
+const SQL_PARTICIPANTS_SELECT_BASE =
+  'SELECT participant_id, transaction_id, status, updated_at ' +
+  `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ';
+
+const SQL_WRITE_OPS_SELECT_BASE =
+  'SELECT operation_id, transaction_id, status, updated_at ' +
+  `FROM ${SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ';
+
+const SCHEMA_OPS_SELECT_BASE =
+  'SELECT job_id, status, table_name, table_identity_key, completed_at, updated_at ' +
+  `FROM ${SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ' +
+  'AND (completed_at IS NULL OR completed_at <= ?) ';
+
 const OPERATIONAL_RETENTION_SQL = Object.freeze({
   SELECT_REPLICA_OPS_BY_IDS_PREFIX:
     'SELECT operation_id, type, workflow_step, status, completed_at ' +
     `FROM ${SYSTEM_TABLE_NAME.REPLICA_OPERATIONS} WHERE operation_id IN (`,
   SELECT_SQL_TRANSACTIONS_BY_IDS_PREFIX:
-    'SELECT transaction_id, status, decision, participant_set_state, ' +
-    'frozen_participant_count, updated_at ' +
+    'SELECT transaction_id ' +
     `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTIONS} WHERE transaction_id IN (`,
   SELECT_SQL_PARTICIPANTS_BY_TX_IDS_PREFIX:
-    'SELECT transaction_id, participant_id, status ' +
+    'SELECT transaction_id, participant_id, partition_id, status ' +
     `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS} WHERE transaction_id IN (`,
   SELECT_SQL_WRITE_OPS_BY_TX_IDS_PREFIX:
     'SELECT transaction_id, operation_id, status ' +
@@ -153,26 +200,9 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
   MIGRATION_PARTITION_KEY_PREDICATE: '(migration_id = ? AND partition_id = ?)',
   SQL_CLOSING_PAREN: ')',
   SELECT_REPLICA_OPS_INITIAL:
-    'SELECT operation_id, type, partition_id, entity_type, entity_id, ' +
-    'replica_id, target_claim_key, workflow_step, status, completed_at, ' +
-    'steps_history, message_group_membership_lane_key, ' +
-    'message_group_membership_obligation_state ' +
-    `FROM ${SYSTEM_TABLE_NAME.REPLICA_OPERATIONS} ` +
-    'WHERE completed_at IS NOT NULL AND completed_at <= ? ' +
-    'AND target_claim_key IS NULL ' +
-    'AND (message_group_membership_obligation_state IS NULL ' +
-    'OR message_group_membership_obligation_state = ?) ' +
-    'ORDER BY completed_at ASC, operation_id ASC LIMIT ?',
+    `${REPLICA_OPS_SELECT_COLUMNS}ORDER BY completed_at ASC, operation_id ASC LIMIT ?`,
   SELECT_REPLICA_OPS_AFTER_CURSOR:
-    'SELECT operation_id, type, partition_id, entity_type, entity_id, ' +
-    'replica_id, target_claim_key, workflow_step, status, completed_at, ' +
-    'steps_history, message_group_membership_lane_key, ' +
-    'message_group_membership_obligation_state ' +
-    `FROM ${SYSTEM_TABLE_NAME.REPLICA_OPERATIONS} ` +
-    'WHERE completed_at IS NOT NULL AND completed_at <= ? ' +
-    'AND target_claim_key IS NULL ' +
-    'AND (message_group_membership_obligation_state IS NULL ' +
-    'OR message_group_membership_obligation_state = ?) ' +
+    `${REPLICA_OPS_SELECT_COLUMNS}` +
     'AND (completed_at > ? OR (completed_at = ? AND operation_id > ?)) ' +
     'ORDER BY completed_at ASC, operation_id ASC LIMIT ?',
   SELECT_LIVE_PARTITION_IDS:
@@ -180,10 +210,14 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
   SELECT_LIVE_SERVICE_REFS:
     'SELECT service_id, service_type, replica_id, status, cleanup_token ' +
     `FROM ${SYSTEM_TABLE_NAME.SERVICES}`,
-  SELECT_STORAGE_RESERVATIONS:
-    'SELECT reservation_id, operation_id, status, updated_at, expires_at, released_at ' +
-    `FROM ${SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS} ` +
-    'WHERE status IN (?, ?) AND updated_at <= ? ' +
+  SELECT_INDICES_STATE:
+    'SELECT table_name, index_name, is_global, state ' +
+    `FROM ${SYSTEM_TABLE_NAME.INDICES}`,
+  SELECT_STORAGE_RESERVATIONS_INITIAL:
+    `${STORAGE_RESERVATIONS_SELECT_BASE}ORDER BY updated_at ASC, reservation_id ASC LIMIT ?`,
+  SELECT_STORAGE_RESERVATIONS_AFTER_CURSOR:
+    `${STORAGE_RESERVATIONS_SELECT_BASE}` +
+    'AND (updated_at > ? OR (updated_at = ? AND reservation_id > ?)) ' +
     'ORDER BY updated_at ASC, reservation_id ASC LIMIT ?',
   SELECT_PUBLICATION_KINDS:
     `SELECT DISTINCT publication_kind FROM ${SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS} ` +
@@ -201,29 +235,32 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
   SELECT_OLDER_PUBLICATIONS_FOR_KIND:
     'SELECT publication_id, publication_kind, publication_epoch, status, updated_at ' +
     `FROM ${SYSTEM_TABLE_NAME.CONTROL_PLANE_PUBLICATIONS} ` +
-    'WHERE publication_kind = ? AND publication_id != ? AND publication_epoch < ? ' +
+    'WHERE publication_kind = ? AND publication_id != ? AND publication_id != ? ' +
+    'AND publication_epoch < ? AND status IN (?, ?, ?) ' +
     'ORDER BY publication_epoch ASC, publication_id ASC LIMIT ?',
-  SELECT_SQL_TRANSACTIONS:
-    'SELECT transaction_id, status, decision, participant_set_state, ' +
-    'frozen_participant_count, updated_at ' +
-    `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTIONS} ` +
-    'WHERE status IN (?, ?, ?) AND updated_at <= ? ' +
+  SELECT_SQL_TRANSACTIONS_INITIAL:
+    `${SQL_TRANSACTIONS_SELECT_BASE}ORDER BY updated_at ASC, transaction_id ASC LIMIT ?`,
+  SELECT_SQL_TRANSACTIONS_AFTER_CURSOR:
+    `${SQL_TRANSACTIONS_SELECT_BASE}` +
+    'AND (updated_at > ? OR (updated_at = ? AND transaction_id > ?)) ' +
     'ORDER BY updated_at ASC, transaction_id ASC LIMIT ?',
-  SELECT_SQL_TRANSACTION_PARTICIPANTS:
-    'SELECT participant_id, transaction_id, status, updated_at ' +
-    `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS} ` +
-    'WHERE status IN (?, ?, ?) AND updated_at <= ? ' +
+  SELECT_SQL_TRANSACTION_PARTICIPANTS_INITIAL:
+    `${SQL_PARTICIPANTS_SELECT_BASE}ORDER BY updated_at ASC, participant_id ASC LIMIT ?`,
+  SELECT_SQL_TRANSACTION_PARTICIPANTS_AFTER_CURSOR:
+    `${SQL_PARTICIPANTS_SELECT_BASE}` +
+    'AND (updated_at > ? OR (updated_at = ? AND participant_id > ?)) ' +
     'ORDER BY updated_at ASC, participant_id ASC LIMIT ?',
-  SELECT_SQL_WRITE_OPERATIONS:
-    'SELECT operation_id, transaction_id, status, updated_at ' +
-    `FROM ${SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS} ` +
-    'WHERE status IN (?, ?) AND updated_at <= ? ' +
+  SELECT_SQL_WRITE_OPERATIONS_INITIAL:
+    `${SQL_WRITE_OPS_SELECT_BASE}ORDER BY updated_at ASC, operation_id ASC LIMIT ?`,
+  SELECT_SQL_WRITE_OPERATIONS_AFTER_CURSOR:
+    `${SQL_WRITE_OPS_SELECT_BASE}` +
+    'AND (updated_at > ? OR (updated_at = ? AND operation_id > ?)) ' +
     'ORDER BY updated_at ASC, operation_id ASC LIMIT ?',
-  SELECT_SCHEMA_OPERATIONS:
-    'SELECT job_id, status, completed_at, updated_at ' +
-    `FROM ${SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS} ` +
-    'WHERE status IN (?, ?) AND updated_at <= ? ' +
-    'AND (completed_at IS NULL OR completed_at <= ?) ' +
+  SELECT_SCHEMA_OPERATIONS_INITIAL:
+    `${SCHEMA_OPS_SELECT_BASE}ORDER BY updated_at ASC, job_id ASC LIMIT ?`,
+  SELECT_SCHEMA_OPERATIONS_AFTER_CURSOR:
+    `${SCHEMA_OPS_SELECT_BASE}` +
+    'AND (updated_at > ? OR (updated_at = ? AND job_id > ?)) ' +
     'ORDER BY updated_at ASC, job_id ASC LIMIT ?',
   SELECT_SCHEMA_MIGRATION_PARTITIONS:
     'SELECT migration_id, partition_id, status, updated_at ' +
@@ -269,6 +306,7 @@ export {
   OPERATIONAL_RETENTION_LOG_MSG,
   OPERATIONAL_RETENTION_SQL,
   PRUNABLE_PARTICIPANT_STATUS_LIST,
+  PRUNABLE_PUBLICATION_STATUS_LIST,
   PRUNABLE_PUBLICATION_STATUS_SET,
   PRUNABLE_SCHEMA_OPERATION_STATUS_LIST,
   PRUNABLE_TRANSACTION_STATUS_LIST,

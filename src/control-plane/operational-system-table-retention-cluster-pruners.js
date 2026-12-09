@@ -1,4 +1,5 @@
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
+import {CREATE_ADMISSION_STATE} from '../node/replica-create-admission-state.js';
 import {MEMBERSHIP_OBLIGATION} from
   '../rebalancer/replica-operation-message-group-membership-permit.js';
 import {CONTROL_PLANE_PUBLICATION_STATUS} from './publication-owner-constants.js';
@@ -8,6 +9,7 @@ import {
   OPERATIONAL_RETENTION_ERROR_CODE,
   OPERATIONAL_RETENTION_LOG_MSG,
   OPERATIONAL_RETENTION_SQL,
+  PRUNABLE_PUBLICATION_STATUS_LIST,
   REPLICA_OPERATION_PRUNE_DECISION,
   RETENTION_AUTHORITY_STATE,
   RETENTION_TABLE_OUTCOME,
@@ -27,7 +29,7 @@ import {
 const FIELD_PARTITION_ID = 'partition_id';
 const FIELD_OPERATION_ID = 'operation_id';
 const TYPE_STRING = 'string';
-const EMPTY_PRUNABLE_CLAUSES = Object.freeze([]);
+const EMPTY_PRUNABLE_ENTRIES = Object.freeze([]);
 
 function createQueryError(message) {
   const error = new Error(message);
@@ -35,40 +37,15 @@ function createQueryError(message) {
   return error;
 }
 
-function resolveReplicaOpsCursor(rows, batchSize) {
-  if (rows.length < batchSize) {
-    return null;
-  }
-  const last = rows[rows.length - 1];
-  return {completedAt: last.completed_at, operationId: last.operation_id};
+function replicaOpCursorFromRow(row) {
+  return {completedAt: row.completed_at, operationId: row.operation_id};
 }
 
-function filterReplicaOpsCandidatePage(rows, context, eligibleClauses, batchSize) {
-  let protectedCount = 0;
-  let authorityUnavailableBlocks = 0;
-  for (const row of rows) {
-    if (eligibleClauses.length >= batchSize) {
-      break;
-    }
-    const decision = evaluateReplicaOperationPruneSafety(row, context);
-    if (decision.eligible) {
-      eligibleClauses.push({
-        operation_id: row.operation_id,
-        completed_at: row.completed_at,
-      });
-    } else {
-      protectedCount += 1;
-      if (decision.reason ===
-          REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_FOUNDER_AUTHORITY_UNAVAILABLE) {
-        authorityUnavailableBlocks += 1;
-      }
-    }
-  }
-  return {protectedCount, authorityUnavailableBlocks};
+function reservationCursorFromRow(row) {
+  return {updatedAt: row.updated_at, reservationId: row.reservation_id};
 }
 
-async function readReplicaOpsCandidatePage(owner, cutoffMs) {
-  const cursor = owner.replicaOpsCursor;
+function readReplicaOpsCandidatePage(owner, cutoffMs, cursor) {
   const sql = cursor ?
     OPERATIONAL_RETENTION_SQL.SELECT_REPLICA_OPS_AFTER_CURSOR :
     OPERATIONAL_RETENTION_SQL.SELECT_REPLICA_OPS_INITIAL;
@@ -76,12 +53,18 @@ async function readReplicaOpsCandidatePage(owner, cutoffMs) {
     [
       cutoffMs,
       MEMBERSHIP_OBLIGATION.SETTLED,
+      CREATE_ADMISSION_STATE.CLOSED,
       cursor.completedAt,
       cursor.completedAt,
       cursor.operationId,
       owner.batchSize,
     ] :
-    [cutoffMs, MEMBERSHIP_OBLIGATION.SETTLED, owner.batchSize];
+    [
+      cutoffMs,
+      MEMBERSHIP_OBLIGATION.SETTLED,
+      CREATE_ADMISSION_STATE.CLOSED,
+      owner.batchSize,
+    ];
   return owner.readOwnerFactTable(SYSTEM_TABLE_NAME.REPLICA_OPERATIONS, sql, params);
 }
 
@@ -107,109 +90,138 @@ async function loadReplicaOperationsSafetyAuthorities(owner) {
   return {livePartitionIds, servicesIndex, partitionsRead, servicesRead};
 }
 
-async function collectEligibleReplicaOperationClauses(
-  owner,
-  firstRows,
-  cutoffMs,
-  authorities,
-) {
-  const tableName = SYSTEM_TABLE_NAME.REPLICA_OPERATIONS;
-  const eligibleClauses = [];
-  const context = {
-    cutoffMs,
-    livePartitionIds: authorities.livePartitionIds,
-    servicesIndex: authorities.servicesIndex,
-  };
-  let currentRows = firstRows;
+function evaluateReplicaOpsCandidatePage(rows, remainingBudget, context) {
+  const eligibleItems = [];
+  let lastProcessedRow = null;
+  let truncated = false;
   let protectedCount = 0;
   let authorityUnavailableBlocks = 0;
 
-  for (let page = 0; page < owner.maxScanPagesPerSweep; page += 1) {
-    const nextCursor = resolveReplicaOpsCursor(currentRows, owner.batchSize);
-    if (authorities.livePartitionIds !== null) {
-      owner.replicaOpsCursor = nextCursor;
-    }
-    const pageCounts = filterReplicaOpsCandidatePage(
-      currentRows,
-      context,
-      eligibleClauses,
-      owner.batchSize,
-    );
-    protectedCount += pageCounts.protectedCount;
-    authorityUnavailableBlocks += pageCounts.authorityUnavailableBlocks;
-    if (eligibleClauses.length >= owner.batchSize ||
-        nextCursor === null ||
-        authorities.livePartitionIds === null ||
-        !owner.isLeaderAndActive(tableName)) {
+  for (const row of rows) {
+    if (eligibleItems.length >= remainingBudget) {
+      truncated = true;
       break;
     }
-    const nextPage = await readReplicaOpsCandidatePage(owner, cutoffMs);
-    if (nextPage.state !== RETENTION_AUTHORITY_STATE.READY ||
-        nextPage.rows.length === 0) {
-      owner.replicaOpsCursor = null;
-      break;
+    lastProcessedRow = row;
+    const decision = evaluateReplicaOperationPruneSafety(row, context);
+    if (decision.eligible) {
+      eligibleItems.push({
+        whereClause: {
+          operation_id: row.operation_id,
+          completed_at: row.completed_at,
+        },
+        row,
+      });
+    } else {
+      protectedCount += 1;
+      if (decision.reason ===
+          REPLICA_OPERATION_PRUNE_DECISION.PROTECTED_FOUNDER_AUTHORITY_UNAVAILABLE) {
+        authorityUnavailableBlocks += 1;
+      }
     }
-    currentRows = nextPage.rows;
   }
-
-  return {eligibleClauses, protectedCount, authorityUnavailableBlocks};
+  return {
+    authorityUnavailable: false,
+    eligibleItems,
+    lastProcessedRow,
+    truncated,
+    protectedCount,
+    authorityUnavailableBlocks,
+    holdCursor: context.livePartitionIds === null,
+  };
 }
 
 async function pruneReplicaOperations(owner, cutoffMs) {
   const tableName = SYSTEM_TABLE_NAME.REPLICA_OPERATIONS;
-  const firstPage = await readReplicaOpsCandidatePage(owner, cutoffMs);
-  if (firstPage.state !== RETENTION_AUTHORITY_STATE.READY) {
+  let authorities = null;
+
+  const scan = await owner.scanBoundedCursorPages({
+    tableName,
+    readPage: (cursor) => readReplicaOpsCandidatePage(owner, cutoffMs, cursor),
+    cursorFromRow: replicaOpCursorFromRow,
+    evaluatePage: async (rows, remainingBudget) => {
+      if (authorities === null) {
+        authorities = await loadReplicaOperationsSafetyAuthorities(owner);
+        if (authorities.servicesIndex === null) {
+          owner.logger.warn(OPERATIONAL_RETENTION_LOG_MSG.AUTHORITY_UNAVAILABLE, {
+            tableName,
+            dependency: SYSTEM_TABLE_NAME.SERVICES,
+            error: authorities.servicesRead.error,
+          });
+          return {
+            authorityUnavailable: true,
+            error: authorities.servicesRead.error,
+            eligibleItems: [],
+          };
+        }
+        if (authorities.livePartitionIds === null) {
+          owner.logger.warn(OPERATIONAL_RETENTION_LOG_MSG.AUTHORITY_UNAVAILABLE, {
+            tableName,
+            dependency: SYSTEM_TABLE_NAME.PARTITIONS,
+            error: authorities.partitionsRead.error,
+          });
+        }
+      }
+      return evaluateReplicaOpsCandidatePage(rows, remainingBudget, {
+        cutoffMs,
+        livePartitionIds: authorities.livePartitionIds,
+        servicesIndex: authorities.servicesIndex,
+      });
+    },
+  });
+
+  if (scan.authorityUnavailable) {
     return buildRetentionTableOutcome(
       tableName,
       RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
       0,
-      {error: firstPage.error},
+      scan.error ? {error: scan.error} : {},
     );
   }
-  if (firstPage.rows.length === 0) {
-    owner.replicaOpsCursor = null;
-    return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
-  }
-  const authorities = await loadReplicaOperationsSafetyAuthorities(owner);
-  if (authorities.servicesIndex === null) {
-    owner.logger.warn(OPERATIONAL_RETENTION_LOG_MSG.AUTHORITY_UNAVAILABLE, {
-      tableName,
-      dependency: SYSTEM_TABLE_NAME.SERVICES,
-      error: authorities.servicesRead.error,
-    });
-    return buildRetentionTableOutcome(
-      tableName,
-      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
-    );
-  }
-  if (authorities.livePartitionIds === null) {
-    owner.logger.warn(OPERATIONAL_RETENTION_LOG_MSG.AUTHORITY_UNAVAILABLE, {
-      tableName,
-      dependency: SYSTEM_TABLE_NAME.PARTITIONS,
-      error: authorities.partitionsRead.error,
-    });
-  }
-  const collected = await collectEligibleReplicaOperationClauses(
-    owner,
-    firstPage.rows,
-    cutoffMs,
-    authorities,
-  );
-  if (collected.eligibleClauses.length === 0) {
-    const outcome = collected.authorityUnavailableBlocks > 0 ?
+  if (scan.collected.length === 0) {
+    if (!scan.holdCursor) {
+      owner.setTableCursor(tableName, scan.nextCursor);
+    }
+    const outcome = scan.authorityUnavailableBlocks > 0 ?
       RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE :
       RETENTION_TABLE_OUTCOME.NO_CANDIDATES;
     return buildRetentionTableOutcome(tableName, outcome, 0, {
-      protectedCount: collected.protectedCount,
+      protectedCount: scan.protectedCount,
     });
   }
-  const deleted = await owner.deletePropagatedRowsBounded(
+  const deleteSummary = await owner.deletePropagatedRowsBounded(
     tableName,
-    collected.eligibleClauses,
+    scan.collected,
   );
-  return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.PRUNED, deleted, {
-    protectedCount: collected.protectedCount,
-  });
+  owner.commitPropagatedCursor(
+    tableName,
+    scan,
+    deleteSummary,
+    replicaOpCursorFromRow,
+  );
+  return buildRetentionTableOutcome(
+    tableName,
+    RETENTION_TABLE_OUTCOME.PRUNED,
+    deleteSummary.deleted,
+    {protectedCount: scan.protectedCount},
+  );
+}
+
+function readStorageReservationsPage(owner, cutoffMs, cursor) {
+  const sql = cursor ?
+    OPERATIONAL_RETENTION_SQL.SELECT_STORAGE_RESERVATIONS_AFTER_CURSOR :
+    OPERATIONAL_RETENTION_SQL.SELECT_STORAGE_RESERVATIONS_INITIAL;
+  const params = cursor ?
+    [
+      ...TERMINAL_RESERVATION_STATUS_LIST,
+      cutoffMs,
+      cursor.updatedAt,
+      cursor.updatedAt,
+      cursor.reservationId,
+      owner.batchSize,
+    ] :
+    [...TERMINAL_RESERVATION_STATUS_LIST, cutoffMs, owner.batchSize];
+  return owner.readOwnerFactTable(SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS, sql, params);
 }
 
 async function loadLiveOperationIdsForReservations(owner, operationIds) {
@@ -232,40 +244,86 @@ async function loadLiveOperationIdsForReservations(owner, operationIds) {
     {state: RETENTION_AUTHORITY_STATE.UNAVAILABLE, liveIds: new Set()};
 }
 
+function selectPrunableReservationsFromPage(rows, remainingBudget, cutoffMs, liveIds) {
+  const eligibleItems = [];
+  let lastProcessedRow = null;
+  let truncated = false;
+  let protectedCount = 0;
+
+  for (const row of rows) {
+    if (eligibleItems.length >= remainingBudget) {
+      truncated = true;
+      break;
+    }
+    lastProcessedRow = row;
+    if (isStorageReservationSafeToPrune(row, cutoffMs, liveIds)) {
+      eligibleItems.push({
+        whereClause: {reservation_id: row.reservation_id, status: row.status},
+        row,
+      });
+    } else {
+      protectedCount += 1;
+    }
+  }
+  return {
+    authorityUnavailable: false,
+    eligibleItems,
+    lastProcessedRow,
+    truncated,
+    protectedCount,
+  };
+}
+
 async function pruneStorageReservations(owner, cutoffMs) {
   const tableName = SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS;
-  const candidates = await owner.readOwnerFactTable(
+  const scan = await owner.scanBoundedCursorPages({
     tableName,
-    OPERATIONAL_RETENTION_SQL.SELECT_STORAGE_RESERVATIONS,
-    [...TERMINAL_RESERVATION_STATUS_LIST, cutoffMs, owner.batchSize],
-  );
-  if (candidates.state !== RETENTION_AUTHORITY_STATE.READY) {
+    readPage: (cursor) => readStorageReservationsPage(owner, cutoffMs, cursor),
+    cursorFromRow: reservationCursorFromRow,
+    evaluatePage: async (rows, remainingBudget) => {
+      const operationIds = distinctNonEmptyFieldValues(rows, FIELD_OPERATION_ID);
+      const opsState = await loadLiveOperationIdsForReservations(owner, operationIds);
+      if (opsState.state !== RETENTION_AUTHORITY_STATE.READY) {
+        return {authorityUnavailable: true, eligibleItems: []};
+      }
+      return selectPrunableReservationsFromPage(
+        rows,
+        remainingBudget,
+        cutoffMs,
+        opsState.liveIds,
+      );
+    },
+  });
+
+  if (scan.authorityUnavailable) {
     return buildRetentionTableOutcome(
       tableName,
       RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
       0,
-      {error: candidates.error},
+      scan.error ? {error: scan.error} : {},
     );
   }
-  if (candidates.rows.length === 0) {
+  if (scan.collected.length === 0) {
+    if (!scan.holdCursor) {
+      owner.setTableCursor(tableName, scan.nextCursor);
+    }
     return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
   }
-  const operationIds = distinctNonEmptyFieldValues(candidates.rows, FIELD_OPERATION_ID);
-  const opsState = await loadLiveOperationIdsForReservations(owner, operationIds);
-  if (opsState.state !== RETENTION_AUTHORITY_STATE.READY) {
-    return buildRetentionTableOutcome(
-      tableName,
-      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
-    );
-  }
-  const eligibleClauses = candidates.rows
-    .filter((row) => isStorageReservationSafeToPrune(row, cutoffMs, opsState.liveIds))
-    .map((row) => ({reservation_id: row.reservation_id, status: row.status}));
-  if (eligibleClauses.length === 0) {
-    return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
-  }
-  const deleted = await owner.deletePropagatedRowsBounded(tableName, eligibleClauses);
-  return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.PRUNED, deleted);
+  const deleteSummary = await owner.deletePropagatedRowsBounded(
+    tableName,
+    scan.collected,
+  );
+  owner.commitPropagatedCursor(
+    tableName,
+    scan,
+    deleteSummary,
+    reservationCursorFromRow,
+  );
+  return buildRetentionTableOutcome(
+    tableName,
+    RETENTION_TABLE_OUTCOME.PRUNED,
+    deleteSummary.deleted,
+  );
 }
 
 async function resolveProtectedLatestPublishedId(owner, kind, topRows) {
@@ -297,7 +355,7 @@ async function selectPrunablePublicationsForKind(owner, kind, remainingLimit) {
     throw createQueryError(topRows.error);
   }
   if (topRows.rows.length < owner.publicationRetainEpochs) {
-    return EMPTY_PRUNABLE_CLAUSES;
+    return EMPTY_PRUNABLE_ENTRIES;
   }
   const floorEpoch = topRows.rows[topRows.rows.length - 1].publication_epoch;
   const protectedLatestPublishedId = await resolveProtectedLatestPublishedId(
@@ -305,10 +363,18 @@ async function selectPrunablePublicationsForKind(owner, kind, remainingLimit) {
     kind,
     topRows.rows,
   );
+  const excludedSecondId = protectedLatestPublishedId ?? FORMATION_PUBLICATION_ID;
   const olderRows = await owner.readOwnerFactTable(
     tableName,
     OPERATIONAL_RETENTION_SQL.SELECT_OLDER_PUBLICATIONS_FOR_KIND,
-    [kind, FORMATION_PUBLICATION_ID, floorEpoch, remainingLimit],
+    [
+      kind,
+      FORMATION_PUBLICATION_ID,
+      excludedSecondId,
+      floorEpoch,
+      ...PRUNABLE_PUBLICATION_STATUS_LIST,
+      remainingLimit,
+    ],
   );
   if (olderRows.state !== RETENTION_AUTHORITY_STATE.READY) {
     throw createQueryError(olderRows.error);
@@ -319,7 +385,7 @@ async function selectPrunablePublicationsForKind(owner, kind, remainingLimit) {
       floorEpoch,
       protectedLatestPublishedId,
     ))
-    .map((row) => ({publication_id: row.publication_id}));
+    .map((row) => ({whereClause: {publication_id: row.publication_id}, row}));
 }
 
 async function pruneControlPlanePublications(owner) {
@@ -337,9 +403,9 @@ async function pruneControlPlanePublications(owner) {
       {error: kindsResult.error},
     );
   }
-  const whereClauses = [];
+  const deleteEntries = [];
   for (const kindRow of kindsResult.rows) {
-    if (whereClauses.length >= owner.batchSize || !owner.isLeaderAndActive(tableName)) {
+    if (deleteEntries.length >= owner.batchSize || !owner.isLeaderAndActive(tableName)) {
       break;
     }
     const kind = kindRow?.publication_kind;
@@ -350,15 +416,22 @@ async function pruneControlPlanePublications(owner) {
     const selected = await selectPrunablePublicationsForKind(
       owner,
       kind,
-      owner.batchSize - whereClauses.length,
+      owner.batchSize - deleteEntries.length,
     );
-    whereClauses.push(...selected);
+    deleteEntries.push(...selected);
   }
-  if (whereClauses.length === 0) {
+  if (deleteEntries.length === 0) {
     return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.NO_CANDIDATES);
   }
-  const deleted = await owner.deletePropagatedRowsBounded(tableName, whereClauses);
-  return buildRetentionTableOutcome(tableName, RETENTION_TABLE_OUTCOME.PRUNED, deleted);
+  const deleteSummary = await owner.deletePropagatedRowsBounded(
+    tableName,
+    deleteEntries,
+  );
+  return buildRetentionTableOutcome(
+    tableName,
+    RETENTION_TABLE_OUTCOME.PRUNED,
+    deleteSummary.deleted,
+  );
 }
 
 export {

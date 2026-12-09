@@ -28,7 +28,7 @@
   "censusSize": 3033,
   "digest": "fnv1a32-c16b9f57",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d6ca8370",
+  "observationDigest": "fnv1a32-5d0a9fa6",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -6633,8 +6633,12 @@
       "files": [
         "src/control-plane/control-plane-owner-fact-read-contract.js",
         "src/control-plane/publication-owner-constants.js",
+        "src/index-management/index-constants.js",
+        "src/node/replica-create-admission-state.js",
         "src/node/replica-learner-retirement-lifecycle.js",
+        "src/partition/partition-participant-transaction-constants.js",
         "src/query/distributed/distributed-transaction-coordinator-constants.js",
+        "src/query/distributed/distributed-transaction-participant-manifest.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/rebalancer/replica-operation-constants.js"
       ]

@@ -47,6 +47,10 @@ const SQL_LIST_SEPARATOR = ', ';
 const BACKGROUND_WORK_OPTIONS = Object.freeze({
   workClass: PRESSURE_WORK_CLASS.BACKGROUND,
 });
+const BACKGROUND_LEADER_READ_OPTIONS = Object.freeze({
+  workClass: PRESSURE_WORK_CLASS.BACKGROUND,
+  preferLeader: true,
+});
 
 const DEFAULT_CONFIG = Object.freeze({
   retentionPeriodMs: LOG_RETENTION_DEFAULT.RETENTION_PERIOD_MS,
@@ -495,7 +499,7 @@ class LogRetentionService extends EventEmitter {
     const selectResult = await gateway.executeQuery(
       selectSQL,
       [cutoffTime, limit],
-      BACKGROUND_WORK_OPTIONS,
+      BACKGROUND_LEADER_READ_OPTIONS,
     );
     const selectedRows = extractSelectedLogRows(selectResult);
     return this.deleteSelectedLogRows(gateway, selectedRows);
@@ -516,7 +520,7 @@ class LogRetentionService extends EventEmitter {
     const selectResult = await gateway.executeQuery(
       selectSQL,
       [limit, maxRetainedRows],
-      BACKGROUND_WORK_OPTIONS,
+      BACKGROUND_LEADER_READ_OPTIONS,
     );
     const selectedRows = extractSelectedLogRows(selectResult);
     return this.deleteSelectedLogRows(gateway, selectedRows);

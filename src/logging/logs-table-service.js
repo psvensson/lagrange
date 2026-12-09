@@ -78,6 +78,8 @@ import {
   getLogPriority,
   isPressureModeActive,
   isSaturationSheddingActive,
+  canAdmitSaturationRecoveryProbe,
+  maybeScheduleSaturationRecoveryProbeFlush,
   shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,
@@ -166,12 +168,6 @@ function handleLogsFlushBatchWriteError(
     service.shutdownFlushAborted = true;
     return true;
   }
-  if (service.consecutiveWriteFailures + LOCAL_NUM_ONE >=
-      service.saturationFailureThreshold) {
-    service.deferPendingWrites(entriesToWrite.slice(index + batch.length), writeError);
-    return true;
-  }
-  service.consecutiveWriteFailures += LOCAL_NUM_ONE;
   console.warn(LOGGING_ERROR_MSG.WRITE_ENTRY_FAILED, writeError);
   return false;
 }
@@ -282,7 +278,6 @@ class LogsTableService extends EventEmitter {
     this.saturationShedWrites = LOCAL_NUM_ZERO;
     this.selfLoopPreventedWrites = LOCAL_NUM_ZERO;
     this.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
-    this.consecutiveWriteFailures = LOCAL_NUM_ZERO;
     this.retentionCoordinator = null;
     this.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     this.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
@@ -329,7 +324,6 @@ class LogsTableService extends EventEmitter {
     instance.initialized = false;
     instance.isShuttingDown = false;
     instance.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
-    instance.consecutiveWriteFailures = LOCAL_NUM_ZERO;
     instance.saturationShedWrites = LOCAL_NUM_ZERO;
     instance.pendingWriteGrowthCount = LOCAL_NUM_ZERO;
     instance.retainedBacklogGrowthCount = LOCAL_NUM_ZERO;
@@ -480,6 +474,7 @@ class LogsTableService extends EventEmitter {
     // Add to pending writes
     this.pendingWrites.push(entry);
     this.incrementBoundedCounter(LOCAL_STR_LSYAT);
+    this.maybeScheduleSaturationRecoveryProbeFlush();
 
     // Flush if batch size reached
     if (this.pendingWrites.length >= this.batchSize) {
@@ -556,7 +551,6 @@ class LogsTableService extends EventEmitter {
           const success = await this.writeBatchWithRetry(batch);
           if (success) {
             this.consecutiveDeferredWriteFailures = LOCAL_NUM_ZERO;
-            this.consecutiveWriteFailures = LOCAL_NUM_ZERO;
             writtenCount += batch.length;
             this.writeCount += batch.length;
           } else {
@@ -662,7 +656,6 @@ class LogsTableService extends EventEmitter {
       flushWorkScheduled: this.flushWorkScheduled,
       workClassSchedulerEnabled: Boolean(this.workClassScheduler),
       consecutiveDeferredWriteFailures: this.consecutiveDeferredWriteFailures,
-      consecutiveWriteFailures: this.consecutiveWriteFailures,
       pendingWriteGrowthCount: this.pendingWriteGrowthCount,
       retainedBacklogGrowthCount: this.retainedBacklogGrowthCount,
       sharedPressureBackpressured: this.isSharedPressureBackpressured(),
@@ -770,6 +763,8 @@ for (const [methodName, method] of Object.entries({
   getLogPriority,
   isPressureModeActive,
   isSaturationSheddingActive,
+  canAdmitSaturationRecoveryProbe,
+  maybeScheduleSaturationRecoveryProbeFlush,
   shedNonCriticalEntriesForSaturation,
   getRetainedPressureBacklogCap,
   shouldApplyRetainedBacklogCap,

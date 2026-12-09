@@ -368,9 +368,11 @@ test('LogRetentionService enforces maxRetainedRows row cap with real SQLite sche
     );
   }
 
+  const capturedSelectOptions = [];
   const sqliteEngine = {
-    async executeQuery(sql, params = []) {
+    async executeQuery(sql, params = [], options = {}) {
       if (/^SELECT\b/iu.test(sql.trim())) {
+        capturedSelectOptions.push(options);
         const results = db.prepare(sql).all(...params);
         return {success: true, results, count: results.length};
       }
@@ -408,6 +410,11 @@ test('LogRetentionService enforces maxRetainedRows row cap with real SQLite sche
     remaining,
     ['log-09', 'log-10', 'log-11', 'log-12'],
     'newest maxRetainedRows rows should be preserved',
+  );
+  t.ok(capturedSelectOptions.length > 0, 'select options should be captured');
+  t.ok(
+    capturedSelectOptions.every((opts) => opts?.preferLeader === true),
+    'retention SELECT queries should explicitly request preferLeader: true',
   );
   service.shutdown();
 });

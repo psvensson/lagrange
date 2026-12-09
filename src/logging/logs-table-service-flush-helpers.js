@@ -64,7 +64,7 @@ function shouldDeferWriteError(error) {
       error.retryAfterMs > LOCAL_NUM_ZERO) {
     return true;
   }
-  const message = error?.message || String(error);
+  const message = (error?.message || String(error)).toLowerCase();
   if (message.includes(LOCAL_STR_CONNECTION_TO_NODE) &&
       message.includes(LOCAL_STR_CLOSED)) {
     return true;
@@ -223,7 +223,6 @@ const logsTableServiceFlushHelperMethods = {
       return;
     }
     this.consecutiveDeferredWriteFailures += LOCAL_NUM_ONE;
-    this.consecutiveWriteFailures += LOCAL_NUM_ONE;
     const saturationActive = this.isSaturationSheddingActive();
     let entriesToRequeue = Array.isArray(entries) ? entries : [];
     let saturationShedCount = LOCAL_NUM_ZERO;
@@ -248,13 +247,12 @@ const logsTableServiceFlushHelperMethods = {
       console.warn(
         LOGGING_LOG_MSG.logsShedBySaturation(
           saturationShedCount,
-          this.consecutiveWriteFailures,
+          this.consecutiveDeferredWriteFailures,
           retryAfterMs,
         ),
         {
           shedCount: saturationShedCount,
           totalSaturationShedWrites: this.saturationShedWrites,
-          consecutiveWriteFailures: this.consecutiveWriteFailures,
           consecutiveDeferredWriteFailures: this.consecutiveDeferredWriteFailures,
           retryAfterMs,
           pendingWrites: this.pendingWrites.length,
