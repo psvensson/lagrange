@@ -29,8 +29,16 @@ const LOCAL_CORPUS_STATE = Object.freeze({
   RUNNING: 'running', GREEN: 'green', RED: 'red', SUPERSEDED: 'superseded', LOST: 'lost',
   UNRECORDED: 'unrecorded',
 });
-const LOCAL_CORPUS_SUFFIX = Object.freeze({STATE: '.json', LOG: '.log', FILES: '.files',
-  CONE_REPORT: '.cone-report.json', SECTIONS: '.sections.ndjson', REPORT: '.report.json'});
+const LOCAL_CORPUS_SUFFIX = Object.freeze({
+  STATE: '.json',
+  LOG: '.log',
+  FILES: '.files',
+  CONE_REPORT: '.cone-report.json',
+  SECTIONS: '.sections.ndjson',
+  REPORT: '.report.json',
+  SHADOW_PLAN: '.shadow-plan.json',
+  SHADOW_RECONCILIATION: '.shadow-reconciliation.json',
+});
 const LOCAL_CORPUS_REPORT = Object.freeze({
   PRODUCER_KIND: 'local-corpus', PRODUCER_ID_PREFIX: 'pid-', LABEL: 'local-corpus',
   TREE_SUFFIX: '^{tree}',

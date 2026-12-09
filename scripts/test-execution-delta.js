@@ -75,6 +75,7 @@ import {describeEnvelope, envelopeForDeltaComparison} from './test-execution-sec
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const objectHasOwn = Object.hasOwn;
 const stringSplit = Function.call.bind(String.prototype.split);
+const stringIndexOf = Function.call.bind(String.prototype.indexOf);
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 
 const UTF8 = 'utf8';
@@ -147,8 +148,12 @@ export function treeBlobs(root, sha, git = spawnGit) {
   return blobs;
 }
 
-// Invert target -> importers into module -> direct imports.
-function invertImporters(importers) {
+/**
+ * Invert target -> importers into module -> direct imports.
+ * @param {Object<string, string[]>} importers
+ * @return {Map<string, string[]>}
+ */
+export function invertImporters(importers) {
   const imports = new Map();
   for (const [target, consumers] of Object.entries(importers)) {
     if (!Array.isArray(consumers)) continue;
@@ -161,10 +166,50 @@ function invertImporters(importers) {
   return imports;
 }
 
-// Full transitive dependency closure of one test file: itself, every observed
-// file and observed-directory entry, and every module in the transitive import
-// closure of both the test and any observed JS entrypoint it spawns or reads.
-function testClosurePaths(testPath, imports, observations, blobs) {
+/**
+ * Index tracked blob paths by every ancestor directory prefix so directory
+ * observers resolve in O(matching files) instead of scanning every blob.
+ * @param {Map<string, string>|null} blobs
+ * @return {Map<string, string[]>}
+ */
+export function indexBlobsByDirectory(blobs) {
+  const index = new Map();
+  if (blobs === null) return index;
+  for (const tracked of blobs.keys()) {
+    let slash = stringIndexOf(tracked, POSIX_SLASH);
+    while (slash > 0) {
+      const dir = tracked.slice(0, slash);
+      const held = index.get(dir);
+      if (held === undefined) index.set(dir, [tracked]);
+      else held.push(tracked);
+      slash = stringIndexOf(tracked, POSIX_SLASH, slash + 1);
+    }
+  }
+  return index;
+}
+
+function addObservedDirPaths(observedDirs, blobs, dirIndex, push) {
+  if (observedDirs.length === 0 || blobs === null) return;
+  const resolvedIndex = dirIndex ?? indexBlobsByDirectory(blobs);
+  for (const dir of observedDirs) {
+    const trackedList = resolvedIndex.get(dir);
+    if (!trackedList) continue;
+    for (const tracked of trackedList) push(tracked);
+  }
+}
+
+/**
+ * Full transitive dependency closure of one test file: itself, every observed
+ * file and observed-directory entry, and every module in the transitive import
+ * closure of both the test and any observed JS entrypoint it spawns or reads.
+ * @param {string} testPath
+ * @param {Map<string, string[]>} imports
+ * @param {Object} observations
+ * @param {Map<string, string>|null} blobs
+ * @param {Map<string, string[]>|null} [dirIndex]
+ * @return {string[]}
+ */
+export function testClosurePaths(testPath, imports, observations, blobs, dirIndex) {
   const visited = new Set([testPath]);
   const frontier = [testPath];
   const push = (entry) => {
@@ -175,14 +220,7 @@ function testClosurePaths(testPath, imports, observations, blobs) {
   };
   const surfaces = observations?.[testPath] ?? {};
   for (const observedFile of surfaces[OBSERVATION_KIND_FILE] ?? []) push(observedFile);
-  const observedDirs = surfaces[OBSERVATION_KIND_DIRECTORY] ?? [];
-  if (observedDirs.length > 0 && blobs !== null) {
-    for (const tracked of blobs.keys()) {
-      for (const dir of observedDirs) {
-        if (stringStartsWith(tracked, `${dir}${POSIX_SLASH}`)) push(tracked);
-      }
-    }
-  }
+  addObservedDirPaths(surfaces[OBSERVATION_KIND_DIRECTORY] ?? [], blobs, dirIndex, push);
   for (let cursor = 0; cursor < frontier.length; cursor += 1) {
     for (const imported of imports.get(frontier[cursor]) ?? []) push(imported);
   }
@@ -306,7 +344,7 @@ function addObserversForChangedPath(changedPath, {importers, observations, class
   return count;
 }
 
-function collectInvalidatedTests({changedPaths, dailyPlan, importers, manifest}) {
+export function collectInvalidatedTests({changedPaths, dailyPlan, importers, manifest}) {
   const {classes, observations} = manifest;
   const invalidated = new Set();
   for (const entry of dailyPlan.tests ?? []) {
@@ -440,20 +478,31 @@ function evaluateOriginDelta({
   };
 }
 
+function dirIndexLookup(blobsByCommit) {
+  const cache = new Map();
+  return (sha) => {
+    if (!cache.has(sha)) cache.set(sha, indexBlobsByDirectory(blobsByCommit.get(sha) ?? null));
+    return cache.get(sha);
+  };
+}
+
 function verifyCandidateReuses({
   planned, priorPassed, originResults, imports, observations, blobsByCommit, toSha,
 }) {
   const reusedFiles = [];
   const digestInvalidated = new Set();
   const blobsTo = blobsByCommit.get(toSha);
+  const dirIndexFor = dirIndexLookup(blobsByCommit);
   for (const file of [...planned].sort()) {
     const pass = priorPassed.get(file);
     if (!pass) continue;
     const origin = originResults.get(pass.fromSha);
     if (origin.invalidated.has(file)) continue;
     const blobsFrom = blobsByCommit.get(pass.fromSha);
-    const closureFrom = testClosurePaths(file, imports, observations, blobsFrom);
-    const closureTo = testClosurePaths(file, imports, observations, blobsTo);
+    const closureFrom = testClosurePaths(
+      file, imports, observations, blobsFrom, dirIndexFor(pass.fromSha));
+    const closureTo = testClosurePaths(
+      file, imports, observations, blobsTo, dirIndexFor(toSha));
     const digestFrom = dependencyDigest(closureFrom, blobsFrom);
     const digestTo = dependencyDigest(closureTo, blobsTo);
     if (digestFrom === null || digestTo === null || digestFrom !== digestTo) {

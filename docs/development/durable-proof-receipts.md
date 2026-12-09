@@ -148,3 +148,93 @@ Repair completion, representative public-service success, and full release
 acceptance remain separate claims. A narrower receipt must never satisfy a
 broader bar. Reuse goes through this authority and the current proof selector;
 no parallel cache, mutable success summary, or new proof service is introduced.
+
+## Incremental local corpus shadow planner and draft `corpus-converged-v2` contract
+
+`scripts/execution-census/local-corpus-shadow-plan.js` evaluates incremental
+local corpus reuse strictly in **shadow mode** (`authoritative: false`,
+`mintsReceipt: false`, `skipsExecution: false`). During local corpus execution
+(`scripts/checks/local-corpus-execution.js`), it reads the newest prior
+`<sha>.report.json` in `.git/lagrange-local-corpus/` as a read-only input,
+writes `<head>.shadow-plan.json` before execution, runs the unchanged full
+corpus with `allowDelta: false`, and writes `<head>.shadow-reconciliation.json`
+after execution. It never mutates any prior report, never shrinks the executed
+file list, and never mints or modifies any `refs/lagrange-proofs/*` receipt.
+Any error in shadow generation or reconciliation is logged to stderr and
+recorded in the sidecar `{error}` field without altering corpus execution or
+receipt semantics.
+
+The shadow planner enforces a fail-closed union model:
+
+- **Global refusal gates**: any hit across invalid commit range, unavailable or
+  dirty/delta source report, unverified interrupted or `SIGTERM`-superseded
+  source (lacking verified `SECTION_KIND.GATE` checks for
+  `checkout-preparation`, `injection-links`, and `checkout-integrity`), failed
+  non-test source obligation, untyped source failure, expired source TTL,
+  execution-envelope mismatch, proof-machinery change (including corpus
+  observation, shadow planner, retention, and nightly scripts), global-input
+  change (including `package.json`, `package-lock.json`, `src/test-helpers/*`,
+  and external dataset digests), or unavailable/unsealed impact metadata refuses
+  all reuse (`admitted: false`, `proposedReused: []`). When an interrupted or
+  `SIGTERM`-superseded run lacks verified gate integrity, the plan still emits
+  a clearly labeled non-authoritative `unverifiedInterruptedDiagnostic`
+  (`{settledPassCount, estimatedCpuMs}`) for visibility only.
+- **Per-obligation disjoint partition**: every test file in the full corpus
+  appears in either `proposedReused` or `proposedRemaining`, never both.
+  Mandatory always-run obligations (safety spine, external-toolchain,
+  exclusive-resource, host-program requirement, directory-observing, and
+  whole-repo areas), non-clean or retry-qualified source results, and any test
+  invalidated by the union of changed test files, committed change selection,
+  import/observer closure, per-file dependency digest mismatch, or unpinned /
+  changed environment observation stay in `proposedRemaining`.
+- **Reconciliation oracle**: `reconcileLocalCorpusShadow` compares each shadow
+  plan against the actual full run on `toSha`, reporting `reusedFailedCount`,
+  `reusedRetriedCount`, `reusedMissingCount`, `reusedFailedFiles`, and
+  predicted versus actual CPU and single-host wall savings.
+
+### Preconditions for any future `corpus-converged-v2` promotion
+
+`corpus-full-v1` remains strictly an exact-SHA full corpus receipt and is never
+weakened or impersonated by incremental reuse. Before any future work may
+propose enabling execution skipping or minting a separate `corpus-converged-v2`
+receipt, all ten preconditions below must hold and pass independent review:
+
+1. **Sustained zero false negatives in shadow**: reconciliation logs across
+   real merged-head transitions must show `reusedFailedCount === 0`,
+   `reusedRetriedCount === 0`, and `reusedMissingCount === 0` before any
+   execution skip is proposed.
+2. **Distinct contract identity**: incremental convergence must be registered
+   as `corpus-converged-v2` with explicit consumer opt-in, leaving
+   `corpus-full-v1` unchanged as an exact-SHA full execution claim.
+3. **Clean anchored source with verified gate integrity**: the source must be a
+   clean exact-SHA/exact-tree full run (no transitive delta chaining) within
+   TTL, with verified `SECTION_KIND.GATE` checks (`checkout-preparation`,
+   `injection-links`, `checkout-integrity` all `ok: true`).
+4. **Strict execution-envelope equivalence**: Node runtime, lockfile-installed
+   digest, host/platform identity, pinned environment variables, and external
+   dataset digests (`data/examples/movielens-100k/u.data`) must match between
+   source and target.
+5. **Closed proof-machinery and global-input boundary**: any change to runners,
+   classifiers, retention/delta/shadow/corpus owners, nightly scripts,
+   `package.json`, `package-lock.json`, `src/test-helpers/*`, release-proof
+   files, or test infrastructure must refuse convergence and execute whole.
+6. **Mandatory always-run floor**: safety-spine, external-toolchain,
+   exclusive-resource, host-program-requiring, directory-observing, and
+   whole-repo tests (`test/(scripts|solve|release|packaging|helm|sea|invariants|closure|model|authoring|contract|examples)/`)
+   must always execute fresh on `toSha`.
+7. **Zero-retry single-pass source provenance**: every reused obligation must
+   come from a single clean pass (`attempts.length === 1 && ok === true &&
+   assertions > 0`) on the clean source checkout and record immutable
+   `{file, fromSha, fromTree, runId, dependencyDigest, assertions}` provenance.
+8. **Authority-verified union invalidation**: the proof authority must
+   independently verify the union of changed tests, committed change selection
+   (including impact contracts and coupled pairs), sealed import-graph and
+   observer closures, `fromSha` versus `toSha` dependency digests, and pinned
+   environment observations against committed Git trees.
+9. **Non-test obligation closure**: any failed or untyped non-test obligation
+   in either source or target execution must refuse convergence and receipt
+   minting.
+10. **Independent verification and release-gate approval**: promoting
+    `corpus-converged-v2` from shadow-only sidecars to execution skipping and
+    durable `refs/lagrange-proofs/*` recording requires dedicated verifier
+    approval and explicit release-gate sign-off.
