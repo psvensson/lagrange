@@ -878,17 +878,17 @@ class OperationWorkflowRecoveryTimeout extends OperationWorkflowRecoveryStatusRe
     // fences priority-control-plane drain remote settlement even when the
     // routing-readiness probe reports the owner unready. An unfenced or
     // expired lease defers to that availability probe.
+    const readinessOptions = {
+      partitionId: operation?.partitionId || null,
+      decisionDimension: REMOVE_SAFETY_READINESS_DIMENSION,
+      participationKind: REMOVE_SAFETY_OWNER_PARTICIPATION_KIND,
+      treatDeferredAsAvailable: true,
+    };
     return resolveOperationDrainOwnerAvailability({
-      ownerNodeId,
-      nodeId: this.nodeId,
-      operation,
+      ownerNodeId, nodeId: this.nodeId, operation,
       nowMs: this.resolveTimeoutCheckNowMs(),
       isOwnerRoutingReady: () =>
-        this.isNodeReadyForRouting(ownerNodeId, {
-          partitionId: operation?.partitionId || null,
-          decisionDimension: REMOVE_SAFETY_READINESS_DIMENSION,
-          participationKind: REMOVE_SAFETY_OWNER_PARTICIPATION_KIND,
-        }),
+        this.isNodeReadyForRouting(ownerNodeId, readinessOptions),
     }).unavailable;
   }
 

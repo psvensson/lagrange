@@ -387,13 +387,18 @@ class RebalanceCoordinatorOwnerFacade {
     return this.workflowOwner.getCriticalMinReplicaCount(partitionId);
   }
 
+  observeNodeRoutingReadiness(nodeId, options = {}) {
+    return this.workflowOwner.observeNodeRoutingReadiness(nodeId, options);
+  }
+
   /**
    * @param {string} nodeId
+   * @param {Object} [options={}]
    * @return {boolean}
    * @private
    */
-  isNodeReadyForRouting(nodeId) {
-    return this.workflowOwner.isNodeReadyForRouting(nodeId);
+  isNodeReadyForRouting(nodeId, options = {}) {
+    return this.workflowOwner.isNodeReadyForRouting(nodeId, options);
   }
 
   /**

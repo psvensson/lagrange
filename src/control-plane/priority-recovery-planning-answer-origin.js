@@ -226,6 +226,23 @@ function readPriorityRecoveryPlanningAnswerOrigin(owner, nodeId) {
   return record;
 }
 
+function withIsolatedPriorityRecoveryPlanningCallFacts(owner, nodeId, fn) {
+  if (!isPlanningOwner(owner)) {
+    return fn();
+  }
+  const previousFacts = answerCallFactsByOwner.get(owner);
+  beginPriorityRecoveryPlanningAnswer(owner, nodeId);
+  try {
+    return fn();
+  } finally {
+    if (previousFacts === undefined) {
+      answerCallFactsByOwner.delete(owner);
+    } else {
+      answerCallFactsByOwner.set(owner, previousFacts);
+    }
+  }
+}
+
 export {
   PRIORITY_RECOVERY_PLANNING_ANSWER_ORIGIN,
   beginPriorityRecoveryPlanningAnswer,
@@ -235,4 +252,5 @@ export {
   readPriorityRecoveryPlanningAnswerSync,
   recordPriorityRecoveryPlanningProjectionReuse,
   statePriorityRecoveryPlanningAnswerOrigin,
+  withIsolatedPriorityRecoveryPlanningCallFacts,
 };

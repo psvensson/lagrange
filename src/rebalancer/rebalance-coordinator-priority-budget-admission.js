@@ -256,7 +256,7 @@ class RebalanceCoordinatorPriorityBudgetAdmissionMethods {
         continue;
       }
       const nodeId = replica.nodeId;
-      if (!nodeId || !this.isNodeReadyForRouting(nodeId)) {
+      if (!nodeId || !this.isNodeReadyForRouting(nodeId, {treatDeferredAsAvailable: true})) {
         continue;
       }
       occupiedAliveCount += 1;

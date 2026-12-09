@@ -26,6 +26,12 @@ import {
   shouldPreferAuthoritativeMembershipState,
 } from './membership-publication-planning-evidence.js';
 import {MembershipPublicationCoordinatorReads} from './membership-publication-coordinator-reads.js';
+import {
+  READINESS_PLANNING_OWNER_DEPENDENCIES,
+} from './readiness-planning-version-contract.js';
+import {
+  captureClusterLiveGuardFingerprint,
+} from './readiness-planning-publication-contract.js';
 
 function resolvePlanningLivenessContext(coordinator, options, nodeRows) {
   const recoveryEpochsByNodeId =
@@ -83,6 +89,7 @@ function resolveCoordinatorPublisherNodeId(options, coordinator) {
 }
 
 const CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR = ';';
+const CLUSTER_CANDIDATE_OWNER_DEPS_SEPARATOR = ':';
 
 function formatStateFieldForMemo(value) {
   const state = readStateField(value);
@@ -99,21 +106,37 @@ function formatNodeRowSemanticFingerprint(row) {
     `${nodeAddress}|${bootIncarnation}`;
 }
 
-function buildNodesSemanticMemoFingerprint(cache) {
+function collectNodesMemoSnapshot(cache) {
   const rows = cache?.getAll?.(TABLES.NODES);
   if (!Array.isArray(rows) || rows.length === 0) {
-    return '';
+    return {nodeIds: [], fingerprint: ''};
   }
   const parts = new Array(rows.length);
+  const nodeIds = [];
   for (let index = 0; index < rows.length; index += 1) {
-    parts[index] = formatNodeRowSemanticFingerprint(rows[index]);
+    const row = rows[index];
+    parts[index] = formatNodeRowSemanticFingerprint(row);
+    if (typeof row?.node_id === 'string' && row.node_id.length > 0) {
+      nodeIds.push(row.node_id);
+    }
   }
   parts.sort();
-  return parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR);
+  nodeIds.sort();
+  return {
+    nodeIds,
+    fingerprint: parts.join(CLUSTER_CANDIDATE_NODES_FINGERPRINT_SEPARATOR),
+  };
 }
 
 function readCacheTableMutationVersion(cache, tableName) {
   return cache?.getTableMutationVersion?.(tableName);
+}
+
+function formatCoordinatorOwnerDependencyGenerationsKey(token) {
+  const deps = token.ownerDependencyGenerations || {};
+  return READINESS_PLANNING_OWNER_DEPENDENCIES
+    .map((depName) => deps[depName] ?? 0)
+    .join(CLUSTER_CANDIDATE_OWNER_DEPS_SEPARATOR);
 }
 
 function formatClusterCandidateBaseMemoKey(
@@ -122,17 +145,60 @@ function formatClusterCandidateBaseMemoKey(
   token,
   pubVersion,
   cache,
+  nodesFingerprint,
+  liveGuardFingerprint,
 ) {
   const semanticSeq =
     owner.semanticGenerationTracker?.semanticChangeSequence ?? 0;
   return `${identity.globalPlanningGeneration}:` +
     `${semanticSeq}:` +
+    `${owner.cacheGeneration}:` +
+    `${owner.membershipOwnerGeneration}:` +
     `${owner.recoveryEpochRevision}:` +
     `${owner.readinessSnapshotGeneration}:` +
     `${token.transportTopologyGeneration}:` +
+    `${formatCoordinatorOwnerDependencyGenerationsKey(token)}:` +
     `${pubVersion}:` +
     `${cache.getTableMutationVersion(TABLES.NODE_ENDPOINTS)}:` +
-    `${buildNodesSemanticMemoFingerprint(cache)}`;
+    `${nodesFingerprint}:` +
+    `${liveGuardFingerprint}`;
+}
+
+function retainedSnapshotListsEqual(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right)) return false;
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (
+      left[index].nodeId !== right[index].nodeId ||
+      left[index].snapshot !== right[index].snapshot
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+const CLUSTER_CANDIDATE_MEMO_UNAVAILABLE = Object.freeze({available: false});
+
+function readCoordinatorMemoReadinessState(coordinator, options, publisherNodeId) {
+  const readiness = coordinator.controlPlaneReadinessService;
+  const owner = readiness?.readinessPlanningSnapshotOwner;
+  if (!owner || owner.stopped) return CLUSTER_CANDIDATE_MEMO_UNAVAILABLE;
+  const nowMs = normalizePositiveInteger(options.nowMs, coordinator.now());
+  const identity = readiness.readCurrentPlanningProjectionIdentity?.(
+    publisherNodeId,
+    nowMs,
+  );
+  if (!identity) return CLUSTER_CANDIDATE_MEMO_UNAVAILABLE;
+  const token = owner.captureToken();
+  if (
+    !token ||
+    token.transportTopologyValid === false ||
+    token.generationSaturated
+  ) {
+    return CLUSTER_CANDIDATE_MEMO_UNAVAILABLE;
+  }
+  return {available: true, readiness, owner, nowMs, identity, token};
 }
 
 function readClusterCandidateSyncMemoKeys(coordinator, options, publisherNodeId) {
@@ -143,35 +209,44 @@ function readClusterCandidateSyncMemoKeys(coordinator, options, publisherNodeId)
     TABLES.CONTROL_PLANE_PUBLICATIONS,
   );
   if (pubVersion === undefined) return null;
-  const readiness = coordinator.controlPlaneReadinessService;
-  const owner = readiness?.readinessPlanningSnapshotOwner;
-  if (!owner || owner.stopped) return null;
-  const nowMs = normalizePositiveInteger(options.nowMs, coordinator.now());
-  const identity = readiness.readCurrentPlanningProjectionIdentity?.(
+  const state = readCoordinatorMemoReadinessState(
+    coordinator,
+    options,
     publisherNodeId,
+  );
+  if (!state.available) return null;
+  const {readiness, owner, nowMs, identity, token} = state;
+  const nodesSnapshot = collectNodesMemoSnapshot(cache);
+  const liveGuard = captureClusterLiveGuardFingerprint(
+    readiness,
+    owner,
+    nodesSnapshot.nodeIds,
     nowMs,
   );
-  if (!identity) return null;
-  const token = owner.captureToken();
-  if (!token || token.transportTopologyValid === false) return null;
+  if (!liveGuard.available) return null;
   const baseKey = formatClusterCandidateBaseMemoKey(
     identity,
     owner,
     token,
     pubVersion,
     cache,
+    nodesSnapshot.fingerprint,
+    liveGuard.fingerprint,
   );
   const nodeGen = identity.nodePlanningGeneration ?? 0;
   return {
     baseKey,
     publisherKey: `${publisherNodeId}:${nodeGen}:${baseKey}`,
+    cache,
+    readiness,
+    retainedSnapshots: liveGuard.retainedSnapshots,
   };
 }
 
 function storeClusterCandidateSyncMemo(
   coordinator,
   publisherNodeId,
-  publisherKey,
+  memoKeys,
   candidate,
 ) {
   const frozenCandidate = deepFreeze(candidate);
@@ -179,10 +254,35 @@ function storeClusterCandidateSyncMemo(
     coordinator._clusterCandidateSyncMemoByPublisher = new Map();
   }
   coordinator._clusterCandidateSyncMemoByPublisher.set(publisherNodeId, {
-    key: publisherKey,
+    key: memoKeys.publisherKey,
+    cache: memoKeys.cache,
+    readiness: memoKeys.readiness,
+    retainedSnapshots: memoKeys.retainedSnapshots,
     candidate: frozenCandidate,
   });
   return frozenCandidate;
+}
+
+function memoEntryMatchesKeys(entry, expectedKey, memoKeys) {
+  return Boolean(entry) &&
+    entry.key === expectedKey &&
+    entry.cache === memoKeys.cache &&
+    entry.readiness === memoKeys.readiness &&
+    retainedSnapshotListsEqual(
+      entry.retainedSnapshots,
+      memoKeys.retainedSnapshots,
+    );
+}
+
+function invalidateClusterCandidateMemoOnOwnerSwap(coordinator, memoKeys) {
+  const baseMemo = coordinator._clusterCandidateBaseSyncMemo;
+  if (
+    baseMemo &&
+    (baseMemo.cache !== memoKeys.cache ||
+      baseMemo.readiness !== memoKeys.readiness)
+  ) {
+    coordinator.clearClusterCandidateSyncMemos();
+  }
 }
 
 function readMemoizedClusterCandidateSync(
@@ -191,21 +291,23 @@ function readMemoizedClusterCandidateSync(
   publisherNodeId,
 ) {
   if (memoKeys === null) return null;
+  invalidateClusterCandidateMemoOnOwnerSwap(coordinator, memoKeys);
   const cached = coordinator._clusterCandidateSyncMemoByPublisher?.get(
     publisherNodeId,
   );
-  if (cached?.key === memoKeys.publisherKey) {
+  if (memoEntryMatchesKeys(cached, memoKeys.publisherKey, memoKeys)) {
     return cached.candidate;
   }
-  if (coordinator._clusterCandidateBaseSyncMemo?.key === memoKeys.baseKey) {
+  const baseMemo = coordinator._clusterCandidateBaseSyncMemo;
+  if (memoEntryMatchesKeys(baseMemo, memoKeys.baseKey, memoKeys)) {
     const projected = projectMembershipPublicationCandidateForPublisher(
-      coordinator._clusterCandidateBaseSyncMemo.base,
+      baseMemo.base,
       publisherNodeId,
     );
     return storeClusterCandidateSyncMemo(
       coordinator,
       publisherNodeId,
-      memoKeys.publisherKey,
+      memoKeys,
       projected,
     );
   }
@@ -225,14 +327,32 @@ function storeDerivedClusterCandidateSync(
     options,
     publisherNodeId,
   );
-  if (postKeys?.baseKey === memoKeys.baseKey) {
-    coordinator._clusterCandidateBaseSyncMemo = {key: memoKeys.baseKey, base};
+  if (
+    postKeys?.baseKey === memoKeys.baseKey &&
+    retainedSnapshotListsEqual(
+      postKeys.retainedSnapshots,
+      memoKeys.retainedSnapshots,
+    )
+  ) {
+    coordinator._clusterCandidateBaseSyncMemo = {
+      key: memoKeys.baseKey,
+      cache: memoKeys.cache,
+      readiness: memoKeys.readiness,
+      retainedSnapshots: memoKeys.retainedSnapshots,
+      base,
+    };
   }
-  if (postKeys?.publisherKey === memoKeys.publisherKey) {
+  if (
+    postKeys?.publisherKey === memoKeys.publisherKey &&
+    retainedSnapshotListsEqual(
+      postKeys.retainedSnapshots,
+      memoKeys.retainedSnapshots,
+    )
+  ) {
     return storeClusterCandidateSyncMemo(
       coordinator,
       publisherNodeId,
-      memoKeys.publisherKey,
+      memoKeys,
       candidate,
     );
   }
@@ -241,6 +361,11 @@ function storeDerivedClusterCandidateSync(
 
 class MembershipPublicationCoordinatorPlanning extends
   MembershipPublicationCoordinatorReads {
+  clearClusterCandidateSyncMemos() {
+    this._clusterCandidateBaseSyncMemo = null;
+    this._clusterCandidateSyncMemoByPublisher?.clear();
+  }
+
   deriveClusterMembershipCandidateSync(options = {}) {
     const publisherNodeId = resolveCoordinatorPublisherNodeId(options, this);
     const memoKeys = readClusterCandidateSyncMemoKeys(

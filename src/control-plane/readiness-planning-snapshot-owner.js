@@ -123,8 +123,9 @@ function createPlanningQueue(owner, options) {
     now: owner.now,
     setTimeoutFn: owner.service?.setTimeoutFn,
     clearTimeoutFn: owner.service?.clearTimeoutFn,
-    reconcileFn: (_queueOwnerKey, _reasons, context) =>
-      runReadinessActivity(() => owner.reconcile(context?.ownerKey, context)),
+    reconcileFn: (queueOwnerKey, _reasons, context) =>
+      runReadinessActivity(() =>
+        owner.runQueuedReconcile(queueOwnerKey, context)),
     retryPolicy: {
       isRetryableError: isReadinessBuildFailureRetryable,
       getRetryAfterMs: getReadinessBuildRetryAfterMs,
@@ -266,23 +267,6 @@ class ReadinessPlanningSnapshotOwner {
     return queueOwnerKey;
   }
 
-  enqueueBuildAndWait(
-    ownerKey,
-    reason,
-    options = {},
-    token = this.captureToken(),
-  ) {
-    if (this.stopped || !ownerKey) {
-      return Promise.resolve(null);
-    }
-    const {queueOwnerKey, context} = this.prepareBuildEnqueue(
-      ownerKey,
-      options,
-      token,
-    );
-    return this.queue.enqueueAndWait(queueOwnerKey, reason, context);
-  }
-
   rememberBuildOptions(ownerKey, buildOptionsKey, options) {
     let variants = mapGet(this.buildOptionsByOwnerAndBuildKey, ownerKey);
     if (!variants) {
@@ -314,6 +298,7 @@ class ReadinessPlanningSnapshotOwner {
       );
       if (completedVariants) mapDelete(completedVariants, oldestKey);
       const queueOwnerKey = buildQueueOwnerKey(ownerKey, oldestKey);
+      this.settleBuildWaiters(queueOwnerKey, null);
       this.queue.discard(queueOwnerKey);
       mapDelete(this.logicalOwnerKeyByQueueOwnerKey, queueOwnerKey);
     }
@@ -767,6 +752,7 @@ class ReadinessPlanningSnapshotOwner {
   shutdown() {
     if (this.stopped) return;
     this.stopped = true;
+    this.settleAllBuildWaiters(null);
     this.nodeLivenessUnsubscribe();
     this.capacityUnsubscribe();
     this.queue.shutdown();

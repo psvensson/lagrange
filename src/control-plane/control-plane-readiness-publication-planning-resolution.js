@@ -10,7 +10,9 @@ import {
   isResolvedNodePlanningAnswerForContext,
   rememberResolvedNodePlanningAnswer,
 } from './readiness-resolved-planning-answer-context.js';
-import {readPriorityRecoveryPlanningAnswerCallRetention} from './priority-recovery-planning-answer-origin.js';
+import {
+  readPriorityRecoveryPlanningAnswerCallRetention,
+} from './priority-recovery-planning-answer-origin.js';
 import {freezeImmutableOwnData} from '../utils/deep-freeze.js';
 
 const {
@@ -582,18 +584,12 @@ function shouldPersistReadinessSnapshot(service, options = {}) {
 }
 
 function buildDirectMembershipPublicationPlanningAnswer(
-  service,
-  nodeId,
-  observedAt,
-  membershipPublication,
+  service, nodeId, observedAt, membershipPublication,
 ) {
   return service.resolvePriorityRecoveryPlanningAnswer(
-    nodeId,
-    observedAt,
+    nodeId, observedAt,
     service.buildMembershipPublicationPlanningSnapshot({
-      nodeId,
-      observedAt,
-      membershipPublication,
+      nodeId, observedAt, membershipPublication,
     }),
   );
 }

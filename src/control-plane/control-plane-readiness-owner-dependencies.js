@@ -93,6 +93,7 @@ function clearPlanningSourceDerivedMemos(service) {
   service.membershipPublicationPlanningSnapshotMemoByNodeId?.clear();
   service.membershipPlanningSnapshotSyncMemoByPublisher?.clear();
   service.membershipPlanningSnapshotAsyncMemoByPublisher?.clear();
+  service.directPublicationReadinessMemoByNodeId?.clear();
 }
 
 /**

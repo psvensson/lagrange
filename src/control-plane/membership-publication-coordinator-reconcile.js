@@ -667,6 +667,7 @@ class MembershipPublicationCoordinatorReconcile extends
 
   stopOwnerMembershipDriver() {
     this.detachFormationLatchTriggers?.();
+    this.clearClusterCandidateSyncMemos?.();
     if (this.ownerMembershipDriverTimer) {
       const clearIntervalFn =
         typeof this.ownerMembershipDriverClearInterval === 'function' ?
