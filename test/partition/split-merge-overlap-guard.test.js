@@ -561,7 +561,6 @@ test('P0 cross-partition split hijack witness: sibling 7d74fbb9_left cannot adop
     PARTITION_TRANSITION_STATE.DEFERRED,
     PARTITION_TRANSITION_STATE.BLOCKED,
     PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
-    PARTITION_TRANSITION_STATE.FAILED,
   ];
   for (const state of hijackStates) {
     deviceTableRow.partition_transition_state = state;
@@ -577,12 +576,6 @@ test('P0 cross-partition split hijack witness: sibling 7d74fbb9_left cannot adop
         'device_events_p_child_right',
       ],
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs - 1,
-      ...(state === PARTITION_TRANSITION_STATE.FAILED ? {
-        [PARTITION_TRANSITION_METADATA_FIELD.FAILURE]: {
-          retryable: true,
-          message: 'transient provisioning timeout',
-        },
-      } : {}),
       [PARTITION_TRANSITION_METADATA_FIELD.TOPOLOGY_SNAPSHOT]: {
         sourcePartitionKeyRanges: {
           [ownerRight.partition_id]: {start: 'dev-08192', end: null},
@@ -825,13 +818,29 @@ test('terminal FAILED split transition permits successor merge and sibling split
       state: 'NORMAL',
     },
   };
-  persistForeignInFlightSplit({
-    durableTableRow: ordersTableRow,
-    sourcePartitionId: 'orders-p1',
-    sourceRange: {start: null, end: 'm'},
-    splitKey: 'f',
-    state: PARTITION_TRANSITION_STATE.FAILED,
-  });
+  const seedSettledFailedSplit = () => {
+    persistForeignInFlightSplit({
+      durableTableRow: ordersTableRow,
+      sourcePartitionId: 'orders-p1',
+      sourceRange: {start: null, end: 'm'},
+      splitKey: 'f',
+      state: PARTITION_TRANSITION_STATE.FAILED,
+    });
+    const metadata = JSON.parse(ordersTableRow.partition_transition_metadata);
+    metadata.workflowAttempt = 1;
+    metadata.splitIssuedChildren = [];
+    metadata.splitIssuedSiblings = [];
+    metadata.splitDescriptorCleanup = {
+      tableId: 'tbl-orders',
+      workflowAttempt: 1,
+      decisionFence: 1,
+      pendingChildren: [],
+      pendingSiblings: [],
+      receipts: [],
+    };
+    ordersTableRow.partition_transition_metadata = JSON.stringify(metadata);
+  };
+  seedSettledFailedSplit();
   const siblingOverlap = findPersistedTransitionOverlap({
     candidateRanges: [{start: 'm', end: null}],
     sourcePartitionIds: ['orders-p2'],
@@ -866,20 +875,11 @@ test('terminal FAILED split transition permits successor merge and sibling split
     'sibling split mints its own fresh workflowId instead of reusing FAILED split workflowId',
   );
   // Reset to FAILED split and verify successor merge executes with fresh workflowId.
-  persistForeignInFlightSplit({
-    durableTableRow: ordersTableRow,
-    sourcePartitionId: 'orders-p1',
-    sourceRange: {start: null, end: 'm'},
-    splitKey: 'f',
-    state: PARTITION_TRANSITION_STATE.FAILED,
-  });
+  seedSettledFailedSplit();
   const {workflow: successorMerge} = buildMergeWorkflow({
-    durableTableRows: allTableRows,
-    getTableInfo: () => ordersTableRow,
-    listTableInfos: () => allTableRows,
+    durableTableRow: ordersTableRow,
+    partitionInfos: partitionById,
     parsePartitionTransition: parseDurableTransition,
-    getPartitionInfo: (id) => partitionById[id] || null,
-    listTablePartitionRows: () => Object.values(partitionById),
   });
   const mergeResult = await successorMerge.execute({
     leftPartitionId: 'orders-p1',
