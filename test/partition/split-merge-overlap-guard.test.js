@@ -464,12 +464,8 @@ test('restart-surviving-guard (split): a fresh split workflow ' +
     'fresh split instance still refuses after simulated restart');
 });
 
-test('same-partition retryable durable transitions resume while foreign-partition ' +
-  'retryable transitions refuse cross-partition hijacking', async (t) => {
-  const ordersTableRow = createDurableTableRow('tbl-orders', 'orders', 2);
-  const allTableRows = [ordersTableRow];
-  const partitionById = {
-    ...createThreePartitionInfos(),
+function createTwoOrderPartitions() {
+  return {
     'orders-p1': {
       partition_id: 'orders-p1',
       table_id: 'tbl-orders',
@@ -496,6 +492,16 @@ test('same-partition retryable durable transitions resume while foreign-partitio
       size_bytes: 64,
       state: 'NORMAL',
     },
+  };
+}
+
+test('same-partition retryable durable transitions resume while foreign-partition ' +
+  'retryable transitions refuse cross-partition hijacking', async (t) => {
+  const ordersTableRow = createDurableTableRow('tbl-orders', 'orders', 2);
+  const allTableRows = [ordersTableRow];
+  const partitionById = {
+    ...createThreePartitionInfos(),
+    ...createTwoOrderPartitions(),
   };
   // A DEFERRED transition owned by orders-p1 resumes cleanly for orders-p1.
   persistForeignInFlightSplit({
@@ -790,34 +796,7 @@ test('terminal FAILED split transition permits successor merge and sibling split
   'with fresh workflow identities while DEFERRED still blocks hijack', async (t) => {
   const ordersTableRow = createDurableTableRow('tbl-orders', 'orders', 2);
   const allTableRows = [ordersTableRow];
-  const partitionById = {
-    'orders-p1': {
-      partition_id: 'orders-p1',
-      table_id: 'tbl-orders',
-      table_name: 'orders',
-      partition_key_start: null,
-      partition_key_end: 'm',
-      partition_key_type: 'TEXT',
-      partition_version: 1,
-      replica_count: 2,
-      leader_node_id: 'node-a',
-      size_bytes: 64,
-      state: 'NORMAL',
-    },
-    'orders-p2': {
-      partition_id: 'orders-p2',
-      table_id: 'tbl-orders',
-      table_name: 'orders',
-      partition_key_start: 'm',
-      partition_key_end: null,
-      partition_key_type: 'TEXT',
-      partition_version: 1,
-      replica_count: 2,
-      leader_node_id: 'node-a',
-      size_bytes: 64,
-      state: 'NORMAL',
-    },
-  };
+  const partitionById = createTwoOrderPartitions();
   const seedSettledFailedSplit = () => {
     persistForeignInFlightSplit({
       durableTableRow: ordersTableRow,
