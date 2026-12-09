@@ -1,28 +1,8 @@
-// Leader checkpoint cadence owner (quest raft-snapshot-live-rebuild, spec
-// solve/specs/raft-snapshot-transfer-install/live-rebuild-design.md, S6
-// Phase A link 1; raft-rs ownership in SN1 / F5). A tick riding the existing
-// 1s prepared-state-hold sweep
-// (partition-service-participant-transaction-cadence-methods.js). The sweep
-// fires on ALL roles every second and checkpoint creation is async and can
-// exceed a second, so THE TICK owns its own role gate (leader-only,
-// re-checked after the creation await since role can change mid-creation) AND
-// an in-flight flag. In-memory and control-plane partitions are typed
-// refusals. On fire: one S1 checkpoint with the cache-derived identity and
-// raft-rs group witness, the S5 retention sweep with the FULL pin set, and
-// proof-gated compaction on the raft-rs durable store.
-//
-// Decision table (evaluated top-down, first row wins):
-//   in-memory dbPath or control-plane partition -> UNSUPPORTED_PARTITION
-//   tick already in flight                      -> ALREADY_IN_FLIGHT
-//   role !== leader, shut down, or db closed    -> NOT_LEADER
-//   no raft-rs durable record present           -> COMMITTED_LOG_UNSUPPORTED
-//   entries < entryThreshold AND logBytes < byteThreshold:
-//     valid uncompacted checkpoint exists       -> COMPACTED / CHECKPOINTED
-//     otherwise                                 -> BELOW_THRESHOLD
-//   creation outcome !== CREATED                -> CREATION_REFUSED
-//   role lost across the creation await         -> LEADERSHIP_LOST_MID_CREATION
-//   compaction outcome === COMPACTED            -> COMPACTED (+ sweep)
-//   otherwise                                   -> CHECKPOINTED (+ sweep)
+// Leader/follower checkpoint cadence owner (SN1 / F5). Rides the 1s
+// prepared-state-hold sweep; owns its role gate (re-checked after async
+// creation) and in-flight flag. In-memory and control-plane partitions are
+// typed refusals. On fire: S1 checkpoint, S5 retention sweep with full pins,
+// proof-gated compaction on raft-rs durable store, and non-blocking WAL hygiene.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -47,6 +27,7 @@ import {resolveActiveMirrorRetentionBarrierIndex} from './partition-committed-st
 import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect-retention.js';
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
 import {gatherRetentionPins, isCatchupInstallActive, sweepCheckpointGenerations} from '../raft/snapshot-retention.js';
+import {inspectDbPathCustody} from '../storage/retained-read-view-custody.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 
 const {CONTROL_PLANE_PARTITION_IDS, PARTITION_SERVICE_DEFAULT} = PARTITION_SERVICE_SHARED;
@@ -82,10 +63,54 @@ const STAT_STAMP_OPTIONS = Object.freeze({bigint: true, throwIfNoEntry: false});
 // 25 ms of current wall time so same-jiffy in-place overwrites cannot collide.
 const RACY_STAT_WINDOW_NS = 25_000_000n;
 const NS_PER_MS = 1_000_000n;
+const LOCAL_STR_FUNCTION = 'function';
+const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
+const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 const RAFT_SNAPSHOT_CADENCE_DEFAULT = Object.freeze({
-  ENTRY_THRESHOLD: 10000,
-  BYTE_THRESHOLD_BYTES: 256 * CADENCE_MIB,
+  ENTRY_THRESHOLD: 2500,
+  BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB,
 });
+
+function runWalCheckpointPragma(db, pragma) {
+  const startMs = readRaftDurabilityClockMs();
+  const rows = db.pragma(pragma);
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  recordRaftWalCheckpoint({
+    durationMs: readRaftDurabilityClockMs() - startMs,
+    busyPages: Number.isFinite(row?.busy) ? row.busy : 0,
+    logPages: Number.isFinite(row?.log) ? row.log : 0,
+    checkpointedPages: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
+  });
+  return row;
+}
+
+function isCompactedLogDrainReadyForWal(compaction) {
+  return compaction?.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED &&
+    compaction.logDrainComplete !== false &&
+    compaction.removedEntryCount > 0;
+}
+
+function isWalCheckpointDbReady(db) {
+  return Boolean(db?.open) && !db.memory && !db.inTransaction;
+}
+
+function canTruncatePassiveWal(dbPath, passive) {
+  return Boolean(passive) && passive.busy === 0 && passive.log > 0 &&
+    passive.checkpointed === passive.log &&
+    !inspectDbPathCustody(dbPath, {preserveIdleTermReaders: true})
+      .hasLiveOrUnclosedReaders;
+}
+
+function checkpointCompactedReplicaWal(service, compaction) {
+  if (!isCompactedLogDrainReadyForWal(compaction) ||
+      !isWalCheckpointDbReady(service?.db)) {
+    return;
+  }
+  const passive = runWalCheckpointPragma(service.db, WAL_CHECKPOINT_PASSIVE_PRAGMA);
+  if (canTruncatePassiveWal(service.dbPath, passive)) {
+    runWalCheckpointPragma(service.db, WAL_CHECKPOINT_TRUNCATE_PRAGMA);
+  }
+}
 
 function isStatPastRacyWindow(stat, nowNs) {
   return (nowNs - stat.mtimeNs) >= RACY_STAT_WINDOW_NS &&
@@ -424,6 +449,7 @@ async function resumeCompactedLogDrainAsync(service, checkpointsRoot, thresholds
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
   if (compaction.logDrainComplete === false) logCompactionDrainIncomplete(service, compaction);
+  checkpointCompactedReplicaWal(service, compaction);
   return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED, {
     compaction,
     checkpointedIndex: thresholds.checkpointedIndex,
@@ -474,6 +500,7 @@ async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation
     }),
   });
   const compaction = await compactToGenerationAsync(service, creation, options);
+  checkpointCompactedReplicaWal(service, compaction);
   return buildSweepCompactionOutcome(service, creation, sweep, compaction);
 }
 
@@ -553,16 +580,10 @@ function handleCadenceTickError(service, error) {
 
 /**
  * Create the checkpoint cadence owner for one partition service (runs on both
- * leaders and followers so follower logs and WASM MemStorage stay bounded and
- * leadership transitions never inherit uncompacted logs). The returned tick
- * NEVER rejects — every path is a typed frozen outcome, and unexpected errors
- * are logged explicitly.
- * @param {Object} options cadence options
- * @param {Object} options.service the owning PartitionService
- * @param {number} [options.entryThreshold] committed-entry trigger override
- * @param {number} [options.byteThresholdBytes] pending-log-byte trigger override
- * @param {Function} [options.onAfterCreateCheckpoint] optional hook after creation
- * @return {Object} frozen {tick(nowMs), isInFlight()}
+ * leaders and followers so logs and WASM MemStorage stay bounded).
+ * @param {Object} options - {service, entryThreshold?, byteThresholdBytes?,
+ *   onAfterCreateCheckpoint?}.
+ * @return {Object} Frozen {tick(nowMs), isInFlight(), whenIdle()}.
  */
 async function executeBelowThresholdTickAsync(service, checkpointsRoot, thresholds, options) {
   const uncompactedPinned = isCompactionPinnedByMirrorBarrier(
@@ -661,7 +682,6 @@ function createPartitionSnapshotCadence(options) {
 }
 
 const DEFAULT_SERVICE_SNAPSHOT_THRESHOLD = 10000;
-const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 const CADENCE_STATUS_COMPACTED = 'compacted';
 const CADENCE_STATUS_SKIPPED = 'skipped';
 const CADENCE_STATUS_FAILED = 'failed';
@@ -679,17 +699,16 @@ function hasDurableCompactionSupport(service) {
 function resolveCompactionTargetFn(service) {
   if (!service) return null;
   if (service.raftBackend === null) {
-    return typeof service.raft?.compactLog === 'function' ?
-      (idx) => service.raft.compactLog(idx) :
-      null;
+    return typeof service.raft?.compactLog === LOCAL_STR_FUNCTION ?
+      (idx) => service.raft.compactLog(idx) : null;
   }
-  if (typeof service.compactDurableRaftLog === 'function') {
+  if (typeof service.compactDurableRaftLog === LOCAL_STR_FUNCTION) {
     return (idx) => service.compactDurableRaftLog(idx);
   }
-  if (typeof service.raftBackend?.compactLog === 'function') {
+  if (typeof service.raftBackend?.compactLog === LOCAL_STR_FUNCTION) {
     return (idx) => service.raftBackend.compactLog(idx);
   }
-  if (typeof service.raft?.compactLog === 'function' &&
+  if (typeof service.raft?.compactLog === LOCAL_STR_FUNCTION &&
       hasDurableCompactionSupport(service)) {
     return (idx) => service.raft.compactLog(idx);
   }
@@ -714,32 +733,19 @@ function resolveServiceSnapshotThreshold(service) {
 
 function resolveServiceCommitIndex(service) {
   const candidates = [
-    service?.lastCommittedIndex,
-    service?.lastIncludedIndex,
-    service?.commitIndex,
-    service?.raft?.commitIndex,
-    service?.raft?.lastApplied,
-    service?.lastCheckpointedCommitIndex,
+    service?.lastCommittedIndex, service?.lastIncludedIndex,
+    service?.commitIndex, service?.raft?.commitIndex,
+    service?.raft?.lastApplied, service?.lastCheckpointedCommitIndex,
   ];
   for (const candidate of candidates) {
-    if (candidate !== undefined && candidate !== null) {
-      return candidate;
-    }
+    if (candidate !== undefined && candidate !== null) return candidate;
   }
   return 0;
 }
 
 function runServiceLogCompaction(service, compactFn, commitIndex) {
-  if (service.raftBackend !== null && typeof service.db?.pragma === 'function') {
-    const startMs = readRaftDurabilityClockMs();
-    const rows = service.db.pragma(WAL_CHECKPOINT_TRUNCATE_PRAGMA);
-    const row = Array.isArray(rows) ? rows[0] : rows;
-    recordRaftWalCheckpoint({
-      durationMs: readRaftDurabilityClockMs() - startMs,
-      busyPages: Number.isFinite(row?.busy) ? row.busy : 0,
-      logPages: Number.isFinite(row?.log) ? row.log : 0,
-      checkpointedPages: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
-    });
+  if (service.raftBackend !== null && typeof service.db?.pragma === LOCAL_STR_FUNCTION) {
+    runWalCheckpointPragma(service.db, WAL_CHECKPOINT_TRUNCATE_PRAGMA);
   }
   const compactionResult = compactFn(commitIndex);
   service.lastCheckpointedCommitIndex = commitIndex;
@@ -783,6 +789,7 @@ function evaluatePartitionSnapshotCadence(service) {
 }
 
 export {
+  RAFT_SNAPSHOT_CADENCE_DEFAULT,
   RAFT_SNAPSHOT_CADENCE_OUTCOME,
   canCompactPartitionRaftLog,
   createPartitionSnapshotCadence,

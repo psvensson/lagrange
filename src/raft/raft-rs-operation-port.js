@@ -350,12 +350,12 @@ function closeDispatcher(dispatcher, lifecycle) {
   if (dispatcher === null) {
     return coreOk(CLOSED_WITHOUT_RUNTIME);
   }
-  // The close is synchronous work: its admitted turn, or the admission's
-  // refusal, settles in this run.
+  // Even after retirement/reseed-hold, an opened dispatcher owns its WASM
+  // handle until closed; enterCore: true invokes only `free` (no Raft work).
   return lifecycle.active ?
     lifecycle.execute(() =>
       settledTurn(dispatcher.close({enterCore: true}))).result :
-    dispatcher.close({enterCore: false});
+    dispatcher.close({enterCore: true});
 }
 
 function subscribePortEvent(listeners, eventName, listener) {

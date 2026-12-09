@@ -349,5 +349,6 @@ export {
   pinCatchupInstallRoot,
   pinGenerationInProcess,
   RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT,
+  removeGenerationDirectory,
   sweepCheckpointGenerations,
 };

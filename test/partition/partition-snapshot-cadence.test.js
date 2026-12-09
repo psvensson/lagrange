@@ -8,6 +8,9 @@ import {describe, it} from 'node:test';
 import Database from 'better-sqlite3';
 
 import {LoggingService} from '../../src/logging/logging-service.js';
+import {
+  readRaftDurabilityCensusSnapshot,
+} from '../../src/diagnostics/raft-durability-census.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
@@ -16,6 +19,7 @@ import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js'
 import {createPartitionServiceLifecycleMethods} from
   '../../src/partition/partition-service-lifecycle-methods.js';
 import {
+  RAFT_SNAPSHOT_CADENCE_DEFAULT,
   RAFT_SNAPSHOT_CADENCE_OUTCOME,
   canCompactPartitionRaftLog,
   createPartitionSnapshotCadence,
@@ -269,37 +273,37 @@ describe('partition snapshot cadence', () => {
     });
   });
 
-  describe('shutdown awaits in-flight snapshotCadence and guards closed-DB backup', () => {
-    function seedCadenceFixture(t, partitionId = 'cadence-d3-p1') {
-      const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadence-d3-'));
-      t.after(() => fs.rmSync(workDir, {recursive: true, force: true}));
-      const dbPath = path.join(workDir, 'replica.db');
-      const db = new Database(dbPath);
-      t.after(() => {
-        if (db.open) db.close();
+  function seedCadenceFixture(t, partitionId = 'cadence-d3-p1') {
+    const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cadence-d3-'));
+    t.after(() => fs.rmSync(workDir, {recursive: true, force: true}));
+    const dbPath = path.join(workDir, 'replica.db');
+    const db = new Database(dbPath);
+    t.after(() => {
+      if (db.open) db.close();
+    });
+    const registry = new RaftRsPeerIdentityRegistry(db);
+    const r1 = registry.registerReplica(`${partitionId}-r1`);
+    const confState = {
+      voters: [r1], learners: [], votersOutgoing: [], learnersNext: [], autoLeave: false,
+    };
+    const store = new RaftRsDurableStore(db);
+    db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)');
+    db.prepare('INSERT INTO items (id, val) VALUES (1, ?)').run('hello');
+    store.transaction(() => {
+      store.putBootstrapAppliedState(partitionId, confState, {
+        bootstrapIndex: '0', admissionIndex: '0', membershipGenerationIndex: '0',
       });
-      const registry = new RaftRsPeerIdentityRegistry(db);
-      const r1 = registry.registerReplica(`${partitionId}-r1`);
-      const confState = {
-        voters: [r1], learners: [], votersOutgoing: [], learnersNext: [], autoLeave: false,
-      };
-      const store = new RaftRsDurableStore(db);
-      db.exec('CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT)');
-      db.prepare('INSERT INTO items (id, val) VALUES (1, ?)').run('hello');
-      store.transaction(() => {
-        store.putBootstrapAppliedState(partitionId, confState, {
-          bootstrapIndex: '0', admissionIndex: '0', membershipGenerationIndex: '0',
-        });
-        store.appendEntries(partitionId, [{
-          index: '1', term: '1', entryType: 0,
-          data: Buffer.from(JSON.stringify({sql: 'INSERT'})).toString('base64'),
-        }]);
-        store.putAppliedState(partitionId, '1', confState, undefined, '1');
-        store.putHardState(partitionId, {term: '1', vote: r1, commit: '1'});
-      });
-      return {dbPath, db, partitionId, checkpointsRoot: resolveReplicaCheckpointsRoot(dbPath)};
-    }
+      store.appendEntries(partitionId, [{
+        index: '1', term: '1', entryType: 0,
+        data: Buffer.from(JSON.stringify({sql: 'INSERT'})).toString('base64'),
+      }]);
+      store.putAppliedState(partitionId, '1', confState, undefined, '1');
+      store.putHardState(partitionId, {term: '1', vote: r1, commit: '1'});
+    });
+    return {dbPath, db, partitionId, checkpointsRoot: resolveReplicaCheckpointsRoot(dbPath)};
+  }
 
+  describe('shutdown awaits in-flight snapshotCadence and guards closed-DB backup', () => {
     it('shutdown() awaits in-flight snapshotCadence tick before closing DB and logs zero errors', async (t) => {
       const {dbPath, db, partitionId, checkpointsRoot} = seedCadenceFixture(t);
       LoggingService.resetInstance();
@@ -426,6 +430,57 @@ describe('partition snapshot cadence', () => {
       assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER);
       assert.deepEqual(loggedErrors, [],
         'closed-DB backup during teardown logs zero Partition snapshot cadence tick failed errors');
+    });
+  });
+
+  describe('bounded default cadence thresholds and post-compaction WAL hygiene', () => {
+    it('exports bounded default thresholds (16 MiB byte ceiling, 2,500 entry ceiling)', () => {
+      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 16 * 1024 * 1024);
+      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD, 2500);
+    });
+
+    it('truncates replica -wal and records durability census after async log compaction drain', async (t) => {
+      const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-wal-hygiene-p1');
+      db.pragma('journal_mode = WAL');
+      const payload = Buffer.from('X'.repeat(4096), 'utf8').toString('base64');
+      db.transaction(() => {
+        const ins = db.prepare(
+          'INSERT OR REPLACE INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+        );
+        for (let idx = 1; idx <= 40; idx += 1) {
+          ins.run(partitionId, idx, payload);
+        }
+        db.prepare('UPDATE _raft_rs_hard_state SET commit_index = 40 WHERE group_id = ?')
+          .run(partitionId);
+        db.prepare('UPDATE _raft_rs_applied_state SET applied_index = 40 WHERE group_id = ?')
+          .run(partitionId);
+      })();
+      const walPath = `${dbPath}-wal`;
+      assert.ok(fs.existsSync(walPath) && fs.statSync(walPath).size > 0,
+        'setup: replica -wal is non-empty before compaction');
+
+      const beforeWalCheckpoints = readRaftDurabilityCensusSnapshot().walCheckpoints.count;
+      const service = {
+        partitionId,
+        tableName: 'items',
+        dbPath,
+        db,
+        role: RAFT_ROLE.LEADER,
+        isShutdown: false,
+        isShuttingDown: false,
+      };
+      const cadence = createPartitionSnapshotCadence({service, entryThreshold: 10});
+      const outcome = await cadence.tick(Date.now());
+      assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+      assert.equal(outcome.logDrainComplete, true);
+      assert.ok(outcome.compaction.removedEntryCount >= 40);
+
+      const afterWalCheckpoints = readRaftDurabilityCensusSnapshot().walCheckpoints.count;
+      assert.ok(afterWalCheckpoints > beforeWalCheckpoints,
+        'post-compaction WAL checkpoint recorded in durability census');
+      const walSizeAfter = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
+      assert.equal(walSizeAfter, 0,
+        'post-compaction WAL hygiene truncates unpinned replica -wal to 0 bytes');
     });
   });
 });

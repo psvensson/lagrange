@@ -2,6 +2,7 @@ import {inspectDbPathCustody} from '../storage/retained-read-view-custody.js';
 import {
   listSplitSnapshotArtifactPaths,
 } from '../partition/partition-split-snapshot-reader.js';
+import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
 
 const REPLICA_STORAGE_ARTIFACT_SUFFIXES = Object.freeze([
   '',
@@ -35,6 +36,10 @@ function replicaStorageArtifactPaths(fs, dbPath) {
 function replicaStorageArtifactsAbsent(fs, dbPath) {
   return replicaStorageArtifactPaths(fs, dbPath).every((artifactPath) =>
     !fs.existsSync(artifactPath));
+}
+
+function checkpointArtifactsAbsent(fs, replicaPath) {
+  return !fs.existsSync(resolveReplicaCheckpointsRoot(replicaPath));
 }
 
 async function removeReplicaStorageArtifacts(fs, dbPath, beforeRemove) {
@@ -85,6 +90,7 @@ async function removeReplicaStorageArtifacts(fs, dbPath, beforeRemove) {
 
 export {
   REPLICA_STORAGE_ARTIFACT_OUTCOME,
+  checkpointArtifactsAbsent,
   removeReplicaStorageArtifacts,
   replicaStorageArtifactsAbsent,
 };

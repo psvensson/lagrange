@@ -280,18 +280,20 @@ test('P5 merge, a create lost after its durable flip: DISPATCHED stays ' +
 test('P6 a retried plan carries its children\'s marks; a reused id without ' +
   'one gets none; fresh ids are NONE', async (t) => {
   const {workflow} = buildWorkflow({parsePartitionTransition});
+  const sourcePartition = {partition_id: 'tbl-users-p1'};
   const prior = (targetProvisioning) => ({
     state: PARTITION_TRANSITION_STATE.DEFERRED,
-    metadata: {splitKey: 'm', targetPartitionIds: [LEFT, RIGHT],
+    metadata: {sourcePartitionId: sourcePartition.partition_id, splitKey: 'm',
+      targetPartitionIds: [LEFT, RIGHT],
       ...(targetProvisioning ? {targetProvisioning} : {})},
   });
   const carried = workflow.buildSplitPlanTransitionMetadata(
     workflow.resolvePersistedSplitPlan(prior({[LEFT]: 'dispatched',
-      [RIGHT]: 'none'}), {}));
+      [RIGHT]: 'none'}), sourcePartition));
   t.same(carried.targetProvisioning, {[LEFT]: 'dispatched', [RIGHT]: 'none'},
     'a retried plan keeps the prior record\'s marks');
   const legacy = workflow.buildSplitPlanTransitionMetadata(
-    workflow.resolvePersistedSplitPlan(prior(null), {}));
+    workflow.resolvePersistedSplitPlan(prior(null), sourcePartition));
   t.same(legacy.targetProvisioning, {},
     'a reused id with no mark gets none (membership required)');
   const fresh = workflow.buildSplitPlanTransitionMetadata({medianKey: 'm',

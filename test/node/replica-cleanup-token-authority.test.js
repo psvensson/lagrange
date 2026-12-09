@@ -24,6 +24,12 @@ import {
   ReplicaCleanupTombstoneOwner,
 } from '../../src/node/replica-cleanup-tombstone-owner.js';
 import {
+  resolveReplicaCheckpointsRoot,
+} from '../../src/raft/snapshot-install.js';
+import {
+  pinCatchupInstallRoot,
+} from '../../src/raft/snapshot-retention.js';
+import {
   createLifecycleServiceRow,
   createLifecycleStateStore,
 } from '../test-helpers/lifecycle-state-store.js';
@@ -198,3 +204,109 @@ test('P7 lost cleanup outcomes resolve by authoritative token observation',
     t.equal(takeover.ownerToken, 'token-takeover',
       'a durable takeover with a lost ack is recognised by its token');
   });
+
+function seedReplicaCheckpoints(dataDir, replicaId, options = {}) {
+  const partitionDir = path.join(dataDir, 'partitions', PARTITION_ID);
+  fs.mkdirSync(partitionDir, {recursive: true});
+  const dbPath = path.join(partitionDir, `${replicaId}.db`);
+  if (options.skipDbFiles !== true) {
+    fs.writeFileSync(dbPath, 'replica-db-bytes');
+    fs.writeFileSync(`${dbPath}-wal`, 'replica-wal-bytes');
+    fs.writeFileSync(`${dbPath}-shm`, 'replica-shm-bytes');
+  }
+  const checkpointsRoot = resolveReplicaCheckpointsRoot(dbPath);
+  for (const gen of options.generations ?? [100, 200]) {
+    const genDir = path.join(checkpointsRoot, String(gen));
+    fs.mkdirSync(genDir, {recursive: true});
+    fs.writeFileSync(
+      path.join(genDir, 'checkpoint.json'),
+      JSON.stringify({lastIncludedIndex: gen, lastIncludedTerm: 1}),
+    );
+    fs.writeFileSync(path.join(genDir, 'payload.db'), `sealed-payload-${gen}`);
+  }
+  const transferGenDir = path.join(checkpointsRoot, 'transfer', '200');
+  fs.mkdirSync(transferGenDir, {recursive: true});
+  fs.writeFileSync(path.join(transferGenDir, 'staged.db'), 'transfer-staged');
+  const stagingDir = path.join(checkpointsRoot, '.staging-deadbeef');
+  fs.mkdirSync(stagingDir, {recursive: true});
+  fs.writeFileSync(path.join(stagingDir, 'payload.db'), 'staging-payload');
+  return {partitionDir, dbPath, checkpointsRoot};
+}
+
+test('retired replica cleanup removes 2 sealed checkpoint generations, transfer/staging, ' +
+  'empty checkpoints parent, and empty partition dir without touching sibling replicas',
+async (t) => {
+  initializeEnvironment();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-retire-'));
+  t.teardown(() => fs.rmSync(dataDir, {recursive: true, force: true}));
+
+  const store = createLifecycleStateStore();
+  const handler = storageHandler(store, dataDir);
+  const retired = seedReplicaCheckpoints(dataDir, 'r-ckpt-1');
+  const sibling = seedReplicaCheckpoints(dataDir, 'r-ckpt-sibling', {generations: [150]});
+
+  const acquired1 = await acquireFor(cleanupOwner(store, 'tok-ckpt-1', 1000), 'r-ckpt-1');
+  t.equal(acquired1.outcome, REPLICA_CLEANUP_ACQUIRE_OUTCOME.ACQUIRED);
+
+  // Stale token and active catch-up install pin must fail closed without deleting checkpoints.
+  const stale = Object.freeze({...acquired1.authority, ownerToken: 'stale-ckpt-tok'});
+  await t.rejects(
+    handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', stale),
+    /ownership changed/u,
+    'stale cleanup token preserves sealed checkpoints',
+  );
+  t.equal(fs.existsSync(path.join(retired.checkpointsRoot, '100', 'payload.db')), true);
+
+  const releasePin = pinCatchupInstallRoot(retired.checkpointsRoot);
+  try {
+    await t.rejects(
+      handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', acquired1.authority),
+      /cleanup incomplete/u,
+      'active catch-up install pin preserves sealed checkpoints',
+    );
+    t.equal(fs.existsSync(path.join(retired.checkpointsRoot, '100', 'payload.db')), true);
+  } finally {
+    releasePin();
+  }
+
+  await handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-1', acquired1.authority);
+  t.equal(fs.existsSync(retired.dbPath), false, 'retired db removed');
+  t.equal(fs.existsSync(`${retired.dbPath}-wal`), false, 'retired wal removed');
+  t.equal(fs.existsSync(retired.checkpointsRoot), false,
+    'retired replica sealed checkpoint generations and root removed');
+  t.equal(fs.existsSync(sibling.dbPath), true, 'sibling db untouched');
+  t.equal(fs.existsSync(path.join(sibling.checkpointsRoot, '150', 'payload.db')), true,
+    'sibling sealed checkpoint payload.db untouched');
+
+  // Retiring the last replica in the partition removes checkpoints/ and partition dir too.
+  const acquired2 = await acquireFor(cleanupOwner(store, 'tok-ckpt-2', 2000), 'r-ckpt-sibling');
+  await handler.cleanupReplicaResources(PARTITION_ID, 'r-ckpt-sibling', acquired2.authority);
+  t.equal(fs.existsSync(sibling.checkpointsRoot), false, 'last checkpointsRoot removed');
+  t.equal(fs.existsSync(path.dirname(sibling.checkpointsRoot)), false,
+    'empty checkpoints parent dir removed');
+  t.equal(fs.existsSync(sibling.partitionDir), false,
+    'empty partition dir removed once all sealed checkpoints are cleaned');
+});
+
+test('startup orphan sweep discovers and deletes checkpoint-only retired replicas', async (t) => {
+  initializeEnvironment();
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ckpt-sweep-'));
+  t.teardown(() => fs.rmSync(dataDir, {recursive: true, force: true}));
+
+  const store = createLifecycleStateStore();
+  const seeded = seedReplicaCheckpoints(dataDir, 'r-ckpt-orphan', {
+    skipDbFiles: true,
+    generations: [50, 120],
+  });
+  t.equal(fs.existsSync(seeded.dbPath), false, 'setup: db already gone');
+  t.equal(fs.existsSync(path.join(seeded.checkpointsRoot, '120', 'payload.db')), true,
+    'setup: orphaned sealed checkpoint present on disk');
+
+  const report = await storageHandler(store, dataDir).sweepRemovedReplicaCleanupDebt();
+  t.equal(report.sweepCompleted, true);
+  t.equal(report.candidates, 1, 'sweep discovered checkpoint-only orphan');
+  t.equal(report.deleted, 1, 'sweep deleted checkpoint-only orphan');
+  t.equal(report.failed, 0);
+  t.equal(fs.existsSync(seeded.checkpointsRoot), false, 'orphaned checkpoints removed');
+  t.equal(fs.existsSync(seeded.partitionDir), false, 'empty partition dir removed');
+});

@@ -24,7 +24,11 @@ import {
 } from './replica-cleanup-tombstone-owner.js';
 import {REPLICA_CLEANUP_AUTHORITY_KIND} from
   './replica-cleanup-constants.js';
-import {replicaStorageArtifactsAbsent} from './replica-storage-artifacts.js';
+import {
+  checkpointArtifactsAbsent,
+  replicaStorageArtifactsAbsent,
+} from './replica-storage-artifacts.js';
+import {RAFT_CHECKPOINTS_DIRNAME} from '../raft/snapshot-install.js';
 
 const LOCAL_DB_EXT_LENGTH = '.db'.length;
 const QUARANTINED_SUFFIX = '.quarantined';
@@ -61,6 +65,22 @@ function buildAssignedReplicaFileKeys(handler, systemTableName, storageDefault) 
   return keys;
 }
 
+function addOrphanCheckpointKeys(
+  partitionName,
+  checkpointEntries,
+  storageDefault,
+  keys,
+) {
+  for (const checkpointEntry of checkpointEntries) {
+    if (!checkpointEntry.isDirectory()) continue;
+    if (checkpointEntry.name.length <= LOCAL_ZERO) continue;
+    keys.add(`${partitionName}/${buildReplicaFileName(
+      checkpointEntry.name,
+      storageDefault,
+    )}`);
+  }
+}
+
 function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
   const files = [];
   let partitionEntries;
@@ -73,12 +93,21 @@ function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
     if (!partitionEntry.isDirectory()) {
       continue;
     }
+    const partitionDir = path.join(partitionsDir, partitionEntry.name);
+    const checkpointsParentDir = path.join(partitionDir, RAFT_CHECKPOINTS_DIRNAME);
     let replicaEntries;
+    let checkpointEntries = [];
     try {
       replicaEntries = fs.readdirSync(
-        path.join(partitionsDir, partitionEntry.name),
+        partitionDir,
         {withFileTypes: true},
       );
+      if (fs.existsSync(checkpointsParentDir)) {
+        checkpointEntries = fs.readdirSync(
+          checkpointsParentDir,
+          {withFileTypes: true},
+        );
+      }
     } catch (_error) {
       return {files, partitionsDirReadable: false};
     }
@@ -95,6 +124,9 @@ function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
         replicaEntry.name.slice(LOCAL_ZERO,
           dbIndex + storageDefault.DB_EXT.length));
     }
+    addOrphanCheckpointKeys(
+      partitionEntry.name, checkpointEntries, storageDefault, keys,
+    );
     files.push(...keys);
   }
   return {files, partitionsDirReadable: true};
@@ -102,7 +134,8 @@ function listOnDiskReplicaDbFiles(partitionsDir, fs, path, storageDefault) {
 
 function hasVisibleOrphanFiles(partitionsDir, key, fs, path) {
   const dbPath = path.join(partitionsDir, key);
-  return !replicaStorageArtifactsAbsent(fs, dbPath);
+  return !replicaStorageArtifactsAbsent(fs, dbPath) ||
+    !checkpointArtifactsAbsent(fs, dbPath);
 }
 
 function parseReplicaFileKey(key) {
@@ -142,7 +175,10 @@ async function resolveSweepCleanupAuthority(owner, startupAuthorities,
 }
 
 async function completeSweepCleanup(handler, owner, authority, fs, dbPath) {
-  if (!replicaStorageArtifactsAbsent(fs, dbPath)) return false;
+  if (!replicaStorageArtifactsAbsent(fs, dbPath) ||
+      !checkpointArtifactsAbsent(fs, dbPath)) {
+    return false;
+  }
   if (!await owner.requireCurrent(authority)) return false;
   handler.throwIfShuttingDown();
   if (cleanupReceiptOperationId(authority.ownerToken)) {

@@ -23,6 +23,9 @@ import {
 } from './managed-split-workflow-persistence-methods.js';
 import {targetProvisioningMarks} from './target-provisioning-mark.js';
 import {
+  doesSplitTransitionMatchSourcePartition,
+} from './partition-transition-overlap-guard.js';
+import {
   PARTITION_BOUNDARY_KEY_TYPE,
   decodePartitionBoundaryValue,
   encodePartitionBoundaryForStorage,
@@ -34,6 +37,17 @@ const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_DESCRIPTOR_EPOCH_REJECTED =
   'Managed split partition descriptor epoch rejected stale evidence';
+const SPLIT_SOURCE_MISMATCH_ERROR_CODE =
+  'SPLIT_TRANSITION_SOURCE_PARTITION_MISMATCH';
+
+function assertSplitTransitionOwnedBySource(existingTransition, partitionIdOrInfo) {
+  if (!existingTransition) return;
+  if (!doesSplitTransitionMatchSourcePartition(existingTransition, partitionIdOrInfo)) {
+    const error = new Error(QUERY_ERROR_MSG.TABLE_SPLIT_ALREADY_IN_PROGRESS);
+    error.code = SPLIT_SOURCE_MISMATCH_ERROR_CODE;
+    throw error;
+  }
+}
 
 const PARTITION_RANGE_FIELD = Object.freeze({
   START_SNAKE: 'partition_key_start', START_CAMEL: 'partitionKeyStart',
@@ -75,6 +89,7 @@ function extractPersistedPlanCore(existingTransition) {
 
 class ManagedSplitWorkflowProvisioningMethods {
   resolvePersistedSplitPlan(existingTransition, sourcePartitionInfo) {
+    assertSplitTransitionOwnedBySource(existingTransition, sourcePartitionInfo);
     if (!this.isRetryableAdmissionState(existingTransition)) return null;
     // An aborted (FAILED) split retired and deleted its issued child groups;
     // their prior FOUND ADD rows remain ACTIVE in replica_operations, so
@@ -713,6 +728,7 @@ class ManagedSplitWorkflowProvisioningMethods {
    * @private
    */
   resolveWorkflowId(tableId, partitionId, targetVersion, existingTransition) {
+    assertSplitTransitionOwnedBySource(existingTransition, partitionId);
     const persistedWorkflowId = String(
       existingTransition?.metadata?.[
         PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID
