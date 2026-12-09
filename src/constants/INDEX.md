@@ -39,7 +39,7 @@ documentClass: generated
 - [test-output-prune-values.js](test-output-prune-values.js) - No leading comment; first export: TEST_OUTPUT_PRUNE_BYTE_BASE. (importers: few)
 - [test-output.js](test-output.js) - Canonical owner for shared test-output path and suffix constants. (importers: few)
 - [time.js](time.js) - No leading comment; first export: TIME_MS. (importers: many)
-- [transactions.js](transactions.js) - No leading comment; first export: COMMIT_MODE. (importers: many)
+- [transactions.js](transactions.js) - No leading comment; first export: COMMIT_MODE. (importers: hub)
 - [transport-types.js](transport-types.js) - Transport type constants for the transport abstraction layer. (importers: few)
 - [transport.js](transport.js) - Normalize a node address to a WebSocket address. (importers: hub)
 - [types.js](types.js) - No leading comment; first export: TYPEOF. (importers: few)

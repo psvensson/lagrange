@@ -40,6 +40,9 @@ const LOGGING_LOG_MSG = Object.freeze({
   LOGS_TABLE_SERVICE_SHUTDOWN: 'LogsTableService shutdown',
   logsDroppedByBackpressure: (dropped, maxPendingWrites) =>
     `LogsTableService dropped ${dropped} logs (maxPendingWrites=${maxPendingWrites})`,
+  logsShedBySaturation: (shedCount, consecutiveFailures, retryAfterMs) =>
+    `LogsTableService shed ${shedCount} non-critical logs under logs-p1 saturation ` +
+    `(consecutiveFailures=${consecutiveFailures}, retryAfterMs=${retryAfterMs})`,
   logsWriteDeferred: (retryAfterMs, pendingWrites) =>
     `LogsTableService deferred background writes for ${retryAfterMs}ms ` +
     `(pendingWrites=${pendingWrites})`,
@@ -87,11 +90,16 @@ const LOG_QUERY_ERROR_CODE = Object.freeze({
   QUERY_FAILED: 'QUERY_FAILED',
 });
 
+const LOG_RETENTION_HOURS_DEFAULT = 24;
+const LOG_RETENTION_CLEANUP_MINUTES_DEFAULT = 5;
+const LOG_RETENTION_MAX_ROWS_DEFAULT = 20000;
+
 const LOG_RETENTION_DEFAULT = Object.freeze({
-  RETENTION_PERIOD_MS: 7 * 24 * 60 * 60 * NUM.THOUSAND,
-  CLEANUP_INTERVAL_MS: 60 * 60 * NUM.THOUSAND,
-  BATCH_SIZE: NUM.THOUSAND,
-  MAX_DELETES_PER_RUN: NUM.THOUSAND * NUM.TEN,
+  RETENTION_PERIOD_MS: LOG_RETENTION_HOURS_DEFAULT * 60 * 60 * NUM.THOUSAND,
+  CLEANUP_INTERVAL_MS: LOG_RETENTION_CLEANUP_MINUTES_DEFAULT * 60 * NUM.THOUSAND,
+  BATCH_SIZE: NUM.HUNDRED,
+  MAX_DELETES_PER_RUN: NUM.THOUSAND,
+  MAX_RETAINED_ROWS: LOG_RETENTION_MAX_ROWS_DEFAULT,
 });
 
 const LOG_RETENTION_LOG_MSG = Object.freeze({
@@ -128,6 +136,8 @@ const LOGS_TABLE_DEFAULT = Object.freeze({
   PRESSURE_RETAINED_PENDING_WRITES: 128,
   PRESSURE_DEFER_BACKOFF_MULTIPLIER: 2,
   PRESSURE_MAX_RETRY_DELAY_MS: NUM.TEN * NUM.THOUSAND,
+  SATURATION_FAILURE_THRESHOLD: NUM.THREE,
+  SATURATION_MAX_RETRY_DELAY_MS: NUM.THIRTY_THOUSAND,
   BACKPRESSURE_WARNING_INTERVAL: NUM.THOUSAND,
   STARTUP_THROTTLED_BACKGROUND_FLUSH_THRESHOLD: NUM.HUNDRED,
   STARTUP_THROTTLED_BACKGROUND_FLUSH_CHUNK_SIZE: 1,

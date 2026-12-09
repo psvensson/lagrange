@@ -16,6 +16,31 @@ const LOCAL_STR_10U11 = 'No connection to node';
 const LOCAL_STR_MESSAGE_TIMEOUT = 'Message timeout';
 const LOCAL_STR_1Y4H5 = 'Query routing failed';
 const LOCAL_STR_10811 = 'Failed to forward write to leader';
+const DEFERRABLE_WRITE_ERROR_CODES = Object.freeze(new Set([
+  LOCAL_STR_12XVB,
+  'QUERY_TIMEOUT',
+  'CDC_WRITE_TIMEOUT',
+  'ETIMEDOUT',
+  'NOT_LEADER',
+  'NO_LEADER',
+  'RAFT_BUSY',
+  'OVERLOADED',
+]));
+const DEFERRABLE_WRITE_ERROR_FRAGMENTS = Object.freeze([
+  LOCAL_STR_OV8OK,
+  LOCAL_STR_10U11,
+  LOCAL_STR_MESSAGE_TIMEOUT,
+  LOCAL_STR_1Y4H5,
+  LOCAL_STR_10811,
+  'Query timeout',
+  'timed out',
+  'Not leader',
+  'No leader',
+  'Raft proposal',
+  'backpressure',
+  'saturated',
+  'overloaded',
+]);
 const LOCAL_STR_10NUJ = 'control-plane:write';
 const LOCAL_STR_CONTROL_PLANE_READ = 'control-plane:read';
 const LOCAL_STR_121M5 = 'control-plane:table:logs';
@@ -124,14 +149,10 @@ export {
   LOCAL_STR_LOGSOWNER,
   LOCAL_STR_LOGS,
   LOCAL_STR_WRITE,
-  LOCAL_STR_12XVB,
-  LOCAL_STR_OV8OK,
   LOCAL_STR_CONNECTION_TO_NODE,
   LOCAL_STR_CLOSED,
-  LOCAL_STR_10U11,
-  LOCAL_STR_MESSAGE_TIMEOUT,
-  LOCAL_STR_1Y4H5,
-  LOCAL_STR_10811,
+  DEFERRABLE_WRITE_ERROR_CODES,
+  DEFERRABLE_WRITE_ERROR_FRAGMENTS,
   LOCAL_STR_10NUJ,
   LOCAL_STR_121M5,
   LOCAL_STR_STRING,

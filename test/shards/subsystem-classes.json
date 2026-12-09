@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "test-subsystem-classification",
   "counts": {
-    "admin-diagnostics": 128,
+    "admin-diagnostics": 129,
     "architecture-governance": 21,
     "bootstrap-membership": 372,
     "cdc-metadata": 100,
     "cli-tooling": 99,
-    "control-plane": 248,
+    "control-plane": 250,
     "convergence-topology": 88,
     "distributed-harness": 250,
     "examples-e2e": 9,
@@ -25,10 +25,10 @@
     "transport-messaging": 125,
     "wasm-toolchain": 75
   },
-  "censusSize": 3030,
-  "digest": "fnv1a32-90ed83a6",
+  "censusSize": 3033,
+  "digest": "fnv1a32-c16b9f57",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-ec295007",
+  "observationDigest": "fnv1a32-d6ca8370",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -683,6 +683,7 @@
     "test/control-plane/node-trust-serve-lane-observability.test.js": "control-plane",
     "test/control-plane/node-trust-state.test.js": "control-plane",
     "test/control-plane/operational-probes-not-routed.guard.test.js": "control-plane",
+    "test/control-plane/operational-system-table-retention-owner.test.js": "control-plane",
     "test/control-plane/owner-membership-driver.test.js": "control-plane",
     "test/control-plane/owner-membership-reconcile-wait-bound-spent.test.js": "control-plane",
     "test/control-plane/owner-outcome-contract.test.js": "control-plane",
@@ -727,6 +728,7 @@
     "test/control-plane/publications-catchup-leader-pinned-read.test.js": "control-plane",
     "test/control-plane/q9-pilot-cutover-and-rollback-receipts.test.js": "control-plane",
     "test/control-plane/read-model-contract.test.js": "control-plane",
+    "test/control-plane/readiness-admission-transition-rate-limit.test.js": "control-plane",
     "test/control-plane/readiness-admission-transitions-observed.test.js": "control-plane",
     "test/control-plane/readiness-authoritative-row-read-contract.test.js": "control-plane",
     "test/control-plane/readiness-cycle-cut-dependency-guard.test.js": "control-plane",
@@ -1303,6 +1305,7 @@
     "test/logging/logging-consistency.property.test.js": "admin-diagnostics",
     "test/logging/logging-service.test.js": "admin-diagnostics",
     "test/logging/logs-persistence-startup.test.js": "admin-diagnostics",
+    "test/logging/logs-table-saturation-shedding.test.js": "admin-diagnostics",
     "test/logging/logs-table-service.test.js": "admin-diagnostics",
     "test/logging/wait-bound-spent-logs-path.test.js": "admin-diagnostics",
     "test/logging/wait-bound-spent.test.js": "admin-diagnostics",
@@ -6626,6 +6629,16 @@
         "src/rebalancer/operation-workflow-remove-safety-evaluator.js"
       ]
     },
+    "test/control-plane/operational-system-table-retention-owner.test.js": {
+      "files": [
+        "src/control-plane/control-plane-owner-fact-read-contract.js",
+        "src/control-plane/publication-owner-constants.js",
+        "src/node/replica-learner-retirement-lifecycle.js",
+        "src/query/distributed/distributed-transaction-coordinator-constants.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/rebalancer/replica-operation-constants.js"
+      ]
+    },
     "test/control-plane/owner-membership-reconcile-wait-bound-spent.test.js": {
       "files": [
         "src/logging/wait-bound-spent.js"
@@ -6794,6 +6807,15 @@
         "src/rebalancer/rebalance-coordinator.js",
         "src/rebalancer/rebalancer-constants.js",
         "src/rebalancer/storage-admission-constants.js"
+      ]
+    },
+    "test/control-plane/readiness-admission-transition-rate-limit.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/membership-publication-coordinator.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/control-plane/readiness-planning-snapshot-owner.js"
       ]
     },
     "test/control-plane/readiness-admission-transitions-observed.test.js": {
@@ -14943,6 +14965,11 @@
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/logging/logs-table-saturation-shedding.test.js": {
+      "files": [
+        "src/runtime/control-plane-rollout-controls.js"
       ]
     },
     "test/logging/logs-table-service.test.js": {
