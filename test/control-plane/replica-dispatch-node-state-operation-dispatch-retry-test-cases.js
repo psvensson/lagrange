@@ -11,6 +11,7 @@ import {
   STATE,
   WORKFLOW_STEP,
 } from '../../src/constants/index.js';
+import {TRANSPORT_EVENT} from '../../src/constants/transport.js';
 import {OperationType} from '../../src/rebalancer/replica-status.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from
   '../../src/partition/partition-service-constants.js';
@@ -1091,6 +1092,176 @@ export function registerReplicaDispatchNodeStateOperationDispatchRetryTests({
           },
         ]],
         'ready owner retries should re-enter target-owned ACTIVE source-removal operations',
+      );
+    } finally {
+      service.operationDispatchQueue = originalQueue;
+      service.stop();
+    }
+  });
+
+  test('ReplicaDispatchService peer reconnect cancels armed retry timers and ' +
+    'immediately wakes both target-bound ADD and ACTIVE REPLACE source_node_id',
+  async (t) => {
+    initEnv();
+
+    const scheduled = [];
+    const enqueues = [];
+    const listeners = new Map();
+    const messageRouter = {
+      on(eventName, listener) {
+        if (!listeners.has(eventName)) listeners.set(eventName, []);
+        listeners.get(eventName).push(listener);
+      },
+      off(eventName, listener) {
+        const list = listeners.get(eventName) || [];
+        const index = list.indexOf(listener);
+        if (index >= 0) list.splice(index, 1);
+      },
+      emit(eventName, payload) {
+        for (const listener of listeners.get(eventName) || []) {
+          listener(payload);
+        }
+      },
+    };
+    const now = Date.now();
+    const addRow = {
+      operation_id: 'op-reconnect-wake-add-1',
+      type: OperationType.ADD,
+      partition_id: 'replica_operations-p1',
+      entity_type: 'partition',
+      entity_id: 'replica_operations-p1',
+      replica_id: 'replica_operations-p1-r4',
+      source_node_id: 'node-1',
+      target_node_id: 'node-2',
+      status: 'pending',
+      workflow_step: WORKFLOW_STEP.PENDING,
+      created_at: now,
+      updated_at: now,
+      steps_history: '[]',
+    };
+    const activeReplaceRow = {
+      operation_id: 'op-reconnect-wake-active-replace-1',
+      type: OperationType.REPLACE,
+      partition_id: 'replica_operations-p1',
+      entity_type: 'partition',
+      entity_id: 'replica_operations-p1',
+      replica_id: 'replica_operations-p1-r5',
+      source_node_id: 'node-3',
+      target_node_id: 'node-1',
+      status: 'active',
+      workflow_step: WORKFLOW_STEP.ACTIVE,
+      created_at: now,
+      updated_at: now,
+      steps_history: '[]',
+    };
+    const service = createService({
+      messageRouter,
+      cacheNodes: [
+        {
+          node_id: 'node-2',
+          status: SERVICE_STATUS.ACTIVE,
+          connection_state: STATE.READY,
+          capabilities: READY_NODE_CAPABILITIES_JSON,
+          last_heartbeat: now,
+          ready_lease_expires_at: now + 30000,
+        },
+        {
+          node_id: 'node-3',
+          status: SERVICE_STATUS.ACTIVE,
+          connection_state: STATE.READY,
+          capabilities: READY_NODE_CAPABILITIES_JSON,
+          last_heartbeat: now,
+          ready_lease_expires_at: now + 30000,
+        },
+      ],
+      cdcIntegrationService: {
+        upsertSystemTableRow: async () => ({success: true}),
+        updateSystemTableRow: async () => ({success: true}),
+      },
+      controlPlaneReadinessService: {
+        getNodeReadinessSync() {
+          return {
+            dimensions: {
+              [CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE]: true,
+              [CONTROL_PLANE_READINESS_DIMENSION
+                .CONTROL_PLANE_RECOVERY_ELIGIBLE]: true,
+            },
+          };
+        },
+      },
+      rebalanceCoordinator: {
+        async dispatchOperation(op) {
+          const deadNode = op.operation_id === activeReplaceRow.operation_id ?
+            'node-3' :
+            'node-2';
+          throw new Error(`No connection to ${deadNode}`);
+        },
+        isOperationLocallyOwned() {
+          return true;
+        },
+      },
+      setTimeoutFn(callback, delayMs) {
+        const handle = {callback, delayMs, cleared: false};
+        scheduled.push(handle);
+        return handle;
+      },
+      clearTimeoutFn(handle) {
+        if (handle) handle.cleared = true;
+      },
+    });
+    const originalQueue = service.operationDispatchQueue;
+    service.operationDispatchQueue = {
+      enqueue(operationId, reason, context) {
+        enqueues.push({operationId, reason, context});
+        return true;
+      },
+      shutdown() {},
+    };
+
+    try {
+      await service.reconcileOperationDispatch(
+        addRow.operation_id,
+        {row: addRow},
+      );
+      await service.reconcileOperationDispatch(
+        activeReplaceRow.operation_id,
+        {row: activeReplaceRow},
+      );
+      t.equal(scheduled.length, 2, 'both failed dispatches arm deferred retry timers');
+      const [addTimer, replaceTimer] = scheduled;
+
+      // Unrelated peer reconnect leaves both timers armed.
+      messageRouter.emit(TRANSPORT_EVENT.CONNECTION_ESTABLISHED, {nodeId: 'node-9'});
+      t.equal(addTimer.cleared, false, 'unrelated peer does not cancel ADD timer');
+      t.equal(replaceTimer.cleared, false, 'unrelated peer does not cancel REPLACE timer');
+      t.equal(enqueues.length, 0, 'unrelated peer enqueues no wakes');
+
+      // Reconnecting node-2 wakes only the target-bound ADD operation.
+      messageRouter.emit(TRANSPORT_EVENT.CONNECTION_ESTABLISHED, {nodeId: 'node-2'});
+      t.equal(addTimer.cleared, true, 'target_node_id reconnect cancels armed ADD timer');
+      t.equal(replaceTimer.cleared, false, 'target_node_id reconnect leaves ACTIVE REPLACE timer armed');
+      t.same(
+        enqueues.map((entry) => entry.operationId),
+        [addRow.operation_id],
+        'target_node_id reconnect immediately wakes waiting ADD operation',
+      );
+
+      // Reconnecting node-3 wakes the ACTIVE REPLACE source-removal operation.
+      messageRouter.emit(TRANSPORT_EVENT.NODE_CONNECTED, {nodeId: 'node-3'});
+      t.equal(
+        replaceTimer.cleared,
+        true,
+        'source_node_id reconnect cancels armed ACTIVE REPLACE timer',
+      );
+      t.same(
+        enqueues.map((entry) => entry.operationId),
+        [addRow.operation_id, activeReplaceRow.operation_id],
+        'source_node_id reconnect immediately wakes waiting ACTIVE REPLACE operation',
+      );
+      t.equal(
+        service.operationDispatchDeferredRetries.size,
+        0,
+        'all woken operations clear their deferred retry entries',
       );
     } finally {
       service.operationDispatchQueue = originalQueue;

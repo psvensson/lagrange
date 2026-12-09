@@ -20,7 +20,9 @@ import {
 import {
   buildMembershipPublicationEvidenceSnapshot,
   deriveMembershipPublicationCandidate,
+  deriveMembershipPublicationCandidateWithBase,
   hasExplicitMembershipPublicationTarget,
+  projectMembershipPublicationCandidateForPublisher,
   shouldPreferAuthoritativeMembershipState,
 } from './membership-publication-planning-evidence.js';
 import {MembershipPublicationCoordinatorReads} from './membership-publication-coordinator-reads.js';
@@ -114,20 +116,16 @@ function readCacheTableMutationVersion(cache, tableName) {
   return cache?.getTableMutationVersion?.(tableName);
 }
 
-function formatClusterCandidateSyncMemoKey(
-  publisherNodeId,
+function formatClusterCandidateBaseMemoKey(
   identity,
   owner,
   token,
   pubVersion,
   cache,
 ) {
-  const nodeGen = identity.nodePlanningGeneration ?? 0;
   const semanticSeq =
     owner.semanticGenerationTracker?.semanticChangeSequence ?? 0;
-  return `${publisherNodeId}:` +
-    `${identity.globalPlanningGeneration}:` +
-    `${nodeGen}:` +
+  return `${identity.globalPlanningGeneration}:` +
     `${semanticSeq}:` +
     `${owner.recoveryEpochRevision}:` +
     `${owner.readinessSnapshotGeneration}:` +
@@ -137,7 +135,7 @@ function formatClusterCandidateSyncMemoKey(
     `${buildNodesSemanticMemoFingerprint(cache)}`;
 }
 
-function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) {
+function readClusterCandidateSyncMemoKeys(coordinator, options, publisherNodeId) {
   if (!isDefaultClusterCandidateSyncOptions(options)) return null;
   const cache = coordinator.systemTableCache;
   const pubVersion = readCacheTableMutationVersion(
@@ -156,53 +154,121 @@ function readClusterCandidateSyncMemoKey(coordinator, options, publisherNodeId) 
   if (!identity) return null;
   const token = owner.captureToken();
   if (!token || token.transportTopologyValid === false) return null;
-  return formatClusterCandidateSyncMemoKey(
-    publisherNodeId,
+  const baseKey = formatClusterCandidateBaseMemoKey(
     identity,
     owner,
     token,
     pubVersion,
     cache,
   );
+  const nodeGen = identity.nodePlanningGeneration ?? 0;
+  return {
+    baseKey,
+    publisherKey: `${publisherNodeId}:${nodeGen}:${baseKey}`,
+  };
+}
+
+function storeClusterCandidateSyncMemo(
+  coordinator,
+  publisherNodeId,
+  publisherKey,
+  candidate,
+) {
+  const frozenCandidate = deepFreeze(candidate);
+  if (!coordinator._clusterCandidateSyncMemoByPublisher) {
+    coordinator._clusterCandidateSyncMemoByPublisher = new Map();
+  }
+  coordinator._clusterCandidateSyncMemoByPublisher.set(publisherNodeId, {
+    key: publisherKey,
+    candidate: frozenCandidate,
+  });
+  return frozenCandidate;
+}
+
+function readMemoizedClusterCandidateSync(
+  coordinator,
+  memoKeys,
+  publisherNodeId,
+) {
+  if (memoKeys === null) return null;
+  const cached = coordinator._clusterCandidateSyncMemoByPublisher?.get(
+    publisherNodeId,
+  );
+  if (cached?.key === memoKeys.publisherKey) {
+    return cached.candidate;
+  }
+  if (coordinator._clusterCandidateBaseSyncMemo?.key === memoKeys.baseKey) {
+    const projected = projectMembershipPublicationCandidateForPublisher(
+      coordinator._clusterCandidateBaseSyncMemo.base,
+      publisherNodeId,
+    );
+    return storeClusterCandidateSyncMemo(
+      coordinator,
+      publisherNodeId,
+      memoKeys.publisherKey,
+      projected,
+    );
+  }
+  return null;
+}
+
+function storeDerivedClusterCandidateSync(
+  coordinator,
+  options,
+  publisherNodeId,
+  memoKeys,
+  base,
+  candidate,
+) {
+  const postKeys = readClusterCandidateSyncMemoKeys(
+    coordinator,
+    options,
+    publisherNodeId,
+  );
+  if (postKeys?.baseKey === memoKeys.baseKey) {
+    coordinator._clusterCandidateBaseSyncMemo = {key: memoKeys.baseKey, base};
+  }
+  if (postKeys?.publisherKey === memoKeys.publisherKey) {
+    return storeClusterCandidateSyncMemo(
+      coordinator,
+      publisherNodeId,
+      memoKeys.publisherKey,
+      candidate,
+    );
+  }
+  return candidate;
 }
 
 class MembershipPublicationCoordinatorPlanning extends
   MembershipPublicationCoordinatorReads {
   deriveClusterMembershipCandidateSync(options = {}) {
     const publisherNodeId = resolveCoordinatorPublisherNodeId(options, this);
-    const memoKey = readClusterCandidateSyncMemoKey(
+    const memoKeys = readClusterCandidateSyncMemoKeys(
       this, options, publisherNodeId,
     );
-    if (memoKey !== null) {
-      const cached = this._clusterCandidateSyncMemoByPublisher?.get(
-        publisherNodeId,
-      );
-      if (cached?.key === memoKey) {
-        return cached.candidate;
-      }
+    const memoized = readMemoizedClusterCandidateSync(
+      this, memoKeys, publisherNodeId,
+    );
+    if (memoized) {
+      return memoized;
     }
     const planningSnapshot =
       options.planningSnapshot && typeof options.planningSnapshot === 'object' ?
         options.planningSnapshot :
         this.readPublicationPlanningSnapshotSync(options);
-    const candidate = deriveMembershipPublicationCandidate({
+    if (memoKeys === null) {
+      return deriveMembershipPublicationCandidate({
+        ...options,
+        planningSnapshot,
+      });
+    }
+    const {base, candidate} = deriveMembershipPublicationCandidateWithBase({
       ...options,
       planningSnapshot,
     });
-    if (memoKey !== null &&
-        readClusterCandidateSyncMemoKey(this, options, publisherNodeId) ===
-          memoKey) {
-      const frozenCandidate = deepFreeze(candidate);
-      if (!this._clusterCandidateSyncMemoByPublisher) {
-        this._clusterCandidateSyncMemoByPublisher = new Map();
-      }
-      this._clusterCandidateSyncMemoByPublisher.set(publisherNodeId, {
-        key: memoKey,
-        candidate: frozenCandidate,
-      });
-      return frozenCandidate;
-    }
-    return candidate;
+    return storeDerivedClusterCandidateSync(
+      this, options, publisherNodeId, memoKeys, base, candidate,
+    );
   }
 
   async readPublicationPlanningSnapshot(options = {}) {

@@ -286,6 +286,36 @@ function hasAuthoritativeBulkRows(service, options, collaborator) {
     readWiredCollaborator(service, collaborator) !== UNWIRED;
 }
 
+function resolveSyncBulkNodeReadiness(service, nodeId, maxCachedAgeMs, options) {
+  const cachedSnapshot = service.getCachedReadinessSnapshot(
+    nodeId,
+    maxCachedAgeMs,
+    options,
+  );
+  if (cachedSnapshot) return cachedSnapshot;
+  const storedSnapshot = service.getFresherStoredReadinessSnapshot(
+    nodeId,
+    service.getNodeRow(nodeId),
+    null,
+    null,
+  );
+  if (storedSnapshot) return storedSnapshot;
+  const planningSnapshot = service.readinessPlanningSnapshotOwner
+    ?.readReusableCompletedSnapshotSync?.(nodeId, options, maxCachedAgeMs);
+  if (planningSnapshot) return planningSnapshot;
+  const usesDirectPublication =
+    service.resolveMembershipPublicationPlanningSource(options) ===
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW;
+  if (!usesDirectPublication) {
+    return service.buildNodeReadinessSyncCurrent(nodeId, options);
+  }
+  return service.resolveDirectPublicationReadinessSync(
+    nodeId,
+    maxCachedAgeMs,
+    options,
+  );
+}
+
 const controlPlaneReadinessNodeMethods = {
   /**
    * Build readiness for every known node.
@@ -342,37 +372,14 @@ const controlPlaneReadinessNodeMethods = {
     );
     const readiness = [];
     for (const nodeId of sortedNodeIds) {
-      const cachedSnapshot = this.getCachedReadinessSnapshot(
+      const snapshot = resolveSyncBulkNodeReadiness(
+        this,
         nodeId,
         maxCachedAgeMs,
         options,
       );
-      if (cachedSnapshot) {
-        readiness.push(cachedSnapshot);
-        continue;
-      }
-      const storedSnapshot = this.getFresherStoredReadinessSnapshot(
-        nodeId,
-        this.getNodeRow(nodeId),
-        null,
-        null,
-      );
-      if (storedSnapshot) {
-        readiness.push(storedSnapshot);
-        continue;
-      }
-      const planningSnapshot = this.readinessPlanningSnapshotOwner
-        ?.readReusableCompletedSnapshotSync?.(nodeId, options, maxCachedAgeMs);
-      if (planningSnapshot) {
-        readiness.push(planningSnapshot);
-        continue;
-      }
-      const currentSnapshot = this.buildNodeReadinessSyncCurrent(
-        nodeId,
-        options,
-      );
-      if (currentSnapshot) {
-        readiness.push(currentSnapshot);
+      if (snapshot) {
+        readiness.push(snapshot);
       }
     }
     return readiness;

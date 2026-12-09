@@ -6,6 +6,9 @@ import {
   REPLICATION_TARGET_SOURCE,
   resolveDesiredReplicationFactor,
 } from '../bootstrap/replication-target-authority.js';
+import {
+  READINESS_PLANNING_REASON,
+} from '../control-plane/readiness-planning-version-contract.js';
 
 const {
   CONTROL_PLANE_PUBLICATION_STATUS,
@@ -55,6 +58,25 @@ function isDeferredNodeReadinessSnapshot(readiness) {
   );
 }
 
+function addCandidateNodeIds(target, candidateNodeIds) {
+  for (const nodeId of candidateNodeIds) {
+    if (typeof nodeId === 'string' && nodeId.length > 0) {
+      target.add(nodeId);
+    }
+  }
+}
+
+function addNodeRowIds(target, rows) {
+  if (!Array.isArray(rows)) {
+    return;
+  }
+  for (const row of rows) {
+    if (row?.node_id) {
+      target.add(row.node_id);
+    }
+  }
+}
+
 class UnifiedRebalancerControlPlaneReadinessMethods {
   /**
    * Whether this rebalancer manages a system table partition.
@@ -91,6 +113,8 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
 
   /**
    * Resolve node readiness sync snapshot for the requested readiness options.
+   * Always delegates to the single canonical planning owner queue path rather
+   * than synchronously reconciling inline when deferred.
    *
    * @param {string} nodeId
    * @param {Object} [readinessOptions={}]
@@ -98,22 +122,10 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
    * @private
    */
   resolveNodeReadinessSyncSnapshot(nodeId, readinessOptions = {}) {
-    const readinessService = this.controlPlaneReadinessService;
-    const snapshot = readinessService?.getNodeReadinessSync(
+    return this.controlPlaneReadinessService?.getNodeReadinessSync(
       nodeId,
       readinessOptions,
     );
-    if (!isDeferredNodeReadinessSnapshot(snapshot)) {
-      return snapshot;
-    }
-    const reconciled =
-      readinessService?.readinessPlanningSnapshotOwner?.reconcile?.(nodeId, {
-        options: readinessOptions,
-      });
-    if (reconciled && !isDeferredNodeReadinessSnapshot(reconciled)) {
-      return reconciled;
-    }
-    return snapshot;
   }
 
   async refreshDeferredAvailableNodeReadiness(candidateNodeIds = null) {
@@ -121,31 +133,14 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
     if (!readinessService) {
       return;
     }
-    const nodeIds = new Set();
-    if (Array.isArray(candidateNodeIds)) {
-      for (const nodeId of candidateNodeIds) {
-        if (typeof nodeId === 'string' && nodeId.length > 0) {
-          nodeIds.add(nodeId);
-        }
-      }
-    } else {
-      const committedAnswer = readinessService.answerCommittedNodes?.();
-      for (const row of Array.isArray(committedAnswer?.nodeRows) ?
-        committedAnswer.nodeRows :
-        []) {
-        if (row?.node_id) {
-          nodeIds.add(row.node_id);
-        }
-      }
-      for (const row of readAllSharedRows(
-        this.systemTableCache,
-        SYSTEM_TABLE_NAME.NODES,
-      )) {
-        if (row?.node_id) {
-          nodeIds.add(row.node_id);
-        }
-      }
+    const owner = readinessService.readinessPlanningSnapshotOwner;
+    if (!owner || owner.stopped) {
+      return;
     }
+    const nodeIds = this.collectDeferredReadinessCandidateNodeIds(
+      readinessService,
+      candidateNodeIds,
+    );
     if (nodeIds.size === 0) {
       return;
     }
@@ -158,6 +153,9 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
       readinessOptions.allowStaleOnCacheChange = false;
     }
     for (const nodeId of nodeIds) {
+      if (owner.stopped) {
+        return;
+      }
       const syncSnapshot = readinessService.getNodeReadinessSync?.(
         nodeId,
         readinessOptions,
@@ -165,21 +163,27 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
       if (!isDeferredNodeReadinessSnapshot(syncSnapshot)) {
         continue;
       }
-      const reconciled =
-        readinessService.readinessPlanningSnapshotOwner?.reconcile?.(nodeId, {
-          options: readinessOptions,
-        });
-      if (reconciled && !isDeferredNodeReadinessSnapshot(reconciled)) {
-        continue;
-      }
-      await readinessService.getNodeReadiness?.(nodeId, {
-        ...readinessOptions,
-        requireFreshOnIneligible: true,
-      });
-      readinessService.readinessPlanningSnapshotOwner?.reconcile?.(nodeId, {
-        options: readinessOptions,
-      });
+      await owner.enqueueBuildAndWait(
+        nodeId,
+        READINESS_PLANNING_REASON.LIVE_VETO,
+        readinessOptions,
+      );
     }
+  }
+
+  collectDeferredReadinessCandidateNodeIds(readinessService, candidateNodeIds) {
+    const nodeIds = new Set();
+    if (Array.isArray(candidateNodeIds)) {
+      addCandidateNodeIds(nodeIds, candidateNodeIds);
+      return nodeIds;
+    }
+    const committedAnswer = readinessService.answerCommittedNodes?.();
+    addNodeRowIds(nodeIds, committedAnswer?.nodeRows);
+    addNodeRowIds(
+      nodeIds,
+      readAllSharedRows(this.systemTableCache, SYSTEM_TABLE_NAME.NODES),
+    );
+    return nodeIds;
   }
 
   /**

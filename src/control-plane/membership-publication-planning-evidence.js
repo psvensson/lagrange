@@ -30,6 +30,7 @@ import {
 import {
   buildPublicationMetadataRefreshRow as buildPublicationMetadataRefreshRowCore,
   deriveMembershipPublicationCandidate as deriveMembershipPublicationCandidateCore,
+  finalizeMembershipPublicationCandidateForTarget as finalizeMembershipPublicationCandidateForTargetCore,
   shouldPreferAuthoritativeMembershipState as shouldPreferAuthoritativeMembershipStateCore,
 } from './membership-publication-planning.js';
 import {buildMembershipEpochSnapshot} from './membership-epoch-contract.js';
@@ -544,6 +545,34 @@ function deriveMembershipPublicationCandidate(options = {}) {
   );
 }
 
+function deriveMembershipPublicationCandidateWithBase(options = {}) {
+  return deriveMembershipPublicationCandidateCore(
+    {...options, returnWithBase: true},
+    MEMBERSHIP_PUBLICATION_PLANNING_HELPERS,
+  );
+}
+
+function projectMembershipPublicationCandidateForPublisher(
+  base,
+  publisherNodeId,
+) {
+  const targetNodeDecision = buildMembershipPublicationTargetNodeDecision({
+    ...base.planningSnapshot,
+    targetNodeId: null,
+    publisherNodeId,
+  });
+  return finalizeMembershipPublicationCandidateForTargetCore(
+    base,
+    {
+      publisherNodeId: String(
+        publisherNodeId || MEMBERSHIP_PUBLICATION_COORDINATOR_LITERAL.EMPTY,
+      ),
+      targetNodeId: targetNodeDecision.nodeId,
+    },
+    MEMBERSHIP_PUBLICATION_PLANNING_HELPERS,
+  );
+}
+
 function shouldPreferAuthoritativeMembershipState(options = {}) {
   return shouldPreferAuthoritativeMembershipStateCore(
     options,
@@ -737,12 +766,14 @@ export {
   materializeAcknowledgedPublication,
   countPlanningEvidenceRowFields,
   deriveMembershipPublicationCandidate,
+  deriveMembershipPublicationCandidateWithBase,
   deriveMembershipPublicationId,
   hasExplicitMembershipPublicationTarget,
   mergePlanningEvidenceRows,
   mergePublicationRows,
   normalizeReplicaOperationView,
   normalizeTableRowsResult,
+  projectMembershipPublicationCandidateForPublisher,
   resolveControlPlanePublicationsOwner,
   resolveMembershipEvidenceAuthoritativeReadMode,
   resolveMembershipPublicationReadProfile,

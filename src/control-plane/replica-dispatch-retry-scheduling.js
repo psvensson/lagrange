@@ -10,6 +10,10 @@ import {
 import {
   scheduleRemoteDispatchWakeupVerification,
 } from './replica-dispatch-retained-verification.js';
+import {
+  isActiveReplaceSourceRemovalPhase,
+} from '../rebalancer/replica-operation-step-policy.js';
+import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 
 const {
   DISPATCH_DEFAULT,
@@ -26,9 +30,33 @@ const OPERATION_DISPATCH_DEFERRED_BACKOFF_MULTIPLIER = 2;
 const OPERATION_DISPATCH_DEFERRED_BACKOFF_MAX_MS = 5000;
 const OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS = 10000;
 
-function extractOperationDispatchTargetNodeId(row = null) {
-  const candidate = row?.target_node_id ?? null;
-  return typeof candidate === 'string' && candidate.length > 0 ? candidate : null;
+function normalizeNonEmptyNodeId(value) {
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+function readOperationWorkflowStep(row) {
+  const workflowStep = readStateField(row.workflow_step);
+  return workflowStep === STATE_ABSENT ? null : workflowStep;
+}
+
+function extractOperationDispatchPeerNodeIds(row = null) {
+  if (!row || typeof row !== 'object') {
+    return [];
+  }
+  const targetNodeId = normalizeNonEmptyNodeId(row.target_node_id);
+  const sourceNodeId = normalizeNonEmptyNodeId(row.source_node_id);
+  const workflowStep = readOperationWorkflowStep(row);
+  if (isActiveReplaceSourceRemovalPhase(row.type, workflowStep)) {
+    const peers = [];
+    if (sourceNodeId) {
+      peers.push(sourceNodeId);
+    }
+    if (targetNodeId && targetNodeId !== sourceNodeId) {
+      peers.push(targetNodeId);
+    }
+    return peers;
+  }
+  return targetNodeId ? [targetNodeId] : [];
 }
 
 function readPreviousDeferralStreak(previous) {
@@ -36,14 +64,20 @@ function readPreviousDeferralStreak(previous) {
     return {
       consecutiveDeferrals: 0,
       targetNodeId: null,
+      peerNodeIds: [],
       lastErrorMessage: null,
       lastInfoLogAtMs: -Infinity,
       suppressedLogCount: 0,
     };
   }
+  const targetNodeId = previous.targetNodeId || null;
+  const peerNodeIds = Array.isArray(previous.peerNodeIds) ?
+    previous.peerNodeIds :
+    (targetNodeId ? [targetNodeId] : []);
   return {
     consecutiveDeferrals: previous.consecutiveDeferrals || 0,
-    targetNodeId: previous.targetNodeId || null,
+    targetNodeId,
+    peerNodeIds,
     lastErrorMessage: previous.lastErrorMessage ?? null,
     lastInfoLogAtMs: previous.lastInfoLogAtMs ?? -Infinity,
     suppressedLogCount: previous.suppressedLogCount || 0,
@@ -52,7 +86,7 @@ function readPreviousDeferralStreak(previous) {
 
 function buildNextDeferralStreakState(
   prior,
-  targetNodeId,
+  peerNodeIds,
   errorMessage,
   nowMs,
 ) {
@@ -61,11 +95,16 @@ function buildNextDeferralStreakState(
     consecutiveDeferrals === 1 ||
     errorMessage !== prior.lastErrorMessage ||
     nowMs - prior.lastInfoLogAtMs >= OPERATION_DISPATCH_DEFERRED_LOG_INTERVAL_MS;
-  const resolvedTargetNodeId = targetNodeId || prior.targetNodeId;
+  const resolvedPeerNodeIds =
+    Array.isArray(peerNodeIds) && peerNodeIds.length > 0 ?
+      peerNodeIds :
+      prior.peerNodeIds;
+  const resolvedTargetNodeId = resolvedPeerNodeIds[0] ?? null;
   const state = shouldLogInfo ?
     {
       consecutiveDeferrals,
       targetNodeId: resolvedTargetNodeId,
+      peerNodeIds: resolvedPeerNodeIds,
       lastErrorMessage: errorMessage,
       lastInfoLogAtMs: nowMs,
       suppressedLogCount: 0,
@@ -73,6 +112,7 @@ function buildNextDeferralStreakState(
     {
       consecutiveDeferrals,
       targetNodeId: resolvedTargetNodeId,
+      peerNodeIds: resolvedPeerNodeIds,
       lastErrorMessage: prior.lastErrorMessage,
       lastInfoLogAtMs: prior.lastInfoLogAtMs,
       suppressedLogCount: prior.suppressedLogCount + 1,
@@ -343,7 +383,7 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     );
     const {state, streak} = buildNextDeferralStreakState(
       prior,
-      extractOperationDispatchTargetNodeId(row),
+      extractOperationDispatchPeerNodeIds(row),
       errorMessage,
       Date.now(),
     );
@@ -358,19 +398,41 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     this.operationDispatchDeferralBackoffByOperationId.delete(operationId);
   }
 
-  resetOperationDispatchDeferralBackoffForTargetNode(targetNodeId) {
-    if (!targetNodeId || !this.operationDispatchDeferralBackoffByOperationId) {
-      return;
-    }
-    const matchingOperationIds = [];
-    for (const [operationId, state] of
-      this.operationDispatchDeferralBackoffByOperationId.entries()) {
-      if (state?.targetNodeId === targetNodeId) {
-        matchingOperationIds.push(operationId);
+  collectMatchingDeferredOperationsForPeer(targetNodeId) {
+    const matchingOperationIds = new Set();
+    if (this.operationDispatchDeferralBackoffByOperationId) {
+      for (const [operationId, state] of
+        this.operationDispatchDeferralBackoffByOperationId.entries()) {
+        const peers = Array.isArray(state?.peerNodeIds) ? state.peerNodeIds : [];
+        if (state?.targetNodeId === targetNodeId ||
+            peers.includes(targetNodeId)) {
+          matchingOperationIds.add(operationId);
+        }
       }
     }
+    if (this.operationDispatchDeferredRetries) {
+      for (const [operationId, deferredRetry] of
+        this.operationDispatchDeferredRetries.entries()) {
+        if (extractOperationDispatchPeerNodeIds(deferredRetry?.row)
+          .includes(targetNodeId)) {
+          matchingOperationIds.add(operationId);
+        }
+      }
+    }
+    return matchingOperationIds;
+  }
+
+  resetOperationDispatchDeferralBackoffForTargetNode(targetNodeId) {
+    if (!targetNodeId) {
+      return;
+    }
+    const matchingOperationIds =
+      this.collectMatchingDeferredOperationsForPeer(targetNodeId);
     for (const operationId of matchingOperationIds) {
-      this.operationDispatchDeferralBackoffByOperationId.delete(operationId);
+      this.operationDispatchDeferralBackoffByOperationId?.delete(operationId);
+      this.fireDeferredOperationDispatchRetry(operationId, 0, {
+        cancelTimer: true,
+      });
     }
   }
 
@@ -461,6 +523,60 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     );
   }
 
+  buildDeferredRetryReconcileContext(deferredRetry, options) {
+    const row = deferredRetry.row ?
+      this.cloneDeferredOperationDispatchRow(deferredRetry.row) :
+      null;
+    const context = mergeOperationDispatchReconcileContext(
+      deferredRetry.context,
+      row ? {row} : null,
+    ) || {};
+    // Provenance marker: this reconcile pass consumed a retained deferred
+    // slot. The lost-wake admission in reconcileOperationDispatch is gated
+    // on it so unmarked enqueues never gain replay semantics (sealed by the
+    // ordinary-CREATING-rows-stay-outside-replay contract).
+    context[
+      REPLICA_DISPATCH_SERVICE_LITERAL.DEFERRED_RETRY_PROVENANCE
+    ] = true;
+    if (
+      requestsRowRefreshBeforeDispatch(options) ||
+      requestsRowRefreshBeforeDispatch(deferredRetry)
+    ) {
+      context[
+        REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH
+      ] = true;
+    }
+    return context;
+  }
+
+  fireDeferredOperationDispatchRetry(operationId, delayMs = 0, options = {}) {
+    const deferredRetry =
+      this.operationDispatchDeferredRetries.get(operationId);
+    if (!deferredRetry) {
+      return false;
+    }
+    if (options?.cancelTimer === true && deferredRetry.timeoutHandle) {
+      this.clearTimeoutFn(deferredRetry.timeoutHandle);
+    }
+    this.operationDispatchDeferredRetries.delete(operationId);
+    this.clearWorkflowOwnerOperationDispatchDeferredRetry(operationId);
+    const context = this.buildDeferredRetryReconcileContext(
+      deferredRetry,
+      options,
+    );
+    this.operationDispatchQueue.enqueue(
+      operationId,
+      deferredRetryReconcileReason(deferredRetry),
+      context,
+    );
+    this.logger.debug(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED_RETRY, {
+      nodeId: this.nodeId,
+      operationId,
+      retryAfterMs: delayMs,
+    });
+    return true;
+  }
+
   /**
    * @param {string} operationId
    * @param {number} delayMs
@@ -474,45 +590,7 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     options = {},
   ) {
     return this.setTimeoutFn(() => {
-      const deferredRetry =
-        this.operationDispatchDeferredRetries.get(operationId);
-      if (!deferredRetry) {
-        return;
-      }
-      this.operationDispatchDeferredRetries.delete(operationId);
-      this.clearWorkflowOwnerOperationDispatchDeferredRetry(operationId);
-      const row = deferredRetry?.row ?
-        this.cloneDeferredOperationDispatchRow(deferredRetry.row) :
-        null;
-      const context = mergeOperationDispatchReconcileContext(
-        deferredRetry?.context,
-        row ? {row} : null,
-      ) || {};
-      // Provenance marker: this reconcile pass consumed a retained deferred
-      // slot. The lost-wake admission in reconcileOperationDispatch is gated
-      // on it so unmarked enqueues never gain replay semantics (sealed by the
-      // ordinary-CREATING-rows-stay-outside-replay contract).
-      context[
-        REPLICA_DISPATCH_SERVICE_LITERAL.DEFERRED_RETRY_PROVENANCE
-      ] = true;
-      if (
-        requestsRowRefreshBeforeDispatch(options) ||
-        requestsRowRefreshBeforeDispatch(deferredRetry)
-      ) {
-        context[
-          REPLICA_DISPATCH_SERVICE_LITERAL.REFRESH_ROW_BEFORE_DISPATCH
-        ] = true;
-      }
-      this.operationDispatchQueue.enqueue(
-        operationId,
-        deferredRetryReconcileReason(deferredRetry),
-        Object.keys(context).length > 0 ? context : undefined,
-      );
-      this.logger.debug(DISPATCH_LOG_MSG.OPERATION_DISPATCH_DEFERRED_RETRY, {
-        nodeId: this.nodeId,
-        operationId,
-        retryAfterMs: delayMs,
-      });
+      this.fireDeferredOperationDispatchRetry(operationId, delayMs, options);
     }, delayMs);
   }
 

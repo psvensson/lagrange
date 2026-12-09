@@ -37,7 +37,15 @@ import {
 import {
 } from '../../src/bootstrap/system-table-schemas-constants.js';
 import {
+  COLUMN,
+  SERVICE_STATUS,
+  STATE,
+  TABLES,
 } from '../../src/constants/index.js';
+import {
+  SystemTableCache,
+  CDC_OPERATIONS,
+} from '../../src/cache/system-table-cache.js';
 
 import {
   createMockCache,
@@ -48,8 +56,11 @@ import {
   createMockControlPlaneReadinessService,
   initializeTestEnvironment,
 } from './unified-rebalancer-test-support.js';
-import {withNodeReadinessService} from '../helpers/readiness-service-fixture.js';
-import {readinessServiceFake} from '../helpers/readiness-service-fixture.js';
+import {
+  createReadinessServiceForTest,
+  withNodeReadinessService,
+  readinessServiceFake,
+} from '../helpers/readiness-service-fixture.js';
 
 // Initialize test environment
 // Create a mock system table cache
@@ -843,3 +854,145 @@ test('UnifiedRebalancer - Replica State', async (t) => {
     t.equal(rebalancer.hasMultipleReplicasOnSameNode(noDuplicates), false);
   });
 });
+
+test('UnifiedRebalancer - Readiness Owner Queue Discipline (No Inline Reconcile Bypass)',
+  async (t) => {
+    initializeTestEnvironment();
+    const NOW_MS = 1_700_000_000_000;
+    const nodeIds = ['node-1', 'node-2'];
+    const cache = new SystemTableCache();
+    for (const nodeId of nodeIds) {
+      cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
+        [COLUMN.NODE_ID]: nodeId,
+        node_address: `ws://${nodeId}:9000`,
+        [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+        [COLUMN.CONNECTION_STATE]: STATE.READY,
+        [COLUMN.LAST_HEARTBEAT]: NOW_MS,
+        [COLUMN.READY_LEASE_EXPIRES_AT]: NOW_MS + 60_000,
+      });
+    }
+    const pendingDrains = [];
+    const readiness = createReadinessServiceForTest({
+      nodeId: 'node-1',
+      systemTableCache: cache,
+      now: () => NOW_MS,
+      readinessPlanningScheduleDrainFn: (callback) => {
+        pendingDrains.push(callback);
+        return null;
+      },
+      messageRouter: {
+        getConnectionState: () => 'connected',
+        getConnectedNodes: () => new Set(nodeIds),
+      },
+    });
+    const owner = readiness.readinessPlanningSnapshotOwner;
+    owner.initialBootstrapConsumed = true;
+    t.teardown(() => readiness.shutdown());
+
+    const reconciledRecords = [];
+    const origReconcile = owner.reconcile;
+    owner.reconcile = function(ownerKey, context = {}) {
+      reconciledRecords.push({
+        ownerKey,
+        decisionDimension: context?.options?.decisionDimension || null,
+      });
+      return origReconcile.call(this, ownerKey, context);
+    };
+
+    const rebalancers = Array.from({length: 5}, (_, idx) => new UnifiedRebalancer({
+      entityId: `partition-${idx + 1}`,
+      entityType: EntityType.PARTITION,
+      nodeId: 'node-1',
+      systemTableCache: cache,
+      cdcIntegrationService: createMockCdcService(),
+      tablePolicyService: createMockPolicyService(),
+      messageRouter: createMockMessageRouter('connected'),
+      rebalanceCoordinator: createMockCoordinator({
+        controlPlaneReadinessService: readiness,
+      }),
+      sqlQueryEngine: {async executeQuery() {
+        return {success: true, rows: []};
+      }},
+      controlPlaneReadinessService: readiness,
+    }));
+    t.teardown(() => {
+      for (const rebalancer of rebalancers) {
+        rebalancer.shutdown();
+      }
+    });
+
+    // 1. resolveNodeReadinessSyncSnapshot fails closed on deferred snapshot and
+    // NEVER invokes owner.reconcile synchronously inline.
+    const deferred = rebalancers[0].resolveNodeReadinessSyncSnapshot('node-2', {
+      decisionDimension: 'repairEligible',
+    });
+    t.equal(
+      reconciledRecords.length,
+      0,
+      'resolveNodeReadinessSyncSnapshot never bypasses owner queue with inline reconcile()',
+    );
+    t.equal(
+      deferred?.readinessPlanningTokenStatus,
+      'stale',
+      'deferred sync readiness read returns fail-closed stale/deferred snapshot',
+    );
+    t.ok(
+      pendingDrains.length > 0,
+      'deferred sync readiness read leaves build queued for asynchronous owner drain',
+    );
+
+    // 2. Drain initial cold feedback signatures, then invalidate planning
+    // generation and verify 5 concurrent partition rebalancers refreshing
+    // deferred readiness coalesce onto OwnerKeyReconcileQueue
+    // (maxItemsPerDrain: 1) with 0 inline reconciles and exactly 1 build/node.
+    while (pendingDrains.length > 0) {
+      pendingDrains.shift()();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    for (const nodeId of nodeIds) {
+      owner.reconcile(nodeId, {options: {decisionDimension: 'repairEligible'}});
+    }
+    while (pendingDrains.length > 0) {
+      pendingDrains.shift()();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    reconciledRecords.length = 0;
+    owner.recordRecoveryEpochChange();
+
+    const refreshPromises = rebalancers.map((rebalancer) =>
+      rebalancer.refreshDeferredAvailableNodeReadiness(nodeIds));
+    await new Promise((resolve) => setImmediate(resolve));
+    t.equal(
+      reconciledRecords.length,
+      0,
+      'refreshDeferredAvailableNodeReadiness does not run owner.reconcile synchronously before queue drains',
+    );
+
+    // Drain one macrotask turn at a time (maxItemsPerDrain: 1).
+    let drainTicks = 0;
+    while (pendingDrains.length > 0 && drainTicks < 20) {
+      const next = pendingDrains.shift();
+      next();
+      await new Promise((resolve) => setImmediate(resolve));
+      drainTicks += 1;
+    }
+    await Promise.all(refreshPromises);
+
+    const repairEligibleReconciles = reconciledRecords.filter(
+      (record) => record.decisionDimension === 'repairEligible',
+    );
+    t.equal(
+      repairEligibleReconciles.length,
+      nodeIds.length,
+      '5 concurrent partition refreshes coalesce to exactly 1 queued repairEligible reconcile per deferred node',
+    );
+    t.same(
+      repairEligibleReconciles.map((record) => record.ownerKey).sort(),
+      [...nodeIds].sort(),
+      'coalesced queued reconciles cover each deferred node exactly once',
+    );
+    t.ok(
+      drainTicks >= nodeIds.length,
+      'queued refreshes yield across separate drain ticks (maxItemsPerDrain: 1)',
+    );
+  });
