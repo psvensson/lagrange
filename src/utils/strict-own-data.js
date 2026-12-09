@@ -11,8 +11,20 @@ const objectCreate = Object.create;
 const objectGetPrototypeOf = Object.getPrototypeOf;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectHasOwn = Object.hasOwn;
+const objectIsFrozen = Object.isFrozen;
 const objectValues = Object.values;
 const reflectOwnKeys = Reflect.ownKeys;
+const WeakMapConstructor = WeakMap;
+const weakMapGet = Function.call.bind(WeakMap.prototype.get);
+const weakMapSet = Function.call.bind(WeakMap.prototype.set);
+const WeakSetConstructor = WeakSet;
+const weakSetAdd = Function.call.bind(WeakSet.prototype.add);
+const weakSetHas = Function.call.bind(WeakSet.prototype.has);
+
+// Frozen non-Proxy containers validated once cannot gain accessors, symbols,
+// holes, or prototype changes; skipping per-key descriptor allocation is exact.
+const validatedFrozenRecordKeys = new WeakMapConstructor();
+const validatedFrozenDenseArrays = new WeakSetConstructor();
 
 function readDenseArrayLength(value) {
   if (isProxy(value) ||
@@ -31,12 +43,31 @@ function readDenseArrayLength(value) {
   return numberIsSafeInteger(length) && length >= 0 ? length : null;
 }
 
+function copyValidatedFrozenDenseArray(value) {
+  const length = value.length;
+  if (length === 0) {
+    return [];
+  }
+  const copy = objectCreate(null);
+  for (let index = 0; index < length; index += 1) {
+    copy[index] = value[index];
+  }
+  return objectValues(copy);
+}
+
 function copyDenseOwnDataArray(value) {
+  if (value && typeof value === 'object' &&
+      weakSetHas(validatedFrozenDenseArrays, value)) {
+    return copyValidatedFrozenDenseArray(value);
+  }
   const length = readDenseArrayLength(value);
   if (length === null) {
     return null;
   }
   if (length === 0) {
+    if (objectIsFrozen(value)) {
+      weakSetAdd(validatedFrozenDenseArrays, value);
+    }
     return [];
   }
   const copy = objectCreate(null);
@@ -48,6 +79,9 @@ function copyDenseOwnDataArray(value) {
     }
     copy[index] = descriptor.value;
   }
+  if (objectIsFrozen(value)) {
+    weakSetAdd(validatedFrozenDenseArrays, value);
+  }
   return objectValues(copy);
 }
 
@@ -57,23 +91,24 @@ function isSupportedOwnDataDescriptor(key, descriptor) {
     objectHasOwn(descriptor, DESCRIPTOR_VALUE_FIELD);
 }
 
-function copyStrictOwnDataRecord(value) {
-  if (!value ||
-      typeof value !== 'object' ||
-      isProxy(value) ||
-      arrayIsArray(value)) {
-    return null;
+function copyCachedFrozenRecord(value, cachedKeys) {
+  const copy = objectCreate(null);
+  for (let index = 0; index < cachedKeys.length; index += 1) {
+    const key = cachedKeys[index];
+    copy[key] = value[key];
+  }
+  return copy;
+}
+
+function isPlainRecordContainer(value) {
+  if (isProxy(value) || arrayIsArray(value)) {
+    return false;
   }
   const prototype = objectGetPrototypeOf(value);
-  if (prototype !== canonicalObjectPrototype && prototype !== null) {
-    return null;
-  }
-  let keys;
-  try {
-    keys = reflectOwnKeys(value);
-  } catch {
-    return null;
-  }
+  return prototype === canonicalObjectPrototype || prototype === null;
+}
+
+function copyStrictOwnDataRecordEntries(value, keys) {
   const copy = objectCreate(null);
   for (let index = 0; index < keys.length; index += 1) {
     const key = keys[index];
@@ -86,12 +121,62 @@ function copyStrictOwnDataRecord(value) {
   return copy;
 }
 
+function copyStrictOwnDataRecord(value) {
+  if (!value || typeof value !== 'object') {
+    return null;
+  }
+  const cachedKeys = weakMapGet(validatedFrozenRecordKeys, value);
+  if (cachedKeys !== undefined) {
+    return copyCachedFrozenRecord(value, cachedKeys);
+  }
+  if (!isPlainRecordContainer(value)) {
+    return null;
+  }
+  let keys;
+  try {
+    keys = reflectOwnKeys(value);
+  } catch {
+    return null;
+  }
+  const copy = copyStrictOwnDataRecordEntries(value, keys);
+  if (copy === null) {
+    return null;
+  }
+  if (objectIsFrozen(value)) {
+    weakMapSet(validatedFrozenRecordKeys, value, keys);
+  }
+  return copy;
+}
+
+function copyValidatedFrozenRecordArray(value) {
+  const length = value.length;
+  if (length === 0) {
+    return [];
+  }
+  const copies = objectCreate(null);
+  for (let index = 0; index < length; index += 1) {
+    const copy = copyStrictOwnDataRecord(value[index]);
+    if (copy === null) {
+      return null;
+    }
+    copies[index] = copy;
+  }
+  return objectValues(copies);
+}
+
 function copyDenseOwnDataRecordArray(value) {
+  if (value && typeof value === 'object' &&
+      weakSetHas(validatedFrozenDenseArrays, value)) {
+    return copyValidatedFrozenRecordArray(value);
+  }
   const length = readDenseArrayLength(value);
   if (length === null) {
     return null;
   }
   if (length === 0) {
+    if (objectIsFrozen(value)) {
+      weakSetAdd(validatedFrozenDenseArrays, value);
+    }
     return [];
   }
   const copies = objectCreate(null);
@@ -106,6 +191,9 @@ function copyDenseOwnDataRecordArray(value) {
       return null;
     }
     copies[index] = copy;
+  }
+  if (objectIsFrozen(value)) {
+    weakSetAdd(validatedFrozenDenseArrays, value);
   }
   return objectValues(copies);
 }

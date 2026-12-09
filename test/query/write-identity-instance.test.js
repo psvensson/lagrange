@@ -55,6 +55,7 @@ import {
   JOIN_WRITE_OPTIONS,
   NODE_ID,
   SETTLE_BUDGET_MS,
+  SPENT_BUDGET_MS,
   SURFACE_INSERT,
   USER_TABLE,
   appliedRow,
@@ -362,6 +363,7 @@ async function withRuntimeEndpointOwner({engine, gateway, surface,
   const owner = new MembershipPublicationRuntimeOwner({nodeId: NODE_ID,
     controlPlaneSystemTableGateway: gateway,
     controlPlaneWriteRetryTimeoutMs: 0});
+  owner.serviceEndpointsOwner.controlPlaneWriteRetryTimeoutMs = 0;
   const lifecycle = {};
   wireRuntimeEndpointPublication({
     bootIncarnation: BOOT_INCARNATION,
@@ -487,6 +489,7 @@ test('endpoint refresh: a new port while the previous refresh is unknown ' +
       controlPlaneSystemTableGateway: gateway,
       controlPlaneWriteRetryTimeoutMs: 0});
     const endpoints = owner.serviceEndpointsOwner;
+    endpoints.controlPlaneWriteRetryTimeoutMs = 0;
     const now = Date.now();
     const rowAt = (port) => ({endpoint_id: RUNTIME_ENDPOINT_ID,
       service_id: RUNTIME_SERVICE_ID, node_id: NODE_ID,
@@ -561,9 +564,18 @@ for (const [label, pinClock] of [['new timestamps', false],
       }
       {
         const birthMark = deliveries.length;
-        const {first} = await spendFirstAttempt({engine, surface,
-          attempt: () => coordinator.createReservationForOperation(
-            operation)});
+        const originalPersistRetryTimeoutMs =
+          coordinator.repository.operationPersistRetryTimeoutMs;
+        coordinator.repository.operationPersistRetryTimeoutMs = SPENT_BUDGET_MS;
+        let first;
+        try {
+          ({first} = await spendFirstAttempt({engine, surface,
+            attempt: () => coordinator.createReservationForOperation(
+              operation)}));
+        } finally {
+          coordinator.repository.operationPersistRetryTimeoutMs =
+            originalPersistRetryTimeoutMs;
+        }
         assert.notEqual(first.outcome, 'created',
           'setup: the first birth is not confirmed');
         assert.ok(await appliedRow(surface, 'res-op-rel'),
@@ -731,6 +743,7 @@ async () => {
     const owner = new MembershipPublicationRuntimeOwner({nodeId: NODE_ID,
       controlPlaneSystemTableGateway: gateway,
       controlPlaneWriteRetryTimeoutMs: SETTLE_BUDGET_MS});
+    owner.nodeEndpointsOwner.controlPlaneWriteRetryTimeoutMs = SETTLE_BUDGET_MS;
     const now = Date.now();
     const row = {endpoint_id: 'ep-cas', node_id: JOINER_ID,
       transport_type: 'websocket', address: 'ws://h:1', priority: 0,

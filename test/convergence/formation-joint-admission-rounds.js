@@ -347,6 +347,7 @@ function createRoundDriver(world, {plannerPolling = true} = {}) {
         hosts.heartbeatService.stop();
         hosts.membershipPublicationService.stopOwnerMembershipDriver();
         hosts.rebalanceCoordinator.isShuttingDown = true;
+        hosts.controlPlaneReadinessService.shutdown();
         hosts.stopIntervals();
       }
       world.publicationsPartitionService?.close?.();

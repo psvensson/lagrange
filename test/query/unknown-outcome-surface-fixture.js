@@ -159,6 +159,9 @@ function trapCore(groupId, {once}) {
   });
   trap.release = () => {
     trap.armed = false;
+    if (activeTrap === trap) {
+      activeTrap = null;
+    }
     setCoreFaultInjector(null);
   };
   return trap;
@@ -166,11 +169,14 @@ function trapCore(groupId, {once}) {
 
 // The trap in force, once it has trapped, ends now (the runtime is replaced
 // and recovers while the call that hit it goes on - e.g. before its owner's
-// readback).
+// readback). Returns true when a tripped trap was released so callers know an
+// entry may still be committing on the replaced runtime.
 function releaseActiveTrap() {
   if (activeTrap?.count > 0) {
     activeTrap.release();
+    return true;
   }
+  return false;
 }
 
 async function withMutedConsoleError(body) {
@@ -427,14 +433,22 @@ function lastLogIndexOf(dbFile) {
 // The gateway's authoritative read answered by a lone leader: its applied
 // rows once the runtime is driven and an entry in flight had its chance to
 // commit (the readback an owner classifies an unknown with; the trap that
-// cut the write, if it trapped, ends first).
+// cut the write, if it trapped, ends first). When no trap tripped and the
+// leader has already applied through lastIndex, the current table rows are
+// already authoritative and need no empty-table settle wait.
 function authoritativeLeaderReads(gateway, surface) {
   gateway.readAuthoritativeRows = async (_table, sql, params = []) => {
-    releaseActiveTrap();
-    await waitFor(() => {
-      surface.partition.raft.readStatus();
-      return selectRows(surface.dbPath, sql, params).length > 0;
-    }, READBACK_SETTLE_MS);
+    const releasedTrap = releaseActiveTrap();
+    const status = surface.partition.raft.readStatus();
+    const awaitingCommit = releasedTrap ||
+      status.role !== RAFT_ROLE.LEADER ||
+      status.appliedIndex < status.lastIndex;
+    if (awaitingCommit) {
+      await waitFor(() => {
+        surface.partition.raft.readStatus();
+        return selectRows(surface.dbPath, sql, params).length > 0;
+      }, READBACK_SETTLE_MS);
+    }
     return {success: true, rows: selectRows(surface.dbPath, sql, params)};
   };
 }

@@ -4,6 +4,13 @@
 // every owner said there. Observation only: nothing here decides.
 
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import {
+  Worker,
+  isMainThread,
+  parentPort,
+  workerData,
+} from 'node:worker_threads';
 
 import {COLUMN, SERVICE_STATUS, TABLES} from '../../src/constants/index.js';
 import {isNodeRecordReady} from '../../src/node/node-readiness-policy.js';
@@ -40,6 +47,26 @@ const SPREAD_NODE_COUNT = 3;
 const LEDGER_QUORUM_HOLD_REASON = 'operation_ledger_quorum_concentrated';
 const LIST_SEPARATOR = ',';
 const SYNCING_STATUS = 'syncing';
+const LEDGER_PARTITION_ID = 'replica_operations-p1';
+const PARTITION_SERVICE_TYPE = 'partition';
+const ARRIVAL_WORKER_FLAG = '__formationArrivalWorker';
+const MAX_BATCH_WORKERS = 4;
+const BYTES_PER_WORKER_BUDGET = 3 * 1024 * 1024 * 1024;
+const WORKER_EVENT = Object.freeze({
+  MESSAGE: 'message',
+  ERROR: 'error',
+  EXIT: 'exit',
+});
+const ARRIVAL_SCENARIO_KIND = Object.freeze({
+  ORDER: 'order',
+  DEAD_READY_PRE: 'dead-ready-pre',
+  DEAD_READY_POST: 'dead-ready-post',
+  DURABLE_REJOIN: 'durable-rejoin',
+  ROLLING_RESTART_JOINER: 'rolling-restart-joiner',
+  ROLLING_RESTART_SEED: 'rolling-restart-seed',
+  WIPED_DATA_DIR: 'wiped-data-dir',
+  SCALE_OUT: 'scale-out',
+});
 
 const arrive = (nodeId) => Object.freeze({type: EVENT.ARRIVE, nodeId});
 const readAuthority = () => Object.freeze({type: EVENT.READ_AUTHORITY});
@@ -143,13 +170,17 @@ function voterReadyFloorCounts(world) {
     .filter((node) => node.readyLease).map((node) => node.nodeId));
   const counts = {};
   for (const partitionId of PRIORITY_PARTITION_IDS) {
-    counts[partitionId] = world.cache.filter(TABLES.SERVICES, (row) =>
-      row[COLUMN.PARTITION_ID] === partitionId &&
-      readyNodeIds.has(row[COLUMN.NODE_ID]) &&
-      (row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE ||
-        row[COLUMN.STATUS] === SYNCING_STATUS) &&
-      (row[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER ||
-        row[COLUMN.RAFT_ROLE] === RAFT_ROLE.FOLLOWER)).length;
+    let count = 0;
+    for (const row of world.cache.servicesForPartition(partitionId)) {
+      if (readyNodeIds.has(row[COLUMN.NODE_ID]) &&
+          (row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE ||
+            row[COLUMN.STATUS] === SYNCING_STATUS) &&
+          (row[COLUMN.RAFT_ROLE] === RAFT_ROLE.LEADER ||
+            row[COLUMN.RAFT_ROLE] === RAFT_ROLE.FOLLOWER)) {
+        count += 1;
+      }
+    }
+    counts[partitionId] = count;
   }
   return counts;
 }
@@ -260,9 +291,9 @@ function plannerStates(driver) {
 function placement(world) {
   const holders = {};
   for (const partitionId of PRIORITY_PARTITION_IDS) {
-    holders[partitionId] = world.cache.filter(TABLES.SERVICES, (row) =>
-      row[COLUMN.PARTITION_ID] === partitionId).map((row) =>
-      `${row[COLUMN.NODE_ID]}:${row[COLUMN.STATUS]}:${row[COLUMN.RAFT_ROLE]}`)
+    holders[partitionId] = world.cache.servicesForPartition(partitionId)
+      .map((row) =>
+        `${row[COLUMN.NODE_ID]}:${row[COLUMN.STATUS]}:${row[COLUMN.RAFT_ROLE]}`)
       .sort();
   }
   return holders;
@@ -315,8 +346,7 @@ function spreadState(world) {
   const required = Math.min(SPREAD_NODE_COUNT, readyNodeIds.size);
   const partitions = {};
   for (const partitionId of PRIORITY_PARTITION_IDS) {
-    const rows = world.cache.filter(TABLES.SERVICES, (row) =>
-      row[COLUMN.PARTITION_ID] === partitionId);
+    const rows = world.cache.servicesForPartition(partitionId);
     const voterNodeIds = new Set(rows.filter((row) =>
       readyNodeIds.has(row[COLUMN.NODE_ID]) &&
       row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
@@ -353,7 +383,7 @@ function isSummaryPublished(world) {
 }
 
 function isSpreadPublished(world) {
-  const formationRow = world.cache.get(
+  const formationRow = world.cache.getShared(
     TABLES.CONTROL_PLANE_PUBLICATIONS,
     FORMATION_KIND,
   );
@@ -666,7 +696,301 @@ function formatStuckReport(report) {
   return lines.join('\n');
 }
 
+function countActiveSeedLedgerVoters(world) {
+  return world.cache.servicesForPartition(LEDGER_PARTITION_ID).filter((row) =>
+    row[COLUMN.NODE_ID] === SEED_NODE_ID &&
+    row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
+    row[COLUMN.RAFT_ROLE] !== RAFT_ROLE.LEARNER,
+  ).length;
+}
+
+async function runDeadReadyPostPlacementScenario() {
+  let seedLedgerVotersBeforeDeath = 0;
+  let seedLedgerVotersWhileDead = 0;
+  const report = await runArrivalOrder(LOSING_ORDER, {
+    rounds: {
+      7: async (driver, world) => {
+        seedLedgerVotersBeforeDeath = countActiveSeedLedgerVoters(world);
+        await driver.killJoiner(J1);
+      },
+      9: async (driver, world) => {
+        seedLedgerVotersWhileDead = countActiveSeedLedgerVoters(world);
+        await driver.restartJoiner(J1, {wipeDataDir: false});
+      },
+    },
+  });
+  return {report, seedLedgerVotersBeforeDeath, seedLedgerVotersWhileDead};
+}
+
+async function runWipedDataDirScenario({failedStatus, missingRecordReason}) {
+  let servicesBefore = 0;
+  let servicesAfterStop = 0;
+  let failedAfterRegister = 0;
+  let opsBefore = 0;
+  let opsAfter = 0;
+  let bootIncarnationBefore = 0;
+  let bootIncarnationAfter = 0;
+  let superseded = [];
+  const isJ1PartitionRow = (row) => row[COLUMN.NODE_ID] === J1 &&
+    row[COLUMN.SERVICE_TYPE] === PARTITION_SERVICE_TYPE;
+  const report = await runArrivalOrder(LOSING_ORDER, {
+    rounds: {
+      7: async (driver, world) => {
+        servicesBefore = world.cache.filter(TABLES.SERVICES, (row) =>
+          isJ1PartitionRow(row) &&
+          row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE).length;
+        opsBefore = world.cache.filter(TABLES.REPLICA_OPERATIONS,
+          (row) => row[COLUMN.TARGET_NODE_ID] === J1).length;
+        bootIncarnationBefore =
+          world.cache.getShared(TABLES.NODES, J1)?.[COLUMN.BOOT_INCARNATION] || 0;
+        world.stopNode(J1, {expireLease: true, wipeDataDir: true});
+        servicesAfterStop = world.cache.filter(TABLES.SERVICES, (row) =>
+          isJ1PartitionRow(row) &&
+          row[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE).length;
+        await driver.restartJoiner(J1, {wipeDataDir: true});
+        superseded = world.supersededLifecycles.filter(
+          (lifecycle) => lifecycle.nodeId === J1);
+        failedAfterRegister = world.cache.filter(TABLES.SERVICES, (row) =>
+          isJ1PartitionRow(row) &&
+          row[COLUMN.STATUS] === failedStatus &&
+          row.trigger_reason === missingRecordReason).length;
+        opsAfter = world.cache.filter(TABLES.REPLICA_OPERATIONS,
+          (row) => row[COLUMN.TARGET_NODE_ID] === J1).length;
+        bootIncarnationAfter =
+          world.cache.getShared(TABLES.NODES, J1)?.[COLUMN.BOOT_INCARNATION] || 0;
+      },
+    },
+  });
+  return {
+    report,
+    servicesBefore,
+    servicesAfterStop,
+    failedAfterRegister,
+    opsBefore,
+    opsAfter,
+    bootIncarnationBefore,
+    bootIncarnationAfter,
+    superseded,
+  };
+}
+
+const NAMED_ARRIVAL_SCENARIOS = Object.freeze({
+  [ARRIVAL_SCENARIO_KIND.ORDER]: (payload) =>
+    runArrivalOrder(payload.order, payload.options),
+  [ARRIVAL_SCENARIO_KIND.DEAD_READY_PRE]: () =>
+    runArrivalOrder(LOSING_ORDER, {
+      rounds: {1: (driver) => driver.killJoiner(J2)},
+    }),
+  [ARRIVAL_SCENARIO_KIND.DEAD_READY_POST]: () =>
+    runDeadReadyPostPlacementScenario(),
+  [ARRIVAL_SCENARIO_KIND.DURABLE_REJOIN]: () =>
+    runArrivalOrder(LOSING_ORDER, {
+      afterFixpoint: (driver) => driver.restartJoiner(J1, {wipeDataDir: false}),
+    }),
+  [ARRIVAL_SCENARIO_KIND.ROLLING_RESTART_JOINER]: () =>
+    runArrivalOrder(LOSING_ORDER, {
+      rounds: {4: (driver) => driver.restartJoiner(J1, {wipeDataDir: false})},
+    }),
+  [ARRIVAL_SCENARIO_KIND.ROLLING_RESTART_SEED]: () =>
+    runArrivalOrder(LOSING_ORDER, {
+      rounds: {4: (driver) => driver.restartSeed()},
+    }),
+  [ARRIVAL_SCENARIO_KIND.WIPED_DATA_DIR]: (payload) =>
+    runWipedDataDirScenario(payload),
+  [ARRIVAL_SCENARIO_KIND.SCALE_OUT]: () =>
+    runArrivalOrder(LOSING_ORDER, {
+      afterFixpoint: async (driver) => {
+        await driver.joinerArrives(J3);
+        await driver.joinerArrives(J4);
+        driver.startReadySignal(J3);
+        driver.startReadySignal(J4);
+        await driver.settle();
+        await driver.membershipDerivation();
+      },
+    }),
+});
+
+function runArrivalScenarioSpec(payload) {
+  const runner = NAMED_ARRIVAL_SCENARIOS[payload.kind];
+  if (!runner) {
+    throw new Error(`Unknown arrival scenario kind: ${payload.kind}`);
+  }
+  return runner(payload);
+}
+
+function resolveBatchWorkerCount(taskCount) {
+  const cpuCount = typeof os.availableParallelism === 'function' ?
+    os.availableParallelism() :
+    os.cpus().length;
+  const memBudgetWorkers = Math.max(
+    1,
+    Math.floor(os.totalmem() / BYTES_PER_WORKER_BUDGET),
+  );
+  return Math.max(
+    1,
+    Math.min(MAX_BATCH_WORKERS, cpuCount, memBudgetWorkers, taskCount),
+  );
+}
+
+function toWorkerError(message) {
+  const error = new Error(message.errorMessage || 'Scenario worker failed');
+  if (message.errorStack) error.stack = message.errorStack;
+  return error;
+}
+
+function attachScenarioWorkerLoop(workerFlag, executePayload) {
+  if (isMainThread || !workerData?.[workerFlag] || !parentPort) return;
+  parentPort.on(WORKER_EVENT.MESSAGE, async (message) => {
+    try {
+      const result = await executePayload(message.payload);
+      parentPort.postMessage({id: message.id, ok: true, result});
+    } catch (error) {
+      parentPort.postMessage({
+        id: message.id,
+        ok: false,
+        errorMessage: error?.message || String(error),
+        errorStack: error?.stack || null,
+      });
+    }
+  });
+}
+
+function settleBatchEntry(entry, isOk, value) {
+  if (entry.settled) return;
+  entry.settled = true;
+  entry.ok = isOk;
+  entry.value = value;
+  const waiters = entry.waiters;
+  entry.waiters = [];
+  for (const waiter of waiters) {
+    if (isOk) {
+      waiter.resolve(value);
+    } else {
+      waiter.reject(value);
+    }
+  }
+}
+
+function readBatchEntryPromise(entry) {
+  if (entry.settled) {
+    return entry.ok ? Promise.resolve(entry.value) : Promise.reject(entry.value);
+  }
+  const waiter = Promise.withResolvers();
+  entry.waiters.push(waiter);
+  return waiter.promise;
+}
+
+function createScenarioBatchRunner({workerUrl, workerFlag, specs}) {
+  const entriesByKey = new Map();
+  const queue = specs
+    .map((spec, index) => ({...spec, id: index}))
+    .sort((left, right) => (right.priority || 0) - (left.priority || 0));
+  for (const spec of queue) {
+    entriesByKey.set(spec.key, {settled: false, ok: false, value: null, waiters: []});
+  }
+  const activeWorkers = new Set();
+  const state = {started: false, closed: false, remaining: queue.length, nextIndex: 0};
+
+  const terminateAll = () => {
+    const terminations = [...activeWorkers].map((worker) => worker.terminate());
+    activeWorkers.clear();
+    return Promise.all(terminations);
+  };
+
+  const failAllUnsettled = (error) => {
+    for (const entry of entriesByKey.values()) {
+      settleBatchEntry(entry, false, error);
+    }
+  };
+
+  const dispatchNext = (worker, inflight) => {
+    if (state.closed || state.nextIndex >= queue.length) {
+      activeWorkers.delete(worker);
+      void worker.terminate();
+      return;
+    }
+    const task = queue[state.nextIndex];
+    state.nextIndex += 1;
+    inflight.set(task.id, task);
+    worker.postMessage({id: task.id, payload: task.payload});
+  };
+
+  const spawnWorker = () => {
+    const worker = new Worker(new URL(workerUrl), {
+      workerData: {[workerFlag]: true},
+    });
+    const inflight = new Map();
+    activeWorkers.add(worker);
+    worker.on(WORKER_EVENT.MESSAGE, (message) => {
+      const task = inflight.get(message.id);
+      if (!task) return;
+      inflight.delete(message.id);
+      state.remaining -= 1;
+      settleBatchEntry(
+        entriesByKey.get(task.key),
+        message.ok,
+        message.ok ? message.result : toWorkerError(message),
+      );
+      if (state.remaining === 0) {
+        void terminateAll();
+        return;
+      }
+      dispatchNext(worker, inflight);
+    });
+    worker.on(WORKER_EVENT.ERROR, (error) => {
+      activeWorkers.delete(worker);
+      inflight.clear();
+      failAllUnsettled(error);
+      void terminateAll();
+    });
+    worker.on(WORKER_EVENT.EXIT, (code) => {
+      activeWorkers.delete(worker);
+      if (inflight.size === 0) return;
+      const error = new Error(
+        `Scenario worker exited unexpectedly with code ${code}`,
+      );
+      for (const task of inflight.values()) {
+        settleBatchEntry(entriesByKey.get(task.key), false, error);
+      }
+      inflight.clear();
+    });
+    dispatchNext(worker, inflight);
+  };
+
+  return {
+    get(key) {
+      const entry = entriesByKey.get(key);
+      if (!entry) {
+        throw new Error(`Unknown scenario batch key: ${key}`);
+      }
+      if (!state.started && !state.closed && queue.length > 0) {
+        state.started = true;
+        const workerCount = resolveBatchWorkerCount(queue.length);
+        for (let index = 0; index < workerCount; index += 1) {
+          spawnWorker();
+        }
+      }
+      return readBatchEntryPromise(entry);
+    },
+    async close() {
+      state.closed = true;
+      await terminateAll();
+    },
+  };
+}
+
+function createArrivalScenarioBatch(specs) {
+  return createScenarioBatchRunner({
+    workerUrl: import.meta.url,
+    workerFlag: ARRIVAL_WORKER_FLAG,
+    specs,
+  });
+}
+
+attachScenarioWorkerLoop(ARRIVAL_WORKER_FLAG, runArrivalScenarioSpec);
+
 export {
+  ARRIVAL_SCENARIO_KIND,
   LOSING_ORDER,
   OUTCOME,
   STEPPED_CADENCE_NAMES,
@@ -675,7 +999,10 @@ export {
   WINNING_ORDER,
   applyEvent,
   arrive,
+  attachScenarioWorkerLoop,
+  createArrivalScenarioBatch,
   createObserver,
+  createScenarioBatchRunner,
   derive,
   describeOrder,
   formatStuckReport,
