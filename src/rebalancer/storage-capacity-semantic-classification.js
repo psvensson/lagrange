@@ -18,7 +18,10 @@ import {ReplicaStatus} from './replica-status.js';
 import {
   isTerminalReplicaOperationRecord,
 } from './replica-operation-progress.js';
-import {RESERVATION_STATUS} from './storage-capacity-constants.js';
+import {
+  PRESSURE_STATE,
+  RESERVATION_STATUS,
+} from './storage-capacity-constants.js';
 
 const CAPACITY_SOURCE_TABLES = Object.freeze([
   TABLES.NODES,
@@ -275,9 +278,74 @@ function readRowOperationId(record) {
   return typeof value === 'string' ? value : '';
 }
 
+function nextGeneration(previous) {
+  if (previous === undefined || previous === null) return 1;
+  return Number.isSafeInteger(previous) && previous >= ZERO_BYTES &&
+    previous < Number.MAX_SAFE_INTEGER ? previous + 1 : Number.MAX_SAFE_INTEGER;
+}
+
+function hasPositiveBudget(capacity) {
+  const budgetBytes = Number(capacity?.budgetBytes);
+  return Number.isFinite(budgetBytes) && budgetBytes > ZERO_BYTES;
+}
+
+function canAdmitPlacementCapacity(capacity) {
+  if (!capacity || !hasPositiveBudget(capacity)) return false;
+  return capacity.pressureState !== PRESSURE_STATE.HARD &&
+    capacity.pressureState !== PRESSURE_STATE.EXHAUSTED;
+}
+
+function readinessCapacitySemanticsChanged(previous, current) {
+  if (!previous || !current) return true;
+  const left = previous.capacity;
+  const right = current.capacity;
+  if (!left || !right) return left !== right;
+  return left.nodeId !== right.nodeId ||
+    hasPositiveBudget(left) !== hasPositiveBudget(right) ||
+    left.pressureState !== right.pressureState ||
+    canAdmitPlacementCapacity(left) !== canAdmitPlacementCapacity(right);
+}
+
+function capacityProjectionChanged(previous, current) {
+  if (!previous || !current) return true;
+  const left = previous.capacity;
+  const right = current.capacity;
+  if (!left || !right) return left !== right;
+  return left.nodeId !== right.nodeId ||
+    left.budgetBytes !== right.budgetBytes ||
+    left.usedBytes !== right.usedBytes ||
+    left.reservedBytes !== right.reservedBytes ||
+    left.availableBytes !== right.availableBytes ||
+    left.utilizationPercent !== right.utilizationPercent ||
+    left.pressureState !== right.pressureState;
+}
+
+function resolveRecordGeneration(previousGeneration, changed) {
+  return changed ? nextGeneration(previousGeneration) : previousGeneration;
+}
+
+function buildNodeProjectionRecord(previous, projection) {
+  const previousProjection = previous ? previous.projection : null;
+  const changed = capacityProjectionChanged(previousProjection, projection);
+  const readinessSemanticChanged = readinessCapacitySemanticsChanged(
+    previousProjection,
+    projection,
+  );
+  const current = Object.freeze({
+    generation: resolveRecordGeneration(previous?.generation, changed),
+    readinessGeneration: resolveRecordGeneration(
+      previous?.readinessGeneration,
+      readinessSemanticChanged,
+    ),
+    projection,
+  });
+  return {changed, readinessSemanticChanged, current};
+}
+
 export {
   CAPACITY_SOURCE_TABLES,
   aggregateReservedCapacity,
+  buildNodeProjectionRecord,
   computeCapacityRowFingerprint,
   createCapacityWorkCounts,
   defaultAbsentFingerprint,

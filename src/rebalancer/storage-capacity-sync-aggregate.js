@@ -123,6 +123,9 @@ class StorageCapacitySyncAggregateState {
     this.workCounts = workCounts;
     this.state = null;
     this.attachedCache = null;
+    this.lastSourceRef = undefined;
+    this.lastConfigIdentity = undefined;
+    this.revisionGapEpoch = 0;
     this.applyDirtySequence = 0;
     this.globalApplyDirtyEpoch = 0;
     this.nodeApplyDirtyEpochByNodeId = new Map();
@@ -167,27 +170,42 @@ class StorageCapacitySyncAggregateState {
   reset() {
     this.state = null;
     this.nodeApplyDirtyEpochByNodeId.clear();
+    this.revisionGapEpoch += 1;
     this.bumpGlobalApplyEpoch();
+  }
+
+  syncSourceAndConfigIdentity() {
+    const sourceRef = this.service.systemTableCache;
+    const configIdentity = this.service.readCapacityConfigIdentity();
+    const initialized = this.lastSourceRef !== undefined ||
+      this.lastConfigIdentity !== undefined;
+    if (initialized &&
+        (this.lastSourceRef !== sourceRef ||
+          this.lastConfigIdentity !== configIdentity)) {
+      this.reset();
+    }
+    this.lastSourceRef = sourceRef;
+    this.lastConfigIdentity = configIdentity;
+    return {sourceRef, configIdentity};
   }
 
   readCurrentApplyEpoch() {
     return this.applyDirtySequence;
   }
 
-  readNodeRequiredApplyEpoch(nodeId) {
-    const cache = this.service.systemTableCache;
-    const configIdentity = this.service.readCapacityConfigIdentity();
-    if (this.state &&
-        (this.state.sourceRef !== cache ||
-          this.state.configIdentity !== configIdentity)) {
-      this.reset();
-    }
+  readSourceRevisionGapEpoch(pendingNonApplyTable = null) {
+    const {sourceRef} = this.syncSourceAndConfigIdentity();
     if (this.state) {
-      const observedVersions = readSyncTableVersions(cache);
+      const observedVersions = readSyncTableVersions(sourceRef);
       if (observedVersions) {
-        this.reconcileObservedVersions(observedVersions);
+        this.reconcileObservedVersions(observedVersions, pendingNonApplyTable);
       }
     }
+    return this.revisionGapEpoch;
+  }
+
+  readNodeRequiredApplyEpoch(nodeId) {
+    this.readSourceRevisionGapEpoch();
     const nodeEpoch = nodeId ?
       (this.nodeApplyDirtyEpochByNodeId.get(nodeId) || ZERO_VERSION) :
       ZERO_VERSION;
@@ -203,18 +221,22 @@ class StorageCapacitySyncAggregateState {
     state.revisionGapTables.add(tableName);
     if (!alreadyNoted) {
       state.notedGapVersions[tableName] = observedVersion;
+      this.revisionGapEpoch += 1;
       this.bumpGlobalApplyEpoch();
     }
   }
 
-  reconcileObservedVersions(observedVersions) {
+  reconcileObservedVersions(observedVersions, pendingNonApplyTable = null) {
     const state = this.state;
     if (!state) return;
     for (const tableName of CAPACITY_SOURCE_TABLES) {
       const observed = observedVersions[tableName];
-      if (observed !== state.appliedVersions[tableName]) {
-        this.markTableGap(state, tableName, observed);
+      const applied = state.appliedVersions[tableName];
+      if (observed === applied) continue;
+      if (tableName === pendingNonApplyTable && observed === applied + 1) {
+        continue;
       }
+      this.markTableGap(state, tableName, observed);
     }
   }
 
@@ -259,7 +281,7 @@ class StorageCapacitySyncAggregateState {
     state.appliedVersions[tableName] = revision;
     if (previousFp === nextFp) {
       this.workCounts.sourceSemanticNoops += 1;
-      return;
+      return {classified: true, semanticChanged: false};
     }
     this.markSemanticDomainAndNodesDirty(
       state,
@@ -268,6 +290,7 @@ class StorageCapacitySyncAggregateState {
       previousNodeId,
       nextNodeId,
     );
+    return {classified: true, semanticChanged: true};
   }
 
   commitShadowFingerprint(
@@ -372,42 +395,24 @@ class StorageCapacitySyncAggregateState {
     }
   }
 
-  recordClassifiedSourceDelta(
-    tableName,
-    key,
-    operation,
-    currentRecord,
-    semanticChanged,
-  ) {
+  recordClassifiedSourceDelta(tableName, operation, record) {
     const state = this.state;
-    if (!state || state.sourceRef !== this.service.systemTableCache) return;
+    if (!state || state.sourceRef !== this.service.systemTableCache) {
+      return null;
+    }
     const observed = this.service.systemTableCache
       ?.getTableMutationVersion?.(tableName);
     if (!Number.isSafeInteger(observed) ||
         observed !== state.appliedVersions[tableName] + 1) {
-      return;
+      return null;
     }
-    const isDelete = operation === CDC_OPERATION.DELETE;
-    const nextFp = isDelete ?
-      defaultAbsentFingerprint(tableName) :
-      computeCapacityRowFingerprint(tableName, currentRecord);
-    const nextNodeId = isDelete ?
-      '' : readRowDirectNodeId(tableName, currentRecord);
-    const nextOperationId = isDelete ? '' : readRowOperationId(currentRecord);
-    this.commitShadowFingerprint(
+    return this.applyContiguousRowDelta(
       state,
       tableName,
-      key,
-      isDelete,
-      nextFp,
-      nextNodeId,
-      nextOperationId,
+      operation,
+      record,
+      observed,
     );
-    state.appliedVersions[tableName] = observed;
-    if (semanticChanged) {
-      state.dirtyDomains[TABLE_TO_DOMAIN[tableName]] = true;
-      state.dirtyTables.add(tableName);
-    }
   }
 
   buildBudgetsDomain(nodes, rebuildShadow) {
@@ -684,16 +689,14 @@ class StorageCapacitySyncAggregateState {
   }
 
   readState(nowMs) {
-    const sourceRef = this.service.systemTableCache;
-    const configIdentity = this.service.readCapacityConfigIdentity();
+    const {sourceRef, configIdentity} = this.syncSourceAndConfigIdentity();
     const observedVersions = readSyncTableVersions(sourceRef);
     if (observedVersions === null) {
+      if (this.state !== null) this.reset();
       return this.buildFullState(sourceRef, configIdentity, null, nowMs);
     }
     const held = this.state;
-    if (!held || held.sourceRef !== sourceRef ||
-        held.configIdentity !== configIdentity) {
-      if (held) this.bumpGlobalApplyEpoch();
+    if (!held) {
       this.state = this.buildFullState(
         sourceRef,
         configIdentity,

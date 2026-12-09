@@ -972,3 +972,342 @@ test('T6: real SystemTableCache time-only expiry rebuilds reserved domain ' +
   }
   t.end();
 });
+
+function createVersionedStubCache() {
+  const rowsByTable = new Map([
+    [TABLES.NODES, []],
+    [TABLES.PARTITIONS, []],
+    [TABLES.SERVICES, []],
+    [TABLES.STORAGE_RESERVATIONS, []],
+    [TABLES.REPLICA_OPERATIONS, []],
+  ]);
+  const versions = new Map(
+    [...rowsByTable.keys()].map((tableName) => [tableName, 0]),
+  );
+  const bump = (tableName) => {
+    const next = (versions.get(tableName) || 0) + 1;
+    versions.set(tableName, next);
+    return next;
+  };
+  return {
+    rowsByTable,
+    bump,
+    getAll: (tableName) => rowsByTable.get(tableName) || [],
+    getTableMutationVersion: (tableName) => versions.get(tableName) || 0,
+    clear() {
+      for (const [tableName, rows] of rowsByTable) {
+        rows.length = 0;
+        bump(tableName);
+      }
+    },
+  };
+}
+
+test('Probe A & D: non-apply recordClassifiedSourceDelta classifies against ' +
+  'its own aggregate shadow on lazy shadow init and after clear()', (t) => {
+  ConfigurationManager.resetInstance();
+  ConfigurationManager.getInstance().initialize({});
+  const timeSource = new VirtualTimeSource({startMs: NOW_MS});
+  const stubCache = createVersionedStubCache();
+  stubCache.rowsByTable.get(TABLES.NODES).push({
+    [COLUMN.NODE_ID]: NODE_A,
+    [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+  });
+  stubCache.bump(TABLES.NODES);
+  const service = new StorageCapacityAccountingService({
+    systemTableCache: stubCache,
+    timeSource,
+  });
+  try {
+    // Probe A: warm syncAggregate BEFORE owner establishes sourceShadow.
+    const snap1 = service.getCapacitySnapshotForNodeSync(NODE_A, NOW_MS);
+    t.equal(snap1.budgetBytes, 1_000);
+
+    const updatedNode = {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 2_000,
+    };
+    stubCache.rowsByTable.set(TABLES.NODES, [updatedNode]);
+    stubCache.bump(TABLES.NODES);
+    service.recordCapacitySourceChange(
+      TABLES.NODES,
+      CDC_OPERATION.UPDATE,
+      updatedNode,
+      NOW_MS,
+    );
+
+    t.equal(
+      service.getCapacitySnapshotForNodeSync(NODE_A, NOW_MS).budgetBytes,
+      2_000,
+      'Probe A: sync snapshot observes 2,000 budget instead of stale 1,000',
+    );
+    t.equal(
+      service.getCapacitySemanticIdentity(NODE_A, NOW_MS)
+        .projection.capacity.budgetBytes,
+      2_000,
+      'Probe A: semantic identity observes 2,000 budget',
+    );
+
+    // Heartbeat on non-apply versioned cache still classifies as a no-op.
+    const beforeHb = service.getCapacityAccountingDiagnostics();
+    const hbNode = {...updatedNode, [COLUMN.LAST_HEARTBEAT]: NOW_MS + 1};
+    stubCache.rowsByTable.set(TABLES.NODES, [hbNode]);
+    stubCache.bump(TABLES.NODES);
+    service.recordCapacitySourceChange(
+      TABLES.NODES,
+      CDC_OPERATION.UPDATE,
+      hbNode,
+      NOW_MS,
+    );
+    const afterHb = service.getCapacityAccountingDiagnostics();
+    t.equal(afterHb.sourceSemanticNoops - beforeHb.sourceSemanticNoops, 1,
+      'subsequent heartbeat still classifies as a semantic no-op');
+    t.equal(
+      afterHb.aggregateFullRebuilds - beforeHb.aggregateFullRebuilds,
+      0,
+      'subsequent heartbeat performs zero full rebuilds',
+    );
+
+    // Probe D: getIdentity -> clear() -> getIdentity -> re-insert same node.
+    stubCache.clear();
+    t.equal(
+      service.getCapacitySemanticIdentity(NODE_A, NOW_MS).projection.capacity,
+      null,
+      'Probe D: clear() transitions node capacity to null',
+    );
+    const reinserted = {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    };
+    stubCache.rowsByTable.set(TABLES.NODES, [reinserted]);
+    stubCache.bump(TABLES.NODES);
+    service.recordCapacitySourceChange(
+      TABLES.NODES,
+      CDC_OPERATION.INSERT,
+      reinserted,
+      NOW_MS,
+    );
+    t.equal(
+      service.getCapacitySnapshotForNodeSync(NODE_A, NOW_MS).budgetBytes,
+      1_000,
+      'Probe D: sync snapshot observes re-inserted 1,000 budget',
+    );
+    t.equal(
+      service.getCapacitySemanticIdentity(NODE_A, NOW_MS)
+        .projection.capacity.budgetBytes,
+      1_000,
+      'Probe D: semantic identity observes re-inserted 1,000 budget',
+    );
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
+
+test('Probe B: real SystemTableCache clear() resets projection shadow and ' +
+  'reverse indexes so subscribers and expiry timers recover', (t) => {
+  // Subcase B1: clear() with intervening getIdentity, then identical re-insert.
+  const f1 = createRealCacheProjectionFixture(NOW_MS);
+  try {
+    const changes = [];
+    f1.service.subscribeCapacitySemanticChanges((c) => changes.push(c));
+    const nodeRow = {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    };
+    const resRow = {
+      [COLUMN.RESERVATION_ID]: 'res-b1',
+      [COLUMN.TARGET_NODE_ID]: NODE_A,
+      [COLUMN.ESTIMATED_BYTES]: 100,
+      [COLUMN.AMPLIFICATION_FACTOR]: 1,
+      [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+      [COLUMN.EXPIRES_AT]: NOW_MS + 50,
+    };
+    f1.cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, nodeRow);
+    f1.cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      resRow,
+    );
+    f1.flush();
+    const initial = f1.service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(initial.projection.capacity.reservedBytes, 100);
+    t.equal(f1.timeSource.pendingTimerCount(), 1);
+
+    f1.cache.clear();
+    const cleared = f1.service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(cleared.projection.capacity, null);
+    t.equal(f1.timeSource.pendingTimerCount(), 0);
+
+    const changesBeforeReinsert = changes.length;
+    f1.cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, nodeRow);
+    f1.cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      resRow,
+    );
+    f1.flush();
+
+    t.ok(changes.length > changesBeforeReinsert,
+      'B1: subscriber receives notification after re-insert post-clear()');
+    const latest = changes[changes.length - 1];
+    t.equal(latest.projection.capacity.budgetBytes, 1_000,
+      'B1: subscriber observes restored budgetBytes');
+    t.equal(latest.projection.capacity.reservedBytes, 100,
+      'B1: subscriber observes restored reservedBytes');
+    t.equal(f1.timeSource.pendingTimerCount(), 1,
+      'B1: expiry timer is re-armed for restored reservation');
+
+    f1.timeSource.advance(50);
+    t.equal(
+      f1.service.getCapacitySemanticIdentity(NODE_A, NOW_MS + 50)
+        .projection.capacity.reservedBytes,
+      0,
+      'B1: re-armed timer expires restored reservation cleanly',
+    );
+  } finally {
+    f1.service.shutdownCapacitySemanticProjection();
+  }
+
+  // Subcase B2: clear() WITHOUT intervening getIdentity wipes ghost rows and
+  // reverse indexes on next deferred change.
+  const f2 = createRealCacheProjectionFixture(NOW_MS);
+  try {
+    const changes = [];
+    f2.service.subscribeCapacitySemanticChanges((c) => changes.push(c));
+    f2.cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    });
+    f2.cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
+      [COLUMN.PARTITION_ID]: 'p-b2',
+      [COLUMN.SIZE_BYTES]: 200,
+    });
+    f2.cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.INSERT, {
+      [COLUMN.SERVICE_ID]: 'svc-b2',
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.SERVICE_TYPE]: SERVICE_TYPE.PARTITION,
+      [COLUMN.PARTITION_ID]: 'p-b2',
+      [COLUMN.STATUS]: 'active',
+    });
+    f2.cache.applySystemTableChange(
+      TABLES.STORAGE_RESERVATIONS,
+      CDC_OPERATION.INSERT,
+      {
+        [COLUMN.RESERVATION_ID]: 'res-b2',
+        [COLUMN.TARGET_NODE_ID]: NODE_A,
+        [COLUMN.ESTIMATED_BYTES]: 100,
+        [COLUMN.AMPLIFICATION_FACTOR]: 1,
+        [COLUMN.STATUS]: RESERVATION_STATUS.ACTIVE,
+        [COLUMN.EXPIRES_AT]: NOW_MS + 50,
+      },
+    );
+    f2.flush();
+    const initial = f2.service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(initial.projection.capacity.usedBytes, 205);
+    t.equal(initial.projection.capacity.reservedBytes, 100);
+    t.equal(f2.timeSource.pendingTimerCount(), 1);
+
+    const beforeClearChanges = changes.length;
+    f2.cache.clear();
+    f2.cache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    });
+    f2.flush();
+
+    t.ok(changes.length > beforeClearChanges,
+      'B2: subscriber receives transition after clear() without getIdentity');
+    const after = f2.service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(after.projection.capacity.usedBytes, 0,
+      'B2: wiped service row is no longer counted');
+    t.equal(after.projection.capacity.reservedBytes, 0,
+      'B2: wiped reservation row is no longer counted');
+    t.equal(f2.timeSource.pendingTimerCount(), 0,
+      'B2: stale expiry timer is cancelled');
+
+    const beforePartDiag = f2.service.getCapacityAccountingDiagnostics();
+    f2.cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
+      [COLUMN.PARTITION_ID]: 'p-b2',
+      [COLUMN.SIZE_BYTES]: 400,
+    });
+    f2.flush();
+    const afterPartDiag = f2.service.getCapacityAccountingDiagnostics();
+    t.equal(
+      afterPartDiag.joinServiceRowsVisited -
+        beforePartDiag.joinServiceRowsVisited,
+      0,
+      'B2: reverse service index has zero ghost rows after clear()',
+    );
+  } finally {
+    f2.service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
+
+test('Probe C: direct systemTableCache swaps from/to versionless stub ' +
+  'never serve stale identity or retain stale sync state', (t) => {
+  ConfigurationManager.resetInstance();
+  ConfigurationManager.getInstance().initialize({});
+  const timeSource = new VirtualTimeSource({startMs: NOW_MS});
+  const stubRows = new Map([
+    [TABLES.NODES, [{
+      [COLUMN.NODE_ID]: NODE_A,
+      [COLUMN.STORAGE_BUDGET_BYTES]: 1_000,
+    }]],
+    [TABLES.PARTITIONS, []],
+    [TABLES.SERVICES, []],
+    [TABLES.STORAGE_RESERVATIONS, []],
+    [TABLES.REPLICA_OPERATIONS, []],
+  ]);
+  const versionlessStub = {
+    getAll: (tableName) => stubRows.get(tableName) || [],
+  };
+  const realCache = new SystemTableCache({timeSource});
+  realCache.applySystemTableChange(TABLES.NODES, CDC_OPERATION.INSERT, {
+    [COLUMN.NODE_ID]: NODE_A,
+    [COLUMN.STORAGE_BUDGET_BYTES]: 5_000,
+  });
+
+  const service = new StorageCapacityAccountingService({
+    systemTableCache: versionlessStub,
+    timeSource,
+  });
+  try {
+    const idStub = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(idStub.projection.capacity.budgetBytes, 1_000);
+    t.equal(service._syncCapacityState, null);
+
+    // Direct swap: versionless stub -> real SystemTableCache.
+    service.systemTableCache = realCache;
+    const idReal = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(idReal.projection.capacity.budgetBytes, 5_000,
+      'Probe C: versionless -> real swap immediately reflects 5,000 budget');
+    t.ok(idReal.generation > idStub.generation,
+      'Probe C: generation advances on swap from versionless stub');
+    t.ok(service._syncCapacityState !== null,
+      'versioned cache populates sync state');
+
+    // Direct swap back: real SystemTableCache -> versionless stub.
+    service.systemTableCache = versionlessStub;
+    const snapBack = service.getCapacitySnapshotForNodeSync(NODE_A, NOW_MS);
+    t.equal(snapBack.budgetBytes, 1_000,
+      'Probe C: real -> versionless swap reflects stub 1,000 budget');
+    t.equal(service._syncCapacityState, null,
+      'Probe C: real -> versionless swap clears stale _syncCapacityState');
+    t.equal(service.syncAggregate.state, null,
+      'Probe C: real -> versionless swap clears syncAggregate.state');
+    const idBack = service.getCapacitySemanticIdentity(NODE_A, NOW_MS);
+    t.equal(idBack.projection.capacity.budgetBytes, 1_000,
+      'Probe C: semantic identity updates after real -> versionless swap');
+
+    // Minor note: initialize() after shutdown must not re-attach apply listener.
+    service.shutdownCapacitySemanticProjection();
+    service.initialize({systemTableCache: realCache});
+    t.equal(service.hasApplyObserverAttached(), false,
+      'initialize() after shutdown does not re-attach cache apply observer');
+  } finally {
+    service.shutdownCapacitySemanticProjection();
+  }
+  t.end();
+});
