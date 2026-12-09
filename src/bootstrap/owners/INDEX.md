@@ -25,7 +25,7 @@ documentClass: generated
 - [bootstrap-request-owner-handler.js](bootstrap-request-owner-handler.js) - No leading comment; first export: defineBootstrapRequestOwnerHandlerMethods. (importers: one)
 - [bootstrap-request-owner.js](bootstrap-request-owner.js) - Resolve the applied bound of a spent bootstrap request: the seed execution budget when one applies, otherwise the... (importers: few)
 - [bootstrap-startup-authority-evidence.js](bootstrap-startup-authority-evidence.js) - No leading comment; first export: assignBootstrapStartupAuthorityEvidenceMethods. (importers: few)
-- [bootstrap-topology-snapshot-owner-authoritative-rows.js](bootstrap-topology-snapshot-owner-authoritative-rows.js) - No leading comment; first export: hasActivePartitionServiceOnNode. (importers: one)
+- [bootstrap-topology-snapshot-owner-authoritative-rows.js](bootstrap-topology-snapshot-owner-authoritative-rows.js) - No leading comment; first export: hasActivePartitionServiceOnNode. (importers: few)
 - [bootstrap-topology-snapshot-owner-contract.js](bootstrap-topology-snapshot-owner-contract.js) - No leading comment; first export: BOOTSTRAP_TOPOLOGY_SNAPSHOT_CACHE. (importers: few)
 - [bootstrap-topology-snapshot-owner-leader-identity.js](bootstrap-topology-snapshot-owner-leader-identity.js) - No leading comment; first export: getFreshBootstrapLeaderServices. (importers: one)
 - [bootstrap-topology-snapshot-owner-methods.js](bootstrap-topology-snapshot-owner-methods.js) - No leading comment; first export: defineBootstrapTopologySnapshotOwnerMethods. (importers: one)

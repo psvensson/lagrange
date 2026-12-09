@@ -63,6 +63,10 @@ function initialPendingRoleUpdate(identityRecorded, role) {
   return identityRecorded === null ? role : null;
 }
 
+function resolveExcludedMemberFencedHook(options) {
+  return options.onExcludedMemberFenced ?? null;
+}
+
 class PartitionServiceCoreBase extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -224,6 +228,7 @@ class PartitionServiceCoreBase extends EventEmitter {
         PARTITION_SERVICE_TYPE.FUNCTION ?
         options.onSnapshotCatchupNeeded :
         null;
+    this.onExcludedMemberFenced = resolveExcludedMemberFencedHook(options);
     this.initialized = false;
     this.isShutdown = false;
     this.startupFailure = null;

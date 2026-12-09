@@ -8,7 +8,10 @@ import {EXPECTED_ACTIVE_GLOBAL_INDEX_SIGNATURE_FIELD, validateActiveGlobalIndexS
 import {validateRoutingKeyFenceOnPartition} from './partition-routing-key-fence.js';
 import {STATEMENT_INGRESS_FIELD, refuseRoutedClientSystemTableWrite, refuseSystemTableSchemaMutation} from '../query/sql-statement-ingress.js';
 import {answerParticipantQueryIdentityRefusal, answerParticipantSessionQuery, isOrdinaryParticipantQuery} from './partition-participant-transaction-request.js';
-import {isLocalReplicaExcludedFenced} from './partition-membership-recovery-store.js';
+import {
+  excludedMemberFenceRefusalOf,
+  isLocalReplicaExcludedFenced,
+} from './partition-membership-recovery-store.js';
 import {PARTICIPANT_TRANSACTION_FAILURE_CODE as PARTICIPANT_CODE} from './partition-participant-transaction-constants.js';
 import {findParticipantSession, notifyRowKeySettlementWaiters, waitForConflictingRowKeyHolderToSettle} from './partition-participant-transaction-session.js';
 import {bindRowKeyWaitServiceNotifier, classifyRowKeyReevaluationAnswer, completeRowKeyWaitReevaluation, decorateParticipantRowKeyWaitFailure, ensureRowKeyReevaluationReceipt, finishAttemptsExhaustedRowKeyWaitReevaluation, finishRebaseRefusedRowKeyWaitReevaluation, finishTerminalRowKeyWaitReevaluation, prepareSessionRowKeyWaitBudget} from './partition-row-key-waiters.js';
@@ -504,6 +507,9 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
       failureCode: LEADER_READ_REQUEST_MALFORMED,
       partitionId: service.partitionId};
   }
+  if (isLocalReplicaExcludedFenced(service)) {
+    return excludedMemberFenceRefusalOf(service);
+  }
   const before = observeOwnAuthority(service);
   const witness = readAuthorityWitnessOf(service, before, read);
   const refusal = leaderReadWitnessRefusal(witness,
@@ -516,6 +522,9 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
       read.kind === LEADER_READ_KIND.OWNER_FACT);
   } catch (error) {
     return remoteQueryFailure(service, sql, error);
+  }
+  if (isLocalReplicaExcludedFenced(service)) {
+    return excludedMemberFenceRefusalOf(service);
   }
   const after = leaderReadRefusalAfter(service, before);
   return after === null ?

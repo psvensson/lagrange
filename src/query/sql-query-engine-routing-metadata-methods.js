@@ -1,15 +1,20 @@
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
-import {
-  REPLICATION_TARGET_SOURCE,
-  resolveDesiredReplicationFactor,
-} from '../bootstrap/replication-target-authority.js';
-import {
-  classifySystemPartition,
-} from '../bootstrap/system-partition-classification.js';
+import {REPLICATION_TARGET_SOURCE, resolveDesiredReplicationFactor} from
+  '../bootstrap/replication-target-authority.js';
+import {classifySystemPartition} from '../bootstrap/system-partition-classification.js';
 import {buildControlPlaneReadAuthority} from
   '../control-plane/control-plane-system-table-gateway-read-contracts.js';
 import {CONTROL_PLANE_AUTHORITATIVE_READ_MODE} from
   '../control-plane/control-plane-system-table-gateway-constants.js';
+import {OWNER_FACT_STATE, ownerFactRows, readOwnerFact} from
+  '../control-plane/control-plane-owner-fact-read.js';
+import {CONTROL_PLANE_READINESS_DIMENSION} from
+  '../control-plane/control-plane-readiness-constants.js';
+import {resolveControlPlaneQueryTimeoutMs} from
+  '../control-plane/timeout-budget.js';
+import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
+import {isLocalReplicaExcludedFenced} from
+  '../partition/partition-membership-recovery-store.js';
 import {isPartitionCleanupServiceRow} from '../constants/service.js';
 import {readLowerStateField, readStateField} from '../utils/state-field-read.js';
 import {CACHE_CDC_OPERATIONS} from '../cache/cache-constants.js';
@@ -19,13 +24,8 @@ const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_AVAILABLE = 'available';
 const LOCAL_STR_OBJECT = 'object';
 
-const {
-  COLUMN,
-  LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY,
-  SERVICE_STATUS,
-  SERVICE_TYPE,
-  TABLES,
-} = SQL_QUERY_ENGINE_SHARED;
+const {COLUMN, LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY, SERVICE_STATUS, SERVICE_TYPE, TABLES} =
+  SQL_QUERY_ENGINE_SHARED;
 
 const AUTHORITATIVE_ROUTING_OVERLAY_STATE = Object.freeze({
   AVAILABLE: 'available',
@@ -36,6 +36,14 @@ const AUTHORITATIVE_ROUTING_OVERLAY_STATE = Object.freeze({
 const AUTHORITATIVE_ROUTING_OVERLAY_READ_AUTHORITY = buildControlPlaneReadAuthority({
   authoritativeReadMode: CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_LOCAL_ONLY,
   replicaFallbackConsistency: LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA,
+});
+const OWNER_FACT_FLOOR_BY_TABLE = Object.freeze({
+  [TABLES.PARTITIONS]: Object.freeze({
+    partitionId: INITIAL_PARTITION_IDS[TABLES.PARTITIONS], index: 0, term: 0,
+  }),
+  [TABLES.SERVICES]: Object.freeze({
+    partitionId: INITIAL_PARTITION_IDS[TABLES.SERVICES], index: 0, term: 0,
+  }),
 });
 
 const AUTHORITATIVE_ROUTING_OVERLAY_PARTITION_STATE = Object.freeze({
@@ -244,11 +252,25 @@ const isPartitionService = (s) => s?.service_type === SERVICE_TYPE.PARTITION;
 const isActivePartitionService = (s) =>
   readLowerStateField(s?.[COLUMN.STATUS]) === SERVICE_STATUS.ACTIVE;
 
+const buildPartitionOnlyOverlayEntry = (pRows, capturedCacheBaseline, allowPartitionOnly) => {
+  if (!allowPartitionOnly || pRows.length === 0) return null;
+  return {
+    state: AUTHORITATIVE_ROUTING_OVERLAY_STATE.AVAILABLE,
+    partition: pRows[0],
+    services: Object.freeze([]),
+    cacheServiceState: AUTHORITATIVE_ROUTING_OVERLAY_CACHE_SERVICE_STATE.ELIGIBLE,
+    capturedCacheBaseline,
+  };
+};
+
 const buildRefreshedOverlayEntry = (
-  partitionResult, serviceResult, capturedCacheBaseline, resolver,
+  partitionResult, serviceResult, capturedCacheBaseline, resolver, allowPartitionOnly = false,
 ) => {
-  if (partitionResult?.success === false || serviceResult?.success === false) return null;
+  if (partitionResult?.success === false) return null;
   const pRows = extractRows(partitionResult);
+  if (serviceResult === null || serviceResult?.success === false) {
+    return buildPartitionOnlyOverlayEntry(pRows, capturedCacheBaseline, allowPartitionOnly);
+  }
   const sRows = extractRows(serviceResult).filter(isPartitionService);
   if (pRows.length === 0 && sRows.length === 0) {
     return {
@@ -258,13 +280,69 @@ const buildRefreshedOverlayEntry = (
       capturedCacheBaseline,
     };
   }
+  const partitionRow = pRows[0] || null;
   return {
     state: AUTHORITATIVE_ROUTING_OVERLAY_STATE.AVAILABLE,
-    partition: pRows[0] || null,
+    partition: partitionRow,
     services: sRows,
-    cacheServiceState: resolver(pRows[0] || null, sRows),
+    cacheServiceState: resolver(partitionRow, sRows),
     capturedCacheBaseline,
   };
+};
+
+const resolveOverlayRefreshTimeoutMs = (requestedTimeoutMs, defaultTimeoutMs) => {
+  const chosen = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ?
+    requestedTimeoutMs : defaultTimeoutMs;
+  return Number.isFinite(chosen) && chosen > 0 ?
+    Math.max(1, Math.floor(chosen)) : resolveControlPlaneQueryTimeoutMs();
+};
+
+const readOwnerFactOverlayRows = async (view, tableName, sql, params, timeoutMs) => {
+  const answer = await readOwnerFact(
+    (targetTable, querySql, queryParams, readOptions) =>
+      view.readRows(targetTable, querySql, queryParams, {
+        readAuthority: buildControlPlaneReadAuthority({
+          authoritativeReadMode: readOptions.authoritativeReadMode,
+          leaderMode: readOptions.leaderMode,
+        }),
+        queryTimeoutMs: readOptions.timeoutMs,
+        queryOptions: {
+          ownerFactFloor: readOptions.ownerFactFloor,
+          routingReadinessDimension: readOptions.routingReadinessDimension,
+          allowPublishedLeaderRefresh: false,
+        },
+      }),
+    {
+      tableName, sql, params, floor: OWNER_FACT_FLOOR_BY_TABLE[tableName], deadline: {timeoutMs},
+      routingReadinessDimension: CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+    },
+  );
+  return answer.state === OWNER_FACT_STATE.READY ?
+    {success: true, rows: ownerFactRows(answer)} : {success: false, rows: []};
+};
+
+const fetchAuthoritativeRoutingOverlayRows = (
+  authoritativeControlPlaneView, partitionId, requireOwnerRpc, queryTimeoutMs,
+) => {
+  const partSql = `SELECT * FROM ${TABLES.PARTITIONS} WHERE ${COLUMN.PARTITION_ID} = ?`;
+  const svcSql = `SELECT * FROM ${TABLES.SERVICES} WHERE ` +
+    `${COLUMN.PARTITION_ID} = ? AND ${COLUMN.SERVICE_TYPE} = ?`;
+  if (requireOwnerRpc) {
+    const skipServicesRpc = partitionId === INITIAL_PARTITION_IDS[TABLES.SERVICES];
+    return Promise.all([
+      readOwnerFactOverlayRows(
+        authoritativeControlPlaneView, TABLES.PARTITIONS, partSql, [partitionId], queryTimeoutMs),
+      skipServicesRpc ? Promise.resolve(null) : readOwnerFactOverlayRows(
+        authoritativeControlPlaneView, TABLES.SERVICES, svcSql,
+        [partitionId, SERVICE_TYPE.PARTITION], queryTimeoutMs),
+    ]);
+  }
+  const readOpts = {readAuthority: AUTHORITATIVE_ROUTING_OVERLAY_READ_AUTHORITY, queryTimeoutMs};
+  return Promise.all([
+    authoritativeControlPlaneView.readRows(TABLES.PARTITIONS, partSql, [partitionId], readOpts),
+    authoritativeControlPlaneView.readRows(
+      TABLES.SERVICES, svcSql, [partitionId, SERVICE_TYPE.PARTITION], readOpts),
+  ]);
 };
 
 class SQLQueryEngineRoutingMetadataMethods {
@@ -440,7 +518,8 @@ class SQLQueryEngineRoutingMetadataMethods {
   }
 
   _buildLocalRuntimeServiceRow(service, partitionId, rawRole) {
-    if (!service || service.partitionId !== partitionId || service.initialized !== true) {
+    if (!service || service.partitionId !== partitionId || service.initialized !== true ||
+        service.isShutdown === true || isLocalReplicaExcludedFenced(service)) {
       return null;
     }
     const replicaId = normalizeText(service.replicaId);
@@ -646,11 +725,16 @@ class SQLQueryEngineRoutingMetadataMethods {
     if (typeof partitionId !== LOCAL_STR_STRING || !partitionId || this.isShutDown === true) {
       return false;
     }
+    const requireOwnerRpc = options.requireAuthoritativeOwnerRpc === true;
+    if (requireOwnerRpc && partitionId === INITIAL_PARTITION_IDS[TABLES.PARTITIONS]) {
+      return false;
+    }
+    const refreshKey = requireOwnerRpc ? `${partitionId}:owner_rpc` : partitionId;
     if (!this.inFlightAuthoritativeRoutingRefreshes) {
       this.inFlightAuthoritativeRoutingRefreshes = new Map();
     }
-    if (this.inFlightAuthoritativeRoutingRefreshes.has(partitionId)) {
-      return this.inFlightAuthoritativeRoutingRefreshes.get(partitionId);
+    if (this.inFlightAuthoritativeRoutingRefreshes.has(refreshKey)) {
+      return this.inFlightAuthoritativeRoutingRefreshes.get(refreshKey);
     }
 
     const capturedSystemCache = this.systemCache;
@@ -658,31 +742,20 @@ class SQLQueryEngineRoutingMetadataMethods {
       try {
         const authoritativeControlPlaneView = this.getAuthoritativeControlPlaneView();
         if (!authoritativeControlPlaneView || this.isShutDown === true) return false;
-        const queryTimeoutMs =
-          Number.isFinite(options.queryTimeoutMs) && options.queryTimeoutMs > 0 ?
-            options.queryTimeoutMs : this.queryTimeoutMs;
         const capturedCacheBaseline = Object.freeze({
           partition: snapshotPartitionBaseline(this.getCachedPartitionRecord(partitionId)),
           services: snapshotServicesBaseline(this.getPartitionServiceRows(partitionId)),
         });
-        const readOpts = {
-          readAuthority: AUTHORITATIVE_ROUTING_OVERLAY_READ_AUTHORITY, queryTimeoutMs,
-        };
-        const partSql = `SELECT * FROM ${TABLES.PARTITIONS} WHERE ${COLUMN.PARTITION_ID} = ?`;
-        const svcSql = `SELECT * FROM ${TABLES.SERVICES} WHERE ` +
-          `${COLUMN.PARTITION_ID} = ? AND ${COLUMN.SERVICE_TYPE} = ?`;
-        const [partitionResult, serviceResult] = await Promise.all([
-          authoritativeControlPlaneView.readRows(
-            TABLES.PARTITIONS, partSql, [partitionId], readOpts,
-          ),
-          authoritativeControlPlaneView.readRows(
-            TABLES.SERVICES, svcSql, [partitionId, SERVICE_TYPE.PARTITION], readOpts,
-          ),
-        ]);
+        const queryTimeoutMs = resolveOverlayRefreshTimeoutMs(
+          options.queryTimeoutMs, this.queryTimeoutMs);
+        const [partitionResult, serviceResult] = await fetchAuthoritativeRoutingOverlayRows(
+          authoritativeControlPlaneView, partitionId, requireOwnerRpc, queryTimeoutMs,
+        );
         if (this.isShutDown === true || this.systemCache !== capturedSystemCache) return false;
         const overlayEntry = buildRefreshedOverlayEntry(
           partitionResult, serviceResult, capturedCacheBaseline,
           (part, svcs) => this.resolveAuthoritativeRoutingOverlayCacheServiceState(part, svcs),
+          requireOwnerRpc,
         );
         if (!overlayEntry || this.isShutDown === true || this.systemCache !== capturedSystemCache) {
           return false;
@@ -696,12 +769,12 @@ class SQLQueryEngineRoutingMetadataMethods {
         }
         return true;
       } finally {
-        this.inFlightAuthoritativeRoutingRefreshes.delete(partitionId);
+        this.inFlightAuthoritativeRoutingRefreshes.delete(refreshKey);
       }
     };
 
     const promise = executeRefresh();
-    this.inFlightAuthoritativeRoutingRefreshes.set(partitionId, promise);
+    this.inFlightAuthoritativeRoutingRefreshes.set(refreshKey, promise);
     return promise;
   }
 }

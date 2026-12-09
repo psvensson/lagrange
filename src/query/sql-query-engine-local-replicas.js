@@ -7,6 +7,9 @@
  * @module query/sql-query-engine-local-replicas
  */
 import {hostedPartitionReplicasOf} from '../cdc/cdc-hosted-replica-owner.js';
+import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
 
 /**
  * The node's local replicas of one partition.
@@ -18,7 +21,9 @@ function resolveEngineLocalPartitionReplicas(engine, partitionId) {
   const seen = new Set();
   const replicas = [];
   const addReplica = (service) => {
-    if (!service || service.partitionId !== partitionId || seen.has(service)) {
+    if (!service || service.partitionId !== partitionId ||
+        service.isShutdown === true || isLocalReplicaExcludedFenced(service) ||
+        seen.has(service)) {
       return;
     }
     seen.add(service);

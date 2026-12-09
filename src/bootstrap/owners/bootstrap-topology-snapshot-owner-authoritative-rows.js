@@ -7,6 +7,9 @@ import {
 } from '../../constants/index.js';
 import {RAFT_ROLE} from '../../raft/constants.js';
 import {
+  isLocalReplicaExcludedFenced,
+} from '../../partition/partition-membership-recovery-store.js';
+import {
   resolveSystemCacheRowMergeKey,
 } from '../../cache/system-cache-key-descriptor.js';
 import {
@@ -479,11 +482,7 @@ const bootstrapTopologySnapshotOwnerAuthoritativeRowsMethods = {
     const sql = `SELECT * FROM ${tableName}`;
     for (const partitionId of partitionIds) {
       for (const service of partitionServices.values()) {
-        if (
-          service?.partitionId !== partitionId ||
-          service?.initialized !== true ||
-          typeof service?.db?.prepare !== 'function'
-        ) {
+        if (!isLocalAuthoritativeSnapshotServiceReadable(service, partitionId)) {
           continue;
         }
         try {
@@ -529,6 +528,14 @@ const bootstrapTopologySnapshotOwnerAuthoritativeRowsMethods = {
     return [...mergedRows.values()];
   },
 };
+
+function isLocalAuthoritativeSnapshotServiceReadable(service, partitionId) {
+  return service?.partitionId === partitionId &&
+    service.initialized === true &&
+    service.isShutdown !== true &&
+    !isLocalReplicaExcludedFenced(service) &&
+    Boolean(service.db?.prepare);
+}
 
 const {
   resolvePublishedAuthoritativeSystemTableSnapshotRows,

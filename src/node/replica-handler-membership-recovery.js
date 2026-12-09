@@ -5,7 +5,6 @@ import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {
   PARTITION_MEMBERSHIP_RECOVERY_DEFAULT as DEFAULT_VALUE,
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as ERROR,
-  PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE,
   PARTITION_MEMBERSHIP_RECOVERY_OUTCOME as OUTCOME,
   PARTITION_MEMBERSHIP_RECOVERY_STAGE as STAGE,
 } from '../partition/partition-membership-recovery-constants.js';
@@ -55,6 +54,9 @@ import {
   PARTICIPANT_RELEASE_ROUTE_SUFFIX,
 } from '../partition/partition-participant-transaction-cutover-constants.js';
 import {
+  participantCutoverPauseOf,
+} from '../partition/partition-participant-transaction-pause.js';
+import {
   handleMaterializeRecoveryLearner,
   handleObserveRecoveryLearner,
   planAutonomousPermanentLossRecovery,
@@ -64,6 +66,8 @@ import {
 import {
   collectUnsettledSupersededRecoveries,
   committedVoterPeerIds,
+  hasUnpublishedCompletedMembershipRecovery,
+  notifyExcludedSourceFence,
   persistRecoveredServicesRowsAsync,
   reconcileCompletedMembershipRecoveryPublications,
 } from './replica-handler-membership-recovery-publication.js';
@@ -262,21 +266,6 @@ async function resolveOrStageRecoveryRecord(leaderService, request) {
     request,
   );
   return {staged, recovery: staged.recovery ?? null};
-}
-
-function notifyExcludedSourceFence(handler, recovery) {
-  if (!handler.messageRouter || !handler.messageRouter.deliver) return;
-  const excludedAddress =
-    `${recovery.sourceNodeId}/partition/${recovery.sourceReplicaId}`;
-  void Promise.resolve(handler.messageRouter.deliver(excludedAddress, {
-    type: PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE_TYPE,
-    recovery,
-  })).catch((error) => {
-    handler.logger?.debug?.(ERROR.RETIRED_MEMBER_FENCED, {
-      partitionId: recovery.partitionId,
-      error: error?.message,
-    });
-  });
 }
 
 function endsAtStaging(staged, request) {
@@ -593,6 +582,12 @@ async function promoteCaughtUpLearner(run, membership) {
     },
     Math.max(DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS, deadlineAtMs - wallNowMs()),
   );
+  persistRecoveredServicesRowsAsync(
+    handler,
+    recovery,
+    `${recovery.targetNodeId}/partition/${recovery.targetReplicaId}`,
+    leaderService,
+  );
   return phaseMembership(promotedMembership);
 }
 
@@ -627,7 +622,7 @@ async function retireRecoverySource(run) {
 
 function completeMemberLossRecovery(run, membership) {
   const {handler, leaderService, recovery} = run;
-  notifyExcludedSourceFence(handler, recovery);
+  void notifyExcludedSourceFence(handler, recovery, leaderService);
   const currentVoterReplicaIds = (membership.voters || [])
     .map((peerId) => membership.identities?.[peerId] || String(peerId));
   leaderService.replicaIds = [...currentVoterReplicaIds];
@@ -711,8 +706,7 @@ async function executePermanentMemberLossRecovery(handler, request) {
 }
 
 function isLeaderEligibleForAutonomousRecovery(handler, leaderService) {
-  if (!leaderService || leaderService.isShutdown) return false;
-  return !handler.shuttingDown;
+  return Boolean(leaderService && !leaderService.isShutdown && !handler.shuttingDown);
 }
 
 function isRecoveryLeaderUnavailable(leaderService) {
@@ -726,15 +720,11 @@ function settledSupersededTargetsOf(leaderService) {
 }
 
 async function reconcileSupersededRecoveryTargets(
-  handler,
-  leaderService,
-  membership = null,
-  timeoutMs = DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS,
+  handler, leaderService, membership = null, timeoutMs = DEFAULT_VALUE.MIN_MATERIALIZE_BUDGET_MS,
 ) {
   if (isRecoveryLeaderUnavailable(leaderService)) return false;
   const resolvedMembership = membership ?? await readPartitionCommittedMembership(
-    leaderService, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT,
-  );
+    leaderService, COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
   if (resolvedMembership?.kind !== COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED) return false;
   const voterPeerIds = committedVoterPeerIds(resolvedMembership);
   const unsettled = collectUnsettledSupersededRecoveries(leaderService, null, voterPeerIds);
@@ -743,9 +733,7 @@ async function reconcileSupersededRecoveryTargets(
   let pendingCleanup = false;
   for (const record of unsettled) {
     if (projectPeerRole(resolvedMembership, record.targetPeerId) !==
-        COMMITTED_REPLICA_ROLE.ABSENT) {
-      continue;
-    }
+        COMMITTED_REPLICA_ROLE.ABSENT) continue;
     const cleaned = await deliverRecoveryHandlerMessage(handler, record.targetNodeId, {
       type: ReplicaOperationMessageType.MATERIALIZE_RECOVERY_LEARNER,
       partitionId: leaderService.partitionId, targetNodeId: record.targetNodeId,
@@ -760,24 +748,34 @@ async function reconcileSupersededRecoveryTargets(
   return pendingCleanup;
 }
 
+function reconcileRecoveryPublicationsForLeader(handler, leaderService) {
+  return participantCutoverPauseOf(leaderService) !== null ?
+    Promise.resolve(Object.freeze({
+      pendingPublication: hasUnpublishedCompletedMembershipRecovery(handler, leaderService),
+    })) :
+    reconcileCompletedMembershipRecoveryPublications(handler, leaderService);
+}
+
+function needsRecoveryPersistenceRetry(leaderService, publication, pendingCleanup) {
+  return publication.pendingPublication === true || pendingCleanup === true ||
+    Boolean(leaderService.lastCompletedMembershipRecovery &&
+      leaderService.lastCompletedMembershipRecoveryPersisted !== true);
+}
+
 async function tryAutonomousPermanentMemberLossRecovery(
   handler, leaderService, hintedDeadNodeId = null, hintedDeadReplicaId = null, deadlineAtMs = null,
 ) {
   if (!isLeaderEligibleForAutonomousRecovery(handler, leaderService)) return null;
   const [publication, pendingCleanup] = await Promise.all([
-    reconcileCompletedMembershipRecoveryPublications(handler, leaderService),
+    reconcileRecoveryPublicationsForLeader(handler, leaderService),
     reconcileSupersededRecoveryTargets(handler, leaderService),
   ]);
   const {plan, pendingExpiry} = await planAutonomousPermanentLossRecovery(
-    handler, leaderService, hintedDeadNodeId, hintedDeadReplicaId,
-  );
+    handler, leaderService, hintedDeadNodeId, hintedDeadReplicaId);
   if (!plan) {
-    const needsPersistenceRetry = publication.pendingPublication === true ||
-      pendingCleanup === true ||
-      Boolean(leaderService.lastCompletedMembershipRecovery &&
-        leaderService.lastCompletedMembershipRecoveryPersisted !== true);
-    return (pendingExpiry || needsPersistenceRetry) ?
-      Object.freeze({success: false, retry: true}) : null;
+    const needsRetry = pendingExpiry ||
+      needsRecoveryPersistenceRetry(leaderService, publication, pendingCleanup);
+    return needsRetry ? Object.freeze({success: false, retry: true}) : null;
   }
   return executePermanentMemberLossRecovery(handler, {
     ...plan,

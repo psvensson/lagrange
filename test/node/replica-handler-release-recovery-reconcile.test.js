@@ -158,10 +158,101 @@ test('a paused leader that cuts over again reasserts its metadata, reconciles it
       row.partitionId === PARTITION), 10000), true, JSON.stringify(events));
     const own = events.filter((event) => event.includes(PARTITION));
     assert.deepEqual(own, [
+      `report ${PARTITION} ${OUTCOME.CUT_OVER} null`,
       `reassertDurableLeaderNodeId ${PARTITION}`,
       `reassertDurableRaftRole ${PARTITION}`,
       `autonomous ${PARTITION} []`,
-      `report ${PARTITION} ${OUTCOME.CUT_OVER} null`,
     ]);
     assert.equal(calls.find((call) => call.service === service)?.service, service);
   }));
+
+test('reconcileCutOverLeader never logs stale cut_over when leader loses leadership during cutover',
+  () => fixture(async ({handler, service, release}) => {
+    const answer = await release();
+    assert.equal(answer.outcome, OUTCOME.CUT_OVER, JSON.stringify(answer));
+    const events = [];
+    const reports = recordReports(handler, events);
+    raiseParticipantCutoverPause(service);
+    const originalRaft = service.raft;
+    let cutOverDone = false;
+    const origEmit = service.emit.bind(service);
+    service.emit = (...args) => {
+      if (args[0] === 'participant_cutover_resumed') cutOverDone = true;
+      return origEmit(...args);
+    };
+    let readCallsAfterPause = 0;
+    service.raft = {
+      ...originalRaft,
+      readStatus: () => {
+        const status = originalRaft.readStatus();
+        if (cutOverDone || ++readCallsAfterPause > 6) {
+          return {...status, role: RAFT_ROLE.FOLLOWER};
+        }
+        return status;
+      },
+    };
+    try {
+      handler.participantReleaseRecovery.wake(PARTITION, 0);
+      for (let turn = 0; turn < 80; turn += 1) await settleOwnerTurns();
+      assert.equal(reports.some((row) => row.outcome === OUTCOME.CUT_OVER), false,
+        `term-lost leader must never log stale cut_over: ${JSON.stringify(reports)}`);
+    } finally {
+      service.raft = originalRaft;
+    }
+  }));
+
+test('reconcileCutOverLeader reports cut_over and wakes priority/paused partitions ' +
+  'before autonomous publication completes',
+() => fixture(async ({controlService, handler, service, release}) => {
+  const answer = await release();
+  assert.equal(answer.outcome, OUTCOME.CUT_OVER, JSON.stringify(answer));
+  const events = [];
+  recordReports(handler, events);
+  let servicesReconciled = false;
+  let logsReconciled = false;
+  const servicesPartition = recoveryService({
+    partitionId: 'services-p1',
+    replicaId: 'services-p1-r1',
+    timeSource: handler.timeSource,
+    readStatus: () => {
+      servicesReconciled = true;
+      return coreStatus(RAFT_ROLE.FOLLOWER);
+    },
+  });
+  const pausedLogsPartition = recoveryService({
+    partitionId: 'logs-p1',
+    replicaId: 'logs-p1-r1',
+    timeSource: handler.timeSource,
+    readStatus: () => {
+      logsReconciled = true;
+      return coreStatus(RAFT_ROLE.FOLLOWER);
+    },
+  });
+  raiseParticipantCutoverPause(pausedLogsPartition);
+  handler.localServices.set(servicesPartition.replicaId, servicesPartition);
+  handler.localServices.set(pausedLogsPartition.replicaId, pausedLogsPartition);
+
+  const {promise: gate, resolve: releaseAutonomous} = Promise.withResolvers();
+  let autonomousStarted = false;
+  handler.tryAutonomousPermanentMemberLossRecovery = async (leader) => {
+    if (leader.partitionId !== CONTROL) return null;
+    autonomousStarted = true;
+    events.push('autonomous-start');
+    await gate;
+    events.push('autonomous-end');
+    return null;
+  };
+  controlService.lastCompletedMembershipRecovery = {decisionId: 'control-rec-1'};
+  controlService.lastCompletedMembershipRecoveryPersisted = false;
+  raiseParticipantCutoverPause(controlService);
+  handler.participantReleaseRecovery.wake(CONTROL, 0);
+  assert.equal(await waitForCondition(() => autonomousStarted, 5000), true,
+    'control partition reached autonomous recovery');
+  assert.equal(events[0], `report ${CONTROL} ${OUTCOME.CUT_OVER} null`,
+    'cut_over was reported BEFORE awaiting autonomous membership recovery publication');
+  assert.equal(await waitForCondition(() => servicesReconciled && logsReconciled, 5000), true,
+    'dependent priority and paused partitions woke while autonomous publication remained blocked');
+  releaseAutonomous();
+  assert.equal(await waitForCondition(() => events.includes('autonomous-end'), 5000), true);
+  assert.ok(service);
+}));

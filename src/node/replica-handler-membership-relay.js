@@ -17,6 +17,9 @@
  * cache reconciliation do not consume it as authority.
  */
 import {
+  isLocalReplicaExcludedFenced,
+} from '../partition/partition-membership-recovery-store.js';
+import {
   PARTITION_SERVICE_EVENT,
 } from '../partition/partition-service-constants.js';
 
@@ -61,6 +64,10 @@ class TrackedServiceRegistry extends Map {
   }
 
   set(replicaId, service) {
+    if (service && isLocalReplicaExcludedFenced(service)) {
+      if (this.has(replicaId)) this.delete(replicaId);
+      return this;
+    }
     const previous = this.get(replicaId);
     this.detachRelay(replicaId);
     super.set(replicaId, service);

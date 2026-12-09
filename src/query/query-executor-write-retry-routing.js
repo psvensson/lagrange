@@ -359,6 +359,8 @@ class QueryExecutorWriteRetryRouting extends QueryExecutorCanonicalLeaderRouting
           partitionId: options.partitionId,
           participantNodeId: options.participantNodeId || null,
           routingReadinessDimension,
+          requireAuthoritativeOwnerRpc: options.requireAuthoritativeOwnerRpc === true,
+          queryTimeoutMs: options.queryTimeoutMs,
           refreshReason:
             options.refreshReason ||
             QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
@@ -367,6 +369,31 @@ class QueryExecutorWriteRetryRouting extends QueryExecutorCanonicalLeaderRouting
       repaired = overlayRepaired === true || repaired;
     }
     return repaired;
+  }
+
+  buildOverlayRefreshRequestOptions(
+    partitionId,
+    routingSnapshot,
+    routingReadinessDimension,
+    {
+      participantNodeId = null,
+      requireAuthoritativeOwnerRpc = false,
+      queryTimeoutMs,
+      refreshReason = QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
+    } = {},
+  ) {
+    const requestOptions = {
+      partitionId,
+      participantNodeId: participantNodeId || null,
+      routingReadinessDimension,
+      routingSnapshot,
+      requireAuthoritativeOwnerRpc: requireAuthoritativeOwnerRpc === true,
+      refreshReason: refreshReason || QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
+    };
+    if (Number.isFinite(queryTimeoutMs) && queryTimeoutMs > 0) {
+      requestOptions.queryTimeoutMs = queryTimeoutMs;
+    }
+    return requestOptions;
   }
 
   /**
@@ -401,17 +428,10 @@ class QueryExecutorWriteRetryRouting extends QueryExecutorCanonicalLeaderRouting
       routingSnapshot?.routingReadinessDimension ||
       this.defaultRoutingReadinessDimension;
     try {
-      return (
-        (await routingOverlay.refreshPartitionRouting(partitionId, {
-          partitionId,
-          participantNodeId: options.participantNodeId || null,
-          routingReadinessDimension,
-          routingSnapshot,
-          refreshReason:
-            options.refreshReason ||
-            QUERY_ROUTING_REPAIR_REASON.NO_HANDLER_STALE_SERVICE,
-        })) === true
+      const requestOptions = this.buildOverlayRefreshRequestOptions(
+        partitionId, routingSnapshot, routingReadinessDimension, options,
       );
+      return (await routingOverlay.refreshPartitionRouting(partitionId, requestOptions)) === true;
     } catch (_error) {
       return false;
     }

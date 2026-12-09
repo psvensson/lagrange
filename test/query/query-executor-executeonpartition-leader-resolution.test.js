@@ -22,6 +22,12 @@ import {
   QUERY_RESPONSE_TYPE,
 } from '../../src/query/query-constants.js';
 import {
+  OWNER_FACT_UNAVAILABLE_REASON,
+} from '../../src/control-plane/control-plane-owner-fact-read-contract.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../../src/partition/partition-membership-recovery-constants.js';
+import {
 } from '../../src/query/canonical-leader-routing.js';
 import {
 } from '../../src/partition/partition-service-constants.js';
@@ -829,3 +835,144 @@ test('QueryExecutor - executeOnPartition repairs a zero-row canonical leader ' +
     delivery: 'the repaired canonical leader should be used once the zero-row gap is repaired',
   });
 });
+
+for (const [label, refusalDelivery] of [
+  ['unredirected owner_fact_not_leader', () => buildDeliveryEnvelope({acknowledged: true}, {
+    success: false,
+    error: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+    failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+  })],
+  ['RETIRED_MEMBER_FENCED', () => buildDeliveryEnvelope({acknowledged: true}, {
+    success: false,
+    error: PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+    failureCode: PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+  })],
+  ['NO_HANDLER', () => buildDeliveryEnvelope({acknowledged: false, noHandler: true})],
+]) {
+  test(`QueryExecutor - requireCanonicalLeader read refreshes stale published leader once on ${label} without widening`,
+    async (t) => {
+      const partitionId = 'services-p1';
+      let publishedLeader = 'node-old';
+      const systemCache = {
+        partitions: [{partition_id: partitionId, table_name: 'services', leader_node_id: 'node-old'}],
+        services: [
+          {
+            service_id: `${partitionId}-r1`, service_type: 'partition', partition_id: partitionId,
+            node_id: 'node-old', raft_role: 'leader', address: `node-old/partition/${partitionId}-r1`,
+            status: 'active',
+          },
+          {
+            service_id: `${partitionId}-r2`, service_type: 'partition', partition_id: partitionId,
+            node_id: 'node-new', raft_role: 'follower', address: `node-new/partition/${partitionId}-r2`,
+            status: 'active',
+          },
+          {
+            service_id: `${partitionId}-r3`, service_type: 'partition', partition_id: partitionId,
+            node_id: 'node-other', raft_role: 'follower', address: `node-other/partition/${partitionId}-r3`,
+            status: 'active',
+          },
+        ],
+        ...PARTITION_CACHE_ACCESSORS,
+      };
+      const overlayRefreshes = [];
+      const routingMetadataOverlay = {
+        getPartitionById: (id) => (id === partitionId ?
+          {partition_id: partitionId, table_name: 'services', leader_node_id: publishedLeader} : null),
+        getServicesForPartition: () => [],
+        async refreshPartitionRouting(id, options = {}) {
+          overlayRefreshes.push({
+            id,
+            requireAuthoritativeOwnerRpc: options.requireAuthoritativeOwnerRpc,
+          });
+          publishedLeader = 'node-new';
+          return true;
+        },
+      };
+      const delivered = [];
+      const executor = new QueryExecutor({
+        nodeId: 'node-reader',
+        controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+        systemCache,
+        routingMetadataOverlay,
+        messageRouter: {
+          async deliver(address) {
+            delivered.push(address);
+            if (address.startsWith('node-old/')) return refusalDelivery();
+            return buildDeliveryEnvelope({acknowledged: true}, {
+              success: true,
+              rows: [{service_id: 'ok'}],
+              rowSetComplete: true,
+            });
+          },
+        },
+      });
+      executor.leaderRetryDelayMs = 1;
+      const result = await executor.executeOnPartition(
+        partitionId, 'SELECT * FROM services', [], true, true, false,
+        {requireLeader: true, readAuthority: {leaderMode: 'required'}},
+      );
+      t.equal(result.success, true, 'read succeeds after authoritative partitions refresh');
+      t.same(overlayRefreshes, [{id: partitionId, requireAuthoritativeOwnerRpc: true}],
+        'refreshed partitions row once via OWNER_RPC_REQUIRED');
+      t.same(delivered, [
+        `node-old/partition/${partitionId}-r1`,
+        `node-new/partition/${partitionId}-r2`,
+      ], 'only stale published leader then newly published leader were contacted (no non-published follower)');
+    });
+}
+
+test('QueryExecutor - requireCanonicalLeader read preserves S0 Q1 when refresh confirms leader unchanged',
+  async (t) => {
+    const partitionId = 'services-p1';
+    const systemCache = {
+      partitions: [{partition_id: partitionId, table_name: 'services', leader_node_id: 'node-old'}],
+      services: [
+        {
+          service_id: `${partitionId}-r1`, service_type: 'partition', partition_id: partitionId,
+          node_id: 'node-old', raft_role: 'leader', address: `node-old/partition/${partitionId}-r1`,
+          status: 'active',
+        },
+        {
+          service_id: `${partitionId}-r2`, service_type: 'partition', partition_id: partitionId,
+          node_id: 'node-other', raft_role: 'follower', address: `node-other/partition/${partitionId}-r2`,
+          status: 'active',
+        },
+      ],
+      ...PARTITION_CACHE_ACCESSORS,
+    };
+    const delivered = [];
+    let refreshCount = 0;
+    const executor = new QueryExecutor({
+      nodeId: 'node-reader',
+      controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+      systemCache,
+      routingMetadataOverlay: {
+        getPartitionById: () => null,
+        getServicesForPartition: () => [],
+        async refreshPartitionRouting() {
+          refreshCount += 1;
+          return true;
+        },
+      },
+      messageRouter: {
+        async deliver(address) {
+          delivered.push(address);
+          return buildDeliveryEnvelope({acknowledged: true}, {
+            success: false,
+            error: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+            failureCode: OWNER_FACT_UNAVAILABLE_REASON.NOT_LEADER,
+          });
+        },
+      },
+    });
+    executor.readRetryAttempts = 2;
+    executor.leaderRetryDelayMs = 1;
+    const result = await executor.executeOnPartition(
+      partitionId, 'SELECT * FROM services', [], true, true, false,
+      {requireLeader: true, readAuthority: {leaderMode: 'required'}},
+    );
+    t.equal(result.success, false, 'fails closed when published leader has not changed');
+    t.equal(refreshCount, 1, 'authoritative refresh runs at most once per invocation');
+    t.ok(delivered.every((addr) => addr.startsWith('node-old/')),
+      'S0 Q1 preserved: non-published follower is never asked');
+  });

@@ -453,7 +453,7 @@ function replaySettledMembershipRecovery(service, committed, settled) {
   return null;
 }
 
-function handleMembershipRecoveryFenceNotice(service, payload) {
+async function handleMembershipRecoveryFenceNotice(service, payload) {
   const recovery = payload?.recovery ?? null;
   if (!service || !recovery ||
       recovery.partitionId !== service.partitionId ||
@@ -461,6 +461,7 @@ function handleMembershipRecoveryFenceNotice(service, payload) {
     return Object.freeze({success: false, fenced: false});
   }
   markLocalReplicaExcludedFence(service, recovery);
+  await service.onExcludedMemberFenced?.(service, recovery);
   return Object.freeze({
     success: true,
     fenced: true,

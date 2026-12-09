@@ -33,6 +33,12 @@ import {
 } from '../../src/control-plane/timeout-budget.js';
 import {CDC_EVENT} from '../../src/cdc/cdc-constants.js';
 import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../../src/partition/partition-membership-recovery-constants.js';
+import {
+  PARTITION_SERVICE_REMOTE_QUERY_METHODS,
+} from '../../src/partition/partition-service-remote-query-methods.js';
+import {
 } from '../../src/control-plane/read-model-contract.js';
 import {
   createMockSqlQueryEngine,
@@ -1405,3 +1411,69 @@ async (t) => {
     'cached partition rows missing state/version or using camelCase aliases are ignored',
   );
 });
+
+test('CDCIntegrationService excludes shutdown and locally excluded-fenced replicas from local authoritative reads',
+  async (t) => {
+    const partitionId = INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.NODES];
+    const shutdownService = {
+      partitionId,
+      replicaId: `${partitionId}-shutdown`,
+      initialized: true,
+      isShutdown: true,
+      getRole: () => 'leader',
+      executeLocalQuery: () => ({success: true, rows: [{node_id: 'stale-shutdown'}]}),
+    };
+    const fencedService = {
+      partitionId,
+      replicaId: `${partitionId}-fenced`,
+      initialized: true,
+      isShutdown: false,
+      excludedMemberGenerationFenced: true,
+      getRole: () => 'leader',
+      executeLocalQuery: () => ({success: true, rows: [{node_id: 'stale-fenced'}]}),
+    };
+    const service = new CDCIntegrationService({
+      nodeId: 'test-node',
+      sqlQueryEngine: createMockSqlQueryEngine(),
+      partitionServicesProvider: () => new Map([
+        [shutdownService.replicaId, shutdownService],
+        [fencedService.replicaId, fencedService],
+      ]),
+    });
+    service.initialize();
+
+    t.equal(service.isLocalPartitionServiceUsable(shutdownService), false,
+      'shutdown partition service is unusable for local authoritative reads');
+    t.equal(service.isLocalPartitionServiceUsable(fencedService), false,
+      'excluded-fenced partition service is unusable for local authoritative reads');
+
+    const fencedReceiver = {
+      ...PARTITION_SERVICE_REMOTE_QUERY_METHODS,
+      partitionId,
+      replicaId: `${partitionId}-fenced`,
+      nodeId: 'test-node',
+      tableName: SYSTEM_TABLE_NAME.NODES,
+      initialized: true,
+      excludedMemberGenerationFenced: true,
+      db: {open: true, inTransaction: false},
+      raft: {
+        observeCurrentAuthority() {
+          throw new Error('fenced replica must refuse before reading authority or rows');
+        },
+      },
+      timeSource: {now: () => 1000},
+      logger: {debug() {}, info() {}, warn() {}, error() {}},
+    };
+    const leaderReadRefusal = await fencedReceiver.handleRemoteQuery({
+      sql: 'SELECT * FROM nodes',
+      params: [],
+      leaderRead: {kind: 'owner_fact', floor: {partitionId, index: 0, term: 0}},
+    });
+    t.equal(leaderReadRefusal.success, false,
+      'answerLeaderQualifiedRead refuses locally excluded-fenced replica');
+    t.equal(leaderReadRefusal.failureCode,
+      PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+      'refusal carries typed RETIRED_MEMBER_FENCED code');
+    t.equal(leaderReadRefusal.rows, undefined, 'fenced refusal ships no rows');
+    t.equal(leaderReadRefusal.rowSet, undefined, 'fenced refusal ships no rowSet');
+  });

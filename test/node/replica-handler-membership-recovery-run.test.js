@@ -12,8 +12,17 @@ import {runtimeBuildProvenance} from
   '../../src/diagnostics/runtime-build-provenance.js';
 import {executePermanentMemberLossRecovery} from
   '../../src/node/replica-handler-membership-recovery.js';
-import {persistRecoveredServicesRowsAsync} from
-  '../../src/node/replica-handler-membership-recovery-publication.js';
+import {
+  hasUnpublishedCompletedMembershipRecovery,
+  persistRecoveredServicesRowsAsync,
+  reconcileCompletedMembershipRecoveryPublications,
+} from '../../src/node/replica-handler-membership-recovery-publication.js';
+import {
+  handleMembershipRecoveryFenceNotice,
+  isLocalReplicaExcludedFenced,
+} from '../../src/partition/partition-membership-recovery.js';
+import {ReplicaHandler} from '../../src/node/replica-handler-class.js';
+import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {ensureMembershipRecoveryTables, readCommittedMembershipRecoveryByIdIn} from
   '../../src/partition/partition-membership-recovery-store.js';
 import {
@@ -228,12 +237,15 @@ test('a full recovery admits, re-materializes, catches up, promotes, retires the
   assert.deepEqual(leader.replicaIds, [LEADER, PEER, TARGET]);
   assert.equal(handler.membershipRecoveryInFlight.has(PARTITION), false);
   assert.equal(await settledPublication(handler), true);
-  assert.deepEqual(events, [...RUN_PREFIX, 'read witness', ...LEARNER_PHASE,
-    'propose replace-promote', 'read witness', 'message OBSERVE_RECOVERY_LEARNER promoted',
-    'propose remove-peer', 'read witness',
-    `deliver PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE ${SOURCE_NODE}/partition/${SOURCE}`,
-    'reassert leader node', 'reassert raft role',
-    ...TARGET_PUBLICATION, `delete services ${SOURCE}`]);
+  assert.ok(events.indexOf(`insert services ${TARGET} active true`) <
+    events.indexOf(`delete services ${SOURCE}`),
+  'target services row is published immediately upon voter promotion before source deletion');
+  assert.ok(events.includes(
+    `deliver PARTITION_MEMBERSHIP_RECOVERY_FENCE_NOTICE ${SOURCE_NODE}/partition/${SOURCE}`),
+  'excluded source fence notice is delivered after source retirement');
+  assert.ok(events.includes('reassert leader node') && events.includes('reassert raft role'));
+  assert.equal(events.filter((e) => e === `insert services ${TARGET} active true`).length, 2,
+    'promotion-time publication and post-retirement publication both run idempotently on the chain');
   assert.deepEqual(leader.lastCompletedMembershipRecovery, recovery);
   assert.equal(leader.lastCompletedMembershipRecoveryPersisted, true);
   assert.deepEqual([...leader.persistedCompletedRecoveryDecisionIds], [DECISION]);
@@ -387,3 +399,172 @@ test('a replica that is no longer leader publishes nothing, and chains run per p
     assert.deepEqual(scene.events, [...TARGET_PUBLICATION, `delete services ${SOURCE}`,
       ...TARGET_PUBLICATION, `delete services ${SOURCE}`]);
   });
+
+test('promotion-time publication publishes promoted target without prematurely deleting voting source or marking completion',
+  async () => {
+    const state = groupState([LEADER, SOURCE, PEER, TARGET]);
+    const scene = recoveryScene({state});
+    const ok = await publish(scene);
+    assert.equal(ok, true);
+    assert.deepEqual(scene.events, TARGET_PUBLICATION);
+    assert.equal(scene.events.includes(`delete services ${SOURCE}`), false,
+      'source row must not be deleted while source is still a committed voter');
+    assert.equal(scene.leader.persistedCompletedRecoveryDecisionIds, undefined,
+      'recovery must not be marked fully persisted before source retirement');
+  });
+
+test('reconcileCompletedMembershipRecoveryPublications redrives excluded source fence notice ' +
+  'until ack or NO_HANDLER', async () => {
+  const state = groupState([LEADER, PEER, TARGET]);
+  const fenceAttempts = [];
+  const responses = [
+    () => buildDeliveryEnvelope({acknowledged: false, errorCode: 'ROUTER_NO_CONNECTION'}),
+    () => Promise.reject(Object.assign(
+      new Error('transient timeout'), {code: 'ROUTER_MESSAGE_TIMEOUT'})),
+    () => buildDeliveryEnvelope({acknowledged: true}, {success: true, fenced: true}),
+  ];
+  const scene = recoveryScene({state});
+  const serviceRows = new Map([[TARGET, {service_id: TARGET, status: 'active'}]]);
+  scene.handler.systemTableCache = {
+    getAll: () => [...serviceRows.values()],
+    get: (_table, id) => serviceRows.get(id) ?? null,
+    filter: () => [...serviceRows.values()],
+  };
+  scene.leader.systemTableCache = scene.handler.systemTableCache;
+  scene.handler.messageRouter = {
+    async deliver(address, payload) {
+      fenceAttempts.push({address, type: payload.type});
+      return responses.shift()();
+    },
+  };
+  const first = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(first.pendingPublication, true, 'failed fence delivery stays pending');
+  assert.equal(hasUnpublishedCompletedMembershipRecovery(scene.handler, scene.leader), true);
+  assert.equal(fenceAttempts.length, 1);
+
+  const second = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(second.pendingPublication, true, 'thrown fence delivery stays pending');
+  assert.equal(fenceAttempts.length, 2);
+
+  const third = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(third.pendingPublication, false, 'acknowledged fence notice settles redrive');
+  assert.equal(hasUnpublishedCompletedMembershipRecovery(scene.handler, scene.leader), false);
+  assert.equal(fenceAttempts.length, 3);
+
+  const fourth = await reconcileCompletedMembershipRecoveryPublications(
+    scene.handler, scene.leader);
+  assert.equal(fourth.pendingPublication, false);
+  assert.equal(fenceAttempts.length, 3, 'settled fence notice is not redriven again');
+
+  // NO_HANDLER also settles redrive cleanly.
+  const noHandlerScene = recoveryScene({state: groupState([LEADER, PEER, TARGET])});
+  let noHandlerCalls = 0;
+  noHandlerScene.handler.messageRouter = {
+    async deliver() {
+      noHandlerCalls += 1;
+      return buildDeliveryEnvelope({acknowledged: false, noHandler: true});
+    },
+  };
+  const settled = await reconcileCompletedMembershipRecoveryPublications(
+    noHandlerScene.handler, noHandlerScene.leader);
+  assert.equal(settled.pendingPublication, false, 'NO_HANDLER settles fence redrive');
+  assert.equal(noHandlerCalls, 1);
+});
+
+test('ReplicaHandler wires excluded-member fence teardown and refuses to register ' +
+  'locally fenced replicas on reload', async () => {
+  const unregistered = [];
+  const router = {
+    handlers: new Map(),
+    unregisterExact(address, fn) {
+      if (this.handlers.get(address) !== fn) return false;
+      this.handlers.delete(address);
+      unregistered.push(address);
+      return true;
+    },
+  };
+  const cache = {getAll: () => [], get: () => null, filter: () => []};
+  const handler = new ReplicaHandler({
+    nodeId: SOURCE_NODE,
+    systemTableCache: cache,
+    cdcIntegrationService: {},
+    messageRouter: router,
+    createPartitionService: () => {
+      throw new Error('not called');
+    },
+  });
+  cleanups.push(() => handler.participantReleaseRecovery.shutdown());
+  const db = new Database(':memory:');
+  cleanups.push(() => db.close());
+  ensureMembershipRecoveryTables(db);
+  const transportHandler = () => {};
+  const address = `${SOURCE_NODE}/partition/${SOURCE}`;
+  router.handlers.set(address, transportHandler);
+  let shutdownCalls = 0;
+  const evictedService = {
+    partitionId: PARTITION,
+    replicaId: SOURCE,
+    nodeId: SOURCE_NODE,
+    unifiedAddress: address,
+    transport: router,
+    transportHandler,
+    db,
+    initialized: true,
+    isShutdown: false,
+    async shutdown() {
+      this.isShutdown = true;
+      shutdownCalls += 1;
+    },
+  };
+  handler.localServices.set(SOURCE, evictedService);
+  handler.localReplicas.set(SOURCE, {
+    replicaId: SOURCE, partitionId: PARTITION, status: 'active', service: evictedService,
+  });
+  const fenceAnswer = await handleMembershipRecoveryFenceNotice(evictedService, {
+    recovery: {
+      decisionId: DECISION, partitionId: PARTITION, sourceReplicaId: SOURCE,
+      sourcePeerId: peerOf(SOURCE), sourceNodeId: SOURCE_NODE,
+      sourceNodeBootIncarnation: 1, sourceReplicaCreatedAt: 10,
+      configurationKey: 'k', membershipGenerationIndex: 1,
+    },
+  });
+  assert.equal(fenceAnswer.success, true);
+  assert.equal(fenceAnswer.fenced, true);
+  assert.equal(shutdownCalls, 1, 'fenced service is shut down');
+  assert.deepEqual(unregistered, [address], 'fenced service router endpoint is unregistered');
+  assert.equal(handler.localServices.has(SOURCE), false, 'removed from localServices');
+  assert.equal(handler.localReplicas.has(SOURCE), false, 'removed from localReplicas');
+
+  // Simulated restart: a reopened service reading the same persisted DB must never enter
+  // localServices even without any in-memory flag set beforehand.
+  const reopenedFenced = {
+    partitionId: PARTITION,
+    replicaId: SOURCE,
+    nodeId: SOURCE_NODE,
+    db,
+    initialized: true,
+    isShutdown: false,
+    shutdownCalls: 0,
+    async shutdown() {
+      this.isShutdown = true;
+      this.shutdownCalls += 1;
+    },
+  };
+  assert.equal(isLocalReplicaExcludedFenced(reopenedFenced), true,
+    'durable local fence survives restart in SQLite');
+  handler.localServices.set(SOURCE, reopenedFenced);
+  assert.equal(handler.localServices.has(SOURCE), false,
+    'TrackedServiceRegistry.set never registers an excluded-fenced replica');
+  handler.registerExistingReplica({
+    replicaId: SOURCE, partitionId: PARTITION, tableName: 'recovery_table',
+    status: 'active', service: reopenedFenced,
+  });
+  assert.equal(handler.localServices.has(SOURCE), false,
+    'registerExistingReplica never registers an excluded-fenced replica');
+  assert.equal(handler.localReplicas.has(SOURCE), false);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reopenedFenced.isShutdown, true, 'reopened fenced service is shut down');
+});

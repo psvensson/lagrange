@@ -225,11 +225,25 @@ function createParticipantReleaseRecovery(handler) {
     return handler.localServices.get(leader.replicaId) === leader;
   }
 
-  function enqueuePriorityHostedPartitions(delay = 0) {
+  function enqueuePriorityHostedPartitions(delay = 0, excludePartitionId = null) {
     if (stopped || handler.shuttingDown) return;
     for (const partitionId of PRIORITY_RELEASE_PARTITION_ORDER) {
+      if (partitionId === excludePartitionId) continue;
       if (hosted(partitionId).length > 0) {
         enqueue(partitionId, delay);
+      }
+    }
+  }
+
+  function enqueuePausedHostedPartitions(delay = 0, excludePartitionId = null) {
+    if (stopped || handler.shuttingDown) return;
+    for (const service of handler.localServices.values()) {
+      if (!service || service.isShutdown || !service.initialized ||
+          service.partitionId === excludePartitionId) {
+        continue;
+      }
+      if (participantCutoverPauseOf(service) !== null) {
+        enqueue(service.partitionId, delay);
       }
     }
   }
@@ -265,9 +279,10 @@ function createParticipantReleaseRecovery(handler) {
     return false;
   }
 
-  function reassertAllLocalLeadersMetadata() {
+  function reassertAllLocalLeadersMetadata(excludeLeader = null) {
     for (const service of handler.localServices.values()) {
-      if (!service || service.isShutdown || !service.initialized) continue;
+      if (!service || service.isShutdown || !service.initialized ||
+          service === excludeLeader) continue;
       if (isLeaderService(service)) {
         service.reassertDurableLeaderNodeId?.();
         if (hasUnpersistedCompletedRecovery(service)) {
@@ -343,30 +358,42 @@ function createParticipantReleaseRecovery(handler) {
     leader.reassertDurableRaftRole?.();
   }
 
-  async function reconcileCutOverLeader(partitionId, leader, isPriorityPartition, answer) {
-    if (!isActiveHostedLeader(leader)) return;
-    if (participantCutoverPauseOf(leader) !== null) {
-      enqueue(partitionId);
-      return;
+  function notifyCutOverLeaderProgress(partitionId, isPriorityPartition, answer) {
+    report(partitionId, answer);
+    if (isPriorityPartition) {
+      enqueuePriorityHostedPartitions(0, partitionId);
     }
+    if (partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS]) {
+      enqueuePausedHostedPartitions(0, partitionId);
+    }
+  }
+
+  async function reconcileCutOverMembershipRecovery(partitionId, leader, isPriorityPartition) {
     const hasUnpublishedRecovery = hasUnpublishedCompletedMembershipRecovery(
       handler,
       leader,
     );
-    if (hasMembershipRecoveryWork(hasUnpublishedRecovery)) {
-      reassertLeaderMetadata(leader);
-      if (hasUnpublishedRecovery || hasUnpersistedCompletedRecovery(leader)) {
-        const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(leader);
-        if (recovered?.retry === true) {
-          enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
-        }
-      }
-      if (isPriorityPartition) {
-        reassertAllLocalLeadersMetadata();
-        enqueuePriorityHostedPartitions(0);
+    if (!hasMembershipRecoveryWork(hasUnpublishedRecovery)) return;
+    reassertLeaderMetadata(leader);
+    if (isPriorityPartition) {
+      reassertAllLocalLeadersMetadata(leader);
+    }
+    if (hasUnpublishedRecovery || hasUnpersistedCompletedRecovery(leader)) {
+      const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(leader);
+      if (recovered?.retry === true) {
+        enqueue(partitionId, BOUND.RECOVERY_RETRY_MS);
       }
     }
-    report(partitionId, answer);
+  }
+
+  async function reconcileCutOverLeader(partitionId, leader, isPriorityPartition, answer) {
+    if (!isActiveHostedLeader(leader) || !isLeaderService(leader)) return;
+    if (participantCutoverPauseOf(leader) !== null) {
+      enqueue(partitionId);
+      return;
+    }
+    notifyCutOverLeaderProgress(partitionId, isPriorityPartition, answer);
+    await reconcileCutOverMembershipRecovery(partitionId, leader, isPriorityPartition);
   }
 
   async function reconcile(partitionId) {

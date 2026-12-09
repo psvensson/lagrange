@@ -24,6 +24,7 @@ import {initializeGuardedRuntimeServiceHandler} from
   './shared/guarded-runtime-service-handler.js';
 import {PARTICIPANT_CONCURRENCY_GRANULARITY} from
   '../partition/partition-participant-transaction-constants.js';
+import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
 
 // A durable-rejoin replica that holds no durable record is refused at its
 // consensus port (owner decision O4): it is not restored, not activated and
@@ -390,6 +391,16 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
    */
   trackJoinPartitionReplica(replicaId, partitionId, partition) {
     if (!this.replicaHandler) {
+      return;
+    }
+    if (isLocalReplicaExcludedFenced(partition)) {
+      if (this.partitionServices?.get?.(replicaId) === partition) {
+        this.partitionServices.delete(replicaId);
+      }
+      this.replicaHandler.registerExistingReplica?.({
+        replicaId, partitionId, tableName: partition?.tableName ?? null,
+        status: null, service: partition,
+      });
       return;
     }
     this.replicaHandler.localServices?.set?.(replicaId, partition);

@@ -27,6 +27,9 @@ import {INITIAL_PARTITION_IDS} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {CDCHandler} from '../../src/message-group/cdc-handler.js';
+import {
+  queryLocalAuthoritativePartitionRowSets,
+} from '../../src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js';
 import {captureLogger} from '../test-helpers/wait-bound-spent-capture.js';
 
 class AuthoritativeCatchupCacheRepairHost {}
@@ -1067,3 +1070,50 @@ async (t) => {
   t.same(badSummary.tablesFailed, [chunkTable]);
   t.equal(badSummary.rowsApplied, 0);
 });
+
+test('bootstrap local authoritative snapshot skips shutdown and excluded-fenced partition services',
+  (t) => {
+    const partitionId = INITIAL_PARTITION_IDS[TABLES.SERVICES];
+    const cache = new SystemTableCache();
+    cache.applySystemTableChange(TABLES.PARTITIONS, CDC_OPERATION.INSERT, {
+      partition_id: partitionId,
+      table_id: TABLES.SERVICES,
+      table_name: TABLES.SERVICES,
+      state: 'NORMAL',
+      partition_version: 1,
+    });
+    const services = new Map([
+      ['svc-shutdown', {
+        partitionId,
+        replicaId: 'svc-shutdown',
+        initialized: true,
+        isShutdown: true,
+        db: {prepare: () => ({all: () => [{service_id: 'from-shutdown'}]})},
+      }],
+      ['svc-fenced', {
+        partitionId,
+        replicaId: 'svc-fenced',
+        initialized: true,
+        isShutdown: false,
+        excludedMemberGenerationFenced: true,
+        db: {prepare: () => ({all: () => [{service_id: 'from-fenced'}]})},
+      }],
+      ['svc-healthy', {
+        partitionId,
+        replicaId: 'svc-healthy',
+        initialized: true,
+        isShutdown: false,
+        db: {prepare: () => ({all: () => [{service_id: 'from-healthy'}]})},
+      }],
+    ]);
+    const owner = {
+      getSystemTableCache: () => cache,
+      getPartitionServices: () => services,
+      getSeedNodeId: () => 'seed-node',
+      warnBootstrapTopologySnapshot() {},
+    };
+    const rowSets = queryLocalAuthoritativePartitionRowSets.call(owner, TABLES.SERVICES);
+    t.same(rowSets, [[{service_id: 'from-healthy'}]],
+      'only healthy unfenced active local services contribute to bootstrap snapshots');
+    t.end();
+  });
