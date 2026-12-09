@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3009,
+    "ordinary": 3010,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3036,
-  "digest": "fnv1a32-8519bc55",
+  "censusSize": 3037,
+  "digest": "fnv1a32-32ef019e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1058,6 +1058,7 @@
     "test/distributed/harness/__tests__/real-product-lagrange-operation-deadlines.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "ordinary",
+    "test/distributed/harness/__tests__/real-product-remote-detached.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-remote-shell-and-attribution.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-tidb-postgres-operation-deadlines.test.js": "ordinary",
     "test/distributed/harness/__tests__/real-product-workload-driver-dispatch.test.js": "ordinary",
