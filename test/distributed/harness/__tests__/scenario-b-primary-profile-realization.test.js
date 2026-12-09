@@ -5,9 +5,15 @@
  * PL/pgSQL & Batched TiDB Comparators).
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {describe, it} from 'node:test';
 import Database from 'better-sqlite3';
 
+import {
+  measurePartitionLogicalDataSizeBytes,
+} from '../../../../src/partition/partition-service-size-cadence.js';
 import {AST_TYPE, SQLParser} from '../../../../src/query/sql-parser.js';
 import {OLTP_DATASET_VERIFICATION_STATUS} from '../benchmark-oltp-state-reconciliation.js';
 import {
@@ -767,5 +773,74 @@ describe('Quest B-R2: Scenario B Primary Profile Realization (v3 Streaming, Part
     );
     const b0Stream = createStreamingScenarioBV3Dataset({profileId: 'b0-smoke', seed: V2_SEED});
     assert.equal(b0Stream.profileFormat, 'v2');
+  });
+
+  it('dbstat-calibration: every b0-lab-partitioned-v3 and b1-primary-v3 table satisfies real SQLite dbstat(main, 1) split and settle thresholds', async (t) => {
+    const tableNames = [
+      'accounts', 'account_events', 'merchants', 'merchant_events',
+      'devices', 'device_events', 'related_accounts', 'related_account_events',
+    ];
+    const measureTable = (db, tableName) => measurePartitionLogicalDataSizeBytes(
+      {db, partitionId: `${tableName}-p1`, tableName, isLeader: true, isSystemTable: false},
+      {force: true},
+    );
+    const loadProfileDb = async (profileId) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), `scenario-b-dbstat-${profileId}-`));
+      t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+      const db = new Database(path.join(dir, `${profileId}.db`));
+      t.after(() => {
+        if (db.open) db.close();
+      });
+      db.pragma('journal_mode = WAL');
+      db.pragma('synchronous = OFF');
+      const dataset = createStreamingScenarioBV3Dataset({profileId, seed: V2_SEED});
+      await populateScenarioBSqlTablesStreaming(
+        createSqliteExecutor(db),
+        dataset.streamTables({chunkRowBound: 2048}),
+        {
+          dialect: 'sqlite', engine: 'sqlite', installDdl: true,
+          installV2ServerProcedure: false, profileId, seed: V2_SEED,
+        },
+      );
+      return db;
+    };
+    const assertProfileDbstat = (db, profileId) => {
+      const cfg = getScenarioBV3ProfileConfig(profileId);
+      for (const tableName of tableNames) {
+        const policy = cfg.partitionPolicies[tableName];
+        const measured = measureTable(db, tableName);
+        const {targetPartitions, splitStorageThresholdBytes, mergeHysteresisBytes} = policy;
+        assert.ok(measured > 0, `${profileId}.${tableName} dbstat > 0`);
+        if (targetPartitions <= 1) {
+          assert.ok(measured < splitStorageThresholdBytes,
+            `${profileId}.${tableName}: single-partition dbstat (${measured}) < split (${splitStorageThresholdBytes})`);
+          continue;
+        }
+        const prevLevelAvg = measured / (targetPartitions / 2);
+        const settledAvg = measured / targetPartitions;
+        assert.ok(prevLevelAvg > splitStorageThresholdBytes,
+          `${profileId}.${tableName}: pre-final-split avg (${Math.round(prevLevelAvg)}) > split (${splitStorageThresholdBytes})`);
+        assert.ok(settledAvg < splitStorageThresholdBytes,
+          `${profileId}.${tableName}: settled avg (${Math.round(settledAvg)}) < split (${splitStorageThresholdBytes})`);
+        assert.ok(settledAvg > mergeHysteresisBytes,
+          `${profileId}.${tableName}: settled avg (${Math.round(settledAvg)}) > merge (${mergeHysteresisBytes})`);
+      }
+    };
+
+    const labDb = await loadProfileDb(SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3);
+    assertProfileDbstat(labDb, SCENARIO_B_V3_REALIZED_PROFILE.B0_LAB_PARTITIONED_V3);
+
+    const b1Db = await loadProfileDb(SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3);
+    assertProfileDbstat(b1Db, SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3);
+
+    // Tightest B-tree page density (VACUUM) must still keep all 4 dimension tables splittable.
+    b1Db.exec('VACUUM');
+    const b1Cfg = getScenarioBV3ProfileConfig(SCENARIO_B_V3_REALIZED_PROFILE.B1_PRIMARY_V3);
+    for (const dimTable of ['accounts', 'merchants', 'devices', 'related_accounts']) {
+      const policy = b1Cfg.partitionPolicies[dimTable];
+      const vacuumed = measureTable(b1Db, dimTable);
+      assert.ok(vacuumed > policy.splitStorageThresholdBytes,
+        `b1-primary-v3.${dimTable}: post-VACUUM dbstat (${vacuumed}) > split (${policy.splitStorageThresholdBytes})`);
+    }
   });
 });

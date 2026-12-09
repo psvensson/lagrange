@@ -89,6 +89,18 @@ function createFrozenV2Profile({
 const PARTITION_TARGET_FILL_FACTOR = 0.65;
 const PARTITION_MERGE_HYSTERESIS_FACTOR = 0.5;
 const ENTITY_ROW_LOGICAL_BYTES = 64;
+// Measured SQLite `dbstat('main', 1)` user-table + autoindex B-tree bytes per
+// row for the four Scenario B dimension tables at b1-primary-v3 scale (16,384
+// rows: accounts=44.00, merchants=36.25, devices=39.50, related_accounts=44.00).
+// Kept separate from ENTITY_ROW_LOGICAL_BYTES so logical dataset accounting and
+// digests stay unchanged while split/merge storage thresholds track real SQLite
+// `dbstat('main', 1)` partition sizing accurately.
+const ENTITY_TABLE_STORAGE_BYTES_PER_ROW = objectFreeze({
+  accounts: 44,
+  devices: 40,
+  merchants: 36,
+  related_accounts: 44,
+});
 const MIN_SQLITE_SAFE_SPLIT_STORAGE_THRESHOLD_BYTES = 1024 * 1024;
 // Reproducible traffic split ceiling (QPM) for storage-sized Scenario B v3
 // layouts so neither bulk load nor benchmark QPM triggers unintended
@@ -123,21 +135,22 @@ function buildTablePartitionPolicy(tableName, expectedRowCount, bytesPerRow, tar
 
 function buildV3PartitionPolicies(spec) {
   const {entityCount, logicalBytesPerEventRow: eb, targetPartitionsByTable: tp} = spec;
+  const esb = ENTITY_TABLE_STORAGE_BYTES_PER_ROW;
   return objectFreeze({
-    accounts: buildTablePartitionPolicy('accounts', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.accounts),
+    accounts: buildTablePartitionPolicy('accounts', entityCount, esb.accounts, tp.accounts),
     account_events: buildTablePartitionPolicy(
       'account_events', entityCount * spec.eventsPerAccount, eb, tp.account_events,
     ),
-    merchants: buildTablePartitionPolicy('merchants', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.merchants),
+    merchants: buildTablePartitionPolicy('merchants', entityCount, esb.merchants, tp.merchants),
     merchant_events: buildTablePartitionPolicy(
       'merchant_events', entityCount * spec.eventsPerMerchant, eb, tp.merchant_events,
     ),
-    devices: buildTablePartitionPolicy('devices', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.devices),
+    devices: buildTablePartitionPolicy('devices', entityCount, esb.devices, tp.devices),
     device_events: buildTablePartitionPolicy(
       'device_events', entityCount * spec.eventsPerDevice, eb, tp.device_events,
     ),
     related_accounts: buildTablePartitionPolicy(
-      'related_accounts', entityCount, ENTITY_ROW_LOGICAL_BYTES, tp.related_accounts,
+      'related_accounts', entityCount, esb.related_accounts, tp.related_accounts,
     ),
     related_account_events: buildTablePartitionPolicy(
       'related_account_events', entityCount * spec.eventsPerRelatedAccount, eb, tp.related_account_events,

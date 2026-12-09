@@ -39,7 +39,114 @@ import {
 
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
+const LOCAL_STR_STRING = 'string';
 const COMPOSITE_KEY_SEPARATOR = ',';
+
+const PARTITION_ID_FIELD = Object.freeze({
+  CAMEL: 'partitionId',
+  SNAKE: 'partition_id',
+});
+
+function resolvePartitionInfoId(partitionIdOrInfo) {
+  if (typeof partitionIdOrInfo === LOCAL_STR_STRING) {
+    return partitionIdOrInfo;
+  }
+  return readDefinedField(
+    partitionIdOrInfo,
+    PARTITION_ID_FIELD.SNAKE,
+    PARTITION_ID_FIELD.CAMEL,
+  );
+}
+
+function normalizePartitionIdList(partitionIds) {
+  if (!Array.isArray(partitionIds)) {
+    return [];
+  }
+  return partitionIds
+    .map((partitionId) => resolvePartitionInfoId(partitionId))
+    .filter((partitionId) => partitionId.length > 0);
+}
+
+function resolveSplitTransitionSourcePartitionId(transition) {
+  const metadata = transition?.metadata;
+  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT) {
+    return '';
+  }
+  const mergeSourceIds = normalizePartitionIdList(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_IDS],
+  );
+  if (mergeSourceIds.length > 0) {
+    return '';
+  }
+  return resolvePartitionInfoId(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID],
+  );
+}
+
+function resolveMergeTransitionSourcePartitionIds(transition) {
+  const metadata = transition?.metadata;
+  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT) {
+    return [];
+  }
+  const splitSourceId = resolvePartitionInfoId(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID],
+  );
+  if (splitSourceId.length > 0) {
+    return [];
+  }
+  return normalizePartitionIdList(
+    metadata[PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_IDS],
+  );
+}
+
+/**
+ * Verify that a persisted split transition belongs to the exact candidate
+ * source partition (prevents a sibling partition from adopting or hijacking
+ * another partition's active, deferred, blocked, or expired transition).
+ * @param {Object|null} transition - Parsed transition.
+ * @param {string|Object|null} partitionIdOrInfo - Candidate source partition id or row.
+ * @return {boolean}
+ */
+function doesSplitTransitionMatchSourcePartition(transition, partitionIdOrInfo) {
+  const expectedPartitionId = resolvePartitionInfoId(partitionIdOrInfo);
+  const persistedPartitionId = resolveSplitTransitionSourcePartitionId(transition);
+  return expectedPartitionId.length > 0 &&
+    persistedPartitionId.length > 0 &&
+    persistedPartitionId === expectedPartitionId;
+}
+
+/**
+ * Verify that a persisted merge transition belongs to the exact ordered
+ * candidate source partition pair (prevents another merge pair or a split
+ * transition from being hijacked).
+ * @param {Object|null} transition - Parsed transition.
+ * @param {Array<string|Object>} sourcePartitionIds - Candidate merge source pair.
+ * @return {boolean}
+ */
+function doesMergeTransitionMatchSourcePartitions(transition, sourcePartitionIds) {
+  const expectedIds = normalizePartitionIdList(sourcePartitionIds);
+  const persistedIds = resolveMergeTransitionSourcePartitionIds(transition);
+  return expectedIds.length >= 2 &&
+    persistedIds.length === expectedIds.length &&
+    persistedIds.every((partitionId, index) => partitionId === expectedIds[index]);
+}
+
+function doesTransitionOwnCandidateSources(transition, candidateSourcePartitionIds) {
+  if (!Array.isArray(candidateSourcePartitionIds) ||
+      candidateSourcePartitionIds.length === 0) {
+    return true;
+  }
+  if (candidateSourcePartitionIds.length === 1) {
+    return doesSplitTransitionMatchSourcePartition(
+      transition,
+      candidateSourcePartitionIds[0],
+    );
+  }
+  return doesMergeTransitionMatchSourcePartitions(
+    transition,
+    candidateSourcePartitionIds,
+  );
+}
 
 function isCompositeBoundaryType(keyType) {
   return normalizePartitionBoundaryKeyType(keyType) ===
@@ -211,9 +318,15 @@ function isIneligibleConflictTransition(
   transition,
   registeringWorkflowId,
   nowMs = null,
+  candidateSourcePartitionIds = null,
 ) {
-  if (!transition ||
-      isRetryableManagedSplitTransition(transition, nowMs)) {
+  if (!transition) {
+    return true;
+  }
+  if (!doesTransitionOwnCandidateSources(transition, candidateSourcePartitionIds)) {
+    return false;
+  }
+  if (isRetryableManagedSplitTransition(transition, nowMs)) {
     return true;
   }
   const transitionWorkflowId = String(
@@ -333,7 +446,15 @@ function checkTableInfoTransitionOverlap(
   }
   const transition = options.parsePartitionTransition(tableInfo);
   const workflowId = options.workflowId ? String(options.workflowId) : '';
-  if (isIneligibleConflictTransition(transition, workflowId, options.nowMs ?? null)) {
+  const candidateSourcePartitionIds = Array.isArray(options.sourcePartitionIds) ?
+    options.sourcePartitionIds :
+    null;
+  if (isIneligibleConflictTransition(
+    transition,
+    workflowId,
+    options.nowMs ?? null,
+    candidateSourcePartitionIds,
+  )) {
     return null;
   }
   const persistedRanges = resolveConflictWitnessRanges(
@@ -388,6 +509,19 @@ function findPersistedTransitionOverlap(options) {
   return null;
 }
 
+function isTableRowActiveTransitionConflict(tableInfo, context) {
+  if (isDifferentTableTransitionRow(tableInfo, context.targetTableId)) {
+    return false;
+  }
+  const transition = context.parsePartitionTransition(tableInfo);
+  return !isIneligibleConflictTransition(
+    transition,
+    context.registeringWorkflowId,
+    context.nowMs,
+    context.candidateSourcePartitionIds,
+  );
+}
+
 /**
  * Check whether any durable tables row for the same table carries an
  * active (non-retryable, non-self) transition. Because `tables` has a
@@ -400,22 +534,17 @@ function hasActiveSameTableTransition(options) {
   if (!options?.listTableInfos || !options?.parsePartitionTransition) {
     return false;
   }
-  const targetTableId = options.tableId ? String(options.tableId) : '';
-  const registeringWorkflowId = options.workflowId ? String(options.workflowId) : '';
-  for (const tableInfo of options.listTableInfos() || []) {
-    if (isDifferentTableTransitionRow(tableInfo, targetTableId)) {
-      continue;
-    }
-    const transition = options.parsePartitionTransition(tableInfo);
-    if (!isIneligibleConflictTransition(
-      transition,
-      registeringWorkflowId,
-      options.nowMs ?? null,
-    )) {
-      return true;
-    }
-  }
-  return false;
+  const context = {
+    targetTableId: options.tableId ? String(options.tableId) : '',
+    registeringWorkflowId: options.workflowId ? String(options.workflowId) : '',
+    nowMs: options.nowMs ?? null,
+    candidateSourcePartitionIds: Array.isArray(options.sourcePartitionIds) ?
+      options.sourcePartitionIds :
+      null,
+    parsePartitionTransition: options.parsePartitionTransition,
+  };
+  return (options.listTableInfos() || []).some((tableInfo) =>
+    isTableRowActiveTransitionConflict(tableInfo, context));
 }
 
 /**
@@ -430,8 +559,12 @@ function hasActiveSameTableTransition(options) {
  * @return {void}
  */
 function assertSplitOverlapRefusal(owner, partitionInfo, options) {
+  const sourcePartitionId = resolvePartitionInfoId(
+    options.partitionId ?? partitionInfo,
+  );
   const guardOptions = {
     candidateRanges: [resolvePartitionRowKeyRange(partitionInfo)],
+    sourcePartitionIds: sourcePartitionId ? [sourcePartitionId] : null,
     tableId: options.tableId,
     workflowId: options.workflowId,
     listTableInfos: owner.listTableInfos,
@@ -473,14 +606,60 @@ function assertSplitOverlapRefusal(owner, partitionInfo, options) {
  * @return {void}
  */
 function assertSplitTransitionAdmissionClear(owner, options) {
-  if (!options.existingTransition ||
-      owner.isRetryableAdmissionState(options.existingTransition)) {
+  const existingTransition = options.existingTransition;
+  if (!existingTransition) {
+    return;
+  }
+  const sameSourcePartition = doesSplitTransitionMatchSourcePartition(
+    existingTransition,
+    options.partitionInfo,
+  );
+  if (sameSourcePartition && owner.isRetryableAdmissionState(existingTransition)) {
     return;
   }
   assertSplitOverlapRefusal(owner, options.partitionInfo, {
+    partitionId: resolvePartitionInfoId(options.partitionInfo),
     tableId: options.tableId,
     workflowId: null,
   });
+}
+
+/**
+ * Assert no non-retryable or foreign-source transition blocks this merge.
+ * A merge may only resume a retryable transition owned by the exact same
+ * source partition pair; another partition's split or merge transition is
+ * refused cleanly so it can never be hijacked.
+ * @param {Object} owner - Workflow owner (durable-row lookups).
+ * @param {Object} options - {sourcePartitionIds, leftRange, rightRange,
+ *   tableId, existingTransition}.
+ * @return {void}
+ */
+function assertMergeTransitionAdmissionClear(owner, options) {
+  const existingTransition = options.existingTransition;
+  if (!existingTransition) {
+    return;
+  }
+  const sameSources = doesMergeTransitionMatchSourcePartitions(
+    existingTransition,
+    options.sourcePartitionIds,
+  );
+  if (sameSources && owner.isRetryableAdmissionState(existingTransition)) {
+    return;
+  }
+  const overlap = findPersistedTransitionOverlap({
+    candidateRanges: [options.leftRange, options.rightRange],
+    sourcePartitionIds: options.sourcePartitionIds,
+    tableId: options.tableId,
+    workflowId: null,
+    listTableInfos: owner.listTableInfos,
+    parsePartitionTransition: owner.parsePartitionTransition,
+    getPartitionInfo: owner.getPartitionInfo,
+    nowMs: owner.now(),
+  });
+  throw new Error(
+    MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS +
+    (overlap ? MANAGED_MERGE_ERROR_MSG.OVERLAPPING_TRANSITION_SUFFIX : ''),
+  );
 }
 
 /**
@@ -509,6 +688,7 @@ function assertSplitRegistrationOverlapGuardClear(owner, options) {
 function assertMergeRegistrationOverlapGuardClear(owner, options) {
   const guardOptions = {
     candidateRanges: [options.leftRange, options.rightRange],
+    sourcePartitionIds: options.sourcePartitionIds,
     tableId: options.tableId,
     workflowId: options.workflowId,
     listTableInfos: owner.listTableInfos,
@@ -538,8 +718,11 @@ function assertMergeRegistrationOverlapGuardClear(owner, options) {
 
 export {
   assertMergeRegistrationOverlapGuardClear,
+  assertMergeTransitionAdmissionClear,
   assertSplitRegistrationOverlapGuardClear,
   assertSplitTransitionAdmissionClear,
+  doesMergeTransitionMatchSourcePartitions,
+  doesSplitTransitionMatchSourcePartition,
   findPersistedTransitionOverlap,
   resolvePartitionRowKeyRange,
 };

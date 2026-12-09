@@ -11,7 +11,8 @@ import {
 } from './partition-constants.js';
 import {
   assertMergeRegistrationOverlapGuardClear,
-  findPersistedTransitionOverlap,
+  assertMergeTransitionAdmissionClear,
+  doesMergeTransitionMatchSourcePartitions,
 } from './partition-transition-overlap-guard.js';
 import {
   buildPartitionDescriptorEpochDecision,
@@ -22,6 +23,27 @@ import {targetProvisioningMarks} from './target-provisioning-mark.js';
 const LOCAL_STR_COMMA = ',';
 const LOCAL_STR_NORMAL_PARTITION_STATE = 'NORMAL';
 const MERGE_WORKFLOW_ID_SEPARATOR = '-';
+const MERGE_SOURCE_MISMATCH_ERROR_CODE =
+  'MERGE_TRANSITION_SOURCE_PARTITIONS_MISMATCH';
+
+function assertMergeTransitionOwnedBySources(
+  existingTransition,
+  sourcePartitionIds,
+) {
+  if (!existingTransition) {
+    return;
+  }
+  if (!doesMergeTransitionMatchSourcePartitions(
+    existingTransition,
+    sourcePartitionIds,
+  )) {
+    const error = new Error(
+      MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS,
+    );
+    error.code = MERGE_SOURCE_MISMATCH_ERROR_CODE;
+    throw error;
+  }
+}
 
 function resolvePartitionTableId(partitionInfo) {
   return partitionInfo.table_id || partitionInfo.tableId;
@@ -132,22 +154,17 @@ class ManagedMergeWorkflowPlanMethods {
       throw new Error(MANAGED_MERGE_ERROR_MSG.TABLE_NOT_FOUND);
     }
     const existingTransition = this.parsePartitionTransition(tableInfo);
-    if (existingTransition &&
-        !this.isRetryableAdmissionState(existingTransition)) {
-      const overlap = findPersistedTransitionOverlap({
-        candidateRanges: [pairContext.leftRange, pairContext.rightRange],
-        tableId: pairContext.tableId,
-        workflowId: null,
-        listTableInfos: this.listTableInfos,
-        parsePartitionTransition: this.parsePartitionTransition,
-        getPartitionInfo: this.getPartitionInfo,
-        nowMs: this.now(),
-      });
-      throw new Error(
-        MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS +
-        (overlap ? MANAGED_MERGE_ERROR_MSG.OVERLAPPING_TRANSITION_SUFFIX : ''),
-      );
-    }
+    const sourcePartitionIds = [
+      resolvePartitionRowId(pairContext.leftInfo),
+      resolvePartitionRowId(pairContext.rightInfo),
+    ];
+    assertMergeTransitionAdmissionClear(this, {
+      sourcePartitionIds,
+      leftRange: pairContext.leftRange,
+      rightRange: pairContext.rightRange,
+      tableId: pairContext.tableId,
+      existingTransition,
+    });
     const primaryKeyColumn = String(
       tableInfo.partition_key || tableInfo.partitionKey || '',
     );
@@ -253,7 +270,8 @@ class ManagedMergeWorkflowPlanMethods {
    * @return {string}
    * @private
    */
-  resolveMergedPartitionId(tableId, existingTransition) {
+  resolveMergedPartitionId(tableId, existingTransition, sourcePartitionIds = null) {
+    assertMergeTransitionOwnedBySources(existingTransition, sourcePartitionIds);
     // Never reuse a target partition ID from a FAILED (aborted) merge whose
     // group was retired while its prior FOUND ADD rows remain ACTIVE.
     if (this.isRetryableAdmissionState(existingTransition) &&
@@ -354,6 +372,7 @@ class ManagedMergeWorkflowPlanMethods {
     targetVersion,
     existingTransition,
   ) {
+    assertMergeTransitionOwnedBySources(existingTransition, sourcePartitionIds);
     const persistedWorkflowId = String(
       existingTransition?.metadata?.[
         PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID
@@ -379,6 +398,7 @@ class ManagedMergeWorkflowPlanMethods {
     const mergedPartitionId = this.resolveMergedPartitionId(
       options.tableId,
       options.existingTransition,
+      options.sourcePartitionIds,
     );
     const workflowId = this.resolveWorkflowId(
       options.tableId,

@@ -201,9 +201,11 @@ test('split retry after FAILED cleanup mints fresh child IDs instead of hitting 
 test('split resolvePersistedSplitPlan returns null for FAILED but resumes DEFERRED and BLOCKED',
   async (t) => {
     const {workflow} = buildWorkflow({parsePartitionTransition});
+    const sourcePartition = {partition_id: 'tbl-users-p1'};
     const makeTransition = (state) => ({
       state,
       metadata: {
+        sourcePartitionId: sourcePartition.partition_id,
         splitKey: 'm',
         targetPartitionIds: ['tbl-users_p_old_left', 'tbl-users_p_old_right'],
         targetProvisioning: {
@@ -213,27 +215,39 @@ test('split resolvePersistedSplitPlan returns null for FAILED but resumes DEFERR
       },
     });
     assert.equal(
-      workflow.resolvePersistedSplitPlan(makeTransition(PARTITION_TRANSITION_STATE.FAILED), {}),
+      workflow.resolvePersistedSplitPlan(
+        makeTransition(PARTITION_TRANSITION_STATE.FAILED),
+        sourcePartition,
+      ),
       null,
       'FAILED split must not reuse retired child IDs',
     );
     for (const state of [PARTITION_TRANSITION_STATE.DEFERRED, PARTITION_TRANSITION_STATE.BLOCKED]) {
-      const resumed = workflow.resolvePersistedSplitPlan(makeTransition(state), {});
+      const resumed = workflow.resolvePersistedSplitPlan(makeTransition(state), sourcePartition);
       assert.ok(resumed, `${state} split must still resume its persisted plan`);
       assert.equal(resumed.leftPartition.partitionId, 'tbl-users_p_old_left');
       assert.equal(resumed.rightPartition.partitionId, 'tbl-users_p_old_right');
     }
+    assert.throws(
+      () => workflow.resolvePersistedSplitPlan(
+        makeTransition(PARTITION_TRANSITION_STATE.DEFERRED),
+        {partition_id: 'tbl-users-p2'},
+      ),
+      {code: 'SPLIT_TRANSITION_SOURCE_PARTITION_MISMATCH'},
+      'sibling partition cannot adopt persisted split plan',
+    );
     t.pass();
   });
 
 test('merge resolveMergedPartitionId mints fresh target after FAILED but reuses for DEFERRED and BLOCKED',
   async (t) => {
     const {workflow} = buildMergeWorkflow({});
+    const sourcePartitionIds = ['tbl-users-p1', 'tbl-users-p2'];
     const oldTarget = `${TABLE_ID}_p_deadbeef_merged`;
     const makeTransition = (state) => ({
       state,
       metadata: {
-        sourcePartitionIds: ['tbl-users-p1', 'tbl-users-p2'],
+        sourcePartitionIds,
         targetPartitionIds: [oldTarget],
         targetProvisioning: {[oldTarget]: 'dispatched'},
       },
@@ -241,6 +255,7 @@ test('merge resolveMergedPartitionId mints fresh target after FAILED but reuses 
     const afterFailed = workflow.resolveMergedPartitionId(
       TABLE_ID,
       makeTransition(PARTITION_TRANSITION_STATE.FAILED),
+      sourcePartitionIds,
     );
     assert.notEqual(afterFailed, oldTarget, 'FAILED merge must mint a fresh target partition ID');
     assert.match(afterFailed, /^tbl-users_p_[0-9a-f]{8}_merged$/u);
@@ -256,11 +271,20 @@ test('merge resolveMergedPartitionId mints fresh target after FAILED but reuses 
     );
     for (const state of [PARTITION_TRANSITION_STATE.DEFERRED, PARTITION_TRANSITION_STATE.BLOCKED]) {
       assert.equal(
-        workflow.resolveMergedPartitionId(TABLE_ID, makeTransition(state)),
+        workflow.resolveMergedPartitionId(TABLE_ID, makeTransition(state), sourcePartitionIds),
         oldTarget,
         `${state} merge must continue reusing its persisted target partition ID`,
       );
     }
+    assert.throws(
+      () => workflow.resolveMergedPartitionId(
+        TABLE_ID,
+        makeTransition(PARTITION_TRANSITION_STATE.DEFERRED),
+        ['tbl-users-p2', 'tbl-users-p3'],
+      ),
+      {code: 'MERGE_TRANSITION_SOURCE_PARTITIONS_MISMATCH'},
+      'different merge pair cannot adopt persisted merge target partition ID',
+    );
     t.pass();
   });
 

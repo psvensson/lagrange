@@ -15,7 +15,7 @@ import {isCleanupTombstoneRow} from
 import {normalizeReplicaRemovalCompletionRecord} from
   './replica-removal-completion-record.js';
 import {inspectSnapshotInstallArtifactsForGeneration,
-  removeSnapshotInstallArtifactsForGeneration,
+  removeReplicaCheckpointArtifactsForGeneration,
   resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
 import {
   isLocalReplicaExcludedFenced,
@@ -208,17 +208,21 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
           dbPath,
           requireAuthority,
         );
-        const installRemoval =
-          await removeSnapshotInstallArtifactsForGeneration({
+        const checkpointRemoval = removal.blockedByRetainedReader ?
+          Object.freeze({
+            allAbsent: !fs.existsSync(installGeneration.checkpointsRoot),
+            outcomes: Object.freeze([]),
+          }) :
+          await removeReplicaCheckpointArtifactsForGeneration({
             ...installGeneration,
             beforeRemove: requireAuthority,
           });
-        if (!removal.allAbsent || !installRemoval.allAbsent) {
+        if (!removal.allAbsent || !checkpointRemoval.allAbsent) {
           const error = new Error(
             `Replica storage cleanup incomplete for ${replicaId}`,
           );
           error.artifactOutcomes = [...removal.outcomes,
-            ...installRemoval.outcomes];
+            ...checkpointRemoval.outcomes];
           throw error;
         }
         const partitionDir = path.dirname(dbPath);

@@ -283,3 +283,48 @@ test('failed opening cancels recovery timers and releases half-opened state', ()
     cluster.dispose();
   }
 });
+
+test('closing a live replica after retirement still frees its native WASM node handle',
+  async () => {
+    const cluster = new PartitionNodeCluster({
+      partitionId: 'retired-live-handle-free',
+      replicaIds: ['retired-live-replica'],
+    });
+    try {
+      const port = cluster.node('retired-live-replica');
+      await turnChainValue(port.campaign());
+      const proposed = await turnChainValue(port.propose({op: 'seed-log'}));
+      assert.equal(proposed.outcome, 'CORE_OK');
+
+      await cluster.retireReplica('retired-live-replica', 'group-retired');
+      const beforeRefused = cluster.coreEntryCount();
+      const refusedTick = await turnChainValue(port.tick());
+      assert.equal(refusedTick.outcome, 'CORE_REFUSED');
+      assert.equal(refusedTick.reason, 'retired');
+      assert.equal(cluster.coreEntryCount(), beforeRefused,
+        'retired port still refuses protocol operations without core entry');
+
+      const entriesBeforeClose = cluster.coreEntries.length;
+      const closed = port.close();
+      assert.equal(closed.outcome, 'CORE_OK');
+      assert.equal(closed.reason, 'closed',
+        'closing a retired live port frees its native WASM node handle');
+      const closeEntries = cluster.coreEntries.slice(entriesBeforeClose);
+      assert.deepEqual(
+        closeEntries.map((entry) => entry.operation),
+        ['free'],
+        'close enters the core ONLY to invoke free (zero Raft protocol work)',
+      );
+
+      // Reopening the retired replica opens with dispatcher === null, so closing
+      // that restarted retired port enters core zero times.
+      const reopened = cluster.restart('retired-live-replica').node;
+      const beforeReopenedClose = cluster.coreEntryCount();
+      const reopenedClosed = reopened.close();
+      assert.equal(reopenedClosed.outcome, 'CORE_OK');
+      assert.equal(reopenedClosed.reason, 'closed-without-runtime');
+      assert.equal(cluster.coreEntryCount(), beforeReopenedClose);
+    } finally {
+      cluster.dispose();
+    }
+  });

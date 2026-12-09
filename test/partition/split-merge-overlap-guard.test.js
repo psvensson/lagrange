@@ -139,6 +139,7 @@ function persistForeignInFlightSplit(options) {
  */
 function buildGuardedSplitWorkflow(options) {
   return buildWorkflow({
+    ...(options.now ? {now: options.now} : {}),
     durableTableRows: [options.tableRow],
     getTableInfo: () => options.tableRow,
     listTableInfos: () => options.allTableRows,
@@ -463,9 +464,9 @@ test('restart-surviving-guard (split): a fresh split workflow ' +
     'fresh split instance still refuses after simulated restart');
 });
 
-test('terminal durable transitions do not block registration ' +
-  '(retryable states are skipped by the guard)', async (t) => {
-  const ordersTableRow = createDurableTableRow('tbl-orders', 'orders');
+test('same-partition retryable durable transitions resume while foreign-partition ' +
+  'retryable transitions refuse cross-partition hijacking', async (t) => {
+  const ordersTableRow = createDurableTableRow('tbl-orders', 'orders', 2);
   const allTableRows = [ordersTableRow];
   const partitionById = {
     ...createThreePartitionInfos(),
@@ -474,7 +475,20 @@ test('terminal durable transitions do not block registration ' +
       table_id: 'tbl-orders',
       table_name: 'orders',
       partition_key_start: null,
-      partition_key_end: 'n',
+      partition_key_end: 'm',
+      partition_key_type: 'TEXT',
+      partition_version: 1,
+      replica_count: 2,
+      leader_node_id: 'node-a',
+      size_bytes: 64,
+      state: 'NORMAL',
+    },
+    'orders-p2': {
+      partition_id: 'orders-p2',
+      table_id: 'tbl-orders',
+      table_name: 'orders',
+      partition_key_start: 'm',
+      partition_key_end: null,
       partition_key_type: 'TEXT',
       partition_version: 1,
       replica_count: 2,
@@ -483,14 +497,12 @@ test('terminal durable transitions do not block registration ' +
       state: 'NORMAL',
     },
   };
-  // A DEFERRED (retryable) foreign split overlaps the candidate's
-  // range; the guard must skip it — a retryable row is not an
-  // in-flight transition.
+  // A DEFERRED transition owned by orders-p1 resumes cleanly for orders-p1.
   persistForeignInFlightSplit({
     durableTableRow: ordersTableRow,
-    sourcePartitionId: FIXTURE_RIGHT_PARTITION_ID,
-    sourceRange: {start: 'm', end: 't'},
-    splitKey: 'q',
+    sourcePartitionId: 'orders-p1',
+    sourceRange: {start: null, end: 'm'},
+    splitKey: 'f',
     state: PARTITION_TRANSITION_STATE.DEFERRED,
   });
   const {workflow} = buildGuardedSplitWorkflow({
@@ -499,9 +511,201 @@ test('terminal durable transitions do not block registration ' +
     partitionById,
     tableId: 'tbl-orders',
   });
+  // A sibling partition (orders-p2) MUST NOT hijack orders-p1's DEFERRED split.
+  await t.rejects(
+    workflow.execute('orders-p2'),
+    new RegExp(QUERY_ERROR_MSG.TABLE_SPLIT_ALREADY_IN_PROGRESS, 'u'),
+    'sibling partition is refused from hijacking a DEFERRED transition owned by another partition',
+  );
+  // The owning partition (orders-p1) resumes its own DEFERRED transition.
   const result = await workflow.execute('orders-p1');
   t.equal(result.success, true,
-    'retryable durable rows are skipped by the overlap guard');
+    'owning partition resumes its own retryable durable transition');
+});
+
+test('P0 cross-partition split hijack witness: sibling 7d74fbb9_left cannot adopt ' +
+  'DEFERRED/BLOCKED/expired SPLIT_PREPARING owned by 42a4d0a6_right', async (t) => {
+  const nowMs = 50_000;
+  const deviceTableRow = createDurableTableRow('device_events', 'device_events', 7);
+  const siblingLeft = {
+    partition_id: 'device_events_p_7d74fbb9_left',
+    table_id: 'device_events',
+    table_name: 'device_events',
+    partition_key_start: null,
+    partition_key_end: 'dev-08192',
+    partition_key_type: 'TEXT',
+    partition_version: 7,
+    replica_count: 3,
+    leader_node_id: 'node-a',
+    size_bytes: 64_000_000,
+    state: 'NORMAL',
+  };
+  const ownerRight = {
+    partition_id: 'device_events_p_42a4d0a6_right',
+    table_id: 'device_events',
+    table_name: 'device_events',
+    partition_key_start: 'dev-08192',
+    partition_key_end: null,
+    partition_key_type: 'TEXT',
+    partition_version: 7,
+    replica_count: 3,
+    leader_node_id: 'node-a',
+    size_bytes: 64_000_000,
+    state: 'NORMAL',
+  };
+  const partitionById = {
+    [siblingLeft.partition_id]: siblingLeft,
+    [ownerRight.partition_id]: ownerRight,
+  };
+  const hijackStates = [
+    PARTITION_TRANSITION_STATE.DEFERRED,
+    PARTITION_TRANSITION_STATE.BLOCKED,
+    PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
+    PARTITION_TRANSITION_STATE.FAILED,
+  ];
+  for (const state of hijackStates) {
+    deviceTableRow.partition_transition_state = state;
+    deviceTableRow.partition_transition_metadata = JSON.stringify({
+      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
+        `split-device_events-${ownerRight.partition_id}-v8`,
+      [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]:
+        ownerRight.partition_id,
+      [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 8,
+      [PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY]: 'dev-16347',
+      [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]: [
+        'device_events_p_child_left',
+        'device_events_p_child_right',
+      ],
+      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT]: nowMs - 1,
+      ...(state === PARTITION_TRANSITION_STATE.FAILED ? {
+        [PARTITION_TRANSITION_METADATA_FIELD.FAILURE]: {
+          retryable: true,
+          message: 'transient provisioning timeout',
+        },
+      } : {}),
+      [PARTITION_TRANSITION_METADATA_FIELD.TOPOLOGY_SNAPSHOT]: {
+        sourcePartitionKeyRanges: {
+          [ownerRight.partition_id]: {start: 'dev-08192', end: null},
+        },
+      },
+    });
+    const {workflow} = buildGuardedSplitWorkflow({
+      tableRow: deviceTableRow,
+      allTableRows: [deviceTableRow],
+      partitionById,
+      tableId: 'device_events',
+      now: () => nowMs,
+    });
+    await t.rejects(
+      workflow.execute(siblingLeft.partition_id),
+      new RegExp(QUERY_ERROR_MSG.TABLE_SPLIT_ALREADY_IN_PROGRESS, 'u'),
+      `sibling 7d74fbb9_left refused when 42a4d0a6_right owns ${state} transition`,
+    );
+    const parsed = parseDurableTransition(deviceTableRow);
+    t.throws(
+      () => workflow.resolvePersistedSplitPlan(parsed, siblingLeft),
+      {code: 'SPLIT_TRANSITION_SOURCE_PARTITION_MISMATCH'},
+      `resolvePersistedSplitPlan fails closed for sibling on ${state}`,
+    );
+    t.throws(
+      () => workflow.resolveWorkflowId(
+        'device_events',
+        siblingLeft.partition_id,
+        8,
+        parsed,
+      ),
+      {code: 'SPLIT_TRANSITION_SOURCE_PARTITION_MISMATCH'},
+      `resolveWorkflowId fails closed for sibling on ${state}`,
+    );
+  }
+});
+
+test('P0 cross-partition merge hijack witness: foreign merge pair or split cannot ' +
+  'adopt a DEFERRED merge transition', async (t) => {
+  const tableRow = createDurableTableRow('tbl-users', 'users', 1);
+  const partitionById = {
+    'users-p1': {
+      partition_id: 'users-p1', table_id: 'tbl-users', table_name: 'users',
+      partition_key_start: null, partition_key_end: 'g',
+      partition_key_type: 'TEXT', partition_version: 1,
+      replica_count: 2, leader_node_id: 'node-a', size_bytes: 16, state: 'NORMAL',
+    },
+    'users-p2': {
+      partition_id: 'users-p2', table_id: 'tbl-users', table_name: 'users',
+      partition_key_start: 'g', partition_key_end: 'n',
+      partition_key_type: 'TEXT', partition_version: 1,
+      replica_count: 2, leader_node_id: 'node-a', size_bytes: 16, state: 'NORMAL',
+    },
+    'users-p3': {
+      partition_id: 'users-p3', table_id: 'tbl-users', table_name: 'users',
+      partition_key_start: 'n', partition_key_end: 't',
+      partition_key_type: 'TEXT', partition_version: 1,
+      replica_count: 2, leader_node_id: 'node-a', size_bytes: 16, state: 'NORMAL',
+    },
+    'users-p4': {
+      partition_id: 'users-p4', table_id: 'tbl-users', table_name: 'users',
+      partition_key_start: 't', partition_key_end: null,
+      partition_key_type: 'TEXT', partition_version: 1,
+      replica_count: 2, leader_node_id: 'node-a', size_bytes: 16, state: 'NORMAL',
+    },
+  };
+  tableRow.partition_transition_state = PARTITION_TRANSITION_STATE.DEFERRED;
+  tableRow.partition_transition_metadata = JSON.stringify({
+    [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
+      'merge-tbl-users-users-p1-users-p2-v2',
+    [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_IDS]: [
+      'users-p1',
+      'users-p2',
+    ],
+    [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]: [
+      'tbl-users_p_deadbeef_merged',
+    ],
+    [PARTITION_TRANSITION_METADATA_FIELD.TOPOLOGY_SNAPSHOT]: {
+      sourcePartitionKeyRanges: {
+        'users-p1': {start: null, end: 'g'},
+        'users-p2': {start: 'g', end: 'n'},
+      },
+    },
+  });
+  const {workflow: mergeWorkflow} = buildMergeWorkflow({
+    durableTableRows: [tableRow],
+    getTableInfo: () => tableRow,
+    listTableInfos: () => [tableRow],
+    parsePartitionTransition: parseDurableTransition,
+    getPartitionInfo: (partitionId) => partitionById[partitionId] || null,
+    listTablePartitionRows: (tableId) =>
+      Object.values(partitionById).filter((row) => row.table_id === tableId),
+  });
+  await t.rejects(
+    mergeWorkflow.execute({
+      leftPartitionId: 'users-p3',
+      rightPartitionId: 'users-p4',
+    }),
+    new RegExp(MANAGED_MERGE_ERROR_MSG.ALREADY_IN_PROGRESS, 'u'),
+    'sibling merge pair [users-p3, users-p4] cannot hijack DEFERRED merge [users-p1, users-p2]',
+  );
+  const parsedMerge = parseDurableTransition(tableRow);
+  t.throws(
+    () => mergeWorkflow.resolveMergedPartitionId('tbl-users', parsedMerge, ['users-p3', 'users-p4']),
+    {code: 'MERGE_TRANSITION_SOURCE_PARTITIONS_MISMATCH'},
+    'resolveMergedPartitionId fails closed on mismatched source pair',
+  );
+  t.throws(
+    () => mergeWorkflow.resolveWorkflowId('tbl-users', ['users-p3', 'users-p4'], 2, parsedMerge),
+    {code: 'MERGE_TRANSITION_SOURCE_PARTITIONS_MISMATCH'},
+    'merge resolveWorkflowId fails closed on mismatched source pair',
+  );
+  const {workflow: splitWorkflow} = buildGuardedSplitWorkflow({
+    tableRow,
+    allTableRows: [tableRow],
+    partitionById,
+    tableId: 'tbl-users',
+  });
+  await t.rejects(
+    splitWorkflow.execute('users-p1'),
+    new RegExp(QUERY_ERROR_MSG.TABLE_SPLIT_ALREADY_IN_PROGRESS, 'u'),
+    'split on users-p1 cannot hijack DEFERRED merge [users-p1, users-p2]',
+  );
 });
 
 test('cross-table isolation: an in-flight transition on another table ' +
