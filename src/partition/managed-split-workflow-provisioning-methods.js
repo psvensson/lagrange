@@ -89,12 +89,13 @@ function extractPersistedPlanCore(existingTransition) {
 
 class ManagedSplitWorkflowProvisioningMethods {
   resolvePersistedSplitPlan(existingTransition, sourcePartitionInfo) {
-    assertSplitTransitionOwnedBySource(existingTransition, sourcePartitionInfo);
-    if (!this.isRetryableAdmissionState(existingTransition)) return null;
     // An aborted (FAILED) split retired and deleted its issued child groups;
     // their prior FOUND ADD rows remain ACTIVE in replica_operations, so
-    // reusing those dead child IDs would hit ALREADY_FOUNDED forever.
+    // reusing those dead child IDs would hit ALREADY_FOUNDED forever. A
+    // terminal FAILED transition is also replaceable by a sibling split.
     if (existingTransition?.state === PARTITION_TRANSITION_STATE.FAILED) return null;
+    assertSplitTransitionOwnedBySource(existingTransition, sourcePartitionInfo);
+    if (!this.isRetryableAdmissionState(existingTransition)) return null;
     const core = extractPersistedPlanCore(existingTransition);
     if (!core) return null;
     const composite = isCompositeSplitTarget(sourcePartitionInfo, core.primaryKeyColumn);
@@ -728,6 +729,9 @@ class ManagedSplitWorkflowProvisioningMethods {
    * @private
    */
   resolveWorkflowId(tableId, partitionId, targetVersion, existingTransition) {
+    if (existingTransition?.state === PARTITION_TRANSITION_STATE.FAILED) {
+      return this.createWorkflowId(tableId, partitionId, targetVersion);
+    }
     assertSplitTransitionOwnedBySource(existingTransition, partitionId);
     const persistedWorkflowId = String(
       existingTransition?.metadata?.[

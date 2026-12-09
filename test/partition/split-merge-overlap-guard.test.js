@@ -792,3 +792,103 @@ test('overlap guard honors nowMs for expired-lease pre-cutover transitions', (t)
   );
   t.end();
 });
+
+test('terminal FAILED split transition permits successor merge and sibling split ' +
+  'with fresh workflow identities while DEFERRED still blocks hijack', async (t) => {
+  const ordersTableRow = createDurableTableRow('tbl-orders', 'orders', 2);
+  const allTableRows = [ordersTableRow];
+  const partitionById = {
+    'orders-p1': {
+      partition_id: 'orders-p1',
+      table_id: 'tbl-orders',
+      table_name: 'orders',
+      partition_key_start: null,
+      partition_key_end: 'm',
+      partition_key_type: 'TEXT',
+      partition_version: 1,
+      replica_count: 2,
+      leader_node_id: 'node-a',
+      size_bytes: 64,
+      state: 'NORMAL',
+    },
+    'orders-p2': {
+      partition_id: 'orders-p2',
+      table_id: 'tbl-orders',
+      table_name: 'orders',
+      partition_key_start: 'm',
+      partition_key_end: null,
+      partition_key_type: 'TEXT',
+      partition_version: 1,
+      replica_count: 2,
+      leader_node_id: 'node-a',
+      size_bytes: 64,
+      state: 'NORMAL',
+    },
+  };
+  persistForeignInFlightSplit({
+    durableTableRow: ordersTableRow,
+    sourcePartitionId: 'orders-p1',
+    sourceRange: {start: null, end: 'm'},
+    splitKey: 'f',
+    state: PARTITION_TRANSITION_STATE.FAILED,
+  });
+  const siblingOverlap = findPersistedTransitionOverlap({
+    candidateRanges: [{start: 'm', end: null}],
+    sourcePartitionIds: ['orders-p2'],
+    tableId: 'tbl-orders',
+    workflowId: 'split-tbl-orders-orders-p2-v2',
+    listTableInfos: () => allTableRows,
+    parsePartitionTransition: parseDurableTransition,
+    getPartitionInfo: (id) => partitionById[id] || null,
+  });
+  t.equal(siblingOverlap, null, 'terminal FAILED split does not conflict with sibling split');
+  const mergeOverlap = findPersistedTransitionOverlap({
+    candidateRanges: [{start: null, end: 'm'}, {start: 'm', end: null}],
+    sourcePartitionIds: ['orders-p1', 'orders-p2'],
+    tableId: 'tbl-orders',
+    workflowId: 'merge-tbl-orders-orders-p1-orders-p2-v2',
+    listTableInfos: () => allTableRows,
+    parsePartitionTransition: parseDurableTransition,
+    getPartitionInfo: (id) => partitionById[id] || null,
+  });
+  t.equal(mergeOverlap, null, 'terminal FAILED split does not conflict with successor merge');
+  const {workflow: siblingSplit} = buildGuardedSplitWorkflow({
+    tableRow: ordersTableRow,
+    allTableRows,
+    partitionById,
+    tableId: 'tbl-orders',
+  });
+  const siblingResult = await siblingSplit.execute('orders-p2');
+  t.equal(siblingResult.success, true, 'sibling split executes cleanly after FAILED split');
+  t.equal(
+    siblingResult.workflowId,
+    'split-tbl-orders-orders-p2-v2',
+    'sibling split mints its own fresh workflowId instead of reusing FAILED split workflowId',
+  );
+  // Reset to FAILED split and verify successor merge executes with fresh workflowId.
+  persistForeignInFlightSplit({
+    durableTableRow: ordersTableRow,
+    sourcePartitionId: 'orders-p1',
+    sourceRange: {start: null, end: 'm'},
+    splitKey: 'f',
+    state: PARTITION_TRANSITION_STATE.FAILED,
+  });
+  const {workflow: successorMerge} = buildMergeWorkflow({
+    durableTableRows: allTableRows,
+    getTableInfo: () => ordersTableRow,
+    listTableInfos: () => allTableRows,
+    parsePartitionTransition: parseDurableTransition,
+    getPartitionInfo: (id) => partitionById[id] || null,
+    listTablePartitionRows: () => Object.values(partitionById),
+  });
+  const mergeResult = await successorMerge.execute({
+    leftPartitionId: 'orders-p1',
+    rightPartitionId: 'orders-p2',
+  });
+  t.equal(mergeResult.success, true, 'successor merge executes cleanly after FAILED split');
+  t.equal(
+    mergeResult.workflowId,
+    'merge-tbl-orders-orders-p1-orders-p2-v2',
+    'successor merge mints its own fresh workflowId instead of reusing FAILED split workflowId',
+  );
+});

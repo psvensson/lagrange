@@ -16,6 +16,7 @@ import {
   INITIAL_PARTITION_IDS,
   getSchemaByTableName,
 } from '../../src/bootstrap/system-table-schemas-constants.js';
+import {generateCreateTableSQL} from '../../src/bootstrap/system-table-schema-sql.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RAFT_OPERATION_OUTCOME} from '../../src/raft/raft-operation-port-constants.js';
 import {
@@ -63,6 +64,9 @@ import {
 import {
   buildControlPlaneReadAuthority,
 } from '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
+import {
+  OPERATIONAL_RETENTION_SQL,
+} from '../../src/control-plane/operational-system-table-retention-constants.js';
 import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
   CONTROL_PLANE_READ_LEADER_MODE,
@@ -1176,3 +1180,130 @@ async (t) => {
     'NB-4: executeAuthoritativeReadWithPagination honors tighter caller budgets.RESULT_MAX_BYTES',
   );
 });
+
+test('S2 x S3: operational retention authority reads paginate cleanly past WIRE_SAFE_RESULT_MAX_BYTES',
+  async (t) => {
+    // All three S2 full-table authority queries must be recognized as full-table paginated reads.
+    t.equal(
+      parseUnpaginatedSystemTableFullRead(
+        TABLES.PARTITIONS,
+        OPERATIONAL_RETENTION_SQL.SELECT_LIVE_PARTITION_IDS,
+      )?.tableName,
+      TABLES.PARTITIONS,
+      'SELECT_LIVE_PARTITION_IDS routes through canonical pagination',
+    );
+    t.equal(
+      parseUnpaginatedSystemTableFullRead(
+        TABLES.SERVICES,
+        OPERATIONAL_RETENTION_SQL.SELECT_LIVE_SERVICE_REFS,
+      )?.tableName,
+      TABLES.SERVICES,
+      'SELECT_LIVE_SERVICE_REFS routes through canonical pagination',
+    );
+    t.equal(
+      parseUnpaginatedSystemTableFullRead(
+        TABLES.INDICES,
+        OPERATIONAL_RETENTION_SQL.SELECT_INDICES_STATE,
+      )?.tableName,
+      TABLES.INDICES,
+      'SELECT_INDICES_STATE routes through canonical pagination',
+    );
+
+    // Seed real SQLite services table > WIRE_SAFE_RESULT_MAX_BYTES (~3.5 MiB serialized).
+    const db = new Database(':memory:');
+    t.teardown(() => db.close());
+    db.exec(generateCreateTableSQL(getSchemaByTableName(TABLES.SERVICES)));
+    const insertService = db.prepare(
+      'INSERT INTO services (service_id, service_type, partition_id, replica_id, ' +
+      'node_id, status, trigger_reason, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    );
+    const rowCount = 1200;
+    const largeMeta = JSON.stringify({pad: 's'.repeat(3000)});
+    db.transaction(() => {
+      for (let i = 0; i < rowCount; i += 1) {
+        const id = `svc-${String(i).padStart(5, '0')}`;
+        insertService.run(
+          id, SERVICE_TYPE.PARTITION, `p-${i}`, `r-${i}`, 'node-1',
+          SERVICE_STATUS.ACTIVE, largeMeta, 1000, 1000,
+        );
+      }
+    })();
+    const fullBytes = Buffer.byteLength(
+      JSON.stringify(db.prepare('SELECT * FROM services').all()),
+      'utf8',
+    );
+    t.ok(
+      fullBytes > WIRE_SAFE_RESULT_MAX_BYTES,
+      `unpaginated services payload (${fullBytes} B) exceeds WIRE_SAFE_RESULT_MAX_BYTES`,
+    );
+
+    const issuedSql = [];
+    const baseWitness = {
+      state: 'observed',
+      partitionId: INITIAL_PARTITION_IDS[TABLES.SERVICES],
+      servingNodeId: 'node-1',
+      servingReplicaId: 'services-p1-r1',
+      term: 3,
+      role: RAFT_ROLE.LEADER,
+      appliedIndex: 99,
+      observedAtMs: 5000,
+    };
+    const cdcService = {
+      nodeId: 'node-1',
+      logger: {debug() {}, info() {}, warn() {}, error() {}},
+      sqlQueryEngine: {
+        queryExecutor: {
+          executeOnPartition: async (_partitionId, sql, params = [], execOptions = {}) => {
+            issuedSql.push(sql);
+            const rows = db.prepare(sql).all(...params);
+            const bytes = Buffer.byteLength(JSON.stringify(rows), 'utf8');
+            const maxBytes = execOptions?.budgets?.RESULT_MAX_BYTES ??
+              execOptions?.resultMaxBytes ??
+              WIRE_SAFE_RESULT_MAX_BYTES;
+            if (bytes > maxBytes) {
+              return {
+                success: false,
+                errorCode: QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED,
+                error: 'Query result byte budget exhausted',
+              };
+            }
+            return {
+              success: true,
+              rows,
+              rowSetComplete: true,
+              readAuthorityWitness: baseWitness,
+            };
+          },
+        },
+      },
+      partitionServicesProvider: () => new Map(),
+      systemTableCache: {getAll: () => []},
+    };
+    const readAuthority = buildControlPlaneReadAuthority({
+      authoritativeReadMode:
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+      leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+    });
+    const paginated = await executeAuthoritativeSystemTableRead(
+      cdcService,
+      TABLES.SERVICES,
+      OPERATIONAL_RETENTION_SQL.SELECT_LIVE_SERVICE_REFS,
+      [],
+      {readAuthority},
+    );
+    t.equal(paginated.success, true, 'S2 SELECT_LIVE_SERVICE_REFS succeeds past 3 MiB via S3 pagination');
+    t.equal(paginated.rowSetComplete, true, 'rowSetComplete preserved across paginated sweep');
+    t.equal(paginated.rows.length, rowCount, 'all 1200 services rows returned');
+    t.ok(issuedSql.length >= 6, `executed multiple bounded keyset pages (${issuedSql.length})`);
+    // Discriminating negative control: an unpaginated projected SELECT still hits BYTES_EXHAUSTED.
+    const unpaginated = await executeAuthoritativeSystemTableRead(
+      cdcService,
+      TABLES.SERVICES,
+      'SELECT service_id, trigger_reason FROM services',
+      [],
+      {readAuthority},
+    );
+    t.equal(unpaginated.success, false, 'unpaginated projected select fails over WIRE_SAFE_RESULT_MAX_BYTES');
+    t.equal(unpaginated.errorCode, QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED);
+  });

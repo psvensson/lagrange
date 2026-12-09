@@ -206,13 +206,11 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
     'AND (completed_at > ? OR (completed_at = ? AND operation_id > ?)) ' +
     'ORDER BY completed_at ASC, operation_id ASC LIMIT ?',
   SELECT_LIVE_PARTITION_IDS:
-    `SELECT partition_id FROM ${SYSTEM_TABLE_NAME.PARTITIONS}`,
+    `SELECT * FROM ${SYSTEM_TABLE_NAME.PARTITIONS}`,
   SELECT_LIVE_SERVICE_REFS:
-    'SELECT service_id, service_type, replica_id, status, cleanup_token ' +
-    `FROM ${SYSTEM_TABLE_NAME.SERVICES}`,
+    `SELECT * FROM ${SYSTEM_TABLE_NAME.SERVICES}`,
   SELECT_INDICES_STATE:
-    'SELECT table_name, index_name, is_global, state ' +
-    `FROM ${SYSTEM_TABLE_NAME.INDICES}`,
+    `SELECT * FROM ${SYSTEM_TABLE_NAME.INDICES}`,
   SELECT_STORAGE_RESERVATIONS_INITIAL:
     `${STORAGE_RESERVATIONS_SELECT_BASE}ORDER BY updated_at ASC, reservation_id ASC LIMIT ?`,
   SELECT_STORAGE_RESERVATIONS_AFTER_CURSOR:

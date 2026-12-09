@@ -271,11 +271,14 @@ class ManagedMergeWorkflowPlanMethods {
    * @private
    */
   resolveMergedPartitionId(tableId, existingTransition, sourcePartitionIds = null) {
+    // Never reuse a target partition ID from a FAILED (aborted) transition;
+    // terminal FAILED transitions are also replaceable by a successor merge.
+    if (existingTransition?.state === PARTITION_TRANSITION_STATE.FAILED) {
+      return `${tableId}${SPLIT_MERGE_ID.PARTITION_SEPARATOR}` +
+        `${uuidv4().substring(0, NUM.EIGHT)}${SPLIT_MERGE_ID.MERGED_SUFFIX}`;
+    }
     assertMergeTransitionOwnedBySources(existingTransition, sourcePartitionIds);
-    // Never reuse a target partition ID from a FAILED (aborted) merge whose
-    // group was retired while its prior FOUND ADD rows remain ACTIVE.
     if (this.isRetryableAdmissionState(existingTransition) &&
-        existingTransition?.state !== PARTITION_TRANSITION_STATE.FAILED &&
         Array.isArray(existingTransition?.metadata?.sourcePartitionIds)) {
       const persistedTargetPartitionId = this.resolveMergeTargetPartitionId(
         existingTransition?.metadata || {},
@@ -372,6 +375,11 @@ class ManagedMergeWorkflowPlanMethods {
     targetVersion,
     existingTransition,
   ) {
+    if (existingTransition?.state === PARTITION_TRANSITION_STATE.FAILED) {
+      return `merge-${tableId}-` +
+        `${sourcePartitionIds.join(MERGE_WORKFLOW_ID_SEPARATOR)}` +
+        `-v${targetVersion}`;
+    }
     assertMergeTransitionOwnedBySources(existingTransition, sourcePartitionIds);
     const persistedWorkflowId = String(
       existingTransition?.metadata?.[

@@ -971,6 +971,7 @@ test('ManagedSplitWorkflow preserves workflow identity across deferred ' +
     metadata: {
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
         existingWorkflowId,
+      [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]: 'users-p1',
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 2,
       [PARTITION_TRANSITION_METADATA_FIELD.ADMISSION]: {
         state: PARTITION_TRANSITION_STATE.DEFERRED,
@@ -1057,6 +1058,7 @@ test('ManagedSplitWorkflow respects persisted retry windows before ' +
     metadata: {
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
         existingWorkflowId,
+      [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]: 'users-p1',
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 2,
       [PARTITION_TRANSITION_METADATA_FIELD.RETRY]: {
         attemptCount: 1,
@@ -1345,6 +1347,7 @@ test('ManagedSplitWorkflow reuses persisted split plan and child metadata ' +
     metadata: {
       [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
         existingWorkflowId,
+      [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_PARTITION_ID]: 'users-p1',
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 2,
       [PARTITION_TRANSITION_METADATA_FIELD.SPLIT_KEY]: 'm',
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]: [

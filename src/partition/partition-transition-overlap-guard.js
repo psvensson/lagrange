@@ -25,6 +25,7 @@ import {
   MANAGED_MERGE_LOG_MSG,
   MANAGED_SPLIT_LOG_MSG,
   PARTITION_TRANSITION_METADATA_FIELD,
+  PARTITION_TRANSITION_STATE,
 } from './partition-constants.js';
 import {
   isRetryableManagedSplitTransition,
@@ -320,7 +321,7 @@ function isIneligibleConflictTransition(
   nowMs = null,
   candidateSourcePartitionIds = null,
 ) {
-  if (!transition) {
+  if (!transition || transition.state === PARTITION_TRANSITION_STATE.FAILED) {
     return true;
   }
   if (!doesTransitionOwnCandidateSources(transition, candidateSourcePartitionIds)) {
@@ -610,7 +611,8 @@ function assertSplitOverlapRefusal(owner, partitionInfo, options) {
  */
 function assertSplitTransitionAdmissionClear(owner, options) {
   const existingTransition = options.existingTransition;
-  if (!existingTransition) {
+  if (!existingTransition ||
+      existingTransition.state === PARTITION_TRANSITION_STATE.FAILED) {
     return;
   }
   const sameSourcePartition = doesSplitTransitionMatchSourcePartition(
@@ -639,7 +641,8 @@ function assertSplitTransitionAdmissionClear(owner, options) {
  */
 function assertMergeTransitionAdmissionClear(owner, options) {
   const existingTransition = options.existingTransition;
-  if (!existingTransition) {
+  if (!existingTransition ||
+      existingTransition.state === PARTITION_TRANSITION_STATE.FAILED) {
     return;
   }
   const sameSources = doesMergeTransitionMatchSourcePartitions(
