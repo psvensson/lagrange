@@ -294,6 +294,12 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
   if (isRowlessGroupRetirementReady(retiringRow, request)) {
     return performRowlessGroupRetirement(
       handler, request, service, lifecycle, execution,
+      ({replicaId: id, partitionId: groupId, service: svc, evidence}) =>
+        raftRsLifecycleAdministration.retireReplica(
+          id,
+          GROUP_RETIREMENT_REASON,
+          {groupId, runtime: svc?.raft ?? null, evidence},
+        ),
     );
   }
   execution.retiringRowDurable = true;

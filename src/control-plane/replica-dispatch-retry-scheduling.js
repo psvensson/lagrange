@@ -59,6 +59,20 @@ function extractOperationDispatchPeerNodeIds(row = null) {
   return targetNodeId ? [targetNodeId] : [];
 }
 
+function isWakeableDeferredRetryForPeer(deferredRetry, targetNodeId) {
+  if (deferredRetry?.errorMessage ===
+      REPLICA_DISPATCH_SERVICE_LITERAL.DIRECT_WAKEUP_VERIFICATION) {
+    return false;
+  }
+  return extractOperationDispatchPeerNodeIds(deferredRetry?.row)
+    .includes(targetNodeId);
+}
+
+function isBackoffStateForPeer(state, targetNodeId) {
+  const peers = Array.isArray(state?.peerNodeIds) ? state.peerNodeIds : [];
+  return state?.targetNodeId === targetNodeId || peers.includes(targetNodeId);
+}
+
 function readPreviousDeferralStreak(previous) {
   if (!previous) {
     return {
@@ -403,9 +417,7 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     if (this.operationDispatchDeferralBackoffByOperationId) {
       for (const [operationId, state] of
         this.operationDispatchDeferralBackoffByOperationId.entries()) {
-        const peers = Array.isArray(state?.peerNodeIds) ? state.peerNodeIds : [];
-        if (state?.targetNodeId === targetNodeId ||
-            peers.includes(targetNodeId)) {
+        if (isBackoffStateForPeer(state, targetNodeId)) {
           matchingOperationIds.add(operationId);
         }
       }
@@ -413,8 +425,7 @@ class ReplicaDispatchRetryScheduling extends ReplicaDispatchReplayHealthReadines
     if (this.operationDispatchDeferredRetries) {
       for (const [operationId, deferredRetry] of
         this.operationDispatchDeferredRetries.entries()) {
-        if (extractOperationDispatchPeerNodeIds(deferredRetry?.row)
-          .includes(targetNodeId)) {
+        if (isWakeableDeferredRetryForPeer(deferredRetry, targetNodeId)) {
           matchingOperationIds.add(operationId);
         }
       }

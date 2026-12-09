@@ -92,6 +92,7 @@ const CURRENT_EPOCH_PASSTHROUGH = Object.freeze([
   'src/control-plane/control-plane-readiness-service.js',
   'src/control-plane/recovery-protocol-snapshot.js',
   'src/control-plane/membership-publication-candidate-derivation.js',
+  'src/control-plane/membership-publication-target-selection.js',
   'src/control-plane/projection-readiness-evidence-source.js',
   'src/control-plane/projection-readiness-evidence.js',
   'src/rebalancer/rebalance-coordinator-owner-delegation-methods.js',

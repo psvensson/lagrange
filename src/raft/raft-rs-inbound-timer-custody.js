@@ -3,6 +3,8 @@
 // The timer belongs to the clock captured at acquisition, never a later clock.
 // Unlike idle election timers, acknowledged inbound work keeps its wake live.
 
+import {RealTimeSource} from '../time/time-source.js';
+
 const ADMITTED_INBOUND_TIMER_ALREADY_OWNED =
   'admitted inbound timer already owned';
 const TIMER_SLOT = Object.freeze({
@@ -19,23 +21,33 @@ const MAX_SHARED_DRAIN_SCANNED_RECORDS_PER_PASS = 64;
 const MIN_COMPACT_HEAD = 64;
 const COMPACT_HEAD_RATIO = 2;
 const SHARED_CLOCK_DRAINS = [];
-let macrotaskEpoch = 0;
-let macrotaskProbeArmed = false;
+let realMacrotaskEpoch = 0;
+let realMacrotaskProbeArmed = false;
 
-function captureMacrotaskEpoch() {
-  if (!macrotaskProbeArmed) {
-    macrotaskProbeArmed = true;
+function isRealTimeClock(clockSource) {
+  return clockSource instanceof RealTimeSource;
+}
+
+function captureMacrotaskEpoch(clockSource) {
+  if (!isRealTimeClock(clockSource)) {
+    return readClockNowMs(clockSource);
+  }
+  if (!realMacrotaskProbeArmed) {
+    realMacrotaskProbeArmed = true;
     const handle = setImmediate(() => {
-      macrotaskProbeArmed = false;
-      macrotaskEpoch += 1;
+      realMacrotaskProbeArmed = false;
+      realMacrotaskEpoch += 1;
     });
     handle.unref?.();
   }
-  return macrotaskEpoch;
+  return realMacrotaskEpoch;
 }
 
-function didMacrotaskAdvance(waitEpoch) {
-  return macrotaskEpoch !== waitEpoch;
+function didMacrotaskAdvance(clockSource, waitEpoch) {
+  if (!isRealTimeClock(clockSource)) {
+    return readClockNowMs(clockSource) !== waitEpoch;
+  }
+  return realMacrotaskEpoch !== waitEpoch;
 }
 
 function yieldInboundMacrotask() {
@@ -79,7 +91,8 @@ function createInboundTurnBudget(
   maxElapsedMs = MAX_INBOUND_ELAPSED_MS_PER_TURN,
 ) {
   const startedAtMs = readClockNowMs(clockSource);
-  const passMacrotaskEpoch = captureMacrotaskEpoch();
+  const realClock = isRealTimeClock(clockSource);
+  const passMacrotaskEpoch = realClock ? captureMacrotaskEpoch(clockSource) : 0;
   return {
     clockSource,
     startedAtMs,
@@ -88,7 +101,8 @@ function createInboundTurnBudget(
     stepsDrained: 0,
     activePass: true,
     isActive() {
-      return this.activePass === true || macrotaskEpoch === passMacrotaskEpoch;
+      return this.activePass === true ||
+        (realClock && realMacrotaskEpoch === passMacrotaskEpoch);
     },
     isExhausted() {
       if (this.remainingSteps <= 0) return true;
@@ -139,7 +153,7 @@ function createGroupInboundDrainBudget({
         return this.stepsTaken < this.maxGroupSteps && hasQueuedInbound();
       },
       shouldYieldMacrotask() {
-        return isElapsedTurnBudgetReached(
+        return isRealTimeClock(clockSource) && isElapsedTurnBudgetReached(
           clockSource,
           this.turnStartedAtMs,
           this.turnStepsTaken,
@@ -150,10 +164,10 @@ function createGroupInboundDrainBudget({
         this.turnStepsTaken += 1;
       },
       beforeAsyncWait() {
-        return captureMacrotaskEpoch();
+        return captureMacrotaskEpoch(clockSource);
       },
       onAsyncResume(waitEpoch) {
-        if (didMacrotaskAdvance(waitEpoch)) {
+        if (didMacrotaskAdvance(clockSource, waitEpoch)) {
           resetTurnBudget(this, clockSource);
         }
       },
@@ -197,10 +211,10 @@ function createGroupInboundDrainBudget({
       }
     },
     beforeAsyncWait() {
-      return captureMacrotaskEpoch();
+      return captureMacrotaskEpoch(clockSource);
     },
     onAsyncResume(waitEpoch) {
-      if (didMacrotaskAdvance(waitEpoch)) {
+      if (didMacrotaskAdvance(clockSource, waitEpoch)) {
         resetTurnBudget(this, clockSource);
       }
     },

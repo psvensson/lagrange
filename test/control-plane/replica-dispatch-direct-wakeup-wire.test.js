@@ -135,13 +135,21 @@ async function exercise(t, record, reference) {
   const disconnected = once(receiver.connection.ws, 'close');
   await receiver.close();
   await disconnected;
-  await attachReceiver(f, record.sourceNodeId, 2, admitted, frames);
   sender.getReplicaOperationRow = async () => advanced;
   const redrive = Promise.withResolvers();
+  const receiverAttached = Promise.withResolvers();
+  let redriveQueued = false;
   sender.operationDispatchQueue.enqueue = (key, reason, context) => {
-    sender.reconcileOperationDispatch(key, context, [reason]).then(redrive.resolve, redrive.reject);
+    redriveQueued = true;
+    receiverAttached.promise
+      .then(() => sender.reconcileOperationDispatch(key, context, [reason]))
+      .then(redrive.resolve, redrive.reject);
   };
-  retry.timeoutHandle.callback();
+  await attachReceiver(f, record.sourceNodeId, 2, admitted, frames);
+  receiverAttached.resolve();
+  if (!redriveQueued) {
+    retry.timeoutHandle.callback();
+  }
   await redrive.promise;
   assert.deepEqual(admitted.map((entry) => entry.row), [initial, advanced]);
   assert.deepEqual(sender.operationDispatchDeferredRetries.get(id)?.row, advanced);

@@ -37,10 +37,15 @@ function formedCluster(partitionId, replicaIds, entries) {
     cluster.propose(leader, {op: 'formed', index});
     cluster.settle(() => false, {rounds: 1});
   }
-  const target = Number(cluster.node(leader).readStatus().commitIndex);
-  if (!cluster.settle(() => replicaIds.every((replicaId) =>
-    Number(cluster.node(replicaId).readStatus().commitIndex) >= target),
-  {rounds: SETTLE_ROUNDS})) {
+  const target = Math.max(entries + 1,
+    Number(cluster.node(leader).readStatus().commitIndex));
+  if (!cluster.settle(() => {
+    const leaderStatus = cluster.node(leader).readStatus();
+    return replicaIds.every((replicaId) =>
+      Number(cluster.node(replicaId).readStatus().commitIndex) >= target &&
+      (replicaId === leader ||
+        Number(leaderStatus.followerProgress?.[replicaId] ?? 0) >= entries));
+  }, {rounds: SETTLE_ROUNDS})) {
     throw new Error('setup: the formed entries did not commit everywhere');
   }
   return cluster;

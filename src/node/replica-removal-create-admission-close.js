@@ -22,8 +22,6 @@
 import {SERVICE_TYPE} from '../constants/index.js';
 import {GROUP_RETIREMENT_REASON} from
   '../partition/group-retirement-evidence.js';
-import {raftRsLifecycleAdministration} from
-  '../raft/raft-rs-lifecycle-administration.js';
 import {REPLICA_CLEANUP_ACQUIRE_OUTCOME} from
   './replica-cleanup-tombstone-owner.js';
 import {REPLICA_HANDLER_LOG_MSG} from './replica-handler-constants.js';
@@ -202,7 +200,7 @@ async function cleanupAndReleaseRowlessGroupRetirement(
 }
 
 async function performRowlessGroupRetirement(
-  handler, request, service, lifecycle, execution,
+  handler, request, service, lifecycle, execution, retireGroupReplica,
 ) {
   const {operationId, partitionId, replicaId} = request;
   const acquired = await acquireRowlessGroupRetirementCleanupAuthority(
@@ -222,12 +220,12 @@ async function performRowlessGroupRetirement(
   if (!await owner.requireCurrent(cleanupAuthority)) {
     throw removalRowDeleteDeferred(replicaId);
   }
-  await raftRsLifecycleAdministration.retireReplica(
+  await retireGroupReplica({
     replicaId,
-    GROUP_RETIREMENT_REASON,
-    {groupId: partitionId, runtime: service?.raft ?? null,
-      evidence: request.groupRetirementEvidence},
-  );
+    partitionId,
+    service,
+    evidence: request.groupRetirementEvidence,
+  });
   handler.recordGroupRetiredTombstone({partitionId, replicaId,
     evidence: request.groupRetirementEvidence});
   await cleanupAndReleaseRowlessGroupRetirement(

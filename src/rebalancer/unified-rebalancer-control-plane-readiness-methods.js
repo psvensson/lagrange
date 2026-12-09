@@ -128,30 +128,62 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
     );
   }
 
-  async refreshDeferredAvailableNodeReadiness(candidateNodeIds = null) {
+  resolveDeferredReadinessRefreshPlan(candidateNodeIds = null) {
     const readinessService = this.controlPlaneReadinessService;
-    if (!readinessService) {
-      return;
-    }
-    const owner = readinessService.readinessPlanningSnapshotOwner;
-    if (!owner || owner.stopped) {
-      return;
+    const owner = readinessService?.readinessPlanningSnapshotOwner;
+    if (!readinessService || !owner || owner.stopped) {
+      return null;
     }
     const nodeIds = this.collectDeferredReadinessCandidateNodeIds(
       readinessService,
       candidateNodeIds,
     );
     if (nodeIds.size === 0) {
-      return;
+      return null;
     }
-    const readinessDecisionDimension =
-      this.resolveNodeReadinessDecisionDimension();
     const readinessOptions = {
-      decisionDimension: readinessDecisionDimension,
+      decisionDimension: this.resolveNodeReadinessDecisionDimension(),
     };
     if (this.isFormationLivenessDependencyPartition()) {
       readinessOptions.allowStaleOnCacheChange = false;
     }
+    return {readinessService, owner, nodeIds, readinessOptions};
+  }
+
+  enqueueDeferredAvailableNodeReadiness(candidateNodeIds = null) {
+    const plan = this.resolveDeferredReadinessRefreshPlan(candidateNodeIds);
+    if (!plan) {
+      return [];
+    }
+    const {readinessService, owner, nodeIds, readinessOptions} = plan;
+    const enqueued = [];
+    for (const nodeId of nodeIds) {
+      if (owner.stopped) {
+        break;
+      }
+      const syncSnapshot = readinessService.getNodeReadinessSync?.(
+        nodeId,
+        readinessOptions,
+      );
+      if (!isDeferredNodeReadinessSnapshot(syncSnapshot)) {
+        continue;
+      }
+      owner.enqueueBuild(
+        nodeId,
+        READINESS_PLANNING_REASON.LIVE_VETO,
+        readinessOptions,
+      );
+      enqueued.push(nodeId);
+    }
+    return enqueued;
+  }
+
+  async refreshDeferredAvailableNodeReadiness(candidateNodeIds = null) {
+    const plan = this.resolveDeferredReadinessRefreshPlan(candidateNodeIds);
+    if (!plan) {
+      return;
+    }
+    const {readinessService, owner, nodeIds, readinessOptions} = plan;
     for (const nodeId of nodeIds) {
       if (owner.stopped) {
         return;

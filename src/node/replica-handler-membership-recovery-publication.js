@@ -509,14 +509,6 @@ function hasUnpublishedCompletedMembershipRecovery(handler, leaderService) {
       needsExcludedFenceNoticeRedrive(handler, leaderService, record)));
 }
 
-function unregisterFencedServiceHandler(router, service) {
-  if (!router?.unregisterExact || !isNonEmptyString(service?.unifiedAddress) ||
-      !service?.transportHandler) {
-    return;
-  }
-  router.unregisterExact(service.unifiedAddress, service.transportHandler);
-}
-
 function detachFencedServiceFromRegistries(handler, service) {
   const replicaId = service.replicaId;
   if (!isNonEmptyString(replicaId)) return;
@@ -534,10 +526,6 @@ async function retireExcludedFencedService(handler, service, _recovery = null) {
   if (!handler || !service) return false;
   detachFencedServiceFromRegistries(handler, service);
   await service.shutdown?.();
-  unregisterFencedServiceHandler(service.transport, service);
-  if (handler.messageRouter !== service.transport) {
-    unregisterFencedServiceHandler(handler.messageRouter, service);
-  }
   return true;
 }
 

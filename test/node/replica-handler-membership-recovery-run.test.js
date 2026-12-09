@@ -517,6 +517,7 @@ test('ReplicaHandler wires excluded-member fence teardown and refuses to registe
     async shutdown() {
       this.isShutdown = true;
       shutdownCalls += 1;
+      this.transport.unregisterExact(this.unifiedAddress, this.transportHandler);
     },
   };
   handler.localServices.set(SOURCE, evictedService);
