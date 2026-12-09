@@ -2,6 +2,7 @@ import {test} from '../../src/test-helpers/tap.js';
 import {OwnerKeyReconcileQueue} from
   '../../src/workflow/owner-key-reconcile-queue.js';
 import {
+  RECONCILE_QUEUE_ERROR_CODE,
   RECONCILE_REASON,
 } from '../../src/workflow/reconcile-queue-constants.js';
 
@@ -85,9 +86,45 @@ test('OwnerKeyReconcileQueue - has() checks pending state', async (t) => {
 
   queue.shutdown();
 
+  const stoppedError = await stoppedOutcome;
   t.match(
-    await stoppedOutcome,
+    stoppedError,
     /is stopped/,
     'shutdown rejects callers waiting on a pending owner turn',
   );
+  t.equal(
+    stoppedError.code,
+    RECONCILE_QUEUE_ERROR_CODE.STOPPED,
+    'shutdown rejection carries typed STOPPED error code',
+  );
 });
+
+test('OwnerKeyReconcileQueue - discard rejects pending completion waiters with typed DISCARDED code',
+  async (t) => {
+    const scheduled = [];
+    const queue = new OwnerKeyReconcileQueue({
+      name: 'discard-typed-code-queue',
+      scheduleDrainFn: (drain) => scheduled.push(drain),
+      reconcileFn: async () => 'done',
+    });
+
+    const completion = queue.enqueueAndWait(
+      'key-discard',
+      RECONCILE_REASON.PERIODIC_CHECK,
+    );
+    const discardedOutcome = completion.catch((error) => error);
+    t.equal(queue.discard('key-discard'), true, 'discard removes pending item');
+
+    const discardedError = await discardedOutcome;
+    t.match(
+      discardedError,
+      /discarded key-discard/,
+      'discard rejects waiting callers with descriptive message',
+    );
+    t.equal(
+      discardedError.code,
+      RECONCILE_QUEUE_ERROR_CODE.DISCARDED,
+      'discard rejection carries typed DISCARDED error code',
+    );
+    queue.shutdown();
+  });

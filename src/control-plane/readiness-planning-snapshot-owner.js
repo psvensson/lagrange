@@ -123,9 +123,8 @@ function createPlanningQueue(owner, options) {
     now: owner.now,
     setTimeoutFn: owner.service?.setTimeoutFn,
     clearTimeoutFn: owner.service?.clearTimeoutFn,
-    reconcileFn: (queueOwnerKey, _reasons, context) =>
-      runReadinessActivity(() =>
-        owner.runQueuedReconcile(queueOwnerKey, context)),
+    reconcileFn: (_queueOwnerKey, _reasons, context) =>
+      runReadinessActivity(() => owner.reconcile(context?.ownerKey, context)),
     retryPolicy: {
       isRetryableError: isReadinessBuildFailureRetryable,
       getRetryAfterMs: getReadinessBuildRetryAfterMs,
@@ -298,7 +297,6 @@ class ReadinessPlanningSnapshotOwner {
       );
       if (completedVariants) mapDelete(completedVariants, oldestKey);
       const queueOwnerKey = buildQueueOwnerKey(ownerKey, oldestKey);
-      this.settleBuildWaiters(queueOwnerKey, null);
       this.queue.discard(queueOwnerKey);
       mapDelete(this.logicalOwnerKeyByQueueOwnerKey, queueOwnerKey);
     }
@@ -752,7 +750,6 @@ class ReadinessPlanningSnapshotOwner {
   shutdown() {
     if (this.stopped) return;
     this.stopped = true;
-    this.settleAllBuildWaiters(null);
     this.nodeLivenessUnsubscribe();
     this.capacityUnsubscribe();
     this.queue.shutdown();

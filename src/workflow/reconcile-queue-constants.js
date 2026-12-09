@@ -84,6 +84,11 @@ const RECONCILE_QUEUE_ERROR_MSG = Object.freeze({
     'OwnerKeyReconcileQueue claim rejected: stale fence token',
 });
 
+const RECONCILE_QUEUE_ERROR_CODE = Object.freeze({
+  STOPPED: 'reconcile_queue_stopped',
+  DISCARDED: 'reconcile_queue_discarded',
+});
+
 /**
  * Typed diagnostic codes for stale-claim and in-flight guard events.
  */
@@ -117,6 +122,7 @@ export {
   RECONCILE_QUEUE_SUBSYSTEM,
   RECONCILE_REASON,
   RECONCILE_QUEUE_LOG_MSG,
+  RECONCILE_QUEUE_ERROR_CODE,
   RECONCILE_QUEUE_ERROR_MSG,
   RECONCILE_QUEUE_DIAGNOSTIC,
   RECONCILE_QUEUE_EVENT,
