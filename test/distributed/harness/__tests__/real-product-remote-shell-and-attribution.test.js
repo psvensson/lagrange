@@ -840,7 +840,7 @@ function detachedHealthyChildScript(command) {
     const match = command.match(/grep -Fq -- '([0-9a-f]+)'/u);
     const token = match ? match[1] : '';
     const line = `\n__detached_status=${JSON.stringify({
-      alive: 0, exitCode: 0, exitToken: token, status: null,
+      alive: 0, exitFilePresent: 1, exitCode: 0, exitToken: token, statusB64: '',
     })}\n`;
     return `process.stdout.write(${JSON.stringify(line)});`;
   }

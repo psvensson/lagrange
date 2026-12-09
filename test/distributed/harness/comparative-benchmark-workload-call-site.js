@@ -85,6 +85,7 @@ const DRIVER_INSTALL = Object.freeze({INSTALLED: 'installed', FAILED: 'failed'})
 const TIDB_SYSTEM = 'tidb-tikv';
 const WORKTREE_CLOSURE = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete'});
 const LOAD_GENERATOR_EXIT = Object.freeze({OK: 0, REFUSED: 2});
+const INFRA_EXIT_CODES = Object.freeze([125, 126, 127]);
 const REFUSED_RECORD_KIND = 'benchmark-dispatch-refused';
 const WORKLOAD_SSH_REATTACHED_EVENT = 'workload-ssh-reattached';
 const WORKLOAD_TIMEOUT_MS = 60 * 60 * 1000;
@@ -296,39 +297,32 @@ async function stageLoadGeneratorRequest({sshRun, host, cd, effectiveOpts, timeo
 
 async function runLoadGeneratorCliProcess({sshRun, host, cd, effectiveOpts, timeoutMs,
   deadlineAtMs, signal, dir, clock, detachedOpts}) {
-  const stderrLog = `${dir}/stderr.log`;
   const detached = await runDetachedRemoteProcess({
     sshRun, host, effectiveOpts, dir, cliPath: LOAD_GENERATOR_CLI,
     args: ['--manifest', `${dir}/request.json`, '--out', `${dir}/records.ndjson`],
-    timeoutMs, deadlineAtMs, signal, now: clock,
-    pollIntervalMs: detachedOpts.pollIntervalMs,
-    maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs,
-    sleep: detachedOpts.sleep,
+    timeoutMs, deadlineAtMs, signal, now: clock, ...detachedOpts,
   });
-  const retryOpts = {
-    signal, deadlineAtMs: detached.deadlineAtMs, host, now: clock,
-    maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs,
-    sleep: detachedOpts.sleep, reconnectStats: detached.reconnectStats,
-  };
+  const retryOpts = {signal, deadlineAtMs: detached.deadlineAtMs, host, now: clock,
+    maxDisconnectWindowMs: detachedOpts.maxDisconnectWindowMs, sleep: detachedOpts.sleep,
+    reconnectStats: detached.reconnectStats};
+  const readRemote = (cmd) => retryOnSshTransportError(({controlTimeoutMs}) =>
+    sshRun(host.ip, {...effectiveOpts, timeoutMs: controlTimeoutMs}, cmd, controlTimeoutMs),
+  retryOpts);
   if (!arrayIncludes(Object.values(LOAD_GENERATOR_EXIT), detached.exitCode)) {
-    const stderr = String(await retryOnSshTransportError(
-      ({controlTimeoutMs}) => sshRun(host.ip, effectiveOpts,
-        `${cd} && tail -n ${LOAD_GENERATOR_STDERR_TAIL_LINES} ${shellQuote(stderrLog)}`,
-        controlTimeoutMs),
-      retryOpts,
-    ));
+    const stderr = String(await readRemote(
+      `${cd} && tail -n ${LOAD_GENERATOR_STDERR_TAIL_LINES} ${shellQuote(`${dir}/stderr.log`)}`));
+    const infra = arrayIncludes(INFRA_EXIT_CODES, detached.exitCode);
     const failure = deploymentFailure(DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
       `load generator exited ${detached.exitCode}`,
       {exitCode: detached.exitCode, stdout: '', stderr, lastStatus: detached.lastStatus,
-        pgid: detached.pgid, reconnectStats: detached.reconnectStats});
+        pgid: detached.pgid, reconnectStats: detached.reconnectStats,
+        ...(infra ? {observerInfrastructure: true} : {})});
     failure.exitCode = detached.exitCode;
+    if (infra) failure.observerInfrastructure = true;
     throw failure;
   }
-  const rawRecord = String(await retryOnSshTransportError(
-    ({controlTimeoutMs}) => sshRun(host.ip, effectiveOpts,
-      `${cd} && tail -n 1 ${shellQuote(`${dir}/records.ndjson`)}`, controlTimeoutMs),
-    retryOpts,
-  ));
+  const rawRecord = String(await readRemote(
+    `${cd} && tail -n 1 ${shellQuote(`${dir}/records.ndjson`)}`));
   return {record: JSON.parse(rawRecord), detached, retryOpts};
 }
 

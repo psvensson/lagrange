@@ -11,7 +11,7 @@
 import {randomBytes} from 'node:crypto';
 
 import {
-  arrayMap, dateNow, jsonParse, numberIsFinite, numberIsInteger, objectFreeze,
+  arrayIncludes, arrayMap, dateNow, jsonParse, numberIsFinite, numberIsInteger, objectFreeze,
   stringLastIndexOf, stringSlice, stringTrim,
 } from './real-product-captured-intrinsics.js';
 import {
@@ -51,6 +51,7 @@ const BASE_ATTRIBUTION = objectFreeze({
   exitCode: null, signal: null, killed: false, aborted: false, deadlineExpired: false,
   timedOut: false, httpTimedOut: false, transportError: false, observerInfrastructure: false,
 });
+const BINARY_FLAGS = objectFreeze([0, 1]);
 const STALE_CONTROL_FILES = objectFreeze([
   'pid', 'pid.tmp', 'exit-code', 'exit-code.tmp', 'status.json',
   'status.json.tmp', 'records.ndjson', 'records.ndjson.tmp', 'stdout.log', 'stderr.log',
@@ -58,7 +59,7 @@ const STALE_CONTROL_FILES = objectFreeze([
 const DETACHED_WRAPPER_SCRIPT = [
   'cd "$1" || exit 1; dir="$2"; token="$3"; node_bin="$4"; cli="$5"; shift 5',
   'trap \':\' TERM',
-  'printf \'%s %s\\n\' "$$" "$token" > "$dir/pid.tmp" && mv -f "$dir/pid.tmp" "$dir/pid"',
+  'printf \'%s %s\\n\' "$$" "$token" > "$dir/pid.tmp" && mv -f "$dir/pid.tmp" "$dir/pid" || exit 1',
   '"$node_bin" "$cli" "$@" </dev/null > "$dir/stdout.log" 2> "$dir/stderr.log"',
   'rc=$?',
   'printf \'%s %s\\n\' "$rc" "$token" > "$dir/exit-code.tmp" && mv -f "$dir/exit-code.tmp" "$dir/exit-code"',
@@ -194,8 +195,12 @@ function buildDetachedLaunchCommand({repoPath, dir, token, nodePath, cliPath, ar
 function buildDetachedProbeCommand({repoPath, dir}) {
   return [
     `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; pgid=''; ptok=''; rc=''; etok=''`,
-    'if [ -f "$dir/pid" ]; then IFS=\' \' read -r pgid ptok < "$dir/pid" || true; fi',
-    'if [ -f "$dir/exit-code" ]; then IFS=\' \' read -r rc etok < "$dir/exit-code" || true; fi',
+    'if [ -f "$dir/pid" ]; then IFS=\' \' read -r pgid ptok _r < "$dir/pid" || true; fi',
+    'if [ -f "$dir/exit-code" ]; then IFS=\' \' read -r rc etok _r < "$dir/exit-code" || true; fi',
+    'case "$pgid" in \'\'|0|0*|*[!0-9]*) pgid=\'\' ;; esac',
+    'case "$ptok" in \'\'|*[!0-9a-f]*) ptok=\'\' ;; esac',
+    'case "$rc" in \'\'|*[!0-9]*|0[0-9]*) rc=\'\' ;; esac',
+    'case "$etok" in \'\'|*[!0-9a-f]*) etok=\'\' ;; esac',
     `printf '\\n${PROBE_MARKER}pgid:%s ptok:%s rc:%s etok:%s\\n' "$pgid" "$ptok" "$rc" "$etok")`,
   ].join('\n');
 }
@@ -206,8 +211,8 @@ function buildDetachedStatusCommand({repoPath, dir, pgid, token}) {
     `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; alive=0`,
     `if kill -0 ${pgid} 2>/dev/null && ps -ww -o args= -p ${pgid} 2>/dev/null | grep -Fq -- ${qToken}; then alive=1; fi`,
     'ef=0; ec=null; et=null',
-    'if [ -f "$dir/exit-code" ]; then ef=1; rc=\'\'; etok=\'\'; IFS=\' \' read -r rc etok < "$dir/exit-code" || true',
-    '  case "$rc" in \'\'|*[!0-9]*) ec=null ;; *) ec="$rc" ;; esac',
+    'if [ -f "$dir/exit-code" ]; then ef=1; rc=\'\'; etok=\'\'; IFS=\' \' read -r rc etok _r < "$dir/exit-code" || true',
+    '  case "$rc" in \'\'|*[!0-9]*|0[0-9]*) ec=null ;; *) ec="$rc" ;; esac',
     '  case "$etok" in \'\') et=null ;; *[!0-9a-f]*) et=\'"invalid"\' ;; *) et="\\"$etok\\"" ;; esac; fi',
     'sb=\'\'; if [ -f "$dir/status.json" ]; then sb=$(base64 < "$dir/status.json" 2>/dev/null | tr -d \'\\r\\n\' || true); fi',
     `printf '\\n${STATUS_MARKER}{"alive":%s,"exitFilePresent":%s,"exitCode":%s,"exitToken":%s,"statusB64":"%s"}\\n' "$alive" "$ef" "$ec" "$et" "$sb")`,
@@ -226,15 +231,16 @@ function buildDetachedCancelCommand({repoPath, dir, pgid, token}) {
     `if kill -0 "$pgid" 2>/dev/null && ! ps -ww -o args= -p "$pgid" 2>/dev/null | grep -Fq -- ${qToken}; then printf '\\n${CANCEL_MARKER}token_mismatch_before_kill\\n'; exit 0; fi`,
     `kill -KILL -"$pgid" 2>/dev/null || true; j=0; while [ "$j" -lt ${CANCEL_KILL_WAIT_POLLS} ]; do`,
     `  if ${groupDead}; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi; sleep 0.1; j=$((j + 1)); done`,
+    `if ${groupDead}; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi`,
     `printf '\\n${CANCEL_MARKER}kill_sent_still_alive\\n'`,
   ];
   if (numberIsInteger(pgid) && pgid > 0) return ['(', `pgid=${pgid}`, ...body, ')'].join('\n');
   const qPidFile = shellQuote(`${dir}/pid`);
   return [
     `cd ${shellQuote(repoPath)} && (pgid=''; ptok=''`,
-    `if [ -f ${qPidFile} ]; then IFS=' ' read -r pgid ptok < ${qPidFile} || true; fi`,
+    `if [ -f ${qPidFile} ]; then IFS=' ' read -r pgid ptok _r < ${qPidFile} || true; fi`,
     `if [ "$ptok" != ${qToken} ]; then printf '\\n${CANCEL_MARKER}not_launched\\n'; exit 0; fi`,
-    `case "$pgid" in ''|*[!0-9]*) printf '\\n${CANCEL_MARKER}not_launched\\n'; exit 0 ;; esac`,
+    `case "$pgid" in ''|0|0*|*[!0-9]*) printf '\\n${CANCEL_MARKER}not_launched\\n'; exit 0 ;; esac`,
     ...body, ')',
   ].join('\n');
 }
@@ -252,26 +258,34 @@ function parseLaunchOutput(raw, expectedToken) {
 
 function parseProbeOutput(raw) {
   const value = extractMarkerValue(raw, PROBE_MARKER);
-  const empty = {pgid: null, ptok: null, exitCode: null, etok: null};
-  if (!value) return empty;
-  const match = value.match(/^pgid:(\S*) ptok:(\S*) rc:(\S*) etok:(\S*)$/u);
-  if (!match) return empty;
+  if (value === null) return {parseError: 'missing_probe_marker'};
+  const match = value.match(/^pgid:([0-9]*) ptok:([0-9a-f]*) rc:([0-9]*) etok:([0-9a-f]*)$/u);
+  if (!match) return {parseError: 'malformed_probe_marker'};
   return {
     pgid: POSITIVE_INT_PATTERN.test(match[1]) ? Number(match[1]) : null,
     ptok: match[2] || null,
     exitCode: NON_NEGATIVE_INT_PATTERN.test(match[3]) ? Number(match[3]) : null,
     etok: match[4] || null,
+    parseError: null,
   };
 }
 
-function decodeStatusPayload(parsed) {
-  if (parsed.status !== undefined) return parsed.status;
-  if (typeof parsed.statusB64 !== 'string' || parsed.statusB64 === '') return null;
+function decodeStatusPayload(statusB64) {
+  if (statusB64 === '') return null;
   try {
-    return jsonParse(Buffer.from(parsed.statusB64, 'base64').toString('utf8'));
+    return jsonParse(Buffer.from(statusB64, 'base64').toString('utf8'));
   } catch (error) {
     return {statusParseError: errorText(error)};
   }
+}
+
+function isValidStatusPayload(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (!arrayIncludes(BINARY_FLAGS, parsed.alive)) return false;
+  if (!arrayIncludes(BINARY_FLAGS, parsed.exitFilePresent)) return false;
+  if (parsed.exitCode !== null && !numberIsInteger(parsed.exitCode)) return false;
+  if (parsed.exitToken !== null && typeof parsed.exitToken !== 'string') return false;
+  return typeof parsed.statusB64 === 'string';
 }
 
 function parseStatusOutput(raw) {
@@ -279,13 +293,13 @@ function parseStatusOutput(raw) {
   if (!value) return null;
   try {
     const parsed = jsonParse(value);
-    if (!parsed || typeof parsed !== 'object') return null;
+    if (!isValidStatusPayload(parsed)) return {parseError: 'invalid_status_schema'};
     return {
-      alive: parsed.alive === 1 ? 1 : 0,
-      exitFilePresent: parsed.exitFilePresent === 1 || parsed.exitCode !== null,
-      exitCode: numberIsInteger(parsed.exitCode) ? parsed.exitCode : null,
-      exitToken: typeof parsed.exitToken === 'string' ? parsed.exitToken : null,
-      status: decodeStatusPayload(parsed),
+      alive: parsed.alive,
+      exitFilePresent: parsed.exitFilePresent === 1,
+      exitCode: parsed.exitCode,
+      exitToken: parsed.exitToken,
+      status: decodeStatusPayload(parsed.statusB64),
     };
   } catch (error) {
     return {parseError: errorText(error)};
@@ -304,8 +318,12 @@ async function cancelDetachedRemoteProcess({sshRun, host, effectiveOpts, dir, pg
       host.ip, {...cancelOpts, timeoutMs: DETACHED_CANCEL_SSH_TIMEOUT_MS},
       command, DETACHED_CANCEL_SSH_TIMEOUT_MS,
     );
-    return {cleanupStatus: extractMarkerValue(raw, CANCEL_MARKER) || 'completed',
-      cleanupError: null};
+    const marker = extractMarkerValue(raw, CANCEL_MARKER);
+    if (!marker) {
+      return {cleanupStatus: 'missing_cancel_marker',
+        cleanupError: 'cancel command returned no marker'};
+    }
+    return {cleanupStatus: marker, cleanupError: null};
   } catch (error) {
     return {cleanupStatus: 'cancel_ssh_failed', cleanupError: errorText(error)};
   }
@@ -454,6 +472,10 @@ async function handleDetachedSshError(ctx, {pgid, lastStatus, error, cappedByRun
   return {retryable: true, classified};
 }
 
+function cancelUnlaunched(ctx) {
+  return cancelDetachedRemoteProcess({...ctx, pgid: null, token: ctx.runToken});
+}
+
 async function probeAfterLaunchDisconnect(ctx) {
   const command = buildDetachedProbeCommand({repoPath: ctx.host.repoPath, dir: ctx.dir});
   for (;;) {
@@ -463,17 +485,29 @@ async function probeAfterLaunchDisconnect(ctx) {
     try {
       const raw = await runControlSsh(ctx, command, controlTimeoutMs);
       resetReconnectWindow(ctx.reconnectState, ctx.clock);
-      return parseProbeOutput(raw);
+      const parsed = parseProbeOutput(raw);
+      if (parsed.parseError) {
+        const cleanup = await cancelUnlaunched(ctx);
+        throw buildInfraFailure(
+          DETACHED_FAILURE.LAUNCH_FAILED,
+          `detached launch probe on ${ctx.host.ip} returned invalid probe payload`,
+          {host: ctx.host.ip, runToken: ctx.runToken, parseError: parsed.parseError,
+            raw: String(raw ?? ''), ...cleanup}, null,
+        );
+      }
+      return parsed;
     } catch (error) {
       if (isDeploymentFailure(error)) throw error;
       const handled = await handleDetachedSshError(ctx, {
         pgid: null, lastStatus: null, error, cappedByRunDeadline,
       });
       if (!handled.retryable) {
+        const cleanup = await cancelUnlaunched(ctx);
         throw buildInfraFailure(
           DETACHED_FAILURE.LAUNCH_FAILED,
           `detached launch probe on ${ctx.host.ip} failed: ${handled.classified.message}`,
-          {host: ctx.host.ip, runToken: ctx.runToken, error: handled.classified.message}, error,
+          {host: ctx.host.ip, runToken: ctx.runToken, error: handled.classified.message,
+            ...cleanup}, error,
         );
       }
     }
@@ -504,9 +538,10 @@ async function launchDetachedRemoteProcess(ctx) {
       resetReconnectWindow(ctx.reconnectState, ctx.clock);
       const parsed = parseLaunchOutput(raw, ctx.runToken);
       if (!parsed) {
+        const cleanup = await cancelUnlaunched(ctx);
         throw buildInfraFailure(DETACHED_FAILURE.LAUNCH_FAILED,
           `detached workload launch on ${ctx.host.ip} returned invalid launch marker`,
-          {host: ctx.host.ip, runToken: ctx.runToken, raw: String(raw ?? '')}, null);
+          {host: ctx.host.ip, runToken: ctx.runToken, raw: String(raw ?? ''), ...cleanup}, null);
       }
       return {pgid: parsed.pgid, immediateExitCode: parsed.exitCode};
     } catch (error) {
@@ -515,12 +550,12 @@ async function launchDetachedRemoteProcess(ctx) {
         pgid: null, lastStatus: null, error, cappedByRunDeadline,
       });
       if (!handled.retryable) {
+        const cleanup = await cancelUnlaunched(ctx);
         throw buildAttributedFailure({
           code: DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
           message: `detached workload launch on ${ctx.host.ip} failed: ${handled.classified.message}`,
-          diagnostic: {
-            host: ctx.host.ip, runToken: ctx.runToken, error: handled.classified.message,
-          },
+          diagnostic: {host: ctx.host.ip, runToken: ctx.runToken,
+            error: handled.classified.message, ...cleanup},
           attribution: {...handled.classified, observerInfrastructure: true}, cause: error,
         });
       }
@@ -541,6 +576,16 @@ async function launchDetachedRemoteProcess(ctx) {
     {host: ctx.host.ip, runToken: ctx.runToken}, null);
 }
 
+async function throwExitTokenMismatchError(ctx, pgid, poll, lastStatus) {
+  const cleanup = poll.alive === 1 ?
+    await cancelDetachedRemoteProcess({...ctx, pgid, token: ctx.runToken}) : null;
+  throw buildInfraFailure(DETACHED_FAILURE.EXIT_TOKEN_MISMATCH,
+    `detached remote process ${pgid} on ${ctx.host.ip} exit-code token mismatch`,
+    {host: ctx.host.ip, pgid, expectedToken: ctx.runToken, observedToken: poll.exitToken,
+      observedExitCode: poll.exitCode, lastStatus, ...(cleanup || {}),
+      reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, null);
+}
+
 async function evaluatePollOutcome(ctx, pgid, poll, lastStatus) {
   if (!poll || poll.parseError) {
     const cleanup = await cancelDetachedRemoteProcess({...ctx, pgid, token: ctx.runToken});
@@ -551,11 +596,7 @@ async function evaluatePollOutcome(ctx, pgid, poll, lastStatus) {
   }
   if (poll.exitFilePresent) {
     if (poll.exitToken !== ctx.runToken || poll.exitCode === null) {
-      throw buildInfraFailure(DETACHED_FAILURE.EXIT_TOKEN_MISMATCH,
-        `detached remote process ${pgid} on ${ctx.host.ip} exit-code token mismatch`,
-        {host: ctx.host.ip, pgid, expectedToken: ctx.runToken, observedToken: poll.exitToken,
-          observedExitCode: poll.exitCode, lastStatus,
-          reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, null);
+      await throwExitTokenMismatchError(ctx, pgid, poll, lastStatus);
     }
     return {done: true, exitCode: poll.exitCode};
   }

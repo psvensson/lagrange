@@ -477,7 +477,7 @@ describe('real-product-remote-detached canonical detached execution', () => {
         return `\n__detached_launch=pgid:4242 token:${match[1]}\n`;
       }
       return `\n__detached_status=${JSON.stringify({
-        alive: 0, exitFilePresent: 1, exitCode: 0, exitToken: 'f'.repeat(32), status: null,
+        alive: 0, exitFilePresent: 1, exitCode: 0, exitToken: 'f'.repeat(32), statusB64: '',
       })}\n`;
     };
     await assert.rejects(
@@ -770,5 +770,161 @@ describe('real-product-remote-detached canonical detached execution', () => {
     assert.equal(failedStatusObj.phase, 'failed');
     assert.equal(failedStatusObj.exitCode, 1);
     assert.ok(typeof failedStatusObj.error === 'string' && failedStatusObj.error.length > 0);
+  });
+
+  it('8) fails closed on malformed probe/status/cancel markers, leading-zero exit-code, ' +
+    'and preserves observerInfrastructure on exit 127', async (t) => {
+    const repoDir = createScratchRepo(t, 'fail-closed');
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+
+    for (const [probeOut, expectedErr] of [
+      ['no-marker-here\n', 'missing_probe_marker'],
+      ['\n__detached_probe=corrupt\n', 'malformed_probe_marker'],
+    ]) {
+      let launches = 0;
+      let cancels = 0;
+      await assert.rejects(
+        runDetachedRemoteProcess({
+          sshRun: async (_h, _o, command) => {
+            if (stringIncludes(command, '__detached_launch=')) {
+              launches += 1;
+              throw createSshDisconnectError('drop during launch');
+            }
+            if (stringIncludes(command, '__detached_probe=')) return probeOut;
+            if (stringIncludes(command, '__detached_cancel=')) {
+              cancels += 1;
+              return '\n__detached_cancel=not_launched\n';
+            }
+            return '';
+          },
+          host,
+          dir: 'run-bad-probe',
+          cliPath: 'unused.js',
+          args: [],
+          timeoutMs: 10_000,
+          sleep: async () => {},
+        }),
+        (error) => error.code === 'remote_detached_launch_failed' &&
+          error.observerInfrastructure === true &&
+          error.diagnostic.parseError === expectedErr,
+      );
+      assert.equal(launches, 1, 'must never spawn duplicate after corrupt probe');
+      assert.equal(cancels, 1, 'must attempt cancel before failing closed on corrupt probe');
+    }
+
+    for (const badStatus of [
+      {alive: 1},
+      {alive: 0, exitCode: 0, exitToken: 'a'.repeat(32), status: null},
+    ]) {
+      let cancels = 0;
+      await assert.rejects(
+        runDetachedRemoteProcess({
+          sshRun: async (_h, _o, command) => {
+            if (stringIncludes(command, '__detached_launch=')) {
+              const match = command.match(/--run-token '([0-9a-f]+)'/u);
+              return `\n__detached_launch=pgid:4242 token:${match[1]}\n`;
+            }
+            if (stringIncludes(command, '__detached_status=')) {
+              return `\n__detached_status=${JSON.stringify(badStatus)}\n`;
+            }
+            if (stringIncludes(command, '__detached_cancel=')) {
+              cancels += 1;
+              return '\n__detached_cancel=already_exited\n';
+            }
+            return '';
+          },
+          host,
+          dir: 'run-bad-status',
+          cliPath: 'unused.js',
+          args: [],
+          timeoutMs: 10_000,
+          pollIntervalMs: 10,
+        }),
+        (error) => error.code === 'workload_failed' &&
+          error.observerInfrastructure === true &&
+          error.diagnostic.parseError === 'invalid_status_schema',
+      );
+      assert.equal(cancels, 1, 'must cancel on invalid status schema');
+    }
+
+    const abortController = new AbortController();
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: async (_h, _o, command) => {
+          if (stringIncludes(command, '__detached_launch=')) {
+            const match = command.match(/--run-token '([0-9a-f]+)'/u);
+            abortController.abort();
+            return `\n__detached_launch=pgid:4242 token:${match[1]}\n`;
+          }
+          if (stringIncludes(command, '__detached_cancel=')) return 'ok\n';
+          return '';
+        },
+        host,
+        dir: 'run-missing-cancel-marker',
+        cliPath: 'unused.js',
+        args: [],
+        timeoutMs: 10_000,
+        signal: abortController.signal,
+      }),
+      (error) => error.code === 'watchdog_stopped' &&
+        error.diagnostic.cleanupStatus === 'missing_cancel_marker' &&
+        error.diagnostic.cleanupError === 'cancel command returned no marker',
+    );
+
+    const leadingZeroDir = path.join(repoDir, 'run-leading-zero');
+    fs.mkdirSync(leadingZeroDir, {recursive: true});
+    const leadingZeroHarness = createLocalSshHarness({
+      beforeCommand: ({command}) => {
+        if (stringIncludes(command, '__detached_launch=')) {
+          const match = command.match(/--run-token '([0-9a-f]+)'/u);
+          fs.writeFileSync(path.join(leadingZeroDir, 'exit-code'), `01 ${match[1]}\n`, 'utf8');
+          return `\n__detached_launch=pgid:4242 token:${match[1]}\n`;
+        }
+        return undefined;
+      },
+    });
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: leadingZeroHarness.sshRun,
+        host,
+        dir: 'run-leading-zero',
+        cliPath: 'unused.js',
+        args: [],
+        timeoutMs: 10_000,
+        pollIntervalMs: 10,
+      }),
+      (error) => error.code === 'remote_exit_token_mismatch' &&
+        error.observerInfrastructure === true &&
+        error.diagnostic.observedExitCode === null,
+    );
+
+    const runner127 = createRemoteWorkloadRunner({
+      sshRun: async (_h, _o, command) => {
+        if (stringIncludes(command, 'git rev-parse HEAD')) return `${HARNESS_COMMIT}\n`;
+        if (stringIncludes(command, '__detached_launch=')) {
+          const match = command.match(/--run-token '([0-9a-f]+)'/u);
+          return `\n__detached_launch=pgid:4242 token:${match[1]}\n`;
+        }
+        if (stringIncludes(command, '__detached_status=')) {
+          const match = command.match(/grep -Fq -- '([0-9a-f]+)'/u);
+          return `\n__detached_status=${JSON.stringify({
+            alive: 0, exitFilePresent: 1, exitCode: 127, exitToken: match[1], statusB64: '',
+          })}\n`;
+        }
+        if (stringIncludes(command, 'tail -n ')) return 'sh: /missing/node: not found\n';
+        return '';
+      },
+      opts: {},
+      host,
+      harnessCommit: HARNESS_COMMIT,
+      campaignId: 'bench-detached',
+    });
+    await assert.rejects(
+      runner127({system: 'lagrange'}, SMOKE_RUN),
+      (error) => error.code === 'workload_failed' &&
+        error.exitCode === 127 &&
+        error.observerInfrastructure === true &&
+        error.diagnostic.observerInfrastructure === true,
+    );
   });
 });

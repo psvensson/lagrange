@@ -40,7 +40,7 @@ function detachedWorkloadRules(exitCode = 0) {
       const match = command.match(/grep -Fq -- '([0-9a-f]+)'/u);
       const token = match ? match[1] : '';
       return `\n__detached_status=${JSON.stringify({
-        alive: 0, exitCode, exitToken: token, status: null,
+        alive: 0, exitFilePresent: 1, exitCode, exitToken: token, statusB64: '',
       })}\n`;
     }],
   ];
