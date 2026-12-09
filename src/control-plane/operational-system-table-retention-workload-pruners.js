@@ -20,7 +20,6 @@ import {
   isSchemaOperationSafeToPrune,
   isSqlParticipantSafeToPrune,
   isSqlTransactionSafeToPrune,
-  isSqlWriteOperationSafeToPrune,
   mapRowsByField,
 } from './operational-system-table-retention-safety.js';
 
@@ -140,29 +139,6 @@ function readSingleKeyCursorPage(owner, config, cutoffMs, cursor) {
   return owner.readOwnerFactTable(config.tableName, sql, params);
 }
 
-async function pruneSqlTransactionChildTable(owner, config, cutoffMs) {
-  const {tableName, keyField, predicate} = config;
-  const scan = await owner.scanBoundedCursorPages({
-    tableName,
-    readPage: (cursor) => readSingleKeyCursorPage(owner, config, cutoffMs, cursor),
-    cursorFromRow: buildSingleKeyCursor(keyField),
-    evaluatePage: async (rows, remainingBudget) => {
-      const txIds = distinctNonEmptyFieldValues(rows, FIELD_TRANSACTION_ID);
-      const parents = await readExistingParentTransactionIds(owner, txIds);
-      if (parents.state !== RETENTION_AUTHORITY_STATE.READY) {
-        return {authorityUnavailable: true, eligibleItems: []};
-      }
-      return filterRowsBounded(
-        rows,
-        remainingBudget,
-        (row) => predicate(row, cutoffMs, parents.ids),
-        (row) => row[keyField],
-      );
-    },
-  });
-  return finishNonPropagatedSingleKeyPrune(owner, tableName, keyField, scan);
-}
-
 const SQL_TRANSACTIONS_CURSOR_CONFIG = Object.freeze({
   tableName: SYSTEM_TABLE_NAME.SQL_TRANSACTIONS,
   initialSql: OPERATIONAL_RETENTION_SQL.SELECT_SQL_TRANSACTIONS_INITIAL,
@@ -170,56 +146,36 @@ const SQL_TRANSACTIONS_CURSOR_CONFIG = Object.freeze({
   statusList: PRUNABLE_TRANSACTION_STATUS_LIST,
 });
 
-const PARTICIPANTS_CHILD_CONFIG = Object.freeze({
+const SQL_PARTICIPANTS_CURSOR_CONFIG = Object.freeze({
   tableName: SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
   initialSql: OPERATIONAL_RETENTION_SQL.SELECT_SQL_TRANSACTION_PARTICIPANTS_INITIAL,
   afterCursorSql:
     OPERATIONAL_RETENTION_SQL.SELECT_SQL_TRANSACTION_PARTICIPANTS_AFTER_CURSOR,
   statusList: PRUNABLE_PARTICIPANT_STATUS_LIST,
-  keyField: FIELD_PARTICIPANT_ID,
-  predicate: isSqlParticipantSafeToPrune,
 });
 
-const WRITE_OPS_CHILD_CONFIG = Object.freeze({
-  tableName: SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
-  initialSql: OPERATIONAL_RETENTION_SQL.SELECT_SQL_WRITE_OPERATIONS_INITIAL,
-  afterCursorSql: OPERATIONAL_RETENTION_SQL.SELECT_SQL_WRITE_OPERATIONS_AFTER_CURSOR,
-  statusList: PRUNABLE_WRITE_OPERATION_STATUS_LIST,
-  keyField: FIELD_OPERATION_ID,
-  predicate: isSqlWriteOperationSafeToPrune,
-});
-
-async function readTransactionChildrenForPage(owner, txIds) {
-  const placeholders = buildSqlPlaceholders(txIds.length);
-  const participantsSql =
-    OPERATIONAL_RETENTION_SQL.SELECT_SQL_PARTICIPANTS_BY_TX_IDS_PREFIX +
-    placeholders +
-    OPERATIONAL_RETENTION_SQL.SQL_CLOSING_PAREN;
-  const writeOpsSql =
-    OPERATIONAL_RETENTION_SQL.SELECT_SQL_WRITE_OPS_BY_TX_IDS_PREFIX +
-    placeholders +
-    OPERATIONAL_RETENTION_SQL.SQL_CLOSING_PAREN;
-  const [participantsRead, writeOpsRead] = await Promise.all([
-    owner.readOwnerFactTable(
-      SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
-      participantsSql,
-      txIds,
-    ),
-    owner.readOwnerFactTable(
-      SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS,
-      writeOpsSql,
-      txIds,
-    ),
-  ]);
-  if (participantsRead.state !== RETENTION_AUTHORITY_STATE.READY ||
-      writeOpsRead.state !== RETENTION_AUTHORITY_STATE.READY) {
-    return {state: RETENTION_AUTHORITY_STATE.UNAVAILABLE};
+async function readTransactionParticipantsForPage(owner, txIds) {
+  if (txIds.length === 0) {
+    return {state: RETENTION_AUTHORITY_STATE.READY, participantsByTxId: new Map()};
   }
-  return {
-    state: RETENTION_AUTHORITY_STATE.READY,
-    participantsByTxId: groupRowsByField(participantsRead.rows, FIELD_TRANSACTION_ID),
-    writeOpsByTxId: groupRowsByField(writeOpsRead.rows, FIELD_TRANSACTION_ID),
-  };
+  const sql =
+    OPERATIONAL_RETENTION_SQL.SELECT_SQL_PARTICIPANTS_BY_TX_IDS_PREFIX +
+    buildSqlPlaceholders(txIds.length) +
+    OPERATIONAL_RETENTION_SQL.SQL_CLOSING_PAREN;
+  const participantsRead = await owner.readOwnerFactTable(
+    SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS,
+    sql,
+    txIds,
+  );
+  return participantsRead.state === RETENTION_AUTHORITY_STATE.READY ?
+    {
+      state: RETENTION_AUTHORITY_STATE.READY,
+      participantsByTxId: groupRowsByField(
+        participantsRead.rows,
+        FIELD_TRANSACTION_ID,
+      ),
+    } :
+    {state: RETENTION_AUTHORITY_STATE.UNAVAILABLE};
 }
 
 async function pruneSqlTransactions(owner, cutoffMs) {
@@ -235,8 +191,11 @@ async function pruneSqlTransactions(owner, cutoffMs) {
     cursorFromRow: buildSingleKeyCursor(FIELD_TRANSACTION_ID),
     evaluatePage: async (rows, remainingBudget) => {
       const txIds = distinctNonEmptyFieldValues(rows, FIELD_TRANSACTION_ID);
-      const children = await readTransactionChildrenForPage(owner, txIds);
-      if (children.state !== RETENTION_AUTHORITY_STATE.READY) {
+      const participantsState = await readTransactionParticipantsForPage(
+        owner,
+        txIds,
+      );
+      if (participantsState.state !== RETENTION_AUTHORITY_STATE.READY) {
         return {authorityUnavailable: true, eligibleItems: []};
       }
       return filterRowsBounded(
@@ -245,8 +204,7 @@ async function pruneSqlTransactions(owner, cutoffMs) {
         (txRow) => isSqlTransactionSafeToPrune(
           txRow,
           cutoffMs,
-          children.participantsByTxId,
-          children.writeOpsByTxId,
+          participantsState.participantsByTxId,
         ),
         (txRow) => txRow.transaction_id,
       );
@@ -261,11 +219,58 @@ async function pruneSqlTransactions(owner, cutoffMs) {
 }
 
 async function pruneSqlTransactionParticipants(owner, cutoffMs) {
-  return pruneSqlTransactionChildTable(owner, PARTICIPANTS_CHILD_CONFIG, cutoffMs);
+  const tableName = SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS;
+  const scan = await owner.scanBoundedCursorPages({
+    tableName,
+    readPage: (cursor) => readSingleKeyCursorPage(
+      owner,
+      SQL_PARTICIPANTS_CURSOR_CONFIG,
+      cutoffMs,
+      cursor,
+    ),
+    cursorFromRow: buildSingleKeyCursor(FIELD_PARTICIPANT_ID),
+    evaluatePage: async (rows, remainingBudget) => {
+      const txIds = distinctNonEmptyFieldValues(rows, FIELD_TRANSACTION_ID);
+      const parents = await readExistingParentTransactionIds(owner, txIds);
+      if (parents.state !== RETENTION_AUTHORITY_STATE.READY) {
+        return {authorityUnavailable: true, eligibleItems: []};
+      }
+      return filterRowsBounded(
+        rows,
+        remainingBudget,
+        (row) => isSqlParticipantSafeToPrune(row, cutoffMs, parents.ids),
+        (row) => row.participant_id,
+      );
+    },
+  });
+  return finishNonPropagatedSingleKeyPrune(
+    owner,
+    tableName,
+    FIELD_PARTICIPANT_ID,
+    scan,
+  );
 }
 
 async function pruneSqlWriteOperations(owner, cutoffMs) {
-  return pruneSqlTransactionChildTable(owner, WRITE_OPS_CHILD_CONFIG, cutoffMs);
+  const tableName = SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS;
+  const deleteSummary = await owner.deleteNonPropagatedByBoundedQuery(
+    tableName,
+    OPERATIONAL_RETENTION_SQL.DELETE_SQL_WRITE_OPERATIONS_BOUNDED,
+    [...PRUNABLE_WRITE_OPERATION_STATUS_LIST, cutoffMs, owner.batchSize],
+  );
+  if (!deleteSummary.executed) {
+    return buildRetentionTableOutcome(
+      tableName,
+      RETENTION_TABLE_OUTCOME.SKIPPED_NOT_LEADER,
+    );
+  }
+  return buildRetentionTableOutcome(
+    tableName,
+    deleteSummary.deleted > 0 ?
+      RETENTION_TABLE_OUTCOME.PRUNED :
+      RETENTION_TABLE_OUTCOME.NO_CANDIDATES,
+    deleteSummary.deleted,
+  );
 }
 
 function readSchemaOperationsPage(owner, cutoffMs, cursor) {

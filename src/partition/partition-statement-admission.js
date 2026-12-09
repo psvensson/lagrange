@@ -429,6 +429,25 @@ function hasTopLevelReturning(lexed) {
     lexed.tokens.some((token) => token.depth === 0 && token.upper === KEYWORD.RETURNING);
 }
 
+function hasTopLevelLimit(lexed) {
+  return Array.isArray(lexed?.tokens) &&
+    lexed.tokens.some((token) => token.depth === 0 && token.upper === KEYWORD.LIMIT);
+}
+
+function refusesCapturedBoundedMutation(lexed, mutationKind, captureMode) {
+  const capturesRows = captureMode.needsTypedEffects || captureMode.needsMaterializedRows;
+  const isBoundedTarget = mutationKind === KEYWORD.DELETE || mutationKind === KEYWORD.UPDATE;
+  return capturesRows && isBoundedTarget && hasTopLevelLimit(lexed);
+}
+
+function normalizeWriteParams(params) {
+  return Array.isArray(params) ? params : [];
+}
+
+function retainsWriteInsertRowid(lexed) {
+  return INSERTING_VERBS.has(mainVerb(lexed)) && !hasDoUpdateClause(lexed.tokens);
+}
+
 function hasActiveMirrorCapture(service) {
   return Boolean(
     service.splitReplication?.authorized === true ||
@@ -495,8 +514,7 @@ function admitWrite(service, lexed, params, statement, path, sql) {
     return refusal(LAYER.FORMATION_RECORD_PROTECTED);
   }
   if (allocating &&
-      refusesKeyAllocation(service.db, lexed, Array.isArray(params) ? params : [],
-        tableName)) {
+      refusesKeyAllocation(service.db, lexed, normalizeWriteParams(params), tableName)) {
     return refusal(LAYER.ROWID_ALLOCATION);
   }
   // The own table's shape, read once: a DML statement cannot change it, so
@@ -508,6 +526,9 @@ function admitWrite(service, lexed, params, statement, path, sql) {
   }
   const mutationKind = lexedMutationOperationType(lexed);
   const captureMode = resolveWriteRowCaptureMode(service, path, tableName, mutationKind);
+  if (refusesCapturedBoundedMutation(lexed, mutationKind, captureMode)) {
+    return refusal(LAYER.STATEMENT_KIND);
+  }
   const returningPrepared = prepareReturningWrite(service, lexed, sql, captureMode);
   const protectExcludedRecoveryServiceRow =
     isServicesNonDeleteMutation(tableName, mutationKind);
@@ -519,8 +540,7 @@ function admitWrite(service, lexed, params, statement, path, sql) {
     protectFormationRow,
     protectExcludedRecoveryServiceRow,
     ownShape,
-    retainsInsertRowid: INSERTING_VERBS.has(mainVerb(lexed)) &&
-      !hasDoUpdateClause(lexed.tokens)};
+    retainsInsertRowid: retainsWriteInsertRowid(lexed)};
 }
 
 // The text rules that refuse before anything is prepared, whatever the kind:

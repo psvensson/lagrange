@@ -5,6 +5,7 @@
  * Requirements: 6.2, 6.4, 22.1, 22.6
  */
 
+import Database from 'better-sqlite3';
 import {buildDeliveryEnvelope} from '../../src/transport/transport-semantic-outcome.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {QueryExecutor} from '../../src/query/query-executor.js';
@@ -21,17 +22,20 @@ import {
   SERVICE_TYPE,
   TABLES,
 } from '../../src/constants/index.js';
-import {
-} from '../../src/control-plane/control-plane-readiness-constants.js';
-import {
-} from '../../src/control-plane/control-plane-readiness-service.js';
+import {PG_ERROR_CODE} from '../../src/runtime/pgwire-protocol-constants.js';
 import {
   QUERY_DEFAULTS,
+  QUERY_ERROR_CODE,
 } from '../../src/query/query-constants.js';
 import {
-} from '../../src/query/canonical-leader-routing.js';
+  STATEMENT_ADMISSION,
+  admitBoundedDeleteExecution,
+} from '../../src/query/sql-query-engine-statement-admission.js';
+import {admitPartitionStatement} from '../../src/partition/partition-statement-admission.js';
 import {
-} from './routing-repair-test-helpers.js';
+  PARTITION_STATEMENT_PATH,
+  PARTITION_STATEMENT_REFUSAL_LAYER,
+} from '../../src/partition/partition-statement-admission-constants.js';
 
 // Initialize configuration for tests
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
@@ -1100,3 +1104,126 @@ test('QueryExecutor - buildExpressionSQL emits CAST with nested expression',
   });
 
 // --- CASE expression reconstruction tests (Requirements: 11.3) ---
+
+test('QueryExecutor - buildDeleteSQL renders ORDER BY and LIMIT in exact parameter order',
+  async (t) => {
+    const executor = new QueryExecutor({
+      controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+      messageRouter: createMockMessageRouter(),
+      systemCache: createMockSystemCache(['p1']),
+    });
+
+    const retentionParams = ['SUCCEEDED', 'FAILED', 1000, 25];
+    const retentionSql = executor.buildDeleteSQL(
+      parseSQL(
+        'DELETE FROM sql_write_operations WHERE status IN (?, ?) AND updated_at <= ? ' +
+        'ORDER BY updated_at ASC, operation_id ASC LIMIT ?',
+      ),
+      retentionParams,
+    );
+    t.match(retentionSql, /ORDER BY updated_at ASC, operation_id ASC LIMIT \?$/);
+    t.same(retentionParams, ['SUCCEEDED', 'FAILED', 1000, 25]);
+
+    const offsetParams = ['x', 7, 10, 5];
+    const offsetSql = executor.buildDeleteSQL(
+      parseSQL('DELETE FROM users WHERE a = ? ORDER BY COALESCE(b, ?) DESC LIMIT ? OFFSET ?'),
+      offsetParams,
+    );
+    t.match(offsetSql, /ORDER BY COALESCE\(b, \?\) DESC LIMIT \? OFFSET \?$/);
+    t.same(offsetParams, ['x', 7, 10, 5]);
+
+    const commaParams = [5, 10];
+    const commaSql = executor.buildDeleteSQL(
+      parseSQL('DELETE FROM users LIMIT ?, ?'),
+      commaParams,
+    );
+    t.equal(commaSql, 'DELETE FROM users LIMIT ?, ?');
+    t.same(commaParams, [5, 10]);
+
+    t.equal(
+      executor.buildDeleteSQL(parseSQL('DELETE FROM users LIMIT 10')),
+      'DELETE FROM users LIMIT 10',
+    );
+  });
+
+test('Bounded DELETE admission fails closed across engine and partition capture guards',
+  async (t) => {
+    const boundedAst = parseSQL(
+      'DELETE FROM sql_write_operations WHERE status = ? ORDER BY updated_at ASC LIMIT ?',
+    );
+    const singlePlan = {partitionStatements: new Map([['sql_write_operations-p1', {}]])};
+    const baseInput = {
+      ast: boundedAst,
+      tableName: TABLES.SQL_WRITE_OPERATIONS,
+      partitionIds: ['sql_write_operations-p1'],
+      writePlan: singlePlan,
+      dualWriteMigration: null,
+      hasGlobalIndexes: false,
+    };
+    t.equal(admitBoundedDeleteExecution(baseInput).state, STATEMENT_ADMISSION.ADMITTED);
+    t.equal(
+      admitBoundedDeleteExecution({
+        ...baseInput,
+        ast: parseSQL('DELETE FROM replica_operations WHERE operation_id = ?'),
+        tableName: TABLES.REPLICA_OPERATIONS,
+        partitionIds: ['p1', 'p2'],
+      }).state,
+      STATEMENT_ADMISSION.ADMITTED,
+    );
+
+    const refusalCases = [
+      ['multi-partition', {partitionIds: ['p1', 'p2']}],
+      ['mirror participant', {writePlan: {partitionStatements: new Map([['p1', {}], ['p2', {}]])}}],
+      ['active global index', {hasGlobalIndexes: true}],
+      ['dual-write migration', {dualWriteMigration: {migration_id: 'mig-1'}}],
+      ['CDC-propagated table', {tableName: TABLES.REPLICA_OPERATIONS}],
+    ];
+    for (const [label, patch] of refusalCases) {
+      const decision = admitBoundedDeleteExecution({...baseInput, ...patch});
+      t.equal(decision.state, STATEMENT_ADMISSION.REFUSED, label);
+      t.equal(decision.failure.errorCode, QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE, label);
+      t.equal(decision.failure.sqlState, PG_ERROR_CODE.FEATURE_NOT_SUPPORTED, label);
+    }
+
+    const db = new Database(':memory:');
+    t.teardown(() => db.close());
+    db.exec(
+      'CREATE TABLE sql_write_operations (operation_id TEXT PRIMARY KEY, status TEXT, updated_at INTEGER); ' +
+      'CREATE TABLE replica_operations (operation_id TEXT PRIMARY KEY, status TEXT);',
+    );
+    const boundedDeleteSql =
+      'DELETE FROM sql_write_operations WHERE status = ? ORDER BY updated_at ASC LIMIT ?';
+    const okService = {db, tableName: TABLES.SQL_WRITE_OPERATIONS};
+    const admitted = admitPartitionStatement(
+      okService, boundedDeleteSql, ['FAILED', 5], PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    t.equal(admitted.admitted, true);
+    t.equal(admitted.returningPrepared, null);
+
+    const mirrorRefused = admitPartitionStatement(
+      {...okService, splitReplication: {authorized: true}},
+      boundedDeleteSql,
+      ['FAILED', 5],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    t.equal(mirrorRefused.admitted, false);
+    t.equal(mirrorRefused.refusalLayer, PARTITION_STATEMENT_REFUSAL_LAYER.STATEMENT_KIND);
+
+    const cdcRefused = admitPartitionStatement(
+      {db, tableName: TABLES.REPLICA_OPERATIONS},
+      'DELETE FROM replica_operations WHERE status = ? ORDER BY operation_id ASC LIMIT ?',
+      ['FAILED', 5],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    t.equal(cdcRefused.admitted, false);
+    t.equal(cdcRefused.refusalLayer, PARTITION_STATEMENT_REFUSAL_LAYER.STATEMENT_KIND);
+
+    const updateRefused = admitPartitionStatement(
+      {...okService, cdcSubscribers: new Set([{}])},
+      'UPDATE sql_write_operations SET status = ? ORDER BY updated_at ASC LIMIT ?',
+      ['FAILED', 5],
+      PARTITION_STATEMENT_PATH.COMMITTED,
+    );
+    t.equal(updateRefused.admitted, false);
+    t.equal(updateRefused.refusalLayer, PARTITION_STATEMENT_REFUSAL_LAYER.STATEMENT_KIND);
+  });

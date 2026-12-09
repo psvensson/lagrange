@@ -594,6 +594,30 @@ class OperationalSystemTableRetentionOwner {
     };
   }
 
+  async deleteNonPropagatedByBoundedQuery(tableName, sql, params) {
+    if (!this.isLeaderAndActive(tableName)) {
+      return {deleted: 0, executed: false};
+    }
+    const deleteResult = await this.gateway.executeQuery(
+      sql,
+      params,
+      BACKGROUND_QUERY_OPTIONS,
+    );
+    if (deleteResult?.success !== true) {
+      throw createRetentionError(
+        OPERATIONAL_RETENTION_ERROR_CODE.DELETE_FAILED,
+        deleteResult?.error ?? EMPTY_ERROR_DETAIL,
+        {tableName},
+      );
+    }
+    return {
+      deleted: Number.isFinite(deleteResult?.affectedRows) ?
+        deleteResult.affectedRows :
+        0,
+      executed: true,
+    };
+  }
+
   async deleteNonPropagatedMigrationPartitions(rows) {
     const tableName = SYSTEM_TABLE_NAME.SCHEMA_MIGRATION_PARTITIONS;
     if (rows.length === 0 || !this.isLeaderAndActive(tableName)) {

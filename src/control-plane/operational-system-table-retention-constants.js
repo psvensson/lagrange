@@ -37,10 +37,10 @@ const OPERATIONAL_RETENTION_DEFAULT = Object.freeze({
   AUTHORITATIVE_READ_TIMEOUT_MS: RETENTION_AUTHORITATIVE_READ_TIMEOUT_MS,
 });
 
-// Parent `sql_transactions` MUST prune before its child tables
-// (`sql_transaction_participants`, `sql_write_operations`) so participant rows
-// stay durable for TX1 `isFullyTerminalTransactionRow` checks until the parent
-// transaction row is deleted.
+// Parent `sql_transactions` MUST prune before `sql_transaction_participants`
+// so participant rows stay durable for TX1 `isFullyTerminalTransactionRow`
+// checks until the parent transaction row is deleted. `sql_write_operations`
+// is pruned independently via a bounded DELETE without reading the table.
 const RETENTION_TARGET_TABLES = Object.freeze([
   SYSTEM_TABLE_NAME.REPLICA_OPERATIONS,
   SYSTEM_TABLE_NAME.STORAGE_RESERVATIONS,
@@ -140,6 +140,11 @@ const OPERATIONAL_RETENTION_ERROR_MSG = Object.freeze({
     'OperationalSystemTableRetentionOwner requires controlPlaneSystemTableGateway',
 });
 
+const DELETE_SQL_WRITE_OPERATIONS_BOUNDED =
+  `DELETE FROM ${SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS} ` +
+  'WHERE status IN (?, ?) AND updated_at <= ? ' +
+  'ORDER BY updated_at ASC, operation_id ASC LIMIT ?';
+
 const REPLICA_OPS_SELECT_COLUMNS =
   'SELECT operation_id, type, partition_id, entity_type, entity_id, ' +
   'replica_id, target_claim_key, workflow_step, status, completed_at, ' +
@@ -170,11 +175,6 @@ const SQL_PARTICIPANTS_SELECT_BASE =
   `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS} ` +
   'WHERE status IN (?, ?) AND updated_at <= ? ';
 
-const SQL_WRITE_OPS_SELECT_BASE =
-  'SELECT operation_id, transaction_id, status, updated_at ' +
-  `FROM ${SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS} ` +
-  'WHERE status IN (?, ?) AND updated_at <= ? ';
-
 const SCHEMA_OPS_SELECT_BASE =
   'SELECT job_id, status, table_name, table_identity_key, completed_at, updated_at ' +
   `FROM ${SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS} ` +
@@ -182,6 +182,7 @@ const SCHEMA_OPS_SELECT_BASE =
   'AND (completed_at IS NULL OR completed_at <= ?) ';
 
 const OPERATIONAL_RETENTION_SQL = Object.freeze({
+  DELETE_SQL_WRITE_OPERATIONS_BOUNDED,
   SELECT_REPLICA_OPS_BY_IDS_PREFIX:
     'SELECT operation_id, type, workflow_step, status, completed_at ' +
     `FROM ${SYSTEM_TABLE_NAME.REPLICA_OPERATIONS} WHERE operation_id IN (`,
@@ -191,9 +192,6 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
   SELECT_SQL_PARTICIPANTS_BY_TX_IDS_PREFIX:
     'SELECT transaction_id, participant_id, partition_id, status ' +
     `FROM ${SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS} WHERE transaction_id IN (`,
-  SELECT_SQL_WRITE_OPS_BY_TX_IDS_PREFIX:
-    'SELECT transaction_id, operation_id, status ' +
-    `FROM ${SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS} WHERE transaction_id IN (`,
   SELECT_SCHEMA_MIGRATIONS_BY_IDS_PREFIX:
     'SELECT migration_id, status, completed_at, updated_at, active_lane_key ' +
     `FROM ${SYSTEM_TABLE_NAME.SCHEMA_MIGRATIONS} WHERE migration_id IN (`,
@@ -248,12 +246,6 @@ const OPERATIONAL_RETENTION_SQL = Object.freeze({
     `${SQL_PARTICIPANTS_SELECT_BASE}` +
     'AND (updated_at > ? OR (updated_at = ? AND participant_id > ?)) ' +
     'ORDER BY updated_at ASC, participant_id ASC LIMIT ?',
-  SELECT_SQL_WRITE_OPERATIONS_INITIAL:
-    `${SQL_WRITE_OPS_SELECT_BASE}ORDER BY updated_at ASC, operation_id ASC LIMIT ?`,
-  SELECT_SQL_WRITE_OPERATIONS_AFTER_CURSOR:
-    `${SQL_WRITE_OPS_SELECT_BASE}` +
-    'AND (updated_at > ? OR (updated_at = ? AND operation_id > ?)) ' +
-    'ORDER BY updated_at ASC, operation_id ASC LIMIT ?',
   SELECT_SCHEMA_OPERATIONS_INITIAL:
     `${SCHEMA_OPS_SELECT_BASE}ORDER BY updated_at ASC, job_id ASC LIMIT ?`,
   SELECT_SCHEMA_OPERATIONS_AFTER_CURSOR:

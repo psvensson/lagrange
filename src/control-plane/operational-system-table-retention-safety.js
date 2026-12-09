@@ -30,7 +30,6 @@ import {
 } from '../node/replica-cleanup-tombstone-owner.js';
 import {
   PARTICIPANT_STATUS,
-  WRITE_OPERATION_STATUS,
 } from '../query/distributed/distributed-transaction-coordinator-constants.js';
 import {isFullyTerminalTransactionRow} from
   '../query/distributed/distributed-transaction-recovery-authority.js';
@@ -383,36 +382,21 @@ function isPublicationSafeToPrune(row, retainedFloorEpoch, protectedLatestPublis
     row.publication_epoch < retainedFloorEpoch;
 }
 
-function isWriteOperationTerminalStatus(status) {
-  return status === WRITE_OPERATION_STATUS.SUCCEEDED ||
-    status === WRITE_OPERATION_STATUS.FAILED;
-}
-
 /**
  * Determine whether a `sql_transactions` row is canonically settled terminal
- * per TX1 `isFullyTerminalTransactionRow` with all write operations terminal.
+ * per TX1 `isFullyTerminalTransactionRow`.
  * @param {Object} txRow
  * @param {number} cutoffMs
  * @param {Map<string, Array<Object>>} participantsByTxId
- * @param {Map<string, Array<Object>>} writeOpsByTxId
  * @return {boolean}
  */
-function isSqlTransactionSafeToPrune(txRow, cutoffMs, participantsByTxId, writeOpsByTxId) {
+function isSqlTransactionSafeToPrune(txRow, cutoffMs, participantsByTxId) {
   if (!txRow || !isNonEmptyText(txRow.transaction_id) ||
       !Number.isFinite(txRow.updated_at) || txRow.updated_at > cutoffMs) {
     return false;
   }
   const participants = participantsByTxId.get(txRow.transaction_id) || [];
-  if (!isFullyTerminalTransactionRow(txRow, participants)) {
-    return false;
-  }
-  const writeOps = writeOpsByTxId.get(txRow.transaction_id) || [];
-  for (const writeOp of writeOps) {
-    if (!isWriteOperationTerminalStatus(writeOp.status)) {
-      return false;
-    }
-  }
-  return true;
+  return isFullyTerminalTransactionRow(txRow, participants);
 }
 
 /**
@@ -434,28 +418,6 @@ function isSqlParticipantSafeToPrune(row, cutoffMs, existingTxIds) {
   }
   if (row.status !== PARTICIPANT_STATUS.COMMITTED &&
       row.status !== PARTICIPANT_STATUS.ROLLED_BACK) {
-    return false;
-  }
-  return !(isNonEmptyText(row.transaction_id) && existingTxIds.has(row.transaction_id));
-}
-
-/**
- * Determine whether a `sql_write_operations` row is safe to delete.
- * Transaction-linked write operations are pruned only after their parent
- * `sql_transactions` row is already absent.
- * @param {Object} row
- * @param {number} cutoffMs
- * @param {Set<string>} existingTxIds
- * @return {boolean}
- */
-function isSqlWriteOperationSafeToPrune(row, cutoffMs, existingTxIds) {
-  if (!row || !isNonEmptyText(row.operation_id)) {
-    return false;
-  }
-  if (!isWriteOperationTerminalStatus(row.status)) {
-    return false;
-  }
-  if (!Number.isFinite(row.updated_at) || row.updated_at > cutoffMs) {
     return false;
   }
   return !(isNonEmptyText(row.transaction_id) && existingTxIds.has(row.transaction_id));
@@ -624,7 +586,6 @@ export {
   isSchemaOperationSafeToPrune,
   isSqlParticipantSafeToPrune,
   isSqlTransactionSafeToPrune,
-  isSqlWriteOperationSafeToPrune,
   isStorageReservationSafeToPrune,
   mapRowsByField,
 };

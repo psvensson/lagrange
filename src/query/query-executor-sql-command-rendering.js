@@ -311,6 +311,30 @@ function renderWriteExpression(executor, expr, inputParams, outParams) {
   return inlinedRendered.sql;
 }
 
+function renderWriteLimitTerm(executor, term, inputParams, outParams) {
+  return typeof term === LOCAL_STR_NUMBER ?
+    String(term) :
+    renderWriteExpression(executor, term, inputParams, outParams);
+}
+
+function renderWriteLimit(executor, limit, inputParams, outParams) {
+  const {count, offset} = limit;
+  if (offset === null || offset === undefined) {
+    return ` ${SQL.LIMIT} ${renderWriteLimitTerm(executor, count, inputParams, outParams)}`;
+  }
+  const offsetFirst = offset?.type === EXPR_TYPE.PARAMETER &&
+    count?.type === EXPR_TYPE.PARAMETER &&
+    offset.index < count.index;
+  if (offsetFirst) {
+    const offsetSql = renderWriteLimitTerm(executor, offset, inputParams, outParams);
+    const countSql = renderWriteLimitTerm(executor, count, inputParams, outParams);
+    return ` ${SQL.LIMIT} ${offsetSql}, ${countSql}`;
+  }
+  const countSql = renderWriteLimitTerm(executor, count, inputParams, outParams);
+  const offsetSql = renderWriteLimitTerm(executor, offset, inputParams, outParams);
+  return ` ${SQL.LIMIT} ${countSql} OFFSET ${offsetSql}`;
+}
+
 // Compare the complete planner output, including bound values. The parser
 // annotates the AST with the original statement; the normal renderer adds
 // parentheses. All legs must propose the command owner's original bytes.
@@ -594,6 +618,14 @@ const queryExecutorSqlCommandMethods = {
     let sql = `DELETE FROM ${renderSqliteIdentifier(ast.table)}`;
     if (ast.where) {
       sql += ` WHERE ${renderWriteExpression(this, ast.where, inputParams, params)}`;
+    }
+    if (Array.isArray(ast.orderBy) && ast.orderBy.length > 0) {
+      const terms = ast.orderBy.map((term) =>
+        `${renderWriteExpression(this, term.expression, inputParams, params)} ${term.direction}`);
+      sql += ` ${SQL.ORDER_BY} ${terms.join(QUERY_EXECUTOR_LITERAL.STRING_VALUE_14)}`;
+    }
+    if (ast.limit) {
+      sql += renderWriteLimit(this, ast.limit, inputParams, params);
     }
     return this.appendReturning(sql, ast.returning);
   },

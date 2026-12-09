@@ -1260,3 +1260,66 @@ test('SQLParser - AST parse memo returns isolated clones per dialect', async (t)
   t.same(pgSecond, pgFirst, 'postgresql dialect memo hit matches first parse');
   t.not(pgSecond, pgFirst, 'memo hit returns distinct clone instance');
 });
+
+test('SQLParser - parses bounded DELETE with ORDER BY and LIMIT and preserves plain DELETE shape',
+  async (t) => {
+    const boundedAst = new SQLParser(
+      'DELETE FROM sql_write_operations WHERE status IN (?, ?) AND updated_at <= ? ' +
+      'ORDER BY updated_at ASC, operation_id ASC LIMIT ?',
+    ).parse();
+    t.equal(boundedAst.type, 'DELETE');
+    t.equal(boundedAst.table, 'sql_write_operations');
+    t.equal(boundedAst.where.left.values[0].index, 0);
+    t.equal(boundedAst.where.left.values[1].index, 1);
+    t.equal(boundedAst.where.right.right.index, 2);
+    t.same(boundedAst.orderBy, [
+      {expression: {type: 'column_ref', table: null, column: 'updated_at'}, direction: 'ASC'},
+      {expression: {type: 'column_ref', table: null, column: 'operation_id'}, direction: 'ASC'},
+    ]);
+    t.same(boundedAst.limit, {count: {type: 'parameter', index: 3}, offset: null});
+
+    const limitOnlyAst = new SQLParser('DELETE FROM users LIMIT 10').parse();
+    t.same(limitOnlyAst.limit, {count: 10, offset: null});
+    t.equal(Object.hasOwn(limitOnlyAst, 'orderBy'), false);
+
+    const plainAst = new SQLParser('DELETE FROM users WHERE id = ?').parse();
+    t.equal(Object.hasOwn(plainAst, 'orderBy'), false);
+    t.equal(Object.hasOwn(plainAst, 'limit'), false);
+  });
+
+test('SQLParser - refuses DELETE ORDER BY without LIMIT and DELETE LIMIT with RETURNING',
+  async (t) => {
+    const expectUnsupported = (fn, pattern, label) => {
+      let caught = null;
+      try {
+        fn();
+      } catch (error) {
+        caught = error;
+      }
+      t.equal(caught?.code, QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE, label);
+      if (pattern) {
+        t.match(caught?.message, pattern, label);
+      }
+    };
+
+    expectUnsupported(
+      () => new SQLParser('DELETE FROM users ORDER BY id ASC').parse(),
+      /ORDER BY without LIMIT on DELETE is not supported/u,
+      'ORDER BY without LIMIT refused',
+    );
+    expectUnsupported(
+      () => new SQLParser('DELETE FROM users RETURNING * LIMIT 5').parse(),
+      null,
+      'RETURNING with LIMIT refused',
+    );
+    expectUnsupported(
+      () => new SQLParser('').convertDelete({
+        type: 'delete',
+        from: [{table: 'users'}],
+        limit: {seperator: '', value: [{type: 'number', value: 5}]},
+        returning: {columns: [{expr: {type: 'column_ref', column: '*'}}]},
+      }),
+      /RETURNING with ORDER BY or LIMIT on DELETE is not supported/u,
+      'convertDelete refuses RETURNING with LIMIT',
+    );
+  });

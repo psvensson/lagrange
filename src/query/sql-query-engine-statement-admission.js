@@ -20,6 +20,18 @@ import {
 } from './sql-locking-read-constants.js';
 import {coordinatorTableParticipantRefusal} from
   './distributed/distributed-transaction-participant-admission.js';
+import {isTableCdcObligationRecorded} from '../cache/cdc-table-policy.js';
+
+const BOUNDED_DELETE_ERROR_MSG = Object.freeze({
+  MULTI_PARTITION:
+    'DELETE with ORDER BY or LIMIT is only supported on a single target partition',
+  GLOBAL_INDEX:
+    'DELETE with ORDER BY or LIMIT is not supported on tables with active global secondary indexes',
+  DUAL_WRITE_MIGRATION:
+    'DELETE with ORDER BY or LIMIT is not supported during an active dual-write migration',
+  CDC_OBLIGATION:
+    'DELETE with ORDER BY or LIMIT is not supported on tables with CDC propagation obligations',
+});
 
 // Whether the engine executes a statement it was sent.
 const STATEMENT_ADMISSION = Object.freeze({
@@ -286,10 +298,71 @@ function withSessionTransactionState(result, transactionCoordinator,
   };
 }
 
+function checkUnsupportedBoundedDelete({
+  tableName,
+  partitionIds,
+  writePlan,
+  dualWriteMigration,
+  hasGlobalIndexes,
+}) {
+  if (!Array.isArray(partitionIds) || partitionIds.length !== 1 ||
+      writePlan?.partitionStatements?.size !== 1) {
+    return BOUNDED_DELETE_ERROR_MSG.MULTI_PARTITION;
+  }
+  if (hasGlobalIndexes === true) {
+    return BOUNDED_DELETE_ERROR_MSG.GLOBAL_INDEX;
+  }
+  if (dualWriteMigration !== null && dualWriteMigration !== undefined) {
+    return BOUNDED_DELETE_ERROR_MSG.DUAL_WRITE_MIGRATION;
+  }
+  if (isTableCdcObligationRecorded(tableName)) {
+    return BOUNDED_DELETE_ERROR_MSG.CDC_OBLIGATION;
+  }
+  return null;
+}
+
+/**
+ * Admit a bounded DELETE (`ORDER BY` / `LIMIT`) only when it targets one
+ * single partition without active global secondary indexes, dual-write
+ * migration, transition mirror participants, or CDC propagation obligations.
+ *
+ * @param {Object} context - Planned write context.
+ * @return {{state: string, failure?: Object}} STATEMENT_ADMISSION decision.
+ */
+function admitBoundedDeleteExecution({
+  ast,
+  tableName,
+  partitionIds,
+  writePlan,
+  dualWriteMigration,
+  hasGlobalIndexes,
+}) {
+  if (ast?.type !== AST_TYPE.DELETE || (!ast.orderBy && !ast.limit)) {
+    return ADMITTED;
+  }
+  const error = checkUnsupportedBoundedDelete({
+    tableName,
+    partitionIds,
+    writePlan,
+    dualWriteMigration,
+    hasGlobalIndexes,
+  });
+  if (error === null) {
+    return ADMITTED;
+  }
+  return refused({
+    success: false,
+    error,
+    errorCode: QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE,
+    sqlState: PG_ERROR_CODE.FEATURE_NOT_SUPPORTED,
+  });
+}
+
 export {
   SESSION_TRANSACTION_ACTIVE_FIELD,
   STATEMENT_ADMISSION,
   TRANSACTION_END_TYPES,
+  admitBoundedDeleteExecution,
   admitExpectedTransaction,
   admitParsedStatement,
   withSessionTransactionState,

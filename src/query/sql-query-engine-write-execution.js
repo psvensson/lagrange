@@ -8,6 +8,7 @@ import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineTransactionRecoveryMethods} from './sql-query-engine-transaction-recovery-methods.js';
 import {
   STATEMENT_ADMISSION,
+  admitBoundedDeleteExecution,
   admitExpectedTransaction,
 } from './sql-query-engine-statement-admission.js';
 import {
@@ -459,6 +460,17 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
           ast, params, {sessionId, partitionIds, ...writeIdentityOf(attemptOptions)},
         );
         this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        const boundedDeleteAdmission = admitBoundedDeleteExecution({
+          ast,
+          tableName,
+          partitionIds,
+          writePlan,
+          dualWriteMigration,
+          hasGlobalIndexes: hasActiveGlobalIndexes(this.indexService, tableName),
+        });
+        if (boundedDeleteAdmission.state === STATEMENT_ADMISSION.REFUSED) {
+          return boundedDeleteAdmission.failure;
+        }
         const owned = await this.runOwnedWriteStatement({
           sessionId, queryOptions: attemptOptions, params, writePlan, tableName, tableInfo,
           dualWriteMigration, statementType, ast,

@@ -102,9 +102,15 @@ function createSqliteRetentionHarness(t, options = {}) {
   const deleteFaults = new Map();
   const deleteHooks = [];
   const deleteLog = [];
+  const authoritativeReadCounts = new Map();
+  const selectQueries = [];
 
   const gateway = {
     async readAuthoritativeRows(tableName, sql, params = [], readOptions = {}) {
+      authoritativeReadCounts.set(
+        tableName,
+        (authoritativeReadCounts.get(tableName) ?? 0) + 1,
+      );
       const fault = readFaults.get(tableName);
       if (typeof fault === 'function') {
         return fault({tableName, sql, params, readOptions});
@@ -163,6 +169,7 @@ function createSqliteRetentionHarness(t, options = {}) {
     async executeQuery(sql, params = []) {
       const trimmed = sql.trim();
       if (/^SELECT\b/iu.test(trimmed)) {
+        selectQueries.push(sql);
         const results = db.prepare(sql).all(...params);
         return {success: true, results, count: results.length};
       }
@@ -200,6 +207,8 @@ function createSqliteRetentionHarness(t, options = {}) {
     deleteFaults,
     deleteHooks,
     deleteLog,
+    authoritativeReadCounts,
+    selectQueries,
     createOwner,
   };
 }
@@ -326,6 +335,48 @@ function readIds(db, tableName, idColumn) {
   return db.prepare(`SELECT ${idColumn} AS id FROM ${tableName} ORDER BY ${idColumn}`)
     .all()
     .map((row) => row.id);
+}
+
+function prepareTxWorkloadStatements(db) {
+  return {
+    insertTx: db.prepare(
+      'INSERT INTO sql_transactions (transaction_id, session_id, status, ' +
+      'transaction_mode, participant_set_state, participant_set_text, commit_mode, ' +
+      'frozen_participant_count, decision, decision_text, decision_digest, ' +
+      'created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ),
+    insertParticipant: db.prepare(
+      'INSERT INTO sql_transaction_participants (participant_id, transaction_id, ' +
+      'partition_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+    ),
+    insertWriteOp: db.prepare(
+      'INSERT INTO sql_write_operations (operation_id, transaction_id, statement_type, ' +
+      'status, idempotency_key, payload_hash, created_at, updated_at) ' +
+      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ),
+  };
+}
+
+function prepareSchemaOpStatement(db) {
+  return db.prepare(
+    'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
+    'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
+    'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
+    'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
+    'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
+    'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
+  );
+}
+
+function assertZeroWriteOpReads(harness) {
+  assert.equal(
+    harness.authoritativeReadCounts.get(SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS) ?? 0,
+    0,
+  );
+  assert.equal(
+    harness.selectQueries.some((sql) => /sql_write_operations/i.test(sql)),
+    false,
+  );
 }
 
 test('replica_operations strictly enforces all 5 safety invariants', async (t) => {
@@ -820,27 +871,11 @@ test('control_plane_publications keeps formation record, latest K epochs, latest
     );
   });
 
-test('sql_transactions, participants, and write_operations obey TX1 isFullyTerminalTransactionRow and parent-before-child deletion',
+test('sql_transactions and participants obey TX1 while sql_write_operations prunes independently without reads',
   async (t) => {
     const harness = createSqliteRetentionHarness(t);
     const {db, readFaults, deleteLog} = harness;
-
-    const insertTx = db.prepare(
-      'INSERT INTO sql_transactions (transaction_id, session_id, status, ' +
-      'transaction_mode, participant_set_state, participant_set_text, commit_mode, ' +
-      'frozen_participant_count, decision, decision_text, decision_digest, ' +
-      'created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    );
-    const insertParticipant = db.prepare(
-      'INSERT INTO sql_transaction_participants (participant_id, transaction_id, ' +
-      'partition_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-    );
-    const insertWriteOp = db.prepare(
-      'INSERT INTO sql_write_operations (operation_id, transaction_id, statement_type, ' +
-      'status, idempotency_key, payload_hash, created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    );
+    const {insertTx, insertParticipant, insertWriteOp} = prepareTxWorkloadStatements(db);
 
     // tx-settled: canonical TX1 COMMITTED + all participants COMMITTED + write SUCCEEDED -> PRUNABLE!
     const settledBytes = buildCanonicalTxRow(
@@ -874,7 +909,8 @@ test('sql_transactions, participants, and write_operations obey TX1 isFullyTermi
     );
     insertParticipant.run(elidedPid1, 'tx-elided', 't-p1', 'COMMITTED', OLD_TS, OLD_TS);
 
-    // tx-pending-write: canonical ROLLED_BACK but write op still PENDING -> BLOCKED (and child kept)!
+    // tx-pending-write: canonical ROLLED_BACK IS pruned even with PENDING write op (A2 detached),
+    // while w-pending stays protected and non-transactional failures prune independently!
     const pendingBytes = buildCanonicalTxRow(
       'tx-pending-write',
       ['t-p1'],
@@ -888,6 +924,8 @@ test('sql_transactions, participants, and write_operations obey TX1 isFullyTermi
     );
     insertParticipant.run(pendingPid, 'tx-pending-write', 't-p1', 'ROLLED_BACK', OLD_TS, OLD_TS);
     insertWriteOp.run('w-pending', 'tx-pending-write', 'INSERT', 'PENDING', 'idem-2', 'hash-2', OLD_TS, OLD_TS);
+    insertWriteOp.run('w-nontx-failed', null, 'UPDATE', WRITE_OPERATION_STATUS.FAILED, 'idem-3', 'hash-3', OLD_TS, OLD_TS);
+    insertWriteOp.run('w-fresh', null, 'UPDATE', WRITE_OPERATION_STATUS.FAILED, 'idem-4', 'hash-4', FRESH_TS, FRESH_TS);
 
     // tx-failed-rb: FAILED + ROLLBACK decision with FAILED participant -> NEVER pruned (B1)!
     const failedRbBytes = buildCanonicalTxRow(
@@ -927,7 +965,7 @@ test('sql_transactions, participants, and write_operations obey TX1 isFullyTermi
       ],
     });
 
-    // Fail closed when parent/child authorities are unavailable.
+    // sql_transactions + participants fail closed on tx fault; sql_write_operations prunes independently!
     readFaults.set(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, {success: false, error: 'tx leader down'});
     const blocked = await owner.runSweep();
     assert.equal(
@@ -940,35 +978,47 @@ test('sql_transactions, participants, and write_operations obey TX1 isFullyTermi
     );
     assert.equal(
       blocked.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].outcome,
-      RETENTION_TABLE_OUTCOME.SKIPPED_AUTHORITY_UNAVAILABLE,
+      RETENTION_TABLE_OUTCOME.PRUNED,
     );
+    assert.equal(blocked.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 2);
     assert.equal(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id').length, 6);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
+      ['w-fresh', 'w-pending'],
+    );
 
     readFaults.delete(SYSTEM_TABLE_NAME.SQL_TRANSACTIONS);
     deleteLog.length = 0;
     const sweep = await owner.runSweep();
-    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 1);
-    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 1);
-    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 1);
+    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 2);
+    assert.equal(sweep.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 2);
+    assert.equal(
+      sweep.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].outcome,
+      RETENTION_TABLE_OUTCOME.NO_CANDIDATES,
+    );
 
-    // Verify exact parent-before-child deletion order!
+    // Verify parent-before-child order and bounded DELETE on sql_write_operations.
     const sqlDeleteOrder = deleteLog.map((entry) => entry.sql);
     assert.match(sqlDeleteOrder[0], /^DELETE FROM sql_transactions\b/);
     assert.match(sqlDeleteOrder[1], /^DELETE FROM sql_transaction_participants\b/);
-    assert.match(sqlDeleteOrder[2], /^DELETE FROM sql_write_operations\b/);
+    assert.match(
+      sqlDeleteOrder[2],
+      /^DELETE FROM sql_write_operations\b[\s\S]*ORDER BY updated_at ASC, operation_id ASC LIMIT \?$/,
+    );
 
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id'),
-      ['tx-active', 'tx-elided', 'tx-failed-open', 'tx-failed-rb', 'tx-pending-write'],
+      ['tx-active', 'tx-elided', 'tx-failed-open', 'tx-failed-rb'],
     );
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS, 'participant_id'),
-      [elidedPid1, 'p-orphan-failed', 'p-under-active', failedRbPid, pendingPid].sort(),
+      [elidedPid1, 'p-orphan-failed', 'p-under-active', failedRbPid].sort(),
     );
     assert.deepEqual(
       readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
-      ['w-pending'],
+      ['w-fresh', 'w-pending'],
     );
+    assertZeroWriteOpReads(harness);
   });
 
 test('schema_operations, schema_migration_partitions, and wasm_operations enforce terminal status and batch limits',
@@ -976,14 +1026,7 @@ test('schema_operations, schema_migration_partitions, and wasm_operations enforc
     const harness = createSqliteRetentionHarness(t);
     const {db, readFaults} = harness;
 
-    const insertSchemaOp = db.prepare(
-      'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
-      'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
-      'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
-      'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
-      'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
-      'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
-    );
+    const insertSchemaOp = prepareSchemaOpStatement(db);
     const addSchemaJob = (jobId, opType, tableName, status, ts, completedAt) => {
       insertSchemaOp.run(
         jobId, `wf-${jobId}`, `owner-${jobId}`, `idem-${jobId}`, opType, 'default',
@@ -1179,14 +1222,7 @@ test('B3: schema_operations protects SUCCEEDED rows for incomplete GSIs and fail
       GLOBAL_INDEX_STATE.READ_WRITE, OLD_TS, OLD_TS,
     );
 
-    const insertSchemaOp = db.prepare(
-      'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
-      'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
-      'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
-      'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
-      'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
-      'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
-    );
+    const insertSchemaOp = prepareSchemaOpStatement(db);
     const addJob = (jobId, tableName, identityKey, status) => {
       insertSchemaOp.run(
         jobId, `wf-${jobId}`, `owner-${jobId}`, `idem-${jobId}`, 'CREATE_TABLE', 'global',
@@ -1365,29 +1401,10 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
   async (t) => {
     const harness = createSqliteRetentionHarness(t);
     const {db} = harness;
-    const insertTx = db.prepare(
-      'INSERT INTO sql_transactions (transaction_id, session_id, status, ' +
-      'transaction_mode, participant_set_state, participant_set_text, commit_mode, ' +
-      'frozen_participant_count, decision, decision_text, decision_digest, ' +
-      'created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    );
-    const insertPart = db.prepare(
-      'INSERT INTO sql_transaction_participants (participant_id, transaction_id, ' +
-      'partition_id, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
-    );
-    const insertWriteOp = db.prepare(
-      'INSERT INTO sql_write_operations (operation_id, transaction_id, statement_type, ' +
-      'status, idempotency_key, payload_hash, created_at, updated_at) ' +
-      'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    );
-    const insertSchemaOp = db.prepare(
-      'INSERT INTO schema_operations (job_id, record_version, row_version, workflow_id, ' +
-      'owner_key, idempotency_key, operation_type, namespace, table_identity_key, ' +
-      'table_id, table_name, normalized_ddl, intent_version, intent_hash, ' +
-      'schema_revision, status, current_step, reason_codes, retry_after_ms, ' +
-      'workflow_record, workflow_fence_token, attempt_count, created_at, updated_at, completed_at) ' +
-      'VALUES (?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1, ?, ?, ?, 0, ?, 1, 1, ?, ?, ?)',
-    );
+    const {
+      insertTx, insertParticipant: insertPart, insertWriteOp,
+    } = prepareTxWorkloadStatements(db);
+    const insertSchemaOp = prepareSchemaOpStatement(db);
 
     // 1. sql_transactions: 2 protected COMMITTED rows (missing participant discharge) ahead of 1 prunable row.
     for (const [id, ts] of [['tx-prot-1', OLD_TS + 1], ['tx-prot-2', OLD_TS + 2]]) {
@@ -1410,10 +1427,12 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
     insertPart.run('part-ok-3', 'tx-absent', 'p-old', 'COMMITTED', OLD_TS, OLD_TS + 3);
     insertPart.run(okPid, 'tx-ok-3', 'p-ok-3', 'COMMITTED', OLD_TS, OLD_TS + 4);
 
-    // 3. sql_write_operations: 2 protected rows (live parents) ahead of 1 prunable row.
-    insertWriteOp.run('wop-prot-1', 'tx-prot-1', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i1', 'h1', OLD_TS, OLD_TS + 1);
-    insertWriteOp.run('wop-prot-2', 'tx-prot-2', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i2', 'h2', OLD_TS, OLD_TS + 2);
-    insertWriteOp.run('wop-ok-3', 'tx-absent', 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i3', 'h3', OLD_TS, OLD_TS + 3);
+    // 3. sql_write_operations: older PENDING + FRESH + 3 eligible rows pruned by (updated_at, operation_id) LIMIT 2.
+    insertWriteOp.run('wop-pending', null, 'INSERT', 'PENDING', 'i0', 'h0', OLD_TS, OLD_TS + 1);
+    insertWriteOp.run('wop-fresh', null, 'INSERT', WRITE_OPERATION_STATUS.FAILED, 'if', 'hf', FRESH_TS, FRESH_TS);
+    insertWriteOp.run('wop-ok-1', null, 'INSERT', WRITE_OPERATION_STATUS.FAILED, 'i1', 'h1', OLD_TS, OLD_TS + 2);
+    insertWriteOp.run('wop-ok-2', null, 'INSERT', WRITE_OPERATION_STATUS.SUCCEEDED, 'i2', 'h2', OLD_TS, OLD_TS + 3);
+    insertWriteOp.run('wop-ok-3', null, 'INSERT', WRITE_OPERATION_STATUS.FAILED, 'i3', 'h3', OLD_TS, OLD_TS + 3);
 
     // 4. schema_operations: 2 protected BACKFILLING GSI rows ahead of 1 prunable row.
     db.prepare(
@@ -1444,14 +1463,18 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
       maxScanPagesPerSweep: 1,
     });
 
-    // Sweep 1 hits the 2 protected head rows on every table and advances cursors past them.
+    // Sweep 1 advances cursors past protected heads; sql_write_operations prunes 2 oldest eligible directly.
     const s1 = await owner.runSweep();
     assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 0);
     assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 0);
-    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 0);
+    assert.equal(s1.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].deleted, 2);
     assert.equal(s1.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 0);
+    assert.deepEqual(
+      readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'),
+      ['wop-fresh', 'wop-ok-3', 'wop-pending'],
+    );
 
-    // Sweep 2 resumes from each table's keyset cursor and prunes the tail rows!
+    // Sweep 2 resumes from cursors and deletes the 3rd eligible write op; sweep 3 reports NO_CANDIDATES.
     const s2 = await owner.runSweep();
     assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTIONS].deleted, 1);
     assert.equal(s2.tables[SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS].deleted, 2);
@@ -1459,6 +1482,13 @@ test('B5: workload tables advance keyset cursors past protected older head rows 
     assert.equal(s2.tables[SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS].deleted, 1);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTIONS, 'transaction_id'), ['tx-prot-1', 'tx-prot-2']);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_TRANSACTION_PARTICIPANTS, 'participant_id'), ['part-prot-1', 'part-prot-2']);
-    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'), ['wop-prot-1', 'wop-prot-2']);
+    assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS, 'operation_id'), ['wop-fresh', 'wop-pending']);
     assert.deepEqual(readIds(db, SYSTEM_TABLE_NAME.SCHEMA_OPERATIONS, 'job_id'), ['job-prot-1', 'job-prot-2']);
+
+    const s3 = await owner.runSweep();
+    assert.equal(
+      s3.tables[SYSTEM_TABLE_NAME.SQL_WRITE_OPERATIONS].outcome,
+      RETENTION_TABLE_OUTCOME.NO_CANDIDATES,
+    );
+    assertZeroWriteOpReads(harness);
   });

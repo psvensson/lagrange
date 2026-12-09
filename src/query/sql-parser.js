@@ -57,6 +57,9 @@ const PARSER_ERROR_MSG = Object.freeze({
   MUTATION_TARGET_UNSUPPORTED: 'A mutation requires one supported table target',
   MUTATION_QUALIFIER_UNSUPPORTED: 'Unsupported qualifier on mutation target',
   MUTATION_DELETE_TARGET_MISMATCH: 'DELETE target and FROM table must denote the same table',
+  DELETE_ORDER_BY_REQUIRES_LIMIT: 'ORDER BY without LIMIT on DELETE is not supported',
+  DELETE_LIMIT_RETURNING_UNSUPPORTED:
+    'RETURNING with ORDER BY or LIMIT on DELETE is not supported',
   RESULT_COLUMN_SPANS_UNREADABLE:
     'The result column names of this statement cannot be read from its text',
   VALUES_UNSUPPORTED: 'Standalone VALUES queries are not supported',
@@ -497,6 +500,21 @@ function parseExternalStatement(parser, prepared) {
     requireSingleStatement(externalAst) : externalAst;
 }
 
+function validateBoundedDeleteClauses(orderBy, limit, returning) {
+  if (orderBy && !limit) {
+    throw createTypedParseError(
+      QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE,
+      PARSER_ERROR_MSG.DELETE_ORDER_BY_REQUIRES_LIMIT,
+    );
+  }
+  if ((orderBy || limit) && returning) {
+    throw createTypedParseError(
+      QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE,
+      PARSER_ERROR_MSG.DELETE_LIMIT_RETURNING_UNSUPPORTED,
+    );
+  }
+}
+
 const SHARED_SQLITE_PARSER = new SQLiteParser();
 const SHARED_POSTGRESQL_PARSER = new PostgreSQLParser();
 
@@ -682,11 +700,19 @@ class SQLParser {
       throw createTypedParseError(
         QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE, PARSER_ERROR_MSG.MUTATION_DELETE_TARGET_MISMATCH);
     }
+    const where = ast.where ? this.convertExpression(ast.where) : null;
+    const orderBy = Array.isArray(ast.orderby) && ast.orderby.length > 0 ?
+      this.convertOrderBy(ast.orderby) : null;
+    const limit = ast.limit ? this.convertLimit(ast.limit) : null;
+    const returning = this.convertReturning(ast.returning);
+    validateBoundedDeleteClauses(orderBy, limit, returning);
     return {
       type: AST_TYPE.DELETE,
       table: tableName,
-      where: ast.where ? this.convertExpression(ast.where) : null,
-      returning: this.convertReturning(ast.returning),
+      where,
+      ...(orderBy ? {orderBy} : {}),
+      ...(limit ? {limit} : {}),
+      returning,
     };
   }
 
