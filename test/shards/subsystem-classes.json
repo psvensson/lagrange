@@ -28,7 +28,7 @@
   "censusSize": 3030,
   "digest": "fnv1a32-90ed83a6",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-e6944256",
+  "observationDigest": "fnv1a32-f39268e4",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -16395,7 +16395,6 @@
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
         "src/diagnostics/runtime-build-provenance.js",
-        "src/node/replica-handler-membership-recovery-publication.js",
         "src/node/replica-handler-membership-recovery.js",
         "src/partition/partition-membership-recovery-store.js",
         "src/partition/partition-service-constants.js",
@@ -18881,11 +18880,6 @@
         "src/raft/raft-rs-ready-loop-constants.js"
       ]
     },
-    "test/partition/partition-service-learner-promotion-wake.test.js": {
-      "files": [
-        "src/transport/transport-semantic-outcome.js"
-      ]
-    },
     "test/partition/partition-service-learner-promotion.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -19140,6 +19134,11 @@
         "src/partition/partition-service-split-accessor-base.js"
       ]
     },
+    "test/partition/partition-snapshot-cadence.test.js": {
+      "files": [
+        "src/partition/partition-service-lifecycle-methods.js"
+      ]
+    },
     "test/partition/partition-split-policy-precedence.test.js": {
       "files": [
         "examples/service-data-affinity/lagrange-loader.js",
@@ -19202,6 +19201,7 @@
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
+        "src/query/distributed/distributed-transaction-schema-enforcement.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-operation-port-request.js",
@@ -20239,7 +20239,6 @@
         "src/partition/partition-replica-admission.js",
         "src/raft/raft-operation-port-constants.js",
         "src/raft/raft-rs-ready-loop-constants.js",
-        "src/transport/transport-semantic-outcome.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
       ],
       "directories": [
@@ -22499,10 +22498,12 @@
     },
     "test/query/sql-query-engine-routing-overlay-state.test.js": {
       "files": [
+        "src/bootstrap/owners/bootstrap-topology-snapshot-owner.js",
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/control-plane-system-table-gateway-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "src/partition/partition-participant-transaction-constants.js",
+        "src/transport/transport-semantic-outcome.js",
         "test/test-helpers/participant-protocol-double.js"
       ]
     },
@@ -23630,9 +23631,11 @@
     },
     "test/raft/raft-rs-backend/durable-rejoin-record-refusal.test.js": {
       "files": [
+        "src/bootstrap/node-joining-message-group-runtime-delegation.js",
         "src/bootstrap/node-joining-publication-activation.js",
         "src/bootstrap/shared/partition-service-construction.js",
         "src/config/configuration-manager.js",
+        "src/partition/partition-membership-recovery-store.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-operation-port-constants.js",
@@ -25382,6 +25385,8 @@
     },
     "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": {
       "files": [
+        "src/diagnostics/event-loop-gap-watchdog.js",
+        "src/diagnostics/raft-churn-sync-sections.js",
         "src/partition/partition-mirror-effect-retention.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-rs-durable-store-constants.js",
@@ -36011,6 +36016,7 @@
     },
     "test/transport/message-router-response-writer.test.js": {
       "files": [
+        "src/partition/partition-participant-transaction-cutover-constants.js",
         "src/transport/message-router-response-writer.js",
         "src/transport/transport-error-codes.js"
       ]

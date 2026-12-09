@@ -61,7 +61,9 @@ const TARGET_THRESHOLD = 20;
 // 2026-11-19: tightened 144 -> 143 on the checker's hint after composing repairs.
 // 2026-12-08 (4-track 7-node scaling stack): tightened 141 -> 140 on the
 // checker hint after extracting private helpers in replica-dispatch-reconcile-callbacks.
-const BASELINE_COUNT = 140;
+// 2026-12-09 (4-track 7-node GCP stabilization stack): tightened 140 -> 138
+// on the checker hint across Tracks W2 and W4.
+const BASELINE_COUNT = 138;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const METRIC_ID_COGNITIVE = 'cognitive';

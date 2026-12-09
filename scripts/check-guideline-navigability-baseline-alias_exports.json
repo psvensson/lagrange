@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-08T04:59:56.569Z",
+  "generatedAt": "2026-12-09T09:23:25.642Z",
   "rawViolationCount": 37,
   "violations": [
     {
@@ -59,7 +59,7 @@
     },
     {
       "filePath": "src/control-plane/membership-publication-coordinator-queue.js",
-      "line": 672,
+      "line": 778,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",
@@ -185,7 +185,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-store.js",
-      "line": 795,
+      "line": 792,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "alias_exports",

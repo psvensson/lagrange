@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-08T04:59:56.359Z",
-  "rawViolationCount": 609,
+  "generatedAt": "2026-12-09T09:23:25.632Z",
+  "rawViolationCount": 603,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -626,7 +626,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 55,
+      "line": 58,
       "column": 4,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -635,7 +635,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 56,
+      "line": 59,
       "column": 6,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -644,7 +644,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 60,
+      "line": 63,
       "column": 4,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -653,7 +653,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 61,
+      "line": 64,
       "column": 6,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -662,7 +662,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 78,
+      "line": 81,
       "column": 4,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -671,7 +671,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 79,
+      "line": 82,
       "column": 6,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -680,7 +680,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 83,
+      "line": 86,
       "column": 4,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -689,7 +689,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 84,
+      "line": 87,
       "column": 6,
       "functionName": "isAuthoritativeSnapshotRowNewer",
       "kind": "row_field_alias_reads",
@@ -698,7 +698,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 460,
+      "line": 463,
       "column": 12,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -707,7 +707,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 460,
+      "line": 463,
       "column": 40,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -716,7 +716,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 462,
+      "line": 465,
       "column": 12,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -725,7 +725,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 462,
+      "line": 465,
       "column": 38,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -734,7 +734,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 468,
+      "line": 471,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -743,7 +743,7 @@
     },
     {
       "filePath": "src/bootstrap/owners/bootstrap-topology-snapshot-owner-authoritative-rows.js",
-      "line": 468,
+      "line": 471,
       "column": 38,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -1598,7 +1598,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-stored-snapshot-reuse.js",
-      "line": 180,
+      "line": 358,
       "column": 6,
       "functionName": "invalidateNodeReadinessSnapshot",
       "kind": "row_field_alias_reads",
@@ -1661,7 +1661,7 @@
     },
     {
       "filePath": "src/control-plane/node-liveness-semantic-projection-owner.js",
-      "line": 321,
+      "line": 362,
       "column": 24,
       "functionName": "getNodeLivenessProjections",
       "kind": "row_field_alias_reads",
@@ -2876,7 +2876,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 534,
+      "line": 537,
       "column": 10,
       "functionName": "planMergeTargetProvisioning",
       "kind": "row_field_alias_reads",
@@ -2885,7 +2885,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 637,
+      "line": 640,
       "column": 24,
       "functionName": "runAdmittedMergeExecution",
       "kind": "row_field_alias_reads",
@@ -2894,7 +2894,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow.js",
-      "line": 639,
+      "line": 642,
       "column": 25,
       "functionName": "runAdmittedMergeExecution",
       "kind": "row_field_alias_reads",
@@ -2939,7 +2939,7 @@
     },
     {
       "filePath": "src/partition/managed-split-topology-adapter.js",
-      "line": 326,
+      "line": 327,
       "column": 33,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -2966,7 +2966,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 126,
+      "line": 169,
       "column": 22,
       "functionName": "resolveSplitAdmissionTableContext",
       "kind": "row_field_alias_reads",
@@ -2975,7 +2975,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 127,
+      "line": 170,
       "column": 20,
       "functionName": "resolveSplitAdmissionTableContext",
       "kind": "row_field_alias_reads",
@@ -2984,7 +2984,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-ownership-methods.js",
-      "line": 49,
+      "line": 52,
       "column": 25,
       "functionName": "resumeAfterRefusedStart",
       "kind": "row_field_alias_reads",
@@ -3128,7 +3128,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 493,
+      "line": 497,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3137,7 +3137,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 573,
+      "line": 577,
       "column": 8,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3200,7 +3200,7 @@
     },
     {
       "filePath": "src/partition/partition-descriptor-epoch-contract.js",
-      "line": 50,
+      "line": 65,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3209,7 +3209,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-state.js",
-      "line": 225,
+      "line": 242,
       "column": 4,
       "functionName": "isMergeTransitionAbortedForService",
       "kind": "row_field_alias_reads",
@@ -3218,7 +3218,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-state.js",
-      "line": 246,
+      "line": 263,
       "column": 4,
       "functionName": "isMergeCutoverActiveForService",
       "kind": "row_field_alias_reads",
@@ -3227,7 +3227,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-state.js",
-      "line": 254,
+      "line": 271,
       "column": 4,
       "functionName": "isMergeCutoverActiveForService",
       "kind": "row_field_alias_reads",
@@ -3236,7 +3236,7 @@
     },
     {
       "filePath": "src/partition/partition-service-remote-query-methods.js",
-      "line": 637,
+      "line": 624,
       "column": 6,
       "functionName": "resolveLocalActivePartitionVersion",
       "kind": "row_field_alias_reads",
@@ -3245,7 +3245,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 466,
+      "line": 464,
       "column": 6,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3254,7 +3254,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 469,
+      "line": 467,
       "column": 6,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3263,7 +3263,7 @@
     },
     {
       "filePath": "src/partition/partition-service-write-metrics-base.js",
-      "line": 473,
+      "line": 471,
       "column": 8,
       "functionName": "resolveWriteMetricCorrelation",
       "kind": "row_field_alias_reads",
@@ -3758,7 +3758,7 @@
     },
     {
       "filePath": "src/query/query-executor-canonical-leader-routing-methods.js",
-      "line": 110,
+      "line": 140,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3767,7 +3767,7 @@
     },
     {
       "filePath": "src/query/query-executor-canonical-leader-routing-methods.js",
-      "line": 111,
+      "line": 141,
       "column": 8,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3821,18 +3821,9 @@
     },
     {
       "filePath": "src/query/query-executor-partition-service-resolution.js",
-      "line": 507,
+      "line": 530,
       "column": 6,
       "functionName": "getPartitionLeaderNodeId",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/query-executor-shared.js",
-      "line": 197,
-      "column": 4,
-      "functionName": "buildPartitionServiceWitnessFingerprint",
       "kind": "row_field_alias_reads",
       "reason": "one field read in two spellings; decode the row once in one row decoder",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -3848,7 +3839,16 @@
     },
     {
       "filePath": "src/query/query-executor-shared.js",
-      "line": 206,
+      "line": 201,
+      "column": 4,
+      "functionName": "buildPartitionServiceWitnessFingerprint",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/query/query-executor-shared.js",
+      "line": 208,
       "column": 6,
       "functionName": "buildPartitionServiceWitnessFingerprint",
       "kind": "row_field_alias_reads",
@@ -3974,7 +3974,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 69,
+      "line": 86,
       "column": 22,
       "functionName": "listManagedSplitPartitions",
       "kind": "row_field_alias_reads",
@@ -3983,7 +3983,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 88,
+      "line": 105,
       "column": 22,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -3992,7 +3992,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 119,
+      "line": 136,
       "column": 25,
       "functionName": "listOutstandingManagedSplitProposals",
       "kind": "row_field_alias_reads",
@@ -4001,7 +4001,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 125,
+      "line": 144,
       "column": 18,
       "functionName": "listOutstandingManagedSplitProposals",
       "kind": "row_field_alias_reads",
@@ -4010,7 +4010,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 197,
+      "line": 212,
       "column": 19,
       "functionName": "buildManagedSplitPlan",
       "kind": "row_field_alias_reads",
@@ -4019,7 +4019,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 204,
+      "line": 219,
       "column": 12,
       "functionName": "executeQuery",
       "kind": "row_field_alias_reads",
@@ -4028,7 +4028,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 217,
+      "line": 232,
       "column": 12,
       "functionName": "getKeyRange",
       "kind": "row_field_alias_reads",
@@ -4037,72 +4037,9 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 219,
+      "line": 234,
       "column": 15,
       "functionName": "getKeyRange",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provision-target-methods.js",
-      "line": 393,
-      "column": 21,
-      "functionName": "buildInitialPartitionBootstrapTopology",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 38,
-      "column": 6,
-      "functionName": "resolveInitialPartitionBootstrapLeaderNodeId",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 53,
-      "column": 6,
-      "functionName": "resolveInitialPartitionBootstrapLeaderNodeId",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 70,
-      "column": 6,
-      "functionName": "resolveInitialPartitionBootstrapLeaderNodeId",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 71,
-      "column": 23,
-      "functionName": "<anonymous>",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 75,
-      "column": 23,
-      "functionName": "<anonymous>",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 301,
-      "column": 8,
-      "functionName": "captureManagedSplitTopologySnapshot",
       "kind": "row_field_alias_reads",
       "reason": "one field read in two spellings; decode the row once in one row decoder",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -4118,7 +4055,16 @@
     },
     {
       "filePath": "src/query/sql-query-engine-provisioning-methods.js",
-      "line": 332,
+      "line": 309,
+      "column": 8,
+      "functionName": "captureManagedSplitTopologySnapshot",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/query/sql-query-engine-provisioning-methods.js",
+      "line": 336,
       "column": 6,
       "functionName": "estimateSplitAdmissionBytes",
       "kind": "row_field_alias_reads",
@@ -4127,7 +4073,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-routing-metadata-methods.js",
-      "line": 350,
+      "line": 456,
       "column": 21,
       "functionName": "getRoutablePartitionServiceNodeIds",
       "kind": "row_field_alias_reads",
@@ -4136,7 +4082,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-statement-execution.js",
-      "line": 232,
+      "line": 280,
       "column": 8,
       "functionName": "resolveLocalManagedSplitEvaluationPartitionIds",
       "kind": "row_field_alias_reads",
@@ -4334,7 +4280,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-recovery-timeout.js",
-      "line": 695,
+      "line": 694,
       "column": 6,
       "functionName": "isConcurrentOperationTargetUncontactable",
       "kind": "row_field_alias_reads",
@@ -4586,24 +4532,6 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 304,
-      "column": 4,
-      "functionName": "normalizeReplicaOperationRecord",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 307,
-      "column": 4,
-      "functionName": "normalizeReplicaOperationRecord",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/replica-operation-liveness.js",
       "line": 310,
       "column": 4,
       "functionName": "normalizeReplicaOperationRecord",
@@ -4613,7 +4541,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 314,
+      "line": 313,
       "column": 4,
       "functionName": "normalizeReplicaOperationRecord",
       "kind": "row_field_alias_reads",
@@ -4622,7 +4550,25 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 400,
+      "line": 316,
+      "column": 4,
+      "functionName": "normalizeReplicaOperationRecord",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/rebalancer/replica-operation-liveness.js",
+      "line": 320,
+      "column": 4,
+      "functionName": "normalizeReplicaOperationRecord",
+      "kind": "row_field_alias_reads",
+      "reason": "one field read in two spellings; decode the row once in one row decoder",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/rebalancer/replica-operation-liveness.js",
+      "line": 398,
       "column": 6,
       "functionName": "normalizeReplicaOperationRecord",
       "kind": "row_field_alias_reads",
@@ -4631,7 +4577,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 464,
+      "line": 458,
       "column": 30,
       "functionName": "resolveRecordOwnerNodeId",
       "kind": "row_field_alias_reads",
@@ -4640,7 +4586,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 465,
+      "line": 459,
       "column": 30,
       "functionName": "resolveRecordOwnerNodeId",
       "kind": "row_field_alias_reads",
@@ -4649,7 +4595,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 507,
+      "line": 501,
       "column": 11,
       "functionName": "getOwnerNodeStartMs",
       "kind": "row_field_alias_reads",
@@ -4658,7 +4604,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-liveness.js",
-      "line": 508,
+      "line": 502,
       "column": 45,
       "functionName": "getOwnerNodeStartMs",
       "kind": "row_field_alias_reads",
@@ -4775,7 +4721,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 112,
+      "line": 157,
       "column": 16,
       "functionName": "readPartitionId",
       "kind": "row_field_alias_reads",
@@ -4784,7 +4730,7 @@
     },
     {
       "filePath": "src/rebalancer/storage-capacity-semantic-projection-owner.js",
-      "line": 117,
+      "line": 162,
       "column": 16,
       "functionName": "readOperationId",
       "kind": "row_field_alias_reads",
