@@ -24,23 +24,27 @@ const {
 const CONTROL_PLANE_READINESS_CONSTRUCTOR = 'constructor';
 const STALE_PLANNING_TOKEN_STATUS = 'stale';
 const DEFERRED_READINESS_STATE = 'deferred';
-const FRESHNESS_NOT_CURRENT_TERM = 'freshness_not_current';
-const PLANNING_REFRESH_PENDING_REASON = 'planning_snapshot_refresh_pending';
+const PURE_DEFERRAL_CODES = Object.freeze(new Set([
+  'planning_snapshot_refresh_pending',
+  'freshness_not_current',
+  'completed_record_absent',
+]));
 
-function hasDeferredReasonOrTerm(entries) {
-  if (!Array.isArray(entries)) {
-    return false;
-  }
-  return entries.some((entry) => {
-    const code = typeof entry === 'string' ? entry : entry?.code;
-    return (
-      code === FRESHNESS_NOT_CURRENT_TERM ||
-      code === PLANNING_REFRESH_PENDING_REASON
-    );
-  });
+function isPureDeferralCodeEntry(entry) {
+  const raw = typeof entry === 'string' ?
+    entry :
+    (entry && typeof entry === 'object' && typeof entry.code === 'string' ?
+      entry.code :
+      '');
+  const code = raw.trim();
+  return code.length > 0 && PURE_DEFERRAL_CODES.has(code);
 }
 
-function isDeferredNodeReadinessSnapshot(readiness) {
+function hasAnyPureDeferralCode(entries) {
+  return Array.isArray(entries) && entries.some(isPureDeferralCodeEntry);
+}
+
+function hasDeferredReadinessPlanningMarker(readiness) {
   if (!readiness || typeof readiness !== 'object') {
     return false;
   }
@@ -52,9 +56,53 @@ function isDeferredNodeReadinessSnapshot(readiness) {
     return true;
   }
   return (
-    hasDeferredReasonOrTerm(readiness.failedTerms) ||
-    hasDeferredReasonOrTerm(readiness.reasonCodes) ||
-    hasDeferredReasonOrTerm(readiness.reasons)
+    hasAnyPureDeferralCode(readiness.failedTerms) ||
+    hasAnyPureDeferralCode(readiness.reasonCodes) ||
+    hasAnyPureDeferralCode(readiness.reasons)
+  );
+}
+
+function listHasNonDeferralEntry(entries) {
+  return (
+    Array.isArray(entries) &&
+    entries.length > 0 &&
+    entries.some((entry) => !isPureDeferralCodeEntry(entry))
+  );
+}
+
+function scalarReasonIsNonDeferral(value) {
+  if (value === null || value === undefined) {
+    return false;
+  }
+  if (typeof value !== 'string') {
+    return true;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && !PURE_DEFERRAL_CODES.has(trimmed);
+}
+
+function hasSubstantiveReadinessDenial(readiness) {
+  return (
+    listHasNonDeferralEntry(readiness.failedTerms) ||
+    listHasNonDeferralEntry(readiness.reasonCodes) ||
+    listHasNonDeferralEntry(readiness.reasons) ||
+    listHasNonDeferralEntry(readiness.runtimeAuthority?.reasonCodes) ||
+    listHasNonDeferralEntry(
+      readiness.projectionReadinessContract?.activeGate?.reasonCodes,
+    ) ||
+    scalarReasonIsNonDeferral(readiness.reasonCode) ||
+    scalarReasonIsNonDeferral(readiness.runtimeAuthority?.failure?.reason)
+  );
+}
+
+// Pure evidence-absent deferral check: returns true ONLY when deferral markers
+// are present AND every reason/term/code belongs strictly to PURE_DEFERRAL_CODES.
+// Any substantive denial (process_not_alive, cluster_member_unhealthy, etc.)
+// preserved by buildDeferredSnapshot fails closed to false.
+function isDeferredNodeReadinessSnapshot(readiness) {
+  return (
+    hasDeferredReadinessPlanningMarker(readiness) &&
+    !hasSubstantiveReadinessDenial(readiness)
   );
 }
 
@@ -165,7 +213,7 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
         nodeId,
         readinessOptions,
       );
-      if (!isDeferredNodeReadinessSnapshot(syncSnapshot)) {
+      if (!hasDeferredReadinessPlanningMarker(syncSnapshot)) {
         continue;
       }
       owner.enqueueBuild(
@@ -192,7 +240,7 @@ class UnifiedRebalancerControlPlaneReadinessMethods {
         nodeId,
         readinessOptions,
       );
-      if (!isDeferredNodeReadinessSnapshot(syncSnapshot)) {
+      if (!hasDeferredReadinessPlanningMarker(syncSnapshot)) {
         continue;
       }
       await owner.enqueueBuildAndWait(

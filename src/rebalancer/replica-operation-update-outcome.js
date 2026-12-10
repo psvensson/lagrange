@@ -9,7 +9,8 @@ import {isDeepStrictEqual} from 'node:util';
 import {WORKFLOW_STEP} from '../constants/index.js';
 import {
   OperationType, ReplicaStatus, WORKFLOW_STEP_TO_STATUS,
-  COORDINATOR_OWNED_OPERATION_TYPES, isTerminalStep, isValidWorkflowStep,
+  COORDINATOR_OWNED_OPERATION_TYPES, isMonotonicReplicaOperationStepProgression,
+  isTerminalReplicaOperationRecord, isTerminalStep, isValidWorkflowStep,
 } from './replica-operation-progress.js';
 import {REPLICA_OPERATION_UPDATE_DISPOSITION as DISPOSITION} from
   './replica-operation-update-disposition.js';
@@ -237,6 +238,121 @@ function buildOperationUpdateOutcome(outcome) {
     operation: copyOperationOutcomeData(operation)});
 }
 
+const FORWARD_IMMUTABLE_BINDING_FIELDS = Object.freeze([
+  'targetClaimKey',
+  'membershipPublicationEpoch',
+]);
+
+function hasPlainOwnDataFields(record, fields) {
+  if (!record || typeof record !== 'object' ||
+      Object.getPrototypeOf(record) !== Object.prototype) {
+    return false;
+  }
+  return fields.every((field) => {
+    const descriptor = Object.getOwnPropertyDescriptor(record, field);
+    return Boolean(descriptor && Object.hasOwn(descriptor, DESCRIPTOR_VALUE_FIELD));
+  });
+}
+
+function hasValidOperationIdentityFields(operation) {
+  if (!TEXT_IDENTITY_FIELDS.every(
+    (field) => typeof operation[field] === 'string' && operation[field].length > 0,
+  )) {
+    return false;
+  }
+  if (typeof operation.partitionId !== 'string' || operation.partitionId.length === 0) {
+    return false;
+  }
+  if (operation.entityType === SERVICE_TYPE.PARTITION &&
+      operation.partitionId !== operation.entityId) {
+    return false;
+  }
+  return operation.type !== OperationType.GROWTH_PROMOTE ||
+    readGrowthPromotionCohort(operation) !== null;
+}
+
+function isValidNonTerminalOperationRecord(operation) {
+  if (!hasPlainOwnDataFields(operation, REQUIRED_RECORD_FIELDS) ||
+      operation.completedAt !== null ||
+      !Number.isFinite(operation.createdAt) ||
+      !Number.isFinite(operation.updatedAt) ||
+      !Array.isArray(operation.stepsHistory) ||
+      !hasValidOperationIdentityFields(operation)) {
+    return false;
+  }
+  if (isTerminalReplicaOperationRecord(operation) ||
+      isTerminalStep(operation.type, operation.workflowStep) ||
+      !isValidWorkflowStep(operation.type, operation.workflowStep)) {
+    return false;
+  }
+  return operation.status === WORKFLOW_STEP_TO_STATUS[operation.workflowStep];
+}
+
+function matchesOperationPlacementFields(expected, observed) {
+  for (const field of PLACEMENT_FIELDS) {
+    if (expected.type === OperationType.GROWTH_PROMOTE &&
+        (field === FIELD.SOURCE_NODE_ID || field === FIELD.TARGET_NODE_ID)) {
+      continue;
+    }
+    const expectedValue = expected[field] === undefined ? null : expected[field];
+    const observedValue = observed[field] === undefined ? null : observed[field];
+    if (!isDeepStrictEqual(expectedValue, observedValue)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesOperationSubjectAndBindings(expected, observed) {
+  if (observed.createdAt !== expected.createdAt ||
+      !SUBJECT_FIELDS.every((field) => expected[field] === observed[field]) ||
+      !matchesOperationPlacementFields(expected, observed)) {
+    return false;
+  }
+  const mayBindReplaceReplica = expected.type === OperationType.REPLACE &&
+    expected.createAdmissionState == null && expected.replicaId == null;
+  if (!mayBindReplaceReplica && expected.replicaId !== observed.replicaId) {
+    return false;
+  }
+  return FORWARD_IMMUTABLE_BINDING_FIELDS.every(
+    (field) => (expected[field] ?? null) === (observed[field] ?? null),
+  );
+}
+
+function isStepsHistoryPrefix(expectedHistory, observedHistory) {
+  if (!Array.isArray(expectedHistory)) {
+    return true;
+  }
+  if (!Array.isArray(observedHistory) ||
+      observedHistory.length < expectedHistory.length) {
+    return false;
+  }
+  for (let index = 0; index < expectedHistory.length; index++) {
+    if (!isDeepStrictEqual(expectedHistory[index], observedHistory[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isValidNonTerminalMonotonicForwardOperation(expected, observed) {
+  if (!expected || typeof expected !== 'object' ||
+      expected.completedAt !== null ||
+      isTerminalReplicaOperationRecord(expected) ||
+      !isValidNonTerminalOperationRecord(observed)) {
+    return false;
+  }
+  if (!matchesOperationSubjectAndBindings(expected, observed)) {
+    return false;
+  }
+  if (Number.isFinite(expected.updatedAt) &&
+      observed.updatedAt < expected.updatedAt) {
+    return false;
+  }
+  return isMonotonicReplicaOperationStepProgression(expected, observed) &&
+    isStepsHistoryPrefix(expected.stepsHistory, observed.stepsHistory);
+}
+
 export {
   INVALID_OPERATION_PERSISTENCE_OUTCOME,
   assertOperationData,
@@ -247,4 +363,5 @@ export {
   assertOperationUpdateSubject,
   buildOperationUpdateOutcome,
   invalidOperationPersistenceOutcome,
+  isValidNonTerminalMonotonicForwardOperation,
 };

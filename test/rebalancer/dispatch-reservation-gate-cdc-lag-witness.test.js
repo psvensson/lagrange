@@ -24,6 +24,12 @@ import {
   OPERATION_RESERVATION_ATTEMPT_OUTCOME as RESERVATION,
 } from '../../src/rebalancer/operation-reservation-attempt-outcome.js';
 import {
+  RETAINED_REPAIR_CUSTODY,
+  RETAINED_REPAIR_DECISION_RUN,
+  RETAINED_REPAIR_MODE,
+  pinnedEntry,
+} from '../../src/rebalancer/replica-operation-retained-repair-record.js';
+import {
   NODE,
   ledgerRows,
 } from '../partition/placement-admission-fixture.js';
@@ -239,4 +245,298 @@ test('W6 safety contrast: terminal, different-birth, and same-step-mutated ' +
   const sameStepSkip = await ensureDispatchReservationOrSkip(owner, sameStepOp);
   assert.ok(sameStepSkip, 'same-step mutated authoritative row must remain refused');
   assert.equal(ledgerRows(world.leader).length, 3);
+}));
+
+test('W6-R2: corrupted terminal-with-null-completedAt and subject/binding/' +
+  'history-mutated forward rows are rejected by ensureRetainedOperationRow ' +
+  'and ensureDispatchReservationOrSkip',
+() => withRepairLedger(async (world) => {
+  const repo = world.coordinator.repository;
+  const owner = world.coordinator.workflowOwner;
+  owner.hasStorageReservationSupport = () => true;
+  owner.dispatchOperation = async () => ({success: false, skipped: true});
+
+  // 1. Partially-terminal FAILED row with completed_at = null must be refused.
+  const nullCompletedFailed = await createPendingOperationInLedger(
+    world, 'null-completed-failed',
+  );
+  await world.gateway.submitMutation({
+    tableName: 'replica_operations',
+    operation: 'update',
+    whereClause: {operation_id: nullCompletedFailed.operationId},
+    data: {
+      workflow_step: WORKFLOW_STEP.FAILED,
+      status: ReplicaStatus.FAILED,
+      completed_at: null,
+      updated_at: nullCompletedFailed.updatedAt + 20,
+    },
+  });
+  const corruptedFailedAuth = await world.coordinator.getOperation(
+    nullCompletedFailed.operationId,
+  );
+  owner.ensureReservationForOperation = async () => ({
+    outcome: RESERVATION.ALREADY_ACTIVE,
+    authoritativeOperation: corruptedFailedAuth,
+  });
+  const failedNullSkip = await ensureDispatchReservationOrSkip(
+    owner,
+    nullCompletedFailed,
+  );
+  assert.ok(failedNullSkip, 'FAILED row with completedAt=null must be refused');
+  assert.equal(
+    nullCompletedFailed.workflowStep,
+    WORKFLOW_STEP.PENDING,
+    'caller snapshot must not adopt corrupted FAILED/null-completedAt row',
+  );
+
+  // 2. Terminal ADD ACTIVE row with completed_at = null must be refused.
+  const nullCompletedActive = await createPendingOperationInLedger(
+    world, 'null-completed-active',
+  );
+  await world.gateway.submitMutation({
+    tableName: 'replica_operations',
+    operation: 'update',
+    whereClause: {operation_id: nullCompletedActive.operationId},
+    data: {
+      workflow_step: WORKFLOW_STEP.ACTIVE,
+      status: ReplicaStatus.ACTIVE,
+      completed_at: null,
+      updated_at: nullCompletedActive.updatedAt + 20,
+    },
+  });
+  const activeConfirmed = await repo.ensureRetainedOperationRow(
+    nullCompletedActive,
+  );
+  assert.equal(
+    activeConfirmed,
+    false,
+    'terminal ADD ACTIVE row with completedAt=null must be refused',
+  );
+
+  // 3. Subject/binding/incarnation/history-mutated SENDING rows must be refused.
+  const mutatedCases = [
+    {
+      suffix: 'mutated-entity',
+      patch: {entity_id: 'other-service-id'},
+    },
+    {
+      suffix: 'mutated-claim',
+      patch: {target_claim_key: 'tampered-claim-key'},
+    },
+    {
+      suffix: 'mutated-epoch',
+      patch: {membership_publication_epoch: 999},
+    },
+    {
+      suffix: 'mutated-incarnation',
+      buildPatch: (op) => ({
+        steps_history: JSON.stringify([
+          {
+            ...op.stepsHistory[0],
+            targetNodeBootIncarnation: 99,
+          },
+          {step: WORKFLOW_STEP.SENDING, timestamp: op.updatedAt + 25},
+        ]),
+      }),
+    },
+    {
+      suffix: 'mutated-history',
+      buildPatch: () => ({
+        steps_history: JSON.stringify([
+          {step: WORKFLOW_STEP.PENDING, timestamp: 1, reason: 'rewritten'},
+          {step: WORKFLOW_STEP.SENDING, timestamp: 2},
+        ]),
+      }),
+    },
+  ];
+  for (const {suffix, patch, buildPatch} of mutatedCases) {
+    const op = await createPendingOperationInLedger(world, suffix);
+    const resolvedPatch = buildPatch ? buildPatch(op) : patch;
+    await world.gateway.submitMutation({
+      tableName: 'replica_operations',
+      operation: 'update',
+      whereClause: {operation_id: op.operationId},
+      data: {
+        workflow_step: WORKFLOW_STEP.SENDING,
+        status: ReplicaStatus.PENDING,
+        updated_at: op.updatedAt + 25,
+        ...resolvedPatch,
+      },
+    });
+    const authOp = await world.coordinator.getOperation(op.operationId);
+    owner.ensureReservationForOperation = async () => ({
+      outcome: RESERVATION.ALREADY_ACTIVE,
+      authoritativeOperation: authOp,
+    });
+    const skipped = await ensureDispatchReservationOrSkip(owner, op);
+    assert.ok(skipped, `${suffix}: mutated forward row must be refused`);
+    assert.equal(
+      op.workflowStep,
+      WORKFLOW_STEP.PENDING,
+      `${suffix}: caller snapshot must remain unmutated`,
+    );
+  }
+
+  // Also test an ALREADY_ACTIVE attempt whose authoritativeOperation carries a
+  // mutated targetNodeBootIncarnation even with a valid stepsHistory prefix!
+  const incOp = await createPendingOperationInLedger(world, 'mutated-boot-auth');
+  const incSendingAt = incOp.updatedAt + 25;
+  const incHistory = [
+    ...incOp.stepsHistory,
+    {step: WORKFLOW_STEP.SENDING, timestamp: incSendingAt},
+  ];
+  owner.ensureReservationForOperation = async () => ({
+    outcome: RESERVATION.ALREADY_ACTIVE,
+    authoritativeOperation: {
+      ...incOp,
+      workflowStep: WORKFLOW_STEP.SENDING,
+      status: ReplicaStatus.PENDING,
+      updatedAt: incSendingAt,
+      stepsHistory: incHistory,
+      targetNodeBootIncarnation: 99,
+    },
+  });
+  await ensureDispatchReservationOrSkip(owner, incOp);
+  assert.equal(
+    incOp.workflowStep,
+    WORKFLOW_STEP.PENDING,
+    'mutated targetNodeBootIncarnation on authoritativeOperation must not reconcile',
+  );
+}));
+
+test('W6-R3: retained repair custody preservation, per-caller monotonic ' +
+  'scoping, and recursive option forwarding',
+() => withRepairLedger(async (world) => {
+  const repo = world.coordinator.repository;
+
+  // (a) Idle attempt with ENTRY.PINNED or CUSTODY.DELEGATED must NEVER be
+  // deleted/replaced by resolveOrCreateRetainedRepairAttempt on mismatch.
+  const pinnedOp = await createPendingOperationInLedger(world, 'pinned-custody');
+  const pinnedAttempt = repo.resolveOrCreateRetainedRepairAttempt(pinnedOp);
+  pinnedAttempt.entry = pinnedEntry('retained-repair:keep-entry-id', {
+    copyPolicy: null,
+  });
+  const mismatchedPinnedOp = {...pinnedOp, updatedAt: pinnedOp.updatedAt + 10};
+  const resolvedPinned = repo.resolveOrCreateRetainedRepairAttempt(
+    mismatchedPinnedOp,
+  );
+  assert.equal(
+    resolvedPinned,
+    pinnedAttempt,
+    'pinned idle attempt keeps single-entryId native-replay custody',
+  );
+  assert.equal(resolvedPinned.entry.entryId, 'retained-repair:keep-entry-id');
+  repo.retainedPlacementRepairs.delete(pinnedOp.operationId);
+
+  const delegatedOp = await createPendingOperationInLedger(
+    world, 'delegated-custody',
+  );
+  const delegatedAttempt = repo.resolveOrCreateRetainedRepairAttempt(delegatedOp);
+  delegatedAttempt.custody = {
+    state: RETAINED_REPAIR_CUSTODY.DELEGATED,
+    binding: {state: 'remote', nodeId: NODE.B},
+    ledgerTerm: 1,
+    entryId: 'retained-repair:delegated-entry-id',
+  };
+  const mismatchedDelegatedOp = {
+    ...delegatedOp,
+    updatedAt: delegatedOp.updatedAt + 10,
+  };
+  const resolvedDelegated = repo.resolveOrCreateRetainedRepairAttempt(
+    mismatchedDelegatedOp,
+  );
+  assert.equal(
+    resolvedDelegated,
+    delegatedAttempt,
+    'delegated idle attempt preserves remote custody without deletion',
+  );
+  repo.retainedPlacementRepairs.delete(delegatedOp.operationId);
+
+  // (b) Overlapping strict repairRetainedOperation (false) + monotonic
+  // ensureRetainedOperationRow (true) on a monotonically progressed SENDING
+  // row: strict caller gets false (unmutated), monotonic caller gets true
+  // (reconciled) with zero option leak onto shared attempt!
+  const sharedOp = await createPendingOperationInLedger(world, 'shared-scope');
+  const sharedSendingUpdatedAt = sharedOp.updatedAt + 50;
+  await world.gateway.submitMutation({
+    tableName: 'replica_operations',
+    operation: 'update',
+    whereClause: {operation_id: sharedOp.operationId},
+    data: {
+      workflow_step: WORKFLOW_STEP.SENDING,
+      status: ReplicaStatus.PENDING,
+      updated_at: sharedSendingUpdatedAt,
+      steps_history: JSON.stringify([
+        ...sharedOp.stepsHistory,
+        {step: WORKFLOW_STEP.SENDING, timestamp: sharedSendingUpdatedAt},
+      ]),
+    },
+  });
+  const strictCopy = structuredClone(sharedOp);
+  const monotonicCopy = structuredClone(sharedOp);
+  const [strictAnswer, monotonicAnswer] = await Promise.all([
+    repo.repairRetainedOperation(strictCopy),
+    repo.ensureRetainedOperationRow(monotonicCopy),
+  ]);
+  assert.equal(
+    strictAnswer,
+    false,
+    'strict caller still receives false on monotonically progressed row',
+  );
+  assert.equal(
+    strictCopy.workflowStep,
+    WORKFLOW_STEP.PENDING,
+    'strict caller snapshot is never mutated by overlapping monotonic caller',
+  );
+  assert.equal(
+    monotonicAnswer,
+    true,
+    'monotonic caller accepts valid forward progress without leaking to strict caller',
+  );
+  assert.equal(
+    monotonicCopy.workflowStep,
+    WORKFLOW_STEP.SENDING,
+    'monotonic caller snapshot reconciles forward to SENDING',
+  );
+
+  // (c) answerRetainedRepairCaller preserves {allowMonotonicForwardProgress}
+  // when joining a non-proposing CONFIRM decision and re-entering.
+  const reentryOp = await createPendingOperationInLedger(world, 'reentry');
+  const reentryUpdatedAt = reentryOp.updatedAt + 40;
+  await world.gateway.submitMutation({
+    tableName: 'replica_operations',
+    operation: 'update',
+    whereClause: {operation_id: reentryOp.operationId},
+    data: {
+      workflow_step: WORKFLOW_STEP.SENDING,
+      status: ReplicaStatus.PENDING,
+      updated_at: reentryUpdatedAt,
+      steps_history: JSON.stringify([
+        ...reentryOp.stepsHistory,
+        {step: WORKFLOW_STEP.SENDING, timestamp: reentryUpdatedAt},
+      ]),
+    },
+  });
+  const reentryAttempt = repo.resolveOrCreateRetainedRepairAttempt(reentryOp);
+  let resolveRunning;
+  const runningPromise = new Promise((resolve) => {
+    resolveRunning = resolve;
+  });
+  reentryAttempt.decision = {
+    state: RETAINED_REPAIR_DECISION_RUN.RUNNING,
+    mode: RETAINED_REPAIR_MODE.CONFIRM,
+    promise: runningPromise,
+  };
+  const pendingReentry = repo.ensureRetainedOperationRow(reentryOp);
+  // Finish the non-proposing CONFIRM without retiring the attempt so
+  // answerRetainedRepairCaller re-enters repairRetainedOperation(op, options).
+  reentryAttempt.decision = {state: RETAINED_REPAIR_DECISION_RUN.IDLE};
+  resolveRunning(false);
+  const reentryResult = await pendingReentry;
+  assert.equal(
+    reentryResult,
+    true,
+    're-entering from non-proposing CONFIRM preserves allowMonotonicForwardProgress',
+  );
+  assert.equal(reentryOp.workflowStep, WORKFLOW_STEP.SENDING);
 }));

@@ -6,12 +6,12 @@ import {
   buildPlacementOwnerDecision,
   resolveEffectivePlacementTargetNodeIds,
 } from './placement-owner-decision.js';
+import {isHealthyReplicaRecord} from './placement-owner-evidence.js';
 import {
   MOVE_REASON,
   REBALANCER_ENTITY_TYPE,
   REBALANCER_MOVE_TYPE,
 } from './rebalancer-constants.js';
-import {ReplicaStatus} from './replica-status.js';
 
 function normalizeNodeIdSet(values) {
   if (values instanceof Set) {
@@ -24,36 +24,46 @@ function readNodeId(node) {
   return typeof node === 'string' ? node : (node?.node_id || null);
 }
 
-function isHealthyReplicaStatus(replica) {
-  if (!replica) {
-    return false;
-  }
-  if (typeof replica.status !== 'string' || replica.status.length === 0) {
-    return true;
-  }
-  return replica.status.toLowerCase() === ReplicaStatus.ACTIVE;
-}
-
-function shouldRetainDeferredIncumbent(
-  replica,
-  seen,
+function partitionHealthyIncumbentsForDeferral(
+  replicas,
   feasibleNodeIds,
   protectedDeferred,
   pinNodeIds,
 ) {
-  const nodeId = isHealthyReplicaStatus(replica) ? replica.node_id : null;
-  if (!nodeId || seen.has(nodeId) || feasibleNodeIds.has(nodeId)) {
-    return null;
+  const seen = new Set();
+  const deferredUnpinned = [];
+  const deferredPinned = [];
+  let readyIncumbentCount = 0;
+  for (const replica of replicas) {
+    if (!isHealthyReplicaRecord(replica)) {
+      continue;
+    }
+    const nodeId = replica.node_id;
+    if (seen.has(nodeId)) {
+      continue;
+    }
+    seen.add(nodeId);
+    if (feasibleNodeIds.has(nodeId)) {
+      readyIncumbentCount += 1;
+    } else if (protectedDeferred.has(nodeId)) {
+      if (pinNodeIds.has(nodeId)) {
+        deferredPinned.push(nodeId);
+      } else {
+        deferredUnpinned.push(nodeId);
+      }
+    }
   }
-  return protectedDeferred.has(nodeId) && !pinNodeIds.has(nodeId) ?
-    nodeId :
-    null;
+  return {readyIncumbentCount, deferredUnpinned, deferredPinned};
 }
 
 /**
- * Identify unpinned healthy incumbents hosted on transiently deferred
- * process-alive member nodes so they retain their placement slots without
- * admitting those deferred nodes as targets for new placements.
+ * Identify healthy incumbents hosted on transiently deferred process-alive
+ * member nodes that occupy base placement slots so they retain their slots
+ * without admitting deferred nodes as targets for new placements. Unpinned
+ * deferred incumbents retain base slots first; pinned deferred incumbents
+ * retain base slots only when ready + unpinned deferred incumbents leave base
+ * slots uncovered (keeping pinned base incumbents symmetric while preventing
+ * extra pinned incumbents above targetCount from displacing base incumbents).
  * @param {Object} options
  * @return {{retainedDeferredIncumbentNodeIds: string[], remainingBaseTargetCount: number}}
  */
@@ -77,21 +87,21 @@ function resolveDeferredMemberRetentionForPlacement(options = {}) {
   const replicas = Array.isArray(options.currentReplicas) ?
     options.currentReplicas :
     [];
-  const retained = [];
-  const seen = new Set();
-  for (const replica of replicas) {
-    const nodeId = shouldRetainDeferredIncumbent(
-      replica, seen, feasibleNodeIds, protectedDeferred, pinNodeIds,
+  const {readyIncumbentCount, deferredUnpinned, deferredPinned} =
+    partitionHealthyIncumbentsForDeferral(
+      replicas, feasibleNodeIds, protectedDeferred, pinNodeIds,
     );
-    if (!nodeId) {
-      continue;
-    }
-    seen.add(nodeId);
-    retained.push(nodeId);
-    if (retained.length >= targetCount) {
-      break;
-    }
-  }
+  const retained = deferredUnpinned.slice(0, targetCount);
+  const uncoveredBaseSlots = Math.max(
+    0,
+    targetCount - retained.length - readyIncumbentCount,
+  );
+  const pinnedBaseSlots = Math.min(
+    deferredPinned.length,
+    uncoveredBaseSlots,
+    targetCount - retained.length,
+  );
+  retained.push(...deferredPinned.slice(0, pinnedBaseSlots));
   return {
     retainedDeferredIncumbentNodeIds: retained,
     remainingBaseTargetCount: Math.max(0, targetCount - retained.length),
@@ -201,11 +211,7 @@ function buildOrderedMovesWithAdds(options = {}) {
   const replaceMoves = Array.isArray(options.replaceMoves) ?
     options.replaceMoves :
     [];
-  const priorityAddSet = new Set(
-    Array.isArray(options.priorityAddMoves) ? options.priorityAddMoves : [],
-  );
   const isDegradedPlacement = options.isDegradedPlacement === true;
-
   const criticalRemoves = moves.filter(
     (move) =>
       move.type === REBALANCER_MOVE_TYPE.REMOVE &&
@@ -219,7 +225,12 @@ function buildOrderedMovesWithAdds(options = {}) {
       move.reason !== MOVE_REASON.REPLICA_FAILED &&
       move.reason !== MOVE_REASON.NODE_NOT_IN_TARGET,
   ).length;
-  const priorityAdds = addMoves.filter((move) => priorityAddSet.has(move));
+  const addMoveSet = new Set(addMoves);
+  const rawPriorityAddMoves = Array.isArray(options.priorityAddMoves) ?
+    options.priorityAddMoves :
+    [];
+  const priorityAdds = rawPriorityAddMoves.filter((move) => addMoveSet.has(move));
+  const priorityAddSet = new Set(priorityAdds);
   const ordinaryAdds = addMoves.filter((move) => !priorityAddSet.has(move));
   return {
     filteredMoves: [

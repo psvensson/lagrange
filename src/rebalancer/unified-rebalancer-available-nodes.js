@@ -4,6 +4,10 @@ import {UnifiedRebalancerLifecycleBase} from './unified-rebalancer-lifecycle-bas
 import {
   applyUnifiedRebalancerCriticalTopologyMethods,
 } from './unified-rebalancer-critical-topology-methods.js';
+import {STATE} from '../constants/index.js';
+import {
+  CONTROL_PLANE_READINESS_DEFAULT,
+} from '../control-plane/control-plane-readiness-constants.js';
 import {
   isDeferredNodeReadinessSnapshot,
 } from './unified-rebalancer-control-plane-readiness-methods.js';
@@ -281,8 +285,9 @@ class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
 
   /**
    * Confirm that a non-available active member node failed readiness solely
-   * because its readiness planning snapshot is transiently deferred while the
-   * node process remains alive.
+   * because its readiness planning snapshot is transiently deferred while its
+   * lease is currently valid and positive live processAlive authority holds.
+   * Never falls back to raw committed node rows when processAlive is deferred.
    * @param {Object} node
    * @param {Object|null} readiness
    * @param {number} now
@@ -294,27 +299,153 @@ class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
       return false;
     }
     const liveness = projectNodeLivenessSemantics({nodeRow: node, nowMs: now}).projection;
-    if (
-      liveness.statusSemantics.active !== true ||
-      liveness.leaseSemantics.explicitlyCleared === true
-    ) {
+    if (liveness.readyNow !== true) {
       return false;
     }
-    const processAliveReadiness =
-      this.controlPlaneReadinessService?.getNodeReadinessSync?.(node.node_id, {
-        decisionDimension: CONTROL_PLANE_READINESS_DIMENSION.PROCESS_ALIVE,
-      });
+    const readinessService = this.controlPlaneReadinessService;
+    const processAliveReadiness = readinessService?.getNodeReadinessSync?.(
+      node.node_id,
+      {decisionDimension: CONTROL_PLANE_READINESS_DIMENSION.PROCESS_ALIVE},
+    );
     if (
       this.isReadinessDimensionSatisfied(
         processAliveReadiness,
         CONTROL_PLANE_READINESS_DIMENSION.PROCESS_ALIVE,
       )
     ) {
-      return true;
+      return this.hasNoContradictingLiveLivenessDenial(
+        readinessService,
+        node,
+        now,
+      );
+    }
+    if (!isDeferredNodeReadinessSnapshot(processAliveReadiness)) {
+      return false;
+    }
+    return this.hasPositiveLiveLivenessAuthority(readinessService, node, now);
+  }
+
+  /**
+   * Check whether a live lifecycle state string represents a running node.
+   * @param {*} lifecycleState
+   * @return {boolean}
+   * @private
+   */
+  isRunningLifecycleState(lifecycleState) {
+    return (
+      typeof lifecycleState === 'string' &&
+      lifecycleState.length > 0 &&
+      !CONTROL_PLANE_READINESS_DEFAULT.NON_RUNNING_PROCESS_STATES.includes(
+        lifecycleState,
+      )
+    );
+  }
+
+  /**
+   * Check whether a remote node's live connection semantics prove transport
+   * liveness (rejecting disconnected/non-connected router states).
+   * @param {Object} readinessService
+   * @param {Object|null} connection
+   * @return {boolean}
+   * @private
+   */
+  isRemoteLiveTransportConnected(readinessService, connection) {
+    if (connection?.connected !== true) {
+      return false;
+    }
+    const routerState = connection.routerState;
+    const routerConnected =
+      routerState === STATE.CONNECTED || routerState === STATE.READY;
+    if (routerState !== null && !routerConnected) {
+      return false;
+    }
+    return !readinessService?.messageRouter || routerConnected;
+  }
+
+  /**
+   * Check live transport and cluster-member liveness from a projection emitted
+   * by ControlPlaneReadinessService.projectNodeLivenessFromRow().
+   * @param {Object} readinessService
+   * @param {Object} node
+   * @param {Object} liveLiveness
+   * @return {boolean}
+   * @private
+   */
+  isLiveProjectedLivenessHealthy(readinessService, node, liveLiveness) {
+    if (
+      !liveLiveness ||
+      liveLiveness.readyNow !== true ||
+      liveLiveness.clusterMembershipSemantics?.healthy !== true
+    ) {
+      return false;
     }
     return (
-      isDeferredNodeReadinessSnapshot(processAliveReadiness) &&
-      liveness.readyNow === true
+      node.node_id === readinessService?.nodeId ||
+      this.isRemoteLiveTransportConnected(
+        readinessService,
+        liveLiveness.connectionSemantics,
+      )
+    );
+  }
+
+  /**
+   * When PROCESS_ALIVE snapshot already succeeded, still reject if live
+   * lifecycle or live transport liveness contradicts it.
+   * @param {Object} readinessService
+   * @param {Object} node
+   * @param {number} now
+   * @return {boolean}
+   * @private
+   */
+  hasNoContradictingLiveLivenessDenial(readinessService, node, now) {
+    const lifecycleState = readinessService?.getLifecycleState?.(
+      node.node_id,
+      node,
+    );
+    if (
+      lifecycleState !== undefined &&
+      !this.isRunningLifecycleState(lifecycleState)
+    ) {
+      return false;
+    }
+    const liveLiveness = readinessService?.projectNodeLivenessFromRow?.(
+      node.node_id,
+      node,
+      now,
+    );
+    return (
+      liveLiveness === undefined ||
+      this.isLiveProjectedLivenessHealthy(readinessService, node, liveLiveness)
+    );
+  }
+
+  /**
+   * Require explicit positive live lifecycle + live liveness/transport
+   * authority when PROCESS_ALIVE is itself deferred. Fails closed when live
+   * authority is absent.
+   * @param {Object} readinessService
+   * @param {Object} node
+   * @param {number} now
+   * @return {boolean}
+   * @private
+   */
+  hasPositiveLiveLivenessAuthority(readinessService, node, now) {
+    const lifecycleState = readinessService?.getLifecycleState?.(
+      node.node_id,
+      node,
+    );
+    if (!this.isRunningLifecycleState(lifecycleState)) {
+      return false;
+    }
+    const liveLiveness = readinessService?.projectNodeLivenessFromRow?.(
+      node.node_id,
+      node,
+      now,
+    );
+    return this.isLiveProjectedLivenessHealthy(
+      readinessService,
+      node,
+      liveLiveness,
     );
   }
 

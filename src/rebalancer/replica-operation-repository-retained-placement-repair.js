@@ -29,10 +29,8 @@ import {v4 as uuidv4} from 'uuid';
 import {isDeepStrictEqual} from 'node:util';
 import {PLACEMENT_CLEARING_TRIGGER, PLACEMENT_TRIGGER, PLACEMENT_OUTCOME} from './replica-placement-owner-constants.js';
 import {
-  isMonotonicReplicaOperationStepProgression,
-} from './replica-operation-progress.js';
-import {
   copyOperationOutcomeData,
+  isValidNonTerminalMonotonicForwardOperation,
 } from './replica-operation-update-outcome.js';
 
 const REPAIR_LOG = Object.freeze({ANSWER_UNAVAILABLE: 'Retained placement repair answer unavailable',
@@ -80,21 +78,23 @@ function assignRetainedPlacementRepairMethods(Repository) {
       });
     },
 
-    resolveOrCreateRetainedRepairAttempt(operation, allowMonotonicForwardProgress) {
+    resolveOrCreateRetainedRepairAttempt(operation) {
       let attempt = this.retainedPlacementRepairs.get(operation.operationId);
-      if (attempt && !isDeepStrictEqual(attempt.operation, operation) &&
-          attempt.decision.state === RUN.IDLE && attempt.awaitingCallers === 0 &&
-          attempt.operation?.createdAt === operation?.createdAt) {
+      const canResetUnpinnedIdleAttempt = attempt &&
+        !isDeepStrictEqual(attempt.operation, operation) &&
+        attempt.decision.state === RUN.IDLE &&
+        attempt.awaitingCallers === 0 &&
+        attempt.entry.state !== ENTRY.PINNED &&
+        attempt.custody.state !== CUSTODY.DELEGATED &&
+        attempt.operation?.createdAt === operation?.createdAt;
+      if (canResetUnpinnedIdleAttempt) {
         this.cancelRetainedRepairContinuation(attempt);
         attempt = null;
         this.retainedPlacementRepairs.delete(operation.operationId);
       }
       if (!attempt) {
         attempt = retainedRepairRecord(operation, ORIGIN.CALLER);
-        attempt.allowMonotonicForwardProgress = allowMonotonicForwardProgress;
         this.retainedPlacementRepairs.set(operation.operationId, attempt);
-      } else if (allowMonotonicForwardProgress) {
-        attempt.allowMonotonicForwardProgress = true;
       }
       return attempt;
     },
@@ -103,51 +103,82 @@ function assignRetainedPlacementRepairMethods(Repository) {
     // decision may propose (an overlapping turn); otherwise one fresh decision.
     async repairRetainedOperation(operation, options = {}) {
       if (this.isShuttingDownRequested()) return false;
-      const attempt = this.resolveOrCreateRetainedRepairAttempt(
-        operation,
-        options.allowMonotonicForwardProgress === true,
-      );
+      const allowMonotonicForwardProgress =
+        options.allowMonotonicForwardProgress === true;
+      const attempt = this.resolveOrCreateRetainedRepairAttempt(operation);
       if (!isDeepStrictEqual(attempt.operation, operation)) return false;
       attempt.origin = ORIGIN.CALLER;
       attempt.awaitingCallers += 1;
       let answer;
       try {
-        answer = await this.answerRetainedRepairCaller(attempt, operation);
+        answer = await this.answerRetainedRepairCaller(attempt, operation, options);
       } finally {
         attempt.awaitingCallers -= 1;
       }
-      if (answer === true && attempt.confirmedForwardOperation) {
+      const callerAcceptedForward = !answer &&
+        allowMonotonicForwardProgress &&
+        Boolean(attempt.confirmedForwardOperation);
+      const callerAnswer = answer || callerAcceptedForward;
+      if (callerAcceptedForward) {
         Object.assign(
           operation,
           copyOperationOutcomeData(attempt.confirmedForwardOperation),
         );
       }
-      this.settleRetainedRepairCallerAnswer(attempt, answer);
-      return answer;
+      this.settleRetainedRepairCallerAnswer(
+        attempt,
+        callerAnswer,
+        allowMonotonicForwardProgress,
+      );
+      return callerAnswer;
     },
 
-    settleRetainedRepairCallerAnswer(attempt, answer) {
+    shouldEmitSettledCallerVerdict(attempt, answer) {
+      if (attempt.awaitingCallers !== 0) {
+        return false;
+      }
+      if (!answer) {
+        return true;
+      }
+      return Boolean(attempt.confirmedForwardOperation) &&
+        attempt.callerAnswer === CALLER.WITHHELD &&
+        attempt.withheldAllowsMonotonicForward === false;
+    },
+
+    settleRetainedRepairCallerAnswer(
+      attempt,
+      answer,
+      allowMonotonicForwardProgress = false,
+    ) {
       if (this.retainedRepairAttemptIsCurrent(attempt)) {
         attempt.callerAnswer = answer ? CALLER.NONE : CALLER.WITHHELD;
+        if (!answer) {
+          attempt.withheldAllowsMonotonicForward =
+            attempt.withheldAllowsMonotonicForward !== false &&
+            allowMonotonicForwardProgress;
+        }
         return;
       }
-      if (!answer && attempt.verdict && !this.isShuttingDownRequested()) {
+      if (this.isShuttingDownRequested() || !attempt.verdict) {
+        return;
+      }
+      if (!answer) {
         attempt.callerAnswer = CALLER.WITHHELD;
-        if (attempt.awaitingCallers === 0) {
-          const {operationId, createdAt} = attempt.operation;
-          this.reportRetainedRepairVerdict({operationId, createdAt, verdict: attempt.verdict});
-        }
+      }
+      if (this.shouldEmitSettledCallerVerdict(attempt, answer)) {
+        const {operationId, createdAt} = attempt.operation;
+        this.reportRetainedRepairVerdict({operationId, createdAt, verdict: attempt.verdict});
       }
     },
 
-    async answerRetainedRepairCaller(attempt, operation) {
+    async answerRetainedRepairCaller(attempt, operation, options = {}) {
       if (attempt.decision.state === RUN.RUNNING) {
         const running = attempt.decision;
         const joined = await running.promise;
         if (PROPOSING_MODES.has(running.mode) || !this.retainedRepairAttemptIsCurrent(attempt)) {
           return joined;
         }
-        return this.repairRetainedOperation(operation);
+        return this.repairRetainedOperation(operation, options);
       }
       return this.runRetainedRepairDecision(attempt,
         OBSERVATION.CLEARING | takeRepairObservations(attempt));
@@ -536,17 +567,13 @@ function assignRetainedPlacementRepairMethods(Repository) {
 
     classifyPresentRetainedRowDecision(attempt, row, observedTerm) {
       const operation = this.rowToOperation(row);
-      const sameBirth = operation.createdAt === attempt.operation.createdAt;
-      const exact = sameBirth &&
+      const exact = operation.createdAt === attempt.operation.createdAt &&
         this.isReplicaOperationUpdateSatisfied(attempt.operation, operation);
       const monotonicForward = !exact &&
-        attempt.allowMonotonicForwardProgress === true &&
-        sameBirth &&
-        operation.completedAt === null &&
-        this.isAppliedReplicaOperationWriteVisible(attempt.operation, operation) &&
-        isMonotonicReplicaOperationStepProgression(attempt.operation, operation);
+        isValidNonTerminalMonotonicForwardOperation(attempt.operation, operation) &&
+        this.isAppliedReplicaOperationWriteVisible(attempt.operation, operation);
       return {
-        state: exact || monotonicForward ? DECISION.EXACT : DECISION.CHANGED,
+        state: exact ? DECISION.EXACT : DECISION.CHANGED,
         operation,
         monotonicForward,
         observedTerm,
@@ -594,15 +621,22 @@ function assignRetainedPlacementRepairMethods(Repository) {
       attempt.lastDecision = decision;
       switch (decision.state) {
       case DECISION.EXACT:
-        if (decision.monotonicForward === true) {
-          attempt.confirmedForwardOperation = decision.operation;
-        }
         this.syncIncompleteOperationObservation(decision.operation);
         this.retireRetainedRepair(attempt, CONFIRMED_VERDICT);
         return true;
-      case DECISION.CHANGED:
-        this.retireRetainedRepair(attempt, unconfirmedVerdict(RETIREMENT.CHANGED));
+      case DECISION.CHANGED: {
+        if (decision.monotonicForward === true) {
+          attempt.confirmedForwardOperation = decision.operation;
+          this.syncIncompleteOperationObservation(decision.operation);
+        }
+        const verdict = decision.monotonicForward === true &&
+          attempt.callerAnswer === CALLER.WITHHELD &&
+          attempt.withheldAllowsMonotonicForward === true ?
+          CONFIRMED_VERDICT :
+          unconfirmedVerdict(RETIREMENT.CHANGED);
+        this.retireRetainedRepair(attempt, verdict);
         return false;
+      }
       case DECISION.CONTENDED:
         this.retainObservedRepairContention(attempt, decision.result);
         return false;

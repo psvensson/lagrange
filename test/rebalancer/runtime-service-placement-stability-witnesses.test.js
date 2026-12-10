@@ -682,3 +682,402 @@ async (t) => {
   t.equal(moves5[0].sourceNodeId, 'N6');
   scenario5.rebalancer.shutdown();
 });
+
+test('W3-R1: deferred snapshots carrying substantive denials, expired remote ' +
+  'leases, or missing/negative live liveness authority are never protected and ' +
+  'replace immediately (zero stale-row fallback)',
+async (t) => {
+  initializeSpreadTestEnvironment('N1');
+
+  function buildAdversarialDeferralScenario({
+    nodeRowOverride = () => ({}),
+    readinessForN6,
+    processAliveForN6,
+    liveHooks = {},
+    currentReplicas = [
+      makeReplica(`${SERVICE_ID}-r1`, 'N2'),
+      makeReplica(`${SERVICE_ID}-r2`, 'N6'),
+      makeReplica(`${SERVICE_ID}-r3`, 'N7'),
+    ],
+    activationPinNodeIds = [],
+  }) {
+    const nodes = SEVEN_NODE_IDS.map((nodeId) => ({
+      ...makeNode(nodeId, 20, 20),
+      ...nodeRowOverride(nodeId),
+    }));
+    const serviceDefinitions = [{
+      service_id: SERVICE_ID,
+      status: 'active',
+      replica_count: 3,
+    }];
+    const cache = createMockCache({
+      nodes,
+      services: currentReplicas,
+      serviceDefinitions,
+    });
+    const baseReadiness = createMockControlPlaneReadinessService({
+      systemTableCache: cache,
+    });
+    const controlPlaneReadinessService = {
+      ...baseReadiness,
+      nodeId: 'N1',
+      ...liveHooks,
+      membershipPublicationService: {
+        getLatestClusterPublicationSync: () => ({
+          status: 'PUBLISHED',
+          publicationEpoch: 5,
+          publishedActiveNodeIds: [...SEVEN_NODE_IDS],
+        }),
+        getLatestPublishedClusterPublicationSync: () => ({
+          status: 'PUBLISHED',
+          publicationEpoch: 5,
+          publishedActiveNodeIds: [...SEVEN_NODE_IDS],
+        }),
+      },
+      getNodeReadinessSync(nodeId, options = {}) {
+        if (nodeId === 'N6') {
+          if (options?.decisionDimension === 'processAlive') {
+            return processAliveForN6;
+          }
+          return readinessForN6;
+        }
+        return baseReadiness.getNodeReadinessSync(nodeId, options);
+      },
+    };
+    const rebalancer = createTestRebalancer({
+      entityId: SERVICE_ID,
+      entityType: REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE,
+      nodeId: 'N1',
+      systemTableCache: cache,
+      controlPlaneReadinessService,
+    });
+    rebalancer.isLeader = true;
+    const allowAll = createAllowAllStorageAdmissionService();
+    rebalancer.storageAdmissionService = allowAll;
+    rebalancer.movePlanner.storageAdmissionService = allowAll;
+    const policy = buildRuntimePolicy({
+      policy: activationPinNodeIds.length > 0 ? {activationPinNodeIds} : {},
+    });
+    return {rebalancer, currentReplicas, policy};
+  }
+
+  // (1) buildDeferredSnapshot preserving prior substantive denial process_not_alive
+  // alongside planning_snapshot_refresh_pending & stale token must NOT protect N6.
+  const deniedDeferred = buildAdversarialDeferralScenario({
+    readinessForN6: {
+      nodeId: 'N6',
+      readinessPlanningTokenStatus: 'stale',
+      reasons: [
+        {code: 'process_not_alive'},
+        {code: 'planning_snapshot_refresh_pending'},
+      ],
+      dimensions: {processAlive: false, repairEligible: false},
+    },
+    processAliveForN6: {
+      nodeId: 'N6',
+      readinessPlanningTokenStatus: 'stale',
+      reasons: [
+        {code: 'process_not_alive'},
+        {code: 'planning_snapshot_refresh_pending'},
+      ],
+      dimensions: {processAlive: false},
+    },
+  });
+  t.equal(
+    deniedDeferred.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    false,
+    'deferred snapshot with process_not_alive denial is never protected',
+  );
+  const deniedTarget = await deniedDeferred.rebalancer.calculateTargetState(
+    deniedDeferred.currentReplicas, deniedDeferred.policy,
+  );
+  const deniedMoves = deniedDeferred.rebalancer.calculateMoves(
+    deniedDeferred.currentReplicas, deniedTarget,
+  );
+  t.equal(deniedMoves.length, 1, 'process_not_alive deferred N6 triggers replacement');
+  t.equal(deniedMoves[0].type, REBALANCER_MOVE_TYPE.REPLACE);
+  t.equal(deniedMoves[0].sourceNodeId, 'N6');
+  deniedDeferred.rebalancer.shutdown();
+
+  // (2) Expired-lease remote node N6 (status=active, processAlive=true, but
+  // ready_lease_expires_at in the past) must NOT be protected and must replace.
+  const expiredLease = buildAdversarialDeferralScenario({
+    nodeRowOverride: (nodeId) => (
+      nodeId === 'N6' ?
+        {status: 'active', ready_lease_expires_at: Date.now() - 5000} :
+        {}
+    ),
+    readinessForN6: {
+      nodeId: 'N6',
+      state: 'deferred',
+      readinessPlanningTokenStatus: 'stale',
+      reasons: [{code: 'planning_snapshot_refresh_pending'}],
+      dimensions: {processAlive: false, repairEligible: false},
+    },
+    processAliveForN6: {
+      nodeId: 'N6',
+      state: 'ready',
+      dimensions: {processAlive: true},
+    },
+  });
+  t.equal(
+    expiredLease.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    false,
+    'expired-lease remote node N6 is never protected even when processAlive=true',
+  );
+  const expiredTarget = await expiredLease.rebalancer.calculateTargetState(
+    expiredLease.currentReplicas, expiredLease.policy,
+  );
+  const expiredMoves = expiredLease.rebalancer.calculateMoves(
+    expiredLease.currentReplicas, expiredTarget,
+  );
+  t.equal(expiredMoves.length, 1, 'expired-lease remote node N6 triggers replacement');
+  t.equal(expiredMoves[0].type, REBALANCER_MOVE_TYPE.REPLACE);
+  t.equal(expiredMoves[0].sourceNodeId, 'N6');
+  expiredLease.rebalancer.shutdown();
+
+  // (3) Both repairEligible and processAlive are pure deferred:
+  // (3a) Missing live liveness authority -> fail closed (no stale-row fallback!).
+  const pureDeferred = {
+    nodeId: 'N6',
+    readinessPlanningTokenStatus: 'stale',
+    reasons: [{code: 'planning_snapshot_refresh_pending'}],
+    dimensions: {processAlive: false, repairEligible: false},
+  };
+  const noLiveAuthority = buildAdversarialDeferralScenario({
+    readinessForN6: pureDeferred,
+    processAliveForN6: pureDeferred,
+  });
+  t.equal(
+    noLiveAuthority.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    false,
+    'deferred processAlive without live lifecycle/liveness authority fails closed',
+  );
+  noLiveAuthority.rebalancer.shutdown();
+
+  // (3b) Live lifecycle shutting_down or disconnected router -> fail closed.
+  const shuttingDownLive = buildAdversarialDeferralScenario({
+    readinessForN6: pureDeferred,
+    processAliveForN6: pureDeferred,
+    liveHooks: {
+      getLifecycleState: () => 'shutting_down',
+      projectNodeLivenessFromRow: () => ({
+        readyNow: true,
+        clusterMembershipSemantics: {healthy: true},
+        connectionSemantics: {connected: true, routerState: 'connected'},
+      }),
+    },
+  });
+  t.equal(
+    shuttingDownLive.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    false,
+    'shutting_down live lifecycle is never protected',
+  );
+  shuttingDownLive.rebalancer.shutdown();
+
+  const disconnectedLive = buildAdversarialDeferralScenario({
+    readinessForN6: pureDeferred,
+    processAliveForN6: pureDeferred,
+    liveHooks: {
+      getLifecycleState: () => 'active',
+      projectNodeLivenessFromRow: () => ({
+        readyNow: true,
+        clusterMembershipSemantics: {healthy: true},
+        connectionSemantics: {connected: false, routerState: 'disconnected'},
+      }),
+    },
+  });
+  t.equal(
+    disconnectedLive.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    false,
+    'disconnected live transport is never protected',
+  );
+  disconnectedLive.rebalancer.shutdown();
+
+  // (3c) Positive live lifecycle + live liveness/transport authority -> protected!
+  const healthyLive = buildAdversarialDeferralScenario({
+    readinessForN6: pureDeferred,
+    processAliveForN6: pureDeferred,
+    liveHooks: {
+      getLifecycleState: () => 'active',
+      projectNodeLivenessFromRow: () => ({
+        readyNow: true,
+        clusterMembershipSemantics: {healthy: true},
+        connectionSemantics: {connected: true, routerState: 'connected'},
+      }),
+    },
+  });
+  t.equal(
+    healthyLive.rebalancer.getTransientlyDeferredProcessAliveMemberNodeIds().has('N6'),
+    true,
+    'pure deferred node with positive live lifecycle + transport authority IS protected',
+  );
+  const healthyTarget = await healthyLive.rebalancer.calculateTargetState(
+    healthyLive.currentReplicas, healthyLive.policy,
+  );
+  t.same(
+    healthyLive.rebalancer.calculateMoves(healthyLive.currentReplicas, healthyTarget),
+    [],
+    '0 eviction moves for genuinely live purely-deferred incumbent',
+  );
+  healthyLive.rebalancer.shutdown();
+});
+
+test('W3-R4: pinned transiently deferred node hosting a FAILED replica does ' +
+  'not receive a new ADD while deferred',
+async (t) => {
+  const readyNodes = ['N1', 'N2', 'N3', 'N5', 'N6', 'N7'].map((id) =>
+    makeNode(id, 20, 20));
+  const currentReplicas = [
+    makeReplica(`${SERVICE_ID}-r1`, 'N5', ReplicaStatus.ACTIVE),
+    makeReplica(`${SERVICE_ID}-r2`, 'N6', ReplicaStatus.ACTIVE),
+    makeReplica(`${SERVICE_ID}-r3`, 'N7', ReplicaStatus.ACTIVE),
+    makeReplica(`${SERVICE_ID}-r4`, 'N4', ReplicaStatus.FAILED),
+  ];
+  const policy = buildRuntimePolicy({
+    policy: {activationPinNodeIds: ['N4']},
+  });
+  const planner = createRuntimeServicePlanner({
+    nodes: readyNodes,
+    currentReplicas,
+    deferredProcessAliveMemberNodeIds: new Set(['N4']),
+  });
+  const target = await planner.calculateTargetState(currentReplicas, policy);
+  t.equal(
+    target.targetNodes.includes('N4'),
+    false,
+    'deferred pinned node N4 with only a FAILED replica is excluded from targetNodes',
+  );
+  const moves = planner.calculateMoves(currentReplicas, target);
+  t.same(
+    moves.filter((m) => m.type === REBALANCER_MOVE_TYPE.ADD && m.nodeId === 'N4'),
+    [],
+    'no new ADD emitted onto transiently deferred N4 while its replica is FAILED',
+  );
+});
+
+test('W2-R5: activation-pin ADD orders strictly ahead of base deficit ADD, ' +
+  'and pinned base incumbent deferral is symmetric (no 3->4 ADD or 4->3 REMOVE)',
+async (t) => {
+  // (a) Unplaced live activation pin N4 + base deficit (1 < 3) with NO REPLACE
+  // candidates: pinned ADD N4 MUST precede base deficit ADDs!
+  const allNodes = SEVEN_NODE_IDS.map((id, idx) =>
+    makeNode(id, 10 + idx * 5, 10 + idx * 5));
+  const singleReplica = [makeReplica(`${SERVICE_ID}-r1`, 'N7')];
+  const pinWithDeficitPolicy = buildRuntimePolicy({
+    policy: {activationPinNodeIds: ['N4']},
+  });
+  const plannerPinFirst = createRuntimeServicePlanner({
+    nodes: allNodes,
+    currentReplicas: singleReplica,
+  });
+  const pinTarget = await plannerPinFirst.calculateTargetState(
+    singleReplica,
+    pinWithDeficitPolicy,
+  );
+  const pinMoves = plannerPinFirst.calculateMoves(singleReplica, pinTarget);
+  t.ok(pinMoves.length >= 2, 'emits multiple deficit/pin ADD moves');
+  t.equal(pinMoves[0].type, REBALANCER_MOVE_TYPE.ADD, 'first move is ADD');
+  t.equal(
+    pinMoves[0].nodeId,
+    'N4',
+    'live activation-pin ADD N4 orders strictly ahead of base deficit ADDs',
+  );
+
+  // (b) Pinned BASE incumbent deferral symmetry: 3 replicas {N5, N6, N7},
+  // target=3, activationPinNodeIds=['N6']. When N6 becomes transiently
+  // deferred -> target stays 3, 0 moves (no spurious 3->4 ADD), optimal!
+  const threeReplicas = [
+    makeReplica(`${SERVICE_ID}-r1`, 'N5'),
+    makeReplica(`${SERVICE_ID}-r2`, 'N6'),
+    makeReplica(`${SERVICE_ID}-r3`, 'N7'),
+  ];
+  const pinnedBasePolicy = buildRuntimePolicy({
+    policy: {activationPinNodeIds: ['N6']},
+  });
+  const nodesWithoutN6 = allNodes.filter((n) => n.node_id !== 'N6');
+  const plannerDeferredBase = createRuntimeServicePlanner({
+    nodes: nodesWithoutN6,
+    currentReplicas: threeReplicas,
+    deferredProcessAliveMemberNodeIds: new Set(['N6']),
+  });
+  const deferredBaseTarget = await plannerDeferredBase.calculateTargetState(
+    threeReplicas,
+    pinnedBasePolicy,
+  );
+  t.same(
+    [...deferredBaseTarget.targetNodes].sort(),
+    ['N5', 'N6', 'N7'],
+    'pinned base incumbent N6 deferral keeps exact 3-node target set',
+  );
+  t.same(
+    plannerDeferredBase.calculateMoves(threeReplicas, deferredBaseTarget),
+    [],
+    '0 moves on pinned base incumbent deferral (no spurious 3->4 ADD)',
+  );
+  t.equal(
+    plannerDeferredBase.isSuboptimalState(
+      threeReplicas, pinnedBasePolicy, nodesWithoutN6,
+    ),
+    false,
+    'isSuboptimalState stays false during pinned base incumbent deferral',
+  );
+  t.equal(
+    plannerDeferredBase.applyPolicy(pinnedBasePolicy).needsRebalancing,
+    false,
+    'applyPolicy stays balanced during pinned base incumbent deferral',
+  );
+
+  // Recovery when N6 returns ready -> still 0 moves!
+  const plannerRecoveredBase = createRuntimeServicePlanner({
+    nodes: allNodes,
+    currentReplicas: threeReplicas,
+  });
+  const recoveredTarget = await plannerRecoveredBase.calculateTargetState(
+    threeReplicas,
+    pinnedBasePolicy,
+  );
+  t.same(
+    plannerRecoveredBase.calculateMoves(threeReplicas, recoveredTarget),
+    [],
+    '0 moves when pinned base incumbent N6 recovers from deferral',
+  );
+
+  // (c) Contrast: EXTRA pinned incumbent above base (4 replicas {N5, N6, N7, N2},
+  // target=3, activationPinNodeIds=['N2']) becoming deferred must NOT evict
+  // any of the 3 unpinned base incumbents {N5, N6, N7}!
+  const fourReplicas = [
+    ...threeReplicas,
+    makeReplica(`${SERVICE_ID}-r4`, 'N2'),
+  ];
+  const extraPinPolicy = buildRuntimePolicy({
+    policy: {activationPinNodeIds: ['N2']},
+  });
+  const nodesWithoutN2 = allNodes.filter((n) => n.node_id !== 'N2');
+  const plannerDeferredExtraPin = createRuntimeServicePlanner({
+    nodes: nodesWithoutN2,
+    currentReplicas: fourReplicas,
+    deferredProcessAliveMemberNodeIds: new Set(['N2']),
+  });
+  const extraPinTarget = await plannerDeferredExtraPin.calculateTargetState(
+    fourReplicas,
+    extraPinPolicy,
+  );
+  t.same(
+    [...extraPinTarget.targetNodes].sort(),
+    ['N2', 'N5', 'N6', 'N7'],
+    'extra pinned incumbent N2 deferral preserves all 3 base incumbents + N2',
+  );
+  t.same(
+    plannerDeferredExtraPin.calculateMoves(fourReplicas, extraPinTarget),
+    [],
+    '0 moves when extra pinned incumbent N2 becomes transiently deferred',
+  );
+  t.equal(
+    plannerDeferredExtraPin.isSuboptimalState(
+      fourReplicas, extraPinPolicy, nodesWithoutN2,
+    ),
+    false,
+    '4 replicas with deferred extra pin N2 stays optimal',
+  );
+});

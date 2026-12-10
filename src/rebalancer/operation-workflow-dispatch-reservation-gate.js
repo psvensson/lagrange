@@ -22,10 +22,8 @@ import {
   settleWithheldGateRefusal,
 } from './operation-workflow-withheld-dispatch.js';
 import {
-  isMonotonicReplicaOperationStepProgression,
-} from './replica-operation-progress.js';
-import {
   copyOperationOutcomeData,
+  isValidNonTerminalMonotonicForwardOperation,
 } from './replica-operation-update-outcome.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 
@@ -132,13 +130,6 @@ function reservationAttemptIsActive(attempt, options) {
       attempt?.outcome === OPERATION_RESERVATION_ATTEMPT_OUTCOME.CREATED);
 }
 
-function isSameBirthNonTerminalForwardOperation(operation, authoritative) {
-  return Boolean(authoritative) &&
-    authoritative.completedAt === null &&
-    authoritative.createdAt === operation?.createdAt &&
-    isMonotonicReplicaOperationStepProgression(operation, authoritative);
-}
-
 function reconcileMonotonicForwardAttemptOperation(owner, operation, attempt) {
   if (attempt?.outcome !== OPERATION_RESERVATION_ATTEMPT_OUTCOME.ALREADY_ACTIVE) {
     return;
@@ -147,7 +138,7 @@ function reconcileMonotonicForwardAttemptOperation(owner, operation, attempt) {
   const repo = owner?.repository;
   if (
     !repo ||
-    !isSameBirthNonTerminalForwardOperation(operation, authoritative) ||
+    !isValidNonTerminalMonotonicForwardOperation(operation, authoritative) ||
     !repo.isAppliedReplicaOperationWriteVisible?.(operation, authoritative)
   ) {
     return;

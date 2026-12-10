@@ -120,6 +120,18 @@ function normalizeReplicaStatus(value) {
     PLACEMENT_OWNER_EMPTY_STRING;
 }
 
+function isHealthyReplicaRecord(replica) {
+  if (!replica || typeof replica !== 'object') {
+    return false;
+  }
+  const nodeId = normalizeNodeId(replica[COLUMN.NODE_ID]);
+  if (nodeId.length === 0) {
+    return false;
+  }
+  const status = normalizeReplicaStatus(replica[COLUMN.STATUS]);
+  return status.length === 0 || status === ReplicaStatus.ACTIVE;
+}
+
 function normalizeCurrentReplicas(currentReplicas) {
   if (!Array.isArray(currentReplicas)) {
     return [];
@@ -129,9 +141,7 @@ function normalizeCurrentReplicas(currentReplicas) {
       const nodeId = normalizeNodeId(replica?.[COLUMN.NODE_ID]);
       const status = normalizeReplicaStatus(replica?.[COLUMN.STATUS]);
       const valid = nodeId.length > 0;
-      const healthy = valid && (
-        status.length === 0 || status === ReplicaStatus.ACTIVE
-      );
+      const healthy = isHealthyReplicaRecord(replica);
       return Object.freeze({
         replica,
         nodeId,
@@ -442,5 +452,6 @@ function normalizePlacementOwnerEvidence(options = {}) {
 
 export {
   PLACEMENT_OWNER_POLICY_FIELD,
+  isHealthyReplicaRecord,
   normalizePlacementOwnerEvidence,
 };

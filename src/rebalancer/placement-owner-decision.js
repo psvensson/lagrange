@@ -19,6 +19,7 @@ import {
   TOPOLOGY_CONTROL_PLANE_OWNER,
 } from './placement-owner-constants.js';
 import {
+  isHealthyReplicaRecord,
   normalizePlacementOwnerEvidence,
   PLACEMENT_OWNER_POLICY_FIELD,
 } from './placement-owner-evidence.js';
@@ -532,10 +533,10 @@ function normalizeIdSet(values) {
 function collectHealthyIncumbentNodeIdSet(replicas = []) {
   const incumbentNodeIds = new Set();
   for (const replica of Array.isArray(replicas) ? replicas : []) {
-    const nodeId = replica?.node_id;
-    if (typeof nodeId === 'string' && nodeId.length > 0) {
-      incumbentNodeIds.add(nodeId);
+    if (!isHealthyReplicaRecord(replica)) {
+      continue;
     }
+    incumbentNodeIds.add(replica.node_id);
   }
   return incumbentNodeIds;
 }
@@ -633,6 +634,36 @@ function hasUnplacedReadyActivationPin(policy, incumbentNodeIds, readyNodeIds) {
   );
 }
 
+function countRetainedDeferredBaseIncumbents(
+  desiredBaseCount,
+  incumbentNodeIds,
+  readyNodeIds,
+  protectedDeferred,
+  pinSet,
+) {
+  let readyIncumbents = 0;
+  let deferredUnpinned = 0;
+  let deferredPinned = 0;
+  for (const nodeId of incumbentNodeIds) {
+    if (readyNodeIds.has(nodeId)) {
+      readyIncumbents += 1;
+    } else if (protectedDeferred.has(nodeId)) {
+      if (pinSet.has(nodeId)) {
+        deferredPinned += 1;
+      } else {
+        deferredUnpinned += 1;
+      }
+    }
+  }
+  const unpinnedRetained = Math.min(desiredBaseCount, deferredUnpinned);
+  const uncoveredBaseSlots = Math.max(
+    0,
+    desiredBaseCount - unpinnedRetained - readyIncumbents,
+  );
+  const pinnedRetained = Math.min(deferredPinned, uncoveredBaseSlots);
+  return Math.min(desiredBaseCount, unpinnedRetained + pinnedRetained);
+}
+
 function resolveObserverBaseTargetCount(
   policy,
   incumbentNodeIds,
@@ -650,15 +681,15 @@ function resolveObserverBaseTargetCount(
   const pinSet = normalizeIdSet(
     policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS],
   );
-  let deferredUnpinnedIncumbents = 0;
-  for (const nodeId of incumbentNodeIds) {
-    if (!readyNodeIds.has(nodeId) && protectedDeferred.has(nodeId) &&
-        !pinSet.has(nodeId)) {
-      deferredUnpinnedIncumbents += 1;
-    }
-  }
+  const retainedDeferredBaseIncumbents = countRetainedDeferredBaseIncumbents(
+    desiredBaseCount,
+    incumbentNodeIds,
+    readyNodeIds,
+    protectedDeferred,
+    pinSet,
+  );
   return Math.min(
-    Math.max(0, desiredBaseCount - deferredUnpinnedIncumbents),
+    Math.max(0, desiredBaseCount - retainedDeferredBaseIncumbents),
     incumbentNodeIds.size,
     readyNodeIds.size,
   );
