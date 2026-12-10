@@ -13,6 +13,11 @@
 // by the pass's tenure checkpoint: a pass whose tenure ended reads nothing
 // further and admits nothing.
 import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
+import {
+  FOUNDING_STATE,
+  readFoundingAnswer,
+  readPlacementCensus,
+} from '../partition/partition-placement-admission-decision.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
   isTerminalFailedCreateOperationState,
@@ -111,13 +116,41 @@ function selectTerminalFailedCreateOperation(opRows, cleanupToken) {
   return terminalFailed[0];
 }
 
+function isPartitionUnfoundedInLedger(ledgerPartitionService, partitionId) {
+  const db = ledgerPartitionService?.db;
+  if (!db || db.open === false) return false;
+  const census = readPlacementCensus(db);
+  return readFoundingAnswer(census, {
+    partitionId,
+    entityType: UNIFIED_SERVICE_TYPE.PARTITION,
+    entityId: partitionId,
+  }).state === FOUNDING_STATE.UNFOUNDED;
+}
+
+function createUnfoundedLedgerMemo(ledgerPartitionService, partitionId) {
+  let cached = null;
+  return () => {
+    if (cached === null) cached = isPartitionUnfoundedInLedger(ledgerPartitionService, partitionId);
+    return cached;
+  };
+}
+
+function rowSatisfiesFailedCreateLedgerGate(row, partitionCleanupOnly, isUnfounded) {
+  return (row.requiresUnfoundedLedger !== true && !partitionCleanupOnly) || isUnfounded();
+}
+
 async function resolveFailedCreateCleanupCandidateUnderPass(
   owner, candidate, pass, inputsByPartition, nodeInput,
 ) {
   const {workflowOwner} = owner;
   if (!workflowOwner) return null;
+  const partitionCleanupOnly = inputsByPartition?.get(candidate.partitionId)?.cleanupOnly === true;
+  const isUnfounded = createUnfoundedLedgerMemo(
+    owner.ledgerPartitionService, candidate.partitionId,
+  );
   const rows = orderedEligibleFailedCreateRows(candidate, inputsByPartition, nodeInput);
   for (const row of rows) {
+    if (!rowSatisfiesFailedCreateLedgerGate(row, partitionCleanupOnly, isUnfounded)) continue;
     const opRows = readCreateOperationsForFailedReplica(
       owner.ledgerPartitionService, candidate.partitionId, row,
     );

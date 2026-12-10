@@ -77,7 +77,8 @@ function reevaluateCopyCandidateTarget(candidate, context) {
   const input = inputsByPartition.get(candidate.partitionId);
   const reevaluated = evaluatePartitionDeficit({
     partitionId: candidate.partitionId, replicationFactor: input.replicationFactor,
-    replicaRows: input.replicaRows, eligibility: nodeInput.eligibility,
+    replicaRows: input.replicaRows, cleanupOnly: input.cleanupOnly === true,
+    eligibility: nodeInput.eligibility,
     saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets,
     targetCapacityRanker: ranker, hostedReplicaCountsByNode,
   });

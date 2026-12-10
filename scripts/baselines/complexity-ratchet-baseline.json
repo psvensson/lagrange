@@ -569,7 +569,7 @@
   "src/node/replica-handler-remove-request-methods.js::Async method 'handleRemoveReplica'#1": 28,
   "src/node/replica-handler-runtime-metadata-methods.js::Async method 'hydrateMetadataFromAuthority'#1": 15,
   "src/node/replica-handler-runtime-metadata-methods.js::Method 'mergeHydratedServices'#1": 17,
-  "src/node/replica-handler-runtime-metadata-methods.js::Method 'resolveReplicaContext'#1": 22,
+  "src/node/replica-handler-runtime-metadata-methods.js::Method 'resolveReplicaContext'#1": 20,
   "src/node/replica-handler-runtime-methods.js::Method 'getAllLocalReplicas'#1": 15,
   "src/node/replica-handler-runtime-methods.js::Method 'getLocalReplica'#1": 21,
   "src/node/replica-handler-runtime-methods.js::Method 'getPendingRequestTrackerAggregate'#1": 19,

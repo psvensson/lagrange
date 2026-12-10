@@ -1,11 +1,58 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {TRANSPORT_EVENT} from '../constants/transport.js';
+import {OWNER_FACT_STATE} from '../control-plane/control-plane-owner-fact-read.js';
+import {CONTROL_PLANE_READINESS_DIMENSION} from
+  '../control-plane/control-plane-readiness-constants.js';
+import {COMMITTED_MEMBERSHIP_REFUSAL} from '../raft/raft-committed-membership-constants.js';
+import {
+  ownerFactEntityServiceRows,
+  readEntityServiceRowsOwnerFact,
+} from '../rebalancer/entity-service-row-read.js';
+import {REPLICA_HANDLER_DEFAULT} from './replica-handler-constants.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
+const GENESIS_GROUP_DISCOVERY_AUTHORITY_UNAVAILABLE =
+  'GENESIS_GROUP_DISCOVERY_AUTHORITY_UNAVAILABLE';
 const REPLICA_CONTEXT_METADATA_WAIT = Object.freeze({
   wait: 'REPLICA_HANDLER_DEFAULT.SYNC_TIMEOUT_MS',
   awaited: 'partition/table metadata visible to resolve the replica context',
 });
+
+function createGenesisDiscoveryAuthorityUnavailableError(partitionId, reason, cause) {
+  const error = new Error(
+    `GENESIS group discovery authority unavailable for ${partitionId}: ${reason}`,
+    {cause},
+  );
+  error.code = GENESIS_GROUP_DISCOVERY_AUTHORITY_UNAVAILABLE;
+  error.errorCode = GENESIS_GROUP_DISCOVERY_AUTHORITY_UNAVAILABLE;
+  error.reasonCode = reason;
+  error.deferRetry = true;
+  return error;
+}
+
+function shouldImmediatelyReevaluateHydratedMetadata(priorHydratedCount, hydratedRows, deadline) {
+  return priorHydratedCount === 0 && hydratedRows > 0 && Date.now() <= deadline;
+}
+
+function waitForMetadataResolutionPoll(signal, intervalMs) {
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    let onAbort = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (onAbort) signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
+      resolve();
+    };
+    onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      finish();
+    };
+    timer = setTimeout(finish, intervalMs);
+    signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+  });
+}
 
 /**
  * The replica-context metadata wait spent its bound: one wait_bound_spent
@@ -78,6 +125,10 @@ function assignReplicaHandlerRuntimeMetadataMethods(
           this.clearHydratedMetadataSnapshot(partitionId);
           return context;
         } catch (error) {
+          const verifiedContext = await this.tryResolveAuthoritativeGenesisContext(
+            error, partitionId, replicaId, options,
+          );
+          if (verifiedContext) return verifiedContext;
           if (!this.isTransientMetadataResolutionError(error)) {
             this.clearHydratedMetadataSnapshot(partitionId);
             throw error;
@@ -100,29 +151,17 @@ function assignReplicaHandlerRuntimeMetadataMethods(
             );
             metadataWaitLogged = true;
           }
-          if (priorHydratedCount === 0 && hydratedRows > 0 && Date.now() <= deadline) {
+          if (shouldImmediatelyReevaluateHydratedMetadata(
+            priorHydratedCount, hydratedRows, deadline,
+          )) {
             continue;
           }
         }
         this.throwIfShuttingDown();
-        const signal = this.shutdownAbortController?.signal || null;
-        await new Promise((resolve) => {
-          let settled = false;
-          let timer = null;
-          let onAbort = null;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            if (onAbort) signal?.removeEventListener(TRANSPORT_EVENT.ABORT, onAbort);
-            resolve();
-          };
-          onAbort = () => {
-            if (timer !== null) clearTimeout(timer);
-            finish();
-          };
-          timer = setTimeout(finish, METADATA_RESOLUTION_POLL_INTERVAL_MS);
-          signal?.addEventListener(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
-        });
+        await waitForMetadataResolutionPoll(
+          this.shutdownAbortController?.signal || null,
+          METADATA_RESOLUTION_POLL_INTERVAL_MS,
+        );
         this.throwIfShuttingDown();
       }
       reportReplicaContextMetadataSpent(this, {
@@ -214,15 +253,10 @@ function assignReplicaHandlerRuntimeMetadataMethods(
         start: partition.partition_key_start ?? null,
         end: partition.partition_key_end ?? null,
       };
-      const cachedServices = this.systemTableCache.filter(
-        SYSTEM_TABLE_NAME.SERVICES,
-        (service) =>
-          service.partition_id === partitionId &&
-          service.service_type === REPLICA_HANDLER_SERVICE.TYPE,
-      );
-      const observedServices = this.mergeHydratedServices(
-        cachedServices,
-        hydratedMetadata?.serviceRows || [],
+      const observedServices = this.resolveObservedPartitionServices(
+        partitionId,
+        hydratedMetadata,
+        options,
       );
       // The new replica's membership is its validated committed-membership
       // stamp alone (owner decision O1): the dispatched replica ids and this
@@ -243,6 +277,102 @@ function assignReplicaHandlerRuntimeMetadataMethods(
         existingReplicaCount: stamped.existingReplicaCount,
         bootstrapMembership: stamped.bootstrapMembership,
       };
+    }
+    /**
+     * Resolve observed SERVICES rows for bootstrap discovery: authoritative
+     * rows when explicitly provided, otherwise cached merged with hydrated.
+     * @param {string} partitionId - Partition ID.
+     * @param {Object|null} hydratedMetadata - Hydrated metadata snapshot.
+     * @param {Object} options - Resolution options.
+     * @return {Array<Object>} Partition service rows.
+     * @private
+     */
+    resolveObservedPartitionServices(partitionId, hydratedMetadata, options) {
+      if (Array.isArray(options.authoritativeServiceRows)) {
+        return options.authoritativeServiceRows;
+      }
+      return this.mergeHydratedServices(
+        this.systemTableCache.filter(
+          SYSTEM_TABLE_NAME.SERVICES,
+          (service) =>
+            service.partition_id === partitionId &&
+            service.service_type === REPLICA_HANDLER_SERVICE.TYPE,
+        ),
+        hydratedMetadata?.serviceRows || [],
+      );
+    }
+    /**
+     * Whether this handler has an authoritative control-plane read collaborator
+     * capable of leader-qualified SERVICES reads.
+     * @return {boolean} True when an authoritative read collaborator is wired.
+     * @private
+     */
+    hasAuthoritativeGenesisDiscoveryGateway() {
+      if (this.controlPlaneSystemTableGateway) {
+        return true;
+      }
+      return Boolean(this.cdcIntegrationService?.executeAuthoritativeSystemTableRead);
+    }
+    /**
+     * On a cached GENESIS_REFUSED_GROUP_EXISTS hit with an authoritative
+     * control-plane gateway available, re-verify against the services-p1 leader.
+     * @param {Error} error - Caught resolution error.
+     * @param {string} partitionId - Partition ID.
+     * @param {string} replicaId - Replica ID.
+     * @param {Object} options - Original resolveReplicaContext options.
+     * @return {Promise<Object|null>} Verified context or null when not applicable.
+     * @private
+     */
+    async tryResolveAuthoritativeGenesisContext(error, partitionId, replicaId, options) {
+      if (error?.code !== COMMITTED_MEMBERSHIP_REFUSAL.GENESIS_REFUSED_GROUP_EXISTS ||
+          !this.hasAuthoritativeGenesisDiscoveryGateway()) {
+        return null;
+      }
+      const gateway = this.getControlPlaneSystemTableGateway();
+      const authoritativeServiceRows =
+        await this.readAuthoritativeGenesisDiscoveryServices(gateway, partitionId, error);
+      this.throwIfShuttingDown();
+      try {
+        return this.resolveReplicaContext(partitionId, replicaId, {
+          ...options,
+          authoritativeServiceRows,
+        });
+      } finally {
+        this.clearHydratedMetadataSnapshot(partitionId);
+      }
+    }
+    /**
+     * Authoritatively verify partition SERVICES rows via the services-p1 leader
+     * owner-fact read after a cached GENESIS_REFUSED_GROUP_EXISTS hit. Never
+     * bypasses O1: an unavailable or incomplete authoritative read fails closed
+     * with a typed retryable deferral.
+     * @param {string} partitionId - Partition ID.
+     * @param {Error} refusalError - Original GENESIS_REFUSED_GROUP_EXISTS error.
+     * @return {Promise<Array<Object>>} Complete authoritative partition service rows.
+     * @private
+     */
+    async readAuthoritativeGenesisDiscoveryServices(gateway, partitionId, refusalError) {
+      const timeoutMs = Number.isSafeInteger(this.syncTimeoutMs) && this.syncTimeoutMs > 0 ?
+        this.syncTimeoutMs :
+        REPLICA_HANDLER_DEFAULT.SYNC_TIMEOUT_MS;
+      const identity = {
+        entityType: REPLICA_HANDLER_SERVICE.TYPE,
+        entityId: partitionId,
+      };
+      const fact = await readEntityServiceRowsOwnerFact(gateway, identity, {
+        timeoutMs,
+        routingReadinessDimension:
+          CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+      });
+      if (fact.state !== OWNER_FACT_STATE.READY) {
+        this.clearHydratedMetadataSnapshot(partitionId);
+        throw createGenesisDiscoveryAuthorityUnavailableError(
+          partitionId,
+          fact.reason,
+          refusalError,
+        );
+      }
+      return ownerFactEntityServiceRows(fact, identity);
     }
     /**
      * Hydrate replica metadata from authoritative system-table SQL queries.

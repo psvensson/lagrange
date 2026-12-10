@@ -250,6 +250,7 @@ documentClass: generated
 - [replica-placement-owner-remove.js](replica-placement-owner-remove.js) - Public entry: canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass. (importers: one)
 - [replica-placement-owner-retained-repair-routing.js](replica-placement-owner-retained-repair-routing.js) - No leading comment; first export: prepareRetainedPlacementRepairBody. (importers: one)
 - [replica-placement-owner-retained-repair-statement.js](replica-placement-owner-retained-repair-statement.js) - No leading comment; first export: buildCurrentRetainedCopyPolicy. (importers: few)
+- [replica-placement-owner-target-selection.js](replica-placement-owner-target-selection.js) - Deterministic copy-target feasibility and ranking for the replica placement owner: selects eligible target nodes off... (importers: one)
 - [replica-placement-owner-tenure.js](replica-placement-owner-tenure.js) - Public entry: createTenureCustody, isTermStartApplied, tenureFenceRefusal, PLACEMENT_TERM_START, PLACEMENT_TENURE_FENCE. (importers: one)
 - [replica-placement-owner-transport.js](replica-placement-owner-transport.js) - No leading comment; first export: resolvePlacementLedgerDelivery. (importers: few)
 - [replica-placement-owner-wake-filters.js](replica-placement-owner-wake-filters.js) - Decide whether a committed `replica_operations` ledger entry must wake the placement owner, using only typed command... (importers: few)

@@ -7,10 +7,15 @@ import {
   buildSchemaProvisioningChildIntent,
 } from './schema-provisioning-child-intent.js';
 import {
-  censusRowOf, isFoundingRefusalAdoptable, readFoundingAnswer, refusalOfFoundingAnswer,
+  FOUNDING_STATE, censusRowOf, readFoundingAnswer,
+  refusalOfFoundingAnswer,
 } from '../partition/partition-placement-admission-decision.js';
-import {PLACEMENT_OUTCOME, PLACEMENT_REFUSAL} from
-  '../rebalancer/replica-placement-owner-constants.js';
+import {
+  assertUnfoundedPartitionServicesClear,
+  isUnadoptableFoundingRefusal,
+  priorFounderOperationIdsOf,
+  throwFoundingPlacementError,
+} from './founding-services-guard.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
 import {isBootstrapTopologyDispatchDeferred} from '../rebalancer/replica-status.js';
 import {OPERATION_OWNER_TURN_POLICY} from '../rebalancer/operation-owner-turn-policy.js';
@@ -61,44 +66,10 @@ function isAdoptableAnswer(foundingAnswer) {
   return foundingAnswer?.adoptable === true;
 }
 
-const PLACEMENT_FOUND_REFUSED_CODE = 'PLACEMENT_FOUND_REFUSED';
-
 // The partition already serves: its routable replicas meet a positive required minimum.
 function isServingMinimum(options, routableNodeIdSet) {
   const minimum = options?.minimumRoutableReplicaCount;
   return Number.isInteger(minimum) && minimum > 0 && routableNodeIdSet.size >= minimum;
-}
-
-// A live generation this attempt may not adopt (a competing or partial set) defers the attempt and
-// names its live operations. It clears when those rows leave the live census (a FAILED step) or
-// when the existing routable replicas already meet the minimum (the partition needs no FOUND). An
-// ACTIVE generation never leaves the census, so an unservable one holds the deferral without bound
-// (the declared out-of-scope class), unless the partition already serves its routable minimum.
-// Every other refusal keeps its code and meaning.
-function isUnadoptableFoundingRefusal(result, foundingIntentId) {
-  return result?.outcome === PLACEMENT_OUTCOME.REFUSED &&
-    result.reason === PLACEMENT_REFUSAL.ALREADY_FOUNDED &&
-    !isFoundingRefusalAdoptable(result, foundingIntentId);
-}
-
-function throwFoundingPlacementError(partitionId, answer, result, foundingIntentId) {
-  const failureCode = result?.reason || PLACEMENT_FOUND_REFUSED_CODE;
-  const unadoptable = isUnadoptableFoundingRefusal(result, foundingIntentId);
-  const liveIds = unadoptable && Array.isArray(result.operationIds) ? [...result.operationIds] : [];
-  const liveSuffix = unadoptable ? ` (live founders ${liveIds})` : '';
-  const error = new Error(
-    `Founding placement admission refused for ${partitionId}: ${failureCode}${liveSuffix}`);
-  error.code = failureCode;
-  error.failureCode = failureCode;
-  error.entryId = answer?.entryId || null;
-  error.placementResult = result || null;
-  error.admissionAnswer = answer || null;
-  if (unadoptable) {
-    error.retryable = true;
-    error.deferRetry = true;
-    error.operationIds = liveIds;
-  }
-  throw error;
 }
 
 function isPlanningIdentityChangedRejection(rejection) {
@@ -463,13 +434,19 @@ class SQLQueryEngineProvisioningAdmissionMethods {
     const rows = await repository.readRequiredEntityOperationRows(
       SERVICE_TYPE.PARTITION, partitionId,
     );
+    const censusRows = rows.map(censusRowOf);
     const foundingIntentId = foundingIntentIdOf(workflowId, partitionId);
-    const answer = readFoundingAnswer(rows.map(censusRowOf), {
+    const answer = readFoundingAnswer(censusRows, {
       partitionId, entityType: SERVICE_TYPE.PARTITION, entityId: partitionId, foundingIntentId,
     });
+    const servingMinimum = isServingMinimum(options, routableNodeIdSet);
+    if (!servingMinimum && answer.state === FOUNDING_STATE.UNFOUNDED) {
+      await assertUnfoundedPartitionServicesClear({
+        partitionId, coordinator, priorFounderOperationIds: priorFounderOperationIdsOf(censusRows),
+      });
+    }
     const refusal = refusalOfFoundingAnswer(answer, foundingIntentId);
-    if (!isServingMinimum(options, routableNodeIdSet) &&
-        isUnadoptableFoundingRefusal(refusal, foundingIntentId)) {
+    if (!servingMinimum && isUnadoptableFoundingRefusal(refusal, foundingIntentId)) {
       throwFoundingPlacementError(partitionId, null, refusal, foundingIntentId);
     }
     return answer;

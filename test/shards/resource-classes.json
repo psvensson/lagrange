@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3022,
+    "ordinary": 3023,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3049,
-  "digest": "fnv1a32-5c9942dc",
+  "censusSize": 3050,
+  "digest": "fnv1a32-af7d770d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2183,6 +2183,7 @@
     "test/rebalancer/existing-group-add-topology-guard.test.js": "ordinary",
     "test/rebalancer/failed-authoritative-read-admission-verdict.test.js": "ordinary",
     "test/rebalancer/failed-create-cleanup-recovery-owner-lifetime.test.js": "ordinary",
+    "test/rebalancer/failed-founder-cleanup-w1-live3.test.js": "ordinary",
     "test/rebalancer/formation-barrier-recovery-mutation-admission.test.js": "ordinary",
     "test/rebalancer/formation-barrier-spread-cure-lane-discrimination.test.js": "ordinary",
     "test/rebalancer/formation-cure-reservation-progress-obligation.test.js": "ordinary",

@@ -33,6 +33,7 @@ documentClass: generated
 - [durable-schema-planning-retention.js](durable-schema-planning-retention.js) - No leading comment; first export: shouldRetainDurableSchemaPlanningOperations. (importers: one)
 - [emit-primitive.js](emit-primitive.js) - Emit primitive - ctx.emit(key, value). (importers: few)
 - [execution-context.js](execution-context.js) - ExecutionContext - the distributed context object passed to user functions inside `runtime.run`. (importers: many)
+- [founding-services-guard.js](founding-services-guard.js) - Authoritative SERVICES guard before admitting a fresh FOUND on an UNFOUNDED partition: prevents minting doomed... (importers: few)
 - [guardrail-constants.js](guardrail-constants.js) - Constants for budget enforcement, lineage tracking, dedupe registry, and cancellation tokens. (importers: many)
 - [index.js](index.js) - SQL Query Engine module exports. (importers: few)
 - [internal-sql-adapter.js](internal-sql-adapter.js) - InternalSqlAdapter - adapter for in-process SQL calls. (importers: few)
