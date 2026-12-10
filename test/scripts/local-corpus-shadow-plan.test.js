@@ -28,7 +28,7 @@ import {SENTINEL_REGISTRY, SENTINEL_TEST} from './sentinel-impact-registry-fixtu
 const G = SHADOW_GLOBAL_REFUSAL;
 const R = SHADOW_OBLIGATION_REASON;
 const UTF8 = 'utf8';
-const NOW = 1_760_000_000_000;
+const NOW = Date.now();
 const QUIET_HOST = Object.freeze({waitedMs: 0, load: 0.1, skipped: false});
 const CLI_SCRIPT = path.resolve('scripts/execution-census/local-corpus-shadow-plan.js');
 const GATE_CHECKS = Object.freeze([
