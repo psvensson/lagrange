@@ -27,7 +27,11 @@ function makeEngineStub(executed) {
   return {
     executeQuery: async (sql, params, options) => {
       executed.push({sql, options});
-      return {success: true, rows: []};
+      return {
+        affectedRows: sql.startsWith('UPDATE') ? 1 : 0,
+        rows: [],
+        success: true,
+      };
     },
     getTableInfo: () => null,
     getTablePartitions: () => [],
@@ -178,10 +182,14 @@ test('W5.4: activation lease coordination SQL requires leader authority ' +
     'svc-activation-wire',
     'node-activation-wire',
   );
+  await owner.callCellInvoker._activationLeases.readLease(
+    'svc-activation-wire',
+    'node-activation-wire',
+  );
   const leaseStatements = executed.filter((entry) =>
     entry.sql.includes(TABLES.CALL_ACTIVATION_LEASES));
-  t.ok(leaseStatements.length >= 1,
-    'activation lease publish issued SQL against call_activation_leases');
+  t.ok(leaseStatements.length >= 3,
+    'activation lease publish and read issued INSERT, UPDATE, and SELECT SQL');
   t.ok(
     leaseStatements.every((entry) => entry.options?.requireLeader === true),
     'every activation lease SQL call enforces requireLeader: true',

@@ -382,6 +382,8 @@ function buildRangeStepExecOptions(options, tableName, accumulatedBytes, accumul
     resultMaxRows: remainingBudget(options.resultMaxRows, accumulatedRows),
     tableName,
     safeIntegers: true,
+    ...(options.requireLeader === true ? {requireLeader: true} : {}),
+    ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
   };
 }
 
@@ -423,7 +425,7 @@ async function executeRangeOrderedLimitFetch({
   targetRows,
 }) {
   const preferLeader =
-    options.preferLeader === true ||
+    options.preferLeader === true || options.requireLeader === true ||
     Boolean(tableName && INITIAL_PARTITION_IDS[tableName]);
   const startedAtMs = Date.now();
   const results = [];

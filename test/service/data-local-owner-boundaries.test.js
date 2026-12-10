@@ -33,6 +33,13 @@ import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {ConfigurationManager} from
   '../../src/config/configuration-manager.js';
 import {CDC_OPERATION, TABLES} from '../../src/constants/index.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  buildControlPlaneReadAuthority,
+} from '../../src/control-plane/control-plane-system-table-gateway-read-contracts.js';
 import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
 import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
 import {
@@ -241,7 +248,11 @@ test('the lease owner writes exactly the activation lease system table, ' +
   const owner = createCallActivationLeaseOwner({
     executeInternal: async (sql) => {
       statements.push(sql);
-      return {rows: [], success: true};
+      return {
+        affectedRows: sql.startsWith('UPDATE') ? 1 : 0,
+        rows: [],
+        success: true,
+      };
     },
     leaseMs: 60000,
     nowProvider: () => 1_700_000_000_000,
@@ -520,5 +531,291 @@ async (t) => {
   );
   t.same(harness.sqliteErrors, [],
     'INSERT OR IGNORE suppresses uidx_call_activation_lease_target UNIQUE error');
+  t.end();
+});
+
+test('W5.5: settledReplay (unknown affectedRows) forces authoritative ' +
+  'readback instead of assuming UPDATE succeeded', async (t) => {
+  const statements = [];
+  const requestedExpiry = BASE_NOW_MS + LEASE_MS_120S;
+  const authoritativeExpiry = requestedExpiry + 30_000;
+  const replaySuccessOwner = createCallActivationLeaseOwner({
+    executeInternal: async (sql) => {
+      statements.push(sql);
+      if (sql.startsWith('INSERT') || sql.startsWith('UPDATE')) {
+        return {rows: [], settledReplay: true, success: true};
+      }
+      return {
+        rows: [{
+          lease_expires_at: authoritativeExpiry,
+          lease_id: buildActivationLeaseId(SERVICE_ID, NODE_ID),
+        }],
+        success: true,
+      };
+    },
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => BASE_NOW_MS,
+  });
+  const lease = await replaySuccessOwner.publishActivationLease(
+    SERVICE_ID, NODE_ID,
+  );
+  t.equal(statements.length, 3,
+    'settledReplay runs INSERT OR IGNORE, UPDATE, and authoritative SELECT readback');
+  t.equal(lease.leaseExpiresAt, authoritativeExpiry,
+    'returns authoritative stored expiry verified by readback');
+
+  const replayMissingOwner = createCallActivationLeaseOwner({
+    executeInternal: async (sql) => {
+      if (sql.startsWith('INSERT') || sql.startsWith('UPDATE')) {
+        return {rows: [], settledReplay: true, success: true};
+      }
+      return {rows: [], success: true};
+    },
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => BASE_NOW_MS,
+  });
+  await t.rejects(
+    replayMissingOwner.publishActivationLease(SERVICE_ID, NODE_ID),
+    {code: 'CALL_ACTIVATION_LEASE_NOT_PERSISTED'},
+    'settledReplay with absent row on readback fails closed',
+  );
+  t.end();
+});
+
+test('W5.6: authoritative readback observing storedExpiry < requestedExpiry ' +
+  'fails closed instead of masking with Math.max', async (t) => {
+  const shorterExpiry = BASE_NOW_MS + LEASE_MS_120S - 5_000;
+  const owner = createCallActivationLeaseOwner({
+    executeInternal: async (sql) => {
+      if (sql.startsWith('INSERT') || sql.startsWith('UPDATE')) {
+        return {affectedRows: 0, rows: [], success: true};
+      }
+      return {
+        rows: [{
+          lease_expires_at: shorterExpiry,
+          lease_id: buildActivationLeaseId(SERVICE_ID, NODE_ID),
+        }],
+        success: true,
+      };
+    },
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => BASE_NOW_MS,
+  });
+  await t.rejects(
+    owner.publishActivationLease(SERVICE_ID, NODE_ID),
+    {code: 'CALL_ACTIVATION_LEASE_NOT_PERSISTED'},
+    'shorter stored expiry after 0-row UPDATE throws instead of fabricating requestedExpiry',
+  );
+  t.end();
+});
+
+test('W5.7: real SQLQueryEngine SELECT with requireLeader + OWNER_RPC_REQUIRED ' +
+  'refuses follower-only routing and fails closed on authoritative view failure',
+async (t) => {
+  const leaseReadAuthority = buildControlPlaneReadAuthority({
+    authoritativeReadMode:
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+    leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+  });
+  const selectSql =
+    'SELECT lease_id, service_id, node_id, lease_expires_at, requested_at ' +
+    `FROM ${TABLES.CALL_ACTIVATION_LEASES} ` +
+    `WHERE lease_id = '${buildActivationLeaseId(SERVICE_ID, NODE_ID)}'`;
+
+  // Case A: published leader is offline, only a follower is active, no
+  // authoritativeControlPlaneView attached (routed SELECT path).
+  const followerOnlyCache = new SystemTableCache();
+  followerOnlyCache.applySystemTableChange(TABLES.TABLES, CDC_OPERATION.UPSERT, {
+    active_partition_version: 1,
+    primary_key: 'lease_id',
+    table_id: TABLES.CALL_ACTIVATION_LEASES,
+    table_name: TABLES.CALL_ACTIVATION_LEASES,
+  });
+  followerOnlyCache.applySystemTableChange(
+    TABLES.PARTITIONS,
+    CDC_OPERATION.UPSERT,
+    {
+      leader_node_id: 'offline-leader-node',
+      partition_id: LEASE_PARTITION_ID,
+      partition_key_end: null,
+      partition_key_start: null,
+      partition_version: 1,
+      state: 'NORMAL',
+      table_name: TABLES.CALL_ACTIVATION_LEASES,
+    },
+  );
+  followerOnlyCache.applySystemTableChange(
+    TABLES.SERVICES,
+    CDC_OPERATION.UPSERT,
+    {
+      address: `follower-node/partition/${LEASE_PARTITION_ID}`,
+      node_id: 'follower-node',
+      partition_id: LEASE_PARTITION_ID,
+      raft_role: 'follower',
+      service_id: `${LEASE_PARTITION_ID}-r2`,
+      service_type: 'partition',
+      status: 'active',
+    },
+  );
+  const followerDeliveries = [];
+  const routedEngine = new SQLQueryEngine({
+    autoStartDistributedTransactionRecovery: false,
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    messageRouter: {
+      async deliver(address, message) {
+        followerDeliveries.push({address, message});
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          count: 1,
+          partitionId: LEASE_PARTITION_ID,
+          rows: [{lease_id: 'stale-follower-row', lease_expires_at: 1}],
+          success: true,
+        });
+      },
+      send: async () => ({success: true}),
+    },
+    nodeId: NODE_ID,
+    systemCache: followerOnlyCache,
+  });
+  t.teardown(async () => routedEngine.shutdown());
+
+  const routedResult = await routedEngine.executeQuery(selectSql, [], {
+    readAuthority: leaseReadAuthority,
+    requireLeader: true,
+    sessionId: 'w5-follower-refusal',
+    timeoutMs: 150,
+  });
+  t.equal(routedResult.success, false,
+    'routed SELECT with requireLeader + OWNER_RPC_REQUIRED fails closed when only follower is active');
+  const requireLeaderOnlyResult = await routedEngine.executeQuery(selectSql, [], {
+    requireLeader: true,
+    sessionId: 'w5-require-leader-only',
+    timeoutMs: 150,
+  });
+  t.equal(requireLeaderOnlyResult.success, false,
+    'routed SELECT with requireLeader: true alone also fails closed when only follower is active');
+  t.equal(followerDeliveries.length, 0,
+    'follower replica is never contacted when published leader is absent');
+
+  // Case B: no leader published yet, follower is probed with leaderRead fence
+  // header so a follower refuses typed NOT_LEADER.
+  const noLeaderCache = new SystemTableCache();
+  noLeaderCache.applySystemTableChange(TABLES.TABLES, CDC_OPERATION.UPSERT, {
+    active_partition_version: 1,
+    primary_key: 'lease_id',
+    table_id: TABLES.CALL_ACTIVATION_LEASES,
+    table_name: TABLES.CALL_ACTIVATION_LEASES,
+  });
+  noLeaderCache.applySystemTableChange(
+    TABLES.PARTITIONS,
+    CDC_OPERATION.UPSERT,
+    {
+      leader_node_id: null,
+      partition_id: LEASE_PARTITION_ID,
+      partition_key_end: null,
+      partition_key_start: null,
+      partition_version: 1,
+      state: 'NORMAL',
+      table_name: TABLES.CALL_ACTIVATION_LEASES,
+    },
+  );
+  noLeaderCache.applySystemTableChange(
+    TABLES.SERVICES,
+    CDC_OPERATION.UPSERT,
+    {
+      address: `follower-node/partition/${LEASE_PARTITION_ID}`,
+      node_id: 'follower-node',
+      partition_id: LEASE_PARTITION_ID,
+      raft_role: 'follower',
+      service_id: `${LEASE_PARTITION_ID}-r2`,
+      service_type: 'partition',
+      status: 'active',
+    },
+  );
+  const wireRequests = [];
+  const noLeaderEngine = new SQLQueryEngine({
+    autoStartDistributedTransactionRecovery: false,
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    messageRouter: {
+      async deliver(address, message) {
+        wireRequests.push({address, message});
+        if (message?.leaderRead) {
+          return buildDeliveryEnvelope({acknowledged: true}, {
+            error: 'not_leader',
+            errorCode: 'NOT_LEADER',
+            partitionId: LEASE_PARTITION_ID,
+            success: false,
+          });
+        }
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          count: 1,
+          partitionId: LEASE_PARTITION_ID,
+          rows: [{lease_id: 'stale-follower-row', lease_expires_at: 1}],
+          success: true,
+        });
+      },
+      send: async () => ({success: true}),
+    },
+    nodeId: NODE_ID,
+    systemCache: noLeaderCache,
+  });
+  t.teardown(async () => noLeaderEngine.shutdown());
+
+  const noLeaderResult = await noLeaderEngine.executeQuery(selectSql, [], {
+    readAuthority: leaseReadAuthority,
+    requireLeader: true,
+    sessionId: 'w5-leader-read-header',
+    timeoutMs: 150,
+  });
+  t.equal(noLeaderResult.success, false,
+    'unleaded probe fails closed when follower rejects leaderRead');
+  t.ok(wireRequests.length > 0 && wireRequests.every((r) => Boolean(r.message?.leaderRead)),
+    'every routed request stamps leaderRead fence on the wire');
+
+  // Case C: authoritativeControlPlaneView present and OWNER_RPC_REQUIRED fails
+  // -> must fail closed instead of falling through to messageRouter.
+  const viewFallbackDeliveries = [];
+  const viewEngine = new SQLQueryEngine({
+    authoritativeControlPlaneView: {
+      async readRows() {
+        return {
+          error: 'leader_unavailable',
+          failureCode: 'NOT_LEADER',
+          rows: [],
+          source: 'unavailable',
+          success: false,
+        };
+      },
+    },
+    autoStartDistributedTransactionRecovery: false,
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    messageRouter: {
+      async deliver(address, message) {
+        viewFallbackDeliveries.push({address, message});
+        return buildDeliveryEnvelope({acknowledged: true}, {
+          count: 1,
+          partitionId: LEASE_PARTITION_ID,
+          rows: [{lease_id: 'unauthorized-fallback-row', lease_expires_at: 1}],
+          success: true,
+        });
+      },
+      send: async () => ({success: true}),
+    },
+    nodeId: NODE_ID,
+    systemCache: followerOnlyCache,
+  });
+  t.teardown(async () => viewEngine.shutdown());
+
+  const viewResult = await viewEngine.executeQuery(selectSql, [], {
+    readAuthority: leaseReadAuthority,
+    requireLeader: true,
+    sessionId: 'w5-view-fail-closed',
+    timeoutMs: 150,
+  });
+  t.equal(viewResult.success, false,
+    'failed OWNER_RPC_REQUIRED authoritative view read fails closed');
+  t.equal(viewResult.error, 'leader_unavailable',
+    'preserves authoritative view failure error');
+  t.equal(viewFallbackDeliveries.length, 0,
+    'never falls through to routed delivery after OWNER_RPC_REQUIRED failure');
   t.end();
 });

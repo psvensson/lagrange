@@ -7,8 +7,10 @@ import {
 import {throwIfCancellationRequested} from './query-cancellation.js';
 import {buildControlPlaneReadAuthority} from
   '../control-plane/control-plane-system-table-gateway-read-contracts.js';
-import {CONTROL_PLANE_AUTHORITATIVE_READ_MODE} from
-  '../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../control-plane/control-plane-system-table-gateway-constants.js';
 import {
   collectAllBaseTableNames,
   hasSubqueryCteOrCompound,
@@ -99,6 +101,38 @@ function resolveSuppliedSystemTableReadAuthority(queryOptions) {
     ADMISSIBLE_SYSTEM_TABLE_SELECT_READ_MODES.includes(
       candidate.authoritativeReadMode,
     ) ? candidate : null;
+}
+
+function requiresLeaderReadAuthority(queryOptions) {
+  return queryOptions?.requireLeader === true ||
+    queryOptions?.readAuthority?.leaderMode ===
+      CONTROL_PLANE_READ_LEADER_MODE.REQUIRED;
+}
+
+function requiresFailClosedSystemTableAuthority(readAuthority) {
+  return readAuthority?.authoritativeReadMode ===
+      CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED ||
+    readAuthority?.leaderMode === CONTROL_PLANE_READ_LEADER_MODE.REQUIRED;
+}
+
+function canUseAuthoritativeSystemTableReadLane(
+  engine,
+  tableName,
+  ast,
+  rawSql,
+  queryOptions,
+  suppliedReadAuthority,
+) {
+  if (!rawSql || !engine.isSystemTable(tableName)) {
+    return false;
+  }
+  if (queryOptions?.preferLeader === true) {
+    return false;
+  }
+  if (queryOptions?.requireLeader === true && !suppliedReadAuthority) {
+    return false;
+  }
+  return !(Array.isArray(ast?.joins) && ast.joins.length > 0);
 }
 
 function buildAuthoritativeSystemTableReadOptions(
@@ -318,7 +352,9 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
     transactionRead,
     preferSameLatencyGroup = false,
   ) {
-    if (transactionRead) return true;
+    if (transactionRead || requiresLeaderReadAuthority(queryOptions)) {
+      return true;
+    }
     if (typeof queryOptions?.preferLeader === 'boolean') {
       return queryOptions.preferLeader;
     }
@@ -533,12 +569,18 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
   ) {
     const authoritativeControlPlaneView =
       this.getAuthoritativeControlPlaneView();
+    const suppliedReadAuthority =
+      resolveSuppliedSystemTableReadAuthority(queryOptions);
     if (
-      !rawSql ||
-      queryOptions?.preferLeader === true ||
-      !this.isSystemTable(tableName) ||
       !authoritativeControlPlaneView ||
-      (Array.isArray(ast?.joins) && ast.joins.length > 0)
+      !canUseAuthoritativeSystemTableReadLane(
+        this,
+        tableName,
+        ast,
+        rawSql,
+        queryOptions,
+        suppliedReadAuthority,
+      )
     ) {
       return null;
     }
@@ -565,7 +607,8 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
         expectedUniqueKeyCount,
       ),
     );
-    if (!localResult?.success) {
+    if (!localResult?.success &&
+        !requiresFailClosedSystemTableAuthority(suppliedReadAuthority)) {
       return null;
     }
 

@@ -379,6 +379,8 @@ export function selectRequestOptions(queryOptions, sessionId, transactionRead) {
     processPool: queryOptions.processPool,
     sessionOptions: queryOptions.sessionOptions,
     safeIntegers: queryOptions.safeIntegers === true,
+    ...(queryOptions.requireLeader === true ? {requireLeader: true} : {}),
+    ...(queryOptions.readAuthority ? {readAuthority: queryOptions.readAuthority} : {}),
   };
 }
 

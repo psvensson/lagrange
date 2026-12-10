@@ -162,10 +162,11 @@ function createCallActivationLeaseOwner(options = {}) {
   async function resolveAuthoritativeExpiry(leaseId, requestedExpiry) {
     const existing = await readLeaseById(leaseId);
     const storedExpiry = Number(existing?.lease_expires_at);
-    if (!existing || !Number.isFinite(storedExpiry)) {
+    if (!existing || !Number.isFinite(storedExpiry) ||
+        storedExpiry < requestedExpiry) {
       throw createLeaseNotPersistedError(leaseId);
     }
-    return Math.max(requestedExpiry, storedExpiry);
+    return storedExpiry;
   }
 
   /**
@@ -211,9 +212,9 @@ function createCallActivationLeaseOwner(options = {}) {
       ),
     );
     const effectiveExpiresAt =
-      extractAffectedRows(updateResult) === ZERO_AFFECTED_ROWS ?
-        await resolveAuthoritativeExpiry(leaseId, leaseExpiresAt) :
-        leaseExpiresAt;
+      extractAffectedRows(updateResult) === SINGLE_AFFECTED_ROW ?
+        leaseExpiresAt :
+        await resolveAuthoritativeExpiry(leaseId, leaseExpiresAt);
     return Object.freeze({leaseExpiresAt: effectiveExpiresAt, leaseId});
   }
 

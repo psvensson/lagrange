@@ -273,7 +273,7 @@ const queryExecutorJoinExecutionMethods = {
       partitionIds.length,
     );
     const preferLeader =
-      options.preferLeader === true ||
+      options.preferLeader === true || options.requireLeader === true ||
       Boolean(tableName && INITIAL_PARTITION_IDS[tableName]);
     const buildExecOpts = (maxBytes, maxRows) => ({
       sessionId: options.sessionId,
@@ -287,6 +287,8 @@ const queryExecutorJoinExecutionMethods = {
       resultMaxRows: maxRows,
       tableName,
       safeIntegers: true,
+      ...(options.requireLeader === true ? {requireLeader: true} : {}),
+      ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
     });
 
     const results = await this.executeOnPartitions(
@@ -637,7 +639,7 @@ const queryExecutorJoinExecutionMethods = {
       sqlParams,
       queryTimestamp,
       true,
-      options.preferLeader || false,
+      options.preferLeader === true || options.requireLeader === true,
       options.preferSameLatencyGroup === true,
       {
         sessionId: options.sessionId,
@@ -651,6 +653,8 @@ const queryExecutorJoinExecutionMethods = {
         cancellationToken: options.cancellationToken || null,
         tableName,
         safeIntegers: true,
+        ...(options.requireLeader === true ? {requireLeader: true} : {}),
+        ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
       },
     );
     fanoutMetrics.push(this.getLastCoordinatorMetrics());
