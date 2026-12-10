@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 326,
-    "query-sql": 257,
+    "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 181,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3050,
-  "digest": "fnv1a32-75ad902b",
+  "censusSize": 3053,
+  "digest": "fnv1a32-95ad0d77",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-9a2f8b78",
+  "observationDigest": "fnv1a32-009108e7",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1897,6 +1897,9 @@
     "test/query/schema-provisioning-retry-row-read.test.js": "query-sql",
     "test/query/schema-provisioning-transient-collision.test.js": "query-sql",
     "test/query/select-no-from.test.js": "query-sql",
+    "test/query/select-split-retirement-replan.test.js": "query-sql",
+    "test/query/select-split-retirement-review-witnesses.test.js": "query-sql",
+    "test/query/select-split-retirement-transaction.test.js": "query-sql",
     "test/query/self-published-leader-term-fenced-peer-probing.test.js": "query-sql",
     "test/query/service-lifecycle-call-invocation.test.js": "query-sql",
     "test/query/service-lifecycle-sql-control-surface.test.js": "query-sql",
@@ -22361,6 +22364,48 @@
         "src/control-plane/projection-readiness-constants.js",
         "src/partition/partition-participant-transaction-constants.js",
         "test/test-helpers/participant-protocol-double.js"
+      ]
+    },
+    "test/query/select-split-retirement-replan.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/index-management/global-index-catalog-contract.js",
+        "src/partition/partition-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/select-split-retirement-review-witnesses.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/index-management/global-index-catalog-contract.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-operation-port-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/select-split-retirement-transaction.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/index-management/global-index-catalog-contract.js",
+        "src/partition/partition-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/application-database-error.js",
+        "src/query/application-database.js",
+        "src/query/distributed/distributed-transaction-commit-point.js",
+        "src/raft/raft-operation-port-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
       ]
     },
     "test/query/self-published-leader-term-fenced-peer-probing.test.js": {

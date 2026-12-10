@@ -66,6 +66,8 @@ const TYPED_PARTICIPANT_FAILURE_FIELDS = Object.freeze([
   'failureCode',
   'refusalCause',
   'refusalLayer',
+  'deliveryDisposition',
+  'partitionId',
 ]);
 const POST_ADMISSION_SETTLEMENT_OPERATIONS = new Set([
   QUERY_OPERATION.COMMIT,
@@ -138,6 +140,21 @@ function resolveDirectErrorCode(error) {
     return code;
   }
   return error.timeoutClassification ? QUERY_ERROR_CODE.TIMEOUT : null;
+}
+
+function resolveTransactionDeliveryBudgetFields(deliveryProfile, options) {
+  const hasOptionTimeout = Number.isFinite(options?.timeoutMs) && options.timeoutMs > 0;
+  const profileTimeout = deliveryProfile.timeoutMs;
+  const timeoutMs = hasOptionTimeout && Number.isFinite(profileTimeout) ?
+    Math.min(profileTimeout, options.timeoutMs) :
+    (hasOptionTimeout ? options.timeoutMs : profileTimeout);
+  const fields = {timeoutMs};
+  if (options?.timeoutBudget) fields.timeoutBudget = options.timeoutBudget;
+  if (options?.cancellationToken) fields.cancellationToken = options.cancellationToken;
+  if (options?.failFastOnEmptyNoHandlerRoute === true) {
+    fields.failFastOnEmptyNoHandlerRoute = true;
+  }
+  return fields;
 }
 
 class SQLQueryEngine extends SQLQueryEngineWriteExecution {
@@ -519,7 +536,7 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
       postAdmissionSettlement:
         POST_ADMISSION_SETTLEMENT_OPERATIONS.has(operation),
       deliveryPriority: deliveryProfile.deliveryPriority,
-      timeoutMs: deliveryProfile.timeoutMs,
+      ...resolveTransactionDeliveryBudgetFields(deliveryProfile, options),
       clearSessionPartitionAffinityOnSuccess:
         operation === QUERY_OPERATION.COMMIT ||
         operation === QUERY_OPERATION.ROLLBACK,

@@ -5,6 +5,9 @@ import {
   QUERY_OPERATOR,
 } from '../query-constants.js';
 import {
+  resolveTableActivePartitionVersion,
+} from './distributed-plan-partition-epoch.js';
+import {
   DISTRIBUTED_EXECUTION_POLICY,
   DISTRIBUTED_JOIN_STRATEGY,
   DISTRIBUTED_PLAN_FIELD as PLAN_FIELD,
@@ -473,6 +476,7 @@ class DistributedQueryPlanner {
       tableName,
       tableAlias,
       partitions: partitionIds,
+      partitionVersion: resolveTableActivePartitionVersion(this.getTableInfo(tableName)),
       prunedEmpty,
       localPredicate: tableTemplate ?
         clonePlanStructure(tableTemplate.localPredicate) :

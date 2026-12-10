@@ -32,6 +32,7 @@ import {
   syncGlobalIndexesFromSystemCache,
 } from './global-index-distributed-execution.js';
 import {
+  buildReadRouterDeliveryOptions,
   createUnavailableError,
   discoverPartitionsForTargets,
   ensureRuntimeState,
@@ -39,6 +40,7 @@ import {
   extractTableNameFromRow,
   preloadProductionPartitionMetadata,
   quoteIdentifier,
+  resolveBasePartitionForPkValues,
   resolveTableSchemaMetadata,
 } from './global-index-partition-discovery.js';
 import {extractPredicateConditions} from './global-index-read-router.js';
@@ -516,6 +518,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
       indexPartitions,
       whereClause,
       params = [],
+      queryOptions = null,
     }) => {
       const conditions = extractPredicateConditions(whereClause, params);
       const allowed = Array.isArray(columnNames) && columnNames.length > 0 ?
@@ -534,7 +537,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           pId,
           sql,
           whereParams,
-          {tableName: datasetName},
+          buildReadRouterDeliveryOptions(indexService, datasetName, queryOptions),
         );
         rows.push(...partRows);
       }
@@ -546,6 +549,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
       pkList,
       whereClause = null,
       params = [],
+      queryOptions = null,
     }) => {
       const residual = buildBaseFetchResidualClause(whereClause, params);
       const rows = [];
@@ -563,7 +567,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           basePartitionId,
           sql,
           queryParams,
-          {tableName},
+          buildReadRouterDeliveryOptions(indexService, tableName, queryOptions),
         );
         if (fetched[0]) rows.push(fetched[0]);
       }
@@ -575,6 +579,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
       where,
       projectedColumns = null,
       params = [],
+      queryOptions = null,
     }) => {
       const basePartitions = getBaseTablePartitions(tableName);
       if (!Array.isArray(basePartitions) || basePartitions.length === 0) {
@@ -600,7 +605,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           pId,
           sql,
           whereParams,
-          {tableName},
+          buildReadRouterDeliveryOptions(indexService, tableName, queryOptions),
         );
         rows.push(...partRows);
       }
@@ -738,6 +743,10 @@ function buildProductionCoordinatorOptions(indexService) {
     },
     getBaseTablePartitions,
     getIndexPartitions,
+    resolveBasePartitionId: (tableName, pkValues) =>
+      resolveBasePartitionForPkValues(
+        indexService, getBaseTablePartitions(tableName), tableName, pkValues,
+      ),
     resolveTableSchema,
     hasDistributedPartitionRoute: (partitionId) =>
       hasDistributedPartitionRoute(indexService, partitionId),

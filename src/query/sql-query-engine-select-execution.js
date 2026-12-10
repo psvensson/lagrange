@@ -45,6 +45,9 @@ import {
   executeSelectWithGlobalIndexSupport,
 } from './sql-query-engine-global-index-integration.js';
 import {
+  executeSelectWithEpochReplan,
+} from './sql-query-engine-select-epoch-replan.js';
+import {
   cloneResultWithMetadata,
 } from './distributed/parallel-query-partition-outcomes.js';
 
@@ -70,9 +73,7 @@ const {
 } = SQL_QUERY_ENGINE_SHARED;
 
 async function enlistTransactionSelectParticipants(
-  ast,
-  distributedPlan,
-  transactionRead,
+  ast, distributedPlan, transactionRead, queryOptions = {},
 ) {
   if (!transactionRead) return null;
   const allParticipants = Array.from(distributedPlan.tablePlans.values())
@@ -83,7 +84,14 @@ async function enlistTransactionSelectParticipants(
     lockingRead ?
       PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE :
       PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
-    {durableBeforePrepare: lockingRead},
+    {
+      durableBeforePrepare: lockingRead,
+      failFastOnEmptyNoHandlerRoute: true,
+      ...(queryOptions.timeoutMs !== undefined ? {timeoutMs: queryOptions.timeoutMs} : {}),
+      ...(queryOptions.timeoutBudget ? {timeoutBudget: queryOptions.timeoutBudget} : {}),
+      ...(queryOptions.cancellationToken ?
+        {cancellationToken: queryOptions.cancellationToken} : {}),
+    },
   );
   return enlisted.success === true ? null : enlisted;
 }
@@ -459,101 +467,73 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
       return authoritativeLocalResult;
     }
 
-    return executeSelectWithGlobalIndexSupport(
-      this,
-      {ast, params, sessionId, queryOptions, transactionRead},
-      async () => {
-        const planResolution =
-          await resolveSelectExecutionPlanWithAuthorityRefresh(
-            this,
-            ast,
-            params,
-            {sessionId, queryOptions},
-          );
-        if (planResolution.settled) {
-          return planResolution.response;
-        }
-        const {
-          distributedPlan,
-          rootPlan,
-          dualWriteMode,
-          planningDurationMs,
-        } = planResolution;
-
-        const partitionIds = rootPlan.partitions;
-
-        this.logger.debug(QUERY_LOG_MSG.RESOLVED_PARTITIONS_SELECT, {
-          tableName,
-          totalPartitions: partitionIds.length,
-          targetPartitions: partitionIds.length,
-          sessionId,
-        });
-
-        const routingReadinessDimension = this.resolveTableRoutingReadinessDimension(
-          tableName,
-          queryOptions.routingReadinessDimension,
-        );
-        const preferSameLatencyGroup =
-          queryOptions.preferSameLatencyGroup === true ||
-          this.resolveIssuingServiceReadLocality(queryOptions);
-        const preferLeader = this.resolveSelectPreferLeader(
-          tableName,
-          routingReadinessDimension,
-          queryOptions,
-          transactionRead,
-          preferSameLatencyGroup,
-        );
-
-        const enlistmentFailure = await enlistTransactionSelectParticipants(
-          ast,
-          distributedPlan,
-          transactionRead,
-        );
-        if (enlistmentFailure) return enlistmentFailure;
-
-        const executionStartTimeMs = Date.now();
-        const deliveryPriority = this.resolveRoutedDeliveryPriority(
-          tableName,
-          queryOptions.deliveryPriority,
-        );
-        const result = await this.queryExecutor.executeSelect(
-          ast,
-          partitionIds,
-          params,
-          {
-            ...selectRequestOptions(queryOptions, sessionId, transactionRead),
-            preferLeader,
-            preferSameLatencyGroup,
-            deliveryPriority,
-            distributedPlan,
-            routingReadinessDimension,
-          },
-        );
-        const executionDurationMs = Date.now() - executionStartTimeMs;
-
-        if (result?.success === true) {
-          const lockingFailure = await this.finalizeSelectSuccess(
-            ast,
+    return executeSelectWithEpochReplan(this, {
+      ast,
+      queryOptions,
+      transactionRead,
+      runOnce: (attemptOpts) => executeSelectWithGlobalIndexSupport(
+        this,
+        {ast, params, sessionId, queryOptions: attemptOpts, transactionRead},
+        async () => {
+          const planResolution =
+            await resolveSelectExecutionPlanWithAuthorityRefresh(
+              this, ast, params, {sessionId, queryOptions: attemptOpts},
+            );
+          if (planResolution.settled) return planResolution.response;
+          const {
+            distributedPlan, rootPlan, dualWriteMode, planningDurationMs,
+          } = planResolution;
+          const partitionIds = rootPlan.partitions;
+          this.logger.debug(QUERY_LOG_MSG.RESOLVED_PARTITIONS_SELECT, {
+            tableName,
+            totalPartitions: partitionIds.length,
+            targetPartitions: partitionIds.length,
             sessionId,
-            queryOptions,
-            transactionRead,
-            result,
-            partitionIds,
-            params,
+          });
+          const routingReadinessDimension = this.resolveTableRoutingReadinessDimension(
+            tableName, attemptOpts.routingReadinessDimension,
           );
-          if (lockingFailure) return lockingFailure;
-        }
-
-        return buildSelectExecutionEnvelope(
-          result,
-          tableName,
-          dualWriteMode,
-          distributedPlan,
-          planningDurationMs,
-          executionDurationMs,
-        );
-      },
-    );
+          const preferSameLatencyGroup =
+            attemptOpts.preferSameLatencyGroup === true ||
+            this.resolveIssuingServiceReadLocality(attemptOpts);
+          const preferLeader = this.resolveSelectPreferLeader(
+            tableName, routingReadinessDimension, attemptOpts,
+            transactionRead, preferSameLatencyGroup,
+          );
+          const enlistmentFailure = await enlistTransactionSelectParticipants(
+            ast, distributedPlan, transactionRead, attemptOpts,
+          );
+          if (enlistmentFailure) return enlistmentFailure;
+          const executionStartTimeMs = Date.now();
+          const deliveryPriority = this.resolveRoutedDeliveryPriority(
+            tableName, attemptOpts.deliveryPriority,
+          );
+          const result = await this.queryExecutor.executeSelect(
+            ast, partitionIds, params,
+            {
+              ...selectRequestOptions(attemptOpts, sessionId, transactionRead),
+              preferLeader,
+              preferSameLatencyGroup,
+              deliveryPriority,
+              distributedPlan,
+              routingReadinessDimension,
+            },
+          );
+          const executionDurationMs = Date.now() - executionStartTimeMs;
+          if (result?.success === true) {
+            const lockingFailure = await this.finalizeSelectSuccess(
+              ast, sessionId, attemptOpts, transactionRead,
+              result, partitionIds, params,
+            );
+            if (lockingFailure) return lockingFailure;
+          }
+          return buildSelectExecutionEnvelope(
+            result, tableName, dualWriteMode, distributedPlan,
+            planningDurationMs, executionDurationMs,
+          );
+        },
+      ),
+    });
   }
 
   /**

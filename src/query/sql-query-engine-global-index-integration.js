@@ -627,6 +627,19 @@ function resolveTablePartitionKey(tableInfo) {
   return null;
 }
 
+function buildTwoStageIndexQueryRequest(tableName, ast, projection, params, queryOptions) {
+  const request = {
+    tableName,
+    whereClause: ast.where,
+    projectedColumns: projection.fetchColumns,
+    params,
+  };
+  if (queryOptions) {
+    request.queryOptions = queryOptions;
+  }
+  return request;
+}
+
 /**
  * Attempt to plan and execute a SELECT query via an active Global Secondary Index.
  * Returns null if the query is ineligible, `{handled: false, globalIndexPlan}` if
@@ -634,7 +647,7 @@ function resolveTablePartitionKey(tableInfo) {
  * @param {Object} engine - SQLQueryEngine instance.
  * @param {Object} ast - Parsed SELECT AST.
  * @param {Array} params - Bound parameters.
- * @param {Object} [context={}] - Read context ({transactionRead}).
+ * @param {Object} [context={}] - Read context ({transactionRead, queryOptions}).
  * @return {Promise<Object|null>}
  */
 async function tryExecuteGlobalIndexSelect(engine, ast, params, context = {}) {
@@ -678,12 +691,7 @@ async function tryExecuteGlobalIndexSelect(engine, ast, params, context = {}) {
 
   const execStartMs = Date.now();
   const rawRows = await coordinator.readRouter.executeTwoStageIndexQuery(
-    {
-      tableName,
-      whereClause: ast.where,
-      projectedColumns: projection.fetchColumns,
-      params,
-    },
+    buildTwoStageIndexQueryRequest(tableName, ast, projection, params, context.queryOptions),
     plan,
   );
   const sortedRows = applyAstOrderBy(rawRows, ast.orderBy);
@@ -721,7 +729,9 @@ async function executeSelectWithGlobalIndexSupport(
   {ast, params, sessionId, queryOptions, transactionRead},
   executeStandardSelect,
 ) {
-  const outcome = await tryExecuteGlobalIndexSelect(engine, ast, params, {transactionRead});
+  const outcome = await tryExecuteGlobalIndexSelect(
+    engine, ast, params, {transactionRead, queryOptions},
+  );
   if (outcome?.handled) {
     const gsiResult = outcome.result;
     await engine.finalizeSelectSuccess(

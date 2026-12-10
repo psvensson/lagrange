@@ -12,6 +12,10 @@ import {
   resolveDeclaredPrimaryKeyColumns,
   resolveDeclaredTableSchema,
 } from '../partition/partition-boundary-representation.js';
+import {
+  QUERY_AST_NODE,
+  QUERY_OPERATOR,
+} from '../query/query-constants.js';
 import {GLOBAL_INDEX_ERROR_CODE} from './index-constants.js';
 
 const LOCAL_STR_ESCAPED_QUOTE = '""';
@@ -335,14 +339,85 @@ function collectServiceDirectoryPartitions(indexService, targetSet) {
 function discoverPartitionsForTargets(indexService, runtimeState, targetNames) {
   const targetSet = new Set(targetNames.filter(Boolean));
   if (targetSet.size === 0) return [];
+  const enginePartitions = collectEnginePartitions(indexService, targetSet);
+  if (enginePartitions.length > 0) {
+    return mergePartitionsById(enginePartitions);
+  }
   const collected = [
-    ...collectEnginePartitions(indexService, targetSet),
     ...collectCachePartitions(indexService, targetSet),
     ...collectServiceDirectoryPartitions(indexService, targetSet),
   ];
   const fromGateway = runtimeState.partitionRows.filter((p) => matchesAnyTarget(p, targetSet));
   if (fromGateway.length > 0) collected.push(fromGateway);
   return mergePartitionsById(collected);
+}
+
+function buildPkEqualityWhereAst(pkCols) {
+  let expr = null;
+  for (let i = 0; i < pkCols.length; i += 1) {
+    const eq = {
+      type: QUERY_AST_NODE.BINARY,
+      operator: QUERY_OPERATOR.EQUALS,
+      left: {type: QUERY_AST_NODE.COLUMN_REF, column: pkCols[i]},
+      right: {type: QUERY_AST_NODE.PARAMETER, index: i},
+    };
+    expr = expr ?
+      {type: QUERY_AST_NODE.BINARY, operator: QUERY_OPERATOR.AND, left: expr, right: eq} :
+      eq;
+  }
+  return expr;
+}
+
+function canResolveBasePartition(resolver, basePartitions, pkValues) {
+  return Boolean(
+    resolver && Array.isArray(basePartitions) && basePartitions.length > 0 && pkValues,
+  );
+}
+
+function hasCompletePkValues(pkCols, pkValues) {
+  return pkCols.length > 0 && pkCols.every((col) => pkValues[col] !== undefined);
+}
+
+function resolveBasePartitionForPkValues(indexService, basePartitions, tableName, pkValues) {
+  const resolver = indexService?.sqlQueryEngine?.partitionResolver;
+  if (!canResolveBasePartition(resolver, basePartitions, pkValues)) {
+    return null;
+  }
+  const tableInfo = indexService.sqlQueryEngine.getTableInfo?.(tableName) || null;
+  const pkCols = resolveDeclaredPrimaryKeyColumns(tableInfo);
+  if (!hasCompletePkValues(pkCols, pkValues)) {
+    return null;
+  }
+  if (pkCols.length === 1) {
+    return resolver.resolvePartitionForKey(
+      tableName, pkValues[pkCols[0]], basePartitions, {tableInfo},
+    );
+  }
+  const matched = resolver.resolvePartitions(
+    tableName,
+    buildPkEqualityWhereAst(pkCols),
+    basePartitions,
+    {params: pkCols.map((col) => pkValues[col]), tableInfo},
+  );
+  return matched.length === 1 ? matched[0] : null;
+}
+
+function resolveTableFenceVersion(indexService, tableName) {
+  const engine = indexService?.sqlQueryEngine;
+  if (!engine?.resolveWriteFencePartitionVersion) return null;
+  const info = engine.getTableInfo ? engine.getTableInfo(tableName) : null;
+  return engine.resolveWriteFencePartitionVersion(info);
+}
+
+function buildReadRouterDeliveryOptions(indexService, tableName, queryOptions = null) {
+  const opts = {tableName};
+  const ver = resolveTableFenceVersion(indexService, tableName);
+  if (ver !== null && ver !== undefined) opts.expectedPartitionVersion = ver;
+  if (!queryOptions) return opts;
+  if (queryOptions.timeoutBudget) opts.timeoutBudget = queryOptions.timeoutBudget;
+  if (queryOptions.timeoutMs !== undefined) opts.timeoutMs = queryOptions.timeoutMs;
+  if (queryOptions.cancellationToken) opts.cancellationToken = queryOptions.cancellationToken;
+  return opts;
 }
 
 function ensureRuntimeState(indexService) {
@@ -507,6 +582,7 @@ function resolveTableSchemaMetadata(indexService, coordinator, runtimeState, tab
 }
 
 export {
+  buildReadRouterDeliveryOptions,
   createParticipantUnavailableError,
   createUnavailableError,
   discoverPartitionsForTargets,
@@ -515,6 +591,7 @@ export {
   extractTableNameFromRow,
   preloadProductionPartitionMetadata,
   quoteIdentifier,
+  resolveBasePartitionForPkValues,
   resolveHostedPartitionService,
   resolveTableSchemaMetadata,
 };

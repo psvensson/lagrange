@@ -1,3 +1,6 @@
+import {
+  isSystemTablePartition,
+} from '../bootstrap/system-partition-classification.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {pickTypedWriteAnswer} from '../partition/partition-write-kernel.js';
 import {
@@ -18,13 +21,16 @@ import {QUERY_RESULT_BUDGET_ERROR_CODE} from './query-result-budget.js';
 
 const {
   ERRORS,
+  QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
   QUERY_EXECUTOR_LITERAL,
+  QUERY_LOG_MSG,
   QUERY_ROUTING_REPAIR_REASON,
   normalizeParticipantRetryAfterMs,
   resolveParticipantBackpressureState,
 } = QUERY_EXECUTOR_SHARED;
 
+const LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS = 30;
 const LOCAL_STR_PLANNING_SNAPSHOT_REFRESH_PENDING =
   'planning_snapshot_refresh_pending';
 const LOCAL_PLANNING_REFRESH_PENDING_CODES = Object.freeze([
@@ -398,7 +404,8 @@ async function shouldBreakForPublishedLeaderReadRefusal({
 
 function isDeterministicNonRetryableReadErrorCode(errorCode) {
   return errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE ||
-    errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED;
+    errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED ||
+    errorCode === QUERY_ERROR_CODE.STALE_PARTITION_EPOCH;
 }
 
 // Deterministic payload/frame size refusals will fail identically on every
@@ -435,10 +442,55 @@ function resolveCaughtDeliveryErrorMessage(error) {
     ERRORS.QUERY_FAILED;
 }
 
+function canRetryEmptyWriteCandidates({
+  attempt, maxAttempts, hasRoutableService, hasPartitionRecord, isSuperseded,
+  sawNoHandler, deliveryMayHaveReachedHandler, readRetryLimit, partitionId, executionOptions,
+}) {
+  const isSettlement = executionOptions?.postAdmissionSettlement === true;
+  if (isSuperseded && !isSettlement) {
+    return false;
+  }
+  const shouldBoundNoHandlerSelectBegin =
+    executionOptions?.failFastOnEmptyNoHandlerRoute === true &&
+    sawNoHandler &&
+    !deliveryMayHaveReachedHandler &&
+    !isSettlement &&
+    !isSystemTablePartition({partitionId});
+  const effectiveMax = shouldBoundNoHandlerSelectBegin ?
+    Math.min(maxAttempts, readRetryLimit) : maxAttempts;
+  return attempt < effectiveMax && (hasRoutableService || hasPartitionRecord);
+}
+
+function canRetryEmptyReadCandidates(
+  attempt, currentMaxAttempts, hasPartitionRecord, isSuperseded,
+) {
+  return !isSuperseded && hasPartitionRecord && attempt < currentMaxAttempts;
+}
+
+function resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts) {
+  return hasPlanningRefreshPendingDenial(routingSnapshot) &&
+    currentMaxAttempts < LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS ?
+    LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS : currentMaxAttempts;
+}
+
+function logNoWriteServiceForPartition(
+  executor, hasRoutableService, partitionId, attempt, routingSnapshot,
+) {
+  if (hasRoutableService) {
+    executor.logger.warn(QUERY_LOG_MSG.NO_LEADER_SERVICE_FOR_PARTITION, {
+      partitionId, attempts: attempt,
+    });
+  } else {
+    executor.logNoServiceForPartition(partitionId, routingSnapshot);
+  }
+}
+
 export {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
+  canRetryEmptyReadCandidates,
+  canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
   handleNoHandlerReply,
@@ -446,9 +498,11 @@ export {
   hasPlanningRefreshPendingDenial,
   isDeterministicNonRetryableReadFailure,
   isThrownNoHandlerFailure,
+  logNoWriteServiceForPartition,
   refreshPublishedLeaderForRead,
   resolveCaughtDeliveryErrorMessage,
   resolveNoCandidateErrorMessage,
+  resolveReadPlanningMaxAttempts,
   resolveRedirectParticipantNodeId,
   settleUnresolvedCaughtWriteError,
   shouldAbortFailedRedirectResponse,

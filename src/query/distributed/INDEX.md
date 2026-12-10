@@ -11,6 +11,7 @@ documentClass: generated
 - [coordinator-merge-session.js](coordinator-merge-session.js) - CoordinatorMergeSession: per-statement in-memory SQLite merge owner (design coordinator-sqlite-merge S2.1, S2.7,... (importers: many)
 - [distributed-context-constants.js](distributed-context-constants.js) - Constants for distributed movement primitives. (importers: many)
 - [distributed-merge-engine.js](distributed-merge-engine.js) - DistributedMergeEngine: coordinator SQLite merge engine backed by CoordinatorMergeSession (design... (importers: few)
+- [distributed-plan-partition-epoch.js](distributed-plan-partition-epoch.js) - Resolve the planned partition-version epoch expectation for a table in a distributed SELECT plan. (importers: few)
 - [distributed-query-plan-constants.js](distributed-query-plan-constants.js) - No leading comment; first export: DISTRIBUTED_EXECUTION_POLICY. (importers: many)
 - [distributed-query-planner-plan-id.js](distributed-query-planner-plan-id.js) - Normalize an object into a JSON-safe payload for deterministic hashing. (importers: one)
 - [distributed-query-planner-projection-helpers.js](distributed-query-planner-projection-helpers.js) - Check whether expression references only a target table alias. (importers: one)
