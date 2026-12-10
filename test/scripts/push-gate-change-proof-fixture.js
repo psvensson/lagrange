@@ -47,11 +47,22 @@ function commitAll(root, message) {
   return spawnGit(['rev-parse', 'HEAD'], {cwd: root, encoding: UTF8}).stdout.trim();
 }
 
+function initFixtureRepo(root) {
+  for (const args of [
+    ['init', '-q'],
+    ['config', 'maintenance.auto', 'false'],
+    ['config', 'gc.auto', '0'],
+  ]) {
+    const result = spawnGit(args, {cwd: root, encoding: UTF8});
+    assert.equal(result.status, 0, result.stderr);
+  }
+}
+
 function baselineCandidateTemplate() {
   if (baselineTemplate !== null) return baselineTemplate;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-predecessor-tpl-'));
   process.on('exit', () => fs.rmSync(root, {recursive: true, force: true}));
-  assert.equal(spawnGit(['init', '-q'], {cwd: root, encoding: UTF8}).status, 0);
+  initFixtureRepo(root);
   writeFiles(root, FIXTURE_FILES);
   const sha = commitAll(root, 'base');
   baselineTemplate = {root, sha};
@@ -68,7 +79,7 @@ function candidateCheckout(t, files = {}, base = null) {
     writeFiles(root, files);
     return {root, sha: template.sha, baseSha: template.sha};
   }
-  assert.equal(spawnGit(['init', '-q'], {cwd: root, encoding: UTF8}).status, 0);
+  initFixtureRepo(root);
   writeFiles(root, {...FIXTURE_FILES, ...base});
   const baseSha = commitAll(root, 'base');
   writeFiles(root, files);

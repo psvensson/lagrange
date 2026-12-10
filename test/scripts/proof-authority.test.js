@@ -23,12 +23,18 @@ function git(cwd, ...args) {
   return execGit(args, {cwd, encoding: 'utf8'}).trim();
 }
 
+function disableAutoMaintenance(repoDir) {
+  git(repoDir, 'config', 'maintenance.auto', 'false');
+  git(repoDir, 'config', 'gc.auto', '0');
+}
+
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-authority-'));
   const source = path.join(root, 'source');
   const remote = path.join(root, 'remote.git');
   fs.mkdirSync(source);
   git(source, 'init', '--quiet');
+  disableAutoMaintenance(source);
   git(source, 'config', 'user.name', 'Proof Fixture');
   git(source, 'config', 'user.email', 'proof@example.invalid');
   fs.writeFileSync(path.join(source, 'subject.txt'), 'subject\n');
@@ -36,6 +42,7 @@ function fixture() {
   git(source, 'commit', '--quiet', '-m', 'subject');
   const sha = git(source, 'rev-parse', 'HEAD');
   git(root, 'init', '--bare', '--quiet', remote);
+  disableAutoMaintenance(remote);
   git(source, 'remote', 'add', 'origin', remote);
   git(source, 'push', '--quiet', 'origin', 'HEAD:main');
   return {root, source, remote, sha};
@@ -181,6 +188,7 @@ test('nightly recorder validates the exact corpus before pushing from its privat
   git(source, 'push', '--quiet', remote, 'HEAD:main');
   const mirror = path.join(root, 'mirror.git');
   git(root, 'init', '--template=', '--bare', '--quiet', mirror);
+  disableAutoMaintenance(mirror);
   fs.chmodSync(mirror, 0o750);
   const localTransport = {mirror, remote, env: {PATH: '/usr/bin:/bin', HOME: '/nonexistent',
     GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_ALLOW_PROTOCOL: 'file'}};

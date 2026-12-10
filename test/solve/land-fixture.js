@@ -62,6 +62,8 @@ function templateFor({metric, legacy, assigned}) {
   const root = path.join(templateParent, key.replaceAll(':', '-'));
   fs.mkdirSync(root, {recursive: true});
   git(root, ['init', '-q']);
+  git(root, ['config', 'maintenance.auto', 'false']);
+  git(root, ['config', 'gc.auto', '0']);
   // The code under test commits through this repository, and a machine
   // without a global git identity (any CI runner) would otherwise refuse.
   git(root, ['config', 'user.name', 'lagrange-test']);

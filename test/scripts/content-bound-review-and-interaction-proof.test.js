@@ -69,6 +69,8 @@ function repoTemplateFor(withCoupledPairs) {
   fs.mkdirSync(root, {recursive: true});
 
   git(root, ['init', '-q']);
+  git(root, ['config', 'maintenance.auto', 'false']);
+  git(root, ['config', 'gc.auto', '0']);
   git(root, ['config', 'user.name', 'lagrange-tester']);
   git(root, ['config', 'user.email', 'tester@example.invalid']);
 

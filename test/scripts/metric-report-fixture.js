@@ -20,6 +20,21 @@ function fixtureEnvironment() {
   return env;
 }
 
+function runFixtureGit(cwd, env, args) {
+  const result = spawnGit(args, {cwd, env, encoding: 'utf8'});
+  if (result.status !== 0) {
+    const detail = [
+      result.stderr?.trim(),
+      result.stdout?.trim(),
+      result.error?.message,
+    ].filter(Boolean).join('; ');
+    throw new Error(
+      `metric fixture git ${args.join(' ')} failed (status=${result.status}): ${detail || 'no output'}`,
+    );
+  }
+  return result;
+}
+
 export function createMetricFixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-'));
   for (const directory of ['src', 'scripts', 'test']) {
@@ -57,11 +72,13 @@ export function createMetricFixture() {
   fs.writeFileSync(path.join(root, 'test/subject.test.js'),
     Array.from({length: 30}, (_, index) => `export const value${index} = ${index};`).join('\n'));
   const env = fixtureEnvironment();
-  spawnGit(['init', '--quiet'], {cwd: root, env});
-  spawnGit(['config', 'user.name', 'fixture'], {cwd: root, env});
-  spawnGit(['config', 'user.email', 'fixture@example.invalid'], {cwd: root, env});
-  spawnGit(['add', '.'], {cwd: root, env});
-  spawnGit(['commit', '--quiet', '-m', 'seed metric fixture'], {cwd: root, env});
+  runFixtureGit(root, env, ['init', '--quiet']);
+  runFixtureGit(root, env, ['config', 'maintenance.auto', 'false']);
+  runFixtureGit(root, env, ['config', 'gc.auto', '0']);
+  runFixtureGit(root, env, ['config', 'user.name', 'fixture']);
+  runFixtureGit(root, env, ['config', 'user.email', 'fixture@example.invalid']);
+  runFixtureGit(root, env, ['add', '.']);
+  runFixtureGit(root, env, ['commit', '--quiet', '-m', 'seed metric fixture']);
   return root;
 }
 
