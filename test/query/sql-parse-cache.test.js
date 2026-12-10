@@ -5,11 +5,13 @@ import {
   SqlParseCache,
 } from '../../src/query/sql-parse-cache.js';
 import {
+  SHARED_SQL_AST_PARSE_MEMO,
   SQL_PARSE_MEMO_MAX_SQL_LENGTH,
   SQL_PARSE_MEMO_MAX_TOTAL_CHARS,
   SqlAstParseMemo,
 } from '../../src/query/sql-parser-ast-memo.js';
-import {SQL_PARSE_CACHE} from '../../src/query/query-constants.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {SQL_PARSE_CACHE, QUERY_ERROR_CODE} from '../../src/query/query-constants.js';
 
 describe('SqlParseCache', () => {
   describe('constructor', () => {
@@ -241,6 +243,59 @@ describe('SqlParseCache', () => {
       memo.clear();
       assert.equal(memo.totalChars, 0);
       assert.equal(memo.size, 0);
+    });
+
+    it('restricts key whitespace trimming to ASCII SQL whitespace so Unicode whitespace never diverges between cold and warm cache', () => {
+      const cache = new SqlParseCache();
+      const memo = new SqlAstParseMemo();
+      const baseSql = 'SELECT 1';
+      const nbspLead = '\u00A0SELECT 1';
+      const nbspTrail = 'SELECT 1\u00A0';
+      const bomLead = '\uFEFFSELECT 1';
+
+      // Cache & memo normalize ASCII SQL edge whitespace only:
+      cache.set(` \t\n\v\f\r${baseSql}\r\f\v\n\t `, 'sqlite', {type: 'SELECT', marker: 'ascii'});
+      assert.equal(cache.get(baseSql, 'sqlite')?.marker, 'ascii');
+      assert.equal(cache.get(nbspLead, 'sqlite'), null);
+      assert.equal(cache.get(nbspTrail, 'sqlite'), null);
+      assert.equal(cache.get(bomLead, 'sqlite'), null);
+
+      memo.recordClone('sqlite', baseSql, {type: 'SELECT', marker: 'ascii'});
+      assert.equal(memo.readClone('sqlite', `  \t${baseSql}\r\n  `)?.marker, 'ascii');
+      assert.equal(memo.readClone('sqlite', nbspLead), null);
+      assert.equal(memo.readClone('sqlite', nbspTrail), null);
+      assert.equal(memo.readClone('sqlite', bomLead), null);
+
+      // End-to-end SQLParser cold vs warm parity on NBSP leading/trailing SQL:
+      SHARED_SQL_AST_PARSE_MEMO.clear();
+      let coldLeadErr = null;
+      try {
+        new SQLParser(nbspLead).parse();
+      } catch (err) {
+        coldLeadErr = err;
+      }
+      assert.equal(coldLeadErr?.code, QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE);
+
+      const coldTrailAst = new SQLParser(nbspTrail).parse();
+      assert.equal(coldTrailAst.columns[0].span, '1\u00A0');
+
+      // Warm 'SELECT 1' into SHARED_SQL_AST_PARSE_MEMO:
+      SHARED_SQL_AST_PARSE_MEMO.clear();
+      const warmBaseAst = new SQLParser(baseSql).parse();
+      assert.equal(warmBaseAst.columns[0].span, '1');
+
+      // Warm '\u00A0SELECT 1' MUST still fail identically with UNSUPPORTED_SQL_FEATURE:
+      let warmLeadErr = null;
+      try {
+        new SQLParser(nbspLead).parse();
+      } catch (err) {
+        warmLeadErr = err;
+      }
+      assert.equal(warmLeadErr?.code, coldLeadErr?.code);
+
+      // Warm 'SELECT 1\u00A0' MUST preserve exact '1\u00A0' span instead of colliding with 'SELECT 1':
+      const warmTrailAst = new SQLParser(nbspTrail).parse();
+      assert.equal(warmTrailAst.columns[0].span, coldTrailAst.columns[0].span);
     });
   });
 });

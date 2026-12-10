@@ -21,7 +21,10 @@ import {
 } from './application-database-result.js';
 import {sqlQueryEngineDdlMethods} from './sql-query-engine-ddl-methods.js';
 import {PARSED_AST_CAPTURE_SYMBOL} from './sql-parse-cache.js';
-import {restoreRawSqlForWhitespaceVariant} from './sql-parser-ast-memo.js';
+import {
+  restoreRawSqlForWhitespaceVariant,
+  trimAsciiSqlWhitespace,
+} from './sql-parser-ast-memo.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_STRING = 'string';
@@ -210,9 +213,7 @@ function parseAndPrepareStatementAst(astStore, statementText, params, options) {
   const ast = restoreRawSqlForWhitespaceVariant(
     astStore.cloneAst(parsedAst),
     statementText,
-    typeof statementText === LOCAL_STR_STRING ?
-      statementText.trim() :
-      statementText,
+    trimAsciiSqlWhitespace(statementText),
   );
   // If PG mode produced param mapping, reorder params once for this
   // execution AST copy and remove _paramMapping so downstream consumers

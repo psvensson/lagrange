@@ -11,6 +11,7 @@ import {PARSER_DIALECT} from './pg/pg-compat-constants.js';
 import {describePostgresSqlStatement} from './pg/postgres-wire-description.js';
 import {QUERY_OPERATION} from './query-constants.js';
 import {PARSED_AST_CAPTURE_SYMBOL} from './sql-parse-cache.js';
+import {trimAsciiSqlWhitespace} from './sql-parser-ast-memo.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineLifecycleAndCallbackDispatch} from
   './sql-query-engine-lifecycle-and-callback-dispatch.js';
@@ -348,7 +349,7 @@ class SQLQueryEngineRequestDispatch extends
 
   async checkPlanRequestStatement(sqlRequest, queryOptions) {
     const statement = typeof sqlRequest?.statement === LOCAL_STR_STRING ?
-      sqlRequest.statement.trim() : '';
+      trimAsciiSqlWhitespace(sqlRequest.statement) : '';
     if (!statement) {
       return {allowed: true, ast: null};
     }

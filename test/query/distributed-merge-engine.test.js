@@ -805,7 +805,6 @@ test('Wave 1.5 Track E Witness: lossless single-partition fast path on 1-fragmen
       {sql: 'SELECT * FROM events WHERE id > ? ORDER BY id ASC LIMIT 10', params: [15], expectedPart: 'events-p1'},
       {sql: 'SELECT id, val FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
       {sql: 'SELECT val, id FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
-      {sql: 'SELECT id AS id, val FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
       {sql: 'SELECT * FROM events ORDER BY id ASC LIMIT 10 OFFSET 0', params: [], expectedPart: 'events-p1'},
     ];
 
@@ -872,6 +871,7 @@ test('Wave 1.5 Track E Witness: lossless single-partition fast path on 1-fragmen
     const ineligibleCases = [
       'SELECT * FROM events ORDER BY id ASC LIMIT 10 OFFSET 5',
       'SELECT val FROM events ORDER BY id ASC LIMIT 10',
+      'SELECT id AS id, val FROM events ORDER BY id ASC LIMIT 10',
       'SELECT id AS event_id, val FROM events ORDER BY id ASC LIMIT 10',
       'SELECT id AS ID, val FROM events ORDER BY id ASC LIMIT 10',
       'SELECT id, (amount + 1) AS bumped FROM events ORDER BY id ASC LIMIT 10',
@@ -926,7 +926,82 @@ test('Wave 1.5 Track E Witness: lossless single-partition fast path on 1-fragmen
       },
     );
     t.equal(sessionMergeCalls, 1, 'extraTables must prevent single-fragment passthrough');
+
+    // 6. 0-fragment SELECT * MUST enter CoordinatorMergeSession so catalog columns are preserved (not []):
+    sessionMergeCalls = 0;
+    const zeroFragRes = await executor.mergeEngine.mergePartitionResults(
+      [],
+      starAst,
+      executor,
+      starPlan,
+      [],
+      {safeIntegers: false},
+    );
+    t.equal(sessionMergeCalls, 1, '0-fragment FRAGMENT_MERGE SELECT * must enter CoordinatorMergeSession');
+    t.same(zeroFragRes.rows, []);
+    t.same(zeroFragRes.columns, ['id', 'val', 'amount'], '0-fragment SELECT * preserves schema columns');
   } finally {
     close();
+  }
+
+  // 7. Schema case-mismatch alias (`SELECT id, name AS name` on column `Name`):
+  //    must NOT passthrough so CoordinatorMergeSession preserves explicit alias casing `name` (not `Name`).
+  const casedSchema = {
+    columns: [
+      {name: 'id', type: 'INTEGER', notNull: true},
+      {name: 'Name', type: 'TEXT'},
+    ],
+    primaryKey: ['id'],
+  };
+  const casedCluster = createRangePartitionedSqliteCluster({
+    tableName: 'cased_events',
+    ddl: 'CREATE TABLE cased_events (id INTEGER PRIMARY KEY NOT NULL, Name TEXT)',
+    schema: casedSchema,
+    partitions: [
+      {
+        partitionId: 'cased_events-p1',
+        start: null,
+        end: '10',
+        rows: [{id: 1n, Name: 'Alpha'}, {id: 2n, Name: 'Beta'}],
+      },
+      {
+        partitionId: 'cased_events-p2',
+        start: '10',
+        end: null,
+        rows: [{id: 11n, Name: 'Gamma'}],
+      },
+    ],
+  });
+  let casedSessionMergeCalls = 0;
+  const origCasedSessionMerge =
+    casedCluster.executor.mergeEngine.executeInProcessSessionMerge.bind(
+      casedCluster.executor.mergeEngine,
+    );
+  casedCluster.executor.mergeEngine.executeInProcessSessionMerge = async (...args) => {
+    casedSessionMergeCalls += 1;
+    return origCasedSessionMerge(...args);
+  };
+  try {
+    const aliasSql = 'SELECT id, name AS name FROM cased_events ORDER BY id ASC LIMIT 2';
+    const aliasAst = new SQLParser(aliasSql).parse();
+    const aliasPlan = buildSelectFanoutPlan(aliasAst, [], 2, {schema: casedSchema});
+    t.equal(aliasPlan.kind, FANOUT_PLAN_KIND.FRAGMENT_MERGE);
+    t.equal(
+      aliasPlan.singleFragmentPassthroughEligible,
+      false,
+      'explicit alias must disable singleFragmentPassthroughEligible to preserve alias casing',
+    );
+    const aliasRes = await casedCluster.executor.executeSelect(
+      aliasAst,
+      ['cased_events-p1', 'cased_events-p2'],
+      [],
+    );
+    t.equal(aliasRes.success, true);
+    t.equal(casedSessionMergeCalls, 1, 'explicit alias query must enter CoordinatorMergeSession');
+    t.same(aliasRes.columns, ['id', 'name']);
+    t.same(aliasRes.rows, casedCluster.oracleQuery(aliasSql, [], false));
+    t.same(Object.keys(aliasRes.rows[0]), ['id', 'name']);
+  } finally {
+    casedCluster.close();
   }
 });

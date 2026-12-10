@@ -6,14 +6,24 @@ const SQL_PARSE_MEMO_MAX_ENTRIES = 256;
 const SQL_PARSE_MEMO_MAX_SQL_LENGTH = 65536;
 const SQL_PARSE_MEMO_MAX_TOTAL_CHARS = 1024 * 1024;
 const DIALECT_KEY_SEPARATOR = '\0';
+// Matches sqlite3Isspace / SPAN_EDGE_WHITESPACE (sql-parser-source-text.js):
+// only ASCII SQL edge whitespace is stripped so Unicode whitespace (\u00A0,
+// \uFEFF) never diverges between cold parse and warm memo/cache lookup.
+const SQL_ASCII_EDGE_WHITESPACE = /^[ \t\n\v\f\r]+|[ \t\n\v\f\r]+$/gu;
 const ZERO = 0;
+
+function trimAsciiSqlWhitespace(text) {
+  return typeof text === 'string' ?
+    text.replace(SQL_ASCII_EDGE_WHITESPACE, '') :
+    text;
+}
 
 function restoreRawSqlForWhitespaceVariant(cloned, rawSql, normalizedSql) {
   if (
     typeof rawSql === 'string' &&
     typeof cloned?.rawSql === 'string' &&
     cloned.rawSql !== rawSql &&
-    cloned.rawSql.trim() === normalizedSql
+    trimAsciiSqlWhitespace(cloned.rawSql) === normalizedSql
   ) {
     cloned.rawSql = rawSql;
   }
@@ -69,7 +79,7 @@ class SqlAstParseMemo {
     if (typeof sql !== 'string') {
       return null;
     }
-    const normalizedSql = sql.trim();
+    const normalizedSql = trimAsciiSqlWhitespace(sql);
     if (
       normalizedSql.length === ZERO ||
       normalizedSql.length > SQL_PARSE_MEMO_MAX_SQL_LENGTH
@@ -92,7 +102,7 @@ class SqlAstParseMemo {
     if (typeof sql !== 'string') {
       return;
     }
-    const normalizedSql = sql.trim();
+    const normalizedSql = trimAsciiSqlWhitespace(sql);
     if (
       normalizedSql.length === ZERO ||
       normalizedSql.length > SQL_PARSE_MEMO_MAX_SQL_LENGTH
@@ -130,4 +140,5 @@ export {
   SqlAstParseMemo,
   cloneAstValue,
   restoreRawSqlForWhitespaceVariant,
+  trimAsciiSqlWhitespace,
 };

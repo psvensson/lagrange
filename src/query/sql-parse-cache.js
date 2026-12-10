@@ -3,6 +3,7 @@ import {
   SQL_PARSE_MEMO_MAX_SQL_LENGTH,
   cloneAstValue,
   restoreRawSqlForWhitespaceVariant,
+  trimAsciiSqlWhitespace,
 } from './sql-parser-ast-memo.js';
 
 const AST_TEMPLATE_KEY_SYMBOL = Symbol.for('lagrange.sqlParseCache.templateKey');
@@ -14,7 +15,7 @@ const SQL_PARSE_CACHE_DEFAULT_MAX_TOTAL_CHARS = 2 * 1024 * 1024;
 const ZERO = 0;
 
 function normalizeStatementText(text) {
-  return typeof text === 'string' ? text.trim() : text;
+  return trimAsciiSqlWhitespace(text);
 }
 
 function exceedsMaxTextLength(normalizedText) {

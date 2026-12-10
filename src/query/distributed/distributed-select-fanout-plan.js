@@ -389,11 +389,8 @@ function isBareIdentityColumnRef(col, fromClause) {
   ) {
     return false;
   }
-  const hasIdentityAlias =
-    col.alias === null ||
-    col.alias === undefined ||
-    col.alias === col.expression.column;
-  return hasIdentityAlias &&
+  const hasAlias = col.alias !== null && col.alias !== undefined;
+  return !hasAlias &&
     matchesSourceTableQualifier(col.expression.table, fromClause);
 }
 

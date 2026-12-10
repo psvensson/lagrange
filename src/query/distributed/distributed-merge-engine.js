@@ -188,16 +188,14 @@ function buildDecodedRowSetFastPathResult(first, normalizedSafeIntegers) {
 }
 
 function canUseSinglePartitionFastPath(effectivePlan, validFragments, options) {
-  if (validFragments.length > 1) {
-    return false;
-  }
   if (effectivePlan.kind === FANOUT_PLAN_KIND.SINGLE_PARTITION) {
-    return true;
+    return validFragments.length <= 1;
   }
   const hasExtraTables =
     Array.isArray(options?.extraTables) && options.extraTables.length > 0;
   return (
     effectivePlan.singleFragmentPassthroughEligible === true &&
+    validFragments.length === 1 &&
     !hasExtraTables
   );
 }
