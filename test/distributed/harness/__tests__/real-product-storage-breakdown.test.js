@@ -38,6 +38,8 @@ const USER_DELETE_FROM_ID = 20;
 const USER_PAYLOAD_WIDTH = 240;
 const CHECKPOINT_PAYLOAD_BYTES = 16_384;
 const STAGING_PAYLOAD_BYTES = 8_192;
+const SWEEPING_PAYLOAD_BYTES = 2_048;
+const SWEEPING_META_TEXT = '{"generation":0}\n';
 const TRANSFER_STAGING_BYTES = 4_096;
 const CHECKPOINT_META_TEXT = '{"generation":1}\n';
 const RAFT_LOG_ENTRY_1 = 'raft-cmd-alpha-001';
@@ -128,15 +130,24 @@ function createTempLagrangeDataFixture(t) {
   const stagingPayloadPath = path.join(
     dataDir, 'partitions', 'tbl-orders-p1', 'checkpoints', '.staging-abc', 'payload.db',
   );
+  const sweepingPayloadPath = path.join(
+    dataDir, 'partitions', 'tbl-orders-p1', 'checkpoints', '.sweeping-7-deadbeef', 'payload.db',
+  );
+  const sweepingMetaPath = path.join(
+    dataDir, 'partitions', 'tbl-orders-p1', 'checkpoints', '.sweeping-7-deadbeef', 'checkpoint.json',
+  );
   const transferStagingPath = path.join(
     dataDir, 'partitions', 'tbl-orders-p1', 'checkpoints', 'transfer', '42', 'payload.staging',
   );
   fs.mkdirSync(path.dirname(checkpointPayloadPath), {recursive: true});
   fs.mkdirSync(path.dirname(stagingPayloadPath), {recursive: true});
+  fs.mkdirSync(path.dirname(sweepingPayloadPath), {recursive: true});
   fs.mkdirSync(path.dirname(transferStagingPath), {recursive: true});
   fs.writeFileSync(checkpointPayloadPath, Buffer.alloc(CHECKPOINT_PAYLOAD_BYTES, 0x41));
   fs.writeFileSync(checkpointMetaPath, CHECKPOINT_META_TEXT);
   fs.writeFileSync(stagingPayloadPath, Buffer.alloc(STAGING_PAYLOAD_BYTES, 0x42));
+  fs.writeFileSync(sweepingPayloadPath, Buffer.alloc(SWEEPING_PAYLOAD_BYTES, 0x44));
+  fs.writeFileSync(sweepingMetaPath, SWEEPING_META_TEXT);
   fs.writeFileSync(transferStagingPath, Buffer.alloc(TRANSFER_STAGING_BYTES, 0x43));
 
   return {
@@ -220,7 +231,13 @@ test('collectLagrangeStorageBreakdown accounts exact OS + SQLite bytes without m
   assert.equal(totals.shmBytes, expectedShmBytes);
   assert.equal(totals.checkpointPayloadBytes, CHECKPOINT_PAYLOAD_BYTES);
   assert.equal(totals.checkpointGenerationCount, 1);
-  assert.equal(totals.checkpointStagingBytes, STAGING_PAYLOAD_BYTES + TRANSFER_STAGING_BYTES);
+  assert.equal(
+    totals.checkpointStagingBytes,
+    STAGING_PAYLOAD_BYTES +
+      SWEEPING_PAYLOAD_BYTES +
+      Buffer.byteLength(SWEEPING_META_TEXT) +
+      TRANSFER_STAGING_BYTES,
+  );
   assert.equal(totals.otherBytes, Buffer.byteLength(CHECKPOINT_META_TEXT));
   assert.equal(
     totals.totalPhysicalBytes,

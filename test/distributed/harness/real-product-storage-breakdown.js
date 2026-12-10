@@ -69,6 +69,7 @@ const PROBE_CONFIG = objectFreeze({
   CATEGORY_CHECKPOINT_STAGING: 'checkpointStaging', CATEGORY_OTHER: 'other',
   CHECKPOINTS_DIRNAME: 'checkpoints', PARTITIONS_DIRNAME: 'partitions',
   PAYLOAD_DB_FILENAME: 'payload.db', STAGING_PREFIX: '.staging-',
+  SWEEPING_PREFIX: '.sweeping-',
   TRANSFER_DIRNAME: 'transfer', INSTALL_DIRNAME: 'install',
   USER_PARTITION_PREFIX: 'tbl-', DB_SUFFIX: '.db', WAL_SUFFIX: '-wal', SHM_SUFFIX: '-shm',
   RAFT_LOG_TABLE: '_raft_rs_log', INTERNAL_TABLE_PREFIX: '_', SQLITE_TABLE_PREFIX: 'sqlite_',
@@ -109,6 +110,7 @@ const probeStringStartsWith = stringStartsWith;
 
 function isCheckpointStagingSegment(segment, cfg) {
   return probeStringStartsWith(segment, cfg.STAGING_PREFIX) ||
+    probeStringStartsWith(segment, cfg.SWEEPING_PREFIX) ||
     segment === cfg.TRANSFER_DIRNAME ||
     segment === cfg.INSTALL_DIRNAME;
 }

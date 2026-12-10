@@ -7,8 +7,16 @@ import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
 
 import {
+  RAFT_CHECKPOINT_CREATION_OUTCOME,
+  RAFT_RS_CHECKPOINT_REASON,
+} from '../../src/raft/snapshot-checkpoint-constants.js';
+import {
   listCheckpointGenerations,
 } from '../../src/raft/snapshot-checkpoint-store.js';
+import {
+  SNAPSHOT_WORKER_TASK,
+  runSnapshotWorkerTask,
+} from '../../src/raft/snapshot-io-worker.js';
 import {
   createSealedSourceGeneration,
   installSealedGeneration,
@@ -85,6 +93,32 @@ async function createSealedGenerationFixture() {
     close() {
       fs.rmSync(workDir, {recursive: true, force: true});
     },
+  };
+}
+
+async function createInstalledLeaderDb(workDir) {
+  const leaderSourceDir = path.join(workDir, 'leader-source');
+  fs.mkdirSync(leaderSourceDir, {recursive: true});
+  const leaderRoot = path.join(workDir, 'leader-checkpoints');
+  const leaderGeneration = await createSealedSourceGeneration({
+    workDir: leaderSourceDir,
+    checkpointsRoot: leaderRoot,
+    partitionId: PARTITION_ID,
+    stateTable: STATE_TABLE,
+    term: TERM,
+    identity: IDENTITY,
+    entryCount: ENTRY_COUNT,
+  });
+  const leaderDbPath = path.join(workDir, 'leader.db');
+  await installSealedGeneration({
+    replicaDbPath: leaderDbPath,
+    checkpointsRoot: leaderRoot,
+    generationIndex: leaderGeneration.boundaryIndex,
+    identity: IDENTITY,
+  });
+  return {
+    leaderGeneration,
+    leaderDb: new Database(leaderDbPath),
   };
 }
 
@@ -250,26 +284,7 @@ test('a below-boundary generation is skipped and an eligible one is created',
         identity: IDENTITY,
         entryCount: 1,
       });
-      const leaderSourceDir = path.join(workDir, 'leader-source');
-      fs.mkdirSync(leaderSourceDir, {recursive: true});
-      const leaderRoot = path.join(workDir, 'leader-checkpoints');
-      const leaderGeneration = await createSealedSourceGeneration({
-        workDir: leaderSourceDir,
-        checkpointsRoot: leaderRoot,
-        partitionId: PARTITION_ID,
-        stateTable: STATE_TABLE,
-        term: TERM,
-        identity: IDENTITY,
-        entryCount: ENTRY_COUNT,
-      });
-      const leaderDbPath = path.join(workDir, 'leader.db');
-      await installSealedGeneration({
-        replicaDbPath: leaderDbPath,
-        checkpointsRoot: leaderRoot,
-        generationIndex: leaderGeneration.boundaryIndex,
-        identity: IDENTITY,
-      });
-      const leaderDb = new Database(leaderDbPath);
+      const {leaderGeneration, leaderDb} = await createInstalledLeaderDb(workDir);
       try {
         t.same(listCheckpointGenerations(servingRoot),
           [stale.boundaryIndex],
@@ -413,3 +428,59 @@ async (t) => {
     fs.rmSync(workDir, {recursive: true, force: true});
   }
 });
+
+test('N1: aborted dispatch signal fences checkpoint publication during create-if-none fallback',
+  async (t) => {
+    const workDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'raft-catchup-abort-fence-'));
+    try {
+      const servingRoot = path.join(workDir, 'serving-checkpoints');
+      const {leaderGeneration, leaderDb} = await createInstalledLeaderDb(workDir);
+      try {
+        const controller = new AbortController();
+        let sawSealTask = false;
+        const dispatched = await dispatchSnapshotCatchup({
+          decision: buildSnapshotCatchupDecision({
+            outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+            followerAddress: FOLLOWER_ADDRESS,
+            startIndex: 1,
+            failedIndex: leaderGeneration.boundaryIndex,
+            leaderBoundary: leaderGeneration.boundaryIndex,
+          }),
+          checkpointsRoot: servingRoot,
+          identity: IDENTITY,
+          db: leaderDb,
+          signal: controller.signal,
+          runWorkerTask: async (task, payload) => {
+            const result = await runSnapshotWorkerTask(task, payload);
+            if (task === SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT) {
+              sawSealTask = true;
+              controller.abort();
+            }
+            return result;
+          },
+          socketProvider: () => {
+            throw new Error('must not dial socket when checkpoint publish is fenced');
+          },
+        });
+        t.equal(sawSealTask, true, 'anti-vacuous: reached SEAL_CHECKPOINT before abort');
+        t.equal(dispatched.outcome,
+          RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.CHECKPOINT_CREATION_FAILED,
+          'aborted create-if-none returns typed CHECKPOINT_CREATION_FAILED');
+        t.equal(dispatched.creation?.outcome,
+          RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED,
+          'creation outcome is typed PUBLISH_FENCED');
+        t.same(dispatched.creation?.reasons,
+          [RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING],
+          'publish fence reason reports REPLICA_RETIRING');
+        t.same(listCheckpointGenerations(servingRoot), [],
+          'no generation is published to disk after abort fence');
+        t.equal(hasInProcessCheckpointPins(servingRoot), false,
+          'no in-process checkpoint pins remain after fenced dispatch');
+      } finally {
+        leaderDb.close();
+      }
+    } finally {
+      fs.rmSync(workDir, {recursive: true, force: true});
+    }
+  });

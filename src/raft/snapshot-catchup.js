@@ -346,6 +346,8 @@ async function resolveServableGeneration(options) {
     checkpointsRoot,
     raftRsGroupId: identity?.raftGroupId,
     inProcessPins: listInFlightGenerationIndexes(options.inflightByFollower),
+    isPublishFenced: () => Boolean(options.signal?.aborted),
+    ...(options.runWorkerTask ? {runWorkerTask: options.runWorkerTask} : {}),
   });
   if (created.outcome !== RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED) {
     return {ok: false, creation: created};
@@ -518,6 +520,8 @@ async function executePinnedSnapshotDispatch(options, follower, inflightByFollow
       inflightByFollower,
       replicaIdentity: follower.replicaIdentity,
       recordInFlightGeneration: pinResolvedGeneration,
+      signal: options.signal,
+      runWorkerTask: options.runWorkerTask,
     });
     if (!generation.ok) {
       return generationRefusal(follower, generation);
