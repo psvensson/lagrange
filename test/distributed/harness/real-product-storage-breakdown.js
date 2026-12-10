@@ -16,27 +16,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  DateConstructor,
-  arrayFilter,
-  arrayJoin,
-  arrayMap,
-  arrayPush,
-  dateToISOString,
-  jsonParse,
-  jsonStringify,
-  numberIsFinite,
-  objectFreeze,
-  objectKeys,
-  stringEndsWith,
-  stringSplit,
-  stringStartsWith,
-  stringTrim,
+  DateConstructor, arrayFilter, arrayJoin, arrayMap, arrayPush, dateToISOString, jsonParse,
+  jsonStringify, numberIsFinite, objectFreeze, objectKeys, stringEndsWith, stringSplit,
+  stringStartsWith, stringTrim,
 } from './real-product-captured-intrinsics.js';
-import {
-  errorText,
-  settleConcurrentBatch,
-  shellWord,
-} from './real-product-remote-shell.js';
+import {errorText, settleConcurrentBatch, shellWord} from './real-product-remote-shell.js';
 
 const STORAGE_BREAKDOWN_STATUS = objectFreeze({
   COLLECTED: 'collected',
@@ -55,36 +39,41 @@ const RATIO_PRECISION_PHYSICAL_TO_LOGICAL = 4;
 const REASON_NO_LAGRANGE_CONTAINERS = 'no_lagrange_containers_in_deployment';
 const REASON_ALL_NODES_UNAVAILABLE = 'all_lagrange_node_storage_probes_unavailable';
 const REASON_ARTIFACT_WRITE_PREFIX = 'storage_breakdown_artifact_write_failed: ';
+const REASON_COLLECTOR_FAILED_PREFIX = 'storage_breakdown_collector_failed: ';
 const REASON_EMPTY_OUTPUT = 'storage_breakdown_probe_empty_output';
 const REASON_INVALID_JSON_PREFIX = 'storage_breakdown_probe_invalid_json: ';
+const REASON_MALFORMED_PAYLOAD = 'storage_breakdown_probe_malformed_payload';
 const REASON_PROBE_FAILED_PREFIX = 'storage_breakdown_probe_failed: ';
+const MAX_IN_MEMORY_CLOSED_DB_BYTES = 128 * 1024 * 1024;
+const REQUIRED_PHYSICAL_FIELDS = objectFreeze([
+  'totalBytes', 'replicaDbBytes', 'walBytes', 'shmBytes',
+  'checkpointPayloadBytes', 'checkpointGenerationCount',
+  'checkpointStagingBytes', 'otherBytes',
+]);
+const REQUIRED_SQLITE_BASE_FIELDS = objectFreeze([
+  'sqliteAllocatedBytes', 'sqliteFreelistBytes', 'raftLogRowCount', 'raftLogBytes',
+]);
+const REQUIRED_SQLITE_DBSTAT_FIELDS = objectFreeze([
+  'userTablesBytes', 'raftLogPagesBytes', 'internalMetaBytes',
+]);
+const REQUIRED_PARTITION_FIELDS = objectFreeze([
+  'totalDirs', 'systemDirs', 'userDirs',
+  'totalReplicaDbs', 'systemReplicaDbs', 'userReplicaDbs',
+]);
 
 const PROBE_CONFIG = objectFreeze({
   STATUS_COLLECTED: STORAGE_BREAKDOWN_STATUS.COLLECTED,
   STATUS_UNAVAILABLE: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
-  CATEGORY_REPLICA_DB: 'replicaDb',
-  CATEGORY_WAL: 'wal',
-  CATEGORY_SHM: 'shm',
+  CATEGORY_REPLICA_DB: 'replicaDb', CATEGORY_WAL: 'wal', CATEGORY_SHM: 'shm',
   CATEGORY_CHECKPOINT_PAYLOAD: 'checkpointPayload',
-  CATEGORY_CHECKPOINT_STAGING: 'checkpointStaging',
-  CATEGORY_OTHER: 'other',
-  CHECKPOINTS_DIRNAME: 'checkpoints',
-  PARTITIONS_DIRNAME: 'partitions',
-  PAYLOAD_DB_FILENAME: 'payload.db',
-  STAGING_PREFIX: '.staging-',
-  TRANSFER_DIRNAME: 'transfer',
-  INSTALL_DIRNAME: 'install',
-  USER_PARTITION_PREFIX: 'tbl-',
-  DB_SUFFIX: '.db',
-  WAL_SUFFIX: '-wal',
-  SHM_SUFFIX: '-shm',
-  RAFT_LOG_TABLE: '_raft_rs_log',
-  INTERNAL_TABLE_PREFIX: '_',
-  SQLITE_TABLE_PREFIX: 'sqlite_',
-  PRAGMA_QUERY_ONLY: 'query_only = ON',
-  PRAGMA_BUSY_TIMEOUT: 'busy_timeout = 2000',
-  PRAGMA_PAGE_SIZE: 'page_size',
-  PRAGMA_PAGE_COUNT: 'page_count',
+  CATEGORY_CHECKPOINT_STAGING: 'checkpointStaging', CATEGORY_OTHER: 'other',
+  CHECKPOINTS_DIRNAME: 'checkpoints', PARTITIONS_DIRNAME: 'partitions',
+  PAYLOAD_DB_FILENAME: 'payload.db', STAGING_PREFIX: '.staging-',
+  TRANSFER_DIRNAME: 'transfer', INSTALL_DIRNAME: 'install',
+  USER_PARTITION_PREFIX: 'tbl-', DB_SUFFIX: '.db', WAL_SUFFIX: '-wal', SHM_SUFFIX: '-shm',
+  RAFT_LOG_TABLE: '_raft_rs_log', INTERNAL_TABLE_PREFIX: '_', SQLITE_TABLE_PREFIX: 'sqlite_',
+  PRAGMA_QUERY_ONLY: 'query_only = ON', PRAGMA_BUSY_TIMEOUT: 'busy_timeout = 2000',
+  PRAGMA_PAGE_SIZE: 'page_size', PRAGMA_PAGE_COUNT: 'page_count',
   PRAGMA_FREELIST_COUNT: 'freelist_count',
   SQL_RAFT_LOG_EXISTS:
     'SELECT 1 AS present FROM sqlite_master WHERE type = \'table\' AND name = \'_raft_rs_log\'',
@@ -93,11 +82,15 @@ const PROBE_CONFIG = objectFreeze({
     'FROM _raft_rs_log',
   SQL_INDEX_OWNERS: 'SELECT name, tbl_name FROM sqlite_master WHERE type = \'index\'',
   SQL_DBSTAT_AGG: 'SELECT name, SUM(pgsize) AS bytes FROM dbstat(\'main\', 1) GROUP BY name',
-  TOP_FILES_LIMIT: 15,
-  PARTITION_REPLICA_SEGMENT_DEPTH: 3,
-  PATH_SEP_POSIX: '/',
-  ERR_NO_ENTRY: 'ENOENT',
-  ERR_MISSING_DIR_PREFIX: 'data_dir_unavailable: ',
+  TOP_FILES_LIMIT: 15, PARTITION_REPLICA_SEGMENT_DEPTH: 3, PATH_SEP_POSIX: '/',
+  ERR_NO_ENTRY: 'ENOENT', ERR_MISSING_DIR_PREFIX: 'data_dir_unavailable: ',
+  LATIN1_ENCODING: 'latin1', SQLITE_MAGIC: 'SQLite format 3\u0000',
+  SQLITE_HEADER_MIN_BYTES: 100, SQLITE_HEADER_WRITE_VERSION_OFFSET: 18,
+  SQLITE_HEADER_READ_VERSION_OFFSET: 19, SQLITE_WAL_VERSION: 2, SQLITE_ROLLBACK_VERSION: 1,
+  MAX_IN_MEMORY_CLOSED_DB_BYTES,
+  REASON_EMPTY_SQLITE_FILE: 'empty_sqlite_file',
+  REASON_WAL_WITHOUT_SHM_SKIP: 'wal_without_shm_readonly_skip',
+  REASON_CLOSED_DB_MEMORY_BOUND: 'closed_db_exceeds_readonly_memory_bound',
 });
 
 // Shared intrinsic captures for the serialized container probe functions so
@@ -107,6 +100,7 @@ const probeArrayJoin = arrayJoin;
 const probeArrayPush = arrayPush;
 const probeArraySlice = Function.call.bind(Array.prototype.slice);
 const probeArraySort = Function.call.bind(Array.prototype.sort);
+const probeBufferToString = Function.call.bind(Buffer.prototype.toString);
 const probeStringEndsWith = stringEndsWith;
 const probeStringSplit = stringSplit;
 const probeStringStartsWith = stringStartsWith;
@@ -249,27 +243,62 @@ function readSqliteDbstatBreakdown(db, cfg) {
         userTablesBytes += bytes;
       }
     }
-    return {
-      dbstatAvailable: true,
-      userTablesBytes,
-      raftLogPagesBytes,
-      internalMetaBytes,
-    };
+    return {dbstatAvailable: true, userTablesBytes, raftLogPagesBytes, internalMetaBytes};
   } catch (error) {
     return {
-      dbstatAvailable: false,
-      dbstatError: String(error?.message || error),
-      userTablesBytes: null,
-      raftLogPagesBytes: null,
-      internalMetaBytes: null,
+      dbstatAvailable: false, dbstatError: String(error?.message || error),
+      userTablesBytes: null, raftLogPagesBytes: null, internalMetaBytes: null,
     };
   }
 }
 
-function inspectReplicaSqliteFile(DatabaseCtor, file, cfg) {
+function hasSqliteMagicHeader(buf, cfg) {
+  if (!buf || buf.length < cfg.SQLITE_HEADER_MIN_BYTES) return false;
+  return probeBufferToString(buf, cfg.LATIN1_ENCODING, 0, cfg.SQLITE_MAGIC.length) ===
+    cfg.SQLITE_MAGIC;
+}
+
+function normalizeClosedWalBufferHeader(buf, cfg) {
+  if (!hasSqliteMagicHeader(buf, cfg)) return;
+  const writeIdx = cfg.SQLITE_HEADER_WRITE_VERSION_OFFSET;
+  const readIdx = cfg.SQLITE_HEADER_READ_VERSION_OFFSET;
+  if (buf[writeIdx] === cfg.SQLITE_WAL_VERSION && buf[readIdx] === cfg.SQLITE_WAL_VERSION) {
+    buf[writeIdx] = cfg.SQLITE_ROLLBACK_VERSION;
+    buf[readIdx] = cfg.SQLITE_ROLLBACK_VERSION;
+  }
+}
+
+function openReplicaSqliteReadOnly(fsMod, DatabaseCtor, file, cfg) {
+  const shmExists = fsMod.existsSync(`${file.absPath}${cfg.SHM_SUFFIX}`);
+  if (shmExists) {
+    return {
+      db: new DatabaseCtor(file.absPath, {readonly: true, fileMustExist: true}),
+      reason: null,
+    };
+  }
+  if (fsMod.existsSync(`${file.absPath}${cfg.WAL_SUFFIX}`)) {
+    return {db: null, reason: cfg.REASON_WAL_WITHOUT_SHM_SKIP};
+  }
+  if (file.bytes === 0) return {db: null, reason: cfg.REASON_EMPTY_SQLITE_FILE};
+  if (file.bytes > cfg.MAX_IN_MEMORY_CLOSED_DB_BYTES) {
+    return {db: null, reason: cfg.REASON_CLOSED_DB_MEMORY_BOUND};
+  }
+  const buf = fsMod.readFileSync(file.absPath);
+  normalizeClosedWalBufferHeader(buf, cfg);
+  return {db: new DatabaseCtor(buf), reason: null};
+}
+
+function inspectReplicaSqliteFile(fsMod, DatabaseCtor, file, cfg) {
   let db = null;
   try {
-    db = new DatabaseCtor(file.absPath, {readonly: true, fileMustExist: true});
+    const opened = openReplicaSqliteReadOnly(fsMod, DatabaseCtor, file, cfg);
+    if (!opened.db) {
+      return {
+        path: file.relPath, status: cfg.STATUS_UNAVAILABLE,
+        physicalBytes: file.bytes, reason: opened.reason,
+      };
+    }
+    db = opened.db;
     db.pragma(cfg.PRAGMA_QUERY_ONLY);
     db.pragma(cfg.PRAGMA_BUSY_TIMEOUT);
     const pageSize = Number(db.pragma(cfg.PRAGMA_PAGE_SIZE, {simple: true}) ?? 0);
@@ -278,24 +307,17 @@ function inspectReplicaSqliteFile(DatabaseCtor, file, cfg) {
     const raftLog = readSqliteRaftLogStats(db, cfg);
     const dbstat = readSqliteDbstatBreakdown(db, cfg);
     return {
-      path: file.relPath,
-      status: cfg.STATUS_COLLECTED,
-      physicalBytes: file.bytes,
-      pageSize,
-      pageCount,
-      freelistCount,
+      path: file.relPath, status: cfg.STATUS_COLLECTED, physicalBytes: file.bytes,
+      pageSize, pageCount, freelistCount,
       sqliteAllocatedBytes: pageCount * pageSize,
       sqliteFreelistBytes: freelistCount * pageSize,
-      raftLogRowCount: raftLog.raftLogRowCount,
-      raftLogBytes: raftLog.raftLogBytes,
+      raftLogRowCount: raftLog.raftLogRowCount, raftLogBytes: raftLog.raftLogBytes,
       ...dbstat,
     };
   } catch (error) {
     return {
-      path: file.relPath,
-      status: cfg.STATUS_UNAVAILABLE,
-      physicalBytes: file.bytes,
-      reason: String(error?.message || error),
+      path: file.relPath, status: cfg.STATUS_UNAVAILABLE,
+      physicalBytes: file.bytes, reason: String(error?.message || error),
     };
   } finally {
     if (db) db.close();
@@ -358,28 +380,14 @@ function inspectLagrangeDataDir(dataDir, {fsMod, pathMod, DatabaseCtor, cfg = PR
   const walkState = {vanishedCount: 0};
   walkLagrangeDataFiles(fsMod, pathMod, dataDir, [], files, walkState, cfg);
   const physical = {
-    totalBytes: 0,
-    replicaDbBytes: 0,
-    walBytes: 0,
-    shmBytes: 0,
-    checkpointPayloadBytes: 0,
-    checkpointGenerationCount: 0,
-    checkpointStagingBytes: 0,
-    otherBytes: 0,
-    fileCount: 0,
-    vanishedFileCount: walkState.vanishedCount,
+    totalBytes: 0, replicaDbBytes: 0, walBytes: 0, shmBytes: 0,
+    checkpointPayloadBytes: 0, checkpointGenerationCount: 0, checkpointStagingBytes: 0,
+    otherBytes: 0, fileCount: 0, vanishedFileCount: walkState.vanishedCount,
   };
   const sqlite = {
-    dbCount: 0,
-    unreadableDbCount: 0,
-    sqliteAllocatedBytes: 0,
-    sqliteFreelistBytes: 0,
-    raftLogRowCount: 0,
-    raftLogBytes: 0,
-    dbstatAvailable: true,
-    userTablesBytes: 0,
-    raftLogPagesBytes: 0,
-    internalMetaBytes: 0,
+    dbCount: 0, unreadableDbCount: 0, sqliteAllocatedBytes: 0, sqliteFreelistBytes: 0,
+    raftLogRowCount: 0, raftLogBytes: 0, dbstatAvailable: true,
+    userTablesBytes: 0, raftLogPagesBytes: 0, internalMetaBytes: 0,
   };
   const systemDirs = new Set();
   const userDirs = new Set();
@@ -392,9 +400,7 @@ function inspectLagrangeDataDir(dataDir, {fsMod, pathMod, DatabaseCtor, cfg = PR
     const classified = classifyDataFilePath(file.segments, file.fileName, cfg);
     addPhysicalCategoryBytes(physical, classified, file.bytes, cfg);
     probeArrayPush(rankedFiles, {
-      path: file.relPath,
-      bytes: file.bytes,
-      category: classified.category,
+      path: file.relPath, bytes: file.bytes, category: classified.category,
     });
     if (classified.partitionId !== null) {
       if (classified.isUserPartition) {
@@ -406,24 +412,18 @@ function inspectLagrangeDataDir(dataDir, {fsMod, pathMod, DatabaseCtor, cfg = PR
       }
     }
     if (classified.isReplicaDb) {
-      const dbEntry = inspectReplicaSqliteFile(DatabaseCtor, file, cfg);
+      const dbEntry = inspectReplicaSqliteFile(fsMod, DatabaseCtor, file, cfg);
       probeArrayPush(databases, dbEntry);
       accumulateSqliteSummary(sqlite, dbEntry, cfg);
     }
   }
   probeArraySort(rankedFiles, compareTopFiles);
   return {
-    status: cfg.STATUS_COLLECTED,
-    dataDir,
-    physical,
-    sqlite,
+    status: cfg.STATUS_COLLECTED, dataDir, physical, sqlite,
     partitions: {
-      totalDirs: systemDirs.size + userDirs.size,
-      systemDirs: systemDirs.size,
-      userDirs: userDirs.size,
-      totalReplicaDbs: systemReplicaDbs + userReplicaDbs,
-      systemReplicaDbs,
-      userReplicaDbs,
+      totalDirs: systemDirs.size + userDirs.size, systemDirs: systemDirs.size,
+      userDirs: userDirs.size, totalReplicaDbs: systemReplicaDbs + userReplicaDbs,
+      systemReplicaDbs, userReplicaDbs,
     },
     topFiles: probeArraySlice(rankedFiles, 0, cfg.TOP_FILES_LIMIT),
     databases,
@@ -433,20 +433,11 @@ function inspectLagrangeDataDir(dataDir, {fsMod, pathMod, DatabaseCtor, cfg = PR
 // --- Serialized container probe script & controller aggregation ---
 
 const PROBE_SERIALIZED_FUNCTIONS = objectFreeze([
-  isCheckpointStagingSegment,
-  findCheckpointSegmentIndex,
-  hasCheckpointStagingAfter,
-  classificationOf,
-  classifyCheckpointPath,
-  classifyDataFilePath,
-  walkLagrangeDataFiles,
-  readSqliteRaftLogStats,
-  readSqliteDbstatBreakdown,
-  inspectReplicaSqliteFile,
-  addPhysicalCategoryBytes,
-  accumulateSqliteSummary,
-  compareTopFiles,
-  inspectLagrangeDataDir,
+  isCheckpointStagingSegment, findCheckpointSegmentIndex, hasCheckpointStagingAfter,
+  classificationOf, classifyCheckpointPath, classifyDataFilePath, walkLagrangeDataFiles,
+  readSqliteRaftLogStats, readSqliteDbstatBreakdown, hasSqliteMagicHeader,
+  normalizeClosedWalBufferHeader, openReplicaSqliteReadOnly, inspectReplicaSqliteFile,
+  addPhysicalCategoryBytes, accumulateSqliteSummary, compareTopFiles, inspectLagrangeDataDir,
 ]);
 
 function buildContainerProbeScript() {
@@ -458,6 +449,7 @@ function buildContainerProbeScript() {
     'const probeArrayPush = Function.call.bind(Array.prototype.push);',
     'const probeArraySlice = Function.call.bind(Array.prototype.slice);',
     'const probeArraySort = Function.call.bind(Array.prototype.sort);',
+    'const probeBufferToString = Function.call.bind(Buffer.prototype.toString);',
     'const probeStringEndsWith = Function.call.bind(String.prototype.endsWith);',
     'const probeStringSplit = Function.call.bind(String.prototype.split);',
     'const probeStringStartsWith = Function.call.bind(String.prototype.startsWith);',
@@ -535,6 +527,28 @@ function extractLastJsonLine(rawOutput) {
   return null;
 }
 
+function hasNonNegativeFiniteFields(record, fields) {
+  if (!record || typeof record !== 'object') return false;
+  for (let i = 0; i < fields.length; i += 1) {
+    const value = record[fields[i]];
+    if (typeof value !== 'number' || !numberIsFinite(value) || value < 0) return false;
+  }
+  return true;
+}
+
+function isValidNodeProbePayload(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  if (parsed.status !== STORAGE_BREAKDOWN_STATUS.COLLECTED) return false;
+  if (!hasNonNegativeFiniteFields(parsed.physical, REQUIRED_PHYSICAL_FIELDS)) return false;
+  if (!hasNonNegativeFiniteFields(parsed.sqlite, REQUIRED_SQLITE_BASE_FIELDS)) return false;
+  if (typeof parsed.sqlite.dbstatAvailable !== 'boolean') return false;
+  if (parsed.sqlite.dbstatAvailable &&
+      !hasNonNegativeFiniteFields(parsed.sqlite, REQUIRED_SQLITE_DBSTAT_FIELDS)) {
+    return false;
+  }
+  return hasNonNegativeFiniteFields(parsed.partitions, REQUIRED_PARTITION_FIELDS);
+}
+
 async function probeSingleLagrangeContainer({container, sshRun, opts, dataDir}) {
   const {host, containerId, role, name = null} = container;
   const baseMeta = {host, containerId, role, name};
@@ -544,42 +558,36 @@ async function probeSingleLagrangeContainer({container, sshRun, opts, dataDir}) 
     rawOutput = await sshRun(host, opts, command, STORAGE_BREAKDOWN_TIMEOUT_MS);
   } catch (error) {
     return {
-      ...baseMeta,
-      status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
+      ...baseMeta, status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
       reason: `${REASON_PROBE_FAILED_PREFIX}${errorText(error)}`,
     };
   }
   const jsonText = extractLastJsonLine(rawOutput);
   if (!jsonText) {
-    return {
-      ...baseMeta,
-      status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
-      reason: REASON_EMPTY_OUTPUT,
-    };
+    return {...baseMeta, status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE, reason: REASON_EMPTY_OUTPUT};
   }
   let parsed;
   try {
     parsed = jsonParse(jsonText);
   } catch (error) {
     return {
-      ...baseMeta,
-      status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
+      ...baseMeta, status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
       reason: `${REASON_INVALID_JSON_PREFIX}${errorText(error)}`,
     };
   }
   if (!parsed || typeof parsed !== 'object' ||
       parsed.status !== STORAGE_BREAKDOWN_STATUS.COLLECTED) {
     return {
-      ...baseMeta,
-      status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
+      ...baseMeta, status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
       reason: String(parsed?.reason || REASON_EMPTY_OUTPUT),
     };
   }
-  return {
-    ...baseMeta,
-    collectedAt: dateToISOString(new DateConstructor()),
-    ...parsed,
-  };
+  if (!isValidNodeProbePayload(parsed)) {
+    return {
+      ...baseMeta, status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE, reason: REASON_MALFORMED_PAYLOAD,
+    };
+  }
+  return {...baseMeta, collectedAt: dateToISOString(new DateConstructor()), ...parsed};
 }
 
 function createClusterTotals() {
@@ -646,18 +654,15 @@ function buildStorageRatios(datasetLogicalBytes, totalPhysicalBytes) {
       !numberIsFinite(totalPhysicalBytes) || totalPhysicalBytes <= 0) {
     return {
       datasetLogicalBytes: datasetLogicalBytes ?? null,
-      logicalToPhysicalRatio: null,
-      physicalToLogicalRatio: null,
+      logicalToPhysicalRatio: null, physicalToLogicalRatio: null,
     };
   }
   return {
     datasetLogicalBytes,
     logicalToPhysicalRatio: Number(
-      (datasetLogicalBytes / totalPhysicalBytes).toFixed(RATIO_PRECISION_LOGICAL_TO_PHYSICAL),
-    ),
+      (datasetLogicalBytes / totalPhysicalBytes).toFixed(RATIO_PRECISION_LOGICAL_TO_PHYSICAL)),
     physicalToLogicalRatio: Number(
-      (totalPhysicalBytes / datasetLogicalBytes).toFixed(RATIO_PRECISION_PHYSICAL_TO_LOGICAL),
-    ),
+      (totalPhysicalBytes / datasetLogicalBytes).toFixed(RATIO_PRECISION_PHYSICAL_TO_LOGICAL)),
   };
 }
 
@@ -670,16 +675,12 @@ function persistStorageBreakdownArtifact({evidenceDir, runId, payload}) {
     fs.mkdirSync(path.dirname(fullPath), {recursive: true});
     fs.writeFileSync(fullPath, text);
     return {
-      path: relative,
-      bytes: Buffer.byteLength(text),
-      sha256: createHash(SHA256_ALGORITHM).update(text).digest(HEX_ENCODING),
-      writeError: null,
+      path: relative, bytes: Buffer.byteLength(text),
+      sha256: createHash(SHA256_ALGORITHM).update(text).digest(HEX_ENCODING), writeError: null,
     };
   } catch (error) {
     return {
-      path: null,
-      bytes: null,
-      sha256: null,
+      path: null, bytes: null, sha256: null,
       writeError: `${REASON_ARTIFACT_WRITE_PREFIX}${errorText(error)}`,
     };
   }
@@ -726,17 +727,7 @@ function aggregateNodeReports(nodeReports) {
   };
 }
 
-/**
- * Collect read-only physical + SQLite storage breakdowns across all running
- * `lagrange-node` containers before teardown, persist the full JSON artifact
- * under `${evidenceDir}/${runId}/storage-breakdown.json`, and return a compact
- * summary for `diagnostics.storageBreakdown`. Never throws on probe failure.
- * @param {{containers: Array<Object>, runId: string, evidenceDir: string,
- *   sshRun: Function, opts: Object, dataset?: Object|null,
- *   dataDir?: string}} input
- * @return {Promise<Object>}
- */
-async function collectLagrangeStorageBreakdown({
+async function runCollectLagrangeStorageBreakdown({
   containers, runId, evidenceDir, sshRun, opts,
   dataset = null, dataDir = LAGRANGE_DATA_DIR_DEFAULT,
 }) {
@@ -772,14 +763,31 @@ async function collectLagrangeStorageBreakdown({
   };
 }
 
+/**
+ * Collect read-only physical + SQLite storage breakdowns across all running
+ * `lagrange-node` containers before teardown, persist the full JSON artifact
+ * under `${evidenceDir}/${runId}/storage-breakdown.json`, and return a compact
+ * summary for `diagnostics.storageBreakdown`. Never throws or blocks teardown.
+ * @param {{containers: Array<Object>, runId: string, evidenceDir: string,
+ *   sshRun: Function, opts: Object, dataset?: Object|null,
+ *   dataDir?: string}} input
+ * @return {Promise<Object>}
+ */
+async function collectLagrangeStorageBreakdown(input) {
+  try {
+    return await runCollectLagrangeStorageBreakdown(input || {});
+  } catch (error) {
+    return {
+      status: STORAGE_BREAKDOWN_STATUS.UNAVAILABLE,
+      reason: `${REASON_COLLECTOR_FAILED_PREFIX}${errorText(error)}`,
+      collectedNodeCount: 0, unavailableNodeCount: 0, datasetLogicalBytes: null,
+      logicalToPhysicalRatio: null, physicalToLogicalRatio: null, nodes: [],
+    };
+  }
+}
+
 export {
-  LAGRANGE_DATA_DIR_DEFAULT,
-  STORAGE_BREAKDOWN_FILENAME,
-  STORAGE_BREAKDOWN_STATUS,
-  STORAGE_BREAKDOWN_TIMEOUT_MS,
-  buildContainerProbeScript,
-  buildContainerStorageBreakdownCommand,
-  collectLagrangeStorageBreakdown,
-  inspectLagrangeDataDir,
-  resolveDatasetLogicalBytes,
+  LAGRANGE_DATA_DIR_DEFAULT, STORAGE_BREAKDOWN_FILENAME, STORAGE_BREAKDOWN_STATUS,
+  STORAGE_BREAKDOWN_TIMEOUT_MS, buildContainerProbeScript, buildContainerStorageBreakdownCommand,
+  collectLagrangeStorageBreakdown, inspectLagrangeDataDir, resolveDatasetLogicalBytes,
 };

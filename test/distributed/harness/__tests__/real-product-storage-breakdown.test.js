@@ -15,6 +15,7 @@ import Database from 'better-sqlite3';
 
 import {
   arrayEvery,
+  arrayFind,
   arrayMap,
   stringIncludes,
   stringStartsWith,
@@ -403,4 +404,113 @@ test('pre-teardown collector wires storageBreakdown for both research and non-re
     researchDiag.storageBreakdown.datasetLogicalBytes,
     EXPECTED_DATASET_LOGICAL_BYTES,
   );
+});
+
+test('Finding 3 regression: closed WAL DB in 0555 read-only dir inspects cleanly with zero -shm/-wal sidecar creation, and orphan -wal without -shm is skipped read-only', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-ro-closed-wal-'));
+  const dataDir = path.join(root, 'data');
+  const closedPartDir = path.join(dataDir, 'partitions', 'tbl-closed-p1');
+  const orphanWalPartDir = path.join(dataDir, 'partitions', 'tbl-orphan-p1');
+  fs.mkdirSync(closedPartDir, {recursive: true});
+  fs.mkdirSync(orphanWalPartDir, {recursive: true});
+  t.after(() => {
+    fs.chmodSync(closedPartDir, 0o755);
+    fs.chmodSync(orphanWalPartDir, 0o755);
+    fs.rmSync(root, {recursive: true, force: true});
+  });
+
+  // 1. Create a WAL-mode DB with deleted rows (freelist) + _raft_rs_log, then close cleanly
+  // so -wal/-shm are gone while the on-disk .db retains WAL header bytes (18=2, 19=2).
+  const closedDbPath = path.join(closedPartDir, 'tbl-closed-p1-r1.db');
+  const closedWriter = createSqliteWalReplicaFixture(closedDbPath, {
+    tableName: 'orders',
+    rowCount: 60,
+    deleteFromId: 15,
+    raftEntries: [RAFT_LOG_ENTRY_1],
+  });
+  closedWriter.close();
+  assert.deepEqual(fs.readdirSync(closedPartDir), ['tbl-closed-p1-r1.db']);
+  const closedBefore = snapshotFileFingerprints([closedDbPath]);
+
+  // 2. Create a DB + uncheckpointed -wal WITHOUT -shm.
+  const orphanDbPath = path.join(orphanWalPartDir, 'tbl-orphan-p1-r1.db');
+  const orphanWriter = createSqliteWalReplicaFixture(orphanDbPath, {
+    tableName: 'orders',
+    rowCount: 10,
+    deleteFromId: null,
+    raftEntries: [RAFT_LOG_SYS_ENTRY],
+  });
+  const walBackup = fs.readFileSync(`${orphanDbPath}-wal`);
+  orphanWriter.close();
+  fs.writeFileSync(`${orphanDbPath}-wal`, walBackup);
+  assert.deepEqual(
+    fs.readdirSync(orphanWalPartDir).sort(),
+    ['tbl-orphan-p1-r1.db', 'tbl-orphan-p1-r1.db-wal'],
+  );
+
+  // Lock both directories read-only (0555) so any sidecar creation would fail or mutate.
+  fs.chmodSync(closedPartDir, 0o555);
+  fs.chmodSync(orphanWalPartDir, 0o555);
+
+  const rawJson = runSerializedContainerProbeLocally(dataDir);
+  const report = JSON.parse(rawJson);
+
+  // Zero -shm or -wal sidecars created in either directory; closed .db bit-for-bit unchanged.
+  assert.deepEqual(fs.readdirSync(closedPartDir), ['tbl-closed-p1-r1.db']);
+  assert.deepEqual(
+    fs.readdirSync(orphanWalPartDir).sort(),
+    ['tbl-orphan-p1-r1.db', 'tbl-orphan-p1-r1.db-wal'],
+  );
+  assert.deepEqual(snapshotFileFingerprints([closedDbPath]), closedBefore);
+
+  assert.equal(report.status, STORAGE_BREAKDOWN_STATUS.COLLECTED);
+  assert.equal(report.sqlite.dbCount, 1);
+  assert.equal(report.sqlite.unreadableDbCount, 1);
+  assert.ok(report.sqlite.sqliteAllocatedBytes > 0);
+  assert.ok(report.sqlite.sqliteFreelistBytes > 0);
+  assert.equal(report.sqlite.raftLogRowCount, 1);
+  assert.equal(report.sqlite.raftLogBytes, Buffer.byteLength(RAFT_LOG_ENTRY_1));
+  assert.equal(report.sqlite.dbstatAvailable, true);
+  assert.ok(report.sqlite.userTablesBytes > 0);
+  assert.ok(report.sqlite.raftLogPagesBytes > 0);
+
+  const orphanDbReport = arrayFind(
+    report.databases, (d) => stringIncludes(d.path, 'tbl-orphan-p1'),
+  );
+  assert.equal(orphanDbReport.status, STORAGE_BREAKDOWN_STATUS.UNAVAILABLE);
+  assert.equal(orphanDbReport.reason, 'wal_without_shm_readonly_skip');
+});
+
+test('Finding 4 regression: malformed probe payloads and unexpected collector errors never throw or block teardown', async (t) => {
+  const fixture = createTempLagrangeDataFixture(t);
+  const malformedSummary = await collectLagrangeStorageBreakdown({
+    containers: [
+      {host: '10.0.0.1', containerId: 'cid-missing-fields', role: 'lagrange-node'},
+      {host: '10.0.0.2', containerId: 'cid-bad-types', role: 'lagrange-node'},
+    ],
+    runId: 'run-malformed-payload',
+    evidenceDir: fixture.evidenceDir,
+    sshRun: async (host) => (host === '10.0.0.1' ?
+      '{"status":"collected"}' :
+      '{"status":"collected","physical":{"totalBytes":"bad"},"sqlite":{},"partitions":{}}'),
+    opts: {},
+  });
+  assert.equal(malformedSummary.status, STORAGE_BREAKDOWN_STATUS.UNAVAILABLE);
+  assert.equal(malformedSummary.reason, 'all_lagrange_node_storage_probes_unavailable');
+  assert.equal(malformedSummary.collectedNodeCount, 0);
+  assert.equal(malformedSummary.unavailableNodeCount, 2);
+  assert.equal(malformedSummary.nodes[0].reason, 'storage_breakdown_probe_malformed_payload');
+  assert.equal(malformedSummary.nodes[1].reason, 'storage_breakdown_probe_malformed_payload');
+
+  // Unexpected synchronous throw from a malformed input object is caught fail-softly.
+  const hostileInput = {};
+  Object.defineProperty(hostileInput, 'containers', {
+    get() {
+      throw new Error('unexpected_getter_boom');
+    },
+  });
+  const caughtSummary = await collectLagrangeStorageBreakdown(hostileInput);
+  assert.equal(caughtSummary.status, STORAGE_BREAKDOWN_STATUS.UNAVAILABLE);
+  assert.match(caughtSummary.reason, /storage_breakdown_collector_failed: unexpected_getter_boom/u);
+  assert.deepEqual(caughtSummary.nodes, []);
 });

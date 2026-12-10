@@ -512,9 +512,10 @@ class ReplicaPlacementOwner {
       const isBusy = busyPartitions.has(partitionId);
       diagnostics?.observePartition(partitionId, DISPOSITION.EVALUATION_UNEXAMINED, isBusy);
       const {replicationFactor} = resolveDesiredReplicationFactor(partitionRow);
-      const replicaRows = buildPartitionReplicaRows(servicesByPartition.get(partitionId) || [],
+      const serviceRows = servicesByPartition.get(partitionId) || [];
+      const replicaRows = buildPartitionReplicaRows(serviceRows,
         partitionRow[COLUMN.LEADER_NODE_ID], isBusy, promotedByPartition.get(partitionId));
-      inputsByPartition.set(partitionId, {replicationFactor, replicaRows, isBusy});
+      inputsByPartition.set(partitionId, {replicationFactor, replicaRows, serviceRows, isBusy});
     }
     return inputsByPartition;
   }
@@ -531,7 +532,7 @@ class ReplicaPlacementOwner {
     storageExcludedTargets, targetCapacityRanker = null, preliminary = null,
     retainContext = false, hostedReplicaCountsByNode = null) {
     const counts = hostedReplicaCountsByNode ?? (preliminary ? null : countHostedReplicasByNode(
-      inputsByPartition, nodeInput.eligibility, readOwnerCommittedCopyOccupancy(this)?.byTarget));
+      inputsByPartition, nodeInput.eligibility, readOwnerCommittedCopyOccupancy(this)?.copies));
     const targetInputs = {eligibility: nodeInput.eligibility, saturatedTargetNodeIds,
       storageExcludedTargets, targetCapacityRanker,
       ...(counts ? {hostedReplicaCountsByNode: counts} : {})};
@@ -721,11 +722,10 @@ class ReplicaPlacementOwner {
     const occupancy = summarizeCopyOccupancy(census, pass.decisionDiagnostics);
     recordCapacityCheck(pass);
     const storageExcludedTargets = this.readStorageExcludedTargets(nodeInput, nowMs);
-    const promotedByPartition = promotedVoterReplicaIdsByPartition(census);
-    const inputsByPartition = this.readPassPartitionInputs(busyPartitions, promotedByPartition,
-      pass.decisionDiagnostics);
+    const inputsByPartition = this.readPassPartitionInputs(busyPartitions,
+      promotedVoterReplicaIdsByPartition(census), pass.decisionDiagnostics);
     const hostedReplicaCountsByNode = countHostedReplicasByNode(
-      inputsByPartition, nodeInput.eligibility, occupancy.byTarget);
+      inputsByPartition, nodeInput.eligibility, occupancy.copies);
     const preliminary = this.evaluatePassPartitions(inputsByPartition, nodeInput, new Set(),
       storageExcludedTargets, null, null, true, hostedReplicaCountsByNode);
     const {waitingBySource, waitingByTarget} = computeCopyWaitingDemand(preliminary,

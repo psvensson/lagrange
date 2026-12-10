@@ -101,6 +101,12 @@ const IN_FLIGHT_LEARNER_STATUSES = Object.freeze(new Set([
   ReplicaStatus.CREATING,
   ReplicaStatus.SYNCING,
 ]));
+const NON_LIVE_SERVICE_STATUSES = Object.freeze(new Set([
+  ReplicaStatus.REMOVING,
+  ReplicaStatus.REMOVED,
+  ReplicaStatus.FAILED,
+  SERVICE_STATUS.STOPPED,
+]));
 
 const PLACEMENT_DEFICIT_STATE = Object.freeze({
   NONE: 'NONE',
@@ -343,31 +349,76 @@ function rankTargetsByRemainingCapacity(
   ));
 }
 
-function addInFlightOccupancyCounts(counts, occupancyByTarget, lostNodeIds) {
-  if (!occupancyByTarget) return;
-  for (const [nodeId, count] of occupancyByTarget) {
-    if (count > 0 && !lostNodeIds?.has(nodeId)) {
-      counts.set(nodeId, (counts.get(nodeId) ?? 0) + count);
-    }
+function partitionNodeKeyOf(partitionId, nodeId) {
+  return `${partitionId}${RENDEZVOUS_KEY_SEPARATOR}${nodeId}`;
+}
+
+function isLiveServiceRowForHostedCount(row, lostNodeIds) {
+  if (!row || isPartitionCleanupServiceRow(row)) return false;
+  const nodeId = row[COLUMN.NODE_ID];
+  if (typeof nodeId !== 'string' || nodeId.length === 0) return false;
+  if (lostNodeIds?.has(nodeId)) return false;
+  const status = readLowerStateField(row[COLUMN.STATUS]);
+  if (NON_LIVE_SERVICE_STATUSES.has(status)) return false;
+  return !isFailedNonVoterCreateRow(row);
+}
+
+function addCountedNodeReplica(counts, countedPartitionNodes, partitionId, nodeId) {
+  counts.set(nodeId, (counts.get(nodeId) ?? 0) + 1);
+  countedPartitionNodes.add(partitionNodeKeyOf(partitionId, nodeId));
+}
+
+function addUncountedInFlightCopies(counts, countedPartitionNodes, occupancyCopies, lostNodeIds) {
+  if (!Array.isArray(occupancyCopies)) return;
+  for (const copy of occupancyCopies) {
+    const partitionId = copy?.partitionId;
+    const nodeId = copy?.targetNodeId;
+    if (typeof partitionId !== 'string' || typeof nodeId !== 'string') continue;
+    if (lostNodeIds?.has(nodeId)) continue;
+    if (countedPartitionNodes.has(partitionNodeKeyOf(partitionId, nodeId))) continue;
+    addCountedNodeReplica(counts, countedPartitionNodes, partitionId, nodeId);
   }
 }
 
-function isLiveReplicaRow(replica, lostNodeIds) {
-  return replica.failedCreate !== true && replica.failed !== true &&
-    !lostNodeIds?.has(replica.nodeId);
-}
-
-function countHostedReplicasByNode(inputsByPartition, eligibility, occupancyByTarget = null) {
+function countHostedReplicasByNode(inputsByPartition, eligibility, occupancyCopies = null) {
   const counts = new Map();
+  const countedPartitionNodes = new Set();
   const lostNodeIds = eligibility?.lostNodeIds;
-  for (const {replicaRows} of inputsByPartition.values()) {
-    for (const replica of replicaRows) {
-      if (!isLiveReplicaRow(replica, lostNodeIds)) continue;
-      counts.set(replica.nodeId, (counts.get(replica.nodeId) ?? 0) + 1);
+  for (const [partitionId, input] of inputsByPartition) {
+    for (const row of input.serviceRows || []) {
+      if (!isLiveServiceRowForHostedCount(row, lostNodeIds)) continue;
+      addCountedNodeReplica(counts, countedPartitionNodes, partitionId, row[COLUMN.NODE_ID]);
     }
   }
-  addInFlightOccupancyCounts(counts, occupancyByTarget, lostNodeIds);
+  addUncountedInFlightCopies(counts, countedPartitionNodes, occupancyCopies, lostNodeIds);
   return counts;
+}
+
+function feasibleCopyTargetsOf(replicas, eligibility, {
+  requireUnusedHost,
+  excludedTargetNodeIds = null,
+}) {
+  const usedNodes = new Set(replicas.map((replica) => replica.nodeId));
+  const usedHosts = new Set(replicas.map((replica) =>
+    eligibility.declaredHosts.get(replica.nodeId)));
+  const free = eligibility.eligibleNodeIds.filter((nodeId) =>
+    !usedNodes.has(nodeId) && !excludedTargetNodeIds?.has(nodeId));
+  const unusedHost = free.filter((nodeId) =>
+    !usedHosts.has(eligibility.hostOfNode.get(nodeId)));
+  if (unusedHost.length > 0) return unusedHost;
+  return requireUnusedHost ? [] : free;
+}
+
+function findRetainedCopyTarget(
+  replicas,
+  eligibility,
+  {requireUnusedHost, excludedTargetNodeIds = null, retainedTargetNodeId},
+) {
+  const feasible = feasibleCopyTargetsOf(replicas, eligibility, {
+    requireUnusedHost,
+    excludedTargetNodeIds,
+  });
+  return feasible.includes(retainedTargetNodeId) ? retainedTargetNodeId : null;
 }
 
 function findTargetNode(
@@ -381,20 +432,16 @@ function findTargetNode(
     partitionId = null,
   },
 ) {
-  const usedNodes = new Set(replicas.map((replica) => replica.nodeId));
-  const usedHosts = new Set(replicas.map((replica) =>
-    eligibility.declaredHosts.get(replica.nodeId)));
-  const free = eligibility.eligibleNodeIds.filter((nodeId) =>
-    !usedNodes.has(nodeId) && !excludedTargetNodeIds?.has(nodeId));
-  const ranking = {targetCapacityRanker, hostedReplicaCountsByNode, partitionId};
-  const unusedHostCandidates = rankTargetsByRemainingCapacity(
-    free.filter((nodeId) => !usedHosts.has(eligibility.hostOfNode.get(nodeId))),
-    ranking,
-  );
-  if (unusedHostCandidates.length > 0) return unusedHostCandidates[0];
-  if (requireUnusedHost) return null;
-  const freeRanked = rankTargetsByRemainingCapacity(free, ranking);
-  return freeRanked[0] ?? null;
+  const feasible = feasibleCopyTargetsOf(replicas, eligibility, {
+    requireUnusedHost,
+    excludedTargetNodeIds,
+  });
+  const ranked = rankTargetsByRemainingCapacity(feasible, {
+    targetCapacityRanker,
+    hostedReplicaCountsByNode,
+    partitionId,
+  });
+  return ranked[0] ?? null;
 }
 
 function mergeExcludedTargetSets(first, second) {
@@ -484,14 +531,20 @@ function copyMoveOf(context, deficitKind, type, fields) {
     deficitKind === KIND.HOST_SPREAD || deficitKind === KIND.LEARNER_DEFICIT;
   const storageExcludedNodeIds = context.storageExcludedTargets ?
     new Set(context.storageExcludedTargets.keys()) : null;
-  const target = targetNodeOf(context.live, context.eligibility, {
-    requireUnusedHost,
-    saturatedTargetNodeIds: context.saturatedTargetNodeIds,
-    storageExcludedNodeIds,
-    targetCapacityRanker: context.targetCapacityRanker,
-    hostedReplicaCountsByNode: context.hostedReplicaCountsByNode,
-    partitionId: context.summary.partitionId,
-  });
+  const target = context.retainedTargetNodeId ?
+    findRetainedCopyTarget(context.live, context.eligibility, {
+      requireUnusedHost,
+      excludedTargetNodeIds: storageExcludedNodeIds,
+      retainedTargetNodeId: context.retainedTargetNodeId,
+    }) :
+    targetNodeOf(context.live, context.eligibility, {
+      requireUnusedHost,
+      saturatedTargetNodeIds: context.saturatedTargetNodeIds,
+      storageExcludedNodeIds,
+      targetCapacityRanker: context.targetCapacityRanker,
+      hostedReplicaCountsByNode: context.hostedReplicaCountsByNode,
+      partitionId: context.summary.partitionId,
+    });
   if (target === null) {
     // Only storage exclusions can hide an otherwise eligible target. Consult the
     // unranked choice only to attribute that refusal to its original reason.
@@ -626,7 +679,7 @@ function failedCreateCleanupDeficit(context) {
 
 function buildDeficitContext({partitionId, replicationFactor, replicaRows,
   eligibility, saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
-  hostedReplicaCountsByNode = null}) {
+  hostedReplicaCountsByNode = null, retainedTargetNodeId = null}) {
   const failedCreateRows = replicaRows.filter((r) => r.failedCreate === true);
   const activeRows = replicaRows.filter((r) => r.failedCreate !== true);
   const voterRows = activeRows.filter((r) => !isLearnerReplica(r));
@@ -641,7 +694,7 @@ function buildDeficitContext({partitionId, replicationFactor, replicaRows,
     liveReplicas: [...live, ...liveLearners],
     readyVoters, eligibility, replicationFactor,
     saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
-    hostedReplicaCountsByNode,
+    hostedReplicaCountsByNode, retainedTargetNodeId,
     distinctHostCount,
     leader: readyVoters.find((replica) => replica.isLeader === true),
     summary: Object.freeze({partitionId,

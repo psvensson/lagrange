@@ -8,7 +8,11 @@ import {resolveTargetNodeIncarnationSnapshot} from './replica-status.js';
 // a historical copy a repair merely to obtain a larger quota.
 import {readPlacementCensus} from '../partition/partition-placement-admission-decision.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-record-decision.js';
-import {readPlacementNodeInputs} from './replica-placement-owner-deficits.js';
+import {
+  PLACEMENT_DEFICIT_STATE,
+  evaluatePartitionDeficit,
+  readPlacementNodeInputs,
+} from './replica-placement-owner-deficits.js';
 import {buildPlacementAdmissionStatement} from './replica-placement-owner-admission-statement.js';
 import {UNIFIED_SERVICE_TYPE} from '../constants/unified-service-lifecycle.js';
 import {WORKFLOW_STEP} from '../constants/workflow.js';
@@ -48,6 +52,38 @@ function retainedTargetMatches(owner, nodeInput, operation) {
     identity.storageIncarnation === operation.targetNodeStorageIncarnation].every(Boolean);
 }
 
+function matchesRetainedCopyIntent(entry, operation) {
+  return entry.partitionId === operation.partitionId &&
+    entry.move.type === operation.type &&
+    entry.move.copySourceNodeId === operation.copySourceNodeId &&
+    (entry.move.sourceReplicaId ?? null) === (operation.sourceReplicaId ?? null);
+}
+
+function resolveRetainedCopyCandidate({
+  ordered, inputsByPartition, nodeInput, storageExcludedTargets, operation,
+}) {
+  const matched = ordered.find((entry) => matchesRetainedCopyIntent(entry, operation));
+  if (!matched) return null;
+  if (matched.move.targetNodeId === operation.targetNodeId) return matched;
+  const input = inputsByPartition.get(operation.partitionId);
+  if (!input) return null;
+  const reevaluated = evaluatePartitionDeficit({
+    partitionId: operation.partitionId,
+    replicationFactor: input.replicationFactor,
+    replicaRows: input.replicaRows,
+    eligibility: nodeInput.eligibility,
+    storageExcludedTargets,
+    retainedTargetNodeId: operation.targetNodeId,
+  });
+  if (reevaluated.state !== PLACEMENT_DEFICIT_STATE.CANDIDATE) return null;
+  const candidate = reevaluated.candidate;
+  return candidate.deficitKind === matched.deficitKind &&
+    candidate.repair === matched.repair &&
+    matchesRetainedCopyIntent(candidate, operation) &&
+    candidate.move.targetNodeId === operation.targetNodeId ?
+    candidate : null;
+}
+
 function buildCurrentRetainedCopyPolicy(owner, operation) {
   if (!owner) return unavailableCopyPolicy();
   const nodeInput = readPlacementNodeInputs(owner.nodeAuthority, owner.now());
@@ -55,16 +91,16 @@ function buildCurrentRetainedCopyPolicy(owner, operation) {
   const census = readPlacementCensus(owner.ledgerPartitionService.db);
   const busy = new Set(census.filter((row) => row.incomplete &&
     row.entityType === UNIFIED_SERVICE_TYPE.PARTITION).map((row) => row.entityId));
+  const storageExcludedTargets = owner.readStorageExcludedTargets(nodeInput, owner.now());
   // Capacity is arbitrated by native apply, against its own committed cut.
   // Keeping the target out of the saturation filter cannot grant a slot.
   const {ordered, repairWaitingSourceNodeIds, inputsByPartition} =
     owner.preparePassOrderedCandidates(
       nodeInput, owner.readPassPartitionInputs(busy, promotedVoterReplicaIdsByPartition(census)),
-      new Set(), owner.readStorageExcludedTargets(nodeInput, owner.now()));
-  const candidate = ordered.find((entry) => entry.partitionId === operation.partitionId &&
-    entry.move.type === operation.type && entry.move.targetNodeId === operation.targetNodeId &&
-    entry.move.copySourceNodeId === operation.copySourceNodeId &&
-    (entry.move.sourceReplicaId ?? null) === (operation.sourceReplicaId ?? null));
+      new Set(), storageExcludedTargets);
+  const candidate = resolveRetainedCopyCandidate({
+    ordered, inputsByPartition, nodeInput, storageExcludedTargets, operation,
+  });
   if (!candidate || !retainedTargetMatches(owner, nodeInput, operation)) {
     return unavailableCopyPolicy();
   }

@@ -32,6 +32,7 @@ import {buildPlacementCommand} from '../../src/partition/partition-placement-adm
 import {
   PLACEMENT_ADMIT_TYPE,
   PLACEMENT_RELEASE_HOLD_TYPE,
+  RETAINED_COPY_POLICY_STATE,
 } from '../../src/partition/partition-placement-admission-constants.js';
 import {LEDGER_PARTITION_ID} from '../../src/partition/partition-placement-admission-decision.js';
 import {applyPlacementCommand} from '../../src/partition/partition-placement-admission.js';
@@ -44,14 +45,22 @@ import {
 import {
   PLACEMENT_FORMATION_STATE,
   PLACEMENT_MOVE_TYPE,
+  PLACEMENT_REFUSAL,
   PLACEMENT_TRIGGER,
   PLACEMENT_WAITING_REASON,
 } from '../../src/rebalancer/replica-placement-owner-constants.js';
 import {
+  buildPartitionReplicaRows,
   buildPlacementNodeEligibility,
+  countHostedReplicasByNode,
   evaluatePartitionDeficit,
 } from '../../src/rebalancer/replica-placement-owner-deficits.js';
+import {
+  buildCurrentRetainedCopyPolicy,
+} from '../../src/rebalancer/replica-placement-owner-retained-repair-statement.js';
 import {createReplicaPlacementOwner} from '../../src/rebalancer/replica-placement-owner.js';
+import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
+import {PRESSURE_STATE} from '../../src/rebalancer/storage-capacity-constants.js';
 import {leadingLedgerStubFields} from '../test-helpers/controllable-consensus-port.js';
 
 const NOW_MS = 1_000_000;
@@ -468,4 +477,164 @@ test('target ranking hierarchy: capacity ranker > hosted replica count > HRW spr
     targetCapacityRanker: (id) => (id === 'node-7' ? CAPACITY_SCORE_HIGH : CAPACITY_SCORE_LOW),
   });
   assert.equal(refused.waiting.reason, PLACEMENT_WAITING_REASON.TARGET_STORAGE_UNKNOWN);
+});
+
+test('Finding 1 regression: buildCurrentRetainedCopyPolicy accepts feasible retained target despite live count/HRW drift and rejects infeasible targets', () => {
+  const targetPartition = 'sys_meta_01-p1';
+  const fillerPartitions = Array.from({length: 10}, (_u, i) => `sys_meta_${String(i + 2).padStart(2, '0')}-p1`);
+  const allPartitions = [targetPartition, ...fillerPartitions];
+  const nodeRows = ALL_NODE_IDS.map((nodeId, idx) => ({
+    ...buildNodeRow(nodeId, `host-${idx + 1}`),
+    storage_incarnation: 1,
+  }));
+  const cache = createSimulationCache(allPartitions);
+  // Stack all 10 filler partitions onto node-2 so node-2 is strictly worst by
+  // live hosted count (10 vs 0 on node-3..node-7), yet still feasible for targetPartition.
+  for (const pid of fillerPartitions) {
+    cache.services.push({
+      [COLUMN.SERVICE_ID]: `${pid}-r2`,
+      [COLUMN.REPLICA_ID]: `${pid}-r2`,
+      [COLUMN.PARTITION_ID]: pid,
+      [COLUMN.NODE_ID]: 'node-2',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+      [COLUMN.RAFT_ROLE]: RAFT_ROLE.FOLLOWER,
+    });
+  }
+  cache.get = (tableName, key) => {
+    if (tableName === TABLES.NODES) {
+      return nodeRows.find((r) => r[COLUMN.NODE_ID] === key) || null;
+    }
+    return null;
+  };
+  const ledger = createRealSqlLedgerHarness(cache);
+  let excludedNode = null;
+  const owner = createReplicaPlacementOwner({
+    nodeId: SEED_NODE_ID,
+    ledgerPartitionService: ledger.service,
+    nodeAuthority: {
+      subscribe: () => () => {},
+      scheduleRefresh: () => {},
+      answerCommittedNodes: () => ({
+        state: 'ready',
+        epoch: {publicationEpoch: 1},
+        nodeRows,
+        formation: {state: PLACEMENT_FORMATION_STATE.FORMED, latchEpoch: 1},
+      }),
+    },
+    systemTableCache: cache,
+    storageAccountingService: {
+      subscribeCapacitySemanticChanges: () => () => {},
+      getCapacitySemanticIdentity: (nodeId) => ({
+        generation: 1,
+        projection: {
+          capacity: {
+            nodeId,
+            budgetBytes: 1_000_000,
+            pressureState: nodeId === excludedNode ?
+              PRESSURE_STATE.EXHAUSTED : PRESSURE_STATE.NORMAL,
+          },
+        },
+      }),
+    },
+    now: () => NOW_MS,
+    logger: ledger.service.logger,
+    admitPlacement: ledger.admitPlacement,
+    releasePlacementHold: ledger.releasePlacementHold,
+  });
+
+  try {
+    const retainedOp = {
+      operationId: 'op-retained-1',
+      partitionId: targetPartition,
+      type: OperationType.ADD,
+      replicaId: `${targetPartition}-r2`,
+      targetNodeId: 'node-2',
+      copySourceNodeId: SEED_NODE_ID,
+      sourceReplicaId: null,
+      targetNodeBootIncarnation: 1,
+      targetNodeStorageIncarnation: 1,
+      membershipPublicationEpoch: 1,
+    };
+
+    // 1. Even though node-2 has 10 replicas while node-3..node-7 have 0 (so
+    // ordinary planning does NOT pick node-2), node-2 is still feasible.
+    const policy = buildCurrentRetainedCopyPolicy(owner, retainedOp);
+    assert.equal(policy.state, RETAINED_COPY_POLICY_STATE.READY);
+    assert.equal(policy.statement.moves[0].targetNodeId, 'node-2');
+    assert.equal(policy.statement.repair, false);
+
+    // 2. If node-2 becomes storage-excluded, retained copy policy fails closed.
+    excludedNode = 'node-2';
+    const excludedPolicy = buildCurrentRetainedCopyPolicy(owner, retainedOp);
+    assert.equal(excludedPolicy.state, RETAINED_COPY_POLICY_STATE.UNAVAILABLE);
+    assert.equal(excludedPolicy.reason, PLACEMENT_REFUSAL.RETAINED_COPY_POLICY_UNAVAILABLE);
+
+    // 3. If node-2 already hosts targetPartition, retained copy policy fails closed.
+    excludedNode = null;
+    cache.services.push({
+      [COLUMN.SERVICE_ID]: `${targetPartition}-r-existing`,
+      [COLUMN.REPLICA_ID]: `${targetPartition}-r-existing`,
+      [COLUMN.PARTITION_ID]: targetPartition,
+      [COLUMN.NODE_ID]: 'node-2',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+      [COLUMN.RAFT_ROLE]: RAFT_ROLE.LEARNER,
+    });
+    const alreadyHostingPolicy = buildCurrentRetainedCopyPolicy(owner, retainedOp);
+    assert.equal(alreadyHostingPolicy.state, RETAINED_COPY_POLICY_STATE.UNAVAILABLE);
+  } finally {
+    owner.shutdown();
+    ledger.db.close();
+  }
+});
+
+test('Finding 2 regression: countHostedReplicasByNode avoids active-ahead-of-ledger double-counts and retains completed learners on busy partitions', () => {
+  const nodeRows = ALL_NODE_IDS.map((nodeId, idx) => buildNodeRow(nodeId, `host-${idx + 1}`));
+  const eligibility = buildPlacementNodeEligibility({nodeRows, nowMs: NOW_MS});
+
+  // Case (a): Active-ahead-of-ledger — SERVICES already shows active follower on
+  // node-2 while replica_operations still holds an occupying SYNCING copy to node-2.
+  const activeAheadServices = [
+    {[COLUMN.REPLICA_ID]: 'p1-r1', [COLUMN.NODE_ID]: 'node-1',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE, [COLUMN.RAFT_ROLE]: RAFT_ROLE.LEADER},
+    {[COLUMN.REPLICA_ID]: 'p1-r2', [COLUMN.NODE_ID]: 'node-2',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE, [COLUMN.RAFT_ROLE]: RAFT_ROLE.FOLLOWER},
+  ];
+  // Case (b): Busy 1->3 growth partition — learner #1 on node-3 is already ACTIVE
+  // while learner #2 ADD to node-4 is in flight (isBusy=true drops learners from
+  // replicaRows, yet hosted count must retain node-3 AND count in-flight node-4 once).
+  const busyGrowthServices = [
+    {[COLUMN.REPLICA_ID]: 'p2-r1', [COLUMN.NODE_ID]: 'node-1',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE, [COLUMN.RAFT_ROLE]: RAFT_ROLE.LEADER},
+    {[COLUMN.REPLICA_ID]: 'p2-l2', [COLUMN.NODE_ID]: 'node-3',
+      [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE, [COLUMN.RAFT_ROLE]: RAFT_ROLE.LEARNER},
+    // Non-live rows must never inflate counts:
+    {[COLUMN.REPLICA_ID]: 'p2-failed', [COLUMN.NODE_ID]: 'node-5',
+      [COLUMN.STATUS]: ReplicaStatus.FAILED, [COLUMN.RAFT_ROLE]: null, previous_state: 'pending'},
+    {[COLUMN.REPLICA_ID]: 'p2-removed', [COLUMN.NODE_ID]: 'node-6',
+      [COLUMN.STATUS]: ReplicaStatus.REMOVED, [COLUMN.RAFT_ROLE]: RAFT_ROLE.FOLLOWER},
+    {[COLUMN.REPLICA_ID]: 'p2-cleanup', [COLUMN.NODE_ID]: 'node-7',
+      service_type: 'partition_cleanup', [COLUMN.STATUS]: 'owned', [COLUMN.RAFT_ROLE]: null},
+  ];
+  // Confirm buildPartitionReplicaRows with isBusy=true indeed omits p2-l2 from replicaRows:
+  const busyFilteredReplicas = buildPartitionReplicaRows(busyGrowthServices, 'node-1', true);
+  assert.equal(busyFilteredReplicas.some((r) => r.nodeId === 'node-3'), false);
+
+  const inputsByPartition = new Map([
+    ['p1', {replicationFactor: 3, replicaRows: [], serviceRows: activeAheadServices, isBusy: true}],
+    ['p2', {replicationFactor: 3, replicaRows: busyFilteredReplicas,
+      serviceRows: busyGrowthServices, isBusy: true}],
+  ]);
+  const occupancyCopies = [
+    {partitionId: 'p1', targetNodeId: 'node-2', copySourceNodeId: 'node-1'},
+    {partitionId: 'p2', targetNodeId: 'node-4', copySourceNodeId: 'node-1'},
+  ];
+
+  const counts = countHostedReplicasByNode(inputsByPartition, eligibility, occupancyCopies);
+  assert.equal(counts.get('node-1'), 2);
+  assert.equal(counts.get('node-2'), 1, 'active-ahead-of-ledger must not double-count node-2');
+  assert.equal(counts.get('node-3'), 1, 'completed learner on busy partition must not disappear');
+  assert.equal(counts.get('node-4'), 1, 'unpublished in-flight copy counted once');
+  assert.equal(counts.get('node-5') ?? 0, 0, 'failedCreate row excluded');
+  assert.equal(counts.get('node-6') ?? 0, 0, 'removed row excluded');
+  assert.equal(counts.get('node-7') ?? 0, 0, 'cleanup tombstone excluded');
 });
