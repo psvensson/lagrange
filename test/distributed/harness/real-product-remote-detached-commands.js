@@ -60,6 +60,12 @@ function assertValidRunToken(token) {
   }
 }
 
+function assertPositiveInteger(value, fieldName) {
+  if (!numberIsInteger(value) || value <= 0) {
+    throw new Error(`detached remote command requires a positive integer ${fieldName}`);
+  }
+}
+
 function resolveWaitPolls(candidate, defaultPolls) {
   return numberIsInteger(candidate) && candidate > 0 ? candidate : defaultPolls;
 }
@@ -144,10 +150,14 @@ function buildDetachedProbeCommand({
 
 function buildDetachedStatusCommand({repoPath, dir, pgid, token}) {
   assertValidRunToken(token);
+  assertPositiveInteger(pgid, 'pgid');
   const qToken = shellQuote(token);
   return [
-    `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; alive=0`,
-    `if kill -0 ${pgid} 2>/dev/null && ps -ww -o args= -p ${pgid} 2>/dev/null | grep -Fq -- ${qToken}; then alive=1; fi`,
+    `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; token=${qToken}; tok_flag='--run-token'; alive=0`,
+    'my_pgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d \' \')',
+    `if [ "${pgid}" != "$$" ] && [ "${pgid}" != "$PPID" ] && [ "${pgid}" != "$my_pgid" ] && kill -0 ${pgid} 2>/dev/null; then`,
+    `  pargs=$(ps -ww -o args= -p ${pgid} 2>/dev/null || true)`,
+    `  if printf '%s\\n' "$pargs" | grep -Fq -- ${qToken} && printf '%s\\n' "$pargs" | grep -Fq -- "$tok_flag $token"; then alive=1; fi; fi`,
     'ef=0; ec=null; et=null',
     'if [ -f "$dir/exit-code" ]; then ef=1; rc=\'\'; etok=\'\'; IFS=\' \' read -r rc etok _r < "$dir/exit-code" || true',
     '  case "$rc" in \'\'|*[!0-9]*|0[0-9]*) ec=null ;; *) ec="$rc" ;; esac',
@@ -159,12 +169,17 @@ function buildDetachedStatusCommand({repoPath, dir, pgid, token}) {
 
 function buildPgidTerminationLines() {
   return [
+    'my_pgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d \' \')',
+    'tok_flag=\'--run-token\'',
+    `if [ -n "$my_pgid" ] && [ "$pgid" = "$my_pgid" ]; then printf '\\n${CANCEL_MARKER}token_mismatch_before_term\\n'; exit 0; fi`,
     'group_dead() { ! kill -0 -"$pgid" 2>/dev/null && ! kill -0 "$pgid" 2>/dev/null; }',
     'pgid_has_token() {',
     '  ps -ww -eo pid=,pgid=,args= 2>/dev/null | {',
     '    while read -r p g rest; do',
     '      [ "$g" = "$pgid" ] || continue',
-    '      case "$rest" in *"$token"*) exit 0 ;; esac',
+    '      if [ "$p" = "$$" ] || [ "$p" = "$PPID" ]; then continue; fi',
+    '      if [ -n "$my_pgid" ] && [ "$g" = "$my_pgid" ]; then continue; fi',
+    '      case "$rest" in *"$tok_flag $token"*) exit 0 ;; esac',
     `      if [ -r "/proc/$p/environ" ] && tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -Fqx -- "${DETACHED_RUN_TOKEN_ENV}=$token"; then exit 0; fi`,
     '    done; exit 1; }',
     '}',
@@ -196,16 +211,17 @@ function buildTokenSweepLines() {
     `    if [ -r "/proc/$p/environ" ] && tr '\\0' '\\n' < "/proc/$p/environ" 2>/dev/null | grep -Fqx -- "${DETACHED_RUN_TOKEN_ENV}=$token"; then printf '%s\\n' "$p"; fi`,
     '  done',
     '}',
+    'any_pid_alive() { for p in $1; do if kill -0 "$p" 2>/dev/null; then return 0; fi; done; return 1; }',
     'matched=$(find_token_pids)',
     'if [ -z "$matched" ]; then',
     `  if [ "$fval" = "started:$token" ]; then printf '\\n${CANCEL_MARKER}started_no_pid_already_exited\\n'; else printf '\\n${CANCEL_MARKER}fence_corrupt_no_process\\n'; fi; exit 0; fi`,
     'for p in $matched; do kill -TERM "$p" 2>/dev/null || true; done',
     `s=0; while [ "$s" -lt ${CANCEL_TERM_WAIT_POLLS} ]; do`,
-    `  matched=$(find_token_pids); if [ -z "$matched" ]; then printf '\\n${CANCEL_MARKER}swept_terminated\\n'; exit 0; fi; sleep 0.25; s=$((s + 1)); done`,
+    '  if ! any_pid_alive "$matched"; then break; fi; sleep 0.25; s=$((s + 1)); done',
     `matched=$(find_token_pids); if [ -z "$matched" ]; then printf '\\n${CANCEL_MARKER}swept_terminated\\n'; exit 0; fi`,
     'for p in $matched; do kill -KILL "$p" 2>/dev/null || true; done',
     `s=0; while [ "$s" -lt ${CANCEL_KILL_WAIT_POLLS} ]; do`,
-    `  matched=$(find_token_pids); if [ -z "$matched" ]; then printf '\\n${CANCEL_MARKER}swept_killed\\n'; exit 0; fi; sleep 0.1; s=$((s + 1)); done`,
+    '  if ! any_pid_alive "$matched"; then break; fi; sleep 0.1; s=$((s + 1)); done',
     `matched=$(find_token_pids); if [ -z "$matched" ]; then printf '\\n${CANCEL_MARKER}swept_killed\\n'; exit 0; fi`,
     `printf '\\n${CANCEL_MARKER}swept_still_alive\\n'`,
   ];
@@ -217,7 +233,8 @@ function buildDetachedCancelCommand({
   assertValidRunToken(token);
   const qToken = shellQuote(token);
   const pgidLines = buildPgidTerminationLines();
-  if (numberIsInteger(pgid) && pgid > 0) {
+  if (pgid !== null && pgid !== undefined) {
+    assertPositiveInteger(pgid, 'pgid');
     return ['(', `unset ${DETACHED_RUN_TOKEN_ENV}`, `pgid=${pgid}; token=${qToken}`,
       ...pgidLines, ')'].join('\n');
   }

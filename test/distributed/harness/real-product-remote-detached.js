@@ -31,7 +31,7 @@ import {
 } from './real-product-remote-shell.js';
 
 const DETACHED_CONTROL_SSH_TIMEOUT_MS = 30_000;
-const DETACHED_CANCEL_SSH_TIMEOUT_MS = 15_000;
+const DETACHED_CANCEL_SSH_TIMEOUT_MS = 25_000;
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const DEFAULT_MAX_DISCONNECT_WINDOW_MS = 10 * 60 * 1000;
 const MAX_LAUNCH_ATTEMPTS = 2;
@@ -317,8 +317,10 @@ async function handleDetachedSshError(ctx, {pgid, lastStatus, error, cappedByRun
   return {retryable: true, classified};
 }
 
-function cancelUnlaunched(ctx) {
-  return cancelDetachedRemoteProcess({...ctx, pgid: null, token: ctx.runToken});
+function cancelUnlaunched(ctx, overrides = {}) {
+  return cancelDetachedRemoteProcess({
+    ...ctx, pgid: null, token: ctx.runToken, ...overrides,
+  });
 }
 
 async function probeAfterLaunchDisconnect(ctx) {
@@ -390,7 +392,9 @@ async function recoverFromLaunchDisconnect(ctx, attempt, error) {
       immediateExitCode: resolution.immediateExitCode};
   }
   if (resolution.action === PROBE_ACTION.FAIL_CLOSED) {
-    const cleanup = await cancelUnlaunched(ctx);
+    const cancelOverrides = probe.fenceState === PROBE_FENCE_STATE.STARTED_NO_PID ?
+      {launchWaitPolls: 1} : {};
+    const cleanup = await cancelUnlaunched(ctx, cancelOverrides);
     throw buildInfraFailure(DETACHED_FAILURE.LAUNCH_FAILED,
       `detached workload launch on ${ctx.host.ip} fence state ${resolution.reason} without pid`,
       {host: ctx.host.ip, runToken: ctx.runToken, fenceState: probe.fenceState,

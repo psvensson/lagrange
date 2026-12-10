@@ -28,11 +28,21 @@ import {
   retryOnSshTransportError,
   runDetachedRemoteProcess,
 } from '../real-product-remote-detached.js';
+import {
+  buildDetachedCancelCommand,
+  buildDetachedStatusCommand,
+  parseCancelOutput,
+  parseStatusOutput,
+} from '../real-product-remote-detached-commands.js';
 
 const HARNESS_COMMIT = 'a'.repeat(40);
 const WORKLOAD_CLI_ABS_PATH = fileURLToPath(
   new URL('../run-benchmark-workload.js', import.meta.url),
 );
+const DETACHED_COMMANDS_URL = new URL(
+  '../real-product-remote-detached-commands.js',
+  import.meta.url,
+).href;
 const SMOKE_MANIFEST = buildComparativeCampaignManifest({
   campaignId: 'bench-detached',
   profile: COMPARATIVE_SMOKE_PROFILE,
@@ -1348,5 +1358,130 @@ describe('real-product-remote-detached canonical detached execution', () => {
     );
     assert.equal(isPidAlive(gcPidB), false,
       'surviving unrelated-argv grandchild must be dead after EXIT_TOKEN_MISMATCH cleanup');
+  });
+
+  it('11) cancel never self-kills on own PGID reuse, ignores sibling SSH control shells, and ' +
+    'status/cancel reject invalid pgid fail-closed', async (t) => {
+    const repoDir = createScratchRepo(t, 'self-pgid-safety');
+    const token = '0123456789abcdef0123456789abcdef';
+    for (const badPgid of [0, -1, '1; id', Number.NaN]) {
+      assert.throws(() => buildDetachedStatusCommand({
+        repoPath: repoDir, dir: 'run-bad', pgid: badPgid, token,
+      }), /positive integer pgid/u);
+      assert.throws(() => buildDetachedCancelCommand({
+        repoPath: repoDir, dir: 'run-bad', pgid: badPgid, token,
+      }), /positive integer pgid/u);
+    }
+
+    // Run buildDetachedCancelCommand inside a setsid leader whose PGID === pgid.
+    const selfPgidResult = await new Promise((resolve) => {
+      const script = [
+        'import {execFileSync} from \'node:child_process\';',
+        `import {buildDetachedCancelCommand} from ${JSON.stringify(DETACHED_COMMANDS_URL)};`,
+        `const cmd = buildDetachedCancelCommand({repoPath: ${JSON.stringify(repoDir)}, ` +
+          `dir: 'run-self', pgid: process.pid, token: ${JSON.stringify(token)}});`,
+        'const out = execFileSync(\'/bin/sh\', [\'-c\', cmd], {encoding: \'utf8\'});',
+        'process.stdout.write(out);',
+      ].join('\n');
+      execFile('setsid', ['--wait', process.execPath, '--input-type=module', '-e', script],
+        {timeout: 10_000}, (error, stdout = '', stderr = '') => {
+          resolve({
+            exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0,
+            signal: error?.signal ?? null,
+            stdout: String(stdout ?? ''),
+            stderr: String(stderr ?? ''),
+          });
+        });
+    });
+    assert.equal(selfPgidResult.exitCode, 0, selfPgidResult.stderr);
+    assert.equal(selfPgidResult.signal, null);
+    assert.equal(parseCancelOutput(selfPgidResult.stdout), 'token_mismatch_before_term');
+
+    // Sibling SSH control shell in its own PGID carrying quoted token='...' in argv.
+    const sibling = spawn('/bin/sh', ['-c', `token='${token}'; sleep 30`], {
+      detached: true,
+      stdio: 'ignore',
+    });
+    t.after(() => {
+      forceKillProcessGroup(sibling.pid);
+      killPidBestEffort(sibling.pid);
+    });
+    assert.equal(isPidAlive(sibling.pid), true);
+    const cancelOut = await runLocalPosixShell(
+      buildDetachedCancelCommand({repoPath: repoDir, dir: 'run-sib', pgid: sibling.pid, token}),
+      5_000,
+    );
+    assert.equal(parseCancelOutput(cancelOut), 'token_mismatch_before_term');
+    assert.equal(isPidAlive(sibling.pid), true, 'cancel must not kill sibling control shell');
+    fs.mkdirSync(path.join(repoDir, 'run-sib'), {recursive: true});
+    const statusOut = await runLocalPosixShell(
+      buildDetachedStatusCommand({repoPath: repoDir, dir: 'run-sib', pgid: sibling.pid, token}),
+      5_000,
+    );
+    assert.equal(parseStatusOutput(statusOut)?.alive, 0,
+      'status must not treat sibling control shell as live workload');
+  });
+
+  it('12) pgid === null cancel escalates to SIGKILL against a SIGTERM-ignoring orphan ' +
+    'with single-check wait_limit=1 after STARTED_NO_PID', async (t) => {
+    const repoDir = createScratchRepo(t, 'sigterm-ignoring-sweep');
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+    const orphanDir = path.join(repoDir, 'run-sigterm-ignore');
+    let orphanPid = null;
+    let capturedCancelCommand = '';
+    t.after(() => {
+      forceKillProcessGroup(orphanPid);
+      killPidBestEffort(orphanPid);
+    });
+    const harness = createLocalSshHarness({
+      beforeCommand: ({command}) => {
+        if (stringIncludes(command, '__detached_cancel=')) {
+          capturedCancelCommand = command;
+          return undefined;
+        }
+        if (!stringIncludes(command, '__detached_launch=')) return undefined;
+        const token = extractLaunchToken(command);
+        fs.mkdirSync(orphanDir, {recursive: true});
+        fs.symlinkSync(`started:${token}`, path.join(orphanDir, `launch.fence.${token}`));
+        const orphan = spawn(
+          process.execPath,
+          ['-e', 'process.on(\'SIGTERM\', () => {}); setTimeout(() => {}, 30000);'],
+          {
+            detached: true,
+            stdio: 'ignore',
+            env: {...process.env, LAGRANGE_DETACHED_RUN_TOKEN: token},
+          },
+        );
+        orphan.unref();
+        orphanPid = orphan.pid;
+        assert.equal(isPidAlive(orphanPid), true);
+        throw createSshDisconnectError('SSH dropped after SIGTERM-ignoring orphan acquired fence');
+      },
+    });
+    const startedAtMs = Date.now();
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: harness.sshRun,
+        host,
+        dir: 'run-sigterm-ignore',
+        cliPath: 'unused.js',
+        args: [],
+        timeoutMs: 25_000,
+        launchWaitPolls: 8,
+        sleep: cappedTestSleep(15),
+      }),
+      (error) => {
+        assert.equal(error.code, 'remote_detached_launch_failed');
+        assert.equal(error.diagnostic.fenceState, 'started_no_pid');
+        assert.equal(error.diagnostic.cleanupStatus, 'swept_killed');
+        return true;
+      },
+    );
+    const elapsedMs = Date.now() - startedAtMs;
+    assert.equal(stringIncludes(capturedCancelCommand, 'wait_limit=1'), true,
+      'STARTED_NO_PID cancel must reuse wait_limit=1 instead of a second full launchWaitPolls');
+    assert.equal(isPidAlive(orphanPid), false, 'SIGTERM-ignoring orphan must be SIGKILLed');
+    assert.ok(elapsedMs < 10_000,
+      `expected fast bounded sweep (< 10000ms), observed ${elapsedMs}ms`);
   });
 });
