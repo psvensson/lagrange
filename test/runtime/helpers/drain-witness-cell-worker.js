@@ -12,6 +12,33 @@ const WORKER_MESSAGE = Object.freeze({
 
 const CALL_WORLD = 'call-cell';
 
+function writeEmptyEmitBuffer(callContext) {
+  if (!(callContext?.emitBuffer instanceof SharedArrayBuffer)) return;
+  const encoded = Buffer.from('[]', 'utf8');
+  const meta = new Int32Array(callContext.emitBuffer, 0, 2);
+  new Uint8Array(callContext.emitBuffer).set(encoded, 8);
+  Atomics.store(meta, 0, encoded.byteLength);
+}
+
+function buildWorkerResultValue(hostResponse) {
+  if (workerData.world === CALL_WORLD) {
+    return JSON.stringify({hostResponse, ok: true});
+  }
+  return JSON.stringify({
+    body: JSON.stringify({hostResponse, ok: true}),
+    headers: [['content-type', 'application/json']],
+    status: 200,
+  });
+}
+
+function buildWorkerErrorPayload(error) {
+  const payload = error?.payload;
+  return {
+    code: payload?.code || error?.code || 'request_cell_component_failed',
+    message: payload?.message || error?.message || String(error),
+  };
+}
+
 function handleInvoke(message) {
   const cpuBefore = process.threadCpuUsage();
   try {
@@ -28,33 +55,18 @@ function handleInvoke(message) {
       }));
     }
     const cpuDelta = process.threadCpuUsage(cpuBefore);
-    if (message.callContext?.emitBuffer instanceof SharedArrayBuffer) {
-      const encoded = Buffer.from('[]', 'utf8');
-      const meta = new Int32Array(message.callContext.emitBuffer, 0, 2);
-      new Uint8Array(message.callContext.emitBuffer).set(encoded, 8);
-      Atomics.store(meta, 0, encoded.byteLength);
-    }
-    const value = workerData.world === CALL_WORLD ?
-      JSON.stringify({hostResponse, ok: true}) :
-      JSON.stringify({
-        body: JSON.stringify({hostResponse, ok: true}),
-        headers: [['content-type', 'application/json']],
-        status: 200,
-      });
+    writeEmptyEmitBuffer(message.callContext);
     parentPort.postMessage({
       cpuDeltaUs: cpuDelta.user + cpuDelta.system,
       effects: [],
       id: message.id,
       totalCpuUsage: process.threadCpuUsage(),
       type: WORKER_MESSAGE.INVOKE_RESULT,
-      value,
+      value: buildWorkerResultValue(hostResponse),
     });
   } catch (error) {
     parentPort.postMessage({
-      error: {
-        code: error?.code || 'request_cell_component_failed',
-        message: error?.message || String(error),
-      },
+      error: buildWorkerErrorPayload(error),
       id: message.id,
       totalCpuUsage: process.threadCpuUsage(),
       type: WORKER_MESSAGE.INVOKE_RESULT,

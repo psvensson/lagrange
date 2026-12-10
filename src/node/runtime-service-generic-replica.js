@@ -191,8 +191,12 @@ async function removeGenericReplica(handler, {
     await handler.serviceLifecycleManager.stopReplica(replicaHandle, stopContext);
     if (!currentRemovalMemo(handler, entry)) return;
 
+    const summary = drainSummaries.at(-1);
     handler.localReplicas.set(replicaId, {
-      replicaId, entityId, status: ReplicaStatus.REMOVED,
+      replicaId,
+      entityId,
+      status: ReplicaStatus.REMOVED,
+      ...(summary !== undefined ? {drainOutcome: summary} : {}),
     });
     reportGenericRemovalCompleted(handler, {
       operationId, replicaId, entityId, drainSummaries,
@@ -233,7 +237,12 @@ function admitGenericRemoval(handler, params, replica) {
   if (replica.status === ReplicaStatus.REMOVED) {
     handler.logger.info(RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_ALREADY_REMOVED,
       {replicaId, nodeId: handler.nodeId});
-    return {status: ReplicaOperationResponseStatus.COMPLETED, replicaId, nodeId: handler.nodeId};
+    return {
+      status: ReplicaOperationResponseStatus.COMPLETED,
+      replicaId,
+      nodeId: handler.nodeId,
+      ...(replica.drainOutcome !== undefined ? {drainOutcome: replica.drainOutcome} : {}),
+    };
   }
   const entry = handler.trackReplicaRemovalOperation(params);
   if (entry === undefined) return executionRefusal(handler);

@@ -119,6 +119,14 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
         )) {
       return;
     }
+    const removeDrainOutcome =
+      payload[ControlPlaneField.TARGET_RUNTIME_REMOVE_DRAIN_OUTCOME];
+    if (removeDrainOutcome &&
+        await this.rebalanceCoordinator.admitTargetRuntimeRemoveDrainOutcome?.(
+          removeDrainOutcome, operationId, delivery,
+        )) {
+      return;
+    }
     this.operationDispatchQueue.enqueue(
       operationId,
       RECONCILE_REASON.MESSAGE_DISPATCH_REQUEST,

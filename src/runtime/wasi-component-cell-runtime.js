@@ -12,10 +12,8 @@ import {
   createParentHostCallResponder,
 } from './cell-host-call-protocol.js';
 import {
-  CELL_EMIT_BUFFER_META_SLOTS,
-  DEFAULT_CELL_EMIT_BUFFER_BYTES as CELL_EMIT_BUFFER_BYTES,
-  WasiComponentCellPressureTracker,
-  createInvocationSignalWatcher,
+  CELL_EMIT_BUFFER_META_SLOTS, DEFAULT_CELL_EMIT_BUFFER_BYTES as CELL_EMIT_BUFFER_BYTES,
+  WasiComponentCellPressureTracker, createInvocationSignalWatcher,
   normalizeCallInvokeOptions, prepareCallEmitPayload,
 } from './wasi-component-cell-pressure-tracker.js';
 import {
@@ -26,7 +24,7 @@ import {
   removePoolSlot, startCellSlotPool, terminatePoolEntry,
 } from './wasi-component-cell-slot-pool.js';
 import {
-  abortActiveInvocation, clearActiveInvocationAbort, createDrainTimeoutError,
+  abortActiveInvocation, clearActiveInvocationAbort, createTerminatedCellDrainError,
   executeRuntimeCellStop, resolveNonNegativeMs, runInvocationWithinWallBudget,
   scheduleRuntimeCellStop,
 } from './wasi-component-cell-drain.js';
@@ -168,11 +166,13 @@ function stoppedCellError() {
 }
 
 function terminatedCellError(state) {
-  return state?.drainTimedOut === true ? createDrainTimeoutError() : stoppedCellError();
+  return createTerminatedCellDrainError(state, stoppedCellError);
 }
 
 function assertCellNotTerminated(state) {
-  if (state.terminated || state.drainTimedOut === true) throw terminatedCellError(state);
+  if (state.terminated || state.drainTimedOut || state.drainInterrupted) {
+    throw terminatedCellError(state);
+  }
 }
 
 function resolveCellWorkerPath() {

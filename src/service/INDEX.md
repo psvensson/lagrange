@@ -64,7 +64,7 @@ documentClass: generated
 - [service-consensus-creation-origin.js](service-consensus-creation-origin.js) - Immutable original creation identity. (importers: few)
 - [service-deployment-record-generator.js](service-deployment-record-generator.js) - Owner of deployment-record generation from a normalized service IR. (importers: many)
 - [service-descriptor.js](service-descriptor.js) - Canonical service descriptor normalization and validation. (importers: few)
-- [service-dispatcher.js](service-dispatcher.js) - Canonical dispatcher for Service_Message envelopes. (importers: few)
+- [service-dispatcher.js](service-dispatcher.js) - Canonical dispatcher for Service_Message envelopes. (importers: many)
 - [service-entry-generator.js](service-entry-generator.js) - Owner of generated component-entry emission from a normalized service IR (the compiler's `generate` output). (importers: many)
 - [service-installation-readiness.js](service-installation-readiness.js) - Canonical achieved-readiness projection for service installations. (importers: many)
 - [service-installation-reconciler.js](service-installation-reconciler.js) - No leading comment; first export: ServiceInstallationReconciler. (importers: few)

@@ -153,13 +153,13 @@ function buildAuthoritativeSystemTableReadOptions(
       replicaFallbackConsistency: confirmEmpty ?
         LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA :
         null,
+      ...(queryOptions?.routingReadinessDimension ?
+        {routingReadinessDimension: queryOptions.routingReadinessDimension} : {}),
     });
   const nestedQueryOptions = {
     ...(confirmEmpty ? {expectedUniqueKeyCount} : {}),
     ...(queryOptions?.ownerFactFloor ?
       {ownerFactFloor: queryOptions.ownerFactFloor} : {}),
-    ...(queryOptions?.routingReadinessDimension ?
-      {routingReadinessDimension: queryOptions.routingReadinessDimension} : {}),
   };
   return {
     readAuthority,

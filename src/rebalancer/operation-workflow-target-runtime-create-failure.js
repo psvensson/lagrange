@@ -13,6 +13,9 @@ import {
   buildReplicaCreateAttemptToken,
 } from './replica-create-admission-token.js';
 import {ReplicaOperationField} from './replica-operation-constants.js';
+import {
+  buildTargetRuntimeRemoveDrainWakePayload,
+} from './operation-workflow-runtime-drain-outcome.js';
 
 const {
   EXECUTOR_OUTCOME_FIELD,
@@ -74,6 +77,12 @@ function expectedCreateAttemptTokenOf(operation) {
  * @return {Object} The wake options.
  */
 function buildTargetOutcomeWakeOptions(owner, operation, outcome, handoffMode) {
+  const removeDrainOutcome = buildTargetRuntimeRemoveDrainWakePayload(
+    owner, operation, outcome,
+  );
+  if (removeDrainOutcome) {
+    return {handoffMode, targetRuntimeRemoveDrainOutcome: removeDrainOutcome};
+  }
   if (!isRuntimeServiceCreateFailure(outcome) ||
       operation.targetNodeId !== owner.nodeId) {
     return {handoffMode};

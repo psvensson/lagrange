@@ -5,6 +5,7 @@ import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {
   isDrainTimeoutError,
+  isTargetOutcomeUncertainError,
   translateDrainFailureError,
 } from '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
@@ -93,7 +94,7 @@ function resolveFailureCode(error, routingError, overrides) {
   if (error?.code === UNFINISHED_CHILD_WORK_CODE) {
     return UNFINISHED_CHILD_WORK_CODE;
   }
-  if (isDrainTimeoutError(error)) {
+  if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {
     return REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS;
   }
   if (isTransientTargetUnavailable(error)) {
@@ -106,11 +107,12 @@ function buildInvocationFailure(error, overrides = {}) {
   const routingError = error instanceof RequestCellRoutingError ?
     error :
     {};
-  const defaultClassification = isDrainTimeoutError(error) ?
-    REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS :
-    isTransientTargetUnavailable(error) ?
-      REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
-      REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
+  const defaultClassification =
+    isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error) ?
+      REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS :
+      isTransientTargetUnavailable(error) ?
+        REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
+        REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
   return {
     ...(overrides.executionTrace ? {executionTrace: overrides.executionTrace} : {}),
     handlerProcessed: true,

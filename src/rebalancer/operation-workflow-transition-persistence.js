@@ -43,6 +43,13 @@ import {
 } from './replica-operation-constants.js';
 import {operationCarriesReplicaCreateAdmission} from
   './replica-operation-create-admission-fields.js';
+import {
+  buildCompletedOperationProjection,
+  buildTerminalOperationEventPayload,
+  extractInterruptedDrainOutcomeFromOperation,
+  logCompletedOperation,
+  prepareOperationCompletion,
+} from './operation-workflow-runtime-drain-outcome.js';
 
 const TERMINAL_RELEASE_REQUIRES_DURABLE = 'Terminal release requires a validated durable terminal outcome';
 const TERMINAL_RELEASE_OWNER_STOPPED = 'Terminal release owner is shutting down';
@@ -321,6 +328,7 @@ class OperationWorkflowTransitionPersistence
     });
     this.clearPriorityActiveReplaceRetry(operation?.operationId || null);
     this.clearExecutorOutcomeRetry(operation?.operationId);
+    this.retainedRuntimeRemoveDrainOutcomeByOperationId?.delete(operation?.operationId);
     clearReplaceOwnerState(this, operation?.operationId);
   }
 
@@ -386,6 +394,9 @@ class OperationWorkflowTransitionPersistence
         }
       } else if (operation.workflowStep !== WORKFLOW_STEP.SUPERSEDED) {
         this.stats.operationsCompleted++;
+        if (extractInterruptedDrainOutcomeFromOperation(operation) !== null) {
+          this.stats.operationsDrainTimedOut++;
+        }
       }
       releaseState.commitCounted = true;
       releaseState.pendingCommitCredit = false;
@@ -407,7 +418,7 @@ class OperationWorkflowTransitionPersistence
     if (operation.workflowStep === WORKFLOW_STEP.SUPERSEDED) {
       event = REBALANCE_COORDINATOR_EVENT.OPERATION_SUPERSEDED;
     }
-    const eventPayload = failed ? {operation, errorMessage: operation.errorMessage} : {operation};
+    const eventPayload = buildTerminalOperationEventPayload(operation);
     this.emitter.emit(event, eventPayload);
     clearTerminalTransitionRepair(this, operation.operationId);
     armFailedCreateCleanupRelease(this, operation);
@@ -450,8 +461,10 @@ class OperationWorkflowTransitionPersistence
       operation.type === OperationType.ADD ?
         WORKFLOW_STEP.ACTIVE :
         WORKFLOW_STEP.REMOVED;
+    const completion = prepareOperationCompletion(this, operation, completionOptions);
+    const {drainAttribution, terminalErrorMessage, transitionReason} = completion;
     const replay = await this.resolveOperationTransitionBeforeWrite(operation, finalStep,
-      {terminalTransition: true, terminalErrorMessage: null, ...boundReply});
+      {terminalTransition: true, terminalErrorMessage, ...boundReply});
     if (replay) {
       if (shouldReleaseReservationForTerminalOutcome(replay)) {
         await this.releaseDurableTerminalOperation(operation, replay);
@@ -469,25 +482,11 @@ class OperationWorkflowTransitionPersistence
     }
     const previousStep = operation.workflowStep;
     const stepEntry = this.buildOperationTransitionStepEntry(
-      operation,
-      finalStep,
-      OPERATION_TRANSITION_REASON.OPERATION_COMPLETED,
-      previousStep,
-      now,
+      operation, finalStep, transitionReason, previousStep, now,
     );
-    const projectedOperation = {
-      ...operation,
-      workflowStep: finalStep,
-      status: WORKFLOW_STEP_TO_STATUS[finalStep],
-      updatedAt: now,
-      completedAt: now,
-      stepsHistory: [
-        ...(Array.isArray(operation.stepsHistory) ?
-          operation.stepsHistory :
-          []),
-        stepEntry,
-      ],
-    };
+    const projectedOperation = buildCompletedOperationProjection(
+      operation, finalStep, WORKFLOW_STEP_TO_STATUS[finalStep], stepEntry, now, completion,
+    );
     const persistOptions = {
       ...this.buildOperationTransitionPersistOptions(),
       ...boundReply,
@@ -501,15 +500,10 @@ class OperationWorkflowTransitionPersistence
       };
     }
     const transitionOutcome = await this.persistTerminalOperation(operation,
-      projectedOperation, OPERATION_TRANSITION_REASON.OPERATION_COMPLETED, persistOptions);
+      projectedOperation, transitionReason, persistOptions);
     if (!transitionOutcome.committed) return transitionOutcome;
 
-    this.logger.info(REBALANCE_COORDINATOR_LOG_MSG.OPERATION_COMPLETED, {
-      operationId: operation.operationId,
-      type: operation.type,
-      partitionId: operation.partitionId,
-      targetNodeId: operation.targetNodeId,
-    });
+    logCompletedOperation(this.logger, operation, drainAttribution);
 
     armFailedCreateCleanupRelease(this, operation);
 

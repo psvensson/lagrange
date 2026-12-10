@@ -78,6 +78,7 @@ class OperationWorkflowOwner extends OperationWorkflowRecoveryReconcile {
     // reconcileStoppingOperationProgress and cleared on any non-UNAVAILABLE
     // observation (only real observation evidence resets the bound).
     this.stoppingObservationDeferralsByOperationId = new Map();
+    this.retainedRuntimeRemoveDrainOutcomeByOperationId = new Map();
     this.operationWorkflowOwnerPorts =
       createOperationWorkflowOwnerPorts(this);
     this.operationProgressStore =

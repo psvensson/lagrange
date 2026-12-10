@@ -16,7 +16,7 @@
     "query-sql": 257,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 180,
+    "services-runtime": 181,
     "solver-tooling": 8,
     "storage-partition": 295,
     "storage-raft": 178,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3045,
-  "digest": "fnv1a32-9f49c3b2",
+  "censusSize": 3046,
+  "digest": "fnv1a32-2c540940",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-b5b51a42",
+  "observationDigest": "fnv1a32-cfe36b01",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2546,6 +2546,7 @@
     "test/runtime/runtime-cli-compat.test.js": "services-runtime",
     "test/runtime/runtime-command-metrics.test.js": "services-runtime",
     "test/runtime/runtime-command-routing.test.js": "services-runtime",
+    "test/runtime/runtime-drain-timeout-e2e-attribution.test.js": "services-runtime",
     "test/runtime/runtime-driver-no-writes.test.js": "services-runtime",
     "test/runtime/runtime-driver-registry-determinism.property.test.js": "services-runtime",
     "test/runtime/runtime-driver-registry.test.js": "services-runtime",
@@ -3715,7 +3716,12 @@
       "files": [
         "src/bootstrap/shared/startup-sql-runtime-handoff.js",
         "src/bootstrap/system-table-schemas-constants.js",
-        "src/cache/cdc-table-policy.js"
+        "src/cache/cdc-table-policy.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/bootstrap/cdc-propagation-source-owner-currentness.test.js": {
@@ -30693,6 +30699,40 @@
         "src/constants/runtime.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js"
+      ]
+    },
+    "test/runtime/runtime-drain-timeout-e2e-attribution.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/config/configuration-manager.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/node-lifecycle-publication.js",
+        "src/control-plane/node-ready-lease-authority.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/replica-dispatch-service.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/rebalancer/executor-outcome-constants.js",
+        "src/rebalancer/executor-outcome-emitter.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/adapters/runtime-service-adapter.js",
+        "src/service/call-cell-routing-surface.js",
+        "src/service/call-direct-invocation-replay.js",
+        "src/service/request-cell-call-bridge.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/service-lifecycle-manager.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/replica-dispatch-node-state-update-test-support.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/runtime/wasi-component-startup-witness-fixture.js"
       ]
     },
     "test/runtime/runtime-driver-no-writes.test.js": {

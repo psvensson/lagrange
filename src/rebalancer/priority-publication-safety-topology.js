@@ -8,6 +8,7 @@ import {UNIFIED_SERVICE_TYPE} from
   '../constants/unified-service-lifecycle.js';
 
 import {isReplaceRemovalIntentDurable} from './operation-workflow-replace-owner.js';
+import {retainCompletionDrainOutcome} from './operation-workflow-runtime-drain-outcome.js';
 const mapPrototypeGet = Function.call.bind(Map.prototype.get);
 
 const {
@@ -71,6 +72,7 @@ class PriorityPublicationSafetyTopology extends OperationWorkflowDispatchExecuti
   }
 
   async handleStopPhaseSatisfiedResponse(operation, responseStatus, completionOptions) {
+    retainCompletionDrainOutcome(this, operation, completionOptions);
     // A partition REPLACE's stop-phase answer (the source's lifecycle
     // retired) is not its completion: the STOPPING owner decides from the
     // witness's committed configuration (R-1a) and re-drives the membership

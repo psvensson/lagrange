@@ -226,6 +226,8 @@ const REBALANCE_COORDINATOR_LOG_MSG = Object.freeze({
   CREATE_DISPATCH_OUTCOME: 'Replica CREATE dispatch outcome',
   STEP_CHANGED: 'Operation step changed',
   OPERATION_COMPLETED: 'Operation completed',
+  OPERATION_COMPLETED_DRAIN_TIMED_OUT:
+    'Operation completed with interrupted runtime drain (outcome_uncertain)',
   OPERATION_FAILED: 'Operation failed',
   OPERATION_FAILURE_REFUSED_AFTER_INTENT:
     'Create failure refused after its intent (REPLACE durable source-removal intent; ADD target live)',
@@ -490,6 +492,7 @@ const OPERATION_TRANSITION_REASON = Object.freeze({
   RECONCILE_ACTIVE: 'reconcile_active',
   RECONCILE_FAILED: 'reconcile_failed',
   EXECUTOR_OUTCOME: 'executor_outcome',
+  DRAIN_TIMED_OUT_FORCED_REMOVAL: 'drain_timed_out_forced_removal',
   OPERATION_COMPLETED: 'operation_completed',
   OPERATION_FAILED: 'operation_failed',
   OPERATION_SUPERSEDED: 'operation_superseded',

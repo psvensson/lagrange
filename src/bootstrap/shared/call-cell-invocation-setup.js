@@ -96,6 +96,7 @@ async function readActivationLeaseOwnerFact(sqlQueryEngine, sql, params) {
         readAuthority: buildControlPlaneReadAuthority({
           authoritativeReadMode: readOptions.authoritativeReadMode,
           leaderMode: readOptions.leaderMode,
+          routingReadinessDimension: readOptions.routingReadinessDimension,
         }),
         requireLeader: true,
         routingReadinessDimension: readOptions.routingReadinessDimension,

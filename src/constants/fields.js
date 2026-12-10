@@ -18,6 +18,9 @@ const FIELD = Object.freeze({
   // deferred or not, with the target's node id) carried on its
   // TARGET_EXECUTOR_OUTCOME hand-off to the operation's remote owner.
   TARGET_RUNTIME_CREATE_FAILURE: 'targetRuntimeCreateFailure',
+  // The executor's interrupted runtime-service REMOVE drain outcome carried on
+  // its TARGET_EXECUTOR_OUTCOME hand-off to the operation's remote owner.
+  TARGET_RUNTIME_REMOVE_DRAIN_OUTCOME: 'targetRuntimeRemoveDrainOutcome',
   PARTITION_ID: 'partitionId',
   REPLICA_ID: 'replicaId',
   REPLICA_IDS: 'replicaIds',

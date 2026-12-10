@@ -6,6 +6,9 @@ import {
   transitionOperation,
 } from '../wasm-service/operation-lifecycle.js';
 import {
+  isTargetOutcomeUncertainError,
+} from './wasi-component-cell-drain.js';
+import {
   DEFAULT_INVOCATION_RETENTION_WINDOW_MS,
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
@@ -622,20 +625,25 @@ function createRequestCellInvocationOwner(deps) {
     return safeToRetry ||
       error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.CANCELLED ||
       error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS ||
-      error?.classification === REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS;
+      error?.classification === REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS ||
+      isTargetOutcomeUncertainError(error);
   }
 
   async function settleFailedInvocation(executor, operation, error) {
     const safeToRetry =
       error instanceof RequestCellRoutingError &&
       error.preserveReplicaState && !error.invoked;
+    const uncertain = isTargetOutcomeUncertainError(error);
     const targetState = shouldSettleAsCancelled(error, safeToRetry) ?
       WASM_OPERATION_STATE.CANCELLED : WASM_OPERATION_STATE.FAILED;
     await transitionInvocationOperation(
       executor, operation, WASM_OPERATION_STATE.IN_PROGRESS, targetState,
       {
-        classification: error?.classification || null,
-        code: error.code || REQUEST_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED,
+        classification: error?.classification ||
+          (uncertain ? REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS : null),
+        code: uncertain ?
+          REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS :
+          (error.code || REQUEST_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED),
         message: error.message,
         safeToRetry,
       },

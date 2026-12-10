@@ -632,6 +632,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         await this._journalTransition(
           operation, serviceId, runtimeKind, op,
           WASM_OPERATION_STATE.IN_PROGRESS, WASM_OPERATION_STATE.COMPLETED,
+          stopState.drainOutcome ? {drainOutcome: stopState.drainOutcome} : undefined,
         );
         await this._projectReplicaState(serviceId, definition, RUNTIME_REPLICA_STATUS.STOPPED);
         this.emit(LIFECYCLE_EVENT.STOP_SUCCESS, {

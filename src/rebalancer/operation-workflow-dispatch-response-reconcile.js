@@ -33,6 +33,7 @@ import {
   reconcileGrowthPromoteDispatchResponse, resolveGrowthPromoteTargetNodeId,
 } from './operation-workflow-growth-promote.js';
 import {LEARNER_RETIREMENT_OUTCOME} from './replica-operation-constants.js';
+import {buildStopResponseCompletionOptions} from './operation-workflow-runtime-drain-outcome.js';
 import {
   completeOwnedLearnerRetirement, evaluatePlacementLearnerRetirement,
   reconcileUnscopedPlacementRemoval, settleSupersededRemoval,
@@ -882,9 +883,8 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
         (operation.type === OperationType.REPLACE && replaceRemovePhase)
       ) {
         return this.handleStopPhaseSatisfiedResponse(
-          operation,
-          ReplicaOperationResponseStatus.ALREADY_EXISTS,
-        );
+          operation, ReplicaOperationResponseStatus.ALREADY_EXISTS,
+          buildStopResponseCompletionOptions(response));
       }
       return this.buildTerminalOperationDispatchResult(await this.completeOperation(operation), {
         operationId: operation.operationId, status: ReplicaOperationResponseStatus.ALREADY_EXISTS,
@@ -905,9 +905,8 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
         (operation.type === OperationType.REPLACE && replaceRemovePhase)
       ) {
         return this.handleStopPhaseSatisfiedResponse(
-          operation,
-          ReplicaOperationResponseStatus.COMPLETED,
-        );
+          operation, ReplicaOperationResponseStatus.COMPLETED,
+          buildStopResponseCompletionOptions(response));
       }
       return this.buildTerminalOperationDispatchResult(await this.completeOperation(operation), {
         operationId: operation.operationId, status: ReplicaOperationResponseStatus.COMPLETED,
@@ -919,9 +918,8 @@ const DISPATCH_RESPONSE_RECONCILE_METHODS = {
         (operation.type === OperationType.REPLACE && replaceRemovePhase))
     ) {
       return this.handleStopPhaseSatisfiedResponse(
-        operation,
-        ReplicaOperationResponseStatus.NOT_FOUND,
-      );
+        operation, ReplicaOperationResponseStatus.NOT_FOUND,
+        buildStopResponseCompletionOptions(response));
     }
     const errorLike = resolveDispatchDeliveryErrorLike(response);
     const errorMsg = this.normalizeErrorMessage(errorLike, 'Unknown error');

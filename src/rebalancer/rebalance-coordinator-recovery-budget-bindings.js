@@ -87,6 +87,13 @@ class RebalanceCoordinatorRecoveryBudgetBindings {
     return this.workflowOwner.admitTargetRuntimeCreateFailure(failure, operationId, delivery);
   }
 
+  // An executor's interrupted runtime REMOVE drain outcome carried on its wake.
+  admitTargetRuntimeRemoveDrainOutcome(drainOutcomePayload, operationId, delivery = null) {
+    return this.workflowOwner.admitTargetRuntimeRemoveDrainOutcome(
+      drainOutcomePayload, operationId, delivery,
+    );
+  }
+
   async reconcileExecutorOutcome(outcome) {
     return reconcileExecutorOutcome(this, outcome);
   }

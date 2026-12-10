@@ -103,15 +103,19 @@ const COORDINATOR_CREATED_OPERATION_ARM_ACTION_BY_STATE = Object.freeze(
 
 // The owner wake: the operation, its wake row and hand-off mode, and the
 // target's own runtime CREATE failure when the wake carries one.
-function buildCoordinatorCreatedWakeMessage(operation, handoffMode, targetRuntimeCreateFailure) {
+function buildCoordinatorCreatedWakeMessage(
+  operation, handoffMode, targetRuntimeCreateFailure, targetRuntimeRemoveDrainOutcome,
+) {
   return {
     type: ControlPlaneMessageType.REPLICA_OPERATION_DISPATCH,
     [ControlPlaneField.OPERATION_ID]: operation.operationId,
     [ControlPlaneField.OPERATION_ROW]: buildReplicaOperationWakeRow(operation),
     [ControlPlaneField.HANDOFF_MODE]: handoffMode,
     ...(targetRuntimeCreateFailure ?
-      {[ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE]: targetRuntimeCreateFailure} :
-      {}),
+      {[ControlPlaneField.TARGET_RUNTIME_CREATE_FAILURE]: targetRuntimeCreateFailure} : {}),
+    ...(targetRuntimeRemoveDrainOutcome ?
+      {[ControlPlaneField.TARGET_RUNTIME_REMOVE_DRAIN_OUTCOME]:
+        targetRuntimeRemoveDrainOutcome} : {}),
   };
 }
 
@@ -304,6 +308,7 @@ function withOwnerHandoffState(Base) {
             options.handoffMode ||
               CONTROL_PLANE_OPERATION_HANDOFF_MODE.INITIAL_DISPATCH,
             options.targetRuntimeCreateFailure,
+            options.targetRuntimeRemoveDrainOutcome,
           ),
           deliveryOptions,
         );

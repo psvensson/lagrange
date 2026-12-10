@@ -5,6 +5,10 @@ import {
   EXECUTOR_OUTCOME_TYPE,
 } from './executor-outcome-constants.js';
 import {
+  isRuntimeRemoveDrainOperationEligible,
+  isRuntimeRemoveDrainOutcomeWakeEligible,
+} from './operation-workflow-runtime-drain-outcome.js';
+import {
   RUNTIME_TARGET_PROGRESS_WAKE_WORKFLOW_STEPS,
   TARGET_CREATE_ACTIVE_REMOTE_OWNER_WAKE_WORKFLOW_STEPS,
 } from './replica-operation-step-policy.js';
@@ -232,7 +236,8 @@ function shouldRetryCoordinatorCreatedRemoteHandoff(
     options.handoffMode ===
       COORDINATOR_CREATED_REMOTE_HANDOFF_MODE.TARGET_EXECUTOR_OUTCOME
   ) {
-    return isTargetCreateOutcomeHandoffEligible(operation);
+    return isTargetCreateOutcomeHandoffEligible(operation) ||
+      isRuntimeRemoveDrainOperationEligible(operation);
   }
   return isInitialCoordinatorCreatedRemoteHandoffEligible(operation);
 }
@@ -244,6 +249,9 @@ function resolveExecutorOutcomeRemoteOwnerHandoffMode(
 ) {
   const outcomeType = outcome?.[EXECUTOR_OUTCOME_FIELD.OUTCOME_TYPE];
   const outcomeWorkflowStep = outcome?.[EXECUTOR_OUTCOME_FIELD.WORKFLOW_STEP];
+  if (isRuntimeRemoveDrainOutcomeWakeEligible(operation, outcome)) {
+    return COORDINATOR_CREATED_REMOTE_HANDOFF_MODE.TARGET_EXECUTOR_OUTCOME;
+  }
   if (
     TARGET_CREATE_ACTIVE_REMOTE_OWNER_WAKE_TYPES.has(outcomeType) &&
     (outcomeWorkflowStep === WORKFLOW_STEP.ACTIVE ||

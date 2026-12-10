@@ -18,6 +18,11 @@ import {
   buildTargetOutcomeWakeOptions,
   withRuntimeCreateDeferralReason,
 } from './operation-workflow-target-runtime-create-failure.js';
+import {
+  admitTargetRuntimeRemoveDrainOutcome,
+  buildOutcomeRoutedEventPayload,
+  sameExecutorOutcomeFieldValue,
+} from './operation-workflow-runtime-drain-outcome.js';
 
 const {
   EXECUTOR_OUTCOME_ACTION, EXECUTOR_OUTCOME_ACTION_MAP, EXECUTOR_OUTCOME_FIELD,
@@ -75,6 +80,7 @@ const EXECUTOR_OUTCOME_RETRY_IDENTITY_FIELDS = Object.freeze([
   EXECUTOR_OUTCOME_FIELD.RETRY_AFTER_MS,
   EXECUTOR_OUTCOME_FIELD.DEFER_RETRY,
   EXECUTOR_OUTCOME_FIELD.CREATE_ADMISSION_ATTEMPT_TOKEN,
+  EXECUTOR_OUTCOME_FIELD.DRAIN_OUTCOME,
   EXECUTOR_OUTCOME_FIELD.TIMESTAMP,
 ]);
 
@@ -120,6 +126,10 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
 
   admitTargetRuntimeCreateFailure(failure, operationId, delivery = null) {
     return admitTargetRuntimeCreateFailure(this, failure, operationId, delivery);
+  }
+
+  admitTargetRuntimeRemoveDrainOutcome(payload, operationId, delivery = null) {
+    return admitTargetRuntimeRemoveDrainOutcome(this, payload, operationId, delivery);
   }
 
   redriveExecutorOutcomeReconcile(operationId) {
@@ -251,7 +261,7 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
       !retained ||
       retained === outcome ||
       EXECUTOR_OUTCOME_RETRY_IDENTITY_FIELDS.every(
-        (field) => retained[field] === outcome?.[field],
+        (field) => sameExecutorOutcomeFieldValue(retained[field], outcome?.[field]),
       )
     );
   }
@@ -491,7 +501,9 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
       this.clearExecutorOutcomeRetryIfNotAhead(operationId, outcome);
       return;
     }
-    const completionOutcome = await this.completeOperation(operation);
+    const drainOutcome = outcome[EXECUTOR_OUTCOME_FIELD.DRAIN_OUTCOME];
+    const completionOutcome = await this.completeOperation(
+      operation, drainOutcome ? {drainOutcome} : undefined);
     if (!isTerminalTransitionOutcomeSettled(completionOutcome)) {
       this.scheduleRetainedExecutorOutcomeRetry(outcome, visibilityObservation);
       return;
@@ -662,11 +674,8 @@ class OperationWorkflowExecutorOutcomeReconcileMethods {
       return false;
     }
 
-    this.emitter.emit(REBALANCE_COORDINATOR_EVENT.OUTCOME_ROUTED, {
-      operationId,
-      outcomeType,
-      action: mapping.action,
-    });
+    this.emitter.emit(REBALANCE_COORDINATOR_EVENT.OUTCOME_ROUTED,
+      buildOutcomeRoutedEventPayload(operationId, outcomeType, mapping.action, outcome));
 
     return true;
   }

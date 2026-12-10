@@ -267,6 +267,7 @@ class RebalanceCoordinatorLifecycle {
     this.stats = {
       operationsCreated: 0,
       operationsCompleted: 0,
+      operationsDrainTimedOut: 0,
       operationsFailed: 0,
       operationsTimedOut: 0,
       reservationsCreated: 0,

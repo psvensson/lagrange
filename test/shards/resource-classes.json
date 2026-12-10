@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3018,
+    "ordinary": 3019,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3045,
-  "digest": "fnv1a32-0e77adc7",
+  "censusSize": 3046,
+  "digest": "fnv1a32-4524e190",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2526,6 +2526,7 @@
     "test/runtime/runtime-cli-compat.test.js": "ordinary",
     "test/runtime/runtime-command-metrics.test.js": "ordinary",
     "test/runtime/runtime-command-routing.test.js": "ordinary",
+    "test/runtime/runtime-drain-timeout-e2e-attribution.test.js": "ordinary",
     "test/runtime/runtime-driver-no-writes.test.js": "ordinary",
     "test/runtime/runtime-driver-registry-determinism.property.test.js": "ordinary",
     "test/runtime/runtime-driver-registry.test.js": "ordinary",

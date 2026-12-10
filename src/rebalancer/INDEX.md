@@ -115,6 +115,7 @@ documentClass: generated
 - [operation-workflow-replace-terminal-admission.js](operation-workflow-replace-terminal-admission.js) - Owner contract: Owner: the post-intent admission of terminal writes of a create (quest replace-source-removal-owner;... (importers: many)
 - [operation-workflow-replace-witness.js](operation-workflow-replace-witness.js) - Owner contract: Owner: the REPLACE owner's transport to its witness replica (quest replace-source-removal-owner,... (importers: few)
 - [operation-workflow-reservation-recovery.js](operation-workflow-reservation-recovery.js) - No leading comment; first export: reconcileReservationBackedPendingOperation. (importers: one)
+- [operation-workflow-runtime-drain-outcome.js](operation-workflow-runtime-drain-outcome.js) - Canonical attribution & authenticated remote-owner handoff for interrupted runtime-service replica drains... (importers: many)
 - [operation-workflow-stopping-starvation.js](operation-workflow-stopping-starvation.js) - Bounded STOPPING-observation starvation escalation (quest formation-barrier-spread-release-oscillation): an... (importers: one)
 - [operation-workflow-stranded-remove-repair.js](operation-workflow-stranded-remove-repair.js) - Recover the recorded REMOVE/ACTIVE contradiction from the July run-1 failure. (importers: few)
 - [operation-workflow-target-runtime-create-failure.js](operation-workflow-target-runtime-create-failure.js) - The target's runtime-service CREATE failure on its TARGET_EXECUTOR_OUTCOME hand-off to the operation's remote owner. (importers: few)

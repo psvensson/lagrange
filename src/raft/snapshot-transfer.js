@@ -62,6 +62,7 @@ const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
 // ends-on: next transfer control or chunk frame, abort, or channel close
 const DEFAULT_IDLE_TIMEOUT_MS = 30000;
 const TRANSFER_TYPEOF = Object.freeze({
+  OBJECT: 'object',
   STRING: 'string',
 });
 
@@ -143,13 +144,15 @@ function classifyInboundFrame(data, isBinary) {
   const isText = typeof data === TRANSFER_TYPEOF.STRING || isBinary === false;
   if (isText) {
     try {
-      return Object.freeze({
-        kind: FRAME.CONTROL,
-        message: JSON.parse(
-          typeof data === TRANSFER_TYPEOF.STRING ?
-            data :
-            data.toString(HEADER_ENCODING)),
-      });
+      const parsed = JSON.parse(
+        typeof data === TRANSFER_TYPEOF.STRING ?
+          data :
+          data.toString(HEADER_ENCODING));
+      if (parsed === null || typeof parsed !== TRANSFER_TYPEOF.OBJECT ||
+          Array.isArray(parsed)) {
+        return Object.freeze({kind: FRAME.INVALID});
+      }
+      return Object.freeze({kind: FRAME.CONTROL, message: parsed});
     } catch {
       return Object.freeze({kind: FRAME.INVALID});
     }
@@ -225,6 +228,9 @@ function createTransferFrameInbox(socket, signal) {
         return Promise.resolve(Object.freeze({kind: FRAME.CLOSED}));
       }
       const timeoutMs = nextOptions.timeoutMs;
+      if (Number.isFinite(timeoutMs) && timeoutMs <= 0) {
+        return Promise.resolve(Object.freeze({kind: FRAME.TIMEOUT}));
+      }
       return new Promise((resolve) => {
         let settled = false;
         let timer = null;
@@ -397,12 +403,19 @@ async function serveRequestedChunk(context) {
 }
 
 async function handleServeControlMessage(context) {
-  const {message, socket, sender, transferId, tokenBucket, signal} = context;
+  const {
+    message, socket, sender, transferId, tokenBucket, signal,
+    handshakeCompleted,
+  } = context;
   if (message.transferId !== transferId) {
     return {done: false, handshakeCompleted: false, madeProgress: false};
   }
   if (message.kind === KIND.ACCEPT) {
-    return {done: false, handshakeCompleted: true, madeProgress: true};
+    return {
+      done: false,
+      handshakeCompleted: true,
+      madeProgress: !handshakeCompleted,
+    };
   }
   if (message.kind === KIND.ABORT) {
     return {done: true, result: snapshotTransferAborted(message.reason)};
@@ -448,6 +461,7 @@ async function handleServeInboundFrame(context) {
   }
   return handleServeControlMessage({
     message: frame.message, socket, sender, transferId, tokenBucket, signal,
+    handshakeCompleted,
   });
 }
 
@@ -472,9 +486,7 @@ async function serveSnapshotTransfer(options) {
     let progressDeadlineAtMs = Date.now() + handshakeTimeoutMs;
     for (;;) {
       const remainingMs = progressDeadlineAtMs - Date.now();
-      const frame = remainingMs <= 0 ?
-        Object.freeze({kind: FRAME.TIMEOUT}) :
-        await inbox.next({timeoutMs: remainingMs});
+      const frame = await inbox.next({timeoutMs: remainingMs});
       const step = await handleServeInboundFrame({
         frame, socket, sender, transferId, tokenBucket, signal,
         handshakeCompleted,
@@ -582,9 +594,7 @@ async function awaitChunkFrameForRequest(context) {
   const progressDeadlineAtMs = Date.now() + idleTimeoutMs;
   for (;;) {
     const remainingMs = progressDeadlineAtMs - Date.now();
-    const frame = remainingMs <= 0 ?
-      Object.freeze({kind: FRAME.TIMEOUT}) :
-      await inbox.next({timeoutMs: remainingMs});
+    const frame = await inbox.next({timeoutMs: remainingMs});
     const awaited = await classifyAwaitedChunkFrame(
       {socket, receiver, transferId, frame, verified});
     if (awaited.skipControlFrame) {

@@ -830,3 +830,225 @@ test('W1f: COMPLETE/ABORT bind strictly to transferId and irrelevant control ' +
     fs.rmSync(workDir, {recursive: true, force: true});
   }
 });
+
+test('F2a/F2b/F3: queued COMPLETE at deadline succeeds, signal/close beats ' +
+  'zero timeout, duplicate ACCEPT cannot extend idle deadline, and non-object ' +
+  'JSON control frames fail safely without TypeError', async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-f2f3-'));
+  const registryA = createBulkTransferChannelRegistry({nodeId: NODE_A});
+  const registryB = createBulkTransferChannelRegistry({nodeId: NODE_B});
+  const intervals = [];
+  try {
+    const p1 = await seedLeaderAndFollowerPair(workDir, PART_AB_1, NODE_A, NODE_B);
+    const {descriptor} = await import('../../src/raft/snapshot-checkpoint-store.js')
+      .then((mod) => mod.readCheckpoint({
+        checkpointDir: path.join(p1.checkpointsRoot, String(p1.boundaryIndex)),
+      }));
+
+    // F2b: repeated matching-transferId ACCEPT frames MUST NOT reset idleTimeoutMs.
+    const dupPair = createInProcWebSocketPair();
+    const dupSConn = registryA.adoptIncomingSocket({nodeId: 'peer-dup-a', ws: dupPair.a});
+    const dupPConn = registryB.adoptIncomingSocket({nodeId: 'peer-dup-b', ws: dupPair.b});
+    dupPConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        const sendAccept = () => {
+          if (dupPConn.isOpen()) {
+            dupPConn.sendControl({
+              kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+              transferId: msg.transferId,
+            });
+          }
+        };
+        sendAccept();
+        const iv = setInterval(sendAccept, 15);
+        iv.unref?.();
+        intervals.push(iv);
+      }
+    });
+    const dupRes = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 70,
+        socketProvider: () => bulkConnectionTransferSocket(dupSConn),
+      }),
+      'F2b duplicate matching-transferId ACCEPT must time out',
+    );
+    t.equal(dupRes.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.TRANSFER_ABORTED);
+    t.equal(dupRes.transfer?.reason,
+      RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_IDLE_TIMEOUT,
+      'F2b: duplicate matching-transferId ACCEPT cannot extend idleTimeoutMs forever');
+
+    // F2a: queued COMPLETE in inbox still completes even when remainingMs <= 0;
+    // aborted signal and closed socket preserve TRANSFER_CANCELLED / CHANNEL_CLOSED.
+    const qPair = createInProcWebSocketPair();
+    const qSConn = registryA.adoptIncomingSocket({nodeId: 'peer-q-a', ws: qPair.a});
+    const qPConn = registryB.adoptIncomingSocket({nodeId: 'peer-q-b', ws: qPair.b});
+    qPConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        qPConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+          transferId: msg.transferId,
+        });
+        qPConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.COMPLETE,
+          transferId: msg.transferId,
+        });
+      }
+    });
+    const qRes = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 1,
+        socketProvider: () => bulkConnectionTransferSocket(qSConn),
+      }),
+      'F2a queued COMPLETE at tight deadline must succeed',
+    );
+    t.equal(qRes.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.SERVED,
+      'F2a: already-queued COMPLETE is consumed before zero-timeout firing');
+
+    const closePair = createInProcWebSocketPair();
+    const closeSConn = registryA.adoptIncomingSocket({nodeId: 'peer-cl-a', ws: closePair.a});
+    const closePConn = registryB.adoptIncomingSocket({nodeId: 'peer-cl-b', ws: closePair.b});
+    closePConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        closePConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+          transferId: msg.transferId,
+        });
+        closePair.b.close();
+      }
+    });
+    const closeRes = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 1,
+        socketProvider: () => bulkConnectionTransferSocket(closeSConn),
+      }),
+      'F2a closed socket preserves CHANNEL_CLOSED',
+    );
+    t.equal(closeRes.transfer?.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.CHANNEL_CLOSED,
+      'F2a: closed socket preserves CHANNEL_CLOSED instead of masking as timeout');
+
+    // F3: non-object JSON text frames ("null", "123", "[]") must classify as
+    // FRAME.INVALID (typed abort on receiver; safely ignored without TypeError on sender).
+    const badRecvPair = createInProcWebSocketPair();
+    const badRecvConn = registryB.adoptIncomingSocket({nodeId: 'peer-f3-r', ws: badRecvPair.b});
+    const badRecvPromise = receiveSnapshotTransfer({
+      socket: bulkConnectionTransferSocket(badRecvConn),
+      checkpointsRoot: path.join(workDir, 'recv-f3'),
+      expectedIdentity: buildIdentity(PART_AB_1),
+      handshakeTimeoutMs: 5000,
+      idleTimeoutMs: 70,
+    });
+    badRecvPair.a.send('null');
+    const badRecvRes = await withTimeout(badRecvPromise, 'F3 null JSON offer must abort cleanly');
+    t.equal(badRecvRes.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.ABORTED);
+    t.equal(badRecvRes.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.CHUNK_FRAME_INVALID,
+      'F3: "null" JSON control frame on receiver produces typed CHUNK_FRAME_INVALID');
+
+    const badSendPair = createInProcWebSocketPair();
+    const badSendSConn = registryA.adoptIncomingSocket({nodeId: 'peer-f3-sa', ws: badSendPair.a});
+    const badSendPConn = registryB.adoptIncomingSocket({nodeId: 'peer-f3-sb', ws: badSendPair.b});
+    badSendPConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        badSendPair.b.send('null');
+        badSendPair.b.send('123');
+        badSendPair.b.send('[]');
+        badSendPConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.COMPLETE,
+          transferId: msg.transferId,
+        });
+      }
+    });
+    const badSendRes = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 200,
+        socketProvider: () => bulkConnectionTransferSocket(badSendSConn),
+      }),
+      'F3 non-object JSON frames on sender must not throw TypeError',
+    );
+    t.equal(badSendRes.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.SERVED,
+      'F3: sender ignores non-object JSON control frames without uncaught TypeError');
+
+    // Receiver mid-transfer "null" JSON control frame produces typed CHUNK_FRAME_INVALID.
+    const midPair = createInProcWebSocketPair();
+    const midSender = registryA.adoptIncomingSocket({nodeId: 'peer-f3-ma', ws: midPair.a});
+    const midRecv = registryB.adoptIncomingSocket({nodeId: 'peer-f3-mb', ws: midPair.b});
+    midSender.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.CHUNK_REQUEST) {
+        midPair.a.send('null');
+      }
+    });
+    const midPromise = receiveSnapshotTransfer({
+      socket: bulkConnectionTransferSocket(midRecv),
+      checkpointsRoot: path.join(workDir, 'recv-f3-mid'),
+      expectedIdentity: buildIdentity(PART_AB_1),
+      handshakeTimeoutMs: 5000,
+      idleTimeoutMs: 200,
+    });
+    midSender.sendControl({
+      kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER,
+      protocolName: 'lagrange-snapshot-transfer-v1',
+      protocolVersion: 1,
+      transferId: 'f3-mid-1',
+      descriptor,
+      chunkSizeBytes: 1024 * 1024,
+      chunkCount: 1,
+    });
+    const midRes = await withTimeout(midPromise, 'F3 mid-transfer null frame aborts cleanly');
+    t.equal(midRes.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.ABORTED);
+    t.equal(midRes.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.CHUNK_FRAME_INVALID,
+      'F3: mid-transfer "null" JSON frame aborts cleanly as CHUNK_FRAME_INVALID');
+  } finally {
+    for (const iv of intervals) clearInterval(iv);
+    registryA.closeAll();
+    registryB.closeAll();
+    fs.rmSync(workDir, {recursive: true, force: true});
+  }
+});

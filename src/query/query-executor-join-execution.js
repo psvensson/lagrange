@@ -12,32 +12,21 @@
  * @module query/query-executor-join-execution
  */
 
+import {INITIAL_PARTITION_IDS, getSchemaByTableName} from
+  '../bootstrap/system-table-schemas-constants.js';
 import {
-  INITIAL_PARTITION_IDS,
-  getSchemaByTableName,
-} from '../bootstrap/system-table-schemas-constants.js';
-import {
-  FANOUT_PLAN_KIND,
-  assertQueryParametersBound,
-  buildPrimaryKeyOrderBy,
-  createParameterResolver,
-  extractCatalogSchema,
-  resolveExpectedOutputColumns,
+  FANOUT_PLAN_KIND, assertQueryParametersBound, buildPrimaryKeyOrderBy,
+  createParameterResolver, extractCatalogSchema, resolveExpectedOutputColumns,
 } from './distributed/distributed-select-fanout-plan.js';
 import {classifySingleTableStatement} from './distributed/distributed-select-fanout-soundness.js';
 import {
-  SEMI_FILTER_KIND,
-  andCombineConjuncts,
-  buildJoinKeyInFilter,
-  buildJoinPushdownPlan,
-  collectDistinctJoinKeyValues,
+  SEMI_FILTER_KIND, andCombineConjuncts, buildJoinKeyInFilter,
+  buildJoinPushdownPlan, collectDistinctJoinKeyValues,
 } from './distributed/join-pushdown-plan.js';
 import {EXPR_TYPE} from './parser-constants.js';
 import {QUERY_JOIN_PUSHDOWN} from './query-constants.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
-import {
-  QUERY_RESULT_BUDGET_ERROR_CODE,
-} from './query-result-budget.js';
+import {QUERY_RESULT_BUDGET_ERROR_CODE} from './query-result-budget.js';
 import {
   renderSelect,
   renderSelectWithParameters,
@@ -287,6 +276,7 @@ const queryExecutorJoinExecutionMethods = {
       resultMaxRows: maxRows,
       tableName,
       safeIntegers: true,
+      ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
       ...(options.requireLeader === true ? {requireLeader: true} : {}),
       ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
     });
@@ -653,6 +643,7 @@ const queryExecutorJoinExecutionMethods = {
         cancellationToken: options.cancellationToken || null,
         tableName,
         safeIntegers: true,
+        ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
         ...(options.requireLeader === true ? {requireLeader: true} : {}),
         ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
       },

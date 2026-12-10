@@ -42,6 +42,7 @@ const HOST_CALL_ERROR_CODE = Object.freeze({
   TARGET_FAILED: 'target_failed',
   TARGET_NOT_ALLOWED: 'target_not_allowed',
   TARGET_NOT_INVOCABLE: 'target_not_invocable',
+  TARGET_OUTCOME_UNCERTAIN: 'target_outcome_uncertain',
   TARGET_UNAVAILABLE: 'target_unavailable',
   UNFINISHED_CHILD_WORK: 'unfinished_child_work',
   UNSUPPORTED_CONCURRENCY: 'unsupported_concurrency',

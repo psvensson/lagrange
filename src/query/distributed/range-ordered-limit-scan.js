@@ -382,6 +382,7 @@ function buildRangeStepExecOptions(options, tableName, accumulatedBytes, accumul
     resultMaxRows: remainingBudget(options.resultMaxRows, accumulatedRows),
     tableName,
     safeIntegers: true,
+    ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
     ...(options.requireLeader === true ? {requireLeader: true} : {}),
     ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
   };
