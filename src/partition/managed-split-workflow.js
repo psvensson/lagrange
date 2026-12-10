@@ -652,37 +652,37 @@ class ManagedSplitWorkflow {
         },
       ];
       const bootstrapTableMetadata = pickBootstrapTableMetadataFields(tableInfo);
-      const preparedChildren = [];
       for (const child of childSpecs) {
-        const childAttempt = resolveChildProvisioningAttempt();
-        assertChildProvisioningAttempt(childAttempt, this.now);
+        assertCurrentAttempt();
         await markTargetProvisioningDispatched(
           this, workflowId, child.partitionId);
-        preparedChildren.push({...child, childAttempt});
       }
       const childProvisionResults = await Promise.allSettled(
-        preparedChildren.map(async ({
+        childSpecs.map(async ({
           partitionId: childPartitionId,
           partitionMetadata,
-          childAttempt,
-        }) => this.provisionInitialTablePartition({
-          partitionWorkflowId: workflowId,
-          tableId,
-          tableName,
-          tableMetadata: bootstrapTableMetadata,
-          partitionId: childPartitionId,
-          partitionMetadata,
-          replicaCount,
-          minimumRoutableReplicaCount: splitBootstrapReplicaCount,
-          targetNodeIds:
-            childProvisioningTargetNodeIdsByPartitionId[childPartitionId] ||
-            snapshotCandidateTargetNodeIds,
-          admissionConvergence:
-            childProvisioningAdmissionByPartitionId[childPartitionId] || null,
-          ...childAttempt,
-          topologySnapshot: transitionTopologySnapshot,
-          routingReadinessDimension: bootstrapRoutingReadinessDimension,
-        })),
+        }) => {
+          const childAttempt = resolveChildProvisioningAttempt();
+          assertChildProvisioningAttempt(childAttempt, this.now);
+          return this.provisionInitialTablePartition({
+            partitionWorkflowId: workflowId,
+            tableId,
+            tableName,
+            tableMetadata: bootstrapTableMetadata,
+            partitionId: childPartitionId,
+            partitionMetadata,
+            replicaCount,
+            minimumRoutableReplicaCount: splitBootstrapReplicaCount,
+            targetNodeIds:
+              childProvisioningTargetNodeIdsByPartitionId[childPartitionId] ||
+              snapshotCandidateTargetNodeIds,
+            admissionConvergence:
+              childProvisioningAdmissionByPartitionId[childPartitionId] || null,
+            ...childAttempt,
+            topologySnapshot: transitionTopologySnapshot,
+            routingReadinessDimension: bootstrapRoutingReadinessDimension,
+          });
+        }),
       );
       assertChildProvisioningSucceeded(this, childProvisionResults);
 

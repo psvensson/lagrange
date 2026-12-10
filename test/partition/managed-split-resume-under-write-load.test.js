@@ -646,11 +646,11 @@ const HEALTHY_SEQUENCE = Object.freeze([
   {state: PARTITION_TRANSITION_STATE.SPLIT_PREPARING},
   {insert: PLAN_ONE.leftPartitionId},
   {insert: PLAN_ONE.rightPartitionId},
-  // Each child's provisioning mark made durable 'dispatched' before its
-  // first create (target-provisioning-mark.js).
+  // Both children's provisioning marks are made durable 'dispatched' before
+  // parallel child provisioning launches (target-provisioning-mark.js).
+  {state: PARTITION_TRANSITION_STATE.SPLIT_PREPARING},
   {state: PARTITION_TRANSITION_STATE.SPLIT_PREPARING},
   {provision: PLAN_ONE.leftPartitionId},
-  {state: PARTITION_TRANSITION_STATE.SPLIT_PREPARING},
   {provision: PLAN_ONE.rightPartitionId},
   {state: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING},
   {level: 'info', msg: 'Prepared managed partition split',
