@@ -29,8 +29,8 @@ import {
   PLACEMENT_DEFICIT_KIND,
   PLACEMENT_WAITING_REASON,
 } from './replica-placement-owner-constants.js';
-import {PLACEMENT_DEFICIT_STATE, readPlacementNodeInputs, repairSourceNodeIdsOf} from
-  './replica-placement-owner-deficits.js';
+import {PLACEMENT_DEFICIT_STATE, evaluatePartitionDeficit, readPlacementNodeInputs,
+  repairSourceNodeIdsOf} from './replica-placement-owner-deficits.js';
 import {formationWaitingReasonOf, orderPlacementCandidates} from
   './replica-placement-owner-order.js';
 
@@ -60,6 +60,28 @@ const COPY_CHECK_KIND = Object.freeze({
 function targetCapacityScoreOf(budgetSnapshot, nodeId) {
   return (budgetSnapshot.targetRemainingCapacityScore(nodeId) * TARGET_CAPACITY_SCORE_WEIGHT) +
     budgetSnapshot.targetRemainingSlots(nodeId);
+}
+
+function shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy) {
+  if (!COPY_MOVE_TYPES.has(candidate.move.type)) return false;
+  const targetNodeId = candidate.move.targetNodeId;
+  return saturatedTargets.has(targetNodeId) || Boolean(occupancy?.byTarget.get(targetNodeId));
+}
+
+function reevaluateCopyCandidateTarget(candidate, context) {
+  const {inputsByPartition, nodeInput, saturatedTargets, storageExcludedTargets,
+    targetCapacityRanker, occupancy, budgetSnapshot, hostedReplicaCountsByNode} = context;
+  if (!shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy)) return candidate;
+  const ranker = buildTargetCapacityRanker(
+    budgetSnapshot, nodeInput.eligibility.eligibleNodeIds) || targetCapacityRanker || null;
+  const input = inputsByPartition.get(candidate.partitionId);
+  const reevaluated = evaluatePartitionDeficit({
+    partitionId: candidate.partitionId, replicationFactor: input.replicationFactor,
+    replicaRows: input.replicaRows, eligibility: nodeInput.eligibility,
+    saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets,
+    targetCapacityRanker: ranker, hostedReplicaCountsByNode,
+  });
+  return reevaluated.state === PLACEMENT_DEFICIT_STATE.CANDIDATE ? reevaluated.candidate : null;
 }
 
 function buildTargetCapacityRanker(budgetSnapshot, eligibleNodeIds = []) {
@@ -220,16 +242,23 @@ function recordAdmittedCopyOccupancy(
   occupancy,
   saturatedTargets,
   budgetSnapshot = null,
+  hostedReplicaCountsByNode = null,
 ) {
   if (!COPY_MOVE_TYPES.has(candidate.move.type)) return 0;
+  const targetNodeId = candidate.move.targetNodeId;
   occupancy.bySource.set(
     candidate.move.copySourceNodeId,
     (occupancy.bySource.get(candidate.move.copySourceNodeId) ?? 0) + 1,
   );
-  const nextTargetOcc = (occupancy.byTarget.get(candidate.move.targetNodeId) ?? 0) + 1;
-  occupancy.byTarget.set(candidate.move.targetNodeId, nextTargetOcc);
-  if (nextTargetOcc >= targetLimitOf(candidate.move.targetNodeId, budgetSnapshot)) {
-    saturatedTargets.add(candidate.move.targetNodeId);
+  const nextTargetOcc = (occupancy.byTarget.get(targetNodeId) ?? 0) + 1;
+  occupancy.byTarget.set(targetNodeId, nextTargetOcc);
+  if (hostedReplicaCountsByNode) {
+    hostedReplicaCountsByNode.set(
+      targetNodeId, (hostedReplicaCountsByNode.get(targetNodeId) ?? 0) + 1,
+    );
+  }
+  if (nextTargetOcc >= targetLimitOf(targetNodeId, budgetSnapshot)) {
+    saturatedTargets.add(targetNodeId);
   }
   return 1;
 }
@@ -751,8 +780,10 @@ export {
   createPlacementDecisionDiagnostics,
   evaluatePassBudgetsForController,
   decideCopyCapacity,
+  readOwnerCommittedCopyOccupancy,
   readRemoteHeartbeatObservation,
   recordAdmittedCopyOccupancy,
+  reevaluateCopyCandidateTarget,
   resolveMoveCopyLimitsForController,
   resolveOwnerMoveCopyLimits,
   saturatedTargetsOf,

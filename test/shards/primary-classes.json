@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2653,
+    "unit": 2655,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3037,
-  "digest": "fnv1a32-e0685a3a",
+  "censusSize": 3039,
+  "digest": "fnv1a32-66618dbd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1061,6 +1061,7 @@
     "test/distributed/harness/__tests__/real-product-readiness-wall-clock-contract.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-remote-detached.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-remote-shell-and-attribution.test.js": "unit",
+    "test/distributed/harness/__tests__/real-product-storage-breakdown.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-tidb-postgres-operation-deadlines.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-workload-driver-dispatch.test.js": "unit",
     "test/distributed/harness/__tests__/real-product-workload-driver-lagrange-wire-facts.test.js": "unit",
@@ -2359,6 +2360,7 @@
     "test/rebalancer/replica-placement-owner-core.test.js": "unit",
     "test/rebalancer/replica-placement-owner-failed-create-cleanup.test.js": "unit",
     "test/rebalancer/replica-placement-owner-incremental-signatures.test.js": "unit",
+    "test/rebalancer/replica-placement-owner-system-spread.test.js": "unit",
     "test/rebalancer/replica-placement-owner-wake-filters.test.js": "unit",
     "test/rebalancer/replica-placement-policy.property.test.js": "unit",
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "unit",
