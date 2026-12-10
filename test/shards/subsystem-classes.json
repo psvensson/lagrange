@@ -28,7 +28,7 @@
   "censusSize": 3037,
   "digest": "fnv1a32-149bbf38",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-58d2256b",
+  "observationDigest": "fnv1a32-d170e4af",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -35013,7 +35013,9 @@
     "test/service/data-local-owner-boundaries.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
-        "src/service/call-activation-lease-owner.js",
+        "src/config/configuration-manager.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
         "src/service/call-partition-topology.js"
       ]
     },
