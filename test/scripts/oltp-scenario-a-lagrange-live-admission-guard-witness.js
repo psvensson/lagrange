@@ -126,15 +126,64 @@ for (const admission of admissions) {
   assert.equal(admission.publicExecutionContract.executionPath, 'public-sql');
 }
 
+const SHARED_SCENARIO_OWNER =
+  'test/distributed/scenarios/scenario-a-lagrange-shared.js';
+
+function isStrictlyOrdered(positions) {
+  let previous = -1;
+  for (const position of positions) {
+    if (position <= previous) return false;
+    previous = position;
+  }
+  return true;
+}
+
+function sharedOwnerDeficit() {
+  const source = readFileSync(SHARED_SCENARIO_OWNER, 'utf8');
+  const preStartFnAt = source.indexOf('async function runScenarioPreStart(');
+  const prepareFnAt = source.indexOf(
+    'async function prepareAdmittedScenarioContext(');
+  const executeFnAt = source.indexOf('async function executeScenarioRun(');
+  const preStartOk = isStrictlyOrdered([
+    preStartFnAt,
+    source.indexOf('await loadScenarioAdmission(', preStartFnAt),
+    source.indexOf('await buildLagrangeScenarioARuntimePreflight(admission)', preStartFnAt),
+    prepareFnAt,
+  ]);
+  const prepareOk = isStrictlyOrdered([
+    prepareFnAt,
+    source.indexOf('await loadScenarioAdmission(', prepareFnAt),
+    source.indexOf('preflight.admissionSha256', prepareFnAt),
+    source.indexOf('await buildLagrangeScenarioARuntimePreflight(admission)', prepareFnAt),
+    source.indexOf('preflight.runtimePreflightSha256', prepareFnAt),
+    source.indexOf('prepareLagrangeScenarioAPublicPgContext', prepareFnAt),
+    executeFnAt,
+  ]);
+  const executeOk = isStrictlyOrdered([
+    executeFnAt,
+    source.indexOf('await prepareAdmittedScenarioContext(', executeFnAt),
+    source.indexOf('await execute(', executeFnAt),
+  ]);
+  return (preStartOk && prepareOk && executeOk) ? 0 : 1;
+}
+
 function scenarioFileDeficit(filePath) {
   const source = readFileSync(filePath, 'utf8');
-  if (!source.includes('preStart') || !source.includes('run')) return 1;
-  const runAt = source.indexOf('prepareAdmitted');
-  const runtimeCheckAt = source.indexOf(
-    'await buildLagrangeScenarioARuntimePreflight(admission)', runAt);
-  const sqlContextAt = source.indexOf(
-    'prepareLagrangeScenarioAPublicPgContext', runAt);
-  return (runAt >= 0 && runtimeCheckAt > runAt && runtimeCheckAt < sqlContextAt) ? 0 : 1;
+  const sharedImportAt = source.indexOf('from \'./scenario-a-lagrange-shared.js\'');
+  const preStartFnAt = source.indexOf('async function preStart(');
+  const runFnAt = source.indexOf('async function run(');
+  const exportAt = source.indexOf('export {', runFnAt);
+  const ordered = isStrictlyOrdered([
+    sharedImportAt,
+    preStartFnAt,
+    source.indexOf('runScenarioPreStart(', preStartFnAt),
+    runFnAt,
+    source.indexOf('executeScenarioRun(', runFnAt),
+    exportAt,
+  ]);
+  const exportedBlock = exportAt >= 0 ? source.slice(exportAt) : '';
+  return (ordered && /\bpreStart\b/u.test(exportedBlock) &&
+    /\brun\b/u.test(exportedBlock)) ? 0 : 1;
 }
 
 // R27: Quest measurement inspects the runner's committed ordering; the
@@ -146,7 +195,7 @@ function preStartBoundaryDeficit() {
   const constructAt = source.indexOf('cluster = clusterFactory(');
   const runnerDeficit = loadAt >= 0 && preStartAt > loadAt && preStartAt < constructAt ?
     0 : 1;
-  let scenarioDeficits = 0;
+  let scenarioDeficits = sharedOwnerDeficit();
   for (const filePath of SCENARIO_FILES) {
     scenarioDeficits += scenarioFileDeficit(filePath);
   }
@@ -154,10 +203,16 @@ function preStartBoundaryDeficit() {
 }
 
 function evaluateLagrangeScenarioALiveAdmissionGuard() {
+  const metric = preStartBoundaryDeficit();
+  const status = metric === 0 ? 'PASS' : 'FAIL';
   return Object.freeze({
-    metric: preStartBoundaryDeficit(),
-    summary: 'oltp-scenario-a-lagrange-live-admission-guard: PASS ' +
-      JSON.stringify({admissions: admissions.length, proofIds: allProofIds.length}),
+    metric,
+    summary: `oltp-scenario-a-lagrange-live-admission-guard: ${status} ` +
+      JSON.stringify({
+        admissions: admissions.length,
+        proofIds: allProofIds.length,
+        deficit: metric,
+      }),
   });
 }
 

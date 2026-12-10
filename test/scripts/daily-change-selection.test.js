@@ -705,6 +705,7 @@ const IMPORT_GRAPH_WITNESS_TESTS = Object.freeze([
 ]);
 const SCENARIO_A_INDIRECT_PATHS = Object.freeze([
   'test/distributed/run-runtime-helpers.js',
+  'test/distributed/scenarios/scenario-a-lagrange-shared.js',
   'scripts/checks/oltp-scenario-a-lagrange-live-admission-guard.js',
   'test/distributed/harness/oltp-scenario-a-lagrange-runtime-preflight.js',
 ]);

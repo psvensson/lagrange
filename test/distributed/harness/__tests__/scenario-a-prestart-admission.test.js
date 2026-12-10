@@ -186,7 +186,7 @@ test('Scenario A live admission guard passes with zero pre-start boundary defici
   assert.equal(result.metric, 0);
   assert.match(
     result.summary,
-    /^oltp-scenario-a-lagrange-live-admission-guard: PASS \{"admissions":9,"proofIds":\d+\}$/u,
+    /^oltp-scenario-a-lagrange-live-admission-guard: PASS \{"admissions":9,"proofIds":\d+,"deficit":0\}$/u,
   );
 });
 

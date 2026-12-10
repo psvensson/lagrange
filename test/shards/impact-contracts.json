@@ -2540,6 +2540,7 @@
         "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
         "test/distributed/harness/oltp-scenario-a-visibility-case.js",
         "test/distributed/harness/__fixtures__/scenario-with-prestart.js",
+        "test/distributed/scenarios/scenario-a-lagrange-shared.js",
         "test/distributed/scenarios/scenario-a-visibility-lagrange.js",
         "test/distributed/scenarios/scenario-a-new-order-contention-lagrange.js",
         "test/distributed/scenarios/scenario-a-payment-lagrange.js",

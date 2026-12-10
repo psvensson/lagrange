@@ -48,6 +48,7 @@ jobs:
           set -euo pipefail
           npx eslint \
             test/distributed/run-runtime-helpers.js \
+            test/distributed/scenarios/scenario-a-lagrange-shared.js \
             test/distributed/scenarios/scenario-a-visibility-lagrange.js \
             test/distributed/scenarios/scenario-a-new-order-contention-lagrange.js \
             test/distributed/scenarios/scenario-a-payment-lagrange.js \
