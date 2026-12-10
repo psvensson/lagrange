@@ -56,6 +56,7 @@ const EXECUTOR_OUTCOME_FIELD = Object.freeze({
   RETRY_AFTER_MS: 'retryAfterMs',
   DEFER_RETRY: 'deferRetry',
   CREATE_ADMISSION_ATTEMPT_TOKEN: 'createAdmissionAttemptToken',
+  DRAIN_OUTCOME: 'drainOutcome',
   TIMESTAMP: 'timestamp',
 });
 

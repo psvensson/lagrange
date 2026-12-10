@@ -17,6 +17,7 @@ import {
   isPartitionCleanupServiceRow,
 } from '../constants/index.js';
 import {RUNTIME_REPLICA_STATUS} from '../constants/runtime.js';
+import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {
@@ -210,6 +211,20 @@ async function projectRuntimeReplicaServicesRow(
       servicesOwner,
       serviceId,
       expectedIdentity,
+    );
+    return;
+  }
+  if (transitionColumns.status === ReplicaStatus.REMOVING) {
+    // Unpublishing a retiring replica is UPDATE-only: never resurrect a
+    // missing or already-deleted services row with a ghost 'removing' row.
+    await updateRuntimeReplicaServicesRow(
+      servicesOwner,
+      serviceId,
+      expectedIdentity,
+      {
+        ...transitionColumns,
+        node_id: stateRow?.node_id ?? hostNodeId,
+      },
     );
     return;
   }

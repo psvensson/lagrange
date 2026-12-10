@@ -618,13 +618,18 @@ function createRequestCellInvocationOwner(deps) {
     });
   }
 
+  function shouldSettleAsCancelled(error, safeToRetry) {
+    return safeToRetry ||
+      error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.CANCELLED ||
+      error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS ||
+      error?.classification === REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS;
+  }
+
   async function settleFailedInvocation(executor, operation, error) {
-    const isCancelledCode =
-      error?.code === REQUEST_CELL_ROUTE_ERROR_CODE.CANCELLED;
     const safeToRetry =
       error instanceof RequestCellRoutingError &&
       error.preserveReplicaState && !error.invoked;
-    const targetState = safeToRetry || isCancelledCode ?
+    const targetState = shouldSettleAsCancelled(error, safeToRetry) ?
       WASM_OPERATION_STATE.CANCELLED : WASM_OPERATION_STATE.FAILED;
     await transitionInvocationOperation(
       executor, operation, WASM_OPERATION_STATE.IN_PROGRESS, targetState,

@@ -1,5 +1,6 @@
 import {readStateField} from '../utils/state-field-read.js';
 import {EventEmitter} from 'node:events';
+import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
   getControlPlaneErrorCode,
   getControlPlaneRetryAfterMs,
@@ -29,6 +30,53 @@ const PROJECTION_OWNER_REQUIRED_ERROR =
   'RuntimeReplicaStateProjectionOwner requires ServicesOwner';
 const PROJECTION_MAX_CONCURRENCY = 4;
 const LOCAL_STR_FUNCTION = 'function';
+// ends-on: REMOVING services row update commits on services-p1 before worker drain
+const DEFAULT_REMOVING_PROJECTION_WAIT_BOUND_MS = 5_000;
+const REMOVING_PROJECTION_WAIT = Object.freeze({
+  awaited: 'REMOVING services row update commits on services-p1 before worker drain',
+  wait: 'REMOVING_PROJECTION_WAIT_BOUND_MS',
+});
+const REMOVING_PROJECTION_WAIT_EXPIRED_ERROR =
+  'Runtime replica REMOVING state projection wait bound expired';
+
+function resolvePositiveWaitBoundMs(candidate, defaultMs) {
+  return typeof candidate === 'number' &&
+    Number.isFinite(candidate) &&
+    candidate > 0 ?
+    candidate :
+    defaultMs;
+}
+
+function awaitWithProjectionWaitBound(promise, waitBoundMs, scope) {
+  const startedAtMs = Date.now();
+  let timer = null;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (handler, value) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      handler(value);
+    };
+    timer = setTimeout(() => {
+      reportWaitBoundSpent(null, {
+        ...REMOVING_PROJECTION_WAIT,
+        boundMs: waitBoundMs,
+        startedAtMs,
+        lastObserved: {status: scope.status},
+        scope: {serviceId: scope.serviceId},
+      });
+      finish(reject, new Error(REMOVING_PROJECTION_WAIT_EXPIRED_ERROR));
+    }, waitBoundMs);
+    Promise.resolve(promise).then(
+      (value) => finish(resolve, value),
+      (error) => finish(reject, error),
+    );
+  });
+}
 
 function cloneProjectionContext(serviceId, stateRow, context = {}) {
   return Object.freeze({
@@ -66,6 +114,10 @@ class RuntimeReplicaStateProjectionOwner extends EventEmitter {
     }
     this.hostNodeId = options.hostNodeId || null;
     this.servicesOwner = options.servicesOwner;
+    this.removingProjectionWaitBoundMs = resolvePositiveWaitBoundMs(
+      options.removingProjectionWaitBoundMs,
+      DEFAULT_REMOVING_PROJECTION_WAIT_BOUND_MS,
+    );
     this.stopped = false;
     this.reconcileQueue =
       options.reconcileQueue ||
@@ -122,6 +174,55 @@ class RuntimeReplicaStateProjectionOwner extends EventEmitter {
       accepted,
     );
     return accepted;
+  }
+
+  async submitAndWait(serviceId, stateRow, context = {}) {
+    const projectionContext = cloneProjectionContext(
+      serviceId,
+      stateRow,
+      context,
+    );
+    const status = readStateField(stateRow?.status);
+    if (this.stopped) {
+      return Object.freeze({
+        retained: false,
+        state: RUNTIME_REPLICA_STATE_PROJECTION_STATE.STOPPED,
+        serviceId,
+        status,
+      });
+    }
+    const waitBoundMs = resolvePositiveWaitBoundMs(
+      context?.waitBoundMs,
+      this.removingProjectionWaitBoundMs,
+    );
+    const accepted = Object.freeze({
+      retained: true,
+      state: RUNTIME_REPLICA_STATE_PROJECTION_STATE.RETAINED,
+      serviceId,
+      status,
+      causeId: projectionContext.causeId,
+    });
+    const completion = this.reconcileQueue.enqueueAndWait(
+      serviceId,
+      PROJECTION_RECONCILE_REASON,
+      projectionContext,
+    );
+    this.emit(
+      RUNTIME_REPLICA_STATE_PROJECTION_EVENT.ACCEPTED,
+      accepted,
+    );
+    await awaitWithProjectionWaitBound(
+      completion,
+      waitBoundMs,
+      {serviceId, status},
+    );
+    return Object.freeze({
+      applied: true,
+      causeId: projectionContext.causeId,
+      retained: false,
+      serviceId,
+      status,
+    });
   }
 
   async reconcile(serviceId, context = {}) {

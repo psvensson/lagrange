@@ -42,6 +42,23 @@ function hasRuntimeLifecycleContract(serviceRuntimeLifecycle) {
     typeof serviceRuntimeLifecycle.health === 'function';
 }
 
+function buildRuntimeStopOptions(context) {
+  if (!context || typeof context !== 'object') {
+    return undefined;
+  }
+  const stopOptions = {};
+  if (context.drainTimeoutMs !== undefined) {
+    stopOptions.drainTimeoutMs = context.drainTimeoutMs;
+  }
+  if (context.force === true) {
+    stopOptions.force = true;
+  }
+  if (context.onDrainOutcome !== undefined) {
+    stopOptions.onDrainOutcome = context.onDrainOutcome;
+  }
+  return Object.keys(stopOptions).length > 0 ? stopOptions : undefined;
+}
+
 class RuntimeServiceAdapter extends ServiceTypeAdapter {
   /**
    * @param {Object} options
@@ -97,11 +114,14 @@ class RuntimeServiceAdapter extends ServiceTypeAdapter {
 
   /**
    * @param {Object} replicaHandle
-   * @param {Object} _context
+   * @param {Object} context
    * @return {Promise<Object>}
    */
-  async stopReplica(replicaHandle, _context) {
-    return this._serviceRuntimeLifecycle.stop(replicaHandle);
+  async stopReplica(replicaHandle, context) {
+    const stopOptions = buildRuntimeStopOptions(context);
+    return stopOptions !== undefined ?
+      this._serviceRuntimeLifecycle.stop(replicaHandle, stopOptions) :
+      this._serviceRuntimeLifecycle.stop(replicaHandle);
   }
 
   /**

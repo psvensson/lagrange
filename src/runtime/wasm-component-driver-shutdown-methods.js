@@ -26,6 +26,12 @@ function createWasmComponentDriverShutdownMethods() {
      * @return {Promise<void>}
      */
     async shutdown() {
+      for (const serviceId of this._requestCells.keys()) {
+        this._draining.add(serviceId);
+      }
+      for (const serviceId of this._running) {
+        this._draining.add(serviceId);
+      }
       const lifecycles = [...new Set([
         ...this._lifecycles.values(), this._wasmServiceLifecycle,
       ].filter(Boolean))];
@@ -38,6 +44,8 @@ function createWasmComponentDriverShutdownMethods() {
         .map((result) => result.reason);
       if (failures.length) throw new AggregateError(failures, CLEANUP_FAILED);
       this._running.clear();
+      this._draining.clear();
+      this._inFlightStops?.clear();
       this._prepared.clear();
       this._lifecycles.clear();
       this._requestCells.clear();
@@ -46,4 +54,40 @@ function createWasmComponentDriverShutdownMethods() {
   };
 }
 
-export {createWasmComponentDriverShutdownMethods};
+async function stopDriverRequestCell(
+  driver,
+  serviceId,
+  options,
+  {advanceGeneration, clearRequestCellState},
+) {
+  const existing = driver._inFlightStops.get(serviceId);
+  if (existing) {
+    await Promise.all([
+      driver._componentRuntime.stop(serviceId, options),
+      existing.promise,
+    ]);
+    return;
+  }
+  const generation = advanceGeneration(serviceId);
+  if (driver._running.has(serviceId)) {
+    driver._draining.add(serviceId);
+  } else {
+    clearRequestCellState(serviceId);
+  }
+  const stopPromise = (async () => {
+    try {
+      await driver._componentRuntime.stop(serviceId, options);
+    } finally {
+      if (driver._serviceGenerations.get(serviceId) === generation) {
+        clearRequestCellState(serviceId);
+      }
+      if (driver._inFlightStops.get(serviceId)?.promise === stopPromise) {
+        driver._inFlightStops.delete(serviceId);
+      }
+    }
+  })();
+  driver._inFlightStops.set(serviceId, {generation, promise: stopPromise});
+  await stopPromise;
+}
+
+export {createWasmComponentDriverShutdownMethods, stopDriverRequestCell};

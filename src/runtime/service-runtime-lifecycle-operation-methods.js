@@ -3,10 +3,20 @@ import {prepareConsensusBootstrap, startConsensusBootstrap, retireConsensusBoots
   inspectConsensusBootstrap, observeCurrentConsensusCreation} from
   './service-runtime-consensus-bootstrap.js';
 import {PREPARE_STATUS} from './runtime-driver.js';
-import {RequestCellRoutingError} from
-  '../service/request-cell-routing-contract.js';
+import {ReplicaStatus} from '../rebalancer/replica-status.js';
+import {
+  REQUEST_CELL_ROUTE_CLASSIFICATION,
+  REQUEST_CELL_ROUTE_ERROR_CODE,
+  RequestCellRoutingError,
+} from '../service/request-cell-routing-contract.js';
 import {createRequestCellInvocationOwner} from
   './request-cell-invocation-owner.js';
+import {
+  copyPreExecutionErrorMetadata,
+  forceCleanupDrainingDriver,
+  resolveLifecycleStopOptions,
+  translateDrainFailureError,
+} from './wasi-component-cell-drain.js';
 import {
   ARTIFACT_PAYLOAD_ERROR_CODE,
   ArtifactPayloadStoreError,
@@ -56,14 +66,10 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     WASM_OPERATION_STATE,
   });
 
-  function assertDriverStartSucceeded(
-    result, runtimeKind, serviceId, operation,
-  ) {
+  function assertDriverStartSucceeded(result, runtimeKind, serviceId, operation) {
     if (result?.status === START_STATUS.FAILED) {
       throw new LifecycleOrchestrationError(
-        operation,
-        runtimeKind,
-        serviceId,
+        operation, runtimeKind, serviceId,
         result.error || RUNTIME_DRIVER_START_FAILED,
       );
     }
@@ -150,7 +156,62 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     if (error?.executionTrace !== undefined) {
       orchestrationError.executionTrace = error.executionTrace;
     }
-    return orchestrationError;
+    return copyPreExecutionErrorMetadata(orchestrationError, error);
+  }
+
+  async function unpublishAndStopDriver(
+    owner, driver, serviceId, definition, replicaContext, options, stopState,
+  ) {
+    const resolved = resolveLifecycleStopOptions(options);
+    const onDrainOutcome = (drainOutcome) => {
+      stopState.drainOutcome = drainOutcome;
+      options?.onDrainOutcome?.(drainOutcome);
+    };
+    stopState.driver = driver;
+    // Make-Before-Break: close local admission and unpublish discovery
+    // (REMOVING + endpoint removal) BEFORE draining/terminating workers.
+    driver.beginDrain?.(replicaContext);
+    stopState.driverBegunDrain = true;
+    await owner._projectReplicaState(serviceId, definition, ReplicaStatus.REMOVING);
+    await owner._removeEndpoint(serviceId, definition);
+    stopState.endpointRemoved = true;
+    const driverStopOptions = resolved.explicit ?
+      {...resolved.options, onDrainOutcome} : {onDrainOutcome};
+    await driver.stop(replicaContext, driverStopOptions);
+    stopState.driverStopped = true;
+  }
+
+  async function handleStopFailure(
+    owner, err,
+    {definition, op, operation, replicaContext, runtimeKind, serviceId, start, stopState},
+  ) {
+    const durationMs = Date.now() - start;
+    const cleanupError = await forceCleanupDrainingDriver(stopState, replicaContext);
+    if (operation && !(err instanceof OperationJournalError) &&
+      !(err instanceof IdempotencyCheckError)) {
+      await owner._journalTransition(
+        operation, serviceId, runtimeKind, op,
+        WASM_OPERATION_STATE.IN_PROGRESS, WASM_OPERATION_STATE.FAILED,
+        {message: err.message},
+      ).catch(() => {});
+    }
+    if (!stopState.endpointRemoved) {
+      await owner._removeEndpoint(serviceId, definition);
+    }
+    await owner._projectReplicaState(
+      serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
+      {error_message: err.message},
+    );
+    owner.emit(LIFECYCLE_EVENT.STOP_FAILURE, {
+      runtimeKind, serviceId, durationMs, error: err,
+      ...(cleanupError ? {cleanupError} : {}),
+    });
+    if (err instanceof LifecycleOrchestrationError ||
+      err instanceof OperationJournalError ||
+      err instanceof IdempotencyCheckError) {
+      throw err;
+    }
+    throw new LifecycleOrchestrationError(op, runtimeKind, serviceId, err.message, {cause: err});
   }
 
   class ServiceRuntimeLifecycleOperationMethods {
@@ -482,7 +543,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         return withIdempotentOperation(result, operation);
       } catch (err) {
         const durationMs = Date.now() - start;
-        await driver?.stop(replicaContext).catch(() => {});
+        await driver?.stop(replicaContext, {force: true}).catch(() => {});
         if (operation && !(err instanceof OperationJournalError) &&
           !(err instanceof IdempotencyCheckError)) {
           await this._journalTransition(
@@ -531,40 +592,30 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
       const idempotencyKey = lifecycleIdempotencyKey(options);
 
       if (!runtimeKind) {
-        throw new LifecycleOrchestrationError(
-          op, LOCAL_STR_NONE, serviceId,
-          LOCAL_STR_VUZ91,
-        );
+        throw new LifecycleOrchestrationError(op, LOCAL_STR_NONE, serviceId, LOCAL_STR_VUZ91);
       }
-      this._validateRuntimeDescriptor(
-        definition, runtimeKind, op, serviceId,
-      );
-
+      this._validateRuntimeDescriptor(definition, runtimeKind, op, serviceId);
       if (hasConsensusCreation(definition)) {
         return retireConsensusBootstrap(this, definition, replicaContext);
       }
-      this.emit(LIFECYCLE_EVENT.STOP_START, {
-        runtimeKind, serviceId,
-      });
+      this.emit(LIFECYCLE_EVENT.STOP_START, {runtimeKind, serviceId});
       const start = Date.now();
       let operation = null;
+      const stopState = {
+        drainOutcome: null, driver: null,
+        driverBegunDrain: false, driverStopped: false, endpointRemoved: false,
+      };
 
       try {
         operation = await this._journalCreate(
-          serviceId, runtimeKind, op,
-          definition.tenantId, idempotencyKey,
+          serviceId, runtimeKind, op, definition.tenantId, idempotencyKey,
         );
 
         // Idempotency hit: return existing operation identity
         if (operation && operation.idempotent) {
           const durationMs = Date.now() - start;
-          this.emit(LIFECYCLE_EVENT.STOP_SUCCESS, {
-            runtimeKind, serviceId, durationMs,
-          });
-          return {
-            operationId: operation.operationId,
-            idempotent: true,
-          };
+          this.emit(LIFECYCLE_EVENT.STOP_SUCCESS, {runtimeKind, serviceId, durationMs});
+          return {operationId: operation.operationId, idempotent: true};
         }
 
         await this._journalTransition(
@@ -574,51 +625,25 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         );
 
         const driver = this._resolveDriver(runtimeKind);
-        await driver.stop(replicaContext);
+        await unpublishAndStopDriver(
+          this, driver, serviceId, definition, replicaContext, options, stopState,
+        );
         const durationMs = Date.now() - start;
-
         await this._journalTransition(
           operation, serviceId, runtimeKind, op,
-          WASM_OPERATION_STATE.IN_PROGRESS,
-          WASM_OPERATION_STATE.COMPLETED,
+          WASM_OPERATION_STATE.IN_PROGRESS, WASM_OPERATION_STATE.COMPLETED,
         );
-
-        await this._removeEndpoint(serviceId, definition);
-
-        await this._projectReplicaState(
-          serviceId, definition, RUNTIME_REPLICA_STATUS.STOPPED,
-        );
-
+        await this._projectReplicaState(serviceId, definition, RUNTIME_REPLICA_STATUS.STOPPED);
         this.emit(LIFECYCLE_EVENT.STOP_SUCCESS, {
-          runtimeKind, serviceId, durationMs,
+          runtimeKind,
+          serviceId,
+          durationMs,
+          ...(stopState.drainOutcome ? {drainOutcome: stopState.drainOutcome} : {}),
         });
       } catch (err) {
-        const durationMs = Date.now() - start;
-        if (operation && !(err instanceof OperationJournalError) &&
-          !(err instanceof IdempotencyCheckError)) {
-          await this._journalTransition(
-            operation, serviceId, runtimeKind, op,
-            WASM_OPERATION_STATE.IN_PROGRESS,
-            WASM_OPERATION_STATE.FAILED,
-            {message: err.message},
-          ).catch(() => {});
-        }
-        await this._removeEndpoint(serviceId, definition);
-        await this._projectReplicaState(
-          serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
-          {error_message: err.message},
-        );
-        this.emit(LIFECYCLE_EVENT.STOP_FAILURE, {
-          runtimeKind, serviceId, durationMs, error: err,
+        await handleStopFailure(this, err, {
+          definition, op, operation, replicaContext, runtimeKind, serviceId, start, stopState,
         });
-        if (err instanceof LifecycleOrchestrationError ||
-          err instanceof OperationJournalError ||
-          err instanceof IdempotencyCheckError) {
-          throw err;
-        }
-        throw new LifecycleOrchestrationError(
-          op, runtimeKind, serviceId, err.message, {cause: err},
-        );
       }
     }
 
@@ -718,15 +743,22 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         if (typeof driver.invoke !== 'function') {
           throw new Error(RUNTIME_DRIVER_INVOKE_UNSUPPORTED);
         }
-        const invokeDriver = () =>
-          driver.invoke(replicaContext, invocation);
+        const invokeDriver = () => driver.invoke(replicaContext, invocation);
         if (invocation?.invocationId && invocation?.durableFence !== false) {
+          const invokeFencedDriver = async () => {
+            try {
+              return await invokeDriver();
+            } catch (error) {
+              throw translateDrainFailureError(error, RequestCellRoutingError, {
+                ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+                ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+                retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+                staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+              }).error;
+            }
+          };
           return await invokeWithDurableFence(
-            this,
-            definition,
-            serviceId,
-            invocation,
-            invokeDriver,
+            this, definition, serviceId, invocation, invokeFencedDriver,
           );
         }
         return await invokeDriver();

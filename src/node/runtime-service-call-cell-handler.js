@@ -1,6 +1,7 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {SERVICE_PARTITION_ACCESS_KIND} from '../constants/index.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {translateDrainFailureError} from '../runtime/wasi-component-cell-drain.js';
 import {
   resolveLocalPartitionServicesForPartition,
 } from '../cdc/cdc-integration-service-local-system-table-routing.js';
@@ -698,21 +699,16 @@ async function admitCallCellInvocation(handler, envelope) {
   const payload = envelope?.payload || {};
   const {batch, call, invocation, partials, partitionId, route} = payload;
   assertCallCellRuntimeOwner(handler.serviceRuntimeLifecycle);
-  assertCallCellInvocationPayload(
-    invocation, route, call, batch, partials, partitionId);
+  assertCallCellInvocationPayload(invocation, route, call, batch, partials, partitionId);
   const securityContext = resolveEnvelopeSecurityContext(envelope);
   assertCallCellRouteTenant(route, securityContext);
   const admittedCall = {...call, securityContext};
-  let localReplica = assertCurrentCallCellTarget(
-    handler, admittedCall, route, invocation);
-  const health = await handler.serviceRuntimeLifecycle.health(
-    localReplica.replicaHandle);
+  let localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
+  const health = await handler.serviceRuntimeLifecycle.health(localReplica.replicaHandle);
+  localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
   assertHealthyCallCellActual(health);
-  localReplica = assertCurrentCallCellTarget(
-    handler, admittedCall, route, invocation);
   assertPartitionFenceCurrent(handler, payload);
-  const userArgumentsJson = extractUserArgumentsJson(
-    call.arguments ?? EMPTY_JSON_OBJECT);
+  const userArgumentsJson = extractUserArgumentsJson(call.arguments ?? EMPTY_JSON_OBJECT);
   const verifiedParameters = assertDispatchedSelectorParameters({
     argumentsJson: userArgumentsJson,
     dispatchedParameters: call.parameters,
@@ -733,16 +729,24 @@ function finalizeHandlerFailure({
   error, handler, invocationId, invocationStarted,
   partitionId, preInvokeRefused, route,
 }) {
+  const {error: effectiveError, preExecution: preExecDrain} =
+    translateDrainFailureError(error, CallCellRoutingError, {
+      ambiguousClassification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+      ambiguousCode: CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+      retryableClassification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+      staleCode: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+    });
   const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
-  const usageResolution = extractFailureDelegationUsage(error, bridgeUsage);
-  const rawTrace = extractExecutionTrace(error, bridgeUsage);
-  const executionTrace = invocationStarted || rawTrace ?
-    buildHandlerExecutionTrace({handler, partitionId, route, trace: rawTrace}) :
-    null;
-  return buildInvocationFailure(error, {
+  const usageResolution = extractFailureDelegationUsage(effectiveError, bridgeUsage);
+  const rawTrace = extractExecutionTrace(effectiveError, bridgeUsage);
+  const executionTrace = (invocationStarted && !preExecDrain) || rawTrace ?
+    buildHandlerExecutionTrace({handler, partitionId, route, trace: rawTrace}) : null;
+  return buildInvocationFailure(effectiveError, {
     ...(usageResolution.present ? {delegationUsage: usageResolution.usage} : {}),
     ...(executionTrace ? {executionTrace} : {}),
-    invoked: resolveInvocationFailureStarted(error, invocationStarted, preInvokeRefused),
+    invoked: resolveInvocationFailureStarted(
+      effectiveError, invocationStarted, preInvokeRefused || preExecDrain,
+    ),
   });
 }
 
@@ -769,12 +773,8 @@ async function handleCallCellInvocation(handler, envelope) {
         preInvokeState,
       ),
     );
-    const bridgeUsage = completeHandlerBridgeInvocation(
-      handler, invocationId, true,
-    );
-    const rawTrace = extractExecutionTrace(
-      unwrapInvocationComponentResult(result), bridgeUsage,
-    );
+    const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, true);
+    const rawTrace = extractExecutionTrace(unwrapInvocationComponentResult(result), bridgeUsage);
     const executionTrace = buildHandlerExecutionTrace({
       handler, partitionId: admitted.partitionId, route: admitted.route, trace: rawTrace,
     });
@@ -785,15 +785,11 @@ async function handleCallCellInvocation(handler, envelope) {
     return finalizeHandlerFailure({
       error, handler, invocationId, invocationStarted,
       partitionId: payload.partitionId || null,
-      preInvokeRefused: preInvokeState.refused,
-      route: payload.route || null,
+      preInvokeRefused: preInvokeState.refused, route: payload.route || null,
     });
   } finally {
     if (releaseParameterFence) releaseParameterFence();
   }
 }
 
-export {
-  assertCurrentCallCellTarget,
-  handleCallCellInvocation,
-};
+export {assertCurrentCallCellTarget, handleCallCellInvocation};

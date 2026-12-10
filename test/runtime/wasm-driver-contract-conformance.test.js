@@ -340,6 +340,10 @@ describe('WasmComponentDriver contract conformance', () => {
         // U1 physical owner currentness observation: read-only, synchronous,
         // separate from durable creation intent and permitted execution.
         'observeCurrentCreation',
+        // Make-before-break graceful stop admission gate: synchronously marks
+        // the local replica draining and rejects queued unstarted waiters
+        // before lifecycle unpublishes REMOVING / removes endpoint; no metadata write.
+        'beginDrain',
       ]);
       for (const name of proto) {
         assert.ok(

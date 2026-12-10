@@ -1,0 +1,635 @@
+/**
+ * Canonical bounded drain coordinator for WASI component Cell runtime pools
+ * and raw slots.
+ *
+ * Contract:
+ *   1. Closing local admission (`beginEntryDrain`) marks the pool/slot as
+ *      draining, fails queued unstarted waiters pre-execution (`preExecution:
+ *      true`, `preserveReplicaState: true`), and aborts unready startup slots,
+ *      while keeping active in-flight workers and their host-call responders
+ *      alive.
+ *   2. `waitForEntryDrain` settles as soon as all active busy slots finish, a
+ *      forced stop (`abortEntryDrain`) preempts the drain, or the bounded
+ *      drain timeout expires. When no explicit override is supplied, the
+ *      default bound stretches to cover active invocations' remaining
+ *      `activeDeadlineMs` / `wall_time_ms` (capped at the canonical binding
+ *      maximum `DEPLOYMENT_BINDING_BUDGET_LIMITS.wall_time_ms.maximum`).
+ *   3. Forced stops (`force: true` or `drainTimeoutMs === 0`, including whole-
+ *      node shutdown) never wait on in-flight work.
+ *
+ * @module runtime/wasi-component-cell-drain
+ */
+
+import {DEPLOYMENT_BINDING_BUDGET_LIMITS} from '../constants/deployment-binding.js';
+import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {
+  WASI_COMPONENT_CELL_ERROR_CODE,
+  WASI_COMPONENT_CELL_ERROR_MESSAGE,
+  WasiComponentCellError,
+} from './wasi-component-cell-errors.js';
+
+// ends-on: all in-flight component invocations settle or forced shutdown preempts drain
+const DEFAULT_CELL_DRAIN_TIMEOUT_MS = 15_000;
+// ends-on: active component invocations settle within binding wall_time_ms ceiling or shutdown preempts drain
+const MAX_CELL_DRAIN_TIMEOUT_MS =
+  DEPLOYMENT_BINDING_BUDGET_LIMITS.wall_time_ms.maximum;
+const MAX_ERROR_CAUSE_DEPTH = 4;
+const CELL_DRAIN_OUTCOME = Object.freeze({
+  ABORTED: 'aborted',
+  DRAINED: 'drained',
+  FORCED: 'forced',
+  TIMED_OUT: 'timed_out',
+});
+const CELL_DRAIN_WAIT = Object.freeze({
+  awaited: 'all in-flight component invocations settle before worker termination',
+  wait: 'CELL_DRAIN_TIMEOUT_MS',
+});
+const ABORT_EVENT = 'abort';
+const DRAIN_LISTENER_FAILURE_MESSAGE = 'Drain outcome listeners failed';
+const CELL_DRAIN_ERROR_MESSAGE = Object.freeze({
+  DRAINING: 'Component instance is draining',
+  DRAIN_TIMED_OUT: 'Component instance drain timed out',
+});
+
+function isPoolEntry(entry) {
+  return entry?.isSlotPool === true && Array.isArray(entry.slots);
+}
+
+function resolveNonNegativeMs(candidate) {
+  return typeof candidate === 'number' &&
+    Number.isFinite(candidate) &&
+    candidate >= 0 ?
+    candidate :
+    null;
+}
+
+function resolveCellStopOptions(options = {}, configuredDefaultMs = null) {
+  const forceFlag = options?.force === true;
+  const explicitMs = resolveNonNegativeMs(options?.drainTimeoutMs);
+  if (forceFlag || explicitMs === 0) {
+    return Object.freeze({drainTimeoutMs: 0, explicit: true, force: true});
+  }
+  if (explicitMs !== null) {
+    return Object.freeze({drainTimeoutMs: explicitMs, explicit: true, force: false});
+  }
+  const runtimeDefaultMs = resolveNonNegativeMs(configuredDefaultMs);
+  if (runtimeDefaultMs !== null) {
+    return Object.freeze({
+      drainTimeoutMs: runtimeDefaultMs,
+      explicit: true,
+      force: false,
+    });
+  }
+  return Object.freeze({
+    drainTimeoutMs: DEFAULT_CELL_DRAIN_TIMEOUT_MS,
+    explicit: false,
+    force: false,
+  });
+}
+
+function activeEntryDeadlineRemainingMs(entry, nowMs) {
+  const slots = isPoolEntry(entry) ? entry.slots : [entry];
+  let maxRemainingMs = 0;
+  let observedBusyWithoutDeadline = false;
+  for (const slot of slots) {
+    if (slot?.busy !== true) continue;
+    if (Number.isFinite(slot.activeDeadlineMs)) {
+      maxRemainingMs = Math.max(maxRemainingMs, Math.max(0, slot.activeDeadlineMs - nowMs));
+    } else {
+      observedBusyWithoutDeadline = true;
+    }
+  }
+  const wallBudgetMs = resolveNonNegativeMs(entry?.cell?.budgets?.wall_time_ms);
+  if (observedBusyWithoutDeadline && wallBudgetMs !== null) {
+    maxRemainingMs = Math.max(maxRemainingMs, wallBudgetMs);
+  }
+  return maxRemainingMs;
+}
+
+function resolveEffectiveDrainTimeoutMs(entry, stopOptions, nowMs = Date.now()) {
+  if (stopOptions.force || stopOptions.explicit) {
+    return stopOptions.drainTimeoutMs;
+  }
+  const remainingMs = activeEntryDeadlineRemainingMs(entry, nowMs);
+  const stretchedMs = Math.max(stopOptions.drainTimeoutMs, remainingMs);
+  return Math.min(stretchedMs, MAX_CELL_DRAIN_TIMEOUT_MS);
+}
+
+function createPreExecutionDrainingError() {
+  return new WasiComponentCellError(
+    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
+    CELL_DRAIN_ERROR_MESSAGE.DRAINING,
+    {
+      detail: {draining: true, preExecution: true},
+      preserveReplicaState: true,
+    },
+  );
+}
+
+function createPreExecutionStoppedError() {
+  return new WasiComponentCellError(
+    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
+    WASI_COMPONENT_CELL_ERROR_MESSAGE.STOPPED,
+    {
+      detail: {preExecution: true},
+      preserveReplicaState: true,
+    },
+  );
+}
+
+function createPreExecutionNotReadyError() {
+  return new WasiComponentCellError(
+    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
+    WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
+    {
+      detail: {preExecution: true},
+      preserveReplicaState: true,
+    },
+  );
+}
+
+function createDrainTimeoutError() {
+  return new WasiComponentCellError(
+    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
+    CELL_DRAIN_ERROR_MESSAGE.DRAIN_TIMED_OUT,
+    {
+      detail: {drainTimedOut: true},
+      preserveReplicaState: true,
+    },
+  );
+}
+
+function countBusyEntrySlots(entry) {
+  if (!entry) return 0;
+  if (isPoolEntry(entry)) {
+    let busyCount = 0;
+    for (const slot of entry.slots) {
+      if (slot?.busy === true) busyCount += 1;
+    }
+    return busyCount;
+  }
+  return entry.busy === true ? 1 : 0;
+}
+
+function isPreExecutionDrainError(error) {
+  let cursor = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.preExecution === true) {
+      return true;
+    }
+    cursor = cursor.cause;
+  }
+  return false;
+}
+
+function isDrainTimeoutError(error) {
+  let cursor = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (cursor.drainTimedOut === true || cursor.detail?.drainTimedOut === true) {
+      return true;
+    }
+    cursor = cursor.cause;
+  }
+  return false;
+}
+
+function hasBusyEntrySlots(entry) {
+  if (!entry) return false;
+  if (isPoolEntry(entry)) {
+    return entry.slots.some((slot) => slot?.busy === true);
+  }
+  return entry.busy === true;
+}
+
+function resolveDrainWaiters(entry) {
+  if (!Array.isArray(entry?.drainWaiters) || entry.drainWaiters.length === 0) {
+    return;
+  }
+  const waiters = entry.drainWaiters.splice(0, entry.drainWaiters.length);
+  for (const resolve of waiters) {
+    resolve();
+  }
+}
+
+function notifyEntryDrainProgress(entry) {
+  if (!entry || entry.draining !== true) return;
+  if (!hasBusyEntrySlots(entry)) {
+    resolveDrainWaiters(entry);
+  }
+}
+
+function abortEntryDrain(entry) {
+  if (!entry) return;
+  entry.draining = true;
+  entry.drainAborted = true;
+  resolveDrainWaiters(entry);
+}
+
+function abortUnreadyStartingSlots(entry, createAbortError) {
+  for (const startingSlot of [...entry.startingSlots]) {
+    if (startingSlot.readySettled === false) {
+      startingSlot.ready = false;
+      startingSlot.readyReject?.(createAbortError());
+      void startingSlot.worker.terminate();
+    }
+  }
+}
+
+function beginEntryDrain(
+  runtime,
+  serviceId,
+  clearIdleTimer,
+  rejectWaiters,
+  createAbortError,
+) {
+  const entry = runtime.cells.get(serviceId);
+  if (!entry) return;
+  entry.draining = true;
+  if (!isPoolEntry(entry)) {
+    clearIdleTimer(entry);
+    if (entry.readySettled === false) {
+      runtime.cells.delete(serviceId);
+      entry.ready = false;
+      entry.readyReject?.(createAbortError());
+      void entry.worker.terminate();
+    }
+    notifyEntryDrainProgress(entry);
+    return;
+  }
+  rejectWaiters(entry, createPreExecutionDrainingError());
+  for (const slot of entry.slots) {
+    clearIdleTimer(slot);
+  }
+  if (entry.readySettled === false) {
+    runtime.cells.delete(serviceId);
+  }
+  abortUnreadyStartingSlots(entry, createAbortError);
+  notifyEntryDrainProgress(entry);
+}
+
+function waitForEntryDrain(entry, drainTimeoutMs) {
+  const startedAtMs = Date.now();
+  if (!entry || !hasBusyEntrySlots(entry)) {
+    return Promise.resolve(Object.freeze({
+      boundMs: drainTimeoutMs,
+      elapsedMs: 0,
+      outcome: CELL_DRAIN_OUTCOME.DRAINED,
+      remainingInFlight: 0,
+    }));
+  }
+  if (entry.drainAborted === true) {
+    return Promise.resolve(Object.freeze({
+      boundMs: drainTimeoutMs,
+      elapsedMs: 0,
+      outcome: CELL_DRAIN_OUTCOME.ABORTED,
+      remainingInFlight: countBusyEntrySlots(entry),
+    }));
+  }
+  if (drainTimeoutMs <= 0) {
+    return Promise.resolve(Object.freeze({
+      boundMs: 0,
+      elapsedMs: 0,
+      outcome: CELL_DRAIN_OUTCOME.FORCED,
+      remainingInFlight: countBusyEntrySlots(entry),
+    }));
+  }
+  entry.drainWaiters ||= [];
+  return new Promise((resolve) => {
+    let settled = false;
+    let timer = null;
+    const finish = (timedOut = false) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      const index = entry.drainWaiters.indexOf(finish);
+      if (index !== -1) {
+        entry.drainWaiters.splice(index, 1);
+      }
+      const remainingInFlight = countBusyEntrySlots(entry);
+      const outcome = remainingInFlight === 0 ?
+        CELL_DRAIN_OUTCOME.DRAINED :
+        entry.drainAborted === true ?
+          CELL_DRAIN_OUTCOME.ABORTED :
+          timedOut ? CELL_DRAIN_OUTCOME.TIMED_OUT : CELL_DRAIN_OUTCOME.ABORTED;
+      resolve(Object.freeze({
+        boundMs: drainTimeoutMs,
+        elapsedMs: Math.max(0, Date.now() - startedAtMs),
+        outcome,
+        remainingInFlight,
+      }));
+    };
+    entry.drainWaiters.push(finish);
+    timer = setTimeout(() => finish(true), drainTimeoutMs);
+    if (!hasBusyEntrySlots(entry) || entry.drainAborted === true) {
+      finish(false);
+    }
+  });
+}
+
+function resolveLifecycleStopOptions(stopConfig) {
+  const drainTimeoutMs = stopConfig?.drainTimeoutMs;
+  const force = stopConfig?.force === true;
+  if (!force && drainTimeoutMs === undefined) {
+    return Object.freeze({explicit: false, options: null});
+  }
+  return Object.freeze({
+    explicit: true,
+    options: resolveCellStopOptions({drainTimeoutMs, force}),
+  });
+}
+
+function copyPreExecutionErrorMetadata(target, source) {
+  if (source?.preExecution === true) target.preExecution = true;
+  if (source?.draining === true) target.draining = true;
+  if (source?.preserveReplicaState === true) target.preserveReplicaState = true;
+  if (isDrainTimeoutError(source)) target.drainTimedOut = true;
+  return target;
+}
+
+function translateDrainFailureError(
+  error,
+  RoutingErrorClass,
+  {
+    ambiguousClassification,
+    ambiguousCode,
+    retryableClassification,
+    staleCode,
+  },
+) {
+  if (error instanceof RoutingErrorClass) {
+    return {error, preExecution: false, translated: false};
+  }
+  if (isPreExecutionDrainError(error)) {
+    return {
+      error: new RoutingErrorClass(staleCode, error.message, {
+        cause: error,
+        classification: retryableClassification,
+        invoked: false,
+        preserveReplicaState: true,
+      }),
+      preExecution: true,
+      translated: true,
+    };
+  }
+  if (isDrainTimeoutError(error)) {
+    return {
+      error: new RoutingErrorClass(ambiguousCode, error.message, {
+        cause: error,
+        classification: ambiguousClassification,
+        invoked: true,
+        preserveReplicaState: true,
+      }),
+      preExecution: false,
+      translated: true,
+    };
+  }
+  return {error, preExecution: false, translated: false};
+}
+
+function createDriverPreExecutionError(
+  DriverErrorClass,
+  kind,
+  action,
+  message,
+  draining,
+) {
+  const error = new DriverErrorClass(kind, action, message);
+  error.preExecution = true;
+  error.preserveReplicaState = true;
+  if (draining) error.draining = true;
+  return error;
+}
+
+function markEntryDrainTimedOut(entry, serviceId, drainOutcome) {
+  entry.drainTimedOut = true;
+  if (isPoolEntry(entry)) {
+    for (const slot of entry.slots) {
+      if (slot?.busy === true) slot.drainTimedOut = true;
+    }
+  }
+  reportWaitBoundSpent(null, {
+    ...CELL_DRAIN_WAIT,
+    boundMs: drainOutcome.boundMs,
+    elapsedMs: drainOutcome.elapsedMs,
+    lastObserved: {remainingInFlight: drainOutcome.remainingInFlight},
+    scope: {serviceId},
+  });
+}
+
+function dispatchDrainOutcomeListeners(listeners, drainOutcome) {
+  if (!Array.isArray(listeners) || listeners.length === 0) return;
+  const errors = [];
+  for (const listener of [...listeners]) {
+    try {
+      listener(drainOutcome);
+    } catch (error) {
+      errors.push(error);
+    }
+  }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) {
+    throw new AggregateError(errors, DRAIN_LISTENER_FAILURE_MESSAGE);
+  }
+}
+
+function scheduleRuntimeCellStop(
+  runtime,
+  serviceId,
+  options,
+  {abortUnready, beginDrain, stopOperationType, terminateEntry},
+) {
+  const stopOptions = resolveCellStopOptions(
+    options, runtime.configuredDrainTimeoutMs,
+  );
+  const onDrainOutcome = options?.onDrainOutcome;
+  runtime.advanceServiceGeneration(serviceId);
+  runtime.derivations.release(serviceId);
+  if (stopOptions.force) {
+    abortEntryDrain(runtime.cells.get(serviceId));
+    abortUnready();
+  } else {
+    beginDrain();
+  }
+  const current = runtime.operations.get(serviceId);
+  if (current?.type === stopOperationType) {
+    if (onDrainOutcome && Array.isArray(current.stopListeners)) {
+      current.stopListeners.push(onDrainOutcome);
+    }
+    return current.promise;
+  }
+  const listeners = onDrainOutcome ? [onDrainOutcome] : [];
+  return runtime.scheduleOperation(
+    serviceId,
+    stopOperationType,
+    () => executeRuntimeCellStop(
+      runtime, serviceId, stopOptions, terminateEntry, listeners,
+    ),
+    {stopListeners: listeners},
+  );
+}
+
+async function executeRuntimeCellStop(
+  runtime,
+  serviceId,
+  options,
+  terminateEntry,
+  listeners = [],
+) {
+  const stopOptions = resolveCellStopOptions(
+    options, runtime.configuredDrainTimeoutMs,
+  );
+  const allListeners = options?.onDrainOutcome && !listeners.includes(options.onDrainOutcome) ?
+    [...listeners, options.onDrainOutcome] : listeners;
+  const entry = runtime.cells.get(serviceId);
+  const effectiveTimeoutMs = resolveEffectiveDrainTimeoutMs(entry, stopOptions);
+  let drainOutcome = Object.freeze({
+    boundMs: effectiveTimeoutMs,
+    elapsedMs: 0,
+    outcome: stopOptions.force ?
+      CELL_DRAIN_OUTCOME.FORCED : CELL_DRAIN_OUTCOME.DRAINED,
+    remainingInFlight: countBusyEntrySlots(entry),
+  });
+  if (entry) {
+    if (!stopOptions.force && effectiveTimeoutMs > 0) {
+      drainOutcome = await waitForEntryDrain(entry, effectiveTimeoutMs);
+      if (drainOutcome.outcome === CELL_DRAIN_OUTCOME.TIMED_OUT) {
+        markEntryDrainTimedOut(entry, serviceId, drainOutcome);
+      }
+    }
+    await terminateEntry(entry);
+  }
+  runtime.derivations.release(serviceId);
+  dispatchDrainOutcomeListeners(allListeners, drainOutcome);
+}
+
+function abortActiveInvocation(state, error) {
+  const controller = state?.activeInvocationAbort;
+  if (controller && !controller.signal.aborted) {
+    controller.abort(error);
+  }
+}
+
+function clearActiveInvocationAbort(state, controller) {
+  if (state?.activeInvocationAbort === controller) {
+    delete state.activeInvocationAbort;
+  }
+}
+
+function suppressAbandonedPromiseRejection() {
+  return undefined;
+}
+
+async function raceWithInvocationAbort(
+  operationPromise,
+  abortSignal,
+  cancelOperation,
+) {
+  if (!abortSignal) return operationPromise;
+  if (abortSignal.aborted) {
+    Promise.resolve(operationPromise).then(
+      undefined,
+      suppressAbandonedPromiseRejection,
+    );
+    const reason = abortSignal.reason ?? createDrainTimeoutError();
+    cancelOperation(reason.message);
+    throw reason;
+  }
+  let onAbort;
+  try {
+    return await Promise.race([
+      operationPromise,
+      new Promise((_, reject) => {
+        onAbort = () => {
+          const reason = abortSignal.reason ?? createDrainTimeoutError();
+          cancelOperation(reason.message);
+          reject(reason);
+        };
+        abortSignal.addEventListener(ABORT_EVENT, onAbort, {once: true});
+      }),
+    ]);
+  } finally {
+    if (onAbort) abortSignal.removeEventListener(ABORT_EVENT, onAbort);
+  }
+}
+
+async function forceCleanupDrainingDriver(stopState, replicaContext) {
+  if (!stopState.driverBegunDrain || stopState.driverStopped || !stopState.driver) {
+    return null;
+  }
+  try {
+    await stopState.driver.stop(replicaContext, {force: true});
+    stopState.driverStopped = true;
+    return null;
+  } catch (cleanupError) {
+    return cleanupError;
+  }
+}
+
+async function runInvocationWithinWallBudget({
+  abortSignal,
+  cancelMessage,
+  cancelOperation,
+  createTimeoutError,
+  operation,
+  remainingMs,
+}) {
+  if (abortSignal?.aborted) {
+    const reason = abortSignal.reason ?? createDrainTimeoutError();
+    cancelOperation(reason.message);
+    throw reason;
+  }
+  let timer = null;
+  try {
+    return await raceWithInvocationAbort(
+      Promise.race([
+        Promise.resolve().then(operation),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            cancelOperation(cancelMessage);
+            reject(createTimeoutError());
+          }, remainingMs);
+        }),
+      ]),
+      abortSignal,
+      cancelOperation,
+    );
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export {
+  CELL_DRAIN_ERROR_MESSAGE,
+  CELL_DRAIN_OUTCOME,
+  DEFAULT_CELL_DRAIN_TIMEOUT_MS,
+  MAX_CELL_DRAIN_TIMEOUT_MS,
+  abortActiveInvocation,
+  abortEntryDrain,
+  beginEntryDrain,
+  clearActiveInvocationAbort,
+  copyPreExecutionErrorMetadata,
+  countBusyEntrySlots,
+  createDrainTimeoutError,
+  createDriverPreExecutionError,
+  createPreExecutionDrainingError,
+  createPreExecutionNotReadyError,
+  createPreExecutionStoppedError,
+  executeRuntimeCellStop,
+  forceCleanupDrainingDriver,
+  hasBusyEntrySlots,
+  isDrainTimeoutError,
+  isPreExecutionDrainError,
+  notifyEntryDrainProgress,
+  raceWithInvocationAbort,
+  resolveCellStopOptions,
+  resolveEffectiveDrainTimeoutMs,
+  resolveLifecycleStopOptions,
+  resolveNonNegativeMs,
+  runInvocationWithinWallBudget,
+  scheduleRuntimeCellStop,
+  translateDrainFailureError,
+  waitForEntryDrain,
+};
