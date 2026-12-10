@@ -56,8 +56,11 @@ import {
   CELL_DRAIN_OUTCOME,
   DEFAULT_CELL_DRAIN_TIMEOUT_MS,
   MAX_CELL_DRAIN_TIMEOUT_MS,
+  createDrainTimeoutError,
+  raceWithInvocationAbort,
   resolveCellStopOptions,
   resolveEffectiveDrainTimeoutMs,
+  runInvocationWithinWallBudget,
 } from '../../src/runtime/wasi-component-cell-drain.js';
 import {WasiComponentCellRuntime} from
   '../../src/runtime/wasi-component-cell-runtime.js';
@@ -767,6 +770,60 @@ describe('Track B adversarial review edge contracts (F1–F5)', () => {
         writeCancelReasons.length >= 1,
         'cancelOperation must fire when drain times out in writeEffects',
       );
+
+      // Phase 3: Pre-aborted signal must not invoke operation() or leak
+      // UnhandledPromiseRejection in either runInvocationWithinWallBudget or
+      // direct raceWithInvocationAbort calls.
+      const unhandledRejections = [];
+      const onUnhandled = (reason) => unhandledRejections.push(reason);
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const preAborted = new AbortController();
+        preAborted.abort(createDrainTimeoutError());
+        let opRan = false;
+        const preAbortCancelReasons = [];
+        await assert.rejects(
+          () => runInvocationWithinWallBudget({
+            abortSignal: preAborted.signal,
+            cancelMessage: 'wall budget exhausted',
+            cancelOperation: (msg) => preAbortCancelReasons.push(msg),
+            createTimeoutError: () => new Error('wall timeout'),
+            operation: async () => {
+              opRan = true;
+              throw new Error('operation should never have started');
+            },
+            remainingMs: 5_000,
+          }),
+          (error) =>
+            /drain timed out/i.test(error?.message) &&
+            error?.drainTimedOut === true,
+        );
+        const directCancelReasons = [];
+        const abandonedRejectingPromise = Promise.reject(
+          new Error('late rejection on abandoned promise'),
+        );
+        await assert.rejects(
+          () => raceWithInvocationAbort(
+            abandonedRejectingPromise,
+            preAborted.signal,
+            (msg) => directCancelReasons.push(msg),
+          ),
+          (error) =>
+            /drain timed out/i.test(error?.message) &&
+            error?.drainTimedOut === true,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.equal(opRan, false, 'pre-aborted signal must prevent operation() from running');
+        assert.equal(preAbortCancelReasons.length, 1);
+        assert.equal(directCancelReasons.length, 1);
+        assert.deepEqual(
+          unhandledRejections,
+          [],
+          'pre-aborted race must never leak UnhandledPromiseRejection',
+        );
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
     } finally {
       await runtime.shutdown().catch(() => {});
     }

@@ -518,6 +518,10 @@ function clearActiveInvocationAbort(state, controller) {
   }
 }
 
+function suppressAbandonedPromiseRejection() {
+  return undefined;
+}
+
 async function raceWithInvocationAbort(
   operationPromise,
   abortSignal,
@@ -525,6 +529,10 @@ async function raceWithInvocationAbort(
 ) {
   if (!abortSignal) return operationPromise;
   if (abortSignal.aborted) {
+    Promise.resolve(operationPromise).then(
+      undefined,
+      suppressAbandonedPromiseRejection,
+    );
     const reason = abortSignal.reason ?? createDrainTimeoutError();
     cancelOperation(reason.message);
     throw reason;
@@ -568,6 +576,11 @@ async function runInvocationWithinWallBudget({
   operation,
   remainingMs,
 }) {
+  if (abortSignal?.aborted) {
+    const reason = abortSignal.reason ?? createDrainTimeoutError();
+    cancelOperation(reason.message);
+    throw reason;
+  }
   let timer = null;
   try {
     return await raceWithInvocationAbort(

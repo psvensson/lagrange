@@ -5,6 +5,9 @@ import {
   initializeSqlQueryEngineInstance,
 } from './sql-query-engine-instance-initializer.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
+import {
+  RuntimeReplicaStateProjectionOwner,
+} from './runtime-replica-state-projection-owner.js';
 import {clearTransactionMemoryReservations} from
   '../partition/partition-locking-read-reservation.js';
 
@@ -311,10 +314,7 @@ class SQLQueryEngineLifecycleAndCallbackDispatch {
     }
     const retainedProjectionOwner =
       this.runtimeReplicaStateProjectionOwner;
-    if (
-      !retainedProjectionOwner ||
-      typeof retainedProjectionOwner.submit !== LOCAL_STR_FUNCTION
-    ) {
+    if (!(retainedProjectionOwner instanceof RuntimeReplicaStateProjectionOwner)) {
       throw new Error(PROJECTION_OWNER_SUBMIT_REQUIRED_ERROR);
     }
     lifecycle.setStateProjectionWriter(
