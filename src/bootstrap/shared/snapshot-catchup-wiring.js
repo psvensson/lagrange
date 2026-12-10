@@ -27,6 +27,7 @@ import {
   buildSnapshotCatchupIdentityFromCache,
   dispatchSnapshotCatchup,
   orchestrateSnapshotCatchupInstall,
+  trackServiceSnapshotCatchup,
 } from '../../raft/snapshot-catchup.js';
 import {
   bulkConnectionTransferSocket,
@@ -69,19 +70,20 @@ function resolveWiringLogger() {
     console;
 }
 
-// Peer bulk dial (Phase A link 4): existing open channel first, else resolve
-// the follower's ws address from the cached node_endpoints rows and dial a
-// fresh bulk channel under this node's identity. Null at every unresolved
-// leg — the dispatcher owns the typed SOCKET_UNAVAILABLE refusal.
+// Peer bulk dial (Phase A link 4): reuse an unclaimed open channel first
+// (in-process test sockets), else resolve the follower's ws address from the
+// cached node_endpoints rows and dial a fresh per-transfer bulk channel under
+// this node's identity. Null at every unresolved leg — the dispatcher owns the
+// typed SOCKET_UNAVAILABLE refusal.
 function createBulkSocketProvider(context) {
   const {messageRouter, systemTableCache} = context;
-  return async ({followerNodeId}) => {
+  return async ({followerNodeId, signal}) => {
     const registry = messageRouter?.bulkChannelRegistry;
     if (!registry) {
       return null;
     }
     const existing = registry.getConnection(followerNodeId);
-    if (existing?.isOpen()) {
+    if (existing?.isOpen() && existing.claimForTransfer?.() !== false) {
       return bulkConnectionTransferSocket(existing);
     }
     const resolution = resolveNodeWebSocketAddress({
@@ -95,6 +97,7 @@ function createBulkSocketProvider(context) {
     const connection = await registry.dial({
       nodeId: followerNodeId,
       address: resolution.address,
+      signal,
       identify: {
         nodeId: messageRouter.nodeId,
         nodeAddress: messageRouter.advertisedAddress ||
@@ -105,6 +108,7 @@ function createBulkSocketProvider(context) {
         bootIncarnation: messageRouter.bootIncarnation,
       },
     });
+    connection.claimForTransfer?.();
     return bulkConnectionTransferSocket(connection);
   };
 }
@@ -142,20 +146,23 @@ function attachSnapshotCatchupDispatcher(context) {
     {messageRouter, systemTableCache});
   service.onSnapshotCatchupNeeded = (decision) => {
     try {
-      return dispatchSnapshotCatchup({
-        decision,
-        checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
-        identity: buildSnapshotCatchupIdentityFromCache({
-          partitionId: service.partitionId,
-          tableName: service.tableName,
-          systemTableCache,
+      return trackServiceSnapshotCatchup(service, ({signal}) =>
+        dispatchSnapshotCatchup({
+          decision,
+          checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
+          identity: buildSnapshotCatchupIdentityFromCache({
+            partitionId: service.partitionId,
+            tableName: service.tableName,
+            systemTableCache,
+          }),
+          db: service.db,
+          socketProvider,
+          signal,
+          // Deliberately NO tokenBucket: sendChunkFrame already paces every
+          // chunk byte (S3); a driver bucket would double-charge (verifier
+          // MUST-CHANGE).
         }),
-        db: service.db,
-        socketProvider,
-        // Deliberately NO tokenBucket: sendChunkFrame already paces every
-        // chunk byte (S3); a driver bucket would double-charge (verifier
-        // MUST-CHANGE).
-      }).catch((error) => reportWiringDispatchFailure(service, error));
+      ).catch((error) => reportWiringDispatchFailure(service, error));
     } catch (error) {
       return Promise.resolve(reportWiringDispatchFailure(service, error));
     }
@@ -212,6 +219,7 @@ function armSnapshotOfferRouting(context) {
   registry.onAdopt((connection) => {
     armSnapshotOfferRouter({
       connection,
+      offerTimeoutMs: context.offerTimeoutMs,
       resolveLocalReplica: (raftGroupId) =>
         resolveLocalReplicaService(replicaHandler, raftGroupId),
       orchestrate: ({service, socket}) => {
@@ -236,6 +244,8 @@ function armSnapshotOfferRouting(context) {
           receiveOptions: {
             socket,
             checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
+            handshakeTimeoutMs: context.handshakeTimeoutMs,
+            idleTimeoutMs: context.idleTimeoutMs,
             // Function form: the membership epoch is re-read at accept AND
             // completion, so an epoch advance mid-transfer aborts typed.
             expectedIdentity: () => buildSnapshotCatchupIdentityFromCache({
@@ -267,10 +277,13 @@ function armSnapshotOfferRouting(context) {
             }
           },
         }).catch((error) => {
+          queueMicrotask(() => {
+            socket?.close?.();
+          });
           resolveWiringLogger().warn(
             SNAPSHOT_WIRING_LOG_MSG.OFFER_ORCHESTRATION_FAILED, {
               partitionId: service.partitionId,
-              error: error?.message,
+              error: error?.message ?? String(error),
             });
           return null;
         });

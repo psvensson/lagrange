@@ -6,6 +6,8 @@ import {
   assignReplicaHandlerRuntimeMetadataMethods,
 } from './replica-handler-runtime-metadata-methods.js';
 import {
+  cancelOnlineRemovedReplicaCleanupDebtRetry,
+  enqueueOnlineRemovedReplicaCleanupDebt,
   sweepRemovedReplicaCleanupDebt,
 } from './replica-handler-removed-cleanup-sweep.js';
 import {removeReplicaStorageArtifacts} from
@@ -25,6 +27,9 @@ import {
 } from './replica-handler-membership-recovery-publication.js';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const CLEANUP_STORAGE_AUTHORITY_KIND = 'cleanup_owned';
+function formatCleanupErrorMessage(error) {
+  return error?.message ?? String(error);
+}
 function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
   assignReplicaHandlerRuntimeMetadataMethods(ReplicaHandler, options);
   const {
@@ -120,6 +125,9 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
     async sweepRemovedReplicaCleanupDebt(startupAuthorities = new Map()) {
       return sweepRemovedReplicaCleanupDebt(this, options, startupAuthorities);
     }
+    enqueueOnlineRemovedReplicaCleanupDebt(debt) {
+      return enqueueOnlineRemovedReplicaCleanupDebt(this, options, debt);
+    }
     async captureRemovedReplicaCleanupStartupAuthorities() {
       return this.getReplicaCleanupTombstoneOwner()
         .snapshotPersistedAtStartup(this.nodeId);
@@ -189,6 +197,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
           replicaId);
         const installGeneration = {
           checkpointsRoot: resolveReplicaCheckpointsRoot(dbPath),
+          partitionId,
           replicaId,
           replicaCreatedAt: storageAuthority.replicaCreatedAt,
           attemptToken: storageAuthority.createAttemptToken,
@@ -237,7 +246,8 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
         this.logger.warn(REPLICA_HANDLER_LOG_MSG.CLEANUP_FAILED, {
           replicaId,
           dbPath,
-          error: error.message,
+          error: formatCleanupErrorMessage(error),
+          artifactOutcomes: error?.artifactOutcomes ?? null,
         });
         throw error;
       }
@@ -621,6 +631,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
      * Shutdown the replica handler.
      */
     shutdown() {
+      cancelOnlineRemovedReplicaCleanupDebtRetry(this);
       return shutdownReplicaHandler(this, options);
     }
 

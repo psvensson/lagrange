@@ -49,17 +49,10 @@ const EXISTING_RECOVERY_SNAPSHOT_OUTCOME = Object.freeze({
 function normalizeRecoveryCleanupToken(context) {
   return context.cleanupToken ?? null;
 }
-function removalAuthority(
-  kind,
-  row = null,
-  replicaState = null,
-  revision = null,
-) {
+function removalAuthority(kind, row = null, replicaState = null, revision = null) {
   const version = durableRowVersion(row);
   return Object.freeze({
-    kind,
-    replicaState,
-    revision,
+    kind, replicaState, revision,
     durableVersionColumn: version?.column || null,
     durableVersion: version?.value ?? null,
     status: row === null ? null : row.status, // services.status is NOT NULL
@@ -172,21 +165,11 @@ function isRemovalAuthorityCurrent(stateMachine, replicaId, authority) {
     getReplicaRevision(stateMachine, replicaId) === authority?.revision;
 }
 
-async function observeRemovalAuthority(
-  stateMachine,
-  replicaId,
-  authority,
-) {
-  if (!isRemovalAuthorityCurrent(stateMachine, replicaId, authority)) {
-    return false;
-  }
-  const observation = await observeAuthoritativeReplicaLifecycle(
-    stateMachine,
-    replicaId,
-  );
+async function observeRemovalAuthority(stateMachine, replicaId, authority) {
+  if (!isRemovalAuthorityCurrent(stateMachine, replicaId, authority)) return false;
+  const observation = await observeAuthoritativeReplicaLifecycle(stateMachine, replicaId);
   return isRemovalAuthorityCurrent(stateMachine, replicaId, authority) &&
-    observation.available === true &&
-    authorityMatchesRow(authority, observation.row);
+    observation.available === true && authorityMatchesRow(authority, observation.row);
 }
 
 function buildRemovalAuthorityGuard(stateMachine, replicaId, authority) {
@@ -240,12 +223,7 @@ function buildRemovalAuthorityGuard(stateMachine, replicaId, authority) {
   });
 }
 
-function finishRemovalAuthorityInLane(
-  stateMachine,
-  replicaId,
-  authority,
-  context,
-) {
+function finishRemovalAuthorityInLane(stateMachine, replicaId, authority, context) {
   if (authority.kind !== REMOVAL_AUTHORITY_KIND.REMOVING ||
       !isRemovalAuthorityCurrent(stateMachine, replicaId, authority) ||
       stateMachine.canonicalLeaderClearDebtByReplicaId.has(replicaId) ||
@@ -256,42 +234,76 @@ function finishRemovalAuthorityInLane(
 }
 
 async function completeDurableRemovalWithAuthority(
-  stateMachine,
-  replicaId,
-  authority,
-  action,
-  onComplete,
-  context = {},
+  stateMachine, replicaId, authority, action, onComplete, context = {},
 ) {
   if (authority?.kind !== REMOVAL_AUTHORITY_KIND.REMOVING) return false;
   const run = async () => {
-    if (!await observeRemovalAuthority(stateMachine, replicaId, authority)) {
-      return false;
-    }
-    const guard = buildRemovalAuthorityGuard(
-      stateMachine,
-      replicaId,
-      authority,
-    );
-    if (await action(guard) !== true ||
-        !await guard.requireComplete() ||
+    if (!await observeRemovalAuthority(stateMachine, replicaId, authority)) return false;
+    const guard = buildRemovalAuthorityGuard(stateMachine, replicaId, authority);
+    if (await action(guard) !== true || !await guard.requireComplete() ||
         !guard.isCurrent()) {
       return false;
     }
-    if (!finishRemovalAuthorityInLane(
-      stateMachine,
-      replicaId,
-      authority,
-      context,
-    )) return false;
+    if (!finishRemovalAuthorityInLane(stateMachine, replicaId, authority, context)) {
+      return false;
+    }
     onComplete?.();
     return true;
   };
   return Promise.resolve(turnChainValue(runSerializedReplicaMutation(
-    stateMachine,
-    replicaId,
-    () => pendingTurn(run()),
-  )));
+    stateMachine, replicaId, () => pendingTurn(run()))));
+}
+
+const DEFERRED_CLEANUP_FINALIZATION_FINALIZED = Object.freeze({
+  finalized: true, retryable: false,
+});
+const DEFERRED_CLEANUP_FINALIZATION_RETRYABLE = Object.freeze({
+  finalized: false, retryable: true,
+});
+const DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED = Object.freeze({
+  finalized: false, retryable: false,
+});
+
+async function verifyDeferredCleanupRow(stateMachine, replicaId, authority,
+  isCurrent, receipt) {
+  const observation =
+    await observeAuthoritativeReplicaLifecycle(stateMachine, replicaId);
+  if (!isCurrent()) return DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+  if (observation.available !== true) return DEFERRED_CLEANUP_FINALIZATION_RETRYABLE;
+  if (receipt) {
+    const verifier = createRemovalCompletionReceiptVerifier({
+      stateMachine, replicaId, authority, isAuthorityCurrent: isCurrent,
+    });
+    const confirmed = await verifier.confirm(receipt);
+    if (!isCurrent()) return DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+    return confirmed ? DEFERRED_CLEANUP_FINALIZATION_FINALIZED :
+      DEFERRED_CLEANUP_FINALIZATION_RETRYABLE;
+  }
+  return observation.row === null ? DEFERRED_CLEANUP_FINALIZATION_FINALIZED :
+    DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+}
+
+async function finalizeDeferredCleanupRemoval(
+  stateMachine, replicaId, authority, onComplete, context = {},
+) {
+  if (authority?.kind !== REMOVAL_AUTHORITY_KIND.REMOVING) {
+    return DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+  }
+  const run = async () => {
+    const isCurrent = () =>
+      isRemovalAuthorityCurrent(stateMachine, replicaId, authority);
+    if (!isCurrent()) return DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+    const verified = await verifyDeferredCleanupRow(stateMachine, replicaId,
+      authority, isCurrent, context.completionReceipt || null);
+    if (verified.finalized !== true) return verified;
+    if (!finishRemovalAuthorityInLane(stateMachine, replicaId, authority, context)) {
+      return DEFERRED_CLEANUP_FINALIZATION_SUPERSEDED;
+    }
+    onComplete?.();
+    return DEFERRED_CLEANUP_FINALIZATION_FINALIZED;
+  };
+  return Promise.resolve(turnChainValue(runSerializedReplicaMutation(
+    stateMachine, replicaId, () => pendingTurn(run()))));
 }
 
 function refuseRecoverySnapshot(stateMachine, replicaId, currentState, state,
@@ -715,13 +727,8 @@ function registerReplicaSnapshot(stateMachine, replicaId, context = {}) {
   // the API into an occasionally-awaitable operation that legacy callers can
   // accidentally treat as success. Recovery can retry from fresh evidence.
   if (stateMachine.serviceRowPersistInFlightByServiceId.has(replicaId)) {
-    return refuseRecoverySnapshot(
-      stateMachine,
-      replicaId,
-      stateMachine.replicas.get(replicaId)?.state || null,
-      state,
-      context.reason,
-    );
+    return refuseRecoverySnapshot(stateMachine, replicaId,
+      stateMachine.replicas.get(replicaId)?.state || null, state, context.reason);
   }
 
   const admission = captureReplicaAdmission(stateMachine, replicaId);
@@ -745,14 +752,9 @@ function registerReplicaForRecovery(stateMachine, replicaId, context) {
     nodeId: context.nodeId ?? stateMachine.nodeId,
     state,
     stateEnteredAt,
-    timeoutStartedAt: recoveryTimeoutStartedAt(
-      stateMachine,
-      state,
-      stateEnteredAt,
-    ),
+    timeoutStartedAt: recoveryTimeoutStartedAt(stateMachine, state, stateEnteredAt),
     previousState: null,
-    triggerReason: context.triggerReason ??
-      REPLICA_STATE_MACHINE_REASON.RECOVERY_REGISTRATION,
+    triggerReason: context.triggerReason ?? REPLICA_STATE_MACHINE_REASON.RECOVERY_REGISTRATION,
     errorMessage: null,
     metadata: {},
     serviceId: context.serviceId ?? null,
@@ -763,21 +765,16 @@ function registerReplicaForRecovery(stateMachine, replicaId, context) {
     cleanupToken: normalizeRecoveryCleanupToken(context),
     createAttemptToken: context.createAttemptToken ?? null,
     createdAt: context.createdAt,
-    lifecycleIdentityAuthoritative:
-      context.authoritativeSnapshot === true,
-    durableVersionColumn: context.durableVersionColumn ??
-      'state_entered_at',
+    lifecycleIdentityAuthoritative: context.authoritativeSnapshot === true,
+    durableVersionColumn: context.durableVersionColumn ?? 'state_entered_at',
     durableVersion: Number.isFinite(context.durableVersion) ?
       context.durableVersion : stateEnteredAt,
   };
 
   stateMachine.replicas.set(replicaId, replicaState);
   advanceReplicaRevision(stateMachine, replicaId);
-
   stateMachine.logger.debug(REPLICA_STATE_MACHINE_LOG_MSG.RECOVERY_REGISTERED, {
-    replicaId,
-    state,
-    nodeId: stateMachine.nodeId,
+    replicaId, state, nodeId: stateMachine.nodeId,
   });
 }
 
@@ -790,6 +787,7 @@ export {
   bindAuthoritativeRemovalAuthority,
   completeDurableRemovalWithAuthority,
   durableRowVersion,
+  finalizeDeferredCleanupRemoval,
   handleNodeRecovery,
   installAuthoritativeReplicaLifecycleInLane,
   registerReplicaSnapshot,

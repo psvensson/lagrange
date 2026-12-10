@@ -202,6 +202,7 @@ function createBulkTransferConnection(context) {
   } = context;
   const state = {
     open: true,
+    claimed: false,
     pendingSends: 0,
     inFlightBytes: 0,
   };
@@ -295,6 +296,14 @@ function createBulkTransferConnection(context) {
     nodeId,
     ws,
     isOpen: () => state.open,
+    isClaimed: () => state.claimed,
+    claimForTransfer() {
+      if (state.claimed || !state.open) {
+        return false;
+      }
+      state.claimed = true;
+      return true;
+    },
     onMessage(listener) {
       messageListeners.push(listener);
     },
@@ -313,6 +322,12 @@ function createBulkTransferConnection(context) {
         return;
       }
       closeListeners.push(listener);
+    },
+    offClose(listener) {
+      const index = closeListeners.indexOf(listener);
+      if (index >= 0) {
+        closeListeners.splice(index, 1);
+      }
     },
     sendControl(message) {
       if (!state.open) {
@@ -453,6 +468,7 @@ function createBulkTransferConnection(context) {
     close() {
       state.open = false;
       cancelQueuedOnClose();
+      onClosed(nodeId, connectionSelf);
       try {
         ws.close();
       } catch (error) {
@@ -504,7 +520,12 @@ function createBulkTransferChannelRegistry(options = {}) {
     typeof options.createWebSocket === BULK_CHANNEL_TYPEOF.FUNCTION ?
       options.createWebSocket :
       (address, wsOptions) => new WebSocket(address, wsOptions);
-  const connections = new Map();
+  const inboundConnections = new Map();
+  const outboundConnections = new Map();
+  const allConnections = () => [
+    ...inboundConnections.values(),
+    ...outboundConnections.values(),
+  ];
   let pressureRevision = 0;
   const bumpPressureRevision = () => {
     pressureRevision += 1;
@@ -514,21 +535,21 @@ function createBulkTransferChannelRegistry(options = {}) {
   // (the dialing side is the transfer initiator, not an offer target).
   const adoptListeners = [];
 
-  const dropConnection = (nodeId, closedConnection) => {
+  const dropConnection = (directionMap) => (nodeId, closedConnection) => {
     // A STALE socket's async close event must not evict a live replacement
     // connection adopted for the same peer (verifier MF-1): delete only when
     // the mapped connection IS the one that closed.
-    if (connections.get(nodeId) === closedConnection) {
-      connections.delete(nodeId);
+    if (directionMap.get(nodeId) === closedConnection) {
+      directionMap.delete(nodeId);
       bumpPressureRevision();
     }
   };
 
-  const attach = (nodeId, ws) => {
-    const existing = connections.get(nodeId);
+  const attach = (directionMap, nodeId, ws) => {
+    const existing = directionMap.get(nodeId);
     if (existing) {
       existing.close();
-      connections.delete(nodeId);
+      directionMap.delete(nodeId);
     }
     const connection = createBulkTransferConnection({
       nodeId,
@@ -536,10 +557,10 @@ function createBulkTransferChannelRegistry(options = {}) {
       tokenBucket,
       maxPendingSends,
       logger,
-      onClosed: dropConnection,
+      onClosed: dropConnection(directionMap),
       onPressureChange: bumpPressureRevision,
     });
-    connections.set(nodeId, connection);
+    directionMap.set(nodeId, connection);
     bumpPressureRevision();
     return connection;
   };
@@ -550,7 +571,7 @@ function createBulkTransferChannelRegistry(options = {}) {
       return pressureRevision;
     },
     adoptIncomingSocket({nodeId, ws}) {
-      const connection = attach(nodeId, ws);
+      const connection = attach(inboundConnections, nodeId, ws);
       for (const listener of [...adoptListeners]) {
         listener(connection);
       }
@@ -641,19 +662,22 @@ function createBulkTransferChannelRegistry(options = {}) {
         channel: ROUTER_IDENTIFY_CHANNEL.BULK,
         timestamp: now(),
       }));
-      return attach(nodeId, ws);
+      return attach(outboundConnections, nodeId, ws);
     },
     hasConnection(nodeId) {
-      return connections.has(nodeId);
+      return outboundConnections.has(nodeId) || inboundConnections.has(nodeId);
     },
     getConnection(nodeId) {
-      return connections.get(nodeId) || null;
+      return outboundConnections.get(nodeId) ||
+        inboundConnections.get(nodeId) ||
+        null;
     },
     getStats() {
       let pendingRequests = 0;
       let inFlightBytes = 0;
       let saturatedPeerCount = 0;
-      for (const connection of connections.values()) {
+      const openConnections = allConnections();
+      for (const connection of openConnections) {
         const stats = connection.getStats();
         pendingRequests += stats.pendingSends;
         inFlightBytes += stats.inFlightBytes;
@@ -665,15 +689,16 @@ function createBulkTransferChannelRegistry(options = {}) {
         pendingRequests,
         inFlightBytes,
         tokenDepth: tokenBucket.depthBytes(),
-        maxPendingRequests: maxPendingSends * Math.max(1, connections.size),
+        maxPendingRequests: maxPendingSends * Math.max(1, openConnections.length),
         saturatedPeerCount,
       });
     },
     closeAll() {
-      for (const connection of [...connections.values()]) {
+      for (const connection of allConnections()) {
         connection.close();
       }
-      connections.clear();
+      inboundConnections.clear();
+      outboundConnections.clear();
       bumpPressureRevision();
       tokenBucket.dispose();
     },

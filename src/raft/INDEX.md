@@ -104,6 +104,6 @@ documentClass: generated
 - [snapshot-receiver-admission.js](snapshot-receiver-admission.js) - Receiver/lifecycle facts consumed by native FRESH_CREATE snapshot installation. (importers: few)
 - [snapshot-retention.js](snapshot-retention.js) - Raft snapshot generation retention (quest raft-snapshot-retention-compaction, spec... (importers: many)
 - [snapshot-transfer-constants.js](snapshot-transfer-constants.js) - Raft snapshot bulk-transfer vocabulary (quest raft-snapshot-bulk-transfer, spec... (importers: many)
-- [snapshot-transfer-receiver.js](snapshot-transfer-receiver.js) - Raft snapshot bulk-transfer RECEIVER state machine (quest raft-snapshot-bulk-transfer, R2/S3): offer admission... (importers: few)
+- [snapshot-transfer-receiver.js](snapshot-transfer-receiver.js) - Raft snapshot bulk-transfer RECEIVER state machine (quest raft-snapshot-bulk-transfer, R2/S3): offer admission... (importers: many)
 - [snapshot-transfer.js](snapshot-transfer.js) - Raft snapshot bulk transfer (quest raft-snapshot-bulk-transfer, R2/S3): versioned receiver-driven chunk protocol... (importers: many)
 - [thrown-value-description.js](thrown-value-description.js) - One total description of a thrown value, for a log line or a typed failure. (importers: few)

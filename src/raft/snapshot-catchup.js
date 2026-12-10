@@ -56,8 +56,12 @@ import {
 } from './snapshot-retention.js';
 import {RAFT_SNAPSHOT_INSTALL_OUTCOME} from './snapshot-install-constants.js';
 import {
+  RAFT_SNAPSHOT_TRANSFER_ABORT_REASON,
   RAFT_SNAPSHOT_TRANSFER_OUTCOME,
 } from './snapshot-transfer-constants.js';
+import {
+  snapshotTransferAborted,
+} from './snapshot-transfer-receiver.js';
 import {
   receiveSnapshotTransfer,
   serveSnapshotTransfer,
@@ -67,13 +71,104 @@ const DISPATCH = RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME;
 const INSTALL_ORCHESTRATION = RAFT_SNAPSHOT_CATCHUP_INSTALL_OUTCOME;
 const CATCHUP_TYPEOF = Object.freeze({
   FUNCTION: 'function',
+  OBJECT: 'object',
 });
+const SERVICE_SHUTDOWN_DURING_CATCHUP_DETAIL = 'service_shutdown_during_catchup';
 // A dispatched image only ever feeds a follower-catchup install, whose
 // receiver admits an established voter as well as a learner
 // (snapshot-install.js passes allowEstablishedReceiver for that arm).
 const FOLLOWER_CATCHUP_RECEIVER = true;
 const TRANSFER_ID_PREFIX = 'snapshot-catchup';
 const TRANSFER_ID_SEPARATOR = '-';
+
+// Per-service catch-up lifecycle owner field: lets PartitionService.shutdown()
+// abort and await every active leader dispatch or follower install before
+// closing storage and releasing control to replica cleanup.
+const SNAPSHOT_CATCHUP_LIFECYCLE_FIELD = Symbol('snapshotCatchupLifecycle');
+
+function isServiceObject(service) {
+  return Boolean(service) && typeof service === CATCHUP_TYPEOF.OBJECT;
+}
+
+function ensureSnapshotCatchupLifecycle(service) {
+  let lifecycle = service[SNAPSHOT_CATCHUP_LIFECYCLE_FIELD];
+  if (!lifecycle) {
+    lifecycle = {
+      abortController: new AbortController(),
+      activeTransfers: new Set(),
+    };
+    service[SNAPSHOT_CATCHUP_LIFECYCLE_FIELD] = lifecycle;
+  }
+  return lifecycle;
+}
+
+function trackServiceSnapshotCatchup(service, work) {
+  if (!isServiceObject(service)) {
+    return Promise.resolve().then(() => work({
+      signal: undefined,
+      markDrivingShutdown() {},
+    }));
+  }
+  const lifecycle = ensureSnapshotCatchupLifecycle(service);
+  const entry = {
+    drivingShutdown: false,
+    promise: undefined,
+  };
+  let promise;
+  try {
+    promise = Promise.resolve(work({
+      signal: lifecycle.abortController.signal,
+      markDrivingShutdown() {
+        entry.drivingShutdown = true;
+      },
+    }));
+  } catch (error) {
+    promise = Promise.reject(error);
+  }
+  entry.promise = promise;
+  lifecycle.activeTransfers.add(entry);
+  const cleanup = () => {
+    lifecycle.activeTransfers.delete(entry);
+  };
+  promise.then(cleanup, cleanup);
+  return promise;
+}
+
+async function abortAndDrainServiceSnapshotCatchup(service) {
+  if (!isServiceObject(service)) {
+    return;
+  }
+  const lifecycle = ensureSnapshotCatchupLifecycle(service);
+  if (!lifecycle.abortController.signal.aborted) {
+    lifecycle.abortController.abort();
+  }
+  const pending = [];
+  for (const entry of [...lifecycle.activeTransfers]) {
+    if (entry.drivingShutdown !== true && entry.promise) {
+      pending.push(entry.promise);
+    }
+  }
+  if (pending.length > 0) {
+    await Promise.allSettled(pending);
+  }
+}
+
+function resolveCatchupAbortSignal(callerSignal, serviceSignal) {
+  const signals = [];
+  if (callerSignal) {
+    signals.push(callerSignal);
+  }
+  if (serviceSignal && serviceSignal !== callerSignal) {
+    signals.push(serviceSignal);
+  }
+  if (signals.length === 0) {
+    return undefined;
+  }
+  if (signals.length === 1) {
+    return signals[0];
+  }
+  return globalThis.AbortSignal.any(signals);
+}
 
 // Default per-process single-flight registry (nodeId -> in-flight value).
 // The value starts as the SELECTION_PENDING placeholder and becomes the
@@ -291,22 +386,52 @@ function socketAcquisitionRefusal(follower, generationIndex, detail) {
   });
 }
 
+function cancelledDispatchResult(follower, generationIndex) {
+  const extra = generationIndex === undefined ?
+    {
+      followerNodeId: follower.nodeId,
+      transfer: snapshotTransferAborted(
+        RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_CANCELLED),
+    } :
+    {
+      followerNodeId: follower.nodeId,
+      generationIndex,
+      transfer: snapshotTransferAborted(
+        RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_CANCELLED),
+    };
+  return dispatchResult(DISPATCH.TRANSFER_ABORTED, extra);
+}
+
 // Acquire the serving channel from the injected provider; a dial rejection
 // (e.g. TCP ECONNREFUSED in createBulkSocketProvider) or falsy channel is the
 // typed SOCKET_UNAVAILABLE refusal so callers never see an untyped catch null.
 async function acquireDispatchSocket(
-  socketProvider, follower, decision, generationIndex,
+  socketProvider, follower, decision, generationIndex, signal,
 ) {
   let socket;
   try {
     socket = await socketProvider({
       followerNodeId: follower.nodeId,
       followerAddress: decision.followerAddress,
+      signal,
     });
   } catch (error) {
+    if (signal?.aborted) {
+      return Object.freeze({
+        ok: false,
+        result: cancelledDispatchResult(follower, generationIndex),
+      });
+    }
     return socketAcquisitionRefusal(
       follower, generationIndex,
       error instanceof Error ? error.message : String(error));
+  }
+  if (signal?.aborted) {
+    socket?.close?.();
+    return Object.freeze({
+      ok: false,
+      result: cancelledDispatchResult(follower, generationIndex),
+    });
   }
   if (!socket) {
     return socketAcquisitionRefusal(follower, generationIndex);
@@ -335,6 +460,44 @@ async function acquireDispatchSocket(
  * @param {Map} [options.inflightByFollower] injected single-flight registry
  * @return {Promise<Object>} typed frozen dispatch result
  */
+async function serveResolvedGeneration(options, follower, generationIndex) {
+  const {decision, checkpointsRoot} = options;
+  const acquired = await acquireDispatchSocket(
+    options.socketProvider, follower, decision, generationIndex,
+    options.signal);
+  if (!acquired.ok) {
+    return acquired.result;
+  }
+  const transferId = options.transferId || [
+    TRANSFER_ID_PREFIX,
+    follower.nodeId,
+    String(generationIndex),
+  ].join(TRANSFER_ID_SEPARATOR);
+  try {
+    const transfer = await serveSnapshotTransfer({
+      socket: acquired.socket,
+      checkpointsRoot,
+      generationIndex,
+      transferId,
+      chunkSizeBytes: options.chunkSizeBytes,
+      handshakeTimeoutMs: options.handshakeTimeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs,
+      tokenBucket: options.tokenBucket,
+      signal: options.signal,
+    });
+    const served =
+      transfer.outcome === RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED;
+    return dispatchResult(
+      served ? DISPATCH.SERVED : DISPATCH.TRANSFER_ABORTED, {
+        followerNodeId: follower.nodeId,
+        generationIndex,
+        transfer,
+      });
+  } finally {
+    acquired.socket?.close?.();
+  }
+}
+
 async function executePinnedSnapshotDispatch(options, follower, inflightByFollower) {
   const {decision, checkpointsRoot, identity, db} = options;
   let releaseGenerationPin = null;
@@ -344,6 +507,9 @@ async function executePinnedSnapshotDispatch(options, follower, inflightByFollow
     releaseGenerationPin = pinGenerationInProcess(checkpointsRoot, generationIndex);
   };
   try {
+    if (options.signal?.aborted) {
+      return cancelledDispatchResult(follower);
+    }
     const generation = await resolveServableGeneration({
       checkpointsRoot,
       leaderBoundary: decision.leaderBoundary,
@@ -359,33 +525,11 @@ async function executePinnedSnapshotDispatch(options, follower, inflightByFollow
     if (!releaseGenerationPin) {
       pinResolvedGeneration(generation.generationIndex);
     }
-    const acquired = await acquireDispatchSocket(
-      options.socketProvider, follower, decision, generation.generationIndex);
-    if (!acquired.ok) {
-      return acquired.result;
+    if (options.signal?.aborted) {
+      return cancelledDispatchResult(follower, generation.generationIndex);
     }
-    const transferId = options.transferId || [
-      TRANSFER_ID_PREFIX,
-      follower.nodeId,
-      String(generation.generationIndex),
-    ].join(TRANSFER_ID_SEPARATOR);
-    const transfer = await serveSnapshotTransfer({
-      socket: acquired.socket,
-      checkpointsRoot,
-      generationIndex: generation.generationIndex,
-      transferId,
-      chunkSizeBytes: options.chunkSizeBytes,
-      tokenBucket: options.tokenBucket,
-      signal: options.signal,
-    });
-    const served =
-      transfer.outcome === RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED;
-    return dispatchResult(
-      served ? DISPATCH.SERVED : DISPATCH.TRANSFER_ABORTED, {
-        followerNodeId: follower.nodeId,
-        generationIndex: generation.generationIndex,
-        transfer,
-      });
+    return await serveResolvedGeneration(
+      options, follower, generation.generationIndex);
   } finally {
     releaseGenerationPin?.();
     inflightByFollower.delete(follower.nodeId);
@@ -444,14 +588,27 @@ function resolveExpectedIdentityValue(expectedIdentity) {
  *   the new service (registry handoff — the caller swaps its own maps)
  * @return {Promise<Object>} typed frozen orchestration result
  */
-async function executeCatchupInstallOrchestration(options, pinGeneration) {
+async function executeCatchupInstallOrchestration(
+  options, pinGeneration, signal, markDrivingShutdown,
+) {
   const {service, receiveOptions} = options;
-  const transfer = await receiveSnapshotTransfer(receiveOptions);
+  const transfer = await receiveSnapshotTransfer({
+    ...receiveOptions,
+    signal,
+  });
   if (transfer.outcome !== RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED) {
     return orchestrationResult(INSTALL_ORCHESTRATION.RECEIVE_FAILED,
       {transfer});
   }
+  if (signal?.aborted || service?.removalServingAdmissionFenced === true ||
+      service?.isShutdown === true) {
+    return orchestrationResult(INSTALL_ORCHESTRATION.SHUTDOWN_FAILED, {
+      transfer,
+      detail: SERVICE_SHUTDOWN_DURING_CATCHUP_DETAIL,
+    });
+  }
   pinGeneration(transfer.descriptor.lastIncludedIndex);
+  markDrivingShutdown();
   try {
     await service.shutdown();
   } catch (error) {
@@ -502,26 +659,39 @@ async function executeCatchupInstallOrchestration(options, pinGeneration) {
 
 async function orchestrateSnapshotCatchupInstall(options) {
   const {checkpointsRoot} = options.receiveOptions;
-  const releaseRootPin = pinCatchupInstallRoot(checkpointsRoot);
-  const generationPins = [];
-  const pinGeneration = (generationIndex) => {
-    generationPins.push(
-      pinGenerationInProcess(checkpointsRoot, generationIndex));
-  };
-  try {
-    return await executeCatchupInstallOrchestration(options, pinGeneration);
-  } finally {
-    for (const release of generationPins) {
-      release();
-    }
-    releaseRootPin();
-  }
+  return trackServiceSnapshotCatchup(
+    options.service,
+    async ({signal: serviceSignal, markDrivingShutdown}) => {
+      const effectiveSignal = resolveCatchupAbortSignal(
+        options.receiveOptions?.signal, serviceSignal);
+      const releaseRootPin = pinCatchupInstallRoot(checkpointsRoot);
+      const generationPins = [];
+      const pinGeneration = (generationIndex) => {
+        generationPins.push(
+          pinGenerationInProcess(checkpointsRoot, generationIndex));
+      };
+      try {
+        return await executeCatchupInstallOrchestration(
+          options, pinGeneration, effectiveSignal, markDrivingShutdown);
+      } finally {
+        queueMicrotask(() => {
+          options.receiveOptions?.socket?.close?.();
+        });
+        for (const release of generationPins) {
+          release();
+        }
+        releaseRootPin();
+      }
+    },
+  );
 }
 
 export {
+  abortAndDrainServiceSnapshotCatchup,
   buildSnapshotCatchupIdentity,
   buildSnapshotCatchupIdentityFromCache,
   dispatchSnapshotCatchup,
   listInFlightGenerationIndexes,
   orchestrateSnapshotCatchupInstall,
+  trackServiceSnapshotCatchup,
 };

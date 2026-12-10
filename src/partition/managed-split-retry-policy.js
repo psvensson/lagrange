@@ -45,9 +45,12 @@ const RETRYABLE_MANAGED_SPLIT_TIMEOUT_CLASSIFICATION_SET = new Set([
   TIMEOUT_BUDGET_CLASSIFICATION.PUBLICATION_WAIT_TIMEOUT,
   TIMEOUT_BUDGET_CLASSIFICATION.ABSOLUTE_DEADLINE_EXHAUSTED,
 ]);
-const ABANDONABLE_PRE_CUTOVER_STATES = Object.freeze(new Set([
+const ABANDONABLE_PRE_CUTOVER_SPLIT_STATES = Object.freeze(new Set([
   PARTITION_TRANSITION_STATE.ADMISSION_PENDING,
   PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
+]));
+const ABANDONABLE_PRE_CUTOVER_STATES = Object.freeze(new Set([
+  ...ABANDONABLE_PRE_CUTOVER_SPLIT_STATES,
   PARTITION_TRANSITION_STATE.MERGE_PREPARING,
 ]));
 const RETRYABLE_MANAGED_SPLIT_MESSAGE_FRAGMENTS = Object.freeze([
@@ -185,15 +188,20 @@ function resolveRetryableManagedSplitExecutionDecisionType(errorOrFailure) {
   return STORAGE_ADMISSION_DECISION_TYPE.DEFERRED;
 }
 
+function isAbandonablePreCutoverMetadata(metadata) {
+  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT) {
+    return false;
+  }
+  if (metadata.splitSourceFailure) {
+    return false;
+  }
+  return !(Array.isArray(metadata.mirrorCustodyGrants) &&
+    metadata.mirrorCustodyGrants.length > 0);
+}
+
 function isExpiredPreCutoverTransition(state, metadata, nowMs) {
-  if (!Number.isFinite(nowMs) || !ABANDONABLE_PRE_CUTOVER_STATES.has(state)) {
-    return false;
-  }
-  if (metadata?.splitSourceFailure) {
-    return false;
-  }
-  if (Array.isArray(metadata?.mirrorCustodyGrants) &&
-      metadata.mirrorCustodyGrants.length > 0) {
+  if (!Number.isFinite(nowMs) || !ABANDONABLE_PRE_CUTOVER_STATES.has(state) ||
+      !isAbandonablePreCutoverMetadata(metadata)) {
     return false;
   }
   const leaseExpiresAt = Number(
@@ -375,11 +383,35 @@ function isAbsoluteDeadlineExhaustedTimeout(errorOrFailure) {
     .includes(QUERY_ERROR_MSG.TABLE_PARTITION_PROVISION_DEADLINE_EXHAUSTED.toLowerCase());
 }
 
+/**
+ * Resolve foreign-owner deferral for an abandonable pre-cutover split
+ * transition (ADMISSION_PENDING / SPLIT_PREPARING). Requires an explicit
+ * localWorkflowOwnerId so callers without owner identity (such as cache wake
+ * listeners) never misclassify an owning leader's own live split as foreign.
+ * @param {Object|null} transition - Parsed {state, metadata}.
+ * @param {Object} [context={}] - {nowMs, localWorkflowOwnerId}.
+ * @return {Object|null} Frozen {reason, nextAttemptAt} or null.
+ */
+function resolveForeignPreCutoverSplitDeferral(transition, context = {}) {
+  if (!transition || typeof transition !== LOCAL_STR_OBJECT) return null;
+  const state = resolveTransitionStateString(transition);
+  const metadata = normalizeTransitionMetadata(transition);
+  if (!ABANDONABLE_PRE_CUTOVER_SPLIT_STATES.has(state) ||
+      !isAbandonablePreCutoverMetadata(metadata)) {
+    return null;
+  }
+  const nowMs = Number.isFinite(context?.nowMs) ? context.nowMs : null;
+  return resolveForeignLeaseDeferral(
+    metadata, nowMs, String(context?.localWorkflowOwnerId || ''),
+  );
+}
+
 export {
   buildManagedOwnershipRefusalOutcome,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   isRetryableManagedSplitTransition,
+  resolveForeignPreCutoverSplitDeferral,
   resolveManagedTransitionDeferral,
   resolveRetryableManagedSplitExecutionDecisionType,
 };

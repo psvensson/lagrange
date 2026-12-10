@@ -57,6 +57,10 @@ const HEADER_PREFIX_BYTES = RAFT_SNAPSHOT_TRANSFER_CHUNK_HEADER_PREFIX_BYTES;
 const HEADER_ENCODING = 'utf8';
 const SNAPSHOT_TRANSFER_LOG_SUBSYSTEM = 'raft-snapshot-transfer';
 const RECEIVER_FAILED_LOG_MSG = 'Snapshot transfer receiver could not complete';
+// ends-on: peer ACCEPT/ABORT control frame or channel close
+const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15000;
+// ends-on: next transfer control or chunk frame, abort, or channel close
+const DEFAULT_IDLE_TIMEOUT_MS = 30000;
 const TRANSFER_TYPEOF = Object.freeze({
   STRING: 'string',
 });
@@ -68,6 +72,7 @@ const FRAME = Object.freeze({
   INVALID: 'invalid',
   CLOSED: 'closed',
   CANCELLED: 'cancelled',
+  TIMEOUT: 'timeout',
 });
 
 const SOCKET_EVENT = Object.freeze({
@@ -155,20 +160,48 @@ function classifyInboundFrame(data, isBinary) {
     Object.freeze({kind: FRAME.INVALID});
 }
 
+function resolveHandshakeTimeoutMs(options) {
+  return Number.isFinite(options?.handshakeTimeoutMs) &&
+      options.handshakeTimeoutMs > 0 ?
+    options.handshakeTimeoutMs :
+    DEFAULT_HANDSHAKE_TIMEOUT_MS;
+}
+
+function resolveIdleTimeoutMs(options) {
+  return Number.isFinite(options?.idleTimeoutMs) &&
+      options.idleTimeoutMs > 0 ?
+    options.idleTimeoutMs :
+    DEFAULT_IDLE_TIMEOUT_MS;
+}
+
+function closeSocketAfterFlush(socket) {
+  queueMicrotask(() => {
+    socket?.close?.();
+  });
+}
+
 // A pull-based inbox over a socket-like: next() resolves with the next
-// classified frame, a typed CLOSED frame on socket close, or a typed
-// CANCELLED frame when the abort signal fires while waiting.
+// classified frame, a typed CLOSED frame on socket close, a typed
+// CANCELLED frame when the abort signal fires while waiting, or a typed
+// TIMEOUT frame when a bounded wait expires.
 function createTransferFrameInbox(socket, signal) {
   const pending = [];
   const waiters = [];
   let closed = false;
+  let disposed = false;
   const push = (frame) => {
+    if (disposed) {
+      return;
+    }
     const waiter = waiters.shift();
     if (waiter) {
       waiter(frame);
       return;
     }
     pending.push(frame);
+  };
+  const onAbort = () => {
+    push(Object.freeze({kind: FRAME.CANCELLED}));
   };
   socket.on(SOCKET_EVENT.MESSAGE, (data, isBinary) => {
     push(classifyInboundFrame(data, isBinary));
@@ -178,11 +211,10 @@ function createTransferFrameInbox(socket, signal) {
     push(Object.freeze({kind: FRAME.CLOSED}));
   });
   if (signal) {
-    signal.addEventListener(SIGNAL_ABORT_EVENT,
-      () => push(Object.freeze({kind: FRAME.CANCELLED})), {once: true});
+    signal.addEventListener(SIGNAL_ABORT_EVENT, onAbort, {once: true});
   }
   return Object.freeze({
-    next() {
+    next(nextOptions = {}) {
       if (signal?.aborted) {
         return Promise.resolve(Object.freeze({kind: FRAME.CANCELLED}));
       }
@@ -192,7 +224,43 @@ function createTransferFrameInbox(socket, signal) {
       if (closed) {
         return Promise.resolve(Object.freeze({kind: FRAME.CLOSED}));
       }
-      return new Promise((resolve) => waiters.push(resolve));
+      const timeoutMs = nextOptions.timeoutMs;
+      return new Promise((resolve) => {
+        let settled = false;
+        let timer = null;
+        const finish = (frame) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (timer !== null) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          resolve(frame);
+        };
+        waiters.push(finish);
+        if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+          timer = setTimeout(() => {
+            timer = null;
+            const index = waiters.indexOf(finish);
+            if (index >= 0) {
+              waiters.splice(index, 1);
+            }
+            finish(Object.freeze({kind: FRAME.TIMEOUT}));
+          }, timeoutMs);
+          timer.unref?.();
+        }
+      });
+    },
+    dispose() {
+      disposed = true;
+      if (signal) {
+        signal.removeEventListener(SIGNAL_ABORT_EVENT, onAbort);
+      }
+      while (waiters.length > 0) {
+        waiters.shift()(Object.freeze({kind: FRAME.CLOSED}));
+      }
     },
   });
 }
@@ -328,48 +396,93 @@ async function serveRequestedChunk(context) {
   return null;
 }
 
+async function handleServeControlMessage(context) {
+  const {message, socket, sender, transferId, tokenBucket, signal} = context;
+  if (message.kind === KIND.ACCEPT && message.transferId === transferId) {
+    return {done: false, handshakeCompleted: true};
+  }
+  if (message.kind === KIND.ABORT) {
+    return {done: true, result: snapshotTransferAborted(message.reason)};
+  }
+  if (message.kind === KIND.COMPLETE) {
+    return {
+      done: true,
+      result: snapshotTransferResult(OUTCOME.COMPLETED, {transferId}),
+    };
+  }
+  if (message.kind === KIND.CHUNK_REQUEST &&
+      message.transferId === transferId) {
+    const aborted = await serveRequestedChunk({
+      socket, sender, transferId, tokenBucket, signal,
+      chunkIndex: message.chunkIndex,
+    });
+    return aborted ?
+      {done: true, result: aborted} :
+      {done: false, handshakeCompleted: true};
+  }
+  return {done: false, handshakeCompleted: false};
+}
+
+async function handleServeInboundFrame(context) {
+  const {
+    frame, socket, sender, transferId, tokenBucket, signal, handshakeCompleted,
+  } = context;
+  if (frame.kind === FRAME.CANCELLED) {
+    sendControl(socket, abortMessage(transferId, ABORT.TRANSFER_CANCELLED));
+    return {done: true, result: snapshotTransferAborted(ABORT.TRANSFER_CANCELLED)};
+  }
+  if (frame.kind === FRAME.TIMEOUT) {
+    const reason = handshakeCompleted ?
+      ABORT.TRANSFER_IDLE_TIMEOUT :
+      ABORT.HANDSHAKE_TIMEOUT;
+    sendControl(socket, abortMessage(transferId, reason));
+    return {done: true, result: snapshotTransferAborted(reason)};
+  }
+  if (frame.kind === FRAME.CLOSED) {
+    return {done: true, result: snapshotTransferAborted(ABORT.CHANNEL_CLOSED)};
+  }
+  if (frame.kind !== FRAME.CONTROL) {
+    return {done: false, handshakeCompleted: false};
+  }
+  return handleServeControlMessage({
+    message: frame.message, socket, sender, transferId, tokenBucket, signal,
+  });
+}
+
 async function serveSnapshotTransfer(options) {
   const {socket, transferId, tokenBucket, signal} = options;
+  if (signal?.aborted) {
+    sendControl(socket, abortMessage(transferId, ABORT.TRANSFER_CANCELLED));
+    return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED);
+  }
   const opened = await openSnapshotTransferSender(options);
   if (!opened.opened) {
     sendControl(socket, abortMessage(transferId, opened.reason));
     return snapshotTransferAborted(opened.reason, {reasons: opened.reasons});
   }
   const sender = opened.sender;
+  const handshakeTimeoutMs = resolveHandshakeTimeoutMs(options);
+  const idleTimeoutMs = resolveIdleTimeoutMs(options);
   const inbox = createTransferFrameInbox(socket, signal);
   try {
     sendControl(socket, sender.buildOffer());
+    let handshakeCompleted = false;
     for (;;) {
-      const frame = await inbox.next();
-      if (frame.kind === FRAME.CANCELLED) {
-        sendControl(socket, abortMessage(transferId, ABORT.TRANSFER_CANCELLED));
-        return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED);
+      const timeoutMs = handshakeCompleted ? idleTimeoutMs : handshakeTimeoutMs;
+      const frame = await inbox.next({timeoutMs});
+      const step = await handleServeInboundFrame({
+        frame, socket, sender, transferId, tokenBucket, signal,
+        handshakeCompleted,
+      });
+      if (step.done) {
+        return step.result;
       }
-      if (frame.kind === FRAME.CLOSED) {
-        return snapshotTransferAborted(ABORT.CHANNEL_CLOSED);
-      }
-      if (frame.kind !== FRAME.CONTROL) {
-        continue;
-      }
-      const message = frame.message;
-      if (message.kind === KIND.ABORT) {
-        return snapshotTransferAborted(message.reason);
-      }
-      if (message.kind === KIND.COMPLETE) {
-        return snapshotTransferResult(OUTCOME.COMPLETED, {transferId});
-      }
-      if (message.kind === KIND.CHUNK_REQUEST &&
-          message.transferId === transferId) {
-        const aborted = await serveRequestedChunk({
-          socket, sender, transferId, tokenBucket, signal,
-          chunkIndex: message.chunkIndex,
-        });
-        if (aborted) {
-          return aborted;
-        }
+      if (step.handshakeCompleted) {
+        handshakeCompleted = true;
       }
     }
   } finally {
+    inbox.dispose();
     await sender.close();
   }
 }
@@ -380,13 +493,18 @@ async function serveSnapshotTransfer(options) {
  * request one chunk at a time, verify + durably stage it, and complete with
  * the streamed whole-payload digest and S1 publication semantics.
  * @param {Object} options {socket, checkpointsRoot, expectedIdentity,
- *   chunkSizeBytes?, signal?, onChunkVerified?}
+ *   chunkSizeBytes?, handshakeTimeoutMs?, idleTimeoutMs?, signal?,
+ *   onChunkVerified?}
  * @return {Promise<Object>} typed terminal result ({outcome, ...})
  */
 // Await the opening control frame: only a well-formed OFFER proceeds; any
 // other first frame terminates the receive with a typed abort.
-async function awaitTransferOffer(inbox) {
-  const first = await inbox.next();
+async function awaitTransferOffer(inbox, handshakeTimeoutMs) {
+  const first = await inbox.next({timeoutMs: handshakeTimeoutMs});
+  if (first.kind === FRAME.TIMEOUT) {
+    return Object.freeze(
+      {aborted: snapshotTransferAborted(ABORT.HANDSHAKE_TIMEOUT)});
+  }
   if (first.kind === FRAME.CLOSED || first.kind === FRAME.CANCELLED) {
     return Object.freeze({aborted: snapshotTransferAborted(
       first.kind === FRAME.CLOSED ?
@@ -408,6 +526,12 @@ async function awaitTransferOffer(inbox) {
 // to verify, a retry (unrelated control frame), or a typed terminal abort.
 async function classifyAwaitedChunkFrame(context) {
   const {socket, receiver, transferId, frame, verified} = context;
+  if (frame.kind === FRAME.TIMEOUT) {
+    await receiver.cancel();
+    sendControl(socket, abortMessage(transferId, ABORT.TRANSFER_IDLE_TIMEOUT));
+    return Object.freeze({aborted: snapshotTransferAborted(
+      ABORT.TRANSFER_IDLE_TIMEOUT, {verifiedChunkCount: verified})});
+  }
   if (frame.kind === FRAME.CLOSED || frame.kind === FRAME.CANCELLED) {
     await receiver.cancel();
     if (frame.kind === FRAME.CANCELLED) {
@@ -424,7 +548,7 @@ async function classifyAwaitedChunkFrame(context) {
       return Object.freeze({aborted: snapshotTransferAborted(
         frame.message.reason, {verifiedChunkCount: verified})});
     }
-    return Object.freeze({retry: true});
+    return Object.freeze({skipControlFrame: true});
   }
   if (frame.kind !== FRAME.CHUNK) {
     sendControl(socket, abortMessage(transferId, ABORT.CHUNK_FRAME_INVALID));
@@ -444,75 +568,115 @@ async function receiverFailed(socket, receiver, transferId, error) {
   return snapshotTransferAborted(ABORT.RECEIVER_FAILED, {error: described});
 }
 
-async function receiveSnapshotTransfer(options) {
-  const {socket, signal, onChunkVerified} = options;
-  const inbox = createTransferFrameInbox(socket, signal);
-  const receiver = createSnapshotTransferReceiver(options);
-  const opening = await awaitTransferOffer(inbox);
-  if (opening.aborted) {
-    return opening.aborted;
+async function runAcceptedReceiveLoop(context) {
+  const {
+    socket, inbox, receiver, offer, admission, signal, idleTimeoutMs,
+    onChunkVerified,
+  } = context;
+  let verified = admission.resumeChunkCount;
+  while (verified < admission.chunkCount) {
+    if (signal?.aborted) {
+      sendControl(socket,
+        abortMessage(offer.transferId, ABORT.TRANSFER_CANCELLED));
+      await receiver.cancel();
+      return {
+        aborted: snapshotTransferAborted(
+          ABORT.TRANSFER_CANCELLED, {verifiedChunkCount: verified}),
+      };
+    }
+    sendControl(socket, {
+      kind: KIND.CHUNK_REQUEST,
+      transferId: offer.transferId,
+      chunkIndex: verified,
+    });
+    const frame = await inbox.next({timeoutMs: idleTimeoutMs});
+    const awaited = await classifyAwaitedChunkFrame(
+      {socket, receiver, transferId: offer.transferId, frame, verified});
+    if (awaited.aborted) {
+      return {aborted: awaited.aborted};
+    }
+    if (awaited.skipControlFrame) {
+      continue;
+    }
+    const applied = await receiver.receiveChunkFrame(
+      awaited.chunk.header, awaited.chunk.bytes);
+    if (applied.outcome !== CHUNK_OUTCOME.VERIFIED) {
+      sendControl(socket, abortMessage(offer.transferId, applied.reason));
+      return {
+        aborted: snapshotTransferAborted(
+          applied.reason, {verifiedChunkCount: verified}),
+      };
+    }
+    verified = applied.verifiedChunkCount;
+    onChunkVerified?.(Object.freeze({verifiedChunkCount: verified}));
   }
-  const offer = opening.offer;
-  // Every refusal below is a typed abort; an exception the pipeline raises
-  // (local I/O, SQLite, a defect) is the receiver's failure, answered typed.
-  try {
-    const admission = await receiver.acceptOffer(offer);
-    if (admission.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
-      sendControl(socket, abortMessage(offer.transferId, admission.reason));
-      return snapshotTransferAborted(
-        admission.reason, {reasons: admission.reasons});
-    }
-    sendControl(socket, admission.accept);
-    let verified = admission.resumeChunkCount;
-    while (verified < admission.chunkCount) {
-      if (signal?.aborted) {
-        sendControl(socket,
-          abortMessage(offer.transferId, ABORT.TRANSFER_CANCELLED));
-        await receiver.cancel();
-        return snapshotTransferAborted(ABORT.TRANSFER_CANCELLED,
-          {verifiedChunkCount: verified});
-      }
-      sendControl(socket, {
-        kind: KIND.CHUNK_REQUEST,
-        transferId: offer.transferId,
-        chunkIndex: verified,
-      });
-      const frame = await inbox.next();
-      const awaited = await classifyAwaitedChunkFrame(
-        {socket, receiver, transferId: offer.transferId, frame, verified});
-      if (awaited.aborted) {
-        return awaited.aborted;
-      }
-      if (awaited.retry) {
-        continue;
-      }
-      const applied = await receiver.receiveChunkFrame(
-        awaited.chunk.header, awaited.chunk.bytes);
-      if (applied.outcome !== CHUNK_OUTCOME.VERIFIED) {
-        sendControl(socket, abortMessage(offer.transferId, applied.reason));
-        return snapshotTransferAborted(
-          applied.reason, {verifiedChunkCount: verified});
-      }
-      verified = applied.verifiedChunkCount;
-      onChunkVerified?.(Object.freeze({verifiedChunkCount: verified}));
-    }
-    const completion = await receiver.complete();
-    if (completion.outcome !== OUTCOME.COMPLETED) {
-      sendControl(socket, abortMessage(offer.transferId, completion.reason));
-      return Object.freeze({
-        ...completion,
-        resumeMode: admission.resumeMode,
-        resumeChunkCount: admission.resumeChunkCount,
-      });
-    }
-    sendControl(socket, {kind: KIND.COMPLETE, transferId: offer.transferId});
+  return {aborted: null};
+}
+
+async function receiveAcceptedOffer(context) {
+  const {
+    socket, inbox, receiver, offer, signal, idleTimeoutMs, onChunkVerified,
+  } = context;
+  const admission = await receiver.acceptOffer(offer);
+  if (admission.outcome !== ACCEPT_OUTCOME.ACCEPTED) {
+    sendControl(socket, abortMessage(offer.transferId, admission.reason));
+    return snapshotTransferAborted(
+      admission.reason, {reasons: admission.reasons});
+  }
+  sendControl(socket, admission.accept);
+  const looped = await runAcceptedReceiveLoop({
+    socket, inbox, receiver, offer, admission, signal, idleTimeoutMs,
+    onChunkVerified,
+  });
+  if (looped.aborted) {
+    return looped.aborted;
+  }
+  const completion = await receiver.complete();
+  if (completion.outcome !== OUTCOME.COMPLETED) {
+    sendControl(socket, abortMessage(offer.transferId, completion.reason));
     return Object.freeze({
       ...completion,
       resumeMode: admission.resumeMode,
       resumeChunkCount: admission.resumeChunkCount,
     });
-  } catch (error) {
-    return await receiverFailed(socket, receiver, offer.transferId, error);
+  }
+  sendControl(socket, {kind: KIND.COMPLETE, transferId: offer.transferId});
+  return Object.freeze({
+    ...completion,
+    resumeMode: admission.resumeMode,
+    resumeChunkCount: admission.resumeChunkCount,
+  });
+}
+
+async function receiveSnapshotTransfer(options) {
+  const {socket, signal, onChunkVerified} = options;
+  const handshakeTimeoutMs = resolveHandshakeTimeoutMs(options);
+  const idleTimeoutMs = resolveIdleTimeoutMs(options);
+  const inbox = createTransferFrameInbox(socket, signal);
+  const receiver = createSnapshotTransferReceiver(options);
+  let completedNormally = false;
+  try {
+    const opening = await awaitTransferOffer(inbox, handshakeTimeoutMs);
+    if (opening.aborted) {
+      return opening.aborted;
+    }
+    const offer = opening.offer;
+    // Every refusal below is a typed abort; an exception the pipeline raises
+    // (local I/O, SQLite, a defect) is the receiver's failure, answered typed.
+    try {
+      const result = await receiveAcceptedOffer({
+        socket, inbox, receiver, offer, signal, idleTimeoutMs, onChunkVerified,
+      });
+      completedNormally = result.outcome === OUTCOME.COMPLETED;
+      return result;
+    } catch (error) {
+      return await receiverFailed(socket, receiver, offer.transferId, error);
+    }
+  } finally {
+    inbox.dispose();
+    if (!completedNormally) {
+      closeSocketAfterFlush(socket);
+    }
   }
 }
 

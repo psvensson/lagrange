@@ -43,6 +43,7 @@ import {
 } from './partition-constants.js';
 import {
   isRetryableManagedSplitTransition,
+  resolveForeignPreCutoverSplitDeferral,
   resolveManagedTransitionDeferral,
 } from './managed-split-retry-policy.js';
 import {refusesSplitSource} from './system-partition-split-refusal.js';
@@ -148,17 +149,17 @@ function resolveProposalSchedule(transition, retry, context) {
     nowMs: context?.nowMs,
     tableId: context?.tableId ?? null,
     localWorkflowOwnerId: context?.localWorkflowOwnerId ?? null,
-  });
+  }) || resolveForeignPreCutoverSplitDeferral(transition, context);
   const deferred = deferral !== null;
   return {
     nextAttemptAt: deferred ? deferral.nextAttemptAt : (retry.nextAttemptAt || null),
-    retryDue: !deferred && resolveProposalRetryDue(retry.nextAttemptAt, context.nowMs),
+    retryDue: !deferred && resolveProposalRetryDue(retry.nextAttemptAt, context?.nowMs),
     deferralReason: deferred ? deferral.reason : null,
   };
 }
 
 function describeOutstandingSplitProposal(transition, context) {
-  const partitionId = resolveOutstandingSplitSourceId(transition, context?.nowMs);
+  const partitionId = resolveOutstandingSplitSourceId(transition, context);
   if (!partitionId) {
     return null;
   }
@@ -179,14 +180,20 @@ function describeOutstandingSplitProposal(transition, context) {
 }
 
 /**
- * The source partition id of a retryable split transition, else null.
+ * The source partition id of a retryable split transition (or a foreign-leased
+ * abandonable pre-cutover split transition awaiting lease expiry), else null.
  * @param {Object|null} transition - Parsed {state, metadata}.
+ * @param {Object|null} [context=null] - {nowMs, localWorkflowOwnerId}.
  * @return {string|null}
  */
-function resolveOutstandingSplitSourceId(transition, nowMs = null) {
+function resolveOutstandingSplitSourceId(transition, context = null) {
   const metadata = transition?.metadata;
-  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT ||
-      !isRetryableManagedSplitTransition(transition, nowMs)) {
+  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT) {
+    return null;
+  }
+  const nowMs = context?.nowMs ?? null;
+  if (!isRetryableManagedSplitTransition(transition, nowMs) &&
+      resolveForeignPreCutoverSplitDeferral(transition, context) === null) {
     return null;
   }
   const partitionId =

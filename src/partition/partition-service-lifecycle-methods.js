@@ -13,6 +13,9 @@ import {
 } from '../node/replica-transport-handler-identity.js';
 import {endReplicaLeadershipTenure} from '../raft/replica-leadership-state.js';
 import {assertRaftOperationSucceeded} from '../raft/raft-operation-port.js';
+import {
+  abortAndDrainServiceSnapshotCatchup,
+} from '../raft/snapshot-catchup.js';
 import {stopReplicaAdmission} from './partition-replica-admission.js';
 import {
   CUSTODY_ERROR_CODE,
@@ -221,6 +224,7 @@ class PartitionServiceLifecycleMethods {
       this.stopPeriodicSizeUpdates();
       this.stopPreparedStateHoldTimeoutSweep();
       await this.snapshotCadence?.whenIdle?.();
+      await abortAndDrainServiceSnapshotCatchup(this);
       this.roleMutationHelper.shutdown();
       this.leaderNodeMutationHelper.shutdown();
       clearPartitionLifecycleListeners(this);

@@ -55,6 +55,8 @@ const RAFT_SNAPSHOT_TRANSFER_ABORT_REASON = Object.freeze({
   PUBLICATION_INVALID: 'publication_invalid',
   TRANSFER_CANCELLED: 'transfer_cancelled',
   CHANNEL_CLOSED: 'channel_closed',
+  HANDSHAKE_TIMEOUT: 'handshake_timeout',
+  TRANSFER_IDLE_TIMEOUT: 'transfer_idle_timeout',
   // The receiver could not complete for a reason that is not evidence about
   // the payload (its own I/O or SQLite, or a defect): sent so the sender's serve
   // ends; a payload that fails validation keeps answering publication_invalid.

@@ -211,13 +211,17 @@ for (const family of Object.keys(FAMILY)) {
       const raced = await armed.promise;
       t.comment(`racer: ${JSON.stringify(raced?.result ?? raced?.threw ??
         raced?.accepted ?? null)}`);
-      t.equal(provisioned.length, 1, 'A sent exactly one create');
-      t.same(dispatchedTargetsOf(store), provisioned,
-        'the durable mark of the target whose create was sent is DISPATCHED');
+      const expectedCount = family === 'split' ? 2 : 1;
+      t.equal(provisioned.length, expectedCount,
+        `A sent ${expectedCount} create(s)`);
+      t.same(dispatchedTargetsOf(store).sort(), [...provisioned].sort(),
+        'the durable mark of every target whose create was sent is DISPATCHED');
       const workflowId = store.metadata().workflowId;
       const live = a.workflow.workflowCoordinator.getWorkflowById(workflowId);
-      t.equal(live?.metadata?.targetProvisioning?.[provisioned[0]], DISPATCHED,
-        'the projection agrees with the record');
+      for (const targetId of provisioned) {
+        t.equal(live?.metadata?.targetProvisioning?.[targetId], DISPATCHED,
+          `the projection agrees with the record for ${targetId}`);
+      }
       t.equal(store.metadata().workflowOwnerId, 'owner-A',
         'A still holds the record');
     });
@@ -266,10 +270,12 @@ for (const family of Object.keys(FAMILY)) {
       t.ok(store.partitionIds().includes(target), 'its row survives');
       if (family === 'split') {
         const {pendingChildren, receipts} = store.metadata().splitDescriptorCleanup;
-        t.same(pendingChildren, [target], 'only the dispatched child still awaits its members');
-        const [other] = store.metadata().targetPartitionIds.filter((id) => id !== target);
-        t.same(store.partitionDeletesBy('B'), [other], 'B deleted the never-provisioned descriptor');
-        t.same(receipts.map(({partitionId, disposition}) => [partitionId, disposition]), [[other, 'deleted']]);
+        t.same([...pendingChildren].sort(), [...provisioned].sort(),
+          'every dispatched child still awaits its members');
+        t.same(store.partitionDeletesBy('B'), [],
+          'B deleted no dispatched child descriptor');
+        t.same(receipts, [],
+          'no dispatched child received a premature deleted receipt');
       }
     });
   }
