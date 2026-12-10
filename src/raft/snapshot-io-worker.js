@@ -1,8 +1,9 @@
 // Off-thread snapshot I/O worker and streaming file/durability primitives
 // shared by snapshot checkpoint creation, verification, transfer, and install.
-// Runs heavy SQLite scrub/VACUUM/validation, streaming SHA-256 verification,
-// and staged install copy+hash on a lazily spawned worker_threads Worker
-// (unref'd when idle so process/test exit is never blocked).
+// Runs off-thread SQLite VACUUM INTO checkpoint backup, scrub/VACUUM/validation,
+// wal_checkpoint(PASSIVE), streaming SHA-256 verification, and staged install
+// copy+hash on a lazily spawned worker_threads Worker (unref'd when idle so
+// process/test exit is never blocked).
 
 import {createHash, randomBytes} from 'node:crypto';
 import fs from 'node:fs';
@@ -58,6 +59,11 @@ const DIRECTORY_MODE = 0o700;
 const TEMP_TOKEN_BYTES = 8;
 const NO_COMMITTED_HLC = '0';
 const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
+// ends-on: SQLite lock contention on source replica database clears
+const WORKER_SQLITE_TIMEOUT_MS = 5000;
+const PRAGMA_SYNCHRONOUS_OFF = 'synchronous = OFF';
+const VACUUM_INTO_SQL = 'VACUUM INTO ?';
+const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
 
 function resolveSnapshotIoWorkerScriptPath() {
   return resolvePackagedRuntimeFile({
@@ -97,10 +103,12 @@ const WORKER_ERROR_DEFAULT = Object.freeze({
 });
 
 const SNAPSHOT_WORKER_TASK = Object.freeze({
+  BACKUP_CHECKPOINT: 'backup-checkpoint',
   SEAL_CHECKPOINT: 'seal-checkpoint',
   READ_CHECKPOINT: 'read-checkpoint',
   STAGE_INSTALL: 'stage-install',
   FILE_DIGEST: 'file-digest',
+  WAL_CHECKPOINT_PASSIVE: 'wal-checkpoint-passive',
 });
 
 function unreadableFact(error) {
@@ -419,9 +427,24 @@ function readRaftRsCheckpointFacts(copyDb, groupId) {
   });
 }
 
+function backupCheckpointInWorker({sourceDbPath, stagingPayloadPath}) {
+  const sourceConn = new Database(sourceDbPath, {
+    readonly: true,
+    timeout: WORKER_SQLITE_TIMEOUT_MS,
+  });
+  try {
+    sourceConn.pragma(PRAGMA_SYNCHRONOUS_OFF);
+    sourceConn.prepare(VACUUM_INTO_SQL).run(stagingPayloadPath);
+    return {ok: true};
+  } finally {
+    sourceConn.close();
+  }
+}
+
 function prepareCopyDbInWorker(stagingPayload, raftRsGroupId, entity) {
   const copyDb = new Database(stagingPayload);
   try {
+    copyDb.pragma(PRAGMA_SYNCHRONOUS_OFF);
     if (hasPendingPreparedParticipantTransactions(copyDb)) {
       return {
         prepared: false,
@@ -533,8 +556,28 @@ function fileDigestInWorker({filePath}) {
   return {exists: true, ...streamedFileDigestSync(filePath)};
 }
 
+function walCheckpointPassiveInWorker({sourceDbPath}) {
+  const conn = new Database(sourceDbPath, {
+    fileMustExist: true,
+    timeout: WORKER_SQLITE_TIMEOUT_MS,
+  });
+  try {
+    const rows = conn.pragma(WAL_CHECKPOINT_PASSIVE_PRAGMA);
+    const row = Array.isArray(rows) ? rows[0] : rows;
+    return {
+      busy: Number.isFinite(row?.busy) ? row.busy : 0,
+      log: Number.isFinite(row?.log) ? row.log : 0,
+      checkpointed: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
+    };
+  } finally {
+    conn.close();
+  }
+}
+
 function executeWorkerTask(task, payload) {
   switch (task) {
+  case SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT:
+    return backupCheckpointInWorker(payload);
   case SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT:
     return sealCheckpointInWorker(payload);
   case SNAPSHOT_WORKER_TASK.READ_CHECKPOINT:
@@ -543,6 +586,8 @@ function executeWorkerTask(task, payload) {
     return stageInstallInWorker(payload);
   case SNAPSHOT_WORKER_TASK.FILE_DIGEST:
     return fileDigestInWorker(payload);
+  case SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE:
+    return walCheckpointPassiveInWorker(payload);
   default:
     throw new Error(`Unknown snapshot worker task: ${String(task)}`);
   }

@@ -17,6 +17,10 @@ import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
 import {listCheckpointGenerations} from '../../src/raft/snapshot-checkpoint-store.js';
+import {
+  SNAPSHOT_WORKER_TASK,
+  runSnapshotWorkerTask,
+} from '../../src/raft/snapshot-io-worker.js';
 import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
 import {
   PERSISTED_TERM_STATE,
@@ -341,13 +345,18 @@ describe('partition snapshot cadence', () => {
       const backupGate = new Promise((resolve) => {
         releaseBackup = resolve;
       });
-      const origBackup = db.backup.bind(db);
       let dbOpenWhenBackupResumed = null;
-      db.backup = async (target) => {
-        backupStarted();
-        await backupGate;
-        dbOpenWhenBackupResumed = db.open;
-        return origBackup(target);
+      let sealCalls = 0;
+      const runWorkerTask = async (task, payload) => {
+        if (task === SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT) {
+          backupStarted();
+          await backupGate;
+          dbOpenWhenBackupResumed = db.open;
+        }
+        if (task === SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT) {
+          sealCalls += 1;
+        }
+        return runSnapshotWorkerTask(task, payload);
       };
 
       const service = new EventEmitter();
@@ -380,7 +389,9 @@ describe('partition snapshot cadence', () => {
           transportHandler: null,
         },
       );
-      service.snapshotCadence = createPartitionSnapshotCadence({service, entryThreshold: 1});
+      service.snapshotCadence = createPartitionSnapshotCadence({
+        service, entryThreshold: 1, runWorkerTask,
+      });
 
       const tickPromise = service.snapshotCadence.tick(Date.now());
       await backupEntered;
@@ -398,6 +409,7 @@ describe('partition snapshot cadence', () => {
       releaseBackup();
       const [tickOutcome] = await Promise.all([tickPromise, shutdownPromise]);
       assert.equal(dbOpenWhenBackupResumed, true, 'DB remained open until backup completed');
+      assert.equal(sealCalls, 0, 'post-backup fence skips SEAL_CHECKPOINT on retiring shutdown');
       assert.equal(shutdownResolved, true, 'shutdown completed cleanly after cadence tick settled');
       assert.equal(db.open, false, 'DB closed after in-flight cadence tick finished');
       assert.equal(tickOutcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER);
@@ -406,7 +418,7 @@ describe('partition snapshot cadence', () => {
       assert.deepEqual(loggedErrors, [], 'zero cadence tick errors logged during shutdown');
     });
 
-    it('closed-DB db.backup() on retiring replica returns typed NOT_LEADER without logging error', async (t) => {
+    it('closed-DB off-thread backup failure on retiring replica returns typed NOT_LEADER without logging error', async (t) => {
       const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-close-p1');
       LoggingService.resetInstance();
       const logging = LoggingService.getInstance();
@@ -431,14 +443,18 @@ describe('partition snapshot cadence', () => {
         isShutdown: false,
         isShuttingDown: false,
       };
-      const origBackup = db.backup.bind(db);
-      db.backup = async (target) => {
-        service.isShuttingDown = true;
-        db.close();
-        return origBackup(target);
+      const runWorkerTask = async (task, payload) => {
+        if (task === SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT) {
+          service.isShuttingDown = true;
+          db.close();
+          fs.rmSync(dbPath, {force: true});
+        }
+        return runSnapshotWorkerTask(task, payload);
       };
 
-      const cadence = createPartitionSnapshotCadence({service, entryThreshold: 1});
+      const cadence = createPartitionSnapshotCadence({
+        service, entryThreshold: 1, runWorkerTask,
+      });
       const outcome = await cadence.tick(Date.now());
       assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER);
       assert.deepEqual(loggedErrors, [],
@@ -447,8 +463,8 @@ describe('partition snapshot cadence', () => {
   });
 
   describe('bounded default cadence thresholds and post-compaction WAL hygiene', () => {
-    it('exports bounded default thresholds (16 MiB byte ceiling, 2,500 entry ceiling)', () => {
-      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 16 * 1024 * 1024);
+    it('exports bounded default thresholds (64 MiB byte ceiling, 2,500 entry ceiling)', () => {
+      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 64 * 1024 * 1024);
       assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD, 2500);
     });
 
@@ -490,7 +506,7 @@ describe('partition snapshot cadence', () => {
       const cadence = createPartitionSnapshotCadence({service});
       const outcome = await cadence.tick(Date.now());
       assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED,
-        '2,600 small entries (< 16 MiB) must trigger compaction under default 2,500 threshold');
+        '2,600 small entries (< 64 MiB) must trigger compaction under default 2,500 threshold');
       assert.ok(outcome.compaction.removedEntryCount >= 2600);
 
       // evaluatePartitionSnapshotCadence also defaults to 2,500 (not 10,000).
@@ -643,6 +659,94 @@ describe('partition snapshot cadence', () => {
       const walSizeAfter = fs.existsSync(walPath) ? fs.statSync(walPath).size : 0;
       assert.equal(walSizeAfter, 0,
         'post-compaction WAL hygiene truncates unpinned replica -wal to 0 bytes');
+    });
+
+    it('W1.5 runs WAL_CHECKPOINT_PASSIVE off-thread and guards main-thread TRUNCATE after await', async (t) => {
+      const {dbPath, db, partitionId} = seedCadenceFixture(t, 'cadence-wal-worker-p1');
+      db.pragma('journal_mode = WAL');
+      const payload = Buffer.from('Z'.repeat(4096), 'utf8').toString('base64');
+      const appendBatch = (fromIdx, toIdx) => {
+        db.transaction(() => {
+          const ins = db.prepare(
+            'INSERT OR REPLACE INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+          );
+          for (let idx = fromIdx; idx <= toIdx; idx += 1) {
+            ins.run(partitionId, idx, payload);
+          }
+          db.prepare('UPDATE _raft_rs_hard_state SET commit_index = ? WHERE group_id = ?')
+            .run(toIdx, partitionId);
+          db.prepare('UPDATE _raft_rs_applied_state SET applied_index = ? WHERE group_id = ?')
+            .run(toIdx, partitionId);
+        })();
+      };
+      appendBatch(1, 25);
+
+      const mainPragmas = [];
+      const origPragma = db.pragma.bind(db);
+      db.pragma = (sql, options) => {
+        mainPragmas.push(sql);
+        return origPragma(sql, options);
+      };
+      const workerTasks = [];
+      const service = {
+        partitionId,
+        tableName: 'items',
+        dbPath,
+        db,
+        role: RAFT_ROLE.LEADER,
+        isShutdown: false,
+        isShuttingDown: false,
+      };
+      const cadence = createPartitionSnapshotCadence({
+        service,
+        entryThreshold: 10,
+        runWorkerTask: async (task, taskPayload) => {
+          workerTasks.push(task);
+          return runSnapshotWorkerTask(task, taskPayload);
+        },
+      });
+      const outcome1 = await cadence.tick(Date.now());
+      assert.equal(outcome1.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+      assert.ok(workerTasks.includes(SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT),
+        'BACKUP_CHECKPOINT ran on worker');
+      assert.ok(workerTasks.includes(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE),
+        'WAL_CHECKPOINT_PASSIVE ran on worker');
+      assert.equal(
+        mainPragmas.filter((sql) => sql.includes('PASSIVE')).length,
+        0,
+        'main thread never executed wal_checkpoint(PASSIVE)',
+      );
+      assert.equal(
+        mainPragmas.filter((sql) => sql === 'wal_checkpoint(TRUNCATE)').length,
+        1,
+        'main thread executed sub-ms wal_checkpoint(TRUNCATE) once idle PASSIVE completed',
+      );
+      const walPath = `${dbPath}-wal`;
+      assert.equal(fs.existsSync(walPath) ? fs.statSync(walPath).size : 0, 0,
+        'idle replica -wal truncated to 0 bytes');
+
+      // Now close DB during off-thread WAL_CHECKPOINT_PASSIVE -> main-thread TRUNCATE must be skipped.
+      appendBatch(26, 50);
+      mainPragmas.length = 0;
+      const closingCadence = createPartitionSnapshotCadence({
+        service,
+        entryThreshold: 10,
+        runWorkerTask: async (task, taskPayload) => {
+          const result = await runSnapshotWorkerTask(task, taskPayload);
+          if (task === SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE) {
+            service.isShuttingDown = true;
+            db.close();
+          }
+          return result;
+        },
+      });
+      const outcome2 = await closingCadence.tick(Date.now());
+      assert.equal(outcome2.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
+      assert.equal(
+        mainPragmas.filter((sql) => sql === 'wal_checkpoint(TRUNCATE)').length,
+        0,
+        'post-await db.open guard skips main-thread TRUNCATE when DB closed during worker PASSIVE',
+      );
     });
   });
 });
