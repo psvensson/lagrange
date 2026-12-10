@@ -33,6 +33,9 @@ import {
 import {
   getPartitionRowFromCache,
 } from '../bootstrap/system-partition-classification.js';
+import {
+  hasHealthyReplicaOutsideNodeSet,
+} from './move-planner-stability-helpers.js';
 const MOVE_PLANNER_LITERAL = Object.freeze({
   MOVEPLANNER_REQUIRES_ENTITYID: 'MovePlanner requires entityId',
   MOVEPLANNER_REQUIRES_ENTITYTYPE: 'MovePlanner requires entityType',
@@ -129,6 +132,47 @@ class MovePlannerPlacementTailMethods {
     const nodeIds = this.moveStateProvider
       ?.getTransientlyDeferredProcessAliveMemberNodeIds?.();
     return nodeIds instanceof Set ? nodeIds : new Set();
+  }
+
+  resolveProtectedDeferredMemberNodeIdsForReplicas(replicas, nodes) {
+    if (!hasHealthyReplicaOutsideNodeSet(replicas, nodes)) {
+      return new Set();
+    }
+    return this.getTransientlyDeferredProcessAliveMemberNodeIds();
+  }
+
+  createProtectedDeferredMemberNodeMatcher(targetState) {
+    const targetProtected = new Set(
+      Array.isArray(targetState?.protectedDeferredMemberNodeIds) ?
+        targetState.protectedDeferredMemberNodeIds : [],
+    );
+    let liveProtected = null;
+    return (nodeId) => {
+      if (targetProtected.has(nodeId)) {
+        return true;
+      }
+      liveProtected ??= this.getTransientlyDeferredProcessAliveMemberNodeIds();
+      return liveProtected.has(nodeId);
+    };
+  }
+
+  resolveDeferredForObservation(
+    policy,
+    healthyReplicas,
+    readyNodes,
+    includeDataAffinity = false,
+  ) {
+    const hasPins = Array.isArray(policy?.activationPinNodeIds) &&
+      policy.activationPinNodeIds.length > 0;
+    const needsDeferred = hasPins ||
+      (includeDataAffinity &&
+        policy?.placementConstraints?.preferDataAffinity === true);
+    return needsDeferred ?
+      this.resolveProtectedDeferredMemberNodeIdsForReplicas(
+        healthyReplicas,
+        readyNodes,
+      ) :
+      new Set();
   }
 
   buildPlacementOwnerPolicyDecision(options = {}) {

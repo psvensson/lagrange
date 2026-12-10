@@ -256,11 +256,8 @@ class MovePlannerMoveCalculationMethods {
       Array.isArray(targetState?.activationPinNodeIds) ?
         targetState.activationPinNodeIds : [],
     );
-    const protectedDeferredMemberNodeIds = new Set([
-      ...this.getTransientlyDeferredProcessAliveMemberNodeIds(),
-      ...(Array.isArray(targetState?.protectedDeferredMemberNodeIds) ?
-        targetState.protectedDeferredMemberNodeIds : []),
-    ]);
+    const isProtectedDeferredMemberNode =
+      this.createProtectedDeferredMemberNodeMatcher(targetState);
     const isDegradedPlacement = !!targetState?.degraded;
     const nodesWithAddTransitional =
       transitionSnapshot.nodesWithEntityAddTransitional;
@@ -610,7 +607,7 @@ class MovePlannerMoveCalculationMethods {
       }
       // Never evict healthy incumbents on a transiently deferred processAlive
       // member node as NODE_NOT_IN_TARGET or degraded-replace.
-      if (targetCount === 0 && protectedDeferredMemberNodeIds.has(nodeId)) {
+      if (targetCount === 0 && isProtectedDeferredMemberNode(nodeId)) {
         continue;
       }
       const countedOnNode = new Set(countedPlacementReplicas());

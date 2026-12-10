@@ -690,7 +690,7 @@ function createMovePlannerStateMethods(deps = {}) {
         availableNodes :
         this.moveStateProvider.getAvailableNodes();
       const protectedDeferredMemberNodeIds =
-        this.getTransientlyDeferredProcessAliveMemberNodeIds();
+        this.resolveDeferredForObservation(policy, healthyReplicas, readyNodes, true);
       const effectiveTargetCount =
         resolveEffectiveTargetReplicaCountForObservation({
           entityType: this.entityType, policy, healthyReplicas, readyNodes,
@@ -737,7 +737,7 @@ function createMovePlannerStateMethods(deps = {}) {
         entityType: this.entityType, policy, healthyReplicas,
         readyNodes: availableNodes, targetCount: baseTargetCount,
         protectedDeferredMemberNodeIds:
-          this.getTransientlyDeferredProcessAliveMemberNodeIds(),
+          this.resolveDeferredForObservation(policy, healthyReplicas, availableNodes),
       });
       const replicaCountDecision = buildReplicaCountPolicyDecision({
         healthyReplicaCount: healthyReplicas.length,

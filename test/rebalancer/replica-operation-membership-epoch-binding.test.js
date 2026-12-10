@@ -52,6 +52,9 @@ import {
   MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE,
   decodeMembershipPublicationEpochBinding,
 } from '../../src/rebalancer/replica-operation-membership-epoch-binding.js';
+import {
+  isValidNonTerminalMonotonicForwardOperation,
+} from '../../src/rebalancer/replica-operation-update-outcome.js';
 import {createMockCache} from './test-helpers.js';
 import {
   TEST_NODE_ID,
@@ -119,6 +122,8 @@ const DECODE_CONSUMERS = Object.freeze([
   'src/rebalancer/replica-operation-creation-request.js',
   // The placement admission statement validates the epoch it carries.
   'src/rebalancer/replica-placement-owner-admission-statement.js',
+  // Forward-progress subject matching decodes expected and observed epoch bindings.
+  'src/rebalancer/replica-operation-update-outcome.js',
 ]);
 // Encode, SQL-text, schema, and pass-through sites: they mention the field
 // but never interpret its value.
@@ -729,6 +734,121 @@ async (t) => {
     consumers.size,
     `${consumers.size} behaviour-changing readers, one canonical decode`,
   );
+});
+
+test('E8b-forward-progress-epoch-binding: isValidNonTerminalMonotonicForwardOperation ' +
+  'matches unbound/bound-0/bound-N canonically and rejects mismatched or invalid epochs',
+async (t) => {
+  const baseCreatedAt = 1_700_000_000_000;
+  const baseExpected = {
+    operationId: 'op-forward-epoch-1',
+    type: MALFORMED_TYPE,
+    partitionId: 'p-forward-epoch-1',
+    entityType: MALFORMED_ENTITY_TYPE,
+    entityId: 'p-forward-epoch-1',
+    sourceNodeId: TEST_NODE_ID,
+    targetNodeId: TEST_TARGET_NODE_ID,
+    replicaId: 'p-forward-epoch-1-r1',
+    workflowStep: 'PENDING',
+    status: 'pending',
+    completedAt: null,
+    createdAt: baseCreatedAt,
+    updatedAt: baseCreatedAt,
+    stepsHistory: [{step: 'PENDING', timestamp: baseCreatedAt}],
+  };
+  const buildObserved = (epochOverride) => ({
+    ...baseExpected,
+    workflowStep: 'SENDING',
+    status: 'pending',
+    updatedAt: baseCreatedAt + 10,
+    stepsHistory: [
+      {step: 'PENDING', timestamp: baseCreatedAt},
+      {step: 'SENDING', timestamp: baseCreatedAt + 10},
+    ],
+    ...epochOverride,
+  });
+
+  // Unbound combinations (undefined / null) match canonically.
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected},
+      buildObserved({}),
+    ),
+    true,
+    'undefined vs undefined matches as UNBOUND',
+  );
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected, [EPOCH_FIELD]: null},
+      buildObserved({}),
+    ),
+    true,
+    'null vs undefined matches as UNBOUND',
+  );
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected},
+      buildObserved({[EPOCH_FIELD]: null}),
+    ),
+    true,
+    'undefined vs null matches as UNBOUND',
+  );
+
+  // Bound epoch 0 matches 0, never unbound.
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected, [EPOCH_FIELD]: CURRENT_EPOCH_ZERO},
+      buildObserved({[EPOCH_FIELD]: CURRENT_EPOCH_ZERO}),
+    ),
+    true,
+    'bound epoch 0 matches bound epoch 0',
+  );
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected, [EPOCH_FIELD]: CURRENT_EPOCH_ZERO},
+      buildObserved({[EPOCH_FIELD]: null}),
+    ),
+    false,
+    'bound epoch 0 does not match unbound null',
+  );
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected},
+      buildObserved({[EPOCH_FIELD]: CURRENT_EPOCH_ZERO}),
+    ),
+    false,
+    'unbound undefined does not match bound epoch 0',
+  );
+
+  // Positive bound epoch matches identical epoch and rejects mismatch.
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected, [EPOCH_FIELD]: CURRENT_EPOCH_TWO},
+      buildObserved({[EPOCH_FIELD]: CURRENT_EPOCH_TWO}),
+    ),
+    true,
+    'bound epoch 2 matches bound epoch 2',
+  );
+  t.equal(
+    isValidNonTerminalMonotonicForwardOperation(
+      {...baseExpected, [EPOCH_FIELD]: CURRENT_EPOCH_ONE},
+      buildObserved({[EPOCH_FIELD]: CURRENT_EPOCH_TWO}),
+    ),
+    false,
+    'bound epoch 1 does not match bound epoch 2',
+  );
+
+  // Invalid epochs fail closed even when both sides carry the same raw value.
+  for (const invalidValue of [NUMERIC_TEXT_TWO, '0', '', -1, 1.5, Number.NaN]) {
+    t.equal(
+      isValidNonTerminalMonotonicForwardOperation(
+        {...baseExpected, [EPOCH_FIELD]: invalidValue},
+        buildObserved({[EPOCH_FIELD]: invalidValue}),
+      ),
+      false,
+      `invalid epoch (${typeof invalidValue}:${String(invalidValue)}) fails closed`,
+    );
+  }
 });
 
 test('shutdown: release the shared durable replica_operations partition',

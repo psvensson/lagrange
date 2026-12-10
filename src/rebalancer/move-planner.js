@@ -703,7 +703,10 @@ class MovePlanner {
       this.getCurrentReplicas();
     const protectedDeferredMemberNodeIds = diag.descriptorEpochRejected === true ?
       new Set() :
-      this.getTransientlyDeferredProcessAliveMemberNodeIds();
+      this.resolveProtectedDeferredMemberNodeIdsForReplicas(
+        effectiveReplicas,
+        nodes,
+      );
     const {retainedDeferredIncumbentNodeIds, remainingBaseTargetCount} =
       resolveDeferredMemberRetentionForPlacement({
         currentReplicas: effectiveReplicas,

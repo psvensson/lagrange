@@ -320,8 +320,10 @@ const RATCHET_TARGETS = [
     // 582/20702 -> 577/20496 on the checker hint.
     // 2026-12-09 (Tracks S1-S4 scale stack): tightened 577/20496 -> 575/20447
     // on the checker hint.
-    baselineCloneGroupCount: 575,
-    baselineDuplicatedLineCount: 20447,
+    // 2026-12-10 (Wave 1 pre-push change-proof fixes): tightened 575/20447 ->
+    // 574/20412 on the checker hint.
+    baselineCloneGroupCount: 574,
+    baselineDuplicatedLineCount: 20412,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

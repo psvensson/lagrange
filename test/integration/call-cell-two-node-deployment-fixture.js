@@ -5,10 +5,11 @@
  * self-default over the system table cache is what routes), the invoker
  * assembled by the REAL attachCallCellInvoker bootstrap module against a
  * real SQLQueryEngine whose coordination SQL executes against the
- * REGISTERED call_cell_reduce_slots / call_cell_reduce_results system
- * tables (DDL generated from their schema objects into real per-partition
- * SQLite), and shard runs spread deterministically across replicas on
- * BOTH nodes by their slot-scoped wire identities.
+ * REGISTERED call_cell_reduce_slots / call_cell_reduce_results /
+ * call_activation_leases system tables (DDL generated from their schema
+ * objects into real per-partition SQLite), and shard runs spread
+ * deterministically across replicas on BOTH nodes by their slot-scoped
+ * wire identities.
  *
  * Consumed by the production-wiring evidence test and the HTTP-to-call
  * composition proof, which layers a request Cell (real driver + bridge)
@@ -31,9 +32,8 @@ import {
   generateCreateTableSQL,
 } from '../../src/bootstrap/system-table-schema-sql.js';
 import {
-  CALL_CELL_REDUCE_RESULTS_SCHEMA,
-  CALL_CELL_REDUCE_SLOTS_SCHEMA,
-} from '../../src/bootstrap/system-table-runtime-schema-definitions.js';
+  getSchemaByTableName,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
 import {ConfigurationManager} from
   '../../src/config/configuration-manager.js';
@@ -210,6 +210,21 @@ function createDeploymentRows() {
   return {artifact, binding, bindingRow, definition, serviceId};
 }
 
+const COORDINATION_TABLE_NAMES = Object.freeze([
+  TABLES.CALL_ACTIVATION_LEASES,
+  TABLES.CALL_CELL_REDUCE_RESULTS,
+  TABLES.CALL_CELL_REDUCE_SLOTS,
+]);
+
+function createSchemaDatabase(schema) {
+  const database = new Database(':memory:');
+  database.exec(generateCreateTableSQL(schema));
+  for (const indexSql of generateCreateIndexSQL(schema)) {
+    database.exec(indexSql);
+  }
+  return database;
+}
+
 // Real per-partition SQLite storage: user shard partitions from hand DDL,
 // coordination partitions from the REGISTERED system table schemas — the
 // same generators the bootstrap partition DDL path consumes.
@@ -222,22 +237,36 @@ function createPartitionStores() {
     for (const row of rows) insert.run(row.id, row.score, row.label);
     databases.set(partitionId, database);
   }
-  for (const schema of [
-    CALL_CELL_REDUCE_SLOTS_SCHEMA,
-    CALL_CELL_REDUCE_RESULTS_SCHEMA,
-  ]) {
-    const database = new Database(':memory:');
-    database.exec(generateCreateTableSQL(schema));
-    for (const indexSql of generateCreateIndexSQL(schema)) {
-      database.exec(indexSql);
-    }
-    databases.set(`${schema.tableName}-p1`, database);
+  for (const tableName of COORDINATION_TABLE_NAMES) {
+    const schema = getSchemaByTableName(tableName);
+    databases.set(`${schema.tableName}-p1`, createSchemaDatabase(schema));
   }
   return {
     databases,
     close() {
       for (const database of databases.values()) database.close();
     },
+  };
+}
+
+function buildOwnerFactReadWitness(partitionId, message) {
+  const leaderRead = message?.leaderRead || message?.payload?.leaderRead;
+  const floor = leaderRead?.floor;
+  if (!floor || floor.partitionId !== partitionId) {
+    return null;
+  }
+  return {
+    appliedIndex: Math.max(1, floor.index),
+    commitIndex: Math.max(1, floor.index),
+    currentTermApplied: true,
+    leaderRead: {floor: {...floor}, kind: leaderRead.kind},
+    observedAtMs: Date.now(),
+    partitionId,
+    role: PARTITION_RAFT_LEADER,
+    servingNodeId: NODE_A,
+    servingReplicaId: partitionId,
+    state: 'observed',
+    term: Math.max(1, floor.term),
   };
 }
 
@@ -251,8 +280,16 @@ function executePartitionSql(partitionStores, partitionId, message) {
   const params = message.params || message.payload?.params || [];
   if (/^\s*SELECT/iu.test(sql)) {
     const rows = database.prepare(sql).all(...params);
-    return {success: true, rows,
-      count: rows.length, partitionId};
+    const readAuthorityWitness = buildOwnerFactReadWitness(partitionId, message);
+    return {
+      success: true,
+      rows,
+      count: rows.length,
+      partitionId,
+      ...(readAuthorityWitness ?
+        {readAuthorityWitness, rowSetComplete: true} :
+        {}),
+    };
   }
   const outcome = database.prepare(sql).run(...params);
   return {success: true, rows: [],
@@ -454,6 +491,9 @@ async function composeTwoNodeDeployment(testContext, options = {}) {
   seedTableRouting(systemTableCache, TABLES.CALL_CELL_REDUCE_RESULTS,
     [`${TABLES.CALL_CELL_REDUCE_RESULTS}-p1`],
     {primaryKey: 'result_id'});
+  seedTableRouting(systemTableCache, TABLES.CALL_ACTIVATION_LEASES,
+    [`${TABLES.CALL_ACTIVATION_LEASES}-p1`],
+    {primaryKey: 'lease_id'});
 
   const rows = createDeploymentRows();
   systemTableCache.applySystemTableChange(
