@@ -76,6 +76,8 @@ const FANOUT_PLAN_KIND = Object.freeze({
 
 const MAX_GUARDED_PARTIAL_PARTITIONS = 1073741824; // 2^30
 const INT64_MAX_BIGINT = 9223372036854775807n;
+const ZERO = 0;
+const ONE = 1;
 const ASC_DIRECTION = 'ASC';
 const STAR_SYMBOL = '*';
 const UNBOUND_PARAM_PREFIX = 'Unbound parameter index: ';
@@ -364,6 +366,96 @@ function canPushDistinctToPartition(ast, selectStar, selectLowerSet, orderCols, 
   return [...orderCols].every((col) => selectLowerSet.has(col.toLowerCase()));
 }
 
+function hasZeroLimitOffset(limitClause) {
+  const offset = limitClause?.offset;
+  return offset === null || offset === undefined || offset === ZERO;
+}
+
+function matchesSourceTableQualifier(qualifier, fromClause) {
+  if (!qualifier) {
+    return true;
+  }
+  const sourceName = fromClause?.alias || fromClause?.name || '';
+  return typeof sourceName === 'string' &&
+    sourceName.length > ZERO &&
+    qualifier.toLowerCase() === sourceName.toLowerCase();
+}
+
+function isBareIdentityColumnRef(col, fromClause) {
+  if (
+    col?.type !== EXPR_TYPE.COLUMN ||
+    col.expression?.type !== EXPR_TYPE.COLUMN_REF ||
+    typeof col.expression.column !== 'string'
+  ) {
+    return false;
+  }
+  const hasAlias = col.alias !== null && col.alias !== undefined;
+  return !hasAlias &&
+    matchesSourceTableQualifier(col.expression.table, fromClause);
+}
+
+function matchesPartitionColumnRef(partCol, columnName) {
+  return (
+    partCol?.type === EXPR_TYPE.COLUMN &&
+    partCol.expression?.type === EXPR_TYPE.COLUMN_REF &&
+    partCol.expression.column === columnName &&
+    partCol.alias === null
+  );
+}
+
+function isExactBareColumnProjectionMatch(ast, partitionColumns) {
+  const astColumns = ast.columns;
+  if (astColumns.length !== partitionColumns.length) {
+    return false;
+  }
+  const seenLower = new Set();
+  for (let index = ZERO; index < astColumns.length; index += ONE) {
+    const col = astColumns[index];
+    if (!isBareIdentityColumnRef(col, ast.from)) {
+      return false;
+    }
+    const lowerName = col.expression.column.toLowerCase();
+    if (seenLower.has(lowerName)) {
+      return false;
+    }
+    seenLower.add(lowerName);
+    if (!matchesPartitionColumnRef(partitionColumns[index], col.expression.column)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function isExactStarProjectionMatch(ast, partitionColumns) {
+  return (
+    ast.columns.length === ONE &&
+    ast.columns[ZERO]?.type === EXPR_TYPE.STAR &&
+    matchesSourceTableQualifier(ast.columns[ZERO].table, ast.from) &&
+    partitionColumns.length === ONE &&
+    partitionColumns[ZERO]?.type === EXPR_TYPE.STAR
+  );
+}
+
+function isSingleFragmentPassthroughEligible(
+  ast,
+  partitionColumns,
+  rangeOrderedLimitScan,
+) {
+  if (!rangeOrderedLimitScan || !hasZeroLimitOffset(ast?.limit)) {
+    return false;
+  }
+  if (!Array.isArray(ast?.columns) || ast.columns.length === ZERO) {
+    return false;
+  }
+  if (!Array.isArray(partitionColumns)) {
+    return false;
+  }
+  if (isExactStarProjectionMatch(ast, partitionColumns)) {
+    return true;
+  }
+  return isExactBareColumnProjectionMatch(ast, partitionColumns);
+}
+
 function buildFragmentMergePlan(ast, params, schema) {
   const resolveParam = createParameterResolver(params);
   const schemaCols = Array.isArray(schema?.columns) ? schema.columns : [];
@@ -403,6 +495,11 @@ function buildFragmentMergePlan(ast, params, schema) {
     pushLimit,
     overfetchLimit,
   );
+  const singleFragmentPassthroughEligible = isSingleFragmentPassthroughEligible(
+    ast,
+    partitionColumns,
+    rangeOrderedLimitScan,
+  );
   const partitionAst = {
     type: ast.type,
     distinct: partitionDistinct,
@@ -437,6 +534,7 @@ function buildFragmentMergePlan(ast, params, schema) {
     coordinatorParams: renderedCoordinator.params,
     expectedColumns: resolveExpectedOutputColumns(ast),
     rangeOrderedLimitScan,
+    singleFragmentPassthroughEligible,
   };
 }
 

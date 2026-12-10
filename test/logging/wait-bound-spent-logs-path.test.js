@@ -202,6 +202,7 @@ test('deliverySource and targetService naming logs-p1 route wait_bound_spent ' +
   const {SQLQueryEngineStatementExecution} = await import(
     '../../src/query/sql-query-engine-statement-execution.js'
   );
+  const {SqlParseCache} = await import('../../src/query/sql-parse-cache.js');
   const consoleCalls = [];
   const regularErrorCalls = [];
   const fakeEngine = Object.assign(
@@ -219,11 +220,7 @@ test('deliverySource and targetService naming logs-p1 route wait_bound_spent ' +
           consoleCalls.push({level, msg, ctx});
         },
       },
-      parseCache: {
-        get: () => null,
-        set() {},
-        cloneAst: (ast) => ast,
-      },
+      parseCache: new SqlParseCache(),
       resolveFormationAnswerForIngress: () => null,
       transactionCoordinator: {getTransaction: () => null},
       authorizeRuntimeServiceStatement: async () => null,

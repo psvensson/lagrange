@@ -1,7 +1,17 @@
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
-import {SqlParseCache} from '../../src/query/sql-parse-cache.js';
-import {SQL_PARSE_CACHE} from '../../src/query/query-constants.js';
+import {
+  SQL_PARSE_CACHE_DEFAULT_MAX_TOTAL_CHARS,
+  SqlParseCache,
+} from '../../src/query/sql-parse-cache.js';
+import {
+  SHARED_SQL_AST_PARSE_MEMO,
+  SQL_PARSE_MEMO_MAX_SQL_LENGTH,
+  SQL_PARSE_MEMO_MAX_TOTAL_CHARS,
+  SqlAstParseMemo,
+} from '../../src/query/sql-parser-ast-memo.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {SQL_PARSE_CACHE, QUERY_ERROR_CODE} from '../../src/query/query-constants.js';
 
 describe('SqlParseCache', () => {
   describe('constructor', () => {
@@ -136,6 +146,156 @@ describe('SqlParseCache', () => {
       cache.set('q1', undefined, {v: 'new'});
       assert.equal(cache.cache.size, 2);
       assert.deepStrictEqual(cache.get('q1', undefined), {v: 'new'});
+    });
+  });
+
+  describe('64 KiB length cap, whitespace key parity, and byte-budget LRU', () => {
+    it('supports 64 KiB SQL text and normalizes surrounding whitespace', () => {
+      assert.equal(SQL_PARSE_MEMO_MAX_SQL_LENGTH, 65536);
+      const cache = new SqlParseCache();
+      const baseSql = `SELECT '${'a'.repeat(16_000)}'`;
+      const ast = {type: 'SELECT', rawSql: baseSql};
+
+      cache.set(`  \n${baseSql}\t  `, 'postgresql', ast);
+      assert.equal(cache.cache.size, 1);
+
+      const hitTrimmed = cache.get(baseSql, 'postgresql');
+      assert.equal(hitTrimmed.type, 'SELECT');
+      assert.equal(hitTrimmed.rawSql, baseSql);
+
+      const spacedLookup = `\t ${baseSql} \n`;
+      const hitSpaced = cache.get(spacedLookup, 'postgresql');
+      assert.equal(hitSpaced.type, 'SELECT');
+      assert.equal(hitSpaced.rawSql, spacedLookup);
+
+      const peeked = cache.peekReadOnly(`   ${baseSql}   `, 'postgresql');
+      assert.ok(peeked !== null);
+      assert.equal(cache.buildKey(`  ${baseSql}  `, 'postgresql'), `postgresql:${baseSql}`);
+
+      const oversized = `SELECT '${'x'.repeat(SQL_PARSE_MEMO_MAX_SQL_LENGTH + 1)}'`;
+      cache.set(oversized, 'postgresql', {type: 'SELECT'});
+      assert.equal(cache.get(oversized, 'postgresql'), null);
+      assert.equal(cache.peekReadOnly(oversized, 'postgresql'), null);
+    });
+
+    it('enforces the 2 MiB totalChars LRU budget on SqlParseCache under distinct 40 KiB queries', () => {
+      assert.equal(SQL_PARSE_CACHE_DEFAULT_MAX_TOTAL_CHARS, 2 * 1024 * 1024);
+      const cache = new SqlParseCache();
+      const payload = 'p'.repeat(40_900);
+      const queryAt = (idx) => `SELECT '${String(idx).padStart(4, '0')}:${payload}'`;
+
+      for (let i = 0; i < 70; i += 1) {
+        cache.set(queryAt(i), 'postgresql', {type: 'SELECT', idx: i});
+        assert.ok(
+          cache.totalChars <= cache.maxTotalChars,
+          `totalChars ${cache.totalChars} exceeded ${cache.maxTotalChars} at i=${i}`,
+        );
+      }
+
+      // Oldest 40 KiB entries were evicted; most recent remain cached.
+      assert.equal(cache.get(queryAt(0), 'postgresql'), null);
+      assert.equal(cache.get(queryAt(10), 'postgresql'), null);
+      assert.equal(cache.get(queryAt(69), 'postgresql')?.idx, 69);
+      assert.ok(cache.cache.size <= 51 && cache.cache.size >= 45);
+
+      // Re-inserting an existing key keeps totalChars accurate; clear() resets it to 0.
+      const beforeUpdate = cache.totalChars;
+      cache.set(queryAt(69), 'postgresql', {type: 'SELECT', idx: 690});
+      assert.equal(cache.totalChars, beforeUpdate);
+      assert.equal(cache.get(queryAt(69), 'postgresql')?.idx, 690);
+      cache.clear();
+      assert.equal(cache.totalChars, 0);
+      assert.equal(cache.cache.size, 0);
+
+      // An entry larger than a custom maxTotalChars is never admitted.
+      const tiny = new SqlParseCache(10, 32);
+      tiny.set('SELECT 123456789012345678901234567890', 'postgresql', {type: 'SELECT'});
+      assert.equal(tiny.cache.size, 0);
+      assert.equal(tiny.totalChars, 0);
+    });
+
+    it('enforces the 1 MiB totalChars LRU budget and whitespace parity on SqlAstParseMemo', () => {
+      assert.equal(SQL_PARSE_MEMO_MAX_TOTAL_CHARS, 1024 * 1024);
+      const memo = new SqlAstParseMemo();
+      const payload = 'm'.repeat(40_900);
+      const queryAt = (idx) => `INSERT INTO t VALUES (${idx}, '${payload}')`;
+
+      memo.recordClone('postgresql', `  ${queryAt(0)}  `, {
+        type: 'INSERT',
+        idx: 0,
+        rawSql: `  ${queryAt(0)}  `,
+      });
+      const parityHit = memo.readClone('postgresql', queryAt(0));
+      assert.equal(parityHit?.idx, 0);
+      assert.equal(parityHit?.rawSql, queryAt(0));
+
+      for (let i = 1; i < 40; i += 1) {
+        memo.recordClone('postgresql', queryAt(i), {type: 'INSERT', idx: i});
+        assert.ok(
+          memo.totalChars <= SQL_PARSE_MEMO_MAX_TOTAL_CHARS,
+          `memo totalChars ${memo.totalChars} exceeded 1 MiB at i=${i}`,
+        );
+      }
+
+      assert.equal(memo.readClone('postgresql', queryAt(0)), null);
+      assert.equal(memo.readClone('postgresql', queryAt(39))?.idx, 39);
+      assert.ok(memo.size <= 25 && memo.size >= 20);
+      memo.clear();
+      assert.equal(memo.totalChars, 0);
+      assert.equal(memo.size, 0);
+    });
+
+    it('restricts key whitespace trimming to ASCII SQL whitespace so Unicode whitespace never diverges between cold and warm cache', () => {
+      const cache = new SqlParseCache();
+      const memo = new SqlAstParseMemo();
+      const baseSql = 'SELECT 1';
+      const nbspLead = '\u00A0SELECT 1';
+      const nbspTrail = 'SELECT 1\u00A0';
+      const bomLead = '\uFEFFSELECT 1';
+
+      // Cache & memo normalize ASCII SQL edge whitespace only:
+      cache.set(` \t\n\v\f\r${baseSql}\r\f\v\n\t `, 'sqlite', {type: 'SELECT', marker: 'ascii'});
+      assert.equal(cache.get(baseSql, 'sqlite')?.marker, 'ascii');
+      assert.equal(cache.get(nbspLead, 'sqlite'), null);
+      assert.equal(cache.get(nbspTrail, 'sqlite'), null);
+      assert.equal(cache.get(bomLead, 'sqlite'), null);
+
+      memo.recordClone('sqlite', baseSql, {type: 'SELECT', marker: 'ascii'});
+      assert.equal(memo.readClone('sqlite', `  \t${baseSql}\r\n  `)?.marker, 'ascii');
+      assert.equal(memo.readClone('sqlite', nbspLead), null);
+      assert.equal(memo.readClone('sqlite', nbspTrail), null);
+      assert.equal(memo.readClone('sqlite', bomLead), null);
+
+      // End-to-end SQLParser cold vs warm parity on NBSP leading/trailing SQL:
+      SHARED_SQL_AST_PARSE_MEMO.clear();
+      let coldLeadErr = null;
+      try {
+        new SQLParser(nbspLead).parse();
+      } catch (err) {
+        coldLeadErr = err;
+      }
+      assert.equal(coldLeadErr?.code, QUERY_ERROR_CODE.UNSUPPORTED_SQL_FEATURE);
+
+      const coldTrailAst = new SQLParser(nbspTrail).parse();
+      assert.equal(coldTrailAst.columns[0].span, '1\u00A0');
+
+      // Warm 'SELECT 1' into SHARED_SQL_AST_PARSE_MEMO:
+      SHARED_SQL_AST_PARSE_MEMO.clear();
+      const warmBaseAst = new SQLParser(baseSql).parse();
+      assert.equal(warmBaseAst.columns[0].span, '1');
+
+      // Warm '\u00A0SELECT 1' MUST still fail identically with UNSUPPORTED_SQL_FEATURE:
+      let warmLeadErr = null;
+      try {
+        new SQLParser(nbspLead).parse();
+      } catch (err) {
+        warmLeadErr = err;
+      }
+      assert.equal(warmLeadErr?.code, coldLeadErr?.code);
+
+      // Warm 'SELECT 1\u00A0' MUST preserve exact '1\u00A0' span instead of colliding with 'SELECT 1':
+      const warmTrailAst = new SQLParser(nbspTrail).parse();
+      assert.equal(warmTrailAst.columns[0].span, coldTrailAst.columns[0].span);
     });
   });
 });
