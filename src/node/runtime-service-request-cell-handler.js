@@ -3,6 +3,8 @@ import {deflateRawSync} from 'node:zlib';
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {translatePreExecutionDrainError} from
+  '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
@@ -590,13 +592,13 @@ async function handleRequestCellInvocation(handler, envelope) {
     const health = await handler.serviceRuntimeLifecycle.health(
       localReplica.replicaHandle,
     );
-    assertHealthyRequestCellActual(health);
     localReplica = assertCurrentRequestCellTarget(
       handler,
       admittedRequest,
       route,
       invocation,
     );
+    assertHealthyRequestCellActual(health);
     invocationStarted = true;
     const result = await handler.serviceRuntimeLifecycle.invoke(
       localReplica.replicaHandle,
@@ -616,13 +618,19 @@ async function handleRequestCellInvocation(handler, envelope) {
     );
     return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    const executionTrace = resolveFailedExecutionTrace(
-      handler, invocation?.id, error, bridgeCompleted, driverTraceState,
+    const {error: effectiveError} = translatePreExecutionDrainError(
+      error,
+      RequestCellRoutingError,
+      REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+      REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
     );
-    return buildInvocationFailure(error, {
+    const executionTrace = resolveFailedExecutionTrace(
+      handler, invocation?.id, effectiveError, bridgeCompleted, driverTraceState,
+    );
+    return buildInvocationFailure(effectiveError, {
       ...(executionTrace ? {executionTrace} : {}),
       invoked: resolveInvocationFailureStarted(
-        error,
+        effectiveError,
         invocationStarted,
       ),
     });

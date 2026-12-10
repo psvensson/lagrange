@@ -75,7 +75,7 @@ documentClass: generated
 - [result-stream.js](result-stream.js) - ResultStream - streams callback results with per-query result budget enforcement. (importers: few)
 - [runtime-constants.js](runtime-constants.js) - Constants for the runtime.run API surface. (importers: hub)
 - [runtime-replica-state-projection-owner.js](runtime-replica-state-projection-owner.js) - No leading comment; first export: RUNTIME_REPLICA_STATE_PROJECTION_EVENT. (importers: many)
-- [runtime-replica-state-projection.js](runtime-replica-state-projection.js) - Runtime replica services-table projection (quest runtime-replica-state-projection): persists ServiceRuntimeLifecycle... (importers: few)
+- [runtime-replica-state-projection.js](runtime-replica-state-projection.js) - Runtime replica services-table projection (quest runtime-replica-state-projection): persists ServiceRuntimeLifecycle... (importers: many)
 - [runtime-runner.js](runtime-runner.js) - RuntimeRunner - `runtime.run(userFn, opts?)` entrypoint. (importers: few)
 - [schema-provisioning-child-intent.js](schema-provisioning-child-intent.js) - No leading comment; first export: buildSchemaProvisioningChildIntent. (importers: few)
 - [schema-provisioning-intent.js](schema-provisioning-intent.js) - Canonical durable intent projection for CREATE TABLE provisioning jobs. (importers: few)

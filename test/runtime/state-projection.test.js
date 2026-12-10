@@ -25,6 +25,7 @@ import {
 import {
   UNIFIED_SERVICE_TYPE,
 } from '../../src/constants/unified-service-lifecycle.js';
+import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 
 // --- Test drivers ---
 
@@ -234,24 +235,35 @@ describe('start projects replica state', () => {
 // --- stop projects stopped status ---
 
 describe('stop projects replica state', () => {
-  it('projects stopped status on successful stop', async () => {
-    const lifecycle = makeLifecycle(new StubDriver());
+  it('projects removing before driver.stop and stopped after on successful stop', async () => {
+    const events = [];
+    const driver = new StubDriver();
+    driver.stop = async () => {
+      events.push('driver:stop');
+    };
+    const lifecycle = makeLifecycle(driver);
     const writes = [];
     lifecycle.setStateProjectionWriter(async (id, row) => {
       writes.push({id, row});
+      events.push(`project:${row.status}`);
     });
 
     const def = makeDef('svc-st1');
     await lifecycle.stop({definition: def});
 
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 2);
     assert.equal(writes[0].id, 'svc-st1');
-    assert.equal(
-      writes[0].row.status, RUNTIME_REPLICA_STATUS.STOPPED,
-    );
+    assert.equal(writes[0].row.status, ReplicaStatus.REMOVING);
+    assert.equal(writes[1].id, 'svc-st1');
+    assert.equal(writes[1].row.status, RUNTIME_REPLICA_STATUS.STOPPED);
+    assert.deepEqual(events, [
+      `project:${ReplicaStatus.REMOVING}`,
+      'driver:stop',
+      `project:${RUNTIME_REPLICA_STATUS.STOPPED}`,
+    ]);
   });
 
-  it('projects failed status when stop throws', async () => {
+  it('projects removing then failed status when stop throws', async () => {
     const lifecycle = makeLifecycle(new FailingStartDriver());
     const writes = [];
     lifecycle.setStateProjectionWriter(async (id, row) => {
@@ -262,10 +274,12 @@ describe('stop projects replica state', () => {
       () => lifecycle.stop({definition: makeDef('svc-stf')}),
     );
 
-    assert.equal(writes.length, 1);
+    assert.equal(writes.length, 2);
     assert.equal(writes[0].id, 'svc-stf');
+    assert.equal(writes[0].row.status, ReplicaStatus.REMOVING);
+    assert.equal(writes[1].id, 'svc-stf');
     assert.equal(
-      writes[0].row.status, RUNTIME_REPLICA_STATUS.FAILED,
+      writes[1].row.status, RUNTIME_REPLICA_STATUS.FAILED,
     );
   });
 });

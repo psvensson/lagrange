@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3010,
+    "ordinary": 3011,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3037,
-  "digest": "fnv1a32-32ef019e",
+  "censusSize": 3038,
+  "digest": "fnv1a32-5f317a61",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2526,6 +2526,7 @@
     "test/runtime/runtime-driver.test.js": "ordinary",
     "test/runtime/runtime-endpoint-writer.test.js": "ordinary",
     "test/runtime/runtime-fail-closed.test.js": "ordinary",
+    "test/runtime/runtime-graceful-drain-on-remove.test.js": "ordinary",
     "test/runtime/runtime-idempotency-key.test.js": "ordinary",
     "test/runtime/runtime-log-trace-dimensions.test.js": "ordinary",
     "test/runtime/runtime-migration-modes.test.js": "ordinary",

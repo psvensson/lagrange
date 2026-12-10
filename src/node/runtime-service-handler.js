@@ -62,6 +62,10 @@ import {RequestBindingRouteResolver} from
 import {resolveRequestCellServiceEnvelope, resolveCallCellServiceEnvelope,
   dispatchRuntimeServiceMessage} from './runtime-service-message-dispatch.js';
 
+function resolveReplicaDrainTimeoutMs(value) {
+  return Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
 function buildReplicaOperationResponse(status, fields = {}) {
   return {
     status,
@@ -103,6 +107,9 @@ class RuntimeServiceHandler extends EventEmitter {
     options.serviceLifecycleManager || null;
     this.serviceRuntimeLifecycle =
       options.serviceRuntimeLifecycle || null;
+    this.replicaDrainTimeoutMs = resolveReplicaDrainTimeoutMs(
+      options.replicaDrainTimeoutMs,
+    );
     this.legacyRemovalAuthority =
       typeof options.legacyRemovalAuthority === 'function' ?
         options.legacyRemovalAuthority : null;

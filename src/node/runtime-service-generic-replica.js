@@ -9,6 +9,7 @@ import {currentExecution, releaseExecution, executionRefusal,
   replyToGenericExecutionGate} from './runtime-service-creation-execution.js';
 import {RUNTIME_SERVICE_HANDLER_LOG_MSG} from
   './runtime-service-handler-constants.js';
+import {CELL_DRAIN_OUTCOME} from '../runtime/wasi-component-cell-drain.js';
 
 const BOOLEAN_TYPE = 'boolean';
 
@@ -123,20 +124,66 @@ function currentRemovalMemo(handler, entry) {
     handler.localReplicas.get(entry.replicaId) === entry.admittedMemo;
 }
 
+function buildGenericRemovalHandle(handler, {
+  entityId, replicaId, reason, onDrainOutcome,
+}) {
+  const definition = handler.resolveServiceDefinition(entityId);
+  const drainConfig = {
+    ...(Number.isFinite(handler.replicaDrainTimeoutMs) ?
+      {drainTimeoutMs: handler.replicaDrainTimeoutMs} : {}),
+    onDrainOutcome,
+  };
+  return {
+    serviceId: replicaId,
+    serviceType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    replicaId,
+    entityId,
+    nodeId: handler.nodeId,
+    ...(definition || {}),
+    ...(reason !== undefined ? {reason} : {}),
+    drainConfig,
+  };
+}
+
+function reportGenericRemovalCompleted(handler, {
+  operationId, replicaId, entityId, drainSummaries,
+}) {
+  const summary = drainSummaries.at(-1);
+  const outcomeOptions = summary !== undefined ?
+    {replicaId, drainOutcome: summary} : {replicaId};
+  // Emit removed outcome — coordinator will transition workflow.
+  handler.emitExecutorOutcome(
+    EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_REMOVE_COMPLETED,
+    operationId,
+    WORKFLOW_STEP.REMOVED,
+    outcomeOptions,
+  );
+
+  const logFields = {
+    operationId, replicaId, entityId, nodeId: handler.nodeId,
+    ...(summary !== undefined ? {drainOutcome: summary} : {}),
+  };
+  if (summary?.outcome === CELL_DRAIN_OUTCOME.TIMED_OUT) {
+    handler.logger.warn(RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_COMPLETED, logFields);
+  } else {
+    handler.logger.info(RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_COMPLETED, logFields);
+  }
+}
+
 async function removeGenericReplica(handler, {
   operationId, entityId, replicaId, reason,
 }, entry) {
   try {
     if (!currentRemovalMemo(handler, entry)) return;
-    const definition = handler.resolveServiceDefinition(entityId);
-    const replicaHandle = {
-      serviceId: replicaId,
-      serviceType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
-      replicaId,
+    const drainSummaries = [];
+    const replicaHandle = buildGenericRemovalHandle(handler, {
       entityId,
-      nodeId: handler.nodeId,
-      ...(definition || {}),
-    };
+      replicaId,
+      reason,
+      onDrainOutcome: (summary) => {
+        drainSummaries.push(summary);
+      },
+    });
 
     // This is the last synchronous fence before invoking an irreversible
     // physical STOP. The owner may have replaced the memo after scheduling.
@@ -149,19 +196,9 @@ async function removeGenericReplica(handler, {
     handler.localReplicas.set(replicaId, {
       replicaId, entityId, status: ReplicaStatus.REMOVED,
     });
-
-    // Emit removed outcome — coordinator will transition workflow.
-    handler.emitExecutorOutcome(
-      EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_REMOVE_COMPLETED,
-      operationId,
-      WORKFLOW_STEP.REMOVED,
-      {replicaId},
-    );
-
-    handler.logger.info(
-      RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_COMPLETED,
-      {operationId, replicaId, entityId, nodeId: handler.nodeId},
-    );
+    reportGenericRemovalCompleted(handler, {
+      operationId, replicaId, entityId, drainSummaries,
+    });
   } catch (error) {
     if (!currentRemovalMemo(handler, entry)) return;
     handler.localReplicas.set(replicaId, {

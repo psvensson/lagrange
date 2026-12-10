@@ -53,6 +53,7 @@ import {
 } from './request-cell-component-context-owner.js';
 import {WasiComponentCellRuntime} from
   './wasi-component-cell-runtime.js';
+import {createDriverPreExecutionError} from './wasi-component-cell-drain.js';
 import {
   createWasmComponentDriverShutdownMethods,
 } from './wasm-component-driver-shutdown-methods.js';
@@ -199,6 +200,7 @@ class WasmComponentDriver extends RuntimeDriver {
       options.componentRuntime || new WasiComponentCellRuntime();
     this._requestCells = new Map();
     this._replicaContexts = new Map();
+    this._draining = new Set();
     this._serviceGenerations = new Map();
     this._requestCallBridge = null;
     this._completeRequestCallInvocation = null;
@@ -212,9 +214,17 @@ class WasmComponentDriver extends RuntimeDriver {
 
   #clearRequestCellState(serviceId) {
     this._running.delete(serviceId);
+    this._draining.delete(serviceId);
     this._prepared.delete(serviceId);
     this._requestCells.delete(serviceId);
     this._replicaContexts.delete(serviceId);
+  }
+
+  beginDrain(replicaContext) {
+    const serviceId = resolveDriverServiceId(replicaContext);
+    if (!serviceId || !this._requestCells.has(serviceId)) return;
+    this._draining.add(serviceId);
+    this._componentRuntime.beginDrain(serviceId);
   }
 
   setArtifactLoader(loader) {
@@ -347,6 +357,7 @@ class WasmComponentDriver extends RuntimeDriver {
       if (this._serviceGenerations.get(serviceId) !== generation) {
         throw new Error(WASM_COMPONENT_ERROR.NOT_PREPARED);
       }
+      this._draining.delete(serviceId);
       this._requestCells.set(serviceId, cell);
       this._prepared.set(serviceId, definition);
       // Trigger the node's single-flight derivation now; start awaits the
@@ -356,7 +367,7 @@ class WasmComponentDriver extends RuntimeDriver {
     } catch (cause) {
       if (this._serviceGenerations.get(serviceId) === generation) {
         this._componentRuntime.releaseComponent(serviceId);
-        await this._componentRuntime.stop(serviceId);
+        await this._componentRuntime.stop(serviceId, {force: true});
         if (this._serviceGenerations.get(serviceId) === generation) {
           this.#clearRequestCellState(serviceId);
         }
@@ -477,6 +488,7 @@ class WasmComponentDriver extends RuntimeDriver {
           this._serviceGenerations.get(serviceId) !== generation) {
         throw new Error(WASM_COMPONENT_ERROR.NOT_STARTED);
       }
+      this._draining.delete(serviceId);
       this._replicaContexts.set(serviceId, replicaContext);
       this._running.add(serviceId);
       return {status: START_STATUS.RUNNING};
@@ -583,23 +595,18 @@ class WasmComponentDriver extends RuntimeDriver {
    * @param {Object} replicaContext - Must include {serviceId}.
    * @return {Promise<void>}
    */
-  async stop(replicaContext) {
-    if (!replicaContext ||
-        typeof replicaContext !== 'object') {
+  async stop(replicaContext, options = {}) {
+    if (!replicaContext || typeof replicaContext !== 'object') {
       throw new DriverLifecycleError(
-        this.kind, DRIVER_ACTION.STOP,
-        WASM_COMPONENT_ERROR.REPLICA_CONTEXT_REQUIRED,
+        this.kind, DRIVER_ACTION.STOP, WASM_COMPONENT_ERROR.REPLICA_CONTEXT_REQUIRED,
       );
     }
-
     const serviceId = resolveDriverServiceId(replicaContext);
     if (!serviceId) {
       throw new DriverLifecycleError(
-        this.kind, DRIVER_ACTION.STOP,
-        WASM_COMPONENT_ERROR.SERVICE_ID_REQUIRED,
+        this.kind, DRIVER_ACTION.STOP, WASM_COMPONENT_ERROR.SERVICE_ID_REQUIRED,
       );
     }
-
     // A creation-bound stop retires its exact retained resource (D7'/N4).
     if (hasConsensusCreation(replicaContext.definition ?? replicaContext)) {
       return retireBoundReplica(this, replicaContext, serviceId);
@@ -611,8 +618,7 @@ class WasmComponentDriver extends RuntimeDriver {
       } catch (cause) {
         throw new DriverLifecycleError(
           this.kind, DRIVER_ACTION.STOP,
-          `${WASM_COMPONENT_ERROR.STOP_REPLICA_FAILED}` +
-            `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+          `${WASM_COMPONENT_ERROR.STOP_REPLICA_FAILED}${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
           {cause},
         );
       }
@@ -621,86 +627,77 @@ class WasmComponentDriver extends RuntimeDriver {
       return;
     }
     const generation = this.#advanceServiceGeneration(serviceId);
-    this.#clearRequestCellState(serviceId);
-    this._componentRuntime.releaseComponent(serviceId);
-    await this._componentRuntime.stop(serviceId);
+    if (this._running.has(serviceId)) {
+      this._draining.add(serviceId);
+    } else {
+      this.#clearRequestCellState(serviceId);
+    }
+    await this._componentRuntime.stop(serviceId, options);
     if (this._serviceGenerations.get(serviceId) === generation) {
       this.#clearRequestCellState(serviceId);
     }
   }
 
+  async #probeRunningHealth(serviceId) {
+    const requestCell = this._requestCells.get(serviceId);
+    const lifecycle = this._lifecycles.get(serviceId);
+    const replica = requestCell ?
+      await this._componentRuntime.health(serviceId) :
+      lifecycle ? lifecycle.getReplica(serviceId) : true;
+    if (!replica) this._running.delete(serviceId);
+    return replica ? {status: HEALTH_STATUS.HEALTHY} : {
+      status: HEALTH_STATUS.UNHEALTHY,
+      detail: buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_STARTED, serviceId),
+    };
+  }
+
   /**
    * Check health of a wasm_component service replica.
-   *
-   * Verifies the service is prepared and running. When a
-   * lifecycle instance is available, also checks that the
-   * replica exists in the lifecycle's active replicas.
-   *
    * @param {Object} replicaContext - Must include {serviceId}.
    * @return {Promise<{status: string, detail?: string}>}
    */
   async health(replicaContext) {
     let result;
-    if (!replicaContext ||
-        typeof replicaContext !== 'object') {
+    const serviceId = replicaContext && typeof replicaContext === 'object' ?
+      resolveDriverServiceId(replicaContext) : null;
+    if (!replicaContext || typeof replicaContext !== 'object') {
       result = {
         status: HEALTH_STATUS.UNKNOWN,
         detail: WASM_COMPONENT_ERROR.REPLICA_CONTEXT_REQUIRED,
       };
+    } else if (!serviceId) {
+      result = {status: HEALTH_STATUS.UNKNOWN, detail: WASM_COMPONENT_ERROR.SERVICE_ID_REQUIRED};
+    } else if (!this._prepared.has(serviceId)) {
+      result = {
+        status: HEALTH_STATUS.UNHEALTHY,
+        detail: buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_PREPARED, serviceId),
+      };
+    } else if (!this._running.has(serviceId) || this._draining.has(serviceId)) {
+      result = {
+        status: HEALTH_STATUS.UNHEALTHY,
+        detail: buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_STARTED, serviceId),
+      };
     } else {
-      const serviceId = resolveDriverServiceId(replicaContext);
-      if (!serviceId) {
-        result = {
-          status: HEALTH_STATUS.UNKNOWN,
-          detail: WASM_COMPONENT_ERROR.SERVICE_ID_REQUIRED,
-        };
-      } else if (!this._prepared.has(serviceId)) {
-        result = {
-          status: HEALTH_STATUS.UNHEALTHY,
-          detail: buildDriverServiceScopedError(
-            WASM_COMPONENT_ERROR.NOT_PREPARED,
-            serviceId,
-          ),
-        };
-      } else if (!this._running.has(serviceId)) {
-        result = {
-          status: HEALTH_STATUS.UNHEALTHY,
-          detail: buildDriverServiceScopedError(
-            WASM_COMPONENT_ERROR.NOT_STARTED,
-            serviceId,
-          ),
-        };
-      } else {
-        const requestCell = this._requestCells.get(serviceId);
-        const lifecycle = this._lifecycles.get(serviceId);
-        const replica = requestCell ?
-          await this._componentRuntime.health(serviceId) :
-          lifecycle ? lifecycle.getReplica(serviceId) : true;
-        if (!replica) this._running.delete(serviceId);
-        result = replica ? {
-          status: HEALTH_STATUS.HEALTHY,
-        } : {
-          status: HEALTH_STATUS.UNHEALTHY,
-          detail: buildDriverServiceScopedError(
-            WASM_COMPONENT_ERROR.NOT_STARTED,
-            serviceId,
-          ),
-        };
-      }
+      result = await this.#probeRunningHealth(serviceId);
     }
     return result;
   }
 
-  async invoke(replicaContext, invocation = {}) {
-    const serviceId = resolveDriverServiceId(replicaContext);
+  #requireInvocableCell(serviceId) {
     const cell = this._requestCells.get(serviceId);
-    if (!cell) {
-      throw new DriverLifecycleError(
-        this.kind,
-        DRIVER_ACTION.INVOKE,
-        WASM_COMPONENT_ERROR.NOT_STARTED,
+    const draining = this._draining.has(serviceId);
+    if (!cell || draining) {
+      throw createDriverPreExecutionError(
+        DriverLifecycleError, this.kind, DRIVER_ACTION.INVOKE,
+        WASM_COMPONENT_ERROR.NOT_STARTED, draining,
       );
     }
+    return cell;
+  }
+
+  async invoke(replicaContext, invocation = {}) {
+    const serviceId = resolveDriverServiceId(replicaContext);
+    const cell = this.#requireInvocableCell(serviceId);
     const currentContext = {
       ...this._replicaContexts.get(serviceId),
       ...replicaContext,
@@ -743,16 +740,16 @@ class WasmComponentDriver extends RuntimeDriver {
       if (cause?.preserveReplicaState === true || cause instanceof DriverLifecycleError) {
         throw cause;
       }
-      await this._componentRuntime.stop(serviceId);
+      if (!this._draining.has(serviceId)) {
+        await this._componentRuntime.stop(serviceId, {force: true});
+      }
       this._running.delete(serviceId);
       throw attachExecutionTraceToError(
         new DriverLifecycleError(
           this.kind, DRIVER_ACTION.INVOKE,
-          `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_INVOKE_FAILED}` +
-            `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+          `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_INVOKE_FAILED}${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
           {cause},
-        ),
-        cause,
+        ), cause,
       );
     }
     completeRequestCallSafely(
@@ -769,7 +766,9 @@ class WasmComponentDriver extends RuntimeDriver {
           id, args, read, write, (r) => token.cancel(r), options),
       replicaContext,
       requestCallBridge: this._requestCallBridge,
-      stopComponent: (id) => this._componentRuntime.stop(id),
+      stopComponent: (id) => (this._draining.has(id) ?
+        Promise.resolve() :
+        this._componentRuntime.stop(id, {force: true})),
       failLifecycle: (cause) => {
         this._running.delete(serviceId);
         const error = new DriverLifecycleError(

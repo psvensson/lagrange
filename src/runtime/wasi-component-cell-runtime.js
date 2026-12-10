@@ -19,12 +19,16 @@ import {
   normalizeCallInvokeOptions, prepareCallEmitPayload,
 } from './wasi-component-cell-pressure-tracker.js';
 import {
-  abortUnreadyEntryOnStop, acquirePoolSlotSync, buildPoolWitness,
-  checkPoolHealth, clearSlotIdleTimer,
+  abortUnreadyEntryOnStop, acquirePoolSlotSync, beginPoolDrain,
+  buildPoolWitness, checkPoolHealth, clearSlotIdleTimer,
   handlePoolHostCallRequest, handlePoolSlotFault, handlePoolWorkerFailure,
   isCallModeHostCallAuthorized, releasePoolSlot,
   removePoolSlot, startCellSlotPool, terminatePoolEntry,
 } from './wasi-component-cell-slot-pool.js';
+import {
+  DEFAULT_CELL_DRAIN_TIMEOUT_MS, createDrainTimeoutError,
+  executeRuntimeCellStop, resolveCellStopOptions, scheduleRuntimeCellStop,
+} from './wasi-component-cell-drain.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE, WASI_COMPONENT_CELL_ERROR_MESSAGE,
@@ -178,6 +182,10 @@ class WasiComponentCellRuntime {
     this.nextGeneration = 1;
     this.nextMessageId = 1;
     this.poolOptions = options;
+    this.defaultDrainTimeoutMs = resolveCellStopOptions(
+      {drainTimeoutMs: options.drainTimeoutMs ?? options.defaultDrainTimeoutMs},
+      DEFAULT_CELL_DRAIN_TIMEOUT_MS,
+    ).drainTimeoutMs;
     this.workerPath = options.workerPath || resolveCellWorkerPath();
     this.pressureTracker = new WasiComponentCellPressureTracker(options);
     this.derivations = new WasiComponentDerivationOwner();
@@ -279,6 +287,9 @@ class WasiComponentCellRuntime {
       busySinceMs: null,
       cell,
       componentInvocationCount: 0,
+      drainAborted: false,
+      drainWaiters: [],
+      draining: false,
       generation: `request-cell-generation-${this.nextGeneration}`,
       hostCallResponder: HOST_CALL_RESPONDER_RETIRED,
       idleTimer: null,
@@ -319,7 +330,7 @@ class WasiComponentCellRuntime {
     }
     const existing = this.cells.get(cell.serviceId);
     if (existing && await this.health(cell.serviceId)) return;
-    if (existing) await this._stop(cell.serviceId);
+    if (existing) await this._stop(cell.serviceId, {force: true});
     if (!this.isCurrentServiceGeneration(cell.serviceId, startGeneration)) {
       return;
     }
@@ -621,15 +632,10 @@ class WasiComponentCellRuntime {
         state.cell.budgets.output_bytes,
       );
     }
-    const contextBytes = encodedBytes({
-      effects: result.effects,
-      reads: tableReads,
-    });
+    const contextBytes = encodedBytes({effects: result.effects, reads: tableReads});
     if (contextBytes > state.cell.budgets.context_bytes) {
       throw budgetFailure(
-        CELL_BUDGET_FIELD.CONTEXT_BYTES,
-        contextBytes,
-        state.cell.budgets.context_bytes,
+        CELL_BUDGET_FIELD.CONTEXT_BYTES, contextBytes, state.cell.budgets.context_bytes,
       );
     }
   }
@@ -638,33 +644,25 @@ class WasiComponentCellRuntime {
     serviceId, args, readContexts, writeEffects,
     cancelOperation = () => {}, options = {},
   ) {
-    const acquisition = acquirePoolSlotSync(
-      this, serviceId, cancelOperation, options,
-    );
+    const acquisition = acquirePoolSlotSync(this, serviceId, cancelOperation, options);
     const {pool, slot: state, wallBudget} = acquisition.pending ?
-      await acquisition.promise :
-      acquisition;
+      await acquisition.promise : acquisition;
     try {
       await this.requireInputBudget(serviceId, state, args);
       const tableReads = await this.readInvocationContexts(
         state, readContexts, wallBudget, cancelOperation,
       );
-      const result = await this.invokeComponent(
-        state, args, tableReads, wallBudget, options,
-      );
+      const result = await this.invokeComponent(state, args, tableReads, wallBudget, options);
       this.requireResultBudgets(state, result, tableReads);
       await this.runWithinWallBudget(
         () => writeEffects(result.effects, wallBudget),
         wallBudget.deadlineMs, wallBudget.configuredBudgetMs, cancelOperation,
       );
       return result.partials !== undefined ?
-        {partials: result.partials, value: result.value} :
-        result.value;
+        {partials: result.partials, value: result.value} : result.value;
     } catch (error) {
       if (error?.preserveReplicaState !== true) {
-        await handlePoolSlotFault(
-          this, serviceId, pool, state, error, cancelOperation,
-        );
+        await handlePoolSlotFault(this, serviceId, pool, state, error, cancelOperation);
       }
       throw error;
     } finally {
@@ -675,8 +673,7 @@ class WasiComponentCellRuntime {
   async invokeCall(serviceId, args, options = {}) {
     return this.invoke(
       serviceId, args, () => [], () => {},
-      options.cancelOperation || (() => {}),
-      normalizeCallInvokeOptions(options),
+      options.cancelOperation || (() => {}), normalizeCallInvokeOptions(options),
     );
   }
 
@@ -685,8 +682,7 @@ class WasiComponentCellRuntime {
     if (remainingMs <= 0) {
       throw budgetFailure(
         CELL_BUDGET_FIELD.WALL_TIME_MS,
-        limitMs + WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS,
-        limitMs,
+        limitMs + WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS, limitMs,
       );
     }
     return remainingMs;
@@ -750,21 +746,22 @@ class WasiComponentCellRuntime {
     };
   }
 
-  stop(serviceId) {
-    this.advanceServiceGeneration(serviceId);
-    this.derivations.release(serviceId);
-    abortUnreadyEntryOnStop(this, serviceId, stoppedCellError);
-    return this.scheduleOperation(
-      serviceId, CELL_OPERATION_TYPE.STOP, () => this._stop(serviceId),
-    );
+  beginDrain(serviceId) {
+    beginPoolDrain(this, serviceId, stoppedCellError);
+  }
+
+  stop(serviceId, options = {}) {
+    return scheduleRuntimeCellStop(this, serviceId, options, {
+      abortUnready: () => abortUnreadyEntryOnStop(this, serviceId, stoppedCellError),
+      beginDrain: () => beginPoolDrain(this, serviceId, stoppedCellError),
+      stopOperationType: CELL_OPERATION_TYPE.STOP,
+      terminateEntry: (entry) => terminatePoolEntry(this, entry),
+    });
   }
 
   async shutdown() {
-    const serviceIds = new Set([
-      ...this.cells.keys(),
-      ...this.operations.keys(),
-    ]);
-    await Promise.all([...serviceIds].map((serviceId) => this.stop(serviceId)));
+    const ids = new Set([...this.cells.keys(), ...this.operations.keys()]);
+    await Promise.all([...ids].map((id) => this.stop(id, {force: true})));
     await this.derivations.shutdown();
   }
 
@@ -780,18 +777,20 @@ class WasiComponentCellRuntime {
       this.cells.delete(state.cell.serviceId);
     }
     state.ready = false;
+    const pendingError = state.drainTimedOut === true ?
+      createDrainTimeoutError : stoppedCellError;
     for (const pending of state.pending.values()) {
       clearTimeout(pending.timer);
-      pending.reject(stoppedCellError());
+      pending.reject(pendingError());
     }
     state.pending.clear();
     await state.worker.terminate();
   }
 
-  async _stop(serviceId) {
-    const entry = this.cells.get(serviceId);
-    if (!entry) return;
-    await terminatePoolEntry(this, entry);
+  async _stop(serviceId, options = {}) {
+    await executeRuntimeCellStop(
+      this, serviceId, options, (entry) => terminatePoolEntry(this, entry),
+    );
   }
 }
 
