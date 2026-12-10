@@ -36,6 +36,7 @@ import {
 
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
+const LOCAL_STR_SPLIT_EXECUTION_DEFERRED = 'split_execution_deferred';
 const LOCAL_STR_DESCRIPTOR_EPOCH_REJECTED =
   'Managed split partition descriptor epoch rejected stale evidence';
 const SPLIT_SOURCE_MISMATCH_ERROR_CODE =
@@ -263,7 +264,9 @@ class ManagedSplitWorkflowProvisioningMethods {
       [PARTITION_TRANSITION_METADATA_FIELD.RETRY]:
         retry,
       [PARTITION_TRANSITION_METADATA_FIELD.FAILURE]: {
-        classification: 'split_child_provisioning_deferred',
+        classification: workflow?.status === PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING ?
+          LOCAL_STR_SPLIT_EXECUTION_DEFERRED :
+          'split_child_provisioning_deferred',
         message: errorMessage,
         failedAt: new Date(this.now()).toISOString(),
         retryable: true,

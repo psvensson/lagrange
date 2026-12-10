@@ -17,6 +17,7 @@ import {
   RECORD_CHANGE_OUTCOME, RECORD_CHANGE_REFUSAL, RECORD_CLEARED, RECORD_UNCHANGED,
   refuseRecordChange,
 } from './managed-workflow-record-store.js';
+import {promoteStartedExecutionDeferral} from './managed-workflow-mirror-custody-grants.js';
 
 const LEASE_RENEW_FRACTION = 2;
 const WORKFLOW_ID_KEY = 'workflowId';
@@ -765,7 +766,8 @@ function executionOutcomeChange(status, delta, incident) {
         ...(Array.isArray(metadata[field]) ? metadata[field] : []),
         {...incident, phase: workflow.status, outcome: status}]}};
     }
-    return {...workflow, status, metadata: {...metadata, ...delta}};
+    const resolved = promoteStartedExecutionDeferral(workflow, status, delta, incident);
+    return {...workflow, status: resolved.status, metadata: {...metadata, ...resolved.delta}};
   };
 }
 

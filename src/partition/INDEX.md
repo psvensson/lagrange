@@ -44,7 +44,7 @@ documentClass: generated
 - [managed-split-workflow-state-methods.js](managed-split-workflow-state-methods.js) - Build the initial transition metadata persisted before admission. (importers: few)
 - [managed-split-workflow-topology-bindings.js](managed-split-workflow-topology-bindings.js) - Topology collaborators the ManagedSplitWorkflow owner consumes, in binding order. (importers: few)
 - [managed-split-workflow.js](managed-split-workflow.js) - The split owner refuses a system-table source before any read or write, whoever asked (engine call, policy candidate... (importers: many)
-- [managed-workflow-mirror-custody-grants.js](managed-workflow-mirror-custody-grants.js) - The source mirror custody grants a split or merge workflow record owes (`metadata.mirrorCustodyGrants`): which... (importers: one)
+- [managed-workflow-mirror-custody-grants.js](managed-workflow-mirror-custody-grants.js) - The source mirror custody grants a split or merge workflow record owes (`metadata.mirrorCustodyGrants`): which... (importers: few)
 - [managed-workflow-ownership-core.js](managed-workflow-ownership-core.js) - Shared durable workflow-ownership claim core for the split and merge workflow owners. (importers: hub)
 - [managed-workflow-record-bytes.js](managed-workflow-record-bytes.js) - The compared bytes of a split or merge workflow record: what a `tables` row's transition columns hold exactly (the... (importers: many)
 - [managed-workflow-record-changes.js](managed-workflow-record-changes.js) - Whether a record in `state` is at its cutover or later (the target epoch promoted): a state no failure, deferral or... (importers: many)

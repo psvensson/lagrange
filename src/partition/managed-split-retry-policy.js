@@ -131,24 +131,27 @@ function isRetryablePlacementAdmissionFailure(errorOrFailure) {
   );
 }
 
+function hasStructuredRetryableManagedSplitSignal(errorOrFailure) {
+  return errorOrFailure.retryable === true ||
+    errorOrFailure.cause?.retryable === true ||
+    errorOrFailure.reasonCode ===
+      REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
+    isRetryablePlacementAdmissionFailure(errorOrFailure) ||
+    isRetryableControlPlaneError(errorOrFailure);
+}
+
 function isRetryableManagedSplitExecutionFailure(errorOrFailure) {
   if (!errorOrFailure || typeof errorOrFailure !== LOCAL_STR_OBJECT) {
     return false;
   }
-  if (isControlPlaneWriterShutDown(errorOrFailure)) {
+  if (isControlPlaneWriterShutDown(errorOrFailure) ||
+      errorOrFailure.retryable === false) {
     return false;
   }
-  if (errorOrFailure.retryable === true ||
-      errorOrFailure.cause?.retryable === true ||
-      errorOrFailure.reasonCode ===
-        REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
-      isRetryablePlacementAdmissionFailure(errorOrFailure) ||
-      isRetryableControlPlaneError(errorOrFailure)) {
-    return true;
-  }
-  if (resolveManagedSplitRetryableTimeoutClassification(
-    errorOrFailure.timeoutClassification,
-  )) {
+  if (hasStructuredRetryableManagedSplitSignal(errorOrFailure) ||
+      resolveManagedSplitRetryableTimeoutClassification(
+        errorOrFailure.timeoutClassification,
+      )) {
     return true;
   }
 

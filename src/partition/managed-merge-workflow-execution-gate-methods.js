@@ -18,6 +18,7 @@ import {
   PARTITION_TRANSITION_STATE,
   PRE_CUTOVER_MERGE_STATES,
   RESUME_TRIGGER,
+  endsSourceExecutionAttempt,
 } from './partition-constants.js';
 import {
   MERGE_ACK_CATCHUP_SATISFIED_STATUSES,
@@ -505,6 +506,9 @@ class ManagedMergeWorkflowExecutionGateMethods {
     }
     if (workflow.status === PARTITION_TRANSITION_STATE.FAILED) {
       return true;
+    }
+    if (endsSourceExecutionAttempt(workflow.status)) {
+      return false;
     }
     if (!PRE_CUTOVER_MERGE_STATES.has(workflow.status)) {
       this.logger.error(

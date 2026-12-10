@@ -22,6 +22,7 @@ import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
   SPLIT_OWNER_MANAGED_PHASES,
+  endsSourceExecutionAttempt,
 } from './partition-constants.js';
 import {
   SPLIT_CUTOVER_READINESS_DECISION,
@@ -122,7 +123,8 @@ async function buildAcceptedSplitAckOutcome(owner, workflow, workflowId,
   if (ackResult.splitSourceFailure) {
     dispatchAcceptedSplitFailure(owner, workflowId, ackResult.splitSourceFailure);
     splitCutoverApplied = false;
-  } else if (SPLIT_ACK_FAILURE_STATUSES.has(ackStatus)) {
+  } else if (SPLIT_ACK_FAILURE_STATUSES.has(ackStatus) &&
+      !endsSourceExecutionAttempt(workflow.status)) {
     owner.logger.error(MANAGED_SPLIT_LOG_MSG.POST_CUTOVER_SOURCE_FAILURE_RECORDED,
       {workflowId, status: workflow.status, ackStatus});
   }

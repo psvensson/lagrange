@@ -3,6 +3,7 @@ import {RECORD_CHANGE_REFUSAL, refuseRecordChange} from './managed-workflow-reco
 import {
   MANAGED_SPLIT_LOG_MSG,
   PARTITION_TRANSITION_STATE,
+  endsSourceExecutionAttempt,
 } from './partition-constants.js';
 import {
   abortChange,
@@ -23,6 +24,7 @@ const LOCAL_STR_SPLIT_SOURCE_EXECUTION_FAILURE =
 const SPLIT_ABORT_OUTCOME = Object.freeze({
   ABORTED: 'aborted',
   ALREADY_ABORTED: 'already_aborted',
+  ALREADY_ENDED: 'already_ended',
   REFUSED_POST_CUTOVER: 'refused_post_cutover',
 });
 
@@ -52,6 +54,10 @@ class ManagedSplitWorkflowAbortMethods {
     const workflow = this.resolveWorkflowState(workflowId);
     if (this.isSplitWorkflowStateUnavailable(workflow) ||
         !sameSourceFailure(authorization, workflow.metadata?.splitSourceFailure)) {
+      return false;
+    }
+    if (workflow.status !== PARTITION_TRANSITION_STATE.FAILED &&
+        endsSourceExecutionAttempt(workflow.status)) {
       return false;
     }
     if (workflow.status !== PARTITION_TRANSITION_STATE.FAILED &&
@@ -128,7 +134,10 @@ class ManagedSplitWorkflowAbortMethods {
       },
     }).catch(refusedStepAs(SPLIT_ABORT_OUTCOME.REFUSED_POST_CUTOVER));
 
-    if (abortOutcome === SPLIT_ABORT_OUTCOME.REFUSED_POST_CUTOVER) return false;
+    if (abortOutcome === SPLIT_ABORT_OUTCOME.REFUSED_POST_CUTOVER ||
+        abortOutcome === SPLIT_ABORT_OUTCOME.ALREADY_ENDED) {
+      return false;
+    }
     if (!await this.finishAcceptedSplitAbort(workflowId, authorization)) {
       const current = this.resolveWorkflowState(workflowId);
       if (current &&
@@ -177,6 +186,9 @@ class ManagedSplitWorkflowAbortMethods {
   ) {
     if (currentWorkflow.status === PARTITION_TRANSITION_STATE.FAILED) {
       return {result: SPLIT_ABORT_OUTCOME.ALREADY_ABORTED};
+    }
+    if (endsSourceExecutionAttempt(currentWorkflow.status)) {
+      return {result: SPLIT_ABORT_OUTCOME.ALREADY_ENDED};
     }
     if (!PRE_CUTOVER_SPLIT_STATES.has(currentWorkflow.status)) {
       this.logger.error(

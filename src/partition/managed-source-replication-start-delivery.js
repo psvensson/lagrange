@@ -1,6 +1,8 @@
 import {
   ROUTER_CONNECTION_CLOSED_ERROR_CODE,
+  ROUTER_HANDLER_FAILED_ERROR_CODE,
   ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+  ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
   WEBSOCKET_CONNECT_TIMEOUT_ERROR_CODE,
 } from '../transport/transport-error-codes.js';
 import {
@@ -31,6 +33,8 @@ function deliveryAnswerMayBeLost(error) {
   }
   return outcome.reasonCode ===
       TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ||
+    outcome.reasonCode ===
+      TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.CONNECTION_CLOSED ||
     outcome.errorCode === ROUTER_CONNECTION_CLOSED_ERROR_CODE ||
     outcome.errorCode === ROUTER_MESSAGE_TIMEOUT_ERROR_CODE;
 }
@@ -48,6 +52,33 @@ function isRetryableTransportOutcome(outcome) {
     outcome.errorCode === WEBSOCKET_CONNECT_TIMEOUT_ERROR_CODE;
 }
 
+function isDeterministicNonRetryableTransportOutcome(outcome) {
+  if (!outcome || typeof outcome !== 'object') {
+    return false;
+  }
+  return outcome.errorCode === ROUTER_HANDLER_FAILED_ERROR_CODE ||
+    outcome.errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE ||
+    outcome.reasonCode ===
+      TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.HANDLER_FAILED ||
+    outcome.reasonCode ===
+      TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.RESPONSE_FRAME_OVERSIZED;
+}
+
+function resolveStartDeliveryRetryableFlag(
+  error,
+  answerMayBeLost,
+  retryableTransport,
+  outcome,
+) {
+  if (answerMayBeLost || retryableTransport) {
+    return true;
+  }
+  if (isDeterministicNonRetryableTransportOutcome(outcome)) {
+    return false;
+  }
+  return error.retryable;
+}
+
 function classifySourceReplicationStartDeliveryError(error) {
   if (!error) {
     return error;
@@ -57,11 +88,18 @@ function classifySourceReplicationStartDeliveryError(error) {
   if (answerMayBeLost) {
     error.sourceStartOutcome = SOURCE_START_OUTCOME.ANSWER_UNKNOWN;
   }
-  const retryableTransport = answerMayBeLost ?
-    false :
-    isRetryableTransportOutcome(error.deliveryOutcome || classifyThrownDeliveryError(error));
-  if (answerMayBeLost || retryableTransport) {
-    error.retryable = true;
+  const outcome = answerMayBeLost ?
+    null :
+    (error.deliveryOutcome || classifyThrownDeliveryError(error));
+  const retryableTransport = !answerMayBeLost && isRetryableTransportOutcome(outcome);
+  const retryable = resolveStartDeliveryRetryableFlag(
+    error,
+    answerMayBeLost,
+    retryableTransport,
+    outcome,
+  );
+  if (retryable !== undefined) {
+    error.retryable = retryable;
   }
   return error;
 }
@@ -82,17 +120,36 @@ function pickRoutingSnapshotReasonCode(routingSnapshot) {
   return QUERY_ROUTING_DIAGNOSTIC_REASON.NO_ACTIVE_ADDRESSED_SERVICES;
 }
 
+function formatDiagnosticError(error) {
+  return error?.message || String(error);
+}
+
 function resolveSourceRoutingUnavailableReason(queryExecutor, partitionId) {
-  const routingSnapshot = queryExecutor.getPartitionRoutingSnapshot?.(partitionId) || null;
-  const reasonCode = pickRoutingSnapshotReasonCode(routingSnapshot);
-  const routingSummary = routingSnapshot ?
-    (queryExecutor.summarizePartitionRoutingSnapshot?.(routingSnapshot) || null) :
-    null;
-  return {reasonCode, routingSummary};
+  const result = {
+    reasonCode: QUERY_ROUTING_DIAGNOSTIC_REASON.NO_ACTIVE_ADDRESSED_SERVICES,
+    routingSummary: null,
+    routingSnapshotError: null,
+  };
+  let routingSnapshot = null;
+  try {
+    routingSnapshot = queryExecutor.getPartitionRoutingSnapshot?.(partitionId) || null;
+  } catch (error) {
+    result.routingSnapshotError = formatDiagnosticError(error);
+  }
+  result.reasonCode = pickRoutingSnapshotReasonCode(routingSnapshot);
+  if (routingSnapshot) {
+    try {
+      result.routingSummary =
+        queryExecutor.summarizePartitionRoutingSnapshot?.(routingSnapshot) || null;
+    } catch (error) {
+      result.routingSnapshotError = formatDiagnosticError(error);
+    }
+  }
+  return result;
 }
 
 function buildSourceRoutingUnavailableError(queryExecutor, partitionId, errorMessage) {
-  const {reasonCode, routingSummary} =
+  const {reasonCode, routingSummary, routingSnapshotError} =
     resolveSourceRoutingUnavailableReason(queryExecutor, partitionId);
   const error = new Error(`${errorMessage}: ${partitionId} (${reasonCode})`);
   error.code = QUERY_ERROR_CODE.ROUTING_METADATA_UNAVAILABLE;
@@ -102,6 +159,9 @@ function buildSourceRoutingUnavailableError(queryExecutor, partitionId, errorMes
   error.deferRetry = true;
   if (routingSummary) {
     error.routingSnapshot = routingSummary;
+  }
+  if (routingSnapshotError) {
+    error.routingSnapshotError = routingSnapshotError;
   }
   return error;
 }
