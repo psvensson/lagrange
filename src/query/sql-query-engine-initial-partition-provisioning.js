@@ -7,6 +7,7 @@ import {
   isFoundPathCaller, isNonemptyIdentity, releaseAndDispatchProvisioningOperations,
   throwFoundingPlacementError,
 } from './sql-query-engine-provisioning-admission-methods.js';
+import {assertUnfoundedPartitionClearBeforeFounding} from './founding-services-guard.js';
 import {resolveQueryCancellationToken, throwIfCancellationRequested} from './query-cancellation.js';
 import {genesisStamp} from '../raft/raft-committed-membership-stamp.js';
 import {buildProvisioningCompletionSummary} from './provisioning-completion-summary.js';
@@ -664,6 +665,11 @@ class SQLQueryEngineInitialPartitionProvisioning extends SQLQueryEngineStatement
       prepareFreshPlacement: () => context?.assertProvisioningOwnership?.(),
       buildFreshStatement: () => buildStatement(prepareFreshTargets()),
     } : {statement: buildStatement(targetNodeIds)};
+    await assertUnfoundedPartitionClearBeforeFounding({
+      partitionId,
+      foundingIntentId,
+      coordinator,
+    });
     const answer = await coordinator.admitPlacementStatement({
       intentKey: `${FOUND_ENTRY_PREFIX}:${foundingIntentId}`,
       ...statementInput,

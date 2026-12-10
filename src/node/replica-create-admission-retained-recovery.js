@@ -492,6 +492,19 @@ function releaseParkedRetainedCreateWork(handler, evidence) {
   return true;
 }
 
+async function settleRetainedFailedCreateWork(handler, evidence, row = null) {
+  if (readStateField(row?.previous_state) === ReplicaStatus.ACTIVE) {
+    releaseParkedRetainedCreateWork(handler, evidence);
+    return;
+  }
+  const {shutdownError} = await settleParkedRetainedCreateWork(
+    handler,
+    retainedWorkTargetFromEvidence(evidence),
+    {retireRuntime: true},
+  );
+  if (shutdownError) throw shutdownError;
+}
+
 function isClosedOrCompletedRow(row) {
   return row.create_admission_state === CREATE_ADMISSION_STATE.CLOSED ||
     (row.completed_at !== null && row.completed_at !== undefined);
@@ -679,7 +692,11 @@ async function recoverRetainedCreateAdmissionRow(
         retireEvidenceAndWork,
       );
       if (settled) {
-        releaseParkedRetainedCreateWork(handler, reconciled.evidence);
+        if (lifecycleStatus === ReplicaStatus.FAILED) {
+          await settleRetainedFailedCreateWork(handler, reconciled.evidence, reconciled.row);
+        } else {
+          releaseParkedRetainedCreateWork(handler, reconciled.evidence);
+        }
       }
       return;
     }
@@ -750,6 +767,7 @@ async function recoverRetainedCreateAdmissionRows(
 export {
   reconcileCreateAdmissionProgress,
   releaseParkedRetainedCreateWork,
+  settleRetainedFailedCreateWork,
   isSupersededAdmissionError,
   recoverRetainedCreateAdmissionRow,
   recoverRetainedCreateAdmissionRows,

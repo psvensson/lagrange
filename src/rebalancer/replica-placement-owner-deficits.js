@@ -52,6 +52,16 @@ function buildExcludedPartitionRow(reason) {
   return Object.freeze({excluded: true, reason});
 }
 
+function isPreCutoverPendingEpochPartition(partitionRow, tableRow) {
+  if (!partitionRow || !tableRow) return false;
+  const activeVersion = Number(tableRow.active_partition_version);
+  const pendingVersion = Number(tableRow.pending_partition_version);
+  const rowVersion = Number(partitionRow.partition_version);
+  return Number.isInteger(activeVersion) && activeVersion > 0 &&
+    Number.isInteger(pendingVersion) && pendingVersion > activeVersion &&
+    Number.isInteger(rowVersion) && rowVersion === pendingVersion;
+}
+
 function resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring = false) {
   const status = readLowerStateField(partitionRow[COLUMN.STATUS]);
   if (SKIPPED_PARTITION_STATUSES.has(status)) {
@@ -195,6 +205,31 @@ function isFailedNonVoterCreateRow(row) {
   );
 }
 
+function isNeverActiveFailedVoterCreateRow(row) {
+  const status = readLowerStateField(row?.[COLUMN.STATUS]);
+  if (status !== ReplicaStatus.FAILED) return false;
+  const role = readLowerStateField(row?.[COLUMN.RAFT_ROLE]);
+  if (!isVoterRaftRole(role)) return false;
+  const previousState = readLowerStateField(row?.previous_state);
+  if (previousState === SERVICE_STATUS.ACTIVE) return false;
+  return (
+    isFailedCreateCleanupToken(row?.cleanup_token) ||
+    IN_FLIGHT_LEARNER_STATUSES.has(previousState)
+  );
+}
+
+function areAllPresentRowsNeverActiveFailedCreates(serviceRows) {
+  let presentCount = 0;
+  for (const row of serviceRows) {
+    if (shouldSkipServiceRow(row, false)) continue;
+    presentCount += 1;
+    if (!isFailedNonVoterCreateRow(row) && !isNeverActiveFailedVoterCreateRow(row)) {
+      return false;
+    }
+  }
+  return presentCount > 0;
+}
+
 function shouldSkipServiceRow(row, isBusy) {
   if (isPartitionCleanupServiceRow(row)) return true;
   const status = row[COLUMN.STATUS];
@@ -205,7 +240,7 @@ function shouldSkipServiceRow(row, isBusy) {
   return isBusy && (isCatchupLearnerRaftRole(role) || IN_FLIGHT_LEARNER_STATUSES.has(status));
 }
 
-function classifyFailedCreateServiceRow(row) {
+function classifyFailedCreateServiceRow(row, requiresUnfoundedLedger = false) {
   const replicaId = row[COLUMN.REPLICA_ID];
   const nodeId = row[COLUMN.NODE_ID];
   if (typeof replicaId !== 'string' || typeof nodeId !== 'string') return null;
@@ -213,6 +248,7 @@ function classifyFailedCreateServiceRow(row) {
     replicaId,
     nodeId,
     failedCreate: true,
+    ...(requiresUnfoundedLedger ? {requiresUnfoundedLedger: true} : {}),
     createdAt: row[COLUMN.CREATED_AT],
     cleanupToken: row.cleanup_token ?? null,
   };
@@ -249,22 +285,35 @@ function classifyServiceRow(row, promotedVoterReplicaIds = null) {
   };
 }
 
+function classifyPartitionReplicaRow(
+  row,
+  isBusy,
+  promotedVoterReplicaIds,
+  allowFailedVoterCreateCleanup,
+) {
+  if (shouldSkipServiceRow(row, isBusy)) return null;
+  if (isFailedNonVoterCreateRow(row)) {
+    return isBusy === true ? null : classifyFailedCreateServiceRow(row);
+  }
+  if (allowFailedVoterCreateCleanup && isNeverActiveFailedVoterCreateRow(row)) {
+    return classifyFailedCreateServiceRow(row, true);
+  }
+  return classifyServiceRow(row, promotedVoterReplicaIds);
+}
+
 function buildPartitionReplicaRows(
   serviceRows,
   leaderNodeId,
   isBusy,
   promotedVoterReplicaIds = null,
 ) {
+  const allowFailedVoterCreateCleanup = isBusy !== true &&
+    areAllPresentRowsNeverActiveFailedCreates(serviceRows);
   const filtered = [];
   for (const row of serviceRows) {
-    if (shouldSkipServiceRow(row, isBusy)) continue;
-    if (isFailedNonVoterCreateRow(row)) {
-      if (isBusy === true) continue;
-      const failedCreate = classifyFailedCreateServiceRow(row);
-      if (failedCreate !== null) filtered.push(failedCreate);
-      continue;
-    }
-    const classified = classifyServiceRow(row, promotedVoterReplicaIds);
+    const classified = classifyPartitionReplicaRow(
+      row, isBusy, promotedVoterReplicaIds, allowFailedVoterCreateCleanup,
+    );
     if (classified !== null) filtered.push(classified);
   }
   if (!filtered.some((r) => r.isLeader) && typeof leaderNodeId === 'string') {
@@ -543,7 +592,8 @@ function failedCreateCleanupDeficit(context) {
 }
 
 function buildDeficitContext({partitionId, replicationFactor, replicaRows,
-  eligibility, saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker}) {
+  eligibility, saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
+  cleanupOnly = false}) {
   const failedCreateRows = replicaRows.filter((r) => r.failedCreate === true);
   const activeRows = replicaRows.filter((r) => r.failedCreate !== true);
   const voterRows = activeRows.filter((r) => !isLearnerReplica(r));
@@ -558,6 +608,7 @@ function buildDeficitContext({partitionId, replicationFactor, replicaRows,
     liveReplicas: [...live, ...liveLearners],
     readyVoters, eligibility, replicationFactor,
     saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
+    cleanupOnly: cleanupOnly === true,
     distinctHostCount,
     leader: readyVoters.find((replica) => replica.isLeader === true),
     summary: Object.freeze({partitionId,
@@ -590,13 +641,29 @@ function evaluatePartitionDeficit(input) {
   return evaluateDeficitContext(buildDeficitContext(input));
 }
 
+function hasOnlyFailedCreateRows(context) {
+  return context.live.length === 0 &&
+    context.liveLearners.length === 0 &&
+    context.voterRows.length === 0 &&
+    context.learnerRows.length === 0 &&
+    context.failedCreateRows.length > 0;
+}
+
 function evaluateDeficitContext(context) {
+  if (context.cleanupOnly === true) {
+    return hasOnlyFailedCreateRows(context) ?
+      failedCreateCleanupDeficit(context) :
+      NONE;
+  }
   const {voterRows, learnerRows, live, liveLearners, eligibility, replicationFactor} = context;
   const deadLearner = learnerRows.find((r) => !liveLearners.includes(r));
   if (deadLearner !== undefined) return learnerRetirementDeficit(context, deadLearner);
   if (live.length < voterRows.length) return failedOrDeadDeficit(context);
   if (live.some((replica) => replica.unresolvedRole)) {
     return waitingOf(context, KIND.UNDER_REPLICATED, WAITING.INCUMBENT_ROLE_UNAVAILABLE);
+  }
+  if (hasOnlyFailedCreateRows(context)) {
+    return failedCreateCleanupDeficit(context);
   }
   const eligibleHostCount = eligibility.eligibleHostIds.size;
   const voterTarget = resolveVoterTarget(replicationFactor, eligibleHostCount);
@@ -621,6 +688,39 @@ function repairSourceNodeIdsOf(evaluations) {
     .map((evaluation) => evaluation.candidate.move.copySourceNodeId));
 }
 
+function resolvePassPartitionInput({
+  partitionRow,
+  tableRow,
+  isRetiring,
+  serviceRows,
+  isBusy,
+  promotedVoterReplicaIds,
+}) {
+  const exclusion = resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring);
+  if (exclusion.excluded) {
+    if (exclusion.reason === EXCLUDED_INACTIVE_EPOCH_REASON &&
+        isPreCutoverPendingEpochPartition(partitionRow, tableRow)) {
+      const candidateRows = buildPartitionReplicaRows(
+        serviceRows,
+        partitionRow[COLUMN.LEADER_NODE_ID],
+        isBusy,
+        promotedVoterReplicaIds,
+      );
+      if (candidateRows.length > 0 && candidateRows.every((r) => r.failedCreate === true)) {
+        return {excluded: false, replicaRows: candidateRows, cleanupOnly: true};
+      }
+    }
+    return exclusion;
+  }
+  const replicaRows = buildPartitionReplicaRows(
+    serviceRows,
+    partitionRow[COLUMN.LEADER_NODE_ID],
+    isBusy,
+    promotedVoterReplicaIds,
+  );
+  return {excluded: false, replicaRows, cleanupOnly: false};
+}
+
 export {
   PLACEMENT_DEFICIT_STATE,
   buildDeficitContext,
@@ -628,9 +728,11 @@ export {
   buildPartitionReplicaRows,
   buildPlacementNodeEligibility,
   evaluatePartitionDeficit,
+  isPreCutoverPendingEpochPartition,
   observesCommittedNodeLoss,
   readPartitionPlacementRowsFromCache,
   readPlacementNodeInputs,
   repairSourceNodeIdsOf,
+  resolvePassPartitionInput,
   resolvePartitionRowExclusion,
 };

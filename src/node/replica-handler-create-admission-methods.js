@@ -34,6 +34,7 @@ import {
   reconcileCreateAdmissionProgress,
   releaseParkedRetainedCreateWork,
   recoverRetainedCreateAdmissionRows,
+  settleRetainedFailedCreateWork,
 } from './replica-create-admission-retained-recovery.js';
 import {
   REPLICA_HANDLER_CREATE_DECISION,
@@ -437,13 +438,13 @@ function buildMissingCreateFieldsResponse(handler, createRequest) {
   );
 }
 
-async function settleTerminalFailedCreateAdmission(handler, evidence) {
+async function settleTerminalFailedCreateAdmission(handler, evidence, row = null) {
   const progressed = await handler.getReplicaCreateAdmissionOwner().markProgress(
     evidence,
     CREATE_ADMISSION_STATE.FAILED,
   );
   if (progressed || evidence.admissionState === CREATE_ADMISSION_STATE.FAILED) {
-    releaseParkedRetainedCreateWork(handler, evidence);
+    await settleRetainedFailedCreateWork(handler, evidence, row);
   }
 }
 
@@ -463,7 +464,11 @@ async function terminalFailedCreateResponse(handler, prepared) {
       buildFailedCreateCleanupToken(reconciledAdmission.evidence.operationId),
     );
   }
-  await settleTerminalFailedCreateAdmission(handler, reconciledAdmission.evidence);
+  await settleTerminalFailedCreateAdmission(
+    handler,
+    reconciledAdmission.evidence,
+    reconciledAdmission.row,
+  );
   return handler.buildReplicaOperationResponse(
     ReplicaOperationResponseStatus.ERROR,
     {

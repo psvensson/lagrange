@@ -33,12 +33,10 @@ import {COLLABORATOR, REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID, invalidColla
 import {PLACEMENT_ADMISSION_STOP_REASON as ADMISSION_STOP, PLACEMENT_CLASS, PLACEMENT_CLEARING_TRIGGER, PLACEMENT_COPY_CAPACITY,
   PLACEMENT_DEFICIT_KIND, PLACEMENT_DISPATCH_HOLD, PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from
   './replica-placement-owner-constants.js';
-import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, buildPartitionReplicaRows, evaluateDeficitContext,
+import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, evaluateDeficitContext,
   evaluatePartitionDeficit, readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
-  resolvePartitionRowExclusion} from './replica-placement-owner-deficits.js';
-import {
-  canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass,
-} from './replica-placement-owner-remove.js';
+  resolvePassPartitionInput} from './replica-placement-owner-deficits.js';
+import {canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass} from './replica-placement-owner-remove.js';
 import {PLACEMENT_PASS_CHECKPOINT as CHECKPOINT, beginPlacementPass, completePass,
   createPlacementObservation, directSubmissionRecord, markPassStale, markPassWaiting,
   placementPassSnapshot, recordCapacityCheck, recordFenced, recordAdmittedOperation,
@@ -73,6 +71,8 @@ function shouldStopPlacementPass(candidate, state) {
   return state.ledgerIncomplete ||
     (candidate.placementClass === PLACEMENT_CLASS.LEDGER && state.incompleteCount > 0);
 }
+const isRetiringPartition = (tableRow, partitionId) => Boolean(tableRow) &&
+  retiringWorkflowOf(tableRow).retiringPartitionIds?.includes(partitionId) === true;
 
 function moveIntentKeyOf(partitionId, move) {
   const precondition = move[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
@@ -498,28 +498,27 @@ class ReplicaPlacementOwner {
       const partitionId = partitionRow[COLUMN.PARTITION_ID];
       if (!partitionId) continue;
       const tableRow = tablesById.get(partitionRow[COLUMN.TABLE_ID]) || null;
-      const retiring = tableRow ? retiringWorkflowOf(tableRow) : null;
-      const isRetiring = retiring?.retiring === true &&
-        retiring.retiringPartitionIds.includes(partitionId);
-      const exclusion = resolvePartitionRowExclusion(partitionRow, tableRow, isRetiring);
-      if (exclusion.excluded) {
+      const isBusy = busyPartitions.has(partitionId);
+      const resolved = resolvePassPartitionInput({partitionRow, tableRow, isBusy,
+        isRetiring: isRetiringPartition(tableRow, partitionId),
+        serviceRows: servicesByPartition.get(partitionId) || [],
+        promotedVoterReplicaIds: promotedByPartition.get(partitionId)});
+      if (resolved.excluded) {
         diagnostics?.observePartition(partitionId, DISPOSITION.EXCLUDED_STATUS, null);
-        diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, exclusion.reason);
+        diagnostics?.disposition(partitionId, DISPOSITION.EXCLUDED_STATUS, resolved.reason);
         continue;
       }
-      const isBusy = busyPartitions.has(partitionId);
       diagnostics?.observePartition(partitionId, DISPOSITION.EVALUATION_UNEXAMINED, isBusy);
       const {replicationFactor} = resolveDesiredReplicationFactor(partitionRow);
-      const replicaRows = buildPartitionReplicaRows(servicesByPartition.get(partitionId) || [],
-        partitionRow[COLUMN.LEADER_NODE_ID], isBusy, promotedByPartition.get(partitionId));
-      inputsByPartition.set(partitionId, {replicationFactor, replicaRows, isBusy});
+      inputsByPartition.set(partitionId, {replicationFactor, replicaRows: resolved.replicaRows,
+        isBusy, cleanupOnly: resolved.cleanupOnly === true});
     }
     return inputsByPartition;
   }
   evaluatePassPartition(partitionId, input, targetInputs, previousContext, retainContext) {
-    const {replicationFactor, replicaRows, isBusy} = input;
+    const {isBusy, ...deficitInput} = input;
     const context = previousContext ? {...previousContext, ...targetInputs} :
-      buildDeficitContext({partitionId, replicationFactor, replicaRows, ...targetInputs});
+      buildDeficitContext({partitionId, ...deficitInput, ...targetInputs});
     const evaluation = evaluateDeficitContext(context);
     return retainContext && evaluation.state !== PLACEMENT_DEFICIT_STATE.NONE ?
       {partitionId, isBusy, evaluation, deficitContext: context} :
@@ -564,9 +563,9 @@ class ReplicaPlacementOwner {
     const input = inputsByPartition.get(candidate.partitionId);
     const reevaluated = evaluatePartitionDeficit({
       partitionId: candidate.partitionId, replicationFactor: input.replicationFactor,
-      replicaRows: input.replicaRows, eligibility: nodeInput.eligibility,
-      saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets,
-      targetCapacityRanker: ranker,
+      replicaRows: input.replicaRows, cleanupOnly: input.cleanupOnly === true,
+      eligibility: nodeInput.eligibility, saturatedTargetNodeIds: saturatedTargets,
+      storageExcludedTargets, targetCapacityRanker: ranker,
     });
     return reevaluated.state === PLACEMENT_DEFICIT_STATE.CANDIDATE ? reevaluated.candidate : null;
   }
