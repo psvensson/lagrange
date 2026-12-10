@@ -16,6 +16,7 @@ import {
   MembershipPublicationCoordinator,
 } from '../../src/control-plane/membership-publication-coordinator.js';
 import {
+  MEMBERSHIP_PUBLICATION_KIND,
   MEMBERSHIP_PUBLICATION_STATUS,
 } from '../../src/control-plane/membership-publication-row-contract.js';
 import {
@@ -552,4 +553,287 @@ async (t) => {
     0,
     'stopOwnerMembershipDriver clears _clusterCandidateSyncMemoByPublisher',
   );
+});
+
+test('Finding 4: active priority recovery direct-row bulk reads do not self-poison ' +
+  'direct memo or _clusterCandidateBaseSyncMemo across 7 publishers', async (t) => {
+  const nodeIds = ['node-1', 'node-2', 'node-3', 'node-4', 'node-5', 'node-6', 'node-7'];
+  const {nowMs, cache, readiness, coordinator} = createLiveGuardClusterFixture(t, {
+    nodeIds,
+    readinessPlanningScheduleDrainFn: () => null,
+  });
+  cache.applySystemTableChange(
+    TABLES.CONTROL_PLANE_PUBLICATIONS,
+    CDC_OPERATIONS.UPSERT,
+    {
+      publication_id: 'pub-epoch-2-active',
+      publication_kind: MEMBERSHIP_PUBLICATION_KIND,
+      publication_epoch: 2,
+      status: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+      published_active_node_ids: JSON.stringify(nodeIds.slice(0, 3)),
+      required_ack_node_ids: JSON.stringify(nodeIds),
+      acknowledged_node_ids: JSON.stringify([nodeIds[0]]),
+      priority_partition_summary: JSON.stringify({satisfied: false}),
+      created_at: nowMs,
+      updated_at: nowMs,
+    },
+  );
+  readiness.lastActivePriorityRecoveryPlanningSnapshotByNodeId.clear();
+  readiness.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.clear();
+  readiness.directPublicationReadinessMemoByNodeId?.clear();
+  coordinator.clearClusterCandidateSyncMemos();
+
+  const directOptions = {
+    membershipPublicationPlanningSource:
+      MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+  };
+  let buildCalls = 0;
+  const origBuild = readiness.buildNodeReadinessSyncCurrent;
+  readiness.buildNodeReadinessSyncCurrent = function(...args) {
+    buildCalls += 1;
+    return origBuild.apply(this, args);
+  };
+
+  // Cold direct bulk read during active priority recovery builds each node once
+  // and MUST NOT write back to owner_answer retention storage.
+  readiness.getAllNodeReadinessSync(directOptions);
+  t.equal(buildCalls, nodeIds.length, 'cold direct bulk read builds each node once');
+  t.equal(
+    readiness.lastActivePriorityRecoveryPlanningSnapshotByNodeId.size,
+    0,
+    'DIRECT_PUBLICATION_ROW read never mutates lastActivePriorityRecoveryPlanningSnapshotByNodeId',
+  );
+
+  // Second direct bulk read reuses directPublicationReadinessMemoByNodeId with 0 builds.
+  buildCalls = 0;
+  readiness.getAllNodeReadinessSync(directOptions);
+  t.equal(
+    buildCalls,
+    0,
+    'repeated DIRECT_PUBLICATION_ROW bulk read during active priority recovery builds 0 times',
+  );
+
+  // Cluster candidate sync derivation populates _clusterCandidateBaseSyncMemo on
+  // publisher 1 and reuses it across publishers 2..7 even while owner_answer stores
+  // active priority recovery snapshots for earlier nodes.
+  let snapshotReadCalls = 0;
+  const origReadSnap = coordinator.readPublicationPlanningSnapshotSync;
+  coordinator.readPublicationPlanningSnapshotSync = function(...args) {
+    snapshotReadCalls += 1;
+    return origReadSnap.apply(this, args);
+  };
+  const firstCandidate = coordinator.deriveClusterMembershipCandidateSync({
+    deferNestedPriorityRecoveryPlanning: true,
+    publisherNodeId: nodeIds[0],
+    nowMs,
+  });
+  t.equal(snapshotReadCalls, 1, 'first publisher derives base candidate once');
+  t.ok(
+    coordinator._clusterCandidateBaseSyncMemo,
+    '_clusterCandidateBaseSyncMemo is populated during active priority recovery',
+  );
+
+  // Storing content-equal active snapshots preserves reference identity; storing
+  // fresh active snapshots during active direct publication does not invalidate base memo.
+  const activeSnapA = Object.freeze({
+    nodeId: nodeIds[0],
+    publicationEpoch: 2,
+    publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    priorityRecoveryActive: true,
+    publicationRecoveryGate: Object.freeze({
+      state: 'ack_pending',
+      ready: false,
+      active: true,
+      publicationEpoch: 2,
+      publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    }),
+  });
+  const activeSnapB = Object.freeze({
+    nodeId: nodeIds[0],
+    publicationEpoch: 2,
+    publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    priorityRecoveryActive: true,
+    publicationRecoveryGate: Object.freeze({
+      state: 'ack_pending',
+      ready: false,
+      active: true,
+      publicationEpoch: 2,
+      publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    }),
+  });
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(nodeIds[0], activeSnapA, nowMs);
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(nodeIds[0], activeSnapB, nowMs + 50);
+  t.equal(
+    readiness.getActivePriorityRecoveryPlanningSnapshot(nodeIds[0], nowMs + 50),
+    activeSnapA,
+    'content-equal active priority recovery store preserves frozen object identity',
+  );
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(nodeIds[0], firstCandidate, nowMs + 60);
+
+  snapshotReadCalls = 0;
+  buildCalls = 0;
+  for (let index = 1; index < nodeIds.length; index += 1) {
+    const candidate = coordinator.deriveClusterMembershipCandidateSync({
+      deferNestedPriorityRecoveryPlanning: true,
+      publisherNodeId: nodeIds[index],
+      nowMs: nowMs + 60,
+    });
+    t.equal(
+      candidate.publisherNodeId,
+      nodeIds[index],
+      `projected candidate carries publisherNodeId=${nodeIds[index]}`,
+    );
+  }
+  t.equal(
+    snapshotReadCalls,
+    0,
+    'publishers 2..7 reuse _clusterCandidateBaseSyncMemo with 0 snapshot rebuilds',
+  );
+  t.equal(
+    buildCalls,
+    0,
+    'publishers 2..7 perform 0 nested direct-publication readiness rebuilds',
+  );
+});
+
+test('Finding 5: refresh=false sync readiness collapses decisionDimension variants ' +
+  'into one canonical build while preserving refresh=true and planningSource isolation',
+async (t) => {
+  const scheduled = [];
+  const {readiness} = createLiveGuardClusterFixture(t, {
+    nodeIds: ['node-1', 'node-2'],
+    readinessPlanningScheduleDrainFn: (callback) => scheduled.push(callback),
+  });
+  const owner = readiness.readinessPlanningSnapshotOwner;
+  while (scheduled.length > 0) {
+    scheduled.shift()();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  let ownerBuildCalls = 0;
+  const origBuild = readiness.buildNodeReadinessSyncCurrent;
+  readiness.buildNodeReadinessSyncCurrent = function(nodeId, opts) {
+    if (nodeId === 'node-2' && opts?.readinessPlanningOwnerBuild === true) {
+      ownerBuildCalls += 1;
+    }
+    return origBuild.call(this, nodeId, opts);
+  };
+
+  owner.recordNodeLivenessChange({nodeId: 'node-2', previousProjection: {}, projection: {}});
+  const dimensions = [
+    CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+    CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+    CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE,
+    CONTROL_PLANE_READINESS_DIMENSION.PLACEMENT_ELIGIBLE,
+  ];
+  for (const decisionDimension of dimensions) {
+    readiness.getNodeReadinessSync('node-2', {decisionDimension});
+  }
+  while (scheduled.length > 0) {
+    scheduled.shift()();
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  t.equal(
+    ownerBuildCalls,
+    1,
+    'all refresh=false decisionDimensions share one canonical sync build per node',
+  );
+  t.equal(
+    owner.buildOptionsByOwnerAndBuildKey.get('node-2').size,
+    1,
+    'only one build variant is registered for refresh=false across dimensions',
+  );
+  t.not(
+    readiness.buildReadinessEvaluationKey('node-2', {
+      allowAuthoritativeRefresh: true,
+      decisionDimension: CONTROL_PLANE_READINESS_DIMENSION.SERVE_ELIGIBLE,
+    }),
+    readiness.buildReadinessEvaluationKey('node-2', {
+      allowAuthoritativeRefresh: true,
+      decisionDimension: CONTROL_PLANE_READINESS_DIMENSION.REPAIR_ELIGIBLE,
+    }),
+    'allowAuthoritativeRefresh=true preserves distinct keys per decisionDimension',
+  );
+  t.not(
+    readiness.buildReadinessEvaluationKey('node-2', {}),
+    readiness.buildReadinessEvaluationKey('node-2', {
+      membershipPublicationPlanningSource:
+        MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+    }),
+    'owner_answer and DIRECT_PUBLICATION_ROW keep distinct build keys',
+  );
+});
+
+test('Finding 6: liveness source-evidence fast path reuses frozen evidence and ' +
+  'invalidates on row, transport, mutable-row, or threshold-crossing transitions',
+async (t) => {
+  let connected = true;
+  const nowRef = {ms: 1_700_000_000_000};
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(TABLES.NODES, CDC_OPERATIONS.UPSERT, {
+    [COLUMN.NODE_ID]: 'node-1',
+    node_address: 'ws://node-1:9000',
+    [COLUMN.STATUS]: SERVICE_STATUS.ACTIVE,
+    [COLUMN.CONNECTION_STATE]: STATE.READY,
+    [COLUMN.LAST_HEARTBEAT]: nowRef.ms,
+    [COLUMN.READY_LEASE_EXPIRES_AT]: nowRef.ms + 10_000,
+  });
+  const readiness = createReadinessServiceForTest({
+    nodeId: 'node-1',
+    systemTableCache: cache,
+    messageRouter: {
+      getConnectionState: () => (connected ? 'connected' : 'disconnected'),
+      getConnectedNodes: () => new Set(connected ? ['node-1'] : []),
+    },
+    now: () => nowRef.ms,
+  });
+  t.teardown(() => readiness.shutdown());
+
+  const frozenRow = readiness.getNodeRow('node-1');
+  t.equal(Object.isFrozen(frozenRow), true, 'shared cached node row is frozen');
+  const firstEvidence = readiness.buildNodeLivenessSourceEvidence('node-1', frozenRow);
+  const secondEvidence = readiness.buildNodeLivenessSourceEvidence('node-1', frozenRow);
+  t.equal(
+    secondEvidence,
+    firstEvidence,
+    'identical frozen row + transport + reporter reuses the frozen evidence object',
+  );
+
+  const firstProjection = readiness.projectNodeLivenessFromRow('node-1', frozenRow, nowRef.ms);
+  const secondProjection = readiness.projectNodeLivenessFromRow('node-1', frozenRow, nowRef.ms + 100);
+  t.equal(
+    secondProjection,
+    firstProjection,
+    'repeated projection before nextSemanticChangeAtMs returns the cached projection',
+  );
+
+  // Crossing lease expiry threshold must reproject immediately.
+  const expiredProjection = readiness.projectNodeLivenessFromRow(
+    'node-1',
+    frozenRow,
+    nowRef.ms + 15_000,
+  );
+  t.not(
+    expiredProjection,
+    firstProjection,
+    'crossing nextSemanticChangeAtMs bypasses fast path and reprojects immediately',
+  );
+
+  // Transport disconnect invalidates cached evidence immediately.
+  connected = false;
+  const disconnectedEvidence = readiness.buildNodeLivenessSourceEvidence('node-1', frozenRow);
+  t.not(
+    disconnectedEvidence,
+    firstEvidence,
+    'transport state change invalidates cached liveness evidence',
+  );
+  t.equal(disconnectedEvidence.transportConnected, false, 'disconnect is reflected');
+
+  // Unfrozen mutable node rows must never hit the frozen evidence cache.
+  const mutableRow = {...frozenRow};
+  const mutEv1 = readiness.buildNodeLivenessSourceEvidence('node-1', mutableRow);
+  mutableRow[COLUMN.LAST_HEARTBEAT] = nowRef.ms + 500;
+  const mutEv2 = readiness.buildNodeLivenessSourceEvidence('node-1', mutableRow);
+  t.not(mutEv2, mutEv1, 'mutable unfrozen node rows never reuse cached evidence');
 });

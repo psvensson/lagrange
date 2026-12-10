@@ -36,6 +36,18 @@ const CAPTURE_UNAVAILABLE = 'unavailable';
 const LIVE_GUARD_UNAVAILABLE = objectFreeze({available: false, key: ''});
 const EMPTY_SIGNATURE = '';
 const NODE_CAPACITY_EMPTY = objectFreeze({available: true, key: EMPTY_SIGNATURE});
+const EMPTY_RETAINED_SNAPSHOTS = objectFreeze([]);
+
+// When the direct cluster publication row already declares priority recovery
+// active, buildDirectMembershipPublicationPlanningAnswer returns that active
+// projection without consulting retained active snapshots.
+function isDirectMembershipPublicationRowRecoveryActive(service, nodeId, observedAtMs) {
+  if (!service) return false;
+  const observedAt = numberIsFinite(observedAtMs) ?
+    new Date(observedAtMs).toISOString() : undefined;
+  return service.getMembershipPublicationDiagnosticsSync?.(nodeId, observedAt)
+    ?.publicationRecoveryGate?.active === true;
+}
 
 function captureLocalIncarnationFenceSignature(service) {
   const fence = service?.getLocalClusterIncarnationFence?.();
@@ -97,6 +109,11 @@ function collectRetainedRecoveryCandidateNodeIds(readiness, nodeIds) {
 }
 
 function collectActiveRetainedRecoverySnapshots(readiness, nodeIds, observedAtMs) {
+  if (isDirectMembershipPublicationRowRecoveryActive(
+    readiness, readiness?.nodeId, observedAtMs,
+  )) {
+    return EMPTY_RETAINED_SNAPSHOTS;
+  }
   const candidateNodeIds = collectRetainedRecoveryCandidateNodeIds(
     readiness,
     nodeIds,
@@ -587,4 +604,5 @@ export {
   capturePositiveDecisionLiveVeto,
   capturePositiveDecisionPublicationGuard,
   defineRecordValue,
+  isDirectMembershipPublicationRowRecoveryActive,
 };

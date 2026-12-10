@@ -1318,7 +1318,7 @@ test('readiness planning bounds queued option variants and their registry',
       owner.enqueueBuild(
         'node-0',
         'variant_pressure',
-        {decisionDimension: `variant-${index}`},
+        {allowAuthoritativeRefresh: true, decisionDimension: `variant-${index}`},
         token,
       );
     }
@@ -1364,7 +1364,10 @@ test('readiness planning bounds queued option variants and their registry',
         owner.enqueueBuild(
           'node-0',
           'hostile_variant_pressure',
-          {decisionDimension: `hostile-variant-${index}`},
+          {
+            allowAuthoritativeRefresh: true,
+            decisionDimension: `hostile-variant-${index}`,
+          },
           token,
         );
       }

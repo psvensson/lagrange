@@ -75,11 +75,61 @@ function copyNodeEvidence(owner, evidence) {
   return objectFreeze({...source, nodeRow: ownerNodeRowSnapshot(owner, source.nodeRow)});
 }
 
+const EVIDENCE_NODE_ROW_FIELD = 'nodeRow';
+const ADMITTED_FAST_PATH_MISS = Symbol('admitted_fast_path_miss');
+
 function readProjectionEvidence(owner, nodeId) {
   const recorded = mapPrototypeGet(owner.sourceEvidenceByNodeId, nodeId);
-  const rawEvidence = recorded || owner.readNodeEvidence(nodeId) ||
-    EMPTY_EVIDENCE;
+  if (recorded) return recorded;
+  const rawEvidence = owner.readNodeEvidence(nodeId) || EMPTY_EVIDENCE;
   return copyNodeEvidence(owner, rawEvidence);
+}
+
+function isProjectionCurrentBeforeNextChange(existing, normalizedNowMs) {
+  return Boolean(existing) && (
+    !numberIsFinite(existing.projection.nextSemanticChangeAtMs) ||
+    normalizedNowMs < existing.projection.nextSemanticChangeAtMs
+  );
+}
+
+function readAdmittedFastPathProjection(owner, key, evidence, normalizedNowMs) {
+  if (evidence === null || evidence === undefined) return ADMITTED_FAST_PATH_MISS;
+  if (mapPrototypeGet(owner.lastAdmittedInputEvidenceByNodeId, key) !== evidence) {
+    return ADMITTED_FAST_PATH_MISS;
+  }
+  const existing = mapPrototypeGet(owner.recordsByNodeId, key);
+  return isProjectionCurrentBeforeNextChange(existing, normalizedNowMs) ?
+    existing.projection : ADMITTED_FAST_PATH_MISS;
+}
+
+function isImmutableAdmittedInputEvidence(owner, evidence, normalizedSource) {
+  if (!evidence || typeof evidence !== 'object' || !objectIsFrozen(evidence)) {
+    return false;
+  }
+  const rawRow = evidence.nodeRow;
+  if (
+    rawRow !== null &&
+    rawRow !== undefined &&
+    (!objectIsFrozen(rawRow) || weakMapGet(owner.admittedNodeRows, rawRow) === undefined)
+  ) {
+    return false;
+  }
+  const keys = objectKeys(normalizedSource);
+  for (let index = 0; index < keys.length; index += 1) {
+    const key = keys[index];
+    if (key === EVIDENCE_NODE_ROW_FIELD) continue;
+    const value = normalizedSource[key];
+    if (value !== null && typeof value === 'object') return false;
+  }
+  return true;
+}
+
+function rememberAdmittedInputEvidence(owner, key, evidence, source) {
+  if (isImmutableAdmittedInputEvidence(owner, evidence, source)) {
+    mapPrototypeSet(owner.lastAdmittedInputEvidenceByNodeId, key, evidence);
+  } else {
+    mapPrototypeDelete(owner.lastAdmittedInputEvidenceByNodeId, key);
+  }
 }
 
 function nodeLivenessRowFactsEqual(left, right) {
@@ -99,8 +149,6 @@ function areNormalizedNodeRowsEqual(leftRow, rightRow) {
     readNodeLivenessRowFacts(rightRow),
   );
 }
-
-const EVIDENCE_NODE_ROW_FIELD = 'nodeRow';
 
 function areNormalizedLivenessEvidencesEqual(left, right) {
   if (!left || !right) return false;
@@ -206,6 +254,7 @@ class NodeLivenessSemanticProjectionOwner {
       source.onSemanticChange : null;
     this.recordsByNodeId = new MapConstructor();
     this.sourceEvidenceByNodeId = new MapConstructor();
+    this.lastAdmittedInputEvidenceByNodeId = new MapConstructor();
     this.projectedEvidenceRowByNodeId = new MapConstructor();
     this.admittedNodeRows = new WeakMapConstructor();
     this.transportGraceEvidenceByNodeId = new MapConstructor();
@@ -245,6 +294,7 @@ class NodeLivenessSemanticProjectionOwner {
     if (this.stopped) return null;
     const key = normalizeNodeId(nodeId);
     mapPrototypeDelete(this.sourceEvidenceByNodeId, key);
+    mapPrototypeDelete(this.lastAdmittedInputEvidenceByNodeId, key);
     return this.reprojectNode(key, normalizeSemanticNowMs(nowMs));
   }
 
@@ -255,8 +305,12 @@ class NodeLivenessSemanticProjectionOwner {
   ) {
     if (this.stopped) return null;
     const key = normalizeNodeId(nodeId);
-    const source = copyNodeEvidence(this, evidence);
     const normalizedNowMs = normalizeSemanticNowMs(nowMs);
+    const fastHit = readAdmittedFastPathProjection(
+      this, key, evidence, normalizedNowMs,
+    );
+    if (fastHit !== ADMITTED_FAST_PATH_MISS) return fastHit;
+    const source = copyNodeEvidence(this, evidence);
     // The shared projection (the planning identity's liveness input) moves
     // forward only: evidence older than, or absent against, the row it last
     // projected answers this caller alone, is not recorded, and publishes
@@ -274,21 +328,22 @@ class NodeLivenessSemanticProjectionOwner {
     const existing = mapPrototypeGet(this.recordsByNodeId, key);
     const previousEvidence = mapPrototypeGet(this.sourceEvidenceByNodeId, key);
     if (
-      existing &&
+      isProjectionCurrentBeforeNextChange(existing, normalizedNowMs) &&
       previousEvidence &&
-      (!numberIsFinite(existing.projection.nextSemanticChangeAtMs) ||
-        normalizedNowMs < existing.projection.nextSemanticChangeAtMs) &&
       areNormalizedLivenessEvidencesEqual(previousEvidence, source)
     ) {
+      rememberAdmittedInputEvidence(this, key, evidence, source);
       return existing.projection;
     }
     mapPrototypeSet(this.sourceEvidenceByNodeId, key, objectFreeze(source));
+    rememberAdmittedInputEvidence(this, key, evidence, source);
     return this.reprojectNode(key, normalizedNowMs);
   }
 
   recordAllSourceChanges(nowMs = this.now()) {
     if (this.stopped) return;
     const normalizedNowMs = normalizeSemanticNowMs(nowMs);
+    mapPrototypeClear(this.lastAdmittedInputEvidenceByNodeId);
     let firstError = null;
     try {
       for (const nodeId of mapPrototypeKeys(this.recordsByNodeId)) {
@@ -308,6 +363,7 @@ class NodeLivenessSemanticProjectionOwner {
   recordTransportGraceEvidence(nodeId, evidence = {}, nowMs = this.now()) {
     if (this.stopped) return null;
     const key = normalizeNodeId(nodeId);
+    mapPrototypeDelete(this.lastAdmittedInputEvidenceByNodeId, key);
     const source = copyStrictOwnDataRecord(evidence) || {};
     mapPrototypeSet(this.transportGraceEvidenceByNodeId, key, objectFreeze({
       transportGraceEligible: source.eligible === true,
@@ -323,6 +379,7 @@ class NodeLivenessSemanticProjectionOwner {
   ) {
     if (this.stopped) return null;
     const key = normalizeNodeId(nodeId);
+    mapPrototypeDelete(this.lastAdmittedInputEvidenceByNodeId, key);
     const source = copyStrictOwnDataRecord(evidence) || {};
     mapPrototypeSet(this.provisioningTrustEvidenceByNodeId, key, objectFreeze({
       provisioningTrustGraceEligible: source.eligible === true,
@@ -536,6 +593,7 @@ class NodeLivenessSemanticProjectionOwner {
     this.clearTimer();
     setPrototypeClear(this.listeners);
     mapPrototypeClear(this.sourceEvidenceByNodeId);
+    mapPrototypeClear(this.lastAdmittedInputEvidenceByNodeId);
     mapPrototypeClear(this.projectedEvidenceRowByNodeId);
     mapPrototypeClear(this.transportGraceEvidenceByNodeId);
     mapPrototypeClear(this.provisioningTrustEvidenceByNodeId);

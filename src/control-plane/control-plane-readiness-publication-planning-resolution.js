@@ -583,6 +583,8 @@ function shouldPersistReadinessSnapshot(service, options = {}) {
   );
 }
 
+const DIRECT_PUBLICATION_ANSWER_OPTIONS = Object.freeze({persistActiveRetention: false});
+
 function buildDirectMembershipPublicationPlanningAnswer(
   service, nodeId, observedAt, membershipPublication,
 ) {
@@ -591,6 +593,7 @@ function buildDirectMembershipPublicationPlanningAnswer(
     service.buildMembershipPublicationPlanningSnapshot({
       nodeId, observedAt, membershipPublication,
     }),
+    DIRECT_PUBLICATION_ANSWER_OPTIONS,
   );
 }
 

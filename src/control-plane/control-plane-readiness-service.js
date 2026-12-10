@@ -231,12 +231,13 @@ class ControlPlaneReadinessService {
   resolveLocalPlanningAdmissionEvidence(planningSnapshot) {
     return planning.resolveLocalPlanningAdmissionEvidence(this, planningSnapshot);
   }
-  resolvePriorityRecoveryPlanningAnswer(nodeId, observedAt, planningSnapshot) {
+  resolvePriorityRecoveryPlanningAnswer(nodeId, observedAt, planningSnapshot, options) {
     return planning.resolvePriorityRecoveryPlanningAnswer(
       this,
       nodeId,
       observedAt,
       planningSnapshot,
+      options,
     );
   }
   readMemoizedPlanningAnswer(planningSnapshot, nodeId, generation, retainedAtEntry) {
@@ -258,12 +259,13 @@ class ControlPlaneReadinessService {
       answer,
     );
   }
-  resolvePriorityRecoveryPlanningAnswerUncached(nodeId, observedAt, planningSnapshot) {
+  resolvePriorityRecoveryPlanningAnswerUncached(nodeId, observedAt, planningSnapshot, options) {
     return planning.resolvePriorityRecoveryPlanningAnswerUncached(
       this,
       nodeId,
       observedAt,
       planningSnapshot,
+      options,
     );
   }
   isPriorityRecoveryPlanningSnapshotIncomplete(planningSnapshot) {

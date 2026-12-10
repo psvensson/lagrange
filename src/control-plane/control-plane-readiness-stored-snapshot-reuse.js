@@ -9,6 +9,7 @@ import {
   captureCapacitySemanticMemoKey,
   captureLocalIncarnationFenceSignature,
   capturePositiveDecisionPublicationGuard,
+  isDirectMembershipPublicationRowRecoveryActive,
 } from './readiness-planning-publication-contract.js';
 import {
   withIsolatedPriorityRecoveryPlanningCallFacts,
@@ -43,6 +44,9 @@ const DIRECT_PUBLICATION_STAMP_FIELDS = Object.freeze([
 ]);
 
 const DIRECT_PUBLICATION_MEMO_UNAVAILABLE = Object.freeze({available: false});
+const DIRECT_PUBLICATION_RETENTION_UNUSED = Symbol(
+  'direct-publication-retention-unused',
+);
 
 function readDirectPublicationCacheVersions(cache) {
   const pubVersion = cache?.getTableMutationVersion?.(
@@ -136,7 +140,16 @@ function captureDirectPublicationReadinessStamp(
       incarnationFenceKey: captureLocalIncarnationFenceSignature(service),
       capacityKey: capacityStamp.key,
       activeRetainedRecoverySnapshot:
-        service.getActivePriorityRecoveryPlanningSnapshot(nodeId, observedAtMs),
+        isDirectMembershipPublicationRowRecoveryActive(
+          service,
+          nodeId,
+          observedAtMs,
+        ) ?
+          DIRECT_PUBLICATION_RETENTION_UNUSED :
+          service.getActivePriorityRecoveryPlanningSnapshot(
+            nodeId,
+            observedAtMs,
+          ),
     },
   };
 }

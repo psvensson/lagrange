@@ -22,11 +22,13 @@ const READINESS_PLANNING_SOURCE_OBSERVER_LOG_LEVEL = 'warn';
 const READINESS_PLANNING_SOURCE_OBSERVER_FAILED_MSG =
   'Readiness planning source observer failed';
 const LOCAL_STR_REFRESH = '::refresh=';
+const LOCAL_STR_FORCE = '::force=';
 const LOCAL_STR_STALE = '::stale=';
 const LOCAL_STR_PLANNING = '::planning=';
 const LOCAL_STR_REQUIRE_FRESH = '::requireFresh=';
 const LOCAL_STR_BACKGROUND = '::background=';
 const LOCAL_STR_DIMENSION = '::dimension=';
+const LOCAL_STR_REFRESH_FALSE = 'false';
 const stringConstructor = String;
 
 function isPlanningOwnerProducedSnapshot(options = {}) {
@@ -489,14 +491,33 @@ const controlPlaneReadinessSnapshotStoreMethods = {
    * @private
    */
   buildReadinessEvaluationKey(nodeId, options = {}) {
+    const planningSource =
+      this.resolveMembershipPublicationPlanningSource(options);
+    // Without authoritative refresh, both sync and async evaluation compute
+    // all readiness dimensions identically regardless of caller decisionDimension
+    // or cache-bypass flags — share one canonical build per (node, planningSource).
+    if (
+      options.allowAuthoritativeRefresh !== true &&
+      options.forceAuthoritativeRefresh !== true
+    ) {
+      return (
+        stringConstructor(nodeId || '') +
+        LOCAL_STR_REFRESH +
+        LOCAL_STR_REFRESH_FALSE +
+        LOCAL_STR_PLANNING +
+        planningSource
+      );
+    }
     return (
       stringConstructor(nodeId || '') +
       LOCAL_STR_REFRESH +
       stringConstructor(options.allowAuthoritativeRefresh === true) +
+      LOCAL_STR_FORCE +
+      stringConstructor(options.forceAuthoritativeRefresh === true) +
       LOCAL_STR_STALE +
       stringConstructor(options.allowStaleOnCacheChange === true) +
       LOCAL_STR_PLANNING +
-      this.resolveMembershipPublicationPlanningSource(options) +
+      planningSource +
       LOCAL_STR_REQUIRE_FRESH +
       stringConstructor(options.requireFreshOnIneligible === true) +
       LOCAL_STR_BACKGROUND +

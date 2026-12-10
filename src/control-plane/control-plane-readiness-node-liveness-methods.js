@@ -16,6 +16,7 @@ const objectDefineProperties = Object.defineProperties;
 const objectEntries = Object.entries;
 const objectFromEntries = Object.fromEntries;
 const objectFreeze = Object.freeze;
+const objectIsFrozen = Object.isFrozen;
 
 const CONNECTED_TRANSPORT_STATE = String(STATE.CONNECTED).toLowerCase();
 const NODE_LIVENESS_TRANSPORT_EVENTS = objectFreeze([
@@ -29,6 +30,58 @@ const LIVENESS_SOURCE_TABLES = objectFreeze([
   TABLES.SERVICES,
   TABLES.NODE_ENDPOINTS,
 ]);
+
+function matchesCachedLivenessReporter(cached, reporter) {
+  return cached.localReporterConsecutiveFailures ===
+      reporter?.consecutiveFailures &&
+    cached.localReporterLastFailureAtMs === reporter?.lastFailureAtMs &&
+    cached.localReporterLastFailureStage === reporter?.lastFailureStage &&
+    cached.localReporterLastSuccessAtMs === reporter?.lastSuccessAtMs &&
+    cached.localReporterPublicationPath === reporter?.publicationPath;
+}
+
+function matchesCachedLivenessEvidence(
+  cached, nodeRow, transport, reporter, routerTransportConnected,
+) {
+  return Boolean(cached) &&
+    cached.nodeRow === nodeRow &&
+    cached.rowConnectionState === transport.rowState &&
+    cached.routerConnectionState === transport.routerState &&
+    cached.routerTransportConnected === routerTransportConnected &&
+    cached.transportConnected === transport.connected &&
+    matchesCachedLivenessReporter(cached, reporter);
+}
+
+function resolveLivenessEvidenceCacheKey(nodeId, nodeRow) {
+  if (typeof nodeId !== 'string' || nodeId.length === 0) return null;
+  return nodeRow === null || nodeRow === undefined || objectIsFrozen(nodeRow) ?
+    nodeId : null;
+}
+
+function createFrozenLivenessSourceEvidence(
+  nodeRow, transport, reporter, routerTransportConnected,
+) {
+  return objectFreeze({
+    localReporterConsecutiveFailures: reporter?.consecutiveFailures,
+    localReporterLastFailureAtMs: reporter?.lastFailureAtMs,
+    localReporterLastFailureStage: reporter?.lastFailureStage,
+    localReporterLastSuccessAtMs: reporter?.lastSuccessAtMs,
+    localReporterPublicationPath: reporter?.publicationPath,
+    nodeRow,
+    rowConnectionState: transport.rowState,
+    routerConnectionState: transport.routerState,
+    routerTransportConnected,
+    transportConnected: transport.connected,
+  });
+}
+
+function storeCachedLivenessSourceEvidence(service, cacheKey, evidence) {
+  if (!cacheKey) return;
+  if (!service.nodeLivenessSourceEvidenceCacheByNodeId) {
+    service.nodeLivenessSourceEvidenceCacheByNodeId = new Map();
+  }
+  service.nodeLivenessSourceEvidenceCacheByNodeId.set(cacheKey, evidence);
+}
 
 const controlPlaneReadinessNodeLivenessMethods = {
   refreshNodeLivenessSourceSubscriptions() {
@@ -52,6 +105,7 @@ const controlPlaneReadinessNodeLivenessMethods = {
 
   shutdownNodeLivenessSemanticProjectionOwner() {
     unsubscribeNodeLivenessTransportSource(this);
+    this.nodeLivenessSourceEvidenceCacheByNodeId?.clear();
     this.nodeLivenessSemanticProjectionOwner?.shutdown();
   },
 
@@ -66,19 +120,21 @@ const controlPlaneReadinessNodeLivenessMethods = {
     const transport = this.getNodeTransportState(nodeId, nodeRow);
     const reporter = nodeId === this.nodeId ?
       this.getHeartbeatPublicationDiagnostics() : null;
-    return {
-      localReporterConsecutiveFailures: reporter?.consecutiveFailures,
-      localReporterLastFailureAtMs: reporter?.lastFailureAtMs,
-      localReporterLastFailureStage: reporter?.lastFailureStage,
-      localReporterLastSuccessAtMs: reporter?.lastSuccessAtMs,
-      localReporterPublicationPath: reporter?.publicationPath,
-      nodeRow,
-      rowConnectionState: transport.rowState,
-      routerConnectionState: transport.routerState,
-      routerTransportConnected:
-        transport.routerState === CONNECTED_TRANSPORT_STATE,
-      transportConnected: transport.connected,
-    };
+    const routerTransportConnected =
+      transport.routerState === CONNECTED_TRANSPORT_STATE;
+    const cacheKey = resolveLivenessEvidenceCacheKey(nodeId, nodeRow);
+    const cached = cacheKey ?
+      this.nodeLivenessSourceEvidenceCacheByNodeId?.get(cacheKey) : null;
+    if (matchesCachedLivenessEvidence(
+      cached, nodeRow, transport, reporter, routerTransportConnected,
+    )) {
+      return cached;
+    }
+    const evidence = createFrozenLivenessSourceEvidence(
+      nodeRow, transport, reporter, routerTransportConnected,
+    );
+    storeCachedLivenessSourceEvidence(this, cacheKey, evidence);
+    return evidence;
   },
 
   projectNodeLivenessFromRow(nodeId, nodeRow, nowMs = this.now()) {
