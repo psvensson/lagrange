@@ -787,7 +787,6 @@ async function collectLagrangeStorageBreakdown(input) {
 }
 
 export {
-  LAGRANGE_DATA_DIR_DEFAULT, STORAGE_BREAKDOWN_FILENAME, STORAGE_BREAKDOWN_STATUS,
-  STORAGE_BREAKDOWN_TIMEOUT_MS, buildContainerProbeScript, buildContainerStorageBreakdownCommand,
-  collectLagrangeStorageBreakdown, inspectLagrangeDataDir, resolveDatasetLogicalBytes,
+  STORAGE_BREAKDOWN_FILENAME, STORAGE_BREAKDOWN_STATUS,
+  buildContainerProbeScript, collectLagrangeStorageBreakdown, inspectLagrangeDataDir,
 };

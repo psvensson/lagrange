@@ -704,7 +704,7 @@
   "src/query/sql-query-engine-routing-metadata-methods.js::Method 'getLocalRuntimeRoutingOverlayServices'#1": 13,
   "src/query/sql-query-engine-select-execution.js::Async method 'tryExecuteAuthoritativeSystemTableSelect'#1": 14,
   "src/query/sql-query-engine-select-execution.js::Async method 'waitForCondition'#1": 14,
-  "src/query/sql-query-engine-statement-execution.js::Async method 'executeQuery'#1": 47,
+  "src/query/sql-query-engine-statement-execution.js::Async method 'executeQuery'#1": 44,
   "src/query/sql-query-engine-table-routing-methods.js::Method 'getTablePartitions'#1": 23,
   "src/query/sql-query-engine-transaction-recovery-methods.js::Method 'buildDistributedTransactionMutationOptions'#1": 16,
   "src/query/sql-query-engine-write-failure-methods.js::Async method 'recordWriteExecutionFailure'#1": 13,
