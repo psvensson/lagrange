@@ -668,7 +668,7 @@
   "src/query/query-executor-canonical-leader-routing-methods.js::Method 'resolveCanonicalLeaderGapRecoveryRoutingContract'#1": 42,
   "src/query/query-executor-partition-attempt-budget.js::Arrow function#1": 14,
   "src/query/query-executor-partition-attempt-budget.js::Arrow function#2": 17,
-  "src/query/query-executor-partition-delivery.js::Async method 'executeOnPartition'#1": 120,
+  "src/query/query-executor-partition-delivery.js::Async method 'executeOnPartition'#1": 119,
   "src/query/query-executor-partition-routing-candidates.js::Method 'findRoutingSnapshotService'#1": 22,
   "src/query/query-executor-partition-routing-candidates.js::Method 'resolvePartitionServiceCandidates'#1": 38,
   "src/query/query-executor-partition-routing-snapshot.js::Async method 'maybeAwaitDeniedPartitionRoutingRepair'#1": 14,

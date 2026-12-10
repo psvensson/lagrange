@@ -151,6 +151,9 @@ function resolveTransactionDeliveryBudgetFields(deliveryProfile, options) {
   const fields = {timeoutMs};
   if (options?.timeoutBudget) fields.timeoutBudget = options.timeoutBudget;
   if (options?.cancellationToken) fields.cancellationToken = options.cancellationToken;
+  if (options?.failFastOnEmptyNoHandlerRoute === true) {
+    fields.failFastOnEmptyNoHandlerRoute = true;
+  }
   return fields;
 }
 

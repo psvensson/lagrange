@@ -127,6 +127,7 @@ function getRollbackParticipantKeys(tx) {
         participant.status !== PARTICIPANT_STATUS.ROLLED_BACK &&
         !(tx.recoveryDiscovered !== true &&
           participant.status === PARTICIPANT_STATUS.FAILED &&
+          participant.beginDeliveryMayHaveReached !== true &&
           participant.beginPreSubmissionUnreached === true),
     )
     .map((participant) => participant.partitionId)

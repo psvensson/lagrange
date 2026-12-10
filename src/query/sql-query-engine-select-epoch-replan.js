@@ -174,6 +174,9 @@ async function handleExplicitTxFailure(
   await transactionRead?.releaseAttemptReadOnlyParticipants?.(beforeReadOnlyKeys);
   const refreshOpts = buildAttemptQueryOptions(opts, sharedBudget, nowFn);
   const exists = await refreshAllAuthoritativeTables(engine, affectedTables, refreshOpts);
+  if (!exists) {
+    return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
+  }
   const afterSig = tablesRoutingSignatureOf(engine, affectedTables);
   const afterEpochSig = tablesEpochOrPartitionsSignatureOf(engine, affectedTables);
   const topologyChanged = afterSig !== plannedSig;
@@ -183,7 +186,7 @@ async function handleExplicitTxFailure(
   if (!provenTransition) {
     return {action: SELECT_REPLAN_ACTION.RETURN, value: settleOutcome(outcome)};
   }
-  const canReplanPristine = pristineBefore && exists &&
+  const canReplanPristine = pristineBefore &&
     canReplanAttempt(attempt, opts, sharedBudget, nowFn);
   if (canReplanPristine) {
     const ready = epochChanged ? true : await waitBackoffAndRefreshTables(state, attempt);

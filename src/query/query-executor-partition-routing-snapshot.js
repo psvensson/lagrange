@@ -764,13 +764,12 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
     return this.getOverlayPartitionRecord(partitionId) !== null;
   },
 
-  isPartitionVisibleInCachedActiveVersion(partitionId) {
-    if (!this.hasPartitionRecord(partitionId)) return false;
+  isPartitionExplicitlySupersededInCache(partitionId) {
     const row = readCachedPartitionRowDirect(this.systemCache, partitionId);
     const partVer = readCachedPositiveVersion(row?.partition_version);
-    if (partVer === null) return true;
+    if (partVer === null) return false;
     const activeVer = readCachedTableActiveVersion(this.systemCache, row);
-    return activeVer === null || partVer === activeVer;
+    return activeVer !== null && partVer !== activeVer;
   },
 };
 

@@ -522,22 +522,26 @@ export class GlobalIndexReadRouter {
    * @return {Promise<Object[]>}
    * @private
    */
-  async _fetchFromOwnerPartition(tableName, ownerId, pk) {
-    const rows = await this.executeBaseFetch({tableName, basePartitionId: ownerId, pkList: [pk]});
+  async _fetchFromOwnerPartition(tableName, ownerId, pk, queryOptions = null) {
+    const req = {tableName, basePartitionId: ownerId, pkList: [pk]};
+    if (queryOptions) req.queryOptions = queryOptions;
+    const rows = await this.executeBaseFetch(req);
     return Array.isArray(rows) && rows.length > 0 ? rows : null;
   }
 
-  async _scanOtherPartitionsForPk(tableName, basePartitions, excludedIds, pk) {
+  async _scanOtherPartitionsForPk(
+    tableName, basePartitions, excludedIds, pk, queryOptions = null,
+  ) {
     for (const p of basePartitions) {
       const pId = p.partition_id || p.partitionId;
       if (excludedIds.has(pId)) continue;
-      const rows = await this._fetchFromOwnerPartition(tableName, pId, pk);
+      const rows = await this._fetchFromOwnerPartition(tableName, pId, pk, queryOptions);
       if (rows) return rows;
     }
     return null;
   }
 
-  async _recoverMissingStage2Rows(tableName, missingPks, fetchedRows) {
+  async _recoverMissingStage2Rows(tableName, missingPks, fetchedRows, queryOptions = null) {
     const basePartitions = this.getBaseTablePartitions ?
       this.getBaseTablePartitions(tableName) :
       [];
@@ -548,7 +552,7 @@ export class GlobalIndexReadRouter {
         ownerId = this.resolveBasePartitionId(tableName, pk, attemptedPartitionId);
       }
       if (ownerId && ownerId !== attemptedPartitionId) {
-        const rows = await this._fetchFromOwnerPartition(tableName, ownerId, pk);
+        const rows = await this._fetchFromOwnerPartition(tableName, ownerId, pk, queryOptions);
         if (rows) {
           fetchedRows.push(...rows);
           continue;
@@ -561,6 +565,7 @@ export class GlobalIndexReadRouter {
         basePartitions,
         excluded,
         pk,
+        queryOptions,
       );
       if (scannedRows) {
         fetchedRows.push(...scannedRows);
@@ -572,19 +577,18 @@ export class GlobalIndexReadRouter {
    * Fetch base rows from designated partitions with recovery for migrated rows.
    * @param {string} tableName
    * @param {Map<string, Object[]>} pksByBasePartition
+   * @param {Object|null} [queryOptions=null]
    * @return {Promise<Object[]>}
    * @private
    */
-  async _fetchRowsFromBasePartitions(tableName, pksByBasePartition) {
+  async _fetchRowsFromBasePartitions(tableName, pksByBasePartition, queryOptions = null) {
     const fetchedRows = [];
     const missingPks = [];
 
     for (const [basePartitionId, pkList] of pksByBasePartition) {
-      const rows = await this.executeBaseFetch({
-        tableName,
-        basePartitionId,
-        pkList,
-      });
+      const req = {tableName, basePartitionId, pkList};
+      if (queryOptions) req.queryOptions = queryOptions;
+      const rows = await this.executeBaseFetch(req);
       if (Array.isArray(rows)) {
         fetchedRows.push(...rows);
         if (rows.length < pkList.length) {
@@ -601,7 +605,7 @@ export class GlobalIndexReadRouter {
     }
 
     if (missingPks.length > 0) {
-      await this._recoverMissingStage2Rows(tableName, missingPks, fetchedRows);
+      await this._recoverMissingStage2Rows(tableName, missingPks, fetchedRows, queryOptions);
     }
 
     return fetchedRows;
@@ -613,15 +617,16 @@ export class GlobalIndexReadRouter {
    * @param {Object} context
    * @param {string} context.tableName
    * @param {Object[]} context.candidateEntries
+   * @param {Object|null} [context.queryOptions=null]
    * @return {Promise<Object[]>}
    */
   async executeStage2BaseLookup(context) {
-    const {tableName, candidateEntries} = context;
+    const {tableName, candidateEntries, queryOptions = null} = context;
     if (!Array.isArray(candidateEntries) || candidateEntries.length === 0) {
       return [];
     }
     const pksByBasePartition = groupPksByBasePartition(candidateEntries, this, tableName);
-    return this._fetchRowsFromBasePartitions(tableName, pksByBasePartition);
+    return this._fetchRowsFromBasePartitions(tableName, pksByBasePartition, queryOptions);
   }
 
   /**
@@ -633,19 +638,22 @@ export class GlobalIndexReadRouter {
    * @return {Promise<Object[]>}
    */
   async executeTwoStageIndexQuery(queryContext, plan) {
-    const {tableName, whereClause, projectedColumns = null, params = []} = queryContext;
+    const {
+      tableName, whereClause, projectedColumns = null, params = [], queryOptions = null,
+    } = queryContext;
     const {selectedIndex, indexPartitions, covering} = plan;
     const datasetName = getGlobalIndexDatasetName(tableName, selectedIndex.indexName);
 
-    // Stage 1: scan index partitions
-    const indexRows = await this.executeIndexScan({
+    const scanReq = {
       datasetName,
       indexName: selectedIndex.indexName,
       columnNames: selectedIndex.columnNames,
       indexPartitions,
       whereClause,
       params,
-    });
+    };
+    if (queryOptions) scanReq.queryOptions = queryOptions;
+    const indexRows = await this.executeIndexScan(scanReq);
 
     if (!indexRows || indexRows.length === 0) {
       return [];
@@ -660,6 +668,7 @@ export class GlobalIndexReadRouter {
     const baseRows = await this.executeStage2BaseLookup({
       tableName,
       candidateEntries: indexRows,
+      queryOptions,
     });
     const filteredRows = filterRowsByWhereClause(baseRows, whereClause, params);
     return projectBaseRows(filteredRows, projectedColumns);

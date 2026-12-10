@@ -19,8 +19,10 @@ import {
   collectAllBaseTableNames,
   hasSubqueryCteOrCompound,
 } from './distributed/distributed-select-fanout-soundness.js';
-import {resolveControlPlaneAuthoritativeQueryTimeoutMs} from
-  '../control-plane/timeout-budget.js';
+import {
+  createTimeoutBudget,
+  resolveControlPlaneAuthoritativeQueryTimeoutMs,
+} from '../control-plane/timeout-budget.js';
 
 const {
   QUERY_ERROR_CODE,
@@ -463,7 +465,14 @@ async function fetchAuthoritativeTableRows(
     timeoutMs: budgetMs,
     ...(cancellationToken ? {cancellationToken} : {}),
   };
-  const resolveRemainingMs = () => resolveRemainingLookupBudgetMs(engine, queryOptions);
+  const fetchBudget = createTimeoutBudget({
+    configuredBudgetMs: budgetMs,
+    now: engine?.nowFn,
+  });
+  const resolveRemainingMs = () => Math.min(
+    resolveRemainingLookupBudgetMs(engine, queryOptions),
+    Math.floor(getRemainingBudgetMs(fetchBudget, {now: engine?.nowFn})),
+  );
   const {raceEntries, cleanup} = createRaceCleanupGuard(budgetMs, cancellationToken);
   try {
     const fetchPromise = startAuthoritativeCatalogReads(

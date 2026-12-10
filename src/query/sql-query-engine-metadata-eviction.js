@@ -6,6 +6,9 @@
  * preserving Raft-index absence fencing via the read authority witness.
  */
 import {SERVICE_TYPE, TABLES} from '../constants/index.js';
+import {
+  isSystemTablePartition,
+} from '../bootstrap/system-partition-classification.js';
 import {resolveSystemCacheRowKey} from '../cache/system-cache-key-descriptor.js';
 import {
   evictAuthoritativeAbsentSystemTableRowsFromCache,
@@ -81,34 +84,31 @@ function evictAbsentPartitionRows({
   store, gateway, tableName, hasTableRow, tableResult, partitionResult,
   partitionResultValid, authorityOptionsFor, observedAtMs,
 }) {
-  let evicted = false;
-  const partitionOptions = authorityOptionsFor(
-    observedAtMs, partitionResultValid ? partitionResult : null,
-  );
   if (!hasTableRow) {
     const tableEvicted = evictMatchingStoreRows(
       store, gateway, TABLES.TABLES,
       (r) => partitionRowBelongsToTable(r, tableName),
       authorityOptionsFor(observedAtMs, tableResult),
     );
-    const partsEvicted = evictMatchingStoreRows(
-      store, gateway, TABLES.PARTITIONS,
-      (r) => partitionRowBelongsToTable(r, tableName),
-      partitionOptions,
-    );
+    const partsEvicted = partitionResultValid ?
+      evictMatchingStoreRows(
+        store, gateway, TABLES.PARTITIONS,
+        (r) => partitionRowBelongsToTable(r, tableName),
+        authorityOptionsFor(observedAtMs, partitionResult),
+      ) :
+      false;
     return tableEvicted || partsEvicted;
   }
   if (!partitionResultValid) return false;
   const authoritativePartitionKeys = collectAuthoritativeKeys(
     TABLES.PARTITIONS, partitionResult,
   );
-  evicted = evictMatchingStoreRows(
+  return evictMatchingStoreRows(
     store, gateway, TABLES.PARTITIONS,
     (r) => partitionRowBelongsToTable(r, tableName) &&
       !authoritativePartitionKeys.has(resolveSystemCacheRowKey(TABLES.PARTITIONS, r)),
-    partitionOptions,
+    authorityOptionsFor(observedAtMs, partitionResult),
   );
-  return evicted;
 }
 
 function evictAbsentServiceRows({
@@ -124,9 +124,10 @@ function evictAbsentServiceRows({
     store, gateway, TABLES.SERVICES,
     (row) => {
       if (row?.service_type !== SERVICE_TYPE.PARTITION) return false;
+      const pid = row?.partition_id;
+      if (!pid || isSystemTablePartition({partitionId: pid})) return false;
       const key = resolveSystemCacheRowKey(TABLES.SERVICES, row);
       if (authoritativeServiceKeys.has(key)) return false;
-      const pid = row?.partition_id;
       return tablePartitionIds.has(pid) || !otherTablePartitionIds.has(pid);
     },
     serviceOptions,

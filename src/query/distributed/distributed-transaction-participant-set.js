@@ -153,6 +153,25 @@ function isNonRetryableBeginTopologyFailure(error) {
   );
 }
 
+function isProvenPreSubmissionBeginFailure(error) {
+  return Boolean(
+    error &&
+    error.deliveryDisposition ===
+      QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
+  );
+}
+
+function isSafeToRemoveFailedVolatileParticipant(participant, error) {
+  if (!participant || participant.status !== PARTICIPANT_STATUS.FAILED) {
+    return false;
+  }
+  if (isNonRetryableBeginTopologyFailure(error)) {
+    return true;
+  }
+  return participant.beginDeliveryMayHaveReached !== true &&
+    isProvenPreSubmissionBeginFailure(error);
+}
+
 function isDeferredParticipantBeginFailure(error) {
   if (isNonRetryableBeginTopologyFailure(error)) {
     return false;
@@ -167,8 +186,15 @@ function isDeferredParticipantBeginFailure(error) {
 
 function buildBeginRequestIdentity(tx, partitionId, options = null) {
   const identity = participantIdentityOf(tx, partitionId);
-  if (!options || (options.timeoutMs === undefined && !options.timeoutBudget &&
-      !options.cancellationToken)) {
+  const hasExtra = Boolean(
+    options && (
+      options.timeoutMs !== undefined ||
+      options.timeoutBudget ||
+      options.cancellationToken ||
+      options.failFastOnEmptyNoHandlerRoute === true
+    ),
+  );
+  if (!hasExtra) {
     return identity;
   }
   return {
@@ -176,6 +202,8 @@ function buildBeginRequestIdentity(tx, partitionId, options = null) {
     ...(options.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {}),
     ...(options.timeoutBudget ? {timeoutBudget: options.timeoutBudget} : {}),
     ...(options.cancellationToken ? {cancellationToken: options.cancellationToken} : {}),
+    ...(options.failFastOnEmptyNoHandlerRoute === true ?
+      {failFastOnEmptyNoHandlerRoute: true} : {}),
   };
 }
 
@@ -185,12 +213,31 @@ async function beginParticipantWithDeferRetry(
   sessionId,
   partitionId,
   options = null,
+  participant = null,
 ) {
-  const invokeBegin = () => coordinator.beginParticipant(
-    sessionId,
-    partitionId,
-    buildBeginRequestIdentity(tx, partitionId, options),
-  );
+  if (participant) {
+    participant.beginPreSubmissionUnreached = false;
+  }
+  const invokeBegin = async () => {
+    try {
+      const answer = await coordinator.beginParticipant(
+        sessionId,
+        partitionId,
+        buildBeginRequestIdentity(tx, partitionId, options),
+      );
+      if (participant) {
+        participant.beginDeliveryMayHaveReached = true;
+        participant.beginPreSubmissionUnreached = false;
+      }
+      return answer;
+    } catch (error) {
+      if (participant && !isProvenPreSubmissionBeginFailure(error)) {
+        participant.beginDeliveryMayHaveReached = true;
+        participant.beginPreSubmissionUnreached = false;
+      }
+      throw error;
+    }
+  };
   try {
     return await invokeBegin();
   } catch (error) {
@@ -224,6 +271,8 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested,
         partitionId,
         status: PARTICIPANT_STATUS.FAILED,
         readOnly: true,
+        beginDeliveryMayHaveReached: false,
+        beginPreSubmissionUnreached: false,
         createdAt: now,
         updatedAt: now,
       });
@@ -232,16 +281,18 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested,
   const newlyEnlisted = volatileTargets.filter(
     (partitionId) => readOnlyMap.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE,
   );
+  const errorsByPartition = new Map();
   try {
     await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
-      await beginParticipantWithDeferRetry(
-        coordinator,
-        tx,
-        sessionId,
-        partitionId,
-        options,
-      );
       const participant = readOnlyMap.get(partitionId);
+      try {
+        await beginParticipantWithDeferRetry(
+          coordinator, tx, sessionId, partitionId, options, participant,
+        );
+      } catch (error) {
+        errorsByPartition.set(partitionId, error);
+        throw error;
+      }
       if (participant) {
         participant.status = PARTICIPANT_STATUS.ACTIVE;
         participant.updatedAt = coordinator.now();
@@ -249,7 +300,9 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested,
     }));
   } catch (error) {
     for (const partitionId of newlyAddedKeys) {
-      if (readOnlyMap.get(partitionId)?.status === PARTICIPANT_STATUS.FAILED) {
+      const participant = readOnlyMap.get(partitionId);
+      const partitionError = errorsByPartition.get(partitionId);
+      if (isSafeToRemoveFailedVolatileParticipant(participant, partitionError)) {
         readOnlyMap.delete(partitionId);
       }
     }
@@ -273,6 +326,8 @@ function collectPromotedActiveParticipants(tx, requested) {
       volatileParticipant.status === PARTICIPANT_STATUS.ACTIVE
     ) {
       participant.status = PARTICIPANT_STATUS.ACTIVE;
+      participant.beginDeliveryMayHaveReached = true;
+      participant.beginPreSubmissionUnreached = false;
       promoted.push(participant);
     }
   }
@@ -282,6 +337,8 @@ function collectPromotedActiveParticipants(tx, requested) {
 function markParticipantsBegun(participants, now) {
   for (const participant of participants) {
     participant.status = PARTICIPANT_STATUS.ACTIVE;
+    participant.beginDeliveryMayHaveReached = true;
+    participant.beginPreSubmissionUnreached = false;
     participant.lastError = null;
     participant.updatedAt = now;
   }
@@ -305,6 +362,8 @@ function registerAdmittedParticipantEntries(tx, pairs, now) {
         participantKey: partitionId,
         partitionId,
         status: PARTICIPANT_STATUS.FAILED,
+        beginDeliveryMayHaveReached: false,
+        beginPreSubmissionUnreached: false,
         createdAt: now,
         updatedAt: now,
       });
@@ -453,11 +512,12 @@ const distributedTransactionParticipantSetMethods = {
           sessionId,
           partitionId,
           options,
+          participant,
         );
       } catch (error) {
         if (participant?.status === PARTICIPANT_STATUS.FAILED &&
-            error?.deliveryDisposition ===
-              QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE) {
+            participant.beginDeliveryMayHaveReached !== true &&
+            isProvenPreSubmissionBeginFailure(error)) {
           participant.beginPreSubmissionUnreached = true;
         }
         throw error;

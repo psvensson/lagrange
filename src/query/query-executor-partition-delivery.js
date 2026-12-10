@@ -24,6 +24,7 @@ import {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
+  canRetryEmptyReadCandidates,
   canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
@@ -32,9 +33,11 @@ import {
   hasPlanningRefreshPendingDenial,
   isDeterministicNonRetryableReadFailure,
   isThrownNoHandlerFailure,
+  logNoWriteServiceForPartition,
   refreshPublishedLeaderForRead,
   resolveCaughtDeliveryErrorMessage,
   resolveNoCandidateErrorMessage,
+  resolveReadPlanningMaxAttempts,
   settleUnresolvedCaughtWriteError,
   shouldBreakForPublishedLeaderReadRefusal,
 } from './query-executor-partition-failure.js';
@@ -71,7 +74,6 @@ const {
 } = QUERY_EXECUTOR_SHARED;
 
 const CONSOLE_ONLY_ERROR_LEVEL = 'error';
-const LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS = 30;
 const EXECUTE_ON_PARTITION_BOOLEAN_ARGS_ERR =
   'executeOnPartition requires boolean preferLeader and allowBroadcast before deliveryOptions';
 
@@ -127,24 +129,6 @@ function canAwaitDeniedRoutingRepair(
 ) {
   return serviceCandidates.length === 0 && !ownerHadCandidates &&
     (!awaitedRoutingRepair || hasPlanningRefreshPendingDenial(routingSnapshot));
-}
-
-function logNoWriteServiceForPartition(
-  executor, hasRoutableService, partitionId, attempt, routingSnapshot,
-) {
-  if (hasRoutableService) {
-    executor.logger.warn(QUERY_LOG_MSG.NO_LEADER_SERVICE_FOR_PARTITION, {
-      partitionId, attempts: attempt,
-    });
-  } else {
-    executor.logNoServiceForPartition(partitionId, routingSnapshot);
-  }
-}
-
-function resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts) {
-  return hasPlanningRefreshPendingDenial(routingSnapshot) &&
-    currentMaxAttempts < LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS ?
-    LOCAL_NUM_PLANNING_REFRESH_MAX_ATTEMPTS : currentMaxAttempts;
 }
 
 function logQueryRoutingFailure(logger, partitionId, address, error) {
@@ -345,18 +329,19 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           lastFailureDetails =
             buildQueryPartitionRoutingDenialFailureDetails(routingSnapshot);
           const hasRoutableService = routingSnapshot.routableServiceCount > 0;
-          const hasActivePartitionRecord =
-            this.isPartitionVisibleInCachedActiveVersion(partitionId);
+          const hasPartitionRecord = this.hasPartitionRecord(partitionId);
+          const isSuperseded =
+            this.isPartitionExplicitlySupersededInCache(partitionId);
           if (!forRead) {
             const canRetryWrite = canRetryEmptyWriteCandidates({
-              attempt, maxAttempts, hasRoutableService, hasActivePartitionRecord,
+              attempt, maxAttempts, hasRoutableService, hasPartitionRecord, isSuperseded,
               sawNoHandler, deliveryMayHaveReachedHandler,
               readRetryLimit: this.getReadRetryAttemptLimit(), partitionId, executionOptions,
             });
             lastError = resolveNoCandidateErrorMessage({
               forRead: false,
               hasRoutableService,
-              hasPartitionRecord: hasActivePartitionRecord,
+              hasPartitionRecord,
               isFinalWriteAttempt: !canRetryWrite,
             });
             if (canRetryWrite) {
@@ -371,7 +356,9 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           }
           lastError = QUERY_ERROR_MSG.PARTITION_SERVICE_NOT_FOUND;
           currentMaxAttempts = resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts);
-          if (hasActivePartitionRecord && attempt < currentMaxAttempts) {
+          if (canRetryEmptyReadCandidates(
+            attempt, currentMaxAttempts, hasPartitionRecord, isSuperseded,
+          )) {
             if (!(await waitForRetryBudget(this.leaderRetryDelayMs))) {
               return settle(buildTimeoutFailure());
             }

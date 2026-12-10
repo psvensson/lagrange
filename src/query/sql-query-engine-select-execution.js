@@ -86,6 +86,7 @@ async function enlistTransactionSelectParticipants(
       PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
     {
       durableBeforePrepare: lockingRead,
+      failFastOnEmptyNoHandlerRoute: true,
       ...(queryOptions.timeoutMs !== undefined ? {timeoutMs: queryOptions.timeoutMs} : {}),
       ...(queryOptions.timeoutBudget ? {timeoutBudget: queryOptions.timeoutBudget} : {}),
       ...(queryOptions.cancellationToken ?

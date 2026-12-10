@@ -91,13 +91,19 @@ function makeServiceRow(partitionId, updatedAt = 1000, status = 'active') {
   };
 }
 
+function encodeSqliteBoundaryText(bound) {
+  if (bound === null || bound === undefined) return null;
+  if (Array.isArray(bound)) return JSON.stringify(bound);
+  return String(bound);
+}
+
 function makePartitionRow(tableName, spec, version = 1, updatedAt = 1000) {
   return {
     partition_id: spec.partitionId,
     table_id: tableName,
     table_name: tableName,
-    partition_key_start: spec.start ?? null,
-    partition_key_end: spec.end ?? null,
+    partition_key_start: encodeSqliteBoundaryText(spec.start),
+    partition_key_end: encodeSqliteBoundaryText(spec.end),
     partition_key_type: spec.keyType || 'INTEGER',
     partition_version: version,
     state: spec.state || 'NORMAL',
@@ -866,6 +872,7 @@ export {
   extractPgErrorSqlStates,
   installPostPlanEnlistPauseHook,
   installPostPlanPauseHook,
+  makePartitionRow,
   makeServiceRow,
   runPgWireSequence,
 };

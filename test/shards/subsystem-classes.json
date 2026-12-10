@@ -13,7 +13,7 @@
     "examples-e2e": 9,
     "pgwire-compat": 29,
     "placement-rebalance": 325,
-    "query-sql": 259,
+    "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 181,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3050,
-  "digest": "fnv1a32-a0b079bf",
+  "censusSize": 3051,
+  "digest": "fnv1a32-acb58255",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-4bf19616",
+  "observationDigest": "fnv1a32-de2a3034",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1897,6 +1897,7 @@
     "test/query/schema-provisioning-transient-collision.test.js": "query-sql",
     "test/query/select-no-from.test.js": "query-sql",
     "test/query/select-split-retirement-replan.test.js": "query-sql",
+    "test/query/select-split-retirement-review-witnesses.test.js": "query-sql",
     "test/query/select-split-retirement-transaction.test.js": "query-sql",
     "test/query/self-published-leader-term-fenced-peer-probing.test.js": "query-sql",
     "test/query/service-lifecycle-call-invocation.test.js": "query-sql",
@@ -22309,6 +22310,19 @@
         "src/index-management/global-index-catalog-contract.js",
         "src/partition/partition-constants.js",
         "src/partition/partition-participant-transaction-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/test-helpers/participant-protocol-double.js",
+        "test/test-helpers/transaction-persistence-gateway.js"
+      ]
+    },
+    "test/query/select-split-retirement-review-witnesses.test.js": {
+      "files": [
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/index-management/global-index-catalog-contract.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
         "src/raft/raft-operation-port-constants.js",
         "test/control-plane/serve-eligibility-test-support.js",
         "test/test-helpers/participant-protocol-double.js",
