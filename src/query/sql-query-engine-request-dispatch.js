@@ -10,6 +10,7 @@ import {cloneResultWithMetadata} from './sql-value-presentation.js';
 import {PARSER_DIALECT} from './pg/pg-compat-constants.js';
 import {describePostgresSqlStatement} from './pg/postgres-wire-description.js';
 import {QUERY_OPERATION} from './query-constants.js';
+import {PARSED_AST_CAPTURE_SYMBOL} from './sql-parse-cache.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineLifecycleAndCallbackDispatch} from
   './sql-query-engine-lifecycle-and-callback-dispatch.js';
@@ -566,15 +567,29 @@ class SQLQueryEngineRequestDispatch extends
         SERVICE_LIFECYCLE_EXECUTION_DISPOSITION.HANDLED) {
       return lifecycleExecution.result;
     }
+    const queryOptions = buildClientRequestQueryOptions(
+      sqlRequest,
+      executionOptions,
+    );
+    const parsedAstCapture = sqlRequest.dialect === PARSER_DIALECT.POSTGRESQL ?
+      {ast: null} :
+      null;
+    if (parsedAstCapture) {
+      queryOptions[PARSED_AST_CAPTURE_SYMBOL] = parsedAstCapture;
+    }
     const result = await this.executeQuery(
       sqlRequest.statement,
       sqlRequest.parameters,
-      buildClientRequestQueryOptions(sqlRequest, executionOptions),
+      queryOptions,
     );
-    return this.attachPgColumnDescriptors(sqlRequest, result);
+    return this.attachPgColumnDescriptors(
+      sqlRequest,
+      result,
+      parsedAstCapture?.ast ?? null,
+    );
   }
 
-  attachPgColumnDescriptors(sqlRequest, result) {
+  attachPgColumnDescriptors(sqlRequest, result, executedParsedAst = null) {
     const executedType = readExecutedStatementType(result);
     const shouldDescribe = result?.success === true &&
       sqlRequest.dialect === PARSER_DIALECT.POSTGRESQL &&
@@ -583,18 +598,20 @@ class SQLQueryEngineRequestDispatch extends
     if (!shouldDescribe) {
       return result;
     }
-    const parsedAst = executedType === QUERY_AST_TYPE.SELECT ?
+    const peekedAst = executedType === QUERY_AST_TYPE.SELECT ?
       this.peekParsedStatementAst(
         sqlRequest.statement,
         PARSER_DIALECT.POSTGRESQL,
       ) :
       null;
+    const parsedAst = peekedAst ??
+      (executedType === QUERY_AST_TYPE.SELECT ? executedParsedAst : null);
     const description = resolveValidatedPostgresStatementDescription(
       this,
       sqlRequest.statement,
       parsedAst,
       [],
-      executedType === QUERY_AST_TYPE.SELECT,
+      peekedAst !== null,
     );
     return cloneResultWithMetadata(result, {
       columnDescriptors: description.columns,

@@ -20,6 +20,8 @@ import {
   withExecutedStatementType,
 } from './application-database-result.js';
 import {sqlQueryEngineDdlMethods} from './sql-query-engine-ddl-methods.js';
+import {PARSED_AST_CAPTURE_SYMBOL} from './sql-parse-cache.js';
+import {restoreRawSqlForWhitespaceVariant} from './sql-parser-ast-memo.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_STRING = 'string';
@@ -194,6 +196,35 @@ function logCaughtQueryExecutionFailure(
   }
 }
 
+function parseAndPrepareStatementAst(astStore, statementText, params, options) {
+  const dialect = options.dialect;
+  let parsedAst = astStore.peekReadOnly(statementText, dialect);
+  if (!parsedAst) {
+    const parser = new SQLParser(statementText, {dialect});
+    parsedAst = parser.parse();
+    astStore.set(statementText, dialect, parsedAst);
+  }
+  if (options?.[PARSED_AST_CAPTURE_SYMBOL]) {
+    options[PARSED_AST_CAPTURE_SYMBOL].ast = parsedAst;
+  }
+  const ast = restoreRawSqlForWhitespaceVariant(
+    astStore.cloneAst(parsedAst),
+    statementText,
+    typeof statementText === LOCAL_STR_STRING ?
+      statementText.trim() :
+      statementText,
+  );
+  // If PG mode produced param mapping, reorder params once for this
+  // execution AST copy and remove _paramMapping so downstream consumers
+  // do not apply the mapping a second time.
+  let boundParams = params;
+  if (ast._paramMapping && ast._paramMapping.length > 0) {
+    boundParams = reorderParams(params, ast._paramMapping);
+    delete ast._paramMapping;
+  }
+  return {ast, params: boundParams};
+}
+
 class SQLQueryEngineStatementExecution extends
   SQLQueryEngineServiceLifecycleExecution {
   /**
@@ -342,21 +373,14 @@ class SQLQueryEngineStatementExecution extends
     // Parse the SQL (check cache first)
     let ast;
     try {
-      const dialect = options.dialect;
-      ast = this.parseCache.get(sql, dialect);
-      if (!ast) {
-        const parser = new SQLParser(sql, {dialect});
-        ast = parser.parse();
-        this.parseCache.set(sql, dialect, ast);
-        ast = this.parseCache.cloneAst(ast);
-      }
-      // If PG mode produced param mapping, reorder params once for this
-      // execution AST copy and remove _paramMapping so downstream consumers
-      // do not apply the mapping a second time.
-      if (ast._paramMapping && ast._paramMapping.length > 0) {
-        params = reorderParams(params, ast._paramMapping);
-        delete ast._paramMapping;
-      }
+      const parsed = parseAndPrepareStatementAst(
+        this.parseCache,
+        sql,
+        params,
+        options,
+      );
+      ast = parsed.ast;
+      params = parsed.params;
     } catch (parseError) {
       this.logger.error(QUERY_LOG_MSG.QUERY_EXECUTION_FAILED, {
         sql: sql.substring(0, LOCAL_NUM_ONE_HUNDRED),

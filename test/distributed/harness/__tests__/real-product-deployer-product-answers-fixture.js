@@ -12,10 +12,12 @@ import {
   arrayJoin,
   arrayMap,
   stringIncludes,
+  stringPadStart,
   stringReplace,
   stringSplit,
   stringStartsWith,
   stringTrim,
+  toStringValue as stringOf,
 } from '../real-product-captured-intrinsics.js';
 
 const HEX = '0123456789abcdef';
@@ -149,6 +151,12 @@ function dockerRules(ledger) {
 const LAGRANGE_NODE_IDS = ['00000000-0000-4000-8000-000000000001',
   '00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000003'];
 
+function lagrangeNodeIdsFor(count) {
+  return Array.from({length: count}, (_unused, idx) =>
+    LAGRANGE_NODE_IDS[idx] ??
+      `00000000-0000-4000-8000-${stringPadStart(stringOf(idx + 1), 12, '0')}`);
+}
+
 const CANONICAL_TABLE_NAMES = Object.freeze(['warehouse', 'district', 'customer', 'item',
   'stock', 'orders', 'new_order', 'order_line', 'history']);
 
@@ -180,7 +188,8 @@ function lagrangeSystemTableRules(nodeIds, hosts) {
         ...arrayMap(nodeIds, (nodeId) =>
           `${nodeId}|active|ready|${Date.now() + 3600000}|${Date.now() - 1000}`)], '\n')],
     [/FROM service_endpoints'/u, arrayJoin(['service_id|node_id|protocol|port|health_status',
-      `sys-postgres-wire|${nodeIds[0]}|postgresql|5433|healthy`], '\n')],
+      ...arrayMap(nodeIds, (nodeId) =>
+        `sys-postgres-wire|${nodeId}|postgresql|5433|healthy`)], '\n')],
     [/FROM partitions'/u, arrayJoin(['partition_id|table_name|replica_count|leader_node_id',
       ...partitions], '\n')],
     [/\/api\/admin\/control-snapshot/u, snapshotOf],
@@ -212,11 +221,12 @@ function dataHostNameRules() {
 
 function lagrangeHealthyRules(ledger, {hosts = ['10.0.0.1', '10.0.0.2', '10.0.0.3']} = {}) {
   const seedHost = hosts[0];
+  const nodeIds = lagrangeNodeIdsFor(hosts.length);
   return [
     ...dataHostNameRules(),
     // --storage-root: the node directory preparation (a fresh directory).
     [/^docker run --rm .*chown 10001:10001 \/campaign\//u, '\n__exit_code=0'],
-    ...lagrangeSystemTableRules(LAGRANGE_NODE_IDS.slice(0, hosts.length), hosts),
+    ...lagrangeSystemTableRules(nodeIds, hosts),
     ...dockerRules(ledger),
     [/\/readyz/u, (command) => {
       if (!stringIncludes(command, `//${seedHost}:8080/readyz`)) {
@@ -245,21 +255,25 @@ function lagrangeHealthyRules(ledger, {hosts = ['10.0.0.1', '10.0.0.2', '10.0.0.
         underReplicatedPartitionCount: 0}}})],
     [/sys-postgres-wire\/scale/u, http(200, {success: true, outcome: 'applied'})],
     [/\/api\/admin\/discovery\/services/u, http(200, {services: [{serviceIds: ['sys-postgres-wire'],
-      replicas: [{serviceId: 'sys-postgres-wire', nodeId: LAGRANGE_NODE_IDS[0],
-        address: hosts[0], port: 5433, healthStatus: 'healthy'}]}]})],
+      replicas: arrayMap(hosts, (host, index) => ({
+        serviceId: 'sys-postgres-wire',
+        nodeId: nodeIds[index],
+        address: host,
+        port: 5433,
+        healthStatus: 'healthy',
+      }))}]})],
     // The product's partition diagnostics shape (admin-control-snapshot-local-
     // diagnostics-methods.js): view=leaders answers compact leaders;
     // view=placement answers partitionsById without replicaOperations.
     [/\/api\/admin\/diagnostics\/partitions/u, (command) => {
       if (stringIncludes(command, 'view=leaders')) {
-        return http(200, {partitionCount: 1, leaders: {p1: LAGRANGE_NODE_IDS[0]}});
+        return http(200, {partitionCount: 1, leaders: {p1: nodeIds[0]}});
       }
       return http(200, {partitionCount: 1,
-        leaders: {p1: LAGRANGE_NODE_IDS[0]},
+        leaders: {p1: nodeIds[0]},
         partitionsById: {p1: {partitionId: 'p1', tableName: 'stock',
-          leaderNodeId: LAGRANGE_NODE_IDS[0],
-          replicas: arrayMap(LAGRANGE_NODE_IDS.slice(0, hosts.length),
-            (nodeId) => ({nodeId, status: 'active'}))}}});
+          leaderNodeId: nodeIds[0],
+          replicas: arrayMap(nodeIds, (nodeId) => ({nodeId, status: 'active'}))}}});
     }],
   ];
 }

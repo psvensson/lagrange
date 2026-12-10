@@ -392,3 +392,47 @@ test('a TiDB run on a load generator with no driver-install record is refused', 
   assert.equal(arraySome(ssh.calls, (call) => stringIncludes(call.command, 'run-benchmark')),
     false);
 });
+
+test('Lagrange connection derives sqlEndpoints strictly from discovered sys-postgres-wire roles when > 1 exist',
+  async () => {
+    const seen = [];
+    const run = createWorkloadRunExecutor({
+      clientHost: '10.0.0.9',
+      runWorkload: async (request) => {
+        seen.push(request);
+        return b1Record();
+      },
+      describeLoadGenerator: async () => ({hostname: 'lg', bootId: 'b'}),
+    });
+
+    // 1. Multiple discovered sys-postgres-wire roles produce sqlEndpoints using each role's address/port:
+    const multiEndpointDeployment = {
+      ...deployment(),
+      roles: [
+        {role: 'lagrange-node', host: '10.0.0.1', address: '10.0.0.1', containerId: 'c1', nodeId: 'n1'},
+        {role: 'lagrange-node', host: '10.0.0.2', address: '10.0.0.2', containerId: 'c2', nodeId: 'n2'},
+        {role: 'lagrange-node', host: '10.0.0.3', address: '10.0.0.3', containerId: 'c3', nodeId: 'n3'},
+        {role: 'sys-postgres-wire', host: '10.0.0.1', address: '10.0.0.1', containerId: 'c1', nodeId: 'n1', port: 5433},
+        {role: 'sys-postgres-wire', host: '10.0.0.2', address: '10.0.0.2', containerId: 'c2', nodeId: 'n2', port: 5433},
+        {role: 'sys-postgres-wire', host: '10.0.0.3', address: '10.0.0.3', containerId: 'c3', nodeId: 'n3', port: 5434},
+      ],
+    };
+    await run({run: RUN, manifest: MANIFEST, deployment: multiEndpointDeployment});
+    assert.deepEqual(seen[0].connection.sqlEndpoints, [
+      {host: '10.0.0.1', port: 5433},
+      {host: '10.0.0.2', port: 5433},
+      {host: '10.0.0.3', port: 5434},
+    ]);
+
+    // 2. Multiple lagrange-node roles with only 1 discovered sys-postgres-wire role NEVER synthesizes ports:
+    const singleListenerDeployment = {
+      ...deployment(),
+      roles: [
+        {role: 'lagrange-node', host: '10.0.0.1', address: '10.0.0.1', containerId: 'c1', nodeId: 'n1'},
+        {role: 'lagrange-node', host: '10.0.0.2', address: '10.0.0.2', containerId: 'c2', nodeId: 'n2'},
+        {role: 'sys-postgres-wire', host: '10.0.0.1', address: '10.0.0.1', containerId: 'c1', nodeId: 'n1', port: 5433},
+      ],
+    };
+    await run({run: RUN, manifest: MANIFEST, deployment: singleListenerDeployment});
+    assert.equal(Object.hasOwn(seen[1].connection, 'sqlEndpoints'), false);
+  });

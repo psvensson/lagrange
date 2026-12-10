@@ -645,3 +645,288 @@ test('Review 4 Item 4: CoordinatorMergeProcessPool handles already-aborted reque
     close();
   }
 });
+
+function createRangePartitionedSqliteCluster(tableSpec) {
+  const dbs = new Map();
+  const oracleDb = new Database(':memory:');
+  oracleDb.defaultSafeIntegers(true);
+  oracleDb.exec(tableSpec.ddl);
+  const cols = tableSpec.schema.columns.map((c) => c.name);
+  const insertSql =
+    `INSERT INTO ${tableSpec.tableName} (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`;
+  const oracleInsert = oracleDb.prepare(insertSql);
+
+  const tableRows = [{
+    table_id: tableSpec.tableName,
+    table_name: tableSpec.tableName,
+    partition_key_type: 'INTEGER',
+    schema_definition: JSON.stringify(tableSpec.schema),
+  }];
+  const partitionRows = [];
+  const serviceRows = [];
+
+  for (const part of tableSpec.partitions) {
+    const db = new Database(':memory:');
+    db.defaultSafeIntegers(true);
+    db.exec(tableSpec.ddl);
+    const stmt = db.prepare(insertSql);
+    for (const row of part.rows) {
+      const vals = cols.map((c) => row[c]);
+      stmt.run(...vals);
+      oracleInsert.run(...vals);
+    }
+    dbs.set(part.partitionId, db);
+    partitionRows.push({
+      partition_id: part.partitionId,
+      table_id: tableSpec.tableName,
+      table_name: tableSpec.tableName,
+      partition_key_start: part.start,
+      partition_key_end: part.end,
+      partition_key_type: 'INTEGER',
+      status: 'active',
+    });
+    serviceRows.push(
+      PartitionServiceRowOwner.buildServiceRow({
+        partitionId: part.partitionId,
+        replicaId: part.partitionId,
+        nodeId: 'test-node',
+        status: SERVICE_STATUS.ACTIVE,
+        service: {isLeader: true},
+      }),
+    );
+  }
+
+  const systemCache = {
+    getAll(table) {
+      if (table === TABLES.TABLES) return tableRows;
+      if (table === TABLES.PARTITIONS) return partitionRows;
+      if (table === TABLES.SERVICES) return serviceRows;
+      return [];
+    },
+    filter(table, predicate) {
+      return this.getAll(table).filter(predicate);
+    },
+    get(table, key) {
+      if (table === TABLES.TABLES) {
+        return tableRows.find((r) => r.table_name === key || r.table_id === key) || null;
+      }
+      if (table === TABLES.PARTITIONS) {
+        return partitionRows.find((r) => r.partition_id === key) || null;
+      }
+      return null;
+    },
+  };
+
+  const deliveredPartitions = [];
+  const messageRouter = {
+    async deliver(address, request) {
+      if (request.type !== QUERY_MESSAGE_TYPE.QUERY) {
+        return buildDeliveryEnvelope({acknowledged: true}, {success: true});
+      }
+      const partitionId = address.split('/')[2];
+      deliveredPartitions.push(partitionId);
+      const db = dbs.get(partitionId);
+      const params = request.typedParams ?
+        decodeTypedParams(request.typedParams) :
+        (request.params || []);
+      const {rowSet} = collectBoundedTypedRowSet(db.prepare(request.sql), params, {});
+      return buildDeliveryEnvelope({acknowledged: true}, {
+        success: true,
+        rowSet,
+        rowSetComplete: true,
+        partitionId,
+      });
+    },
+  };
+
+  const executor = new QueryExecutor({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    messageRouter,
+    systemCache,
+  });
+
+  const oracleQuery = (sql, params = [], safeIntegers = false) => {
+    oracleDb.defaultSafeIntegers(safeIntegers);
+    return oracleDb.prepare(sql).all(...params);
+  };
+
+  const close = () => {
+    executor.mergeEngine?.close?.();
+    oracleDb.close();
+    for (const db of dbs.values()) db.close();
+  };
+
+  return {executor, deliveredPartitions, oracleQuery, close};
+}
+
+test('Wave 1.5 Track E Witness: lossless single-partition fast path on 1-fragment rangeOrderedLimitScan bypasses CoordinatorMergeSession only for strictly eligible queries', async (t) => {
+  const schema = {
+    columns: [
+      {name: 'id', type: 'INTEGER', notNull: true},
+      {name: 'val', type: 'TEXT'},
+      {name: 'amount', type: 'INTEGER'},
+    ],
+    primaryKey: ['id'],
+  };
+  const rowsP1 = Array.from({length: 40}, (_, i) => ({
+    id: BigInt(i + 1),
+    val: `row-${i + 1}`,
+    amount: BigInt((i + 1) * 100),
+  }));
+  const rowsP2 = Array.from({length: 40}, (_, i) => ({
+    id: BigInt(i + 41),
+    val: `row-${i + 41}`,
+    amount: BigInt((i + 41) * 100),
+  }));
+  const {executor, deliveredPartitions, oracleQuery, close} = createRangePartitionedSqliteCluster({
+    tableName: 'events',
+    ddl: 'CREATE TABLE events (id INTEGER PRIMARY KEY NOT NULL, val TEXT, amount INTEGER)',
+    schema,
+    partitions: [
+      {partitionId: 'events-p1', start: null, end: '41', rows: rowsP1},
+      {partitionId: 'events-p2', start: '41', end: null, rows: rowsP2},
+    ],
+  });
+
+  let sessionMergeCalls = 0;
+  const origSessionMerge = executor.mergeEngine.executeInProcessSessionMerge.bind(
+    executor.mergeEngine,
+  );
+  executor.mergeEngine.executeInProcessSessionMerge = async (...args) => {
+    sessionMergeCalls += 1;
+    return origSessionMerge(...args);
+  };
+
+  try {
+    // 1. Eligible 1-fragment queries bypass CoordinatorMergeSession completely for both safeIntegers policies:
+    const eligibleCases = [
+      {sql: 'SELECT * FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
+      {sql: 'SELECT * FROM events ORDER BY id DESC LIMIT 10', params: [], expectedPart: 'events-p2'},
+      {sql: 'SELECT * FROM events WHERE id > ? ORDER BY id ASC LIMIT 10', params: [15], expectedPart: 'events-p1'},
+      {sql: 'SELECT id, val FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
+      {sql: 'SELECT val, id FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
+      {sql: 'SELECT id AS id, val FROM events ORDER BY id ASC LIMIT 10', params: [], expectedPart: 'events-p1'},
+      {sql: 'SELECT * FROM events ORDER BY id ASC LIMIT 10 OFFSET 0', params: [], expectedPart: 'events-p1'},
+    ];
+
+    for (const tc of eligibleCases) {
+      const ast = new SQLParser(tc.sql).parse();
+      const plan = buildSelectFanoutPlan(ast, tc.params, 2, {schema});
+      t.equal(plan.kind, FANOUT_PLAN_KIND.FRAGMENT_MERGE);
+      t.equal(plan.singleFragmentPassthroughEligible, true, `${tc.sql} should be passthrough-eligible`);
+
+      for (const safeIntegers of [false, true]) {
+        deliveredPartitions.length = 0;
+        sessionMergeCalls = 0;
+        const res = await executor.executeSelect(
+          ast,
+          ['events-p1', 'events-p2'],
+          tc.params,
+          {safeIntegers},
+        );
+        t.equal(res.success, true);
+        t.equal(sessionMergeCalls, 0, `${tc.sql} (safeIntegers=${safeIntegers}) must bypass CoordinatorMergeSession`);
+        t.same(deliveredPartitions, [tc.expectedPart], `${tc.sql} scanned only 1 partition`);
+        const expectedRows = oracleQuery(tc.sql, tc.params, safeIntegers);
+        t.same(res.rows, expectedRows, `${tc.sql} (safeIntegers=${safeIntegers}) matches SQLite oracle`);
+        if (safeIntegers) {
+          t.equal(typeof res.rows[0].id, 'bigint');
+        } else {
+          t.equal(typeof res.rows[0].id, 'number');
+        }
+      }
+    }
+
+    // 2. Direct rowSet-only fragment and unsafe BigInt enforcement on fast path:
+    const starAst = new SQLParser('SELECT * FROM events ORDER BY id ASC LIMIT 2').parse();
+    const starPlan = buildSelectFanoutPlan(starAst, [], 2, {schema});
+    const bigRowSet = encodeTypedRowSet(['id', 'val', 'amount'], [[9007199254740993n, 'big', 1n]]);
+    sessionMergeCalls = 0;
+    const safeBigRes = await executor.mergeEngine.mergePartitionResults(
+      [{success: true, rowSet: bigRowSet}],
+      starAst,
+      executor,
+      starPlan,
+      [],
+      {safeIntegers: true},
+    );
+    t.equal(sessionMergeCalls, 0);
+    t.same(safeBigRes.rows, [{id: 9007199254740993n, val: 'big', amount: 1n}]);
+
+    let unsafeBigErr = null;
+    try {
+      await executor.mergeEngine.mergePartitionResults(
+        [{success: true, rowSet: bigRowSet}],
+        starAst,
+        executor,
+        starPlan,
+        [],
+        {safeIntegers: false},
+      );
+    } catch (err) {
+      unsafeBigErr = err;
+    }
+    t.equal(unsafeBigErr?.code, QUERY_ERROR_CODE.INTEGER_PRECISION_UNREPRESENTABLE);
+
+    // 3. Ineligible queries MUST still run through CoordinatorMergeSession with exact output:
+    const ineligibleCases = [
+      'SELECT * FROM events ORDER BY id ASC LIMIT 10 OFFSET 5',
+      'SELECT val FROM events ORDER BY id ASC LIMIT 10',
+      'SELECT id AS event_id, val FROM events ORDER BY id ASC LIMIT 10',
+      'SELECT id AS ID, val FROM events ORDER BY id ASC LIMIT 10',
+      'SELECT id, (amount + 1) AS bumped FROM events ORDER BY id ASC LIMIT 10',
+      'SELECT id, id FROM events ORDER BY id ASC LIMIT 10',
+    ];
+    for (const sql of ineligibleCases) {
+      const ast = new SQLParser(sql).parse();
+      const plan = buildSelectFanoutPlan(ast, [], 2, {schema});
+      t.equal(plan.kind, FANOUT_PLAN_KIND.FRAGMENT_MERGE);
+      t.equal(plan.singleFragmentPassthroughEligible, false, `${sql} must NOT be passthrough-eligible`);
+
+      sessionMergeCalls = 0;
+      const res = await executor.executeSelect(ast, ['events-p1', 'events-p2'], []);
+      t.equal(res.success, true);
+      t.equal(sessionMergeCalls, 1, `${sql} must enter CoordinatorMergeSession`);
+      if (sql !== 'SELECT id, id FROM events ORDER BY id ASC LIMIT 10') {
+        t.same(res.rows, oracleQuery(sql, [], false), `${sql} matches SQLite oracle`);
+      }
+      if (sql === 'SELECT val FROM events ORDER BY id ASC LIMIT 10') {
+        t.same(Object.keys(res.rows[0]), ['val'], 'extra ORDER BY column id must never leak');
+      }
+    }
+
+    // 4. Multi-fragment (validFragments.length >= 2) MUST still go through CoordinatorMergeSession:
+    const crossPartSql = 'SELECT * FROM events ORDER BY id ASC LIMIT 50';
+    const crossPartAst = new SQLParser(crossPartSql).parse();
+    const crossPartPlan = buildSelectFanoutPlan(crossPartAst, [], 2, {schema});
+    t.equal(crossPartPlan.singleFragmentPassthroughEligible, true);
+    deliveredPartitions.length = 0;
+    sessionMergeCalls = 0;
+    const crossPartRes = await executor.executeSelect(
+      crossPartAst,
+      ['events-p1', 'events-p2'],
+      [],
+    );
+    t.equal(crossPartRes.success, true);
+    t.equal(deliveredPartitions.length, 2);
+    t.equal(sessionMergeCalls, 1, '2-fragment scan must still go through CoordinatorMergeSession');
+    t.same(crossPartRes.rows, oracleQuery(crossPartSql, [], false));
+
+    // 5. Non-empty options.extraTables bypasses passthrough even for 1 fragment:
+    sessionMergeCalls = 0;
+    await executor.mergeEngine.mergePartitionResults(
+      [{success: true, rowSet: encodeTypedRowSet(['id', 'val', 'amount'], [[1n, 'a', 10n]])}],
+      starAst,
+      executor,
+      starPlan,
+      [],
+      {
+        safeIntegers: false,
+        extraTables: [{tableName: 'aux', declaredColumns: ['k'], fragments: []}],
+      },
+    );
+    t.equal(sessionMergeCalls, 1, 'extraTables must prevent single-fragment passthrough');
+  } finally {
+    close();
+  }
+});

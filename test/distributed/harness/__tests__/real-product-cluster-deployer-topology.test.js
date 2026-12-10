@@ -271,3 +271,66 @@ test('Lagrange: starts all joining nodes before polling joiner /readyz so 3-node
         'facts endpoint requires HTTP Basic auth');
     }
   });
+
+test('Lagrange: scales sys-postgres-wire to all data nodes, waits for N distinct healthy listeners, binds each, and preserves primary endpoint',
+  async () => {
+    const ledger = createContainerLedger();
+    let discoveryPolls = 0;
+    const {sshRun, calls} = createScriptedSsh([
+      [/\/api\/admin\/discovery\/services/u, () => {
+        discoveryPolls += 1;
+        if (discoveryPolls === 1) {
+          return http(200, {services: [{serviceIds: ['sys-postgres-wire'], replicas: [
+            {serviceId: 'sys-postgres-wire', nodeId: '00000000-0000-4000-8000-000000000001',
+              address: HOSTS[0], port: 5433, healthStatus: 'healthy'},
+          ]}]});
+        }
+        return http(200, {services: [{serviceIds: ['sys-postgres-wire'], replicas: [
+          {serviceId: 'sys-postgres-wire', nodeId: '00000000-0000-4000-8000-000000000003',
+            address: HOSTS[2], port: 5433, healthStatus: 'healthy'},
+          {serviceId: 'sys-postgres-wire', nodeId: '00000000-0000-4000-8000-000000000001',
+            address: HOSTS[0], port: 5433, healthStatus: 'healthy'},
+          {serviceId: 'sys-postgres-wire', nodeId: '00000000-0000-4000-8000-000000000002',
+            address: HOSTS[1], port: 5433, healthStatus: 'healthy'},
+        ]}]});
+      }],
+      ...lagrangeHealthyRules(ledger, {hosts: HOSTS}),
+    ]);
+    const deployment = await deployers.deployComparativeTarget('lagrange', input(sshRun));
+    assert.equal(discoveryPolls, 2, 'must keep polling until all N distinct healthy listeners exist');
+    const scaleCall = arrayFind(calls, (call) =>
+      stringIncludes(call.command, 'sys-postgres-wire/scale'));
+    assert.match(scaleCall.command, /"replicaCount":3/u,
+      'must scale sys-postgres-wire to all 3 data nodes');
+
+    const pgWireRoles = arrayFilter(deployment.roles, (role) => role.role === 'sys-postgres-wire');
+    const nodeRoles = arrayFilter(deployment.roles, (role) => role.role === 'lagrange-node');
+    assert.equal(pgWireRoles.length, 3);
+    assert.deepEqual(arrayMap(pgWireRoles, (r) => r.host), HOSTS);
+    assert.deepEqual(arrayMap(pgWireRoles, (r) => r.address), HOSTS);
+    assert.deepEqual(arrayMap(pgWireRoles, (r) => r.port), [5433, 5433, 5433]);
+    assert.deepEqual(
+      arrayMap(pgWireRoles, (r) => r.containerId),
+      arrayMap(nodeRoles, (r) => r.containerId),
+      'each sys-postgres-wire role must be bound to its owning lagrange-node container',
+    );
+    assert.equal(deployment.endpoint.host, HOSTS[0]);
+    assert.equal(deployment.endpoint.port, 5433);
+    assert.equal(deployment.endpoint.containerId, nodeRoles[0].containerId);
+
+    // Negative control: fails closed with readiness_exhausted when fewer than N listeners exist.
+    const partialLedger = createContainerLedger();
+    const {sshRun: partialSsh} = createScriptedSsh([
+      [/\/api\/admin\/discovery\/services/u, http(200, {services: [{
+        serviceIds: ['sys-postgres-wire'],
+        replicas: [{serviceId: 'sys-postgres-wire',
+          nodeId: '00000000-0000-4000-8000-000000000001',
+          address: HOSTS[0], port: 5433, healthStatus: 'healthy'}],
+      }]})],
+      ...lagrangeHealthyRules(partialLedger, {hosts: HOSTS}),
+    ]);
+    await assert.rejects(
+      deployers.deployComparativeTarget('lagrange', input(partialSsh)),
+      (error) => error.code === 'readiness_exhausted',
+    );
+  });

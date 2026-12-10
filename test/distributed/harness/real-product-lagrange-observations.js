@@ -12,8 +12,10 @@ import {
   arrayFilter,
   arrayFind,
   arrayFlatMap,
+  arrayIncludes,
   arrayIsArray,
   arrayMap,
+  arrayPush,
   dateNow,
   jsonParse,
   numberIsFinite,
@@ -22,6 +24,7 @@ import {
   stringIndexOf,
   stringSlice,
   stringStartsWith,
+  toNumber,
   toStringValue as stringOf,
 } from './real-product-captured-intrinsics.js';
 import {
@@ -53,10 +56,18 @@ const NODE_ROLE = 'lagrange-node';
 const PG_WIRE_SERVICE_ID = 'sys-postgres-wire';
 const HTTP_OK = 200;
 const HEALTHY = 'healthy';
-const PG_WIRE_DESIRED_STATE = Object.freeze({
-  replicaCount: 1,
-  runtimeConfig: Object.freeze({host: '0.0.0.0', authMode: 'password', tlsMode: 'disable'}),
+const PG_WIRE_RUNTIME_CONFIG = Object.freeze({
+  host: '0.0.0.0',
+  authMode: 'password',
+  tlsMode: 'disable',
 });
+
+function pgWireDesiredState(replicaCount) {
+  return Object.freeze({
+    replicaCount,
+    runtimeConfig: PG_WIRE_RUNTIME_CONFIG,
+  });
+}
 const SYSTEM_TABLE_QUERIES = Object.freeze({
   nodes: 'SELECT node_id, status, connection_state, ready_lease_expires_at, ' +
     'last_heartbeat FROM nodes',
@@ -499,13 +510,34 @@ function membershipReady(ctx, seedHost, nodeCount, declaredHostCount) {
   });
 }
 
-function healthyListener(services, roles) {
-  const replicas = arrayFlatMap(arrayIsArray(services) ? services : [],
-    (service) => (arrayIsArray(service?.replicas) ? service.replicas : []));
-  const replica = arrayFind(replicas, (one) => one?.serviceId === PG_WIRE_SERVICE_ID &&
-    one?.healthStatus === HEALTHY && numberIsInteger(Number(one?.port)) && one?.port > 0);
-  const node = replica && arrayFind(roles, (role) => role.nodeId === replica.nodeId);
-  return node ? {host: node.address, port: Number(replica.port), nodeId: replica.nodeId} : null;
+function isHealthyPgWireReplica(one) {
+  const port = toNumber(one?.port);
+  return one?.serviceId === PG_WIRE_SERVICE_ID &&
+    one?.healthStatus === HEALTHY &&
+    numberIsInteger(port) &&
+    port > 0;
+}
+
+function healthyListeners(services, roles) {
+  const replicas = arrayFilter(
+    arrayFlatMap(arrayIsArray(services) ? services : [],
+      (service) => (arrayIsArray(service?.replicas) ? service.replicas : [])),
+    isHealthyPgWireReplica,
+  );
+  const listeners = [];
+  const seenNodeIds = [];
+  for (const role of arrayIsArray(roles) ? roles : []) {
+    if (!role?.nodeId || arrayIncludes(seenNodeIds, role.nodeId)) continue;
+    const replica = arrayFind(replicas, (one) => one.nodeId === role.nodeId);
+    if (!replica) continue;
+    arrayPush(seenNodeIds, role.nodeId);
+    arrayPush(listeners, {
+      host: role.address,
+      port: toNumber(replica.port),
+      nodeId: role.nodeId,
+    });
+  }
+  return listeners;
 }
 
 function isUnusableProbeHttpAnswer(answer) {
@@ -521,7 +553,13 @@ function isAppliedScaleAnswer(scale) {
 
 async function publicPgWireReady(ctx, seedHost, roles) {
   const admin = `http://${seedHost}:${PORT.ADMIN}`;
-  let listener = null;
+  const nodeRoles = arrayFilter(
+    arrayIsArray(roles) ? roles : [],
+    (role) => role?.role === NODE_ROLE || !role?.role,
+  );
+  const expectedReplicaCount = Math.max(1, nodeRoles.length);
+  const desiredState = pgWireDesiredState(expectedReplicaCount);
+  let listeners = [];
   await readinessOf(ctx, 'lagrange-public-pg-wire', async (pollContext) => {
     const scaleCall = probeCallOptions(ctx, pollContext);
     const scale = await httpFromHost({
@@ -530,7 +568,7 @@ async function publicPgWireReady(ctx, seedHost, roles) {
       from: ctx.clientIp,
       url: `${admin}/api/admin/services/${PG_WIRE_SERVICE_ID}/scale`,
       method: 'POST',
-      body: PG_WIRE_DESIRED_STATE,
+      body: desiredState,
       signal: scaleCall.signal,
       timeoutMs: scaleCall.timeoutMs,
     });
@@ -545,10 +583,17 @@ async function publicPgWireReady(ctx, seedHost, roles) {
     if (isUnusableProbeHttpAnswer(found)) {
       return {ready: false, diagnostic: found};
     }
-    listener = healthyListener(found.json?.services, roles);
-    return {ready: listener !== null, diagnostic: {discovery: found}};
+    listeners = healthyListeners(found.json?.services, nodeRoles);
+    return {
+      ready: listeners.length === expectedReplicaCount,
+      diagnostic: {
+        expectedReplicaCount,
+        observedListenerCount: listeners.length,
+        discovery: found,
+      },
+    };
   });
-  return listener;
+  return listeners;
 }
 
 // A field of the product's partition diagnostics: the product answers it (its
