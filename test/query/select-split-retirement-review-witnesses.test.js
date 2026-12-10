@@ -18,6 +18,9 @@ import {
   PARTICIPANT_ENLISTMENT_MODE,
 } from '../../src/query/distributed/distributed-transaction-coordinator-constants.js';
 import {
+  canRetryEmptyWriteCandidates,
+} from '../../src/query/query-executor-partition-failure.js';
+import {
   evictAbsentCatalogRowsFromBatch,
 } from '../../src/query/sql-query-engine-metadata-eviction.js';
 import {
@@ -812,5 +815,116 @@ test('NB3: raw {timeoutMs} decrements follow-up PARTITIONS/SERVICES RPC timeouts
       );
     } finally {
       cluster.close();
+    }
+  });
+
+test('B6: canRetryEmptyWriteCandidates never bounds system partitions even with failFast',
+  async (t) => {
+    const systemRetry = canRetryEmptyWriteCandidates({
+      attempt: 3,
+      maxAttempts: 100,
+      hasRoutableService: false,
+      hasPartitionRecord: true,
+      isSuperseded: false,
+      sawNoHandler: true,
+      deliveryMayHaveReachedHandler: false,
+      readRetryLimit: 3,
+      partitionId: 'nodes-p1',
+      executionOptions: {failFastOnEmptyNoHandlerRoute: true},
+    });
+    t.equal(systemRetry, true, 'system partition nodes-p1 stays unbounded past readRetryLimit');
+
+    const userBounded = canRetryEmptyWriteCandidates({
+      attempt: 3,
+      maxAttempts: 100,
+      hasRoutableService: false,
+      hasPartitionRecord: true,
+      isSuperseded: false,
+      sawNoHandler: true,
+      deliveryMayHaveReachedHandler: false,
+      readRetryLimit: 3,
+      partitionId: 'items-p1',
+      executionOptions: {failFastOnEmptyNoHandlerRoute: true},
+    });
+    t.equal(userBounded, false, 'user partition stops at readRetryLimit when failFast opted in');
+  });
+
+test('NB-r2-1 & NB-r2-2: ambiguous volatile BEGIN propagates reachability on promote and release',
+  async (t) => {
+    // NB-r2-1: retained ambiguous volatile participant promoted to authoritative keeps latch.
+    {
+      const rolledBack = [];
+      let failPreSub = false;
+      const coord = createDirectCoordinator({
+        beginParticipant: async (_sessionId, partitionId) => {
+          if (failPreSub) throw makePreSubmissionBeginError(partitionId);
+          throw makeAmbiguousTimeoutError(partitionId);
+        },
+        rollbackParticipant: async (_sessionId, partitionId, req) => {
+          rolledBack.push(partitionId);
+          return answerParticipantTransactionRequest(
+            {...req, operation: QUERY_OPERATION.ROLLBACK}, partitionId,
+          );
+        },
+      });
+      await coord.begin('s-nbr2-1');
+      try {
+        await coord.enlistParticipantsOwned(
+          's-nbr2-1', ['p1'], PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
+        );
+      } catch (_err) {
+        // expected ambiguous timeout
+      }
+      failPreSub = true;
+      try {
+        await coord.enlistParticipantsOwned(
+          's-nbr2-1', ['p1'], PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE,
+        );
+      } catch (_err) {
+        // expected pre-submission error on retry
+      }
+      const tx = coord.transactionsBySession.get('s-nbr2-1');
+      t.equal(
+        tx.participants.get('p1').beginDeliveryMayHaveReached,
+        true,
+        'promoted authoritative participant retains beginDeliveryMayHaveReached latch',
+      );
+      t.same(coord.getRollbackParticipantKeys(tx), ['p1'], 'P1 retained for rollback');
+      await coord.rollback('s-nbr2-1');
+      t.same(rolledBack, ['p1'], 'ROLLBACK delivered to promoted P1');
+    }
+
+    // NB-r2-2: releaseAttemptReadOnlyParticipants sends best-effort ROLLBACK to ambiguous entry.
+    {
+      const rolledBack = [];
+      const coord = createDirectCoordinator({
+        beginParticipant: async (_sessionId, partitionId, identity) => {
+          if (partitionId === 'p-timeout') throw makeAmbiguousTimeoutError('p-timeout');
+          return answerParticipantTransactionRequest(
+            {...identity, operation: QUERY_OPERATION.BEGIN}, partitionId,
+          );
+        },
+        rollbackParticipant: async (_sessionId, partitionId, req) => {
+          rolledBack.push(partitionId);
+          return answerParticipantTransactionRequest(
+            {...req, operation: QUERY_OPERATION.ROLLBACK}, partitionId,
+          );
+        },
+      });
+      await coord.begin('s-nbr2-2');
+      await coord.executeReadStatement('s-nbr2-2', null, async (transactionRead) => {
+        const beforeKeys = transactionRead.snapshotReadOnlyParticipantKeys();
+        try {
+          await transactionRead.enlist(['p-ok', 'p-timeout']);
+        } catch (_err) {
+          // expected ambiguous timeout
+        }
+        await transactionRead.releaseAttemptReadOnlyParticipants(beforeKeys);
+      });
+      t.ok(rolledBack.includes('p-ok'), 'active volatile participant rolled back on attempt release');
+      t.ok(
+        rolledBack.includes('p-timeout'),
+        'ambiguously timed-out volatile participant also rolled back on attempt release',
+      );
     }
   });

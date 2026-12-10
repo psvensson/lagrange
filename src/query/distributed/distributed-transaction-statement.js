@@ -102,7 +102,10 @@ async function releaseNewReadOnlyParticipants(coordinator, tx, beforeKeys) {
   for (const [partitionId, participant] of tx.readOnlyParticipants.entries()) {
     if (beforeKeys.has(partitionId)) continue;
     tx.readOnlyParticipants.delete(partitionId);
-    if (participant?.status === PARTICIPANT_STATUS.ACTIVE) {
+    if (
+      participant?.status === PARTICIPANT_STATUS.ACTIVE ||
+      participant?.beginDeliveryMayHaveReached === true
+    ) {
       toRelease.push(partitionId);
     }
   }

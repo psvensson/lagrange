@@ -321,6 +321,10 @@ function collectPromotedActiveParticipants(tx, requested) {
     if (!volatileParticipant) continue;
     tx.readOnlyParticipants.delete(partitionId);
     const participant = tx.participants.get(partitionId);
+    if (participant && volatileParticipant.beginDeliveryMayHaveReached === true) {
+      participant.beginDeliveryMayHaveReached = true;
+      participant.beginPreSubmissionUnreached = false;
+    }
     if (
       participant &&
       volatileParticipant.status === PARTICIPANT_STATUS.ACTIVE

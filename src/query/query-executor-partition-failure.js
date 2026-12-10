@@ -1,5 +1,5 @@
 import {
-  classifySystemPartition,
+  isSystemTablePartition,
 } from '../bootstrap/system-partition-classification.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {pickTypedWriteAnswer} from '../partition/partition-write-kernel.js';
@@ -455,7 +455,7 @@ function canRetryEmptyWriteCandidates({
     sawNoHandler &&
     !deliveryMayHaveReachedHandler &&
     !isSettlement &&
-    !classifySystemPartition(partitionId).isSystemPartition;
+    !isSystemTablePartition({partitionId});
   const effectiveMax = shouldBoundNoHandlerSelectBegin ?
     Math.min(maxAttempts, readRetryLimit) : maxAttempts;
   return attempt < effectiveMax && (hasRoutableService || hasPartitionRecord);
