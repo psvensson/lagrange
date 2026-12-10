@@ -398,8 +398,11 @@ async function serveRequestedChunk(context) {
 
 async function handleServeControlMessage(context) {
   const {message, socket, sender, transferId, tokenBucket, signal} = context;
-  if (message.kind === KIND.ACCEPT && message.transferId === transferId) {
-    return {done: false, handshakeCompleted: true};
+  if (message.transferId !== transferId) {
+    return {done: false, handshakeCompleted: false, madeProgress: false};
+  }
+  if (message.kind === KIND.ACCEPT) {
+    return {done: false, handshakeCompleted: true, madeProgress: true};
   }
   if (message.kind === KIND.ABORT) {
     return {done: true, result: snapshotTransferAborted(message.reason)};
@@ -410,17 +413,16 @@ async function handleServeControlMessage(context) {
       result: snapshotTransferResult(OUTCOME.COMPLETED, {transferId}),
     };
   }
-  if (message.kind === KIND.CHUNK_REQUEST &&
-      message.transferId === transferId) {
+  if (message.kind === KIND.CHUNK_REQUEST) {
     const aborted = await serveRequestedChunk({
       socket, sender, transferId, tokenBucket, signal,
       chunkIndex: message.chunkIndex,
     });
     return aborted ?
       {done: true, result: aborted} :
-      {done: false, handshakeCompleted: true};
+      {done: false, handshakeCompleted: true, madeProgress: true};
   }
-  return {done: false, handshakeCompleted: false};
+  return {done: false, handshakeCompleted: false, madeProgress: false};
 }
 
 async function handleServeInboundFrame(context) {
@@ -442,7 +444,7 @@ async function handleServeInboundFrame(context) {
     return {done: true, result: snapshotTransferAborted(ABORT.CHANNEL_CLOSED)};
   }
   if (frame.kind !== FRAME.CONTROL) {
-    return {done: false, handshakeCompleted: false};
+    return {done: false, handshakeCompleted: false, madeProgress: false};
   }
   return handleServeControlMessage({
     message: frame.message, socket, sender, transferId, tokenBucket, signal,
@@ -467,9 +469,12 @@ async function serveSnapshotTransfer(options) {
   try {
     sendControl(socket, sender.buildOffer());
     let handshakeCompleted = false;
+    let progressDeadlineAtMs = Date.now() + handshakeTimeoutMs;
     for (;;) {
-      const timeoutMs = handshakeCompleted ? idleTimeoutMs : handshakeTimeoutMs;
-      const frame = await inbox.next({timeoutMs});
+      const remainingMs = progressDeadlineAtMs - Date.now();
+      const frame = remainingMs <= 0 ?
+        Object.freeze({kind: FRAME.TIMEOUT}) :
+        await inbox.next({timeoutMs: remainingMs});
       const step = await handleServeInboundFrame({
         frame, socket, sender, transferId, tokenBucket, signal,
         handshakeCompleted,
@@ -479,6 +484,9 @@ async function serveSnapshotTransfer(options) {
       }
       if (step.handshakeCompleted) {
         handshakeCompleted = true;
+      }
+      if (step.madeProgress) {
+        progressDeadlineAtMs = Date.now() + idleTimeoutMs;
       }
     }
   } finally {
@@ -543,7 +551,8 @@ async function classifyAwaitedChunkFrame(context) {
         ABORT.TRANSFER_CANCELLED, {verifiedChunkCount: verified})});
   }
   if (frame.kind === FRAME.CONTROL) {
-    if (frame.message.kind === KIND.ABORT) {
+    if (frame.message.kind === KIND.ABORT &&
+        frame.message.transferId === transferId) {
       await receiver.cancel();
       return Object.freeze({aborted: snapshotTransferAborted(
         frame.message.reason, {verifiedChunkCount: verified})});
@@ -568,6 +577,23 @@ async function receiverFailed(socket, receiver, transferId, error) {
   return snapshotTransferAborted(ABORT.RECEIVER_FAILED, {error: described});
 }
 
+async function awaitChunkFrameForRequest(context) {
+  const {socket, inbox, receiver, transferId, verified, idleTimeoutMs} = context;
+  const progressDeadlineAtMs = Date.now() + idleTimeoutMs;
+  for (;;) {
+    const remainingMs = progressDeadlineAtMs - Date.now();
+    const frame = remainingMs <= 0 ?
+      Object.freeze({kind: FRAME.TIMEOUT}) :
+      await inbox.next({timeoutMs: remainingMs});
+    const awaited = await classifyAwaitedChunkFrame(
+      {socket, receiver, transferId, frame, verified});
+    if (awaited.skipControlFrame) {
+      continue;
+    }
+    return awaited;
+  }
+}
+
 async function runAcceptedReceiveLoop(context) {
   const {
     socket, inbox, receiver, offer, admission, signal, idleTimeoutMs,
@@ -589,14 +615,12 @@ async function runAcceptedReceiveLoop(context) {
       transferId: offer.transferId,
       chunkIndex: verified,
     });
-    const frame = await inbox.next({timeoutMs: idleTimeoutMs});
-    const awaited = await classifyAwaitedChunkFrame(
-      {socket, receiver, transferId: offer.transferId, frame, verified});
+    const awaited = await awaitChunkFrameForRequest({
+      socket, inbox, receiver, transferId: offer.transferId, verified,
+      idleTimeoutMs,
+    });
     if (awaited.aborted) {
       return {aborted: awaited.aborted};
-    }
-    if (awaited.skipControlFrame) {
-      continue;
     }
     const applied = await receiver.receiveChunkFrame(
       awaited.chunk.header, awaited.chunk.bytes);

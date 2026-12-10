@@ -20,7 +20,7 @@ documentClass: generated
 - [artifact-payload-store-statements.js](artifact-payload-store-statements.js) - The SQL statements of the artifact payload store, one owner: the table and column lists, every SELECT (read as an... (importers: few)
 - [artifact-payload-store.js](artifact-payload-store.js) - Cluster-owned artifact payload store (brief docs/development/cluster-owned-artifacts-parallel-dispatch-brief.md S1):... (importers: many)
 - [binding-route-actuals.js](binding-route-actuals.js) - Shared binding-route predicates over cache-projected rows: whether a service definition is the ACTIVE compilation of... (importers: few)
-- [call-activation-lease-owner.js](call-activation-lease-owner.js) - Data-local call activation leases (sole owner of the lease grammar). (importers: few)
+- [call-activation-lease-owner.js](call-activation-lease-owner.js) - Data-local call activation leases (sole owner of the lease grammar). (importers: many)
 - [call-binding-route-resolver.js](call-binding-route-resolver.js) - No leading comment; first export: CallBindingRouteResolver. (importers: many)
 - [call-canonical-partial-codec.js](call-canonical-partial-codec.js) - Canonical finite-JSON codec and schema validator for Call Cell partial contributions and bounded accumulator state... (importers: many)
 - [call-cell-batch-executor.js](call-cell-batch-executor.js) - Call Cell Batch Executor Engine-side fan-out and typed batch builder for a call/pushdown Binding's declared... (importers: many)

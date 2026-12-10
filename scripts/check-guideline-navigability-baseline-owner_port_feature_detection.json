@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T16:31:03.555Z",
-  "rawViolationCount": 1814,
+  "generatedAt": "2026-12-10T09:32:32.740Z",
+  "rawViolationCount": 1813,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -2903,7 +2903,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 97,
+      "line": 153,
       "column": 4,
       "functionName": "resolveAttachmentDependencies",
       "kind": "owner_port_feature_detection",
@@ -2912,7 +2912,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 101,
+      "line": 157,
       "column": 4,
       "functionName": "resolveAttachmentDependencies",
       "kind": "owner_port_feature_detection",
@@ -2921,7 +2921,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 106,
+      "line": 162,
       "column": 6,
       "functionName": "resolveAttachmentDependencies",
       "kind": "owner_port_feature_detection",
@@ -2930,7 +2930,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 124,
+      "line": 180,
       "column": 6,
       "functionName": "attachRequestCellCallBridge",
       "kind": "owner_port_feature_detection",
@@ -2939,7 +2939,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 125,
+      "line": 181,
       "column": 6,
       "functionName": "attachRequestCellCallBridge",
       "kind": "owner_port_feature_detection",
@@ -2948,7 +2948,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 154,
+      "line": 210,
       "column": 6,
       "functionName": "attachCallCellInvoker",
       "kind": "owner_port_feature_detection",
@@ -4316,7 +4316,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 412,
+      "line": 413,
       "column": 4,
       "functionName": "buildSystemTableOperationDiagnostics",
       "kind": "owner_port_feature_detection",
@@ -8222,7 +8222,7 @@
     },
     {
       "filePath": "src/logging/wait-bound-spent.js",
-      "line": 184,
+      "line": 185,
       "column": 9,
       "functionName": "resolveLogger",
       "kind": "owner_port_feature_detection",
@@ -8231,7 +8231,7 @@
     },
     {
       "filePath": "src/logging/wait-bound-spent.js",
-      "line": 306,
+      "line": 307,
       "column": 22,
       "functionName": "emit",
       "kind": "owner_port_feature_detection",
@@ -8240,7 +8240,7 @@
     },
     {
       "filePath": "src/logging/wait-bound-spent.js",
-      "line": 328,
+      "line": 329,
       "column": 16,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -8249,7 +8249,7 @@
     },
     {
       "filePath": "src/logging/wait-bound-spent.js",
-      "line": 409,
+      "line": 410,
       "column": 6,
       "functionName": "readWaitClock",
       "kind": "owner_port_feature_detection",
@@ -9014,7 +9014,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 123,
+      "line": 129,
       "column": 6,
       "functionName": "bindAuthoritativeRemovingGenerationOrThrow",
       "kind": "owner_port_feature_detection",
@@ -9023,7 +9023,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 151,
+      "line": 144,
       "column": 6,
       "functionName": "settleCanonicalLeaderClearOrThrow",
       "kind": "owner_port_feature_detection",
@@ -9032,7 +9032,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 528,
+      "line": 517,
       "column": 8,
       "functionName": "buildReplicaRemovalLifecycleSnapshot",
       "kind": "owner_port_feature_detection",
@@ -9041,7 +9041,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 685,
+      "line": 674,
       "column": 8,
       "functionName": "getTrackedReplicaLifecycleState",
       "kind": "owner_port_feature_detection",
@@ -9077,7 +9077,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 147,
+      "line": 155,
       "column": 8,
       "functionName": "cleanupRemovedReplicaLocalRuntime",
       "kind": "owner_port_feature_detection",
@@ -9086,7 +9086,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 301,
+      "line": 311,
       "column": 13,
       "functionName": "getLocalReplica",
       "kind": "owner_port_feature_detection",
@@ -9095,7 +9095,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 302,
+      "line": 312,
       "column": 12,
       "functionName": "getLocalReplica",
       "kind": "owner_port_feature_detection",
@@ -9104,7 +9104,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 479,
+      "line": 489,
       "column": 10,
       "functionName": "getPendingRequestTrackerAggregate",
       "kind": "owner_port_feature_detection",
@@ -9113,7 +9113,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 649,
+      "line": 660,
       "column": 8,
       "functionName": "getTrackedService",
       "kind": "owner_port_feature_detection",
@@ -9122,7 +9122,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 650,
+      "line": 661,
       "column": 8,
       "functionName": "getTrackedService",
       "kind": "owner_port_feature_detection",
@@ -9131,7 +9131,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 681,
+      "line": 692,
       "column": 8,
       "functionName": "getTrackedReplicaRole",
       "kind": "owner_port_feature_detection",
@@ -9158,7 +9158,7 @@
     },
     {
       "filePath": "src/node/replica-handler-voter-readiness-methods.js",
-      "line": 309,
+      "line": 366,
       "column": 8,
       "functionName": "shouldGateActivationOnVoterReadiness",
       "kind": "owner_port_feature_detection",
@@ -9167,7 +9167,7 @@
     },
     {
       "filePath": "src/node/replica-handler-voter-readiness-methods.js",
-      "line": 352,
+      "line": 409,
       "column": 8,
       "functionName": "hasInFlightCriticalVoterReadyGateOperation",
       "kind": "owner_port_feature_detection",
@@ -9239,7 +9239,7 @@
     },
     {
       "filePath": "src/node/replica-state-machine-recovery.js",
-      "line": 393,
+      "line": 405,
       "column": 24,
       "functionName": "resolveSnapshotDurableVersion",
       "kind": "owner_port_feature_detection",
@@ -9320,15 +9320,6 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 182,
-      "column": 4,
-      "functionName": "assertCallCellRuntimeOwner",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/node/runtime-service-call-cell-handler.js",
       "line": 183,
       "column": 4,
       "functionName": "assertCallCellRuntimeOwner",
@@ -9338,9 +9329,9 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 266,
-      "column": 6,
-      "functionName": "resolveLocalRenderEngine",
+      "line": 184,
+      "column": 4,
+      "functionName": "assertCallCellRuntimeOwner",
       "kind": "owner_port_feature_detection",
       "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -9356,7 +9347,16 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 395,
+      "line": 268,
+      "column": 6,
+      "functionName": "resolveLocalRenderEngine",
+      "kind": "owner_port_feature_detection",
+      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/node/runtime-service-call-cell-handler.js",
+      "line": 396,
       "column": 6,
       "functionName": "buildLocalShardBatch",
       "kind": "owner_port_feature_detection",
@@ -9365,7 +9365,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 674,
+      "line": 675,
       "column": 6,
       "functionName": "recordLocalShardReadAccess",
       "kind": "owner_port_feature_detection",
@@ -9383,7 +9383,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 107,
+      "line": 114,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -9392,7 +9392,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 124,
+      "line": 131,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -9401,7 +9401,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 437,
+      "line": 444,
       "column": 8,
       "functionName": "recoverLocalReplicaForRemoval",
       "kind": "owner_port_feature_detection",
@@ -9410,7 +9410,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 633,
+      "line": 640,
       "column": 4,
       "functionName": "resolveServiceDefinition",
       "kind": "owner_port_feature_detection",
@@ -9419,7 +9419,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 138,
+      "line": 147,
       "column": 4,
       "functionName": "assertRequestCellRuntimeOwner",
       "kind": "owner_port_feature_detection",
@@ -9428,7 +9428,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 139,
+      "line": 148,
       "column": 4,
       "functionName": "assertRequestCellRuntimeOwner",
       "kind": "owner_port_feature_detection",
@@ -9608,7 +9608,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 480,
+      "line": 481,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "owner_port_feature_detection",
@@ -9626,7 +9626,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 110,
+      "line": 126,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -9842,7 +9842,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 45,
+      "line": 48,
       "column": 6,
       "functionName": "closePartitionConsensusResources",
       "kind": "owner_port_feature_detection",
@@ -9851,7 +9851,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 61,
+      "line": 64,
       "column": 6,
       "functionName": "clearPartitionLifecycleListeners",
       "kind": "owner_port_feature_detection",
@@ -9860,7 +9860,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 136,
+      "line": 139,
       "column": 6,
       "functionName": "quiesceRebalancing",
       "kind": "owner_port_feature_detection",
@@ -9869,7 +9869,7 @@
     },
     {
       "filePath": "src/partition/partition-service-lifecycle-methods.js",
-      "line": 166,
+      "line": 169,
       "column": 6,
       "functionName": "getStats",
       "kind": "owner_port_feature_detection",
@@ -10193,7 +10193,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-proposal-methods.js",
-      "line": 221,
+      "line": 228,
       "column": 8,
       "functionName": "loadOutstandingSplitProposals",
       "kind": "owner_port_feature_detection",
@@ -10238,7 +10238,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 490,
+      "line": 491,
       "column": 6,
       "functionName": "findPersistedTransitionOverlap",
       "kind": "owner_port_feature_detection",
@@ -10247,7 +10247,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 491,
+      "line": 492,
       "column": 6,
       "functionName": "findPersistedTransitionOverlap",
       "kind": "owner_port_feature_detection",
@@ -10895,7 +10895,7 @@
     },
     {
       "filePath": "src/query/runtime-replica-state-projection-owner.js",
-      "line": 171,
+      "line": 272,
       "column": 6,
       "functionName": "shutdown",
       "kind": "owner_port_feature_detection",
@@ -10904,7 +10904,7 @@
     },
     {
       "filePath": "src/query/runtime-replica-state-projection.js",
-      "line": 43,
+      "line": 44,
       "column": 20,
       "functionName": "<anonymous>",
       "kind": "owner_port_feature_detection",
@@ -11075,7 +11075,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 118,
+      "line": 122,
       "column": 8,
       "functionName": "activateDistributedTransactionRecovery",
       "kind": "owner_port_feature_detection",
@@ -11084,7 +11084,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 307,
+      "line": 311,
       "column": 6,
       "functionName": "_wireStateProjectionWriter",
       "kind": "owner_port_feature_detection",
@@ -11093,16 +11093,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 315,
-      "column": 6,
-      "functionName": "_wireStateProjectionWriter",
-      "kind": "owner_port_feature_detection",
-      "reason": "typeof feature detection on an owner member; take a named collaborator validated once in the constructor instead",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-lifecycle-and-callback-dispatch.js",
-      "line": 337,
+      "line": 341,
       "column": 22,
       "functionName": "_wireQueryExecutorFactory",
       "kind": "owner_port_feature_detection",
@@ -11948,7 +11939,7 @@
     },
     {
       "filePath": "src/raft/snapshot-catchup.js",
-      "line": 147,
+      "line": 242,
       "column": 6,
       "functionName": "readCachedPublicationRows",
       "kind": "owner_port_feature_detection",
@@ -11957,7 +11948,7 @@
     },
     {
       "filePath": "src/raft/snapshot-catchup.js",
-      "line": 150,
+      "line": 245,
       "column": 6,
       "functionName": "readCachedPublicationRows",
       "kind": "owner_port_feature_detection",
@@ -11966,7 +11957,7 @@
     },
     {
       "filePath": "src/raft/snapshot-catchup.js",
-      "line": 162,
+      "line": 257,
       "column": 6,
       "functionName": "readCachedClusterId",
       "kind": "owner_port_feature_detection",
@@ -11975,7 +11966,7 @@
     },
     {
       "filePath": "src/raft/snapshot-install.js",
-      "line": 410,
+      "line": 419,
       "column": 16,
       "functionName": "admitsRaftRsInstall",
       "kind": "owner_port_feature_detection",
@@ -11984,7 +11975,7 @@
     },
     {
       "filePath": "src/raft/snapshot-install.js",
-      "line": 766,
+      "line": 771,
       "column": 16,
       "functionName": "recoverPendingSnapshotInstall",
       "kind": "owner_port_feature_detection",
@@ -12029,7 +12020,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 963,
+      "line": 948,
       "column": 6,
       "functionName": "getTerminalFailedReplaceTargetReplicaIds",
       "kind": "owner_port_feature_detection",
@@ -12038,7 +12029,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 987,
+      "line": 972,
       "column": 6,
       "functionName": "getTerminalFailedCreateTargetReplicaIds",
       "kind": "owner_port_feature_detection",
@@ -12047,7 +12038,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 1002,
+      "line": 987,
       "column": 6,
       "functionName": "getFailedCreateTargetCleanupPrecondition",
       "kind": "owner_port_feature_detection",
@@ -12056,7 +12047,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 1016,
+      "line": 1001,
       "column": 6,
       "functionName": "getTerminalFailedCreateTargetClaims",
       "kind": "owner_port_feature_detection",
@@ -12065,7 +12056,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-placement-tail-methods.js",
-      "line": 203,
+      "line": 212,
       "column": 6,
       "functionName": "applyPressureGating",
       "kind": "owner_port_feature_detection",
@@ -12074,7 +12065,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 244,
+      "line": 245,
       "column": 8,
       "functionName": "getNodesWithoutLocalReplica",
       "kind": "owner_port_feature_detection",
@@ -12083,7 +12074,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 329,
+      "line": 330,
       "column": 8,
       "functionName": "getEntityTopologyBlockingInFlightOperations",
       "kind": "owner_port_feature_detection",
@@ -12092,7 +12083,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 335,
+      "line": 336,
       "column": 8,
       "functionName": "getEntityTopologyBlockingInFlightOperations",
       "kind": "owner_port_feature_detection",
@@ -12101,7 +12092,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 356,
+      "line": 357,
       "column": 8,
       "functionName": "getEntityInFlightOperations",
       "kind": "owner_port_feature_detection",
@@ -12110,7 +12101,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 372,
+      "line": 373,
       "column": 8,
       "functionName": "getGlobalTopologyBlockingInFlightOperations",
       "kind": "owner_port_feature_detection",
@@ -12119,7 +12110,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 402,
+      "line": 403,
       "column": 8,
       "functionName": "captureReplicaInventorySourceState",
       "kind": "owner_port_feature_detection",
@@ -12128,7 +12119,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 404,
+      "line": 405,
       "column": 8,
       "functionName": "captureReplicaInventorySourceState",
       "kind": "owner_port_feature_detection",
@@ -12137,7 +12128,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 406,
+      "line": 407,
       "column": 8,
       "functionName": "captureReplicaInventorySourceState",
       "kind": "owner_port_feature_detection",
@@ -12146,7 +12137,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 442,
+      "line": 443,
       "column": 8,
       "functionName": "buildTopologyTransitionSnapshot",
       "kind": "owner_port_feature_detection",
@@ -12155,7 +12146,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 444,
+      "line": 445,
       "column": 8,
       "functionName": "buildTopologyTransitionSnapshot",
       "kind": "owner_port_feature_detection",
@@ -12164,7 +12155,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 487,
+      "line": 488,
       "column": 8,
       "functionName": "resolvePartitionDescriptorEpochDecision",
       "kind": "owner_port_feature_detection",
@@ -12173,7 +12164,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 494,
+      "line": 495,
       "column": 8,
       "functionName": "resolvePartitionDescriptorEpochDecision",
       "kind": "owner_port_feature_detection",
@@ -12182,7 +12173,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 499,
+      "line": 500,
       "column": 8,
       "functionName": "resolvePartitionDescriptorEpochDecision",
       "kind": "owner_port_feature_detection",
@@ -12191,7 +12182,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 530,
+      "line": 531,
       "column": 8,
       "functionName": "isCriticalAdmissionEntity",
       "kind": "owner_port_feature_detection",
@@ -12200,7 +12191,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 826,
+      "line": 822,
       "column": 8,
       "functionName": "getCurrentReplicas",
       "kind": "owner_port_feature_detection",
@@ -12209,7 +12200,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 842,
+      "line": 838,
       "column": 8,
       "functionName": "getHealthyReplicas",
       "kind": "owner_port_feature_detection",
@@ -12218,7 +12209,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner.js",
-      "line": 243,
+      "line": 272,
       "column": 6,
       "functionName": "constructor",
       "kind": "owner_port_feature_detection",
@@ -12227,7 +12218,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner.js",
-      "line": 355,
+      "line": 384,
       "column": 6,
       "functionName": "getEstimatedBytesForEntity",
       "kind": "owner_port_feature_detection",
@@ -12236,7 +12227,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner.js",
-      "line": 444,
+      "line": 473,
       "column": 6,
       "functionName": "filterNodesByCapacity",
       "kind": "owner_port_feature_detection",
@@ -12344,7 +12335,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 65,
+      "line": 69,
       "column": 6,
       "functionName": "isDispatchReservationGateEngaged",
       "kind": "owner_port_feature_detection",
@@ -12353,7 +12344,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 69,
+      "line": 73,
       "column": 4,
       "functionName": "isDispatchReservationGateEngaged",
       "kind": "owner_port_feature_detection",
@@ -12362,7 +12353,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 95,
+      "line": 99,
       "column": 6,
       "functionName": "handleTerminalReservationAttempt",
       "kind": "owner_port_feature_detection",
@@ -12371,7 +12362,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 103,
+      "line": 107,
       "column": 6,
       "functionName": "handleTerminalReservationAttempt",
       "kind": "owner_port_feature_detection",
@@ -14180,7 +14171,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 433,
+      "line": 481,
       "column": 6,
       "functionName": "hasControlPlanePublicationTrimOverflow",
       "kind": "owner_port_feature_detection",
@@ -14189,7 +14180,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 526,
+      "line": 574,
       "column": 6,
       "functionName": "getLatestMembershipPublicationRow",
       "kind": "owner_port_feature_detection",
@@ -14198,7 +14189,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 532,
+      "line": 580,
       "column": 6,
       "functionName": "getLatestMembershipPublicationRow",
       "kind": "owner_port_feature_detection",
@@ -14207,7 +14198,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 567,
+      "line": 615,
       "column": 6,
       "functionName": "getPublishedMembershipRowFallback",
       "kind": "owner_port_feature_detection",
@@ -14216,7 +14207,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 574,
+      "line": 622,
       "column": 6,
       "functionName": "getPublishedMembershipRowFallback",
       "kind": "owner_port_feature_detection",
@@ -14765,7 +14756,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 705,
+      "line": 710,
       "column": 15,
       "functionName": "buildInFlightEntry",
       "kind": "owner_port_feature_detection",
@@ -14837,7 +14828,7 @@
     },
     {
       "filePath": "src/runtime/service-runtime-lifecycle-operation-methods.js",
-      "line": 179,
+      "line": 240,
       "column": 12,
       "functionName": "shutdown",
       "kind": "owner_port_feature_detection",
@@ -14846,7 +14837,7 @@
     },
     {
       "filePath": "src/runtime/service-runtime-lifecycle-operation-methods.js",
-      "line": 718,
+      "line": 743,
       "column": 12,
       "functionName": "invoke",
       "kind": "owner_port_feature_detection",
@@ -14882,7 +14873,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 122,
+      "line": 127,
       "column": 6,
       "functionName": "attachInvocationHostCall",
       "kind": "owner_port_feature_detection",
@@ -14891,7 +14882,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 543,
+      "line": 561,
       "column": 10,
       "functionName": "invokeComponent",
       "kind": "owner_port_feature_detection",
@@ -14909,7 +14900,7 @@
     },
     {
       "filePath": "src/runtime/wasm-component-driver.js",
-      "line": 123,
+      "line": 125,
       "column": 4,
       "functionName": "<anonymous>",
       "kind": "owner_port_feature_detection",
@@ -14954,7 +14945,7 @@
     },
     {
       "filePath": "src/service/adapters/runtime-service-adapter.js",
-      "line": 124,
+      "line": 144,
       "column": 11,
       "functionName": "inspectRetainedCreation",
       "kind": "owner_port_feature_detection",
@@ -14963,7 +14954,7 @@
     },
     {
       "filePath": "src/service/adapters/runtime-service-adapter.js",
-      "line": 131,
+      "line": 151,
       "column": 11,
       "functionName": "observeCurrentCreation",
       "kind": "owner_port_feature_detection",
@@ -15674,7 +15665,7 @@
     },
     {
       "filePath": "src/transport/bulk-transfer-channel.js",
-      "line": 491,
+      "line": 507,
       "column": 14,
       "functionName": "createBulkTransferChannelRegistry",
       "kind": "owner_port_feature_detection",
@@ -15683,7 +15674,7 @@
     },
     {
       "filePath": "src/transport/bulk-transfer-channel.js",
-      "line": 504,
+      "line": 520,
       "column": 4,
       "functionName": "createBulkTransferChannelRegistry",
       "kind": "owner_port_feature_detection",

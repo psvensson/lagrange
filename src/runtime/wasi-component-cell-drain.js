@@ -602,7 +602,6 @@ async function runInvocationWithinWallBudget({
 }
 
 export {
-  CELL_DRAIN_ERROR_MESSAGE,
   CELL_DRAIN_OUTCOME,
   DEFAULT_CELL_DRAIN_TIMEOUT_MS,
   MAX_CELL_DRAIN_TIMEOUT_MS,
@@ -611,7 +610,6 @@ export {
   beginEntryDrain,
   clearActiveInvocationAbort,
   copyPreExecutionErrorMetadata,
-  countBusyEntrySlots,
   createDrainTimeoutError,
   createDriverPreExecutionError,
   createPreExecutionDrainingError,
@@ -619,9 +617,7 @@ export {
   createPreExecutionStoppedError,
   executeRuntimeCellStop,
   forceCleanupDrainingDriver,
-  hasBusyEntrySlots,
   isDrainTimeoutError,
-  isPreExecutionDrainError,
   notifyEntryDrainProgress,
   raceWithInvocationAbort,
   resolveCellStopOptions,
@@ -631,5 +627,4 @@ export {
   runInvocationWithinWallBudget,
   scheduleRuntimeCellStop,
   translateDrainFailureError,
-  waitForEntryDrain,
 };

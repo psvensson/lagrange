@@ -16,17 +16,33 @@ import {
 } from '../../src/bootstrap/shared/call-cell-invocation-setup.js';
 import {TABLES} from '../../src/constants/index.js';
 import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
   CONTROL_PLANE_READ_LEADER_MODE,
 } from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
-import {SYSTEM_TABLE_SCHEMAS} from
-  '../../src/bootstrap/system-table-schemas-constants.js';
+import {
+  INITIAL_PARTITION_IDS,
+  SYSTEM_TABLE_SCHEMAS,
+} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {getSystemTableCdcPolicy} from
   '../../src/cache/cdc-table-policy.js';
+import {
+  createCaughtUpLeaderReader,
+} from '../test-helpers/artifact-payload-owner-fact-reader.js';
 
-function makeEngineStub(executed) {
+function makeEngineStub(executed, {omitReadWitness = false} = {}) {
+  const caughtUpLeaderRead = createCaughtUpLeaderReader(async () => []);
   return {
     executeQuery: async (sql, params, options) => {
       executed.push({sql, options});
+      if (/^\s*SELECT\b/iu.test(sql) &&
+          sql.includes(TABLES.CALL_ACTIVATION_LEASES)) {
+        if (omitReadWitness) {
+          return {rows: [], success: true};
+        }
+        return caughtUpLeaderRead(
+          TABLES.CALL_ACTIVATION_LEASES, sql, params, options,
+        );
+      }
       return {
         affectedRows: sql.startsWith('UPDATE') ? 1 : 0,
         rows: [],
@@ -54,7 +70,7 @@ function makeAttachment(overrides = {}) {
   const owner = overrides.owner ?? {};
   const invoker = attachCallCellInvoker({
     serviceLifecycleCommandOwner: owner,
-    sqlQueryEngine: makeEngineStub(executed),
+    sqlQueryEngine: makeEngineStub(executed, overrides.engineOptions),
     systemTableCacheProvider: () => ({get: () => null, getAll: () => []}),
     messageRouterProvider: () => ({deliver: async () => ({success: true})}),
     ...overrides.options,
@@ -198,16 +214,34 @@ test('W5.4: activation lease coordination SQL requires leader authority ' +
     leaseStatements.every((entry) => entry.options?.preferLeader !== true),
     'activation lease SQL never uses preferLeader follower fallback',
   );
+  const leaseSelects = leaseStatements.filter((entry) =>
+    /^\s*SELECT\b/iu.test(entry.sql));
+  t.ok(leaseSelects.length >= 1,
+    'activation lease readback issued a SELECT statement');
   t.ok(
-    leaseStatements.every((entry) =>
+    leaseSelects.every((entry) =>
       entry.options?.readAuthority?.leaderMode ===
-        CONTROL_PLANE_READ_LEADER_MODE.REQUIRED),
-    'activation lease SQL carries REQUIRED leader readAuthority',
+        CONTROL_PLANE_READ_LEADER_MODE.REQUIRED &&
+      entry.options?.readAuthority?.authoritativeReadMode ===
+        CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED &&
+      entry.options?.ownerFactFloor?.partitionId ===
+        INITIAL_PARTITION_IDS[TABLES.CALL_ACTIVATION_LEASES]),
+    'activation lease SELECT rides readOwnerFact with REQUIRED leader readAuthority and floor',
   );
   t.ok(
     leaseStatements.every((entry) =>
       entry.options?.sessionId === CALL_CELL_COORDINATION_SESSION),
     'activation lease SQL rides the dedicated coordination session',
+  );
+  // Missing leader readAuthorityWitness on SELECT fails closed via readOwnerFact.
+  const unwitnessed = makeAttachment({engineOptions: {omitReadWitness: true}});
+  await t.rejects(
+    unwitnessed.owner.callCellInvoker._activationLeases.readLease(
+      'svc-activation-wire',
+      'node-activation-wire',
+    ),
+    /not_leader/u,
+    'readLease without a valid leader readAuthorityWitness fails closed',
   );
   t.end();
 });

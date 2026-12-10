@@ -175,6 +175,29 @@ function buildRequestEnvelope(route, invocationId, body = {payload: 'edge'}) {
   };
 }
 
+function createHungHostCallRuntime(artifact) {
+  const hostCallEntered = deferred();
+  const cellRuntime = new WasiComponentCellRuntime({
+    maxQueueDepth: 4,
+    maxSlotsPerService: 1,
+    minWarmSlots: 1,
+    workerPath: HOST_CALL_WORKER_PATH,
+  });
+  const driver = new WasmComponentDriver({
+    artifactLoader: async () => artifact,
+    componentRuntime: cellRuntime,
+  });
+  driver.setRequestCallBridge(async () => {
+    hostCallEntered.resolve();
+    await new Promise(() => {});
+  });
+  const registry = new RuntimeDriverRegistry();
+  registry.register(driver);
+  registry.freeze();
+  const lifecycle = new ServiceRuntimeLifecycle(registry);
+  return {cellRuntime, driver, hostCallEntered, lifecycle};
+}
+
 describe('Track B adversarial review edge contracts (F1–F5)', () => {
   it('F1: closes pre-execution TOCTOU across resolveRuntimeAccessTables ' +
     'and whole-node driver.shutdown() without resurrecting ghost FAILED rows', async () => {
@@ -340,26 +363,10 @@ describe('Track B adversarial review edge contracts (F1–F5)', () => {
     const replicaR1 = `${entityId}-r1`;
     const journal = new MemoryInvocationJournal();
     const projectedStatuses = [];
-    const hostCallEntered = deferred();
-
-    const cellRuntime = new WasiComponentCellRuntime({
-      maxQueueDepth: 4,
-      maxSlotsPerService: 1,
-      minWarmSlots: 1,
-      workerPath: HOST_CALL_WORKER_PATH,
-    });
-    const driver = new WasmComponentDriver({
-      artifactLoader: async () => rows.artifact,
-      componentRuntime: cellRuntime,
-    });
-    driver.setRequestCallBridge(async () => {
-      hostCallEntered.resolve();
-      await new Promise(() => {});
-    });
-    const registry = new RuntimeDriverRegistry();
-    registry.register(driver);
-    registry.freeze();
-    const lifecycle = new ServiceRuntimeLifecycle(registry);
+    const {
+      hostCallEntered,
+      lifecycle,
+    } = createHungHostCallRuntime(rows.artifact);
     lifecycle.setStateProjectionWriter(async (_serviceId, stateRow) => {
       projectedStatuses.push(stateRow.status);
     });
@@ -835,26 +842,12 @@ describe('Track B adversarial review edge contracts (F1–F5)', () => {
     const rows = buildRequestDeploymentRows();
     const entityId = rows.definition.service_id;
     const replicaR1 = `${entityId}-r1`;
-    const hostCallEntered = deferred();
-
-    const cellRuntime = new WasiComponentCellRuntime({
-      maxQueueDepth: 4,
-      maxSlotsPerService: 1,
-      minWarmSlots: 1,
-      workerPath: HOST_CALL_WORKER_PATH,
-    });
-    const driver = new WasmComponentDriver({
-      artifactLoader: async () => rows.artifact,
-      componentRuntime: cellRuntime,
-    });
-    driver.setRequestCallBridge(async () => {
-      hostCallEntered.resolve();
-      await new Promise(() => {});
-    });
-    const registry = new RuntimeDriverRegistry();
-    registry.register(driver);
-    registry.freeze();
-    const lifecycle = new ServiceRuntimeLifecycle(registry);
+    const {
+      cellRuntime,
+      driver,
+      hostCallEntered,
+      lifecycle,
+    } = createHungHostCallRuntime(rows.artifact);
     lifecycle.setQueryExecutorFactory(() => ({
       executeRequest: async () => ({rows: [], success: true}),
       getRuntimeAccessPolicy: async () => ({policy: {tables: []}, status: 'resolved'}),

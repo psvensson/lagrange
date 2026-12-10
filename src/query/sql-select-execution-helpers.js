@@ -381,6 +381,9 @@ export function selectRequestOptions(queryOptions, sessionId, transactionRead) {
     safeIntegers: queryOptions.safeIntegers === true,
     ...(queryOptions.requireLeader === true ? {requireLeader: true} : {}),
     ...(queryOptions.readAuthority ? {readAuthority: queryOptions.readAuthority} : {}),
+    ...(queryOptions.ownerFactFloor ? {ownerFactFloor: queryOptions.ownerFactFloor} : {}),
+    ...(queryOptions.routingReadinessDimension ?
+      {routingReadinessDimension: queryOptions.routingReadinessDimension} : {}),
   };
 }
 

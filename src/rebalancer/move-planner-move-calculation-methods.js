@@ -1,4 +1,3 @@
-import {NUM} from '../constants/index.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {isExplicitNonLeaderRaftRole} from
   '../raft/replica-voter-readiness.js';
@@ -32,7 +31,10 @@ import {
 } from './move-planner-priority-spread-cure.js';
 import {
   buildOrderedMovesWithAdds,
+  deferSerializedOverTargetAdds,
+  getMoveExecutionPriority,
   partitionPriorityAndPairableAddMoves,
+  suppressOverTargetCountIncreasingAdds,
 } from './move-planner-stability-helpers.js';
 import {
   getPartitionRowFromCache,
@@ -800,21 +802,11 @@ class MovePlannerMoveCalculationMethods {
           reason: relocationCure.moveReason,
         });
       }
-      if (replaceSerializationCapActive && deficitEffectiveCount >= targetReplicaCount) {
-        const retainedAddMoves = pairableAddMoves.filter(
-          (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT,
-        );
-        const deferredAddCount = pairableAddMoves.length - retainedAddMoves.length;
-        if (deferredAddCount > 0) {
-          this.logger.info(REBALANCER_LOG_MSG.DEFER_ADD_OVER_TARGET, {
-            entityId: this.entityId, targetReplicaCount, inFlightReplaceCount,
-            naturalReplaceCount, replaceCount: replaceCountBeforeSpreadCure,
-            deferredAddCount, replaceSerializationCap: true,
-          });
-          pairableAddMoves.length = 0;
-          pairableAddMoves.push(...retainedAddMoves);
-        }
-      }
+      deferSerializedOverTargetAdds({
+        logger: this.logger, entityId: this.entityId, pairableAddMoves,
+        replaceSerializationCapActive, deficitEffectiveCount, targetReplicaCount,
+        inFlightReplaceCount, naturalReplaceCount, replaceCountBeforeSpreadCure,
+      });
       if (!isDegradedPlacement) {
         moves.push(
           ...candidateRemoves
@@ -839,24 +831,13 @@ class MovePlannerMoveCalculationMethods {
     } else {
       moves.push(...candidateRemoves.map(toExecutableRemove));
     }
-    if (addMoves.length > 0 && replaceMoves.length === 0 &&
-        deficitEffectiveCount >= effectiveTargetCount) {
-      const retainedAddMoves = addMoves.filter(
-        (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT ||
-          activationPinNodeIdSet.has(move.nodeId),
-      );
-      const deferredAddCount = addMoves.length - retainedAddMoves.length;
-      if (deferredAddCount > 0) {
-        this.logger.info(REBALANCER_LOG_MSG.DEFER_ADD_OVER_TARGET, {
-          entityId: this.entityId,
-          activePlacementReplicaCount: activePlacementReplicas.length,
-          placementReplicaCount: inventory.accounting.occupiedCount,
-          deficitEffectiveCount, targetReplicaCount, deferredAddCount,
-        });
-        addMoves.length = 0;
-        addMoves.push(...retainedAddMoves);
-      }
-    }
+    suppressOverTargetCountIncreasingAdds({
+      logger: this.logger, entityId: this.entityId, addMoves, replaceMoves,
+      deficitEffectiveCount, effectiveTargetCount, activationPinNodeIdSet,
+      activePlacementReplicaCount: activePlacementReplicas.length,
+      placementReplicaCount: inventory.accounting.occupiedCount,
+      targetReplicaCount,
+    });
     moves.push(...addMoves);
     if (addMoves.length > 0) {
       const {filteredMoves, criticalRemoves, deferredCount} =
@@ -878,24 +859,9 @@ class MovePlannerMoveCalculationMethods {
     moves.push(...addMoves);
 
     // Sort: failed REMOVE first, then REPLACE, then ADD, then REMOVE.
-    moves.sort((a, b) => {
-      const getPriority = (move) => {
-        if (
-          move.type === MoveType.REMOVE &&
-          move.reason === MOVE_REASON.REPLICA_FAILED
-        ) {
-          return 0;
-        }
-        if (move.type === MoveType.REPLACE) {
-          return 1;
-        }
-        if (move.type === MoveType.ADD) {
-          return 2;
-        }
-        return NUM.THREE;
-      };
-      return getPriority(a) - getPriority(b);
-    });
+    moves.sort(
+      (a, b) => getMoveExecutionPriority(a) - getMoveExecutionPriority(b),
+    );
     return finalizeMoves(moves);
   }
 

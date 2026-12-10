@@ -32,6 +32,43 @@ function collectDeferredOverflowRedriveIds(results, redriveSet) {
     .map((entry) => entry.partitionId);
 }
 
+async function admitSplitCandidateWithPreflight(
+  manager, partitionId, metrics, targetNodeId, results,
+) {
+  if (!targetNodeId) {
+    results.splitCandidates.push(partitionId);
+    return;
+  }
+  const preflight = await manager.checkSplitCapacityPreflight(
+    partitionId, metrics, targetNodeId);
+  if (preflight.feasible) {
+    manager.logger.debug(SPLIT_MERGE_LOG_MSG.SPLIT_CAPACITY_ALLOWED, {
+      partitionId, targetNodeId,
+    });
+    results.splitCandidates.push(partitionId);
+    return;
+  }
+  manager.logger.warn(SPLIT_MERGE_LOG_MSG.SPLIT_DEFERRED_CAPACITY, {
+    partitionId, targetNodeId, reason: preflight.reason,
+  });
+  results.splitDeferred.push({
+    partitionId, reason: preflight.reason,
+    admissionResult: preflight.admissionResult,
+  });
+  manager.emit(SPLIT_MERGE_EVENT.SPLIT_DEFERRED, {
+    partitionId, reason: preflight.reason,
+  });
+}
+
+function scheduleOverflowRedrivesIfNeeded(manager, overflowRedrivePartitionIds) {
+  if (!manager.isShutdown && overflowRedrivePartitionIds.length > 0) {
+    manager.requestEvaluation({
+      reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
+      partitionIds: overflowRedrivePartitionIds,
+    });
+  }
+}
+
 function buildEmptyEvaluationResults(overrides = {}) {
   return {
     evaluated: true,
@@ -380,30 +417,8 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
             continue;
           }
 
-          if (targetNodeId) {
-            const preflight = await this.checkSplitCapacityPreflight(
-              partitionId, metrics, targetNodeId);
-            if (preflight.feasible) {
-              this.logger.debug(SPLIT_MERGE_LOG_MSG.SPLIT_CAPACITY_ALLOWED, {
-                partitionId, targetNodeId,
-              });
-              results.splitCandidates.push(partitionId);
-            } else {
-              this.logger.warn(SPLIT_MERGE_LOG_MSG.SPLIT_DEFERRED_CAPACITY, {
-                partitionId, targetNodeId, reason: preflight.reason,
-              });
-              results.splitDeferred.push({
-                partitionId,
-                reason: preflight.reason,
-                admissionResult: preflight.admissionResult,
-              });
-              this.emit(SPLIT_MERGE_EVENT.SPLIT_DEFERRED, {
-                partitionId, reason: preflight.reason,
-              });
-            }
-          } else {
-            results.splitCandidates.push(partitionId);
-          }
+          await admitSplitCandidateWithPreflight(
+            this, partitionId, metrics, targetNodeId, results);
         }
 
         this.notePolicySplitSources(results.splitCandidates.filter(
@@ -497,12 +512,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
         throw error;
       } finally {
         this.state = operationState.IDLE;
-        if (!this.isShutdown && overflowRedrivePartitionIds.length > 0) {
-          this.requestEvaluation({
-            reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-            partitionIds: overflowRedrivePartitionIds,
-          });
-        }
+        scheduleOverflowRedrivesIfNeeded(this, overflowRedrivePartitionIds);
       }
     },
 
@@ -577,12 +587,7 @@ function createPartitionSplitMergeManagerEvaluationMethods(options = {}) {
         throw error;
       } finally {
         this.state = operationState.IDLE;
-        if (!this.isShutdown && overflowRedrivePartitionIds.length > 0) {
-          this.requestEvaluation({
-            reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-            partitionIds: overflowRedrivePartitionIds,
-          });
-        }
+        scheduleOverflowRedrivesIfNeeded(this, overflowRedrivePartitionIds);
       }
     },
 

@@ -702,3 +702,131 @@ test('W1e: offer router closes silent inbound socket on offerTimeoutMs and ' +
     registry.closeAll();
   }
 });
+
+test('W1f: COMPLETE/ABORT bind strictly to transferId and irrelevant control ' +
+  'frames cannot keep sender or receiver alive past progress deadlines', async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-w1f-'));
+  const registryA = createBulkTransferChannelRegistry({nodeId: NODE_A});
+  const registryB = createBulkTransferChannelRegistry({nodeId: NODE_B});
+  const intervals = [];
+  try {
+    const p1 = await seedLeaderAndFollowerPair(workDir, PART_AB_1, NODE_A, NODE_B);
+    const {descriptor} = await import('../../src/raft/snapshot-checkpoint-store.js')
+      .then((mod) => mod.readCheckpoint({
+        checkpointDir: path.join(p1.checkpointsRoot, String(p1.boundaryIndex)),
+      }));
+
+    // 1. Sender: mismatched COMPLETE & ABORT are ignored, and periodic noise
+    //    cannot reset progress-based idleTimeoutMs.
+    const sPair = createInProcWebSocketPair();
+    const sConn = registryA.adoptIncomingSocket({nodeId: NODE_B, ws: sPair.a});
+    const pConn = registryB.adoptIncomingSocket({nodeId: NODE_A, ws: sPair.b});
+    pConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        pConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+          transferId: msg.transferId,
+        });
+        pConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.COMPLETE,
+          transferId: 'other-transfer-id',
+        });
+        pConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ABORT,
+          transferId: 'other-transfer-id',
+          reason: 'stale_abort',
+        });
+        const iv = setInterval(() => {
+          if (pConn.isOpen()) {
+            pConn.sendControl({
+              kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+              transferId: 'unrelated-noise',
+            });
+          }
+        }, 15);
+        iv.unref?.();
+        intervals.push(iv);
+      }
+    });
+    const senderRes = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 70,
+        socketProvider: () => bulkConnectionTransferSocket(sConn),
+      }),
+      'sender progress deadline under noise',
+    );
+    t.equal(senderRes.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.TRANSFER_ABORTED);
+    t.equal(senderRes.transfer?.reason,
+      RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_IDLE_TIMEOUT,
+      'sender ignores wrong-transferId COMPLETE/ABORT and aborts on progress deadline');
+
+    // 2. Receiver: mismatched ABORT is ignored, periodic control noise neither
+    //    extends idleTimeoutMs nor causes duplicate CHUNK_REQUESTs.
+    const rPair = createInProcWebSocketPair();
+    const fakeSender = registryA.adoptIncomingSocket({nodeId: 'peer-rf', ws: rPair.a});
+    const rConn = registryB.adoptIncomingSocket({nodeId: 'peer-sf', ws: rPair.b});
+    let chunkRequestCount = 0;
+    fakeSender.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.CHUNK_REQUEST) {
+        chunkRequestCount += 1;
+        if (chunkRequestCount === 1) {
+          fakeSender.sendControl({
+            kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ABORT,
+            transferId: 'stale-transfer-id',
+            reason: 'wrong_transfer',
+          });
+          const iv = setInterval(() => {
+            if (fakeSender.isOpen()) {
+              fakeSender.sendControl({
+                kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+                transferId: 'unrelated-noise',
+              });
+            }
+          }, 15);
+          iv.unref?.();
+          intervals.push(iv);
+        }
+      }
+    });
+    const recvPromise = receiveSnapshotTransfer({
+      socket: bulkConnectionTransferSocket(rConn),
+      checkpointsRoot: path.join(workDir, 'recv-w1f'),
+      expectedIdentity: buildIdentity(PART_AB_1),
+      handshakeTimeoutMs: 5000,
+      idleTimeoutMs: 70,
+    });
+    fakeSender.sendControl({
+      kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER,
+      protocolName: 'lagrange-snapshot-transfer-v1',
+      protocolVersion: 1,
+      transferId: 'w1f-recv-1',
+      descriptor,
+      chunkSizeBytes: 1024 * 1024,
+      chunkCount: 1,
+    });
+    const recvRes = await withTimeout(recvPromise, 'receiver progress deadline under noise');
+    t.equal(recvRes.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.ABORTED);
+    t.equal(recvRes.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_IDLE_TIMEOUT,
+      'receiver ignores wrong-transferId ABORT and aborts on progress deadline');
+    t.equal(chunkRequestCount, 1,
+      'receiver does not re-emit duplicate CHUNK_REQUEST on skipped control frames');
+  } finally {
+    for (const iv of intervals) clearInterval(iv);
+    registryA.closeAll();
+    registryB.closeAll();
+    fs.rmSync(workDir, {recursive: true, force: true});
+  }
+});

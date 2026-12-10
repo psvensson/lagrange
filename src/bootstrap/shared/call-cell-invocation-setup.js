@@ -26,14 +26,22 @@
  * fail-closed refusal.
  */
 
+import {INITIAL_PARTITION_IDS} from '../system-table-schemas-constants.js';
 import {TABLES} from '../../constants/index.js';
 import {
-  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
-  CONTROL_PLANE_READ_LEADER_MODE,
-} from '../../control-plane/control-plane-system-table-gateway-constants.js';
+  OWNER_FACT_STATE,
+  ownerFactRows,
+  readOwnerFact,
+} from '../../control-plane/control-plane-owner-fact-read.js';
+import {
+  CONTROL_PLANE_READINESS_DIMENSION,
+} from '../../control-plane/control-plane-readiness-constants.js';
 import {
   buildControlPlaneReadAuthority,
 } from '../../control-plane/control-plane-system-table-gateway-read-contracts.js';
+import {
+  resolveControlPlaneQueryTimeoutMs,
+} from '../../control-plane/timeout-budget.js';
 import {CallBindingRouteResolver} from
   '../../service/call-binding-route-resolver.js';
 import {createCallCellBatchExecutor} from
@@ -52,11 +60,12 @@ import {createRequestCellCallBridge} from
   '../../service/request-cell-call-bridge.js';
 
 const CALL_CELL_COORDINATION_SESSION = 'call-cell-reduce-coordination';
-const ACTIVATION_LEASE_READ_AUTHORITY = buildControlPlaneReadAuthority({
-  authoritativeReadMode:
-    CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
-  leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+const ACTIVATION_LEASE_OWNER_FACT_FLOOR = Object.freeze({
+  index: 0,
+  partitionId: INITIAL_PARTITION_IDS[TABLES.CALL_ACTIVATION_LEASES],
+  term: 0,
 });
+const SELECT_SQL_PREFIX = /^\s*SELECT\b/iu;
 const CALL_CELL_INVOCATION_DEFAULT = Object.freeze({
   ACTIVATION_LEASE_MS: 120000,
   BATCH_BYTE_BOUND: 8388608,
@@ -77,6 +86,41 @@ const CALL_CELL_INVOCATION_DEFAULT = Object.freeze({
 
 function positiveIntegerOr(value, fallback) {
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+async function readActivationLeaseOwnerFact(sqlQueryEngine, sql, params) {
+  const answer = await readOwnerFact(
+    (_tableName, querySql, queryParams, readOptions) =>
+      sqlQueryEngine.executeQuery(querySql, queryParams, {
+        ownerFactFloor: readOptions.ownerFactFloor,
+        readAuthority: buildControlPlaneReadAuthority({
+          authoritativeReadMode: readOptions.authoritativeReadMode,
+          leaderMode: readOptions.leaderMode,
+        }),
+        requireLeader: true,
+        routingReadinessDimension: readOptions.routingReadinessDimension,
+        sessionId: CALL_CELL_COORDINATION_SESSION,
+        timeoutMs: readOptions.timeoutMs,
+      }),
+    {
+      deadline: {timeoutMs: resolveControlPlaneQueryTimeoutMs()},
+      floor: ACTIVATION_LEASE_OWNER_FACT_FLOOR,
+      params: Array.isArray(params) ? params : [],
+      routingReadinessDimension:
+        CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+      sql,
+      tableName: TABLES.CALL_ACTIVATION_LEASES,
+    },
+  );
+  if (answer.state !== OWNER_FACT_STATE.READY) {
+    return {
+      error: answer.reason,
+      failureCode: answer.reason,
+      rows: [],
+      success: false,
+    };
+  }
+  return {rows: ownerFactRows(answer), success: true};
 }
 
 /**
@@ -212,14 +256,17 @@ function attachCallCellInvoker(options = {}) {
       tunables.slotCount, CALL_CELL_INVOCATION_DEFAULT.SLOT_COUNT),
   });
   const activationLeases = createCallActivationLeaseOwner({
-    executeInternal: (sql, params) => sqlQueryEngine.executeQuery(
-      sql,
-      params,
-      {
-        readAuthority: ACTIVATION_LEASE_READ_AUTHORITY,
-        requireLeader: true,
-        sessionId: CALL_CELL_COORDINATION_SESSION,
-      },
+    executeInternal: (sql, params) => (
+      SELECT_SQL_PREFIX.test(sql) ?
+        readActivationLeaseOwnerFact(sqlQueryEngine, sql, params) :
+        sqlQueryEngine.executeQuery(
+          sql,
+          params,
+          {
+            requireLeader: true,
+            sessionId: CALL_CELL_COORDINATION_SESSION,
+          },
+        )
     ),
     leaseMs: positiveIntegerOr(
       tunables.activationLeaseMs,

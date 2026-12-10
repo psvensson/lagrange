@@ -154,10 +154,18 @@ function buildAuthoritativeSystemTableReadOptions(
         LOCAL_SYSTEM_TABLE_QUERY_CONSISTENCY.ANY_REPLICA :
         null,
     });
+  const nestedQueryOptions = {
+    ...(confirmEmpty ? {expectedUniqueKeyCount} : {}),
+    ...(queryOptions?.ownerFactFloor ?
+      {ownerFactFloor: queryOptions.ownerFactFloor} : {}),
+    ...(queryOptions?.routingReadinessDimension ?
+      {routingReadinessDimension: queryOptions.routingReadinessDimension} : {}),
+  };
   return {
     readAuthority,
     queryTimeoutMs: queryOptions?.timeoutMs,
-    ...(confirmEmpty ? {queryOptions: {expectedUniqueKeyCount}} : {}),
+    ...(Object.keys(nestedQueryOptions).length > 0 ?
+      {queryOptions: nestedQueryOptions} : {}),
   };
 }
 

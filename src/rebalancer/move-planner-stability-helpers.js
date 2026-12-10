@@ -10,8 +10,11 @@ import {isHealthyReplicaRecord} from './placement-owner-evidence.js';
 import {
   MOVE_REASON,
   REBALANCER_ENTITY_TYPE,
+  REBALANCER_LOG_MSG,
   REBALANCER_MOVE_TYPE,
 } from './rebalancer-constants.js';
+
+const MOVE_EXECUTION_PRIORITY_REMOVE = 3;
 
 function normalizeNodeIdSet(values) {
   if (values instanceof Set) {
@@ -244,9 +247,88 @@ function buildOrderedMovesWithAdds(options = {}) {
   };
 }
 
+function deferSerializedOverTargetAdds({
+  logger,
+  entityId,
+  pairableAddMoves,
+  replaceSerializationCapActive,
+  deficitEffectiveCount,
+  targetReplicaCount,
+  inFlightReplaceCount,
+  naturalReplaceCount,
+  replaceCountBeforeSpreadCure,
+}) {
+  if (!replaceSerializationCapActive || deficitEffectiveCount < targetReplicaCount) {
+    return;
+  }
+  const retainedAddMoves = pairableAddMoves.filter(
+    (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT,
+  );
+  const deferredAddCount = pairableAddMoves.length - retainedAddMoves.length;
+  if (deferredAddCount > 0) {
+    logger.info(REBALANCER_LOG_MSG.DEFER_ADD_OVER_TARGET, {
+      entityId, targetReplicaCount, inFlightReplaceCount,
+      naturalReplaceCount, replaceCount: replaceCountBeforeSpreadCure,
+      deferredAddCount, replaceSerializationCap: true,
+    });
+    pairableAddMoves.length = 0;
+    pairableAddMoves.push(...retainedAddMoves);
+  }
+}
+
+function suppressOverTargetCountIncreasingAdds({
+  logger,
+  entityId,
+  addMoves,
+  replaceMoves,
+  deficitEffectiveCount,
+  effectiveTargetCount,
+  activationPinNodeIdSet,
+  activePlacementReplicaCount,
+  placementReplicaCount,
+  targetReplicaCount,
+}) {
+  if (addMoves.length === 0 || replaceMoves.length > 0 ||
+      deficitEffectiveCount < effectiveTargetCount) {
+    return;
+  }
+  const retainedAddMoves = addMoves.filter(
+    (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT ||
+      activationPinNodeIdSet.has(move.nodeId),
+  );
+  const deferredAddCount = addMoves.length - retainedAddMoves.length;
+  if (deferredAddCount > 0) {
+    logger.info(REBALANCER_LOG_MSG.DEFER_ADD_OVER_TARGET, {
+      entityId,
+      activePlacementReplicaCount,
+      placementReplicaCount,
+      deficitEffectiveCount, targetReplicaCount, deferredAddCount,
+    });
+    addMoves.length = 0;
+    addMoves.push(...retainedAddMoves);
+  }
+}
+
+function getMoveExecutionPriority(move) {
+  if (move.type === REBALANCER_MOVE_TYPE.REMOVE &&
+      move.reason === MOVE_REASON.REPLICA_FAILED) {
+    return 0;
+  }
+  if (move.type === REBALANCER_MOVE_TYPE.REPLACE) {
+    return 1;
+  }
+  if (move.type === REBALANCER_MOVE_TYPE.ADD) {
+    return 2;
+  }
+  return MOVE_EXECUTION_PRIORITY_REMOVE;
+}
+
 export {
   buildOrderedMovesWithAdds,
+  deferSerializedOverTargetAdds,
+  getMoveExecutionPriority,
   partitionPriorityAndPairableAddMoves,
   resolveDeferredMemberRetentionForPlacement,
   resolveEffectiveTargetReplicaCountForObservation,
+  suppressOverTargetCountIncreasingAdds,
 };

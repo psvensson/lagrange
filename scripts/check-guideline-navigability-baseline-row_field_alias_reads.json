@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T16:31:03.562Z",
-  "rawViolationCount": 603,
+  "generatedAt": "2026-12-10T09:32:34.306Z",
+  "rawViolationCount": 602,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -1112,7 +1112,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 417,
+      "line": 418,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
@@ -1121,7 +1121,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 441,
+      "line": 442,
       "column": 4,
       "functionName": "buildSystemTableOperationDiagnostics",
       "kind": "row_field_alias_reads",
@@ -2804,7 +2804,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 189,
+      "line": 196,
       "column": 17,
       "functionName": "handleMessage",
       "kind": "row_field_alias_reads",
@@ -3074,7 +3074,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 461,
+      "line": 462,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3083,7 +3083,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 465,
+      "line": 466,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3092,7 +3092,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 469,
+      "line": 470,
       "column": 8,
       "functionName": "resolveTopologySnapshot",
       "kind": "row_field_alias_reads",
@@ -3101,7 +3101,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 765,
+      "line": 769,
       "column": 6,
       "functionName": "defaultEstimateSplitAdmissionBytes",
       "kind": "row_field_alias_reads",
@@ -3128,7 +3128,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 498,
+      "line": 514,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -3137,7 +3137,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 578,
+      "line": 594,
       "column": 8,
       "functionName": "executeInternal",
       "kind": "row_field_alias_reads",
@@ -4145,7 +4145,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-write-execution.js",
-      "line": 639,
+      "line": 651,
       "column": 10,
       "functionName": "runOwnedWriteAttempt",
       "kind": "row_field_alias_reads",
@@ -4181,7 +4181,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 413,
+      "line": 502,
       "column": 30,
       "functionName": "isLeaderRemovalCandidate",
       "kind": "row_field_alias_reads",
@@ -4190,17 +4190,8 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 523,
+      "line": 612,
       "column": 14,
-      "functionName": "<anonymous>",
-      "kind": "row_field_alias_reads",
-      "reason": "one field read in two spellings; decode the row once in one row decoder",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/move-planner.js",
-      "line": 739,
-      "column": 34,
       "functionName": "<anonymous>",
       "kind": "row_field_alias_reads",
       "reason": "one field read in two spellings; decode the row once in one row decoder",
@@ -4622,7 +4613,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 309,
+      "line": 303,
       "column": 8,
       "functionName": "isRemoteSystemReplaceIncompleteOperationVisibilityCandidate",
       "kind": "row_field_alias_reads",
@@ -4739,7 +4730,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-available-nodes.js",
-      "line": 353,
+      "line": 582,
       "column": 6,
       "functionName": "readAvailablePriorityRecoveryPlanningSnapshot",
       "kind": "row_field_alias_reads",
@@ -4748,7 +4739,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-available-nodes.js",
-      "line": 408,
+      "line": 637,
       "column": 6,
       "functionName": "getPriorityRecoveryPlanningSnapshotSync",
       "kind": "row_field_alias_reads",
@@ -5036,7 +5027,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 669,
+      "line": 674,
       "column": 19,
       "functionName": "executeClaimedInvocation",
       "kind": "row_field_alias_reads",
@@ -5189,7 +5180,7 @@
     },
     {
       "filePath": "src/runtime/wasm-component-driver.js",
-      "line": 256,
+      "line": 268,
       "column": 16,
       "functionName": "validateDescriptor",
       "kind": "row_field_alias_reads",

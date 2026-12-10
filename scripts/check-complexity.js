@@ -53,7 +53,9 @@ const TARGET_THRESHOLD = 12;
 // 2026-12-09 (Tracks S1-S4 scale stack): tightened 1546 -> 1544 after
 // eliminating queryBackfillReplicaAddress and LogRetentionService constructor
 // baseline violations.
-const BASELINE_COUNT = 1544;
+// 2026-12-10 (Wave 1 composition): tightened 1544 -> 1540 after removing 4
+// baseline identities and improving 3 across Tracks A, B, C, and D.
+const BASELINE_COUNT = 1540;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const WRITE_BASELINE_FLAG = '--write-baseline';
