@@ -16,32 +16,94 @@
 
 import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
+import {SQL} from '../constants/sql.js';
 
 const ACTIVATION_LEASE_ID_SEPARATOR = '@';
 const SQL_SINGLE_QUOTE_ESCAPE = '\'\'';
+const SINGLE_AFFECTED_ROW = 1;
+const ZERO_AFFECTED_ROWS = 0;
+const TYPE_FUNCTION = 'function';
+const TYPE_NUMBER = 'number';
+const TYPE_OBJECT = 'object';
+const TYPE_STRING = 'string';
 const ACTIVATION_LEASE_INSERT_COLUMNS =
   '(lease_id, service_id, node_id, lease_expires_at, requested_at) ' +
-  'VALUES ';
+  `${SQL.VALUES} `;
+const ACTIVATION_LEASE_SELECT_COLUMNS =
+  'lease_id, service_id, node_id, lease_expires_at, requested_at';
+const CALL_ACTIVATION_LEASE_ERROR_CODE = Object.freeze({
+  LEASE_NOT_PERSISTED: 'CALL_ACTIVATION_LEASE_NOT_PERSISTED',
+  QUERY_FAILED: 'CALL_ACTIVATION_LEASE_QUERY_FAILED',
+});
 const CALL_ACTIVATION_LEASE_MESSAGE = Object.freeze({
   CONSTRUCTOR_REQUIRES:
     'createCallActivationLeaseOwner requires executeInternal, leaseMs, ' +
     'and nowProvider',
+  INVALID_NOW:
+    'publishActivationLease requires nowProvider to return a finite number',
+  LEASE_NOT_PERSISTED:
+    'call activation lease row absent after authoritative publish',
   PUBLISH_REQUIRES:
     'publishActivationLease requires a service id and a node id',
+  QUERY_FAILED: 'call activation lease query failed',
+  READ_REQUIRES: 'readLease requires a service id and a node id',
 });
 
 function sqlLiteral(value) {
-  return typeof value === 'number' && Number.isFinite(value) ?
+  return typeof value === TYPE_NUMBER && Number.isFinite(value) ?
     String(value) :
     `'${String(value).replace(/'/g, SQL_SINGLE_QUOTE_ESCAPE)}'`;
 }
 
 function isNonEmptyString(value) {
-  return typeof value === 'string' && value.length > 0;
+  return typeof value === TYPE_STRING && value.length > 0;
+}
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === TYPE_OBJECT;
 }
 
 function buildActivationLeaseId(serviceId, nodeId) {
   return `${serviceId}${ACTIVATION_LEASE_ID_SEPARATOR}${nodeId}`;
+}
+
+function extractAffectedRows(result) {
+  const raw = result?.affectedRows;
+  return Number.isSafeInteger(raw) && raw >= ZERO_AFFECTED_ROWS ? raw : null;
+}
+
+function attachFailureDiagnostics(error, result) {
+  if (isNonEmptyString(result?.failureCode)) {
+    error.failureCode = result.failureCode;
+  }
+  if (isPlainObject(result?.firstFailedParticipant)) {
+    error.firstFailedParticipant = result.firstFailedParticipant;
+  }
+  if (Array.isArray(result?.participantFailures)) {
+    error.participantFailures = result.participantFailures;
+  }
+  return error;
+}
+
+function assertQuerySuccess(result) {
+  if (!isPlainObject(result) || result.success !== true) {
+    const message = isNonEmptyString(result?.error) ?
+      result.error :
+      CALL_ACTIVATION_LEASE_MESSAGE.QUERY_FAILED;
+    const error = new Error(message);
+    error.code = isNonEmptyString(result?.errorCode) ?
+      result.errorCode :
+      CALL_ACTIVATION_LEASE_ERROR_CODE.QUERY_FAILED;
+    throw attachFailureDiagnostics(error, result);
+  }
+  return result;
+}
+
+function createLeaseNotPersistedError(leaseId) {
+  const error = new Error(CALL_ACTIVATION_LEASE_MESSAGE.LEASE_NOT_PERSISTED);
+  error.code = CALL_ACTIVATION_LEASE_ERROR_CODE.LEASE_NOT_PERSISTED;
+  error.leaseId = leaseId;
+  return error;
 }
 
 /**
@@ -71,27 +133,47 @@ function createCallActivationLeaseOwner(options = {}) {
   const executeInternal = options.executeInternal;
   const leaseMs = options.leaseMs;
   const nowProvider = options.nowProvider;
-  if (typeof executeInternal !== 'function' ||
+  if (typeof executeInternal !== TYPE_FUNCTION ||
       !Number.isFinite(leaseMs) || leaseMs <= 0 ||
-      typeof nowProvider !== 'function') {
+      typeof nowProvider !== TYPE_FUNCTION) {
     throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.CONSTRUCTOR_REQUIRES);
   }
   const table = SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES;
 
-  async function readLease(leaseId) {
-    const result = await executeInternal(
-      `SELECT lease_id, lease_expires_at FROM ${table} ` +
-      `WHERE lease_id = ${sqlLiteral(leaseId)}`,
-      [],
+  async function readLeaseById(leaseId) {
+    const result = assertQuerySuccess(
+      await executeInternal(
+        `${SQL.SELECT} ${ACTIVATION_LEASE_SELECT_COLUMNS} ` +
+        `FROM ${table} ${SQL.WHERE} lease_id = ${sqlLiteral(leaseId)}`,
+        [],
+      ),
     );
-    const rows = result?.results || result?.rows || [];
+    const rows = result.results || result.rows || [];
     return rows[0] || null;
+  }
+
+  async function readLease(serviceId, nodeId) {
+    if (!isNonEmptyString(serviceId) || !isNonEmptyString(nodeId)) {
+      throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.READ_REQUIRES);
+    }
+    return readLeaseById(buildActivationLeaseId(serviceId, nodeId));
+  }
+
+  async function resolveAuthoritativeExpiry(leaseId, requestedExpiry) {
+    const existing = await readLeaseById(leaseId);
+    const storedExpiry = Number(existing?.lease_expires_at);
+    if (!existing || !Number.isFinite(storedExpiry) ||
+        storedExpiry < requestedExpiry) {
+      throw createLeaseNotPersistedError(leaseId);
+    }
+    return storedExpiry;
   }
 
   /**
    * Publish or refresh the bounded activation lease for (service, node).
-   * Refresh-first keeps the write a guarded single-row UPDATE on the hot
-   * path; the INSERT happens only for a genuinely new demand target.
+   * Uses idempotent INSERT OR IGNORE followed by a monotonic guarded UPDATE
+   * so concurrent publishers never race on the unique (service_id, node_id)
+   * constraint and a lagging request can never shorten a newer lease.
    *
    * @param {string} serviceId Binding-derived service definition id
    * @param {string} nodeId the shard host node needing a ready Cell
@@ -103,37 +185,40 @@ function createCallActivationLeaseOwner(options = {}) {
     }
     const leaseId = buildActivationLeaseId(serviceId, nodeId);
     const requestedAt = Number(nowProvider());
-    const leaseExpiresAt = requestedAt + leaseMs;
-    await executeInternal(
-      `UPDATE ${table} SET ` +
-      `lease_expires_at = ${leaseExpiresAt}, ` +
-      `requested_at = ${requestedAt} ` +
-      `WHERE lease_id = ${sqlLiteral(leaseId)}`,
-      [],
-    );
-    if (!(await readLease(leaseId))) {
-      try {
-        await executeInternal(
-          `INSERT INTO ${table} ` +
-          ACTIVATION_LEASE_INSERT_COLUMNS +
-          `(${sqlLiteral(leaseId)}, ${sqlLiteral(serviceId)}, ` +
-          `${sqlLiteral(nodeId)}, ${leaseExpiresAt}, ${requestedAt})`,
-          [],
-        );
-      } catch (insertError) {
-        // Two concurrent publishers can race this INSERT; the loser's
-        // duplicate-key failure is benign exactly when the row now
-        // exists (the winner's lease covers the same demand). Anything
-        // else is a real failure and propagates.
-        if (!(await readLease(leaseId))) {
-          throw insertError;
-        }
-      }
+    if (!Number.isFinite(requestedAt)) {
+      throw new RangeError(CALL_ACTIVATION_LEASE_MESSAGE.INVALID_NOW);
     }
-    return Object.freeze({leaseExpiresAt, leaseId});
+    const leaseExpiresAt = requestedAt + leaseMs;
+    const insertResult = assertQuerySuccess(
+      await executeInternal(
+        `${SQL.INSERT_OR_IGNORE_INTO} ${table} ` +
+        ACTIVATION_LEASE_INSERT_COLUMNS +
+        `(${sqlLiteral(leaseId)}, ${sqlLiteral(serviceId)}, ` +
+        `${sqlLiteral(nodeId)}, ${leaseExpiresAt}, ${requestedAt})`,
+        [],
+      ),
+    );
+    if (extractAffectedRows(insertResult) === SINGLE_AFFECTED_ROW) {
+      return Object.freeze({leaseExpiresAt, leaseId});
+    }
+    const updateResult = assertQuerySuccess(
+      await executeInternal(
+        `${SQL.UPDATE} ${table} ${SQL.SET} ` +
+        `lease_expires_at = ${leaseExpiresAt}, ` +
+        `requested_at = ${requestedAt} ` +
+        `${SQL.WHERE} lease_id = ${sqlLiteral(leaseId)} ` +
+        `${SQL.AND} lease_expires_at < ${leaseExpiresAt}`,
+        [],
+      ),
+    );
+    const effectiveExpiresAt =
+      extractAffectedRows(updateResult) === SINGLE_AFFECTED_ROW ?
+        leaseExpiresAt :
+        await resolveAuthoritativeExpiry(leaseId, leaseExpiresAt);
+    return Object.freeze({leaseExpiresAt: effectiveExpiresAt, leaseId});
   }
 
-  return Object.freeze({publishActivationLease});
+  return Object.freeze({publishActivationLease, readLease});
 }
 
 export {

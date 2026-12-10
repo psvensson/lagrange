@@ -15,6 +15,9 @@ import {
   CALL_CELL_COORDINATION_SESSION,
 } from '../../src/bootstrap/shared/call-cell-invocation-setup.js';
 import {TABLES} from '../../src/constants/index.js';
+import {
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../../src/control-plane/control-plane-system-table-gateway-constants.js';
 import {SYSTEM_TABLE_SCHEMAS} from
   '../../src/bootstrap/system-table-schemas-constants.js';
 import {getSystemTableCdcPolicy} from
@@ -24,7 +27,11 @@ function makeEngineStub(executed) {
   return {
     executeQuery: async (sql, params, options) => {
       executed.push({sql, options});
-      return {success: true, rows: []};
+      return {
+        affectedRows: sql.startsWith('UPDATE') ? 1 : 0,
+        rows: [],
+        success: true,
+      };
     },
     getTableInfo: () => null,
     getTablePartitions: () => [],
@@ -165,5 +172,42 @@ test('the SQL-runtime handoff boundary attaches the invoker on both the ' +
       'production CALL BINDING no longer fails closed DEPENDENCY_REQUIRED');
   t.equal(sqlQueryEngine.serviceLifecycleCommandOwner, commandOwner,
     'the same boundary still binds the owner to the engine');
+  t.end();
+});
+
+test('W5.4: activation lease coordination SQL requires leader authority ' +
+  'instead of preferLeader follower fallback', async (t) => {
+  const {executed, owner} = makeAttachment();
+  await owner.callCellInvoker._activationLeases.publishActivationLease(
+    'svc-activation-wire',
+    'node-activation-wire',
+  );
+  await owner.callCellInvoker._activationLeases.readLease(
+    'svc-activation-wire',
+    'node-activation-wire',
+  );
+  const leaseStatements = executed.filter((entry) =>
+    entry.sql.includes(TABLES.CALL_ACTIVATION_LEASES));
+  t.ok(leaseStatements.length >= 3,
+    'activation lease publish and read issued INSERT, UPDATE, and SELECT SQL');
+  t.ok(
+    leaseStatements.every((entry) => entry.options?.requireLeader === true),
+    'every activation lease SQL call enforces requireLeader: true',
+  );
+  t.ok(
+    leaseStatements.every((entry) => entry.options?.preferLeader !== true),
+    'activation lease SQL never uses preferLeader follower fallback',
+  );
+  t.ok(
+    leaseStatements.every((entry) =>
+      entry.options?.readAuthority?.leaderMode ===
+        CONTROL_PLANE_READ_LEADER_MODE.REQUIRED),
+    'activation lease SQL carries REQUIRED leader readAuthority',
+  );
+  t.ok(
+    leaseStatements.every((entry) =>
+      entry.options?.sessionId === CALL_CELL_COORDINATION_SESSION),
+    'activation lease SQL rides the dedicated coordination session',
+  );
   t.end();
 });

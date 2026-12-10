@@ -27,6 +27,13 @@
  */
 
 import {TABLES} from '../../constants/index.js';
+import {
+  CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
+  CONTROL_PLANE_READ_LEADER_MODE,
+} from '../../control-plane/control-plane-system-table-gateway-constants.js';
+import {
+  buildControlPlaneReadAuthority,
+} from '../../control-plane/control-plane-system-table-gateway-read-contracts.js';
 import {CallBindingRouteResolver} from
   '../../service/call-binding-route-resolver.js';
 import {createCallCellBatchExecutor} from
@@ -45,6 +52,11 @@ import {createRequestCellCallBridge} from
   '../../service/request-cell-call-bridge.js';
 
 const CALL_CELL_COORDINATION_SESSION = 'call-cell-reduce-coordination';
+const ACTIVATION_LEASE_READ_AUTHORITY = buildControlPlaneReadAuthority({
+  authoritativeReadMode:
+    CONTROL_PLANE_AUTHORITATIVE_READ_MODE.OWNER_RPC_REQUIRED,
+  leaderMode: CONTROL_PLANE_READ_LEADER_MODE.REQUIRED,
+});
 const CALL_CELL_INVOCATION_DEFAULT = Object.freeze({
   ACTIVATION_LEASE_MS: 120000,
   BATCH_BYTE_BOUND: 8388608,
@@ -204,7 +216,8 @@ function attachCallCellInvoker(options = {}) {
       sql,
       params,
       {
-        preferLeader: true,
+        readAuthority: ACTIVATION_LEASE_READ_AUTHORITY,
+        requireLeader: true,
         sessionId: CALL_CELL_COORDINATION_SESSION,
       },
     ),
