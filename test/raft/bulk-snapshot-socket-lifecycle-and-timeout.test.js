@@ -39,8 +39,13 @@ import {
   hasInProcessCheckpointPins,
 } from '../../src/raft/snapshot-retention.js';
 import {
+  RAFT_SNAPSHOT_TRANSFER_ABORT_REASON,
+  RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND,
   RAFT_SNAPSHOT_TRANSFER_OUTCOME,
 } from '../../src/raft/snapshot-transfer-constants.js';
+import {
+  receiveSnapshotTransfer,
+} from '../../src/raft/snapshot-transfer.js';
 import {
   createBulkTransferChannelRegistry,
 } from '../../src/transport/bulk-transfer-channel.js';
@@ -548,9 +553,152 @@ async (t) => {
     transferSock.close();
     t.equal(offMessageCalls, 1, 'bulkConnectionTransferSocket detaches onMessage on close');
     t.equal(offCloseCalls, 1, 'bulkConnectionTransferSocket detaches onClose on close');
+    await new Promise((resolve) => setImmediate(resolve));
+    t.equal(connB.isOpen(), false,
+      'REPLICA_NOT_FOUND closes inbound connection after flushing ABORT');
   } finally {
     registryA.closeAll();
     registryB.closeAll();
     fs.rmSync(workDir, {recursive: true, force: true});
+  }
+});
+
+test('W1d: mid-transfer peer stall hits typed transfer_idle_timeout on both ' +
+  'sender and receiver, closes inbound socket, and releases pins/inflight', async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w1-idle-timeout-'));
+  const registryA = createBulkTransferChannelRegistry({nodeId: NODE_A});
+  const registryB = createBulkTransferChannelRegistry({nodeId: NODE_B});
+  try {
+    const p1 = await seedLeaderAndFollowerPair(workDir, PART_AB_1, NODE_A, NODE_B);
+
+    // 1. Sender receives ACCEPT then receiver stalls before CHUNK_REQUEST.
+    const senderPair = createInProcWebSocketPair();
+    const senderConn = registryA.adoptIncomingSocket({nodeId: NODE_B, ws: senderPair.a});
+    const peerConn = registryB.adoptIncomingSocket({nodeId: NODE_A, ws: senderPair.b});
+    peerConn.onMessage((raw) => {
+      const msg = JSON.parse(String(raw));
+      if (msg.kind === RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER) {
+        peerConn.sendControl({
+          kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+          transferId: msg.transferId,
+        });
+      }
+    });
+    const senderResult = await withTimeout(
+      dispatchSnapshotCatchup({
+        decision: buildSnapshotCatchupDecision({
+          outcome: RAFT_SNAPSHOT_CATCHUP_DECISION_OUTCOME.INSTALL_SNAPSHOT,
+          followerAddress: p1.followerAddress,
+          startIndex: 1,
+          failedIndex: p1.boundaryIndex,
+          leaderBoundary: p1.boundaryIndex,
+        }),
+        checkpointsRoot: p1.checkpointsRoot,
+        identity: buildIdentity(PART_AB_1),
+        db: null,
+        handshakeTimeoutMs: 5000,
+        idleTimeoutMs: 60,
+        socketProvider: () => bulkConnectionTransferSocket(senderConn),
+      }),
+      'sender mid-transfer idle timeout',
+    );
+    t.equal(senderResult.outcome, RAFT_SNAPSHOT_CATCHUP_DISPATCH_OUTCOME.TRANSFER_ABORTED);
+    t.equal(senderResult.transfer?.reason,
+      RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_IDLE_TIMEOUT,
+      'sender aborts with typed transfer_idle_timeout after ACCEPT stall');
+    t.equal(hasInProcessCheckpointPins(p1.checkpointsRoot), false,
+      'sender releases generation pin on idle timeout');
+    t.same(listInFlightGenerationIndexes(), [],
+      'sender clears in-flight follower slot on idle timeout');
+
+    // 2. Receiver accepts OFFER, sends CHUNK_REQUEST, then sender stalls.
+    const recvPair = createInProcWebSocketPair();
+    const fakeSenderConn = registryA.adoptIncomingSocket({nodeId: 'peer-r', ws: recvPair.a});
+    const recvConn = registryB.adoptIncomingSocket({nodeId: 'peer-s', ws: recvPair.b});
+    const receiveRoot = path.join(workDir, 'recv-idle-root');
+    const recvPromise = receiveSnapshotTransfer({
+      socket: bulkConnectionTransferSocket(recvConn),
+      checkpointsRoot: receiveRoot,
+      expectedIdentity: buildIdentity(PART_AB_1),
+      handshakeTimeoutMs: 5000,
+      idleTimeoutMs: 60,
+    });
+    const {descriptor} = await import('../../src/raft/snapshot-checkpoint-store.js')
+      .then((mod) => mod.readCheckpoint({
+        checkpointDir: path.join(p1.checkpointsRoot, String(p1.boundaryIndex)),
+      }));
+    fakeSenderConn.sendControl({
+      kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER,
+      protocolName: 'lagrange-snapshot-transfer-v1',
+      protocolVersion: 1,
+      transferId: 'idle-recv-1',
+      descriptor,
+      chunkSizeBytes: 1024 * 1024,
+      chunkCount: 1,
+    });
+    const recvResult = await withTimeout(recvPromise, 'receiver mid-transfer idle timeout');
+    t.equal(recvResult.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.ABORTED);
+    t.equal(recvResult.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.TRANSFER_IDLE_TIMEOUT,
+      'receiver aborts with typed transfer_idle_timeout when sender stalls');
+    await new Promise((resolve) => setImmediate(resolve));
+    t.equal(recvConn.isOpen(), false,
+      'receiver closes inbound bulk socket on idle timeout');
+  } finally {
+    registryA.closeAll();
+    registryB.closeAll();
+    fs.rmSync(workDir, {recursive: true, force: true});
+  }
+});
+
+test('W1e: offer router closes silent inbound socket on offerTimeoutMs and ' +
+  'closes inbound socket on NOT_OFFER first frame', async (t) => {
+  const registry = createBulkTransferChannelRegistry({nodeId: NODE_B});
+  try {
+    // 1. Peer connects and never sends OFFER -> offerTimeoutMs closes & evicts.
+    const silentPair = createInProcWebSocketPair();
+    const silentConn = registry.adoptIncomingSocket({nodeId: 'silent-peer', ws: silentPair.b});
+    const silentOutcomes = [];
+    armSnapshotOfferRouter({
+      connection: silentConn,
+      offerTimeoutMs: 40,
+      resolveLocalReplica: () => null,
+      orchestrate: () => {
+        throw new Error('must not orchestrate silent peer');
+      },
+      onOutcome: (outcome) => silentOutcomes.push(outcome),
+    });
+    await new Promise((resolve) => setTimeout(resolve, 90));
+    t.equal(silentOutcomes[0]?.outcome, RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.DISARMED,
+      'silent peer offer watch disarms on timeout');
+    t.equal(silentOutcomes[0]?.reason, RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.HANDSHAKE_TIMEOUT,
+      'silent peer timeout reports canonical handshake_timeout reason');
+    t.equal(silentConn.isOpen(), false, 'silent inbound connection closed on timeout');
+    t.equal(registry.hasConnection('silent-peer'), false,
+      'timed-out inbound connection evicted from registry');
+
+    // 2. Peer sends non-OFFER first frame -> router closes & evicts immediately.
+    const badPair = createInProcWebSocketPair();
+    const badConn = registry.adoptIncomingSocket({nodeId: 'bad-peer', ws: badPair.b});
+    const badOutcomes = [];
+    armSnapshotOfferRouter({
+      connection: badConn,
+      offerTimeoutMs: 5000,
+      resolveLocalReplica: () => null,
+      orchestrate: () => {
+        throw new Error('must not orchestrate non-offer');
+      },
+      onOutcome: (outcome) => badOutcomes.push(outcome),
+    });
+    badPair.a.send(JSON.stringify({
+      kind: RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ACCEPT,
+      transferId: 'not-an-offer',
+    }));
+    await new Promise((resolve) => setImmediate(resolve));
+    t.equal(badOutcomes[0]?.outcome, RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.NOT_OFFER);
+    t.equal(badConn.isOpen(), false, 'NOT_OFFER closes inbound connection');
+    t.equal(registry.hasConnection('bad-peer'), false,
+      'NOT_OFFER evicts inbound connection from registry');
+  } finally {
+    registry.closeAll();
   }
 });

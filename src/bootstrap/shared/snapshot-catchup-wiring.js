@@ -219,6 +219,7 @@ function armSnapshotOfferRouting(context) {
   registry.onAdopt((connection) => {
     armSnapshotOfferRouter({
       connection,
+      offerTimeoutMs: context.offerTimeoutMs,
       resolveLocalReplica: (raftGroupId) =>
         resolveLocalReplicaService(replicaHandler, raftGroupId),
       orchestrate: ({service, socket}) => {
@@ -243,6 +244,8 @@ function armSnapshotOfferRouting(context) {
           receiveOptions: {
             socket,
             checkpointsRoot: resolveReplicaCheckpointsRoot(service.dbPath),
+            handshakeTimeoutMs: context.handshakeTimeoutMs,
+            idleTimeoutMs: context.idleTimeoutMs,
             // Function form: the membership epoch is re-read at accept AND
             // completion, so an epoch advance mid-transfer aborts typed.
             expectedIdentity: () => buildSnapshotCatchupIdentityFromCache({
@@ -274,10 +277,13 @@ function armSnapshotOfferRouting(context) {
             }
           },
         }).catch((error) => {
+          queueMicrotask(() => {
+            socket?.close?.();
+          });
           resolveWiringLogger().warn(
             SNAPSHOT_WIRING_LOG_MSG.OFFER_ORCHESTRATION_FAILED, {
               partitionId: service.partitionId,
-              error: error?.message,
+              error: error?.message ?? String(error),
             });
           return null;
         });

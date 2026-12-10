@@ -1,11 +1,9 @@
 import {test} from '../../src/test-helpers/tap.js';
-import {TABLES} from '../../src/constants/index.js';
 import {
   DEFAULT_TABLE_POLICY,
 } from '../../src/policy/policy-constants.js';
 import {
   PARTITION_TRANSITION_STATE,
-  SPLIT_MERGE_REASON,
 } from '../../src/partition/partition-constants.js';
 import {
   PartitionSplitMergeManager,
@@ -13,9 +11,6 @@ import {
 import {
   describeOutstandingSplitProposal,
 } from '../../src/partition/partition-split-merge-manager-proposal-methods.js';
-import {
-  defineTableCreationSplitMergeCoordination,
-} from '../../src/query/table-creation-service-split-merge-coordination.js';
 import {
   parseTablePartitionTransition,
 } from '../../src/partition/partition-transition-row.js';
@@ -78,9 +73,9 @@ test('W3a: ManagedSplitWorkflow provisions left and right split children concurr
     'right DISPATCHED mark durable before right provisioning starts');
 });
 
-test('W3b: failover leader immediately schedules deferred re-drive for foreign-leased ' +
-  'SPLIT_PREPARING proposal and overflow due proposals trigger immediate follow-up ' +
-  'without waiting 60s for evaluationIntervalMs', async (t) => {
+test('W3b: failover leader schedules exact lease-expiry re-drive for foreign-leased ' +
+  'SPLIT_PREPARING without spurious own-leader wakes, and budget-overflow follow-up ' +
+  'only runs after IDLE when progress was made (never spinning on failure)', async (t) => {
   const nowMs = Date.now();
   const leaseExpiresAt = nowMs + 60;
   const foreignPreparingRow = {
@@ -96,57 +91,47 @@ test('W3b: failover leader immediately schedules deferred re-drive for foreign-l
     }),
   };
 
-  // 1. On leader election (PARTITIONS cache update on new leader), coordination
-  // must see the foreign-leased pre-cutover split and wake the manager immediately.
-  class CoordinationProbe {}
-  defineTableCreationSplitMergeCoordination(CoordinationProbe);
-  const probe = new CoordinationProbe();
-  const requests = [];
-  probe.tablePolicyByTableId = new Map();
-  probe.partitionSizeByPartitionId = new Map();
-  probe.logger = {debug() {}};
-  probe.systemCache = {
-    get: (tableName, key) =>
-      (tableName === TABLES.TABLES && key === 'tbl-orders' ? foreignPreparingRow : null),
-  };
-  probe.partitionSplitMergeManager = {
-    requestEvaluation: (context) => requests.push(context),
-  };
-  probe.onSystemTableCacheChange(TABLES.PARTITIONS, 'UPDATE', {
-    partition_id: 'orders-p1',
-    table_id: 'tbl-orders',
-    leader_node_id: 'new-leader-node',
+  // 1. Absent localWorkflowOwnerId (e.g. cache wake without owner identity) and
+  // matching own localWorkflowOwnerId both return null (no spurious owning-leader wake),
+  // whereas a distinct failover localWorkflowOwnerId schedules exact lease-expiry wake.
+  const parsed = parseTablePartitionTransition(foreignPreparingRow);
+  t.equal(
+    describeOutstandingSplitProposal(parsed, {tableId: 'tbl-orders', nowMs}),
+    null,
+    'absent localWorkflowOwnerId does not treat live SPLIT_PREPARING as foreign',
+  );
+  t.equal(
+    describeOutstandingSplitProposal(parsed, {
+      tableId: 'tbl-orders', nowMs, localWorkflowOwnerId: 'dead-node-split',
+    }),
+    null,
+    'live owner does not treat its own SPLIT_PREPARING as pending',
+  );
+  const foreignProposal = describeOutstandingSplitProposal(parsed, {
+    tableId: 'tbl-orders', nowMs, localWorkflowOwnerId: 'new-leader-split',
   });
-  t.same(requests, [{
-    reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-    partitionId: 'orders-p1',
-  }], 'leader election wakes manager immediately for foreign-leased SPLIT_PREPARING');
-
-  // 2. Owner-side describeOutstandingSplitProposal returns null for our OWN live split,
-  // but returns a deferred proposal at leaseExpiresAt for a FOREIGN owner.
-  const ownProposal = describeOutstandingSplitProposal(
-    parseTablePartitionTransition(foreignPreparingRow),
-    {tableId: 'tbl-orders', nowMs, localWorkflowOwnerId: 'dead-node-split'},
-  );
-  t.equal(ownProposal, null, 'live owner does not treat its own SPLIT_PREPARING as pending');
-
-  const foreignProposal = describeOutstandingSplitProposal(
-    parseTablePartitionTransition(foreignPreparingRow),
-    {tableId: 'tbl-orders', nowMs, localWorkflowOwnerId: 'new-leader-split'},
-  );
   t.ok(foreignProposal, 'failover leader sees foreign-leased SPLIT_PREPARING proposal');
   t.equal(foreignProposal?.retryDue, false, 'does not steal before lease expiry');
   t.equal(Date.parse(foreignProposal?.nextAttemptAt), leaseExpiresAt,
     'arms exact wake at leaseExpiresAt');
 
-  // 3. Manager schedules deferred timer at leaseExpiresAt and re-drives IMMEDIATELY
-  // after lease expiry without waiting for evaluationIntervalMs (60s).
+  // 2. Manager arms deferred timer at leaseExpiresAt and re-drives IMMEDIATELY
+  // after lease expiry without waiting 60s for evaluationIntervalMs.
   let currentNow = nowMs;
   const executed = [];
+  let pendingWhileEvaluating = null;
+  let activeProposals = () => {
+    const p1 = describeOutstandingSplitProposal(
+      parsed,
+      {tableId: 'tbl-orders', nowMs: currentNow, localWorkflowOwnerId: 'new-leader-split'},
+    );
+    return p1 ? [{...p1, localLeader: true}] : [];
+  };
+  let shouldFailExecution = false;
   const manager = new PartitionSplitMergeManager({
     nodeId: 'new-leader-node',
     now: () => currentNow,
-    reactiveEvaluationDebounceMs: 10,
+    reactiveEvaluationDebounceMs: 15,
     maxAutoExecuteSplitsPerEvaluation: 1,
     pressureGovernor: {configure() {}, evaluate: () => ({action: 'allow'})},
     tablePolicyService: {
@@ -161,15 +146,13 @@ test('W3b: failover leader immediately schedules deferred re-drive for foreign-l
       {partition_id: 'orders-p2', table_id: 'tbl-orders-2', size_bytes: 10, created_at: 1},
     ],
     getPartitionMetrics: () => ({sizeBytes: 10, queriesPerMinute: null}),
-    listOutstandingSplitProposals: () => {
-      const p1 = describeOutstandingSplitProposal(
-        parseTablePartitionTransition(foreignPreparingRow),
-        {tableId: 'tbl-orders', nowMs: currentNow, localWorkflowOwnerId: 'new-leader-split'},
-      );
-      return p1 ? [{...p1, localLeader: true}] : [];
-    },
+    listOutstandingSplitProposals: () => activeProposals(),
     executeSplitCandidate: async (partitionId) => {
+      pendingWhileEvaluating = manager.getEvaluationDiagnostics().requestedEvaluationPending;
       executed.push(partitionId);
+      if (shouldFailExecution) {
+        throw new Error('transient split execution failure');
+      }
       return {success: true, partitionId};
     },
   });
@@ -188,35 +171,46 @@ test('W3b: failover leader immediately schedules deferred re-drive for foreign-l
     t.same(executed, ['orders-p1'],
       'failover leader re-drove proposal immediately at lease expiry without 60s wait');
 
-    // 4. Budget overflow: 2 due post-abort FAILED proposals with budget=1 schedules
-    // an immediate coalesced follow-up evaluation instead of waiting 60s.
-    const overflowRedrives = manager.resolveOutstandingSplitRedrives(
-      [
-        {
-          partitionId: 'orders-p1',
-          workflowId: 'wf-1',
-          state: PARTITION_TRANSITION_STATE.FAILED,
-          attemptCount: 1,
-          retryDue: true,
-          localLeader: true,
-        },
-        {
-          partitionId: 'orders-p2',
-          workflowId: 'wf-2',
-          state: PARTITION_TRANSITION_STATE.FAILED,
-          attemptCount: 1,
-          retryDue: true,
-          localLeader: true,
-        },
-      ],
-      new Set(['orders-p1', 'orders-p2']),
-    );
-    t.same(overflowRedrives, ['orders-p1', 'orders-p2']);
-    t.equal(
-      manager.getEvaluationDiagnostics().requestedEvaluationPending,
-      true,
-      'overflow post-abort proposal immediately schedules coalesced follow-up evaluation',
-    );
+    // 3. Budget overflow WITH progress: 2 due proposals, budget=1 -> must NOT call
+    // requestEvaluation while state===EVALUATING, then MUST schedule follow-up after
+    // returning to IDLE and automatically execute orders-p2!
+    executed.length = 0;
+    const dueQueue = [
+      {
+        partitionId: 'orders-p1',
+        workflowId: 'wf-1',
+        state: PARTITION_TRANSITION_STATE.FAILED,
+        attemptCount: 1,
+        retryDue: true,
+        localLeader: true,
+      },
+      {
+        partitionId: 'orders-p2',
+        workflowId: 'wf-2',
+        state: PARTITION_TRANSITION_STATE.FAILED,
+        attemptCount: 1,
+        retryDue: true,
+        localLeader: true,
+      },
+    ];
+    activeProposals = () => dueQueue.filter((item) => !executed.includes(item.partitionId));
+    await manager.evaluateAllPartitions();
+    t.equal(pendingWhileEvaluating, false,
+      'requestEvaluation is NEVER called while state === EVALUATING (no busy-spin)');
+    t.equal(manager.getEvaluationDiagnostics().requestedEvaluationPending, true,
+      'follow-up evaluation scheduled after IDLE when budget overflow made progress');
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    t.same(executed, ['orders-p1', 'orders-p2'],
+      'overflow proposal automatically executed via post-IDLE follow-up');
+
+    // 4. Budget overflow WITHOUT progress (redrives[0] fails): must NOT busy-spin!
+    executed.length = 0;
+    shouldFailExecution = true;
+    activeProposals = () => dueQueue;
+    await manager.evaluateAllPartitions();
+    t.same(executed, ['orders-p1'], 'only first candidate attempted within budget=1');
+    t.equal(manager.getEvaluationDiagnostics().requestedEvaluationPending, false,
+      'no immediate follow-up busy-spin when zero splits succeeded in this pass');
   } finally {
     manager.shutdown();
   }

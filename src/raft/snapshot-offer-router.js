@@ -15,6 +15,7 @@
 
 import {bulkConnectionTransferSocket} from './bulk-connection-transfer-socket.js';
 import {
+  RAFT_SNAPSHOT_TRANSFER_ABORT_REASON,
   RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND,
 } from './snapshot-transfer-constants.js';
 
@@ -24,6 +25,9 @@ const OFFER_ROUTER_TYPEOF = Object.freeze({
   STRING: 'string',
 });
 const OFFER_ROUTER_ENCODING = 'utf8';
+// ends-on: peer OFFER frame, router disarm, or channel close
+const DEFAULT_OFFER_ARRIVAL_TIMEOUT_MS = 15000;
+const IDLE_OFFER_TIMER = Object.freeze({active: false});
 
 // Typed outcomes of one armed first-frame watch.
 const RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME = Object.freeze({
@@ -75,13 +79,43 @@ function parseOfferFrame(data, isBinary) {
  *   route outcome (ROUTED carries {raftGroupId, completion})
  * @return {Object} frozen {disarm} — removes the peek listener if unfired
  */
+function resolveOfferTimeoutMs(options) {
+  return Number.isFinite(options?.offerTimeoutMs) && options.offerTimeoutMs > 0 ?
+    options.offerTimeoutMs :
+    DEFAULT_OFFER_ARRIVAL_TIMEOUT_MS;
+}
+
+function closeConnectionAfterFlush(connection) {
+  queueMicrotask(() => {
+    connection.close?.();
+  });
+}
+
 function armSnapshotOfferRouter(options) {
   const {connection, resolveLocalReplica, orchestrate, onOutcome} = options;
+  const offerTimeoutMs = resolveOfferTimeoutMs(options);
   let terminal = false;
+  let offerTimerState = IDLE_OFFER_TIMER;
 
-  const finish = (outcome) => {
+  const clearOfferTimer = () => {
+    if (!offerTimerState.active) {
+      return;
+    }
+    clearTimeout(offerTimerState.handle);
+    offerTimerState = IDLE_OFFER_TIMER;
+  };
+
+  let onConnectionClose = () => {};
+
+  const detachOfferWatch = (peekListener) => {
     terminal = true;
-    connection.offMessage(peek);
+    clearOfferTimer();
+    connection.offMessage(peekListener);
+    connection.offClose?.(onConnectionClose);
+  };
+
+  const finish = (outcome, peekListener) => {
+    detachOfferWatch(peekListener);
     onOutcome?.(outcome);
     return outcome;
   };
@@ -92,7 +126,8 @@ function armSnapshotOfferRouter(options) {
     }
     const offer = parseOfferFrame(data, isBinary);
     if (!offer) {
-      finish(routeOutcome(RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.NOT_OFFER));
+      finish(routeOutcome(RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.NOT_OFFER), peek);
+      connection.close?.();
       return;
     }
     const raftGroupId = offer.descriptor?.raftGroupId;
@@ -106,15 +141,15 @@ function armSnapshotOfferRouter(options) {
         });
       }
       finish(routeOutcome(
-        RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.REPLICA_NOT_FOUND, {raftGroupId}));
+        RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.REPLICA_NOT_FOUND, {raftGroupId}), peek);
+      closeConnectionAfterFlush(connection);
       return;
     }
     // Handoff: remove the peek FIRST (synchronously — no frame can
     // interleave inside this callback), then build the transfer socket with
     // the buffered OFFER as its replay prefix, then let the orchestrator's
     // receiver subscribe and drain it.
-    terminal = true;
-    connection.offMessage(peek);
+    detachOfferWatch(peek);
     const socket = bulkConnectionTransferSocket(connection, {
       replayFrames: [Object.freeze({data, isBinary})],
     });
@@ -126,12 +161,32 @@ function armSnapshotOfferRouter(options) {
     }));
   }
 
+  onConnectionClose = () => {
+    if (!terminal) {
+      detachOfferWatch(peek);
+    }
+  };
+
+  const timeoutHandle = setTimeout(() => {
+    offerTimerState = IDLE_OFFER_TIMER;
+    if (terminal) {
+      return;
+    }
+    finish(routeOutcome(RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.DISARMED, {
+      reason: RAFT_SNAPSHOT_TRANSFER_ABORT_REASON.HANDSHAKE_TIMEOUT,
+    }), peek);
+    connection.close?.();
+  }, offerTimeoutMs);
+  timeoutHandle?.unref?.();
+  offerTimerState = Object.freeze({active: true, handle: timeoutHandle});
+
   connection.claimForTransfer?.();
   connection.onMessage(peek);
+  connection.onClose?.(onConnectionClose);
   return Object.freeze({
     disarm() {
       if (!terminal) {
-        finish(routeOutcome(RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.DISARMED));
+        finish(routeOutcome(RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.DISARMED), peek);
       }
     },
   });

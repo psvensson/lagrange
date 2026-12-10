@@ -240,9 +240,10 @@ function stagingBelongsToMarker(checkpointsRoot, marker) {
 }
 
 function followerCatchupMarkerMatchesCleanup(authority, generation) {
-  if (authority?.replicaId !== generation.replicaId) return false;
-  if (!generation.partitionId || !authority?.partitionId) return true;
-  return authority.partitionId === generation.partitionId;
+  return typeof authority?.replicaId === 'string' && authority.replicaId.length > 0 &&
+    typeof authority?.partitionId === 'string' && authority.partitionId.length > 0 &&
+    authority.replicaId === generation?.replicaId &&
+    authority.partitionId === generation?.partitionId;
 }
 
 function markerMatchesCleanupGeneration(marker, generation) {
@@ -520,25 +521,20 @@ function resolveInstallPeerId(options, descriptor) {
 
 function followerCatchupStagedInstallMatches(checkpointsRoot, replicaDbPath,
   marker, verifiedContext = null) {
-  const currentDigest = verifiedContext?.currentReplicaDigest ??
-    fileDigestSync(replicaDbPath);
+  const currentDigest = verifiedContext?.currentReplicaDigest ?? fileDigestSync(replicaDbPath);
   const checkpoint = verifiedContext?.verifiedCheckpoint ?? null;
+  const stagedPath = stagingPath(checkpointsRoot);
   return currentDigest === marker.preInstallDigest &&
-    snapshotReceiverStillAdmitted(
-      checkpointsRoot, replicaDbPath, marker, checkpoint) &&
-    raftRsInstalledImageMatches(
-      checkpointsRoot, stagingPath(checkpointsRoot), marker, checkpoint) &&
-    stagedInstallBindingMatches(stagingPath(checkpointsRoot), marker);
+    snapshotReceiverStillAdmitted(checkpointsRoot, replicaDbPath, marker, checkpoint) &&
+    raftRsInstalledImageMatches(checkpointsRoot, stagedPath, marker, checkpoint) &&
+    stagedInstallBindingMatches(stagedPath, marker);
 }
 
 function swapPreparedInstall(checkpointsRoot, replicaDbPath, marker,
   authority = null, verifiedContext = null) {
-  const valid = marker.kind ===
-      RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP ?
-    followerCatchupStagedInstallMatches(
-      checkpointsRoot, replicaDbPath, marker, verifiedContext) :
-    freshStagedInstallMatches(
-      checkpointsRoot, replicaDbPath, marker, authority, verifiedContext);
+  const valid = marker.kind === RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP ?
+    followerCatchupStagedInstallMatches(checkpointsRoot, replicaDbPath, marker, verifiedContext) :
+    freshStagedInstallMatches(checkpointsRoot, replicaDbPath, marker, authority, verifiedContext);
   if (!valid) return false;
   writeMarker(checkpointsRoot, markerValue(STATE.STAGED, marker.installId,
     marker.generationIndex, null, markerDetail(marker)));
@@ -568,39 +564,41 @@ async function commitPreparedInstall(options, marker, verifiedCheckpoint) {
     {verifiedCheckpoint, currentReplicaDigest});
 }
 
-function rejectInvalidCheckpoint(options, installId, generationIndex,
-  validationOutcome, markerKind) {
-  const {checkpointsRoot} = options;
+function resolveRejectedFollowerCatchupAuthority(options, markerKind) {
+  if (markerKind !== RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP) {
+    return NO_CREATE_AUTHORITY;
+  }
+  const {expectedReplicaIdentity: replicaId, expectedIdentity} = options;
+  const partitionId = expectedIdentity?.raftGroupId;
+  return typeof replicaId === 'string' && replicaId.length > 0 &&
+      typeof partitionId === 'string' && partitionId.length > 0 ?
+    Object.freeze({replicaId, partitionId}) : NO_CREATE_AUTHORITY;
+}
+
+function rejectInvalidCheckpoint(options, installId, generationIndex, outcome, markerKind) {
   const identityOutcomes = [RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_CLUSTER,
     RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_GROUP,
     RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_ENTITY,
     RAFT_CHECKPOINT_VALIDATION_OUTCOME.STALE_EPOCH];
-  const reason = identityOutcomes.includes(validationOutcome) ?
+  const reason = identityOutcomes.includes(outcome) ?
     REJECTION.IDENTITY_MISMATCH : REJECTION.CHECKPOINT_INVALID;
-  const createAuthority = markerKind ===
-      RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP &&
-      options.expectedReplicaIdentity ?
-    Object.freeze({replicaId: options.expectedReplicaIdentity,
-      ...(options.expectedIdentity?.raftGroupId ?
-        {partitionId: options.expectedIdentity.raftGroupId} : {})}) : null;
-  writeMarker(checkpointsRoot, markerValue(STATE.REJECTED, installId,
+  const createAuthority = resolveRejectedFollowerCatchupAuthority(options, markerKind);
+  writeMarker(options.checkpointsRoot, markerValue(STATE.REJECTED, installId,
     generationIndex, reason, {kind: markerKind, createAuthority}));
-  return installResult(OUTCOME.REJECTED, {reason, validationOutcome});
+  return installResult(OUTCOME.REJECTED, {reason, validationOutcome: outcome});
 }
 
 async function prepareInstallAdmissionAndMarker(
   options, descriptor, installId, generationIndex, followerCatchup) {
   if (!followerCatchup && !await admitsRaftRsInstall(options, descriptor)) {
-    return {ok: false, rejection: installResult(OUTCOME.REJECTED, {
-      reason: REJECTION.CREATE_ADMISSION_REQUIRED})};
+    return {ok: false, rejection: installResult(OUTCOME.REJECTED,
+      {reason: REJECTION.CREATE_ADMISSION_REQUIRED})};
   }
-  const receiver = inspectSnapshotReceiver({
-    replicaDbPath: options.replicaDbPath, descriptor,
-    replicaIdentity: options.expectedReplicaIdentity,
-    allowEstablishedReceiver: followerCatchup});
+  const receiver = inspectSnapshotReceiver({replicaDbPath: options.replicaDbPath, descriptor,
+    replicaIdentity: options.expectedReplicaIdentity, allowEstablishedReceiver: followerCatchup});
   if (receiver.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
-    return {ok: false, rejection: installResult(OUTCOME.REJECTED, {
-      reason: REJECTION.RECEIVER_STATE_REFUSED, consensus: receiver})};
+    return {ok: false, rejection: installResult(OUTCOME.REJECTED,
+      {reason: REJECTION.RECEIVER_STATE_REFUSED, consensus: receiver})};
   }
   const preInstallDigest = await fileDigestAsync(options.replicaDbPath);
   const marker = followerCatchup ?

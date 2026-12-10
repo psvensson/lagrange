@@ -44,6 +44,14 @@ const REPLICA_REMOVE_EXECUTION_REASON = Object.freeze({
   DURABLE_REMOVE_CLEANUP_COMPLETE: 'durable_remove_cleanup_complete',
 });
 
+function describeRemovalError(error) {
+  return {
+    message: error?.message ?? String(error),
+    artifactOutcomes: error?.artifactOutcomes ?? null,
+    stack: error?.stack ?? null,
+  };
+}
+
 function activeReplicaRemovalsOf(handler) {
   let active = handler[ACTIVE_REPLICA_REMOVALS];
   if (!active) {
@@ -326,12 +334,13 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
         );
         execution.serviceRowRemoved = true;
       } catch (error) {
+        const described = describeRemovalError(error);
         execution.cleanupError = error;
         handler.logger.warn(
           REPLICA_HANDLER_LOG_MSG.LOCAL_CLEANUP_RETRY_REQUIRED,
           {replicaId, partitionId, nodeId: handler.nodeId,
-            error: error.message,
-            artifactOutcomes: error?.artifactOutcomes ?? null},
+            error: described.message,
+            artifactOutcomes: described.artifactOutcomes},
         );
         handler.enqueueOnlineRemovedReplicaCleanupDebt?.({
           replicaId, partitionId, service, operationId,
@@ -387,10 +396,11 @@ function reportReplicaRemovalSuccess(handler, request, cleanupError) {
 async function handleReplicaRemovalFailure(handler, request, service,
   execution, error) {
   const {operationId, partitionId, replicaId} = request;
+  const described = describeRemovalError(error);
   handler.logger.error(REPLICA_HANDLER_LOG_MSG.REMOVE_FAILED, {
-    operationId, replicaId, partitionId, error: error.message,
-    artifactOutcomes: error?.artifactOutcomes ?? null,
-    stack: error.stack,
+    operationId, replicaId, partitionId, error: described.message,
+    artifactOutcomes: described.artifactOutcomes,
+    stack: described.stack,
   });
   handler.emitExecutorOutcome(
     EXECUTOR_OUTCOME_TYPE.REPLICA_REMOVE_FAILED,
@@ -404,14 +414,14 @@ async function handleReplicaRemovalFailure(handler, request, service,
         await handler.persistReplicaStatusWithRetry(
           replicaId,
           ReplicaStatus.FAILED,
-          {partitionId, errorMessage: error.message},
+          {partitionId, errorMessage: described.message},
         );
       } catch (statusError) {
         if (!isRetryableControlPlaneError(statusError)) throw statusError;
         handler.logger.warn(
           REPLICA_HANDLER_LOG_MSG.REMOVE_FAILED_STATUS_WRITE_DEFERRED,
           {operationId, replicaId, partitionId, nodeId: handler.nodeId,
-            error: statusError.message},
+            error: describeRemovalError(statusError).message},
         );
       }
     }
@@ -425,7 +435,7 @@ async function handleReplicaRemovalFailure(handler, request, service,
   }
   if (operationId) handler.inProgressOperations.delete(operationId);
   handler.emit(REPLICA_HANDLER_EVENT.REMOVAL_FAILED, {
-    operationId, replicaId, partitionId, error: error.message,
+    operationId, replicaId, partitionId, error: described.message,
     nodeId: handler.nodeId,
   });
 }

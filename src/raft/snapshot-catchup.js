@@ -481,6 +481,7 @@ async function serveResolvedGeneration(options, follower, generationIndex) {
       transferId,
       chunkSizeBytes: options.chunkSizeBytes,
       handshakeTimeoutMs: options.handshakeTimeoutMs,
+      idleTimeoutMs: options.idleTimeoutMs,
       tokenBucket: options.tokenBucket,
       signal: options.signal,
     });
@@ -673,6 +674,9 @@ async function orchestrateSnapshotCatchupInstall(options) {
         return await executeCatchupInstallOrchestration(
           options, pinGeneration, effectiveSignal, markDrivingShutdown);
       } finally {
+        queueMicrotask(() => {
+          options.receiveOptions?.socket?.close?.();
+        });
         for (const release of generationPins) {
           release();
         }

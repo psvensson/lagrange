@@ -37,25 +37,20 @@ import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {QUERY_ERROR_MSG} from '../query/query-constants.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
-  PARTITION_TRANSITION_STATE,
   SPLIT_MERGE_DEFAULT,
   SPLIT_MERGE_LOG_MSG,
   SPLIT_MERGE_REASON,
 } from './partition-constants.js';
 import {
   isRetryableManagedSplitTransition,
+  resolveForeignPreCutoverSplitDeferral,
   resolveManagedTransitionDeferral,
 } from './managed-split-retry-policy.js';
-import {WORKFLOW_CLAIM_RESULT} from '../workflow/workflow-constants.js';
 import {refusesSplitSource} from './system-partition-split-refusal.js';
 
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
-const PRE_CUTOVER_SPLIT_STATES = Object.freeze(new Set([
-  PARTITION_TRANSITION_STATE.ADMISSION_PENDING,
-  PARTITION_TRANSITION_STATE.SPLIT_PREPARING,
-]));
 
 /**
  * Describe the outstanding durable split proposal one tables row carries,
@@ -149,67 +144,12 @@ function resolveProposalBlockingReasons(metadata) {
     [];
 }
 
-function isAbandonablePreCutoverMetadata(metadata) {
-  if (!metadata || typeof metadata !== LOCAL_STR_OBJECT) {
-    return false;
-  }
-  if (metadata.splitSourceFailure) {
-    return false;
-  }
-  return !Array.isArray(metadata.mirrorCustodyGrants) ||
-    metadata.mirrorCustodyGrants.length === 0;
-}
-
-function isOwnedByLocalWorkflow(metadata, localWorkflowOwnerId) {
-  const recordOwnerId = String(
-    metadata[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_OWNER_ID] || '',
-  );
-  return Boolean(
-    localWorkflowOwnerId && recordOwnerId &&
-    recordOwnerId === localWorkflowOwnerId,
-  );
-}
-
-function resolveActiveForeignLeaseExpiresAt(metadata, nowMs, localWorkflowOwnerId) {
-  if (isOwnedByLocalWorkflow(metadata, localWorkflowOwnerId)) {
-    return NaN;
-  }
-  const leaseExpiresAt = Number(
-    metadata[PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_LEASE_EXPIRES_AT],
-  );
-  return Number.isFinite(leaseExpiresAt) && leaseExpiresAt > nowMs ?
-    leaseExpiresAt :
-    NaN;
-}
-
-function resolveTransitionStateName(transition) {
-  return String(transition?.state || transition?.transitionState || '');
-}
-
-function resolveForeignPreCutoverDeferral(transition, context) {
-  const nowMs = context?.nowMs;
-  if (!PRE_CUTOVER_SPLIT_STATES.has(resolveTransitionStateName(transition)) ||
-      !Number.isFinite(nowMs) ||
-      !isAbandonablePreCutoverMetadata(transition?.metadata)) {
-    return null;
-  }
-  const leaseExpiresAt = resolveActiveForeignLeaseExpiresAt(
-    transition.metadata, nowMs, String(context?.localWorkflowOwnerId || ''));
-  if (!Number.isFinite(leaseExpiresAt)) {
-    return null;
-  }
-  return Object.freeze({
-    reason: WORKFLOW_CLAIM_RESULT.ACTIVE_OWNER,
-    nextAttemptAt: new Date(leaseExpiresAt).toISOString(),
-  });
-}
-
 function resolveProposalSchedule(transition, retry, context) {
   const deferral = resolveManagedTransitionDeferral(transition, {
     nowMs: context?.nowMs,
     tableId: context?.tableId ?? null,
     localWorkflowOwnerId: context?.localWorkflowOwnerId ?? null,
-  }) || resolveForeignPreCutoverDeferral(transition, context);
+  }) || resolveForeignPreCutoverSplitDeferral(transition, context);
   const deferred = deferral !== null;
   return {
     nextAttemptAt: deferred ? deferral.nextAttemptAt : (retry.nextAttemptAt || null),
@@ -253,7 +193,7 @@ function resolveOutstandingSplitSourceId(transition, context = null) {
   }
   const nowMs = context?.nowMs ?? null;
   if (!isRetryableManagedSplitTransition(transition, nowMs) &&
-      resolveForeignPreCutoverDeferral(transition, context) === null) {
+      resolveForeignPreCutoverSplitDeferral(transition, context) === null) {
     return null;
   }
   const partitionId =
@@ -381,35 +321,7 @@ class PartitionSplitMergeManagerProposalMethods {
         redrives.push(partitionId);
       }
     }
-    const maxPerEvaluation = Number(this.maxAutoExecuteSplitsPerEvaluation);
-    if (
-      !this.isShutdown &&
-      Number.isFinite(maxPerEvaluation) &&
-      maxPerEvaluation > 0 &&
-      redrives.length > maxPerEvaluation
-    ) {
-      this.requestEvaluation?.({
-        reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-        partitionIds: redrives.slice(maxPerEvaluation),
-      });
-    }
     return redrives;
-  }
-
-  /**
-   * Request an immediate coalesced re-drive evaluation for outstanding durable
-   * split proposals (e.g., on leader election or post-abort clearance).
-   * @param {Object} [context={}] - Additional evaluation context.
-   * @return {void}
-   */
-  requestOutstandingSplitProposalRedrive(context = {}) {
-    if (this.isShutdown) {
-      return;
-    }
-    this.requestEvaluation?.({
-      reasonCode: SPLIT_MERGE_REASON.OUTSTANDING_SPLIT_PROPOSAL,
-      ...context,
-    });
   }
 
   /**

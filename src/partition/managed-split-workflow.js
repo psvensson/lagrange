@@ -661,7 +661,7 @@ class ManagedSplitWorkflow {
         preparedChildren.push({...child, childAttempt});
       }
       const childProvisionResults = await Promise.allSettled(
-        preparedChildren.map(({
+        preparedChildren.map(async ({
           partitionId: childPartitionId,
           partitionMetadata,
           childAttempt,

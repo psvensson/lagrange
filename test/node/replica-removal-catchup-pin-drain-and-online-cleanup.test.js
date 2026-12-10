@@ -37,6 +37,7 @@ import {
   buildSnapshotCatchupDecision,
 } from '../../src/raft/snapshot-catchup-constants.js';
 import {
+  inspectSnapshotInstallArtifactsForGeneration,
   resolveReplicaCheckpointsRoot,
 } from '../../src/raft/snapshot-install.js';
 import {
@@ -488,5 +489,181 @@ test('W2c: wait_bound_spent folds 60.5s-65s re-arming REMOVING timeout ticks ' +
   t.equal(reporter.report(capture.logger, removingSpent),
     WAIT_BOUND_SPENT_OUTCOME.FOLDED, '122.4s re-arm folds');
   t.equal(capture.spent().length, 1, 'only one ERROR emitted within fold window');
+  t.end();
+});
+
+test('W2d: online cleanup_owned debt recovery retries past transient control-plane ' +
+  'unavailability during BOTH ownership observation AND post-release state-machine ' +
+  'finalization without dropping debt or clobbering unrelated localServices', async (t) => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2-transient-cp-'));
+  const cache = new SystemTableCache();
+  seedServicesRow(cache, REPLICA_ID, PARTITION_ID);
+  const handler = new ReplicaHandler({
+    nodeId: NODE_ID,
+    systemTableCache: cache,
+    cdcIntegrationService: createLifecycleCdcServiceForCache(cache),
+    createPartitionService: async () => ({async shutdown() {}}),
+    executorOutcomeEmitter: new ExecutorOutcomeEmitter({logger: console}),
+    dataDir,
+  });
+  handler.logger = {debug() {}, info() {}, warn() {}, error() {}};
+  handler.onlineCleanupRetryDelaysMs = [20, 20, 20, 20];
+
+  let releaseExternalPin = null;
+  try {
+    handler.initialize();
+    await handler.removedReplicaCleanupDebtSweepTask;
+
+    const dbPath = handler.getPartitionDbPath(PARTITION_ID, REPLICA_ID);
+    fs.mkdirSync(path.dirname(dbPath), {recursive: true});
+    fs.writeFileSync(dbPath, 'replica-db-bytes');
+    const checkpointsRoot = resolveReplicaCheckpointsRoot(dbPath);
+    fs.mkdirSync(path.join(checkpointsRoot, '7'), {recursive: true});
+    fs.writeFileSync(path.join(checkpointsRoot, '7', 'payload.db'), 'payload');
+
+    const liveService = {partitionId: PARTITION_ID, replicaId: REPLICA_ID, async shutdown() {}};
+    handler.localServices.set(REPLICA_ID, liveService);
+    releaseExternalPin = pinGenerationInProcess(checkpointsRoot, 7);
+
+    const removalFailed = new Promise((resolve) => {
+      handler.once(REPLICA_HANDLER_EVENT.REMOVAL_FAILED, resolve);
+    });
+    await handler.handleMessage({
+      correlationId: CORRELATION_ID,
+      payload: {
+        type: ReplicaOperationMessageType.REMOVE_REPLICA,
+        operationId: OPERATION_ID,
+        partitionId: PARTITION_ID,
+        replicaId: REPLICA_ID,
+      },
+    });
+    await removalFailed;
+
+    // Inject (1) 2 transient unavailable reads on owner.observeAuthority, then
+    // (2) 2 transient unavailable reads on ReplicaStateMachine authoritative read
+    // AFTER owner.release() already deleted the services row!
+    const owner = handler.getReplicaCleanupTombstoneOwner();
+    const baseObserveAuthority = owner.observeAuthority.bind(owner);
+    let observeFailuresLeft = 2;
+    owner.observeAuthority = async (rid) => {
+      if (observeFailuresLeft > 0) {
+        observeFailuresLeft -= 1;
+        return Object.freeze({available: false, row: null, authority: null});
+      }
+      return baseObserveAuthority(rid);
+    };
+
+    const smGateway = handler.replicaStateMachine.getControlPlaneSystemTableGateway();
+    const readMethod = typeof smGateway.readAuthoritativeRows === 'function' ?
+      'readAuthoritativeRows' :
+      'executeRead';
+    const baseReadAuthoritative = smGateway[readMethod].bind(smGateway);
+    let smUnavailableLeft = 2;
+    let releaseSeen = false;
+    const baseRelease = owner.release.bind(owner);
+    owner.release = async (...args) => {
+      const released = await baseRelease(...args);
+      if (released === true) {
+        releaseSeen = true;
+      }
+      return released;
+    };
+    smGateway[readMethod] = async (...args) => {
+      if (releaseSeen && smUnavailableLeft > 0) {
+        smUnavailableLeft -= 1;
+        return {success: false, error: 'transient_control_plane_unavailable'};
+      }
+      return baseReadAuthoritative(...args);
+    };
+
+    releaseExternalPin();
+    releaseExternalPin = null;
+
+    await waitForCondition(
+      () =>
+        !fs.existsSync(dbPath) &&
+        !cache.get(SYSTEM_TABLE_NAME.SERVICES, REPLICA_ID) &&
+        handler.replicaStateMachine.getState(REPLICA_ID) === null &&
+        handler.getLocalReplica(REPLICA_ID)?.status === ReplicaStatus.REMOVED,
+      'online debt recovery survives both transient control-plane outages',
+      2000,
+    );
+
+    t.equal(observeFailuresLeft, 0,
+      'online debt recovery survived transient observeAuthority unavailability');
+    t.equal(smUnavailableLeft, 0,
+      'online debt recovery survived post-release state-machine read unavailability');
+    t.equal(handler.localServices.has(REPLICA_ID), false,
+      'localServices deleted cleanly inside serialized finalization lane');
+    t.equal(handler.replicaStateMachine.getState(REPLICA_ID), null,
+      'ReplicaStateMachine exited removing after post-release outage healed');
+    t.equal(handler.getLocalReplica(REPLICA_ID)?.status, ReplicaStatus.REMOVED,
+      'local replica marked REMOVED inside serialized lane');
+  } finally {
+    releaseExternalPin?.();
+    await handler.shutdown();
+    fs.rmSync(dataDir, {recursive: true, force: true});
+  }
+});
+
+test('W2e: followerCatchupMarkerMatchesCleanup fails closed when replicaId or ' +
+  'partitionId is missing, empty, or mismatched (never matches undefined === undefined)', (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'w2-marker-strict-'));
+  try {
+    const checkpointsRoot = path.join(workDir, 'checkpoints', REPLICA_ID);
+    const installDir = path.join(checkpointsRoot, RAFT_SNAPSHOT_INSTALL_DIRNAME);
+    fs.mkdirSync(installDir, {recursive: true});
+    const writeCatchupMarker = (createAuthority) => {
+      writeAtomicDurable(path.join(installDir, RAFT_SNAPSHOT_INSTALL_MARKER_FILE), {
+        state: RAFT_SNAPSHOT_INSTALL_STATE.REJECTED,
+        installId: 'strict-marker-1',
+        generationIndex: 9,
+        rejectionReason: RAFT_SNAPSHOT_INSTALL_NO_REJECTION,
+        kind: RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP,
+        createAuthority,
+        preInstallDigest: 'absent',
+      });
+    };
+
+    // 1. Missing partitionId on marker must fail closed even when generation omits partitionId.
+    writeCatchupMarker({replicaId: REPLICA_ID});
+    const missingPart = inspectSnapshotInstallArtifactsForGeneration({
+      checkpointsRoot,
+      replicaId: REPLICA_ID,
+      partitionId: undefined,
+    });
+    t.equal(missingPart.owned, undefined,
+      'missing partitionId on marker fails closed (never undefined === undefined)');
+    t.equal(missingPart.outcomes[0]?.outcome, 'generation_mismatch');
+
+    // 2. Empty createAuthority (missing both fields) fails closed even if generation omits both.
+    writeCatchupMarker({});
+    const emptyAuth = inspectSnapshotInstallArtifactsForGeneration({
+      checkpointsRoot,
+      replicaId: undefined,
+      partitionId: undefined,
+    });
+    t.equal(emptyAuth.owned, undefined,
+      'empty createAuthority fails closed (never undefined === undefined)');
+    t.equal(emptyAuth.outcomes[0]?.outcome, 'generation_mismatch');
+
+    // 3. Wrong partitionId fails closed; exact non-empty {replicaId, partitionId} succeeds.
+    writeCatchupMarker({replicaId: REPLICA_ID, partitionId: PARTITION_ID});
+    const wrongPart = inspectSnapshotInstallArtifactsForGeneration({
+      checkpointsRoot,
+      replicaId: REPLICA_ID,
+      partitionId: 'other-partition-p9',
+    });
+    t.equal(wrongPart.owned, undefined, 'mismatched partitionId fails closed');
+    const exactMatch = inspectSnapshotInstallArtifactsForGeneration({
+      checkpointsRoot,
+      replicaId: REPLICA_ID,
+      partitionId: PARTITION_ID,
+    });
+    t.equal(exactMatch.owned, true,
+      'exact non-empty {replicaId, partitionId} matches follower catchup marker');
+  } finally {
+    fs.rmSync(workDir, {recursive: true, force: true});
+  }
   t.end();
 });

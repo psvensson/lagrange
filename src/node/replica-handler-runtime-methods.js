@@ -27,6 +27,9 @@ import {
 } from './replica-handler-membership-recovery-publication.js';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 const CLEANUP_STORAGE_AUTHORITY_KIND = 'cleanup_owned';
+function formatCleanupErrorMessage(error) {
+  return error?.message ?? String(error);
+}
 function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
   assignReplicaHandlerRuntimeMetadataMethods(ReplicaHandler, options);
   const {
@@ -243,7 +246,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
         this.logger.warn(REPLICA_HANDLER_LOG_MSG.CLEANUP_FAILED, {
           replicaId,
           dbPath,
-          error: error.message,
+          error: formatCleanupErrorMessage(error),
           artifactOutcomes: error?.artifactOutcomes ?? null,
         });
         throw error;

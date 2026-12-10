@@ -52,15 +52,25 @@ const ONLINE_DEBT_LIFECYCLE_STATUS = Object.freeze({
   SCHEDULED: 'scheduled',
   RUNNING: 'running',
 });
+const ONLINE_DEBT_ENTRY_PHASE = Object.freeze({
+  CLEANUP: 'cleanup',
+  FINALIZE_TRACKING: 'finalize_tracking',
+  RELEASE_RECEIPT: 'release_receipt',
+});
 const IDLE_DEBT_LIFECYCLE = Object.freeze({
   status: ONLINE_DEBT_LIFECYCLE_STATUS.IDLE,
 });
 const ABSENT_REMOVAL_AUTHORITY = Object.freeze({present: false});
+const TRACKING_NOT_NEEDED = Object.freeze({finalized: false, retryable: false});
 const SWEEP_CANDIDATE_OUTCOME = Object.freeze({
   SKIPPED: 'skipped',
   DELETED: 'deleted',
   FAILED: 'failed',
 });
+
+function formatSweepErrorMessage(error) {
+  return error?.message ?? String(error);
+}
 
 function buildReplicaFileName(replicaId, storageDefault) {
   return `${replicaId}${storageDefault.DB_EXT}`;
@@ -280,7 +290,7 @@ async function sweepSingleOrphanCandidate(
         replicaId,
         partitionId,
         nodeId: handler.nodeId,
-        error: error.message,
+        error: formatSweepErrorMessage(error),
         artifactOutcomes: error?.artifactOutcomes ?? null,
       },
     );
@@ -414,16 +424,41 @@ function clearOnlineCleanupTimer(state) {
   state.lifecycle = IDLE_DEBT_LIFECYCLE;
 }
 
+function observedCleanupAuthorityMatches(observed, expected) {
+  return Boolean(observed) &&
+    observed.kind === expected.kind &&
+    observed.replicaId === expected.replicaId &&
+    observed.partitionId === expected.partitionId &&
+    observed.nodeId === expected.nodeId &&
+    observed.ownerToken === expected.ownerToken &&
+    observed.updatedAt === expected.updatedAt &&
+    observed.replicaCreatedAt === expected.replicaCreatedAt &&
+    observed.createAttemptToken === expected.createAttemptToken;
+}
+
 async function finalizeOnlineRemovedReplicaTracking(
   handler, entry, completion,
 ) {
   if (!entry.removalAuthorityState.present || !handler.replicaStateMachine) {
-    return;
+    return TRACKING_NOT_NEEDED;
   }
-  const finalized = await finalizeDeferredCleanupRemoval(
+  const onComplete = () => {
+    if (entry.service &&
+        handler.localServices?.get?.(entry.replicaId) === entry.service) {
+      handler.localServices.delete(entry.replicaId);
+    }
+    recordReplicaRemovalCompletion(handler, {
+      replicaId: entry.replicaId,
+      partitionId: entry.partitionId,
+      operationId: entry.operationId,
+      service: null,
+    });
+  };
+  return finalizeDeferredCleanupRemoval(
     handler.replicaStateMachine,
     entry.replicaId,
     entry.removalAuthorityState.authority,
+    onComplete,
     {
       partitionId: entry.partitionId,
       nodeId: handler.nodeId,
@@ -432,28 +467,83 @@ async function finalizeOnlineRemovedReplicaTracking(
       completionReceipt: completion === true ? null : completion,
     },
   );
-  if (finalized !== true) {
-    return;
+}
+
+async function retryTrackingFinalizationOnly(handler, options, entry) {
+  const {REPLICA_HANDLER_LOG_MSG} = options;
+  const tracking = await finalizeOnlineRemovedReplicaTracking(
+    handler, entry, true);
+  if (tracking.retryable) {
+    throw new Error(`Replica removal finalization deferred for ${entry.replicaId}`);
   }
-  if (!entry.service ||
-      handler.localServices?.get?.(entry.replicaId) === entry.service) {
-    handler.localServices?.delete?.(entry.replicaId);
+  handler.logger.info(
+    REPLICA_HANDLER_LOG_MSG.REMOVED_CLEANUP_SWEEP_DELETED,
+    {
+      replicaId: entry.replicaId,
+      partitionId: entry.partitionId,
+      nodeId: handler.nodeId,
+    },
+  );
+  return {done: true};
+}
+
+async function observeOnlineCleanupDebtOwnership(owner, entry) {
+  const observation = await owner.observeAuthority(
+    entry.cleanupAuthority.replicaId);
+  if (observation.available !== true) {
+    throw new Error(
+      `Cleanup ownership observation unavailable for ${entry.replicaId}`);
   }
-  recordReplicaRemovalCompletion(handler, {
-    replicaId: entry.replicaId,
-    partitionId: entry.partitionId,
-    operationId: entry.operationId,
-    service: null,
-  });
+  return observation;
+}
+
+async function finishOnlineCleanupCompletion(
+  handler, options, entry, completion,
+) {
+  const {REPLICA_HANDLER_LOG_MSG} = options;
+  const tracking = await finalizeOnlineRemovedReplicaTracking(
+    handler, entry, completion);
+  if (completion === true) {
+    if (tracking.retryable) {
+      entry.phase = ONLINE_DEBT_ENTRY_PHASE.FINALIZE_TRACKING;
+      throw new Error(
+        `Replica removal finalization deferred for ${entry.replicaId}`);
+    }
+    handler.logger.info(
+      REPLICA_HANDLER_LOG_MSG.REMOVED_CLEANUP_SWEEP_DELETED,
+      {
+        replicaId: entry.replicaId,
+        partitionId: entry.partitionId,
+        nodeId: handler.nodeId,
+      },
+    );
+    return {done: true};
+  }
+  entry.cleanupAuthority = completion;
+  entry.phase = ONLINE_DEBT_ENTRY_PHASE.RELEASE_RECEIPT;
+  if (!tracking.retryable) {
+    entry.removalAuthorityState = ABSENT_REMOVAL_AUTHORITY;
+  }
+  return {done: false};
 }
 
 async function retrySingleOnlineCleanupDebtEntry(handler, options, entry) {
-  const {fs, REPLICA_HANDLER_LOG_MSG} = options;
+  const {fs} = options;
   if (handler.shuttingDown) {
     return {done: true};
   }
+  if (entry.phase === ONLINE_DEBT_ENTRY_PHASE.FINALIZE_TRACKING) {
+    return retryTrackingFinalizationOnly(handler, options, entry);
+  }
   const owner = handler.getReplicaCleanupTombstoneOwner();
-  if (!await owner.requireCurrent(entry.cleanupAuthority)) {
+  const observation = await observeOnlineCleanupDebtOwnership(owner, entry);
+  if (!observedCleanupAuthorityMatches(
+    observation.authority, entry.cleanupAuthority,
+  )) {
+    if (observation.row === null && entry.removalAuthorityState.present) {
+      entry.phase = ONLINE_DEBT_ENTRY_PHASE.FINALIZE_TRACKING;
+      return retryTrackingFinalizationOnly(handler, options, entry);
+    }
     return {done: true};
   }
   handler.throwIfShuttingDown();
@@ -477,21 +567,7 @@ async function retrySingleOnlineCleanupDebtEntry(handler, options, entry) {
       completion?.kind !== REPLICA_CLEANUP_AUTHORITY_KIND.COMPLETE) {
     throw new Error(`Cleanup completion deferred for ${entry.replicaId}`);
   }
-  await finalizeOnlineRemovedReplicaTracking(handler, entry, completion);
-  if (completion === true) {
-    handler.logger.info(
-      REPLICA_HANDLER_LOG_MSG.REMOVED_CLEANUP_SWEEP_DELETED,
-      {
-        replicaId: entry.replicaId,
-        partitionId: entry.partitionId,
-        nodeId: handler.nodeId,
-      },
-    );
-    return {done: true};
-  }
-  entry.cleanupAuthority = completion;
-  entry.removalAuthorityState = ABSENT_REMOVAL_AUTHORITY;
-  return {done: false};
+  return finishOnlineCleanupCompletion(handler, options, entry, completion);
 }
 
 function scheduleOnlineCleanupRetry(handler, options, state) {
@@ -546,7 +622,7 @@ async function runOnlineCleanupDebtPass(handler, options, state) {
             replicaId: entry.replicaId,
             partitionId: entry.partitionId,
             nodeId: handler.nodeId,
-            error: error.message,
+            error: formatSweepErrorMessage(error),
             artifactOutcomes: error?.artifactOutcomes ?? null,
           },
         );
@@ -590,6 +666,7 @@ function enqueueOnlineRemovedReplicaCleanupDebt(handler, options, debt) {
     operationId: debt.operationId ?? null,
     cleanupAuthority: debt.cleanupAuthority,
     removalAuthorityState,
+    phase: ONLINE_DEBT_ENTRY_PHASE.CLEANUP,
   });
   state.attempt = LOCAL_ZERO;
   scheduleOnlineCleanupRetry(handler, options, state);
