@@ -5,6 +5,7 @@
 
 import {createHash} from 'node:crypto';
 import {HOST_CALL_ERROR_CODE} from '../runtime/cell-host-call-protocol.js';
+import {isDrainTimeoutError} from '../runtime/wasi-component-cell-drain.js';
 import {
   CALL_CELL_ROUTE_ERROR_CODE,
   createCallChildInvocationId,
@@ -68,6 +69,9 @@ function isWallTimeBudgetExhausted(code, message) {
 }
 
 function mapCallHandlerNonRoutingErrorCode(error) {
+  if (isDrainTimeoutError(error)) {
+    return CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS;
+  }
   const sourceError = error?.code ? error : error?.cause;
   const code = sourceError?.code;
   const mappedDirect = DIRECT_NON_ROUTING_ERROR_MAP.get(code);

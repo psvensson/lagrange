@@ -14,6 +14,7 @@ import {
   abortEntryDrain,
   beginEntryDrain,
   createPreExecutionDrainingError,
+  createPreExecutionNotReadyError,
   createPreExecutionStoppedError,
   notifyEntryDrainProgress,
 } from './wasi-component-cell-drain.js';
@@ -401,10 +402,7 @@ function acquireRawSlotSync(entry, cancelOperation, options) {
     throw createPreExecutionDrainingError();
   }
   if (!entry?.ready) {
-    throw new WasiComponentCellError(
-      WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-      WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
-    );
+    throw createPreExecutionNotReadyError();
   }
   if (entry.busy) {
     throw new WasiComponentCellError(
@@ -426,20 +424,14 @@ function assertPoolAcquirable(entry) {
     throw createPreExecutionStoppedError();
   }
   if (!entry.slots.some((slot) => slot.ready) && entry.startingSlots.size === 0) {
-    throw new WasiComponentCellError(
-      WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-      WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
-    );
+    throw createPreExecutionNotReadyError();
   }
 }
 
 function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
   const entry = runtime.cells.get(serviceId);
   if (!entry) {
-    throw new WasiComponentCellError(
-      WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-      WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
-    );
+    throw createPreExecutionNotReadyError();
   }
   if (!isSlotPool(entry)) {
     return acquireRawSlotSync(entry, cancelOperation, options);

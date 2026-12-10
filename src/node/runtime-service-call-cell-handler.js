@@ -1,7 +1,7 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {SERVICE_PARTITION_ACCESS_KIND} from '../constants/index.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
-import {translatePreExecutionDrainError} from '../runtime/wasi-component-cell-drain.js';
+import {translateDrainFailureError} from '../runtime/wasi-component-cell-drain.js';
 import {
   resolveLocalPartitionServicesForPartition,
 } from '../cdc/cdc-integration-service-local-system-table-routing.js';
@@ -729,11 +729,13 @@ function finalizeHandlerFailure({
   error, handler, invocationId, invocationStarted,
   partitionId, preInvokeRefused, route,
 }) {
-  const {error: effectiveError, translated: preExecDrain} =
-    translatePreExecutionDrainError(
-      error, CallCellRoutingError, CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-      CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
-    );
+  const {error: effectiveError, preExecution: preExecDrain} =
+    translateDrainFailureError(error, CallCellRoutingError, {
+      ambiguousClassification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+      ambiguousCode: CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+      retryableClassification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+      staleCode: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+    });
   const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
   const usageResolution = extractFailureDelegationUsage(effectiveError, bridgeUsage);
   const rawTrace = extractExecutionTrace(effectiveError, bridgeUsage);

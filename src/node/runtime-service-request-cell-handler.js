@@ -3,8 +3,10 @@ import {deflateRawSync} from 'node:zlib';
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
-import {translatePreExecutionDrainError} from
-  '../runtime/wasi-component-cell-drain.js';
+import {
+  isDrainTimeoutError,
+  translateDrainFailureError,
+} from '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
@@ -91,6 +93,9 @@ function resolveFailureCode(error, routingError, overrides) {
   if (error?.code === UNFINISHED_CHILD_WORK_CODE) {
     return UNFINISHED_CHILD_WORK_CODE;
   }
+  if (isDrainTimeoutError(error)) {
+    return REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS;
+  }
   if (isTransientTargetUnavailable(error)) {
     return REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE;
   }
@@ -101,9 +106,11 @@ function buildInvocationFailure(error, overrides = {}) {
   const routingError = error instanceof RequestCellRoutingError ?
     error :
     {};
-  const defaultClassification = isTransientTargetUnavailable(error) ?
-    REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
-    REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
+  const defaultClassification = isDrainTimeoutError(error) ?
+    REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS :
+    isTransientTargetUnavailable(error) ?
+      REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE :
+      REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL;
   return {
     ...(overrides.executionTrace ? {executionTrace: overrides.executionTrace} : {}),
     handlerProcessed: true,
@@ -618,11 +625,15 @@ async function handleRequestCellInvocation(handler, envelope) {
     );
     return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    const {error: effectiveError} = translatePreExecutionDrainError(
+    const {error: effectiveError} = translateDrainFailureError(
       error,
       RequestCellRoutingError,
-      REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-      REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+      {
+        ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+        ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+        retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+        staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+      },
     );
     const executionTrace = resolveFailedExecutionTrace(
       handler, invocation?.id, effectiveError, bridgeCompleted, driverTraceState,

@@ -16,7 +16,7 @@
     "query-sql": 257,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 179,
+    "services-runtime": 180,
     "solver-tooling": 8,
     "storage-partition": 294,
     "storage-raft": 177,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3038,
-  "digest": "fnv1a32-3b1e9a02",
+  "censusSize": 3039,
+  "digest": "fnv1a32-1decf837",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-cceca9b6",
+  "observationDigest": "fnv1a32-6facc50e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2546,6 +2546,7 @@
     "test/runtime/runtime-driver.test.js": "services-runtime",
     "test/runtime/runtime-endpoint-writer.test.js": "services-runtime",
     "test/runtime/runtime-fail-closed.test.js": "services-runtime",
+    "test/runtime/runtime-graceful-drain-edge-contracts.test.js": "services-runtime",
     "test/runtime/runtime-graceful-drain-on-remove.test.js": "services-runtime",
     "test/runtime/runtime-idempotency-key.test.js": "services-runtime",
     "test/runtime/runtime-log-trace-dimensions.test.js": "services-runtime",
@@ -30611,6 +30612,26 @@
         "src/runtime/runtime-driver-errors.js",
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/runtime-driver.js"
+      ]
+    },
+    "test/runtime/runtime-graceful-drain-edge-contracts.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-handler.js",
+        "src/partition/partition-participant-transaction-constants.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/adapters/runtime-service-adapter.js",
+        "src/service/service-lifecycle-manager.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/test-helpers/participant-protocol-double.js"
       ]
     },
     "test/runtime/runtime-graceful-drain-on-remove.test.js": {

@@ -124,15 +124,8 @@ function currentRemovalMemo(handler, entry) {
     handler.localReplicas.get(entry.replicaId) === entry.admittedMemo;
 }
 
-function buildGenericRemovalHandle(handler, {
-  entityId, replicaId, reason, onDrainOutcome,
-}) {
+function buildGenericRemovalHandle(handler, {entityId, replicaId, reason}) {
   const definition = handler.resolveServiceDefinition(entityId);
-  const drainConfig = {
-    ...(Number.isFinite(handler.replicaDrainTimeoutMs) ?
-      {drainTimeoutMs: handler.replicaDrainTimeoutMs} : {}),
-    onDrainOutcome,
-  };
   return {
     serviceId: replicaId,
     serviceType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
@@ -141,7 +134,16 @@ function buildGenericRemovalHandle(handler, {
     nodeId: handler.nodeId,
     ...(definition || {}),
     ...(reason !== undefined ? {reason} : {}),
-    drainConfig,
+  };
+}
+
+function buildGenericRemovalContext(handler, reason, onDrainOutcome) {
+  return {
+    nodeId: handler.nodeId,
+    reason,
+    ...(Number.isFinite(handler.replicaDrainTimeoutMs) ?
+      {drainTimeoutMs: handler.replicaDrainTimeoutMs} : {}),
+    onDrainOutcome,
   };
 }
 
@@ -177,20 +179,16 @@ async function removeGenericReplica(handler, {
     if (!currentRemovalMemo(handler, entry)) return;
     const drainSummaries = [];
     const replicaHandle = buildGenericRemovalHandle(handler, {
-      entityId,
-      replicaId,
-      reason,
-      onDrainOutcome: (summary) => {
-        drainSummaries.push(summary);
-      },
+      entityId, replicaId, reason,
+    });
+    const stopContext = buildGenericRemovalContext(handler, reason, (summary) => {
+      drainSummaries.push(summary);
     });
 
     // This is the last synchronous fence before invoking an irreversible
     // physical STOP. The owner may have replaced the memo after scheduling.
     if (!currentRemovalMemo(handler, entry)) return;
-    await handler.serviceLifecycleManager.stopReplica(
-      replicaHandle, {nodeId: handler.nodeId, reason},
-    );
+    await handler.serviceLifecycleManager.stopReplica(replicaHandle, stopContext);
     if (!currentRemovalMemo(handler, entry)) return;
 
     handler.localReplicas.set(replicaId, {

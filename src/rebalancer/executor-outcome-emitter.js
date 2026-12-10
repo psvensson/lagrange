@@ -23,6 +23,13 @@ import {
 
 const OUTCOME_EVENT_NAME = 'executorOutcome';
 
+function attachDrainOutcome(outcome, drainOutcome) {
+  if (drainOutcome && typeof drainOutcome === 'object') {
+    outcome[EXECUTOR_OUTCOME_FIELD.DRAIN_OUTCOME] =
+      Object.freeze({...drainOutcome});
+  }
+}
+
 /**
  * Builds a typed executor outcome payload.
  *
@@ -79,6 +86,7 @@ function buildExecutorOutcome(
     outcome[EXECUTOR_OUTCOME_FIELD.CREATE_ADMISSION_ATTEMPT_TOKEN] =
       options.createAdmissionAttemptToken;
   }
+  attachDrainOutcome(outcome, options.drainOutcome);
   return Object.freeze(outcome);
 }
 

@@ -56,6 +56,7 @@ import {WasiComponentCellRuntime} from
 import {createDriverPreExecutionError} from './wasi-component-cell-drain.js';
 import {
   createWasmComponentDriverShutdownMethods,
+  stopDriverRequestCell,
 } from './wasm-component-driver-shutdown-methods.js';
 import {WASM_COMPONENT_ERROR, DRIVER_ACTION, DRIVER_SEPARATOR, buildDriverStatusResult} from
   './wasm-component-driver-vocabulary.js';
@@ -201,6 +202,7 @@ class WasmComponentDriver extends RuntimeDriver {
     this._requestCells = new Map();
     this._replicaContexts = new Map();
     this._draining = new Set();
+    this._inFlightStops = new Map();
     this._serviceGenerations = new Map();
     this._requestCallBridge = null;
     this._completeRequestCallInvocation = null;
@@ -626,16 +628,10 @@ class WasmComponentDriver extends RuntimeDriver {
       this.#clearRequestCellState(serviceId);
       return;
     }
-    const generation = this.#advanceServiceGeneration(serviceId);
-    if (this._running.has(serviceId)) {
-      this._draining.add(serviceId);
-    } else {
-      this.#clearRequestCellState(serviceId);
-    }
-    await this._componentRuntime.stop(serviceId, options);
-    if (this._serviceGenerations.get(serviceId) === generation) {
-      this.#clearRequestCellState(serviceId);
-    }
+    await stopDriverRequestCell(this, serviceId, options, {
+      advanceGeneration: (id) => this.#advanceServiceGeneration(id),
+      clearRequestCellState: (id) => this.#clearRequestCellState(id),
+    });
   }
 
   async #probeRunningHealth(serviceId) {
@@ -712,6 +708,7 @@ class WasmComponentDriver extends RuntimeDriver {
         return await this.#invokeCallCell(
           cell, invocation, serviceId, currentContext, cancellationToken);
       }
+      this.#requireInvocableCell(serviceId);
       outcome = await this._componentRuntime.invoke(
         serviceId, invocation.args || [],
         (wallBudget) => readRequestCellContexts({
@@ -742,8 +739,8 @@ class WasmComponentDriver extends RuntimeDriver {
       }
       if (!this._draining.has(serviceId)) {
         await this._componentRuntime.stop(serviceId, {force: true});
+        this._running.delete(serviceId);
       }
-      this._running.delete(serviceId);
       throw attachExecutionTraceToError(
         new DriverLifecycleError(
           this.kind, DRIVER_ACTION.INVOKE,
@@ -770,7 +767,9 @@ class WasmComponentDriver extends RuntimeDriver {
         Promise.resolve() :
         this._componentRuntime.stop(id, {force: true})),
       failLifecycle: (cause) => {
-        this._running.delete(serviceId);
+        if (!this._draining.has(serviceId)) {
+          this._running.delete(serviceId);
+        }
         const error = new DriverLifecycleError(
           this.kind, DRIVER_ACTION.INVOKE,
           `${cause.code || WASM_COMPONENT_ERROR.CALL_COMPONENT_INVOKE_FAILED}` +

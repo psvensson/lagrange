@@ -53,6 +53,10 @@ import {projectRuntimeReplicaServicesRow} from
 import {EXECUTOR_OUTCOME_TYPE} from
   '../../src/rebalancer/executor-outcome-constants.js';
 import {
+  ExecutorOutcomeEmitter,
+  OUTCOME_EVENT_NAME,
+} from '../../src/rebalancer/executor-outcome-emitter.js';
+import {
   ReplicaOperationField,
   ReplicaOperationResponseStatus,
 } from '../../src/rebalancer/replica-operation-constants.js';
@@ -72,6 +76,9 @@ import {
   CALL_CELL_ROUTE_ERROR_CODE,
   CALL_CELL_ROUTE_MESSAGE_TYPE,
   CALL_CELL_ROUTE_OPERATION,
+  CALL_OUTCOME_CLASS,
+  CallCellRoutingError,
+  publicCallOutcomeOf,
 } from '../../src/service/call-cell-routing-contract.js';
 import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
@@ -297,13 +304,15 @@ function createNodeRuntimeHarness({
     serviceRuntimeLifecycle: lifecycle,
   }));
   const outcomes = [];
+  const executorOutcomeEmitter = new ExecutorOutcomeEmitter({
+    logger: {debug() {}, error() {}, info() {}, warn() {}},
+  });
+  executorOutcomeEmitter.on(OUTCOME_EVENT_NAME, (outcome) => {
+    outcomes.push(outcome);
+  });
   const handler = new RuntimeServiceHandler({
     cdcIntegrationService: {},
-    executorOutcomeEmitter: {
-      emitOutcome(outcomeType, operationId, workflowStep, options) {
-        outcomes.push({operationId, options, outcomeType, workflowStep});
-      },
-    },
+    executorOutcomeEmitter,
     nodeId,
     ...(replicaDrainTimeoutMs !== undefined ? {replicaDrainTimeoutMs} : {}),
     serviceLifecycleManager: lifecycleManager,
@@ -601,10 +610,11 @@ describe('W4: Graceful Make-Before-Break unpublish + bounded in-flight drain', (
           entry.outcomeType === EXECUTOR_OUTCOME_TYPE.RUNTIME_SERVICE_REMOVE_COMPLETED,
       );
       assert.equal(
-        removeCompleted.options.drainOutcome?.outcome,
+        removeCompleted.drainOutcome?.outcome,
         CELL_DRAIN_OUTCOME.DRAINED,
+        'real ExecutorOutcomeEmitter must preserve drainOutcome on REMOVE_COMPLETED',
       );
-      assert.equal(removeCompleted.options.drainOutcome?.remainingInFlight, 0);
+      assert.equal(removeCompleted.drainOutcome?.remainingInFlight, 0);
       assert.equal(
         harness.stopEvents.at(-1)?.drainOutcome?.outcome,
         CELL_DRAIN_OUTCOME.DRAINED,
@@ -929,6 +939,29 @@ describe('W4: Graceful Make-Before-Break unpublish + bounded in-flight drain', (
       const hungResponse = await hungPromise;
       assert.equal(hungResponse.processed, false);
       assert.equal(hungResponse.invocationOutcome.invoked, true);
+      assert.equal(
+        hungResponse.invocationOutcome.code,
+        CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+        'drain-timed-out Call Cell invocation must surface INVOCATION_AMBIGUOUS',
+      );
+      assert.equal(
+        hungResponse.invocationOutcome.classification,
+        CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+      );
+      const publicOutcome = publicCallOutcomeOf(new CallCellRoutingError(
+        hungResponse.invocationOutcome.code,
+        hungResponse.invocationOutcome.message,
+        {
+          classification: hungResponse.invocationOutcome.classification,
+          invoked: hungResponse.invocationOutcome.invoked,
+        },
+      ));
+      assert.equal(
+        publicOutcome.outcomeClass,
+        CALL_OUTCOME_CLASS.OUTCOME_UNCERTAIN,
+        'drain-timed-out Call Cell must classify as OUTCOME_UNCERTAIN, not terminal app failure',
+      );
+      assert.equal(publicOutcome.retrySafe, false);
       assert.match(
         hungResponse.invocationOutcome.message,
         /drain timed out/i,
@@ -938,11 +971,11 @@ describe('W4: Graceful Make-Before-Break unpublish + bounded in-flight drain', (
         (entry) => entry.operationId === 'op-remove-hung-r1',
       );
       assert.equal(
-        timedOutOutcome.options.drainOutcome?.outcome,
+        timedOutOutcome.drainOutcome?.outcome,
         CELL_DRAIN_OUTCOME.TIMED_OUT,
-        'timed-out drain must surface explicit TIMED_OUT outcome',
+        'real ExecutorOutcomeEmitter must preserve TIMED_OUT drainOutcome',
       );
-      assert.equal(timedOutOutcome.options.drainOutcome?.remainingInFlight, 1);
+      assert.equal(timedOutOutcome.drainOutcome?.remainingInFlight, 1);
       const timedOutStopEvent = harness.stopEvents.find(
         (event) => event.serviceId === replicaHung,
       );
