@@ -9,6 +9,7 @@
  */
 
 import {EXPR_TYPE} from '../parser-constants.js';
+import {decodeTypedRowSet} from '../sql-value-codec.js';
 import {
   defineLazyRowObjectsGetter,
   hasLazyRowsProperty,
@@ -163,6 +164,104 @@ function resolveFastPathObjectRows(first, rawRows, columns, normalizedSafeIntege
   return [];
 }
 
+function buildDecodedRowSetFastPathResult(first, normalizedSafeIntegers) {
+  const decoded = decodeTypedRowSet(first.rowSet);
+  const columns = Array.isArray(first.columns) ? first.columns : decoded.columns;
+  const rawRows = stampPresentedRowCollection(
+    presentRawSqlRows(decoded.rows, {safeIntegers: normalizedSafeIntegers}),
+    normalizedSafeIntegers,
+  );
+  return defineLazyRowObjectsGetter(
+    {
+      guardOutcome: GUARD_OUTCOME.GUARD_HELD,
+      rawRows,
+      columns,
+      rowSet: first.rowSet,
+    },
+    {
+      columns,
+      rawRows,
+      safeIntegers: normalizedSafeIntegers,
+      residentBytes: rawRows[RESIDENT_RESULT_BYTES_SYMBOL],
+    },
+  );
+}
+
+function canUseSinglePartitionFastPath(effectivePlan, validFragments, options) {
+  if (effectivePlan.kind === FANOUT_PLAN_KIND.SINGLE_PARTITION) {
+    return validFragments.length <= 1;
+  }
+  const hasExtraTables =
+    Array.isArray(options?.extraTables) && options.extraTables.length > 0;
+  return (
+    effectivePlan.singleFragmentPassthroughEligible === true &&
+    validFragments.length === 1 &&
+    !hasExtraTables
+  );
+}
+
+function isRowSetOnlyFragment(first) {
+  return (
+    !Array.isArray(first.rawRows) &&
+    !hasUnevaluatedLazyRows(first) &&
+    !Array.isArray(first.rows) &&
+    first.rowSet !== undefined &&
+    first.rowSet !== null
+  );
+}
+
+function buildEmptySinglePartitionFastPathResult(effectivePlan, normalizedSafeIntegers) {
+  const emptyColumns = Array.isArray(effectivePlan?.expectedColumns) ?
+    effectivePlan.expectedColumns :
+    [];
+  const emptyRawRows = stampPresentedRowCollection(
+    [],
+    normalizedSafeIntegers,
+    0,
+  );
+  return defineLazyRowObjectsGetter(
+    {
+      guardOutcome: GUARD_OUTCOME.GUARD_HELD,
+      rawRows: emptyRawRows,
+      columns: emptyColumns,
+      rowSet: null,
+    },
+    {
+      columns: emptyColumns,
+      rawRows: emptyRawRows,
+      safeIntegers: normalizedSafeIntegers,
+      residentBytes: 0,
+    },
+  );
+}
+
+function buildLazySinglePartitionFastPathResult(
+  first,
+  rawRows,
+  columns,
+  normalizedSafeIntegers,
+  rawAlreadyPresented,
+) {
+  const base = {
+    guardOutcome: GUARD_OUTCOME.GUARD_HELD,
+    rawRows,
+    columns,
+    rowSet: first.rowSet || null,
+  };
+  if (rawAlreadyPresented) {
+    return attachLazyRowsGetter(
+      base,
+      first[LAZY_ROWS_GETTER_SYMBOL] || (() => first.rows),
+    );
+  }
+  return defineLazyRowObjectsGetter(base, {
+    columns,
+    rawRows,
+    safeIntegers: normalizedSafeIntegers,
+    residentBytes: rawRows?.[RESIDENT_RESULT_BYTES_SYMBOL],
+  });
+}
+
 function buildSinglePartitionFastPathResult(
   validFragments,
   effectivePlan,
@@ -170,30 +269,12 @@ function buildSinglePartitionFastPathResult(
 ) {
   const normalizedSafeIntegers = safeIntegers === true;
   if (validFragments.length === 0) {
-    const emptyColumns = Array.isArray(effectivePlan?.expectedColumns) ?
-      effectivePlan.expectedColumns :
-      [];
-    const emptyRawRows = stampPresentedRowCollection(
-      [],
-      normalizedSafeIntegers,
-      0,
-    );
-    return defineLazyRowObjectsGetter(
-      {
-        guardOutcome: GUARD_OUTCOME.GUARD_HELD,
-        rawRows: emptyRawRows,
-        columns: emptyColumns,
-        rowSet: null,
-      },
-      {
-        columns: emptyColumns,
-        rawRows: emptyRawRows,
-        safeIntegers: normalizedSafeIntegers,
-        residentBytes: 0,
-      },
-    );
+    return buildEmptySinglePartitionFastPathResult(effectivePlan, normalizedSafeIntegers);
   }
   const first = validFragments[0];
+  if (isRowSetOnlyFragment(first)) {
+    return buildDecodedRowSetFastPathResult(first, normalizedSafeIntegers);
+  }
   const columns = Array.isArray(first.columns) ?
     first.columns :
     effectivePlan.expectedColumns;
@@ -203,27 +284,12 @@ function buildSinglePartitionFastPathResult(
   );
   const rawRows = resolveFastPathRawRows(first, normalizedSafeIntegers);
   if (hasUnevaluatedLazyRows(first)) {
-    if (rawAlreadyPresented) {
-      return attachLazyRowsGetter({
-        guardOutcome: GUARD_OUTCOME.GUARD_HELD,
-        rawRows,
-        columns,
-        rowSet: first.rowSet || null,
-      }, first[LAZY_ROWS_GETTER_SYMBOL] || (() => first.rows));
-    }
-    return defineLazyRowObjectsGetter(
-      {
-        guardOutcome: GUARD_OUTCOME.GUARD_HELD,
-        rawRows,
-        columns,
-        rowSet: first.rowSet || null,
-      },
-      {
-        columns,
-        rawRows,
-        safeIntegers: normalizedSafeIntegers,
-        residentBytes: rawRows?.[RESIDENT_RESULT_BYTES_SYMBOL],
-      },
+    return buildLazySinglePartitionFastPathResult(
+      first,
+      rawRows,
+      columns,
+      normalizedSafeIntegers,
+      rawAlreadyPresented,
     );
   }
   return {
@@ -497,10 +563,7 @@ class DistributedMergeEngine {
     );
     const safeIntegers = options.safeIntegers === true;
 
-    if (
-      effectivePlan.kind === FANOUT_PLAN_KIND.SINGLE_PARTITION &&
-      validFragments.length <= 1
-    ) {
+    if (canUseSinglePartitionFastPath(effectivePlan, validFragments, options)) {
       return buildSinglePartitionFastPathResult(
         validFragments,
         effectivePlan,

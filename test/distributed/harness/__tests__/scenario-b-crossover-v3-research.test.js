@@ -344,6 +344,85 @@ describe('7-VM matched-budget TiDB arm (tidb-tikv-7vm-rf3)', () => {
     assert.equal(host1Count, host2Count);
     assert.ok(host1Count >= 6);
   });
+
+  it('forwards all discovered Lagrange sys-postgres-wire sqlEndpoints and round-robins across them', async () => {
+    let capturedRequest = null;
+    const executor = createWorkloadRunExecutor({
+      clientHost: '10.10.0.99',
+      describeLoadGenerator: async () => ({hostname: 'lg', bootId: 'b'}),
+      runWorkload: async (request) => {
+        capturedRequest = request;
+        return {
+          recordKind: 'benchmark-workload-run',
+          dispatch: {status: 'executed'},
+          identity: {harness: {adapterIds: ['lagrange-colocated-compute-adapter']}},
+          plan: {offeredRatePerSec: 10, workload: request.plan.workload},
+          deployment: {
+            endpoint: request.connection.endpoint,
+            dataset: {verification: {status: 'verified'}},
+          },
+          observations: {runStatus: 'completed', accounting: {offered: 1, completed: 1}},
+          correctness: {finalState: {status: 'reconciled'}},
+          loadGenerator: {
+            hostname: 'lg', nodeVersion: process.version, checkout: {}, nativeClients: {},
+          },
+          cleanup: {closed: true},
+        };
+      },
+    });
+    const manifest = buildComparativeCampaignManifest({
+      campaignId: 'bench-lag7-ep',
+      profile: COMPARATIVE_SCENARIO_B_V3_RESEARCH_PROFILE,
+      targets: ['lagrange-7node-rf3'],
+    });
+    const hosts = ['10.20.0.1', '10.20.0.2', '10.20.0.3'];
+    await executor({
+      run: manifest.runs[0],
+      manifest,
+      deployment: {
+        endpoint: {host: hosts[0], port: 5433, protocol: 'postgresql'},
+        access: {connection: {user: 'lagrange', password: 'pw', database: 'lagrange'}},
+        roles: [
+          ...arrayMap(hosts, (host, idx) => ({
+            role: 'lagrange-node', host, address: host, containerId: `c${idx + 1}`, nodeId: `n${idx + 1}`,
+          })),
+          ...arrayMap(hosts, (host, idx) => ({
+            role: 'sys-postgres-wire', host, address: host, containerId: `c${idx + 1}`, nodeId: `n${idx + 1}`, port: 5433,
+          })),
+        ],
+      },
+    });
+    assert.deepEqual(capturedRequest.connection.sqlEndpoints, [
+      {host: '10.20.0.1', port: 5433},
+      {host: '10.20.0.2', port: 5433},
+      {host: '10.20.0.3', port: 5433},
+    ]);
+
+    const openedHosts = [];
+    const dataset = generateScenarioBRiskDataset({profileId: 'smoke', seed: 42});
+    const adapter = await createScenarioBTargetAdapter({
+      targetId: 'lagrange-7node-rf3',
+      dataset,
+      endpoint: {host: hosts[0], port: 5433},
+      sqlEndpoints: capturedRequest.connection.sqlEndpoints,
+      credentials: {user: 'lagrange', password: 'pw', database: 'lagrange'},
+      serviceInvoker: async () => ({decision: 'approve'}),
+      createPgClient: (params) => {
+        openedHosts.push(params.host);
+        return {
+          connect: async () => {},
+          query: async () => ({rows: [{row_count: 1}]}),
+          end: async () => {},
+        };
+      },
+    });
+    await adapter.prepareDataset();
+    await adapter.close();
+    const counts = arrayMap(hosts, (host) => arrayFilter(openedHosts, (h) => h === host).length);
+    for (const count of counts) {
+      assert.ok(count >= 1, `expected every Lagrange sqlEndpoint to receive connections, got ${JSON.stringify(counts)}`);
+    }
+  });
 });
 
 describe('scenario-b-v3-research profile, spend admission, provisioning, and CLI dry-run', () => {

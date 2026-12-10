@@ -22,6 +22,7 @@ import {
   createTransactionTelemetryCollectors,
 } from './comparative-benchmark-campaign-runner.js';
 import {collectContainerLogs} from './real-product-campaign-cleanup.js';
+import {collectLagrangeStorageBreakdown} from './real-product-storage-breakdown.js';
 import {planLagrangeNodePlacement} from './real-product-deployer-lagrange.js';
 import {
   measureRoundTripMatrix,
@@ -552,8 +553,48 @@ function buildPreparedDeployOpts({opts, manifest, pinned, controllerIp}) {
   };
 }
 
+function lagrangeNodeRolesOf(roles) {
+  return arrayFilter(roles ?? [], (role) => role?.role === LAGRANGE_NODE_ROLE);
+}
+
+function shouldCollectLagrangeStorageBreakdown(run, deployment) {
+  if (lagrangeNodeRolesOf(deployment?.roles).length > 0) return true;
+  return isLagrangeTarget(run?.targetId) || run?.system === COMPARATIVE_TARGET.LAGRANGE;
+}
+
+function resolvePreTeardownDataset(datasetOfRun, run, deployment) {
+  if (typeof datasetOfRun === 'function') {
+    const fromRun = datasetOfRun(run, deployment);
+    if (fromRun !== null && fromRun !== undefined) return fromRun;
+  }
+  return deployment?.dataset ?? null;
+}
+
+function buildPreTeardownDiagnosticsCollector({
+  includeNodeLogs, evidenceDir, sshRun, opts, datasetOfRun = null,
+}) {
+  return async ({run, deployment}) => {
+    const wantStorage = shouldCollectLagrangeStorageBreakdown(run, deployment);
+    if (!includeNodeLogs && !wantStorage) return null;
+    const roles = deployment?.roles ?? [];
+    const [nodeLogs, storageBreakdown] = await Promise.all([
+      includeNodeLogs ? collectContainerLogs({
+        containers: measuredRolesOf(roles), runId: run.runId, evidenceDir, sshRun, opts,
+      }) : null,
+      wantStorage ? collectLagrangeStorageBreakdown({
+        containers: lagrangeNodeRolesOf(roles), runId: run.runId, evidenceDir, sshRun, opts,
+        dataset: resolvePreTeardownDataset(datasetOfRun, run, deployment),
+      }) : null,
+    ]);
+    return {
+      ...(nodeLogs !== null ? {nodeLogs} : {}),
+      ...(storageBreakdown !== null ? {storageBreakdown} : {}),
+    };
+  };
+}
+
 function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun, opts, client,
-  manifest, evidenceDir}) {
+  manifest, evidenceDir, datasetOfRun = null}) {
   if (!substrate) return {};
   const telemetryCollectors = createTransactionTelemetryCollectors({
     fetchHttpJson: ({url, signal, timeoutMs}) =>
@@ -575,13 +616,9 @@ function buildResearchSubstrateDeps({substrate, roundTrip, atDeployment, sshRun,
         connection: deployment.access.connection,
       }),
     }),
-    collectNodeLogs: async ({run, deployment}) => ({nodeLogs: await collectContainerLogs({
-      containers: measuredRolesOf(deployment?.roles ?? []),
-      runId: run.runId,
-      evidenceDir,
-      sshRun,
-      opts,
-    })}),
+    collectNodeLogs: buildPreTeardownDiagnosticsCollector({
+      includeNodeLogs: true, evidenceDir, sshRun, opts, datasetOfRun,
+    }),
   };
 }
 
@@ -613,6 +650,7 @@ function dryRunSubstrate(opts, hosts) {
 }
 
 export {
+  buildPreTeardownDiagnosticsCollector,
   buildPreparedDeployOpts,
   buildResearchSubstrateDeps,
   buildSubstrateDescriptor,

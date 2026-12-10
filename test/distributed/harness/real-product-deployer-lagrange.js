@@ -776,6 +776,42 @@ function attachPlacementWindowOnError(error, formed) {
   error.formationPlacementWindow = sampler.record();
 }
 
+async function bindLagrangeListeners({ctx, listeners, nodeRoles, campaignId}) {
+  const bindRemainingMs = remainingFormationMs(ctx);
+  if (bindRemainingMs !== null && bindRemainingMs <= 0) {
+    throw toReadinessExhausted(
+      'lagrange-endpoint-bind',
+      Object.assign(new Error('readiness probe formation deadline expired'),
+        {deadlineExpired: true}),
+      ctx,
+    );
+  }
+  return settleConcurrentBatch(
+    listeners,
+    async (oneListener) => {
+      const listenerNode = arrayFind(
+        nodeRoles,
+        (role) => role.nodeId === oneListener.nodeId,
+      );
+      const binding = await bindEndpointToContainer({
+        sshRun: ctx.sshRun,
+        opts: ctx.opts,
+        campaignId,
+        endpoint: {host: oneListener.host, port: oneListener.port},
+        candidates: arrayFilter(
+          nodeRoles,
+          (role) => role.address === oneListener.host,
+        ),
+        signal: ctx.signal,
+        timeoutMs: bindRemainingMs ?? undefined,
+        settleInFlight: ctx.settleInFlight ?? null,
+      });
+      return {listener: oneListener, listenerNode, binding};
+    },
+    ctx.settleInFlight ?? null,
+  );
+}
+
 async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, roles, nodeReadiness,
   formed, campaignId, onNodesStarted}) {
   const {sshRun, opts} = ctx;
@@ -825,7 +861,8 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
   assertDeclaredProductRevision(products, opts.productCommit);
   const membership = await membershipReady(ctx, seedAddress, plan.nodes.length,
     plan.declaredHostCount);
-  const listener = await publicPgWireReady(ctx, seedAddress, roles);
+  const listeners = await publicPgWireReady(ctx, seedAddress, roles);
+  const listener = listeners[0];
   formed.listener = listener;
   const leaders = await leadersReady(ctx, seedAddress);
   const target = {sshRun, opts, from: ctx.clientIp, campaignId,
@@ -834,29 +871,22 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
   const sql = {query, statement: createPsqlStatementRunner(target)};
   const nodeRoles = [...roles];
   const cluster = await clusterReady(ctx, 'lagrange-system-tables', query, nodeRoles);
-  const visibility = probeVisibility(listener.nodeId, roles);
+  const visibility = probeVisibility(listener.nodeId, nodeRoles);
   const probe = await probeWriteReadback(ctx, sql, campaignId, visibility);
-  const bindRemainingMs = remainingFormationMs(ctx);
-  if (bindRemainingMs !== null && bindRemainingMs <= 0) {
-    throw toReadinessExhausted(
-      'lagrange-endpoint-bind',
-      Object.assign(new Error('readiness probe formation deadline expired'),
-        {deadlineExpired: true}),
-      ctx,
-    );
-  }
-  const binding = await bindEndpointToContainer({
-    sshRun,
-    opts,
-    campaignId,
-    endpoint: {host: listener.host, port: listener.port},
-    candidates: arrayFilter(roles, (role) => role.address === listener.host),
-    signal: ctx.signal,
-    timeoutMs: bindRemainingMs ?? undefined,
+  const boundListeners = await bindLagrangeListeners({
+    ctx, listeners, nodeRoles, campaignId,
   });
-  const listenerNode = arrayFind(roles, (role) => role.address === listener.host);
-  roles.push({role: LISTENER_ROLE, host: listenerNode.host, address: listener.host,
-    containerId: binding.containerId, nodeId: listener.nodeId});
+  for (const {listener: boundListener, listenerNode, binding: listenerBinding} of boundListeners) {
+    roles.push({
+      role: LISTENER_ROLE,
+      host: listenerNode.host,
+      address: boundListener.host,
+      containerId: listenerBinding.containerId,
+      nodeId: boundListener.nodeId,
+      port: boundListener.port,
+    });
+  }
+  const binding = boundListeners[0].binding;
   const storage = arrayMap(products, (product) => classifyStorage(product, DATA_DIR));
   const endpoint = {protocol: 'postgresql', serviceId: PG_WIRE_SERVICE_ID,
     host: listener.host, port: listener.port, containerId: binding.containerId,
@@ -912,8 +942,8 @@ async function formLagrangeCluster({ctx, rawSshRun, plan, image, connection, rol
     topology: lagrangeTopology(plan.nodes),
     roles, storage, runClass: runClassOf(storage),
     readiness: {state: READINESS_STATE.READY, observedAt,
-      evidence: {nodes: nodeReadiness, membership, publicPgWire: listener, leaders, cluster,
-        probe}},
+      evidence: {nodes: nodeReadiness, membership, publicPgWire: listener,
+        publicPgWireListeners: listeners, leaders, cluster, probe}},
     identity: {products},
     placement,
     endpoint,

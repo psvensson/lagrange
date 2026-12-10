@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
+import {performance} from 'node:perf_hooks';
 import {test} from 'node:test';
 
 import Database from 'better-sqlite3';
@@ -1223,7 +1224,26 @@ test('D2 interrupted chunked compaction surfaces logDrainComplete=false and cade
   assert.equal(tick3.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.BELOW_THRESHOLD);
 });
 
-test('D3 SEAL_CHECKPOINT publish is fenced against catchup install and replica retirement', async (t) => {
+function listOpenFdsReferencingDir(dirPath) {
+  if (!fs.existsSync('/proc/self/fd')) {
+    return [];
+  }
+  const resolvedDir = path.resolve(dirPath);
+  const leaked = [];
+  for (const entry of fs.readdirSync('/proc/self/fd')) {
+    try {
+      const target = fs.readlinkSync(`/proc/self/fd/${entry}`);
+      if (target === resolvedDir || target.startsWith(`${resolvedDir}${path.sep}`)) {
+        leaked.push(`${entry}:${target}`);
+      }
+    } catch {
+      // Transient FD closed between readdir and readlink.
+    }
+  }
+  return leaked;
+}
+
+test('D3 off-thread backup and SEAL_CHECKPOINT publish are fenced without leaked FDs', async (t) => {
   const workDir = makeTempDir(t, 'track-w1-d3-');
   const dbPath = path.join(workDir, 'replica.db');
   const checkpointsRoot = path.join(workDir, 'checkpoints');
@@ -1233,42 +1253,213 @@ test('D3 SEAL_CHECKPOINT publish is fenced against catchup install and replica r
   });
   seedLargeReplica(db, 30, 512);
 
-  // Case A: catchup install activates AFTER db.backup completes (while off-thread
-  // SEAL_CHECKPOINT is running) -> publish is fenced, no generation dir, no staging left.
+  // Case A: catchup install activates AFTER off-thread BACKUP_CHECKPOINT completes
+  // -> post-backup fence aborts immediately BEFORE expensive SEAL_CHECKPOINT runs.
   let releaseCatchupPin = null;
-  const origBackup = db.backup.bind(db);
-  let activatePinAfterBackup = true;
-  db.backup = async (target) => {
-    await origBackup(target);
-    if (activatePinAfterBackup) {
-      activatePinAfterBackup = false;
-      releaseCatchupPin = pinCatchupInstallRoot(checkpointsRoot);
-    }
-  };
+  let sealCallsA = 0;
   const fencedCatchup = await createSqliteStateMachineCheckpoint({
-    db, identity: IDENTITY, checkpointsRoot, raftRsGroupId: PARTITION_ID,
-  });
-  releaseCatchupPin?.();
-  assert.equal(fencedCatchup.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
-  assert.deepEqual(fencedCatchup.reasons, [RAFT_RS_CHECKPOINT_REASON.CATCHUP_INSTALL_ACTIVE]);
-  assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
-  assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging directory cleaned up when fenced');
-
-  // Case B: replica shutdown/retirement fence trips after db.backup completes.
-  let retired = false;
-  db.backup = async (target) => {
-    await origBackup(target);
-    retired = true;
-  };
-  const fencedRetire = await createSqliteStateMachineCheckpoint({
     db,
     identity: IDENTITY,
     checkpointsRoot,
     raftRsGroupId: PARTITION_ID,
-    isPublishFenced: () => retired,
+    runWorkerTask: async (task, payload) => {
+      if (task === SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT) {
+        sealCallsA += 1;
+      }
+      const result = await runSnapshotWorkerTask(task, payload);
+      if (task === SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT) {
+        releaseCatchupPin = pinCatchupInstallRoot(checkpointsRoot);
+      }
+      return result;
+    },
   });
-  assert.equal(fencedRetire.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
-  assert.deepEqual(fencedRetire.reasons, [RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING]);
+  releaseCatchupPin?.();
+  assert.equal(fencedCatchup.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
+  assert.deepEqual(fencedCatchup.reasons, [RAFT_RS_CHECKPOINT_REASON.CATCHUP_INSTALL_ACTIVE]);
+  assert.equal(sealCallsA, 0, 'post-backup catchup fence skips expensive SEAL_CHECKPOINT');
+  assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
+  assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging directory cleaned up when fenced');
+
+  // Case B: replica retirement fence trips right after BACKUP_CHECKPOINT completes
+  // -> aborts before SEAL_CHECKPOINT and cleans up staging.
+  let retiredB = false;
+  let sealCallsB = 0;
+  const fencedRetireAfterBackup = await createSqliteStateMachineCheckpoint({
+    db,
+    identity: IDENTITY,
+    checkpointsRoot,
+    raftRsGroupId: PARTITION_ID,
+    isPublishFenced: () => retiredB,
+    runWorkerTask: async (task, payload) => {
+      if (task === SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT) {
+        sealCallsB += 1;
+      }
+      const result = await runSnapshotWorkerTask(task, payload);
+      if (task === SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT) {
+        retiredB = true;
+      }
+      return result;
+    },
+  });
+  assert.equal(fencedRetireAfterBackup.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
+  assert.deepEqual(fencedRetireAfterBackup.reasons, [RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING]);
+  assert.equal(sealCallsB, 0, 'post-backup retirement fence skips expensive SEAL_CHECKPOINT');
   assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
   assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging directory cleaned up on retire');
+
+  // Case C: replica retirement fence trips DURING SEAL_CHECKPOINT -> publish still fenced.
+  let retiredC = false;
+  let sealCallsC = 0;
+  const fencedRetireAfterSeal = await createSqliteStateMachineCheckpoint({
+    db,
+    identity: IDENTITY,
+    checkpointsRoot,
+    raftRsGroupId: PARTITION_ID,
+    isPublishFenced: () => retiredC,
+    runWorkerTask: async (task, payload) => {
+      const result = await runSnapshotWorkerTask(task, payload);
+      if (task === SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT) {
+        sealCallsC += 1;
+        retiredC = true;
+      }
+      return result;
+    },
+  });
+  assert.equal(fencedRetireAfterSeal.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED);
+  assert.deepEqual(fencedRetireAfterSeal.reasons, [RAFT_RS_CHECKPOINT_REASON.REPLICA_RETIRING]);
+  assert.equal(sealCallsC, 1, 'Case C reaches SEAL_CHECKPOINT and fences publish afterwards');
+  assert.deepEqual(listCheckpointGenerations(checkpointsRoot), []);
+  assert.deepEqual(fs.readdirSync(checkpointsRoot), [], 'staging cleaned after post-seal fence');
+
+  db.close();
+  assert.deepEqual(
+    listOpenFdsReferencingDir(workDir),
+    [],
+    'worker closes source and staging SQLite handles with zero leaked FDs',
+  );
+});
+
+test('W1.5 off-thread VACUUM INTO backup keeps event loop responsive under concurrent WAL writes and preserves ACID consistency', async (t) => {
+  // Pre-warm the singleton worker thread so spawn time is excluded from lag measurement.
+  await runSnapshotWorkerTask(SNAPSHOT_WORKER_TASK.FILE_DIGEST, {
+    filePath: path.join(os.tmpdir(), 'w15-nonexistent-warmup'),
+  });
+
+  const workDir = makeTempDir(t, 'track-w15-offthread-');
+  const dbPath = path.join(workDir, 'replica.db');
+  const checkpointsRoot = path.join(workDir, 'checkpoints');
+  const db = new Database(dbPath);
+  t.after(() => {
+    if (db.open) db.close();
+  });
+  db.pragma('journal_mode = WAL');
+  const registry = new RaftRsPeerIdentityRegistry(db);
+  const r1 = registry.registerReplica(`${PARTITION_ID}-r1`);
+  const confState = {
+    voters: [r1], learners: [], votersOutgoing: [], learnersNext: [], autoLeave: false,
+  };
+  const store = new RaftRsDurableStore(db);
+  db.exec(`CREATE TABLE ${STATE_TABLE} (id INTEGER PRIMARY KEY, payload TEXT)`);
+  const rowPayload = 'A'.repeat(4096);
+  const logPayload = Buffer.from(JSON.stringify({sql: 'INSERT'})).toString('base64');
+  const INITIAL_ROWS = 5500;
+  db.transaction(() => {
+    const insRow = db.prepare(`INSERT INTO ${STATE_TABLE} (id, payload) VALUES (?, ?)`);
+    for (let idx = 1; idx <= INITIAL_ROWS; idx += 1) {
+      insRow.run(idx, rowPayload);
+    }
+  })();
+  store.transaction(() => {
+    store.putBootstrapAppliedState(PARTITION_ID, confState, {
+      bootstrapIndex: '0', admissionIndex: '0', membershipGenerationIndex: '0',
+    });
+    store.appendEntries(PARTITION_ID, [{
+      index: '1', term: '1', entryType: 0, data: logPayload,
+    }]);
+    store.putAppliedState(PARTITION_ID, '1', confState, undefined, '1');
+    store.putHardState(PARTITION_ID, {term: '1', vote: r1, commit: '1'});
+  });
+  db.pragma('wal_checkpoint(TRUNCATE)');
+  assert.ok(fs.statSync(dbPath).size >= 20 * 1024 * 1024,
+    'anti-vacuous: witness replica DB is >= 20 MiB on disk');
+
+  let maxLagMs = 0;
+  let ticksObserved = 0;
+  let lastTick = performance.now();
+  let liveAppliedIndex = 1;
+  const insLive = db.prepare(`INSERT INTO ${STATE_TABLE} (id, payload) VALUES (?, ?)`);
+  const insLog = db.prepare(
+    'INSERT INTO _raft_rs_log (group_id, log_index, term, entry_type, data) VALUES (?, ?, 1, 0, ?)',
+  );
+  const updApp = db.prepare(
+    'UPDATE _raft_rs_applied_state SET applied_index = ? WHERE group_id = ?',
+  );
+  const updCom = db.prepare(
+    'UPDATE _raft_rs_hard_state SET commit_index = ? WHERE group_id = ?',
+  );
+  const writeConcurrentCommit = db.transaction(() => {
+    liveAppliedIndex += 1;
+    insLive.run(INITIAL_ROWS + liveAppliedIndex, rowPayload);
+    insLog.run(PARTITION_ID, liveAppliedIndex, logPayload);
+    updApp.run(liveAppliedIndex, PARTITION_ID);
+    updCom.run(liveAppliedIndex, PARTITION_ID);
+  });
+
+  const heartbeat = setInterval(() => {
+    const now = performance.now();
+    const lag = now - lastTick - 10;
+    if (lag > maxLagMs) maxLagMs = lag;
+    lastTick = now;
+    ticksObserved += 1;
+    writeConcurrentCommit();
+  }, 10);
+
+  let created;
+  try {
+    created = await createSqliteStateMachineCheckpoint({
+      db,
+      identity: IDENTITY,
+      checkpointsRoot,
+      raftRsGroupId: PARTITION_ID,
+    });
+  } finally {
+    clearInterval(heartbeat);
+  }
+
+  assert.equal(created.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED);
+  assert.ok(ticksObserved >= 2,
+    `event loop ticked ${ticksObserved} times during off-thread checkpoint creation`);
+  assert.ok(liveAppliedIndex > 1,
+    `concurrent main-thread WAL writes advanced appliedIndex to ${liveAppliedIndex} without livelock`);
+  assert.ok(maxLagMs < 150,
+    `main-thread max event-loop lag (${maxLagMs.toFixed(1)} ms) stayed well below backup freeze threshold`);
+
+  const sealedApplied = created.descriptor.lastIncludedIndex;
+  assert.ok(sealedApplied >= 1 && sealedApplied <= liveAppliedIndex,
+    `sealed appliedIndex (${sealedApplied}) is within [1, ${liveAppliedIndex}]`);
+  const validation = readCheckpoint({checkpointDir: created.checkpointDir});
+  assert.equal(validation.outcome, RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID);
+
+  const sealedDb = new Database(
+    path.join(created.checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE), {readonly: true},
+  );
+  try {
+    const rowCount = sealedDb.prepare(`SELECT COUNT(*) AS n FROM ${STATE_TABLE}`).get().n;
+    const expectedRows = INITIAL_ROWS + (sealedApplied - 1);
+    assert.equal(rowCount, expectedRows,
+      'sealed payload reflects one exact ACID point-in-time WAL snapshot');
+    const raftTables = sealedDb.prepare(
+      'SELECT name FROM sqlite_master WHERE type = \'table\' AND name LIKE \'_raft_%\'',
+    ).all();
+    assert.deepEqual(raftTables, [], 'sealed payload contains zero _raft_* tables');
+  } finally {
+    sealedDb.close();
+  }
+
+  db.close();
+  assert.deepEqual(
+    listOpenFdsReferencingDir(workDir),
+    [],
+    'zero open worker FDs remain referencing replica or checkpoint files after completion',
+  );
 });

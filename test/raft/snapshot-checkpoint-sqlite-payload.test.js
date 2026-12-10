@@ -26,6 +26,10 @@ import {
   listCheckpointGenerations,
   readCheckpoint,
 } from '../../src/raft/snapshot-checkpoint-store.js';
+import {
+  SNAPSHOT_WORKER_TASK,
+  runSnapshotWorkerTask,
+} from '../../src/raft/snapshot-io-worker.js';
 import {seedPinnedMirrorEffect} from './pinned-mirror-payload-fixture.js';
 
 // raft-snapshot-checkpoint-format S1 (R1) SQLite evidence bar on the canonical
@@ -349,6 +353,34 @@ test('a pinned copy whose outcome table format is unsupported is IMAGE_REJECTED,
       t.equal(rejected.outcome, RAFT_CHECKPOINT_CREATION_OUTCOME.IMAGE_REJECTED);
       t.equal(rejected.validation?.outcome, RAFT_CHECKPOINT_VALIDATION_OUTCOME.CORRUPT_PAYLOAD);
       t.same(rejected.reasons, [RAFT_RS_CHECKPOINT_REASON.PAYLOAD_TABLES]);
+    } finally {
+      fixture.close();
+    }
+  });
+
+test('BACKUP_CHECKPOINT is idempotent when a stale file already exists at stagingPayloadPath',
+  async (t) => {
+    const fixture = createFixture();
+    try {
+      seedCommittedFixture(fixture);
+      const stagingPayloadPath = path.join(
+        path.dirname(fixture.checkpointsRoot), 'stale-payload.db',
+      );
+      fs.writeFileSync(stagingPayloadPath, 'stale-non-sqlite-junk-bytes');
+      const result = await runSnapshotWorkerTask(
+        SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT,
+        {sourceDbPath: fixture.db.name, stagingPayloadPath},
+      );
+      t.same(result, {ok: true}, 'worker VACUUM INTO overwrites pre-existing stale staging file');
+      const copiedDb = new Database(stagingPayloadPath, {readonly: true});
+      try {
+        const rows = copiedDb.prepare(`SELECT id, payload FROM ${STATE_TABLE} ORDER BY id`).all();
+        t.equal(rows.length, ENTRY_COUNT, 'copied payload contains full committed state');
+        t.equal(rows[0].payload, 'payload-1');
+        t.equal(rows[ENTRY_COUNT - 1].payload, `payload-${ENTRY_COUNT}`);
+      } finally {
+        copiedDb.close();
+      }
     } finally {
       fixture.close();
     }

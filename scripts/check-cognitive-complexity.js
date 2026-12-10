@@ -63,7 +63,7 @@ const TARGET_THRESHOLD = 20;
 // checker hint after extracting private helpers in replica-dispatch-reconcile-callbacks.
 // 2026-12-09 (4-track 7-node GCP stabilization stack): tightened 140 -> 138
 // on the checker hint across Tracks W2 and W4.
-// 2026-12-10 (Wave 1 composition): tightened 138 -> 137 on the checker hint.
+// 2026-12-10 (Wave 1 + Wave 1.5 composition): tightened 138 -> 137 on the checker hint.
 const BASELINE_COUNT = 137;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';

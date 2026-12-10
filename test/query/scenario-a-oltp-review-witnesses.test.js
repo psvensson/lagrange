@@ -12,6 +12,11 @@ import {PartitionResolver} from '../../src/query/partition-resolver.js';
 import {createSqlRequest} from '../../src/query/sql-request.js';
 import {AST_TEMPLATE_KEY_SYMBOL} from '../../src/query/sql-parse-cache.js';
 import {
+  SHARED_SQL_AST_PARSE_MEMO,
+  SQL_PARSE_MEMO_MAX_SQL_LENGTH,
+} from '../../src/query/sql-parser-ast-memo.js';
+import {SQLParser} from '../../src/query/sql-parser.js';
+import {
   PARTICIPANT_TRANSACTION_FAILURE_CODE,
 } from '../../src/partition/partition-participant-transaction-constants.js';
 import {PGWIRE_AUTH_ACTION} from '../../src/runtime/pgwire-auth-constants.js';
@@ -754,4 +759,177 @@ test('Review Witness 7: routine wire auth, service dispatch, queries, conflict r
   loggingService.forSubsystem('query').info('negative-control-accidental-info-log');
   await logsTableService.flush({scheduleThroughWorkClass: false});
   assert.equal(gateway.mutations.filter((m) => m.tableName === 'logs').length, 1);
+});
+
+test('Review Witness 8 (Wave 1.5 Track E): 15 KiB 256-row parameterized INSERT with whitespace parses strictly once across PGWire Parse/Describe + Execute, and PGWire SELECT reuses executed AST even when uncached', async (t) => {
+  const tableRows = [{
+    table_id: 'account_events',
+    table_name: 'account_events',
+    primaryKey: 'event_id',
+    partition_key_type: 'INTEGER',
+    active_partition_version: 1,
+    schema: JSON.stringify({
+      tableName: 'account_events',
+      primaryKey: 'event_id',
+      columns: [
+        {name: 'event_id', type: 'INTEGER', primaryKey: true},
+        {name: 'account_id', type: 'INTEGER'},
+        {name: 'merchant_id', type: 'INTEGER'},
+        {name: 'device_id', type: 'INTEGER'},
+        {name: 'related_account_id', type: 'INTEGER'},
+        {name: 'amount_cents', type: 'INTEGER'},
+        {name: 'risk_score_bp', type: 'INTEGER'},
+        {name: 'event_ts_ms', type: 'INTEGER'},
+        {name: 'payload_text', type: 'TEXT'},
+      ],
+    }),
+  }];
+  const partitionRows = [{
+    partition_id: 'account_events-p1',
+    table_id: 'account_events',
+    table_name: 'account_events',
+    partition_version: 1,
+    partition_key_start: null,
+    partition_key_end: null,
+    status: 'active',
+  }];
+  const cache = createMockSystemCache(tableRows, partitionRows);
+  const resolver = new PartitionResolver(cache, QUIET_LOGGER);
+  const engine = new SQLQueryEngine({
+    controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+    systemCache: cache,
+    partitionResolver: resolver,
+    logger: QUIET_LOGGER,
+    autoStartDistributedTransactionRecovery: false,
+  });
+  t.after(() => engine.shutdown());
+
+  let insertedRowCount = 0;
+  engine.executeInsert = async (ast, params) => {
+    insertedRowCount = ast.values.length;
+    assert.equal(params.length, 256 * 9);
+    return {success: true, affectedRows: ast.values.length};
+  };
+  engine.queryExecutor.executeSelect = async () => ({
+    success: true,
+    rows: [{event_id: 1, account_id: 10, payload_text: 'ok'}],
+  });
+
+  // Build a > 15 KiB 256-row parameterized PG INSERT matching Scenario B ingest shape:
+  const tupleClauses = [];
+  const params = [];
+  for (let row = 0; row < 256; row += 1) {
+    const base = row * 9;
+    tupleClauses.push(
+      `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6}, $${base + 7}, $${base + 8}, $${base + 9})`,
+    );
+    params.push(
+      row + 1, row + 100, row + 200, row + 300, row + 400,
+      5000 + row, 250 + row, 1700000000000 + row, `ev-${row}`,
+    );
+  }
+  const coreInsertSql =
+    'INSERT INTO account_events (event_id, account_id, merchant_id, device_id, related_account_id, amount_cents, risk_score_bp, event_ts_ms, payload_text) VALUES ' +
+    tupleClauses.join(', ');
+  assert.ok(
+    coreInsertSql.length > 15_360 && coreInsertSql.length < SQL_PARSE_MEMO_MAX_SQL_LENGTH,
+    `expected > 15 KiB INSERT SQL, got ${coreInsertSql.length} chars`,
+  );
+
+  SHARED_SQL_AST_PARSE_MEMO.clear();
+  let externalParseCount = 0;
+  const originalConvertAst = SQLParser.prototype.convertAst;
+  SQLParser.prototype.convertAst = function(...args) {
+    externalParseCount += 1;
+    return originalConvertAst.apply(this, args);
+  };
+  t.after(() => {
+    SQLParser.prototype.convertAst = originalConvertAst;
+  });
+
+  // 1. Parse/Describe with leading/trailing whitespace: parses once.
+  const descInsert = await engine.executeRequest(createSqlRequest({
+    statement: `  \n${coreInsertSql}\t  `,
+    parameters: [],
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'describe',
+    dialect: 'postgresql',
+  }));
+  assert.equal(descInsert.success, true);
+  assert.equal(descInsert.paramCount, 256 * 9);
+  assert.equal(externalParseCount, 1);
+
+  // 2. Execute with different surrounding whitespace: hits SqlParseCache -> 0 additional parses.
+  const execInsert = await engine.executeRequest(createSqlRequest({
+    statement: `\t ${coreInsertSql} \n`,
+    parameters: params,
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  }));
+  assert.equal(execInsert.success, true);
+  assert.equal(insertedRowCount, 256);
+  assert.equal(externalParseCount, 1);
+
+  // 3. Repeat Describe + Execute untrimmed: still strictly 1 total parse.
+  const descInsert2 = await engine.executeRequest(createSqlRequest({
+    statement: coreInsertSql,
+    parameters: [],
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'describe',
+    dialect: 'postgresql',
+  }));
+  assert.equal(descInsert2.success, true);
+  const execInsert2 = await engine.executeRequest(createSqlRequest({
+    statement: coreInsertSql,
+    parameters: params,
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  }));
+  assert.equal(execInsert2.success, true);
+  assert.equal(externalParseCount, 1);
+
+  // 4. Simple-query PG SELECT with surrounding whitespace: executeQuery + attachPgColumnDescriptors parses once.
+  externalParseCount = 0;
+  const paddedSelectSql =
+    `  SELECT event_id, account_id, payload_text FROM account_events WHERE payload_text <> '${'s'.repeat(15_000)}'  `;
+  const selectRes = await engine.executeRequest(createSqlRequest({
+    statement: paddedSelectSql,
+    parameters: [],
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  }));
+  assert.equal(selectRes.success, true);
+  assert.deepEqual(
+    selectRes.columnDescriptors.map((col) => col.name),
+    ['event_id', 'account_id', 'payload_text'],
+  );
+  assert.equal(externalParseCount, 1);
+
+  // 5. Oversized > 64 KiB PG SELECT (never retained in parseCache/memo): attachPgColumnDescriptors
+  //    still reuses the AST captured during executeQuery without a second parse.
+  externalParseCount = 0;
+  const oversizedSelectSql =
+    `SELECT event_id, account_id, payload_text FROM account_events WHERE payload_text <> '${'q'.repeat(SQL_PARSE_MEMO_MAX_SQL_LENGTH + 64)}'`;
+  const oversizedRes = await engine.executeRequest(createSqlRequest({
+    statement: oversizedSelectSql,
+    parameters: [],
+    tenantId: 'default',
+    sessionId: 'w8-pg-sess',
+    executionMode: 'sql_statement',
+    dialect: 'postgresql',
+  }));
+  assert.equal(oversizedRes.success, true);
+  assert.deepEqual(
+    oversizedRes.columnDescriptors.map((col) => col.name),
+    ['event_id', 'account_id', 'payload_text'],
+  );
+  assert.equal(externalParseCount, 1);
 });

@@ -41,11 +41,13 @@ import {
   dateNow,
   dateToISOString,
   numberIsFinite,
+  numberIsInteger,
   stringIncludes,
   stringLastIndexOf,
   stringReplace,
   stringSplit,
   stringTrim,
+  toNumber,
 } from './real-product-captured-intrinsics.js';
 import {
   DEPLOYMENT_FAILURE,
@@ -83,6 +85,7 @@ const DRIVER_INSTALL_TIMEOUT_MS = 10 * 60 * 1000;
 const DRIVER_INSTALL_OUTPUT_CHARS = 4000;
 const DRIVER_INSTALL = Object.freeze({INSTALLED: 'installed', FAILED: 'failed'});
 const TIDB_SYSTEM = 'tidb-tikv';
+const PG_WIRE_ROLE = 'sys-postgres-wire';
 const WORKTREE_CLOSURE = Object.freeze({COMPLETE: 'complete', INCOMPLETE: 'incomplete'});
 const LOAD_GENERATOR_EXIT = Object.freeze({OK: 0, REFUSED: 2});
 const INFRA_EXIT_CODES = Object.freeze([125, 126, 127]);
@@ -152,6 +155,23 @@ function tidbConnectionOf(deployment, endpoint, access) {
   return {endpoint, databaseName: access.database, ...(sqlEndpoints ? {sqlEndpoints} : {})};
 }
 
+function resolvedListenerPort(role, fallbackPort) {
+  const port = toNumber(role?.port);
+  return numberIsInteger(port) && port > 0 ? port : fallbackPort;
+}
+
+function lagrangeSqlEndpointsOf(deployment, endpoint) {
+  const pgWireRoles = arrayFilter(
+    deployment?.roles ?? [],
+    (r) => r?.role === PG_WIRE_ROLE && Boolean(r.address || r.host),
+  );
+  if (pgWireRoles.length <= 1) return null;
+  return arrayMap(pgWireRoles, (r) => ({
+    host: r.address || r.host,
+    port: resolvedListenerPort(r, endpoint.port),
+  }));
+}
+
 function connectionOf(run, deployment) {
   const endpoint = {host: deployment.endpoint.host, port: deployment.endpoint.port};
   const access = deployment.access?.connection;
@@ -159,7 +179,8 @@ function connectionOf(run, deployment) {
     throw deploymentFailure(DEPLOYMENT_FAILURE.WORKLOAD_FAILED,
       `deployment of ${run.targetId} carries no client credentials`);
   }
-  if (run.system === 'tidb-tikv') return tidbConnectionOf(deployment, endpoint, access);
+  if (run.system === TIDB_SYSTEM) return tidbConnectionOf(deployment, endpoint, access);
+  const sqlEndpoints = lagrangeSqlEndpointsOf(deployment, endpoint);
   const lagrangeNodes = isScenarioBRun(run) ?
     arrayFilter(deployment?.roles ?? [], (r) => r?.role === 'lagrange-node') : [];
   const httpEndpoints = lagrangeNodes.length > 0 ?
@@ -167,6 +188,7 @@ function connectionOf(run, deployment) {
   return {
     endpoint,
     credentials: access,
+    ...(sqlEndpoints ? {sqlEndpoints} : {}),
     ...(httpEndpoints ? {httpEndpoints} : {}),
   };
 }

@@ -11,6 +11,7 @@
 // same-process and the transfer-marker GC exception below is race-free. A
 // cross-process sweep would be TOCTOU-unsafe and is out of contract.
 
+import {randomBytes} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -42,6 +43,10 @@ const NO_GENERATION_INDEX = 0;
 const DECIMAL_RADIX = 10;
 const UTF8 = 'utf8';
 const ERRNO_ENOENT = 'ENOENT';
+const SWEEPING_DIR_PREFIX = '.sweeping-';
+const SWEEPING_TOKEN_BYTES = 4;
+const SWEEP_TOKEN_ENCODING = 'hex';
+const DETACH_NOT_FOUND = Object.freeze({detached: false});
 
 // Owner-held in-process retention pins (ref-counted per resolved checkpointsRoot).
 // Protects active catch-up installs and receiver publish transitions across the
@@ -49,6 +54,7 @@ const ERRNO_ENOENT = 'ENOENT';
 class InProcessRetentionPinRegistry {
   #generationPinCountsByRoot = new Map();
   #activeCatchupCountByRoot = new Map();
+  #activeSweepingDirs = new Set();
 
   #normalizeRoot(checkpointsRoot) {
     return path.resolve(checkpointsRoot);
@@ -107,6 +113,18 @@ class InProcessRetentionPinRegistry {
     return (this.#activeCatchupCountByRoot.get(
       this.#normalizeRoot(checkpointsRoot)) ?? 0) > 0;
   }
+
+  trackSweepingDir(dirPath) {
+    this.#activeSweepingDirs.add(dirPath);
+  }
+
+  untrackSweepingDir(dirPath) {
+    this.#activeSweepingDirs.delete(dirPath);
+  }
+
+  isSweepingDirActive(dirPath) {
+    return this.#activeSweepingDirs.has(dirPath);
+  }
 }
 
 const inProcessRetentionPins = new InProcessRetentionPinRegistry();
@@ -144,22 +162,34 @@ function parseGenerationDirName(name) {
     null;
 }
 
-function listNumericDirectories(root) {
+function readRootDirectoryEntries(root) {
   if (!fs.existsSync(root)) {
     return [];
   }
   try {
-    return fs.readdirSync(root, {withFileTypes: true})
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => parseGenerationDirName(entry.name))
-      .filter((index) => index !== null)
-      .sort((left, right) => left - right);
+    return fs.readdirSync(root, {withFileTypes: true});
   } catch (error) {
     if (error?.code === ERRNO_ENOENT) {
       return [];
     }
     throw error;
   }
+}
+
+function listNumericDirectories(root) {
+  return readRootDirectoryEntries(root)
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => parseGenerationDirName(entry.name))
+    .filter((index) => index !== null)
+    .sort((left, right) => left - right);
+}
+
+function listOrphanedSweepingDirectories(root) {
+  return readRootDirectoryEntries(root)
+    .filter((entry) => entry.isDirectory() &&
+      entry.name.startsWith(SWEEPING_DIR_PREFIX))
+    .map((entry) => path.join(root, entry.name))
+    .filter((dirPath) => !inProcessRetentionPins.isSweepingDirActive(dirPath));
 }
 
 /**
@@ -193,6 +223,14 @@ function removeGenerationDirectory(generationDir) {
   fs.rmSync(
     path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE), {force: true});
   fs.rmSync(generationDir, {recursive: true, force: true});
+}
+
+async function removeGenerationDirectoryAsync(generationDir) {
+  await fs.promises.rm(
+    path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE), {force: true});
+  await fs.promises.rm(
+    path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE), {force: true});
+  await fs.promises.rm(generationDir, {recursive: true, force: true});
 }
 
 // S2 install-marker pin: the marker's generationIndex for the active-install
@@ -279,62 +317,60 @@ function sweepReport(facts) {
   });
 }
 
-// GC half-removed (descriptor-less) numeric dirs, EXCEPT while a transfer
-// marker for that index exists — the receiver's legitimate payload-only
-// publish instant — or the index is explicitly pinned.
-function collectGarbage(checkpointsRoot, partial, pinned, transferPins) {
-  const garbageCollected = [];
-  for (const index of partial) {
-    if (transferPins.has(index) || pinned.has(index)) {
-      continue;
+// Atomically detach a generation directory from the live numeric namespace
+// BEFORE yielding to async libuv deletion, so concurrent publish/selection
+// cannot race with an in-flight async removal and crash-leftovers never read
+// as live generations.
+function detachGenerationForAsyncSweep(checkpointsRoot, index) {
+  const generationDir = generationDirectory(checkpointsRoot, index);
+  const token = randomBytes(SWEEPING_TOKEN_BYTES).toString(SWEEP_TOKEN_ENCODING);
+  const trashDir = path.join(
+    checkpointsRoot, `${SWEEPING_DIR_PREFIX}${index}-${token}`);
+  try {
+    fs.renameSync(generationDir, trashDir);
+    return {detached: true, trashDir};
+  } catch (error) {
+    if (error?.code === ERRNO_ENOENT) {
+      return DETACH_NOT_FOUND;
     }
-    removeGenerationDirectory(generationDirectory(checkpointsRoot, index));
-    garbageCollected.push(index);
+    throw error;
   }
-  return garbageCollected;
 }
 
-/**
- * Sweep one checkpoints root down to the bounded generation count without
- * ever removing a pinned generation or the newest complete generation (the
- * sole recovery source — R4's floor holds even when every pin is forgotten).
- * Complete generations (descriptor present) are retention candidates;
- * descriptor-less numeric dirs are garbage-collected unless a transfer
- * marker for that index exists. Deletion is descriptor-first so a crash mid
- * removal always reads as a typed partial generation.
- * @param {Object} options sweep request
- * @param {string} options.checkpointsRoot durable checkpoint root directory
- * @param {number} [options.retainedGenerationCount] newest complete
- *   generations to keep (default RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT)
- * @param {number[]} [options.pinnedGenerationIndexes] full pin set (see
- *   gatherRetentionPins — every invocation must receive it)
- * @return {Object} frozen typed report {kept, removed, pinnedKept,
- *   soleSourceKept, garbageCollected}; soleSourceKept names the newest
- *   complete generation (0 when none exists)
- */
-function sweepCheckpointGenerations(options) {
-  const {checkpointsRoot} = options;
-  const retainedCount = resolveRetainedCount(options.retainedGenerationCount);
-  const catchupActive = inProcessRetentionPins.isCatchupActive(checkpointsRoot);
-  const pinned = new Set([
-    ...(options.pinnedGenerationIndexes ?? []),
-    ...inProcessRetentionPins.listPinnedGenerations(checkpointsRoot),
-  ]);
-  const transferPins = new Set(readTransferMarkerPins(checkpointsRoot));
+function classifyGenerations(checkpointsRoot) {
   const complete = [];
   const partial = [];
   for (const index of listCheckpointGenerations(checkpointsRoot)) {
     (hasGenerationDescriptor(checkpointsRoot, index) ? complete : partial)
       .push(index);
   }
-  const garbageCollected = catchupActive ?
-    [] :
-    collectGarbage(checkpointsRoot, partial, pinned, transferPins);
-  const soleSourceKept = complete.length > 0 ?
-    complete[complete.length - 1] :
-    NO_GENERATION_INDEX;
-  const boundedKeep = new Set(
-    complete.slice(Math.max(complete.length - retainedCount, 0)));
+  return {complete, partial};
+}
+
+// Synchronously detach half-removed (descriptor-less) numeric dirs, EXCEPT
+// while a transfer marker for that index exists — the receiver's legitimate
+// payload-only publish instant — or the index is explicitly pinned.
+function detachGarbageGenerations(
+  checkpointsRoot, partial, pinned, transferPins, trashDirsToDelete,
+) {
+  const garbageCollected = [];
+  for (const index of partial) {
+    if (transferPins.has(index) || pinned.has(index)) {
+      continue;
+    }
+    const detached = detachGenerationForAsyncSweep(checkpointsRoot, index);
+    if (detached.detached) {
+      trashDirsToDelete.push(detached.trashDir);
+      garbageCollected.push(index);
+    }
+  }
+  return garbageCollected;
+}
+
+function detachCompleteGenerations(
+  checkpointsRoot, complete, soleSourceKept, boundedKeep, catchupActive,
+  pinned, trashDirsToDelete,
+) {
   const kept = [];
   const removed = [];
   const pinnedKept = [];
@@ -348,8 +384,69 @@ function sweepCheckpointGenerations(options) {
       pinnedKept.push(index);
       continue;
     }
-    removeGenerationDirectory(generationDirectory(checkpointsRoot, index));
-    removed.push(index);
+    const detached = detachGenerationForAsyncSweep(checkpointsRoot, index);
+    if (detached.detached) {
+      trashDirsToDelete.push(detached.trashDir);
+      removed.push(index);
+    }
+  }
+  return {kept, removed, pinnedKept};
+}
+
+/**
+ * Asynchronously sweep one checkpoints root down to the bounded generation
+ * count without ever removing a pinned generation or the newest complete
+ * generation (the sole recovery source — R4's floor holds even when every pin
+ * is forgotten). Eligible generations are synchronously detached out of the
+ * live numeric namespace via O(1) `fs.renameSync` to `.sweeping-*` before
+ * yielding to descriptor-first `fs.promises.rm`, eliminating TOCTOU races with
+ * concurrent publishes or pins and avoiding main-thread `fs.rmSync` stalls.
+ * Crash-leftover `.sweeping-*` directories are cleaned asynchronously as well.
+ * @param {Object} options sweep request
+ * @param {string} options.checkpointsRoot durable checkpoint root directory
+ * @param {number} [options.retainedGenerationCount] newest complete
+ *   generations to keep (default RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT)
+ * @param {number[]} [options.pinnedGenerationIndexes] full pin set (see
+ *   gatherRetentionPins — every invocation must receive it)
+ * @return {Promise<Object>} frozen typed report {kept, removed, pinnedKept,
+ *   soleSourceKept, garbageCollected}; soleSourceKept names the newest
+ *   complete generation (0 when none exists)
+ */
+async function sweepCheckpointGenerations(options) {
+  const {checkpointsRoot} = options;
+  const retainedCount = resolveRetainedCount(options.retainedGenerationCount);
+  const catchupActive = inProcessRetentionPins.isCatchupActive(checkpointsRoot);
+  const pinned = new Set([
+    ...(options.pinnedGenerationIndexes ?? []),
+    ...inProcessRetentionPins.listPinnedGenerations(checkpointsRoot),
+  ]);
+  const transferPins = new Set(readTransferMarkerPins(checkpointsRoot));
+  const orphanedSweeping = listOrphanedSweepingDirectories(checkpointsRoot);
+  const {complete, partial} = classifyGenerations(checkpointsRoot);
+  const trashDirsToDelete = [...orphanedSweeping];
+  const garbageCollected = catchupActive ?
+    [] :
+    detachGarbageGenerations(
+      checkpointsRoot, partial, pinned, transferPins, trashDirsToDelete);
+  const soleSourceKept = complete.length > 0 ?
+    complete[complete.length - 1] :
+    NO_GENERATION_INDEX;
+  const boundedKeep = new Set(
+    complete.slice(Math.max(complete.length - retainedCount, 0)));
+  const {kept, removed, pinnedKept} = detachCompleteGenerations(
+    checkpointsRoot, complete, soleSourceKept, boundedKeep, catchupActive,
+    pinned, trashDirsToDelete);
+  for (const trashDir of trashDirsToDelete) {
+    inProcessRetentionPins.trackSweepingDir(trashDir);
+  }
+  try {
+    for (const trashDir of trashDirsToDelete) {
+      await removeGenerationDirectoryAsync(trashDir);
+    }
+  } finally {
+    for (const trashDir of trashDirsToDelete) {
+      inProcessRetentionPins.untrackSweepingDir(trashDir);
+    }
   }
   return sweepReport(
     {kept, removed, pinnedKept, soleSourceKept, garbageCollected});

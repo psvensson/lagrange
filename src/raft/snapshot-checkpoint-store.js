@@ -1,6 +1,7 @@
-// Raft snapshot checkpoint store: durable creation (backup-then-off-thread
-// scrub/VACUUM/streaming-digest), restart-read, and typed validation of sealed
-// checkpoint generations (quest raft-snapshot-checkpoint-format, R1).
+// Raft snapshot checkpoint store: durable creation (off-thread VACUUM INTO
+// backup followed by off-thread scrub/VACUUM/streaming-digest), restart-read,
+// and typed validation of sealed checkpoint generations (quest
+// raft-snapshot-checkpoint-format, R1).
 // One generation = {checkpointsRoot}/{lastIncludedIndex}/payload.db +
 // checkpoint.json; the descriptor is written atomically AFTER the payload is
 // durable, so it is the publication token.
@@ -34,6 +35,8 @@ import {
 const CREATION = RAFT_CHECKPOINT_CREATION_OUTCOME;
 const STAGING_PREFIX = '.staging-';
 const STAGING_RANDOM_BYTES = 8;
+const MEMORY_DB_NAME = ':memory:';
+const UNSUPPORTED_ADAPTER_MEMORY_REASON = 'memory_backed_db';
 
 function creationResult(outcome, reasons = [], extra = {}) {
   return Object.freeze({
@@ -70,14 +73,24 @@ function evaluateCheckpointPublishFence({db, checkpointsRoot, isPublishFenced}) 
   return NOT_FENCED;
 }
 
-async function runFencedSqliteBackup(db, stagingPayload, fenceContext) {
+function isSupportedFileBackedDb(db) {
+  return Boolean(db) && !db.memory && Boolean(db.open) &&
+    typeof db.name === 'string' && db.name.length > 0 &&
+    db.name !== MEMORY_DB_NAME;
+}
+
+async function runFencedWorkerBackup(
+  sourceDbPath, stagingPayloadPath, fenceContext, workerTaskRunner,
+) {
   const beforeFence = evaluateCheckpointPublishFence(fenceContext);
   if (beforeFence.fenced) {
     return beforeFence;
   }
   try {
-    await db.backup(stagingPayload);
-    return NOT_FENCED;
+    await workerTaskRunner(SNAPSHOT_WORKER_TASK.BACKUP_CHECKPOINT, {
+      sourceDbPath,
+      stagingPayloadPath,
+    });
   } catch (error) {
     const afterFence = evaluateCheckpointPublishFence(fenceContext);
     if (afterFence.fenced) {
@@ -85,6 +98,7 @@ async function runFencedSqliteBackup(db, stagingPayload, fenceContext) {
     }
     throw error;
   }
+  return evaluateCheckpointPublishFence(fenceContext);
 }
 
 async function publishSealedCheckpoint(
@@ -112,7 +126,7 @@ async function publishSealedCheckpoint(
     path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
   );
   await fsyncDirectoryAsync(generationDir);
-  sweepCheckpointGenerations({
+  await sweepCheckpointGenerations({
     checkpointsRoot,
     pinnedGenerationIndexes: gatherRetentionPins({
       checkpointsRoot,
@@ -134,10 +148,11 @@ function buildSealedRefusal(sealed) {
 
 /**
  * Create one sealed raft-rs checkpoint generation from a live file-backed
- * SQLite replica database. Backup runs asynchronously via SQLite's online
- * backup API, and all heavy post-processing (scrub, pinned replay validation,
- * VACUUM, fsync, streaming SHA-256, descriptor sealing) runs off the main
- * thread in the snapshot I/O worker.
+ * SQLite replica database. Both the point-in-time SQLite snapshot copy
+ * (`VACUUM INTO` from a read-only worker connection) and all heavy
+ * post-processing (scrub, pinned replay validation, VACUUM, fsync, streaming
+ * SHA-256, descriptor sealing) run off the main thread in the snapshot I/O
+ * worker.
  * @param {Object} options creation options
  * @param {Database} options.db live better-sqlite3 handle (source)
  * @param {Object} options.identity creating owner identity
@@ -145,6 +160,7 @@ function buildSealedRefusal(sealed) {
  * @param {string} options.checkpointsRoot durable checkpoint root directory
  * @param {string} options.raftRsGroupId canonical raft-rs group identifier
  * @param {number[]} [options.inProcessPins] in-process retention pins
+ * @param {Function} [options.runWorkerTask] worker task runner seam
  * @return {Promise<Object>} typed creation result
  */
 async function createSqliteStateMachineCheckpoint(options) {
@@ -154,9 +170,11 @@ async function createSqliteStateMachineCheckpoint(options) {
     checkpointsRoot,
     raftRsGroupId,
     isPublishFenced = NEVER_PUBLISH_FENCED,
+    runWorkerTask = runSnapshotWorkerTask,
   } = options;
-  if (!db || db.memory || !db.open) {
-    return creationResult(CREATION.UNSUPPORTED_ADAPTER, ['memory_backed_db']);
+  if (!isSupportedFileBackedDb(db)) {
+    return creationResult(
+      CREATION.UNSUPPORTED_ADAPTER, [UNSUPPORTED_ADAPTER_MEMORY_REASON]);
   }
   if (typeof raftRsGroupId !== 'string' || raftRsGroupId.trim().length === 0) {
     return creationResult(CREATION.UNSUPPORTED_ADAPTER,
@@ -171,6 +189,7 @@ async function createSqliteStateMachineCheckpoint(options) {
   if (preFence.fenced) {
     return creationResult(CREATION.PUBLISH_FENCED, [preFence.reason]);
   }
+  const sourceDbPath = path.resolve(db.name);
   await ensureDirectoryAsync(checkpointsRoot);
   const stagingDir = path.join(
     checkpointsRoot,
@@ -179,12 +198,12 @@ async function createSqliteStateMachineCheckpoint(options) {
   await ensureDirectoryAsync(stagingDir);
   const stagingPayload = path.join(stagingDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
   try {
-    const backupFence = await runFencedSqliteBackup(
-      db, stagingPayload, fenceContext);
+    const backupFence = await runFencedWorkerBackup(
+      sourceDbPath, stagingPayload, fenceContext, runWorkerTask);
     if (backupFence.fenced) {
       return creationResult(CREATION.PUBLISH_FENCED, [backupFence.reason]);
     }
-    const sealed = await runSnapshotWorkerTask(
+    const sealed = await runWorkerTask(
       SNAPSHOT_WORKER_TASK.SEAL_CHECKPOINT,
       {stagingDir, stagingPayload, raftRsGroupId, identity},
     );

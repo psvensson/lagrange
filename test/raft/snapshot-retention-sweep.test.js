@@ -22,6 +22,7 @@ import {
 } from '../../src/raft/snapshot-install-constants.js';
 import {
   gatherRetentionPins,
+  pinGenerationInProcess,
   RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT,
   sweepCheckpointGenerations,
 } from '../../src/raft/snapshot-retention.js';
@@ -128,7 +129,7 @@ test('bounded count: the sweep keeps the newest N complete generations',
         'anti-vacuous: four sealed generations exist before the sweep');
       t.same(listCheckpointGenerations(checkpointsRoot), [1, 2, 3, 4],
         'anti-vacuous: all four are listed under the root');
-      const report = sweepCheckpointGenerations({
+      const report = await sweepCheckpointGenerations({
         checkpointsRoot,
         retainedGenerationCount: RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT,
         pinnedGenerationIndexes: NO_PINS,
@@ -167,7 +168,7 @@ test('an active install marker pins its generation through the sweep',
         checkpointsRoot, RAFT_SNAPSHOT_INSTALL_STATE.STAGED, 1);
       const pins = gatherRetentionPins({checkpointsRoot});
       t.same(pins, [1], 'the staged install marker yields the pin');
-      const report = sweepCheckpointGenerations({
+      const report = await sweepCheckpointGenerations({
         checkpointsRoot,
         pinnedGenerationIndexes: pins,
       });
@@ -194,7 +195,7 @@ test('a REJECTED install marker does not pin; the newest rule still holds',
       const pins = gatherRetentionPins({checkpointsRoot});
       t.same(pins, [], 'a rejected marker yields NO pin (recorded lifetime rule)');
       // Retained count zero: only the sole-source floor protects anything.
-      const report = sweepCheckpointGenerations({
+      const report = await sweepCheckpointGenerations({
         checkpointsRoot,
         retainedGenerationCount: 0,
         pinnedGenerationIndexes: pins,
@@ -223,7 +224,7 @@ test('transfer markers and in-process pins protect their generations',
         {checkpointsRoot, inProcessPins: [1]});
       t.same(pins, [1, 2],
         'the pin set unions the transfer marker and the in-process pin');
-      const report = sweepCheckpointGenerations({
+      const report = await sweepCheckpointGenerations({
         checkpointsRoot,
         retainedGenerationCount: 1,
         pinnedGenerationIndexes: pins,
@@ -261,7 +262,7 @@ test('descriptor-first interruption: a partial dir reads partial, then GCs',
       // With a transfer marker covering the index (the receiver publish
       // instant), the descriptor-less dir is NOT garbage-collected.
       writeTransferMarker(checkpointsRoot, 1);
-      const protectedReport = sweepCheckpointGenerations({
+      const protectedReport = await sweepCheckpointGenerations({
         checkpointsRoot,
         pinnedGenerationIndexes: gatherRetentionPins({checkpointsRoot}),
       });
@@ -274,7 +275,7 @@ test('descriptor-first interruption: a partial dir reads partial, then GCs',
       fs.rmSync(
         path.join(checkpointsRoot, RAFT_SNAPSHOT_TRANSFER_DIRNAME),
         {recursive: true, force: true});
-      const report = sweepCheckpointGenerations({
+      const report = await sweepCheckpointGenerations({
         checkpointsRoot,
         pinnedGenerationIndexes: NO_PINS,
       });
@@ -305,7 +306,7 @@ test('non-generation directories are never sweep candidates', async (t) => {
     for (const dir of untouchable) {
       fs.mkdirSync(dir, {recursive: true});
     }
-    const report = sweepCheckpointGenerations({
+    const report = await sweepCheckpointGenerations({
       checkpointsRoot,
       retainedGenerationCount: 1,
       pinnedGenerationIndexes: NO_PINS,
@@ -354,6 +355,110 @@ test('the opportunistic post-creation sweep engages with default bounds',
         'the just-created generation (the newest) always survives its own ' +
         'sweep');
     } finally {
+      fs.rmSync(workDir, {recursive: true, force: true});
+    }
+  });
+
+test('async sweep deletes off-main-thread via fs.promises.rm without fs.rmSync',
+  async (t) => {
+    const workDir = makeWorkDir();
+    const origRmSync = fs.rmSync;
+    let rmSyncCalls = 0;
+    try {
+      const {checkpointsRoot} =
+        await buildGenerationRoot(workDir, GENERATION_COUNT);
+      fs.rmSync = (...args) => {
+        rmSyncCalls += 1;
+        return origRmSync.apply(fs, args);
+      };
+      const report = await sweepCheckpointGenerations({
+        checkpointsRoot,
+        retainedGenerationCount: 1,
+        pinnedGenerationIndexes: NO_PINS,
+      });
+      t.equal(rmSyncCalls, 0,
+        'async sweepCheckpointGenerations performs zero blocking fs.rmSync calls');
+      t.same(report.removed, [1, 2, 3], 'all three older generations removed asynchronously');
+      t.same(listCheckpointGenerations(checkpointsRoot), [4],
+        'newest generation retained intact');
+    } finally {
+      fs.rmSync = origRmSync;
+      fs.rmSync(workDir, {recursive: true, force: true});
+    }
+  });
+
+test('async sweep detaches namespace synchronously so concurrent publish/pin survives and cleans crash-leftover .sweeping-*',
+  async (t) => {
+    const workDir = makeWorkDir();
+    const origPromisesRm = fs.promises.rm;
+    let releasePin = null;
+    try {
+      const {checkpointsRoot} =
+        await buildGenerationRoot(workDir, GENERATION_COUNT);
+      // Prepare a valid donor generation outside checkpointsRoot to re-publish
+      // into checkpointsRoot/1 while async deletion of old gen 1 is in-flight.
+      const donorRoot = path.join(workDir, 'donor-checkpoints');
+      const donorSource = path.join(workDir, 'donor-source');
+      fs.mkdirSync(donorSource, {recursive: true});
+      await createSealedSourceGeneration({
+        workDir: donorSource,
+        checkpointsRoot: donorRoot,
+        partitionId: PARTITION_ID,
+        stateTable: STATE_TABLE,
+        term: TERM,
+        identity: IDENTITY,
+        entryCount: 1,
+      });
+      // Seed a crash-leftover .sweeping-* dir and a live .staging-* dir.
+      const orphanSweepingDir = path.join(checkpointsRoot, '.sweeping-99-deadbeef');
+      const liveStagingDir = path.join(checkpointsRoot, '.staging-keepme');
+      fs.mkdirSync(orphanSweepingDir, {recursive: true});
+      fs.writeFileSync(path.join(orphanSweepingDir, RAFT_CHECKPOINT_PAYLOAD_FILE), 'orphan');
+      fs.mkdirSync(liveStagingDir, {recursive: true});
+
+      let injectedConcurrentPublish = false;
+      let listedBeforeFirstAsyncRm = null;
+      fs.promises.rm = async (targetPath, opts) => {
+        if (!injectedConcurrentPublish) {
+          injectedConcurrentPublish = true;
+          listedBeforeFirstAsyncRm = listCheckpointGenerations(checkpointsRoot);
+          // Re-publish a fresh generation 1 and pin it mid-sweep!
+          fs.cpSync(
+            generationDir(donorRoot, 1),
+            generationDir(checkpointsRoot, 1),
+            {recursive: true},
+          );
+          releasePin = pinGenerationInProcess(checkpointsRoot, 1);
+        }
+        return origPromisesRm.call(fs.promises, targetPath, opts);
+      };
+
+      const report = await sweepCheckpointGenerations({
+        checkpointsRoot,
+        retainedGenerationCount: 2,
+        pinnedGenerationIndexes: NO_PINS,
+      });
+      t.ok(injectedConcurrentPublish, 'anti-vacuous: async rm hook ran during sweep');
+      t.same(listedBeforeFirstAsyncRm, [3, 4],
+        'generations 1 and 2 were detached from numeric namespace BEFORE first async rm yield');
+      t.same(report.removed, [1, 2], 'original older generations reported removed');
+      t.equal(
+        readCheckpoint({checkpointDir: generationDir(checkpointsRoot, 1)}).outcome,
+        RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID,
+        'concurrently published & pinned generation 1 survived async sweep intact',
+      );
+      t.same(listCheckpointGenerations(checkpointsRoot), [1, 3, 4],
+        'live numeric namespace retains fresh gen 1 alongside kept gens 3 and 4');
+      t.notOk(fs.existsSync(orphanSweepingDir),
+        'crash-leftover .sweeping-* directory cleaned asynchronously');
+      t.ok(fs.existsSync(liveStagingDir),
+        '.staging-* directory is never touched by .sweeping-* cleanup');
+      const leftoverSweeping = fs.readdirSync(checkpointsRoot)
+        .filter((name) => name.startsWith('.sweeping-'));
+      t.same(leftoverSweeping, [], 'zero .sweeping-* directories remain after sweep');
+    } finally {
+      releasePin?.();
+      fs.promises.rm = origPromisesRm;
       fs.rmSync(workDir, {recursive: true, force: true});
     }
   });

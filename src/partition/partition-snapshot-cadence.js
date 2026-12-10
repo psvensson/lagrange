@@ -24,6 +24,7 @@ import {
 } from '../raft/snapshot-checkpoint-constants.js';
 import {createSqliteStateMachineCheckpoint, listCheckpointGenerations, readCheckpointAsync} from '../raft/snapshot-checkpoint-store.js';
 import {compactRaftRsCommittedEntriesAsync as compactRaftRsCommittedEntries, drainCompactedRaftRsLogPrefixAsync} from '../raft/snapshot-compaction.js';
+import {runSnapshotWorkerTask, SNAPSHOT_WORKER_TASK} from '../raft/snapshot-io-worker.js';
 import {resolveActiveMirrorRetentionBarrierIndex} from './partition-committed-statement-outcome.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect-retention.js';
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
@@ -65,24 +66,27 @@ const STAT_STAMP_OPTIONS = Object.freeze({bigint: true, throwIfNoEntry: false});
 const RACY_STAT_WINDOW_NS = 25_000_000n;
 const NS_PER_MS = 1_000_000n;
 const LOCAL_STR_FUNCTION = 'function';
-const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
 const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 const RAFT_SNAPSHOT_CADENCE_DEFAULT = Object.freeze({
   ENTRY_THRESHOLD: DEFAULT_CONFIG.raft.snapshotThreshold,
-  BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB,
+  BYTE_THRESHOLD_BYTES: 64 * CADENCE_MIB,
 });
 
-function runWalCheckpointPragma(db, pragma) {
-  const startMs = readRaftDurabilityClockMs();
-  const rows = db.pragma(pragma);
-  const row = Array.isArray(rows) ? rows[0] : rows;
+function recordWalCheckpointMetrics(durationMs, row) {
   recordRaftWalCheckpoint({
-    durationMs: readRaftDurabilityClockMs() - startMs,
+    durationMs,
     busyPages: Number.isFinite(row?.busy) ? row.busy : 0,
     logPages: Number.isFinite(row?.log) ? row.log : 0,
     checkpointedPages: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
   });
   return row;
+}
+
+function runWalCheckpointPragma(db, pragma) {
+  const startMs = readRaftDurabilityClockMs();
+  const rows = db.pragma(pragma);
+  return recordWalCheckpointMetrics(
+    readRaftDurabilityClockMs() - startMs, Array.isArray(rows) ? rows[0] : rows);
 }
 
 function isCompactedLogDrainReadyForWal(compaction) {
@@ -95,20 +99,37 @@ function isWalCheckpointDbReady(db) {
   return Boolean(db?.open) && !db.memory && !db.inTransaction;
 }
 
-function canTruncatePassiveWal(dbPath, passive) {
-  return Boolean(passive) && passive.busy === 0 && passive.log > 0 &&
-    passive.checkpointed === passive.log &&
-    !hasBlockingWalTruncateReaders(dbPath);
+function isWalCheckpointFenced(service, checkpointsRoot) {
+  return Boolean(
+    service?.isShutdown || service?.isShuttingDown || service?.shutdownSettlement ||
+    (checkpointsRoot && isCatchupInstallActive(checkpointsRoot)),
+  );
 }
 
-function checkpointCompactedReplicaWal(service, compaction) {
-  if (!isCompactedLogDrainReadyForWal(compaction) ||
-      !isWalCheckpointDbReady(service?.db)) {
+function resolveWalCheckpointDbPath(service) {
+  const candidate = typeof service?.db?.name === 'string' && service.db.name.length > 0 ?
+    service.db.name : service?.dbPath;
+  return typeof candidate === 'string' && candidate.length > 0 &&
+    candidate !== PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH ? candidate : null;
+}
+
+async function checkpointCompactedReplicaWalAsync(
+  service, compaction, checkpointsRoot, options = {},
+) {
+  const sourceDbPath = resolveWalCheckpointDbPath(service);
+  if (!isCompactedLogDrainReadyForWal(compaction) || !isWalCheckpointDbReady(service?.db) ||
+      isWalCheckpointFenced(service, checkpointsRoot) || !sourceDbPath) {
     return;
   }
-  const passive = runWalCheckpointPragma(service.db, WAL_CHECKPOINT_PASSIVE_PRAGMA);
-  if (canTruncatePassiveWal(service.dbPath, passive)) {
-    runWalCheckpointPragma(service.db, WAL_CHECKPOINT_TRUNCATE_PRAGMA);
+  const runWorkerTask = options.runWorkerTask || runSnapshotWorkerTask;
+  const allowTruncate = !hasBlockingWalTruncateReaders(service.dbPath || sourceDbPath);
+  const result = await runWorkerTask(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE, {
+    sourceDbPath: path.resolve(sourceDbPath),
+    allowTruncate,
+  });
+  recordWalCheckpointMetrics(result.passiveDurationMs, result.passive);
+  if (result.truncate) {
+    recordWalCheckpointMetrics(result.truncateDurationMs, result.truncate);
   }
 }
 
@@ -144,20 +165,15 @@ function tickResult(outcome, extra = {}) {
 }
 
 function resolveEntryThreshold(injected) {
-  if (Number.isSafeInteger(injected) && injected > 0) {
-    return injected;
-  }
-  const configured = ConfigurationManager.getInstance()
-    .get(CONFIG_KEY.RAFT_SNAPSHOT_THRESHOLD);
+  if (Number.isSafeInteger(injected) && injected > 0) return injected;
+  const configured = ConfigurationManager.getInstance().get(CONFIG_KEY.RAFT_SNAPSHOT_THRESHOLD);
   return Number.isSafeInteger(configured) && configured > 0 ?
-    configured :
-    RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD;
+    configured : RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD;
 }
 
 function resolveByteThreshold(injected) {
   return Number.isSafeInteger(injected) && injected > 0 ?
-    injected :
-    RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES;
+    injected : RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES;
 }
 
 async function readVerifiedCheckpointDescriptorAsync(
@@ -288,16 +304,9 @@ async function inspectCheckpointCoverageAsync(
   };
 }
 
-function computePendingLogBytes(
-  service,
-  checkpointedIndex,
-  committedIndex,
-) {
-  if (committedIndex <= checkpointedIndex) {
-    return 0;
-  }
-  if (Number.isFinite(service.pendingLogBytes) &&
-      service.pendingLogBytes >= 0) {
+function computePendingLogBytes(service, checkpointedIndex, committedIndex) {
+  if (committedIndex <= checkpointedIndex) return 0;
+  if (Number.isFinite(service.pendingLogBytes) && service.pendingLogBytes >= 0) {
     return service.pendingLogBytes;
   }
   return RaftRsDurableStore.readLogDataBytesInRangeIn(
@@ -310,25 +319,19 @@ function isUnsupportedPartition(service) {
 }
 
 function isCompactionRoleReady(service) {
-  return COMPACTION_ELIGIBLE_ROLES.has(service.role) &&
-    !service.isShutdown &&
-    !service.isShuttingDown &&
-    !service.shutdownSettlement &&
-    Boolean(service.db?.open);
+  return COMPACTION_ELIGIBLE_ROLES.has(service.role) && !service.isShutdown &&
+    !service.isShuttingDown && !service.shutdownSettlement && Boolean(service.db?.open);
 }
 
 function canMutateCheckpoints(service, checkpointsRoot) {
-  return isCompactionRoleReady(service) &&
-    !isCatchupInstallActive(checkpointsRoot);
+  return isCompactionRoleReady(service) && !isCatchupInstallActive(checkpointsRoot);
 }
 
 function checkpointMutationPausedResult(service, checkpointsRoot) {
   if (isCatchupInstallActive(checkpointsRoot)) {
     return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
   }
-  return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
-    role: service.role,
-  });
+  return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {role: service.role});
 }
 
 async function compactToGenerationAsync(service, creation, options = {}) {
@@ -449,7 +452,7 @@ async function resumeCompactedLogDrainAsync(service, checkpointsRoot, thresholds
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
   if (compaction.logDrainComplete === false) logCompactionDrainIncomplete(service, compaction);
-  checkpointCompactedReplicaWal(service, compaction);
+  await checkpointCompactedReplicaWalAsync(service, compaction, checkpointsRoot, options);
   return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED, {
     compaction,
     checkpointedIndex: thresholds.checkpointedIndex,
@@ -493,14 +496,17 @@ async function sweepAndCompactCheckpointAsync(service, checkpointsRoot, creation
   if (!canMutateCheckpoints(service, checkpointsRoot)) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
-  const sweep = sweepCheckpointGenerations({
+  const sweep = await sweepCheckpointGenerations({
     checkpointsRoot,
     pinnedGenerationIndexes: gatherRetentionPins({
       checkpointsRoot, inProcessPins: listInFlightGenerationIndexes(),
     }),
   });
+  if (!canMutateCheckpoints(service, checkpointsRoot)) {
+    return checkpointMutationPausedResult(service, checkpointsRoot);
+  }
   const compaction = await compactToGenerationAsync(service, creation, options);
-  checkpointCompactedReplicaWal(service, compaction);
+  await checkpointCompactedReplicaWalAsync(service, compaction, checkpointsRoot, options);
   return buildSweepCompactionOutcome(service, creation, sweep, compaction);
 }
 
@@ -514,6 +520,7 @@ async function runCheckpointAndCompaction(
     db: service.db, identity, checkpointsRoot, raftRsGroupId: service.partitionId,
     inProcessPins: listInFlightGenerationIndexes(),
     isPublishFenced: () => !isCompactionRoleReady(service),
+    ...(options?.runWorkerTask ? {runWorkerTask: options.runWorkerTask} : {}),
   });
   if (creation.outcome === RAFT_CHECKPOINT_CREATION_OUTCOME.PUBLISH_FENCED) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
@@ -555,26 +562,19 @@ function logCadenceTickFailure(service, error) {
 }
 
 function isCatchupInstallBlockingPath(replicaPath) {
-  if (!replicaPath) {
-    return false;
-  }
-  return isCatchupInstallActive(resolveReplicaCheckpointsRoot(replicaPath));
+  return Boolean(replicaPath) &&
+    isCatchupInstallActive(resolveReplicaCheckpointsRoot(replicaPath));
 }
 
 function handleCadenceTickError(service, error) {
   if (isRetiringClosedDatabaseError(service, error)) {
-    if (isCatchupInstallBlockingPath(service?.dbPath)) {
-      return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT);
-    }
-    return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {
-      role: service?.role,
-    });
+    return isCatchupInstallBlockingPath(service?.dbPath) ?
+      tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.ALREADY_IN_FLIGHT) :
+      tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {role: service?.role});
   }
   logCadenceTickFailure(service, error);
   return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.TICK_FAILED, {
-    detail: error?.message,
-    cause: error?.cause?.message,
-    stack: error?.stack,
+    detail: error?.message, cause: error?.cause?.message, stack: error?.stack,
   });
 }
 
@@ -675,8 +675,7 @@ function createPartitionSnapshotCadence(options) {
     },
     whenIdle() {
       return activeTicks.size === 0 ?
-        Promise.resolve() :
-        Promise.all([...activeTicks]).then(() => undefined);
+        Promise.resolve() : Promise.all([...activeTicks]).then(() => undefined);
     },
   });
 }
@@ -690,8 +689,7 @@ const CADENCE_REASON_BELOW_THRESHOLD = 'below_threshold';
 function hasDurableCompactionSupport(service) {
   return Boolean(
     service?.durableCheckpointingEnabled === true ||
-    service?.durableCheckpointing === true ||
-    service?.db,
+    service?.durableCheckpointing === true || service?.db,
   );
 }
 
@@ -749,11 +747,7 @@ function runServiceLogCompaction(service, compactFn, commitIndex) {
   const compactionResult = compactFn(commitIndex);
   service.lastCheckpointedCommitIndex = commitIndex;
   service.committedWritesSinceSnapshot = 0;
-  return {
-    status: CADENCE_STATUS_COMPACTED,
-    commitIndex,
-    compactionResult,
-  };
+  return {status: CADENCE_STATUS_COMPACTED, commitIndex, compactionResult};
 }
 
 /**
@@ -769,21 +763,15 @@ function evaluatePartitionSnapshotCadence(service) {
     return {status: CADENCE_STATUS_SKIPPED, reason: CADENCE_REASON_CANNOT_COMPACT};
   } else if (typeof writes === 'number' && writes < threshold) {
     return {
-      status: CADENCE_STATUS_SKIPPED,
-      reason: CADENCE_REASON_BELOW_THRESHOLD,
-      committedWritesSinceSnapshot: writes,
-      threshold,
+      status: CADENCE_STATUS_SKIPPED, reason: CADENCE_REASON_BELOW_THRESHOLD,
+      committedWritesSinceSnapshot: writes, threshold,
     };
   }
   const commitIndex = resolveServiceCommitIndex(service);
   try {
     return runServiceLogCompaction(service, compactFn, commitIndex);
   } catch (error) {
-    return {
-      status: CADENCE_STATUS_FAILED,
-      error: error?.message || String(error),
-      commitIndex,
-    };
+    return {status: CADENCE_STATUS_FAILED, error: error?.message || String(error), commitIndex};
   }
 }
 
