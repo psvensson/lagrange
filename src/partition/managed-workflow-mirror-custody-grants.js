@@ -6,7 +6,21 @@
  * them at the record's turn.
  */
 import {MIRROR_RETENTION_CUSTODY_ACTION} from './partition-committed-statement-outcome-constants.js';
-import {WORKFLOW_FAMILY, endsSourceExecutionAttempt} from './partition-constants.js';
+import {
+  PARTITION_TRANSITION_METADATA_FIELD,
+  PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
+  endsSourceExecutionAttempt,
+} from './partition-constants.js';
+import {
+  MERGE_PARTICIPANT_KEY_SEPARATOR,
+  MERGE_PARTICIPANT_PREFIX,
+} from './merge-ack-constants.js';
+import {SPLIT_PARTICIPANT_PREFIX} from './split-ack-constants.js';
+import {
+  PARTICIPANT_STATUS_NOT_YET_ACKNOWLEDGED,
+  readParticipantCurrentStatus,
+} from '../workflow/workflow-constants.js';
 import {validMirrorCustody} from './partition-mirror-custody-codec.js';
 import {generationOf, storedRecordOf} from './managed-workflow-record-bytes.js';
 
@@ -84,6 +98,54 @@ function withEndedMirrorExecution(answer) {
   return {...answer, metadata: {...answer.metadata, mirrorExecutionEnded: true}};
 }
 
+const MERGE_SOURCE_KEY_PREFIX =
+  MERGE_PARTICIPANT_PREFIX.SOURCE_PARTITION + MERGE_PARTICIPANT_KEY_SEPARATOR;
+
+function isSourceParticipantKey(key) {
+  return key === SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION ||
+    key.startsWith(MERGE_SOURCE_KEY_PREFIX);
+}
+
+function hasStartedSourceParticipant(participants) {
+  if (!(participants instanceof Map)) return false;
+  for (const [key, participant] of participants) {
+    if (isSourceParticipantKey(key) &&
+        readParticipantCurrentStatus(participant) !== PARTICIPANT_STATUS_NOT_YET_ACKNOWLEDGED) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Whether any source partition on this attempt has already acquired mirror
+// custody or acknowledged a source execution status (SNAPSHOT_STARTED+). Once
+// true, provisioned targets may contain mirrored rows and must be torn down via
+// FAILED rather than reused across a DEFERRED/BLOCKED retry.
+function hasSourceExecutionStartedOnRecord(workflow) {
+  const grants = workflow?.metadata?.mirrorCustodyGrants;
+  if (Array.isArray(grants) && grants.some((grant) => grant?.acquired === true)) {
+    return true;
+  }
+  return hasStartedSourceParticipant(workflow?.participants);
+}
+
+function promoteStartedExecutionDeferral(workflow, status, delta, incident) {
+  const isDeferral = status === PARTITION_TRANSITION_STATE.DEFERRED ||
+    status === PARTITION_TRANSITION_STATE.BLOCKED;
+  if (!isDeferral || !hasSourceExecutionStartedOnRecord(workflow)) {
+    return {status, delta};
+  }
+  const failureField = PARTITION_TRANSITION_METADATA_FIELD.FAILURE;
+  const existingFailure = delta?.[failureField];
+  const failure = existingFailure && typeof existingFailure === 'object' ?
+    {...existingFailure, retryable: true} :
+    {message: incident?.reason || status, retryable: true};
+  return {
+    status: PARTITION_TRANSITION_STATE.FAILED,
+    delta: {...(delta || {}), [failureField]: failure},
+  };
+}
+
 // One release attempt on `base` (the store's attempt `attempt` of at most
 // `maxAttempts`): why it cannot be decided, the receipt's grant already gone
 // (`done`), or the record without that grant.
@@ -136,6 +198,7 @@ export {
   dropsOwedGrant,
   endsAttemptOwingGrants,
   mirrorReleaseUnresolvedError,
+  promoteStartedExecutionDeferral,
   releaseAttemptOf,
   releaseReceiptMismatches,
   reopensEndedAttempt,

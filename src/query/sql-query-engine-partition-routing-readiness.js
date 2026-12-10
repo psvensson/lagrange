@@ -2,7 +2,7 @@ import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineInitialPartitionProvisioning} from './sql-query-engine-initial-partition-provisioning.js';
 import {createSQLQueryEngineRoutingMetadataMethods} from './sql-query-engine-routing-metadata-methods.js';
 import {throwIfCancellationRequested} from './query-cancellation.js';
-import {deliverProcessedSourceReplicationStart} from
+import {deliverSourceReplicationStartToPartition} from
   '../partition/managed-source-replication-start-delivery.js';
 import {
   describeOutstandingSplitProposal,
@@ -252,19 +252,20 @@ class SQLQueryEnginePartitionRoutingReadiness extends SQLQueryEngineInitialParti
     tableName,
     transitionMetadata,
   ) {
-    const serviceInfo = this.queryExecutor.findPartitionService(partitionId);
-    if (!serviceInfo) {
-      throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_START_FAILED);
-    }
-
-    await deliverProcessedSourceReplicationStart(
-      this.messageRouter, serviceInfo.address, {
+    await deliverSourceReplicationStartToPartition({
+      queryExecutor: this.queryExecutor,
+      messageRouter: this.messageRouter,
+      shuttingDown: this.isShutdown === true,
+      partitionId,
+      message: {
         type: PARTITION_SERVICE_MESSAGE_TYPE.START_SPLIT_REPLICATION,
         partitionId,
         tableId,
         tableName,
         transitionMetadata,
-      }, QUERY_ERROR_MSG.TABLE_SPLIT_START_FAILED);
+      },
+      errorMessage: QUERY_ERROR_MSG.TABLE_SPLIT_START_FAILED,
+    });
   }
 
   /**

@@ -37,6 +37,7 @@ import {
   PARTITION_TRANSITION_STATE,
   PRE_CUTOVER_MERGE_STATES,
   WORKFLOW_FAMILY,
+  endsSourceExecutionAttempt,
 } from './partition-constants.js';
 import {
   MERGE_ACK_MIRROR_REMOVED_SATISFIED_STATUSES,
@@ -361,6 +362,9 @@ class ManagedMergeWorkflowDissolutionMethods {
   buildMergeAbortStepResult(workflowId, ackStatus, currentWorkflow) {
     if (currentWorkflow.status === PARTITION_TRANSITION_STATE.FAILED) {
       return {result: MERGE_ABORT_OUTCOME.ALREADY_ABORTED};
+    }
+    if (endsSourceExecutionAttempt(currentWorkflow.status)) {
+      return {result: MERGE_ABORT_OUTCOME.ALREADY_ENDED};
     }
     if (!PRE_CUTOVER_MERGE_STATES.has(currentWorkflow.status)) {
       this.logger.error(

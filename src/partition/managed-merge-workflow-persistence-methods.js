@@ -15,6 +15,7 @@ import {
 } from './managed-workflow-ownership-core.js';
 import {RECORD_CHANGE_KIND} from './managed-workflow-record-store.js';
 import {
+  extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   resolveRetryableManagedSplitExecutionDecisionType,
@@ -96,6 +97,8 @@ class ManagedMergeWorkflowPersistenceMethods {
         classification: LOCAL_STR_MERGE_EXECUTION_FAILURE,
         message: error?.message || MANAGED_MERGE_ERROR_MSG.START_FAILED,
         failedAt: new Date(this.now()).toISOString(),
+        ...extractTypedFailureDiagnosticFields(error),
+        ...(isRetryableManagedSplitExecutionFailure(error) ? {retryable: true} : {}),
         ...(timeoutClassification ? {timeoutClassification} : {}),
       };
       // Pre-cutover only: after the cutover the failure is a typed
@@ -154,6 +157,7 @@ class ManagedMergeWorkflowPersistenceMethods {
         failedAt: new Date(this.now()).toISOString(),
         retryable: true,
         decisionType,
+        ...extractTypedFailureDiagnosticFields(options.error),
       },
     };
 

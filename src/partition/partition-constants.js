@@ -221,6 +221,7 @@ const PRE_CUTOVER_MERGE_STATES = Object.freeze(new Set([
 const MERGE_ABORT_OUTCOME = Object.freeze({
   ABORTED: 'aborted',
   ALREADY_ABORTED: 'already_aborted',
+  ALREADY_ENDED: 'already_ended',
   REFUSED_POST_CUTOVER: 'refused_post_cutover',
   // The outcome slot before the lane step or fallback has produced a
   // decision: raw null must never encode this runtime state.

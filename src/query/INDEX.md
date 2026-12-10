@@ -111,7 +111,7 @@ documentClass: generated
 - [sql-query-engine-local-replicas.js](sql-query-engine-local-replicas.js) - The partition replicas an engine's own node hosts: through the CDC integration service's hosted-replica owner and... (importers: few)
 - [sql-query-engine-metadata-authority-refresh.js](sql-query-engine-metadata-authority-refresh.js) - No leading comment; first export: METADATA_AUTHORITY_ERROR_CODE. (importers: many)
 - [sql-query-engine-participant-wire.js](sql-query-engine-participant-wire.js) - The engine's wire to the participant transaction owner (TX1 design revision 10, sections 2.2 and 4; seam items A, D,... (importers: many)
-- [sql-query-engine-partition-routing-readiness.js](sql-query-engine-partition-routing-readiness.js) - The outstanding durable split proposals: one per tables row whose transition is a retryable split (BLOCKED /... (importers: few)
+- [sql-query-engine-partition-routing-readiness.js](sql-query-engine-partition-routing-readiness.js) - The outstanding durable split proposals: one per tables row whose transition is a retryable split (BLOCKED /... (importers: many)
 - [sql-query-engine-provision-target-methods.js](sql-query-engine-provision-target-methods.js) - Resolve the minimum routable replica cohort required before provisioning can continue. (importers: few)
 - [sql-query-engine-provisioning-admission-methods.js](sql-query-engine-provisioning-admission-methods.js) - Return true when one create-operation error was denied by admission. (importers: few)
 - [sql-query-engine-provisioning-methods.js](sql-query-engine-provisioning-methods.js) - Resolve active node IDs eligible for initial replica provisioning. (importers: few)

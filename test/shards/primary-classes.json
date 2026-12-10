@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2662,
+    "unit": 2663,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3046,
-  "digest": "fnv1a32-3cd0b9fe",
+  "censusSize": 3047,
+  "digest": "fnv1a32-0d451321",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1702,6 +1702,7 @@
     "test/partition/split-merge-overlap-guard.test.js": "unit",
     "test/partition/split-merge-ownership-deferral-and-budget.test.js": "unit",
     "test/partition/split-merge-post-abort-fresh-targets.test.js": "unit",
+    "test/partition/split-merge-source-replication-start-retryability.test.js": "unit",
     "test/partition/split-mirror-flush-ordering.test.js": "unit",
     "test/partition/split-mirror-write-identity.test.js": "unit",
     "test/partition/split-parallel-child-provisioning-and-proposal-redrive.test.js": "unit",

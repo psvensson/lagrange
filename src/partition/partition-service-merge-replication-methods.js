@@ -226,10 +226,12 @@ class PartitionServiceMergeReplicationMethods {
     try {
       leaderAddress = this.resolveLeaderAddress();
     } catch {
-      // No live leader at a committed address: the typed no-leader answer.
+      // No live leader at a committed address: the typed retryable no-leader answer.
       return Promise.resolve({
         success: false,
         error: ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE,
+        retryable: true,
+        deferRetry: true,
       });
     }
     if (this.transport) {
@@ -245,6 +247,8 @@ class PartitionServiceMergeReplicationMethods {
     return Promise.resolve({
       success: false,
       error: ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE,
+      retryable: true,
+      deferRetry: true,
     });
   }
 
@@ -719,7 +723,7 @@ class PartitionServiceMergeReplicationMethods {
         );
         return;
       }
-      if (this.isMergeTransitionAborted()) {
+      if (this.mergeReplication?.terminal === true || this.isMergeTransitionAborted()) {
         // The owner aborted the merge fail-safe (peer source failure):
         // stop waiting immediately instead of polling to timeout.
         throw new Error(

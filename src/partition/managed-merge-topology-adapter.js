@@ -7,7 +7,7 @@ import {
 import {
   PARTITION_SERVICE_MESSAGE_TYPE,
 } from './partition-service-constants.js';
-import {deliverProcessedSourceReplicationStart} from
+import {deliverSourceReplicationStartToPartition} from
   './managed-source-replication-start-delivery.js';
 import {
   validateSqlQueryEngineTopologyAdapter,
@@ -161,20 +161,20 @@ class ManagedMergeTopologyAdapter {
     tableName,
     transitionMetadata,
   ) {
-    const serviceInfo =
-      this.sqlQueryEngine.queryExecutor?.findPartitionService(partitionId);
-    if (!serviceInfo || !this.messageRouter) {
-      throw new Error(MERGE_REPLICATION_START_FAILED);
-    }
-
-    await deliverProcessedSourceReplicationStart(
-      this.messageRouter, serviceInfo.address, {
+    await deliverSourceReplicationStartToPartition({
+      queryExecutor: this.sqlQueryEngine.queryExecutor,
+      messageRouter: this.messageRouter,
+      shuttingDown: this.sqlQueryEngine.isShutdown === true,
+      partitionId,
+      message: {
         type: PARTITION_SERVICE_MESSAGE_TYPE.START_MERGE_REPLICATION,
         partitionId,
         tableId,
         tableName,
         transitionMetadata,
-      }, MERGE_REPLICATION_START_FAILED);
+      },
+      errorMessage: MERGE_REPLICATION_START_FAILED,
+    });
   }
 
   /**

@@ -70,11 +70,20 @@ function createReplicationError(family, reasonCode, details = null) {
   });
 }
 
+const RETRYABLE_REPLICATION_REJECTION_REASONS = Object.freeze(new Set([
+  REPLICATION_FAILURE_REASON.PRIOR_CUSTODY_DEFERRED,
+  REPLICATION_FAILURE_REASON.LEADERSHIP_LOST,
+  REPLICATION_FAILURE_REASON.SERVICE_SHUTTING_DOWN,
+  REPLICATION_FAILURE_REASON.CONFLICTING_REPLICATION_ACTIVE,
+]));
+
 function createReplicationRejection(family, reasonCode, details = null) {
+  const retryable = RETRYABLE_REPLICATION_REJECTION_REASONS.has(reasonCode);
   return {
     success: false,
     error: formatReplicationErrorMessage(family, reasonCode),
     reasonCode,
+    ...(retryable ? {retryable: true, deferRetry: true} : {}),
     ...(details || {}),
   };
 }

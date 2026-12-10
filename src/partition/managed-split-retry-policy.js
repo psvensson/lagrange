@@ -66,6 +66,15 @@ const RETRYABLE_MANAGED_SPLIT_MESSAGE_FRAGMENTS = Object.freeze([
   STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_DEGRADED,
   STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_REPAIR_ONLY,
 ]);
+const DEFERRED_MANAGED_SPLIT_MESSAGE_FRAGMENTS = Object.freeze([
+  STORAGE_ADMISSION_REASON.CONTROL_PLANE_WRITE_UNHEALTHY,
+  CONTROL_PLANE_READINESS_REASON.CLUSTER_MEMBER_UNHEALTHY,
+  STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_DEGRADED,
+  STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_REPAIR_ONLY,
+  QUERY_ERROR_MSG.TABLE_PARTITION_SERVICE_METADATA_TIMEOUT_PREFIX.toLowerCase(),
+  QUERY_ERROR_MSG.TABLE_PARTITION_ROUTING_TIMEOUT_PREFIX.toLowerCase(),
+  QUERY_ERROR_MSG.TABLE_PARTITION_LEADER_TIMEOUT_PREFIX.toLowerCase(),
+]);
 
 function normalizeManagedSplitExecutionFailureMessage(errorOrFailure) {
   return String(errorOrFailure?.message || '').toLowerCase();
@@ -122,24 +131,27 @@ function isRetryablePlacementAdmissionFailure(errorOrFailure) {
   );
 }
 
+function hasStructuredRetryableManagedSplitSignal(errorOrFailure) {
+  return errorOrFailure.retryable === true ||
+    errorOrFailure.cause?.retryable === true ||
+    errorOrFailure.reasonCode ===
+      REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
+    isRetryablePlacementAdmissionFailure(errorOrFailure) ||
+    isRetryableControlPlaneError(errorOrFailure);
+}
+
 function isRetryableManagedSplitExecutionFailure(errorOrFailure) {
   if (!errorOrFailure || typeof errorOrFailure !== LOCAL_STR_OBJECT) {
     return false;
   }
-  if (isControlPlaneWriterShutDown(errorOrFailure)) {
+  if (isControlPlaneWriterShutDown(errorOrFailure) ||
+      errorOrFailure.retryable === false) {
     return false;
   }
-  if (errorOrFailure.retryable === true ||
-      errorOrFailure.cause?.retryable === true ||
-      errorOrFailure.reasonCode ===
-        REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
-      isRetryablePlacementAdmissionFailure(errorOrFailure) ||
-      isRetryableControlPlaneError(errorOrFailure)) {
-    return true;
-  }
-  if (resolveManagedSplitRetryableTimeoutClassification(
-    errorOrFailure.timeoutClassification,
-  )) {
+  if (hasStructuredRetryableManagedSplitSignal(errorOrFailure) ||
+      resolveManagedSplitRetryableTimeoutClassification(
+        errorOrFailure.timeoutClassification,
+      )) {
     return true;
   }
 
@@ -164,25 +176,15 @@ function resolveRetryableManagedSplitExecutionDecisionType(errorOrFailure) {
   )) {
     return STORAGE_ADMISSION_DECISION_TYPE.DEFERRED;
   }
-  if (message.includes(STORAGE_ADMISSION_REASON.CONTROL_PLANE_WRITE_UNHEALTHY) ||
-      message.includes(CONTROL_PLANE_READINESS_REASON.CLUSTER_MEMBER_UNHEALTHY) ||
-      message.includes(STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_DEGRADED) ||
-      message.includes(STORAGE_ADMISSION_REASON.METADATA_PUBLICATION_REPAIR_ONLY) ||
-      message.includes(
-        QUERY_ERROR_MSG.TABLE_PARTITION_SERVICE_METADATA_TIMEOUT_PREFIX
-          .toLowerCase(),
-      ) ||
-      message.includes(
-        QUERY_ERROR_MSG.TABLE_PARTITION_ROUTING_TIMEOUT_PREFIX.toLowerCase(),
-      ) ||
-      message.includes(
-        QUERY_ERROR_MSG.TABLE_PARTITION_LEADER_TIMEOUT_PREFIX.toLowerCase(),
-      )) {
+  if (DEFERRED_MANAGED_SPLIT_MESSAGE_FRAGMENTS.some(
+    (fragment) => message.includes(fragment),
+  )) {
     return STORAGE_ADMISSION_DECISION_TYPE.DEFERRED;
   }
-  if (message.includes(
-    STORAGE_ADMISSION_REASON.INSUFFICIENT_PLACEMENT_ELIGIBLE_NODES,
-  )) {
+  if (errorOrFailure?.decisionType === STORAGE_ADMISSION_DECISION_TYPE.BLOCKED ||
+      message.includes(
+        STORAGE_ADMISSION_REASON.INSUFFICIENT_PLACEMENT_ELIGIBLE_NODES,
+      )) {
     return STORAGE_ADMISSION_DECISION_TYPE.BLOCKED;
   }
   return STORAGE_ADMISSION_DECISION_TYPE.DEFERRED;
@@ -406,8 +408,20 @@ function resolveForeignPreCutoverSplitDeferral(transition, context = {}) {
   );
 }
 
+function extractTypedFailureDiagnosticFields(error) {
+  const fields = {};
+  if (typeof error?.code === 'string' && error.code.length > 0) {
+    fields.code = error.code;
+  }
+  if (typeof error?.reasonCode === 'string' && error.reasonCode.length > 0) {
+    fields.reasonCode = error.reasonCode;
+  }
+  return fields;
+}
+
 export {
   buildManagedOwnershipRefusalOutcome,
+  extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   isRetryableManagedSplitTransition,

@@ -553,9 +553,9 @@ class ManagedMergeWorkflow {
       provisioningAdmissionByPartitionId[input.mergedPartitionId] || null;
     if (targetProvisioningAdmission &&
         targetProvisioningAdmission.allowed !== true) {
-      throw new Error(
-        MANAGED_MERGE_ERROR_MSG.TARGET_PROVISIONING_NOT_VIABLE,
-      );
+      throw Object.assign(new Error(MANAGED_MERGE_ERROR_MSG.TARGET_PROVISIONING_NOT_VIABLE), {
+        retryable: true, decisionType: targetProvisioningAdmission.decisionType,
+      });
     }
     return {targetNodeIdsByPartitionId, targetProvisioningAdmission};
   }
