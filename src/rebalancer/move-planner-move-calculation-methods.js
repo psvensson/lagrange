@@ -31,6 +31,10 @@ import {
   evaluatePriorityStandaloneRemoveSafety,
 } from './move-planner-priority-spread-cure.js';
 import {
+  buildOrderedMovesWithAdds,
+  partitionPriorityAndPairableAddMoves,
+} from './move-planner-stability-helpers.js';
+import {
   getPartitionRowFromCache,
 } from '../bootstrap/system-partition-classification.js';
 const MOVE_PLANNER_LITERAL = Object.freeze({
@@ -246,6 +250,15 @@ class MovePlannerMoveCalculationMethods {
       return countedPlacementReplicasRead;
     };
     const targetNodeIds = targetState.targetNodes;
+    const activationPinNodeIdSet = new Set(
+      Array.isArray(targetState?.activationPinNodeIds) ?
+        targetState.activationPinNodeIds : [],
+    );
+    const protectedDeferredMemberNodeIds = new Set([
+      ...this.getTransientlyDeferredProcessAliveMemberNodeIds(),
+      ...(Array.isArray(targetState?.protectedDeferredMemberNodeIds) ?
+        targetState.protectedDeferredMemberNodeIds : []),
+    ]);
     const isDegradedPlacement = !!targetState?.degraded;
     const nodesWithAddTransitional =
       transitionSnapshot.nodesWithEntityAddTransitional;
@@ -593,6 +606,11 @@ class MovePlannerMoveCalculationMethods {
       if (nodeReplicas.length <= targetCount) {
         continue;
       }
+      // Never evict healthy incumbents on a transiently deferred processAlive
+      // member node as NODE_NOT_IN_TARGET or degraded-replace.
+      if (targetCount === 0 && protectedDeferredMemberNodeIds.has(nodeId)) {
+        continue;
+      }
       const countedOnNode = new Set(countedPlacementReplicas());
       const replicas = nodeReplicas.filter((replica) =>
         countedOnNode.has(replica));
@@ -736,152 +754,96 @@ class MovePlannerMoveCalculationMethods {
       addMoves,
       candidateRemoves,
     });
-    if (
-      addMoves.length > 0 &&
-      candidateRemoves.length > 0 &&
-      (!isDegradedPlacement || canUseDegradedReplace)
-    ) {
-      const replaceCandidates = candidateRemoves.filter((move) => {
-        return (
-          move.reason === MOVE_REASON.NODE_NOT_IN_TARGET ||
-          move.reason === MOVE_REASON.SPREAD_REPLICAS
-        );
+    const effectiveTargetCount = Math.max(targetReplicaCount, targetNodeIds.length);
+    const {pinnedAddMoves, deficitAddMoves, pairableAddMoves} =
+      partitionPriorityAndPairableAddMoves({
+        addMoves, activationPinNodeIdSet, effectiveTargetCount,
+        deficitEffectiveCount, shouldDeferAddsInDegraded,
       });
-      // Prefer non-leader sources for REPLACE (stable). A leader that must drain
-      // then falls past replaceCount into a plain REMOVE (normal re-election)
-      // instead of becoming a REPLACE source that wedges on replacement-leader
-      // ownership (CL-043). The removed-replica set is unchanged either way.
+    const priorityAddMoves = [...pinnedAddMoves, ...deficitAddMoves];
+    if (pairableAddMoves.length > 0 && candidateRemoves.length > 0 &&
+        (!isDegradedPlacement || canUseDegradedReplace)) {
+      const replaceCandidates = candidateRemoves.filter((move) =>
+        move.reason === MOVE_REASON.NODE_NOT_IN_TARGET ||
+        move.reason === MOVE_REASON.SPREAD_REPLICAS,
+      );
       replaceCandidates.sort(
-        (left, right) =>
-          (left.sourceIsLeader ? 1 : 0) -
-          (right.sourceIsLeader ? 1 : 0),
+        (left, right) => (left.sourceIsLeader ? 1 : 0) - (right.sourceIsLeader ? 1 : 0),
       );
       const naturalReplaceCount = Math.min(
-        addMoves.length,
-        replaceCandidates.length,
+        pairableAddMoves.length, replaceCandidates.length,
       );
-      // Serialize REPLACE on critical control-plane partitions to one in-flight
-      // at a time across both creation and drain phases so concurrent REPLACEs do
-      // not build a remove-safety mutual-defer standoff. The count is read from
-      // getEntityInFlightOperations (drain-inclusive) once above the over-creation
-      // cap. Non-critical partitions and count-increasing ADDs are untouched.
       const replaceCountBeforeSpreadCure = serializeCriticalReplace ?
-        Math.min(
-          naturalReplaceCount,
-          Math.max(0, 1 - inFlightReplaceCount),
-        ) :
+        Math.min(naturalReplaceCount, Math.max(0, 1 - inFlightReplaceCount)) :
         naturalReplaceCount;
-      const replaceSerializationCapActive =
-        Boolean(serializeCriticalReplace && replaceCountBeforeSpreadCure < naturalReplaceCount);
+      const replaceSerializationCapActive = Boolean(
+        serializeCriticalReplace && replaceCountBeforeSpreadCure < naturalReplaceCount,
+      );
       const replaceCount = applyPrioritySpreadExpandCure({
-        partitionId: this.entityId,
-        inventory,
-        surplusVoterCount,
-        activePlacementReplicas,
-        targetReplicaCount,
-        targetNodeIds,
-        deficitEffectiveCount,
-        inFlightReplaceCount,
-        naturalReplaceCount,
-        replaceCount: replaceCountBeforeSpreadCure,
-        addMoves,
-        candidateRemoves,
-        resolvePartitionRow,
-        observedMembershipEpoch,
+        partitionId: this.entityId, inventory, surplusVoterCount,
+        activePlacementReplicas, targetReplicaCount, targetNodeIds,
+        deficitEffectiveCount, inFlightReplaceCount, naturalReplaceCount,
+        replaceCount: replaceCountBeforeSpreadCure, addMoves: pairableAddMoves,
+        candidateRemoves, resolvePartitionRow, observedMembershipEpoch,
       });
       const consumedRemoveReplicaIds = new Set();
       const relocationCure = resolvePlacementCure(
         PLACEMENT_CURE_CONDITION.PAIRED_RELOCATION,
       );
       for (let i = 0; i < replaceCount; i++) {
-        const addMove = addMoves.shift();
+        const addMove = pairableAddMoves.shift();
         const removeMove = replaceCandidates[i];
         consumedRemoveReplicaIds.add(removeMove.replicaId);
         replaceMoves.push({
-          type: relocationCure.moveType,
-          nodeId: addMove.nodeId,
-          sourceNodeId: removeMove.nodeId,
-          replicaId: removeMove.replicaId,
+          type: relocationCure.moveType, nodeId: addMove.nodeId,
+          sourceNodeId: removeMove.nodeId, replicaId: removeMove.replicaId,
           reason: relocationCure.moveReason,
         });
       }
-      // When the serialization cap held back spread-restoration REPLACEs, defer
-      // the unpaired spread ADDs too: emitting them as standalone
-      // count-increasing ADDs would re-create the surplus the serialized REPLACE
-      // is meant to resolve. Mirror the spread-vs-count reconcile guard below
-      // (only suppress when not under count target) so genuine deficit fill
-      // (active < target) is never blocked by an in-flight REPLACE.
-      if (
-        replaceSerializationCapActive &&
-        deficitEffectiveCount >= targetReplicaCount
-      ) {
-        const retainedAddMoves = addMoves.filter(
+      if (replaceSerializationCapActive && deficitEffectiveCount >= targetReplicaCount) {
+        const retainedAddMoves = pairableAddMoves.filter(
           (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT,
         );
-        const deferredAddCount = addMoves.length - retainedAddMoves.length;
+        const deferredAddCount = pairableAddMoves.length - retainedAddMoves.length;
         if (deferredAddCount > 0) {
           this.logger.info(REBALANCER_LOG_MSG.DEFER_ADD_OVER_TARGET, {
-            entityId: this.entityId,
-            targetReplicaCount,
-            inFlightReplaceCount,
-            naturalReplaceCount,
-            replaceCount: replaceCountBeforeSpreadCure,
-            deferredAddCount,
-            replaceSerializationCap: true,
+            entityId: this.entityId, targetReplicaCount, inFlightReplaceCount,
+            naturalReplaceCount, replaceCount: replaceCountBeforeSpreadCure,
+            deferredAddCount, replaceSerializationCap: true,
           });
-          addMoves.length = 0;
-          addMoves.push(...retainedAddMoves);
+          pairableAddMoves.length = 0;
+          pairableAddMoves.push(...retainedAddMoves);
         }
       }
       if (!isDegradedPlacement) {
         moves.push(
           ...candidateRemoves
-            .filter((move) => {
-              return (
-                !consumedRemoveReplicaIds.has(move.replicaId) &&
-                move.prioritySpreadStandaloneSafe !== false
-              );
-            })
+            .filter((move) => !consumedRemoveReplicaIds.has(move.replicaId) &&
+              move.prioritySpreadStandaloneSafe !== false)
             .map(toExecutableRemove),
         );
       } else {
-        const deferredAddCount = addMoves.length;
-        if (deferredAddCount > 0) {
+        if (pairableAddMoves.length > 0) {
           this.logger.debug(REBALANCER_LOG_MSG.DEFER_ADD_DEGRADED, {
-            entityId: this.entityId,
-            healthyReplicaCount: healthyReplicas.length,
+            entityId: this.entityId, healthyReplicaCount: healthyReplicas.length,
             activePlacementReplicaCount: activePlacementReplicas.length,
-            targetReplicaCount,
-            deferredAddCount,
+            targetReplicaCount, deferredAddCount: pairableAddMoves.length,
             replaceMoveCount: replaceMoves.length,
             availableNodeCount: targetState.availableNodeCount || 0,
           });
         }
-        addMoves.length = 0;
+        pairableAddMoves.length = 0;
       }
+      addMoves.length = 0;
+      addMoves.push(...priorityAddMoves, ...pairableAddMoves);
     } else {
       moves.push(...candidateRemoves.map(toExecutableRemove));
     }
-
-    // Reconcile spread-vs-count: a count-increasing ADD that was NOT
-    // consumed into a count-neutral REPLACE (replaceMoves empty — e.g. the
-    // count-reducing REMOVE was skipped because its source replica already
-    // has a surplus-drain in flight) must not fire when the partition is
-    // already at/over its replica-count target. Otherwise the spread
-    // objective re-creates surplus that fights the pending count-reducing
-    // REMOVE, keeping the partition permanently over target (the run4
-    // over-target loop). Spread is still served by count-neutral REPLACEs;
-    // genuine under-target ADDs (active < target) are unaffected.
-    // In-flight-aware: suppress when committed ACTIVE rows OR in-flight ADD
-    // creation already reach the count target (rows lag the dispatched ADD, so
-    // a row-only check re-issued a redundant count-increasing ADD).
-    if (
-      addMoves.length > 0 &&
-      replaceMoves.length === 0 &&
-      deficitEffectiveCount >= Math.max(targetReplicaCount, targetNodeIds.length)
-    ) {
+    if (addMoves.length > 0 && replaceMoves.length === 0 &&
+        deficitEffectiveCount >= effectiveTargetCount) {
       const retainedAddMoves = addMoves.filter(
-        (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT,
+        (move) => move.reason !== MOVE_REASON.INCREASE_REPLICA_COUNT ||
+          activationPinNodeIdSet.has(move.nodeId),
       );
       const deferredAddCount = addMoves.length - retainedAddMoves.length;
       if (deferredAddCount > 0) {
@@ -889,38 +851,21 @@ class MovePlannerMoveCalculationMethods {
           entityId: this.entityId,
           activePlacementReplicaCount: activePlacementReplicas.length,
           placementReplicaCount: inventory.accounting.occupiedCount,
-          deficitEffectiveCount,
-          targetReplicaCount,
-          deferredAddCount,
+          deficitEffectiveCount, targetReplicaCount, deferredAddCount,
         });
         addMoves.length = 0;
         addMoves.push(...retainedAddMoves);
       }
     }
-
-    // Add the ADD moves to the moves array
     moves.push(...addMoves);
-
-    // If there are ADD moves, only include critical REMOVE moves.
     if (addMoves.length > 0) {
-      const criticalRemoves = moves.filter(
-        (m) =>
-          m.type === MoveType.REMOVE &&
-          (m.reason === MOVE_REASON.REPLICA_FAILED ||
-            (!isDegradedPlacement &&
-              m.reason === MOVE_REASON.NODE_NOT_IN_TARGET)),
-      );
-      const filteredMoves = [...replaceMoves, ...addMoves, ...criticalRemoves];
-      const deferredCount = moves.filter(
-        (m) =>
-          m.type === MoveType.REMOVE &&
-          m.reason !== MOVE_REASON.REPLICA_FAILED &&
-          m.reason !== MOVE_REASON.NODE_NOT_IN_TARGET,
-      ).length;
+      const {filteredMoves, criticalRemoves, deferredCount} =
+        buildOrderedMovesWithAdds({
+          moves, addMoves, replaceMoves, priorityAddMoves, isDegradedPlacement,
+        });
       if (criticalRemoves.length > 0 || deferredCount > 0) {
         this.logger.info(REBALANCER_LOG_MSG.INCLUDE_CRITICAL_REMOVE, {
-          entityId: this.entityId,
-          addMoveCount: addMoves.length,
+          entityId: this.entityId, addMoveCount: addMoves.length,
           criticalRemoveCount: criticalRemoves.length,
           deferredRemoveCount: deferredCount,
         });

@@ -1,5 +1,6 @@
 import {COLUMN} from '../constants/index.js';
 import {RAFT_ROLE} from '../raft/constants.js';
+import {ReplicaStatus} from './replica-status.js';
 import {
   PLACEMENT_OWNER,
   PLACEMENT_OWNER_POLICY,
@@ -23,6 +24,7 @@ const PLACEMENT_OWNER_POLICY_FIELD = Object.freeze({
   DATA_AFFINITY: 'dataAffinity',
   DATA_AFFINITY_GROUP_WEIGHTS: 'groupWeights',
   DATA_AFFINITY_NODE_WEIGHTS: 'nodeWeights',
+  ACTIVATION_PIN_NODE_IDS: 'activationPinNodeIds',
 });
 const PLACEMENT_OWNER_DIAGNOSTIC_FIELD = Object.freeze({
   TOTAL_CANDIDATES: 'totalCandidates',
@@ -112,6 +114,12 @@ function normalizeRaftRole(value) {
     PLACEMENT_OWNER_EMPTY_STRING;
 }
 
+function normalizeReplicaStatus(value) {
+  return typeof value === 'string' ?
+    value.trim().toLowerCase() :
+    PLACEMENT_OWNER_EMPTY_STRING;
+}
+
 function normalizeCurrentReplicas(currentReplicas) {
   if (!Array.isArray(currentReplicas)) {
     return [];
@@ -119,11 +127,18 @@ function normalizeCurrentReplicas(currentReplicas) {
   return currentReplicas
     .map((replica) => {
       const nodeId = normalizeNodeId(replica?.[COLUMN.NODE_ID]);
+      const status = normalizeReplicaStatus(replica?.[COLUMN.STATUS]);
+      const valid = nodeId.length > 0;
+      const healthy = valid && (
+        status.length === 0 || status === ReplicaStatus.ACTIVE
+      );
       return Object.freeze({
         replica,
         nodeId,
+        status,
         raftRole: normalizeRaftRole(replica?.[COLUMN.RAFT_ROLE]),
-        valid: nodeId.length > 0,
+        valid,
+        healthy,
       });
     });
 }
@@ -181,13 +196,38 @@ function resolveIncumbentRetentionNodeIds(currentReplicas, retainHealthyIncumben
   const seen = new Set();
   const nodeIds = [];
   for (const replica of currentReplicas) {
-    if (replica.valid !== true || seen.has(replica.nodeId)) {
+    if (replica.healthy !== true || seen.has(replica.nodeId)) {
       continue;
     }
     seen.add(replica.nodeId);
     nodeIds.push(replica.nodeId);
   }
   return nodeIds;
+}
+
+function normalizeActivationPinNodeIds(policy) {
+  const rawPins = policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS];
+  if (!Array.isArray(rawPins)) {
+    return Object.freeze([]);
+  }
+  const seen = new Set();
+  const nodeIds = [];
+  for (const rawNodeId of rawPins) {
+    const nodeId = normalizeNodeId(rawNodeId);
+    if (nodeId.length === 0 || seen.has(nodeId)) {
+      continue;
+    }
+    seen.add(nodeId);
+    nodeIds.push(nodeId);
+  }
+  return Object.freeze(nodeIds);
+}
+
+function hasActiveDataAffinityContext(placementConstraints, dataAffinityContext) {
+  return placementConstraints.preferDataAffinity === true && (
+    dataAffinityContext.nodeWeights.size > 0 ||
+    dataAffinityContext.groupWeights.size > 0
+  );
 }
 
 function normalizeCapacityDiagnostics(capacityDiagnostics, fallbackCount) {
@@ -338,6 +378,26 @@ function normalizePlacementOwnerEvidence(options = {}) {
     options.placementPolicy || PLACEMENT_OWNER_POLICY.PARTITION_SPREAD;
   const scoreProfile =
     options.scoreProfile || PLACEMENT_OWNER_SCORE_PROFILE.SUITABILITY;
+  const placementConstraints = normalizePlacementConstraints(options.policy);
+  const dataAffinityContext = buildDataAffinityContext(options.policy);
+  const dataAffinityActive = hasActiveDataAffinityContext(
+    placementConstraints,
+    dataAffinityContext,
+  );
+  const activationPinNodeIds = normalizeActivationPinNodeIds(options.policy);
+  // Canonical RUNTIME_SERVICE incumbent stickiness: without active data
+  // affinity, transient CPU/memory spikes must never displace a healthy
+  // feasible runtime-service incumbent; load ranks non-incumbent candidates
+  // for deficit fills, failure recovery, and tie-breaking. When data affinity
+  // IS active, displacement is governed strictly by the in-score affinity +
+  // INCUMBENT_MOVEMENT_COST decision surface (load is secondary tie-break only).
+  const retainHealthyIncumbents =
+    options.retainHealthyIncumbents === true ||
+    (
+      options.retainHealthyIncumbents !== false &&
+      placementPolicy === PLACEMENT_OWNER_POLICY.RUNTIME_SERVICE_SPREAD &&
+      !dataAffinityActive
+    );
   return Object.freeze({
     owner: PLACEMENT_OWNER,
     candidateNodes: Object.freeze(candidateNodes),
@@ -345,7 +405,7 @@ function normalizePlacementOwnerEvidence(options = {}) {
     policy: options.policy || Object.freeze({}),
     placementPolicy,
     scoreProfile,
-    placementConstraints: normalizePlacementConstraints(options.policy),
+    placementConstraints,
     targetCount: normalizePositiveInteger(options.targetCount),
     transitionReservations: normalizeTransitionNodeSet(
       options.transitionSnapshot,
@@ -362,7 +422,9 @@ function normalizePlacementOwnerEvidence(options = {}) {
       candidateNodes,
       currentReplicas,
     ),
-    dataAffinityContext: buildDataAffinityContext(options.policy),
+    dataAffinityContext,
+    dataAffinityActive,
+    activationPinNodeIds,
     leaderRetentionNodeId: resolveLeaderRetentionNodeId(
       currentReplicas,
       normalizePositiveInteger(options.targetCount),
@@ -371,7 +433,7 @@ function normalizePlacementOwnerEvidence(options = {}) {
     incumbentRetentionNodeIds: Object.freeze(
       resolveIncumbentRetentionNodeIds(
         currentReplicas,
-        options.retainHealthyIncumbents === true,
+        retainHealthyIncumbents,
       ),
     ),
     forbiddenReinterpretations: PLACEMENT_OWNER_REINTERPRETATION,

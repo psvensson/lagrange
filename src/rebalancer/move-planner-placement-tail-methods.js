@@ -125,6 +125,12 @@ class MovePlannerPlacementTailMethods {
     return replicaId.length > 0 ? replicaId : null;
   }
 
+  getTransientlyDeferredProcessAliveMemberNodeIds() {
+    const nodeIds = this.moveStateProvider
+      ?.getTransientlyDeferredProcessAliveMemberNodeIds?.();
+    return nodeIds instanceof Set ? nodeIds : new Set();
+  }
+
   buildPlacementOwnerPolicyDecision(options = {}) {
     const currentReplicas = Array.isArray(options.currentReplicas) ?
       options.currentReplicas :
@@ -140,6 +146,9 @@ class MovePlannerPlacementTailMethods {
       leaderNodeId: this.resolveRemovalSourcePartitionLeaderNodeId(),
       placementPolicy: options.placementPolicy,
       scoreProfile: options.scoreProfile,
+      ...(options.retainHealthyIncumbents !== undefined ?
+        {retainHealthyIncumbents: options.retainHealthyIncumbents} :
+        {}),
     });
   }
 

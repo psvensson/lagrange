@@ -5,6 +5,9 @@ import {
   applyUnifiedRebalancerCriticalTopologyMethods,
 } from './unified-rebalancer-critical-topology-methods.js';
 import {
+  isDeferredNodeReadinessSnapshot,
+} from './unified-rebalancer-control-plane-readiness-methods.js';
+import {
   resolveStartupAuthorityNodeIdSet,
 } from '../control-plane/startup-authority-snapshot-owner.js';
 import {
@@ -165,15 +168,7 @@ class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
       new Set(publishedActiveNodeIds);
   }
 
-  /**
-   * Filter committed nodes through canonical readiness, optionally
-   * constraining membership to a caller-provided node-id set.
-   *
-   * @param {Set<string>|null} constrainedNodeIds
-   * @return {Array<Object>}
-   * @private
-   */
-  getAvailableNodesConstrainedToNodeIds(constrainedNodeIds = null) {
+  resolveEffectiveAvailableNodeIdSet(constrainedNodeIds = null) {
     let effectiveNodeIds =
       constrainedNodeIds instanceof Set ? new Set(constrainedNodeIds) : null;
     const startupAuthorityNodeIds = this.getStartupAuthorityNodeIdSet();
@@ -191,6 +186,20 @@ class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
         effectiveNodeIds = startupAuthorityNodeIds;
       }
     }
+    return effectiveNodeIds;
+  }
+
+  /**
+   * Filter committed nodes through canonical readiness, optionally
+   * constraining membership to a caller-provided node-id set.
+   *
+   * @param {Set<string>|null} constrainedNodeIds
+   * @return {Array<Object>}
+   * @private
+   */
+  getAvailableNodesConstrainedToNodeIds(constrainedNodeIds = null) {
+    const effectiveNodeIds =
+      this.resolveEffectiveAvailableNodeIdSet(constrainedNodeIds);
     const readinessDecisionDimension =
       this.resolveNodeReadinessDecisionDimension();
     const candidateRows = this.resolveAvailableNodeCandidateRows();
@@ -218,6 +227,95 @@ class UnifiedRebalancerAvailableNodes extends UnifiedRebalancerLifecycleBase {
         now,
       );
     });
+  }
+
+  /**
+   * Return published member nodes whose serve/repair readiness snapshot is
+   * transiently deferred (e.g. freshness_not_current under load) while the
+   * node remains ACTIVE and processAlive. Such nodes stay excluded from
+   * getAvailableNodes() for NEW placements, but healthy incumbents and live
+   * activation pins on them must never be evicted as NODE_NOT_IN_TARGET.
+   * @return {Set<string>}
+   */
+  getTransientlyDeferredProcessAliveMemberNodeIds() {
+    const publishedActiveNodeIds =
+      this.shouldConstrainAvailableNodesToPublishedMembership() ?
+        this.getPublishedActiveNodeIdSet() :
+        null;
+    const effectiveNodeIds =
+      this.resolveEffectiveAvailableNodeIdSet(publishedActiveNodeIds);
+    const readinessDecisionDimension =
+      this.resolveNodeReadinessDecisionDimension();
+    const candidateRows = this.resolveAvailableNodeCandidateRows();
+    const now = ownerNowMs(this);
+    const deferredNodeIds = new Set();
+    for (const node of candidateRows) {
+      const nodeId = node?.node_id || null;
+      if (!nodeId || (effectiveNodeIds instanceof Set && !effectiveNodeIds.has(nodeId))) {
+        continue;
+      }
+      const readinessOptions = {
+        decisionDimension: readinessDecisionDimension,
+      };
+      if (this.isFormationLivenessDependencyPartition()) {
+        readinessOptions.allowStaleOnCacheChange = false;
+      }
+      const readiness = this.resolveNodeReadinessSyncSnapshot(
+        nodeId,
+        readinessOptions,
+      );
+      if (this.isCandidateActiveLeasedNode(
+        node,
+        readiness,
+        readinessDecisionDimension,
+        now,
+      )) {
+        continue;
+      }
+      if (this.isTransientlyDeferredProcessAliveCandidate(node, readiness, now)) {
+        deferredNodeIds.add(nodeId);
+      }
+    }
+    return deferredNodeIds;
+  }
+
+  /**
+   * Confirm that a non-available active member node failed readiness solely
+   * because its readiness planning snapshot is transiently deferred while the
+   * node process remains alive.
+   * @param {Object} node
+   * @param {Object|null} readiness
+   * @param {number} now
+   * @return {boolean}
+   * @private
+   */
+  isTransientlyDeferredProcessAliveCandidate(node, readiness, now) {
+    if (!isDeferredNodeReadinessSnapshot(readiness)) {
+      return false;
+    }
+    const liveness = projectNodeLivenessSemantics({nodeRow: node, nowMs: now}).projection;
+    if (
+      liveness.statusSemantics.active !== true ||
+      liveness.leaseSemantics.explicitlyCleared === true
+    ) {
+      return false;
+    }
+    const processAliveReadiness =
+      this.controlPlaneReadinessService?.getNodeReadinessSync?.(node.node_id, {
+        decisionDimension: CONTROL_PLANE_READINESS_DIMENSION.PROCESS_ALIVE,
+      });
+    if (
+      this.isReadinessDimensionSatisfied(
+        processAliveReadiness,
+        CONTROL_PLANE_READINESS_DIMENSION.PROCESS_ALIVE,
+      )
+    ) {
+      return true;
+    }
+    return (
+      isDeferredNodeReadinessSnapshot(processAliveReadiness) &&
+      liveness.readyNow === true
+    );
   }
 
   /**

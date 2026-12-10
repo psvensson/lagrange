@@ -7,6 +7,7 @@ import {
   PLACEMENT_OWNER_INTENT_ACTION,
   PLACEMENT_OWNER_INTENT_STATE,
   PLACEMENT_OWNER_PHASE,
+  PLACEMENT_OWNER_POLICY,
   PLACEMENT_OWNER_REASON,
   PLACEMENT_OWNER_REINTERPRETATION,
   PLACEMENT_OWNER_RESERVATION_REASON,
@@ -23,6 +24,11 @@ import {
 } from './placement-owner-evidence.js';
 
 const PLACEMENT_OWNER_NO_DOMINANT_GROUP = '';
+const LOAD_SCORE_DIMENSIONS = Object.freeze(new Set([
+  PLACEMENT_OWNER_SCORE_DIMENSION.CPU_LOAD,
+  PLACEMENT_OWNER_SCORE_DIMENSION.MEMORY_LOAD,
+  PLACEMENT_OWNER_SCORE_DIMENSION.DISK_LOAD,
+]));
 
 function selectDominantGroupId(existingGroupCounts) {
   let dominantGroupId = PLACEMENT_OWNER_NO_DOMINANT_GROUP;
@@ -171,7 +177,7 @@ function calculateDataAffinityScoreDimensions(candidate, evidence) {
     candidate, evidence, groupWeights,
   ));
   const isIncumbent = evidence.currentReplicas.some(
-    (replica) => replica.valid === true && replica.nodeId === candidate.nodeId,
+    (replica) => replica.healthy === true && replica.nodeId === candidate.nodeId,
   );
   if (isIncumbent) {
     dimensions.push(buildScoreDimension(
@@ -222,12 +228,22 @@ function calculateScoreDimensions(candidate, evidence, compareHostCpu) {
   return Object.freeze(dimensions);
 }
 
-function sumPrimaryScore(dimensions) {
+function sumPrimaryScore(dimensions, excludeLoad = false) {
   return dimensions
     .filter(
       (entry) =>
-        entry.dimension !== PLACEMENT_OWNER_SCORE_DIMENSION.DISK_TIE_BREAKER,
+        entry.dimension !== PLACEMENT_OWNER_SCORE_DIMENSION.DISK_TIE_BREAKER &&
+        (!excludeLoad || !LOAD_SCORE_DIMENSIONS.has(entry.dimension)),
     )
+    .reduce((total, entry) => total + entry.value, 0);
+}
+
+function sumLoadTieBreaker(dimensions, includeLoad = false) {
+  if (!includeLoad) {
+    return 0;
+  }
+  return dimensions
+    .filter((entry) => LOAD_SCORE_DIMENSIONS.has(entry.dimension))
     .reduce((total, entry) => total + entry.value, 0);
 }
 
@@ -238,31 +254,60 @@ function getTieBreakerScore(dimensions) {
   )?.value || 0;
 }
 
+function compareScoredCandidates(left, right) {
+  if (left.score !== right.score) {
+    return left.score - right.score;
+  }
+  if (left.incumbentTieBreaker !== right.incumbentTieBreaker) {
+    return left.incumbentTieBreaker - right.incumbentTieBreaker;
+  }
+  if (left.pinnedIncumbentTieBreaker !== right.pinnedIncumbentTieBreaker) {
+    return left.pinnedIncumbentTieBreaker - right.pinnedIncumbentTieBreaker;
+  }
+  if (left.loadTieBreaker !== right.loadTieBreaker) {
+    return left.loadTieBreaker - right.loadTieBreaker;
+  }
+  if (left.diskTieBreaker !== right.diskTieBreaker) {
+    return left.diskTieBreaker - right.diskTieBreaker;
+  }
+  return left.ordinal - right.ordinal;
+}
+
 function buildPlacementOwnerScoreResult(evidence, filterResult) {
   const compareHostCpu = filterResult.acceptedCandidates.every(
     (candidate) => Number.isFinite(candidate.hostCpuUtilizationPercent),
   );
+  const excludeLoadFromPrimary = evidence.dataAffinityActive === true;
+  const healthyIncumbentNodeIds = new Set(
+    evidence.currentReplicas
+      .filter((replica) => replica.healthy === true)
+      .map((replica) => replica.nodeId),
+  );
+  const activationPinNodeIds = new Set(evidence.activationPinNodeIds);
   const scoreVector = filterResult.acceptedCandidates
     .map((candidate) => {
       const dimensions = calculateScoreDimensions(candidate, evidence, compareHostCpu);
+      const isHealthyIncumbent = healthyIncumbentNodeIds.has(candidate.nodeId);
       return Object.freeze({
         node: candidate.node,
         nodeId: candidate.nodeId,
         ordinal: candidate.ordinal,
-        score: sumPrimaryScore(dimensions),
+        score: sumPrimaryScore(dimensions, excludeLoadFromPrimary),
+        incumbentTieBreaker: excludeLoadFromPrimary ?
+          (isHealthyIncumbent ? 0 : 1) :
+          0,
+        pinnedIncumbentTieBreaker:
+          excludeLoadFromPrimary &&
+          isHealthyIncumbent &&
+          activationPinNodeIds.has(candidate.nodeId) ?
+            1 :
+            0,
+        loadTieBreaker: sumLoadTieBreaker(dimensions, excludeLoadFromPrimary),
         diskTieBreaker: getTieBreakerScore(dimensions),
         dimensions,
       });
     });
-  const rankedCandidates = [...scoreVector].sort((left, right) => {
-    if (left.score === right.score) {
-      if (left.diskTieBreaker === right.diskTieBreaker) {
-        return left.ordinal - right.ordinal;
-      }
-      return left.diskTieBreaker - right.diskTieBreaker;
-    }
-    return left.score - right.score;
-  });
+  const rankedCandidates = [...scoreVector].sort(compareScoredCandidates);
   return Object.freeze({
     owner: PLACEMENT_OWNER,
     phase: PLACEMENT_OWNER_PHASE.SCORE,
@@ -280,6 +325,23 @@ function buildPlacementOwnerScoreResult(evidence, filterResult) {
   });
 }
 
+function orderIncumbentReservedNodeIds(evidence, scoreResult) {
+  const incumbentRetentionNodeIdSet = new Set(evidence.incumbentRetentionNodeIds);
+  const activationPinNodeIdSet = new Set(evidence.activationPinNodeIds);
+  const incumbentCandidates = scoreResult.rankedNodeIds
+    .filter((nodeId) =>
+      incumbentRetentionNodeIdSet.has(nodeId) &&
+      !evidence.transitionReservations.has(nodeId),
+    );
+  if (activationPinNodeIdSet.size === 0) {
+    return incumbentCandidates;
+  }
+  return [
+    ...incumbentCandidates.filter((nodeId) => !activationPinNodeIdSet.has(nodeId)),
+    ...incumbentCandidates.filter((nodeId) => activationPinNodeIdSet.has(nodeId)),
+  ];
+}
+
 function buildPlacementOwnerReservationResult(evidence, scoreResult) {
   const targetCount = Math.min(evidence.targetCount, scoreResult.rankedNodeIds.length);
   // Transition reservations (in-flight entity establishment) take precedence over
@@ -291,18 +353,11 @@ function buildPlacementOwnerReservationResult(evidence, scoreResult) {
   // capacity-rejected leader is never floored back in.
   const transitionReserved = scoreResult.rankedNodeIds
     .filter((nodeId) => evidence.transitionReservations.has(nodeId));
-  // C-2 incumbency stickiness: retain current healthy+feasible incumbents (those
-  // still in rankedNodeIds) so load-only re-ranking cannot migrate a control-plane-
-  // priority partition's replicas off them. Precedence sits BELOW in-flight
-  // transitions (never evict a mid-establishment node) and SUPERSEDES the narrower
-  // CL-038 leader-only retention (the leader is itself an incumbent). Empty unless
-  // the caller opted in, so the flag-off path is byte-identical to prior behavior.
+  // Keep unpinned base incumbents ahead of activation-pinned incumbents in the
+  // base targetCount budget so a temporary pin on a lower-load node never
+  // evicts an unpinned base incumbent (pins extend the target via pin union).
   const incumbentRetentionNodeIdSet = new Set(evidence.incumbentRetentionNodeIds);
-  const incumbentReserved = scoreResult.rankedNodeIds
-    .filter((nodeId) =>
-      incumbentRetentionNodeIdSet.has(nodeId) &&
-      !evidence.transitionReservations.has(nodeId),
-    );
+  const incumbentReserved = orderIncumbentReservedNodeIds(evidence, scoreResult);
   const leaderReserved =
     evidence.leaderRetentionNodeId.length > 0 &&
       scoreResult.rankedNodeIds.includes(evidence.leaderRetentionNodeId) &&
@@ -467,82 +522,218 @@ function buildPlacementOwnerDecision(options = {}) {
   });
 }
 
-// Trigger-side twin of calculateDataAffinityScoreDimensions: the planning gate
-// must OBSERVE affinity suboptimality before any planning round runs, or a
-// count-correct, spread-correct placement can never converge onto its data
-// (the learned-affinity stall of 2026-07-20T12:37). Same gating (the
-// preferDataAffinity constraint plus supplied node weights) and the same
-// hysteresis semantics as the scorer: a challenger node must beat an incumbent
-// by more than the incumbent movement-cost margin, so gradients below the
-// retention margin never trigger a planning round, let alone churn. Reads the
-// raw policy field names because the planner evaluates before placement-owner
-// evidence normalization. Entities without preferDataAffinity return false
-// unconditionally — their evaluation is byte-identical to before.
+function normalizeIdSet(values) {
+  if (values instanceof Set) {
+    return values;
+  }
+  return new Set(Array.isArray(values) ? values.filter(Boolean) : []);
+}
+
+function collectHealthyIncumbentNodeIdSet(replicas = []) {
+  const incumbentNodeIds = new Set();
+  for (const replica of Array.isArray(replicas) ? replicas : []) {
+    const nodeId = replica?.node_id;
+    if (typeof nodeId === 'string' && nodeId.length > 0) {
+      incumbentNodeIds.add(nodeId);
+    }
+  }
+  return incumbentNodeIds;
+}
+
+function isActivationPinEligible(
+  pinnedNodeId,
+  availableNodeIds,
+  protectedDeferredMemberNodeIds,
+  healthyIncumbentNodeIds,
+) {
+  if (typeof pinnedNodeId !== 'string' || pinnedNodeId.length === 0) {
+    return false;
+  }
+  return availableNodeIds.has(pinnedNodeId) ||
+    (protectedDeferredMemberNodeIds.has(pinnedNodeId) &&
+      healthyIncumbentNodeIds.has(pinnedNodeId));
+}
+
+// Single canonical pin-union helper shared by MovePlanner target calculation
+// and suboptimality observation: live ready activation pins (plus existing
+// healthy incumbents on transiently deferred process-alive member nodes) join
+// the target deterministically without displacing base policy placements.
+function resolveEffectivePlacementTargetNodeIds(options = {}) {
+  const targetNodeIds = Array.isArray(options.baseTargetNodeIds) ?
+    [...options.baseTargetNodeIds] :
+    [];
+  const availableNodeIds = normalizeIdSet(options.availableNodeIds);
+  const protectedDeferredMemberNodeIds = normalizeIdSet(
+    options.protectedDeferredMemberNodeIds,
+  );
+  const healthyIncumbentNodeIds = collectHealthyIncumbentNodeIdSet(
+    options.currentReplicas,
+  );
+  const rawPins =
+    options.policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS];
+  const activePinNodeIds = [];
+  if (!Array.isArray(rawPins)) {
+    return Object.freeze({
+      targetNodeIds: Object.freeze(targetNodeIds),
+      activePinNodeIds: Object.freeze(activePinNodeIds),
+    });
+  }
+  const seenPins = new Set();
+  for (const pinnedNodeId of rawPins) {
+    if (seenPins.has(pinnedNodeId) || !isActivationPinEligible(
+      pinnedNodeId, availableNodeIds, protectedDeferredMemberNodeIds, healthyIncumbentNodeIds,
+    )) {
+      continue;
+    }
+    seenPins.add(pinnedNodeId);
+    activePinNodeIds.push(pinnedNodeId);
+    if (!targetNodeIds.includes(pinnedNodeId)) {
+      targetNodeIds.push(pinnedNodeId);
+    }
+  }
+  return Object.freeze({
+    targetNodeIds: Object.freeze(targetNodeIds),
+    activePinNodeIds: Object.freeze(activePinNodeIds),
+  });
+}
+
+function computeWorstIncumbentAffinityScore(decision, incumbentNodeIds) {
+  const scoreByNodeId = new Map(
+    decision.scoreResult.scoreVector.map((entry) => [entry.nodeId, entry.score]),
+  );
+  const {nodeWeights, groupWeights} = decision.evidence.dataAffinityContext;
+  const {nodeGroupById} = decision.evidence.latencyGroupContext;
+  let worstScore = null;
+  for (const nodeId of incumbentNodeIds) {
+    let score = scoreByNodeId.get(nodeId);
+    if (score === undefined) {
+      const nodeWeight = nodeWeights.get(nodeId) || 0;
+      const groupId = nodeGroupById.get(nodeId) || PLACEMENT_OWNER_NO_DOMINANT_GROUP;
+      const groupWeight = groupId.length > 0 ? (groupWeights.get(groupId) || 0) : 0;
+      score =
+        -(PLACEMENT_OWNER_DATA_AFFINITY_SCORE.NODE_AFFINITY_WEIGHT * nodeWeight) -
+        (PLACEMENT_OWNER_DATA_AFFINITY_SCORE.AFFINITY_WEIGHT * groupWeight) -
+        PLACEMENT_OWNER_DATA_AFFINITY_SCORE.INCUMBENT_MOVEMENT_COST;
+    }
+    if (worstScore === null || score > worstScore) {
+      worstScore = score;
+    }
+  }
+  return worstScore;
+}
+
+function hasUnplacedReadyActivationPin(policy, incumbentNodeIds, readyNodeIds) {
+  const pinnedNodeIds = Array.isArray(
+    policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS],
+  ) ?
+    policy[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS] :
+    [];
+  return pinnedNodeIds.some(
+    (nodeId) => readyNodeIds.has(nodeId) && !incumbentNodeIds.has(nodeId),
+  );
+}
+
+function resolveObserverBaseTargetCount(
+  policy,
+  incumbentNodeIds,
+  readyNodeIds,
+  options,
+) {
+  const rawTargetCount = Number(policy?.targetReplicaCount);
+  const desiredBaseCount =
+    Number.isFinite(rawTargetCount) && rawTargetCount > 0 ?
+      Math.floor(rawTargetCount) :
+      incumbentNodeIds.size;
+  const protectedDeferred = normalizeIdSet(
+    options.protectedDeferredMemberNodeIds,
+  );
+  const pinSet = normalizeIdSet(
+    policy?.[PLACEMENT_OWNER_POLICY_FIELD.ACTIVATION_PIN_NODE_IDS],
+  );
+  let deferredUnpinnedIncumbents = 0;
+  for (const nodeId of incumbentNodeIds) {
+    if (!readyNodeIds.has(nodeId) && protectedDeferred.has(nodeId) &&
+        !pinSet.has(nodeId)) {
+      deferredUnpinnedIncumbents += 1;
+    }
+  }
+  return Math.min(
+    Math.max(0, desiredBaseCount - deferredUnpinnedIncumbents),
+    incumbentNodeIds.size,
+    readyNodeIds.size,
+  );
+}
+
+function hasWinningAffinityChallenger(decision, incumbentNodeIds) {
+  if (decision.evidence.dataAffinityActive !== true) {
+    return false;
+  }
+  const scoreByNodeId = new Map(
+    decision.scoreResult.scoreVector.map((entry) => [entry.nodeId, entry.score]),
+  );
+  const worstIncumbentScore = computeWorstIncumbentAffinityScore(
+    decision,
+    incumbentNodeIds,
+  );
+  if (worstIncumbentScore === null) {
+    return false;
+  }
+  return decision.intent.targetNodeIds.some((nodeId) => {
+    if (incumbentNodeIds.has(nodeId)) {
+      return false;
+    }
+    const challengerScore = scoreByNodeId.get(nodeId);
+    return challengerScore !== undefined && challengerScore < worstIncumbentScore;
+  });
+}
+
+// Single-decision-owner affinity suboptimality observer: consumes the exact
+// same buildPlacementOwnerDecision surface as MovePlanner so observer and
+// target selector can never diverge on affinity weights, retention margins,
+// or transient CPU+memory load jitter.
 function isDataAffinityPlacementSuboptimal(
   policy,
   healthyReplicas = [],
   readyNodes = [],
+  options = {},
 ) {
-  const incumbentNodeIds = new Set(
-    healthyReplicas.map((replica) => replica?.node_id).filter(Boolean),
-  );
+  const incumbentNodeIds = collectHealthyIncumbentNodeIdSet(healthyReplicas);
   const readyNodeIds = new Set(
-    readyNodes.map((node) => node?.node_id).filter(Boolean),
+    (Array.isArray(readyNodes) ? readyNodes : [])
+      .map((node) => node?.node_id)
+      .filter(Boolean),
   );
-  const pinnedNodeIds = Array.isArray(policy?.activationPinNodeIds) ?
-    policy.activationPinNodeIds :
-    [];
-  if (
-    pinnedNodeIds.some(
-      (nodeId) => readyNodeIds.has(nodeId) && !incumbentNodeIds.has(nodeId),
-    )
-  ) {
+  if (hasUnplacedReadyActivationPin(policy, incumbentNodeIds, readyNodeIds)) {
     return true;
   }
   const constraints =
     policy?.[PLACEMENT_OWNER_POLICY_FIELD.PLACEMENT_CONSTRAINTS];
   if (
-    constraints?.[PLACEMENT_OWNER_POLICY_FIELD.PREFER_DATA_AFFINITY] !== true
+    constraints?.[PLACEMENT_OWNER_POLICY_FIELD.PREFER_DATA_AFFINITY] !== true ||
+    incumbentNodeIds.size === 0 ||
+    readyNodeIds.size === 0
   ) {
     return false;
   }
-  const nodeWeights =
-    policy?.[PLACEMENT_OWNER_POLICY_FIELD.DATA_AFFINITY]?.[
-      PLACEMENT_OWNER_POLICY_FIELD.DATA_AFFINITY_NODE_WEIGHTS
-    ] || {};
-  if (incumbentNodeIds.size === 0) {
+  const baseTargetCount = resolveObserverBaseTargetCount(
+    policy, incumbentNodeIds, readyNodeIds, options,
+  );
+  if (baseTargetCount === 0) {
     return false;
   }
-  const affinityScoreOf = (nodeId) => {
-    const weight = Number(nodeWeights[nodeId]);
-    return PLACEMENT_OWNER_DATA_AFFINITY_SCORE.NODE_AFFINITY_WEIGHT *
-      (Number.isFinite(weight) && weight > 0 ? weight : 0);
-  };
-  let bestChallengerScore = null;
-  for (const nodeId of readyNodeIds) {
-    if (incumbentNodeIds.has(nodeId)) {
-      continue;
-    }
-    const score = affinityScoreOf(nodeId);
-    if (bestChallengerScore === null || score > bestChallengerScore) {
-      bestChallengerScore = score;
-    }
-  }
-  if (bestChallengerScore === null || bestChallengerScore <= 0) {
-    return false;
-  }
-  let worstIncumbentScore = null;
-  for (const nodeId of incumbentNodeIds) {
-    const score = affinityScoreOf(nodeId) +
-      PLACEMENT_OWNER_DATA_AFFINITY_SCORE.INCUMBENT_MOVEMENT_COST;
-    if (worstIncumbentScore === null || score < worstIncumbentScore) {
-      worstIncumbentScore = score;
-    }
-  }
-  return bestChallengerScore > worstIncumbentScore;
+  const decision = buildPlacementOwnerDecision({
+    candidateNodes: readyNodes,
+    currentReplicas: healthyReplicas,
+    targetCount: baseTargetCount,
+    policy,
+    placementPolicy: PLACEMENT_OWNER_POLICY.RUNTIME_SERVICE_SPREAD,
+    scoreProfile: PLACEMENT_OWNER_SCORE_PROFILE.SUITABILITY,
+  });
+  return hasWinningAffinityChallenger(decision, incumbentNodeIds);
 }
 
 export {
   buildPlacementOwnerDecision,
   isDataAffinityPlacementSuboptimal,
+  resolveEffectivePlacementTargetNodeIds,
 };

@@ -28,6 +28,12 @@ import {REPAIR_PREPARATION_STATE as PREPARATION, PLACEMENT_ADMISSION_ERROR} from
 import {v4 as uuidv4} from 'uuid';
 import {isDeepStrictEqual} from 'node:util';
 import {PLACEMENT_CLEARING_TRIGGER, PLACEMENT_TRIGGER, PLACEMENT_OUTCOME} from './replica-placement-owner-constants.js';
+import {
+  isMonotonicReplicaOperationStepProgression,
+} from './replica-operation-progress.js';
+import {
+  copyOperationOutcomeData,
+} from './replica-operation-update-outcome.js';
 
 const REPAIR_LOG = Object.freeze({ANSWER_UNAVAILABLE: 'Retained placement repair answer unavailable',
   DEFINITELY_REFUSED: 'Retained placement repair entry definitely refused'});
@@ -69,13 +75,12 @@ function createRetainedPlacementRepairPorts(options) {
 function assignRetainedPlacementRepairMethods(Repository) {
   Object.assign(Repository.prototype, {
     async ensureRetainedOperationRow(operation) {
-      return this.repairRetainedOperation(operation);
+      return this.repairRetainedOperation(operation, {
+        allowMonotonicForwardProgress: true,
+      });
     },
 
-    // A caller arrival. It inherits a decision in flight only when that
-    // decision may propose (an overlapping turn); otherwise one fresh decision.
-    async repairRetainedOperation(operation) {
-      if (this.isShuttingDownRequested()) return false;
+    resolveOrCreateRetainedRepairAttempt(operation, allowMonotonicForwardProgress) {
       let attempt = this.retainedPlacementRepairs.get(operation.operationId);
       if (attempt && !isDeepStrictEqual(attempt.operation, operation) &&
           attempt.decision.state === RUN.IDLE && attempt.awaitingCallers === 0 &&
@@ -86,8 +91,22 @@ function assignRetainedPlacementRepairMethods(Repository) {
       }
       if (!attempt) {
         attempt = retainedRepairRecord(operation, ORIGIN.CALLER);
+        attempt.allowMonotonicForwardProgress = allowMonotonicForwardProgress;
         this.retainedPlacementRepairs.set(operation.operationId, attempt);
+      } else if (allowMonotonicForwardProgress) {
+        attempt.allowMonotonicForwardProgress = true;
       }
+      return attempt;
+    },
+
+    // A caller arrival. It inherits a decision in flight only when that
+    // decision may propose (an overlapping turn); otherwise one fresh decision.
+    async repairRetainedOperation(operation, options = {}) {
+      if (this.isShuttingDownRequested()) return false;
+      const attempt = this.resolveOrCreateRetainedRepairAttempt(
+        operation,
+        options.allowMonotonicForwardProgress === true,
+      );
       if (!isDeepStrictEqual(attempt.operation, operation)) return false;
       attempt.origin = ORIGIN.CALLER;
       attempt.awaitingCallers += 1;
@@ -96,6 +115,12 @@ function assignRetainedPlacementRepairMethods(Repository) {
         answer = await this.answerRetainedRepairCaller(attempt, operation);
       } finally {
         attempt.awaitingCallers -= 1;
+      }
+      if (answer === true && attempt.confirmedForwardOperation) {
+        Object.assign(
+          operation,
+          copyOperationOutcomeData(attempt.confirmedForwardOperation),
+        );
       }
       this.settleRetainedRepairCallerAnswer(attempt, answer);
       return answer;
@@ -509,6 +534,25 @@ function assignRetainedPlacementRepairMethods(Repository) {
       return false;
     },
 
+    classifyPresentRetainedRowDecision(attempt, row, observedTerm) {
+      const operation = this.rowToOperation(row);
+      const sameBirth = operation.createdAt === attempt.operation.createdAt;
+      const exact = sameBirth &&
+        this.isReplicaOperationUpdateSatisfied(attempt.operation, operation);
+      const monotonicForward = !exact &&
+        attempt.allowMonotonicForwardProgress === true &&
+        sameBirth &&
+        operation.completedAt === null &&
+        this.isAppliedReplicaOperationWriteVisible(attempt.operation, operation) &&
+        isMonotonicReplicaOperationStepProgression(attempt.operation, operation);
+      return {
+        state: exact || monotonicForward ? DECISION.EXACT : DECISION.CHANGED,
+        operation,
+        monotonicForward,
+        observedTerm,
+      };
+    },
+
     // The bound replica's read decides. With no binding at all, a qualified
     // read still settles a present row (EXACT or CHANGED), never an absence:
     // absence and contention may lead to a proposal or a blocker. A replica
@@ -529,11 +573,9 @@ function assignRetainedPlacementRepairMethods(Repository) {
         Math.max(attempt.minimumLedgerIndex, authority.witness.appliedIndex);
       attempt.minimumLedgerTerm = Math.max(attempt.minimumLedgerTerm, authority.witness.term);
       if (row) {
-        const operation = this.rowToOperation(row);
-        const exact = operation.createdAt === attempt.operation.createdAt &&
-          this.isReplicaOperationUpdateSatisfied(attempt.operation, operation);
-        return {state: exact ? DECISION.EXACT : DECISION.CHANGED, operation,
-          observedTerm: authority.witness.term};
+        return this.classifyPresentRetainedRowDecision(
+          attempt, row, authority.witness.term,
+        );
       }
       const decision = authority.completeCensus ?
         retainedPlacementContentionDecision(
@@ -552,6 +594,9 @@ function assignRetainedPlacementRepairMethods(Repository) {
       attempt.lastDecision = decision;
       switch (decision.state) {
       case DECISION.EXACT:
+        if (decision.monotonicForward === true) {
+          attempt.confirmedForwardOperation = decision.operation;
+        }
         this.syncIncompleteOperationObservation(decision.operation);
         this.retireRetainedRepair(attempt, CONFIRMED_VERDICT);
         return true;

@@ -12,7 +12,7 @@
     "distributed-harness": 251,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 321,
+    "placement-rebalance": 323,
     "query-sql": 257,
     "release-packaging": 15,
     "runtime-primitives": 25,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3037,
-  "digest": "fnv1a32-149bbf38",
+  "censusSize": 3039,
+  "digest": "fnv1a32-9d8ac3a3",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-58d2256b",
+  "observationDigest": "fnv1a32-9aeb4a75",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2183,6 +2183,7 @@
     "test/rebalancer/critical-spread-terminal-stall-repro.test.js": "placement-rebalance",
     "test/rebalancer/critical-topology-committed-lease.test.js": "placement-rebalance",
     "test/rebalancer/dispatch-pending-drain-single-partition-authority.test.js": "placement-rebalance",
+    "test/rebalancer/dispatch-reservation-gate-cdc-lag-witness.test.js": "placement-rebalance",
     "test/rebalancer/dispatch-terminal-operation-eviction.test.js": "placement-rebalance",
     "test/rebalancer/dt6-ledger-spread-follow-up-dispatch-arming.test.js": "placement-rebalance",
     "test/rebalancer/duplicate-move-prevention.property.test.js": "placement-rebalance",
@@ -2396,6 +2397,7 @@
     "test/rebalancer/runtime-service-entity.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js": "placement-rebalance",
+    "test/rebalancer/runtime-service-placement-stability-witnesses.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-target-claim.test.js": "placement-rebalance",
@@ -26022,6 +26024,42 @@
         "test/test-helpers/endpoint-incarnation-fixture.js"
       ]
     },
+    "test/rebalancer/dispatch-reservation-gate-cdc-lag-witness.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-placement-admission.js",
+        "src/partition/partition-placement-retained-repair.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/partition/partition-service-constants.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-operation-progress.js",
+        "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
+        "src/rebalancer/replica-placement-owner-admission-statement.js",
+        "src/rebalancer/replica-placement-owner-constants.js",
+        "test/rebalancer/test-helpers.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/participant-transaction-fixture.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/rebalancer/dispatch-terminal-operation-eviction.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -29205,6 +29243,17 @@
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/participant-transaction-fixture.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/rebalancer/runtime-service-placement-stability-witnesses.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
       ]
     },
     "test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js": {

@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3010,
+    "ordinary": 3012,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3037,
-  "digest": "fnv1a32-32ef019e",
+  "censusSize": 3039,
+  "digest": "fnv1a32-5b4a76d1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2163,6 +2163,7 @@
     "test/rebalancer/critical-spread-terminal-stall-repro.test.js": "ordinary",
     "test/rebalancer/critical-topology-committed-lease.test.js": "ordinary",
     "test/rebalancer/dispatch-pending-drain-single-partition-authority.test.js": "ordinary",
+    "test/rebalancer/dispatch-reservation-gate-cdc-lag-witness.test.js": "ordinary",
     "test/rebalancer/dispatch-terminal-operation-eviction.test.js": "ordinary",
     "test/rebalancer/dt6-ledger-spread-follow-up-dispatch-arming.test.js": "ordinary",
     "test/rebalancer/duplicate-move-prevention.property.test.js": "ordinary",
@@ -2376,6 +2377,7 @@
     "test/rebalancer/runtime-service-entity.test.js": "ordinary",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "ordinary",
     "test/rebalancer/runtime-service-failed-add-target-reclaimed.test.js": "ordinary",
+    "test/rebalancer/runtime-service-placement-stability-witnesses.test.js": "ordinary",
     "test/rebalancer/runtime-service-remote-owner-deferral-custody.test.js": "ordinary",
     "test/rebalancer/runtime-service-replace-canonical-target-handoff.test.js": "ordinary",
     "test/rebalancer/runtime-service-target-claim.test.js": "ordinary",

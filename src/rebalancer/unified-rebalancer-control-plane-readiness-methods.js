@@ -614,4 +614,7 @@ function applyUnifiedRebalancerControlPlaneReadinessMethods(targetClass) {
   }
 }
 
-export {applyUnifiedRebalancerControlPlaneReadinessMethods};
+export {
+  applyUnifiedRebalancerControlPlaneReadinessMethods,
+  isDeferredNodeReadinessSnapshot,
+};

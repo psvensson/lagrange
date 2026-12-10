@@ -21,6 +21,12 @@ import {
   retainWithheldDispatch,
   settleWithheldGateRefusal,
 } from './operation-workflow-withheld-dispatch.js';
+import {
+  isMonotonicReplicaOperationStepProgression,
+} from './replica-operation-progress.js';
+import {
+  copyOperationOutcomeData,
+} from './replica-operation-update-outcome.js';
 import {OPERATION_WORKFLOW_OWNER_SHARED} from './operation-workflow-owner-shared.js';
 
 const {
@@ -126,6 +132,30 @@ function reservationAttemptIsActive(attempt, options) {
       attempt?.outcome === OPERATION_RESERVATION_ATTEMPT_OUTCOME.CREATED);
 }
 
+function isSameBirthNonTerminalForwardOperation(operation, authoritative) {
+  return Boolean(authoritative) &&
+    authoritative.completedAt === null &&
+    authoritative.createdAt === operation?.createdAt &&
+    isMonotonicReplicaOperationStepProgression(operation, authoritative);
+}
+
+function reconcileMonotonicForwardAttemptOperation(owner, operation, attempt) {
+  if (attempt?.outcome !== OPERATION_RESERVATION_ATTEMPT_OUTCOME.ALREADY_ACTIVE) {
+    return;
+  }
+  const authoritative = attempt.authoritativeOperation;
+  const repo = owner?.repository;
+  if (
+    !repo ||
+    !isSameBirthNonTerminalForwardOperation(operation, authoritative) ||
+    !repo.isAppliedReplicaOperationWriteVisible?.(operation, authoritative)
+  ) {
+    return;
+  }
+  Object.assign(operation, copyOperationOutcomeData(authoritative));
+  repo.syncIncompleteOperationObservation?.(authoritative);
+}
+
 async function ensureDispatchReservationOrSkip(owner, operation, options = {}) {
   if (
     !isStorageIncreasingOperationType(operation?.type) ||
@@ -137,6 +167,7 @@ async function ensureDispatchReservationOrSkip(owner, operation, options = {}) {
     await owner.ensureReservationForOperation(operation, {allowCreate: false}) :
     await owner.ensureReservationForOperation(operation);
   if (reservationAttemptIsActive(attempt, options)) {
+    reconcileMonotonicForwardAttemptOperation(owner, operation, attempt);
     const wait = retainWithheldDispatch(owner, operation, options);
     const repaired = await repairGateRepairedOperationRow(owner, operation, attempt);
     if (repaired) {

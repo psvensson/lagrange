@@ -114,6 +114,7 @@ function createMovePlannerStateMethods(deps = {}) {
     isDataAffinityPlacementSuboptimal,
     isOddReplicaCount,
     isReplicaInventoryAddTransitionalOperation,
+    resolveEffectiveTargetReplicaCountForObservation,
   } = deps;
 
   class MovePlannerStateMethods {
@@ -688,42 +689,33 @@ function createMovePlannerStateMethods(deps = {}) {
       const readyNodes = Array.isArray(availableNodes) ?
         availableNodes :
         this.moveStateProvider.getAvailableNodes();
+      const protectedDeferredMemberNodeIds =
+        this.getTransientlyDeferredProcessAliveMemberNodeIds();
+      const effectiveTargetCount =
+        resolveEffectiveTargetReplicaCountForObservation({
+          entityType: this.entityType, policy, healthyReplicas, readyNodes,
+          targetCount, protectedDeferredMemberNodeIds,
+        });
       const actionableTarget = this.getActionableTargetReplicaCount(
-        policy,
-        readyNodes,
+        policy, readyNodes,
       );
-      if (
-        healthyReplicas.length < actionableTarget ||
-        healthyReplicas.length > targetCount
-      ) {
+      if (healthyReplicas.length < actionableTarget ||
+          healthyReplicas.length > effectiveTargetCount) {
         return true;
       }
-      if (
-        policy.placementConstraints?.spreadAcrossNodes &&
-        this.hasMultipleReplicasOnSameNode(healthyReplicas)
-      ) {
+      if (policy.placementConstraints?.spreadAcrossNodes &&
+          this.hasMultipleReplicasOnSameNode(healthyReplicas)) {
         const usedNodeIds = new Set(
-          healthyReplicas
-            .filter((replica) => replica && replica.node_id)
-            .map((replica) => replica.node_id),
+          healthyReplicas.filter((r) => r && r.node_id).map((r) => r.node_id),
         );
-        const unusedNodes = readyNodes.filter(
-          (node) => node && node.node_id && !usedNodeIds.has(node.node_id),
-        );
-        if (unusedNodes.length > 0) {
+        if (readyNodes.some((n) => n && n.node_id && !usedNodeIds.has(n.node_id))) {
           return true;
         }
       }
-      // Data-affinity observer (placement-owner-decision owns the scoring):
-      // count and spread being satisfied must not blind the gate to a
-      // placement sitting off its data.
-      if (
-        typeof isDataAffinityPlacementSuboptimal === 'function' &&
-        isDataAffinityPlacementSuboptimal(policy, healthyReplicas, readyNodes)
-      ) {
-        return true;
-      }
-      return false;
+      return typeof isDataAffinityPlacementSuboptimal === 'function' &&
+        isDataAffinityPlacementSuboptimal(policy, healthyReplicas, readyNodes, {
+          protectedDeferredMemberNodeIds,
+        });
     }
 
     /**
@@ -736,13 +728,17 @@ function createMovePlannerStateMethods(deps = {}) {
       const healthyReplicas = this.getHealthyReplicas(currentReplicas);
       const availableNodes = this.moveStateProvider.getAvailableNodes();
       const actionableTarget = this.getActionableTargetReplicaCount(
-        policy,
-        availableNodes,
+        policy, availableNodes,
       );
-      const targetCount = this.calculateTargetReplicaCount(
-        currentReplicas,
-        policy,
+      const baseTargetCount = this.calculateTargetReplicaCount(
+        currentReplicas, policy,
       );
+      const targetCount = resolveEffectiveTargetReplicaCountForObservation({
+        entityType: this.entityType, policy, healthyReplicas,
+        readyNodes: availableNodes, targetCount: baseTargetCount,
+        protectedDeferredMemberNodeIds:
+          this.getTransientlyDeferredProcessAliveMemberNodeIds(),
+      });
       const replicaCountDecision = buildReplicaCountPolicyDecision({
         healthyReplicaCount: healthyReplicas.length,
         actionableTarget,

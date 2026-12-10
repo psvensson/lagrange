@@ -302,7 +302,13 @@ async function observeAuthoritativeOperationForReservation(
   return error;
 }
 
-function buildReservationRowAdoption(owner, operation, rows, options) {
+function buildReservationRowAdoption(
+  owner,
+  operation,
+  rows,
+  options,
+  authoritativeOperation = null,
+) {
   const reservationId = `res-${operation.operationId}`;
   if (rows.length === 0 && options.allowConfirmedAbsentReservation === true) {
     return Object.freeze({
@@ -336,6 +342,7 @@ function buildReservationRowAdoption(owner, operation, rows, options) {
   return Object.freeze({
     outcome: OPERATION_RESERVATION_ATTEMPT_OUTCOME.ALREADY_ACTIVE,
     reservationId,
+    authoritativeOperation,
   });
 }
 
@@ -406,7 +413,13 @@ async function adoptAuthoritativeReservationForOperation(
       {authoritativeOperation},
     );
   }
-  return buildReservationRowAdoption(owner, operation, rows, options);
+  return buildReservationRowAdoption(
+    owner,
+    operation,
+    rows,
+    options,
+    authoritativeOperation,
+  );
 }
 
 export {

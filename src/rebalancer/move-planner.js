@@ -25,8 +25,14 @@ import {
   buildPartitionDescriptorEpochDecision,
 } from '../partition/partition-descriptor-epoch-contract.js';
 import {ADJUST_DIRECTION, ReplicaStatus} from './replica-status.js';
-import {isDataAffinityPlacementSuboptimal}
-  from './placement-owner-decision.js';
+import {
+  isDataAffinityPlacementSuboptimal,
+  resolveEffectivePlacementTargetNodeIds,
+} from './placement-owner-decision.js';
+import {
+  resolveDeferredMemberRetentionForPlacement,
+  resolveEffectiveTargetReplicaCountForObservation,
+} from './move-planner-stability-helpers.js';
 import {
   adjustToOddCount,
   getNextOddCount,
@@ -162,6 +168,28 @@ function buildMessageGroupPlacementResult(options = {}) {
   };
 }
 
+function normalizePartitionPlacementDiagnostics(nodes, diagnostics) {
+  return diagnostics || {
+    totalCandidates: nodes ? nodes.length : 0,
+    feasibleCount: nodes ? nodes.length : 0,
+    rejectedCount: 0,
+    rejectionsByReason: {},
+    capacityFilterApplied: false,
+  };
+}
+
+function isPartitionPlacementDegraded(
+  sortedNodeCount,
+  retainedDeferredCount,
+  effectiveCount,
+  targetCount,
+) {
+  if (sortedNodeCount === 0) {
+    return retainedDeferredCount === 0 || retainedDeferredCount < targetCount;
+  }
+  return effectiveCount < targetCount;
+}
+
 const MOVE_PLANNER_STATE_METHODS = createMovePlannerStateMethods({
   ADJUST_DIRECTION,
   EntityType,
@@ -182,6 +210,7 @@ const MOVE_PLANNER_STATE_METHODS = createMovePlannerStateMethods({
   isDataAffinityPlacementSuboptimal,
   isOddReplicaCount,
   isReplicaInventoryAddTransitionalOperation,
+  resolveEffectiveTargetReplicaCountForObservation,
 });
 
 /**
@@ -668,22 +697,28 @@ class MovePlanner {
     transitionSnapshot = null,
     currentReplicas = null,
   ) {
-    const targetNodes = [];
-    const diag = diagnostics || {
-      totalCandidates: nodes ? nodes.length : 0,
-      feasibleCount: nodes ? nodes.length : 0,
-      rejectedCount: 0,
-      rejectionsByReason: {},
-      capacityFilterApplied: false,
-    };
-    const totalReadyNodes = diag.totalCandidates;
+    const diag = normalizePartitionPlacementDiagnostics(nodes, diagnostics);
+    const effectiveReplicas = Array.isArray(currentReplicas) ?
+      currentReplicas :
+      this.getCurrentReplicas();
+    const protectedDeferredMemberNodeIds = diag.descriptorEpochRejected === true ?
+      new Set() :
+      this.getTransientlyDeferredProcessAliveMemberNodeIds();
+    const {retainedDeferredIncumbentNodeIds, remainingBaseTargetCount} =
+      resolveDeferredMemberRetentionForPlacement({
+        currentReplicas: effectiveReplicas,
+        feasibleNodes: nodes,
+        targetCount,
+        policy,
+        protectedDeferredMemberNodeIds,
+      });
     const placementOwnerDecision = this.buildPlacementOwnerPolicyDecision({
       nodes,
-      targetCount,
+      targetCount: remainingBaseTargetCount,
       policy,
       diagnostics: diag,
       transitionSnapshot,
-      currentReplicas,
+      currentReplicas: effectiveReplicas,
       includeGlobalSystemDeferral: this.includesGlobalSystemPlacementDeferral(),
       placementPolicy:
         this.entityType === EntityType.RUNTIME_SERVICE ?
@@ -691,84 +726,49 @@ class MovePlanner {
           PLACEMENT_OWNER_POLICY.PARTITION_SPREAD,
       scoreProfile: PLACEMENT_OWNER_SCORE_PROFILE.SUITABILITY,
     });
-
-    // Sort nodes by suitability based on policy constraints
     const sortedNodes = placementOwnerDecision.scoreResult.rankedCandidates
       .map((candidate) => candidate.node);
-
-    // No feasible nodes: we cannot place any replicas.
-    if (sortedNodes.length === 0) {
-      const degradedReason = this.getDegradedReason(
-        totalReadyNodes,
-        0,
-        0,
-        targetCount,
-        diag,
-      );
-      const prioritySpread = this.analyzePrioritySpread([], policy, []);
-      return {
-        targetReplicaCount: targetCount,
-        targetNodes: [],
-        minReplicaCount: policy.minReplicaCount || NUM.THREE,
-        maxReplicaCount: policy.maxReplicaCount || NUM.SEVEN,
-        degraded: true,
-        degradedReason,
-        availableNodeCount: 0,
-        capacityDiagnostics: diag,
-        prioritySpread,
-        placementOwnerOutcome: placementOwnerDecision.placementOwnerOutcome,
-        placementOwnerDecision,
-        topologyTransitionSnapshot: transitionSnapshot,
-      };
-    }
-
-    // Keep desired replica target independent of current node count.
-    // Placement assigns at most one replica per available node.
-    const effectiveCount = Math.min(targetCount, sortedNodes.length);
-    targetNodes.push(
-      ...placementOwnerDecision.intent.targetNodeIds,
-    );
-    // Data-local call activation pins: LIVE lease-pinned nodes join the
-    // target deterministically while the lease lasts (dedup-guarded, and
-    // only nodes the planner already considers available — a pin can
-    // never target a dead node). Because pinned nodes are IN target,
-    // the surplus cure leaves their replicas alone until the lease
-    // lapses, at which point reclaim happens through the normal pass.
-    if (Array.isArray(policy.activationPinNodeIds)) {
-      const availableNodeIds = new Set(
-        sortedNodes.map((node) => node.nodeId ?? node.node_id ?? node));
-      for (const pinnedNodeId of policy.activationPinNodeIds) {
-        if (availableNodeIds.has(pinnedNodeId) &&
-            !targetNodes.includes(pinnedNodeId)) {
-          targetNodes.push(pinnedNodeId);
-        }
-      }
-    }
-    const degradedReason = this.getDegradedReason(
-      totalReadyNodes,
-      sortedNodes.length,
-      effectiveCount,
+    const {targetNodeIds, activePinNodeIds} =
+      resolveEffectivePlacementTargetNodeIds({
+        baseTargetNodeIds: [
+          ...placementOwnerDecision.intent.targetNodeIds,
+          ...retainedDeferredIncumbentNodeIds,
+        ],
+        availableNodeIds: sortedNodes.map((node) => node.node_id),
+        policy,
+        currentReplicas: effectiveReplicas,
+        protectedDeferredMemberNodeIds,
+      });
+    const targetNodes = [...targetNodeIds];
+    const effectiveCount = Math.min(
       targetCount,
-      diag,
-    );
-    const prioritySpread = this.analyzePrioritySpread(
-      targetNodes.map((nodeId) => ({
-        node_id: nodeId,
-        status: ReplicaStatus.ACTIVE,
-      })),
-      policy,
-      sortedNodes,
+      sortedNodes.length + retainedDeferredIncumbentNodeIds.length,
     );
     return {
       targetReplicaCount: targetCount,
       targetNodes,
+      activationPinNodeIds: activePinNodeIds,
+      protectedDeferredMemberNodeIds: [...protectedDeferredMemberNodeIds],
       minReplicaCount: policy.minReplicaCount || NUM.THREE,
       maxReplicaCount: policy.maxReplicaCount || NUM.SEVEN,
-      degraded: effectiveCount < targetCount,
-      degradedReason,
+      degraded: isPartitionPlacementDegraded(
+        sortedNodes.length,
+        retainedDeferredIncumbentNodeIds.length,
+        effectiveCount,
+        targetCount,
+      ),
+      degradedReason: this.getDegradedReason(
+        diag.totalCandidates, sortedNodes.length, effectiveCount, targetCount, diag,
+      ),
       availableNodeCount: sortedNodes.length,
       capacityDiagnostics: diag,
-      prioritySpread,
+      prioritySpread: this.analyzePrioritySpread(
+        sortedNodes.length === 0 ?
+          [] :
+          targetNodes.map((nodeId) => ({node_id: nodeId, status: ReplicaStatus.ACTIVE})),
+        policy,
+        sortedNodes,
+      ),
       placementOwnerOutcome: placementOwnerDecision.placementOwnerOutcome,
       placementOwnerDecision,
       topologyTransitionSnapshot: transitionSnapshot,
