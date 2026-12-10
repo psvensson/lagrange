@@ -12,6 +12,7 @@ import {
   resolveDeclaredPrimaryKeyColumns,
   resolveDeclaredTableSchema,
 } from '../partition/partition-boundary-representation.js';
+import {compareRoutingKeys} from '../partition/split-key-comparator.js';
 import {GLOBAL_INDEX_ERROR_CODE} from './index-constants.js';
 
 const LOCAL_STR_ESCAPED_QUOTE = '""';
@@ -335,14 +336,47 @@ function collectServiceDirectoryPartitions(indexService, targetSet) {
 function discoverPartitionsForTargets(indexService, runtimeState, targetNames) {
   const targetSet = new Set(targetNames.filter(Boolean));
   if (targetSet.size === 0) return [];
+  const enginePartitions = collectEnginePartitions(indexService, targetSet);
+  if (enginePartitions.length > 0) {
+    return mergePartitionsById(enginePartitions);
+  }
   const collected = [
-    ...collectEnginePartitions(indexService, targetSet),
     ...collectCachePartitions(indexService, targetSet),
     ...collectServiceDirectoryPartitions(indexService, targetSet),
   ];
   const fromGateway = runtimeState.partitionRows.filter((p) => matchesAnyTarget(p, targetSet));
   if (fromGateway.length > 0) collected.push(fromGateway);
   return mergePartitionsById(collected);
+}
+
+function resolveTableRoutingKeyName(tableInfo) {
+  if (tableInfo?.partition_key) return tableInfo.partition_key;
+  const pkCols = resolveDeclaredPrimaryKeyColumns(tableInfo);
+  return pkCols.length > 0 ? pkCols[0] : null;
+}
+
+function partitionContainsRoutingKey(part, val) {
+  const start = part.partition_key_start;
+  if (start !== null && start !== undefined && compareRoutingKeys(val, start) < 0) {
+    return false;
+  }
+  const end = part.partition_key_end;
+  if (end !== null && end !== undefined && compareRoutingKeys(val, end) >= 0) {
+    return false;
+  }
+  return true;
+}
+
+function resolveBasePartitionForPkValues(indexService, basePartitions, tableName, pkValues) {
+  if (!Array.isArray(basePartitions) || basePartitions.length === 0 || !pkValues) {
+    return null;
+  }
+  const tableInfo = indexService?.sqlQueryEngine?.getTableInfo?.(tableName) || null;
+  const pKey = resolveTableRoutingKeyName(tableInfo);
+  if (!pKey || pkValues[pKey] === undefined) return null;
+  const val = pkValues[pKey];
+  const matched = basePartitions.find((part) => partitionContainsRoutingKey(part, val));
+  return matched ? extractPartitionIdFromRow(matched) : null;
 }
 
 function ensureRuntimeState(indexService) {
@@ -515,6 +549,7 @@ export {
   extractTableNameFromRow,
   preloadProductionPartitionMetadata,
   quoteIdentifier,
+  resolveBasePartitionForPkValues,
   resolveHostedPartitionService,
   resolveTableSchemaMetadata,
 };

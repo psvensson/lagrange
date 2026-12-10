@@ -53,6 +53,7 @@ import {
   PLACEMENT_REPAIR_PREPARE_TYPE, PLACEMENT_REPAIR_TYPE, PLACEMENT_ADMIT_TYPE,
   PLACEMENT_COMMAND_TYPES,
 } from './partition-placement-admission-constants.js';
+import {PARTITION_MEMBERSHIP_RECOVERY_ERROR} from './partition-membership-recovery-constants.js';
 import {FORMATION_TRANSITION_TYPE, requestFormationTransition} from
   '../control-plane/membership-publication-formation-record.js';
 import {applyFormationTransitionCommand, registerFormationPartitionApplyHooks} from
@@ -398,8 +399,8 @@ class PartitionServiceEntryApplyBase extends PartitionServiceRaftInitBase {
     const admission = this.resolveRemovalServingAdmission(payload);
     if (admission.allowed !== true) {
       return {
-
         success: false,
+        failureCode: PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
         error: PARTITION_SERVICE_ERROR_MSG.SERVING_ADMISSION_FENCED_FOR_REMOVAL,
         deferRetry: true,
         partitionId: this.partitionId,

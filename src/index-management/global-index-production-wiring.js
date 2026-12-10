@@ -39,6 +39,7 @@ import {
   extractTableNameFromRow,
   preloadProductionPartitionMetadata,
   quoteIdentifier,
+  resolveBasePartitionForPkValues,
   resolveTableSchemaMetadata,
 } from './global-index-partition-discovery.js';
 import {extractPredicateConditions} from './global-index-read-router.js';
@@ -508,6 +509,17 @@ function buildBaseFetchResidualClause(whereClause, params) {
   };
 }
 
+function readRouterTableOptions(indexService, tableName) {
+  const engine = indexService?.sqlQueryEngine;
+  const info = engine?.getTableInfo ? engine.getTableInfo(tableName) : null;
+  const ver = engine?.resolveWriteFencePartitionVersion ?
+    engine.resolveWriteFencePartitionVersion(info) : null;
+  return {
+    tableName,
+    ...(ver !== null && ver !== undefined ? {expectedPartitionVersion: ver} : {}),
+  };
+}
+
 function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
   return {
     executeIndexScan: async ({
@@ -534,7 +546,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           pId,
           sql,
           whereParams,
-          {tableName: datasetName},
+          readRouterTableOptions(indexService, datasetName),
         );
         rows.push(...partRows);
       }
@@ -563,7 +575,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           basePartitionId,
           sql,
           queryParams,
-          {tableName},
+          readRouterTableOptions(indexService, tableName),
         );
         if (fetched[0]) rows.push(fetched[0]);
       }
@@ -600,7 +612,7 @@ function createReadRouterCallbacks(indexService, getBaseTablePartitions) {
           pId,
           sql,
           whereParams,
-          {tableName},
+          readRouterTableOptions(indexService, tableName),
         );
         rows.push(...partRows);
       }
@@ -738,6 +750,10 @@ function buildProductionCoordinatorOptions(indexService) {
     },
     getBaseTablePartitions,
     getIndexPartitions,
+    resolveBasePartitionId: (tableName, pkValues) =>
+      resolveBasePartitionForPkValues(
+        indexService, getBaseTablePartitions(tableName), tableName, pkValues,
+      ),
     resolveTableSchema,
     hasDistributedPartitionRoute: (partitionId) =>
       hasDistributedPartitionRoute(indexService, partitionId),

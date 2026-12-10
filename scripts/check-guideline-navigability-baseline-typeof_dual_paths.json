@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-10T09:32:37.476Z",
-  "rawViolationCount": 894,
+  "generatedAt": "2026-12-10T17:36:00.376Z",
+  "rawViolationCount": 893,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -1382,7 +1382,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 153,
+      "line": 154,
       "column": 4,
       "functionName": "resolveAttachmentDependencies",
       "kind": "typeof_dual_paths",
@@ -1391,7 +1391,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 157,
+      "line": 158,
       "column": 4,
       "functionName": "resolveAttachmentDependencies",
       "kind": "typeof_dual_paths",
@@ -1400,7 +1400,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 210,
+      "line": 211,
       "column": 2,
       "functionName": "attachCallCellInvoker",
       "kind": "typeof_dual_paths",
@@ -1715,7 +1715,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/runtime-service-rebalancer-setup.js",
-      "line": 164,
+      "line": 209,
       "column": 29,
       "functionName": "constructor",
       "kind": "typeof_dual_paths",
@@ -1724,7 +1724,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/runtime-service-rebalancer-setup.js",
-      "line": 550,
+      "line": 606,
       "column": 4,
       "functionName": "tryWireSink",
       "kind": "typeof_dual_paths",
@@ -3803,7 +3803,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-operation-execution.js",
-      "line": 329,
+      "line": 337,
       "column": 6,
       "functionName": "dispatchOperationRow",
       "kind": "typeof_dual_paths",
@@ -4649,7 +4649,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-metadata-methods.js",
-      "line": 485,
+      "line": 615,
       "column": 6,
       "functionName": "getMetadataSqlQueryEngine",
       "kind": "typeof_dual_paths",
@@ -4784,7 +4784,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 145,
+      "line": 147,
       "column": 2,
       "functionName": "assertRequestCellRuntimeOwner",
       "kind": "typeof_dual_paths",
@@ -4811,7 +4811,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 481,
+      "line": 486,
       "column": 4,
       "functionName": "resolveTopologySnapshot",
       "kind": "typeof_dual_paths",
@@ -4838,7 +4838,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-changes.js",
-      "line": 257,
+      "line": 258,
       "column": 23,
       "functionName": "<anonymous>",
       "kind": "typeof_dual_paths",
@@ -4847,7 +4847,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-changes.js",
-      "line": 647,
+      "line": 648,
       "column": 2,
       "functionName": "acknowledgementRejectionOf",
       "kind": "typeof_dual_paths",
@@ -5009,7 +5009,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 384,
+      "line": 388,
       "column": 6,
       "functionName": "backfillMergeSnapshot",
       "kind": "typeof_dual_paths",
@@ -5018,7 +5018,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 386,
+      "line": 390,
       "column": 9,
       "functionName": "backfillMergeSnapshot",
       "kind": "typeof_dual_paths",
@@ -5180,7 +5180,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-query-planner.js",
-      "line": 376,
+      "line": 381,
       "column": 25,
       "functionName": "resolveTablePlanIndexAccess",
       "kind": "typeof_dual_paths",
@@ -5189,7 +5189,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-query-planner.js",
-      "line": 459,
+      "line": 464,
       "column": 27,
       "functionName": "buildSingleTablePlan",
       "kind": "typeof_dual_paths",
@@ -5225,7 +5225,7 @@
     },
     {
       "filePath": "src/query/distributed/distributed-transaction-protocol.js",
-      "line": 589,
+      "line": 592,
       "column": 4,
       "functionName": "resolveParticipantCommitMiss",
       "kind": "typeof_dual_paths",
@@ -5333,7 +5333,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-routing-snapshot.js",
-      "line": 247,
+      "line": 265,
       "column": 11,
       "functionName": "readRoutingDecisionNowMs",
       "kind": "typeof_dual_paths",
@@ -5342,7 +5342,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-routing-snapshot.js",
-      "line": 720,
+      "line": 738,
       "column": 6,
       "functionName": "hasPartitionRecord",
       "kind": "typeof_dual_paths",
@@ -5351,7 +5351,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-routing-snapshot.js",
-      "line": 726,
+      "line": 744,
       "column": 13,
       "functionName": "hasPartitionRecord",
       "kind": "typeof_dual_paths",
@@ -5549,7 +5549,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-metadata-authority-refresh.js",
-      "line": 457,
+      "line": 482,
       "column": 2,
       "functionName": "findCachedRowByField",
       "kind": "typeof_dual_paths",
@@ -5558,25 +5558,16 @@
     },
     {
       "filePath": "src/query/sql-query-engine-metadata-authority-refresh.js",
-      "line": 460,
+      "line": 485,
       "column": 2,
       "functionName": "findCachedRowByField",
-      "kind": "typeof_dual_paths",
-      "reason": "typeof dual path; keep one path and delete the other",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/sql-query-engine-metadata-authority-refresh.js",
-      "line": 525,
-      "column": 15,
-      "functionName": "evictMatchingStoreRows",
       "kind": "typeof_dual_paths",
       "reason": "typeof dual path; keep one path and delete the other",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 287,
+      "line": 288,
       "column": 8,
       "functionName": "hasTableAndPartitionMetadata",
       "kind": "typeof_dual_paths",
@@ -5585,7 +5576,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 689,
+      "line": 690,
       "column": 4,
       "functionName": "hasTableMetadata",
       "kind": "typeof_dual_paths",
@@ -5594,7 +5585,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 693,
+      "line": 694,
       "column": 4,
       "functionName": "hasTableMetadata",
       "kind": "typeof_dual_paths",
@@ -5603,7 +5594,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 697,
+      "line": 698,
       "column": 4,
       "functionName": "hasTableMetadata",
       "kind": "typeof_dual_paths",
@@ -5612,7 +5603,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 718,
+      "line": 719,
       "column": 4,
       "functionName": "getPartitionServiceRows",
       "kind": "typeof_dual_paths",
@@ -5621,7 +5612,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 727,
+      "line": 728,
       "column": 4,
       "functionName": "getPartitionServiceRows",
       "kind": "typeof_dual_paths",
@@ -5630,7 +5621,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-partition-routing-readiness.js",
-      "line": 769,
+      "line": 770,
       "column": 4,
       "functionName": "getCachedPartitionRecord",
       "kind": "typeof_dual_paths",
@@ -6008,7 +5999,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 947,
+      "line": 870,
       "column": 4,
       "functionName": "getTerminalFailedReplaceTargetReplicaIds",
       "kind": "typeof_dual_paths",
@@ -6017,7 +6008,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 971,
+      "line": 894,
       "column": 4,
       "functionName": "getTerminalFailedCreateTargetReplicaIds",
       "kind": "typeof_dual_paths",
@@ -6026,7 +6017,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-placement-tail-methods.js",
-      "line": 210,
+      "line": 254,
       "column": 4,
       "functionName": "applyPressureGating",
       "kind": "typeof_dual_paths",
@@ -6512,7 +6503,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-transition-persistence.js",
-      "line": 758,
+      "line": 752,
       "column": 6,
       "functionName": "failOperation",
       "kind": "typeof_dual_paths",
@@ -6674,7 +6665,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-lifecycle.js",
-      "line": 302,
+      "line": 303,
       "column": 6,
       "functionName": "initializeCoordinatorState",
       "kind": "typeof_dual_paths",
@@ -6683,7 +6674,7 @@
     },
     {
       "filePath": "src/rebalancer/rebalance-coordinator-lifecycle.js",
-      "line": 321,
+      "line": 322,
       "column": 17,
       "functionName": "initializeCoordinatorState",
       "kind": "typeof_dual_paths",
@@ -7358,7 +7349,7 @@
     },
     {
       "filePath": "src/runtime/cell-host-call-protocol.js",
-      "line": 323,
+      "line": 324,
       "column": 14,
       "functionName": "createWorkerHostCallClient",
       "kind": "typeof_dual_paths",
@@ -7430,7 +7421,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 132,
+      "line": 135,
       "column": 4,
       "functionName": "resolveInvocationJournalExecutor",
       "kind": "typeof_dual_paths",
@@ -7439,7 +7430,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 710,
+      "line": 718,
       "column": 15,
       "functionName": "buildInFlightEntry",
       "kind": "typeof_dual_paths",

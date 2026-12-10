@@ -3,14 +3,19 @@
  * Requests and recovery use one session FIFO; statement callbacks hold it
  * through participant enlistment, execution and durable write outcome.
  */
+import {PARTICIPANT_SET_STATE} from '../../constants/index.js';
 import {QUERY_ERROR_CODE, QUERY_ERROR_MSG, QUERY_OPERATION} from
   '../query-constants.js';
 import {admitExpectedTransaction, STATEMENT_ADMISSION} from
   '../sql-query-engine-statement-admission.js';
-import {statementTransactionIdentityOf} from
-  './distributed-transaction-identity.js';
-import {PARTICIPANT_ENLISTMENT_MODE} from
-  './distributed-transaction-coordinator-constants.js';
+import {
+  participantIdentityOf,
+  statementTransactionIdentityOf,
+} from './distributed-transaction-identity.js';
+import {
+  PARTICIPANT_ENLISTMENT_MODE,
+  PARTICIPANT_STATUS,
+} from './distributed-transaction-coordinator-constants.js';
 import {
   queueTransactionOperation,
   settleTransactionOperation,
@@ -20,6 +25,8 @@ import {TRANSACTION_OPERATION_KIND} from
   '../../diagnostics/transaction-telemetry-collection.js';
 
 const LOCAL_STR_TYPED_CANCELLED = 'typed_transaction_cancelled';
+const LOCAL_STR_READ_ONLY_CLEANUP_FAILED =
+  'Volatile read-only participant attempt cleanup failed';
 const ROW_KEY_WAIT_CYCLE_DETECTED = 'ROW_KEY_WAIT_CYCLE_DETECTED';
 
 function settledCycleRollbacksOf(coordinator) {
@@ -75,6 +82,44 @@ async function settleCycleVictimTransaction(coordinator, sessionId, tx, result) 
     participantDetails: manifestParticipantDetails,
     rollback: rollbackResult,
   };
+}
+
+function isTransactionPristineBeforeRead(tx) {
+  const readOnlySize = tx.readOnlyParticipants instanceof Map ?
+    tx.readOnlyParticipants.size : 0;
+  return tx.participants.size === 0 &&
+    readOnlySize === 0 &&
+    tx.writeOperations.length === 0 &&
+    tx.transactionRowInserted !== true &&
+    tx.participantSetState === PARTICIPANT_SET_STATE.OPEN;
+}
+
+async function releaseNewReadOnlyParticipants(coordinator, tx, beforeKeys) {
+  if (!(tx.readOnlyParticipants instanceof Map) || tx.readOnlyParticipants.size === 0) {
+    return;
+  }
+  const toRelease = [];
+  for (const [partitionId, participant] of tx.readOnlyParticipants.entries()) {
+    if (beforeKeys.has(partitionId)) continue;
+    tx.readOnlyParticipants.delete(partitionId);
+    if (participant?.status === PARTICIPANT_STATUS.ACTIVE) {
+      toRelease.push(partitionId);
+    }
+  }
+  await Promise.allSettled(toRelease.map(async (partitionId) => {
+    try {
+      await coordinator.rollbackParticipant(
+        tx.sessionId,
+        partitionId,
+        participantIdentityOf(tx, partitionId),
+      );
+    } catch (error) {
+      coordinator.logger?.debug?.(
+        LOCAL_STR_READ_ONLY_CLEANUP_FAILED,
+        {transactionId: tx.transactionId, partitionId, error: error?.message || String(error)},
+      );
+    }
+  }));
 }
 
 const distributedTransactionStatementMethods = {
@@ -216,6 +261,12 @@ const distributedTransactionStatementMethods = {
           enlistmentMode = PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
           options = {},
         ) => this.enlistParticipantsOwned(sessionId, partitionIds, enlistmentMode, options),
+        isPristineBeforeRead: () => isTransactionPristineBeforeRead(tx),
+        snapshotReadOnlyParticipantKeys: () => new Set(
+          tx.readOnlyParticipants instanceof Map ? tx.readOnlyParticipants.keys() : [],
+        ),
+        releaseAttemptReadOnlyParticipants: (beforeKeys) =>
+          releaseNewReadOnlyParticipants(this, tx, beforeKeys),
       });
     });
   },

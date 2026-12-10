@@ -18,6 +18,10 @@ import {
   FANOUT_PLAN_KIND, assertQueryParametersBound, buildPrimaryKeyOrderBy,
   createParameterResolver, extractCatalogSchema, resolveExpectedOutputColumns,
 } from './distributed/distributed-select-fanout-plan.js';
+import {
+  buildSelectPartitionExecOptions,
+  resolvePlannedExpectedPartitionVersion,
+} from './distributed/distributed-plan-partition-epoch.js';
 import {classifySingleTableStatement} from './distributed/distributed-select-fanout-soundness.js';
 import {
   SEMI_FILTER_KIND, andCombineConjuncts, buildJoinKeyInFilter,
@@ -264,22 +268,11 @@ const queryExecutorJoinExecutionMethods = {
     const preferLeader =
       options.preferLeader === true || options.requireLeader === true ||
       Boolean(tableName && INITIAL_PARTITION_IDS[tableName]);
-    const buildExecOpts = (maxBytes, maxRows) => ({
-      sessionId: options.sessionId,
-      transactionIdentity: options.transactionIdentity,
-      deliveryPriority: options.deliveryPriority,
-      routingReadinessDimension: options.routingReadinessDimension,
-      timeoutMs: options.timeoutMs,
-      timeoutBudget: options.timeoutBudget || null,
-      cancellationToken: options.cancellationToken || null,
-      resultMaxBytes: maxBytes,
-      resultMaxRows: maxRows,
-      tableName,
-      safeIntegers: true,
-      ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
-      ...(options.requireLeader === true ? {requireLeader: true} : {}),
-      ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
-    });
+    const expectedPartitionVersion =
+      resolvePlannedExpectedPartitionVersion(options, tableName);
+    const buildExecOpts = (maxBytes, maxRows) => buildSelectPartitionExecOptions(
+      options, tableName, expectedPartitionVersion, maxBytes, maxRows,
+    );
 
     const results = await this.executeOnPartitions(
       partitionIds,
@@ -453,6 +446,7 @@ const queryExecutorJoinExecutionMethods = {
           options,
           edgePlan.tableName,
           fanoutMetrics,
+          edgePlan.alias || edgePlan.ref || null,
         );
         if (!joinFetch.ok) {
           return joinFetch;
@@ -619,10 +613,13 @@ const queryExecutorJoinExecutionMethods = {
     options,
     tableName,
     fanoutMetrics,
+    tableAlias = null,
   ) {
     if (partitionIds.length === 0) {
       return {ok: true, results: [], rows: []};
     }
+    const expectedPartitionVersion =
+      resolvePlannedExpectedPartitionVersion(options, tableName, tableAlias);
     const results = await this.executeOnPartitions(
       partitionIds,
       sql,
@@ -631,22 +628,7 @@ const queryExecutorJoinExecutionMethods = {
       true,
       options.preferLeader === true || options.requireLeader === true,
       options.preferSameLatencyGroup === true,
-      {
-        sessionId: options.sessionId,
-        transactionIdentity: options.transactionIdentity,
-        deliveryPriority: options.deliveryPriority,
-        routingReadinessDimension: options.routingReadinessDimension,
-        timeoutMs: options.timeoutMs,
-        timeoutBudget: options.timeoutBudget || null,
-        resultMaxBytes: options.resultMaxBytes,
-        resultMaxRows: options.resultMaxRows,
-        cancellationToken: options.cancellationToken || null,
-        tableName,
-        safeIntegers: true,
-        ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
-        ...(options.requireLeader === true ? {requireLeader: true} : {}),
-        ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
-      },
+      buildSelectPartitionExecOptions(options, tableName, expectedPartitionVersion),
     );
     fanoutMetrics.push(this.getLastCoordinatorMetrics());
     const failures = results.filter((result) => !result.success);

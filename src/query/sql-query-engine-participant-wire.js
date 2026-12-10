@@ -92,6 +92,7 @@ const ANSWER_FAILURE_FIELDS = Object.freeze([
   'deadlockDetected',
   'deliveryDisposition',
   'errorCode',
+  'partitionId',
 ]);
 const OPERATION_FAILURE_MESSAGE = Object.freeze({
   [QUERY_OPERATION.BEGIN]: QUERY_ERROR_MSG.BEGIN_FAILED,

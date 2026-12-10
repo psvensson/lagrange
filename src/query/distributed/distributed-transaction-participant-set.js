@@ -2,7 +2,19 @@
  * Append-only while OPEN; the same exact-text CAS closes it before decisions.
  * NULL is unknown legacy authority, never an empty set. */
 import {PARTICIPANT_SET_STATE} from '../../constants/index.js';
-import {QUERY_ERROR_CODE, QUERY_ERROR_MSG} from '../query-constants.js';
+import {
+  PARTICIPANT_TRANSACTION_FAILURE_CODE,
+} from '../../partition/partition-participant-transaction-constants.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../../partition/partition-membership-recovery-constants.js';
+import {
+  QUERY_ERROR_CODE,
+  QUERY_ERROR_MSG,
+} from '../query-constants.js';
+import {
+  QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
+} from '../query-execution-budget.js';
 import {
   isTransactionIdCollision,
   participantIdOf,
@@ -125,7 +137,26 @@ function readOnlyParticipantsOf(tx) {
   return tx.readOnlyParticipants;
 }
 
+const NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES = Object.freeze(new Set([
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.REMOVAL_FENCED,
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+  QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+  QUERY_ERROR_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+]));
+
+function isNonRetryableBeginTopologyFailure(error) {
+  return Boolean(
+    error &&
+    (NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES.has(error.failureCode) ||
+      NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES.has(error.errorCode)),
+  );
+}
+
 function isDeferredParticipantBeginFailure(error) {
+  if (isNonRetryableBeginTopologyFailure(error)) {
+    return false;
+  }
   return Boolean(
     error &&
     (error[PARTICIPANT_ANSWER_DISPOSITION_FIELD] ===
@@ -134,16 +165,31 @@ function isDeferredParticipantBeginFailure(error) {
   );
 }
 
+function buildBeginRequestIdentity(tx, partitionId, options = null) {
+  const identity = participantIdentityOf(tx, partitionId);
+  if (!options || (options.timeoutMs === undefined && !options.timeoutBudget &&
+      !options.cancellationToken)) {
+    return identity;
+  }
+  return {
+    ...identity,
+    ...(options.timeoutMs !== undefined ? {timeoutMs: options.timeoutMs} : {}),
+    ...(options.timeoutBudget ? {timeoutBudget: options.timeoutBudget} : {}),
+    ...(options.cancellationToken ? {cancellationToken: options.cancellationToken} : {}),
+  };
+}
+
 async function beginParticipantWithDeferRetry(
   coordinator,
   tx,
   sessionId,
   partitionId,
+  options = null,
 ) {
   const invokeBegin = () => coordinator.beginParticipant(
     sessionId,
     partitionId,
-    participantIdentityOf(tx, partitionId),
+    buildBeginRequestIdentity(tx, partitionId, options),
   );
   try {
     return await invokeBegin();
@@ -160,14 +206,16 @@ async function beginParticipantWithDeferRetry(
   }
 }
 
-async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested) {
+async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested, options = {}) {
   const readOnlyMap = readOnlyParticipantsOf(tx);
   const volatileTargets = requested.filter(
     (partitionId) => !tx.participants.has(partitionId),
   );
   const now = coordinator.now();
+  const newlyAddedKeys = new Set();
   for (const partitionId of volatileTargets) {
     if (!readOnlyMap.has(partitionId)) {
+      newlyAddedKeys.add(partitionId);
       readOnlyMap.set(partitionId, {
         workflowId: tx.workflowId,
         transactionId: tx.transactionId,
@@ -184,19 +232,29 @@ async function enlistReadOnlyParticipants(coordinator, tx, sessionId, requested)
   const newlyEnlisted = volatileTargets.filter(
     (partitionId) => readOnlyMap.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE,
   );
-  await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
-    await beginParticipantWithDeferRetry(
-      coordinator,
-      tx,
-      sessionId,
-      partitionId,
-    );
-    const participant = readOnlyMap.get(partitionId);
-    if (participant) {
-      participant.status = PARTICIPANT_STATUS.ACTIVE;
-      participant.updatedAt = coordinator.now();
+  try {
+    await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
+      await beginParticipantWithDeferRetry(
+        coordinator,
+        tx,
+        sessionId,
+        partitionId,
+        options,
+      );
+      const participant = readOnlyMap.get(partitionId);
+      if (participant) {
+        participant.status = PARTICIPANT_STATUS.ACTIVE;
+        participant.updatedAt = coordinator.now();
+      }
+    }));
+  } catch (error) {
+    for (const partitionId of newlyAddedKeys) {
+      if (readOnlyMap.get(partitionId)?.status === PARTICIPANT_STATUS.FAILED) {
+        readOnlyMap.delete(partitionId);
+      }
     }
-  }));
+    throw error;
+  }
   tx.updatedAt = coordinator.now();
   return {success: true, participants: coordinator.getOrderedParticipantIds(tx),
     newlyEnlisted};
@@ -376,7 +434,7 @@ const distributedTransactionParticipantSetMethods = {
     }
     const requested = Array.from(new Set(partitionIds || []));
     if (enlistmentMode === PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ) {
-      return enlistReadOnlyParticipants(this, tx, sessionId, requested);
+      return enlistReadOnlyParticipants(this, tx, sessionId, requested, options);
     }
     const registered = await this.ensureTransactionDurablyRegistered(tx);
     if (registered.success !== true) {
@@ -388,12 +446,22 @@ const distributedTransactionParticipantSetMethods = {
       tx.participants.get(partitionId)?.status !== PARTICIPANT_STATUS.ACTIVE);
     await settleAllOrThrow(newlyEnlisted.map(async (partitionId) => {
       const participant = tx.participants.get(partitionId);
-      await beginParticipantWithDeferRetry(
-        this,
-        tx,
-        sessionId,
-        partitionId,
-      );
+      try {
+        await beginParticipantWithDeferRetry(
+          this,
+          tx,
+          sessionId,
+          partitionId,
+          options,
+        );
+      } catch (error) {
+        if (participant?.status === PARTICIPANT_STATUS.FAILED &&
+            error?.deliveryDisposition ===
+              QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE) {
+          participant.beginPreSubmissionUnreached = true;
+        }
+        throw error;
+      }
       begun.push(participant);
     }));
     // The begin gate: a participant begun in this transaction is never

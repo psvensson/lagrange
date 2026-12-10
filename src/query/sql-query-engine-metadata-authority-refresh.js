@@ -3,8 +3,8 @@ import {
   CONTROL_PLANE_AUTHORITATIVE_READ_MODE,
   CONTROL_PLANE_READ_LEADER_MODE,
   applyAuthoritativeSystemTableRowsToCache,
-  evictAuthoritativeAbsentSystemTableRowsFromCache,
 } from '../control-plane/control-plane-system-table-gateway.js';
+import {evictAbsentCatalogRowsFromBatch} from './sql-query-engine-metadata-eviction.js';
 import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
 import {isValidLeaderReadAuthorityWitness} from
   '../control-plane/control-plane-authoritative-read-witness.js';
@@ -412,18 +412,40 @@ function buildCaughtFetchOutcome(error, cancellationToken) {
   };
 }
 
-function startAuthoritativeCatalogReads(gateway, targetName, readOptions) {
-  const fetchPromise = Promise.all([
+async function runAuthoritativeCatalogReadSequence(
+  gateway, targetName, readOptions, resolveRemainingMs,
+) {
+  const tableResult = await gateway.readAuthoritativeRows(
+    TABLES.TABLES, LOOKUP_TABLE_SQL, [targetName], readOptions,
+  );
+  const remainingMs = resolveRemainingMs();
+  if (remainingMs !== null && remainingMs <= 0) {
+    return {
+      outcome: METADATA_AUTHORITY_REFRESH_OUTCOME.UNAVAILABLE,
+      reason: METADATA_AUTHORITY_UNAVAILABLE_REASON.TIMEOUT,
+      errorMessage: '',
+    };
+  }
+  const followUpOptions = remainingMs !== null ?
+    {...readOptions, timeoutMs: remainingMs} :
+    readOptions;
+  const [partitionResult, serviceResult] = await Promise.all([
     gateway.readAuthoritativeRows(
-      TABLES.TABLES, LOOKUP_TABLE_SQL, [targetName], readOptions,
+      TABLES.PARTITIONS, LOOKUP_PARTITIONS_SQL, [targetName], followUpOptions,
     ),
     gateway.readAuthoritativeRows(
-      TABLES.PARTITIONS, LOOKUP_PARTITIONS_SQL, [targetName], readOptions,
+      TABLES.SERVICES, LOOKUP_SERVICES_SQL, [], followUpOptions,
     ),
-    gateway.readAuthoritativeRows(
-      TABLES.SERVICES, LOOKUP_SERVICES_SQL, [], readOptions,
-    ),
-  ]).then((results) => evaluateAuthoritativeReadBatch(results, targetName));
+  ]);
+  return evaluateAuthoritativeReadBatch(
+    [tableResult, partitionResult, serviceResult], targetName,
+  );
+}
+
+function startAuthoritativeCatalogReads(gateway, targetName, readOptions, resolveRemainingMs) {
+  const fetchPromise = runAuthoritativeCatalogReadSequence(
+    gateway, targetName, readOptions, resolveRemainingMs,
+  );
   fetchPromise.catch(() => {});
   return fetchPromise;
 }
@@ -441,9 +463,12 @@ async function fetchAuthoritativeTableRows(
     timeoutMs: budgetMs,
     ...(cancellationToken ? {cancellationToken} : {}),
   };
+  const resolveRemainingMs = () => resolveRemainingLookupBudgetMs(engine, queryOptions);
   const {raceEntries, cleanup} = createRaceCleanupGuard(budgetMs, cancellationToken);
   try {
-    const fetchPromise = startAuthoritativeCatalogReads(gateway, targetName, readOptions);
+    const fetchPromise = startAuthoritativeCatalogReads(
+      gateway, targetName, readOptions, resolveRemainingMs,
+    );
     return await Promise.race([fetchPromise, ...raceEntries]);
   } catch (error) {
     return buildCaughtFetchOutcome(error, cancellationToken);
@@ -510,25 +535,6 @@ function applyTableResultToStore(store, gateway, tableName, result, options = {}
   );
 }
 
-function evictStoreRow(store, gateway, systemTable, row, options = {}) {
-  if (!store || !row || typeof row !== LOCAL_STR_OBJECT) return;
-  evictAuthoritativeAbsentSystemTableRowsFromCache(
-    gateway,
-    store,
-    systemTable,
-    [row],
-    options,
-  );
-}
-
-function evictMatchingStoreRows(store, gateway, systemTable, predicate, options = {}) {
-  const rows = typeof store?.getAll === LOCAL_STR_FUNCTION ?
-    store.getAll(systemTable) || [] : [];
-  for (const row of rows) {
-    if (predicate(row)) evictStoreRow(store, gateway, systemTable, row, options);
-  }
-}
-
 function authorityOptionsFor(batchObservedAtMs, result) {
   const witness = result?.readAuthorityWitness || null;
   const ownObserved = witness && Number.isFinite(witness.observedAtMs) &&
@@ -536,30 +542,13 @@ function authorityOptionsFor(batchObservedAtMs, result) {
   return {authoritativeObservedAtMs: ownObserved, readAuthorityWitness: witness};
 }
 
-function evictAbsentCatalogRows(store, gateway, tableName, results, observedAtMs) {
-  if (!Array.isArray(results) || !store) return;
-  const tableResult = results[0];
-  if (isInvalidCatalogReadResult(tableResult, TABLES.TABLES, tableName)) return;
-  const partitionResultValid =
-    !isInvalidCatalogReadResult(results[1], TABLES.PARTITIONS, tableName);
-  const partitionOptions = authorityOptionsFor(
-    observedAtMs, partitionResultValid ? results[1] : null);
-  if (!hasAnyRowInResult(tableResult)) {
-    evictMatchingStoreRows(store, gateway, TABLES.TABLES,
-      (r) => r?.table_name === tableName || r?.table_id === tableName,
-      authorityOptionsFor(observedAtMs, tableResult));
-    evictMatchingStoreRows(store, gateway, TABLES.PARTITIONS,
-      (r) => r?.table_name === tableName, partitionOptions);
-  } else if (!hasAnyRowInResult(results[1]) && partitionResultValid) {
-    evictMatchingStoreRows(store, gateway, TABLES.PARTITIONS,
-      (r) => r?.table_name === tableName, partitionOptions);
-  }
-}
-
 function applyAuthoritativeRowsToStore(store, gateway, results, tableName = null) {
   if (!Array.isArray(results)) return false;
   const observedAtMs = resolveBatchObservedAtMs(results);
-  evictAbsentCatalogRows(store, gateway, tableName, results, observedAtMs);
+  const evicted = evictAbsentCatalogRowsFromBatch({
+    store, gateway, tableName, results, observedAtMs,
+    isInvalidCatalogReadResult, authorityOptionsFor,
+  });
   const [tableResult, partitionResult, serviceResult] = results;
   const tableApplied = applyTableResultToStore(
     store, gateway, TABLES.TABLES, tableResult,
@@ -570,7 +559,7 @@ function applyAuthoritativeRowsToStore(store, gateway, results, tableName = null
   const serviceApplied = applyTableResultToStore(
     store, gateway, TABLES.SERVICES, serviceResult,
     authorityOptionsFor(observedAtMs, serviceResult));
-  return tableApplied || partitionApplied || serviceApplied;
+  return evicted || tableApplied || partitionApplied || serviceApplied;
 }
 
 function hasAnyRowInResult(result) {

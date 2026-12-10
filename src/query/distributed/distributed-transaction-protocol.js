@@ -124,7 +124,10 @@ function getRollbackParticipantKeys(tx) {
   return Array.from(tx.participants.values())
     .filter(
       (participant) =>
-        participant.status !== PARTICIPANT_STATUS.ROLLED_BACK,
+        participant.status !== PARTICIPANT_STATUS.ROLLED_BACK &&
+        !(tx.recoveryDiscovered !== true &&
+          participant.status === PARTICIPANT_STATUS.FAILED &&
+          participant.beginPreSubmissionUnreached === true),
     )
     .map((participant) => participant.partitionId)
     .sort();

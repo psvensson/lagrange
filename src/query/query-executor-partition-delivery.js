@@ -24,6 +24,7 @@ import {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
+  canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
   handleNoHandlerReply,
@@ -128,12 +129,6 @@ function canAwaitDeniedRoutingRepair(
     (!awaitedRoutingRepair || hasPlanningRefreshPendingDenial(routingSnapshot));
 }
 
-function canRetryEmptyWriteCandidates(
-  attempt, maxAttempts, hasRoutableService, hasPartitionRecord,
-) {
-  return attempt < maxAttempts && (hasRoutableService || hasPartitionRecord);
-}
-
 function logNoWriteServiceForPartition(
   executor, hasRoutableService, partitionId, attempt, routingSnapshot,
 ) {
@@ -202,10 +197,11 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
         buildRouterDeliveryOptions, getRemainingExecutionBudgetMs,
         recoveryReadProbeMs, waitForRetryBudget,
       } = attemptBudget;
-      let candidateDeliveryAttempted = false;
+      let deliveryMayHaveReachedHandler = false;
+      let sawNoHandler = false;
       const buildPreSubmissionRouteFailureResult = (errorMessage, details = {}) => {
         const failureResult = buildFailureResult(errorMessage, details);
-        return candidateDeliveryAttempted ? failureResult : {
+        return deliveryMayHaveReachedHandler ? failureResult : {
           ...failureResult,
           deliveryDisposition: QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
         };
@@ -261,9 +257,14 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
         targetRetryTracker.creditElapsedWaitMs(retryDelayMs);
         return ok;
       };
+      const buildTimeoutFailure = () => buildPreSubmissionRouteFailureResult(
+        lastError || QUERY_ERROR_MSG.QUERY_TIMEOUT, buildTimeoutDetailsOf(lastFailureDetails),
+      );
       const returnReadAttemptsSpent = () => {
         attemptBudget.reportReadAttemptsSpent(currentMaxAttempts);
-        return buildLastFailureResult();
+        return buildPreSubmissionRouteFailureResult(
+          lastError || ERRORS.QUERY_FAILED, lastFailureDetails,
+        );
       };
       const candidateEligibility = createPartitionCandidateEligibility(
         this, partitionId, executionOptions);
@@ -344,20 +345,23 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           lastFailureDetails =
             buildQueryPartitionRoutingDenialFailureDetails(routingSnapshot);
           const hasRoutableService = routingSnapshot.routableServiceCount > 0;
-          const hasPartitionRecord = this.hasPartitionRecord(partitionId);
+          const hasActivePartitionRecord =
+            this.isPartitionVisibleInCachedActiveVersion(partitionId);
           if (!forRead) {
-            const canRetryWrite = canRetryEmptyWriteCandidates(
-              attempt, maxAttempts, hasRoutableService, hasPartitionRecord);
+            const canRetryWrite = canRetryEmptyWriteCandidates({
+              attempt, maxAttempts, hasRoutableService, hasActivePartitionRecord,
+              sawNoHandler, deliveryMayHaveReachedHandler,
+              readRetryLimit: this.getReadRetryAttemptLimit(), partitionId, executionOptions,
+            });
             lastError = resolveNoCandidateErrorMessage({
               forRead: false,
               hasRoutableService,
-              hasPartitionRecord,
+              hasPartitionRecord: hasActivePartitionRecord,
               isFinalWriteAttempt: !canRetryWrite,
             });
             if (canRetryWrite) {
               if (!(await waitForRetryBudget(this.leaderRetryDelayMs))) {
-                return settle(buildPreSubmissionRouteFailureResult(lastError ||
-                  QUERY_ERROR_MSG.QUERY_TIMEOUT, buildTimeoutDetailsOf(lastFailureDetails)));
+                return settle(buildTimeoutFailure());
               }
               continue;
             }
@@ -367,14 +371,14 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
           }
           lastError = QUERY_ERROR_MSG.PARTITION_SERVICE_NOT_FOUND;
           currentMaxAttempts = resolveReadPlanningMaxAttempts(routingSnapshot, currentMaxAttempts);
-          if (hasPartitionRecord && attempt < currentMaxAttempts) {
+          if (hasActivePartitionRecord && attempt < currentMaxAttempts) {
             if (!(await waitForRetryBudget(this.leaderRetryDelayMs))) {
-              return settle(buildDeadlineSpentFailureResult());
+              return settle(buildTimeoutFailure());
             }
             continue;
           }
           this.logNoServiceForPartition(partitionId, routingSnapshot);
-          return settle({...buildFailureResult(lastError, lastFailureDetails),
+          return settle({...buildPreSubmissionRouteFailureResult(lastError, lastFailureDetails),
             ...publishedLeaderGapOf(requireCanonicalLeader, routingSnapshot)});
         }
         const candidateState = createPartitionCandidateDeliveryState({
@@ -461,9 +465,10 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             candidateQueue.slice(candidateIndex + 1), mayRetry);
           if (moreUnstarted && readDelivery.wasProbed(serviceInfo)) continue;
           candidateState.markAttemptedAddress(address);
+          const priorAttemptMayHaveReachedHandler = deliveryMayHaveReachedHandler;
           const observeSubmission = () => {
             markRecoverySubmission();
-            candidateDeliveryAttempted = true;
+            deliveryMayHaveReachedHandler = true;
             notifyHedgeDeliveryObserver(executionOptions, partitionId, serviceInfo,
               address, serviceCandidates.length);
             this.logger.debug(QUERY_LOG_MSG.ROUTING_QUERY_TO_PARTITION, {partitionId, address});
@@ -605,6 +610,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             }
             if (deliveryTransportOf(delivery).reasonCode ===
                 TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER) {
+              deliveryMayHaveReachedHandler = priorAttemptMayHaveReachedHandler;
+              sawNoHandler = true;
               const errorMessage =
                 response.error || `${ERRORS.NO_HANDLER_FOR_ADDRESS} ${address}`;
               const shouldRefreshBreak = await handleNoHandlerReply({
@@ -697,6 +704,8 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               return settle(buildLastFailureResult());
             }
             if (isThrownNoHandlerFailure(this, errorMessage, error)) {
+              deliveryMayHaveReachedHandler = priorAttemptMayHaveReachedHandler;
+              sawNoHandler = true;
               const shouldRefreshBreak = await handleNoHandlerThrownError({
                 candidateState, serviceInfo, address, errorMessage, error,
                 forRead, requireCanonicalLeader, isLeaderPinnedDelivery,

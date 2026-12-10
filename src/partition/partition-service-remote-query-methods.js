@@ -232,11 +232,39 @@ function resolveRemoteWriteRoutingOutcome(
   return remoteQueryAnswer(service, settled.result, witness);
 }
 
+function isSourceCutoverActive(service) {
+  return service.splitReplication?.phase === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE ||
+    service.mergeReplication?.phase === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE;
+}
+
+function isSplitOrMergeReplicationBypass(payload) {
+  return Boolean(payload && (payload.splitMirrorOrigin ||
+    carriesSplitDescriptorIntent(payload) || usesSplitDescriptorIdentity(payload)));
+}
+
+function resolveOwnPartitionVersion(service) {
+  const row = service.systemTableCache?.get?.(TABLES.PARTITIONS, service.partitionId);
+  if (row?.partition_id !== service.partitionId) return null;
+  const version = Number(row.partition_version);
+  return Number.isSafeInteger(version) && version > 0 ? version : null;
+}
+
+function buildStalePartitionEpochRejection(service, expectedVersion, extra) {
+  service.logger.warn(PARTITION_SERVICE_LOG_MSG.STALE_PARTITION_EPOCH_REJECTED,
+    {partitionId: service.partitionId, expectedVersion, ...extra});
+  return {
+    success: false,
+    error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
+    errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+    partitionId: service.partitionId,
+  };
+}
+
 function writeRoutingRefusal(service, payload, isWriteOperation) {
-  if (!isWriteOperation) return null;
   const epochRejection = service.rejectStalePartitionEpochWrite(
-    payload[QUERY_PAYLOAD_FIELD_EXPECTED_PARTITION_VERSION]);
+    payload[QUERY_PAYLOAD_FIELD_EXPECTED_PARTITION_VERSION], payload);
   if (epochRejection !== null) return epochRejection;
+  if (!isWriteOperation) return null;
   const snapshotEpochRejection = rejectStaleSnapshotBatchEpochWrite(service, payload);
   if (snapshotEpochRejection !== null) return snapshotEpochRejection;
   if (service.role === RaftRole.LEADER) {
@@ -592,29 +620,17 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
    * @return {Object|null}
    * @private
    */
-  rejectStalePartitionEpochWrite(expectedVersion) {
-    if (!Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) {
-      return null;
+  rejectStalePartitionEpochWrite(expectedVersion, payload = null) {
+    if (!Number.isSafeInteger(expectedVersion) || expectedVersion <= 0) return null;
+    const bypass = isSplitOrMergeReplicationBypass(payload);
+    if (!bypass && isSourceCutoverActive(this)) {
+      return buildStalePartitionEpochRejection(this, expectedVersion, {cutoverActive: true});
     }
     const localVersion = this.resolveLocalActivePartitionVersion();
-    if (localVersion === null) {
-      return this.resolveEpochEvidenceGapOutcome(expectedVersion);
-    }
-    if (localVersion !== expectedVersion) {
-      this.logger.warn(
-        PARTITION_SERVICE_LOG_MSG.STALE_PARTITION_EPOCH_REJECTED,
-        {
-          partitionId: this.partitionId,
-          expectedVersion,
-          localVersion,
-        },
-      );
-      return {
-        success: false,
-        error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
-        errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
-        partitionId: this.partitionId,
-      };
+    if (localVersion === null) return this.resolveEpochEvidenceGapOutcome(expectedVersion);
+    const ownVer = bypass ? null : resolveOwnPartitionVersion(this);
+    if (localVersion !== expectedVersion || (ownVer !== null && ownVer !== expectedVersion)) {
+      return buildStalePartitionEpochRejection(this, expectedVersion, {localVersion, ownVer});
     }
     return null;
   },
@@ -646,22 +662,8 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
    * @private
    */
   resolveEpochEvidenceGapOutcome(expectedVersion) {
-    const cutoverActive =
-      this.splitReplication?.phase ===
-        PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE ||
-      this.mergeReplication?.phase ===
-        PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE;
-    if (cutoverActive) {
-      this.logger.warn(
-        PARTITION_SERVICE_LOG_MSG.STALE_PARTITION_EPOCH_REJECTED,
-        {partitionId: this.partitionId, expectedVersion, evidenceGap: true},
-      );
-      return {
-        success: false,
-        error: PARTITION_SERVICE_ERROR_MSG.STALE_PARTITION_EPOCH_WRITE,
-        errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
-        partitionId: this.partitionId,
-      };
+    if (isSourceCutoverActive(this)) {
+      return buildStalePartitionEpochRejection(this, expectedVersion, {evidenceGap: true});
     }
     this.logger.info(
       PARTITION_SERVICE_LOG_MSG.PARTITION_EPOCH_EVIDENCE_DEFERRED,

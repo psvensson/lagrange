@@ -1,3 +1,6 @@
+import {
+  classifySystemPartition,
+} from '../bootstrap/system-partition-classification.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {pickTypedWriteAnswer} from '../partition/partition-write-kernel.js';
 import {
@@ -18,6 +21,7 @@ import {QUERY_RESULT_BUDGET_ERROR_CODE} from './query-result-budget.js';
 
 const {
   ERRORS,
+  QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
   QUERY_EXECUTOR_LITERAL,
   QUERY_ROUTING_REPAIR_REASON,
@@ -398,7 +402,8 @@ async function shouldBreakForPublishedLeaderReadRefusal({
 
 function isDeterministicNonRetryableReadErrorCode(errorCode) {
   return errorCode === ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE ||
-    errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED;
+    errorCode === QUERY_RESULT_BUDGET_ERROR_CODE.BYTES_EXHAUSTED ||
+    errorCode === QUERY_ERROR_CODE.STALE_PARTITION_EPOCH;
 }
 
 // Deterministic payload/frame size refusals will fail identically on every
@@ -435,10 +440,26 @@ function resolveCaughtDeliveryErrorMessage(error) {
     ERRORS.QUERY_FAILED;
 }
 
+function canRetryEmptyWriteCandidates({
+  attempt, maxAttempts, hasRoutableService, hasActivePartitionRecord,
+  sawNoHandler, deliveryMayHaveReachedHandler, readRetryLimit, partitionId, executionOptions,
+}) {
+  if (!hasActivePartitionRecord && executionOptions?.postAdmissionSettlement !== true) {
+    return false;
+  }
+  const sawNoHandlerOnly = sawNoHandler && !deliveryMayHaveReachedHandler;
+  const effectiveMax = sawNoHandlerOnly &&
+    executionOptions?.postAdmissionSettlement !== true &&
+    !classifySystemPartition(partitionId).isSystemPartition ?
+    Math.min(maxAttempts, readRetryLimit) : maxAttempts;
+  return attempt < effectiveMax && (hasRoutableService || hasActivePartitionRecord);
+}
+
 export {
   applySuccessfulCandidateAffinity,
   buildQueryPartitionCandidateFailureDetails,
   buildQueryPartitionRoutingDenialFailureDetails,
+  canRetryEmptyWriteCandidates,
   clearPinnedCandidateAddress,
   createPublishedLeaderRefreshState,
   handleNoHandlerReply,

@@ -78,14 +78,23 @@ function resolveFenceVersion(indexService, tableName) {
   return engine.resolveWriteFencePartitionVersion(info);
 }
 
+const PARTITION_EXECUTION_FAILURE_COPY_FIELDS = Object.freeze([
+  'errorCode',
+  'failureCode',
+  'refusalLayer',
+  'deliveryDisposition',
+]);
+
 function createPartitionExecutionFailureError(partitionId, res) {
   const err = createParticipantUnavailableError(partitionId);
   if (res?.error) {
     err.message = `${err.message}: ${res.error}`;
   }
-  if (res?.errorCode) err.errorCode = res.errorCode;
-  if (res?.failureCode) err.failureCode = res.failureCode;
-  if (res?.refusalLayer) err.refusalLayer = res.refusalLayer;
+  err.partitionId = partitionId;
+  for (const field of PARTITION_EXECUTION_FAILURE_COPY_FIELDS) {
+    if (res?.[field]) err[field] = res[field];
+  }
+  if (res?.deferRetry === true) err.deferRetry = true;
   return err;
 }
 
@@ -129,6 +138,10 @@ async function executePartitionStatement(
 async function executePartitionReadSql(indexService, partitionId, sql, params = [], options = {}) {
   const deliveryOptions = {
     ...(options.tableName ? {tableName: options.tableName} : {}),
+    ...(options.expectedPartitionVersion !== null &&
+        options.expectedPartitionVersion !== undefined ?
+      {expectedPartitionVersion: options.expectedPartitionVersion} :
+      {}),
   };
   const res = await executePartitionStatement(indexService, {
     partitionId,

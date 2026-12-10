@@ -64,6 +64,24 @@ function collectCachedPartitionServiceRows(systemCache, partitionId) {
   return [];
 }
 
+function readCachedPositiveVersion(value) {
+  const version = Number(value);
+  return Number.isSafeInteger(version) && version > 0 ? version : null;
+}
+
+function readCachedPartitionRowDirect(systemCache, partitionId) {
+  return systemCache?.get?.(TABLES.PARTITIONS, partitionId) || null;
+}
+
+function readCachedTableActiveVersion(systemCache, partitionRow) {
+  const byId = partitionRow.table_id ?
+    systemCache?.get?.(TABLES.TABLES, partitionRow.table_id) : null;
+  const tableRow = byId ||
+    (partitionRow.table_name ?
+      systemCache?.get?.(TABLES.TABLES, partitionRow.table_name) : null);
+  return readCachedPositiveVersion(tableRow?.active_partition_version);
+}
+
 const queryExecutorPartitionRoutingSnapshotMethods = {
   /**
    * Build one owner-style snapshot for partition routing diagnostics.
@@ -744,6 +762,15 @@ const queryExecutorPartitionRoutingSnapshotMethods = {
       }
     }
     return this.getOverlayPartitionRecord(partitionId) !== null;
+  },
+
+  isPartitionVisibleInCachedActiveVersion(partitionId) {
+    if (!this.hasPartitionRecord(partitionId)) return false;
+    const row = readCachedPartitionRowDirect(this.systemCache, partitionId);
+    const partVer = readCachedPositiveVersion(row?.partition_version);
+    if (partVer === null) return true;
+    const activeVer = readCachedTableActiveVersion(this.systemCache, row);
+    return activeVer === null || partVer === activeVer;
   },
 };
 

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2664,
+    "unit": 2666,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3048,
-  "digest": "fnv1a32-e98498f4",
+  "censusSize": 3050,
+  "digest": "fnv1a32-3dcfc652",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1877,6 +1877,8 @@
     "test/query/schema-provisioning-retry-row-read.test.js": "unit",
     "test/query/schema-provisioning-transient-collision.test.js": "unit",
     "test/query/select-no-from.test.js": "unit",
+    "test/query/select-split-retirement-replan.test.js": "unit",
+    "test/query/select-split-retirement-transaction.test.js": "unit",
     "test/query/self-published-leader-term-fenced-peer-probing.test.js": "unit",
     "test/query/service-lifecycle-call-invocation.test.js": "unit",
     "test/query/service-lifecycle-sql-control-surface.test.js": "unit",

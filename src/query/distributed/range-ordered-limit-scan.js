@@ -16,6 +16,9 @@ import {
   decodePartitionBoundaryValue,
 } from '../../partition/partition-boundary-representation.js';
 import {compareRoutingKeys} from '../../partition/split-key-comparator.js';
+import {
+  resolvePlannedExpectedPartitionVersion,
+} from './distributed-plan-partition-epoch.js';
 import {EXPR_TYPE, SQL_DEFAULT_COLLATION} from '../parser-constants.js';
 import {
   extractRawPartitionBounds,
@@ -370,6 +373,7 @@ function remainingBudget(limit, used) {
 }
 
 function buildRangeStepExecOptions(options, tableName, accumulatedBytes, accumulatedRows) {
+  const expectedPartitionVersion = resolvePlannedExpectedPartitionVersion(options, tableName);
   return {
     sessionId: options.sessionId,
     transactionIdentity: options.transactionIdentity,
@@ -382,6 +386,7 @@ function buildRangeStepExecOptions(options, tableName, accumulatedBytes, accumul
     resultMaxRows: remainingBudget(options.resultMaxRows, accumulatedRows),
     tableName,
     safeIntegers: true,
+    ...(expectedPartitionVersion !== null ? {expectedPartitionVersion} : {}),
     ...(options.ownerFactFloor ? {ownerFactFloor: options.ownerFactFloor} : {}),
     ...(options.requireLeader === true ? {requireLeader: true} : {}),
     ...(options.readAuthority ? {readAuthority: options.readAuthority} : {}),
