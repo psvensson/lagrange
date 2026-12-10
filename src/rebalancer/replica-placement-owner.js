@@ -16,8 +16,9 @@ import {PLACEMENT_RESULT_FIELD} from '../partition/partition-placement-admission
 import {LEDGER_PARTITION_ID, isOccupyingCopy, readPlacementCensus} from '../partition/partition-placement-admission-decision.js';
 import {COPY_MOVE_TYPES, buildPassOrderedCandidates, buildTargetCapacityRanker,
   classifyNodeStorageExclusion, computeCopyWaitingDemand, createPlacementDecisionDiagnostics,
-  decideCopyCapacity, recordAdmittedCopyOccupancy, resolveOwnerMoveCopyLimits, saturatedTargetsOf,
-  sourceLimitOf, summarizeCopyOccupancy, targetLimitOf} from './replica-placement-owner-capacity.js';
+  decideCopyCapacity, readOwnerCommittedCopyOccupancy, recordAdmittedCopyOccupancy,
+  reevaluateCopyCandidateTarget, resolveOwnerMoveCopyLimits, saturatedTargetsOf, sourceLimitOf,
+  summarizeCopyOccupancy, targetLimitOf} from './replica-placement-owner-capacity.js';
 import {createAdaptivePlacementBudgetController} from './replica-placement-adaptive-budget.js';
 import {requestPlacementAdmission, requestPlacementHoldRelease} from '../partition/partition-placement-admission.js';
 import {isWriteOutcomeUnknown, resolveEntryId} from '../partition/partition-write-kernel.js';
@@ -33,8 +34,9 @@ import {COLLABORATOR, REPLICA_PLACEMENT_OWNER_COLLABORATOR_INVALID, invalidColla
 import {PLACEMENT_ADMISSION_STOP_REASON as ADMISSION_STOP, PLACEMENT_CLASS, PLACEMENT_CLEARING_TRIGGER, PLACEMENT_COPY_CAPACITY,
   PLACEMENT_DEFICIT_KIND, PLACEMENT_DISPATCH_HOLD, PLACEMENT_OUTCOME, PLACEMENT_TRIGGER} from
   './replica-placement-owner-constants.js';
-import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, buildPartitionReplicaRows, evaluateDeficitContext,
-  evaluatePartitionDeficit, readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
+import {PLACEMENT_DEFICIT_STATE, buildDeficitContext, buildPartitionReplicaRows,
+  countHostedReplicasByNode, evaluateDeficitContext,
+  readPartitionPlacementRowsFromCache, readPlacementNodeInputs,
   resolvePartitionRowExclusion} from './replica-placement-owner-deficits.js';
 import {
   canAdmitRemoveUnderPass, resolveAdmissibleCandidateUnderPass,
@@ -527,9 +529,12 @@ class ReplicaPlacementOwner {
   }
   evaluatePassPartitions(inputsByPartition, nodeInput, saturatedTargetNodeIds,
     storageExcludedTargets, targetCapacityRanker = null, preliminary = null,
-    retainContext = false) {
+    retainContext = false, hostedReplicaCountsByNode = null) {
+    const counts = hostedReplicaCountsByNode ?? (preliminary ? null : countHostedReplicasByNode(
+      inputsByPartition, nodeInput.eligibility, readOwnerCommittedCopyOccupancy(this)?.byTarget));
     const targetInputs = {eligibility: nodeInput.eligibility, saturatedTargetNodeIds,
-      storageExcludedTargets, targetCapacityRanker};
+      storageExcludedTargets, targetCapacityRanker,
+      ...(counts ? {hostedReplicaCountsByNode: counts} : {})};
     if (preliminary) {
       // Only this synchronous budget turn shares replica and membership inputs.
       return preliminary.map((entry) => entry.evaluation.state === PLACEMENT_DEFICIT_STATE.NONE ?
@@ -548,27 +553,8 @@ class ReplicaPlacementOwner {
     if (!COPY_MOVE_TYPES.has(candidate.move.type)) return candidate.move.targetNodeId;
     return candidate.move.copySourceNodeId;
   }
-  shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy, budgetSnapshot) {
-    if (!COPY_MOVE_TYPES.has(candidate.move.type)) return false;
-    const targetNodeId = candidate.move.targetNodeId;
-    return saturatedTargets.has(targetNodeId) ||
-      Boolean(budgetSnapshot && occupancy?.byTarget.get(targetNodeId));
-  }
-  reevaluateSaturatedTarget(candidate, inputsByPartition, nodeInput, saturatedTargets,
-    storageExcludedTargets, targetCapacityRanker, occupancy, budgetSnapshot) {
-    if (!this.shouldReevaluateCopyTarget(candidate, saturatedTargets, occupancy, budgetSnapshot)) {
-      return candidate;
-    }
-    const ranker = buildTargetCapacityRanker(
-      budgetSnapshot, nodeInput.eligibility.eligibleNodeIds) || targetCapacityRanker || null;
-    const input = inputsByPartition.get(candidate.partitionId);
-    const reevaluated = evaluatePartitionDeficit({
-      partitionId: candidate.partitionId, replicationFactor: input.replicationFactor,
-      replicaRows: input.replicaRows, eligibility: nodeInput.eligibility,
-      saturatedTargetNodeIds: saturatedTargets, storageExcludedTargets,
-      targetCapacityRanker: ranker,
-    });
-    return reevaluated.state === PLACEMENT_DEFICIT_STATE.CANDIDATE ? reevaluated.candidate : null;
+  reevaluateSaturatedTarget(candidate, context) {
+    return reevaluateCopyCandidateTarget(candidate, context);
   }
   async isCandidateAdmissibleNow(candidate, repairWaitingSourceNodeIds, occupancy, pass,
     budgetSnapshot = null) {
@@ -615,15 +601,12 @@ class ReplicaPlacementOwner {
   }
   async proposeOrderedCandidate(rawCandidate, context, progress) {
     const {inputsByPartition, repairWaitingSourceNodeIds, nodeInput,
-      busyPartitions, occupancy, saturatedTargets, storageExcludedTargets,
-      budgetSnapshot, targetCapacityRanker, pass} = context;
+      busyPartitions, budgetSnapshot, pass} = context;
     if (busyPartitions.has(rawCandidate.partitionId)) {
       pass.decisionDiagnostics?.disposition(rawCandidate.partitionId, DISPOSITION.PARTITION_BUSY);
       return null;
     }
-    const candidate = this.reevaluateSaturatedTarget(rawCandidate, inputsByPartition,
-      nodeInput, saturatedTargets, storageExcludedTargets, targetCapacityRanker,
-      occupancy, budgetSnapshot);
+    const candidate = this.reevaluateSaturatedTarget(rawCandidate, context);
     if (candidate === null) {
       pass.decisionDiagnostics?.disposition(rawCandidate.partitionId,
         DISPOSITION.SATURATED_TARGET_REEVALUATION);
@@ -687,8 +670,8 @@ class ReplicaPlacementOwner {
       recordAdmittedOperation(pass, operationId);
       busyPartitions.add(candidate.partitionId);
       state.incompleteCount += 1;
-      state.copyCount += recordAdmittedCopyOccupancy(
-        candidate, occupancy, saturatedTargets, context.budgetSnapshot);
+      state.copyCount += recordAdmittedCopyOccupancy(candidate, occupancy, saturatedTargets,
+        context.budgetSnapshot, context.hostedReplicaCountsByNode);
       if (candidate.placementClass === PLACEMENT_CLASS.LEDGER &&
           !(await this.releaseAdmittedLedgerHold(operationId, state, pass))) {
         return ADMISSION_STOP.LEDGER_HOLD_CHECKPOINT;
@@ -741,8 +724,10 @@ class ReplicaPlacementOwner {
     const promotedByPartition = promotedVoterReplicaIdsByPartition(census);
     const inputsByPartition = this.readPassPartitionInputs(busyPartitions, promotedByPartition,
       pass.decisionDiagnostics);
+    const hostedReplicaCountsByNode = countHostedReplicasByNode(
+      inputsByPartition, nodeInput.eligibility, occupancy.byTarget);
     const preliminary = this.evaluatePassPartitions(inputsByPartition, nodeInput, new Set(),
-      storageExcludedTargets, null, null, true);
+      storageExcludedTargets, null, null, true, hostedReplicaCountsByNode);
     const {waitingBySource, waitingByTarget} = computeCopyWaitingDemand(preliminary,
       nodeInput.formation, nodeInput.eligibility.eligibleNodeIds, storageExcludedTargets);
     const budgetSnapshot = this.adaptiveBudgetController ?
@@ -765,7 +750,7 @@ class ReplicaPlacementOwner {
       repairWaitingSourceNodeIds: prepared.repairWaitingSourceNodeIds, nodeInput,
       busyPartitions, occupancy, saturatedTargets,
       storageExcludedTargets: effectiveExcludedTargets,
-      budgetSnapshot, targetCapacityRanker, pass,
+      budgetSnapshot, targetCapacityRanker, hostedReplicaCountsByNode, pass,
       incompleteCount: census.filter((r) => r.incomplete).length,
       copyCount: occupancy.copies.length,
       ledgerIncomplete: census.some((r) => r.incomplete &&

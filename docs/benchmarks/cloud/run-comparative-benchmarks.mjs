@@ -52,6 +52,7 @@ import {
   runComparativeCampaign,
 } from '../../../test/distributed/harness/comparative-benchmark-campaign-runner.js';
 import {
+  buildPreTeardownDiagnosticsCollector,
   buildPreparedDeployOpts,
   buildResearchSubstrateDeps,
   campaignImagesByRole,
@@ -504,6 +505,8 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
     file: opts.rawObservationsPath, profileClass: manifest.plan.profileClass});
   let deploymentSeq = 0;
   const pendingStorageByHost = new Map();
+  const datasetByRunId = new Map();
+  const datasetOfRun = (run) => datasetByRunId.get(run?.runId) ?? null;
   const deployArm = (run, {signal = null, deadlineAtMs = null} = {}) => {
     deploymentSeq += 1;
     const subDir = opts.storageRoot ? `${run.runId}-d${deploymentSeq}` : null;
@@ -575,7 +578,7 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
         // The retained statement files of every run come into the campaign evidence.
         campaignEvidenceDir: evidenceDir,
       });
-      return createWorkloadRunExecutor({
+      const executor = createWorkloadRunExecutor({
         clientHost: client.ip,
         colocationAllowed: single,
         runWorkload: (request, run, callOpts = {}) => remoteRunner(request, run, callOpts),
@@ -586,6 +589,13 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
           hostFacts: facts[hosts.indexOf(client)],
         }),
       });
+      return async (params) => {
+        const result = await executor(params);
+        if (params?.run?.runId && result?.dataset) {
+          datasetByRunId.set(params.run.runId, result.dataset);
+        }
+        return result;
+      };
     })(),
     inspectProducts: (deployment) => observeProductsAfterWindow({
       sshRun,
@@ -603,8 +613,11 @@ async function runPreparedCampaign({opts, manifest, hosts, sshRun, facts, physic
     } : {}),
     teardownRun: teardown,
     appendRecords: (records) => recordWriter.appendRecords(records),
+    collectNodeLogs: buildPreTeardownDiagnosticsCollector({
+      includeNodeLogs: false, evidenceDir, sshRun, opts, datasetOfRun,
+    }),
     ...buildResearchSubstrateDeps({
-      substrate, roundTrip, atDeployment, sshRun, opts, client, manifest, evidenceDir,
+      substrate, roundTrip, atDeployment, sshRun, opts, client, manifest, evidenceDir, datasetOfRun,
     }),
     formationFailFastStatePath: opts.formationFailFastStatePath ?
       path.resolve(REPO_ROOT, opts.formationFailFastStatePath) : null,

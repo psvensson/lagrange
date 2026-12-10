@@ -12,6 +12,7 @@
 // The copy source of a copy is the partition's current
 // Raft leader (WP-A). REBALANCE (load and affinity scoring) stays with the
 // target scorer and is not derived here.
+import {createHash} from 'node:crypto';
 import {projectNodeLivenessSemantics} from
   '../control-plane/node-liveness-semantic-projection.js';
 import {SERVE_ELIGIBILITY_STATE} from '../control-plane/serve-eligibility-record-decision.js';
@@ -47,6 +48,9 @@ const SKIPPED_PARTITION_STATUSES = Object.freeze(new Set(['splitting', 'merging'
 const EXCLUDED_INACTIVE_EPOCH_REASON = 'inactive_partition_epoch';
 const EXCLUDED_RETIRING_GROUP_REASON = 'group_retiring';
 const PARTITION_ROW_ELIGIBLE = Object.freeze({excluded: false, reason: null});
+const RENDEZVOUS_HASH_ALGORITHM = 'sha256';
+const RENDEZVOUS_HASH_ENCODING = 'hex';
+const RENDEZVOUS_KEY_SEPARATOR = '\u0000';
 
 function buildExcludedPartitionRow(reason) {
   return Object.freeze({excluded: true, reason});
@@ -294,33 +298,102 @@ function hostCountsOf(replicas, eligibility) {
   return counts;
 }
 
-function rankTargetsByRemainingCapacity(candidates, targetCapacityRanker) {
-  if (!targetCapacityRanker || candidates.length <= 1) {
+function rendezvousNodeScore(partitionId, nodeId) {
+  return createHash(RENDEZVOUS_HASH_ALGORITHM)
+    .update(`${partitionId}${RENDEZVOUS_KEY_SEPARATOR}${nodeId}`)
+    .digest(RENDEZVOUS_HASH_ENCODING);
+}
+
+function buildHrwScoreMap(candidates, partitionId) {
+  if (typeof partitionId !== 'string' || partitionId.length === 0) return null;
+  const scores = new Map();
+  for (const nodeId of candidates) {
+    scores.set(nodeId, rendezvousNodeScore(partitionId, nodeId));
+  }
+  return scores;
+}
+
+function compareRankedTargets(left, right, ranker, hostedCounts, hrwScores) {
+  if (ranker) {
+    const capacityDiff = ranker(right) - ranker(left);
+    if (capacityDiff !== 0) return capacityDiff;
+  }
+  if (hostedCounts) {
+    const countDiff = (hostedCounts.get(left) ?? 0) - (hostedCounts.get(right) ?? 0);
+    if (countDiff !== 0) return countDiff;
+  }
+  if (hrwScores) {
+    const hrwDiff = compareText(hrwScores.get(right), hrwScores.get(left));
+    if (hrwDiff !== 0) return hrwDiff;
+  }
+  return compareText(left, right);
+}
+
+function rankTargetsByRemainingCapacity(
+  candidates,
+  {targetCapacityRanker = null, hostedReplicaCountsByNode = null, partitionId = null} = {},
+) {
+  if (candidates.length <= 1) return candidates;
+  const hrwScores = buildHrwScoreMap(candidates, partitionId);
+  if (!targetCapacityRanker && !hostedReplicaCountsByNode && !hrwScores) {
     return candidates;
   }
-  return [...candidates].sort((left, right) => {
-    const diff = targetCapacityRanker(right) - targetCapacityRanker(left);
-    return diff !== 0 ? diff : compareText(left, right);
-  });
+  return [...candidates].sort((left, right) => compareRankedTargets(
+    left, right, targetCapacityRanker, hostedReplicaCountsByNode, hrwScores,
+  ));
+}
+
+function addInFlightOccupancyCounts(counts, occupancyByTarget, lostNodeIds) {
+  if (!occupancyByTarget) return;
+  for (const [nodeId, count] of occupancyByTarget) {
+    if (count > 0 && !lostNodeIds?.has(nodeId)) {
+      counts.set(nodeId, (counts.get(nodeId) ?? 0) + count);
+    }
+  }
+}
+
+function isLiveReplicaRow(replica, lostNodeIds) {
+  return replica.failedCreate !== true && replica.failed !== true &&
+    !lostNodeIds?.has(replica.nodeId);
+}
+
+function countHostedReplicasByNode(inputsByPartition, eligibility, occupancyByTarget = null) {
+  const counts = new Map();
+  const lostNodeIds = eligibility?.lostNodeIds;
+  for (const {replicaRows} of inputsByPartition.values()) {
+    for (const replica of replicaRows) {
+      if (!isLiveReplicaRow(replica, lostNodeIds)) continue;
+      counts.set(replica.nodeId, (counts.get(replica.nodeId) ?? 0) + 1);
+    }
+  }
+  addInFlightOccupancyCounts(counts, occupancyByTarget, lostNodeIds);
+  return counts;
 }
 
 function findTargetNode(
   replicas,
   eligibility,
-  {requireUnusedHost, excludedTargetNodeIds = null, targetCapacityRanker = null},
+  {
+    requireUnusedHost,
+    excludedTargetNodeIds = null,
+    targetCapacityRanker = null,
+    hostedReplicaCountsByNode = null,
+    partitionId = null,
+  },
 ) {
   const usedNodes = new Set(replicas.map((replica) => replica.nodeId));
   const usedHosts = new Set(replicas.map((replica) =>
     eligibility.declaredHosts.get(replica.nodeId)));
   const free = eligibility.eligibleNodeIds.filter((nodeId) =>
     !usedNodes.has(nodeId) && !excludedTargetNodeIds?.has(nodeId));
+  const ranking = {targetCapacityRanker, hostedReplicaCountsByNode, partitionId};
   const unusedHostCandidates = rankTargetsByRemainingCapacity(
     free.filter((nodeId) => !usedHosts.has(eligibility.hostOfNode.get(nodeId))),
-    targetCapacityRanker,
+    ranking,
   );
   if (unusedHostCandidates.length > 0) return unusedHostCandidates[0];
   if (requireUnusedHost) return null;
-  const freeRanked = rankTargetsByRemainingCapacity(free, targetCapacityRanker);
+  const freeRanked = rankTargetsByRemainingCapacity(free, ranking);
   return freeRanked[0] ?? null;
 }
 
@@ -333,17 +406,22 @@ function mergeExcludedTargetSets(first, second) {
 // An eligible node that does not host the partition, on a host it does not
 // use when one exists; excludes storage-unavailable targets and prefers a
 // target not in saturatedTargetNodeIds; ranks feasible targets by remaining
-// capacity relative to budget and ties deterministically by node id.
+// capacity, then fewest hosted replicas, then partition-keyed HRW score, and
+// breaks remaining ties deterministically by node id.
 function targetNodeOf(replicas, eligibility, {
   requireUnusedHost,
   saturatedTargetNodeIds = null,
   storageExcludedNodeIds = null,
   targetCapacityRanker = null,
+  hostedReplicaCountsByNode = null,
+  partitionId = null,
 }) {
   const nonStorageTarget = findTargetNode(replicas, eligibility, {
     requireUnusedHost,
     excludedTargetNodeIds: storageExcludedNodeIds,
     targetCapacityRanker,
+    hostedReplicaCountsByNode,
+    partitionId,
   });
   if (nonStorageTarget === null || !saturatedTargetNodeIds || saturatedTargetNodeIds.size === 0) {
     return nonStorageTarget;
@@ -355,6 +433,8 @@ function targetNodeOf(replicas, eligibility, {
       saturatedTargetNodeIds,
     ),
     targetCapacityRanker,
+    hostedReplicaCountsByNode,
+    partitionId,
   }) ?? nonStorageTarget;
 }
 
@@ -409,6 +489,8 @@ function copyMoveOf(context, deficitKind, type, fields) {
     saturatedTargetNodeIds: context.saturatedTargetNodeIds,
     storageExcludedNodeIds,
     targetCapacityRanker: context.targetCapacityRanker,
+    hostedReplicaCountsByNode: context.hostedReplicaCountsByNode,
+    partitionId: context.summary.partitionId,
   });
   if (target === null) {
     // Only storage exclusions can hide an otherwise eligible target. Consult the
@@ -543,7 +625,8 @@ function failedCreateCleanupDeficit(context) {
 }
 
 function buildDeficitContext({partitionId, replicationFactor, replicaRows,
-  eligibility, saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker}) {
+  eligibility, saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
+  hostedReplicaCountsByNode = null}) {
   const failedCreateRows = replicaRows.filter((r) => r.failedCreate === true);
   const activeRows = replicaRows.filter((r) => r.failedCreate !== true);
   const voterRows = activeRows.filter((r) => !isLearnerReplica(r));
@@ -558,6 +641,7 @@ function buildDeficitContext({partitionId, replicationFactor, replicaRows,
     liveReplicas: [...live, ...liveLearners],
     readyVoters, eligibility, replicationFactor,
     saturatedTargetNodeIds, storageExcludedTargets, targetCapacityRanker,
+    hostedReplicaCountsByNode,
     distinctHostCount,
     leader: readyVoters.find((replica) => replica.isLeader === true),
     summary: Object.freeze({partitionId,
@@ -624,6 +708,7 @@ function repairSourceNodeIdsOf(evaluations) {
 export {
   PLACEMENT_DEFICIT_STATE,
   buildDeficitContext,
+  countHostedReplicasByNode,
   evaluateDeficitContext,
   buildPartitionReplicaRows,
   buildPlacementNodeEligibility,
