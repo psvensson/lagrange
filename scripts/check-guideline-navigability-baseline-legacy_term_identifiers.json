@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-09T16:31:03.573Z",
-  "rawViolationCount": 2500,
+  "generatedAt": "2026-12-10T11:33:32.023Z",
+  "rawViolationCount": 2496,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-local-diagnostics-methods.js",
@@ -2120,7 +2120,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 66,
+      "line": 87,
       "column": 34,
       "functionName": "positiveIntegerOr",
       "kind": "legacy_term_identifiers",
@@ -2129,7 +2129,7 @@
     },
     {
       "filePath": "src/bootstrap/shared/call-cell-invocation-setup.js",
-      "line": 67,
+      "line": 88,
       "column": 60,
       "functionName": "positiveIntegerOr",
       "kind": "legacy_term_identifiers",
@@ -2777,7 +2777,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 505,
+      "line": 506,
       "column": 4,
       "functionName": "buildAuthoritativeReadDeliveryOptions",
       "kind": "legacy_term_identifiers",
@@ -2786,7 +2786,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 552,
+      "line": 562,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2795,7 +2795,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 557,
+      "line": 567,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2804,7 +2804,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 572,
+      "line": 582,
       "column": 6,
       "functionName": "readLocalAuthoritativeRows",
       "kind": "legacy_term_identifiers",
@@ -2813,7 +2813,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 590,
+      "line": 600,
       "column": 4,
       "functionName": "buildLocalReadResult",
       "kind": "legacy_term_identifiers",
@@ -2822,7 +2822,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 595,
+      "line": 605,
       "column": 6,
       "functionName": "buildLocalReadResult",
       "kind": "legacy_term_identifiers",
@@ -2831,7 +2831,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 614,
+      "line": 624,
       "column": 4,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2840,7 +2840,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 644,
+      "line": 654,
       "column": 5,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2849,7 +2849,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 665,
+      "line": 675,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2858,7 +2858,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 670,
+      "line": 680,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2867,7 +2867,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 684,
+      "line": 694,
       "column": 7,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2876,7 +2876,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 697,
+      "line": 707,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2885,7 +2885,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 702,
+      "line": 712,
       "column": 8,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2894,7 +2894,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 722,
+      "line": 736,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2903,7 +2903,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 728,
+      "line": 742,
       "column": 38,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2912,7 +2912,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 729,
+      "line": 743,
       "column": 12,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2921,7 +2921,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 737,
+      "line": 751,
       "column": 10,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2930,7 +2930,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 738,
+      "line": 752,
       "column": 15,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2939,7 +2939,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 757,
+      "line": 771,
       "column": 4,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2948,7 +2948,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 762,
+      "line": 776,
       "column": 6,
       "functionName": "executeAuthoritativeSystemTableRead",
       "kind": "legacy_term_identifiers",
@@ -2957,7 +2957,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 769,
+      "line": 783,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2966,7 +2966,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 772,
+      "line": 786,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -2975,7 +2975,7 @@
     },
     {
       "filePath": "src/cdc/cdc-integration-service-authoritative-read-flow.js",
-      "line": 780,
+      "line": 794,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -10733,7 +10733,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 487,
+      "line": 476,
       "column": 42,
       "functionName": "lifecycleVerdictsOf",
       "kind": "legacy_term_identifiers",
@@ -10742,7 +10742,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 488,
+      "line": 477,
       "column": 8,
       "functionName": "lifecycleVerdictsOf",
       "kind": "legacy_term_identifiers",
@@ -10751,7 +10751,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 188,
+      "line": 196,
       "column": 13,
       "functionName": "cleanupReplicaResources",
       "kind": "legacy_term_identifiers",
@@ -10760,7 +10760,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 299,
+      "line": 309,
       "column": 16,
       "functionName": "getLocalReplica",
       "kind": "legacy_term_identifiers",
@@ -10769,7 +10769,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 310,
+      "line": 320,
       "column": 21,
       "functionName": "getLocalReplica",
       "kind": "legacy_term_identifiers",
@@ -10778,7 +10778,7 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 411,
+      "line": 421,
       "column": 38,
       "functionName": "registerExistingReplica",
       "kind": "legacy_term_identifiers",
@@ -10814,7 +10814,7 @@
     },
     {
       "filePath": "src/node/replica-handler-voter-readiness-methods.js",
-      "line": 365,
+      "line": 422,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11030,7 +11030,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 103,
+      "line": 104,
       "column": 9,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11039,7 +11039,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 103,
+      "line": 104,
       "column": 32,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11048,7 +11048,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 104,
+      "line": 105,
       "column": 31,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11057,7 +11057,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 114,
+      "line": 115,
       "column": 22,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11066,7 +11066,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 116,
+      "line": 117,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11075,7 +11075,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 121,
+      "line": 122,
       "column": 12,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11084,7 +11084,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 123,
+      "line": 124,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11093,7 +11093,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 128,
+      "line": 129,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11102,7 +11102,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 130,
+      "line": 131,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11111,7 +11111,7 @@
     },
     {
       "filePath": "src/node/runtime-service-call-cell-handler.js",
-      "line": 132,
+      "line": 133,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11129,7 +11129,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 106,
+      "line": 113,
       "column": 9,
       "functionName": "constructor",
       "kind": "legacy_term_identifiers",
@@ -11138,7 +11138,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 380,
+      "line": 387,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11147,7 +11147,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 381,
+      "line": 388,
       "column": 4,
       "functionName": "retryRetiredPlans",
       "kind": "legacy_term_identifiers",
@@ -11156,7 +11156,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 544,
+      "line": 551,
       "column": 35,
       "functionName": "handleRemoveReplica",
       "kind": "legacy_term_identifiers",
@@ -11165,7 +11165,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 77,
+      "line": 82,
       "column": 9,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11174,7 +11174,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 77,
+      "line": 82,
       "column": 32,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11183,7 +11183,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 78,
+      "line": 83,
       "column": 31,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11192,7 +11192,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 109,
+      "line": 120,
       "column": 22,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11201,7 +11201,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 111,
+      "line": 122,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11210,7 +11210,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 117,
+      "line": 128,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11219,7 +11219,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 119,
+      "line": 130,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11228,7 +11228,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 121,
+      "line": 132,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11488,42 +11488,6 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
-      "filePath": "src/partition/managed-source-replication-start-delivery.js",
-      "line": 42,
-      "column": 58,
-      "functionName": "requireProcessedSourceReplicationStart",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-source-replication-start-delivery.js",
-      "line": 51,
-      "column": 43,
-      "functionName": "requireProcessedSourceReplicationStart",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-source-replication-start-delivery.js",
-      "line": 67,
-      "column": 2,
-      "functionName": "deliverProcessedSourceReplicationStart",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-source-replication-start-delivery.js",
-      "line": 71,
-      "column": 60,
-      "functionName": "deliverProcessedSourceReplicationStart",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
       "line": 75,
       "column": 4,
@@ -11570,7 +11534,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 211,
+      "line": 213,
       "column": 42,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11579,7 +11543,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 214,
+      "line": 216,
       "column": 41,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11588,7 +11552,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 218,
+      "line": 220,
       "column": 39,
       "functionName": "resolvePartitionKeyRange",
       "kind": "legacy_term_identifiers",
@@ -11597,7 +11561,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 505,
+      "line": 508,
       "column": 31,
       "functionName": "normalizeNodeIdList",
       "kind": "legacy_term_identifiers",
@@ -11606,7 +11570,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 509,
+      "line": 512,
       "column": 6,
       "functionName": "normalizeNodeIdList",
       "kind": "legacy_term_identifiers",
@@ -11615,7 +11579,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 618,
+      "line": 621,
       "column": 12,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11624,7 +11588,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 621,
+      "line": 624,
       "column": 6,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11633,7 +11597,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-provisioning-methods.js",
-      "line": 640,
+      "line": 643,
       "column": 11,
       "functionName": "planChildProvisioningTargetNodeIds",
       "kind": "legacy_term_identifiers",
@@ -11642,7 +11606,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 143,
+      "line": 159,
       "column": 6,
       "functionName": "constructor",
       "kind": "legacy_term_identifiers",
@@ -11651,7 +11615,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 144,
+      "line": 160,
       "column": 13,
       "functionName": "isParticipantTransitionAllowed",
       "kind": "legacy_term_identifiers",
@@ -12497,7 +12461,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 213,
+      "line": 214,
       "column": 2,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -12506,7 +12470,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 227,
+      "line": 228,
       "column": 4,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -12515,7 +12479,7 @@
     },
     {
       "filePath": "src/partition/partition-transition-overlap-guard.js",
-      "line": 233,
+      "line": 234,
       "column": 4,
       "functionName": "resolvePartitionRowKeyRange",
       "kind": "legacy_term_identifiers",
@@ -16277,7 +16241,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-select-execution.js",
-      "line": 119,
+      "line": 153,
       "column": 6,
       "functionName": "buildAuthoritativeSystemTableReadOptions",
       "kind": "legacy_term_identifiers",
@@ -16547,7 +16511,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 176,
+      "line": 174,
       "column": 8,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -16556,7 +16520,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 177,
+      "line": 175,
       "column": 33,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -16583,7 +16547,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 250,
+      "line": 265,
       "column": 10,
       "functionName": "calculateMoves",
       "kind": "legacy_term_identifiers",
@@ -16592,7 +16556,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 252,
+      "line": 267,
       "column": 10,
       "functionName": "calculateMoves",
       "kind": "legacy_term_identifiers",
@@ -16601,7 +16565,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 450,
+      "line": 465,
       "column": 24,
       "functionName": "calculateMoves",
       "kind": "legacy_term_identifiers",
@@ -16610,7 +16574,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-move-calculation-methods.js",
-      "line": 450,
+      "line": 465,
       "column": 50,
       "functionName": "calculateMoves",
       "kind": "legacy_term_identifiers",
@@ -16655,7 +16619,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 456,
+      "line": 457,
       "column": 13,
       "functionName": "buildTopologyTransitionSnapshot",
       "kind": "legacy_term_identifiers",
@@ -16664,7 +16628,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 458,
+      "line": 459,
       "column": 12,
       "functionName": "buildTopologyTransitionSnapshot",
       "kind": "legacy_term_identifiers",
@@ -16673,17 +16637,8 @@
     },
     {
       "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 461,
+      "line": 462,
       "column": 22,
-      "functionName": "buildTopologyTransitionSnapshot",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/rebalancer/move-planner-state-methods.js",
-      "line": 467,
-      "column": 8,
       "functionName": "buildTopologyTransitionSnapshot",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
@@ -16699,8 +16654,17 @@
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
     },
     {
+      "filePath": "src/rebalancer/move-planner-state-methods.js",
+      "line": 469,
+      "column": 8,
+      "functionName": "buildTopologyTransitionSnapshot",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
       "filePath": "src/rebalancer/move-planner.js",
-      "line": 64,
+      "line": 70,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -16709,7 +16673,7 @@
     },
     {
       "filePath": "src/rebalancer/move-planner.js",
-      "line": 184,
+      "line": 212,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -17069,7 +17033,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 33,
+      "line": 37,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -17078,7 +17042,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 42,
+      "line": 46,
       "column": 24,
       "functionName": "assertReservationAuthorityAvailable",
       "kind": "legacy_term_identifiers",
@@ -17087,7 +17051,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-dispatch-reservation-gate.js",
-      "line": 160,
+      "line": 182,
       "column": 27,
       "functionName": "ensureDispatchReservationOrSkip",
       "kind": "legacy_term_identifiers",
@@ -17105,7 +17069,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
-      "line": 129,
+      "line": 139,
       "column": 48,
       "functionName": "buildExecutorFailureOutcomeErrorLike",
       "kind": "legacy_term_identifiers",
@@ -17114,7 +17078,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-executor-outcome-reconcile-methods.js",
-      "line": 131,
+      "line": 141,
       "column": 57,
       "functionName": "buildExecutorFailureOutcomeErrorLike",
       "kind": "legacy_term_identifiers",
@@ -17348,7 +17312,7 @@
     },
     {
       "filePath": "src/rebalancer/operation-workflow-owner.js",
-      "line": 294,
+      "line": 295,
       "column": 12,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -17438,7 +17402,7 @@
     },
     {
       "filePath": "src/rebalancer/placement-owner-evidence.js",
-      "line": 193,
+      "line": 243,
       "column": 59,
       "functionName": "normalizeCapacityDiagnostics",
       "kind": "legacy_term_identifiers",
@@ -17447,7 +17411,7 @@
     },
     {
       "filePath": "src/rebalancer/placement-owner-evidence.js",
-      "line": 212,
+      "line": 262,
       "column": 8,
       "functionName": "normalizeCapacityDiagnostics",
       "kind": "legacy_term_identifiers",
@@ -17456,7 +17420,7 @@
     },
     {
       "filePath": "src/rebalancer/placement-owner-evidence.js",
-      "line": 216,
+      "line": 266,
       "column": 8,
       "functionName": "normalizeCapacityDiagnostics",
       "kind": "legacy_term_identifiers",
@@ -18158,7 +18122,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 418,
+      "line": 412,
       "column": 22,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18167,7 +18131,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 447,
+      "line": 441,
       "column": 14,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18176,7 +18140,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 448,
+      "line": 442,
       "column": 13,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18185,7 +18149,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 453,
+      "line": 447,
       "column": 10,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18194,7 +18158,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 473,
+      "line": 467,
       "column": 15,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18203,7 +18167,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 489,
+      "line": 483,
       "column": 14,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18212,7 +18176,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 490,
+      "line": 484,
       "column": 13,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18221,7 +18185,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 495,
+      "line": 489,
       "column": 10,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18230,7 +18194,7 @@
     },
     {
       "filePath": "src/rebalancer/replica-operation-repository-incomplete-read-methods.js",
-      "line": 523,
+      "line": 517,
       "column": 15,
       "functionName": "queryIncompleteOperations",
       "kind": "legacy_term_identifiers",
@@ -18590,7 +18554,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 354,
+      "line": 402,
       "column": 8,
       "functionName": "resolvePriorityControlPlaneQuorumDistinctNodeCount",
       "kind": "legacy_term_identifiers",
@@ -18599,7 +18563,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 369,
+      "line": 417,
       "column": 13,
       "functionName": "getPriorityControlPlaneTargetReplicaCount",
       "kind": "legacy_term_identifiers",
@@ -18608,7 +18572,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 384,
+      "line": 432,
       "column": 11,
       "functionName": "getPriorityControlPlaneTargetReplicaCount",
       "kind": "legacy_term_identifiers",
@@ -18617,7 +18581,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 551,
+      "line": 599,
       "column": 11,
       "functionName": "getLatestPublishedMembershipRow",
       "kind": "legacy_term_identifiers",
@@ -18626,7 +18590,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-control-plane-readiness-methods.js",
-      "line": 564,
+      "line": 612,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19112,7 +19076,7 @@
     },
     {
       "filePath": "src/runtime/cell-host-call-protocol.js",
-      "line": 140,
+      "line": 141,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19553,7 +19517,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 201,
+      "line": 204,
       "column": 36,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19562,7 +19526,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 202,
+      "line": 205,
       "column": 64,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19571,7 +19535,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 206,
+      "line": 209,
       "column": 13,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19670,7 +19634,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 142,
+      "line": 145,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19679,7 +19643,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 151,
+      "line": 154,
       "column": 28,
       "functionName": "releaseInvocationHostCall",
       "kind": "legacy_term_identifiers",
@@ -19688,7 +19652,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 283,
+      "line": 300,
       "column": 25,
       "functionName": "spawnCellWorker",
       "kind": "legacy_term_identifiers",

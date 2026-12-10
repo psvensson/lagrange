@@ -14,6 +14,7 @@ import {
   isPartitionDescriptorEpochAccepted,
 } from './partition-descriptor-epoch-contract.js';
 import {
+  extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
   resolveRetryableManagedSplitExecutionDecisionType,
@@ -267,6 +268,7 @@ class ManagedSplitWorkflowProvisioningMethods {
         failedAt: new Date(this.now()).toISOString(),
         retryable: true,
         decisionType,
+        ...extractTypedFailureDiagnosticFields(options.error),
       },
     };
 

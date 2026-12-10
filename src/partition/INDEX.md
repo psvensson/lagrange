@@ -131,7 +131,7 @@ documentClass: generated
 - [partition-reopen-options.js](partition-reopen-options.js) - A replacement of an existing local replica opens its durable membership record. (importers: many)
 - [partition-replica-admission.js](partition-replica-admission.js) - Replica admission from the committed replica operation (quest replica-admission-from-committed-operation; R2 request... (importers: many)
 - [partition-replica-membership-constants.js](partition-replica-membership-constants.js) - What a replica's own committed configuration says about one voter (quest replace-source-removal-owner, amendment-1... (importers: many)
-- [partition-replication-error.js](partition-replication-error.js) - No leading comment; first export: REPLICATION_FAILURE_REASON. (importers: few)
+- [partition-replication-error.js](partition-replication-error.js) - No leading comment; first export: REPLICATION_FAILURE_REASON. (importers: many)
 - [partition-retained-store-observation.js](partition-retained-store-observation.js) - Read-only SQLite mechanics shared by the existing retained application stores. (importers: many)
 - [partition-routing-key-fence.js](partition-routing-key-fence.js) - Partition-boundary routing-key column and primary-key check for routed writes. (importers: few)
 - [partition-row-key-generation-history.js](partition-row-key-generation-history.js) - The committed row-key and PK-prefix-span generation history of one partition service, as the participant session... (importers: few)

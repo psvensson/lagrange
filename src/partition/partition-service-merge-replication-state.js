@@ -2,6 +2,7 @@ import {TABLES} from '../constants/index.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
+  endsSourceExecutionAttempt,
   workflowAttemptOf,
 } from './partition-constants.js';
 import {
@@ -243,7 +244,7 @@ function isMergeTransitionAbortedForService(service) {
       tableDescriptor.partitionTransitionState ??
       '',
   );
-  return transitionState === PARTITION_TRANSITION_STATE.FAILED;
+  return endsSourceExecutionAttempt(transitionState);
 }
 
 /**

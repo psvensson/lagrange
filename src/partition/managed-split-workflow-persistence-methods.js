@@ -27,6 +27,10 @@ import {splitDescriptorWriteKey} from './partition-split-descriptor-command.js';
 import {childIntent} from './managed-split-descriptor-cleanup.js';
 import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
+import {
+  extractTypedFailureDiagnosticFields,
+  isRetryableManagedSplitExecutionFailure,
+} from './managed-split-retry-policy.js';
 
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
@@ -126,6 +130,8 @@ class ManagedSplitWorkflowPersistenceMethods {
         classification: LOCAL_STR_SPLIT_EXECUTION_FAILURE,
         message: error?.message || QUERY_ERROR_MSG.TABLE_SPLIT_START_FAILED,
         failedAt: new Date(this.now()).toISOString(),
+        ...extractTypedFailureDiagnosticFields(error),
+        ...(isRetryableManagedSplitExecutionFailure(error) ? {retryable: true} : {}),
         ...(timeoutClassification ? {timeoutClassification} : {}),
       };
       // Pre-cutover only: after the cutover the failure is a typed

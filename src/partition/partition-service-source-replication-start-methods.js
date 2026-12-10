@@ -90,8 +90,8 @@ function forwardSplitStartIfFollower(service, payload, transitionMetadata) {
   try {
     leaderAddress = service.resolveLeaderAddress();
   } catch {
-    // No live leader at a committed address: the typed no-leader answer.
-    return rejected(ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE);
+    // No live leader at a committed address: the typed retryable no-leader answer.
+    return rejected(ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE, {retryable: true, deferRetry: true});
   }
   if (service.transport) {
     // A forwarding hop answers with the leader's answer (or its refusal).
@@ -103,7 +103,7 @@ function forwardSplitStartIfFollower(service, payload, transitionMetadata) {
       transitionMetadata,
     });
   }
-  return rejected(ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE);
+  return rejected(ERRORS.NO_LEADER_AVAILABLE_FOR_WRITE, {retryable: true, deferRetry: true});
 }
 
 function splitStartIsDuplicate(service, metadata) {
@@ -154,8 +154,8 @@ function consumeAuthorizedPredecessors(service, handle, family) {
   handle.predecessors = null;
 }
 
-function rejected(error) {
-  return {success: false, error};
+function rejected(error, details = null) {
+  return {success: false, error, ...(details || {})};
 }
 
 function snapshotExecutionMetadata(metadata) {
@@ -360,7 +360,8 @@ class PartitionServiceSourceReplicationStartMethods {
         leaderRole: RaftRole.LEADER,
       });
       if (custodyAbort.aborted) {
-        throw createReplicationError(WORKFLOW_FAMILY.SPLIT, custodyAbort.reasonCode);
+        invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
+        return createReplicationRejection(WORKFLOW_FAMILY.SPLIT, custodyAbort.reasonCode);
       }
       const started = await acknowledgeCommittedStart(
         () => this.emitSplitSourceAck(metadata, SPLIT_ACK_STATUS.SNAPSHOT_STARTED),
@@ -506,7 +507,8 @@ class PartitionServiceSourceReplicationStartMethods {
         leaderRole: RaftRole.LEADER,
       });
       if (custodyAbort.aborted) {
-        throw createReplicationError(WORKFLOW_FAMILY.MERGE, custodyAbort.reasonCode);
+        invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
+        return createReplicationRejection(WORKFLOW_FAMILY.MERGE, custodyAbort.reasonCode);
       }
       const started = await acknowledgeCommittedStart(
         () => this.emitMergeSourceAck(metadata, MERGE_ACK_STATUS.SNAPSHOT_STARTED),
