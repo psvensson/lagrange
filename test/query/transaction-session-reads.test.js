@@ -121,16 +121,16 @@ test('TX1 query admission refuses its own coordinator table before participant e
   });
 
 test('TX1 Q5: the real participant SELECT sees its staged write', async (t) => {
-  const {leader} = await startLeader();
+  const cache = createMockSystemCache(
+    [{table_name: 'test_table', primaryKey: 'id'}],
+    [{table_name: 'test_table', partition_id: PARTITION_ID,
+      partition_key_start: null, partition_key_end: null}]);
+  const {leader} = await startLeader({systemTableCache: cache});
   const gateway = createTransactionPersistenceGateway();
   t.after(async () => {
     gateway.db.close(); await shutdownAll(leader);
   });
   const messages = [];
-  const cache = createMockSystemCache(
-    [{table_name: 'test_table', primaryKey: 'id'}],
-    [{table_name: 'test_table', partition_id: PARTITION_ID,
-      partition_key_start: null, partition_key_end: null}]);
   const engine = new SQLQueryEngine({
     controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
     systemCache: cache,

@@ -207,6 +207,19 @@ function buildBeginRequestIdentity(tx, partitionId, options = null) {
   };
 }
 
+function recordBeginReached(participant) {
+  if (participant) {
+    participant.beginDeliveryMayHaveReached = true;
+    participant.beginPreSubmissionUnreached = false;
+  }
+}
+
+function recordBeginFailureReach(participant, error) {
+  if (participant && !isProvenPreSubmissionBeginFailure(error)) {
+    recordBeginReached(participant);
+  }
+}
+
 async function beginParticipantWithDeferRetry(
   coordinator,
   tx,
@@ -218,37 +231,35 @@ async function beginParticipantWithDeferRetry(
   if (participant) {
     participant.beginPreSubmissionUnreached = false;
   }
-  const invokeBegin = async () => {
-    try {
-      const answer = await coordinator.beginParticipant(
-        sessionId,
-        partitionId,
-        buildBeginRequestIdentity(tx, partitionId, options),
-      );
-      if (participant) {
-        participant.beginDeliveryMayHaveReached = true;
-        participant.beginPreSubmissionUnreached = false;
-      }
-      return answer;
-    } catch (error) {
-      if (participant && !isProvenPreSubmissionBeginFailure(error)) {
-        participant.beginDeliveryMayHaveReached = true;
-        participant.beginPreSubmissionUnreached = false;
-      }
-      throw error;
-    }
-  };
+  const invokeBegin = () => coordinator.beginParticipant(
+    sessionId,
+    partitionId,
+    buildBeginRequestIdentity(tx, partitionId, options),
+  );
   try {
-    return await invokeBegin();
+    const answer = await invokeBegin();
+    recordBeginReached(participant);
+    return answer;
   } catch (error) {
+    recordBeginFailureReach(participant, error);
     if (!isDeferredParticipantBeginFailure(error)) {
       throw error;
     }
+    const invokeRetryBegin = participant ? async () => {
+      try {
+        const answer = await invokeBegin();
+        recordBeginReached(participant);
+        return answer;
+      } catch (retryError) {
+        recordBeginFailureReach(participant, retryError);
+        throw retryError;
+      }
+    } : invokeBegin;
     return coordinator.executeParticipantOperationWithRetry(
       tx,
       PARTICIPANT_STATUS.ACTIVE,
       partitionId,
-      invokeBegin,
+      invokeRetryBegin,
     );
   }
 }

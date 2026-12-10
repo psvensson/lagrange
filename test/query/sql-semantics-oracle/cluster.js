@@ -73,6 +73,7 @@ function tableRowOf(table) {
     primaryKey: table.primaryKey,
     partition_key: table.primaryKey,
     partition_key_type: table.keyKind,
+    active_partition_version: 1,
     schema: table.schema,
   };
 }
