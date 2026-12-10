@@ -14,63 +14,201 @@ import {EventEmitter} from 'events';
 import {LoggingService} from '../logging/logging-service.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {UNIFIED_SERVICE_TYPE} from '../constants/index.js';
+import {RUNTIME_REPLICA_STATUS, STATE_PROJECTION_EVENT} from '../constants/runtime.js';
+import {
+  RUNTIME_REPLICA_STATE_PROJECTION_EVENT,
+} from '../query/runtime-replica-state-projection-owner.js';
 import {
   resolveServiceDefinitionOutcomeForCreate,
 } from './runtime-service-definition-resolution.js';
 import {
-  ReplicaOperationMessageType,
-  ReplicaOperationField,
-  ReplicaOperationResponseStatus} from
-  '../rebalancer/replica-operation-constants.js';
-import {
-  ReplicaStatus} from
-  '../rebalancer/replica-status.js';
+  ReplicaOperationField, ReplicaOperationMessageType, ReplicaOperationResponseStatus,
+} from '../rebalancer/replica-operation-constants.js';
+import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {holdsReplicaRemovePrecondition} from '../rebalancer/failed-create-cleanup-token.js';
 import {REPLICA_HANDLER_ERROR_MSG} from './replica-handler-constants.js';
 import {
+  observeAuthoritativeReplicaLifecycle,
+} from './replica-state-machine-lifecycle-observation.js';
+import {
+  buildRemovalErrorResponseFields, removalAuthorityDeferred,
+} from './replica-removal-debt-errors.js';
+import {
   buildRuntimeServiceTargetClaimKey, runtimeServiceReplicaBelongsToEntity,
 } from '../rebalancer/runtime-service-replica-identity.js';
-import {consumeCreationWake, namesCreation, replyToExistingReplica,
-  routeBoundRemoval, routeRuntimeServiceCreate, rowCreationHint, admitBoundRemoval} from
-  './runtime-service-bound-creation-route.js';
-import {createRestartLatch, notReadyReply, recoverRetainedCreations, resumeRestartPlans,
-  replyToRestartPlan, retryRetiredPlans} from
-  './runtime-service-restart-inventory.js';
-import {captureCreationRequest, replicaExecution, currentExecution,
-  executionRefusal, installExecution, executionRequestConflict} from './runtime-service-creation-execution.js';
+import {
+  admitBoundRemoval, consumeCreationWake, namesCreation, replyToExistingReplica,
+  routeBoundRemoval, routeRuntimeServiceCreate, rowCreationHint,
+} from './runtime-service-bound-creation-route.js';
+import {
+  createRestartLatch, notReadyReply, recoverRetainedCreations, replyToRestartPlan,
+  resumeRestartPlans, retryRetiredPlans,
+} from './runtime-service-restart-inventory.js';
+import {
+  captureCreationRequest, currentExecution, executionRefusal, executionRequestConflict,
+  installExecution, replicaExecution,
+} from './runtime-service-creation-execution.js';
 import {SERVICE_INSTANCE_OUTCOME as CREATION_OUTCOME} from '../constants/service-instance.js';
-import {createGenericReplica, removeGenericReplica, admitGenericRemoval} from './runtime-service-generic-replica.js';
 import {
-  RUNTIME_SERVICE_CREATION_MEMO,
-  RUNTIME_SERVICE_HANDLER_ADDRESS,
-  RUNTIME_SERVICE_HANDLER_ERROR_MSG,
-  RUNTIME_SERVICE_HANDLER_LOG_MSG,
-  RUNTIME_SERVICE_HANDLER_SUBSYSTEM} from
-  './runtime-service-handler-constants.js';
+  admitGenericRemoval, createGenericReplica, removeGenericReplica,
+} from './runtime-service-generic-replica.js';
 import {
-  assertCurrentRequestCellTarget,
-  handleRequestCellInvocation,
+  RUNTIME_SERVICE_CREATION_MEMO, RUNTIME_SERVICE_HANDLER_ADDRESS,
+  RUNTIME_SERVICE_HANDLER_ERROR_MSG, RUNTIME_SERVICE_HANDLER_LOG_MSG,
+  RUNTIME_SERVICE_HANDLER_SUBSYSTEM,
+} from './runtime-service-handler-constants.js';
+import {
+  assertCurrentRequestCellTarget, handleRequestCellInvocation,
 } from './runtime-service-request-cell-handler.js';
 import {
-  assertCurrentCallCellTarget,
-  handleCallCellInvocation,
+  assertCurrentCallCellTarget, handleCallCellInvocation,
 } from './runtime-service-call-cell-handler.js';
-import {CallBindingRouteResolver} from
-  '../service/call-binding-route-resolver.js';
-import {RequestBindingRouteResolver} from
-  '../service/request-binding-route-resolver.js';
-import {resolveRequestCellServiceEnvelope, resolveCallCellServiceEnvelope,
-  dispatchRuntimeServiceMessage} from './runtime-service-message-dispatch.js';
+import {CallBindingRouteResolver} from '../service/call-binding-route-resolver.js';
+import {RequestBindingRouteResolver} from '../service/request-binding-route-resolver.js';
+import {
+  dispatchRuntimeServiceMessage, resolveCallCellServiceEnvelope, resolveRequestCellServiceEnvelope,
+} from './runtime-service-message-dispatch.js';
+
+const AUTHORITATIVE_SERVICE_ROW_STATE = Object.freeze({
+  READY: 'ready',
+  UNAVAILABLE: 'unavailable',
+});
+const PRECONDITION_REVALIDATION_OUTCOME = Object.freeze({
+  ADMITTED: 'admitted',
+  DEFERRED: 'deferred',
+  NOT_READY: 'not_ready',
+  REFUSED: 'refused',
+});
 
 function resolveReplicaDrainTimeoutMs(value) {
   return Number.isFinite(value) && value >= 0 ? value : undefined;
 }
 
 function buildReplicaOperationResponse(status, fields = {}) {
-  return {
-    status,
-    ...fields,
-  };
+  return {status, ...fields};
+}
+
+function resolveStateProjectionOwner(options) {
+  if (options.runtimeReplicaStateProjectionOwner instanceof EventEmitter) {
+    return options.runtimeReplicaStateProjectionOwner;
+  }
+  const owner = options.cdcIntegrationService?.sqlQueryEngine?.runtimeReplicaStateProjectionOwner;
+  return owner instanceof EventEmitter ? owner : null;
+}
+
+function syncProjectedReplicaFailure(handler, event) {
+  if (handler.stopped || event?.status !== RUNTIME_REPLICA_STATUS.FAILED) return;
+  const replicaId = event?.serviceId;
+  if (typeof replicaId !== 'string' || replicaId.length === 0) return;
+  const memo = handler.localReplicas.get(replicaId);
+  if (!memo || namesCreation(memo) || memo.status !== ReplicaStatus.ACTIVE) return;
+  if (replicaExecution(handler, replicaId) !== undefined) return;
+  handler.localReplicas.set(replicaId, {...memo, status: ReplicaStatus.FAILED});
+}
+
+function attachLifecycleProjectionListeners(handler) {
+  if (handler.serviceRuntimeLifecycle instanceof EventEmitter) {
+    handler.serviceRuntimeLifecycle.on(
+      STATE_PROJECTION_EVENT.STATE_PROJECTED, handler.onProjectedReplicaState,
+    );
+  }
+  if (handler.stateProjectionOwner instanceof EventEmitter) {
+    handler.stateProjectionOwner.on(
+      RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, handler.onProjectedReplicaState,
+    );
+  }
+}
+
+function detachLifecycleProjectionListeners(handler) {
+  if (handler.serviceRuntimeLifecycle instanceof EventEmitter) {
+    handler.serviceRuntimeLifecycle.removeListener(
+      STATE_PROJECTION_EVENT.STATE_PROJECTED, handler.onProjectedReplicaState,
+    );
+  }
+  if (handler.stateProjectionOwner instanceof EventEmitter) {
+    handler.stateProjectionOwner.removeListener(
+      RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, handler.onProjectedReplicaState,
+    );
+  }
+}
+
+function authoritativeServiceRowObservation(state, row = null, cause = null) {
+  return Object.freeze({cause, row, state});
+}
+
+async function observeAuthoritativeRuntimeServiceRow(handler, replicaId) {
+  if (!handler.controlPlaneSystemTableGateway) {
+    return authoritativeServiceRowObservation(AUTHORITATIVE_SERVICE_ROW_STATE.UNAVAILABLE);
+  }
+  try {
+    const observation = await observeAuthoritativeReplicaLifecycle(
+      {getControlPlaneSystemTableGateway: () => handler.controlPlaneSystemTableGateway},
+      replicaId,
+    );
+    return observation.available === true ?
+      authoritativeServiceRowObservation(AUTHORITATIVE_SERVICE_ROW_STATE.READY, observation.row) :
+      authoritativeServiceRowObservation(AUTHORITATIVE_SERVICE_ROW_STATE.UNAVAILABLE);
+  } catch (cause) {
+    return authoritativeServiceRowObservation(
+      AUTHORITATIVE_SERVICE_ROW_STATE.UNAVAILABLE, null, cause,
+    );
+  }
+}
+
+function matchesLocalRuntimeServiceRow(handler, row, replicaId) {
+  return row !== null &&
+    (row.service_id === replicaId || row.replica_id === replicaId) &&
+    row.service_type === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
+    row.node_id === handler.nodeId;
+}
+
+function canRevalidateCurePrecondition(handler, precondition, replicaId, replica) {
+  return precondition?.service_id === replicaId &&
+    !namesCreation(replica) &&
+    replica.status === ReplicaStatus.ACTIVE &&
+    replicaExecution(handler, replicaId)?.type !== ReplicaOperationMessageType.CREATE_REPLICA;
+}
+
+function isPreconditionFenceInvalidated(handler, replicaId, replica) {
+  return handler.stopped ||
+    handler.localReplicas.get(replicaId) !== replica ||
+    replicaExecution(handler, replicaId)?.type === ReplicaOperationMessageType.CREATE_REPLICA;
+}
+
+function resolveObservedPreconditionVerdict(handler, precondition, replicaId, replica, observed) {
+  if (observed.state !== AUTHORITATIVE_SERVICE_ROW_STATE.READY) {
+    return Object.freeze({
+      outcome: PRECONDITION_REVALIDATION_OUTCOME.DEFERRED,
+      deferral: removalAuthorityDeferred(replicaId, observed.cause),
+    });
+  }
+  if (isPreconditionFenceInvalidated(handler, replicaId, replica)) {
+    return Object.freeze({outcome: PRECONDITION_REVALIDATION_OUTCOME.NOT_READY});
+  }
+  const status = matchesLocalRuntimeServiceRow(handler, observed.row, replicaId) ?
+    observed.row.status : undefined;
+  if (!holdsReplicaRemovePrecondition(precondition, replicaId, status)) {
+    return Object.freeze({outcome: PRECONDITION_REVALIDATION_OUTCOME.REFUSED});
+  }
+  const syncedReplica = {...replica, status};
+  handler.localReplicas.set(replicaId, syncedReplica);
+  return Object.freeze({
+    outcome: PRECONDITION_REVALIDATION_OUTCOME.ADMITTED,
+    replica: syncedReplica,
+  });
+}
+
+async function revalidateCureRemovePrecondition(handler, request, params, replica) {
+  const precondition = request[ReplicaOperationField.FAILED_CREATE_TARGET_LIFECYCLE_PRECONDITION];
+  if (holdsReplicaRemovePrecondition(precondition, params.replicaId, replica.status)) {
+    return Object.freeze({outcome: PRECONDITION_REVALIDATION_OUTCOME.ADMITTED, replica});
+  }
+  if (!canRevalidateCurePrecondition(handler, precondition, params.replicaId, replica)) {
+    return Object.freeze({outcome: PRECONDITION_REVALIDATION_OUTCOME.REFUSED});
+  }
+  const observed = await observeAuthoritativeRuntimeServiceRow(handler, params.replicaId);
+  return resolveObservedPreconditionVerdict(handler, precondition, params.replicaId, replica,
+    observed);
 }
 
 // The REMOVE's admission. A cure REMOVE stops only the exact row it was
@@ -88,6 +226,30 @@ function admitRemoval(handler, request, params, replica) {
     admitBoundRemoval(handler, params, replica) : admitGenericRemoval(handler, params, replica);
 }
 
+async function admitRemovalWithRevalidation(handler, request, params, replica) {
+  const checked = await revalidateCureRemovePrecondition(handler, request, params, replica);
+  if (checked.outcome === PRECONDITION_REVALIDATION_OUTCOME.DEFERRED) {
+    return buildReplicaOperationResponse(
+      ReplicaOperationResponseStatus.ERROR,
+      buildRemovalErrorResponseFields(checked.deferral, {
+        operationId: params.operationId,
+        replicaId: params.replicaId,
+        nodeId: handler.nodeId,
+      }),
+    );
+  }
+  if (checked.outcome === PRECONDITION_REVALIDATION_OUTCOME.NOT_READY) {
+    return notReadyReply(handler);
+  }
+  if (checked.outcome === PRECONDITION_REVALIDATION_OUTCOME.REFUSED) {
+    return buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+      error: REPLICA_HANDLER_ERROR_MSG.REMOVE_CLEANUP_PRECONDITION_REFUSED,
+      replicaId: params.replicaId, nodeId: handler.nodeId,
+    });
+  }
+  return admitRemoval(handler, request, params, checked.replica);
+}
+
 class RuntimeServiceHandler extends EventEmitter {
   /**
    * @param {Object} options
@@ -101,93 +263,57 @@ class RuntimeServiceHandler extends EventEmitter {
     this.nodeId = options.nodeId || null;
     this.systemTableCache = options.systemTableCache || null;
     this.cdcIntegrationService = options.cdcIntegrationService || null;
-    this.controlPlaneSystemTableGateway =
-      options.controlPlaneSystemTableGateway || null;
-    this.serviceLifecycleManager =
-    options.serviceLifecycleManager || null;
-    this.serviceRuntimeLifecycle =
-      options.serviceRuntimeLifecycle || null;
-    this.replicaDrainTimeoutMs = resolveReplicaDrainTimeoutMs(
-      options.replicaDrainTimeoutMs,
-    );
-    this.legacyRemovalAuthority =
-      typeof options.legacyRemovalAuthority === 'function' ?
-        options.legacyRemovalAuthority : null;
+    this.controlPlaneSystemTableGateway = options.controlPlaneSystemTableGateway || null;
+    this.serviceLifecycleManager = options.serviceLifecycleManager || null;
+    this.serviceRuntimeLifecycle = options.serviceRuntimeLifecycle || null;
+    this.stateProjectionOwner = resolveStateProjectionOwner(options);
+    this.replicaDrainTimeoutMs = resolveReplicaDrainTimeoutMs(options.replicaDrainTimeoutMs);
+    this.legacyRemovalAuthority = typeof options.legacyRemovalAuthority === 'function' ?
+      options.legacyRemovalAuthority : null;
     this.rpcClient = null;
-    this.requestBindingRouteResolver =
-      options.requestBindingRouteResolver ||
-      new RequestBindingRouteResolver({
-        systemTableCacheProvider: () => this.systemTableCache,
-      });
-    this.callBindingRouteResolver =
-      options.callBindingRouteResolver ||
-      new CallBindingRouteResolver({
-        systemTableCacheProvider: () => this.systemTableCache,
-      });
+    this.requestBindingRouteResolver = options.requestBindingRouteResolver ||
+      new RequestBindingRouteResolver({systemTableCacheProvider: () => this.systemTableCache});
+    this.callBindingRouteResolver = options.callBindingRouteResolver ||
+      new CallBindingRouteResolver({systemTableCacheProvider: () => this.systemTableCache});
     // Local partition replicas for data-local shard batch building. The
     // self-default reuses the provider CDC already carries in production;
     // absence degrades to a typed RETRYABLE refusal, never a crash.
-    this.partitionServicesProvider =
-      typeof options.partitionServicesProvider === 'function' ?
-        options.partitionServicesProvider :
-        () => this.cdcIntegrationService?.resolvePartitionServices?.() ||
-          this.cdcIntegrationService?.partitionServicesProvider?.() ||
-          null;
-
-    // Executor outcome emitter — replaces direct replica_operations writes.
+    this.partitionServicesProvider = typeof options.partitionServicesProvider === 'function' ?
+      options.partitionServicesProvider :
+      () => this.cdcIntegrationService?.resolvePartitionServices?.() ||
+        this.cdcIntegrationService?.partitionServicesProvider?.() || null;
     this.executorOutcomeEmitter = options.executorOutcomeEmitter || null;
-
     /** @type {Map<string, Object>} In-progress operations by ID */
     this.inProgressOperations = new Map();
     /** @type {Map<string, Object>} Local replica state by ID */
     this.localReplicas = new Map();
     this.stopped = false;
     this.restartTask = undefined;
-    // The restart ready latch (design RECOVERY-DESIGN-20261017 R1-H): a host
-    // that applies a restart inventory refuses every message NOT_READY until
-    // recoverRetainedCreations() wrote the memos.
+    // The restart ready latch (design RECOVERY-DESIGN-20261017 R1-H).
     this.restartLatch = createRestartLatch(options.awaitsRestartInventory === true);
-    /** @type {Promise<void>} Resolved once the restart inventory is applied. */
     this.ready = this.restartLatch.ready;
-
     const loggingService = LoggingService.getInstance();
     this.logger = loggingService.isInitialized() ?
-      loggingService.forSubsystem(
-        RUNTIME_SERVICE_HANDLER_SUBSYSTEM,
-      ) : console;
+      loggingService.forSubsystem(RUNTIME_SERVICE_HANDLER_SUBSYSTEM) : console;
+    this.onProjectedReplicaState = (event) => syncProjectedReplicaFailure(this, event);
+    attachLifecycleProjectionListeners(this);
   }
 
-  /**
-   * Validate required dependencies.
-   */
+  /** Validate required dependencies. */
   initialize() {
-    this.logger.debug(
-      RUNTIME_SERVICE_HANDLER_LOG_MSG.INITIALIZING,
-      {nodeId: this.nodeId},
-    );
-
+    this.logger.debug(RUNTIME_SERVICE_HANDLER_LOG_MSG.INITIALIZING, {nodeId: this.nodeId});
     if (!this.serviceLifecycleManager) {
-      throw new Error(
-        RUNTIME_SERVICE_HANDLER_ERROR_MSG.LIFECYCLE_MANAGER_REQUIRED,
-      );
+      throw new Error(RUNTIME_SERVICE_HANDLER_ERROR_MSG.LIFECYCLE_MANAGER_REQUIRED);
     }
     if (!this.cdcIntegrationService) {
-      throw new Error(
-        RUNTIME_SERVICE_HANDLER_ERROR_MSG.CDC_REQUIRED,
-      );
+      throw new Error(RUNTIME_SERVICE_HANDLER_ERROR_MSG.CDC_REQUIRED);
     }
     if (!this.systemTableCache) {
-      throw new Error(
-        RUNTIME_SERVICE_HANDLER_ERROR_MSG.CACHE_REQUIRED,
-      );
+      throw new Error(RUNTIME_SERVICE_HANDLER_ERROR_MSG.CACHE_REQUIRED);
     }
   }
 
-  /**
-   * Handle incoming message envelope.
-   * @param {Object} envelope - Message envelope.
-   * @return {Promise<Object>} Response.
-   */
+  /** Handle incoming message envelope. */
   async handleMessage(envelope) {
     const {correlationId} = envelope;
     const serviceEnvelope = resolveRequestCellServiceEnvelope(envelope) ||
@@ -195,74 +321,44 @@ class RuntimeServiceHandler extends EventEmitter {
     const payload = serviceEnvelope?.payload || envelope.payload;
     const type = payload?.[ReplicaOperationField.TYPE] || payload?.type;
     if (!this.restartLatch.isReady()) return {...notReadyReply(this), correlationId};
-
     this.logger.debug(
       RUNTIME_SERVICE_HANDLER_LOG_MSG.MESSAGE_RECEIVED,
       {type, correlationId, operationId: payload?.operationId},
     );
-
-    const response = await dispatchRuntimeServiceMessage(
-      this,
-      type,
-      payload,
-      serviceEnvelope,
-    );
-
+    const response = await dispatchRuntimeServiceMessage(this, type, payload, serviceEnvelope);
     return {...response, correlationId};
   }
 
-  /**
-   * Handle CREATE_REPLICA for a runtime service.
-   * @param {Object} request - Operation request payload.
-   * @return {Promise<Object>} Response.
-   */
+  /** Handle CREATE_REPLICA for a runtime service. */
   async handleCreateReplica(request) {
     if (!this.restartLatch.isReady()) return notReadyReply(this);
-    const operationId =
-    request?.[ReplicaOperationField.OPERATION_ID];
+    const operationId = request?.[ReplicaOperationField.OPERATION_ID];
     const entityId = request?.[ReplicaOperationField.ENTITY_ID];
     const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
-
     this.logger.info(
       RUNTIME_SERVICE_HANDLER_LOG_MSG.CREATE_REQUEST,
       {operationId, entityId, replicaId, nodeId: this.nodeId},
     );
-
     if (!operationId || !entityId || !replicaId) {
       this.logger.warn(
         RUNTIME_SERVICE_HANDLER_LOG_MSG.CREATE_MISSING_FIELDS,
         {operationId, entityId, replicaId, nodeId: this.nodeId},
       );
-      return buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.ERROR,
-        {
-          error:
-          RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_REQUIRED_FIELDS,
-          nodeId: this.nodeId,
-        },
-      );
+      return buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+        error: RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_REQUIRED_FIELDS, nodeId: this.nodeId,
+      });
     }
-    if (buildRuntimeServiceTargetClaimKey(
-      replicaId,
-      entityId,
-    ) === null) {
+    if (buildRuntimeServiceTargetClaimKey(replicaId, entityId) === null) {
       this.logger.warn(
         RUNTIME_SERVICE_HANDLER_LOG_MSG.CREATE_INVALID_REPLICA_ID,
         {operationId, entityId, replicaId, nodeId: this.nodeId},
       );
-      return buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.ERROR,
-        {
-          error:
-            RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_INVALID_REPLICA_ID,
-          errorCode:
-            RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_INVALID_REPLICA_ID_CODE,
-          deferRetry: false,
-          nodeId: this.nodeId,
-        },
-      );
+      return buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+        error: RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_INVALID_REPLICA_ID,
+        errorCode: RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATE_INVALID_REPLICA_ID_CODE,
+        deferRetry: false, nodeId: this.nodeId,
+      });
     }
-
     let params;
     try {
       params = captureCreationRequest(request, {operationId, entityId, replicaId});
@@ -285,46 +381,27 @@ class RuntimeServiceHandler extends EventEmitter {
     if (replicaExecution(this, replicaId) !== undefined && inFlight === undefined) {
       return executionRefusal(this);
     }
-
-    // Idempotency: in-progress operation
     if (this.inProgressOperations.has(operationId)) {
       this.logger.info(
         RUNTIME_SERVICE_HANDLER_LOG_MSG.OPERATION_IN_PROGRESS,
         {operationId, nodeId: this.nodeId},
       );
       return buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.IN_PROGRESS,
-        {
-          operationId,
-          nodeId: this.nodeId,
-        },
+        ReplicaOperationResponseStatus.IN_PROGRESS, {operationId, nodeId: this.nodeId},
       );
     }
-
     const entry = this.trackCreateRequest(existing, params);
     if (entry === undefined) return executionRefusal(this);
-
-    // Async creation after ACK
     setImmediate(() => {
       if (!currentExecution(this, entry)) return;
       this.createReplicaAsync(params, entry).catch((error) => {
-        this.logger.error(
-          RUNTIME_SERVICE_HANDLER_LOG_MSG.ASYNC_CREATE_FAILED,
-          {
-            operationId, replicaId,
-            error: error.message, stack: error.stack,
-          },
-        );
+        this.logger.error(RUNTIME_SERVICE_HANDLER_LOG_MSG.ASYNC_CREATE_FAILED, {
+          operationId, replicaId, error: error.message, stack: error.stack,
+        });
       });
     });
-
     return buildReplicaOperationResponse(
-      ReplicaOperationResponseStatus.INITIATED,
-      {
-        operationId,
-        replicaId,
-        nodeId: this.nodeId,
-      },
+      ReplicaOperationResponseStatus.INITIATED, {operationId, replicaId, nodeId: this.nodeId},
     );
   }
 
@@ -471,42 +548,26 @@ class RuntimeServiceHandler extends EventEmitter {
     return recoveredReplica;
   }
 
-  /**
-   * Handle REMOVE_REPLICA for a runtime service.
-   * @param {Object} request - Operation request payload.
-   * @return {Promise<Object>} Response.
-   */
+  /** Handle REMOVE_REPLICA for a runtime service. */
   async handleRemoveReplica(request) {
     if (!this.restartLatch.isReady()) return notReadyReply(this);
-    const operationId =
-    request?.[ReplicaOperationField.OPERATION_ID];
+    const operationId = request?.[ReplicaOperationField.OPERATION_ID];
     const entityId = request?.[ReplicaOperationField.ENTITY_ID];
     const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
     const reason = request?.[ReplicaOperationField.REASON];
-
     this.logger.info(
       RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_REQUEST,
-      {
-        operationId, entityId, replicaId,
-        reason, nodeId: this.nodeId,
-      },
+      {operationId, entityId, replicaId, reason, nodeId: this.nodeId},
     );
-
     if (!operationId || !entityId || !replicaId) {
       this.logger.warn(
         RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_MISSING_FIELDS,
         {operationId, entityId, replicaId, nodeId: this.nodeId},
       );
-      return buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.ERROR,
-        {
-          error:
-          RUNTIME_SERVICE_HANDLER_ERROR_MSG.REMOVE_REQUIRED_FIELDS,
-          nodeId: this.nodeId,
-        },
-      );
+      return buildReplicaOperationResponse(ReplicaOperationResponseStatus.ERROR, {
+        error: RUNTIME_SERVICE_HANDLER_ERROR_MSG.REMOVE_REQUIRED_FIELDS, nodeId: this.nodeId,
+      });
     }
-
     let params;
     try {
       params = captureCreationRequest(request, {operationId, entityId, replicaId, reason});
@@ -516,7 +577,6 @@ class RuntimeServiceHandler extends EventEmitter {
     if (executionRequestConflict(this, params, ReplicaOperationMessageType.REMOVE_REPLICA)) {
       return executionRefusal(this, CREATION_OUTCOME.CONTENT_CONFLICT, false);
     }
-
     // Observe a candidate without installing caller-supplied entity identity.
     // A refused opaque request must not poison a later legitimate cleanup.
     const originalMemo = this.localReplicas.get(replicaId);
@@ -524,18 +584,12 @@ class RuntimeServiceHandler extends EventEmitter {
       this.recoverLocalReplicaForRemoval(replicaId, entityId, {publish: false});
     if (!replica) {
       this.logger.warn(
-        RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_NOT_FOUND,
-        {replicaId, nodeId: this.nodeId},
+        RUNTIME_SERVICE_HANDLER_LOG_MSG.REMOVE_NOT_FOUND, {replicaId, nodeId: this.nodeId},
       );
       return buildReplicaOperationResponse(
-        ReplicaOperationResponseStatus.NOT_FOUND,
-        {
-          replicaId,
-          nodeId: this.nodeId,
-        },
+        ReplicaOperationResponseStatus.NOT_FOUND, {replicaId, nodeId: this.nodeId},
       );
     }
-
     if (replica.entityId !== entityId ||
         (namesCreation(replica) &&
           buildRuntimeServiceTargetClaimKey(replicaId, entityId) === null)) {
@@ -570,7 +624,7 @@ class RuntimeServiceHandler extends EventEmitter {
       return executionRefusal(this,
         RUNTIME_SERVICE_HANDLER_ERROR_MSG.CREATION_CONTINUATION_PENDING);
     }
-    return admitRemoval(this, request, params, replica);
+    return admitRemovalWithRevalidation(this, request, params, replica);
   }
 
   /**
@@ -596,34 +650,16 @@ class RuntimeServiceHandler extends EventEmitter {
     return removeGenericReplica(this, params, entry);
   }
 
-  assertCurrentRequestCellTarget(
-    request,
-    route,
-    invocation,
-  ) {
-    return assertCurrentRequestCellTarget(
-      this,
-      request,
-      route,
-      invocation,
-    );
+  assertCurrentRequestCellTarget(request, route, invocation) {
+    return assertCurrentRequestCellTarget(this, request, route, invocation);
   }
 
   async handleRequestCellInvocation(envelope) {
     return handleRequestCellInvocation(this, envelope);
   }
 
-  assertCurrentCallCellTarget(
-    call,
-    route,
-    invocation,
-  ) {
-    return assertCurrentCallCellTarget(
-      this,
-      call,
-      route,
-      invocation,
-    );
+  assertCurrentCallCellTarget(call, route, invocation) {
+    return assertCurrentCallCellTarget(this, call, route, invocation);
   }
 
   async handleCallCellInvocation(envelope) {
@@ -636,13 +672,10 @@ class RuntimeServiceHandler extends EventEmitter {
    * @return {Object|null} Definition row or null.
    */
   resolveServiceDefinition(entityId) {
-    if (!this.systemTableCache ||
-    typeof this.systemTableCache.get !== 'function') {
+    if (!this.systemTableCache || typeof this.systemTableCache.get !== 'function') {
       return null;
     }
-    const row = this.systemTableCache.get(
-      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, entityId,
-    );
+    const row = this.systemTableCache.get(SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS, entityId);
     if (!row) {
       this.logger.warn(
         RUNTIME_SERVICE_HANDLER_LOG_MSG.DEFINITION_NOT_FOUND,
@@ -658,30 +691,15 @@ class RuntimeServiceHandler extends EventEmitter {
   }
 
   /**
-   * Persist operation step transition via CDC.
-   * @param {string} operationId
-   * @param {string} workflowStep
-   * @param {Object} [options]
-   * @return {Promise<void>}
+   * Emit a typed executor outcome instead of writing to replica_operations directly.
+   * @param {string} outcomeType - EXECUTOR_OUTCOME_TYPE value.
+   * @param {string} operationId - Replica operation ID.
+   * @param {string} workflowStep - WORKFLOW_STEP the executor reached.
+   * @param {Object} [options] - Optional replicaId, errorMessage.
    */
-  /**
-     * Emit a typed executor outcome instead of writing to
-     * replica_operations directly. The coordinator consumes these
-     * outcomes through the owner-key reconcile queue.
-     *
-     * @param {string} outcomeType - EXECUTOR_OUTCOME_TYPE value.
-     * @param {string} operationId - Replica operation ID.
-     * @param {string} workflowStep - WORKFLOW_STEP the executor reached.
-     * @param {Object} [options] - Optional replicaId, errorMessage.
-     */
   emitExecutorOutcome(outcomeType, operationId, workflowStep, options = {}) {
     if (!this.stopped && this.executorOutcomeEmitter) {
-      this.executorOutcomeEmitter.emitOutcome(
-        outcomeType,
-        operationId,
-        workflowStep,
-        options,
-      );
+      this.executorOutcomeEmitter.emitOutcome(outcomeType, operationId, workflowStep, options);
     }
   }
 
@@ -692,37 +710,23 @@ class RuntimeServiceHandler extends EventEmitter {
    */
   registerWithRouter(messageRouter, options = {}) {
     if (!messageRouter) {
-      this.logger.warn(
-        RUNTIME_SERVICE_HANDLER_LOG_MSG.NO_MESSAGE_ROUTER,
-      );
+      this.logger.warn(RUNTIME_SERVICE_HANDLER_LOG_MSG.NO_MESSAGE_ROUTER);
       return;
     }
-
     this.unregisterFromRouter(this.messageRouter);
     this.messageRouter = messageRouter;
-
-    const handlerAddress =
-    `${this.nodeId}/` +
-    `${RUNTIME_SERVICE_HANDLER_ADDRESS.SERVICE_SEGMENT}/` +
-    `${RUNTIME_SERVICE_HANDLER_ADDRESS.HANDLER_ID}`;
-
-    if (options.rpcClient) {
-      this.rpcClient = options.rpcClient;
-    }
-
+    const handlerAddress = `${this.nodeId}/${RUNTIME_SERVICE_HANDLER_ADDRESS.SERVICE_SEGMENT}/` +
+      `${RUNTIME_SERVICE_HANDLER_ADDRESS.HANDLER_ID}`;
+    if (options.rpcClient) this.rpcClient = options.rpcClient;
     const routerHandler = async (envelope) => {
       const response = await this.handleMessage(envelope);
       if (this.rpcClient && response.correlationId) {
-        this.rpcClient.handleResponse(
-          response.correlationId, response,
-        );
+        this.rpcClient.handleResponse(response.correlationId, response);
       }
       return response;
     };
-
     this.registeredRouterHandler = routerHandler;
     messageRouter.register(handlerAddress, routerHandler);
-
     this.logger.info(
       RUNTIME_SERVICE_HANDLER_LOG_MSG.REGISTERED_ROUTER,
       {address: handlerAddress, nodeId: this.nodeId},
@@ -734,56 +738,41 @@ class RuntimeServiceHandler extends EventEmitter {
    * @param {Object} messageRouter - Message router instance.
    */
   unregisterFromRouter(messageRouter) {
-    if (!messageRouter || messageRouter !== this.messageRouter) {
-      return;
-    }
-
-    const handlerAddress =
-    `${this.nodeId}/` +
-    `${RUNTIME_SERVICE_HANDLER_ADDRESS.SERVICE_SEGMENT}/` +
-    `${RUNTIME_SERVICE_HANDLER_ADDRESS.HANDLER_ID}`;
-
+    if (!messageRouter || messageRouter !== this.messageRouter) return;
+    const handlerAddress = `${this.nodeId}/${RUNTIME_SERVICE_HANDLER_ADDRESS.SERVICE_SEGMENT}/` +
+      `${RUNTIME_SERVICE_HANDLER_ADDRESS.HANDLER_ID}`;
     // Only our own exact registration is retired (finding F2).
-    retireNodeTransportHandler(this.logger, {transport: messageRouter,
-      address: handlerAddress, handler: this.registeredRouterHandler ?? null});
+    retireNodeTransportHandler(this.logger, {
+      transport: messageRouter,
+      address: handlerAddress,
+      handler: this.registeredRouterHandler ?? null,
+    });
     this.registeredRouterHandler = null;
     this.messageRouter = null;
-
     this.logger.info(
       RUNTIME_SERVICE_HANDLER_LOG_MSG.UNREGISTERED_ROUTER,
       {address: handlerAddress, nodeId: this.nodeId},
     );
   }
 
-  /**
-   * Get local replica info.
-   * @param {string} replicaId
-   * @return {Object|undefined}
-   */
+  /** @param {string} replicaId @return {Object|undefined} */
   getLocalReplica(replicaId) {
     return this.localReplicas.get(replicaId);
   }
 
-  /**
-   * Register an existing replica (e.g. from recovery).
-   * @param {Object} replicaInfo
-   */
+  /** @param {Object} replicaInfo */
   registerExistingReplica(replicaInfo) {
     if (!this.stopped && replicaInfo?.replicaId) {
       this.localReplicas.set(replicaInfo.replicaId, replicaInfo);
     }
   }
 
-  /**
-   * Shutdown handler.
-   */
+  /** Shutdown handler. */
   shutdown() {
     this.stopped = true;
     this.restartLatch.close();
-    this.logger.info(
-      RUNTIME_SERVICE_HANDLER_LOG_MSG.SHUTTING_DOWN,
-      {nodeId: this.nodeId},
-    );
+    detachLifecycleProjectionListeners(this);
+    this.logger.info(RUNTIME_SERVICE_HANDLER_LOG_MSG.SHUTTING_DOWN, {nodeId: this.nodeId});
     this.inProgressOperations.clear();
     this.localReplicas.clear();
     this.removeAllListeners();

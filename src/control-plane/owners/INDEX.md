@@ -37,5 +37,5 @@ documentClass: generated
 - [service-instance-contract.js](service-instance-contract.js) - Bounded JSON capture and R2 request identity, owned by ServiceDefinitionsOwner. (importers: hub)
 - [service-instance-metadata.js](service-instance-metadata.js) - ServiceDefinitionsOwner's private row adapter and durable mutation interaction. (importers: one)
 - [service-instance-state.js](service-instance-state.js) - R2 deterministic state decisions. (importers: many)
-- [services-owner.js](services-owner.js) - No leading comment; first export: ServicesOwner. (importers: few)
+- [services-owner.js](services-owner.js) - No leading comment; first export: ServicesOwner. (importers: many)
 - [system-metadata-owner-base.js](system-metadata-owner-base.js) - No leading comment; first export: buildSystemMetadataMutationError. (importers: many)

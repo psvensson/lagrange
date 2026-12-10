@@ -24,7 +24,7 @@ documentClass: generated
 - [call-binding-route-resolver.js](call-binding-route-resolver.js) - No leading comment; first export: CallBindingRouteResolver. (importers: many)
 - [call-canonical-partial-codec.js](call-canonical-partial-codec.js) - Canonical finite-JSON codec and schema validator for Call Cell partial contributions and bounded accumulator state... (importers: many)
 - [call-cell-batch-executor.js](call-cell-batch-executor.js) - Call Cell Batch Executor Engine-side fan-out and typed batch builder for a call/pushdown Binding's declared... (importers: many)
-- [call-cell-invoker.js](call-cell-invoker.js) - Call-cell invocation owner (sole orchestrator). (importers: many)
+- [call-cell-invoker.js](call-cell-invoker.js) - Call-cell invocation owner (sole orchestrator). (importers: hub)
 - [call-cell-routing-contract.js](call-cell-routing-contract.js) - Whether a failure proves that no guest code ran for the invocation: a typed request/placement refusal the owner... (importers: hub)
 - [call-cell-routing-surface.js](call-cell-routing-surface.js) - No leading comment; first export: createCallCellRoutingSurface. (importers: few)
 - [call-cell-statement-adapter.js](call-cell-statement-adapter.js) - No leading comment; first export: CallCellStatementAdapter. (importers: many)

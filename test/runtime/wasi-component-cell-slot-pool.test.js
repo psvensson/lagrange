@@ -17,21 +17,47 @@
  *      and reused per slot with zeroed headers across invocations.
  */
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {before, describe, it} from 'node:test';
 
 import {componentize} from '@bytecodealliance/componentize-js';
+import {UNIFIED_SERVICE_TYPE} from '../../src/constants/index.js';
+import {RUNTIME_KIND} from '../../src/constants/runtime.js';
+import {
+  bindDeploymentArtifact,
+  buildBindingRow,
+  canonicalJson,
+  normalizeDeploymentBinding,
+  projectBinding,
+} from '../../src/control-plane/owners/deployment-binding-contract.js';
+import {
+  buildActivatedRequestBindingServiceDefinition,
+  buildRequestBindingServiceDefinition,
+} from '../../src/control-plane/owners/request-binding-service-definition-contract.js';
 import {invokeCallCell} from '../../src/runtime/call-cell-driver-invoke.js';
 import {toCellBatch} from '../../src/runtime/call-cell-value-mapping.js';
+import {HEALTH_STATUS} from '../../src/runtime/runtime-driver.js';
+import {RuntimeDriverRegistry} from '../../src/runtime/runtime-driver-registry.js';
+import {ServiceRuntimeLifecycle} from '../../src/runtime/service-runtime-lifecycle.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE,
 } from '../../src/runtime/wasi-component-cell-errors.js';
 import {
   DEFAULT_CELL_EMIT_BUFFER_BYTES,
+  createInvocationSignalWatcher,
 } from '../../src/runtime/wasi-component-cell-pressure-tracker.js';
 import {
   WasiComponentCellRuntime,
 } from '../../src/runtime/wasi-component-cell-runtime.js';
+import {
+  handlePoolSlotFault,
+} from '../../src/runtime/wasi-component-cell-slot-pool.js';
+import {WasmComponentDriver} from '../../src/runtime/wasm-component-driver.js';
+import {
+  CALL_CELL_ROUTE_ERROR_CODE,
+  CallCellRoutingError,
+} from '../../src/service/call-cell-routing-contract.js';
 import {
   STARTUP_WITNESS_CELL_BUDGETS,
   STARTUP_WITNESS_COMPONENT_BYTES,
@@ -540,6 +566,248 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
       );
     } finally {
       await runtime.shutdown();
+    }
+  });
+
+  it('preserves healthy minWarmSlots:1 Call Cell replica on mid-flight caller ' +
+    'AbortSignal cancellation and respawns the aborted slot cleanly',
+  async () => {
+    const sha256 = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+    const bytes = new Uint8Array(callComponentBytes);
+    const manifest = {
+      artifact: {
+        digest: `sha256:${'3'.repeat(64)}`,
+        media_type: 'application/wasm',
+        ref: 'registry.example.test/acme/abort-call-cell:1.0.0',
+        type: 'oci',
+      },
+      capabilities: [],
+      exports: [{interface: 'call_v1', name: EXPORT_RUN}],
+      name: 'abort-call-cell',
+      runtime: {kind: RUNTIME_KIND.WASM_COMPONENT},
+      schema_version: 3,
+      version: '1.0.0',
+    };
+    const artifact = {
+      artifactDigest: manifest.artifact.digest,
+      bytes,
+      manifest,
+      manifestDigest: sha256(canonicalJson(manifest)),
+      packageId: `service-package-${'4'.repeat(64)}`,
+      payloadDigest: sha256(bytes),
+    };
+    const declaration = bindDeploymentArtifact(
+      normalizeDeploymentBinding({
+        budgets: {
+          ...STARTUP_WITNESS_CELL_BUDGETS,
+          context_bytes: CONTEXT_BYTES_64_KIB,
+          wall_time_ms: 10_000,
+        },
+        name: 'abort-witness-call-op',
+        schema_version: 2,
+        source: {
+          kind: 'call',
+          name: 'abort-witness-call-op',
+          statement: 'SELECT id FROM items',
+        },
+        target: {
+          export_name: EXPORT_RUN,
+          manifest_digest: artifact.manifestDigest,
+          package_id: artifact.packageId,
+        },
+      }),
+      artifact,
+    );
+    const bindingRow = buildBindingRow(
+      declaration,
+      {principal: 'app-user', roles: ['application'], tenantId: 'tenant-abort'},
+      1,
+    );
+    const compiled = buildRequestBindingServiceDefinition(bindingRow, artifact);
+    const definition = buildActivatedRequestBindingServiceDefinition(
+      compiled,
+      projectBinding(bindingRow),
+    );
+    const replicaId = `${definition.service_id}-r1`;
+    const handle = {
+      ...definition,
+      entityId: definition.service_id,
+      nodeId: 'abort-witness-node-1',
+      replicaId,
+      serviceId: replicaId,
+      serviceType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+      tenantId: 'tenant-abort',
+    };
+
+    let blockBridge = false;
+    let hostCallEntered = deferred();
+    const projectedStatuses = [];
+    const cellRuntime = new WasiComponentCellRuntime({
+      maxSlotsPerService: MIN_WARM_SLOTS_ONE,
+      minWarmSlots: MIN_WARM_SLOTS_ONE,
+    });
+    const driver = new WasmComponentDriver({
+      artifactLoader: async () => artifact,
+      componentRuntime: cellRuntime,
+    });
+    driver.setRequestCallBridge(async () => {
+      if (blockBridge) {
+        hostCallEntered.resolve();
+        await new Promise(() => {});
+      }
+      return JSON.stringify({ok: true});
+    });
+    const registry = new RuntimeDriverRegistry();
+    registry.register(driver);
+    registry.freeze();
+    const lifecycle = new ServiceRuntimeLifecycle(registry);
+    lifecycle.setStateProjectionWriter(async (_serviceId, stateRow) => {
+      projectedStatuses.push(stateRow.status);
+    });
+
+    const batch = toCellBatch(BATCH_ROWS, BATCH_ROWS.length);
+    const invokeCell = (signal = null) => lifecycle.invoke(handle, {
+      args: [batch, JSON.stringify({topN: 2})],
+      callCell: {
+        emitBudget: EMIT_BUDGET_THREE,
+        nestedCallBudget: NESTED_CALL_BUDGET_ONE,
+      },
+      durableFence: false,
+      exportName: EXPORT_RUN,
+      ...(signal ? {signal} : {}),
+    });
+
+    const abortReasons = [
+      {
+        label: 'CallCellRoutingError(DEADLINE_EXHAUSTED) with preserveReplicaState:false',
+        expectedCode: CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+        reason: () => new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          'sibling fan-out branch failed',
+          {preserveReplicaState: false},
+        ),
+      },
+      {
+        label: 'custom Error abort reason',
+        expectedCode: undefined,
+        reason: () => new Error('caller cancelled fan-out branch'),
+      },
+      {
+        label: 'frozen Error abort reason',
+        expectedCode: undefined,
+        reason: () => Object.freeze(new Error('frozen caller abort reason')),
+      },
+    ];
+
+    try {
+      await lifecycle.prepare(handle, {nodeId: handle.nodeId});
+      await lifecycle.start(handle);
+      assert.deepEqual(projectedStatuses, ['created', 'active']);
+      const pool = cellRuntime.cells.get(replicaId);
+      assert.equal(pool.slots.length, MIN_WARM_SLOTS_ONE);
+
+      for (const scenario of abortReasons) {
+        const slotBefore = pool.slots[0];
+        assert.ok(slotBefore && slotBefore.ready, `warm slot ready before ${scenario.label}`);
+        blockBridge = true;
+        hostCallEntered = deferred();
+        const controller = new AbortController();
+        const invokePromise = invokeCell(controller.signal);
+        await hostCallEntered.promise;
+
+        controller.abort(scenario.reason());
+        let caughtError = null;
+        try {
+          await invokePromise;
+        } catch (error) {
+          caughtError = error;
+        }
+        assert.ok(caughtError, `aborted invoke must reject (${scenario.label})`);
+        assert.equal(
+          caughtError.preserveReplicaState,
+          true,
+          `caller abort must mark preserveReplicaState:true (${scenario.label})`,
+        );
+        if (scenario.expectedCode) {
+          assert.equal(
+            caughtError.cause?.code ?? caughtError.code,
+            scenario.expectedCode,
+            `must preserve routing error code (${scenario.label})`,
+          );
+        }
+        assert.equal(
+          slotBefore.terminated,
+          true,
+          `aborted worker slot must terminate rather than return idle (${scenario.label})`,
+        );
+        assert.deepEqual(
+          projectedStatuses,
+          ['created', 'active'],
+          `caller abort must never project FAILED to SERVICES (${scenario.label})`,
+        );
+        assert.deepEqual(
+          await driver.health(handle),
+          {status: HEALTH_STATUS.HEALTHY},
+          `driver.health() must stay healthy after abort (${scenario.label})`,
+        );
+        assert.equal(pool.slots.length, MIN_WARM_SLOTS_ONE);
+        assert.notEqual(
+          pool.slots[0],
+          slotBefore,
+          `replacement warm slot must replace aborted slot (${scenario.label})`,
+        );
+
+        blockBridge = false;
+        const followUp = await invokeCell();
+        assert.equal(
+          followUp.partials.length,
+          EMIT_BUDGET_THREE,
+          `very next invoke() must succeed cleanly (${scenario.label})`,
+        );
+      }
+
+      // Raw slot fault path: caller-signal abort and CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED
+      // terminate ONLY that raw slot, mark preserveReplicaState:true, and never call runtime.stop.
+      for (const makeFault of [
+        () => {
+          const ac = new AbortController();
+          ac.abort(new Error('raw slot caller abort'));
+          const watcher = createInvocationSignalWatcher(ac.signal, () => {});
+          return watcher.promise.catch((error) => error);
+        },
+        () => Promise.resolve(new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          'raw slot deadline exhausted',
+          {preserveReplicaState: false},
+        )),
+      ]) {
+        const fault = await makeFault();
+        let stopCalls = 0;
+        const terminatedSlots = [];
+        const rawSlot = {busy: true, draining: false};
+        const fakeRuntime = {
+          async stop() {
+            stopCalls += 1;
+          },
+          async terminateCellState(slot) {
+            terminatedSlots.push(slot);
+          },
+        };
+        let thrown = null;
+        try {
+          await handlePoolSlotFault(
+            fakeRuntime, 'raw-slot-service', null, rawSlot, fault, () => {},
+          );
+        } catch (error) {
+          thrown = error;
+        }
+        assert.ok(thrown);
+        assert.equal(thrown.preserveReplicaState, true);
+        assert.deepEqual(terminatedSlots, [rawSlot]);
+        assert.equal(stopCalls, 0);
+      }
+    } finally {
+      await lifecycle.shutdown().catch(() => {});
     }
   });
 });

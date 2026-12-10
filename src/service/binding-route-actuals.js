@@ -6,6 +6,8 @@
  * resolvers parameterize only the Binding source kind they route.
  */
 
+import {createHash} from 'node:crypto';
+
 import {
   SYSTEM_TABLE_NAME,
 } from '../bootstrap/system-table-schemas-constants.js';
@@ -27,6 +29,77 @@ import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   WASM_SERVICE_DEFINITION_STATUS,
 } from '../wasm-service/wasm-service-constants.js';
+
+const HASH_ALGORITHM = 'sha256';
+const HASH_ENCODING = 'hex';
+const SELECTION_HASH_HEX_LENGTH = 12;
+const SELECTION_HASH_RADIX = 16;
+
+function normalizeExcludedReplicaIds(excludeReplicaIds) {
+  if (!excludeReplicaIds) {
+    return null;
+  }
+  if (excludeReplicaIds instanceof Set) {
+    return excludeReplicaIds.size > 0 ? excludeReplicaIds : null;
+  }
+  if (!Array.isArray(excludeReplicaIds) || excludeReplicaIds.length === 0) {
+    return null;
+  }
+  const normalized = new Set();
+  for (const replicaId of excludeReplicaIds) {
+    if (typeof replicaId === 'string' && replicaId.length > 0) {
+      normalized.add(replicaId);
+    }
+  }
+  return normalized.size > 0 ? normalized : null;
+}
+
+function filterExcludedReplicaActuals(actuals, excludeReplicaIds) {
+  const excluded = normalizeExcludedReplicaIds(excludeReplicaIds);
+  if (!excluded) {
+    return actuals;
+  }
+  return actuals.filter((candidate) => !excluded.has(candidate.service_id));
+}
+
+function selectReplicaActual(actuals, selectionKey, options = {}) {
+  const candidates = filterExcludedReplicaActuals(
+    actuals,
+    options.excludeReplicaIds,
+  );
+  if (candidates.length === 0) {
+    return Object.freeze({
+      allExcluded: actuals.length > 0,
+      found: false,
+    });
+  }
+  const ordered = candidates.slice().sort(
+    (left, right) =>
+      String(left.service_id).localeCompare(String(right.service_id)),
+  );
+  const slotOrdinal = Number.isInteger(options.slotOrdinal) ?
+    options.slotOrdinal :
+    0;
+  if (!selectionKey) {
+    return Object.freeze({
+      actual: ordered[slotOrdinal % ordered.length],
+      found: true,
+    });
+  }
+  const selectionHash = createHash(HASH_ALGORITHM)
+    .update(String(selectionKey))
+    .digest(HASH_ENCODING);
+  const selection =
+    Number.parseInt(
+      selectionHash.slice(0, SELECTION_HASH_HEX_LENGTH),
+      SELECTION_HASH_RADIX,
+    ) +
+    slotOrdinal;
+  return Object.freeze({
+    actual: ordered[selection % ordered.length],
+    found: true,
+  });
+}
 
 function filterGenerationalBindingCandidates(bindings, request, cache) {
   const byBindingId = new Map();
@@ -120,6 +193,8 @@ function isReadyRuntimeActual(actual, serviceId) {
 }
 
 export {
+  filterExcludedReplicaActuals,
   filterGenerationalBindingCandidates,
   findActiveReadyBindingCandidate,
+  selectReplicaActual,
 };

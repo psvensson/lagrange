@@ -22,6 +22,7 @@ import {
   isHealthyReplicaRecord,
   normalizePlacementOwnerEvidence,
   PLACEMENT_OWNER_POLICY_FIELD,
+  resolveAffinityUnpinnedIncumbentRetentionNodeIds,
 } from './placement-owner-evidence.js';
 
 const PLACEMENT_OWNER_NO_DOMINANT_GROUP = '';
@@ -327,7 +328,14 @@ function buildPlacementOwnerScoreResult(evidence, filterResult) {
 }
 
 function orderIncumbentReservedNodeIds(evidence, scoreResult) {
-  const incumbentRetentionNodeIdSet = new Set(evidence.incumbentRetentionNodeIds);
+  const affinityUnpinned = resolveAffinityUnpinnedIncumbentRetentionNodeIds(
+    evidence,
+    scoreResult,
+  );
+  const incumbentRetentionNodeIdSet = new Set([
+    ...evidence.incumbentRetentionNodeIds,
+    ...affinityUnpinned,
+  ]);
   const activationPinNodeIdSet = new Set(evidence.activationPinNodeIds);
   const incumbentCandidates = scoreResult.rankedNodeIds
     .filter((nodeId) =>
@@ -357,8 +365,11 @@ function buildPlacementOwnerReservationResult(evidence, scoreResult) {
   // Keep unpinned base incumbents ahead of activation-pinned incumbents in the
   // base targetCount budget so a temporary pin on a lower-load node never
   // evicts an unpinned base incumbent (pins extend the target via pin union).
-  const incumbentRetentionNodeIdSet = new Set(evidence.incumbentRetentionNodeIds);
   const incumbentReserved = orderIncumbentReservedNodeIds(evidence, scoreResult);
+  const incumbentRetentionNodeIdSet = new Set([
+    ...evidence.incumbentRetentionNodeIds,
+    ...incumbentReserved,
+  ]);
   const leaderReserved =
     evidence.leaderRetentionNodeId.length > 0 &&
       scoreResult.rankedNodeIds.includes(evidence.leaderRetentionNodeId) &&

@@ -1,5 +1,3 @@
-import {createHash} from 'node:crypto';
-
 import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
 import {
@@ -12,6 +10,7 @@ import {
 import {
   filterGenerationalBindingCandidates,
   findActiveReadyBindingCandidate,
+  selectReplicaActual,
 } from './binding-route-actuals.js';
 import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
@@ -19,8 +18,6 @@ import {
   createRoutingFailure,
 } from './request-cell-routing-contract.js';
 
-const HASH_ALGORITHM = 'sha256';
-const HASH_ENCODING = 'hex';
 const DEFAULT_MOUNT_HOST = '*';
 const ANY_REQUEST_METHOD = 'ANY';
 const ROUTE_RESOLVER_ERROR = Object.freeze({
@@ -77,21 +74,6 @@ function matchesRequestBindingSource(source, request, canonicalUrl) {
     source.method === request.method &&
     source.path === canonicalUrl.path
   );
-}
-
-function selectActual(actuals, invocationId) {
-  const ordered = actuals.slice().sort(
-    (left, right) =>
-      String(left.service_id).localeCompare(String(right.service_id)),
-  );
-  if (!invocationId) {
-    return ordered[0];
-  }
-  const selectionHash = createHash(HASH_ALGORITHM)
-    .update(String(invocationId))
-    .digest(HASH_ENCODING);
-  const selection = Number.parseInt(selectionHash.slice(0, 12), 16);
-  return ordered[selection % ordered.length];
 }
 
 class RequestBindingRouteResolver {
@@ -194,8 +176,20 @@ class RequestBindingRouteResolver {
         candidate.service_id === request.expectedReplicaId &&
         (!request.expectedNodeId || candidate.node_id === request.expectedNodeId)) :
       null;
-    const chosenActual = pinnedActual ||
-      selectActual(chosenActuals, request.invocationId);
+    let chosenActual = pinnedActual;
+    if (!chosenActual) {
+      const selection = selectReplicaActual(chosenActuals, request.invocationId, {
+        excludeReplicaIds: request.excludeReplicaIds,
+      });
+      if (!selection.found) {
+        throw createRoutingFailure(
+          REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+          ROUTE_RESOLVER_ERROR.ROUTE_UNAVAILABLE,
+          {classification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      }
+      chosenActual = selection.actual;
+    }
     const handlerId =
       chosenBinding.declaration.schema_version ===
       DEPLOYMENT_BINDING_SCHEMA_VERSION_V3 ?

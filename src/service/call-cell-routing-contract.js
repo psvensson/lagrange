@@ -11,6 +11,15 @@ const CALL_CELL_ROUTE_CLASSIFICATION = Object.freeze({
   RETRYABLE: 'retryable',
   TERMINAL: 'terminal',
 });
+// Canonical discriminator for TARGET_STALE refusals: PARTITION_FENCE means
+// shard partition ownership or topology epoch moved and requires an outer
+// re-plan (never mid-slot retry); REPLICA means only the selected Call Cell
+// replica is no longer active/current and pre-execution retry/re-resolution
+// is safe. Untagged TARGET_STALE stays undefined (fail-closed, never retried).
+const CALL_CELL_STALE_KIND = Object.freeze({
+  PARTITION_FENCE: 'partition_fence',
+  REPLICA: 'replica',
+});
 const CALL_CELL_ROUTE_ERROR_CODE = Object.freeze({
   ACK_ONLY: 'call_cell_ack_only',
   AUTHENTICATION_FAILED: 'call_cell_authentication_failed',
@@ -236,6 +245,11 @@ class CallCellRoutingError extends Error {
     this.invocationExecutionStarted =
       options.invocationExecutionStarted === true;
     this.preserveReplicaState = options.preserveReplicaState === true;
+    this.staleKind =
+      options.staleKind === CALL_CELL_STALE_KIND.PARTITION_FENCE ||
+      options.staleKind === CALL_CELL_STALE_KIND.REPLICA ?
+        options.staleKind :
+        undefined;
   }
 }
 
@@ -589,6 +603,7 @@ export {
   CALL_CELL_ROUTE_ERROR_PUBLIC,
   CALL_CELL_ROUTE_MESSAGE_TYPE,
   CALL_CELL_ROUTE_OPERATION,
+  CALL_CELL_STALE_KIND,
   CALL_OUTCOME_CLASS,
   CALL_OUTCOME_RETRY_SAFE_CLASSES,
   CallCellRoutingError,

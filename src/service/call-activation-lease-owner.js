@@ -22,10 +22,16 @@ const ACTIVATION_LEASE_ID_SEPARATOR = '@';
 const SQL_SINGLE_QUOTE_ESCAPE = '\'\'';
 const SINGLE_AFFECTED_ROW = 1;
 const ZERO_AFFECTED_ROWS = 0;
+const MAX_KNOWN_LEASE_ENTRIES = 4096;
 const TYPE_FUNCTION = 'function';
 const TYPE_NUMBER = 'number';
 const TYPE_OBJECT = 'object';
 const TYPE_STRING = 'string';
+const ACTIVATION_LEASE_RENEWAL_OUTCOME = Object.freeze({
+  FRESH: 'fresh',
+  NOT_LEASED: 'not_leased',
+  RENEWED: 'renewed',
+});
 const ACTIVATION_LEASE_INSERT_COLUMNS =
   '(lease_id, service_id, node_id, lease_expires_at, requested_at) ' +
   `${SQL.VALUES} `;
@@ -47,6 +53,9 @@ const CALL_ACTIVATION_LEASE_MESSAGE = Object.freeze({
     'publishActivationLease requires a service id and a node id',
   QUERY_FAILED: 'call activation lease query failed',
   READ_REQUIRES: 'readLease requires a service id and a node id',
+  RENEW_REQUIRES:
+    'renewActivationLeaseIfApproachingExpiry requires a service id and a ' +
+    'node id',
 });
 
 function sqlLiteral(value) {
@@ -158,6 +167,145 @@ function enqueueFollowUpPublish(flight, requestedAt, leaseExpiresAt) {
   return flight.followUp.promise;
 }
 
+function readActivationLeaseSnapshot(systemTableCache, table, leaseId) {
+  const row = systemTableCache?.get?.(table, leaseId);
+  const expiresAt = Number(row?.lease_expires_at);
+  if (!row || !Number.isFinite(expiresAt)) {
+    return {present: false};
+  }
+  return {leaseExpiresAt: expiresAt, present: true};
+}
+
+function readInFlightTargetExpiry(activeFlight) {
+  if (!activeFlight) {
+    return {present: false};
+  }
+  const target = activeFlight.followUp.scheduled ?
+    activeFlight.followUp.leaseExpiresAt :
+    activeFlight.leaseExpiresAt;
+  return Number.isFinite(target) ?
+    {leaseExpiresAt: target, present: true} :
+    {present: false};
+}
+
+function pruneKnownLeaseEntries(knownLeaseExpiryByLeaseId, nowMs) {
+  if (knownLeaseExpiryByLeaseId.size < MAX_KNOWN_LEASE_ENTRIES) {
+    return;
+  }
+  for (const [entryLeaseId, expiry] of knownLeaseExpiryByLeaseId.entries()) {
+    if (expiry <= nowMs) {
+      knownLeaseExpiryByLeaseId.delete(entryLeaseId);
+    }
+  }
+  if (knownLeaseExpiryByLeaseId.size >= MAX_KNOWN_LEASE_ENTRIES) {
+    const oldestKey = knownLeaseExpiryByLeaseId.keys().next().value;
+    if (oldestKey !== undefined) {
+      knownLeaseExpiryByLeaseId.delete(oldestKey);
+    }
+  }
+}
+
+function evaluateActivationLeaseRenewalState({
+  halfLifeMs,
+  inFlightByLeaseId,
+  knownLeaseExpiryByLeaseId,
+  leaseId,
+  nowMs,
+  snapshot,
+}) {
+  let maxExpiry = Number.NEGATIVE_INFINITY;
+  let leased = false;
+  if (snapshot.present) {
+    leased = true;
+    maxExpiry = Math.max(maxExpiry, snapshot.leaseExpiresAt);
+  }
+  const localKnown = knownLeaseExpiryByLeaseId.get(leaseId);
+  if (typeof localKnown === TYPE_NUMBER && Number.isFinite(localKnown)) {
+    leased = true;
+    maxExpiry = Math.max(maxExpiry, localKnown);
+  }
+  const inFlight = readInFlightTargetExpiry(inFlightByLeaseId.get(leaseId));
+  if (inFlight.present) {
+    leased = true;
+    maxExpiry = Math.max(maxExpiry, inFlight.leaseExpiresAt);
+  }
+  if (!leased) {
+    return Object.freeze({
+      leaseId,
+      outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.NOT_LEASED,
+      shouldRenew: false,
+    });
+  }
+  if (maxExpiry - nowMs > halfLifeMs) {
+    return Object.freeze({
+      leaseExpiresAt: maxExpiry,
+      leaseId,
+      outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.FRESH,
+      shouldRenew: false,
+    });
+  }
+  return Object.freeze({
+    leaseExpiresAt: maxExpiry,
+    leaseId,
+    outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.RENEWED,
+    shouldRenew: true,
+  });
+}
+
+function createActivationLeaseRenewer({
+  halfLifeMs,
+  inFlightByLeaseId,
+  knownLeaseExpiryByLeaseId,
+  nowProvider,
+  ownerOptions,
+  publishActivationLease,
+  table,
+}) {
+  const configuredProjection = ownerOptions?.systemTableCache ?? null;
+  return async function renewActivationLeaseIfApproachingExpiry(
+    serviceId,
+    nodeId,
+    renewOptions = {},
+  ) {
+    if (!isNonEmptyString(serviceId) || !isNonEmptyString(nodeId)) {
+      throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.RENEW_REQUIRES);
+    }
+    const nowMs = Number(nowProvider());
+    if (!Number.isFinite(nowMs)) {
+      throw new RangeError(CALL_ACTIVATION_LEASE_MESSAGE.INVALID_NOW);
+    }
+    const leaseId = buildActivationLeaseId(serviceId, nodeId);
+    const snapshot = readActivationLeaseSnapshot(
+      renewOptions?.systemTableCache ?? configuredProjection,
+      table,
+      leaseId,
+    );
+    const decision = evaluateActivationLeaseRenewalState({
+      halfLifeMs,
+      inFlightByLeaseId,
+      knownLeaseExpiryByLeaseId,
+      leaseId,
+      nowMs,
+      snapshot,
+    });
+    if (!decision.shouldRenew) {
+      return decision.leaseExpiresAt === undefined ?
+        Object.freeze({leaseId, outcome: decision.outcome}) :
+        Object.freeze({
+          leaseExpiresAt: decision.leaseExpiresAt,
+          leaseId,
+          outcome: decision.outcome,
+        });
+    }
+    const renewed = await publishActivationLease(serviceId, nodeId);
+    return Object.freeze({
+      leaseExpiresAt: renewed.leaseExpiresAt,
+      leaseId: renewed.leaseId,
+      outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.RENEWED,
+    });
+  };
+}
+
 function createCallActivationLeaseOwner(options = {}) {
   const executeInternal = options.executeInternal;
   const leaseMs = options.leaseMs;
@@ -168,7 +316,21 @@ function createCallActivationLeaseOwner(options = {}) {
     throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.CONSTRUCTOR_REQUIRES);
   }
   const table = SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES;
+  const halfLifeMs = Math.max(1, Math.floor(leaseMs / 2));
   const inFlightByLeaseId = new Map();
+  const knownLeaseExpiryByLeaseId = new Map();
+
+  function recordKnownLeaseExpiry(leaseId, leaseExpiresAt, nowMs) {
+    if (!Number.isFinite(leaseExpiresAt)) {
+      return;
+    }
+    const prior = knownLeaseExpiryByLeaseId.get(leaseId);
+    if (prior !== undefined && prior >= leaseExpiresAt) {
+      return;
+    }
+    pruneKnownLeaseEntries(knownLeaseExpiryByLeaseId, nowMs);
+    knownLeaseExpiryByLeaseId.set(leaseId, leaseExpiresAt);
+  }
 
   async function readLeaseById(leaseId) {
     const result = assertQuerySuccess(
@@ -239,6 +401,7 @@ function createCallActivationLeaseOwner(options = {}) {
       serviceId, nodeId, leaseId, requestedAt, leaseExpiresAt,
     ).then(
       (result) => {
+        recordKnownLeaseExpiry(leaseId, result.leaseExpiresAt, requestedAt);
         const next = flight.followUp;
         flight.followUp = NO_FOLLOW_UP_PUBLISH;
         if (!next.scheduled) {
@@ -317,10 +480,31 @@ function createCallActivationLeaseOwner(options = {}) {
     );
   }
 
-  return Object.freeze({publishActivationLease, readLease});
+  /**
+   * Renew an existing activation lease on a healthy shard hit only when its
+   * remaining TTL has entered the second half-life (`<= leaseMs / 2`).
+   * Unleased hosts (e.g. unpinned base RF replicas) emit zero writes; fresh
+   * or already-renewing leases coalesce cleanly with zero follow-up storm.
+   */
+  const renewActivationLeaseIfApproachingExpiry = createActivationLeaseRenewer({
+    halfLifeMs,
+    inFlightByLeaseId,
+    knownLeaseExpiryByLeaseId,
+    nowProvider,
+    ownerOptions: options,
+    publishActivationLease,
+    table,
+  });
+
+  return Object.freeze({
+    publishActivationLease,
+    readLease,
+    renewActivationLeaseIfApproachingExpiry,
+  });
 }
 
 export {
+  ACTIVATION_LEASE_RENEWAL_OUTCOME,
   buildActivationLeaseId,
   createCallActivationLeaseOwner,
   liveActivationPinNodeIds,

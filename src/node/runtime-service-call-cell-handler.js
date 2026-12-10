@@ -15,6 +15,7 @@ import {
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
+  CALL_CELL_STALE_KIND,
   CallCellRoutingError,
   normalizeCallComponentResult,
 } from '../service/call-cell-routing-contract.js';
@@ -101,39 +102,33 @@ function reportCallCellDeadlineSpent(handler, route, invocation) {
     },
   });
 }
-function valueOrFallback(value, fallback) {
-  return value === undefined ? fallback : value;
+function resolveDefinedValue(value, defaultValue) {
+  return value === undefined ? defaultValue : value;
 }
 
 function buildInvocationFailure(error, overrides = {}) {
-  const routingError = error instanceof CallCellRoutingError ?
-    error :
-    {};
+  const routingError = error instanceof CallCellRoutingError ? error : {};
+  const staleKind = resolveDefinedValue(overrides.staleKind, routingError.staleKind);
   const failure = {
     handlerProcessed: true,
     invocationOutcome: {
-      classification: valueOrFallback(
+      classification: resolveDefinedValue(
         overrides.classification,
-        valueOrFallback(
-          routingError.classification,
-          CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+        resolveDefinedValue(
+          routingError.classification, CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
         ),
       ),
-      code: valueOrFallback(
+      code: resolveDefinedValue(
         overrides.code,
-        valueOrFallback(
-          routingError.code,
-          mapCallHandlerNonRoutingErrorCode(error),
-        ),
+        resolveDefinedValue(routingError.code, mapCallHandlerNonRoutingErrorCode(error)),
       ),
-      invoked: valueOrFallback(
-        overrides.invoked,
-        valueOrFallback(routingError.invoked, false),
+      invoked: resolveDefinedValue(
+        overrides.invoked, resolveDefinedValue(routingError.invoked, false),
       ),
-      message: valueOrFallback(
-        error?.message,
-        CALL_CELL_RUNTIME_MESSAGE.INVOCATION_FAILED,
+      message: resolveDefinedValue(
+        error?.message, CALL_CELL_RUNTIME_MESSAGE.INVOCATION_FAILED,
       ),
+      ...(staleKind !== undefined ? {staleKind} : {}),
     },
     partials: [],
     processed: false,
@@ -460,6 +455,7 @@ function assertCurrentCallCellTarget(handler, call, route, invocation) {
       {
         classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
         preserveReplicaState: true,
+        staleKind: CALL_CELL_STALE_KIND.REPLICA,
       },
     );
   }
@@ -475,6 +471,7 @@ function assertCurrentCallCellTarget(handler, call, route, invocation) {
       {
         classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
         preserveReplicaState: true,
+        staleKind: CALL_CELL_STALE_KIND.REPLICA,
       },
     );
   }
@@ -744,6 +741,7 @@ function finalizeHandlerFailure({
   return buildInvocationFailure(effectiveError, {
     ...(usageResolution.present ? {delegationUsage: usageResolution.usage} : {}),
     ...(executionTrace ? {executionTrace} : {}),
+    ...(preExecDrain ? {staleKind: CALL_CELL_STALE_KIND.REPLICA} : {}),
     invoked: resolveInvocationFailureStarted(
       effectiveError, invocationStarted, preInvokeRefused || preExecDrain,
     ),

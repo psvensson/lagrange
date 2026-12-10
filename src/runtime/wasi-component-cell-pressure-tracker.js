@@ -282,17 +282,80 @@ function normalizeCallInvokeOptions(options = {}) {
 
 const SIGNAL_ABORT_EVENT = 'abort';
 const DEFAULT_SIGNAL_ABORT_MESSAGE = 'Call Cell invocation aborted';
+const CALLER_SIGNAL_ABORT_MARKER = Symbol('caller_invocation_signal_abort');
+const PRESERVE_REPLICA_STATE_PROP = 'preserveReplicaState';
+
+function isCallerSignalAbortError(error) {
+  return Boolean(error) &&
+    typeof error === 'object' &&
+    error[CALLER_SIGNAL_ABORT_MARKER] === true;
+}
+
+function canWritePreserveReplicaState(error) {
+  if (!error || typeof error !== 'object') return false;
+  const descriptor = Object.getOwnPropertyDescriptor(
+    error,
+    PRESERVE_REPLICA_STATE_PROP,
+  );
+  if (descriptor) return descriptor.writable === true;
+  return Object.isExtensible(error);
+}
+
+function wrapPreservableError(error) {
+  const message = typeof error?.message === 'string' && error.message.length > 0 ?
+    error.message :
+    DEFAULT_SIGNAL_ABORT_MESSAGE;
+  const wrapped = new Error(message, {cause: error});
+  if (error?.code !== undefined) wrapped.code = error.code;
+  if (error?.classification !== undefined) {
+    wrapped.classification = error.classification;
+  }
+  if (error?.invoked === true) wrapped.invoked = true;
+  return wrapped;
+}
+
+function markPreserveReplicaState(error) {
+  if (error?.preserveReplicaState === true) return error;
+  if (canWritePreserveReplicaState(error)) {
+    error.preserveReplicaState = true;
+    return error;
+  }
+  const wrapped = wrapPreservableError(error);
+  wrapped.preserveReplicaState = true;
+  return wrapped;
+}
+
+function tagCallerSignalAbortError(reason) {
+  const base = reason instanceof Error ?
+    reason :
+    new Error(
+      DEFAULT_SIGNAL_ABORT_MESSAGE,
+      reason !== undefined ? {cause: reason} : undefined,
+    );
+  const target = canWritePreserveReplicaState(base) ?
+    base :
+    wrapPreservableError(base);
+  if (!isCallerSignalAbortError(target)) {
+    Object.defineProperty(target, CALLER_SIGNAL_ABORT_MARKER, {
+      configurable: false,
+      enumerable: false,
+      value: true,
+      writable: false,
+    });
+  }
+  return target;
+}
 
 function createInvocationSignalWatcher(signal, onAbortCleanup) {
   if (!(signal instanceof globalThis.AbortSignal)) {
     return {cancel: () => {}, promise: null};
   }
-  const abortError = () => (signal.reason instanceof Error ?
-    signal.reason :
-    new Error(DEFAULT_SIGNAL_ABORT_MESSAGE));
+  const abortError = () => tagCallerSignalAbortError(signal.reason);
   if (signal.aborted) {
     onAbortCleanup();
-    return {cancel: () => {}, promise: Promise.reject(abortError())};
+    const rejected = Promise.reject(abortError());
+    rejected.catch(() => {});
+    return {cancel: () => {}, promise: rejected};
   }
   let onAbort = null;
   const promise = new Promise((_resolve, reject) => {
@@ -319,8 +382,10 @@ export {
   WasiComponentCellPressureTracker,
   clearCellBusy,
   createInvocationSignalWatcher,
+  isCallerSignalAbortError,
   isCellBusyWithinDeadline,
   markCellBusy,
+  markPreserveReplicaState,
   normalizeCallInvokeOptions,
   prepareCallEmitPayload,
   resetEmitBufferHeader,

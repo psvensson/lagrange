@@ -12,12 +12,19 @@
 import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {
+  encodeCanonicalGroupKey,
+  encodeCanonicalPartialValue,
+} from './call-canonical-partial-codec.js';
+import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
+  CALL_CELL_STALE_KIND,
   CallCellRoutingError,
   callFailureProvesNoExecution,
+  createCallReduceInvocationId,
   createCallRoutingFailure,
   createCallSlotInvocationId,
+  normalizeCallComponentResult,
 } from './call-cell-routing-contract.js';
 
 const RETRY_POLICY_MESSAGE = Object.freeze({
@@ -25,13 +32,30 @@ const RETRY_POLICY_MESSAGE = Object.freeze({
   INVALID_ACTIVATION_LEASE_EXPIRY:
     'Call activation lease owner returned a missing or non-finite leaseExpiresAt',
   INVOCATION_ABORTED: 'Call Cell invocation cancelled before dispatch',
+  REDUCE_LEASE_HOLDER_MOVED:
+    'Call Cell reduce executed on a replica that does not hold the ' +
+    'reduce lease',
+});
+const RETRY_POLICY_LOG = Object.freeze({
+  ACTIVATION_LEASE_RENEWAL_FAILED:
+    'call-cell activation lease half-life renewal failed (will retry on ' +
+    'next healthy shard hit)',
 });
 const DEFAULT_PARAMETER_FENCE_MAX_ENTRIES = 4096;
 const DEFAULT_PARAMETER_FENCE_RETENTION_MS = 60000;
 const RUN_EXPORT = 'run';
+const REDUCE_EXPORT = 'reduce';
 const CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT = Object.freeze({
   MAX_RETRIES: 5,
   RETRY_INTERVAL_MS: 250,
+});
+const CALL_INVOKER_REPLICA_STALE_RETRY_DEFAULT = Object.freeze({
+  MAX_RETRIES: 10,
+  RETRY_INTERVAL_MS: 50,
+});
+const CALL_INVOKER_REDUCE_FAILOVER_DEFAULT = Object.freeze({
+  ALL_EXCLUDED_DELAY_MS: 60,
+  MAX_ATTEMPTS: 3,
 });
 const ACTIVATION_WAIT = Object.freeze({
   wait: 'CALL_INVOKER_ACTIVATION_DEFAULT.WAIT_MS',
@@ -130,6 +154,34 @@ function canRetryHostCellActivation(error, context) {
     return false;
   }
   return Boolean(context.activationLeases) && Boolean(context.hostNodeId);
+}
+
+// Replica-stale pre-execution refusal (`TARGET_STALE` with explicit
+// `staleKind === REPLICA`, never partition-fence or untagged `TARGET_STALE`):
+// a CDC-lagged REMOVING replica on the shard host refused before component
+// entry. Re-resolving after a short bounded backoff lets CDC deliver REMOVING
+// so the next attempt transitions cleanly into `HOST_CELL_UNAVAILABLE` ->
+// activation lease -> fresh replica, independently of sibling shards that
+// already ran.
+function canRetryHostCellReplicaStale(error, context) {
+  if (error?.code !== CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+      error?.staleKind !== CALL_CELL_STALE_KIND.REPLICA) {
+    return false;
+  }
+  if (Number.isInteger(context.pageIndex) && context.pageIndex > 0) {
+    return false;
+  }
+  if (!isShardFailurePreExecutionRetryable(
+    error, context.executionEvidence, context.signal,
+  )) {
+    return false;
+  }
+  if (!context.hostNodeId) {
+    return false;
+  }
+  const nowMs = context.now ? context.now() : Date.now();
+  return context.retryCount < context.maxRetries &&
+    nowMs + context.retryIntervalMs <= context.activationDeadline;
 }
 
 function pruneBoundedFenceEntries(entries, maxEntries, nowMs) {
@@ -279,11 +331,11 @@ async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
   await sleepAbortable(deps.activationRetryIntervalMs, request.signal);
 }
 
-async function handleShardDispatchFailure(
+async function tryRetryRouteUnavailableShard(
   error, request, loopState, executionEvidence, deps,
 ) {
   const retryMs = CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.RETRY_INTERVAL_MS;
-  if (canRetryPreExecutionRouteUnavailable(error, {
+  if (!canRetryPreExecutionRouteUnavailable(error, {
     activationDeadline: loopState.activationDeadline,
     executionEvidence,
     maxRetries: CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.MAX_RETRIES,
@@ -292,10 +344,50 @@ async function handleShardDispatchFailure(
     retryIntervalMs: retryMs,
     signal: request.signal,
   })) {
-    loopState.routeRetries += 1;
-    await sleepAbortable(retryMs, request.signal);
-    if (executionEvidence?.started || executionEvidence?.failed) throw error;
-    assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+    return false;
+  }
+  loopState.routeRetries += 1;
+  await sleepAbortable(retryMs, request.signal);
+  if (executionEvidence?.started || executionEvidence?.failed) throw error;
+  assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+  return true;
+}
+
+async function tryRetryReplicaStaleShard(
+  error, request, loopState, executionEvidence, deps,
+) {
+  const staleRetryMs = CALL_INVOKER_REPLICA_STALE_RETRY_DEFAULT.RETRY_INTERVAL_MS;
+  if (!canRetryHostCellReplicaStale(error, {
+    activationDeadline: loopState.activationDeadline,
+    executionEvidence,
+    hostNodeId: request.shard.hostTopology?.hostNodeId,
+    maxRetries: CALL_INVOKER_REPLICA_STALE_RETRY_DEFAULT.MAX_RETRIES,
+    now: deps.now,
+    pageIndex: request.pageRequest?.pageIndex,
+    retryCount: loopState.replicaStaleRetries,
+    retryIntervalMs: staleRetryMs,
+    signal: request.signal,
+  })) {
+    return false;
+  }
+  loopState.replicaStaleRetries += 1;
+  await sleepAbortable(staleRetryMs, request.signal);
+  if (executionEvidence?.failed) throw error;
+  assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
+  return true;
+}
+
+async function handleShardDispatchFailure(
+  error, request, loopState, executionEvidence, deps,
+) {
+  if (await tryRetryRouteUnavailableShard(
+    error, request, loopState, executionEvidence, deps,
+  )) {
+    return;
+  }
+  if (await tryRetryReplicaStaleShard(
+    error, request, loopState, executionEvidence, deps,
+  )) {
     return;
   }
   if (canRetryHostCellActivation(error, {
@@ -313,6 +405,41 @@ async function handleShardDispatchFailure(
   throw error;
 }
 
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0;
+}
+
+function logActivationLeaseRenewalFailure(deps, serviceId, hostNodeId, error) {
+  deps.logger?.debug?.(RETRY_POLICY_LOG.ACTIVATION_LEASE_RENEWAL_FAILED, {
+    hostNodeId,
+    message: error?.message,
+    serviceId,
+  });
+}
+
+function renewActivationLeaseOnHealthyHit(request, loopState, deps) {
+  const leaseOwner = deps.activationLeases;
+  if (loopState.publishedActivationLease ||
+      !leaseOwner?.renewActivationLeaseIfApproachingExpiry) {
+    return;
+  }
+  const serviceId = request.resolution?.serviceId;
+  const hostNodeId = request.shard?.hostTopology?.hostNodeId;
+  if (!isNonEmptyString(serviceId) || !isNonEmptyString(hostNodeId)) {
+    return;
+  }
+  const systemTableCache = deps.routeResolver?.getSystemTableCache?.() ?? null;
+  Promise.resolve(
+    leaseOwner.renewActivationLeaseIfApproachingExpiry(
+      serviceId,
+      hostNodeId,
+      {systemTableCache},
+    ),
+  ).catch((renewalError) => {
+    logActivationLeaseRenewalFailure(deps, serviceId, hostNodeId, renewalError);
+  });
+}
+
 async function dispatchShardRunWithRetry(
   request, telemetry, executionEvidence, deps,
 ) {
@@ -327,6 +454,7 @@ async function dispatchShardRunWithRetry(
     activationDeadline,
     nextLeaseRefreshAtMs: Number.NEGATIVE_INFINITY,
     publishedActivationLease: false,
+    replicaStaleRetries: 0,
     routeRetries: 0,
     startedAtMs,
     telemetry,
@@ -341,6 +469,7 @@ async function dispatchShardRunWithRetry(
       if (telemetry && !loopState.publishedActivationLease) {
         telemetry.readyCellHits += 1;
       }
+      renewActivationLeaseOnHealthyHit(request, loopState, deps);
       return delivery;
     } catch (error) {
       await handleShardDispatchFailure(
@@ -348,6 +477,187 @@ async function dispatchShardRunWithRetry(
       );
     }
   }
+}
+
+function isPreExecutionReduceFailoverError(error, signal) {
+  if (signal?.aborted) {
+    return false;
+  }
+  return callFailureProvesNoExecution(error) === true &&
+    error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
+    (error.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+      error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE) &&
+    error.staleKind !== CALL_CELL_STALE_KIND.PARTITION_FENCE;
+}
+
+async function sleepReduceBackoffOrThrow(
+  baseDelayMs, deadlineMs, signal, now, error,
+) {
+  if (Number.isFinite(deadlineMs)) {
+    const remainingMs = deadlineMs - now();
+    if (remainingMs <= 0) {
+      throw error;
+    }
+    await sleepAbortable(Math.min(baseDelayMs, remainingMs), signal);
+    return;
+  }
+  await sleepAbortable(baseDelayMs, signal);
+}
+
+async function releaseUnusedReduceLease(
+  deps, invocationId, replicaId, reduceLeaseSlotId, coordinationOptions,
+) {
+  if (!deps.reduceCoordinator.releaseReduceLease) {
+    return;
+  }
+  await deps.reduceCoordinator.releaseReduceLease(
+    invocationId,
+    replicaId,
+    reduceLeaseSlotId,
+    ...(coordinationOptions ? [coordinationOptions] : []),
+  );
+}
+
+function buildReduceDispatchRequest({
+  argumentsJson, callerServiceId, deadlineMs, name, normalizedParams,
+  partials, preferredHostOption, reduceInvocationId, reduceRoute,
+  resolution, securityContext, signal,
+}, callCellBudgets) {
+  return {
+    argumentsJson,
+    bindingVersionId: resolution.bindingVersionId,
+    callCell: callCellBudgets,
+    callerServiceId,
+    canRetry: () => false,
+    deadlineMs,
+    expectedNodeId: reduceRoute.nodeId,
+    expectedReplicaId: reduceRoute.replicaId,
+    exportName: REDUCE_EXPORT,
+    invocationId: reduceInvocationId,
+    name,
+    ...preferredHostOption,
+    ...(normalizedParams.parametersDigest !== null &&
+        normalizedParams.parametersDigest !== undefined ?
+      {
+        parameters: normalizedParams.boundParameters,
+        parametersDigest: normalizedParams.parametersDigest,
+      } :
+      {}),
+    partials: partials.map(([groupKey, aggValue]) => [
+      encodeCanonicalGroupKey(groupKey),
+      encodeCanonicalPartialValue(aggValue),
+    ]),
+    securityContext,
+    ...(signal ? {signal} : {}),
+  };
+}
+
+async function resolveReduceRouteOrRetry(state, attempt, maxAttempts, backoffMs) {
+  const {deps, excludeReplicaIds, params, preferredHostOption, reduceInvocationId} = state;
+  try {
+    return {
+      resolved: true,
+      route: deps.routeResolver.resolve({
+        bindingVersionId: params.resolution.bindingVersionId,
+        callerServiceId: params.callerServiceId,
+        ...(excludeReplicaIds.size > 0 ? {excludeReplicaIds} : {}),
+        invocationId: reduceInvocationId,
+        name: params.name,
+        ...preferredHostOption,
+        securityContext: params.securityContext,
+      }),
+    };
+  } catch (resolveError) {
+    if (attempt < maxAttempts &&
+        excludeReplicaIds.size > 0 &&
+        isPreExecutionReduceFailoverError(resolveError, params.signal)) {
+      await sleepReduceBackoffOrThrow(
+        backoffMs, params.deadlineMs, params.signal, deps.now, resolveError,
+      );
+      excludeReplicaIds.clear();
+      return {resolved: false};
+    }
+    throw resolveError;
+  }
+}
+
+async function handleReduceDispatchFailure(
+  dispatchError, state, reduceRoute, attempt, maxAttempts, backoffMs,
+) {
+  const {deps, excludeReplicaIds, params} = state;
+  if (attempt >= maxAttempts ||
+      !isPreExecutionReduceFailoverError(dispatchError, params.signal)) {
+    throw dispatchError;
+  }
+  await releaseUnusedReduceLease(
+    deps, params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
+    params.coordinationOptions,
+  );
+  if (excludeReplicaIds.has(reduceRoute.replicaId)) {
+    await sleepReduceBackoffOrThrow(
+      backoffMs, params.deadlineMs, params.signal, deps.now, dispatchError,
+    );
+  } else {
+    excludeReplicaIds.add(reduceRoute.replicaId);
+  }
+}
+
+async function runReduceFailoverAttempt(state, attempt, maxAttempts, backoffMs) {
+  const {deps, params, preferredHostOption, reduceInvocationId} = state;
+  assertNotExpiredOrAborted(params.deadlineMs, params.signal, deps.now);
+  const routeOutcome = await resolveReduceRouteOrRetry(
+    state, attempt, maxAttempts, backoffMs,
+  );
+  if (!routeOutcome.resolved) {
+    return runReduceFailoverAttempt(state, attempt + 1, maxAttempts, backoffMs);
+  }
+  const reduceRoute = routeOutcome.route;
+  await deps.reduceCoordinator.acquireReduceLease(
+    params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
+    ...(params.coordinationOptions ? [params.coordinationOptions] : []),
+  );
+  assertNotExpiredOrAborted(params.deadlineMs, params.signal, deps.now);
+  let reduceDelivery;
+  try {
+    reduceDelivery = await deps.statementAdapter.invoke(
+      buildReduceDispatchRequest(
+        {...params, preferredHostOption, reduceInvocationId, reduceRoute},
+        deps.callCellBudgets,
+      ),
+    );
+  } catch (dispatchError) {
+    await handleReduceDispatchFailure(
+      dispatchError, state, reduceRoute, attempt, maxAttempts, backoffMs,
+    );
+    return runReduceFailoverAttempt(state, attempt + 1, maxAttempts, backoffMs);
+  }
+  if (reduceDelivery.replicaId !== undefined &&
+      reduceDelivery.replicaId !== reduceRoute.replicaId) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+      RETRY_POLICY_MESSAGE.REDUCE_LEASE_HOLDER_MOVED,
+      {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+    );
+  }
+  return normalizeCallComponentResult(reduceDelivery.componentResult);
+}
+
+async function executeReducePhaseWithFailover(params, deps) {
+  const state = {
+    deps,
+    excludeReplicaIds: new Set(),
+    params,
+    preferredHostOption: deps.localNodeId ?
+      {preferredHostNodeId: deps.localNodeId} :
+      {},
+    reduceInvocationId: createCallReduceInvocationId(params.invocationId),
+  };
+  return runReduceFailoverAttempt(
+    state,
+    1,
+    CALL_INVOKER_REDUCE_FAILOVER_DEFAULT.MAX_ATTEMPTS,
+    CALL_INVOKER_REDUCE_FAILOVER_DEFAULT.ALL_EXCLUDED_DELAY_MS,
+  );
 }
 
 async function runShardPlanningAttempt(
@@ -391,5 +701,6 @@ export {
   assertNotExpiredOrAborted,
   createBoundedParameterFence,
   dispatchShardRunWithRetry,
+  executeReducePhaseWithFailover,
   planInvocationShardsWithRetry,
 };

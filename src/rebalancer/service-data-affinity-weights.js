@@ -29,12 +29,29 @@ import {
   SERVICE_STATUS,
   SERVICE_TYPE,
   TABLES,
+  UNIFIED_SERVICE_TYPE,
 } from '../constants/index.js';
+import {
+  PLACEMENT_OWNER_DATA_AFFINITY_SCORE,
+} from './placement-owner-constants.js';
+import {isHealthyReplicaRecord} from './placement-owner-evidence.js';
 
 // Rows older than this are ignored: ~4 publish windows (publisher
 // default 30s), so a departed or wedged node's stale counts age out of
 // the matrix instead of steering placement forever.
 const SERVICE_PARTITION_ACCESS_MAX_AGE_MS = 120000;
+const CANONICAL_PUBLISH_WINDOW_MS = 30000;
+const MIN_RATE_WINDOW_MS = 1000;
+const MAX_SLIDING_WINDOWS_PER_NODE = 4;
+const MAX_TRACKED_PUBLISHER_NODES = 1024;
+const INITIAL_SWEEP_MIN_WINDOWS = 2;
+
+function createServiceDataAffinityHistory(serviceId = '') {
+  return {
+    serviceId,
+    byNode: new Map(),
+  };
+}
 
 function parseAccessJson(row) {
   try {
@@ -47,31 +64,254 @@ function parseAccessJson(row) {
   }
 }
 
-function sumFreshPartitionCounts(cache, serviceId, nowMs, maxAgeMs) {
-  const cutoffMs = nowMs - maxAgeMs;
-  const rows = cache.filter(
+function readRowWindowDurationMs(row, maxAgeMs) {
+  const publishedAt = Number(row?.[SPA_COL.PUBLISHED_AT]);
+  const windowStartedAt = Number(row?.[SPA_COL.WINDOW_STARTED_AT]);
+  if (
+    Number.isFinite(publishedAt) &&
+    Number.isFinite(windowStartedAt) &&
+    publishedAt > windowStartedAt
+  ) {
+    return Math.min(publishedAt - windowStartedAt, maxAgeMs);
+  }
+  return 0;
+}
+
+function computeWindowRateScale(totalDurationMs) {
+  return totalDurationMs >= MIN_RATE_WINDOW_MS ?
+    CANONICAL_PUBLISH_WINDOW_MS / totalDurationMs :
+    1;
+}
+
+// Coherent-cohort freshness: if at least one row for the service is within
+// [nowMs - maxAgeMs], anchor the cohort window to min(newestPublishedAt, nowMs)
+// - maxAgeMs so staggered 30s publishers from the same traffic burst stay
+// together and expire atomically on idle cooldown (no torn-cliff skew).
+function readFreshCohortRows(cache, serviceId, nowMs, maxAgeMs) {
+  const serviceRows = cache.filter(
     TABLES.SERVICE_PARTITION_ACCESS,
     (row) =>
       row?.[SPA_COL.SERVICE_ID] === serviceId &&
-      Number(row?.[SPA_COL.PUBLISHED_AT]) >= cutoffMs,
+      Number.isFinite(Number(row?.[SPA_COL.PUBLISHED_AT])),
   ) || [];
-  const countsByPartition = new Map();
-  for (const row of rows) {
-    for (const [partitionId, counts] of Object.entries(parseAccessJson(row))) {
-      const entry = countsByPartition.get(partitionId) || {
-        [SERVICE_PARTITION_ACCESS_KIND.READ]: 0,
-        [SERVICE_PARTITION_ACCESS_KIND.WRITE]: 0,
-      };
-      for (const kind of Object.values(SERVICE_PARTITION_ACCESS_KIND)) {
-        const count = counts?.[kind];
-        if (Number.isFinite(count) && count > 0) {
-          entry[kind] += count;
-        }
-      }
-      countsByPartition.set(partitionId, entry);
+  const cutoffMs = nowMs - maxAgeMs;
+  let newestPublishedAt = Number.NEGATIVE_INFINITY;
+  for (const row of serviceRows) {
+    const publishedAt = Number(row[SPA_COL.PUBLISHED_AT]);
+    if (publishedAt >= cutoffMs && publishedAt > newestPublishedAt) {
+      newestPublishedAt = publishedAt;
     }
   }
-  return countsByPartition;
+  if (!Number.isFinite(newestPublishedAt)) {
+    return {rows: [], cohortCutoffMs: cutoffMs};
+  }
+  const cohortCutoffMs = Math.min(newestPublishedAt, nowMs) - maxAgeMs;
+  const rows = serviceRows.filter(
+    (row) => Number(row[SPA_COL.PUBLISHED_AT]) >= cohortCutoffMs,
+  );
+  return {rows, cohortCutoffMs};
+}
+
+function addScaledPartitionCounts(countsByPartition, parsedCounts, scale) {
+  for (const [partitionId, counts] of Object.entries(parsedCounts)) {
+    const entry = countsByPartition.get(partitionId) || {
+      [SERVICE_PARTITION_ACCESS_KIND.READ]: 0,
+      [SERVICE_PARTITION_ACCESS_KIND.WRITE]: 0,
+    };
+    for (const kind of Object.values(SERVICE_PARTITION_ACCESS_KIND)) {
+      const count = counts?.[kind];
+      if (Number.isFinite(count) && count > 0) {
+        entry[kind] += count * scale;
+      }
+    }
+    countsByPartition.set(partitionId, entry);
+  }
+}
+
+function readPublisherKey(row, index) {
+  const nodeId = row?.[SPA_COL.NODE_ID];
+  if (typeof nodeId === 'string' && nodeId.length > 0) {
+    return nodeId;
+  }
+  const accessId = row?.[SPA_COL.ACCESS_ID];
+  if (typeof accessId === 'string' && accessId.length > 0) {
+    return accessId;
+  }
+  return `row-${index}`;
+}
+
+function ingestRowIntoHistory(history, row, index, cohortCutoffMs, maxAgeMs) {
+  const key = readPublisherKey(row, index);
+  const publishedAt = Number(row[SPA_COL.PUBLISHED_AT]);
+  const rawJson = String(row?.[SPA_COL.ACCESS_JSON] || '');
+  const durationMs = readRowWindowDurationMs(row, maxAgeMs);
+  const existing = history.byNode.get(key) || [];
+  const last = existing[existing.length - 1];
+  if (!last || publishedAt > last.publishedAt) {
+    existing.push({
+      publishedAt,
+      durationMs,
+      rawJson,
+      counts: parseAccessJson(row),
+    });
+  } else if (publishedAt === last.publishedAt && rawJson !== last.rawJson) {
+    existing[existing.length - 1] = {
+      publishedAt,
+      durationMs,
+      rawJson,
+      counts: parseAccessJson(row),
+    };
+  }
+  const retained = existing
+    .filter((entry) => entry.publishedAt >= cohortCutoffMs)
+    .slice(-MAX_SLIDING_WINDOWS_PER_NODE);
+  if (!history.byNode.has(key) &&
+      history.byNode.size >= MAX_TRACKED_PUBLISHER_NODES) {
+    const oldestKey = history.byNode.keys().next().value;
+    if (oldestKey !== undefined) {
+      history.byNode.delete(oldestKey);
+    }
+  }
+  history.byNode.set(key, retained);
+}
+
+function aggregateSlidingHistoryCounts(history, cohortCutoffMs) {
+  const countsByPartition = new Map();
+  const publishingNodeIds = new Set();
+  let maxWindowsObserved = 0;
+  for (const [nodeId, entries] of history.byNode.entries()) {
+    const freshEntries = entries.filter(
+      (entry) => entry.publishedAt >= cohortCutoffMs,
+    );
+    if (freshEntries.length === 0) {
+      history.byNode.delete(nodeId);
+      continue;
+    }
+    history.byNode.set(nodeId, freshEntries);
+    publishingNodeIds.add(nodeId);
+    if (freshEntries.length > maxWindowsObserved) {
+      maxWindowsObserved = freshEntries.length;
+    }
+    let totalDurationMs = 0;
+    for (const entry of freshEntries) {
+      totalDurationMs += entry.durationMs;
+    }
+    const scale = computeWindowRateScale(totalDurationMs);
+    for (const entry of freshEntries) {
+      addScaledPartitionCounts(countsByPartition, entry.counts, scale);
+    }
+  }
+  return {countsByPartition, publishingNodeIds, maxWindowsObserved};
+}
+
+function sumFreshPartitionCounts(cache, serviceId, nowMs, maxAgeMs, history) {
+  const {rows, cohortCutoffMs} = readFreshCohortRows(
+    cache, serviceId, nowMs, maxAgeMs,
+  );
+  if (history && typeof history === 'object' && history.byNode instanceof Map) {
+    if (history.serviceId !== serviceId || rows.length === 0) {
+      history.serviceId = serviceId;
+      history.byNode.clear();
+    }
+    if (rows.length === 0) {
+      return {
+        countsByPartition: new Map(),
+        publishingNodeIds: new Set(),
+        maxWindowsObserved: 0,
+      };
+    }
+    rows.forEach((row, index) => {
+      ingestRowIntoHistory(history, row, index, cohortCutoffMs, maxAgeMs);
+    });
+    return aggregateSlidingHistoryCounts(history, cohortCutoffMs);
+  }
+  const countsByPartition = new Map();
+  const publishingNodeIds = new Set();
+  rows.forEach((row, index) => {
+    publishingNodeIds.add(readPublisherKey(row, index));
+    const scale = computeWindowRateScale(
+      readRowWindowDurationMs(row, maxAgeMs),
+    );
+    addScaledPartitionCounts(countsByPartition, parseAccessJson(row), scale);
+  });
+  return {
+    countsByPartition,
+    publishingNodeIds,
+    maxWindowsObserved: rows.length > 0 ? 1 : 0,
+  };
+}
+
+function resolveAccessedTableHolderNodeIds(cache, countsByPartition) {
+  const accessedTableIds = new Set();
+  for (const partitionId of countsByPartition.keys()) {
+    const partitionRow = cache.get(TABLES.PARTITIONS, partitionId);
+    const tableId = partitionRow?.[COLUMN.TABLE_ID];
+    if (typeof tableId === 'string' && tableId.length > 0) {
+      accessedTableIds.add(tableId);
+    }
+  }
+  if (accessedTableIds.size === 0) {
+    return new Set();
+  }
+  const tablePartitions = cache.filter(
+    TABLES.PARTITIONS,
+    (row) => accessedTableIds.has(row?.[COLUMN.TABLE_ID]),
+  ) || [];
+  const tablePartitionIds = new Set(
+    tablePartitions
+      .map((row) => row?.[COLUMN.PARTITION_ID])
+      .filter(Boolean),
+  );
+  if (tablePartitionIds.size === 0) {
+    return new Set();
+  }
+  const replicaRows = cache.filter(
+    TABLES.SERVICES,
+    (service) =>
+      service?.[COLUMN.SERVICE_TYPE] === SERVICE_TYPE.PARTITION &&
+      service?.[COLUMN.STATUS] === SERVICE_STATUS.ACTIVE &&
+      tablePartitionIds.has(service?.[COLUMN.PARTITION_ID]) &&
+      service?.[COLUMN.NODE_ID],
+  ) || [];
+  return new Set(replicaRows.map((row) => row[COLUMN.NODE_ID]));
+}
+
+// During the very first staggered publish sweep (before any publisher has
+// completed >= 2 windows), avoid evicting a healthy incumbent that hosts
+// active partitions of the accessed table(s) solely because its own first 30s
+// flush has not arrived yet.
+function isAwaitingInitialIncumbentFlush({
+  cache,
+  countsByPartition,
+  nodeWeights,
+  incumbentNodeIds,
+  publishingNodeIds,
+  maxWindowsObserved,
+}) {
+  if (
+    maxWindowsObserved >= INITIAL_SWEEP_MIN_WINDOWS ||
+    !Array.isArray(incumbentNodeIds) ||
+    incumbentNodeIds.length === 0 ||
+    countsByPartition.size === 0
+  ) {
+    return false;
+  }
+  const retentionMargin =
+    PLACEMENT_OWNER_DATA_AFFINITY_SCORE.INCUMBENT_MOVEMENT_COST /
+    PLACEMENT_OWNER_DATA_AFFINITY_SCORE.NODE_AFFINITY_WEIGHT;
+  const atRiskUnpublished = incumbentNodeIds.filter(
+    (nodeId) =>
+      (nodeWeights[nodeId] || 0) < 1 - retentionMargin &&
+      !publishingNodeIds.has(nodeId),
+  );
+  if (atRiskUnpublished.length === 0) {
+    return false;
+  }
+  const tableHolderNodeIds = resolveAccessedTableHolderNodeIds(
+    cache,
+    countsByPartition,
+  );
+  return atRiskUnpublished.some((nodeId) => tableHolderNodeIds.has(nodeId));
 }
 
 function resolveNodeGroupId(cache, nodeId) {
@@ -146,6 +386,17 @@ function normalizeScores(scoreByKey) {
   return weights;
 }
 
+function resolveHealthyRuntimeServiceIncumbentNodeIds(cache, serviceId) {
+  const replicaRows = cache.filter(
+    TABLES.SERVICES,
+    (service) =>
+      service?.[COLUMN.PARTITION_ID] === serviceId &&
+      service?.[COLUMN.SERVICE_TYPE] === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
+      isHealthyReplicaRecord(service),
+  ) || [];
+  return [...new Set(replicaRows.map((row) => row[COLUMN.NODE_ID]))];
+}
+
 /**
  * Build normalized affinity weights for a service at both placement
  * granularities.
@@ -154,32 +405,63 @@ function normalizeScores(scoreByKey) {
  * @param {string} options.serviceId - Runtime service id.
  * @param {number} options.nowMs - Current time (injectable).
  * @param {number} [options.maxAgeMs] - Attribution staleness bound.
- * @return {{nodeWeights: Object, groupWeights: Object}} weights in
- *   (0..1] keyed by nodeId / latencyGroupId; both empty when no fresh
- *   joinable attribution exists.
+ * @param {Object} [options.history] - Optional per-rebalancer sliding-window
+ *   history created by `createServiceDataAffinityHistory`.
+ * @param {boolean} [options.guardInitialIncumbentFlush] - When true, flags
+ *   partial first-sweep attribution while active table-holding incumbents
+ *   have not yet had a publish cycle.
+ * @return {{nodeWeights: Object, groupWeights: Object,
+ *   awaitingInitialIncumbentFlush?: boolean}} weights in (0..1] keyed by
+ *   nodeId / latencyGroupId; both empty when no fresh joinable attribution
+ *   exists.
  */
 function buildServiceDataAffinityWeights(options = {}) {
   const cache = options.systemTableCache;
   const serviceId = options.serviceId;
   if (!cache || typeof cache.filter !== 'function' ||
       typeof cache.get !== 'function' || !serviceId) {
-    return {nodeWeights: {}, groupWeights: {}};
+    return {
+      nodeWeights: {},
+      groupWeights: {},
+      awaitingInitialIncumbentFlush: false,
+    };
   }
   const maxAgeMs =
     Number.isFinite(options.maxAgeMs) && options.maxAgeMs > 0 ?
       options.maxAgeMs :
       SERVICE_PARTITION_ACCESS_MAX_AGE_MS;
-  const countsByPartition = sumFreshPartitionCounts(
+  const {
+    countsByPartition,
+    publishingNodeIds,
+    maxWindowsObserved,
+  } = sumFreshPartitionCounts(
     cache,
     serviceId,
     options.nowMs,
     maxAgeMs,
+    options.history,
   );
   const {scoreByNode, scoreByGroup} =
     accumulateAffinityScores(cache, countsByPartition);
+  const nodeWeights = normalizeScores(scoreByNode);
+  const groupWeights = normalizeScores(scoreByGroup);
+  const awaitingInitialIncumbentFlush =
+    options.guardInitialIncumbentFlush === true &&
+    isAwaitingInitialIncumbentFlush({
+      cache,
+      countsByPartition,
+      nodeWeights,
+      incumbentNodeIds: resolveHealthyRuntimeServiceIncumbentNodeIds(
+        cache,
+        serviceId,
+      ),
+      publishingNodeIds,
+      maxWindowsObserved,
+    });
   return {
-    nodeWeights: normalizeScores(scoreByNode),
-    groupWeights: normalizeScores(scoreByGroup),
+    nodeWeights,
+    groupWeights,
+    awaitingInitialIncumbentFlush,
   };
 }
 
@@ -195,4 +477,5 @@ function buildServiceDataAffinityGroupWeights(options = {}) {
 export {
   buildServiceDataAffinityGroupWeights,
   buildServiceDataAffinityWeights,
+  createServiceDataAffinityHistory,
 };

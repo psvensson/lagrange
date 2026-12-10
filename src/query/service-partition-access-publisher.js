@@ -31,6 +31,8 @@ import {
 const SERVICE_PARTITION_ACCESS_PUBLISH_INTERVAL_MS = 30000;
 const ACCESS_ID_SEPARATOR = ':';
 const COALESCING_KEY_PREFIX = 'service-access';
+const MAX_TRACKED_SERVICE_WINDOWS = 4096;
+const WINDOW_RETENTION_INTERVAL_MULTIPLIER = 4;
 const ACCESS_PUBLISH_LOG_MSG = Object.freeze({
   FLUSH_FAILED: 'service partition access publish failed',
   ROW_PUBLISH_FAILED: 'service partition access row publish failed',
@@ -67,6 +69,7 @@ class ServicePartitionAccessPublisher {
     this.stopped = false;
     this.publishInFlight = false;
     this.windowStartedAtMs = this.now();
+    this.windowStartedAtByService = new Map();
   }
 
   /**
@@ -111,7 +114,15 @@ class ServicePartitionAccessPublisher {
     // Single-flight: a slow gateway must not let the next tick drain a
     // second delta under the same coalescing key (self-supersede would
     // drop the intermediate window).
-    if (this.publishInFlight || !this.metrics?.hasData()) {
+    if (this.publishInFlight) {
+      return {published: 0, failed: 0};
+    }
+    if (!this.metrics?.hasData()) {
+      // Advance window anchor across idle intervals so resuming traffic
+      // reports a bounded window duration instead of the entire idle gap.
+      const nowMs = this.now();
+      this.windowStartedAtMs = nowMs;
+      this.pruneTrackedServiceWindows(nowMs);
       return {published: 0, failed: 0};
     }
     const gateway = this.getGateway?.();
@@ -127,34 +138,72 @@ class ServicePartitionAccessPublisher {
   }
 
   /**
+   * @param {string} serviceId
+   * @param {number} startedAtMs
+   * @private
+   */
+  recordServiceWindowStart(serviceId, startedAtMs) {
+    if (!this.windowStartedAtByService.has(serviceId) &&
+        this.windowStartedAtByService.size >= MAX_TRACKED_SERVICE_WINDOWS) {
+      const oldestKey = this.windowStartedAtByService.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.windowStartedAtByService.delete(oldestKey);
+      }
+    }
+    this.windowStartedAtByService.set(serviceId, startedAtMs);
+  }
+
+  /**
+   * @param {number} nowMs
+   * @private
+   */
+  pruneTrackedServiceWindows(nowMs) {
+    const retentionMs = this.intervalMs * WINDOW_RETENTION_INTERVAL_MULTIPLIER;
+    const cutoffMs = nowMs - retentionMs;
+    for (const [serviceId, startedAtMs] of this.windowStartedAtByService) {
+      if (startedAtMs < cutoffMs) {
+        this.windowStartedAtByService.delete(serviceId);
+      }
+    }
+  }
+
+  /**
    * @param {Object} gateway - Control-plane system-table gateway.
    * @return {Promise<{published: number, failed: number}>}
    * @private
    */
   async publishDrainedSnapshot(gateway) {
     const snapshot = this.metrics.snapshotAndReset();
-    const windowStartedAtMs = this.windowStartedAtMs;
+    const defaultWindowStartedAtMs = this.windowStartedAtMs;
     const publishedAtMs = this.now();
     this.windowStartedAtMs = publishedAtMs;
     let published = 0;
     let failed = 0;
     for (const [serviceId, partitionCounts] of Object.entries(snapshot)) {
+      const serviceWindowStartMs =
+        this.windowStartedAtByService.get(serviceId) ??
+        defaultWindowStartedAtMs;
       const row = {
         [SPA_COL.ACCESS_ID]:
           `${this.nodeId}${ACCESS_ID_SEPARATOR}${serviceId}`,
         [SPA_COL.NODE_ID]: this.nodeId,
         [SPA_COL.SERVICE_ID]: serviceId,
         [SPA_COL.ACCESS_JSON]: JSON.stringify(partitionCounts),
-        [SPA_COL.WINDOW_STARTED_AT]: windowStartedAtMs,
+        [SPA_COL.WINDOW_STARTED_AT]: serviceWindowStartMs,
         [SPA_COL.PUBLISHED_AT]: publishedAtMs,
       };
       if (await this.publishServiceRow(gateway, serviceId, row)) {
         published += 1;
+        this.recordServiceWindowStart(serviceId, publishedAtMs);
       } else {
         failed += 1;
+        // Preserve the earlier window start so merged-back multi-interval
+        // deltas report their true accumulated duration on retry.
+        this.recordServiceWindowStart(serviceId, serviceWindowStartMs);
         this.metrics.merge({[serviceId]: partitionCounts});
       }
     }
+    this.pruneTrackedServiceWindows(publishedAtMs);
     return {published, failed};
   }
 

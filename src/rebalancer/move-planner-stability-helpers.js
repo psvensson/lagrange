@@ -225,10 +225,45 @@ function partitionPriorityAndPairableAddMoves(options = {}) {
   };
 }
 
+function partitionFailedRemovesByBlockedTier(
+  failedRemoves,
+  priorityAdds,
+  replaceMoves,
+  ordinaryAdds,
+) {
+  const priorityAddNodeIds = new Set(priorityAdds.map((move) => move.nodeId));
+  const replaceTargetNodeIds = new Set(replaceMoves.map((move) => move.nodeId));
+  const ordinaryAddNodeIds = new Set(ordinaryAdds.map((move) => move.nodeId));
+  const priorityBlocking = [];
+  const replaceBlocking = [];
+  const ordinaryBlocking = [];
+  const nonBlocking = [];
+  for (const move of failedRemoves) {
+    if (priorityAddNodeIds.has(move.nodeId)) {
+      priorityBlocking.push(move);
+    } else if (replaceTargetNodeIds.has(move.nodeId)) {
+      replaceBlocking.push(move);
+    } else if (ordinaryAddNodeIds.has(move.nodeId)) {
+      ordinaryBlocking.push(move);
+    } else {
+      nonBlocking.push(move);
+    }
+  }
+  return {
+    priorityBlocking,
+    replaceBlocking,
+    ordinaryBlocking,
+    nonBlocking,
+  };
+}
+
 /**
- * Order move list when ADDs exist: priority ADDs (live activation pins and
- * deficit fills) strictly precede opportunistic REPLACEs, followed by ordinary
- * ADDs and critical REMOVEs.
+ * Order move list when ADDs exist: any REMOVE (replica_failed) that occupies a
+ * node targeted by an ADD or REPLACE strictly precedes that blocked tier so
+ * physical occupancy is cleared instead of deadlocking under moveLimit=1.
+ * Unblocked priority ADDs (live activation pins and deficit fills) strictly
+ * precede opportunistic REPLACEs, ordinary ADDs, and remaining critical
+ * REMOVEs.
  * @param {Object} options
  * @return {{filteredMoves: Array<Object>, criticalRemoves: Array<Object>,
  *   deferredCount: number}}
@@ -260,12 +295,33 @@ function buildOrderedMovesWithAdds(options = {}) {
   const priorityAdds = rawPriorityAddMoves.filter((move) => addMoveSet.has(move));
   const priorityAddSet = new Set(priorityAdds);
   const ordinaryAdds = addMoves.filter((move) => !priorityAddSet.has(move));
+  const failedRemoves = criticalRemoves.filter(
+    (move) => move.reason === MOVE_REASON.REPLICA_FAILED,
+  );
+  const nonFailedCriticalRemoves = criticalRemoves.filter(
+    (move) => move.reason !== MOVE_REASON.REPLICA_FAILED,
+  );
+  const {
+    priorityBlocking,
+    replaceBlocking,
+    ordinaryBlocking,
+    nonBlocking,
+  } = partitionFailedRemovesByBlockedTier(
+    failedRemoves,
+    priorityAdds,
+    replaceMoves,
+    ordinaryAdds,
+  );
   return {
     filteredMoves: [
+      ...priorityBlocking,
       ...priorityAdds,
+      ...replaceBlocking,
       ...replaceMoves,
+      ...ordinaryBlocking,
       ...ordinaryAdds,
-      ...criticalRemoves,
+      ...nonBlocking,
+      ...nonFailedCriticalRemoves,
     ],
     criticalRemoves,
     deferredCount,

@@ -1,16 +1,11 @@
 import {randomUUID} from 'node:crypto';
 
+import {SERVICE_MESSAGE_FIELD, UNIFIED_SERVICE_TYPE} from
+  '../constants/unified-service-lifecycle.js';
+import {canonicalizeAdmittedRequestUrl} from
+  '../control-plane/owners/deployment-binding-contract.js';
 import {
-  SERVICE_MESSAGE_FIELD,
-  UNIFIED_SERVICE_TYPE,
-} from '../constants/unified-service-lifecycle.js';
-import {
-  canonicalizeAdmittedRequestUrl,
-} from '../control-plane/owners/deployment-binding-contract.js';
-import {
-  CellIngressAdapterBase,
-  createActiveRequest,
-  createRequestCancellationAwaiter,
+  CellIngressAdapterBase, createActiveRequest, createRequestCancellationAwaiter,
 } from './cell-ingress-transport.js';
 import {
   BODY_FORBIDDEN_STATUSES,
@@ -27,8 +22,7 @@ import {
   createSemanticInvocationIntentDigest,
   freezeSecurityContext,
 } from './request-cell-routing-contract.js';
-import {ServicePolicyViolationError} from
-  './service-lifecycle-errors.js';
+import {ServicePolicyViolationError} from './service-lifecycle-errors.js';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
 const RESPONSE_CONTENT_TYPE = 'content-type';
@@ -55,8 +49,7 @@ const HTTP_STATUS_CLIENT_CLOSED_REQUEST = 499;
 const HTTP_STATUS_SERVICE_UNAVAILABLE = 503;
 const INVALID_JSON_BODY_MESSAGE = 'Request body must be a valid JSON object';
 const NON_OBJECT_JSON_BODY_MESSAGE = 'Request body must be a JSON object';
-const REQUEST_BODY_TOO_LARGE_MESSAGE =
-  'Request body exceeds the configured input byte limit';
+const REQUEST_BODY_TOO_LARGE_MESSAGE = 'Request body exceeds the configured input byte limit';
 const FORWARDED_REQUEST_HEADERS = Object.freeze(['accept', 'content-type']);
 const FORBIDDEN_HOP_HEADERS = Object.freeze([
   'connection', 'content-length', 'keep-alive', 'proxy-authenticate',
@@ -73,16 +66,13 @@ const REQUEST_CELL_ADAPTER_MESSAGE = Object.freeze({
   DISPATCH_FAILED: 'Request Cell dispatch failed',
   HANDLER_OUTCOME_MISSING: 'Request Cell handler did not return a typed outcome',
   INGRESS_OVERLOADED: 'Request Cell ingress is overloaded before dispatch',
-  INTENT_CONFLICT:
-    'Invocation identity is already bound to different request intent',
+  INTENT_CONFLICT: 'Invocation identity is already bound to different request intent',
   INVOCATION_EXPIRED: 'Retained Request Cell invocation record has expired',
   INVOCATION_FAILED: 'Request Cell invocation failed',
-  OUTCOME_AMBIGUOUS:
-    'Invocation outcome is ambiguous; effects will not be repeated',
+  OUTCOME_AMBIGUOUS: 'Invocation outcome is ambiguous; effects will not be repeated',
   REQUIRE_AUTHENTICATOR: 'RequestCellHttpAdapter requires authenticateRequest',
   REQUIRE_DISPATCHER: 'RequestCellHttpAdapter requires ServiceDispatcher',
-  REQUIRE_RESOLVER:
-    'RequestCellHttpAdapter requires RequestBindingRouteResolver',
+  REQUIRE_RESOLVER: 'RequestCellHttpAdapter requires RequestBindingRouteResolver',
   SHUTTING_DOWN: 'Request Cell ingress is shutting down',
 });
 const FORBIDDEN_AUTHORITY_HEADERS = Object.freeze([
@@ -343,9 +333,7 @@ function normalizeDispatchError(error) {
   if (error instanceof RequestCellRoutingError) return error;
   if (error instanceof ServicePolicyViolationError) {
     return createRoutingFailure(
-      REQUEST_CELL_ROUTE_ERROR_CODE.AUTHORIZATION_FAILED,
-      error.message,
-      {cause: error},
+      REQUEST_CELL_ROUTE_ERROR_CODE.AUTHORIZATION_FAILED, error.message, {cause: error},
     );
   }
   return createRoutingFailure(
@@ -384,8 +372,7 @@ function createCancelledFailure(activeRequest = {}) {
   );
 }
 
-const awaitWithRequestCancellation =
-  createRequestCancellationAwaiter(createShutdownFailure);
+const awaitWithRequestCancellation = createRequestCancellationAwaiter(createShutdownFailure);
 
 function failureFromDelivery(delivery) {
   const outcome = delivery?.invocationOutcome;
@@ -400,8 +387,7 @@ function failureFromDelivery(delivery) {
     outcome.code,
     outcome.message || REQUEST_CELL_ADAPTER_MESSAGE.INVOCATION_FAILED,
     {
-      classification:
-        outcome.classification || REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+      classification: outcome.classification || REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL,
       invoked: outcome.invoked === true,
     },
   );
@@ -416,6 +402,9 @@ const REQUEST_CELL_INGRESS_KIT = Object.freeze({
   ),
   createShutdownFailure,
   failureFromDelivery,
+  isReplicaExclusionFailure: (failure) =>
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
   mapProcessedDelivery: (delivery) => delivery.componentResponse,
   normalizeDispatchError,
 });
@@ -496,14 +485,16 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
   }
 
   _resolvePinnedRoute(request, method, path, securityContext, invocationId,
-    initialRoute, pinned) {
+    initialRoute, pinned, excludeReplicaIds = null) {
     if (!pinned || initialRoute.bindingVersionId === pinned.bindingVersionId) {
       return initialRoute;
     }
     try {
       return this._routeResolver.resolve({
-        bindingVersionId: pinned.bindingVersionId, headers: request.headers,
-        invocationId, method, path, securityContext, url: request.url,
+        bindingVersionId: pinned.bindingVersionId,
+        ...(excludeReplicaIds?.size ? {excludeReplicaIds} : {}),
+        headers: request.headers, invocationId, method, path,
+        securityContext, url: request.url,
       });
     } catch {
       return initialRoute;
@@ -557,10 +548,12 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
     return existing;
   }
 
-  _prepareAttemptContext(request, method, path, securityContext, rawKey) {
+  _prepareAttemptContext(request, method, path, securityContext, rawKey,
+    excludeReplicaIds = null) {
+    const excludeOpt = excludeReplicaIds?.size ? {excludeReplicaIds} : {};
     const baseInvocationId = createInvocationIdentity(securityContext.tenantId, rawKey);
     const probeRoute = this._routeResolver.resolve({
-      headers: request.headers, invocationId: baseInvocationId,
+      ...excludeOpt, headers: request.headers, invocationId: baseInvocationId,
       method, path, securityContext, url: request.url,
     });
     const bindingScope = probeRoute.bindingId || probeRoute.serviceId;
@@ -570,12 +563,13 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
     const initialRoute = invocationId === baseInvocationId ?
       probeRoute :
       this._routeResolver.resolve({
-        headers: request.headers, invocationId,
+        ...excludeOpt, headers: request.headers, invocationId,
         method, path, securityContext, url: request.url,
       });
     const existingPin = keyScope ? this._pinnedRevisionsByKeyScope.get(keyScope) : null;
     const route = this._resolvePinnedRoute(
-      request, method, path, securityContext, invocationId, initialRoute, existingPin,
+      request, method, path, securityContext, invocationId,
+      initialRoute, existingPin, excludeReplicaIds,
     );
     const normalized = this._normalizeRequestForRoute(
       request, method, path, {...route, tenantId: securityContext.tenantId},
@@ -668,7 +662,14 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
 
   _executeSingleAttemptLoop(request, method, path, securityContext, rawKey,
     deadlineMs, dispatchId, executionActiveRequest) {
-    return this._attemptOwner.run(async (attempt) => {
+    const attemptOptions = {
+      deadlineMs,
+      onPreExecutionRetry: () => {
+        executionActiveRequest.dispatchStarted = false;
+      },
+      signal: executionActiveRequest.abortController.signal,
+    };
+    return this._attemptOwner.run(async (attempt, attemptContext) => {
       this._assertOpen(executionActiveRequest);
       if (this._now() >= deadlineMs) {
         throw createRoutingFailure(
@@ -678,9 +679,11 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       }
       const prepared = this._prepareAttemptContext(
         request, method, path, securityContext, rawKey,
+        attemptContext.excludeReplicaIds,
       );
       return this._dispatchAttempt({
-        activeRequest: executionActiveRequest, attempt, deadlineMs, dispatchId,
+        activeRequest: executionActiveRequest, attempt, attemptContext,
+        deadlineMs, dispatchId,
         explicitBindingVersionId: prepared.explicitBindingVersionId,
         fetchMode: prepared.fetchMode,
         ingressNodeId: request.server?.nodeId || null,
@@ -692,7 +695,7 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
         semanticIntentDigest: prepared.semanticIntentDigest,
         traceId: request.id || prepared.invocationId,
       });
-    });
+    }, attemptOptions);
   }
 
   _invokeKeyedWithWaiters(request, method, path, securityContext, rawKey,

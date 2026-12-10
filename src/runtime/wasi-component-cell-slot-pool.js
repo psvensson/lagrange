@@ -1,22 +1,15 @@
 import {HOST_CALL_ERROR_CODE} from './cell-host-call-protocol.js';
+import {CALL_CELL_ROUTE_ERROR_CODE} from '../service/call-cell-routing-contract.js';
 import {
-  WASI_COMPONENT_CELL_ERROR_CODE,
-  WASI_COMPONENT_CELL_ERROR_MESSAGE,
-  WasiComponentCellError,
+  WASI_COMPONENT_CELL_ERROR_CODE, WASI_COMPONENT_CELL_ERROR_MESSAGE, WasiComponentCellError,
 } from './wasi-component-cell-errors.js';
 import {
-  clearCellBusy,
-  isCellBusyWithinDeadline,
-  markCellBusy,
-  resetEmitBufferHeader,
+  clearCellBusy, isCallerSignalAbortError, isCellBusyWithinDeadline,
+  markCellBusy, markPreserveReplicaState, resetEmitBufferHeader,
 } from './wasi-component-cell-pressure-tracker.js';
 import {
-  abortEntryDrain,
-  beginEntryDrain,
-  createPreExecutionDrainingError,
-  createPreExecutionNotReadyError,
-  createPreExecutionStoppedError,
-  notifyEntryDrainProgress,
+  abortEntryDrain, beginEntryDrain, createPreExecutionDrainingError,
+  createPreExecutionNotReadyError, createPreExecutionStoppedError, notifyEntryDrainProgress,
 } from './wasi-component-cell-drain.js';
 
 const DEFAULT_MIN_WARM_SLOTS = 1;
@@ -36,6 +29,7 @@ const SLOT_POOL_MESSAGE = Object.freeze({
 });
 const PRESERVABLE_HOST_FAULT_CODES = new Set([
   'budget-exhausted',
+  CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
   HOST_CALL_ERROR_CODE.DEADLINE_EXHAUSTED,
   'invalid-argument',
   HOST_CALL_ERROR_CODE.INVALID_ARGUMENTS,
@@ -50,6 +44,10 @@ const PRESERVABLE_HOST_FAULT_CODES = new Set([
   HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
   HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY,
 ]);
+
+function isPreservableSlotFault(error) {
+  return isCallerSignalAbortError(error) || PRESERVABLE_HOST_FAULT_CODES.has(error?.code);
+}
 
 function isCallModeHostCallAuthorized(options) {
   const budget = options?.callContext?.nestedCallBudget;
@@ -313,7 +311,8 @@ function spawnScaleUpSlot(runtime, pool) {
       !pool.derivedFiles ||
       pool.slots.length + pool.startingSlots.size >=
         effectivePoolSlotLimit(pool) ||
-      runtime.pressureTracker.isMemoryPressured()) {
+      (pool.slots.length + pool.startingSlots.size >= pool.minWarmSlots &&
+        runtime.pressureTracker.isMemoryPressured())) {
     return;
   }
   const slot = runtime.spawnPoolSlotWorker(pool);
@@ -505,7 +504,7 @@ function hasSurvivingPoolActivity(runtime, serviceId, pool, error) {
   if (!runtime.isCurrentServiceGeneration(serviceId, pool.serviceGeneration)) {
     return false;
   }
-  return PRESERVABLE_HOST_FAULT_CODES.has(error?.code) ||
+  return isPreservableSlotFault(error) ||
     pool.slots.some((candidate) => candidate.busy) ||
     pool.startingSlots.size > 0 ||
     pool.waiters.length > 0 ||
@@ -515,16 +514,16 @@ function hasSurvivingPoolActivity(runtime, serviceId, pool, error) {
 async function handleRawSlotFault(runtime, serviceId, slot, error) {
   clearCellBusy(slot);
   notifyEntryDrainProgress(slot);
-  if (slot.draining) {
-    error.preserveReplicaState = true;
-  } else {
-    await runtime.stop(serviceId, {force: true});
+  if (slot.draining || isPreservableSlotFault(error)) {
+    if (!slot.draining) await runtime.terminateCellState(slot);
+    throw markPreserveReplicaState(error);
   }
+  await runtime.stop(serviceId, {force: true});
   throw error;
 }
 
 async function handlePoolSlotFault(runtime, serviceId, pool, slot, error, cancelOperation) {
-  cancelOperation(error.message);
+  cancelOperation(error?.message);
   if (!pool) return handleRawSlotFault(runtime, serviceId, slot, error);
   removePoolSlot(pool, slot);
   clearCellBusy(slot);
@@ -538,8 +537,7 @@ async function handlePoolSlotFault(runtime, serviceId, pool, slot, error, cancel
         pool.slots.length + pool.startingSlots.size < Math.max(pool.minWarmSlots, 1)) {
       spawnScaleUpSlot(runtime, pool);
     }
-    error.preserveReplicaState = true;
-    throw error;
+    throw markPreserveReplicaState(error);
   }
   await runtime.stop(serviceId, {force: true});
   throw error;

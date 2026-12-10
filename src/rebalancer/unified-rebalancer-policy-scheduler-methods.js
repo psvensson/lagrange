@@ -5,6 +5,7 @@ import {liveActivationPinNodeIds} from
   '../service/call-activation-lease-owner.js';
 import {
   buildServiceDataAffinityWeights,
+  createServiceDataAffinityHistory,
 } from './service-data-affinity-weights.js';
 import {
   PLACEMENT_OWNER_POLICY_FIELD,
@@ -102,13 +103,25 @@ class UnifiedRebalancerPolicySchedulerMethods {
     if (activationPinNodeIds.length > 0) {
       policy.activationPinNodeIds = activationPinNodeIds;
     }
-    const {nodeWeights, groupWeights} = buildServiceDataAffinityWeights({
+    if (!this.serviceDataAffinityHistory) {
+      this.serviceDataAffinityHistory = createServiceDataAffinityHistory(
+        this.entityId,
+      );
+    }
+    const {
+      nodeWeights,
+      groupWeights,
+      awaitingInitialIncumbentFlush,
+    } = buildServiceDataAffinityWeights({
       systemTableCache: this.systemTableCache,
       serviceId: this.entityId,
       nowMs: ownerNowMs(this),
+      history: this.serviceDataAffinityHistory,
+      guardInitialIncumbentFlush: true,
     });
-    if (Object.keys(nodeWeights).length > 0 ||
-        Object.keys(groupWeights).length > 0) {
+    if (!awaitingInitialIncumbentFlush &&
+        (Object.keys(nodeWeights).length > 0 ||
+          Object.keys(groupWeights).length > 0)) {
       policy[PLACEMENT_OWNER_POLICY_FIELD.DATA_AFFINITY] = {
         [PLACEMENT_OWNER_POLICY_FIELD.DATA_AFFINITY_NODE_WEIGHTS]:
           nodeWeights,

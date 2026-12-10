@@ -450,8 +450,50 @@ function normalizePlacementOwnerEvidence(options = {}) {
   });
 }
 
+// When data affinity is active alongside live activation pins and total
+// healthy replicas exceed base targetCount, protect unpinned base incumbents
+// that are NOT beaten by any non-incumbent challenger so temporary pins
+// (already guaranteed placement by pin union) never steal base slots and
+// evict healthy unpinned incumbents.
+function resolveAffinityUnpinnedIncumbentRetentionNodeIds(
+  evidence,
+  scoreResult,
+) {
+  if (
+    evidence.dataAffinityActive !== true ||
+    evidence.activationPinNodeIds.length === 0 ||
+    evidence.placementPolicy !== PLACEMENT_OWNER_POLICY.RUNTIME_SERVICE_SPREAD
+  ) {
+    return [];
+  }
+  const pinNodeIdSet = new Set(evidence.activationPinNodeIds);
+  const healthyIncumbentNodeIds = new Set(
+    evidence.currentReplicas
+      .filter((replica) => replica.healthy === true)
+      .map((replica) => replica.nodeId),
+  );
+  if (healthyIncumbentNodeIds.size <= evidence.targetCount) {
+    return [];
+  }
+  const bestNonIncumbent = scoreResult.rankedCandidates.find(
+    (candidate) => !healthyIncumbentNodeIds.has(candidate.nodeId),
+  );
+  const bestNonIncumbentScore = bestNonIncumbent ?
+    bestNonIncumbent.score :
+    Number.POSITIVE_INFINITY;
+  return scoreResult.rankedCandidates
+    .filter((candidate) =>
+      healthyIncumbentNodeIds.has(candidate.nodeId) &&
+      !pinNodeIdSet.has(candidate.nodeId) &&
+      !evidence.transitionReservations.has(candidate.nodeId) &&
+      candidate.score <= bestNonIncumbentScore,
+    )
+    .map((candidate) => candidate.nodeId);
+}
+
 export {
   PLACEMENT_OWNER_POLICY_FIELD,
   isHealthyReplicaRecord,
   normalizePlacementOwnerEvidence,
+  resolveAffinityUnpinnedIncumbentRetentionNodeIds,
 };

@@ -10,6 +10,7 @@ import {
   CALL_CELL_ROUTE_ERROR_CODE,
   CALL_CELL_ROUTE_MESSAGE_TYPE,
   CALL_CELL_ROUTE_OPERATION,
+  CALL_CELL_STALE_KIND,
   CallCellRoutingError,
   createCallInvocationIdentity,
   createCallInvocationIntentDigest,
@@ -50,6 +51,8 @@ const CALL_STATEMENT_ADAPTER_MESSAGE = Object.freeze({
     'CallCellStatementAdapter requires CallBindingRouteResolver',
   SECURITY_CONTEXT_INVALID:
     'Call Cell security context must be server-derived and frozen',
+  SELECTED_REPLICA_MISMATCH:
+    'Selected call Cell replica is no longer active or current',
   SHUTTING_DOWN: 'Call Cell ingress is shutting down',
 });
 
@@ -187,6 +190,13 @@ function createShutdownFailure(activeRequest = {}) {
   );
 }
 
+function resolveOutcomeStaleKind(outcome) {
+  return outcome.staleKind === CALL_CELL_STALE_KIND.PARTITION_FENCE ||
+    outcome.staleKind === CALL_CELL_STALE_KIND.REPLICA ?
+    outcome.staleKind :
+    undefined;
+}
+
 function failureFromDelivery(delivery) {
   const outcome = delivery?.invocationOutcome;
   if (!outcome || typeof outcome.code !== 'string') {
@@ -196,6 +206,7 @@ function failureFromDelivery(delivery) {
       {classification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS},
     );
   }
+  const staleKind = resolveOutcomeStaleKind(outcome);
   const failure = createCallRoutingFailure(
     outcome.code,
     outcome.message || CALL_STATEMENT_ADAPTER_MESSAGE.INVOCATION_FAILED,
@@ -205,6 +216,7 @@ function failureFromDelivery(delivery) {
         CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
       invocationExecutionStarted: outcome.invocationExecutionStarted === true,
       invoked: outcome.invoked === true,
+      ...(staleKind !== undefined ? {staleKind} : {}),
     },
   );
   if (delivery?.delegationUsage !== undefined) {
@@ -225,6 +237,9 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
   ),
   createShutdownFailure,
   failureFromDelivery,
+  isReplicaExclusionFailure: (failure) =>
+    failure?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+    failure?.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
   mapProcessedDelivery: (delivery, fields) => Object.freeze({
     componentResult: normalizeCallComponentResult(
       delivery.componentResult,
@@ -373,6 +388,8 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     partitionFence,
     hostNodeId,
     preferredHostNodeId,
+    expectedNodeId,
+    expectedReplicaId,
     signal,
     exportName = CALL_CELL_INVOKE_EXPORT_DEFAULT,
     invocationId: providedInvocationId,
@@ -404,9 +421,13 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
           Boolean(partitionFence) &&
           failure.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE
         ) && (canRetry ? canRetry(failure) === true : true),
+        deadlineMs: absoluteDeadlineMs,
+        onPreExecutionRetry: () => {
+          activeRequest.dispatchStarted = false;
+        },
         signal: activeRequest.abortController.signal,
       };
-      return await this._attemptOwner.run(async (attempt) => {
+      return await this._attemptOwner.run(async (attempt, attemptContext) => {
         this._assertOpen(activeRequest);
         if (Date.now() >= absoluteDeadlineMs) {
           throw createCallRoutingFailure(
@@ -417,12 +438,28 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
         const route = this._routeResolver.resolve({
           bindingVersionId,
           callerServiceId,
+          ...(attemptContext.excludeReplicaIds.size > 0 ?
+            {excludeReplicaIds: attemptContext.excludeReplicaIds} :
+            {}),
+          ...(expectedNodeId ? {expectedNodeId} : {}),
+          ...(expectedReplicaId ? {expectedReplicaId} : {}),
           hostNodeId,
           ...(preferredHostNodeId ? {preferredHostNodeId} : {}),
           invocationId,
           name,
           securityContext: frozenContext,
         });
+        if (expectedReplicaId && route.replicaId !== expectedReplicaId) {
+          throw createCallRoutingFailure(
+            CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+            CALL_STATEMENT_ADAPTER_MESSAGE.SELECTED_REPLICA_MISMATCH,
+            {
+              classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+              preserveReplicaState: true,
+              staleKind: CALL_CELL_STALE_KIND.REPLICA,
+            },
+          );
+        }
         const resolvedParams = resolveAdapterRouteParameters(
           route,
           userCallArguments,
@@ -441,6 +478,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
         return this._dispatchAttempt({
           activeRequest,
           attempt,
+          attemptContext,
           batch,
           callArguments,
           callCell,

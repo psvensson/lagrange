@@ -94,15 +94,16 @@ const PLACEMENT_OWNER_TOPOLOGY_SCORE = Object.freeze({
 // INCUMBENT_MOVEMENT_COST is the in-score hysteresis margin: a challenger
 // must beat an incumbent by MORE than this many points before the rank
 // changes (Tier-1a sim: load-coupled scoring without such a margin
-// limit-cycles; the usable band is wide, bounded below by the load
-// shadow and above by the affinity gradient — census sweeps B/C/E).
+// limit-cycles; a 7/16 = 0.4375 node margin protects warm multi-partition
+// RF=3 incumbents sitting at the 3/4 = 0.75 boundary plus staggered-flush
+// variance while preserving all genuine concentrated relocations >= 0.50).
 const PLACEMENT_OWNER_DATA_AFFINITY_SCORE = Object.freeze({
   AFFINITY_WEIGHT: NUM.TEN,
   // Node-granular term dominates the group term: within one latency
   // group only node weights discriminate ("code ON its data"), and a
   // data-holding node must outbid the incumbent movement cost.
   NODE_AFFINITY_WEIGHT: NUM.SIXTEEN,
-  INCUMBENT_MOVEMENT_COST: NUM.FOUR,
+  INCUMBENT_MOVEMENT_COST: NUM.SEVEN,
 });
 
 export {

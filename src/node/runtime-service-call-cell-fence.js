@@ -6,6 +6,7 @@
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
+  CALL_CELL_STALE_KIND,
   CallCellRoutingError,
   parseCallInvocationIdentity,
 } from '../service/call-cell-routing-contract.js';
@@ -96,6 +97,7 @@ function assertPartitionFenceCurrent(handler, payload) {
       {
         classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
         preserveReplicaState: true,
+        staleKind: CALL_CELL_STALE_KIND.PARTITION_FENCE,
       },
     );
   }

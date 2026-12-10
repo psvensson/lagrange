@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 129,
     "architecture-governance": 21,
-    "bootstrap-membership": 373,
+    "bootstrap-membership": 374,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 250,
@@ -12,11 +12,11 @@
     "distributed-harness": 252,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 326,
+    "placement-rebalance": 328,
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 181,
+    "services-runtime": 184,
     "solver-tooling": 8,
     "storage-partition": 296,
     "storage-raft": 178,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3053,
-  "digest": "fnv1a32-95ad0d77",
+  "censusSize": 3059,
+  "digest": "fnv1a32-b5f68efc",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-009108e7",
+  "observationDigest": "fnv1a32-cf99901e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1475,6 +1475,7 @@
     "test/node/runtime-service-bound-route.test.js": "bootstrap-membership",
     "test/node/runtime-service-call-cell-handler.test.js": "bootstrap-membership",
     "test/node/runtime-service-definition-authority.test.js": "bootstrap-membership",
+    "test/node/runtime-service-failed-invoke-reclaim.test.js": "bootstrap-membership",
     "test/node/runtime-service-handler.test.js": "bootstrap-membership",
     "test/node/runtime-service-remove-execution-custody.test.js": "bootstrap-membership",
     "test/node/runtime-service-restart-inventory-custody.test.js": "bootstrap-membership",
@@ -2207,6 +2208,7 @@
     "test/rebalancer/failed-authoritative-read-admission-verdict.test.js": "placement-rebalance",
     "test/rebalancer/failed-create-cleanup-recovery-owner-lifetime.test.js": "placement-rebalance",
     "test/rebalancer/failed-founder-cleanup-w1-live3.test.js": "placement-rebalance",
+    "test/rebalancer/failed-replica-remove-precedes-pinned-add.test.js": "placement-rebalance",
     "test/rebalancer/formation-barrier-recovery-mutation-admission.test.js": "placement-rebalance",
     "test/rebalancer/formation-barrier-spread-cure-lane-discrimination.test.js": "placement-rebalance",
     "test/rebalancer/formation-cure-reservation-progress-obligation.test.js": "placement-rebalance",
@@ -2403,6 +2405,7 @@
     "test/rebalancer/runtime-service-affinity-policy-lift.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-affinity-suboptimality-observer.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-create-add-budget-reservation.test.js": "placement-rebalance",
+    "test/rebalancer/runtime-service-data-affinity-no-pingpong.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-entity.test.js": "placement-rebalance",
     "test/rebalancer/runtime-service-expired-lease-candidate-admission.test.js": "placement-rebalance",
@@ -2790,6 +2793,7 @@
     "test/service/artifact-payload-seal-follower-absence.test.js": "services-runtime",
     "test/service/artifact-payload-store-owner-fact-read.test.js": "services-runtime",
     "test/service/artifact-payload-store.test.js": "services-runtime",
+    "test/service/call-activation-lease-renewal-on-hit.test.js": "services-runtime",
     "test/service/call-binding-route-resolver.test.js": "services-runtime",
     "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
     "test/service/call-cell-batch-executor.test.js": "services-runtime",
@@ -2798,10 +2802,12 @@
     "test/service/call-cell-paged-and-abort-conservation.test.js": "services-runtime",
     "test/service/call-cell-public-outcome.test.js": "services-runtime",
     "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
+    "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
+    "test/service/cell-ingress-removing-replica-failover.test.js": "services-runtime",
     "test/service/data-local-owner-boundaries.test.js": "services-runtime",
     "test/service/external-service-manifest.test.js": "services-runtime",
     "test/service/h1-pinned-hono-component-proof.test.js": "services-runtime",
@@ -16936,6 +16942,17 @@
         "test/control-plane/request-binding-service-definition-fixture.js"
       ]
     },
+    "test/node/runtime-service-failed-invoke-reclaim.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js"
+      ]
+    },
     "test/node/runtime-service-handler.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -29360,6 +29377,18 @@
         "src/rebalancer/rebalancer-constants.js"
       ]
     },
+    "test/rebalancer/runtime-service-data-affinity-no-pingpong.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
     "test/rebalancer/runtime-service-deployment-during-partition-split-churn.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -35344,6 +35373,13 @@
         "src/service/artifact-payload-store.js"
       ]
     },
+    "test/service/call-activation-lease-renewal-on-hit.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/service/call-binding-route-resolver.js"
+      ]
+    },
     "test/service/call-binding-route-resolver.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -35382,9 +35418,25 @@
         "src/service/call-binding-route-resolver.js"
       ]
     },
+    "test/service/call-cell-removing-replica-pre-exec-retry.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/service/call-binding-route-resolver.js"
+      ]
+    },
     "test/service/call-cell-statement-adapter.test.js": {
       "files": [
         "src/service/call-cell-statement-adapter.js"
+      ]
+    },
+    "test/service/cell-ingress-removing-replica-failover.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/service/call-binding-route-resolver.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/request-cell-http-adapter.js"
       ]
     },
     "test/service/data-local-owner-boundaries.test.js": {

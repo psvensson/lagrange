@@ -47,6 +47,7 @@ const CELL_DRAIN_WAIT = Object.freeze({
 });
 const ABORT_EVENT = 'abort';
 const DRAIN_LISTENER_FAILURE_MESSAGE = 'Drain outcome listeners failed';
+const RESOLVED_CELL_STOP_OPTIONS = Symbol('resolved_cell_stop_options');
 const CELL_DRAIN_ERROR_MESSAGE = Object.freeze({
   DRAINING: 'Component instance is draining',
   DRAIN_INTERRUPTED: 'Component instance terminated while invocation was in flight',
@@ -65,28 +66,29 @@ function resolveNonNegativeMs(candidate) {
     null;
 }
 
+function freezeResolvedStopOptions(drainTimeoutMs, explicit, force) {
+  const resolved = {drainTimeoutMs, explicit, force};
+  Object.defineProperty(resolved, RESOLVED_CELL_STOP_OPTIONS, {value: true});
+  return Object.freeze(resolved);
+}
+
 function resolveCellStopOptions(options = {}, configuredDefaultMs = null) {
+  if (options?.[RESOLVED_CELL_STOP_OPTIONS] === true) {
+    return options;
+  }
   const forceFlag = options?.force === true;
   if (forceFlag) {
-    return Object.freeze({drainTimeoutMs: 0, explicit: true, force: true});
+    return freezeResolvedStopOptions(0, true, true);
   }
   const explicitMs = resolveNonNegativeMs(options?.drainTimeoutMs);
   if (explicitMs !== null) {
-    return Object.freeze({drainTimeoutMs: explicitMs, explicit: true, force: false});
+    return freezeResolvedStopOptions(explicitMs, true, false);
   }
   const runtimeDefaultMs = resolveNonNegativeMs(configuredDefaultMs);
   if (runtimeDefaultMs !== null) {
-    return Object.freeze({
-      drainTimeoutMs: runtimeDefaultMs,
-      explicit: true,
-      force: false,
-    });
+    return freezeResolvedStopOptions(runtimeDefaultMs, true, false);
   }
-  return Object.freeze({
-    drainTimeoutMs: DEFAULT_CELL_DRAIN_TIMEOUT_MS,
-    explicit: false,
-    force: false,
-  });
+  return freezeResolvedStopOptions(DEFAULT_CELL_DRAIN_TIMEOUT_MS, false, false);
 }
 
 function activeEntryDeadlineRemainingMs(entry, nowMs) {

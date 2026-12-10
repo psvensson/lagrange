@@ -1,5 +1,3 @@
-import {createHash} from 'node:crypto';
-
 import {SYSTEM_TABLE_NAME} from
   '../bootstrap/system-table-schemas-constants.js';
 import {
@@ -8,12 +6,15 @@ import {
   projectBinding,
 } from '../control-plane/owners/deployment-binding-contract.js';
 import {
+  filterExcludedReplicaActuals,
   filterGenerationalBindingCandidates,
   findActiveReadyBindingCandidate,
+  selectReplicaActual,
 } from './binding-route-actuals.js';
 import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
+  CALL_CELL_STALE_KIND,
   createCallRoutingFailure,
   parseCallInvocationIdentity,
 } from './call-cell-routing-contract.js';
@@ -21,8 +22,6 @@ import {
   computeParameterSchemaDigest,
 } from './call-selector-parameter-contract.js';
 
-const HASH_ALGORITHM = 'sha256';
-const HASH_ENCODING = 'hex';
 const ROUTE_RESOLVER_ERROR = Object.freeze({
   CACHE_REQUIRED:
     'CallBindingRouteResolver requires a system table cache',
@@ -47,18 +46,11 @@ const ROUTE_RESOLVER_ERROR = Object.freeze({
 // primary by their slot ordinal, spreading shard runs deterministically
 // across the ready replicas — every hop parsing the same wire identity
 // (adapter selection, receiver re-assert) lands on the same replica.
-function selectActual(actuals, invocationId) {
-  const ordered = actuals.slice().sort(
-    (left, right) =>
-      String(left.service_id).localeCompare(String(right.service_id)),
-  );
+function selectCallReplicaActual(actuals, invocationId) {
   const identity = parseCallInvocationIdentity(invocationId);
-  const selectionHash = createHash(HASH_ALGORITHM)
-    .update(identity.baseInvocationId)
-    .digest(HASH_ENCODING);
-  const selection = Number.parseInt(selectionHash.slice(0, 12), 16) +
-    identity.slotOrdinal;
-  return ordered[selection % ordered.length];
+  return selectReplicaActual(actuals, identity.baseInvocationId, {
+    slotOrdinal: identity.slotOrdinal,
+  });
 }
 
 // The resolved route carries the bound operation id for v3 bindings
@@ -101,11 +93,33 @@ function selectHostScopedActual(request, chosenActuals) {
       candidate.service_id === request.expectedReplicaId &&
       (!request.expectedNodeId || candidate.node_id === request.expectedNodeId)) :
     null;
-  const selectionPool = narrowPreferredHostActuals(
-    request, hostNodeId, selectable,
+  if (pinnedActual) {
+    return {actual: pinnedActual, hostNodeId};
+  }
+  const available = filterExcludedReplicaActuals(
+    selectable,
+    request.excludeReplicaIds,
   );
+  if (available.length === 0) {
+    if (hostNodeId) {
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+        `${ROUTE_RESOLVER_ERROR.HOST_CELL_UNAVAILABLE}: ${hostNodeId}`,
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      );
+    }
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+      ROUTE_RESOLVER_ERROR.ROUTE_UNAVAILABLE,
+      {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+    );
+  }
+  const selectionPool = narrowPreferredHostActuals(
+    request, hostNodeId, available,
+  );
+  const selection = selectCallReplicaActual(selectionPool, request.invocationId);
   return {
-    actual: pinnedActual || selectActual(selectionPool, request.invocationId),
+    actual: selection.actual,
     hostNodeId,
   };
 }
@@ -168,6 +182,10 @@ class CallBindingRouteResolver {
       typeof options.systemTableCacheProvider === 'function' ?
         options.systemTableCacheProvider :
         () => options.systemTableCache || null;
+  }
+
+  getSystemTableCache() {
+    return this._systemTableCacheProvider();
   }
 
   _getCache() {
@@ -310,6 +328,7 @@ class CallBindingRouteResolver {
         {
           classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
           preserveReplicaState: true,
+          staleKind: CALL_CELL_STALE_KIND.REPLICA,
         },
       );
     }

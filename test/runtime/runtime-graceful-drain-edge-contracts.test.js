@@ -939,4 +939,129 @@ describe('Track B adversarial review edge contracts (F1–F5)', () => {
       await cellRuntime.shutdown().catch(() => {});
     }
   });
+
+  it('F6: preserves explicit:false across scheduleRuntimeCellStop -> ' +
+    'executeRuntimeCellStop so WasiComponentCellRuntime.stop(serviceId) stretches ' +
+    'default drain timeout to active invocation deadlines', async () => {
+    const resolvedOnce = resolveCellStopOptions({}, null);
+    const resolvedTwice = resolveCellStopOptions(resolvedOnce, null);
+    assert.equal(resolvedOnce.explicit, false);
+    assert.equal(resolvedTwice.explicit, false);
+    assert.equal(resolvedTwice.drainTimeoutMs, DEFAULT_CELL_DRAIN_TIMEOUT_MS);
+
+    const runtime = new WasiComponentCellRuntime({
+      maxQueueDepth: 4,
+      maxSlotsPerService: 1,
+      minWarmSlots: 1,
+      workerPath: HOST_CALL_WORKER_PATH,
+    });
+    const cell = Object.freeze({
+      budgets: {
+        ...STARTUP_WITNESS_CELL_BUDGETS,
+        wall_time_ms: 60_000,
+      },
+      bytes: STARTUP_WITNESS_COMPONENT_BYTES,
+      capabilities: [],
+      exportName: 'run',
+      serviceId: 'f6-default-drain-stretch-cell',
+      world: 'request-cell',
+    });
+
+    try {
+      // Part A: Production stop(serviceId) with NO explicit drainTimeoutMs must
+      // stretch boundMs past DEFAULT_CELL_DRAIN_TIMEOUT_MS to cover the active
+      // invocation's remaining deadline (~25s) and let the invocation finish cleanly.
+      await runtime.start(cell);
+      const readEntered = deferred();
+      const releaseRead = deferred();
+      const invokePromise = runtime.invoke(
+        cell.serviceId,
+        [JSON.stringify({body: '{}', headers: {}, method: 'POST', path: '/f6'})],
+        async () => {
+          readEntered.resolve();
+          await releaseRead.promise;
+          return [];
+        },
+        async () => {},
+        () => {},
+        {deadlineMs: Date.now() + 25_000},
+      );
+      await readEntered.promise;
+
+      let stretchedOutcome = null;
+      const stopPromise = runtime.stop(cell.serviceId, {
+        onDrainOutcome: (outcome) => {
+          stretchedOutcome = outcome;
+        },
+      });
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      releaseRead.resolve();
+
+      const [invokeResult] = await Promise.all([invokePromise, stopPromise]);
+      assert.ok(invokeResult, 'in-flight invocation must complete cleanly during stretched drain');
+      assert.equal(stretchedOutcome?.outcome, CELL_DRAIN_OUTCOME.DRAINED);
+      assert.equal(stretchedOutcome?.remainingInFlight, 0);
+      assert.ok(
+        stretchedOutcome.boundMs > DEFAULT_CELL_DRAIN_TIMEOUT_MS,
+        `default stop boundMs (${stretchedOutcome.boundMs}ms) must stretch past ` +
+          `DEFAULT_CELL_DRAIN_TIMEOUT_MS (${DEFAULT_CELL_DRAIN_TIMEOUT_MS}ms)`,
+      );
+      assert.ok(stretchedOutcome.boundMs <= MAX_CELL_DRAIN_TIMEOUT_MS);
+
+      // Part B: Explicit {drainTimeoutMs} and {force: true} overrides remain verbatim.
+      await runtime.start(cell);
+      const explicitEntered = deferred();
+      const explicitInvoke = runtime.invoke(
+        cell.serviceId,
+        [JSON.stringify({body: '{}', headers: {}, method: 'POST', path: '/f6-explicit'})],
+        async () => {
+          explicitEntered.resolve();
+          await new Promise(() => {});
+        },
+        async () => {},
+        () => {},
+        {deadlineMs: Date.now() + 25_000},
+      ).catch((error) => error);
+      await explicitEntered.promise;
+
+      let explicitOutcome = null;
+      await runtime.stop(cell.serviceId, {
+        drainTimeoutMs: 120,
+        onDrainOutcome: (outcome) => {
+          explicitOutcome = outcome;
+        },
+      });
+      await explicitInvoke;
+      assert.equal(explicitOutcome?.boundMs, 120);
+      assert.equal(explicitOutcome?.outcome, CELL_DRAIN_OUTCOME.TIMED_OUT);
+
+      await runtime.start(cell);
+      const forcedEntered = deferred();
+      const forcedInvoke = runtime.invoke(
+        cell.serviceId,
+        [JSON.stringify({body: '{}', headers: {}, method: 'POST', path: '/f6-force'})],
+        async () => {
+          forcedEntered.resolve();
+          await new Promise(() => {});
+        },
+        async () => {},
+        () => {},
+        {deadlineMs: Date.now() + 25_000},
+      ).catch((error) => error);
+      await forcedEntered.promise;
+
+      let forcedOutcome = null;
+      await runtime.stop(cell.serviceId, {
+        force: true,
+        onDrainOutcome: (outcome) => {
+          forcedOutcome = outcome;
+        },
+      });
+      await forcedInvoke;
+      assert.equal(forcedOutcome?.boundMs, 0);
+      assert.equal(forcedOutcome?.outcome, CELL_DRAIN_OUTCOME.FORCED);
+    } finally {
+      await runtime.shutdown().catch(() => {});
+    }
+  });
 });

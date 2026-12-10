@@ -12,7 +12,8 @@
 import {TRANSPORT_EVENT} from '../constants/transport.js';
 
 const DEFAULT_DEADLINE_MS = 5_000; // ends-on: the cell dispatch response arrives
-const DEFAULT_MAX_ATTEMPTS = 2;
+const DEFAULT_EXHAUSTED_RETRY_DELAY_MS = 60;
+const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_MAX_IN_FLIGHT = 128;
 const DEFAULT_MAX_IN_FLIGHT_PER_TARGET = 32;
 const RETRYABLE_CLASSIFICATION = 'retryable';
@@ -88,25 +89,109 @@ function isAttemptRetryable(failure, attempt, maxAttempts, options) {
   return options.canRetry ? options.canRetry(failure) === true : true;
 }
 
+function resolveBackoffDelay(baseDelayMs, deadlineMs, nowMs) {
+  if (!Number.isFinite(deadlineMs)) {
+    return {canWait: true, delayMs: baseDelayMs};
+  }
+  const remainingMs = deadlineMs - nowMs;
+  if (remainingMs <= 0) {
+    return {canWait: false, delayMs: 0};
+  }
+  return {canWait: true, delayMs: Math.min(baseDelayMs, remainingMs)};
+}
+
+function sleepAbortableDelay(delayMs, signal, abortError) {
+  if (signal?.aborted) {
+    return Promise.reject(
+      signal.reason instanceof Error ? signal.reason : abortError,
+    );
+  }
+  if (delayMs <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const onAbort = () => {
+      if (timer !== null) clearTimeout(timer);
+      reject(signal.reason instanceof Error ? signal.reason : abortError);
+    };
+    timer = setTimeout(() => {
+      signal?.removeEventListener?.(TRANSPORT_EVENT.ABORT, onAbort);
+      resolve();
+    }, delayMs);
+    signal?.addEventListener?.(TRANSPORT_EVENT.ABORT, onAbort, {once: true});
+  });
+}
+
+function defaultReplicaExclusionPredicate() {
+  return false;
+}
+
 class CellDispatchAttemptOwner {
-  constructor(maxAttempts, normalizeError) {
+  constructor(maxAttempts, normalizeError, {
+    exhaustedRetryDelayMs,
+    isReplicaExclusionFailure = defaultReplicaExclusionPredicate,
+    nowProvider = Date.now,
+  } = {}) {
     this._maxAttempts = maxAttempts;
     this._normalizeError = normalizeError;
+    this._isReplicaExclusionFailure = isReplicaExclusionFailure;
+    this._exhaustedRetryDelayMs = positiveIntegerOrDefault(
+      exhaustedRetryDelayMs,
+      DEFAULT_EXHAUSTED_RETRY_DELAY_MS,
+    );
+    this._now = nowProvider;
   }
 
   async run(executeAttempt, options = {}) {
-    return this._runAttempt(executeAttempt, 1, options);
+    const excludeReplicaIds = new Set();
+    return this._runAttempt(executeAttempt, 1, excludeReplicaIds, options);
   }
 
-  async _runAttempt(executeAttempt, attempt, options = {}) {
+  async _waitExhaustedBackoffOrThrow(failure, options) {
+    const backoff = resolveBackoffDelay(
+      this._exhaustedRetryDelayMs,
+      options.deadlineMs,
+      this._now(),
+    );
+    if (!backoff.canWait) {
+      throw failure;
+    }
+    await sleepAbortableDelay(backoff.delayMs, options.signal, failure);
+  }
+
+  async _runAttempt(executeAttempt, attempt, excludeReplicaIds, options = {}) {
+    let attemptedReplicaId = null;
+    const attemptContext = Object.freeze({
+      excludeReplicaIds,
+      recordAttemptReplica(replicaId) {
+        if (typeof replicaId === 'string' && replicaId.length > 0) {
+          attemptedReplicaId = replicaId;
+        }
+      },
+    });
     try {
-      return await executeAttempt(attempt);
+      return await executeAttempt(attempt, attemptContext);
     } catch (error) {
       const failure = this._normalizeError(error);
       if (!isAttemptRetryable(failure, attempt, this._maxAttempts, options)) {
         throw failure;
       }
-      return this._runAttempt(executeAttempt, attempt + 1, options);
+      options.onPreExecutionRetry?.();
+      const shouldExclude = this._isReplicaExclusionFailure(failure) === true;
+      if (attemptedReplicaId !== null && shouldExclude) {
+        if (excludeReplicaIds.has(attemptedReplicaId)) {
+          await this._waitExhaustedBackoffOrThrow(failure, options);
+        } else {
+          excludeReplicaIds.add(attemptedReplicaId);
+        }
+      } else if (attemptedReplicaId === null && excludeReplicaIds.size > 0) {
+        await this._waitExhaustedBackoffOrThrow(failure, options);
+        excludeReplicaIds.clear();
+      }
+      return this._runAttempt(
+        executeAttempt, attempt + 1, excludeReplicaIds, options,
+      );
     }
   }
 }
@@ -293,6 +378,11 @@ class CellIngressAdapterBase {
     this._attemptOwner = new CellDispatchAttemptOwner(
       positiveIntegerOrDefault(options.maxAttempts, DEFAULT_MAX_ATTEMPTS),
       kit.normalizeDispatchError,
+      {
+        exhaustedRetryDelayMs: options.exhaustedRetryDelayMs,
+        isReplicaExclusionFailure: kit.isReplicaExclusionFailure,
+        nowProvider: options.now,
+      },
     );
     this._maxInFlight = positiveIntegerOrDefault(
       options.maxInFlight,
@@ -321,6 +411,7 @@ class CellIngressAdapterBase {
   }
 
   async _dispatchAttempt(fields) {
+    fields.attemptContext?.recordAttemptReplica(fields.route.replicaId);
     const release =
       this._inFlightGovernor.acquire(fields.route.targetNodeId);
     try {

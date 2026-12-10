@@ -6,15 +6,12 @@
  */
 
 import {
-  CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
   assertCallBaseInvocationId,
   callFailureProvesNoExecution,
   createCallInvocationIdentity,
-  createCallReduceInvocationId,
   createCallRoutingFailure,
   createScopedDirectCallInvocationId,
-  normalizeCallComponentResult,
   normalizeEmittedPartialEntries,
   recordInvocationExecutionStarted,
 } from './call-cell-routing-contract.js';
@@ -31,7 +28,6 @@ import {
   normalizeCallSelectorInvocationParameters,
 } from './call-selector-parameter-contract.js';
 import {
-  encodeCanonicalGroupKey,
   encodeCanonicalPartialValue,
 } from './call-canonical-partial-codec.js';
 import {
@@ -52,6 +48,7 @@ import {
   assertNotExpiredOrAborted,
   createBoundedParameterFence,
   dispatchShardRunWithRetry,
+  executeReducePhaseWithFailover,
   planInvocationShardsWithRetry,
 } from './call-invoker-retry-policy.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
@@ -64,9 +61,6 @@ const CALL_INVOKER_MESSAGE = Object.freeze({
     'Call Cell explicit generation does not match resolved binding generation',
   INVOCATION_PARAMETER_CONFLICT:
     'Call Cell retry or duplicate invocation changed selector parameter values under an existing invocation identity',
-  REDUCE_LEASE_HOLDER_MOVED:
-    'Call Cell reduce executed on a replica that does not hold the ' +
-    'reduce lease',
   SHARD_ADMISSION_DEADLINE:
     'Call Cell invocation deadline passed before every shard run was ' +
     'admitted',
@@ -125,7 +119,6 @@ const CALL_INVOKER_TELEMETRY_NO_FAILURE = 'none';
 const CALL_INVOKER_TELEMETRY_UNTYPED_FAILURE = 'untyped';
 
 const RESOLVE_PROBE_PREFIX = 'resolve-';
-const REDUCE_EXPORT = 'reduce';
 const REDUCE_COORDINATOR_REQUIRED_METHODS = Object.freeze([
   'seedInvocation',
   'acquireReduceLease',
@@ -310,6 +303,7 @@ class CallCellInvoker {
       callCellBudgets: this._callCellBudgets,
       logger: this._logger,
       now: this._now,
+      routeResolver: this._routeResolver,
       statementAdapter: this._statementAdapter,
     });
   }
@@ -620,51 +614,15 @@ class CallCellInvoker {
     );
   }
 
-  async _executeReducePhase({
-    argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
-    invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
-    resolution, securityContext, signal,
-  }) {
-    assertNotExpiredOrAborted(deadlineMs, signal, this._now);
-    const reduceInvocationId = createCallReduceInvocationId(invocationId);
-    const preferredHostOption = this._localNodeId ? {preferredHostNodeId: this._localNodeId} : {};
-    const reduceRoute = this._routeResolver.resolve({
-      bindingVersionId: resolution.bindingVersionId, callerServiceId,
-      invocationId: reduceInvocationId, name, ...preferredHostOption, securityContext,
+  async _executeReducePhase(params) {
+    return executeReducePhaseWithFailover(params, {
+      callCellBudgets: this._callCellBudgets,
+      localNodeId: this._localNodeId,
+      now: this._now,
+      reduceCoordinator: this._reduceCoordinator,
+      routeResolver: this._routeResolver,
+      statementAdapter: this._statementAdapter,
     });
-    await this._reduceCoordinator.acquireReduceLease(
-      invocationId, reduceRoute.replicaId, reduceLeaseSlotId,
-      ...(coordinationOptions ? [coordinationOptions] : []),
-    );
-    assertNotExpiredOrAborted(deadlineMs, signal, this._now);
-    const reduceDelivery = await this._statementAdapter.invoke({
-      argumentsJson, bindingVersionId: resolution.bindingVersionId,
-      callCell: this._callCellBudgets, callerServiceId, deadlineMs,
-      exportName: REDUCE_EXPORT, invocationId: reduceInvocationId, name,
-      ...preferredHostOption,
-      ...(normalizedParams.parametersDigest !== null &&
-          normalizedParams.parametersDigest !== undefined ?
-        {
-          parameters: normalizedParams.boundParameters,
-          parametersDigest: normalizedParams.parametersDigest,
-        } :
-        {}),
-      partials: partials.map(([groupKey, aggValue]) => [
-        encodeCanonicalGroupKey(groupKey),
-        encodeCanonicalPartialValue(aggValue),
-      ]),
-      securityContext,
-      ...(signal ? {signal} : {}),
-    });
-    if (reduceDelivery.replicaId !== undefined &&
-        reduceDelivery.replicaId !== reduceRoute.replicaId) {
-      throw createCallRoutingFailure(
-        CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-        CALL_INVOKER_MESSAGE.REDUCE_LEASE_HOLDER_MOVED,
-        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
-      );
-    }
-    return normalizeCallComponentResult(reduceDelivery.componentResult);
   }
 
   async _invokeWithTelemetry(request, telemetry, executionEvidence, sourceRequest) {
