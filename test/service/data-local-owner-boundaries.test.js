@@ -819,3 +819,118 @@ async (t) => {
     'never falls through to routed delivery after OWNER_RPC_REQUIRED failure');
   t.end();
 });
+
+test('W1-Live-1: concurrent in-flight publishActivationLease coalesces per ' +
+  '(serviceId, nodeId) without caching post-settle or shortening longer leases',
+async (t) => {
+  const harness = createRealLeaseEngineHarness({yieldBeforeSql: true});
+  t.teardown(async () => harness.close());
+  let currentNowMs = BASE_NOW_MS;
+  const owner = createCallActivationLeaseOwner({
+    executeInternal: (sql, params) => harness.engine.executeQuery(sql, params, {
+      requireLeader: true,
+      sessionId: 'w1-live1-coalesce',
+    }),
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => currentNowMs,
+  });
+
+  // Case A: 8 concurrent publishes at the same timestamp coalesce into 1 flight.
+  const sameTimeResults = await Promise.all(
+    Array.from({length: CONCURRENT_PUBLISHERS}, () =>
+      owner.publishActivationLease(SERVICE_ID, NODE_ID)),
+  );
+  t.equal(sameTimeResults.length, CONCURRENT_PUBLISHERS);
+  t.ok(
+    sameTimeResults.every(
+      (lease) => lease.leaseExpiresAt === BASE_NOW_MS + LEASE_MS_120S,
+    ),
+    'every coalesced caller receives the authoritative expiry',
+  );
+  const sqlAfterBurst = harness.executedSql.length;
+  t.equal(sqlAfterBurst, 1,
+    '8 concurrent same-timestamp callers execute exactly 1 SQL INSERT flight');
+
+  // Case B: Post-settle call is NOT served from cache; it executes a fresh write.
+  currentNowMs = BASE_NOW_MS + 10_000;
+  const postSettle = await owner.publishActivationLease(SERVICE_ID, NODE_ID);
+  t.equal(postSettle.leaseExpiresAt, BASE_NOW_MS + 10_000 + LEASE_MS_120S,
+    'post-settle call refreshes authoritatively with zero stale cache');
+  t.ok(harness.executedSql.length > sqlAfterBurst,
+    'post-settle call executes real SQL after in-flight entry is cleared');
+
+  // Case C: Concurrent later callers with longer requested expiry chain at most
+  // ONE follow-up flight carrying the maximum expiry (never shortened).
+  const sqlBeforeChained = harness.executedSql.length;
+  let tickIndex = 0;
+  const timestamps = [
+    BASE_NOW_MS + 20_000,
+    BASE_NOW_MS + 21_000,
+    BASE_NOW_MS + 22_000,
+    BASE_NOW_MS + 25_000,
+    BASE_NOW_MS + 23_000,
+  ];
+  const advancingOwner = createCallActivationLeaseOwner({
+    executeInternal: (sql, params) => harness.engine.executeQuery(sql, params, {
+      requireLeader: true,
+      sessionId: 'w1-live1-coalesce-chain',
+    }),
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => {
+      const value = timestamps[tickIndex] ?? timestamps[timestamps.length - 1];
+      tickIndex += 1;
+      return value;
+    },
+  });
+  const chainedResults = await Promise.all(
+    timestamps.map(() => advancingOwner.publishActivationLease(SERVICE_ID, NODE_ID)),
+  );
+  t.equal(chainedResults[0].leaseExpiresAt, BASE_NOW_MS + 20_000 + LEASE_MS_120S,
+    'first flight returns its own authoritative expiry');
+  for (let i = 1; i < chainedResults.length; i += 1) {
+    t.equal(
+      chainedResults[i].leaseExpiresAt,
+      BASE_NOW_MS + 25_000 + LEASE_MS_120S,
+      `later caller ${i} receives the coalesced maximum expiry without shortening`,
+    );
+  }
+  const sqlExecutedForChained = harness.executedSql.length - sqlBeforeChained;
+  // Each flight on an existing row runs INSERT OR IGNORE (0 rows) + UPDATE (1 row) = 2 SQLs.
+  // 2 flights total (initial + 1 coalesced follow-up) = 4 SQLs, not 5 * 2 = 10 SQLs!
+  t.equal(sqlExecutedForChained, 4,
+    '5 advancing concurrent callers coalesce into 2 SQL flights (4 statements)');
+  t.equal(
+    harness.readAllRows()[0].lease_expires_at,
+    BASE_NOW_MS + 25_000 + LEASE_MS_120S,
+    'stored row holds the highest concurrent expiry',
+  );
+
+  // Case D: Distinct (serviceId, nodeId) keys execute independently and a failed
+  // flight clears in-flight state cleanly so the next attempt succeeds.
+  let shouldFail = true;
+  let attempts = 0;
+  const recoveringOwner = createCallActivationLeaseOwner({
+    executeInternal: async () => {
+      attempts += 1;
+      if (shouldFail) {
+        return {...LEADER_UNAVAILABLE_FAILURE};
+      }
+      return {affectedRows: 1, rows: [], success: true};
+    },
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => BASE_NOW_MS,
+  });
+  await t.rejects(
+    recoveringOwner.publishActivationLease(SERVICE_ID, NODE_ID),
+    {failureCode: 'NOT_LEADER'},
+    'failed flight rejects typed failure',
+  );
+  shouldFail = false;
+  const recovered = await recoveringOwner.publishActivationLease(
+    SERVICE_ID, NODE_ID,
+  );
+  t.equal(recovered.leaseExpiresAt, BASE_NOW_MS + LEASE_MS_120S,
+    'in-flight entry is cleaned up in error path so subsequent publish succeeds');
+  t.equal(attempts, 2);
+  t.end();
+});

@@ -177,7 +177,7 @@ documentClass: generated
 - [rebalancer-constants.js](rebalancer-constants.js) - Granular readiness skip reasons that map policy rejection dimensions to stable rebalancer diagnostic codes. (importers: hub)
 - [rebalancer-entity-identity.js](rebalancer-entity-identity.js) - Single owner for rebalancer entity identity. (importers: hub)
 - [rebalancer-evaluation-methods.js](rebalancer-evaluation-methods.js) - Evaluate if rebalancing is needed. (importers: one)
-- [rebalancer-local-mutation-readiness-wake.js](rebalancer-local-mutation-readiness-wake.js) - Event wake for a rebalancer deferred on local mutation readiness (owner rule: no early unblock may be ended only by... (importers: one)
+- [rebalancer-local-mutation-readiness-wake.js](rebalancer-local-mutation-readiness-wake.js) - Event wake for a rebalancer deferred on local mutation readiness (owner rule: no early unblock may be ended only by... (importers: few)
 - [rebalancer-node-event-methods.js](rebalancer-node-event-methods.js) - Trigger immediate check (called by CDC event handlers). (importers: one)
 - [rebalancer-planning-gate-constants.js](rebalancer-planning-gate-constants.js) - No leading comment; first export: REBALANCE_PLANNING_GATE. (importers: many)
 - [rebalancer-planning-gate-log-context.js](rebalancer-planning-gate-log-context.js) - Pure log-context shaping for the topology-settling planning gate: normalizes the blocker's node lists and counters... (importers: one)

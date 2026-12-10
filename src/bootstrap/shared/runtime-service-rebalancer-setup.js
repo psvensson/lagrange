@@ -30,6 +30,10 @@ import {CDC_OPERATION} from '../../constants/index.js';
 import {UNIFIED_SERVICE_TYPE} from '../../constants/unified-service-lifecycle.js';
 import {isIncompleteOperationRowStep} from
   '../../rebalancer/replica-operation-step-policy.js';
+import {isLocalMutationReadinessWakeArmed} from
+  '../../rebalancer/rebalancer-local-mutation-readiness-wake.js';
+import {runtimeServiceReplicaBelongsToEntity} from
+  '../../rebalancer/runtime-service-replica-identity.js';
 import {resolveRuntimeServiceDefinitionPolicy, RUNTIME_SERVICE_POLICY_STATE} from
   '../../rebalancer/runtime-service-policy.js';
 import {LoggingService} from '../../logging/logging-service.js';
@@ -62,6 +66,7 @@ const SINK_WIRING_RETRY_INTERVAL_MS = 5000;
 const BINDING_RECONCILE_INTERVAL_MS = 5000;
 
 const SERVICE_COLUMN = Object.freeze({
+  SERVICE_ID: 'service_id',
   SERVICE_TYPE: 'service_type',
 });
 const REPLICA_OPERATION_COLUMN = Object.freeze({
@@ -69,6 +74,46 @@ const REPLICA_OPERATION_COLUMN = Object.freeze({
   TYPE: 'type',
   WORKFLOW_STEP: 'workflow_step',
 });
+
+function readNonEmptyRowString(row, columnName) {
+  if (!row || typeof row !== TYPEOF_OBJECT) {
+    return null;
+  }
+  const value = row[columnName];
+  return typeof value === TYPEOF_STRING && value.length > 0 ? value : null;
+}
+
+function resolveWakeTargetsForCacheChange(rebalancers, tableName, row) {
+  if (WAKE_REBALANCER_TRIGGER_TABLES.has(tableName)) {
+    const serviceId = readNonEmptyRowString(row, SERVICE_COLUMN.SERVICE_ID);
+    if (serviceId !== null) {
+      const target = rebalancers.get(serviceId);
+      return target ? [target] : [];
+    }
+    return [...rebalancers.values()];
+  }
+  if (tableName === SYSTEM_TABLE_NAME.SERVICES) {
+    const replicaServiceId = readNonEmptyRowString(
+      row, SERVICE_COLUMN.SERVICE_ID,
+    );
+    if (replicaServiceId !== null) {
+      const matched = [];
+      for (const [ownedServiceId, rebalancer] of rebalancers.entries()) {
+        if (runtimeServiceReplicaBelongsToEntity(
+          replicaServiceId, ownedServiceId,
+        )) {
+          matched.push(rebalancer);
+        }
+      }
+      return matched;
+    }
+    return [...rebalancers.values()];
+  }
+  // Terminal runtime_service REPLICA_OPERATIONS releases a shared per-target
+  // activation slot (K_TGT), so non-deferred waiting sibling services also
+  // re-evaluate.
+  return [...rebalancers.values()];
+}
 
 function shouldWakeOwnedRebalancersForCacheChange(tableName, operation, row) {
   if (WAKE_REBALANCER_TRIGGER_TABLES.has(tableName)) {
@@ -188,7 +233,7 @@ class RuntimeServiceRebalancerOwner {
         this.refresh();
       }
       if (shouldWakeOwnedRebalancersForCacheChange(tableName, operation, row)) {
-        this._wakeOwnedRebalancers();
+        this._wakeOwnedRebalancers(tableName, row);
       }
     };
     if (typeof this.systemTableCache.onCacheChange === 'function') {
@@ -422,11 +467,16 @@ class RuntimeServiceRebalancerOwner {
   }
 
   /**
-   * Level-trigger one owned rebalancer on desired-state evidence.
+   * Level-trigger one owned rebalancer on desired-state evidence, without
+   * bypassing an armed local-mutation-readiness or topology-settling deferral.
    * @param {Object} rebalancer
+   * @return {boolean} True when a check was enqueued.
    * @private
    */
   _wakeRebalancer(rebalancer) {
+    if (isLocalMutationReadinessWakeArmed(rebalancer)) {
+      return false;
+    }
     if (Number.isFinite(rebalancer.periodicCheckIntervalMs)) {
       rebalancer.currentInterval = rebalancer.periodicCheckIntervalMs;
     }
@@ -436,18 +486,24 @@ class RuntimeServiceRebalancerOwner {
     rebalancer.enqueueRebalanceCheck(
       RECONCILE_REASON.RUNTIME_SERVICE_DESIRED_STATE,
     );
+    return true;
   }
 
   /**
-   * Level-trigger every owned rebalancer after a service_definitions change.
+   * Level-trigger the owned rebalancer(s) affected by a cache change.
    * No-op unless this node is the leader (non-leaders own no rebalancers).
+   * @param {?string} [tableName=null]
+   * @param {?Object} [row=null]
    * @private
    */
-  _wakeOwnedRebalancers() {
+  _wakeOwnedRebalancers(tableName = null, row = null) {
     if (this._shuttingDown || !this._isLeader) {
       return;
     }
-    for (const rebalancer of this._rebalancers.values()) {
+    const targets = resolveWakeTargetsForCacheChange(
+      this._rebalancers, tableName, row,
+    );
+    for (const rebalancer of targets) {
       this._wakeRebalancer(rebalancer);
     }
   }

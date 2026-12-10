@@ -96,10 +96,10 @@ function createFenceTestRebalancer({entityId, readinessOwner, nowFn}) {
 // rides the system-table cache seam: the first publication/operation change
 // that leaves no local mutation-readiness blocker resets the interval and
 // enqueues one check through the owner reconcile queue.
-function createListenableSystemTableCache() {
+function createListenableSystemTableCache(get = () => undefined) {
   const listeners = new Set();
   return {
-    get: () => undefined,
+    get,
     filter: () => [],
     getAll: () => [],
     onCacheChange(listener) {
@@ -108,9 +108,9 @@ function createListenableSystemTableCache() {
     offCacheChange(listener) {
       listeners.delete(listener);
     },
-    emit(tableName) {
+    emit(tableName, operation = 'update', row = {}) {
       for (const listener of [...listeners]) {
-        listener(tableName, 'update', {});
+        listener(tableName, operation, row);
       }
     },
     listenerCount: () => listeners.size,
@@ -249,6 +249,290 @@ test('(m) a priority partition\'s terminal ADD enqueues the next check by ' +
         'priority retry delay');
   } finally {
     rebalancer.unbindCoordinatorProgressListeners();
+    rebalancer.shutdown();
+  }
+});
+
+test('W1-Live-1: topology-settling sync deferral stays armed across ' +
+  'collectRebalancePlanningGateDecisions and does not spin while local ' +
+  'mutation readiness is healthy', async (t) => {
+  initializeTestEnvironment();
+  const cache = createListenableSystemTableCache();
+  const planningListeners = new Set();
+  const readinessOwner = {
+    subscribeReadinessPlanningSnapshots(listener) {
+      planningListeners.add(listener);
+      return () => planningListeners.delete(listener);
+    },
+  };
+  const rebalancer = createFenceTestRebalancer({
+    entityId: PARKED_BACKGROUND_ENTITY_ID,
+    readinessOwner,
+    nowFn: () => 1_000,
+  });
+  rebalancer.systemTableCache = cache;
+  rebalancer.isLeader = true;
+  rebalancer.clusterReadinessConfirmed = true;
+  rebalancer.isStabilized = () => true;
+  rebalancer.resolveStartDelayPlanningGateDecision = () => null;
+  rebalancer.resolveTrafficReadinessPlanningGateDecision = () => null;
+  rebalancer.resolvePrioritySpreadPlanningGateDecision = () => null;
+  rebalancer.resolveTransportBackpressurePlanningGateDecision = () => null;
+  rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => null;
+
+  let syncBlocker = Object.freeze({
+    reason: 'node_ready_lease_incomplete',
+    unreadyNodeIds: Object.freeze(['node-2']),
+  });
+  rebalancer.getCriticalSystemTopologySettlingBlocker = () => syncBlocker;
+  rebalancer.revalidateCriticalSystemTopologySettlingBlocker = async (b) => b;
+
+  const wakeReasons = [];
+  rebalancer.enqueueRebalanceCheck = (reason) => {
+    wakeReasons.push(reason);
+    return true;
+  };
+  try {
+    const decisions = await rebalancer.collectRebalancePlanningGateDecisions();
+    t.equal(decisions[0]?.gate, REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING,
+      'planning gate defers on topology settling while local readiness is clear');
+    t.equal(cache.listenerCount(), 1,
+      'local-mutation clear pass does not disarm the topology-settling wake');
+    t.equal(planningListeners.size, 1,
+      'planning snapshot listener stays armed for topology settling');
+    const backedOffInterval = rebalancer.currentInterval;
+    t.ok(backedOffInterval > rebalancer.periodicCheckIntervalMs);
+
+    // Emit repeated replica_operations, publications, and readiness snapshots
+    // while topology settling is still blocked: ZERO spin wakes!
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'other-entity',
+      type: 'ADD',
+      workflow_step: 'ACTIVE',
+    });
+    cache.emit('control_plane_publications', 'UPDATE', {status: 'PUBLISHED'});
+    for (const listener of [...planningListeners]) {
+      listener({nodeId: rebalancer.nodeId});
+    }
+    await Promise.resolve();
+    t.same(wakeReasons, [],
+      'still blocked on topology settling: zero spin wakes');
+    t.equal(cache.listenerCount(), 1, 'wake remains armed while blocked');
+    t.equal(rebalancer.currentInterval, backedOffInterval,
+      'backed-off interval is preserved while blocked');
+
+    // Clear the topology-settling blocker -> next event wakes immediately!
+    syncBlocker = null;
+    for (const listener of [...planningListeners]) {
+      listener({nodeId: rebalancer.nodeId});
+    }
+    await Promise.resolve();
+    t.same(wakeReasons, [RECONCILE_REASON.LOCAL_MUTATION_READINESS_WAKE],
+      'clearing topology settling immediately wakes the rebalancer');
+    t.equal(rebalancer.currentInterval, rebalancer.periodicCheckIntervalMs);
+    t.equal(cache.listenerCount(), 0, 'wake disarms once fired');
+    t.equal(planningListeners.size, 0);
+  } finally {
+    rebalancer.shutdown();
+  }
+});
+
+test('W1-Live-1: runtime-service TOPOLOGY_OPERATIONS_IN_FLIGHT deferral does ' +
+  'not spin on unrelated/non-terminal events and wakes on own terminal op',
+async (t) => {
+  initializeTestEnvironment();
+  const cache = createListenableSystemTableCache((tableName, key) => (
+    tableName === 'service_definitions' && key === 'svc-binding-alpha' ?
+      {
+        replica_count: 3,
+        runtime_kind: 'native_js',
+        service_id: 'svc-binding-alpha',
+        status: 'active',
+      } :
+      undefined
+  ));
+  const planningListeners = new Set();
+  const readinessOwner = {
+    subscribeReadinessPlanningSnapshots(listener) {
+      planningListeners.add(listener);
+      return () => planningListeners.delete(listener);
+    },
+  };
+  const rebalancer = new UnifiedRebalancer({
+    entityId: 'svc-binding-alpha',
+    entityType: EntityType.RUNTIME_SERVICE,
+    nodeId: TEST_NODE_ID,
+    systemTableCache: cache,
+    cdcIntegrationService: {
+      insertSystemTableRow: async () => ({success: true}),
+      updateSystemTableRow: async () => ({success: true}),
+    },
+    tablePolicyService: {getPolicyForPartition: () => ({})},
+    messageRouter: {
+      getConnectionState: () => 'connected',
+      getConnectedNodes: () => [],
+    },
+    rebalanceCoordinator: {getMoveSafetyError: () => null},
+    sqlQueryEngine: {executeQuery: async () => ({success: true, rows: []})},
+    controlPlaneReadinessService: readinessOwner,
+    nowFn: () => 1_000,
+  });
+  rebalancer.isLeader = true;
+  rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => null;
+  rebalancer.revalidateCriticalSystemTopologySettlingBlocker = async () =>
+    Object.freeze({
+      inFlightReplicaOperationDetails: Object.freeze([
+        Object.freeze({
+          operationId: 'op-alpha-n2',
+          partitionId: 'svc-binding-alpha',
+          targetNodeId: 'n2',
+          type: 'ADD',
+          workflowStep: 'CREATING',
+        }),
+      ]),
+      inFlightReplicaOperations: 1,
+      inFlightReplicaOperationsSource: 'authoritative',
+      reason: 'topology_operations_in_flight',
+    });
+
+  const wakeReasons = [];
+  rebalancer.enqueueRebalanceCheck = (reason) => {
+    wakeReasons.push(reason);
+    return true;
+  };
+  try {
+    const decision =
+      await rebalancer.resolveTopologySettlingPlanningGateDecision();
+    t.equal(decision?.gate, REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING);
+    t.equal(cache.listenerCount(), 1, 'wake armed for in-flight entity op');
+
+    // Unrelated op completion, non-terminal own op step, publication update,
+    // and readiness snapshot refresh must produce ZERO wakes.
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'svc-binding-beta',
+      operation_id: 'op-beta-n2',
+      type: 'ADD',
+      workflow_step: 'ACTIVE',
+    });
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'svc-binding-alpha',
+      operation_id: 'op-alpha-n2',
+      type: 'ADD',
+      workflow_step: 'CREATING',
+    });
+    cache.emit('control_plane_publications', 'UPDATE', {status: 'PUBLISHED'});
+    for (const listener of [...planningListeners]) {
+      listener({nodeId: rebalancer.nodeId});
+    }
+    await Promise.resolve();
+    t.same(wakeReasons, [],
+      'unrelated ops, non-terminal own steps, and readiness ticks never spin');
+    t.equal(cache.listenerCount(), 1, 'wake remains armed');
+
+    // Terminal completion of this entity's own op wakes immediately.
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'svc-binding-alpha',
+      operation_id: 'op-alpha-n2',
+      type: 'ADD',
+      workflow_step: 'ACTIVE',
+    });
+    await Promise.resolve();
+    t.same(wakeReasons, [RECONCILE_REASON.LOCAL_MUTATION_READINESS_WAKE],
+      'own terminal op immediately wakes deferred runtime-service rebalancer');
+    t.equal(cache.listenerCount(), 0, 'wake disarms once fired');
+  } finally {
+    rebalancer.shutdown();
+  }
+});
+
+test('W1-Live-1: dual LOCAL_MUTATION_READINESS + TOPOLOGY_OPERATIONS_IN_FLIGHT ' +
+  'deferral preserves op completion until local readiness clears', async (t) => {
+  initializeTestEnvironment();
+  const cache = createListenableSystemTableCache();
+  const planningListeners = new Set();
+  const readinessOwner = {
+    subscribeReadinessPlanningSnapshots(listener) {
+      planningListeners.add(listener);
+      return () => planningListeners.delete(listener);
+    },
+  };
+  const rebalancer = createFenceTestRebalancer({
+    entityId: 'svc-dual-gate',
+    readinessOwner,
+    nowFn: () => 1_000,
+  });
+  rebalancer.systemTableCache = cache;
+  rebalancer.isLeader = true;
+  rebalancer.getCriticalSystemTopologySettlingBlocker = () => null;
+  rebalancer.revalidateCriticalSystemTopologySettlingBlocker = async () =>
+    Object.freeze({
+      inFlightReplicaOperationDetails: Object.freeze([
+        Object.freeze({operationId: 'op-dual-1', partitionId: 'svc-dual-gate'}),
+      ]),
+      inFlightReplicaOperations: 1,
+      reason: 'topology_operations_in_flight',
+    });
+  let localBlocker = {
+    failedDimensions: ['controlPlaneWritable'],
+    reasonCodes: ['control_plane_write_unhealthy'],
+  };
+  rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => localBlocker;
+
+  const wakeReasons = [];
+  rebalancer.enqueueRebalanceCheck = (reason) => {
+    wakeReasons.push(reason);
+    return true;
+  };
+  try {
+    await rebalancer.resolveTopologySettlingPlanningGateDecision();
+    rebalancer.resolveLocalMutationPlanningGateDecision();
+
+    // Op completes while local readiness is still blocked: no premature wake,
+    // and completion signal is retained!
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'svc-dual-gate',
+      operation_id: 'op-dual-1',
+      type: 'ADD',
+      workflow_step: 'ACTIVE',
+    });
+    await Promise.resolve();
+    t.same(wakeReasons, [], 'still blocked on local mutation readiness');
+
+    // Local readiness clears via snapshot -> retained completion wakes at once!
+    localBlocker = null;
+    for (const listener of [...planningListeners]) {
+      listener({nodeId: rebalancer.nodeId});
+    }
+    await Promise.resolve();
+    t.same(wakeReasons, [RECONCILE_REASON.LOCAL_MUTATION_READINESS_WAKE],
+      'wakes immediately once both gates have cleared with no lost wakeup');
+  } finally {
+    rebalancer.shutdown();
+  }
+});
+
+test('W1-Live-1: async RPC UNAVAILABLE in topology settling relies on backed-off ' +
+  'timer instead of arming a spin-prone cache wake', async (t) => {
+  initializeTestEnvironment();
+  const cache = createListenableSystemTableCache();
+  const rebalancer = createFenceTestRebalancer({
+    entityId: 'svc-rpc-unavail',
+    readinessOwner: {},
+    nowFn: () => 1_000,
+  });
+  rebalancer.systemTableCache = cache;
+  rebalancer.isLeader = true;
+  rebalancer.getCriticalSystemTopologySettlingBlocker = () => null;
+  rebalancer.revalidateCriticalSystemTopologySettlingBlocker = async () =>
+    Object.freeze({error: 'leader_unavailable', reason: 'unavailable'});
+  try {
+    const decision =
+      await rebalancer.resolveTopologySettlingPlanningGateDecision();
+    t.equal(decision?.gate, REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING);
+    t.equal(decision?.blocker?.reason, 'unavailable');
+    t.equal(cache.listenerCount(), 0,
+      'async RPC UNAVAILABLE does not arm a spin-prone cache event wake');
+  } finally {
     rebalancer.shutdown();
   }
 });

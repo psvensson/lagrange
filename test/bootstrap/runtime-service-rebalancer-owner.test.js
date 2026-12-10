@@ -254,16 +254,170 @@ test('RuntimeServiceRebalancerOwner', async (t) => {
         'unavailable/batch replica_operations change wakes owned rebalancers',
       );
 
-      // runtime_service row change on services wakes owned rebalancers.
+      // runtime_service row change on services wakes ONLY the matching service.
       owner.testCache.emitChange('services', 'UPSERT', {
         service_type: 'runtime_service',
         service_id: 'sys-postgres-wire-r1',
       });
       t.same(
         record.map((rebalancer) => rebalancer.wakeReasons.length),
-        [6, 6],
-        'runtime_service services row change wakes owned rebalancers',
+        [6, 5],
+        'runtime_service services row change wakes only the matching service',
       );
+      owner.shutdown();
+    },
+  );
+
+  await t.test(
+    'targeted CDC routing wakes only the affected serviceId and preserves ' +
+      'broadcast when target id is absent',
+    async (t) => {
+      const record = [];
+      const owner = makeOwner([PG, ANOTHER_ACTIVE], record);
+      owner.setLeader(true);
+      for (const rebalancer of record) rebalancer.wakeReasons.length = 0;
+
+      // CALL_ACTIVATION_LEASES targets only the named service_id.
+      owner.testCache.emitChange('call_activation_leases', 'UPSERT', {
+        lease_id: 'sys-postgres-wire@n2',
+        node_id: 'n2',
+        service_id: 'sys-postgres-wire',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [1, 0],
+        'call_activation_leases wakes only sys-postgres-wire, not sibling sys-admin-meta',
+      );
+
+      // SERVICE_PARTITION_ACCESS targets only the named service_id.
+      owner.testCache.emitChange('service_partition_access', 'UPSERT', {
+        access_id: 'sys-admin-meta:n1',
+        node_id: 'n1',
+        service_id: 'sys-admin-meta',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [1, 1],
+        'service_partition_access wakes only sys-admin-meta, not sibling sys-postgres-wire',
+      );
+
+      // SERVICE_DEFINITIONS with a concrete service_id targets only that service.
+      owner.testCache.emitChange('service_definitions', 'UPDATE', {
+        replica_count: 5,
+        service_id: 'sys-postgres-wire',
+        status: 'active',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [2, 1],
+        'service_definitions with service_id wakes only the edited service',
+      );
+
+      // Unowned service_id wakes 0 owned rebalancers.
+      owner.testCache.emitChange('call_activation_leases', 'UPSERT', {
+        lease_id: 'unowned-svc@n2',
+        node_id: 'n2',
+        service_id: 'unowned-svc',
+      });
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [2, 1],
+        'unowned service_id does not wake any owned rebalancer',
+      );
+
+      // Bulk/null row without target id broadcasts to all owned rebalancers.
+      owner.testCache.emitChange('call_activation_leases', 'UPSERT', null);
+      t.same(
+        record.map((rebalancer) => rebalancer.wakeReasons.length),
+        [3, 2],
+        'missing row/target id falls back to waking all owned rebalancers',
+      );
+      owner.shutdown();
+    },
+  );
+
+  await t.test(
+    'does not bypass an armed local-mutation-readiness or topology-settling ' +
+      'deferral wake or reset backoff/lastCheckAtMs',
+    async (t) => {
+      const record = [];
+      const owner = makeOwner([PG, ANOTHER_ACTIVE], record);
+      owner.setLeader(true);
+      const pgRebalancer = record.find(
+        (r) => r.opts.entityId === 'sys-postgres-wire',
+      );
+      const adminRebalancer = record.find(
+        (r) => r.opts.entityId === 'sys-admin-meta',
+      );
+      for (const rebalancer of record) {
+        rebalancer.wakeReasons.length = 0;
+        rebalancer.periodicCheckIntervalMs = 5_000;
+        rebalancer.currentInterval = 12_500;
+        rebalancer.lastCheckAtMs = 999_000;
+      }
+
+      // Simulate an armed local-mutation-readiness / topology-settling wake on PG.
+      pgRebalancer.localMutationReadinessWakeListener = () => {};
+
+      owner.testCache.emitChange('call_activation_leases', 'UPSERT', {
+        lease_id: 'sys-postgres-wire@n2',
+        node_id: 'n2',
+        service_id: 'sys-postgres-wire',
+      });
+      owner.testCache.emitChange('service_partition_access', 'UPSERT', {
+        access_id: 'sys-postgres-wire:n1',
+        node_id: 'n1',
+        service_id: 'sys-postgres-wire',
+      });
+      owner.testCache.emitChange('service_definitions', 'UPDATE', {
+        service_id: 'sys-postgres-wire',
+      });
+      owner.testCache.emitChange('services', 'UPSERT', {
+        service_id: 'sys-postgres-wire-r1',
+        service_type: 'runtime_service',
+      });
+      owner.testCache.emitChange('replica_operations', 'UPDATE', {
+        entity_id: 'sys-admin-meta',
+        entity_type: 'runtime_service',
+        type: 'ADD',
+        workflow_step: 'ACTIVE',
+      });
+
+      t.same(
+        pgRebalancer.wakeReasons,
+        [],
+        'deferred PG rebalancer is never force-woken while readiness/settling wake is armed',
+      );
+      t.equal(
+        pgRebalancer.currentInterval,
+        12_500,
+        'deferred PG rebalancer keeps its backed-off currentInterval intact',
+      );
+      t.equal(
+        pgRebalancer.lastCheckAtMs,
+        999_000,
+        'deferred PG rebalancer keeps its lastCheckAtMs rate-limit floor intact',
+      );
+      t.same(
+        adminRebalancer.wakeReasons,
+        [RECONCILE_REASON.RUNTIME_SERVICE_DESIRED_STATE],
+        'non-deferred sibling still wakes on terminal runtime_service replica_operations',
+      );
+
+      // Once PG disarms its deferral wake, subsequent targeted lease wakes immediately.
+      pgRebalancer.localMutationReadinessWakeListener = null;
+      owner.testCache.emitChange('call_activation_leases', 'UPSERT', {
+        lease_id: 'sys-postgres-wire@n3',
+        node_id: 'n3',
+        service_id: 'sys-postgres-wire',
+      });
+      t.same(
+        pgRebalancer.wakeReasons,
+        [RECONCILE_REASON.RUNTIME_SERVICE_DESIRED_STATE],
+        'after disarming deferral wake, targeted activation lease wakes PG immediately',
+      );
+      t.equal(pgRebalancer.currentInterval, 5_000);
+      t.equal(pgRebalancer.lastCheckAtMs, 0);
       owner.shutdown();
     },
   );

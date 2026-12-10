@@ -129,6 +129,35 @@ function liveActivationPinNodeIds({systemTableCache, serviceId, nowMs}) {
   return [...nodes].sort();
 }
 
+const NO_FOLLOW_UP_PUBLISH = Object.freeze({scheduled: false});
+
+function createFollowUpPublish(requestedAt, leaseExpiresAt) {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return {
+    leaseExpiresAt,
+    promise,
+    reject,
+    requestedAt,
+    resolve,
+    scheduled: true,
+  };
+}
+
+function enqueueFollowUpPublish(flight, requestedAt, leaseExpiresAt) {
+  if (!flight.followUp.scheduled) {
+    flight.followUp = createFollowUpPublish(requestedAt, leaseExpiresAt);
+  } else if (leaseExpiresAt > flight.followUp.leaseExpiresAt) {
+    flight.followUp.requestedAt = requestedAt;
+    flight.followUp.leaseExpiresAt = leaseExpiresAt;
+  }
+  return flight.followUp.promise;
+}
+
 function createCallActivationLeaseOwner(options = {}) {
   const executeInternal = options.executeInternal;
   const leaseMs = options.leaseMs;
@@ -139,6 +168,7 @@ function createCallActivationLeaseOwner(options = {}) {
     throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.CONSTRUCTOR_REQUIRES);
   }
   const table = SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES;
+  const inFlightByLeaseId = new Map();
 
   async function readLeaseById(leaseId) {
     const result = assertQuerySuccess(
@@ -169,26 +199,9 @@ function createCallActivationLeaseOwner(options = {}) {
     return storedExpiry;
   }
 
-  /**
-   * Publish or refresh the bounded activation lease for (service, node).
-   * Uses idempotent INSERT OR IGNORE followed by a monotonic guarded UPDATE
-   * so concurrent publishers never race on the unique (service_id, node_id)
-   * constraint and a lagging request can never shorten a newer lease.
-   *
-   * @param {string} serviceId Binding-derived service definition id
-   * @param {string} nodeId the shard host node needing a ready Cell
-   * @return {Promise<object>} frozen {leaseId, leaseExpiresAt}
-   */
-  async function publishActivationLease(serviceId, nodeId) {
-    if (!isNonEmptyString(serviceId) || !isNonEmptyString(nodeId)) {
-      throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.PUBLISH_REQUIRES);
-    }
-    const leaseId = buildActivationLeaseId(serviceId, nodeId);
-    const requestedAt = Number(nowProvider());
-    if (!Number.isFinite(requestedAt)) {
-      throw new RangeError(CALL_ACTIVATION_LEASE_MESSAGE.INVALID_NOW);
-    }
-    const leaseExpiresAt = requestedAt + leaseMs;
+  async function persistActivationLease(
+    serviceId, nodeId, leaseId, requestedAt, leaseExpiresAt,
+  ) {
     const insertResult = assertQuerySuccess(
       await executeInternal(
         `${SQL.INSERT_OR_IGNORE_INTO} ${table} ` +
@@ -216,6 +229,92 @@ function createCallActivationLeaseOwner(options = {}) {
         leaseExpiresAt :
         await resolveAuthoritativeExpiry(leaseId, leaseExpiresAt);
     return Object.freeze({leaseExpiresAt: effectiveExpiresAt, leaseId});
+  }
+
+  function startInFlightPublish(
+    flight, serviceId, nodeId, leaseId, requestedAt, leaseExpiresAt,
+  ) {
+    flight.leaseExpiresAt = leaseExpiresAt;
+    const flightPromise = persistActivationLease(
+      serviceId, nodeId, leaseId, requestedAt, leaseExpiresAt,
+    ).then(
+      (result) => {
+        const next = flight.followUp;
+        flight.followUp = NO_FOLLOW_UP_PUBLISH;
+        if (!next.scheduled) {
+          inFlightByLeaseId.delete(leaseId);
+          return result;
+        }
+        if (result.leaseExpiresAt >= next.leaseExpiresAt) {
+          inFlightByLeaseId.delete(leaseId);
+          next.resolve(result);
+          return result;
+        }
+        const nextFlight = startInFlightPublish(
+          flight, serviceId, nodeId, leaseId,
+          next.requestedAt, next.leaseExpiresAt,
+        );
+        nextFlight.then(next.resolve, next.reject);
+        return result;
+      },
+      (error) => {
+        const next = flight.followUp;
+        flight.followUp = NO_FOLLOW_UP_PUBLISH;
+        if (!next.scheduled) {
+          inFlightByLeaseId.delete(leaseId);
+        } else {
+          const nextFlight = startInFlightPublish(
+            flight, serviceId, nodeId, leaseId,
+            next.requestedAt, next.leaseExpiresAt,
+          );
+          nextFlight.then(next.resolve, next.reject);
+        }
+        throw error;
+      },
+    );
+    flight.promise = flightPromise;
+    return flightPromise;
+  }
+
+  /**
+   * Publish or refresh the bounded activation lease for (service, node).
+   * Uses single-flight in-flight coalescing per lease id (with zero post-settle
+   * caching and monotonic chaining when a concurrent caller requests a later
+   * expiry) backed by idempotent INSERT OR IGNORE followed by a monotonic
+   * guarded UPDATE so concurrent publishers never race on the unique
+   * (service_id, node_id) constraint and a lagging request can never shorten a
+   * newer lease.
+   *
+   * @param {string} serviceId Binding-derived service definition id
+   * @param {string} nodeId the shard host node needing a ready Cell
+   * @return {Promise<object>} frozen {leaseId, leaseExpiresAt}
+   */
+  async function publishActivationLease(serviceId, nodeId) {
+    if (!isNonEmptyString(serviceId) || !isNonEmptyString(nodeId)) {
+      throw new TypeError(CALL_ACTIVATION_LEASE_MESSAGE.PUBLISH_REQUIRES);
+    }
+    const leaseId = buildActivationLeaseId(serviceId, nodeId);
+    const requestedAt = Number(nowProvider());
+    if (!Number.isFinite(requestedAt)) {
+      throw new RangeError(CALL_ACTIVATION_LEASE_MESSAGE.INVALID_NOW);
+    }
+    const leaseExpiresAt = requestedAt + leaseMs;
+    const active = inFlightByLeaseId.get(leaseId);
+    if (active) {
+      if (leaseExpiresAt <= active.leaseExpiresAt) {
+        return active.promise;
+      }
+      return enqueueFollowUpPublish(active, requestedAt, leaseExpiresAt);
+    }
+    const flight = {
+      followUp: NO_FOLLOW_UP_PUBLISH,
+      leaseExpiresAt,
+      promise: Promise.resolve(),
+    };
+    inFlightByLeaseId.set(leaseId, flight);
+    return startInFlightPublish(
+      flight, serviceId, nodeId, leaseId, requestedAt, leaseExpiresAt,
+    );
   }
 
   return Object.freeze({publishActivationLease, readLease});

@@ -31,6 +31,7 @@ import {
 } from './rebalancer-planning-gate-constants.js';
 
 const {
+  CRITICAL_SYSTEM_TOPOLOGY_SETTLING_BLOCKER_REASON,
   NUM,
   TriggerType,
   RECONCILE_REASON,
@@ -431,11 +432,16 @@ const REBALANCER_PLANNING_GATE_METHODS = {
   async resolveTopologySettlingPlanningGateDecision(
     evaluationContext = null,
   ) {
+    const syncTopologySettlingBlocker =
+      this.getCriticalSystemTopologySettlingBlocker();
     const topologySettlingBlocker =
       await this.revalidateCriticalSystemTopologySettlingBlocker(
-        this.getCriticalSystemTopologySettlingBlocker(),
+        syncTopologySettlingBlocker,
       );
     if (!topologySettlingBlocker) {
+      this.syncLocalMutationReadinessWake(false, {
+        gate: REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING,
+      });
       return null;
     }
     const gateSnapshot =
@@ -443,9 +449,20 @@ const REBALANCER_PLANNING_GATE_METHODS = {
         topologySettlingBlocker,
         evaluationContext,
       );
-    if (!this.syncLocalMutationReadinessWake(gateSnapshot.shouldDefer)) {
+    if (!gateSnapshot.shouldDefer) {
+      this.syncLocalMutationReadinessWake(false, {
+        gate: REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING,
+      });
       return null;
     }
+    const isAsyncRpcUnavailable =
+      !syncTopologySettlingBlocker &&
+      topologySettlingBlocker.reason ===
+        CRITICAL_SYSTEM_TOPOLOGY_SETTLING_BLOCKER_REASON.UNAVAILABLE;
+    this.syncLocalMutationReadinessWake(!isAsyncRpcUnavailable, {
+      blocker: topologySettlingBlocker,
+      gate: REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING,
+    });
     const scheduleDelayMs = this.increaseCurrentInterval(
       REBALANCE_PLANNING_GATE_DELAY_MULTIPLIER.WAIT,
     );
@@ -560,7 +577,10 @@ const REBALANCER_PLANNING_GATE_METHODS = {
       this.buildLocalMutationReadinessPlanningGateSnapshot(evaluationContext);
     const localMutationReadinessBlocker =
       gateSnapshot.localMutationReadinessBlocker;
-    if (!this.syncLocalMutationReadinessWake(gateSnapshot.shouldDefer)) {
+    if (!this.syncLocalMutationReadinessWake(gateSnapshot.shouldDefer, {
+      blocker: localMutationReadinessBlocker,
+      gate: REBALANCE_PLANNING_GATE.LOCAL_MUTATION_READINESS,
+    })) {
       return null;
     }
     const scheduleDelayMs = this.increaseCurrentInterval(

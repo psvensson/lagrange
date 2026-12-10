@@ -26,6 +26,10 @@ const RETRY_POLICY_MESSAGE = Object.freeze({
 });
 const DEFAULT_PARAMETER_FENCE_MAX_ENTRIES = 4096;
 const DEFAULT_PARAMETER_FENCE_RETENTION_MS = 60000;
+const DEFAULT_ACTIVATION_LEASE_TTL_MS = 120000;
+const DEFAULT_ACTIVATION_LEASE_REFRESH_INTERVAL_MS = Math.floor(
+  DEFAULT_ACTIVATION_LEASE_TTL_MS / 2,
+);
 const RUN_EXPORT = 'run';
 const CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT = Object.freeze({
   MAX_RETRIES: 5,
@@ -211,14 +215,44 @@ function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) 
   };
 }
 
-async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
-  const hostNodeId = request.shard.hostTopology?.hostNodeId;
-  await deps.activationLeases.publishActivationLease(
+function resolveNextLeaseRefreshAtMs(lease, nowMs) {
+  const leaseExpiresAt = Number(lease?.leaseExpiresAt);
+  if (Number.isFinite(leaseExpiresAt)) {
+    const remainingMs = leaseExpiresAt - nowMs;
+    if (remainingMs <= 0) {
+      return nowMs;
+    }
+    return nowMs + Math.max(1, Math.floor(remainingMs / 2));
+  }
+  return nowMs + DEFAULT_ACTIVATION_LEASE_REFRESH_INTERVAL_MS;
+}
+
+async function publishAndRecordActivationLease(
+  request, hostNodeId, loopState, deps,
+) {
+  const publishedLease = await deps.activationLeases.publishActivationLease(
     request.resolution.serviceId, hostNodeId,
   );
+  const nowAfterPublishMs = deps.now();
   loopState.publishedActivationLease = true;
+  loopState.nextLeaseRefreshAtMs = resolveNextLeaseRefreshAtMs(
+    publishedLease, nowAfterPublishMs,
+  );
   if (loopState.telemetry) {
     loopState.telemetry.activationLeasesPublished += 1;
+  }
+}
+
+async function waitActivationLeaseOrThrow(error, request, loopState, deps) {
+  const hostNodeId = request.shard.hostTopology?.hostNodeId;
+  const nowMs = deps.now();
+  const deadlineExceeded =
+    nowMs + deps.activationRetryIntervalMs > loopState.activationDeadline;
+  if (!loopState.publishedActivationLease ||
+      (!deadlineExceeded && nowMs >= loopState.nextLeaseRefreshAtMs)) {
+    await publishAndRecordActivationLease(
+      request, hostNodeId, loopState, deps,
+    );
   }
   if (deps.now() + deps.activationRetryIntervalMs > loopState.activationDeadline) {
     reportWaitBoundSpent(deps.logger, {
@@ -286,6 +320,7 @@ async function dispatchShardRunWithRetry(
   );
   const loopState = {
     activationDeadline,
+    nextLeaseRefreshAtMs: Number.NEGATIVE_INFINITY,
     publishedActivationLease: false,
     routeRetries: 0,
     startedAtMs,

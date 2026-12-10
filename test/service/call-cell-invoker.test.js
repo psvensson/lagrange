@@ -688,3 +688,133 @@ test('non-retryable or TARGET_STALE planning failure releases the parameter ' +
   t.equal(resolveAttempts, 1, 'TARGET_STALE does not retry during planning');
   t.equal(collaborators.calls.seeded.length, 0);
 });
+
+test('activation wait publishes once per TTL refresh window and renews only ' +
+  'once halfway to lease expiry', async (t) => {
+  let virtualNowMs = 1_700_000_000_000;
+  const leaseTtlMs = 10_000;
+  const publishTimestamps = [];
+  let shardAttempts = 0;
+  let capturedTelemetry = null;
+  const collaborators = makeCollaborators({
+    planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+    adapterInvoke: async (req) => {
+      if (req.exportName === 'reduce') {
+        return {componentResult: RESULT_JSON, replicaId: 'replica-1'};
+      }
+      shardAttempts += 1;
+      // 24 retries at +250ms each (= 6000ms total): lease TTL is 10000ms, so
+      // half-TTL refresh occurs at +5000ms (attempt 21), then succeeds on 25.
+      if (shardAttempts <= 24) {
+        if (shardAttempts > 1) {
+          virtualNowMs += 250;
+        }
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+          'cold host activating',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      }
+      return {
+        componentResult: JSON.stringify({kept: ['u1']}),
+        partials: [emittedPartial('u1', 9)],
+        replicaId: 'replica-1',
+      };
+    },
+  });
+  const invoker = new CallCellInvoker({
+    activationLeases: {
+      publishActivationLease: async (serviceId, hostNodeId) => {
+        publishTimestamps.push({hostNodeId, nowMs: virtualNowMs, serviceId});
+        return Object.freeze({
+          leaseExpiresAt: virtualNowMs + leaseTtlMs,
+          leaseId: `${serviceId}@${hostNodeId}`,
+        });
+      },
+    },
+    activationRetryIntervalMs: 1,
+    activationWaitMs: 30_000,
+    batchExecutor: collaborators.batchExecutor,
+    batchRowBound: BATCH_ROW_BOUND,
+    nowProvider: () => virtualNowMs,
+    onInvocationTelemetry: (record) => {
+      capturedTelemetry = record;
+    },
+    partialLimit: PARTIAL_LIMIT,
+    partitionTopology: collaborators.partitionTopology,
+    reduceCoordinator: collaborators.reduceCoordinator,
+    routeResolver: collaborators.routeResolver,
+    statementAdapter: collaborators.statementAdapter,
+  });
+
+  const result = await invoker.invoke({
+    argumentsJson: ARGUMENTS,
+    invocationId: 'lease-refresh-window-1',
+    name: CALL_NAME,
+    securityContext: SECURITY_CONTEXT,
+  });
+  t.equal(result, RESULT_JSON);
+  t.equal(shardAttempts, 25, 'shard retried across the activation window');
+  t.equal(
+    publishTimestamps.length,
+    2,
+    '24 retries publish only twice (initial + 1 half-TTL renewal), never 24x',
+  );
+  t.equal(publishTimestamps[0].nowMs, 1_700_000_000_000,
+    'initial publish happens on the first HOST_CELL_UNAVAILABLE');
+  t.equal(publishTimestamps[1].nowMs, 1_700_000_005_000,
+    'renewal triggers exactly at the half-TTL boundary (+5000ms)');
+  t.equal(capturedTelemetry?.activationLeasesPublished, 2,
+    'telemetry records the exact count of published leases');
+});
+
+test('activation wait skips renewal when deadline is already spent', async (t) => {
+  let virtualNowMs = 1_700_000_000_000;
+  let publishCount = 0;
+  let shardAttempts = 0;
+  const collaborators = makeCollaborators({
+    planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+    adapterInvoke: async () => {
+      shardAttempts += 1;
+      if (shardAttempts === 2) {
+        virtualNowMs += 5_000;
+      }
+      throw createCallRoutingFailure(
+        CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+        'still cold',
+        {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+      );
+    },
+  });
+  const invoker = new CallCellInvoker({
+    activationLeases: {
+      publishActivationLease: async (serviceId, hostNodeId) => {
+        publishCount += 1;
+        return Object.freeze({
+          leaseExpiresAt: virtualNowMs + 6_000,
+          leaseId: `${serviceId}@${hostNodeId}`,
+        });
+      },
+    },
+    activationRetryIntervalMs: 1,
+    activationWaitMs: 5_000,
+    batchExecutor: collaborators.batchExecutor,
+    batchRowBound: BATCH_ROW_BOUND,
+    nowProvider: () => virtualNowMs,
+    partialLimit: PARTIAL_LIMIT,
+    partitionTopology: collaborators.partitionTopology,
+    reduceCoordinator: collaborators.reduceCoordinator,
+    routeResolver: collaborators.routeResolver,
+    statementAdapter: collaborators.statementAdapter,
+  });
+
+  const error = await invoker.invoke({
+    argumentsJson: ARGUMENTS,
+    invocationId: 'lease-refresh-deadline-1',
+    name: CALL_NAME,
+    securityContext: SECURITY_CONTEXT,
+  }).then(() => null, (err) => err);
+  t.equal(error?.code, CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE);
+  t.equal(publishCount, 1,
+    'does not issue a renewal Raft write when the activation deadline is spent');
+});
