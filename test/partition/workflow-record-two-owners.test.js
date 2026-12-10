@@ -145,8 +145,8 @@ for (const bClockOffset of [0, LEASE_MS + 1000]) {
     await turns(400);
     bOwner.view.thaw();
     const after = claimOf(store);
-    t.same(provisioned, [[LEFT, 'dispatched']],
-      'A sent LEFT\'s create only after its DISPATCHED flip was durable');
+    t.same(provisioned, [[LEFT, 'dispatched'], [RIGHT, 'dispatched']],
+      'A sent each child create only after its DISPATCHED flip was durable');
     t.equal(bResult?.success, false, 'B does not drive the split');
     t.ok(['storage_rejected', 'active_owner'].includes(bResult?.ownership),
       `B's start is a typed ownership refusal (${bResult?.ownership})`);

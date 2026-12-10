@@ -5,18 +5,17 @@ import {randomBytes} from 'node:crypto';
 import Database from 'better-sqlite3';
 import {ENTITY_TYPE} from '../constants/addresses.js';
 import {ensureDirectory, exactKeys, fsyncDirectory, readCanonicalJson,
-  writeAtomicDurable} from
-  '../runtime/oci-host-agent-durable-files.js';
-import {RAFT_CHECKPOINT_PAYLOAD_FILE,
-  RAFT_CHECKPOINT_PAYLOAD_KIND, RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
+  writeAtomicDurable} from '../runtime/oci-host-agent-durable-files.js';
+import {RAFT_CHECKPOINT_PAYLOAD_FILE, RAFT_CHECKPOINT_PAYLOAD_KIND,
+  RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME} from './snapshot-checkpoint-constants.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {RAFT_RS_ZERO_INDEX} from './raft-rs-durable-store-constants.js';
 import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
-import {inspectSnapshotReceiver, snapshotReceiverStillAdmitted} from
-  './snapshot-receiver-admission.js';
-import {prepareReplicaLifecycleForSnapshot} from
-  './raft-rs-replica-lifecycle-owner.js';
+import {inspectSnapshotReceiver, snapshotReceiverStillAdmitted}
+  from './snapshot-receiver-admission.js';
+import {prepareReplicaLifecycleForSnapshot}
+  from './raft-rs-replica-lifecycle-owner.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {readRaftRsPeerIdentityReservations} from './raft-rs-peer-identity.js';
 import {readCheckpoint, readCheckpointAsync} from './snapshot-checkpoint-store.js';
@@ -240,8 +239,18 @@ function stagingBelongsToMarker(checkpointsRoot, marker) {
   return stagedInstallBindingMatches(staged, marker);
 }
 
+function followerCatchupMarkerMatchesCleanup(authority, generation) {
+  if (authority?.replicaId !== generation.replicaId) return false;
+  if (!generation.partitionId || !authority?.partitionId) return true;
+  return authority.partitionId === generation.partitionId;
+}
+
 function markerMatchesCleanupGeneration(marker, generation) {
   const authority = marker.createAuthority;
+  if (marker.kind ===
+      RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP) {
+    return followerCatchupMarkerMatchesCleanup(authority, generation);
+  }
   return marker.kind ===
       RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FRESH_CREATE &&
     authority?.replicaId === generation.replicaId &&
@@ -283,18 +292,17 @@ function readDirNamesIfPresent(dirPath) {
 }
 
 function inspectSnapshotInstallArtifactsForGeneration(options) {
-  const {checkpointsRoot, replicaId, replicaCreatedAt, attemptToken} = options;
+  const {checkpointsRoot, partitionId, replicaId, replicaCreatedAt, attemptToken} = options;
   const pin = inspectActiveCheckpointPin(checkpointsRoot);
-  if (pin.pinned) {
-    return Object.freeze({allAbsent: false, outcomes: Object.freeze([pin.entry])});
-  }
+  if (pin.pinned) return Object.freeze({allAbsent: false, outcomes: Object.freeze([pin.entry])});
   if (!fs.existsSync(markerPath(checkpointsRoot))) {
     return Object.freeze({allAbsent: !fs.existsSync(stagingPath(checkpointsRoot)),
       outcomes: Object.freeze([])});
   }
   const marker = readMarker(checkpointsRoot);
-  if (!markerMatchesCleanupGeneration(marker, {replicaId, replicaCreatedAt,
-    attemptToken}) || !stagingBelongsToMarker(checkpointsRoot, marker)) {
+  const owned = markerMatchesCleanupGeneration(marker,
+    {partitionId, replicaId, replicaCreatedAt, attemptToken});
+  if (!owned || !stagingBelongsToMarker(checkpointsRoot, marker)) {
     return Object.freeze({allAbsent: false,
       outcomes: Object.freeze([{artifactPath: markerPath(checkpointsRoot),
         outcome: RAFT_SNAPSHOT_INSTALL_DETAIL.GENERATION_MISMATCH}])});
@@ -560,18 +568,23 @@ async function commitPreparedInstall(options, marker, verifiedCheckpoint) {
     {verifiedCheckpoint, currentReplicaDigest});
 }
 
-function rejectInvalidCheckpoint(
-  checkpointsRoot, installId, generationIndex, validationOutcome, markerKind) {
-  const identityOutcomes = [
-    RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_CLUSTER,
+function rejectInvalidCheckpoint(options, installId, generationIndex,
+  validationOutcome, markerKind) {
+  const {checkpointsRoot} = options;
+  const identityOutcomes = [RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_CLUSTER,
     RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_GROUP,
     RAFT_CHECKPOINT_VALIDATION_OUTCOME.FOREIGN_ENTITY,
-    RAFT_CHECKPOINT_VALIDATION_OUTCOME.STALE_EPOCH,
-  ];
+    RAFT_CHECKPOINT_VALIDATION_OUTCOME.STALE_EPOCH];
   const reason = identityOutcomes.includes(validationOutcome) ?
     REJECTION.IDENTITY_MISMATCH : REJECTION.CHECKPOINT_INVALID;
-  writeMarker(checkpointsRoot, markerValue(
-    STATE.REJECTED, installId, generationIndex, reason, {kind: markerKind}));
+  const createAuthority = markerKind ===
+      RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP &&
+      options.expectedReplicaIdentity ?
+    Object.freeze({replicaId: options.expectedReplicaIdentity,
+      ...(options.expectedIdentity?.raftGroupId ?
+        {partitionId: options.expectedIdentity.raftGroupId} : {})}) : null;
+  writeMarker(checkpointsRoot, markerValue(STATE.REJECTED, installId,
+    generationIndex, reason, {kind: markerKind, createAuthority}));
   return installResult(OUTCOME.REJECTED, {reason, validationOutcome});
 }
 
@@ -615,12 +628,12 @@ async function requestSnapshotInstall(options) {
     RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FRESH_CREATE :
     RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP;
   if (validation.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
-    return rejectInvalidCheckpoint(checkpointsRoot, installId, generationIndex,
+    return rejectInvalidCheckpoint(options, installId, generationIndex,
       validation.outcome, rejectionMarkerKind);
   }
   if (validation.descriptor.payloadKind !==
       RAFT_CHECKPOINT_PAYLOAD_KIND.RAFT_RS_REPLICA_IMAGE) {
-    return rejectInvalidCheckpoint(checkpointsRoot, installId, generationIndex,
+    return rejectInvalidCheckpoint(options, installId, generationIndex,
       RAFT_CHECKPOINT_VALIDATION_OUTCOME.UNSUPPORTED_PAYLOAD_KIND,
       rejectionMarkerKind);
   }
@@ -642,14 +655,8 @@ async function requestSnapshotInstall(options) {
   }
   const stagingDb = new Database(stagedFile);
   try {
-    populateStagedInstallDb({
-      stagingDb,
-      descriptor: validation.descriptor,
-      options,
-      marker,
-      followerCatchup,
-      receiverDetail,
-    });
+    populateStagedInstallDb({stagingDb, descriptor: validation.descriptor,
+      options, marker, followerCatchup, receiverDetail});
   } finally {
     stagingDb.close();
   }

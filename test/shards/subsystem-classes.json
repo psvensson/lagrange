@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 129,
     "architecture-governance": 21,
-    "bootstrap-membership": 372,
+    "bootstrap-membership": 373,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 250,
@@ -18,17 +18,17 @@
     "runtime-primitives": 25,
     "services-runtime": 178,
     "solver-tooling": 8,
-    "storage-partition": 294,
-    "storage-raft": 177,
+    "storage-partition": 295,
+    "storage-raft": 178,
     "test-infrastructure": 193,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3037,
-  "digest": "fnv1a32-149bbf38",
+  "censusSize": 3040,
+  "digest": "fnv1a32-f9554da2",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-58d2256b",
+  "observationDigest": "fnv1a32-bf110a74",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1454,6 +1454,7 @@
     "test/node/replica-lifecycle-observation-snapshot.test.js": "bootstrap-membership",
     "test/node/replica-local-only-row-convergence.test.js": "bootstrap-membership",
     "test/node/replica-recovery-service.test.js": "bootstrap-membership",
+    "test/node/replica-removal-catchup-pin-drain-and-online-cleanup.test.js": "bootstrap-membership",
     "test/node/replica-removal-consensus-exit-decisions.test.js": "bootstrap-membership",
     "test/node/replica-removal-consensus-exit-reported-once.test.js": "bootstrap-membership",
     "test/node/replica-removal-consensus-exit.test.js": "bootstrap-membership",
@@ -1722,6 +1723,7 @@
     "test/partition/split-merge-post-abort-fresh-targets.test.js": "storage-partition",
     "test/partition/split-mirror-flush-ordering.test.js": "storage-partition",
     "test/partition/split-mirror-write-identity.test.js": "storage-partition",
+    "test/partition/split-parallel-child-provisioning-and-proposal-redrive.test.js": "storage-partition",
     "test/partition/split-progress-depends-on-process-local-state.test.js": "storage-partition",
     "test/partition/split-rebalance-trigger.test.js": "storage-partition",
     "test/partition/split-recovery-after-restart.test.js": "storage-partition",
@@ -1975,6 +1977,7 @@
     "test/query/write-tracking-recursion-guard.test.js": "query-sql",
     "test/raft/authoritative-row-mutation-helper.test.js": "storage-raft",
     "test/raft/authoritative-row-mutation-outcome-classifier.test.js": "storage-raft",
+    "test/raft/bulk-snapshot-socket-lifecycle-and-timeout.test.js": "storage-raft",
     "test/raft/bulk-transfer-socket-adapter.test.js": "storage-raft",
     "test/raft/effective-static-timing-profile.test.js": "storage-raft",
     "test/raft/leader-activation-gate.test.js": "storage-raft",
@@ -16624,6 +16627,11 @@
         "src/cache/system-table-cache-authoritative-reconciliation.js"
       ]
     },
+    "test/node/replica-removal-catchup-pin-drain-and-online-cleanup.test.js": {
+      "files": [
+        "src/logging/wait-bound-spent.js"
+      ]
+    },
     "test/node/replica-removal-consensus-exit-decisions.test.js": {
       "files": [
         "src/partition/partition-replica-membership-constants.js"
@@ -20668,6 +20676,29 @@
       ]
     },
     "test/partition/split-merge-post-abort-fresh-targets.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/split-parallel-child-provisioning-and-proposal-redrive.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",

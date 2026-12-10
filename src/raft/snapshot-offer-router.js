@@ -19,6 +19,7 @@ import {
 } from './snapshot-transfer-constants.js';
 
 const OFFER_KIND = RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.OFFER;
+const ABORT_KIND = RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND.ABORT;
 const OFFER_ROUTER_TYPEOF = Object.freeze({
   STRING: 'string',
 });
@@ -97,6 +98,13 @@ function armSnapshotOfferRouter(options) {
     const raftGroupId = offer.descriptor?.raftGroupId;
     const service = resolveLocalReplica(raftGroupId);
     if (!service) {
+      if (connection.isOpen?.() !== false) {
+        connection.sendControl?.({
+          kind: ABORT_KIND,
+          transferId: offer.transferId,
+          reason: RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.REPLICA_NOT_FOUND,
+        });
+      }
       finish(routeOutcome(
         RAFT_SNAPSHOT_OFFER_ROUTE_OUTCOME.REPLICA_NOT_FOUND, {raftGroupId}));
       return;
@@ -118,6 +126,7 @@ function armSnapshotOfferRouter(options) {
     }));
   }
 
+  connection.claimForTransfer?.();
   connection.onMessage(peek);
   return Object.freeze({
     disarm() {

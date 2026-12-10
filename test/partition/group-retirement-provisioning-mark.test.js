@@ -184,20 +184,53 @@ test('P2 the durable flip fails: nothing is provisioned, both children are ' +
 });
 
 test('P3 a create lost after its durable flip: DISPATCHED with no group stays ' +
-  'membership-unavailable (fail-closed); the NONE sibling is retired',
+  'membership-unavailable (fail-closed); any NONE sibling is retired',
 async (t) => {
-  const world = splitWorld({provisionInitialTablePartition: async () => {
+  // (a) Both children flip DISPATCHED before parallel creates; lost creates keep
+  // both children fail-closed (membership unavailable, zero rows deleted).
+  const bothDispatchedWorld = splitWorld({provisionInitialTablePartition: async () => {
     throw new Error('host lost before the create landed');
   }});
-  const metadata = await executeSplitToAbort(t, world);
-  t.same(metadata.targetProvisioning, {[LEFT]: 'dispatched', [RIGHT]: 'none'},
-    'the left child was durably DISPATCHED before its create');
-  await teardownSplit(world, metadata);
-  t.same(world.seen.deletes, [RIGHT], 'only the never-provisioned row goes');
-  t.ok(world.seen.membershipReads.length > 0 &&
-    world.seen.membershipReads.every((id) => id === LEFT),
+  const bothMetadata = await executeSplitToAbort(t, bothDispatchedWorld);
+  t.same(bothMetadata.targetProvisioning, {[LEFT]: 'dispatched', [RIGHT]: 'dispatched'},
+    'both children were durably DISPATCHED before parallel creates');
+  await teardownSplit(bothDispatchedWorld, bothMetadata);
+  t.same(bothDispatchedWorld.seen.deletes, [],
+    'neither dispatched child is deleted when its group is unreachable');
+  t.same([...new Set(bothDispatchedWorld.seen.membershipReads)].sort(),
+    [LEFT, RIGHT].sort(),
+    'both dispatched children have their members required (read)');
+  t.same(bothDispatchedWorld.workflow.groupRetirementRedrive.unacknowledged()
+    .map((entry) => [entry.partitionId, entry.membershipUnavailable])
+    .sort(([a], [b]) => a.localeCompare(b)),
+  [[LEFT, true], [RIGHT, true]],
+  'both dispatched children stay listed, membership unavailable');
+
+  // (b) Failure after LEFT's DISPATCHED flip and before RIGHT's flip leaves
+  // {LEFT: dispatched, RIGHT: none}: RIGHT retires on NONE while LEFT stays fail-closed.
+  const partialWorld = splitWorld();
+  const cdc = partialWorld.workflow.getCDCIntegrationService();
+  const update = cdc.updateSystemTableRow.bind(cdc);
+  let dispatchedWrites = 0;
+  cdc.updateSystemTableRow = async (tableName, where, data, options) => {
+    if (tableName === TABLES.TABLES && String(
+      data?.partition_transition_metadata || '').includes('"dispatched"')) {
+      dispatchedWrites += 1;
+      if (dispatchedWrites === 2) {
+        throw new Error('tables write failed on right child flip');
+      }
+    }
+    return update(tableName, where, data, options);
+  };
+  const partialMetadata = await executeSplitToAbort(t, partialWorld);
+  t.same(partialMetadata.targetProvisioning, {[LEFT]: 'dispatched', [RIGHT]: 'none'},
+    'left child durably DISPATCHED while right child remained NONE');
+  await teardownSplit(partialWorld, partialMetadata);
+  t.same(partialWorld.seen.deletes, [RIGHT], 'only the never-provisioned row goes');
+  t.ok(partialWorld.seen.membershipReads.length > 0 &&
+    partialWorld.seen.membershipReads.every((id) => id === LEFT),
   'the dispatched child\'s members are required (read; never the NONE one)');
-  t.same(world.workflow.groupRetirementRedrive.unacknowledged().map((entry) =>
+  t.same(partialWorld.workflow.groupRetirementRedrive.unacknowledged().map((entry) =>
     [entry.partitionId, entry.membershipUnavailable]), [[LEFT, true]],
   'the dispatched child stays listed, membership unavailable');
 });

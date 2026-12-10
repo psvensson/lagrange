@@ -14,4 +14,4 @@ documentClass: generated
 - [sqlite-connection-state.js](sqlite-connection-state.js) - What one SQLite connection's owners compile and derive from it, held on the connection itself for exactly the... (importers: many)
 - [sqlite-store-constants.js](sqlite-store-constants.js) - Constants for SQLiteStore - composable SQLite database lifecycle management. (importers: few)
 - [sqlite-store.js](sqlite-store.js) - SQLiteStore - Composable SQLite database lifecycle management. (importers: few)
-- [storage-constants.js](storage-constants.js) - No leading comment; first export: REPLICA_DB_PRAGMA. (importers: many)
+- [storage-constants.js](storage-constants.js) - No leading comment; first export: REPLICA_DB_PRAGMA. (importers: hub)

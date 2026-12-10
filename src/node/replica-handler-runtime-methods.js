@@ -6,6 +6,8 @@ import {
   assignReplicaHandlerRuntimeMetadataMethods,
 } from './replica-handler-runtime-metadata-methods.js';
 import {
+  cancelOnlineRemovedReplicaCleanupDebtRetry,
+  enqueueOnlineRemovedReplicaCleanupDebt,
   sweepRemovedReplicaCleanupDebt,
 } from './replica-handler-removed-cleanup-sweep.js';
 import {removeReplicaStorageArtifacts} from
@@ -120,6 +122,9 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
     async sweepRemovedReplicaCleanupDebt(startupAuthorities = new Map()) {
       return sweepRemovedReplicaCleanupDebt(this, options, startupAuthorities);
     }
+    enqueueOnlineRemovedReplicaCleanupDebt(debt) {
+      return enqueueOnlineRemovedReplicaCleanupDebt(this, options, debt);
+    }
     async captureRemovedReplicaCleanupStartupAuthorities() {
       return this.getReplicaCleanupTombstoneOwner()
         .snapshotPersistedAtStartup(this.nodeId);
@@ -189,6 +194,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
           replicaId);
         const installGeneration = {
           checkpointsRoot: resolveReplicaCheckpointsRoot(dbPath),
+          partitionId,
           replicaId,
           replicaCreatedAt: storageAuthority.replicaCreatedAt,
           attemptToken: storageAuthority.createAttemptToken,
@@ -238,6 +244,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
           replicaId,
           dbPath,
           error: error.message,
+          artifactOutcomes: error?.artifactOutcomes ?? null,
         });
         throw error;
       }
@@ -621,6 +628,7 @@ function assignReplicaHandlerRuntimeMethods(ReplicaHandler, options = {}) {
      * Shutdown the replica handler.
      */
     shutdown() {
+      cancelOnlineRemovedReplicaCleanupDebtRetry(this);
       return shutdownReplicaHandler(this, options);
     }
 

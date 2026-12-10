@@ -76,6 +76,22 @@ const LOCAL_STR_COMMA = ',';
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 
 const ACTIVE_PARTITION_STATE = 'NORMAL';
+const PROMISE_SETTLED_STATUS = Object.freeze({
+  REJECTED: 'rejected',
+});
+
+function assertChildProvisioningSucceeded(workflow, results) {
+  const rejections = results
+    .filter((entry) => entry.status === PROMISE_SETTLED_STATUS.REJECTED)
+    .map((entry) => entry.reason);
+  if (rejections.length === 0) {
+    return;
+  }
+  const failure = rejections.find(
+    (reason) => !workflow.isRetryablePostAdmissionExecutionError(reason),
+  ) || rejections[0];
+  throw failure;
+}
 
 /**
  * The split owner refuses a system-table source before any read or write,
@@ -584,15 +600,15 @@ class ManagedSplitWorkflow {
         );
       }
 
-      const leftPartitionMetadata = {
-        partition_id: splitPlan.leftPartition.partitionId,
+      const buildChildMetadata = (childPlan) => ({
+        partition_id: childPlan.partitionId,
         table_id: tableId,
         table_name: tableName,
         partition_key_start: encodePartitionBoundaryForStorage(
-          splitPlan.leftPartition.keyRange.start,
+          childPlan.keyRange.start,
         ),
         partition_key_end: encodePartitionBoundaryForStorage(
-          splitPlan.leftPartition.keyRange.end,
+          childPlan.keyRange.end,
         ),
         partition_key_type: sourcePartitionKeyType,
         partition_version: targetVersion,
@@ -603,27 +619,9 @@ class ManagedSplitWorkflow {
         state: ACTIVE_PARTITION_STATE,
         created_at: now,
         updated_at: now,
-      };
-      const rightPartitionMetadata = {
-        partition_id: splitPlan.rightPartition.partitionId,
-        table_id: tableId,
-        table_name: tableName,
-        partition_key_start: encodePartitionBoundaryForStorage(
-          splitPlan.rightPartition.keyRange.start,
-        ),
-        partition_key_end: encodePartitionBoundaryForStorage(
-          splitPlan.rightPartition.keyRange.end,
-        ),
-        partition_key_type: sourcePartitionKeyType,
-        partition_version: targetVersion,
-        split_descriptor_attempt: transitionMetadata.workflowAttempt,
-        replica_count: replicaCount,
-        size_bytes: 0,
-        leader_node_id: null,
-        state: ACTIVE_PARTITION_STATE,
-        created_at: now,
-        updated_at: now,
-      };
+      });
+      const leftPartitionMetadata = buildChildMetadata(splitPlan.leftPartition);
+      const rightPartitionMetadata = buildChildMetadata(splitPlan.rightPartition);
 
       await this.ensureChildPartitionMetadata({
         leftPartitionMetadata,
@@ -643,56 +641,50 @@ class ManagedSplitWorkflow {
         ),
       ]);
 
-      const leftChildAttempt = resolveChildProvisioningAttempt();
-      assertChildProvisioningAttempt(leftChildAttempt, this.now);
-      await markTargetProvisioningDispatched(this, workflowId,
-        splitPlan.leftPartition.partitionId);
-      await this.provisionInitialTablePartition({
-        partitionWorkflowId: workflowId,
-        tableId,
-        tableName,
-        tableMetadata: pickBootstrapTableMetadataFields(tableInfo),
-        partitionId: splitPlan.leftPartition.partitionId,
-        partitionMetadata: leftPartitionMetadata,
-        replicaCount,
-        minimumRoutableReplicaCount: splitBootstrapReplicaCount,
-        targetNodeIds:
-          childProvisioningTargetNodeIdsByPartitionId[
-            splitPlan.leftPartition.partitionId
-          ] || snapshotCandidateTargetNodeIds,
-        admissionConvergence:
-          childProvisioningAdmissionByPartitionId[
-            splitPlan.leftPartition.partitionId
-          ] || null,
-        ...leftChildAttempt,
-        topologySnapshot: transitionTopologySnapshot,
-        routingReadinessDimension: bootstrapRoutingReadinessDimension,
-      });
-      const rightChildAttempt = resolveChildProvisioningAttempt();
-      assertChildProvisioningAttempt(rightChildAttempt, this.now);
-      await markTargetProvisioningDispatched(this, workflowId,
-        splitPlan.rightPartition.partitionId);
-      await this.provisionInitialTablePartition({
-        partitionWorkflowId: workflowId,
-        tableId,
-        tableName,
-        tableMetadata: pickBootstrapTableMetadataFields(tableInfo),
-        partitionId: splitPlan.rightPartition.partitionId,
-        partitionMetadata: rightPartitionMetadata,
-        replicaCount,
-        minimumRoutableReplicaCount: splitBootstrapReplicaCount,
-        targetNodeIds:
-          childProvisioningTargetNodeIdsByPartitionId[
-            splitPlan.rightPartition.partitionId
-          ] || snapshotCandidateTargetNodeIds,
-        admissionConvergence:
-          childProvisioningAdmissionByPartitionId[
-            splitPlan.rightPartition.partitionId
-          ] || null,
-        ...rightChildAttempt,
-        topologySnapshot: transitionTopologySnapshot,
-        routingReadinessDimension: bootstrapRoutingReadinessDimension,
-      });
+      const childSpecs = [
+        {
+          partitionId: splitPlan.leftPartition.partitionId,
+          partitionMetadata: leftPartitionMetadata,
+        },
+        {
+          partitionId: splitPlan.rightPartition.partitionId,
+          partitionMetadata: rightPartitionMetadata,
+        },
+      ];
+      const bootstrapTableMetadata = pickBootstrapTableMetadataFields(tableInfo);
+      const preparedChildren = [];
+      for (const child of childSpecs) {
+        const childAttempt = resolveChildProvisioningAttempt();
+        assertChildProvisioningAttempt(childAttempt, this.now);
+        await markTargetProvisioningDispatched(
+          this, workflowId, child.partitionId);
+        preparedChildren.push({...child, childAttempt});
+      }
+      const childProvisionResults = await Promise.allSettled(
+        preparedChildren.map(({
+          partitionId: childPartitionId,
+          partitionMetadata,
+          childAttempt,
+        }) => this.provisionInitialTablePartition({
+          partitionWorkflowId: workflowId,
+          tableId,
+          tableName,
+          tableMetadata: bootstrapTableMetadata,
+          partitionId: childPartitionId,
+          partitionMetadata,
+          replicaCount,
+          minimumRoutableReplicaCount: splitBootstrapReplicaCount,
+          targetNodeIds:
+            childProvisioningTargetNodeIdsByPartitionId[childPartitionId] ||
+            snapshotCandidateTargetNodeIds,
+          admissionConvergence:
+            childProvisioningAdmissionByPartitionId[childPartitionId] || null,
+          ...childAttempt,
+          topologySnapshot: transitionTopologySnapshot,
+          routingReadinessDimension: bootstrapRoutingReadinessDimension,
+        })),
+      );
+      assertChildProvisioningSucceeded(this, childProvisionResults);
 
       const backfilling = await this.workflowCoordinator.updateWorkflow(
         workflowId, (current) => ({...current,

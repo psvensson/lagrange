@@ -62,7 +62,8 @@ const WAIT_BOUND_SPENT_EVENT = 'wait_bound_spent';
 const WAIT_BOUND_SPENT_MESSAGE = 'Wait bound spent';
 const WAIT_BOUND_SPENT_MAX_SUBJECTS = 1024;
 // A folded (wait, subject) is admitted again this long after its last line.
-const WAIT_BOUND_SPENT_FOLD_WINDOW_MS = 60000;
+// Strictly wider than the 60s REMOVING re-arm cadence so repeating alarms fold.
+const WAIT_BOUND_SPENT_FOLD_WINDOW_MS = 300000;
 // Bound on one serialized observation (lastObserved or scope) in a line.
 const WAIT_BOUND_SPENT_MAX_OBSERVED_CHARS = 4096;
 const WAIT_BOUND_SPENT_MAX_REPORTED_KEYS = 32;

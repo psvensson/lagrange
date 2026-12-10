@@ -115,64 +115,37 @@ function logReplicaRemovalConsensusExit(handler, exit, context) {
 }
 
 async function bindAuthoritativeRemovingGenerationOrThrow(
-  handler,
-  replicaId,
-  partitionId,
+  handler, replicaId, partitionId,
 ) {
   const stateMachine = handler.replicaStateMachine;
   if (typeof stateMachine?.bindAuthoritativeRemovalAuthority !==
       REPLICA_HANDLER_TYPEOF.FUNCTION) {
-    throw retryableRemovalDebtError(
-      REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica REMOVING authority unavailable for ${replicaId}`,
-    );
+    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
+      `Replica REMOVING authority unavailable for ${replicaId}`);
   }
   const authority = await stateMachine.bindAuthoritativeRemovalAuthority(
-    replicaId,
-    {
-      partitionId,
-      nodeId: handler.nodeId,
-    },
-  );
+    replicaId, {partitionId, nodeId: handler.nodeId});
   if (authority?.kind !== ReplicaStatus.REMOVING) {
-    throw retryableRemovalDebtError(
-      REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica REMOVING generation unavailable for ${replicaId}`,
-    );
+    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
+      `Replica REMOVING generation unavailable for ${replicaId}`);
   }
   return authority;
 }
 
-async function settleCanonicalLeaderClearOrThrow(
-  handler,
-  replicaId,
-  partitionId,
-) {
+async function settleCanonicalLeaderClearOrThrow(handler, replicaId, partitionId) {
   if (typeof handler.replicaStateMachine?.settleCanonicalLeaderClearDebt !==
       REPLICA_HANDLER_TYPEOF.FUNCTION) {
-    throw retryableRemovalDebtError(
-      REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica leader-clear owner unavailable for ${replicaId}`,
-    );
+    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
+      `Replica leader-clear owner unavailable for ${replicaId}`);
   }
-  await bindAuthoritativeRemovingGenerationOrThrow(
-    handler,
-    replicaId,
-    partitionId,
-  );
+  await bindAuthoritativeRemovingGenerationOrThrow(handler, replicaId, partitionId);
   const settled = await handler.replicaStateMachine
     .settleCanonicalLeaderClearDebt(replicaId);
   if (settled === false) {
-    throw retryableRemovalDebtError(
-      REPLICA_LEADER_CLEAR_DEFERRED,
-      `Replica canonical leader clear deferred for ${replicaId}`,
-    );
+    throw retryableRemovalDebtError(REPLICA_LEADER_CLEAR_DEFERRED,
+      `Replica canonical leader clear deferred for ${replicaId}`);
   }
-  return bindAuthoritativeRemovingGenerationOrThrow(
-    handler,
-    replicaId,
-    partitionId,
-  );
+  return bindAuthoritativeRemovingGenerationOrThrow(handler, replicaId, partitionId);
 }
 
 async function takeoverRemovingRowForCleanupOrThrow(
@@ -357,8 +330,13 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
         handler.logger.warn(
           REPLICA_HANDLER_LOG_MSG.LOCAL_CLEANUP_RETRY_REQUIRED,
           {replicaId, partitionId, nodeId: handler.nodeId,
-            error: error.message},
+            error: error.message,
+            artifactOutcomes: error?.artifactOutcomes ?? null},
         );
+        handler.enqueueOnlineRemovedReplicaCleanupDebt?.({
+          replicaId, partitionId, service, operationId,
+          cleanupAuthority, removalAuthority: authority,
+        });
         throw error;
       }
       // One completion predicate, the guard's requireComplete: the row is
@@ -411,6 +389,7 @@ async function handleReplicaRemovalFailure(handler, request, service,
   const {operationId, partitionId, replicaId} = request;
   handler.logger.error(REPLICA_HANDLER_LOG_MSG.REMOVE_FAILED, {
     operationId, replicaId, partitionId, error: error.message,
+    artifactOutcomes: error?.artifactOutcomes ?? null,
     stack: error.stack,
   });
   handler.emitExecutorOutcome(
@@ -732,8 +711,16 @@ function assignReplicaHandlerRemoveExecutionMethods(ReplicaHandler) {
           const cleanupAuthority = await takeoverRemovingRowForCleanupOrThrow(
             this, replicaId, removingAuthority, guard,
             REPLICA_REMOVE_EXECUTION_REASON.DURABLE_REMOVE_CLEANUP_COMPLETE);
-          await completeCleanupTombstoneOrThrow(
-            this, replicaId, partitionId, trackedService, cleanupAuthority, guard);
+          try {
+            await completeCleanupTombstoneOrThrow(
+              this, replicaId, partitionId, trackedService, cleanupAuthority, guard);
+          } catch (error) {
+            this.enqueueOnlineRemovedReplicaCleanupDebt?.({
+              replicaId, partitionId, service: trackedService, operationId,
+              cleanupAuthority, removalAuthority: removingAuthority,
+            });
+            throw error;
+          }
           return true;
         }, () => {
           this.localServices.delete(replicaId);

@@ -64,6 +64,9 @@ function bulkConnectionTransferSocket(connection, options = {}) {
       return;
     }
     closed = true;
+    connection.offMessage?.(deliver);
+    connection.offClose?.(emitClose);
+    pendingFrames.length = 0;
     for (const listener of [...closeListeners]) {
       listener();
     }
