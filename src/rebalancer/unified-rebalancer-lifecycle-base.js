@@ -519,6 +519,7 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
       this.isLeader = false;
       this.cancelScheduledCheck();
       this.cancelStabilizationTimer();
+      this.disarmLocalMutationReadinessWake();
       return;
     }
 
@@ -541,6 +542,7 @@ class UnifiedRebalancerLifecycleBase extends EventEmitter {
       });
       this.cancelScheduledCheck();
       this.cancelStabilizationTimer();
+      this.disarmLocalMutationReadinessWake();
     }
   }
 }

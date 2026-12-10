@@ -511,7 +511,12 @@ test('the activation wait never outlives the caller deadline', async (t) => {
     },
   });
   const invoker = new CallCellInvoker({
-    activationLeases: {publishActivationLease: async () => ({})},
+    activationLeases: {
+      publishActivationLease: async (serviceId, hostNodeId) => Object.freeze({
+        leaseExpiresAt: Date.now() + 60_000,
+        leaseId: `${serviceId}@${hostNodeId}`,
+      }),
+    },
     activationRetryIntervalMs: 25,
     activationWaitMs: 60000,
     routeResolver: collaborators.routeResolver,
@@ -817,4 +822,66 @@ test('activation wait skips renewal when deadline is already spent', async (t) =
   t.equal(error?.code, CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE);
   t.equal(publishCount, 1,
     'does not issue a renewal Raft write when the activation deadline is spent');
+});
+
+test('activation wait fails closed on missing, null, or non-numeric ' +
+  'leaseExpiresAt without fallback or retry spin', async (t) => {
+  const invalidResponses = [
+    ['undefined lease', undefined],
+    ['empty object', {}],
+    ['null leaseExpiresAt', {leaseExpiresAt: null, leaseId: 'svc@n1'}],
+    ['boolean leaseExpiresAt', {leaseExpiresAt: true, leaseId: 'svc@n1'}],
+    ['string leaseExpiresAt', {leaseExpiresAt: '1700000060000', leaseId: 'svc@n1'}],
+    ['NaN leaseExpiresAt', {leaseExpiresAt: Number.NaN, leaseId: 'svc@n1'}],
+    ['Infinity leaseExpiresAt', {
+      leaseExpiresAt: Number.POSITIVE_INFINITY,
+      leaseId: 'svc@n1',
+    }],
+  ];
+  for (const [label, badLease] of invalidResponses) {
+    let shardAttempts = 0;
+    let publishCount = 0;
+    const collaborators = makeCollaborators({
+      planShards: () => ({shards: [{partitionId: 'p1'}], tableName: 'ratings'}),
+      adapterInvoke: async () => {
+        shardAttempts += 1;
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+          'cold host',
+          {classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE},
+        );
+      },
+    });
+    const invoker = new CallCellInvoker({
+      activationLeases: {
+        publishActivationLease: async () => {
+          publishCount += 1;
+          return badLease;
+        },
+      },
+      activationRetryIntervalMs: 1,
+      activationWaitMs: 5_000,
+      batchExecutor: collaborators.batchExecutor,
+      batchRowBound: BATCH_ROW_BOUND,
+      partialLimit: PARTIAL_LIMIT,
+      partitionTopology: collaborators.partitionTopology,
+      reduceCoordinator: collaborators.reduceCoordinator,
+      routeResolver: collaborators.routeResolver,
+      statementAdapter: collaborators.statementAdapter,
+    });
+    const error = await invoker.invoke({
+      argumentsJson: ARGUMENTS,
+      invocationId: `invalid-lease-${label.replace(/\s+/gu, '-')}`,
+      name: CALL_NAME,
+      securityContext: SECURITY_CONTEXT,
+    }).then(() => null, (err) => err);
+    t.equal(error?.code, CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+      `${label}: surfaces typed HOST_CELL_UNAVAILABLE failure`);
+    t.equal(error?.classification, CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+      `${label}: contract violation is terminal (non-retryable)`);
+    t.equal(error?.invoked, false,
+      `${label}: proves guest code never executed`);
+    t.equal(publishCount, 1, `${label}: fails immediately after 1 publish`);
+    t.equal(shardAttempts, 1, `${label}: zero retry spin after invalid lease`);
+  }
 });

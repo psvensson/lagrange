@@ -456,7 +456,8 @@ const REBALANCER_PLANNING_GATE_METHODS = {
       return null;
     }
     const isAsyncRpcUnavailable =
-      !syncTopologySettlingBlocker &&
+      syncTopologySettlingBlocker?.reason !==
+        CRITICAL_SYSTEM_TOPOLOGY_SETTLING_BLOCKER_REASON.UNAVAILABLE &&
       topologySettlingBlocker.reason ===
         CRITICAL_SYSTEM_TOPOLOGY_SETTLING_BLOCKER_REASON.UNAVAILABLE;
     this.syncLocalMutationReadinessWake(!isAsyncRpcUnavailable, {

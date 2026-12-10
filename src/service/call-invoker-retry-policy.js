@@ -22,14 +22,12 @@ import {
 
 const RETRY_POLICY_MESSAGE = Object.freeze({
   DEADLINE_EXPIRED: 'Call Cell invocation deadline expired before dispatch',
+  INVALID_ACTIVATION_LEASE_EXPIRY:
+    'Call activation lease owner returned a missing or non-finite leaseExpiresAt',
   INVOCATION_ABORTED: 'Call Cell invocation cancelled before dispatch',
 });
 const DEFAULT_PARAMETER_FENCE_MAX_ENTRIES = 4096;
 const DEFAULT_PARAMETER_FENCE_RETENTION_MS = 60000;
-const DEFAULT_ACTIVATION_LEASE_TTL_MS = 120000;
-const DEFAULT_ACTIVATION_LEASE_REFRESH_INTERVAL_MS = Math.floor(
-  DEFAULT_ACTIVATION_LEASE_TTL_MS / 2,
-);
 const RUN_EXPORT = 'run';
 const CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT = Object.freeze({
   MAX_RETRIES: 5,
@@ -216,15 +214,22 @@ function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) 
 }
 
 function resolveNextLeaseRefreshAtMs(lease, nowMs) {
-  const leaseExpiresAt = Number(lease?.leaseExpiresAt);
-  if (Number.isFinite(leaseExpiresAt)) {
-    const remainingMs = leaseExpiresAt - nowMs;
-    if (remainingMs <= 0) {
-      return nowMs;
-    }
-    return nowMs + Math.max(1, Math.floor(remainingMs / 2));
+  const leaseExpiresAt = lease?.leaseExpiresAt;
+  if (typeof leaseExpiresAt !== 'number' || !Number.isFinite(leaseExpiresAt)) {
+    throw createCallRoutingFailure(
+      CALL_CELL_ROUTE_ERROR_CODE.HOST_CELL_UNAVAILABLE,
+      RETRY_POLICY_MESSAGE.INVALID_ACTIVATION_LEASE_EXPIRY,
+      {
+        classification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
+        invoked: false,
+      },
+    );
   }
-  return nowMs + DEFAULT_ACTIVATION_LEASE_REFRESH_INTERVAL_MS;
+  const remainingMs = leaseExpiresAt - nowMs;
+  if (remainingMs <= 0) {
+    return nowMs;
+  }
+  return nowMs + Math.max(1, Math.floor(remainingMs / 2));
 }
 
 async function publishAndRecordActivationLease(

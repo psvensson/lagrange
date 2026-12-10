@@ -932,5 +932,63 @@ async (t) => {
   t.equal(recovered.leaseExpiresAt, BASE_NOW_MS + LEASE_MS_120S,
     'in-flight entry is cleaned up in error path so subsequent publish succeeds');
   t.equal(attempts, 2);
+
+  // Case E (N2): Flight #1 rejects while a later-expiry Caller B is queued in
+  // flight.followUp -> Caller A rejects with Flight #1's exact error, Caller B
+  // still runs Flight #2 and succeeds, and inFlightByLeaseId is clean afterward.
+  let releaseFlight1;
+  const flight1Gate = new Promise((resolve) => {
+    releaseFlight1 = resolve;
+  });
+  let flightSqlCount = 0;
+  let clockCall = 0;
+  const clocks = [BASE_NOW_MS, BASE_NOW_MS + 5_000, BASE_NOW_MS + 10_000];
+  const queuedRecoveryOwner = createCallActivationLeaseOwner({
+    executeInternal: async () => {
+      flightSqlCount += 1;
+      if (flightSqlCount === 1) {
+        await flight1Gate;
+        return {...LEADER_UNAVAILABLE_FAILURE};
+      }
+      return {affectedRows: 1, rows: [], success: true};
+    },
+    leaseMs: LEASE_MS_120S,
+    nowProvider: () => {
+      const ts = clocks[clockCall] ?? clocks[clocks.length - 1];
+      clockCall += 1;
+      return ts;
+    },
+  });
+  const callerAPromise = queuedRecoveryOwner.publishActivationLease(
+    SERVICE_ID, NODE_ID,
+  );
+  const callerBPromise = queuedRecoveryOwner.publishActivationLease(
+    SERVICE_ID, NODE_ID,
+  );
+  releaseFlight1();
+  const [callerAOutcome, callerBOutcome] = await Promise.allSettled([
+    callerAPromise,
+    callerBPromise,
+  ]);
+  t.equal(callerAOutcome.status, 'rejected',
+    'Caller A rejects when Flight #1 fails');
+  t.equal(callerAOutcome.reason?.failureCode, 'NOT_LEADER',
+    'Caller A receives Flight #1 exact typed error');
+  t.equal(callerBOutcome.status, 'fulfilled',
+    'queued later-expiry Caller B runs Flight #2 and succeeds');
+  t.equal(
+    callerBOutcome.value.leaseExpiresAt,
+    BASE_NOW_MS + 5_000 + LEASE_MS_120S,
+    'Caller B receives its own authoritative longer expiry',
+  );
+  t.equal(flightSqlCount, 2, 'Flight #1 failed once and Flight #2 succeeded once');
+
+  // Subsequent post-settle Caller C runs fresh Flight #3 (inFlightByLeaseId clean).
+  const callerC = await queuedRecoveryOwner.publishActivationLease(
+    SERVICE_ID, NODE_ID,
+  );
+  t.equal(callerC.leaseExpiresAt, BASE_NOW_MS + 10_000 + LEASE_MS_120S);
+  t.equal(flightSqlCount, 3,
+    'inFlightByLeaseId is cleared after Flight #2 settles');
   t.end();
 });

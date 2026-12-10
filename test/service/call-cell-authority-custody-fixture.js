@@ -86,6 +86,11 @@ function makeInvokerFixture(overrides = {}) {
     activationLeases: overrides.activationLeases ?? {
       publishActivationLease: async (serviceId, hostNodeId) => {
         leasesPublished.push({hostNodeId, serviceId});
+        const nowMs = overrides.nowProvider ? overrides.nowProvider() : Date.now();
+        return Object.freeze({
+          leaseExpiresAt: nowMs + 60_000,
+          leaseId: `${serviceId}@${hostNodeId}`,
+        });
       },
     },
     activationRetryIntervalMs: overrides.activationRetryIntervalMs ?? 5,

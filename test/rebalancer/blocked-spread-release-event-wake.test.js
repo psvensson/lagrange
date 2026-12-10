@@ -26,6 +26,9 @@ import {
   REBALANCE_PLANNING_GATE,
 } from '../../src/rebalancer/rebalancer-planning-gate-constants.js';
 import {
+  isLocalMutationReadinessWakeArmed,
+} from '../../src/rebalancer/rebalancer-local-mutation-readiness-wake.js';
+import {
   RECONCILE_REASON,
 } from '../../src/workflow/reconcile-queue-constants.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
@@ -532,6 +535,95 @@ test('W1-Live-1: async RPC UNAVAILABLE in topology settling relies on backed-off
     t.equal(decision?.blocker?.reason, 'unavailable');
     t.equal(cache.listenerCount(), 0,
       'async RPC UNAVAILABLE does not arm a spin-prone cache event wake');
+
+    // N1: RPC UNAVAILABLE after a non-UNAVAILABLE sync blocker (e.g. endpoint
+    // visibility cleared during revalidation) also avoids arming a cache wake.
+    rebalancer.getCriticalSystemTopologySettlingBlocker = () => Object.freeze({
+      missingNodeEndpointNodeIds: Object.freeze(['node-2']),
+      reason: 'endpoint_visibility_incomplete',
+    });
+    const endpointThenRpcDecision =
+      await rebalancer.resolveTopologySettlingPlanningGateDecision();
+    t.equal(endpointThenRpcDecision?.gate, REBALANCE_PLANNING_GATE.TOPOLOGY_SETTLING);
+    t.equal(endpointThenRpcDecision?.blocker?.reason, 'unavailable');
+    t.equal(cache.listenerCount(), 0,
+      'async RPC UNAVAILABLE after endpoint revalidation does not arm cache wake');
+  } finally {
+    rebalancer.shutdown();
+  }
+});
+
+test('W1-Live-1 (B1): leadership demotion via setLeader(false) disarms ' +
+  'readiness/topology-settling wake listeners and clears cross-term state',
+async (t) => {
+  initializeTestEnvironment();
+  const cache = createListenableSystemTableCache();
+  const planningListeners = new Set();
+  const readinessOwner = {
+    subscribeReadinessPlanningSnapshots(listener) {
+      planningListeners.add(listener);
+      return () => planningListeners.delete(listener);
+    },
+  };
+  const rebalancer = createFenceTestRebalancer({
+    entityId: 'svc-demote-clean',
+    readinessOwner,
+    nowFn: () => 1_000,
+  });
+  rebalancer.systemTableCache = cache;
+  rebalancer.scheduleNextCheck = () => {};
+  rebalancer.getCriticalSystemTopologySettlingBlocker = () => null;
+  rebalancer.revalidateCriticalSystemTopologySettlingBlocker = async () =>
+    Object.freeze({
+      inFlightReplicaOperationDetails: Object.freeze([
+        Object.freeze({operationId: 'op-demote-1', partitionId: 'svc-demote-clean'}),
+      ]),
+      inFlightReplicaOperations: 1,
+      reason: 'topology_operations_in_flight',
+    });
+  rebalancer.getLocalControlPlaneMutationReadinessBlocker = () => ({
+    failedDimensions: ['controlPlaneWritable'],
+    reasonCodes: ['control_plane_write_unhealthy'],
+  });
+  try {
+    rebalancer.setLeader(true);
+    await rebalancer.resolveTopologySettlingPlanningGateDecision();
+    rebalancer.resolveLocalMutationPlanningGateDecision();
+    cache.emit('replica_operations', 'UPDATE', {
+      entity_id: 'svc-demote-clean',
+      operation_id: 'op-demote-1',
+      type: 'ADD',
+      workflow_step: 'ACTIVE',
+    });
+
+    t.equal(isLocalMutationReadinessWakeArmed(rebalancer), true,
+      'wake is armed while leading');
+    t.equal(cache.listenerCount(), 1, 'cache listener registered while leading');
+    t.equal(planningListeners.size, 1, 'planning listener registered while leading');
+    t.equal(rebalancer.localMutationReadinessWakeGates?.size, 2,
+      'both deferring gates are tracked while leading');
+    t.equal(rebalancer.localMutationReadinessWakeEntityOpCompleted, true,
+      'entity op completion flag recorded before demotion');
+
+    // Demote leadership -> immediate disarm with zero leaked listeners or gates.
+    rebalancer.setLeader(false);
+    t.equal(isLocalMutationReadinessWakeArmed(rebalancer), false,
+      'demotion immediately disarms the wake');
+    t.equal(cache.listenerCount(), 0,
+      'demotion removes the systemTableCache listener');
+    t.equal(planningListeners.size, 0,
+      'demotion removes the readiness planning snapshot listener');
+    t.equal(rebalancer.localMutationReadinessWakeGates, null,
+      'demotion clears tracked wake gates');
+    t.equal(rebalancer.localMutationReadinessWakeEntityOpCompleted, false,
+      'demotion clears entity op completion state');
+
+    // Re-election starts a fresh term with zero inherited wake state.
+    rebalancer.setLeader(true);
+    t.equal(isLocalMutationReadinessWakeArmed(rebalancer), false,
+      're-election does not inherit stale armed wake state');
+    t.equal(rebalancer.localMutationReadinessWakeGates, null,
+      're-election starts with empty gate map');
   } finally {
     rebalancer.shutdown();
   }

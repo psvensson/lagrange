@@ -594,8 +594,12 @@ test('R-B3: multi-shard demand activation retries cold HOST_CELL_UNAVAILABLE ' +
   const startedAt = Date.now();
   const concurrentFailFixture = makeInvokerFixture({
     activationLeases: {
-      publishActivationLease: async () => {
+      publishActivationLease: async (serviceId, hostNodeId) => {
         releaseShard1Failure();
+        return Object.freeze({
+          leaseExpiresAt: Date.now() + 60_000,
+          leaseId: `${serviceId}@${hostNodeId}`,
+        });
       },
     },
     activationRetryIntervalMs: 50,
