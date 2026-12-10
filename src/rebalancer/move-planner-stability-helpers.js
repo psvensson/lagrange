@@ -27,6 +27,31 @@ function readNodeId(node) {
   return typeof node === 'string' ? node : (node?.node_id || null);
 }
 
+/**
+ * Return whether at least one healthy replica in `replicas` is hosted on a
+ * node outside `nodes`. When every healthy replica is already present in
+ * `nodes`, no incumbent or pinned replica can be on a transiently deferred
+ * non-ready member node.
+ * @param {Array<Object>} replicas
+ * @param {Array<Object|string>} nodes
+ * @return {boolean}
+ */
+function hasHealthyReplicaOutsideNodeSet(replicas, nodes) {
+  if (!Array.isArray(replicas) || replicas.length === 0) {
+    return false;
+  }
+  const knownNodeIds = new Set(
+    (Array.isArray(nodes) ? nodes : [])
+      .map(readNodeId)
+      .filter(Boolean),
+  );
+  return replicas.some(
+    (replica) =>
+      isHealthyReplicaRecord(replica) &&
+      !knownNodeIds.has(replica.node_id),
+  );
+}
+
 function partitionHealthyIncumbentsForDeferral(
   replicas,
   feasibleNodeIds,
@@ -327,6 +352,7 @@ export {
   buildOrderedMovesWithAdds,
   deferSerializedOverTargetAdds,
   getMoveExecutionPriority,
+  hasHealthyReplicaOutsideNodeSet,
   partitionPriorityAndPairableAddMoves,
   resolveDeferredMemberRetentionForPlacement,
   resolveEffectiveTargetReplicaCountForObservation,

@@ -12,6 +12,10 @@ import {
   COORDINATOR_OWNED_OPERATION_TYPES, isMonotonicReplicaOperationStepProgression,
   isTerminalReplicaOperationRecord, isTerminalStep, isValidWorkflowStep,
 } from './replica-operation-progress.js';
+import {
+  MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE,
+  decodeMembershipPublicationEpochBinding,
+} from './replica-operation-membership-epoch-binding.js';
 import {REPLICA_OPERATION_UPDATE_DISPOSITION as DISPOSITION} from
   './replica-operation-update-disposition.js';
 
@@ -238,10 +242,20 @@ function buildOperationUpdateOutcome(outcome) {
     operation: copyOperationOutcomeData(operation)});
 }
 
-const FORWARD_IMMUTABLE_BINDING_FIELDS = Object.freeze([
-  'targetClaimKey',
-  'membershipPublicationEpoch',
-]);
+function matchesMembershipPublicationEpochBinding(expected, observed) {
+  const expectedBinding = decodeMembershipPublicationEpochBinding(
+    expected[ReplicaOperationField.MEMBERSHIP_PUBLICATION_EPOCH],
+  );
+  const observedBinding = decodeMembershipPublicationEpochBinding(
+    observed[ReplicaOperationField.MEMBERSHIP_PUBLICATION_EPOCH],
+  );
+  if (expectedBinding.state === MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE.INVALID ||
+      observedBinding.state === MEMBERSHIP_PUBLICATION_EPOCH_BINDING_STATE.INVALID) {
+    return false;
+  }
+  return expectedBinding.state === observedBinding.state &&
+    expectedBinding.epoch === observedBinding.epoch;
+}
 
 function hasPlainOwnDataFields(record, fields) {
   if (!record || typeof record !== 'object' ||
@@ -314,9 +328,8 @@ function matchesOperationSubjectAndBindings(expected, observed) {
   if (!mayBindReplaceReplica && expected.replicaId !== observed.replicaId) {
     return false;
   }
-  return FORWARD_IMMUTABLE_BINDING_FIELDS.every(
-    (field) => (expected[field] ?? null) === (observed[field] ?? null),
-  );
+  return (expected.targetClaimKey ?? null) === (observed.targetClaimKey ?? null) &&
+    matchesMembershipPublicationEpochBinding(expected, observed);
 }
 
 function isStepsHistoryPrefix(expectedHistory, observedHistory) {

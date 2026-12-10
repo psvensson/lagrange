@@ -28,7 +28,7 @@
   "censusSize": 3050,
   "digest": "fnv1a32-75ad902b",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-3590ca31",
+  "observationDigest": "fnv1a32-9a2f8b78",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -28722,6 +28722,7 @@
         "src/rebalancer/replica-operation-repository-mutation-row-methods.js",
         "src/rebalancer/replica-operation-repository-row-methods.js",
         "src/rebalancer/replica-operation-repository.js",
+        "src/rebalancer/replica-operation-update-outcome.js",
         "src/rebalancer/replica-placement-owner-admission-statement.js",
         "src/rebalancer/replica-placement-owner-retained-repair-statement.js",
         "src/rebalancer/replica-placement-owner.js",

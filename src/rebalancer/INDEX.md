@@ -26,7 +26,7 @@ documentClass: generated
 - [move-planner-placement-tail-methods.js](move-planner-placement-tail-methods.js) - Move Planner - Calculates replica placement and moves for rebalancing. (importers: one)
 - [move-planner-priority-spread-cure.js](move-planner-priority-spread-cure.js) - Select the ADD moves the over-creation cap retains as the spread cure: one per distinct node NOT already hosting the... (importers: few)
 - [move-planner-size-resolution.js](move-planner-size-resolution.js) - MovePlanner entity-size plumbing. (importers: one)
-- [move-planner-stability-helpers.js](move-planner-stability-helpers.js) - Identify healthy incumbents hosted on transiently deferred process-alive member nodes that occupy base placement... (importers: few)
+- [move-planner-stability-helpers.js](move-planner-stability-helpers.js) - Return whether at least one healthy replica in `replicas` is hosted on a node outside `nodes`. (importers: few)
 - [move-planner-state-methods.js](move-planner-state-methods.js) - Validate and adjust replica count to an entity-safe target. (importers: one)
 - [move-planner.js](move-planner.js) - Move Planner - Calculates replica placement and moves for rebalancing. (importers: hub)
 - [node-storage-budget-service.js](node-storage-budget-service.js) - Node Storage Budget Service - resolves and persists node storage budgets. (importers: few)
