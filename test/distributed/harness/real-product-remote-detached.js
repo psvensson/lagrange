@@ -1,25 +1,33 @@
 /**
  * Canonical detached remote-process supervisor for comparative-benchmark
  * load-generator runs. Launches under POSIX `setsid` bound to a fresh 128-bit
- * hex `runToken`, reads atomic `pid`, `status.json`, `records.ndjson`, and
- * `exit-code` files under the run directory, and survives controller SSH
- * disconnects via bounded backoff reattachment without spawning duplicates.
+ * hex `runToken` guarded by an atomic symlink launch fence, reads atomic `pid`,
+ * `status.json`, `records.ndjson`, and `exit-code` files under the run
+ * directory, and survives controller SSH disconnects via bounded backoff
+ * reattachment without spawning duplicates.
  *
- * Single execution path, fail-closed on token mismatch, vanished process, and
- * reconnect-window exhaustion; clean PGID termination on timeout or abort.
+ * Single execution path, fail-closed on token mismatch, vanished process,
+ * unfenced launch ambiguity, and reconnect-window exhaustion; clean PGID
+ * termination on timeout, abort, vanished wrapper, or exit-token mismatch.
  */
 import {randomBytes} from 'node:crypto';
 
 import {
-  arrayIncludes, arrayMap, dateNow, jsonParse, numberIsFinite, numberIsInteger, objectFreeze,
-  stringLastIndexOf, stringSlice, stringTrim,
+  dateNow, numberIsFinite, numberIsInteger, objectFreeze,
 } from './real-product-captured-intrinsics.js';
 import {
   DEPLOYMENT_FAILURE, attachRemoteCommandAttribution, deploymentFailure,
   isDeploymentFailure, withExplicitSignalOption,
 } from './real-product-deployment-contract.js';
 import {
-  classifyRemoteCommandError, errorText, shellQuote,
+  LAUNCH_WAIT_POLLS, PROBE_FENCE_STATE, RUN_TOKEN_PATTERN,
+  buildDetachedCancelCommand, buildDetachedLaunchCommand,
+  buildDetachedProbeCommand, buildDetachedStderrTailCommand,
+  buildDetachedStatusCommand, parseCancelOutput, parseLaunchOutput,
+  parseProbeOutput, parseStatusOutput,
+} from './real-product-remote-detached-commands.js';
+import {
+  classifyRemoteCommandError, errorText,
 } from './real-product-remote-shell.js';
 
 const DETACHED_CONTROL_SSH_TIMEOUT_MS = 30_000;
@@ -29,42 +37,29 @@ const DEFAULT_MAX_DISCONNECT_WINDOW_MS = 10 * 60 * 1000;
 const MAX_LAUNCH_ATTEMPTS = 2;
 const RECONNECT_BACKOFF_MS = objectFreeze([2_000, 4_000, 8_000, 15_000]);
 const RUN_TOKEN_BYTES = 16;
-const RUN_TOKEN_PATTERN = /^[0-9a-f]{32}$/u;
-const SAFE_CLI_FLAG_PATTERN = /^--[A-Za-z0-9-]+$/u;
-const POSITIVE_INT_PATTERN = /^[1-9][0-9]*$/u;
-const NON_NEGATIVE_INT_PATTERN = /^[0-9]+$/u;
-const LAUNCH_WAIT_POLLS = 100;
-const CANCEL_TERM_WAIT_POLLS = 20;
-const CANCEL_KILL_WAIT_POLLS = 8;
-const STDERR_TAIL_LINES = 80;
-const LAUNCH_MARKER = '__detached_launch=';
-const PROBE_MARKER = '__detached_probe=';
-const STATUS_MARKER = '__detached_status=';
-const CANCEL_MARKER = '__detached_cancel=';
 const DETACHED_FAILURE = objectFreeze({
   EXIT_TOKEN_MISMATCH: 'remote_exit_token_mismatch',
   PROCESS_VANISHED: 'remote_process_vanished',
   SSH_RECONNECT_EXHAUSTED: 'remote_ssh_reconnect_exhausted',
   LAUNCH_FAILED: 'remote_detached_launch_failed',
 });
+const PROBE_ACTION = objectFreeze({
+  REATTACH: 'reattach',
+  RETRY_FENCED: 'retry_fenced',
+  FAIL_CLOSED: 'fail_closed',
+});
 const BASE_ATTRIBUTION = objectFreeze({
   exitCode: null, signal: null, killed: false, aborted: false, deadlineExpired: false,
   timedOut: false, httpTimedOut: false, transportError: false, observerInfrastructure: false,
 });
-const BINARY_FLAGS = objectFreeze([0, 1]);
-const STALE_CONTROL_FILES = objectFreeze([
-  'pid', 'pid.tmp', 'exit-code', 'exit-code.tmp', 'status.json',
-  'status.json.tmp', 'records.ndjson', 'records.ndjson.tmp', 'stdout.log', 'stderr.log',
-]);
-const DETACHED_WRAPPER_SCRIPT = [
-  'cd "$1" || exit 1; dir="$2"; token="$3"; node_bin="$4"; cli="$5"; shift 5',
-  'trap \':\' TERM',
-  'printf \'%s %s\\n\' "$$" "$token" > "$dir/pid.tmp" && mv -f "$dir/pid.tmp" "$dir/pid" || exit 1',
-  '"$node_bin" "$cli" "$@" </dev/null > "$dir/stdout.log" 2> "$dir/stderr.log"',
-  'rc=$?',
-  'printf \'%s %s\\n\' "$rc" "$token" > "$dir/exit-code.tmp" && mv -f "$dir/exit-code.tmp" "$dir/exit-code"',
-  'exit "$rc"',
-].join('; ');
+
+function generateRunToken() {
+  const runToken = randomBytes(RUN_TOKEN_BYTES).toString('hex');
+  if (!RUN_TOKEN_PATTERN.test(runToken)) {
+    throw new Error('generated runToken failed format check');
+  }
+  return runToken;
+}
 
 function defaultSleep(ms, signal) {
   if (ms <= 0 || signal?.aborted) return Promise.resolve();
@@ -106,15 +101,6 @@ function abortableSleep(ms, signal, sleepImpl) {
       (error) => settleWith(reject, error),
     );
   });
-}
-
-function extractMarkerValue(raw, marker) {
-  const text = String(raw ?? '');
-  const at = stringLastIndexOf(text, marker);
-  if (at < 0) return null;
-  const tail = stringSlice(text, at + marker.length);
-  const firstLine = tail.match(/^[^\r\n]*/u);
-  return firstLine ? stringTrim(firstLine[0]) : stringTrim(tail);
 }
 
 function createReconnectState(maxDisconnectWindowMs) {
@@ -162,163 +148,23 @@ function computeControlBudget(runDeadlineAtMs, clock) {
   return {remainingMs, controlTimeoutMs, cappedByRunDeadline};
 }
 
-function quoteCliArg(value) {
-  const text = String(value);
-  return SAFE_CLI_FLAG_PATTERN.test(text) ? text : shellQuote(text);
-}
-
-function buildDetachedLaunchCommand({repoPath, dir, token, nodePath, cliPath, args}) {
-  const qRepo = shellQuote(repoPath);
-  const qDir = shellQuote(dir);
-  const qToken = shellQuote(token);
-  const rmTargets = arrayMap(STALE_CONTROL_FILES, (name) => shellQuote(`${dir}/${name}`)).join(' ');
-  const fullArgs = [...args, '--status-file', `${dir}/status.json`, '--run-token', token];
-  const quotedArgs = arrayMap(fullArgs, quoteCliArg).join(' ');
-  const launchBg = `setsid sh -c ${shellQuote(DETACHED_WRAPPER_SCRIPT)} sh ` +
-    `${qRepo} ${qDir} ${qToken} ${shellQuote(nodePath)} ${shellQuote(cliPath)} ` +
-    `${quotedArgs} </dev/null >/dev/null 2>&1 &`;
-  return [
-    `cd ${qRepo} && mkdir -p ${qDir} && rm -f ${rmTargets} && (`,
-    'command -v setsid >/dev/null 2>&1 || { printf \'setsid not available\\n\' >&2; exit 127; }',
-    launchBg,
-    `dir=${qDir}; token=${qToken}; i=0`,
-    `while [ "$i" -lt ${LAUNCH_WAIT_POLLS} ]; do`,
-    '  if [ -f "$dir/pid" ]; then pgid=\'\'; ptok=\'\'; IFS=\' \' read -r pgid ptok < "$dir/pid" || true',
-    `    if [ "$ptok" = "$token" ] && [ -n "$pgid" ]; then printf '\\n${LAUNCH_MARKER}pgid:%s token:%s\\n' "$pgid" "$token"; exit 0; fi; fi`,
-    '  if [ -f "$dir/exit-code" ]; then rc=\'\'; etok=\'\'; IFS=\' \' read -r rc etok < "$dir/exit-code" || true',
-    `    if [ "$etok" = "$token" ]; then printf '\\n${LAUNCH_MARKER}pgid:0 token:%s exit_code:%s\\n' "$token" "$rc"; exit 0; fi; fi`,
-    '  sleep 0.05; i=$((i + 1))',
-    'done; exit 1)',
-  ].join('\n');
-}
-
-function buildDetachedProbeCommand({repoPath, dir}) {
-  return [
-    `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; pgid=''; ptok=''; rc=''; etok=''`,
-    'if [ -f "$dir/pid" ]; then IFS=\' \' read -r pgid ptok _r < "$dir/pid" || true; fi',
-    'if [ -f "$dir/exit-code" ]; then IFS=\' \' read -r rc etok _r < "$dir/exit-code" || true; fi',
-    'case "$pgid" in \'\'|0|0*|*[!0-9]*) pgid=\'\' ;; esac',
-    'case "$ptok" in \'\'|*[!0-9a-f]*) ptok=\'\' ;; esac',
-    'case "$rc" in \'\'|*[!0-9]*|0[0-9]*) rc=\'\' ;; esac',
-    'case "$etok" in \'\'|*[!0-9a-f]*) etok=\'\' ;; esac',
-    `printf '\\n${PROBE_MARKER}pgid:%s ptok:%s rc:%s etok:%s\\n' "$pgid" "$ptok" "$rc" "$etok")`,
-  ].join('\n');
-}
-
-function buildDetachedStatusCommand({repoPath, dir, pgid, token}) {
-  const qToken = shellQuote(token);
-  return [
-    `cd ${shellQuote(repoPath)} && (dir=${shellQuote(dir)}; alive=0`,
-    `if kill -0 ${pgid} 2>/dev/null && ps -ww -o args= -p ${pgid} 2>/dev/null | grep -Fq -- ${qToken}; then alive=1; fi`,
-    'ef=0; ec=null; et=null',
-    'if [ -f "$dir/exit-code" ]; then ef=1; rc=\'\'; etok=\'\'; IFS=\' \' read -r rc etok _r < "$dir/exit-code" || true',
-    '  case "$rc" in \'\'|*[!0-9]*|0[0-9]*) ec=null ;; *) ec="$rc" ;; esac',
-    '  case "$etok" in \'\') et=null ;; *[!0-9a-f]*) et=\'"invalid"\' ;; *) et="\\"$etok\\"" ;; esac; fi',
-    'sb=\'\'; if [ -f "$dir/status.json" ]; then sb=$(base64 < "$dir/status.json" 2>/dev/null | tr -d \'\\r\\n\' || true); fi',
-    `printf '\\n${STATUS_MARKER}{"alive":%s,"exitFilePresent":%s,"exitCode":%s,"exitToken":%s,"statusB64":"%s"}\\n' "$alive" "$ef" "$ec" "$et" "$sb")`,
-  ].join('\n');
-}
-
-function buildDetachedCancelCommand({repoPath, dir, pgid, token}) {
-  const qToken = shellQuote(token);
-  const groupDead = '! kill -0 -"$pgid" 2>/dev/null && ! kill -0 "$pgid" 2>/dev/null';
-  const body = [
-    `if ! kill -0 "$pgid" 2>/dev/null; then printf '\\n${CANCEL_MARKER}already_exited\\n'; exit 0; fi`,
-    `if ! ps -ww -o args= -p "$pgid" 2>/dev/null | grep -Fq -- ${qToken}; then printf '\\n${CANCEL_MARKER}token_mismatch_before_term\\n'; exit 0; fi`,
-    `kill -TERM -"$pgid" 2>/dev/null || true; i=0; while [ "$i" -lt ${CANCEL_TERM_WAIT_POLLS} ]; do`,
-    `  if ${groupDead}; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi; sleep 0.25; i=$((i + 1)); done`,
-    `if ${groupDead}; then printf '\\n${CANCEL_MARKER}terminated\\n'; exit 0; fi`,
-    `if kill -0 "$pgid" 2>/dev/null && ! ps -ww -o args= -p "$pgid" 2>/dev/null | grep -Fq -- ${qToken}; then printf '\\n${CANCEL_MARKER}token_mismatch_before_kill\\n'; exit 0; fi`,
-    `kill -KILL -"$pgid" 2>/dev/null || true; j=0; while [ "$j" -lt ${CANCEL_KILL_WAIT_POLLS} ]; do`,
-    `  if ${groupDead}; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi; sleep 0.1; j=$((j + 1)); done`,
-    `if ${groupDead}; then printf '\\n${CANCEL_MARKER}killed\\n'; exit 0; fi`,
-    `printf '\\n${CANCEL_MARKER}kill_sent_still_alive\\n'`,
-  ];
-  if (numberIsInteger(pgid) && pgid > 0) return ['(', `pgid=${pgid}`, ...body, ')'].join('\n');
-  const qPidFile = shellQuote(`${dir}/pid`);
-  return [
-    `cd ${shellQuote(repoPath)} && (pgid=''; ptok=''`,
-    `if [ -f ${qPidFile} ]; then IFS=' ' read -r pgid ptok _r < ${qPidFile} || true; fi`,
-    `if [ "$ptok" != ${qToken} ]; then printf '\\n${CANCEL_MARKER}not_launched\\n'; exit 0; fi`,
-    `case "$pgid" in ''|0|0*|*[!0-9]*) printf '\\n${CANCEL_MARKER}not_launched\\n'; exit 0 ;; esac`,
-    ...body, ')',
-  ].join('\n');
-}
-
-function parseLaunchOutput(raw, expectedToken) {
-  const value = extractMarkerValue(raw, LAUNCH_MARKER);
-  if (!value) return null;
-  const match = value.match(/^pgid:([0-9]+) token:([0-9a-f]+)(?: exit_code:([0-9]+))?$/u);
-  if (!match || match[2] !== expectedToken) return null;
-  const pgid = Number(match[1]);
-  const exitCode = match[3] !== undefined ? Number(match[3]) : null;
-  if (pgid <= 0 && exitCode === null) return null;
-  return {pgid: pgid > 0 ? pgid : null, token: match[2], exitCode};
-}
-
-function parseProbeOutput(raw) {
-  const value = extractMarkerValue(raw, PROBE_MARKER);
-  if (value === null) return {parseError: 'missing_probe_marker'};
-  const match = value.match(/^pgid:([0-9]*) ptok:([0-9a-f]*) rc:([0-9]*) etok:([0-9a-f]*)$/u);
-  if (!match) return {parseError: 'malformed_probe_marker'};
-  return {
-    pgid: POSITIVE_INT_PATTERN.test(match[1]) ? Number(match[1]) : null,
-    ptok: match[2] || null,
-    exitCode: NON_NEGATIVE_INT_PATTERN.test(match[3]) ? Number(match[3]) : null,
-    etok: match[4] || null,
-    parseError: null,
-  };
-}
-
-function decodeStatusPayload(statusB64) {
-  if (statusB64 === '') return null;
-  try {
-    return jsonParse(Buffer.from(statusB64, 'base64').toString('utf8'));
-  } catch (error) {
-    return {statusParseError: errorText(error)};
-  }
-}
-
-function isValidStatusPayload(parsed) {
-  if (!parsed || typeof parsed !== 'object') return false;
-  if (!arrayIncludes(BINARY_FLAGS, parsed.alive)) return false;
-  if (!arrayIncludes(BINARY_FLAGS, parsed.exitFilePresent)) return false;
-  if (parsed.exitCode !== null && !numberIsInteger(parsed.exitCode)) return false;
-  if (parsed.exitToken !== null && typeof parsed.exitToken !== 'string') return false;
-  return typeof parsed.statusB64 === 'string';
-}
-
-function parseStatusOutput(raw) {
-  const value = extractMarkerValue(raw, STATUS_MARKER);
-  if (!value) return null;
-  try {
-    const parsed = jsonParse(value);
-    if (!isValidStatusPayload(parsed)) return {parseError: 'invalid_status_schema'};
-    return {
-      alive: parsed.alive,
-      exitFilePresent: parsed.exitFilePresent === 1,
-      exitCode: parsed.exitCode,
-      exitToken: parsed.exitToken,
-      status: decodeStatusPayload(parsed.statusB64),
-    };
-  } catch (error) {
-    return {parseError: errorText(error)};
-  }
-}
-
 function runControlSsh(ctx, command, timeoutMs) {
   return ctx.sshRun(ctx.host.ip, {...ctx.effectiveOpts, timeoutMs}, command, timeoutMs);
 }
 
-async function cancelDetachedRemoteProcess({sshRun, host, effectiveOpts, dir, pgid, token}) {
+async function cancelDetachedRemoteProcess({
+  sshRun, host, effectiveOpts, dir, pgid, token, launchWaitPolls,
+}) {
   const cancelOpts = withExplicitSignalOption(effectiveOpts, null);
-  const command = buildDetachedCancelCommand({repoPath: host.repoPath, dir, pgid, token});
+  const command = buildDetachedCancelCommand({
+    repoPath: host.repoPath, dir, pgid, token, launchWaitPolls,
+  });
   try {
     const raw = await sshRun(
       host.ip, {...cancelOpts, timeoutMs: DETACHED_CANCEL_SSH_TIMEOUT_MS},
       command, DETACHED_CANCEL_SSH_TIMEOUT_MS,
     );
-    const marker = extractMarkerValue(raw, CANCEL_MARKER);
+    const marker = parseCancelOutput(raw);
     if (!marker) {
       return {cleanupStatus: 'missing_cancel_marker',
         cleanupError: 'cancel command returned no marker'};
@@ -332,8 +178,7 @@ async function cancelDetachedRemoteProcess({sshRun, host, effectiveOpts, dir, pg
 async function readDetachedStderrTail(ctx) {
   const {controlTimeoutMs} = computeControlBudget(ctx.runDeadlineAtMs, ctx.clock);
   const timeoutMs = Math.max(1, controlTimeoutMs || DETACHED_CONTROL_SSH_TIMEOUT_MS);
-  const command = `cd ${shellQuote(ctx.host.repoPath)} && ` +
-    `tail -n ${STDERR_TAIL_LINES} ${shellQuote(`${ctx.dir}/stderr.log`)} 2>/dev/null || true`;
+  const command = buildDetachedStderrTailCommand({repoPath: ctx.host.repoPath, dir: ctx.dir});
   try {
     const raw = await runControlSsh(ctx, command, timeoutMs);
     return {stderr: String(raw ?? ''), stderrReadError: null};
@@ -477,7 +322,10 @@ function cancelUnlaunched(ctx) {
 }
 
 async function probeAfterLaunchDisconnect(ctx) {
-  const command = buildDetachedProbeCommand({repoPath: ctx.host.repoPath, dir: ctx.dir});
+  const command = buildDetachedProbeCommand({
+    repoPath: ctx.host.repoPath, dir: ctx.dir, token: ctx.runToken,
+    launchWaitPolls: ctx.launchWaitPolls,
+  });
   for (;;) {
     const {controlTimeoutMs, cappedByRunDeadline} = await checkAbortOrDeadline(ctx, {
       pgid: null, lastStatus: null, shouldCancel: true,
@@ -515,23 +363,59 @@ async function probeAfterLaunchDisconnect(ctx) {
 }
 
 function resolveProbeLaunchOutcome(probe, runToken) {
-  if (probe.ptok === runToken && probe.pgid !== null) {
-    return {pgid: probe.pgid, immediateExitCode: null};
+  if (probe.fenceState === PROBE_FENCE_STATE.FENCED) {
+    return {action: PROBE_ACTION.RETRY_FENCED, pgid: null, immediateExitCode: null, reason: null};
   }
-  if (probe.etok === runToken && probe.exitCode !== null) {
-    return {pgid: null, immediateExitCode: probe.exitCode};
+  if (probe.fenceState === PROBE_FENCE_STATE.STARTED) {
+    if (probe.ptok === runToken && probe.pgid !== null) {
+      return {action: PROBE_ACTION.REATTACH, pgid: probe.pgid,
+        immediateExitCode: null, reason: null};
+    }
+    if (probe.etok === runToken && probe.exitCode !== null) {
+      return {action: PROBE_ACTION.REATTACH, pgid: null,
+        immediateExitCode: probe.exitCode, reason: null};
+    }
+    return {action: PROBE_ACTION.FAIL_CLOSED, pgid: null,
+      immediateExitCode: null, reason: 'started_token_mismatch'};
   }
-  return null;
+  return {action: PROBE_ACTION.FAIL_CLOSED, pgid: null,
+    immediateExitCode: null, reason: probe.fenceState};
+}
+
+async function recoverFromLaunchDisconnect(ctx, attempt, error) {
+  const probe = await probeAfterLaunchDisconnect(ctx);
+  const resolution = resolveProbeLaunchOutcome(probe, ctx.runToken);
+  if (resolution.action === PROBE_ACTION.REATTACH) {
+    return {reattached: true, pgid: resolution.pgid,
+      immediateExitCode: resolution.immediateExitCode};
+  }
+  if (resolution.action === PROBE_ACTION.FAIL_CLOSED) {
+    const cleanup = await cancelUnlaunched(ctx);
+    throw buildInfraFailure(DETACHED_FAILURE.LAUNCH_FAILED,
+      `detached workload launch on ${ctx.host.ip} fence state ${resolution.reason} without pid`,
+      {host: ctx.host.ip, runToken: ctx.runToken, fenceState: probe.fenceState,
+        failReason: resolution.reason, ...cleanup,
+        reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, error);
+  }
+  if (attempt >= MAX_LAUNCH_ATTEMPTS) {
+    throw buildInfraFailure(DETACHED_FAILURE.LAUNCH_FAILED,
+      `detached workload launch on ${ctx.host.ip} did not start after ${MAX_LAUNCH_ATTEMPTS} attempts`,
+      {host: ctx.host.ip, runToken: ctx.runToken, fenceState: probe.fenceState,
+        reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, error);
+  }
+  ctx.runToken = generateRunToken();
+  return {reattached: false, pgid: null, immediateExitCode: null};
 }
 
 async function launchDetachedRemoteProcess(ctx) {
-  const launchCommand = buildDetachedLaunchCommand({
-    repoPath: ctx.host.repoPath, dir: ctx.dir, token: ctx.runToken,
-    nodePath: ctx.host.nodePath, cliPath: ctx.cliPath, args: ctx.args,
-  });
   for (let attempt = 1; attempt <= MAX_LAUNCH_ATTEMPTS; attempt += 1) {
+    const launchCommand = buildDetachedLaunchCommand({
+      repoPath: ctx.host.repoPath, dir: ctx.dir, token: ctx.runToken,
+      nodePath: ctx.host.nodePath, cliPath: ctx.cliPath, args: ctx.args,
+      launchWaitPolls: ctx.launchWaitPolls,
+    });
     const {controlTimeoutMs, cappedByRunDeadline} = await checkAbortOrDeadline(ctx, {
-      pgid: null, lastStatus: null, shouldCancel: attempt > 1,
+      pgid: null, lastStatus: null, shouldCancel: false,
     });
     try {
       const raw = await runControlSsh(ctx, launchCommand, controlTimeoutMs);
@@ -559,15 +443,9 @@ async function launchDetachedRemoteProcess(ctx) {
           attribution: {...handled.classified, observerInfrastructure: true}, cause: error,
         });
       }
-      const recovered = resolveProbeLaunchOutcome(
-        await probeAfterLaunchDisconnect(ctx), ctx.runToken,
-      );
-      if (recovered) return recovered;
-      if (attempt >= MAX_LAUNCH_ATTEMPTS) {
-        throw buildInfraFailure(DETACHED_FAILURE.LAUNCH_FAILED,
-          `detached workload launch on ${ctx.host.ip} did not start after ${MAX_LAUNCH_ATTEMPTS} attempts`,
-          {host: ctx.host.ip, runToken: ctx.runToken,
-            reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, error);
+      const recovered = await recoverFromLaunchDisconnect(ctx, attempt, error);
+      if (recovered.reattached) {
+        return {pgid: recovered.pgid, immediateExitCode: recovered.immediateExitCode};
       }
     }
   }
@@ -577,12 +455,11 @@ async function launchDetachedRemoteProcess(ctx) {
 }
 
 async function throwExitTokenMismatchError(ctx, pgid, poll, lastStatus) {
-  const cleanup = poll.alive === 1 ?
-    await cancelDetachedRemoteProcess({...ctx, pgid, token: ctx.runToken}) : null;
+  const cleanup = await cancelDetachedRemoteProcess({...ctx, pgid, token: ctx.runToken});
   throw buildInfraFailure(DETACHED_FAILURE.EXIT_TOKEN_MISMATCH,
     `detached remote process ${pgid} on ${ctx.host.ip} exit-code token mismatch`,
     {host: ctx.host.ip, pgid, expectedToken: ctx.runToken, observedToken: poll.exitToken,
-      observedExitCode: poll.exitCode, lastStatus, ...(cleanup || {}),
+      observedExitCode: poll.exitCode, lastStatus, ...cleanup,
       reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, null);
 }
 
@@ -601,11 +478,12 @@ async function evaluatePollOutcome(ctx, pgid, poll, lastStatus) {
     return {done: true, exitCode: poll.exitCode};
   }
   if (poll.alive === 1) return {done: false, exitCode: null};
+  const cleanup = await cancelDetachedRemoteProcess({...ctx, pgid, token: ctx.runToken});
   const {stderr, stderrReadError} = await readDetachedStderrTail(ctx);
   throw buildInfraFailure(DETACHED_FAILURE.PROCESS_VANISHED,
     `detached remote process ${pgid} on ${ctx.host.ip} vanished without writing exit-code`,
     {host: ctx.host.ip, pgid, runToken: ctx.runToken, lastStatus, stderr,
-      ...(stderrReadError ? {stderrReadError} : {}),
+      ...(stderrReadError ? {stderrReadError} : {}), ...cleanup,
       reconnectStats: snapshotReconnectStats(ctx.reconnectState)}, null);
 }
 
@@ -646,8 +524,12 @@ async function pollDetachedUntilExit(ctx, pgid) {
   }
 }
 
-function resolveNonNegativeMs(candidate, fallback) {
-  return numberIsFinite(candidate) && candidate >= 0 ? candidate : fallback;
+function resolveNonNegativeMs(candidate, defaultMs) {
+  return numberIsFinite(candidate) && candidate >= 0 ? candidate : defaultMs;
+}
+
+function resolvePositiveInt(candidate, defaultValue) {
+  return numberIsInteger(candidate) && candidate > 0 ? candidate : defaultValue;
 }
 
 function resolveDeadlineAtMs(clock, timeoutMs, deadlineAtMs, defaultWindowMs) {
@@ -671,16 +553,16 @@ function resolveRuntimeDeps(opts) {
 
 async function runDetachedRemoteProcess(options) {
   const {clock, sleep, maxWindowMs} = resolveRuntimeDeps(options);
-  const runToken = randomBytes(RUN_TOKEN_BYTES).toString('hex');
-  if (!RUN_TOKEN_PATTERN.test(runToken)) throw new Error('generated runToken failed format check');
   const ctx = {
     sshRun: options.sshRun, host: options.host, effectiveOpts: options.effectiveOpts || {},
-    dir: options.dir, cliPath: options.cliPath, args: options.args || [], runToken,
+    dir: options.dir, cliPath: options.cliPath, args: options.args || [],
+    runToken: generateRunToken(),
     runDeadlineAtMs: resolveDeadlineAtMs(
       clock, options.timeoutMs, options.deadlineAtMs, DEFAULT_MAX_DISCONNECT_WINDOW_MS,
     ),
     signal: options.signal ?? null, clock, sleep,
     pollIntervalMs: resolveNonNegativeMs(options.pollIntervalMs, DEFAULT_POLL_INTERVAL_MS),
+    launchWaitPolls: resolvePositiveInt(options.launchWaitPolls, LAUNCH_WAIT_POLLS),
     reconnectState: createReconnectState(maxWindowMs),
   };
   const launched = await launchDetachedRemoteProcess(ctx);

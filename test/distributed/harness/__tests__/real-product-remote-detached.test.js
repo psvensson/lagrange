@@ -20,6 +20,7 @@ import {
   arraySome,
   jsonParse,
   stringIncludes,
+  stringReplace,
   stringSplit,
   stringTrim,
 } from '../real-product-captured-intrinsics.js';
@@ -211,14 +212,73 @@ function buildHeartbeatWorkloadScript(recordJson) {
   ].join('\n');
 }
 
-function buildGrandchildWorkloadScript(grandchildPidFile) {
+function buildGrandchildWorkloadScript(grandchildPidFile, childPidFile = null) {
   return [
     'import {spawn} from \'node:child_process\';',
     'import fs from \'node:fs\';',
+    ...(childPidFile ?
+      [`fs.writeFileSync(${JSON.stringify(childPidFile)}, String(process.pid), 'utf8');`] : []),
     'const child = spawn(process.execPath, [\'-e\', \'setTimeout(() => {}, 30000);\'], {stdio: \'ignore\'});',
     `fs.writeFileSync(${JSON.stringify(grandchildPidFile)}, String(child.pid), 'utf8');`,
     'setTimeout(() => {}, 30000);',
   ].join('\n');
+}
+
+function buildTokenLoggingWorkloadScript(invocationsFile) {
+  return [
+    'import fs from \'node:fs\';',
+    'const args = {};',
+    'for (let i = 2; i < process.argv.length; i += 2) args[process.argv[i]] = process.argv[i + 1];',
+    `fs.appendFileSync(${JSON.stringify(invocationsFile)}, \`\${process.pid} \${args['--run-token']}\\n\`);`,
+    'setTimeout(() => process.exit(0), 60);',
+  ].join('\n');
+}
+
+function extractLaunchToken(command) {
+  const match = command.match(/--run-token '([0-9a-f]+)'/u);
+  assert.ok(match, 'launch command must include quoted --run-token');
+  return match[1];
+}
+
+function extractSetsidWrapperLine(command) {
+  const line = arrayFilter(
+    stringSplit(command, '\n'),
+    (entry) => stringIncludes(entry, 'setsid sh -c'),
+  )[0];
+  assert.ok(line, 'launch command must include setsid wrapper invocation');
+  return line;
+}
+
+async function waitForCondition(predicate, timeoutMs = 4_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
+}
+
+function readNonEmptyLines(filePath) {
+  if (!fs.existsSync(filePath)) return [];
+  return arrayFilter(
+    stringSplit(fs.readFileSync(filePath, 'utf8'), '\n'),
+    (line) => stringTrim(line) !== '',
+  );
+}
+
+function settlePromise(promise) {
+  return promise.then(
+    (value) => ({ok: true, value}),
+    (error) => ({ok: false, error}),
+  );
+}
+function killPidBestEffort(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch {
+    // Already exited.
+  }
 }
 
 async function waitForFileContent(filePath, timeoutMs = 4_000) {
@@ -926,5 +986,367 @@ describe('real-product-remote-detached canonical detached execution', () => {
         error.observerInfrastructure === true &&
         error.diagnostic.observerInfrastructure === true,
     );
+  });
+
+  it('9a) atomic symlink launch fence cancels delayed Attempt 1 wrapper and retries once with ' +
+    'a fresh runToken without duplicate execution', async (t) => {
+    const repoDir = createScratchRepo(t, 'fence-probe-wins');
+    const invocationsFile = path.join(repoDir, 'invocations-a.log');
+    writeMinimalCliScript(repoDir, 'fence-cli.js',
+      buildTokenLoggingWorkloadScript(invocationsFile));
+    const launchTokens = [];
+    let delayedWrapperLine = null;
+    let delayedFullCommand = null;
+    let delayedTriggered = false;
+    const delayedRuns = [];
+    const {sshRun} = createLocalSshHarness({
+      beforeCommand: ({command}) => {
+        if (!stringIncludes(command, '__detached_launch=')) return undefined;
+        const token = extractLaunchToken(command);
+        launchTokens.push(token);
+        if (launchTokens.length === 1) {
+          delayedFullCommand = command;
+          delayedWrapperLine = extractSetsidWrapperLine(command);
+          throw createSshDisconnectError('SSH dropped before Attempt 1 wrapper ran');
+        }
+        return undefined;
+      },
+      afterCommand: ({command}) => {
+        if (stringIncludes(command, '__detached_launch=') &&
+            launchTokens.length === 2 && !delayedTriggered) {
+          delayedTriggered = true;
+          // Fire both the delayed raw setsid wrapper AND the delayed outer launch
+          // command AFTER Attempt 2 has launched to prove Attempt 1 exits 0 on
+          // EEXIST without running the workload or deleting Attempt 2 control files.
+          delayedRuns.push(settlePromise(runLocalPosixShell(delayedWrapperLine, 5_000)));
+          delayedRuns.push(settlePromise(runLocalPosixShell(delayedFullCommand, 5_000)));
+        }
+        return undefined;
+      },
+    });
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+    const res = await runDetachedRemoteProcess({
+      sshRun,
+      host,
+      dir: 'run-fence-a',
+      cliPath: 'fence-cli.js',
+      args: [],
+      timeoutMs: 10_000,
+      pollIntervalMs: 25,
+      launchWaitPolls: 20,
+      sleep: cappedTestSleep(25),
+    });
+    const delayedOutcomes = await Promise.all(delayedRuns);
+    assert.equal(delayedOutcomes.length, 2);
+    assert.equal(delayedOutcomes[0].ok, true, 'delayed setsid wrapper exits 0 on EEXIST');
+    assert.equal(delayedOutcomes[1].ok, false, 'delayed full launch command aborts on cancelled fence');
+    assert.equal(res.exitCode, 0);
+    assert.equal(launchTokens.length, 2);
+    assert.notEqual(launchTokens[0], launchTokens[1], 'fenced retry must mint a fresh runToken');
+    assert.equal(res.runToken, launchTokens[1]);
+    const lines = readNonEmptyLines(invocationsFile);
+    assert.equal(lines.length, 1, `expected strictly 1 workload invocation, got ${lines.length}`);
+    assert.equal(stringIncludes(lines[0], launchTokens[1]), true);
+    assert.equal(
+      fs.readlinkSync(path.join(repoDir, 'run-fence-a', `launch.fence.${launchTokens[0]}`)),
+      `cancelled:${launchTokens[0]}`,
+    );
+  });
+
+  it('9b) atomic symlink launch fence waits for delayed pid when wrapper acquires started ' +
+    'and reattaches without starting Attempt 2', async (t) => {
+    const repoDir = createScratchRepo(t, 'fence-wrapper-wins');
+    const invocationsFile = path.join(repoDir, 'invocations-b.log');
+    writeMinimalCliScript(repoDir, 'fence-cli.js',
+      buildTokenLoggingWorkloadScript(invocationsFile));
+    const runDir = path.join(repoDir, 'run-fence-b');
+    let launchCalls = 0;
+    let probeCalls = 0;
+    let attempt1Token = null;
+    const backgroundRuns = [];
+    const {sshRun} = createLocalSshHarness({
+      beforeCommand: async ({command}) => {
+        if (stringIncludes(command, '__detached_probe=')) {
+          probeCalls += 1;
+          return undefined;
+        }
+        if (!stringIncludes(command, '__detached_launch=')) return undefined;
+        launchCalls += 1;
+        if (launchCalls === 1) {
+          attempt1Token = extractLaunchToken(command);
+          const delayedCommand = stringReplace(
+            command,
+            'export LAGRANGE_DETACHED_RUN_TOKEN="$token"',
+            'sleep 0.25; export LAGRANGE_DETACHED_RUN_TOKEN="$token"',
+          );
+          assert.notEqual(delayedCommand, command, 'wrapper delay injection must match');
+          backgroundRuns.push(settlePromise(runLocalPosixShell(delayedCommand, 10_000)));
+          const fencePath = path.join(runDir, `launch.fence.${attempt1Token}`);
+          const acquired = await waitForCondition(() => fs.lstatSync(fencePath,
+            {throwIfNoEntry: false}) !== undefined, 3_000);
+          assert.equal(acquired, true, 'wrapper must acquire started fence before disconnect');
+          assert.equal(fs.readlinkSync(fencePath), `started:${attempt1Token}`);
+          assert.equal(fs.existsSync(path.join(runDir, 'pid')), false,
+            'pid must not be published yet when SSH disconnects');
+          throw createSshDisconnectError('SSH dropped between started fence and pid publication');
+        }
+        return undefined;
+      },
+    });
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+    const res = await runDetachedRemoteProcess({
+      sshRun,
+      host,
+      dir: 'run-fence-b',
+      cliPath: 'fence-cli.js',
+      args: [],
+      timeoutMs: 10_000,
+      pollIntervalMs: 25,
+      launchWaitPolls: 40,
+      sleep: cappedTestSleep(25),
+    });
+    await Promise.all(backgroundRuns);
+    assert.equal(res.exitCode, 0);
+    assert.equal(launchCalls, 1, 'must reattach to Attempt 1 and never spawn Attempt 2');
+    assert.equal(probeCalls, 1);
+    assert.equal(res.runToken, attempt1Token);
+    const lines = readNonEmptyLines(invocationsFile);
+    assert.equal(lines.length, 1, 'workload must execute strictly once');
+    assert.equal(stringIncludes(lines[0], attempt1Token), true);
+  });
+
+  it('9c) wrapper acquiring started fence without ever publishing pid fails closed without ' +
+    'spawning a duplicate and sweeps any env-token orphan on pgid === null cancel', async (t) => {
+    const repoDir = createScratchRepo(t, 'fence-started-no-pid');
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+
+    // Case 1: wrapper crashes immediately after acquiring started:<token> (no orphan alive).
+    const crashedDir = path.join(repoDir, 'run-fence-c-dead');
+    let deadLaunchCalls = 0;
+    const deadHarness = createLocalSshHarness({
+      beforeCommand: ({command}) => {
+        if (!stringIncludes(command, '__detached_launch=')) return undefined;
+        deadLaunchCalls += 1;
+        const token = extractLaunchToken(command);
+        fs.mkdirSync(crashedDir, {recursive: true});
+        fs.symlinkSync(`started:${token}`, path.join(crashedDir, `launch.fence.${token}`));
+        throw createSshDisconnectError('SSH dropped after wrapper crashed pre-pid');
+      },
+    });
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: deadHarness.sshRun,
+        host,
+        dir: 'run-fence-c-dead',
+        cliPath: 'unused.js',
+        args: [],
+        timeoutMs: 10_000,
+        launchWaitPolls: 6,
+        sleep: cappedTestSleep(15),
+      }),
+      (error) => {
+        assert.equal(error.code, 'remote_detached_launch_failed');
+        assert.equal(error.observerInfrastructure, true);
+        assert.equal(error.diagnostic.fenceState, 'started_no_pid');
+        assert.equal(error.diagnostic.failReason, 'started_no_pid');
+        assert.equal(error.diagnostic.cleanupStatus, 'started_no_pid_already_exited');
+        return true;
+      },
+    );
+    assert.equal(deadLaunchCalls, 1, 'must fail closed without spawning Attempt 2');
+
+    // Case 2: wrapper acquires started:<token>, spawns an env-tagged detached orphan without
+    // writing pid -> probe fails closed and pgid===null cancel sweeps the orphan by env token.
+    const orphanDir = path.join(repoDir, 'run-fence-c-orphan');
+    const orphanPidFile = path.join(repoDir, 'no-pid-orphan.pid');
+    let orphanPid = null;
+    let orphanLaunchCalls = 0;
+    t.after(() => {
+      forceKillProcessGroup(orphanPid);
+      killPidBestEffort(orphanPid);
+    });
+    const orphanHarness = createLocalSshHarness({
+      beforeCommand: async ({command}) => {
+        if (!stringIncludes(command, '__detached_launch=')) return undefined;
+        orphanLaunchCalls += 1;
+        const token = extractLaunchToken(command);
+        fs.mkdirSync(orphanDir, {recursive: true});
+        fs.symlinkSync(`started:${token}`, path.join(orphanDir, `launch.fence.${token}`));
+        const orphan = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000);'], {
+          detached: true,
+          stdio: 'ignore',
+          env: {...process.env, LAGRANGE_DETACHED_RUN_TOKEN: token},
+        });
+        orphan.unref();
+        orphanPid = orphan.pid;
+        fs.writeFileSync(orphanPidFile, String(orphanPid), 'utf8');
+        assert.equal(isPidAlive(orphanPid), true);
+        throw createSshDisconnectError('SSH dropped after detached orphan started without pid');
+      },
+    });
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: orphanHarness.sshRun,
+        host,
+        dir: 'run-fence-c-orphan',
+        cliPath: 'unused.js',
+        args: [],
+        timeoutMs: 10_000,
+        launchWaitPolls: 6,
+        sleep: cappedTestSleep(15),
+      }),
+      (error) => {
+        assert.equal(error.code, 'remote_detached_launch_failed');
+        assert.equal(error.diagnostic.fenceState, 'started_no_pid');
+        assert.ok(
+          error.diagnostic.cleanupStatus === 'swept_terminated' ||
+          error.diagnostic.cleanupStatus === 'swept_killed',
+          `unexpected cleanupStatus: ${error.diagnostic.cleanupStatus}`,
+        );
+        return true;
+      },
+    );
+    assert.equal(orphanLaunchCalls, 1, 'must never spawn Attempt 2 on started_no_pid');
+    assert.equal(isPidAlive(orphanPid), false,
+      'pgid === null cancel must sweep env-token orphan when pid was never published');
+  });
+
+  it('10) wrapper SIGKILL with surviving unrelated-argv grandchild triggers PGID env-token ' +
+    'cleanup on PROCESS_VANISHED and EXIT_TOKEN_MISMATCH', async (t) => {
+    const repoDir = createScratchRepo(t, 'orphan-pgid-cleanup');
+    const host = {ip: '10.0.0.9', repoPath: repoDir, nodePath: process.execPath};
+
+    // Part A: PROCESS_VANISHED after SIGKILL of wrapper + direct child leaves ONLY the
+    // unrelated-argv grandchild (`node -e setTimeout(...)`) alive in PGID.
+    const childPidFileA = path.join(repoDir, 'child-a.pid');
+    const gcPidFileA = path.join(repoDir, 'gc-a.pid');
+    writeMinimalCliScript(repoDir, 'orphan-a.js',
+      buildGrandchildWorkloadScript(gcPidFileA, childPidFileA));
+    let pgidA = null;
+    let childPidA = null;
+    let gcPidA = null;
+    let pollCountA = 0;
+    t.after(() => {
+      forceKillProcessGroup(pgidA);
+      killPidBestEffort(childPidA);
+      killPidBestEffort(gcPidA);
+    });
+    const vanishHarness = createLocalSshHarness({
+      afterCommand: async ({command, stdout}) => {
+        if (stringIncludes(command, '__detached_launch=')) {
+          const match = stdout.match(/pgid:([0-9]+)/u);
+          if (match) pgidA = Number(match[1]);
+          childPidA = Number(await waitForFileContent(childPidFileA, 5_000));
+          gcPidA = Number(await waitForFileContent(gcPidFileA, 5_000));
+          assert.equal(isPidAlive(pgidA), true);
+          assert.equal(isPidAlive(childPidA), true);
+          assert.equal(isPidAlive(gcPidA), true);
+        }
+        if (stringIncludes(command, '__detached_status=')) {
+          pollCountA += 1;
+          if (pollCountA === 1) {
+            killPidBestEffort(pgidA);
+            killPidBestEffort(childPidA);
+            const leaderDead = await waitForCondition(
+              () => !isPidAlive(pgidA) && !isPidAlive(childPidA), 2_000,
+            );
+            assert.equal(leaderDead, true, 'wrapper and direct child must die before next poll');
+            assert.equal(isPidAlive(gcPidA), true,
+              'unrelated-argv grandchild must still be alive before cancel');
+          }
+        }
+        return undefined;
+      },
+    });
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: vanishHarness.sshRun,
+        host,
+        dir: 'run-vanish-orphan',
+        cliPath: 'orphan-a.js',
+        args: [],
+        timeoutMs: 10_000,
+        pollIntervalMs: 25,
+        sleep: cappedTestSleep(25),
+      }),
+      (error) => {
+        assert.equal(error.code, 'remote_process_vanished');
+        assert.equal(error.observerInfrastructure, true);
+        assert.ok(
+          error.diagnostic.cleanupStatus === 'terminated' ||
+          error.diagnostic.cleanupStatus === 'killed',
+          `unexpected PROCESS_VANISHED cleanupStatus: ${error.diagnostic.cleanupStatus}`,
+        );
+        return true;
+      },
+    );
+    assert.equal(isPidAlive(gcPidA), false,
+      'surviving unrelated-argv grandchild must be dead after PROCESS_VANISHED cleanup');
+
+    // Part B: EXIT_TOKEN_MISMATCH with wrapper dead (poll.alive === 0) must still clean up
+    // surviving unrelated-argv grandchild in PGID.
+    const childPidFileB = path.join(repoDir, 'child-b.pid');
+    const gcPidFileB = path.join(repoDir, 'gc-b.pid');
+    writeMinimalCliScript(repoDir, 'orphan-b.js',
+      buildGrandchildWorkloadScript(gcPidFileB, childPidFileB));
+    let pgidB = null;
+    let childPidB = null;
+    let gcPidB = null;
+    let pollCountB = 0;
+    t.after(() => {
+      forceKillProcessGroup(pgidB);
+      killPidBestEffort(childPidB);
+      killPidBestEffort(gcPidB);
+    });
+    const mismatchHarness = createLocalSshHarness({
+      afterCommand: async ({command, stdout}) => {
+        if (stringIncludes(command, '__detached_launch=')) {
+          const match = stdout.match(/pgid:([0-9]+)/u);
+          if (match) pgidB = Number(match[1]);
+          childPidB = Number(await waitForFileContent(childPidFileB, 5_000));
+          gcPidB = Number(await waitForFileContent(gcPidFileB, 5_000));
+          assert.equal(isPidAlive(gcPidB), true);
+        }
+        if (stringIncludes(command, '__detached_status=')) {
+          pollCountB += 1;
+          if (pollCountB === 1) {
+            killPidBestEffort(pgidB);
+            killPidBestEffort(childPidB);
+            await waitForCondition(() => !isPidAlive(pgidB) && !isPidAlive(childPidB), 2_000);
+            fs.writeFileSync(
+              path.join(repoDir, 'run-mismatch-orphan', 'exit-code'),
+              `0 ${'f'.repeat(32)}\n`,
+              'utf8',
+            );
+            assert.equal(isPidAlive(gcPidB), true);
+          }
+        }
+        return undefined;
+      },
+    });
+    await assert.rejects(
+      runDetachedRemoteProcess({
+        sshRun: mismatchHarness.sshRun,
+        host,
+        dir: 'run-mismatch-orphan',
+        cliPath: 'orphan-b.js',
+        args: [],
+        timeoutMs: 10_000,
+        pollIntervalMs: 25,
+        sleep: cappedTestSleep(25),
+      }),
+      (error) => {
+        assert.equal(error.code, 'remote_exit_token_mismatch');
+        assert.equal(error.observerInfrastructure, true);
+        assert.ok(
+          error.diagnostic.cleanupStatus === 'terminated' ||
+          error.diagnostic.cleanupStatus === 'killed',
+          `unexpected EXIT_TOKEN_MISMATCH cleanupStatus: ${error.diagnostic.cleanupStatus}`,
+        );
+        return true;
+      },
+    );
+    assert.equal(isPidAlive(gcPidB), false,
+      'surviving unrelated-argv grandchild must be dead after EXIT_TOKEN_MISMATCH cleanup');
   });
 });
