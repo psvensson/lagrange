@@ -22,6 +22,7 @@ import {
 } from '../../src/raft/snapshot-install-constants.js';
 import {
   gatherRetentionPins,
+  pinGenerationInProcess,
   RAFT_SNAPSHOT_RETAINED_GENERATION_COUNT,
   sweepCheckpointGenerations,
 } from '../../src/raft/snapshot-retention.js';
@@ -382,6 +383,82 @@ test('async sweep deletes off-main-thread via fs.promises.rm without fs.rmSync',
         'newest generation retained intact');
     } finally {
       fs.rmSync = origRmSync;
+      fs.rmSync(workDir, {recursive: true, force: true});
+    }
+  });
+
+test('async sweep detaches namespace synchronously so concurrent publish/pin survives and cleans crash-leftover .sweeping-*',
+  async (t) => {
+    const workDir = makeWorkDir();
+    const origPromisesRm = fs.promises.rm;
+    let releasePin = null;
+    try {
+      const {checkpointsRoot} =
+        await buildGenerationRoot(workDir, GENERATION_COUNT);
+      // Prepare a valid donor generation outside checkpointsRoot to re-publish
+      // into checkpointsRoot/1 while async deletion of old gen 1 is in-flight.
+      const donorRoot = path.join(workDir, 'donor-checkpoints');
+      const donorSource = path.join(workDir, 'donor-source');
+      fs.mkdirSync(donorSource, {recursive: true});
+      await createSealedSourceGeneration({
+        workDir: donorSource,
+        checkpointsRoot: donorRoot,
+        partitionId: PARTITION_ID,
+        stateTable: STATE_TABLE,
+        term: TERM,
+        identity: IDENTITY,
+        entryCount: 1,
+      });
+      // Seed a crash-leftover .sweeping-* dir and a live .staging-* dir.
+      const orphanSweepingDir = path.join(checkpointsRoot, '.sweeping-99-deadbeef');
+      const liveStagingDir = path.join(checkpointsRoot, '.staging-keepme');
+      fs.mkdirSync(orphanSweepingDir, {recursive: true});
+      fs.writeFileSync(path.join(orphanSweepingDir, RAFT_CHECKPOINT_PAYLOAD_FILE), 'orphan');
+      fs.mkdirSync(liveStagingDir, {recursive: true});
+
+      let injectedConcurrentPublish = false;
+      let listedBeforeFirstAsyncRm = null;
+      fs.promises.rm = async (targetPath, opts) => {
+        if (!injectedConcurrentPublish) {
+          injectedConcurrentPublish = true;
+          listedBeforeFirstAsyncRm = listCheckpointGenerations(checkpointsRoot);
+          // Re-publish a fresh generation 1 and pin it mid-sweep!
+          fs.cpSync(
+            generationDir(donorRoot, 1),
+            generationDir(checkpointsRoot, 1),
+            {recursive: true},
+          );
+          releasePin = pinGenerationInProcess(checkpointsRoot, 1);
+        }
+        return origPromisesRm.call(fs.promises, targetPath, opts);
+      };
+
+      const report = await sweepCheckpointGenerations({
+        checkpointsRoot,
+        retainedGenerationCount: 2,
+        pinnedGenerationIndexes: NO_PINS,
+      });
+      t.ok(injectedConcurrentPublish, 'anti-vacuous: async rm hook ran during sweep');
+      t.same(listedBeforeFirstAsyncRm, [3, 4],
+        'generations 1 and 2 were detached from numeric namespace BEFORE first async rm yield');
+      t.same(report.removed, [1, 2], 'original older generations reported removed');
+      t.equal(
+        readCheckpoint({checkpointDir: generationDir(checkpointsRoot, 1)}).outcome,
+        RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID,
+        'concurrently published & pinned generation 1 survived async sweep intact',
+      );
+      t.same(listCheckpointGenerations(checkpointsRoot), [1, 3, 4],
+        'live numeric namespace retains fresh gen 1 alongside kept gens 3 and 4');
+      t.notOk(fs.existsSync(orphanSweepingDir),
+        'crash-leftover .sweeping-* directory cleaned asynchronously');
+      t.ok(fs.existsSync(liveStagingDir),
+        '.staging-* directory is never touched by .sweeping-* cleanup');
+      const leftoverSweeping = fs.readdirSync(checkpointsRoot)
+        .filter((name) => name.startsWith('.sweeping-'));
+      t.same(leftoverSweeping, [], 'zero .sweeping-* directories remain after sweep');
+    } finally {
+      releasePin?.();
+      fs.promises.rm = origPromisesRm;
       fs.rmSync(workDir, {recursive: true, force: true});
     }
   });

@@ -12,6 +12,7 @@ import {isMainThread, parentPort, workerData, Worker} from 'node:worker_threads'
 
 import Database from 'better-sqlite3';
 
+import {readRaftDurabilityClockMs} from '../diagnostics/raft-durability-census.js';
 import {
   canonicalJsonBytes,
   readCanonicalJson,
@@ -62,8 +63,10 @@ const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
 // ends-on: SQLite lock contention on source replica database clears
 const WORKER_SQLITE_TIMEOUT_MS = 5000;
 const PRAGMA_SYNCHRONOUS_OFF = 'synchronous = OFF';
+const PRAGMA_BUSY_TIMEOUT_ZERO = 'busy_timeout = 0';
 const VACUUM_INTO_SQL = 'VACUUM INTO ?';
 const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
+const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 
 function resolveSnapshotIoWorkerScriptPath() {
   return resolvePackagedRuntimeFile({
@@ -428,6 +431,7 @@ function readRaftRsCheckpointFacts(copyDb, groupId) {
 }
 
 function backupCheckpointInWorker({sourceDbPath, stagingPayloadPath}) {
+  fs.rmSync(stagingPayloadPath, {force: true});
   const sourceConn = new Database(sourceDbPath, {
     readonly: true,
     timeout: WORKER_SQLITE_TIMEOUT_MS,
@@ -556,18 +560,44 @@ function fileDigestInWorker({filePath}) {
   return {exists: true, ...streamedFileDigestSync(filePath)};
 }
 
-function walCheckpointPassiveInWorker({sourceDbPath}) {
+function normalizeWalCheckpointRow(rows) {
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  return {
+    busy: Number.isFinite(row?.busy) ? row.busy : 0,
+    log: Number.isFinite(row?.log) ? row.log : 0,
+    checkpointed: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
+  };
+}
+
+function walCheckpointPassiveInWorker({sourceDbPath, allowTruncate = false}) {
   const conn = new Database(sourceDbPath, {
     fileMustExist: true,
     timeout: WORKER_SQLITE_TIMEOUT_MS,
   });
   try {
-    const rows = conn.pragma(WAL_CHECKPOINT_PASSIVE_PRAGMA);
-    const row = Array.isArray(rows) ? rows[0] : rows;
+    const passiveStartMs = readRaftDurabilityClockMs();
+    const passive = normalizeWalCheckpointRow(
+      conn.pragma(WAL_CHECKPOINT_PASSIVE_PRAGMA));
+    const passiveDurationMs = readRaftDurabilityClockMs() - passiveStartMs;
+    if (!allowTruncate || passive.busy !== 0 || passive.log <= 0 ||
+        passive.checkpointed !== passive.log) {
+      return {
+        passive,
+        passiveDurationMs,
+        truncate: null,
+        truncateDurationMs: 0,
+      };
+    }
+    conn.pragma(PRAGMA_BUSY_TIMEOUT_ZERO);
+    const truncateStartMs = readRaftDurabilityClockMs();
+    const truncate = normalizeWalCheckpointRow(
+      conn.pragma(WAL_CHECKPOINT_TRUNCATE_PRAGMA));
+    const truncateDurationMs = readRaftDurabilityClockMs() - truncateStartMs;
     return {
-      busy: Number.isFinite(row?.busy) ? row.busy : 0,
-      log: Number.isFinite(row?.log) ? row.log : 0,
-      checkpointed: Number.isFinite(row?.checkpointed) ? row.checkpointed : 0,
+      passive,
+      passiveDurationMs,
+      truncate,
+      truncateDurationMs,
     };
   } finally {
     conn.close();
