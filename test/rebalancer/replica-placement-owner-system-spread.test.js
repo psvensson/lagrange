@@ -271,6 +271,33 @@ function completeOperationInLedgerAndCache(ledger, cache, row) {
   }
 }
 
+function shouldDelaySlowNodeRow(row, round, pendingSinceRound, delaySlowNodes) {
+  return delaySlowNodes &&
+    row.type === OperationType.ADD &&
+    SLOW_NODES.has(row.target_node_id) &&
+    round === pendingSinceRound.get(row.operation_id);
+}
+
+async function drainSimulationRounds({owner, ledger, cache, delaySlowNodes}) {
+  const pendingSinceRound = new Map();
+  for (let round = 0; round < MAX_SIMULATION_ROUNDS; round += 1) {
+    const openRows = ledger.db.prepare(
+      'SELECT operation_id, type, partition_id, replica_id, source_replica_id, ' +
+        'target_node_id FROM replica_operations WHERE completed_at IS NULL ORDER BY rowid',
+    ).all();
+    if (openRows.length === 0) break;
+    for (const row of openRows) {
+      if (!pendingSinceRound.has(row.operation_id)) {
+        pendingSinceRound.set(row.operation_id, round);
+      }
+      if (shouldDelaySlowNodeRow(row, round, pendingSinceRound, delaySlowNodes)) continue;
+      completeOperationInLedgerAndCache(ledger, cache, row);
+    }
+    owner.notify(PLACEMENT_TRIGGER.LEDGER_COMMIT);
+    await owner.awaitCurrentWorkIdle();
+  }
+}
+
 async function runSevenNodeFormationSimulation({
   delaySlowNodes = false,
   sourceLimit = null,
@@ -315,27 +342,7 @@ async function runSevenNodeFormationSimulation({
   try {
     owner.setLeader(true);
     await owner.awaitCurrentWorkIdle();
-    const pendingSinceRound = new Map();
-    for (let round = 0; round < MAX_SIMULATION_ROUNDS; round += 1) {
-      const openRows = ledger.db.prepare(
-        'SELECT operation_id, type, partition_id, replica_id, source_replica_id, ' +
-          'target_node_id FROM replica_operations WHERE completed_at IS NULL ORDER BY rowid',
-      ).all();
-      if (openRows.length === 0) break;
-      for (const row of openRows) {
-        if (!pendingSinceRound.has(row.operation_id)) {
-          pendingSinceRound.set(row.operation_id, round);
-        }
-        const delayed = delaySlowNodes &&
-          row.type === OperationType.ADD &&
-          SLOW_NODES.has(row.target_node_id) &&
-          round === pendingSinceRound.get(row.operation_id);
-        if (delayed) continue;
-        completeOperationInLedgerAndCache(ledger, cache, row);
-      }
-      owner.notify(PLACEMENT_TRIGGER.LEDGER_COMMIT);
-      await owner.awaitCurrentWorkIdle();
-    }
+    await drainSimulationRounds({owner, ledger, cache, delaySlowNodes});
 
     const addRows = ledger.db.prepare(
       'SELECT partition_id, target_node_id FROM replica_operations WHERE type = ?',
