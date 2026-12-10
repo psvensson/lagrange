@@ -145,7 +145,8 @@ function createCdcPropagationProgress(owner, source, targets) {
     cache: owner.systemTableCache, tree: owner.latencyTreeService, router: owner.messageRouter,
     port: source.raft, sourceLifetime: source.cdcCommitLifetime,
     sourceGroupId: source.groupId, sourceCoverage: emptyCdcCoverage(), targets: [], nextLeaf: 0,
-    revision: 0, observedPlan: null, observedRevision: null};
+    revision: 0, observedPlan: null, observedRevision: null,
+    cachedCoverageRevision: -1, cachedCoverageBinding: null, cachedCoverageState: null};
   refreshCdcPropagationRoutes(progress, targets);
   return progress;
 }
@@ -177,8 +178,22 @@ function cdcPropagationProgressCurrent(progress) {
 }
 
 function cdcPropagationCoverage(progress, binding) {
-  return cdcCoverageState([progress.sourceCoverage,
+  const revision = progress.revision;
+  if (
+    Number.isInteger(revision) &&
+    progress.cachedCoverageRevision === revision &&
+    progress.cachedCoverageBinding === binding
+  ) {
+    return progress.cachedCoverageState;
+  }
+  const state = cdcCoverageState([progress.sourceCoverage,
     ...progress.targets.map((leaf) => leaf.coverage)], binding);
+  if (Number.isInteger(revision)) {
+    progress.cachedCoverageRevision = revision;
+    progress.cachedCoverageBinding = binding;
+    progress.cachedCoverageState = state;
+  }
+  return state;
 }
 
 function nextUncoveredLeaf(progress, passState) {

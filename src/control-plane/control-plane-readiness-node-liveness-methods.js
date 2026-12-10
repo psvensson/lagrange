@@ -1,3 +1,4 @@
+import {types} from 'node:util';
 import {COLUMN, STATE, TABLES} from '../constants/index.js';
 import {TRANSPORT_EVENT} from '../constants/transport.js';
 import {readWiredCollaborator} from './control-plane-readiness-collaborators.js';
@@ -17,6 +18,8 @@ const objectEntries = Object.entries;
 const objectFromEntries = Object.fromEntries;
 const objectFreeze = Object.freeze;
 const objectIsFrozen = Object.isFrozen;
+const isProxy = types.isProxy.bind(types);
+const MAX_NODE_LIVENESS_SOURCE_EVIDENCE_CACHE_ENTRIES = 256;
 
 const CONNECTED_TRANSPORT_STATE = String(STATE.CONNECTED).toLowerCase();
 const NODE_LIVENESS_TRANSPORT_EVENTS = objectFreeze([
@@ -54,8 +57,9 @@ function matchesCachedLivenessEvidence(
 
 function resolveLivenessEvidenceCacheKey(nodeId, nodeRow) {
   if (typeof nodeId !== 'string' || nodeId.length === 0) return null;
-  return nodeRow === null || nodeRow === undefined || objectIsFrozen(nodeRow) ?
-    nodeId : null;
+  if (nodeRow === null || nodeRow === undefined) return nodeId;
+  if (typeof nodeRow !== 'object' || isProxy(nodeRow)) return null;
+  return objectIsFrozen(nodeRow) ? nodeId : null;
 }
 
 function createFrozenLivenessSourceEvidence(
@@ -77,10 +81,15 @@ function createFrozenLivenessSourceEvidence(
 
 function storeCachedLivenessSourceEvidence(service, cacheKey, evidence) {
   if (!cacheKey) return;
-  if (!service.nodeLivenessSourceEvidenceCacheByNodeId) {
-    service.nodeLivenessSourceEvidenceCacheByNodeId = new Map();
+  let cache = service.nodeLivenessSourceEvidenceCacheByNodeId;
+  if (!cache) {
+    cache = new Map();
+    service.nodeLivenessSourceEvidenceCacheByNodeId = cache;
   }
-  service.nodeLivenessSourceEvidenceCacheByNodeId.set(cacheKey, evidence);
+  if (!cache.has(cacheKey) && cache.size >= MAX_NODE_LIVENESS_SOURCE_EVIDENCE_CACHE_ENTRIES) {
+    cache.delete(cache.keys().next().value);
+  }
+  cache.set(cacheKey, evidence);
 }
 
 const controlPlaneReadinessNodeLivenessMethods = {
@@ -277,10 +286,12 @@ function recordNodeLivenessSourceChange(service, tableName, record) {
   const changedNodeId = typeof candidateNodeId === 'string' ?
     candidateNodeId : '';
   if (changedNodeId) {
+    service.nodeLivenessSourceEvidenceCacheByNodeId?.delete(changedNodeId);
     service.nodeLivenessSemanticProjectionOwner
       ?.recordNodeSourceChange(changedNodeId);
     return;
   }
+  service.nodeLivenessSourceEvidenceCacheByNodeId?.clear();
   service.nodeLivenessSemanticProjectionOwner?.recordAllSourceChanges();
 }
 

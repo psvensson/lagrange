@@ -694,6 +694,85 @@ test('Finding 4: active priority recovery direct-row bulk reads do not self-pois
     0,
     'publishers 2..7 perform 0 nested direct-publication readiness rebuilds',
   );
+
+  // NB2: transitioning the direct publication row from active recovery to settled PUBLISHED
+  // must immediately invalidate directPublicationReadinessMemoByNodeId and pick up a stored
+  // active higher-epoch retained snapshot.
+  const settledRow = {
+    publication_id: 'pub-2',
+    publication_kind: MEMBERSHIP_PUBLICATION_KIND,
+    publication_epoch: 2,
+    status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+    published_active_node_ids: JSON.stringify(nodeIds),
+    required_ack_node_ids: JSON.stringify(nodeIds),
+    acknowledged_node_ids: JSON.stringify(nodeIds),
+    source_topology_epoch: 2,
+    source_snapshot_version: 2,
+    priority_partition_summary: JSON.stringify({satisfied: true, degradedPartitionCount: 0}),
+  };
+  const retainedEpoch3 = Object.freeze({
+    nodeId: nodeIds[0],
+    publicationEpoch: 3,
+    publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    priorityRecoveryActive: true,
+    publicationRecoveryGate: Object.freeze({
+      state: 'ack_pending',
+      ready: false,
+      active: true,
+      publicationEpoch: 3,
+      publicationStatus: MEMBERSHIP_PUBLICATION_STATUS.ACK_PENDING,
+    }),
+  });
+  readiness.storeActivePriorityRecoveryPlanningSnapshot(nodeIds[0], retainedEpoch3, nowMs + 70);
+  cache.applySystemTableChange(TABLES.CONTROL_PLANE_PUBLICATIONS, 'UPDATE', settledRow);
+  const postSettle = readiness.getAllNodeReadinessSync({
+    membershipPublicationPlanningSource: MEMBERSHIP_PUBLICATION_PLANNING_SOURCE.DIRECT_PUBLICATION_ROW,
+    nowMs: nowMs + 70,
+  });
+  const postSettleNode0 = postSettle.find((snap) => snap.nodeId === nodeIds[0]);
+  t.equal(
+    postSettleNode0?.priorityControlPlaneRecovery?.active,
+    true,
+    'settled direct row immediately picks up active higher-epoch retained recovery snapshot',
+  );
+
+  // B2: DIRECT_PUBLICATION_ROW read on a PUBLISHED spread-pending row must never poison
+  // planningAnswerMemoByInputSnapshot so a subsequent owner_answer read skips retention.
+  readiness.lastActivePriorityRecoveryPlanningSnapshotByNodeId.clear();
+  readiness.lastActivePriorityRecoveryPlanningSnapshotAtMsByNodeId.clear();
+  const spreadPendingPublishedRow = {
+    publication_id: 'pub-4',
+    publication_kind: MEMBERSHIP_PUBLICATION_KIND,
+    publication_epoch: 4,
+    status: MEMBERSHIP_PUBLICATION_STATUS.PUBLISHED,
+    published_active_node_ids: JSON.stringify(nodeIds),
+    required_ack_node_ids: JSON.stringify(nodeIds),
+    acknowledged_node_ids: JSON.stringify(nodeIds),
+    source_topology_epoch: 4,
+    source_snapshot_version: 4,
+    priority_partition_summary: JSON.stringify({satisfied: false, degradedPartitionCount: 2}),
+  };
+  cache.applySystemTableChange(
+    TABLES.CONTROL_PLANE_PUBLICATIONS, 'INSERT', spreadPendingPublishedRow,
+  );
+  const diag = readiness.getMembershipPublicationDiagnosticsSync(nodeIds[0], nowMs + 80);
+  readiness.buildDirectMembershipPublicationPlanningAnswer(nodeIds[0], nowMs + 80, diag);
+  t.equal(
+    readiness.lastActivePriorityRecoveryPlanningSnapshotByNodeId.size,
+    0,
+    'DIRECT_PUBLICATION_ROW does not populate retained recovery map',
+  );
+  const directSnap = readiness.buildMembershipPublicationPlanningSnapshot({
+    nodeId: nodeIds[0],
+    observedAt: nowMs + 80,
+    membershipPublication: diag,
+  });
+  readiness.resolvePriorityRecoveryPlanningAnswer(nodeIds[0], nowMs + 80, directSnap);
+  t.equal(
+    readiness.lastActivePriorityRecoveryPlanningSnapshotByNodeId.has(nodeIds[0]),
+    true,
+    'default resolvePriorityRecoveryPlanningAnswer still persists retention after direct read',
+  );
 });
 
 test('Finding 5: refresh=false sync readiness collapses decisionDimension variants ' +
@@ -836,4 +915,49 @@ async (t) => {
   mutableRow[COLUMN.LAST_HEARTBEAT] = nowRef.ms + 500;
   const mutEv2 = readiness.buildNodeLivenessSourceEvidence('node-1', mutableRow);
   t.not(mutEv2, mutEv1, 'mutable unfrozen node rows never reuse cached evidence');
+
+  // B4: Proxy / primitive nodeRows never fire traps or enter the cache, cache is bounded,
+  // and cache clears on replaceSystemTableCache / node change.
+  const proxyTraps = [];
+  const proxyRow = new Proxy(frozenRow, {
+    isExtensible(target) {
+      proxyTraps.push('isExtensible'); return Reflect.isExtensible(target);
+    },
+    get(target, prop, receiver) {
+      proxyTraps.push(`get:${String(prop)}`);
+      return Reflect.get(target, prop, receiver);
+    },
+  });
+  readiness.buildNodeLivenessSourceEvidence('node-proxy', proxyRow);
+  t.equal(
+    proxyTraps.includes('isExtensible'),
+    false,
+    'resolveLivenessEvidenceCacheKey rejects Proxy nodeRow before Object.isFrozen',
+  );
+  t.equal(
+    readiness.nodeLivenessSourceEvidenceCacheByNodeId?.has('node-proxy'),
+    false,
+    'Proxy nodeRow is never cached',
+  );
+
+  for (let index = 0; index < 320; index += 1) {
+    readiness.buildNodeLivenessSourceEvidence(`ephemeral-${index}`, null);
+  }
+  t.ok(
+    (readiness.nodeLivenessSourceEvidenceCacheByNodeId?.size ?? 0) <= 256,
+    'nodeLivenessSourceEvidenceCacheByNodeId stays bounded at <= 256 entries (R13)',
+  );
+
+  const replacementCache = new SystemTableCache();
+  readiness.syncOwnerDependencies({systemTableCache: replacementCache});
+  t.equal(
+    readiness.nodeLivenessSourceEvidenceCacheByNodeId?.has('ephemeral-319'),
+    false,
+    'replaceSystemTableCache evicts prior entries from nodeLivenessSourceEvidenceCacheByNodeId',
+  );
+  t.not(
+    readiness.nodeLivenessSourceEvidenceCacheByNodeId?.get('node-1'),
+    firstEvidence,
+    'replaceSystemTableCache drops prior cached node-1 evidence',
+  );
 });

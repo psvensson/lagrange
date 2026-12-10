@@ -1,3 +1,4 @@
+import {types} from 'node:util';
 import {
   NODE_LIVENESS_SEMANTIC_STATE,
   normalizeSemanticNowMs,
@@ -31,6 +32,7 @@ const objectIs = Object.is;
 const objectIsFrozen = Object.isFrozen;
 const objectKeys = Object.keys;
 const WeakMapConstructor = WeakMap;
+const isProxy = types.isProxy.bind(types);
 const weakMapGet = Function.call.bind(WeakMap.prototype.get);
 const weakMapSet = Function.call.bind(WeakMap.prototype.set);
 const setPrototypeAdd = Function.call.bind(Set.prototype.add);
@@ -70,9 +72,18 @@ function ownerNodeRowSnapshot(owner, row) {
 // Snapshot the nested row at both evidence ingresses before any watermark
 // comparison or row-fact read. A rejected caller row answers that caller only;
 // it cannot execute an accessor or become the shared evidence identity.
+function admitNodeEvidence(owner, evidence) {
+  const raw = copyStrictOwnDataRecord(evidence);
+  const rawRow = raw ? raw.nodeRow : undefined;
+  const source = objectFreeze({
+    ...(raw || objectCreate(null)),
+    nodeRow: ownerNodeRowSnapshot(owner, rawRow),
+  });
+  return {admitted: raw !== null, rawRow, source};
+}
+
 function copyNodeEvidence(owner, evidence) {
-  const source = copyStrictOwnDataRecord(evidence) || objectCreate(null);
-  return objectFreeze({...source, nodeRow: ownerNodeRowSnapshot(owner, source.nodeRow)});
+  return admitNodeEvidence(owner, evidence).source;
 }
 
 const EVIDENCE_NODE_ROW_FIELD = 'nodeRow';
@@ -102,16 +113,20 @@ function readAdmittedFastPathProjection(owner, key, evidence, normalizedNowMs) {
     existing.projection : ADMITTED_FAST_PATH_MISS;
 }
 
-function isImmutableAdmittedInputEvidence(owner, evidence, normalizedSource) {
-  if (!evidence || typeof evidence !== 'object' || !objectIsFrozen(evidence)) {
+function isImmutableAdmittedRawRow(owner, rawRow) {
+  if (rawRow === null || rawRow === undefined) return true;
+  if (typeof rawRow !== 'object' || isProxy(rawRow)) return false;
+  return objectIsFrozen(rawRow) &&
+    weakMapGet(owner.admittedNodeRows, rawRow) !== undefined;
+}
+
+function isImmutableAdmittedInputEvidence(
+  owner, admitted, rawRow, evidence, normalizedSource,
+) {
+  if (!admitted || !objectIsFrozen(evidence)) {
     return false;
   }
-  const rawRow = evidence.nodeRow;
-  if (
-    rawRow !== null &&
-    rawRow !== undefined &&
-    (!objectIsFrozen(rawRow) || weakMapGet(owner.admittedNodeRows, rawRow) === undefined)
-  ) {
+  if (!isImmutableAdmittedRawRow(owner, rawRow)) {
     return false;
   }
   const keys = objectKeys(normalizedSource);
@@ -124,8 +139,10 @@ function isImmutableAdmittedInputEvidence(owner, evidence, normalizedSource) {
   return true;
 }
 
-function rememberAdmittedInputEvidence(owner, key, evidence, source) {
-  if (isImmutableAdmittedInputEvidence(owner, evidence, source)) {
+function rememberAdmittedInputEvidence(
+  owner, key, admitted, rawRow, evidence, source,
+) {
+  if (isImmutableAdmittedInputEvidence(owner, admitted, rawRow, evidence, source)) {
     mapPrototypeSet(owner.lastAdmittedInputEvidenceByNodeId, key, evidence);
   } else {
     mapPrototypeDelete(owner.lastAdmittedInputEvidenceByNodeId, key);
@@ -310,7 +327,7 @@ class NodeLivenessSemanticProjectionOwner {
       this, key, evidence, normalizedNowMs,
     );
     if (fastHit !== ADMITTED_FAST_PATH_MISS) return fastHit;
-    const source = copyNodeEvidence(this, evidence);
+    const {admitted, rawRow, source} = admitNodeEvidence(this, evidence);
     // The shared projection (the planning identity's liveness input) moves
     // forward only: evidence older than, or absent against, the row it last
     // projected answers this caller alone, is not recorded, and publishes
@@ -332,11 +349,15 @@ class NodeLivenessSemanticProjectionOwner {
       previousEvidence &&
       areNormalizedLivenessEvidencesEqual(previousEvidence, source)
     ) {
-      rememberAdmittedInputEvidence(this, key, evidence, source);
+      rememberAdmittedInputEvidence(
+        this, key, admitted, rawRow, evidence, source,
+      );
       return existing.projection;
     }
     mapPrototypeSet(this.sourceEvidenceByNodeId, key, objectFreeze(source));
-    rememberAdmittedInputEvidence(this, key, evidence, source);
+    rememberAdmittedInputEvidence(
+      this, key, admitted, rawRow, evidence, source,
+    );
     return this.reprojectNode(key, normalizedNowMs);
   }
 
@@ -348,6 +369,7 @@ class NodeLivenessSemanticProjectionOwner {
     try {
       for (const nodeId of mapPrototypeKeys(this.recordsByNodeId)) {
         mapPrototypeDelete(this.sourceEvidenceByNodeId, nodeId);
+        mapPrototypeDelete(this.lastAdmittedInputEvidenceByNodeId, nodeId);
         try {
           this.reprojectNode(nodeId, normalizedNowMs, false);
         } catch (error) {

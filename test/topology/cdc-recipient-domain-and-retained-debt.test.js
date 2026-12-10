@@ -15,8 +15,12 @@ import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {
   CDC_COMPLETION,
   CDC_COVERAGE_STATE,
+  buildCommittedCdcOutcome,
+  cdcCommitWaitIdentity,
 } from '../../src/cdc/cdc-delivery-outcome.js';
 import {
+  bindCdcPropagationProgress,
+  cdcPropagationCoverage,
   createCdcPropagationProgress,
   refreshCdcPropagationRoutes,
 } from '../../src/cdc/cdc-propagation-progress.js';
@@ -422,3 +426,60 @@ test('retained-source-obligation-progress: source delivery debt remains owned un
   assert.equal(attempt2.success, true);
   assert.equal(attempt2.targetGroupCount, 2);
 });
+
+test('cdcPropagationCoverage caches unchanged revision/binding and invalidates on observe, route refresh, and binding change',
+  () => {
+    const f = buildStandardDualDomainFixture({after: () => {}}, LATENCY_PROPAGATION_MODE.SAFE);
+    const event = createDurableCdcEvent();
+    const binding = cdcCommitWaitIdentity([event]);
+    const progress = createCdcPropagationProgress(f.service, f.source, [
+      {groupId: NEAR_MG, coordinatorNodeId: 'node-b', address: 'node-b/mg-near'},
+    ]);
+
+    assert.equal(cdcPropagationCoverage(progress, binding), CDC_COVERAGE_STATE.UNCOVERED);
+    assert.equal(progress.cachedCoverageRevision, progress.revision);
+    assert.equal(progress.cachedCoverageBinding, binding);
+
+    const bound = bindCdcPropagationProgress(
+      {assertCurrent: () => {}},
+      progress,
+      [event],
+    );
+    bound.leafCount();
+    let dispatch = bound.next();
+    while (dispatch !== null) {
+      if (bound.isSource(dispatch)) {
+        bound.observe(
+          dispatch,
+          buildCommittedCdcOutcome([event], f.source.groupId, {index: 1, term: 1}),
+        );
+      } else {
+        bound.observe(
+          dispatch,
+          committedTargetAnswer({...event, targetGroupId: dispatch.target.groupId}),
+        );
+      }
+      dispatch = bound.next();
+    }
+    assert.equal(
+      cdcPropagationCoverage(progress, binding),
+      CDC_COVERAGE_STATE.COMMITTED,
+      'observe advances revision and invalidates cached coverage to COMMITTED',
+    );
+    assert.equal(
+      cdcPropagationCoverage(progress, '0'.repeat(64)),
+      CDC_COVERAGE_STATE.UNCOVERED,
+      'different binding invalidates cached coverage immediately',
+    );
+
+    refreshCdcPropagationRoutes(progress, [
+      {groupId: NEAR_MG, coordinatorNodeId: 'node-b', address: 'node-b/mg-near'},
+      {groupId: FAR_MG, coordinatorNodeId: 'node-c', address: 'node-c/mg-far'},
+      {groupId: 'mg-extra', coordinatorNodeId: 'node-d', address: 'node-d/mg-extra'},
+    ]);
+    assert.equal(
+      cdcPropagationCoverage(progress, binding),
+      CDC_COVERAGE_STATE.UNCOVERED,
+      'adding a required target advances revision and invalidates cached COMMITTED state',
+    );
+  });

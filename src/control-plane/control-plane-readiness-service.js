@@ -249,7 +249,9 @@ class ControlPlaneReadinessService {
       retainedAtEntry,
     );
   }
-  storeMemoizedPlanningAnswer(planningSnapshot, nodeId, generation, retainedAtEntry, answer) {
+  storeMemoizedPlanningAnswer(
+    planningSnapshot, nodeId, generation, retainedAtEntry, answer, persistActiveRetention,
+  ) {
     return planning.storeMemoizedPlanningAnswer(
       this,
       planningSnapshot,
@@ -257,6 +259,7 @@ class ControlPlaneReadinessService {
       generation,
       retainedAtEntry,
       answer,
+      persistActiveRetention,
     );
   }
   resolvePriorityRecoveryPlanningAnswerUncached(nodeId, observedAt, planningSnapshot, options) {

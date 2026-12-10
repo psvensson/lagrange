@@ -1073,3 +1073,150 @@ test('canonical watermark comparison uses captured primitive operations', (t) =>
   t.equal(fixture.owner.getNodeLivenessGeneration('node-a'), generation);
   t.end();
 });
+
+test('admitted evidence fast path rejects frozen getters, proxies, and polluted Object.prototype',
+  (t) => {
+    const fixture = buildOwnerFixture();
+    t.teardown(() => fixture.owner.shutdown());
+    fixture.owner.projectNodeLiveness('node-a', NOW_MS);
+
+    let ownGetterCalls = 0;
+    const frozenOwnGetter = Object.freeze(Object.defineProperty({}, 'nodeRow', {
+      enumerable: true,
+      get() {
+        ownGetterCalls += 1;
+        return null;
+      },
+    }));
+    fixture.owner.projectNodeLivenessFromEvidence('node-a', frozenOwnGetter, NOW_MS);
+    t.equal(ownGetterCalls, 0, 'frozen own nodeRow getter is never executed');
+    t.not(
+      fixture.owner.lastAdmittedInputEvidenceByNodeId.get('node-a'),
+      frozenOwnGetter,
+      'rejected frozen getter object is never cached in fast path',
+    );
+
+    let protoGetterCalls = 0;
+    const proto = Object.defineProperty({}, 'nodeRow', {
+      get() {
+        protoGetterCalls += 1;
+        throw new Error('PROTO_GETTER_MUST_NOT_RUN');
+      },
+    });
+    const frozenWithProtoGetter = Object.freeze(Object.create(proto));
+    fixture.owner.projectNodeLivenessFromEvidence('node-a', frozenWithProtoGetter, NOW_MS);
+    t.equal(protoGetterCalls, 0, 'prototype nodeRow getter is never executed');
+
+    const traps = [];
+    const proxyEvidence = new Proxy(Object.freeze({}), {
+      isExtensible(target) {
+        traps.push('isExtensible'); return Reflect.isExtensible(target);
+      },
+      ownKeys(target) {
+        traps.push('ownKeys'); return Reflect.ownKeys(target);
+      },
+      get(target, prop, receiver) {
+        traps.push(`get:${String(prop)}`); return Reflect.get(target, prop, receiver);
+      },
+    });
+    fixture.owner.projectNodeLivenessFromEvidence('node-a', proxyEvidence, NOW_MS);
+    t.equal(traps.length, 0, 'Proxy evidence fires zero traps');
+    t.not(
+      fixture.owner.lastAdmittedInputEvidenceByNodeId.get('node-a'),
+      proxyEvidence,
+      'Proxy evidence is never cached in fast path',
+    );
+
+    const rowTraps = [];
+    const proxyRow = new Proxy(Object.freeze({...fixture.row}), {
+      isExtensible(target) {
+        rowTraps.push('isExtensible'); return Reflect.isExtensible(target);
+      },
+      get(target, prop, receiver) {
+        rowTraps.push(`get:${String(prop)}`); return Reflect.get(target, prop, receiver);
+      },
+    });
+    const frozenWithProxyRow = Object.freeze({nodeRow: proxyRow});
+    fixture.owner.projectNodeLivenessFromEvidence('node-a', frozenWithProxyRow, NOW_MS);
+    t.equal(rowTraps.length, 0, 'frozen evidence with Proxy nodeRow fires zero traps');
+    t.not(
+      fixture.owner.lastAdmittedInputEvidenceByNodeId.get('node-a'),
+      frozenWithProxyRow,
+      'frozen evidence carrying Proxy nodeRow is never cached in fast path',
+    );
+
+    const original = Object.getOwnPropertyDescriptor(Object.prototype, 'nodeRow');
+    let pollutedCalls = 0;
+    try {
+      // eslint-disable-next-line no-extend-native -- restored adversarial evidence fixture
+      Object.defineProperty(Object.prototype, 'nodeRow', {
+        configurable: true,
+        get() {
+          pollutedCalls += 1;
+          throw new Error('POLLUTED_OBJECT_PROTO_MUST_NOT_RUN');
+        },
+      });
+      fixture.owner.projectNodeLivenessFromEvidence('node-a', Object.freeze({}), NOW_MS);
+    } finally {
+      // eslint-disable-next-line no-extend-native -- restore the prior descriptor
+      if (original) Object.defineProperty(Object.prototype, 'nodeRow', original);
+      else delete Object.prototype.nodeRow;
+    }
+    t.equal(pollutedCalls, 0, 'polluted Object.prototype.nodeRow is never accessed');
+    t.end();
+  });
+
+test('recordAllSourceChanges clears fast-path entry per node despite re-entrant subscriber',
+  (t) => {
+    const rowA = Object.freeze({
+      node_id: 'node-a', status: 'active', connection_state: 'connected',
+      last_heartbeat: NOW_MS - 10, ready_lease_expires_at: NOW_MS + 10_000,
+    });
+    let currentRowA = rowA;
+    let currentRowB = Object.freeze({
+      node_id: 'node-b', status: 'active', connection_state: 'connected',
+      last_heartbeat: NOW_MS - 10, ready_lease_expires_at: NOW_MS + 10_000,
+    });
+    const evB1 = Object.freeze({nodeRow: currentRowB, transportConnected: true});
+    const owner = new NodeLivenessSemanticProjectionOwner({
+      localNodeId: 'node-a',
+      now: () => NOW_MS,
+      readNodeEvidence: (nodeId) => (
+        nodeId === 'node-a' ?
+          {nodeRow: currentRowA, transportConnected: true} :
+          {nodeRow: currentRowB, transportConnected: true}
+      ),
+    });
+    t.teardown(() => owner.shutdown());
+
+    owner.projectNodeLiveness('node-a', NOW_MS);
+    owner.projectNodeLiveness('node-b', NOW_MS);
+
+    let reentered = false;
+    owner.subscribe((change) => {
+      if (change.nodeId === 'node-a' && !reentered) {
+        reentered = true;
+        owner.projectNodeLivenessFromEvidence('node-b', evB1, NOW_MS);
+      }
+    });
+
+    currentRowA = Object.freeze({...rowA, status: 'stopped', last_heartbeat: NOW_MS});
+    currentRowB = Object.freeze({
+      ...currentRowB, status: 'stopped', last_heartbeat: NOW_MS,
+    });
+    owner.recordAllSourceChanges(NOW_MS);
+
+    t.equal(reentered, true, 'subscriber re-entered during recordAllSourceChanges');
+    t.not(
+      owner.lastAdmittedInputEvidenceByNodeId.get('node-b'),
+      evB1,
+      'node-b fast-path entry is cleared when loop reprojects node-b',
+    );
+    const callerView = owner.projectNodeLivenessFromEvidence('node-b', evB1, NOW_MS);
+    t.equal(
+      callerView.readyNow,
+      true,
+      'older evB1 answers caller directly instead of hitting stale stopped fast path',
+    );
+    t.end();
+  });

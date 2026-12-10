@@ -145,36 +145,32 @@ function resolvePriorityRecoveryPlanningAnswer(
   // The answer also depends on the retained active snapshot, which other
   // paths (the async best-effort flow) mutate between calls — key on its
   // identity at entry so a fresher retained witness always re-merges.
+  const persistActiveRetention = options?.persistActiveRetention !== false;
   const retainedAtEntry = service.getActivePriorityRecoveryPlanningSnapshot(targetId, observedAt);
   const cached = service.readMemoizedPlanningAnswer(
-    planningSnapshot, targetId, generation, retainedAtEntry,
-  );
-  if (cached) {
+    planningSnapshot, targetId, generation, retainedAtEntry);
+  if (cached && (!persistActiveRetention || cached.persistedActiveRetention !== false)) {
     return notePriorityRecoveryPlanningAnswerRetention(
       service, targetId, cached.answer, cached.retained === true);
   }
   const answer = service.resolvePriorityRecoveryPlanningAnswerUncached(
-    targetId, observedAt, planningSnapshot, options,
-  );
+    targetId, observedAt, planningSnapshot, options);
   service.storeMemoizedPlanningAnswer(
-    planningSnapshot, targetId, generation, retainedAtEntry, answer,
-  );
+    planningSnapshot, targetId, generation, retainedAtEntry, answer, persistActiveRetention);
   return answer;
 }
 
-function readMemoizedPlanningAnswer(
-  service, planningSnapshot, nodeId, generation, retainedAtEntry,
-) {
+function readMemoizedPlanningAnswer(service, planningSnapshot, nodeId, generation, retained) {
   if (generation === null) return null;
   const byNode = service.planningAnswerMemoByInputSnapshot.get(planningSnapshot);
   const cached = byNode ? byNode.get(nodeId || service.nodeId) : undefined;
-  return cached &&
-    planningCurrencyEquals(cached.generation, generation) &&
-    cached.retainedAtEntry === retainedAtEntry ? cached : null;
+  return cached && planningCurrencyEquals(cached.generation, generation) &&
+    cached.retainedAtEntry === retained ? cached : null;
 }
 
 function storeMemoizedPlanningAnswer(
   service, planningSnapshot, nodeId, generation, retainedAtEntry, answer,
+  persistActiveRetention = true,
 ) {
   if (generation === null) return;
   let byNode = service.planningAnswerMemoByInputSnapshot.get(planningSnapshot);
@@ -184,8 +180,10 @@ function storeMemoizedPlanningAnswer(
   }
   // `retained` rides in the VALUE, never the key: readMemoizedPlanningAnswer
   // still matches on the generation and the retained witness alone.
-  byNode.set(nodeId || service.nodeId, {generation, retainedAtEntry, answer,
-    retained: readPriorityRecoveryPlanningAnswerCallRetention(service, nodeId || service.nodeId)});
+  const targetId = nodeId || service.nodeId;
+  byNode.set(targetId, {generation, retainedAtEntry, answer,
+    persistedActiveRetention: persistActiveRetention !== false,
+    retained: readPriorityRecoveryPlanningAnswerCallRetention(service, targetId)});
 }
 
 function resolvePriorityRecoveryPlanningAnswerUncached(

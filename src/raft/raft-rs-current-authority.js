@@ -398,7 +398,8 @@ function createPortClockObligationController({
       hasEverScheduled,
       schedulingRequested,
     });
-    return deepFreeze({
+    // Flat 7-primitive clock observation: shallow freeze is identical to deepFreeze.
+    return Object.freeze({
       clockRequired,
       clockArmed,
       isScheduling: clockArmed,
