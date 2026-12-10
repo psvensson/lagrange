@@ -302,6 +302,18 @@ function assignReplicaHandlerRuntimeMetadataMethods(
       );
     }
     /**
+     * Whether this handler has an authoritative control-plane read collaborator
+     * capable of leader-qualified SERVICES reads.
+     * @return {boolean} True when an authoritative read collaborator is wired.
+     * @private
+     */
+    hasAuthoritativeGenesisDiscoveryGateway() {
+      if (this.controlPlaneSystemTableGateway) {
+        return true;
+      }
+      return Boolean(this.cdcIntegrationService?.executeAuthoritativeSystemTableRead);
+    }
+    /**
      * On a cached GENESIS_REFUSED_GROUP_EXISTS hit with an authoritative
      * control-plane gateway available, re-verify against the services-p1 leader.
      * @param {Error} error - Caught resolution error.
@@ -313,7 +325,7 @@ function assignReplicaHandlerRuntimeMetadataMethods(
      */
     async tryResolveAuthoritativeGenesisContext(error, partitionId, replicaId, options) {
       if (error?.code !== COMMITTED_MEMBERSHIP_REFUSAL.GENESIS_REFUSED_GROUP_EXISTS ||
-          !(this.controlPlaneSystemTableGateway || this.getMetadataSqlQueryEngine())) {
+          !this.hasAuthoritativeGenesisDiscoveryGateway()) {
         return null;
       }
       const gateway = this.getControlPlaneSystemTableGateway();

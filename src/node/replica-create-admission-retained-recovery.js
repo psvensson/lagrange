@@ -1,11 +1,12 @@
 import {hasSystemCacheChangeReader} from '../cache/system-cache-client.js';
 import {memoizedParseStepsHistoryString} from '../rebalancer/steps-history-parse-memo.js';
-import {readStateField} from '../utils/state-field-read.js';
+import {STATE_ABSENT, readLowerStateField, readStateField} from '../utils/state-field-read.js';
 import {CDC_OPERATION, SERVICE_TYPE, TABLES} from '../constants/index.js';
 import {CREATE_ADMISSION_ERROR_CODE} from './replica-create-admission-owner.js';
 import {CREATE_ADMISSION_STATE} from './replica-create-admission-state.js';
 import {
   buildFailedCreateCleanupToken,
+  isFailedCreateCleanupToken,
   matchesTerminalFailedCreateAttemptToken,
 } from '../rebalancer/failed-create-cleanup-token.js';
 import {validateBootstrapMembershipStamp} from '../raft/raft-committed-membership-stamp.js';
@@ -22,6 +23,11 @@ const RETAINED_CREATE_BOOTSTRAP_UNRESOLVED = 'RETAINED_CREATE_BOOTSTRAP_UNRESOLV
 const EMPTY_ADMISSION_STEPS_HISTORY = Object.freeze([]);
 const RETAINED_CREATE_BOOTSTRAP_CACHE_REQUIRED =
   'Retained CREATE bootstrap requires a subscribable system cache';
+const NEVER_ACTIVE_FAILED_CREATE_PREVIOUS_STATES = Object.freeze(new Set([
+  ReplicaStatus.PENDING,
+  ReplicaStatus.CREATING,
+  ReplicaStatus.SYNCING,
+]));
 
 function parseAdmissionStepsHistory(row) {
   if (Array.isArray(row?.steps_history)) return row.steps_history;
@@ -492,8 +498,15 @@ function releaseParkedRetainedCreateWork(handler, evidence) {
   return true;
 }
 
+function isConfirmedNeverActiveFailedCreateRow(row) {
+  if (!row) return false;
+  const previousState = readLowerStateField(row.previous_state);
+  return NEVER_ACTIVE_FAILED_CREATE_PREVIOUS_STATES.has(previousState) ||
+    (previousState === STATE_ABSENT && isFailedCreateCleanupToken(row.cleanup_token));
+}
+
 async function settleRetainedFailedCreateWork(handler, evidence, row = null) {
-  if (readStateField(row?.previous_state) === ReplicaStatus.ACTIVE) {
+  if (!isConfirmedNeverActiveFailedCreateRow(row)) {
     releaseParkedRetainedCreateWork(handler, evidence);
     return;
   }

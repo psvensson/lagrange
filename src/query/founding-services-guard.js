@@ -2,6 +2,9 @@
 // partition: prevents minting doomed generations over un-removed SERVICES rows
 // that target ReplicaHandlers will refuse with GENESIS_REFUSED_GROUP_EXISTS.
 import {OWNER_FACT_STATE} from '../control-plane/control-plane-owner-fact-read.js';
+import {CONTROL_PLANE_READINESS_DIMENSION} from
+  '../control-plane/control-plane-readiness-constants.js';
+import {buildControlPlaneQueryOptions} from '../control-plane/timeout-budget.js';
 import {
   FOUNDING_STATE,
   censusRowOf,
@@ -12,7 +15,10 @@ import {
   PLACEMENT_OUTCOME,
   PLACEMENT_REFUSAL,
 } from '../rebalancer/replica-placement-owner-constants.js';
-import {ownerFactEntityServiceRows} from '../rebalancer/entity-service-row-read.js';
+import {
+  ownerFactEntityServiceRows,
+  readEntityServiceRowsOwnerFact,
+} from '../rebalancer/entity-service-row-read.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {readLowerStateField} from '../utils/state-field-read.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
@@ -20,6 +26,11 @@ import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 const {QUERY_ERROR_CODE, SERVICE_TYPE} = SQL_QUERY_ENGINE_SHARED;
 const PLACEMENT_FOUND_REFUSED_CODE = 'PLACEMENT_FOUND_REFUSED';
 const SERVICE_ID_LIST_SEPARATOR = ', ';
+const FOUNDING_SERVICES_QUERY_OPTIONS = Object.freeze({
+  ...buildControlPlaneQueryOptions(),
+  routingReadinessDimension:
+    CONTROL_PLANE_READINESS_DIMENSION.CONTROL_PLANE_RECOVERY_ELIGIBLE,
+});
 
 // A live generation this attempt may not adopt (a competing or partial set) defers the attempt and
 // names its live operations. It clears when those rows leave the live census (a FAILED step) or
@@ -88,14 +99,19 @@ async function assertUnfoundedPartitionServicesClear({
   coordinator,
   priorFounderOperationIds = [],
 }) {
-  if (!coordinator?.controlPlaneSystemTableGateway) {
+  const gateway = coordinator?.controlPlaneSystemTableGateway;
+  if (!gateway) {
     return;
   }
   const identity = {
     entityType: SERVICE_TYPE.PARTITION,
     entityId: partitionId,
   };
-  const fact = await coordinator.readEntityServiceOwnerFact(identity);
+  const fact = await readEntityServiceRowsOwnerFact(
+    gateway,
+    identity,
+    FOUNDING_SERVICES_QUERY_OPTIONS,
+  );
   if (fact.state !== OWNER_FACT_STATE.READY) {
     throw buildFoundingServicesDeferralError(
       `Founding deferred for ${partitionId}: authoritative SERVICES unavailable (${fact.reason})`,

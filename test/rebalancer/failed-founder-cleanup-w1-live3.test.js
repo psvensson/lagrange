@@ -1116,21 +1116,30 @@ test('Repair 4: retained recovery fences parked failed-create runtime when previ
     assert.equal(f.handler.localReplicas.get(f.row.replica_id)?.service ?? null, null);
   });
 
-  // (2) Negative control: previous_state='active' -> settles FAILED & releases claim,
-  // but preserves live runtime for REMOVE_REPLICA consensus exit!
-  await withParkedRetainedActivation(async (f) => {
-    const owner = f.handler.getReplicaCreateAdmissionOwner();
-    const liveService = f.handler.getTrackedService(f.row.replica_id);
-    await markServicesRowFailed(f, ReplicaStatus.ACTIVE);
-    f.handler.startReplicaCreateAdmissionRecovery();
-    await f.handler.replicaCreateAdmissionRecoveryTask;
-    assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
-      CREATE_ADMISSION_STATE.FAILED);
-    assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false);
-    assert.equal(f.physicalShutdowns(), 0,
-      'previously-ACTIVE runtime must NOT be torn down outside REMOVE_REPLICA');
-    assert.equal(f.handler.localServices.get(f.row.replica_id), liveService);
-  });
+  // (2) Fail-closed negative controls: non-create or absent previous_state (with null cleanup_token)
+  // settles FAILED & releases claim, but preserves live runtime for REMOVE_REPLICA consensus exit!
+  for (const previousState of [
+    ReplicaStatus.ACTIVE,
+    'ACTIVE',
+    null,
+    ReplicaStatus.REMOVING,
+    ReplicaStatus.STOPPED,
+  ]) {
+    await withParkedRetainedActivation(async (f) => {
+      const owner = f.handler.getReplicaCreateAdmissionOwner();
+      const liveService = f.handler.getTrackedService(f.row.replica_id);
+      const failedRow = await markServicesRowFailed(f, previousState);
+      assert.equal(failedRow.cleanup_token, null);
+      f.handler.startReplicaCreateAdmissionRecovery();
+      await f.handler.replicaCreateAdmissionRecoveryTask;
+      assert.equal(f.authority.read(f.row.operation_id).create_admission_state,
+        CREATE_ADMISSION_STATE.FAILED);
+      assert.equal(owner.activePhysicalWorkerOperationIds.has(f.row.operation_id), false);
+      assert.equal(f.physicalShutdowns(), 0,
+        `previous_state=${String(previousState)} must fail closed without shutting down runtime`);
+      assert.equal(f.handler.localServices.get(f.row.replica_id), liveService);
+    });
+  }
 
   // (3) Negative control (Ruling F2): REMOVE_REPLICA in progress -> defers runtime shutdown!
   await withParkedRetainedActivation(async (f) => {
