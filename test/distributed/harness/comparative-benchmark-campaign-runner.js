@@ -85,6 +85,7 @@ import {
   isTransportFailure,
 } from './comparative-benchmark-campaign-fail-fast.js';
 import {pinProductIdentity} from './comparative-benchmark-product-pins.js';
+import {recordableScenarioBWindowTelemetry} from './scenario-b-window-aligned-node-diagnostics.js';
 import {
   IDENTITY_EVENT_KIND,
   compareProductIdentity,
@@ -912,7 +913,7 @@ function buildRecordedObservations(workload, roundTripAtDeployment, attempt) {
   );
   const telemetry = workload?.windowAlignedTelemetry;
   if (!base || telemetry?.schemaVersion !== 'scenario-b-window-aligned-telemetry/v1') return base;
-  return {...base, windowAlignedTelemetry: telemetry};
+  return {...base, windowAlignedTelemetry: recordableScenarioBWindowTelemetry(telemetry)};
 }
 
 function runRecord(input) {

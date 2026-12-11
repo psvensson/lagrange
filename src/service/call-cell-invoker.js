@@ -51,6 +51,7 @@ import {
   executeReducePhaseWithFailover,
   planInvocationShardsWithRetry,
 } from './call-invoker-retry-policy.js';
+import {readTelemetryClockMs} from '../diagnostics/telemetry-histogram.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {mintEphemeralReduceToken} from '../runtime/call-cell-ephemeral-reduce-store.js';
 
@@ -468,6 +469,7 @@ class CallCellInvoker {
   }
 
   async invoke(request) {
+    const invocationStartedAtMs = readTelemetryClockMs();
     const telemetry = {
       activationLeasesPublished: 0,
       bytesEmittedAsPartials: 0,
@@ -478,6 +480,7 @@ class CallCellInvoker {
       reduceMs: 0,
       selectedPartitionCount: 0,
       shardDispatchMs: 0,
+      totalMs: 0,
     };
     const executionEvidence = {failed: false, shardTraces: [], started: false};
     try {
@@ -497,6 +500,7 @@ class CallCellInvoker {
         CALL_INVOKER_TELEMETRY_UNTYPED_FAILURE;
       throw error;
     } finally {
+      telemetry.totalMs = readTelemetryClockMs() - invocationStartedAtMs;
       this._logger?.debug?.(CALL_INVOKER_TELEMETRY_LOG, telemetry);
       this._onInvocationTelemetry?.(Object.freeze(telemetry));
     }

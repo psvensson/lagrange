@@ -153,6 +153,50 @@ function subtractTelemetryHistogramSnapshots(later, earlier) {
 }
 
 /**
+ * A section of monotonic counters plus duration histograms, both named by
+ * fixed field lists, so its size never depends on what it records.
+ * @param {string[]} counterFields
+ * @param {string[]} histogramFields
+ * @return {Object}
+ */
+function createTelemetryPhaseSection(counterFields, histogramFields) {
+  const section = {histograms: {}};
+  for (const field of counterFields) section[field] = 0;
+  for (const field of histogramFields) section.histograms[field] = createTelemetryHistogram();
+  return section;
+}
+
+/**
+ * Record every measured duration of `durations` into the section's
+ * histogram of the same name; a null or non-finite duration was not
+ * measured and records nothing.
+ * @param {Object} section - From createTelemetryPhaseSection.
+ * @param {string[]} histogramFields
+ * @param {Object} durations
+ */
+function recordTelemetryPhaseDurations(section, histogramFields, durations) {
+  for (const field of histogramFields) {
+    const ms = durations[field];
+    if (Number.isFinite(ms)) recordTelemetryHistogram(section.histograms[field], ms);
+  }
+}
+
+/**
+ * @param {Object} section - From createTelemetryPhaseSection.
+ * @param {string[]} counterFields
+ * @param {string[]} histogramFields
+ * @return {Object}
+ */
+function snapshotTelemetryPhaseSection(section, counterFields, histogramFields) {
+  const snapshot = {histograms: {}};
+  for (const field of counterFields) snapshot[field] = section[field];
+  for (const field of histogramFields) {
+    snapshot.histograms[field] = snapshotTelemetryHistogram(section.histograms[field]);
+  }
+  return snapshot;
+}
+
+/**
  * A most-recent ring: the last `capacity` values, each numbered by a
  * sequence that starts at 1 and never repeats within the ring's life.
  * @param {number} capacity
@@ -224,14 +268,17 @@ export {
   appendTelemetryRing,
   boundTelemetryIdentifier,
   createTelemetryHistogram,
+  createTelemetryPhaseSection,
   createTelemetryRing,
   isValidBoundedTelemetryIdentifier,
   readTelemetryClockMs,
   readTelemetryRingSince,
   readTelemetryTimeOriginEpochMs,
   recordTelemetryHistogram,
+  recordTelemetryPhaseDurations,
   retainedTelemetryRingValues,
   snapshotTelemetryHistogram,
+  snapshotTelemetryPhaseSection,
   subtractTelemetryHistogramSnapshots,
   takeTelemetryEpoch,
 };

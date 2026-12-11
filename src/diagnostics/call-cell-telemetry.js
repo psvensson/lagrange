@@ -27,6 +27,21 @@ import {
   diffRaftDurabilityCensusSnapshots,
   readRaftDurabilityCensusSnapshot,
 } from './raft-durability-census.js';
+import {
+  CALL_CELL_RECEIVER_COUNTER_FIELDS,
+  CALL_CELL_RECEIVER_EXPORTS,
+  CALL_CELL_RECEIVER_HISTOGRAM_FIELDS,
+  createCallCellReceiverPhaseState,
+  recordCallCellReceiverPhasesIntoState,
+  snapshotCallCellReceiverPhases,
+} from './call-cell-receiver-phase-telemetry.js';
+import {
+  REQUEST_CELL_TELEMETRY_COUNTER_FIELDS,
+  REQUEST_CELL_TELEMETRY_HISTOGRAM_FIELDS,
+  createRequestCellTelemetryState,
+  recordRequestCellInvocationIntoState,
+  snapshotRequestCellTelemetry,
+} from './request-cell-journal-telemetry.js';
 
 const CALL_CELL_TELEMETRY_SCHEMA_VERSION = 1;
 const CALL_CELL_TELEMETRY_ANSWER_MAX_BYTES = 2 * 1024 * 1024;
@@ -265,13 +280,6 @@ function snapshotPhaseLatencyHistograms(histograms) {
   return snapshot;
 }
 
-function resolveInvocationTotalMs(record, shardDispatchMs, reduceMs) {
-  if (Number.isFinite(record?.totalMs) && record.totalMs >= 0) {
-    return record.totalMs;
-  }
-  return shardDispatchMs + reduceMs;
-}
-
 function createInitialStoreState(ringCapacity) {
   return {
     telemetryEpoch: takeTelemetryEpoch(),
@@ -315,6 +323,8 @@ function createInitialStoreState(ringCapacity) {
       phaseLatencyMs: createPhaseLatencyHistograms(),
     },
     recentInvocations: createRecentRing(ringCapacity),
+    receiverPhases: createCallCellReceiverPhaseState(),
+    requestCells: createRequestCellTelemetryState(),
   };
 }
 
@@ -366,7 +376,7 @@ function recordInvocationIntoState(state, record) {
   const bytesEmittedAsPartials = sanitizeCount(record.bytesEmittedAsPartials);
   const shardDispatchMs = sanitizeMs(record.shardDispatchMs);
   const reduceMs = sanitizeMs(record.reduceMs);
-  const totalMs = resolveInvocationTotalMs(record, shardDispatchMs, reduceMs);
+  const totalMs = sanitizeMs(record.totalMs);
 
   inv.totalInvocations += 1;
   if (succeeded) {
@@ -452,6 +462,14 @@ class CallCellTelemetryStore {
     recordCoordinationIntoState(this.#state, metric);
   }
 
+  recordReceiverPhases(record) {
+    recordCallCellReceiverPhasesIntoState(this.#state.receiverPhases, record);
+  }
+
+  recordRequestCellInvocation(record) {
+    recordRequestCellInvocationIntoState(this.#state.requestCells, record);
+  }
+
   snapshot(snapshotOptions) {
     return readCallCellTelemetryStateSnapshot(this.#state, snapshotOptions);
   }
@@ -499,6 +517,8 @@ function readCallCellTelemetryStateSnapshot(state, options = {}) {
     invocations: buildInvocationSnapshot(state.invocations),
     coordination: buildCoordinationSnapshot(state.coordination),
     recentInvocations: snapshotRecentRing(state.recentInvocations),
+    receiverPhases: snapshotCallCellReceiverPhases(state.receiverPhases),
+    requestCells: snapshotRequestCellTelemetry(state.requestCells),
     ...(raftDurability === null ? {} : {raftDurability}),
   };
 }
@@ -668,6 +688,47 @@ function diffCoordinationSection(laterCoord, earlierCoord) {
     phaseLatencyMs: phaseLatencyMs.value}};
 }
 
+function diffPhaseSection(laterSection, earlierSection, counterFields, histogramFields) {
+  const counters = diffScalarFields(laterSection, earlierSection, counterFields);
+  if (!counters.ok) return counters;
+  const histograms = {};
+  for (const field of histogramFields) {
+    const diff = diffDurationHistogram(
+      laterSection.histograms?.[field], earlierSection.histograms?.[field],
+    );
+    if (!diff.ok) return diff;
+    histograms[field] = diff.value;
+  }
+  return {ok: true, value: {...counters.value, histograms}};
+}
+
+// The receiver and request Cell sections diff on their own: a snapshot from a
+// node that predates them leaves the section incomparable, not the window.
+function diffReceiverPhasesSection(laterPhases, earlierPhases) {
+  if (!isPlainRecord(laterPhases) || !isPlainRecord(earlierPhases)) {
+    return incomparable(CALL_CELL_TELEMETRY_DIFF_REASON.UNAVAILABLE);
+  }
+  const delta = {state: CALL_CELL_TELEMETRY_DIFF_STATE.COMPARABLE};
+  for (const exportName of CALL_CELL_RECEIVER_EXPORTS) {
+    const diff = diffPhaseSection(laterPhases[exportName], earlierPhases[exportName],
+      CALL_CELL_RECEIVER_COUNTER_FIELDS, CALL_CELL_RECEIVER_HISTOGRAM_FIELDS);
+    if (!diff.ok) return incomparable(diff.reason);
+    delta[exportName] = diff.value;
+  }
+  return delta;
+}
+
+function diffRequestCellsSection(laterCells, earlierCells) {
+  if (!isPlainRecord(laterCells) || !isPlainRecord(earlierCells)) {
+    return incomparable(CALL_CELL_TELEMETRY_DIFF_REASON.UNAVAILABLE);
+  }
+  const diff = diffPhaseSection(laterCells, earlierCells,
+    REQUEST_CELL_TELEMETRY_COUNTER_FIELDS, REQUEST_CELL_TELEMETRY_HISTOGRAM_FIELDS);
+  return diff.ok ?
+    {state: CALL_CELL_TELEMETRY_DIFF_STATE.COMPARABLE, ...diff.value} :
+    incomparable(diff.reason);
+}
+
 function validateComparableSnapshots(later, earlier) {
   if (!isPlainRecord(later) || !isPlainRecord(earlier)) {
     return CALL_CELL_TELEMETRY_DIFF_REASON.INVALID_SNAPSHOT;
@@ -716,6 +777,8 @@ function diffCallCellTelemetrySnapshots(later, earlier) {
     invocations: invocations.value,
     coordination: coordination.value,
     raftDurability,
+    receiverPhases: diffReceiverPhasesSection(later.receiverPhases, earlier.receiverPhases),
+    requestCells: diffRequestCellsSection(later.requestCells, earlier.requestCells),
   };
 }
 

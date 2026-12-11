@@ -666,6 +666,15 @@ function createHttpServiceClient(options = {}) {
   };
 }
 
+// The HTTP node the request physically entered, beside the logical
+// deployment endpoint the attempt is bound to (an observation only).
+function noteHttpIngressEndpoint(options) {
+  const trace = attemptStorage.getStore();
+  if (trace && typeof options?.host === 'string' && options.host !== '') {
+    trace.ingressEndpoint = `${options.host}:${options.port}`;
+  }
+}
+
 function createTrackedHttpServiceClientFactory(baseFactory, registry) {
   const effectiveFactory = baseFactory || createHttpServiceClient;
   recordDriverProvenance(registry, effectiveFactory, null);
@@ -675,6 +684,7 @@ function createTrackedHttpServiceClientFactory(baseFactory, registry) {
     );
     const traceHttp = async (method, pathText, bodyObj, headers) => {
       const verb = stringToUpperCase(String(method || 'POST'));
+      noteHttpIngressEndpoint(options);
       return (await traceStatement(connection, `HTTP ${verb} ${pathText}`, async () => {
         await connection.ensureOpen(TRANSACTION_CONTROL.BEGIN);
         const res = await connection.inner.requestJson(verb, pathText, bodyObj, headers);
@@ -700,6 +710,7 @@ function createTrackedHttpServiceClientFactory(baseFactory, registry) {
 function attemptEvidenceOf(trace, registry = null) {
   return Object.freeze({
     endpoint: trace.endpoint, serverConnectionId: trace.serverConnectionId,
+    ...(trace.ingressEndpoint ? {ingressEndpoint: trace.ingressEndpoint} : {}),
     sessionId: trace.sessionId ?? null, transactionId: trace.transactionId ?? null,
     commitSent: trace.commitSent, productAnsweredError: trace.productAnsweredError,
     ...(registry?.emulatedProduct ? {emulatedProduct: true} : {}),

@@ -10,6 +10,9 @@ import {
 } from '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
+  createRequestCellJournalTelemetrySink,
+} from '../diagnostics/request-cell-journal-telemetry.js';
+import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
   RequestCellRoutingError,
@@ -266,6 +269,13 @@ function buildGuestRequestEnvelope(request, route, invocation, securityContext) 
   };
 }
 
+function buildOptionalInvocationHooks(onExecutionTrace, onInvocationJournalTelemetry) {
+  return {
+    ...(onExecutionTrace ? {onExecutionTrace} : {}),
+    ...(onInvocationJournalTelemetry ? {onInvocationJournalTelemetry} : {}),
+  };
+}
+
 function buildRequestCellInvocation(
   handler,
   request,
@@ -274,6 +284,7 @@ function buildRequestCellInvocation(
   invocation,
   securityContext,
   onExecutionTrace = null,
+  onInvocationJournalTelemetry = null,
 ) {
   // v3 handler-aware invocation: the fixed handle-request export takes
   // the bound handler id as its first argument (the sealed v2 ABI's
@@ -306,7 +317,7 @@ function buildRequestCellInvocation(
     intentDigest: invocation.intentDigest,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
-    ...(onExecutionTrace ? {onExecutionTrace} : {}),
+    ...buildOptionalInvocationHooks(onExecutionTrace, onInvocationJournalTelemetry),
     pinnedBindingVersionId:
       invocation.pinnedBindingVersionId || route.bindingVersionId || null,
     retentionWindowMs: invocation.retentionWindowMs,
@@ -571,7 +582,14 @@ function resolveFailedExecutionTrace(
   return completeRequestHandlerBridgeInvocation(handler, invocationId, false);
 }
 
-async function handleRequestCellInvocation(handler, envelope) {
+/**
+ * @param {Object} handler - The RuntimeServiceHandler.
+ * @param {Object} envelope - The request Cell service envelope.
+ * @param {string|null} [sourceNodeId] - The node the delivery came from,
+ *   recorded as telemetry only.
+ * @return {Promise<Object>}
+ */
+async function handleRequestCellInvocation(handler, envelope, sourceNodeId = null) {
   const payload = envelope?.payload;
   const invocation = payload?.invocation;
   const route = payload?.route;
@@ -619,6 +637,11 @@ async function handleRequestCellInvocation(handler, envelope) {
         invocation,
         securityContext,
         onExecutionTrace,
+        createRequestCellJournalTelemetrySink(
+          handler.cdcIntegrationService?.sqlQueryEngine?.callCellTelemetry,
+          handler.nodeId,
+          sourceNodeId,
+        ),
       ),
     );
     bridgeCompleted = true;

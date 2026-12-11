@@ -1,0 +1,83 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "measuredAt": "2026-12-11T07:40:40Z",
+  "baseCommit": "19a9f218d21289edd0a51914a680f2c419dd2eb5",
+  "productionFileDigests": {
+    "src/diagnostics/call-cell-receiver-phase-telemetry.js": "7bd43073bef5a82852bf031a3c49c7077165c895756fe5b3d41c39b8a6408aab",
+    "src/diagnostics/call-cell-telemetry.js": "9e14fdb017d2ba847717b5c53233cd3afce37c857fe3ddcc0e2bb3f17813c1c2",
+    "src/diagnostics/request-cell-journal-telemetry.js": "567060a635fb9928e07ab43372aaa377b4902d00f3f37739b202de1a1d1e6f30",
+    "src/diagnostics/telemetry-histogram.js": "e555dfbee6205c66661b64d647c4707e97a181357691492327ff82818f8ea4e9",
+    "src/node/runtime-service-call-cell-execution-trace.js": "43918a80e7c13931e2ae758d7277e3e9a5b23c7e7478937b2052aea175c5f661",
+    "src/node/runtime-service-call-cell-handler.js": "946dfcd7403197fce6cf74a6651d747d114ef357063012fed504ff459bf1174f",
+    "src/node/runtime-service-handler.js": "f6acc40316b5ffea48d826a1a7b4e3513536b06acb473fae4020a084a84c653d",
+    "src/node/runtime-service-message-dispatch.js": "186413037b2cfe7c83268cc45f2a9cf274928c7e097adb9d42d998ef8cff2d44",
+    "src/node/runtime-service-request-cell-handler.js": "58b271b9d12e895f7010eb1f13d45c125013814c210c0ee6b4ce94bd557f23cd",
+    "src/runtime/call-cell-driver-invoke.js": "5f3607c173bcc7a8910133c690d58436fab02fe140e78dc7524182de990865f4",
+    "src/runtime/request-cell-invocation-owner.js": "52b9675ccf34992ff8ecd6a941a46a6f914b3a557ff7e51ca3522869900d4779",
+    "src/runtime/wasi-component-cell-runtime.js": "b5b9980167018f9c401149fc62965494e18cd810b0901d96e4bde05550454790",
+    "src/service/call-cell-invoker.js": "b8314daa6244995247294fe9fea5a8d71a10ae9bcae4c7477d89b4ac717f2dce",
+    "test/distributed/harness/benchmark-oltp-attempt-capture.js": "7e9f194ea3343f4af5244d658e90d3f7ed5ea491ac5013b750e98a70ee86d1bf",
+    "test/distributed/harness/benchmark-operation-outcome.js": "178c17e579ceec4a16c9714b0c072594da39d4e9364994fa95f078070c7a440a",
+    "test/distributed/harness/comparative-benchmark-campaign-runner.js": "8ea950cc496713bab1665337df571a0d7093da04627aa9e31fabdf5ffc3611af",
+    "test/distributed/harness/oltp-open-loop-step-owner.js": "8e1cfa1db484821c55d99e05f35ab1fc5c8d1d03bd89ef804b25ca0c8e9fc6ab",
+    "test/distributed/harness/real-product-workload-drivers.js": "bd90e19c2b2f9e859fa9528c8fce41a624b1f672fed5eb1229478580ee55792d",
+    "test/distributed/harness/scenario-b-call-cell-telemetry.js": "ad97e6c427415f6f82fb74bec770271a157ec064ecfeff0a03d05d185019eee9",
+    "test/distributed/harness/scenario-b-run.js": "603dc4db631841398f047dbdd1e26b595f92640264370bc628fc42bd1fbe2e9e",
+    "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js": "2a5fdbff666715df065b79c7c961ee2c764b2953feb008596c0555ce67c61e01"
+  },
+  "testFileDigests": {
+    "test/diagnostics/call-cell-telemetry.test.js": "43fb3354da790e4e9e393dcf69d683fcf3ba8c622516b02714c4d12a71f7c070",
+    "test/diagnostics/call-cell-warm-path-phase-telemetry.test.js": "257a245cf14971621b4e7e861c4eb8609e5ae41663d277d1b799d58072d9ccb0",
+    "test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js": "8f086beafc8665362b8be77d4c2748e6d541ad107e7299df0e24f303dcf8bc49",
+    "test/node/call-cell-receiver-phase-telemetry.test.js": "966fad09bc1b658b36b31533adeab4425199137d94ce7467fa30ecdabe20d009",
+    "test/runtime/call-cell-worker.test.js": "f697c2b8e8fede63ec8422d9bd71136e2ded8ef18fb9ae5cc754aea5c3ac1761",
+    "test/runtime/request-cell-journal-telemetry.test.js": "a1cfa113cf56c50332576f09118cef3eac5d789cf149f08bba074d2bc3ff7231",
+    "test/service/call-cell-invoker-total-duration.test.js": "f042c864b454c0bb02c8002acecb58ec5ce90bfcbdae1b03b1981366aaaefd44"
+  },
+  "receipts": [
+    {
+      "id": "invoker-total-duration",
+      "passed": true,
+      "command": "timeout 90 node --test test/service/call-cell-invoker-total-duration.test.js && timeout 90 node test/diagnostics/call-cell-telemetry.test.js",
+      "summary": "CallCellInvoker records end-to-end totalMs from the shared telemetry clock across both successful and failed invocations; CallCellTelemetryStore removed the dispatch+reduce fallback and records the producer's totalMs verbatim (1/1 node:test + 89/89 TAP assertions passed)."
+    },
+    {
+      "id": "receiver-phase-telemetry",
+      "passed": true,
+      "command": "timeout 90 node --test test/diagnostics/call-cell-warm-path-phase-telemetry.test.js test/node/call-cell-receiver-phase-telemetry.test.js test/runtime/call-cell-worker.test.js",
+      "summary": "Bounded O(1) per-export (run/reduce) receiver phase counters and histograms (admissionMs, healthMs, inputReadMs, invokeMs, totalMs, workerCpuMs) recorded in CallCellTelemetryStore, reported from WasiComponentCellRuntime via call-cell-driver-invoke.js, exposed through GET /api/admin/diagnostics/call-cells, and diffed per window with explicit absence against older snapshots (9/9 tests passed)."
+    },
+    {
+      "id": "request-cell-journal-telemetry",
+      "passed": true,
+      "command": "timeout 90 node --test test/runtime/request-cell-journal-telemetry.test.js test/diagnostics/call-cell-warm-path-phase-telemetry.test.js test/runtime/request-cell-invocation-owner.test.js",
+      "summary": "Request Cell invocation owner times claimInsertMs, driverMs, settleUpdateMs and totalMs and counts claimedInvocations, joinedInFlight, completedSettlements, failedSettlements, and ingressLocal/ingressForwarded/ingressUnknown from executingNodeId vs envelope.sourceNodeId, exposed in GET /api/admin/diagnostics/call-cells and diffed per window (15/15 tests passed)."
+    },
+    {
+      "id": "harness-ingress-and-window-telemetry",
+      "passed": true,
+      "command": "timeout 90 node --test test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js test/distributed/harness/__tests__/raw-observation-transaction-telemetry.test.js && timeout 90 node test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js",
+      "summary": "Scenario B HTTP ingress records per-attempt and per-request physical ingressEndpoint alongside logical endpoint; scenario-b-window-aligned-node-diagnostics.js captures Scenario A-aligned node/resource diagnostics concurrently with Call Cell telemetry (including clusterDelta.receiverPhases and clusterDelta.requestCells), feeds collectTransactionTelemetryWindow, and strips raw cursor fields via recordableScenarioBWindowTelemetry before persisting observations.windowAlignedTelemetry (4/4 + 13/13 node:test and 153/153 TAP assertions passed)."
+    },
+    {
+      "id": "behaviour-neutral",
+      "passed": true,
+      "command": "timeout 90 node --test test/node/call-cell-receiver-phase-telemetry.test.js test/runtime/request-cell-journal-telemetry.test.js test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js test/service/call-cell-invoker.test.js test/service/call-cell-invoker-parallel.test.js test/service/call-cell-public-outcome.test.js test/service/call-cell-reduce-local-preference.test.js test/service/call-cell-removing-replica-pre-exec-retry.test.js test/node/runtime-service-call-cell-handler.test.js test/node/runtime-service-handler.test.js test/node/call-cell-partition-fence.test.js test/distributed/harness/__tests__/comparative-benchmark-scenario-b-research-profile.test.js test/distributed/harness/__tests__/comparative-benchmark-runner-campaign.test.js test/distributed/harness/__tests__/scenario-b-crossover-v3-research.test.js && timeout 90 node test/distributed/harness/__tests__/benchmark-operation-outcome.test.js && timeout 90 node test/distributed/harness/__tests__/real-product-workload-driver-outcomes.test.js",
+      "summary": "Verified no product decision, timing, retry, or durable-write changes (zero edits to src/runtime/wasi-component-cell-slot-pool.js or src/service/call-invoker-retry-policy.js); receiver responses, request-cell journal SQL statements, and Scenario B workload accounting/executedOperationsDigest/finalState are identical with and without telemetry composed (759/759 node:test + 265/265 TAP assertions passed)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "command": "npm run test:static",
+      "summary": "All 39/39 static audits passed cleanly with zero ratchet raises (test:unused, test:unused:prod, test:unused:src:added, test:unused:ratchet, test:deps, audit:file-size, test:complexity, test:metrics, audit:impact-contracts, audit:shards, audit:guidelines, audit:source-owner-index, steering:check, lint:scripts, lint)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "verifier": "subagent:ef7a6a67-261a-4840-bb33-f66c503f1fbb",
+      "verdict": "approve",
+      "summary": "Independent read-only final quest-review approved (tracked diff sha256 a84d84f5e2a07c07cd7aa6d85f788c00578b42f505aab3d72b84923a4867a0de, combined candidate sha256 b0025b6151022749acdac6ec96771be750b23574676211ab0aa3212ef668dc50; 21/21 production and 7/7 test file digests matched; all targeted unit, TAP, integration, live wiring, behaviour-neutrality and static audits independently verified green; zero blockers)."
+    }
+  ]
+}

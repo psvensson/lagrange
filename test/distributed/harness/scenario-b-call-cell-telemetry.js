@@ -21,6 +21,15 @@ import {
   RAFT_DURABILITY_CENSUS_DIFF_STATE,
 } from '../../../src/diagnostics/raft-durability-census.js';
 import {
+  CALL_CELL_RECEIVER_COUNTER_FIELDS,
+  CALL_CELL_RECEIVER_EXPORTS,
+  CALL_CELL_RECEIVER_HISTOGRAM_FIELDS,
+} from '../../../src/diagnostics/call-cell-receiver-phase-telemetry.js';
+import {
+  REQUEST_CELL_TELEMETRY_COUNTER_FIELDS,
+  REQUEST_CELL_TELEMETRY_HISTOGRAM_FIELDS,
+} from '../../../src/diagnostics/request-cell-journal-telemetry.js';
+import {
   DateConstructor,
   arrayFilter,
   arrayIncludes,
@@ -463,6 +472,8 @@ function pairNodeTelemetryWindow(role, preNode, postNode) {
       invocations: diff.invocations,
       coordination: diff.coordination,
       raftDurability: diff.raftDurability,
+      receiverPhases: diff.receiverPhases,
+      requestCells: diff.requestCells,
     }),
   };
 }
@@ -655,6 +666,63 @@ function aggregateClusterRaftTotals(raftDiffs) {
   });
 }
 
+function sumPhaseSection(sections, counterFields, histogramFields) {
+  const histograms = {};
+  for (const field of histogramFields) {
+    histograms[field] = sumDurationHistograms(arrayMap(sections, (s) => s.histograms[field]));
+  }
+  return objectFreeze({
+    ...sumScalarFieldSet(sections, counterFields),
+    histograms: objectFreeze(histograms),
+  });
+}
+
+// The receiver phase and request Cell journal sections of every node whose
+// window diff carries them comparable; a node that predates them, or whose
+// section is incomparable, is listed with its reason and never counted as 0.
+function summarizeClusterPhaseSection(
+  comparableNodes, unavailableNodes, totalNodeCount, key, sumSection,
+) {
+  const measuredNodes = [];
+  const sectionUnavailableNodes = arrayMap(unavailableNodes, (u) => objectFreeze({
+    nodeId: u.nodeId, address: u.address, reason: u.reason,
+  }));
+  for (const node of comparableNodes) {
+    if (node[key]?.state === CALL_CELL_TELEMETRY_DIFF_STATE.COMPARABLE) {
+      arrayPush(measuredNodes, node[key]);
+    } else {
+      arrayPush(sectionUnavailableNodes, objectFreeze({
+        nodeId: node.nodeId, address: node.address, reason: node[key]?.reason ?? 'absent',
+      }));
+    }
+  }
+  const measured = measuredNodes.length > 0;
+  return objectFreeze({
+    status: measured ?
+      SCENARIO_B_TELEMETRY_STATUS.MEASURED : SCENARIO_B_TELEMETRY_STATUS.UNAVAILABLE,
+    complete: measuredNodes.length === totalNodeCount,
+    comparableNodeCount: measuredNodes.length,
+    totalNodeCount,
+    ...(measured ? {} : {reason: sectionUnavailableNodes[0]?.reason ?? 'absent'}),
+    clusterTotals: measured ? sumSection(measuredNodes) : null,
+    unavailableNodes: objectFreeze(sectionUnavailableNodes),
+  });
+}
+
+function sumReceiverPhases(sections) {
+  const totals = {};
+  for (const exportName of CALL_CELL_RECEIVER_EXPORTS) {
+    totals[exportName] = sumPhaseSection(arrayMap(sections, (s) => s[exportName]),
+      CALL_CELL_RECEIVER_COUNTER_FIELDS, CALL_CELL_RECEIVER_HISTOGRAM_FIELDS);
+  }
+  return objectFreeze(totals);
+}
+
+function sumRequestCells(sections) {
+  return sumPhaseSection(sections,
+    REQUEST_CELL_TELEMETRY_COUNTER_FIELDS, REQUEST_CELL_TELEMETRY_HISTOGRAM_FIELDS);
+}
+
 function summarizeClusterRaftDurability(comparableNodes, unavailableNodes, totalNodeCount) {
   const comparableRaftDiffs = [];
   const raftUnavailableNodes = arrayMap(unavailableNodes, (u) => objectFreeze({
@@ -712,6 +780,12 @@ function buildCallCellTelemetrySummary(roles, preMeasurementNodes, postMeasureme
     coordination: aggregateClusterCoordination(comparableNodes),
     raftDurability: summarizeClusterRaftDurability(
       comparableNodes, unavailableNodes, roles.length,
+    ),
+    receiverPhases: summarizeClusterPhaseSection(
+      comparableNodes, unavailableNodes, roles.length, 'receiverPhases', sumReceiverPhases,
+    ),
+    requestCells: summarizeClusterPhaseSection(
+      comparableNodes, unavailableNodes, roles.length, 'requestCells', sumRequestCells,
     ),
   }) : null;
   return objectFreeze({

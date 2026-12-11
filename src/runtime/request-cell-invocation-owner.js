@@ -15,6 +15,11 @@ import {
   RequestCellRoutingError,
   createScopedInvocationKey,
 } from '../service/request-cell-routing-contract.js';
+import {
+  REQUEST_CELL_JOURNAL_PHASE as JOURNAL_PHASE,
+  noteRequestCellInvocationJoined,
+  startRequestCellJournalTiming,
+} from '../diagnostics/request-cell-journal-telemetry.js';
 
 const CURRENT_SQL_REQUEST_EXECUTOR_UNAVAILABLE =
   'current SQL request executor is unavailable';
@@ -424,7 +429,9 @@ function createRequestCellInvocationOwner(deps) {
     const operationId = buildInvocationOperationId(tenantId, durableKey);
     created.operation.operationId = operationId;
     created.params[0] = operationId;
+    const insertStartedAtMs = claimContext.journalTiming.clock();
     const insert = await executor(created.sql, created.params);
+    claimContext.journalTiming.note(JOURNAL_PHASE.CLAIM_INSERT, insertStartedAtMs);
     if (insert?.success === true && invocationJournalAffectedRows(insert) === 1) {
       return created.operation;
     }
@@ -654,6 +661,8 @@ function createRequestCellInvocationOwner(deps) {
     executor, operation, invocation, invokeDriver, entry,
   ) {
     if (operation.completed) return operation.completed;
+    const timing = entry.claimContext.journalTiming;
+    const driverStartedAtMs = timing.clock();
     let value;
     try {
       if (entry.invocationController.signal.aborted) {
@@ -666,9 +675,12 @@ function createRequestCellInvocationOwner(deps) {
         invokeDriver(), entry.invocationController.signal, () => entry.driverStarted,
       );
     } catch (error) {
+      const failedSettleStartedAtMs = timing.note(JOURNAL_PHASE.DRIVER, driverStartedAtMs);
       await settleFailedInvocation(executor, operation, error);
+      timing.note(JOURNAL_PHASE.SETTLE_FAILED, failedSettleStartedAtMs);
       throw error;
     }
+    const settleStartedAtMs = timing.note(JOURNAL_PHASE.DRIVER, driverStartedAtMs);
     try {
       await transitionInvocationOperation(
         executor, operation,
@@ -677,6 +689,7 @@ function createRequestCellInvocationOwner(deps) {
     } catch {
       throw buildInvocationAmbiguousError();
     }
+    timing.note(JOURNAL_PHASE.SETTLE_COMPLETED, settleStartedAtMs);
     return {
       journaled: true,
       operationId: operation.operation_id ?? operation.operationId,
@@ -715,6 +728,7 @@ function createRequestCellInvocationOwner(deps) {
     return {
       claimContext: {
         invocation,
+        journalTiming: startRequestCellJournalTiming(invocation?.onInvocationJournalTelemetry),
         nowMs: typeof invocation?.now === 'function' ?
           invocation.now() : Date.now(),
         retentionWindowMs: resolveRetentionWindowMs(owner, invocation),
@@ -752,6 +766,7 @@ function createRequestCellInvocationOwner(deps) {
       owner, key, effectiveIntent, invocation,
     );
     if (current !== IN_FLIGHT_INVOCATION_NOT_FOUND) {
+      noteRequestCellInvocationJoined(invocation?.onInvocationJournalTelemetry);
       return attachWaiterToInFlightInvocation(current, invocation?.signal);
     }
     const entry = buildInFlightEntry(owner, invocation, effectiveIntent);
@@ -764,6 +779,7 @@ function createRequestCellInvocationOwner(deps) {
       );
     })().finally(() => {
       removeSettledInFlightInvocation(owner, key, idKey, entry);
+      entry.claimContext.journalTiming.finish();
     });
     owner._inFlightInvocations.set(key, entry);
     owner._inFlightByInvocationId.set(idKey, entry);

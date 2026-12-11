@@ -33,6 +33,7 @@ async function dispatchRuntimeServiceMessage(
   type,
   payload,
   serviceEnvelope,
+  sourceNodeId = null,
 ) {
   if (type === ReplicaOperationMessageType.CREATE_REPLICA) {
     return handler.handleCreateReplica(payload);
@@ -41,7 +42,7 @@ async function dispatchRuntimeServiceMessage(
     return handler.handleRemoveReplica(payload);
   }
   if (type === REQUEST_CELL_ROUTE_MESSAGE_TYPE) {
-    return handler.handleRequestCellInvocation(serviceEnvelope);
+    return handler.handleRequestCellInvocation(serviceEnvelope, sourceNodeId);
   }
   if (type === CALL_CELL_ROUTE_MESSAGE_TYPE) {
     return handler.handleCallCellInvocation(serviceEnvelope);

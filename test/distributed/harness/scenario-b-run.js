@@ -66,9 +66,10 @@ import {
 import {
   SCENARIO_B_LAYOUT_SETTLE_STATUS,
   awaitSettledScenarioBPartitionLayout,
-  captureScenarioBPostWindowTelemetry,
-  captureScenarioBPreWindowTelemetry,
 } from './scenario-b-call-cell-telemetry.js';
+import {
+  captureScenarioBPostWindow, captureScenarioBPreWindow,
+} from './scenario-b-window-aligned-node-diagnostics.js';
 import {
   SCENARIO_B_MAX_DECISION_BYTES,
   evaluateScenarioBRequestOracle,
@@ -1347,7 +1348,7 @@ async function executeScenarioBMeasurementWindow({
   resolvedTelemetryNodes, phaseTracker, preMeasurementPartitionLayout,
 }) {
   const beforeSnapshot = await adapter.observeDatasetSnapshot();
-  const preTelemetry = await captureScenarioBPreWindowTelemetry(resolvedTelemetryNodes, runtime);
+  const preTelemetry = await captureScenarioBPreWindow(resolvedTelemetryNodes, runtime);
   const measStartHandle = phaseTracker.begin(SCENARIO_B_SETUP_PHASE.MEASUREMENT_STARTED);
   phaseTracker.complete(measStartHandle, objectFreeze({
     plannedOffered: identity.measurementOperations.length,
@@ -1364,7 +1365,7 @@ async function executeScenarioBMeasurementWindow({
       ...runtime,
     },
   );
-  const rawWindowTelemetry = await captureScenarioBPostWindowTelemetry(preTelemetry, runtime);
+  const rawWindowTelemetry = await captureScenarioBPostWindow(preTelemetry, runtime);
   const windowAlignedTelemetry = attachPreMeasurementLayoutTelemetry(
     rawWindowTelemetry, preMeasurementPartitionLayout,
   );
