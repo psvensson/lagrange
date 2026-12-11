@@ -29,6 +29,9 @@ const GIT_USER = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
 
 const LOAD_GATE_SKIP_ENV = 'LAGRANGE_SKIP_LOAD_GATE';
 const LOAD_GATE_SKIP_VALUE = '1';
+const THERMAL_GATE_SKIP_ENV = 'LAGRANGE_SKIP_THERMAL_GATE';
+const LAB_LOCK_DIR_ENV = 'LAB_LOCK_DIR';
+const WINDOW_TOKEN_ENV = 'LAGRANGE_CONTROLLER_WINDOW_TOKEN';
 const templateRoots = Object.create(null);
 let templateParent = null;
 
@@ -42,13 +45,27 @@ function write(root, relative, content) {
   fs.writeFileSync(file, content);
 }
 
-function skipHostLoadGate(t) {
-  if (process.env[LOAD_GATE_SKIP_ENV] === LOAD_GATE_SKIP_VALUE) return;
-  const previous = process.env[LOAD_GATE_SKIP_ENV];
+function isolateHostAdmission(t) {
+  const prevLoad = process.env[LOAD_GATE_SKIP_ENV];
+  const prevThermal = process.env[THERMAL_GATE_SKIP_ENV];
+  const prevLabLock = process.env[LAB_LOCK_DIR_ENV];
+  const prevToken = process.env[WINDOW_TOKEN_ENV];
+  const labLockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-lab-lock-'));
   process.env[LOAD_GATE_SKIP_ENV] = LOAD_GATE_SKIP_VALUE;
+  process.env[THERMAL_GATE_SKIP_ENV] = LOAD_GATE_SKIP_VALUE;
+  process.env[LAB_LOCK_DIR_ENV] = labLockDir;
+  delete process.env[WINDOW_TOKEN_ENV];
   t.after(() => {
-    if (previous === undefined) delete process.env[LOAD_GATE_SKIP_ENV];
-    else process.env[LOAD_GATE_SKIP_ENV] = previous;
+    for (const [key, prev] of [
+      [LOAD_GATE_SKIP_ENV, prevLoad],
+      [THERMAL_GATE_SKIP_ENV, prevThermal],
+      [LAB_LOCK_DIR_ENV, prevLabLock],
+      [WINDOW_TOKEN_ENV, prevToken],
+    ]) {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+    fs.rmSync(labLockDir, {recursive: true, force: true});
   });
 }
 
@@ -91,7 +108,7 @@ function templateFor({metric, legacy, assigned}) {
 }
 
 function repo(t, {metric = 1, legacy = false, assigned = true} = {}) {
-  skipHostLoadGate(t);
+  isolateHostAdmission(t);
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'solve-v2-cmd-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   fs.cpSync(templateFor({metric, legacy, assigned}), root, {recursive: true});

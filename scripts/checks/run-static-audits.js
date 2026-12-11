@@ -27,6 +27,23 @@ import {
   semanticPaths,
 } from './changed-paths.js';
 import {RANGE_SOURCE} from './change-selection-constants.js';
+import {
+  CONTROLLER_RESERVATION_KIND,
+  CONTROLLER_RESERVATION_OUTCOME,
+  CONTROLLER_RESERVATION_REFUSAL_EXIT,
+  acquireExclusiveControllerLeaseAsync,
+} from '../lab/controller-reservation.js';
+import {
+  HEADROOM,
+  THERMAL_REFUSAL_EXIT,
+  formatThermalOutcome,
+  waitForThermalHeadroomAsync,
+} from './wait-for-thermal-headroom.js';
+import {
+  resolveThermalConcurrency,
+  startThermalWatchdog,
+  terminateChildProcessGroup,
+} from './thermal-watchdog.js';
 import process from 'node:process';
 
 // Module-load intrinsic captures (adversarial-js-intrinsics guideline).
@@ -43,6 +60,9 @@ const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringSlice = Function.call.bind(String.prototype.slice);
 const stringMatchAll = Function.call.bind(String.prototype.matchAll);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const mathMin = Math.min;
+const setAdd = Function.call.bind(Set.prototype.add);
+const setDelete = Function.call.bind(Set.prototype.delete);
 
 const REPOSITORY_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -55,7 +75,11 @@ const CHAIN_FLAG = '--chain';
 const CHAIN_SCRIPT_PATTERN = /npm run (?:-s )?([A-Za-z0-9:_-]+)/gu;
 const MAXIMUM_PARALLEL_AUDITS = 8;
 const MAXIMUM_HEAVY_PARALLEL_AUDITS = 4;
+const MEASURED_MAXIMUM_PARALLEL_AUDITS = 2;
+const MEASURED_MAXIMUM_HEAVY_PARALLEL_AUDITS = 1;
 const SERIAL_PARALLEL_AUDITS = 1;
+const STATIC_AUDITS_PURPOSE = 'test:static';
+const WINDOWS_PLATFORM = 'win32';
 const PIPE_STREAM_MODE = 'pipe';
 const IGNORE_STREAM_MODE = 'ignore';
 const STREAM_MODES = Object.freeze([
@@ -317,13 +341,22 @@ function resolveChainScripts(argv) {
   return scripts;
 }
 
-function runLeafAudit(scriptName, extraArguments = []) {
+function runLeafAudit(scriptName, extraArguments = [], runContext = {}) {
   return new Promise((resolve) => {
     const child = spawn(
       NPM_BINARY,
       [...NPM_RUN_ARGUMENTS, scriptName, ...extraArguments],
-      {stdio: STREAM_MODES},
+      {
+        stdio: STREAM_MODES,
+        detached: process.platform !== WINDOWS_PLATFORM,
+        env: runContext.childEnv ?? process.env,
+      },
     );
+    const activeChildren = runContext.activeChildren;
+    if (activeChildren) setAdd(activeChildren, child);
+    const untrack = () => {
+      if (activeChildren) setDelete(activeChildren, child);
+    };
     let output = EMPTY_OUTPUT;
     child.stdout.on(DATA_EVENT, (chunk) => {
       output += String(chunk);
@@ -332,10 +365,12 @@ function runLeafAudit(scriptName, extraArguments = []) {
       output += String(chunk);
     });
     child.on(ERROR_EVENT, (err) => {
+      untrack();
       output += `${String(err)}${NEWLINE}`;
       resolve({exitCode: 1, output, scriptName});
     });
     child.on(CLOSE_EVENT, (code) => {
+      untrack();
       resolve({exitCode: code ?? 1, output, scriptName});
     });
   });
@@ -439,11 +474,14 @@ function nextTaskForWorker(heavy, regular, isHeavyWorker) {
   return arrayShift(regular);
 }
 
-async function runSerialFirstAudits(owed, subResultsByParent, fastFail) {
+async function runSerialFirstAudits(owed, subResultsByParent, fastFail, runContext) {
+  const leafRunner = runContext.runLeaf ?? runLeafAudit;
   for (const serialScript of SERIAL_FIRST_AUDIT_SCRIPTS) {
     const serialIndex = arrayIndexOf(owed, serialScript);
     if (serialIndex < 0) continue;
-    const serialResult = await runLeafAudit(serialScript);
+    await runContext.watchdog.waitUntilReady();
+    if (runContext.isAborted()) return [];
+    const serialResult = await leafRunner(serialScript, [], runContext);
     subResultsByParent[serialIndex] = [serialResult];
     if (shouldAbortFastFail(fastFail, serialResult)) {
       flushAuditOutput(serialResult);
@@ -453,7 +491,8 @@ async function runSerialFirstAudits(owed, subResultsByParent, fastFail) {
   return null;
 }
 
-async function executeOwedAudits(owed, fastFail) {
+async function executeOwedAudits(owed, fastFail, runContext) {
+  const leafRunner = runContext.runLeaf ?? runLeafAudit;
   const {heavy, regular, taskCounts} = expandAuditTasks(owed);
   const subResultsByParent = arrayMap(
     taskCounts,
@@ -463,6 +502,7 @@ async function executeOwedAudits(owed, fastFail) {
     owed,
     subResultsByParent,
     fastFail,
+    runContext,
   );
   if (abortedSerialResult) {
     return abortedSerialResult;
@@ -470,13 +510,15 @@ async function executeOwedAudits(owed, fastFail) {
   const totalTasks = heavy.length + regular.length;
   const workerLimit = fastFail ?
     SERIAL_PARALLEL_AUDITS :
-    Math.min(MAXIMUM_PARALLEL_AUDITS, totalTasks);
+    mathMin(runContext.maxParallel, totalTasks);
   let aborted = false;
   async function runWorker(isHeavyWorker) {
-    while (!aborted) {
+    while (!aborted && !runContext.isAborted()) {
+      await runContext.watchdog.waitUntilReady();
+      if (aborted || runContext.isAborted()) return;
       const task = nextTaskForWorker(heavy, regular, isHeavyWorker);
       if (!task) return;
-      const result = await runLeafAudit(task.scriptName, task.extraArguments);
+      const result = await leafRunner(task.scriptName, task.extraArguments, runContext);
       subResultsByParent[task.parentIndex][task.subIndex] = result;
       if (shouldAbortFastFail(fastFail, result)) {
         aborted = true;
@@ -486,7 +528,7 @@ async function executeOwedAudits(owed, fastFail) {
   }
   const workers = [];
   for (let index = 0; index < workerLimit; index += 1) {
-    arrayPush(workers, runWorker(index < MAXIMUM_HEAVY_PARALLEL_AUDITS));
+    arrayPush(workers, runWorker(index < runContext.maxHeavy));
   }
   await Promise.all(workers);
   const completed = [];
@@ -522,30 +564,101 @@ function writeSummary(skipped, results, changedPaths) {
     process.stdout.write(
       `static-audits: ${failures.length}/${results.length} audits FAILED - ` +
         FAILURE_TAIL);
-    process.exit(1);
+    return 1;
   }
   process.stdout.write(
     `static-audits: all ${results.length} audits passed\n`);
+  return 0;
+}
+
+async function runStaticAudits({
+  argv = process.argv,
+  root = process.cwd(),
+  env = process.env,
+  log = (line) => process.stderr.write(`${line}${NEWLINE}`),
+  reservationOptions = {},
+  thermalOptions = {},
+  watchdogOptions = {},
+  runLeaf = runLeafAudit,
+} = {}) {
+  const lease = await acquireExclusiveControllerLeaseAsync({
+    kind: CONTROLLER_RESERVATION_KIND.STATIC_AUDITS,
+    purpose: STATIC_AUDITS_PURPOSE,
+    env,
+    log,
+    ...reservationOptions,
+  });
+  if (lease.outcome === CONTROLLER_RESERVATION_OUTCOME.REFUSED) {
+    return CONTROLLER_RESERVATION_REFUSAL_EXIT;
+  }
+  let watchdog = null;
+  try {
+    const thermal = await waitForThermalHeadroomAsync({env, log, ...thermalOptions});
+    if (thermal.outcome === HEADROOM.EXHAUSTED) {
+      log(formatThermalOutcome(thermal));
+      return THERMAL_REFUSAL_EXIT;
+    }
+    const maxParallel = resolveThermalConcurrency({
+      reading: thermal.reading,
+      defaultMax: MAXIMUM_PARALLEL_AUDITS,
+      measuredMax: MEASURED_MAXIMUM_PARALLEL_AUDITS,
+    });
+    const maxHeavy = resolveThermalConcurrency({
+      reading: thermal.reading,
+      defaultMax: MAXIMUM_HEAVY_PARALLEL_AUDITS,
+      measuredMax: MEASURED_MAXIMUM_HEAVY_PARALLEL_AUDITS,
+    });
+    const activeChildren = new Set();
+    let thermalAborted = false;
+    let abortTermination = Promise.resolve();
+    watchdog = startThermalWatchdog({
+      env,
+      log,
+      ...watchdogOptions,
+      onAbort: () => {
+        thermalAborted = true;
+        const kills = [];
+        for (const child of activeChildren) {
+          arrayPush(kills, terminateChildProcessGroup(child));
+        }
+        abortTermination = Promise.all(kills);
+      },
+    });
+    const fastFail = arrayIncludes(argv, FAST_FAIL_FLAG);
+    const chainScripts = resolveChainScripts(argv);
+    const changedPaths = chainScripts ? null : rangeChangedPaths(root);
+    const inputsByCommand = chainScripts ? new Map() : obligationInputs(root);
+    const maySkip = chainScripts ?
+      false :
+      skippingIsAdmissible(changedPaths, inputsByCommand);
+    const scripts = chainScripts || STATIC_AUDIT_SCRIPTS;
+    const {owed, skipped} = selectOwedAudits(
+      scripts,
+      maySkip,
+      inputsByCommand,
+      changedPaths,
+    );
+    const results = await executeOwedAudits(owed, fastFail, {
+      childEnv: {...env, ...lease.env},
+      activeChildren,
+      watchdog,
+      maxParallel,
+      maxHeavy,
+      runLeaf,
+      isAborted: () => thermalAborted,
+    });
+    await abortTermination;
+    if (thermalAborted) return THERMAL_REFUSAL_EXIT;
+    return writeSummary(skipped, results, changedPaths);
+  } finally {
+    watchdog?.stop();
+    lease.release();
+  }
 }
 
 async function main() {
-  const fastFail = arrayIncludes(process.argv, FAST_FAIL_FLAG);
-  const chainScripts = resolveChainScripts(process.argv);
-  const root = process.cwd();
-  const changedPaths = chainScripts ? null : rangeChangedPaths(root);
-  const inputsByCommand = chainScripts ? new Map() : obligationInputs(root);
-  const maySkip = chainScripts ?
-    false :
-    skippingIsAdmissible(changedPaths, inputsByCommand);
-  const scripts = chainScripts || STATIC_AUDIT_SCRIPTS;
-  const {owed, skipped} = selectOwedAudits(
-    scripts,
-    maySkip,
-    inputsByCommand,
-    changedPaths,
-  );
-  const results = await executeOwedAudits(owed, fastFail);
-  writeSummary(skipped, results, changedPaths);
+  const exitCode = await runStaticAudits();
+  if (exitCode !== 0) process.exitCode = exitCode;
 }
 
 // Only when run as a command: the skip decision above is imported by its
@@ -581,6 +694,7 @@ export {
   auditIsOwed,
   inputMatches,
   loadProofObligationsRegistry,
+  runStaticAudits,
   skippingIsAdmissible,
   validateProofObligationsSchema,
 };

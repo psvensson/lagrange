@@ -33,14 +33,19 @@ function git(cwd, args) {
 const PROOF_AUTHORITY = path.join(path.dirname(fileURLToPath(import.meta.url)),
   '..', '..', 'scripts', 'proof-authority.js');
 const CORPUS_REF_ROOT = 'refs/lagrange-proofs/corpus-full-v1/';
-// Isolate fake-repo publishes in this suite from the host's ~/.lab so parallel
-// test workers on this machine never observe synthetic publication leases.
+// Isolate fake-repo publishes in this suite from the host's ~/.lab and live
+// host thermals so parallel test workers never collide on synthetic leases or
+// stall on host temperature.
 const SUITE_LAB_LOCK_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'publish-head-lab-lock-'));
 const PRIOR_LAB_LOCK_DIR = process.env.LAB_LOCK_DIR;
+const PRIOR_SKIP_THERMAL = process.env.LAGRANGE_SKIP_THERMAL_GATE;
 process.env.LAB_LOCK_DIR = SUITE_LAB_LOCK_DIR;
+process.env.LAGRANGE_SKIP_THERMAL_GATE = '1';
 tap.teardown(() => {
   if (PRIOR_LAB_LOCK_DIR === undefined) delete process.env.LAB_LOCK_DIR;
   else process.env.LAB_LOCK_DIR = PRIOR_LAB_LOCK_DIR;
+  if (PRIOR_SKIP_THERMAL === undefined) delete process.env.LAGRANGE_SKIP_THERMAL_GATE;
+  else process.env.LAGRANGE_SKIP_THERMAL_GATE = PRIOR_SKIP_THERMAL;
   fs.rmSync(SUITE_LAB_LOCK_DIR, {recursive: true, force: true});
 });
 

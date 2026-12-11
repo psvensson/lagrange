@@ -2559,6 +2559,25 @@
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
       ]
+    },
+    "controller-heavy-admission-and-thermal-guard": {
+      "description": "Atomic exclusive controller admission, fail-closed load and thermal gating, dual-NVMe hysteresis cooldown, and live 5s thermal watchdog supervision across static audits, publication, landing, and test continuation.",
+      "owners": [
+        "scripts/lab/controller-reservation.js",
+        "scripts/checks/wait-for-load-headroom.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/checks/thermal-watchdog.js",
+        "scripts/checks/run-static-audits.js",
+        "scripts/publish-head.js",
+        "scripts/solve/guards.js",
+        "scripts/test-execution-retention.js"
+      ],
+      "tests": [
+        "test/scripts/controller-reservation.test.js",
+        "test/scripts/wait-for-load-headroom.test.js",
+        "test/scripts/thermal-watchdog-and-admission.test.js",
+        "test/scripts/run-classified-test-files.test.js"
+      ]
     }
   },
   "coupledPairs": {
@@ -5569,6 +5588,36 @@
         "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
+    },
+    "controller-heavy-admission-and-thermal-guard": {
+      "description": "Controller exclusive-lease, load-gate, and dual-NVMe thermal watchdog owners change together with their static-audit, publication, landing, and retention consumers.",
+      "endpoints": [
+        {
+          "id": "controller-admission-and-thermal-owners",
+          "owners": [
+            "scripts/lab/controller-reservation.js",
+            "scripts/checks/wait-for-load-headroom.js",
+            "scripts/checks/wait-for-thermal-headroom.js",
+            "scripts/checks/thermal-watchdog.js"
+          ]
+        },
+        {
+          "id": "heavy-job-admission-and-watchdog-consumers",
+          "owners": [
+            "scripts/checks/run-static-audits.js",
+            "scripts/publish-head.js",
+            "scripts/solve/guards.js",
+            "scripts/test-execution-retention.js"
+          ]
+        }
+      ],
+      "contract": "controller-heavy-admission-and-thermal-guard",
+      "witnessTests": [
+        "test/scripts/controller-reservation.test.js",
+        "test/scripts/wait-for-load-headroom.test.js",
+        "test/scripts/thermal-watchdog-and-admission.test.js",
+        "test/scripts/run-classified-test-files.test.js"
       ]
     }
   }

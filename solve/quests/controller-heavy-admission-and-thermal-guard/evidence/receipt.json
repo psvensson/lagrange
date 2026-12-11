@@ -1,0 +1,82 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "7884d6d369d26e499315f06cc01f2b2ced31e9e3",
+  "labVerification": {
+    "host": "tv-dator",
+    "snapshot": "2c08b661af17",
+    "fullSuiteBaselineSnapshot": "d3e5dbd70075",
+    "testSuitesPassed": 20,
+    "testSuitesTotal": 20,
+    "assertionsPassed": 599,
+    "deltaSuitesPassed": 5,
+    "deltaAssertionsPassed": 237,
+    "staticAuditsPassed": 39,
+    "staticAuditsTotal": 39,
+    "watchdogLiveHoldsObserved": 7,
+    "finishCpuCelsius": 56,
+    "finishNvmeCompositeCelsius": 29.9
+  },
+  "productionFileDigests": {
+    "scripts/checks/change-selection-constants.js": "fb51b7bff901c1fd076335755ecd6acc5257ea2cb1eadcec092a40dc4fdf42ca",
+    "scripts/checks/run-static-audits.js": "c6aee97ce3004f465139d0b91f772f6dae085141615f963184d52c3c86ef3d1a",
+    "scripts/checks/thermal-watchdog.js": "545bbd0e274334183d8140e168ca0156567e820a277012a6ba59cf777565da2a",
+    "scripts/checks/wait-for-load-headroom.js": "d54fa0f6fbae95c2466022ddc7d7a3cf42302d55ba9781b1a2015c5c17f8925d",
+    "scripts/checks/wait-for-thermal-headroom.js": "9bbccff2e1c154e28038e84a1506dfb607008d8d19231f0b5cf5e3317a6cb26b",
+    "scripts/lab/controller-reservation.js": "51b433a656566fcca10ef79768cb9f60289cbb976f67789885f6cbd5b3da8ac0",
+    "scripts/publish-head.js": "ad2d7ab24d72d23a1e9afbe048a5762bef3275c62587c787a3b174e52587cd96",
+    "scripts/solve/commands.js": "8a6902a0cc2f1bd8063001a83465e4040d025220317f4ed6bf0c978f8675bd37",
+    "scripts/solve/guards.js": "596be7320ffb65dc709b38e588f834b80ec977c30c1cc001de77bd3c50bda4f0",
+    "scripts/test-execution-retention.js": "a351526bc99767efe5e3deedccf3e9fcca0fedf637e9d3b9f94842b22f65f99b"
+  },
+  "testFileDigests": {
+    "test/scripts/controller-reservation.test.js": "95cf475cc69d483b0d410807f27d7925ddb31380c2ea0902a4bbd4b12f8848c0",
+    "test/scripts/publish-head.test.js": "548ff1304ffaba0948c4c50ca2ef89df9fe604c2770db4984a0c07e2da0c5fb4",
+    "test/scripts/run-classified-test-files.test.js": "f70100eadb59ebf46c61f88aed4c3f92934c065975a66cc03bce47d1effb16ae",
+    "test/scripts/thermal-watchdog-and-admission.test.js": "1ad6e21ae1fa6d54e95943708d811eb09d4bcce6daaac22b282cbb8e11eda846",
+    "test/scripts/wait-for-load-headroom.test.js": "c43eae9902d8f715ec17ed7fc0fb864bd4d61451c15fdb764317b5e98160e7e1",
+    "test/solve/land-fixture.js": "4050ab413f5923216bcafed79cc217849dd7b082cdf1ca272f1302b8fa6a71e1",
+    "test/solve/land-lifecycle.test.js": "d5b1d2581f0d1be9aa9c5959c85252aeee3f5b48f158d138cec0799b23908a93"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "summary": "Pure-ASCII 8-point contract-first transition record authored at solve/quests/controller-heavy-admission-and-thermal-guard/evidence/transition-record.md and verified by audit:documentation-current and audit:doc-ascii."
+    },
+    {
+      "id": "exclusive-controller-admission-mutex",
+      "passed": true,
+      "testFile": "test/scripts/controller-reservation.test.js",
+      "summary": "Atomic O_CREAT|O_EXCL exclusive.lock admission (sync/async deduplicated), LANDING/STATIC_AUDITS/LOCAL_TESTS kinds, live LAGRANGE_CONTROLLER_WINDOW_TOKEN re-entrancy, PID-identity stale reaping, and fail-closed refusal verified (11 assertions PASS on tv-dator)."
+    },
+    {
+      "id": "load-gate-fail-closed-no-fallback",
+      "passed": true,
+      "testFile": "test/scripts/wait-for-load-headroom.test.js",
+      "summary": "Removed wait-for-load-headroom reservation timeout-fallback, enforced reservation+thermal checks before LAGRANGE_SKIP_LOAD_GATE=1, and wired canonicalImportGraphProblem, solve land, and test-execution-retention to fail closed (62 assertions PASS on tv-dator)."
+    },
+    {
+      "id": "thermal-dual-nvme-hysteresis-watchdog",
+      "passed": true,
+      "testFile": "test/scripts/thermal-watchdog-and-admission.test.js",
+      "summary": "Dual-NVMe Composite (65/57/72C) + Sensor 2 (76/71/82C) + CPU (75/68/85C) hysteresis with preferSysfs zero-fork polling, live 5s thermal-watchdog.js with ref-tracked waitUntilReady() event-loop liveness, and POSIX process-group termination verified by 5 executed test groups on tv-dator (including standalone HOLD-resume subprocess witness); transient UNMEASURABLE retention during HOLD verified by source inspection."
+    },
+    {
+      "id": "static-audits-and-publish-thermal-admission",
+      "passed": true,
+      "testFile": "test/scripts/publish-head.test.js",
+      "summary": "Wired run-static-audits.js, publish-head.js, and solve land into exclusive admission, live thermal watchdog supervision, measured-host audit cap (2 total / 1 heavy, tightened from 4/2 after live publish watchdog caught 85C Turbo spike on i5-13600KF controller), and re-entrant window token propagation; 20/20 suites (599 assertions) PASS on d3e5dbd70075 and 5/5 targeted suites (237 assertions) PASS on 2c08b661af17 on tv-dator."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "summary": "Full npm run test:static passed 39/39 audits (static-audits: all 39 audits passed) on tv-dator (snapshot 2c08b661af17) across 7 live watchdog thermal hold/cool/resume cycles (peak 80C, finish 56C CPU / 29.9C NVMe Composite) with refreshed test/shards/impact-graph-seal.json extracted."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "summary": "Approved on Round 3 by independent final quest-review (subagent:4400822a-c719-4753-809c-79b516c51ceb): 2 total / 1 heavy measured-host audit cap delta verified clean; 17/17 code/test SHA-256 digests and refreshed impact-graph-seal.json match disk; tv-dator snapshot 2c08b661af17 verified 5/5 targeted suites (237 assertions) + 39/39 static audits across 7 live holds (peak 80C, finish 56C CPU / 29.9C NVMe)."
+    }
+  ]
+}

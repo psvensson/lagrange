@@ -1,0 +1,36 @@
+{
+  "schema": "solve-quest/2",
+  "id": "controller-heavy-admission-and-thermal-guard",
+  "class": "fix",
+  "statement": "Permanently prevent controller and host thermal or concurrency crashes with zero legacy or fallback paths: enforce atomic single-owner heavy-job mutual exclusion in controller-reservation.js, make wait-for-load-headroom.js and its solve/retention consumers fail closed on active foreign reservations and thermal exhaustion, upgrade wait-for-thermal-headroom.js to dual-NVMe (Composite + Sensor 2) hysteresis with sysfs-first polling plus a live 5s thermal-watchdog.js, and wire run-static-audits.js, publish-head.js, and solve land into exclusive admission and continuous thermal supervision.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/controller-heavy-admission-and-thermal-guard/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-complete",
+        "exclusive-controller-admission-mutex",
+        "load-gate-fail-closed-no-fallback",
+        "thermal-dual-nvme-hysteresis-watchdog",
+        "static-audits-and-publish-thermal-admission",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "zero-fallback-or-legacy",
+      "statement": "Eliminate all reservation timeout-fallback and legacy/compat paths; every admission and thermal decision returns an explicit named outcome and fails closed when authority is held or thermal headroom is exhausted."
+    },
+    {
+      "id": "file-size-and-guideline-compliance",
+      "statement": "Every edited or created JavaScript file must stay within repository file-size ratchets (publish-head.js must not grow beyond 1287 lines; other scripts <= 800 lines; thermal-watchdog.js <= 250 lines), obey adversarial-js-intrinsics, literal-guideline, decision-boundary, silent-catch, and ESLint max-len <= 100 rules, and keep documentation pure ASCII."
+    },
+    {
+      "id": "independent-verification-and-lab-execution",
+      "statement": "All behavioral test suites, test:metadata:refresh, and npm run test:static execute on a dedicated cool lab host and undergo independent subagent review before landing."
+    }
+  ],
+  "sealedAt": "7884d6d369d26e499315f06cc01f2b2ced31e9e3"
+}

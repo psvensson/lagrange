@@ -621,7 +621,7 @@ test('a host still hot after the owner budget refuses the run, typed, and starts
   (t) => {
     const hot = thermalRun([INTEGRATION, ORDINARY], {sysRoot: emptySysRoot(t),
       readings: () => sensorsJson(50, 81)});
-    assert.match(hot.text, /^thermal: thermal-headroom-exhausted - still over the hold threshold after 20 polls of 30s: NVMe 81C >= 78C$/mu,
+    assert.match(hot.text, /^thermal: thermal-headroom-exhausted - still over the hold threshold after 20 polls of 30s: NVMe 81C >= 76C$/mu,
       'the typed refusal');
     assert.deepEqual(hot.spawned, [], 'no test process started for the refused batch');
     assert.notEqual(hot.status, 0, 'a refused run is never green');
@@ -728,26 +728,36 @@ test('an Intel package is read from the sysfs coretemp hwmon by its label', (t) 
     'the package label, not the hottest core');
 });
 
-test('an NVMe drive with only a Composite sensor is measured', (t) => {
+test('NVMe Composite and Sensor 2 both enforce their hold thresholds independently', (t) => {
   const cpu = {'coretemp-isa-0000': {'Package id 0': {temp1_input: 50}}};
   const sensors = thermalRun([ORDINARY], {sysRoot: emptySysRoot(t),
-    readings: () => ({...cpu, 'nvme-pci-0200': {'Composite': {temp1_input: 79}}})});
+    readings: () => ({...cpu, 'nvme-pci-0200': {'Composite': {temp1_input: 68}}})});
   assert.match(sensors.text, /^thermal: hold /mu, 'a hot Composite-only drive holds');
-  assert.match(sensors.text, /^thermal: hold cpu 50C \(coretemp\/Package id 0\) nvme 79C \(nvme\/Composite\) - NVMe 79C >= 78C/mu);
+  assert.match(sensors.text,
+    /^thermal: hold cpu 50C \(coretemp\/Package id 0\) nvme 68C \(nvme\/Composite\) - NVMe Composite 68C >= 65C/mu);
 
   const sysfs = thermalRun([ORDINARY], {readings: () => cpu, sysRoot: sysTree(t, {
     'class/hwmon/hwmon1/name': 'nvme',
     'class/hwmon/hwmon1/temp1_label': 'Composite',
-    'class/hwmon/hwmon1/temp1_input': '80000',
+    'class/hwmon/hwmon1/temp1_input': '66000',
   })});
-  assert.match(sysfs.text, /^thermal: hold cpu 50C \(coretemp\/Package id 0\) nvme 80C \(nvme\/Composite\) - NVMe 80C >= 78C/mu,
+  assert.match(sysfs.text,
+    /^thermal: hold cpu 50C \(coretemp\/Package id 0\) nvme 66C \(nvme\/Composite\) - NVMe Composite 66C >= 65C/mu,
     'in sysfs too');
 
-  const preferred = thermalRun([ORDINARY], {sysRoot: emptySysRoot(t),
-    readings: () => ({...cpu, 'nvme-pci-0200': {'Composite': {temp1_input: 85},
+  const hotCompositeCoolAux = thermalRun([ORDINARY], {sysRoot: emptySysRoot(t),
+    readings: () => ({...cpu, 'nvme-pci-0200': {'Composite': {temp1_input: 67},
       'Sensor 2': {temp3_input: 60}}})});
-  assert.match(preferred.text, /^thermal: ok cpu 50C \(coretemp\/Package id 0\) nvme 60C \(nvme\/Sensor 2\)$/mu,
-    'Sensor 2, where a drive has one, is what the thresholds were set against');
+  assert.match(hotCompositeCoolAux.text,
+    /^thermal: hold cpu 50C \(coretemp\/Package id 0\) nvme 60C \(nvme\/Sensor 2\) - NVMe Composite 67C >= 65C/mu,
+    'hot Composite >= 65C holds even when Sensor 2 is cool');
+
+  const bothCool = thermalRun([ORDINARY], {sysRoot: emptySysRoot(t),
+    readings: () => ({...cpu, 'nvme-pci-0200': {'Composite': {temp1_input: 55},
+      'Sensor 2': {temp3_input: 60}}})});
+  assert.match(bothCool.text,
+    /^thermal: ok cpu 50C \(coretemp\/Package id 0\) nvme 60C \(nvme\/Sensor 2\)$/mu,
+    'proceeds when both Composite and Sensor 2 are under their hold thresholds');
 });
 
 test('a host with a CPU sensor and no NVMe sensor gates on the CPU alone', (t) => {

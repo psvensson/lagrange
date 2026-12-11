@@ -1,25 +1,21 @@
 #!/usr/bin/env node
 
 /**
- * The one thermal owner for heavy runs: reads the CPU package and the NVMe
- * hot sensor and WAITS until both are under their hold thresholds, so
- * back-to-back runs cannot cook a machine. The classified test runner asks it
- * before every lane batch on every host it runs on, lab hosts included; the
- * CLI below serves the callers that are not runner runs (a formation, the
- * push hook's staging).
+ * The one thermal owner for heavy runs: reads the CPU package, the NVMe
+ * Composite sensor, and the NVMe aux sensor (Sensor 2) and WAITS with
+ * hysteresis until all measured dimensions are cool before resuming, so
+ * back-to-back runs cannot cook a machine.
  *
- * Policy (session thermal policy, 2026-08-04): hold while CPU package
- * >= 75C (high 80, crit 100) OR NVMe Sensor 2 >= 78C - the NVMe is the
- * sensitive part. Polls every 30s up to 20 times, then reports the headroom
- * exhausted: a machine still hot after ten idle minutes has a problem a test
- * run should not pile onto.
+ * Policy: hold while CPU package >= 75C (resume <= 68C, abort >= 85C) OR
+ * NVMe Composite >= 65C (resume <= 57C, abort >= 72C) OR NVMe Sensor 2 >= 76C
+ * (resume <= 71C, abort >= 82C). Polls every 30s up to 20 times, then reports
+ * headroom exhausted.
  *
- * Every temperature comes from one ordered table of named sources, whatever
- * the vendor: lm-sensors (`sensors -j`) first, then the Linux sysfs, so a lab
- * host without lm-sensors installed is still measured. The reading names the
- * source that answered. A host that measures one of the two gates on that one;
- * a host with neither is unmeasurable - a typed outcome, printed, never silent
- * - and proceeds (CI runners must not be blocked). Skip explicitly with
+ * Every temperature comes from one ordered table of named sources: lm-sensors
+ * (`sensors -j`) and Linux sysfs (`/sys/class/hwmon` + `/sys/class/thermal`).
+ * Pass `preferSysfs: true` for zero-fork fast polling in continuous watchdogs.
+ * A host with no answering sensors returns typed `unmeasurable` and proceeds
+ * (CI runners and WSL2 are never blocked). Skip explicitly with
  * LAGRANGE_SKIP_THERMAL_GATE=1.
  */
 
@@ -44,8 +40,17 @@ const atomicsWait = Atomics.wait;
 
 const SENSORS_BINARY = 'sensors';
 const SENSORS_JSON_FLAG = '-j';
-const CPU_HOLD_CELSIUS = 75;
-const NVME_HOLD_CELSIUS = 78;
+const THERMAL_THRESHOLDS = objectFreeze({
+  CPU_HOLD_C: 75,
+  CPU_RESUME_C: 68,
+  CPU_ABORT_C: 85,
+  NVME_COMPOSITE_HOLD_C: 65,
+  NVME_COMPOSITE_RESUME_C: 57,
+  NVME_COMPOSITE_ABORT_C: 72,
+  NVME_AUX_HOLD_C: 76,
+  NVME_AUX_RESUME_C: 71,
+  NVME_AUX_ABORT_C: 82,
+});
 const POLL_INTERVAL_MS = 30000;
 const MS_PER_SECOND = 1000;
 const MAX_POLL_ATTEMPTS = 20;
@@ -81,37 +86,69 @@ const ORIGIN = objectFreeze({
 const DRIVER = objectFreeze({
   CORETEMP: 'coretemp', K10TEMP: 'k10temp', NVME: 'nvme', THERMAL_ZONE: 'thermal_zone',
 });
-// A device without its preferred input answers with nothing, or with the
-// hottest of its temperature inputs.
-const FALLBACK = objectFreeze({NONE: 'none', HOTTEST: 'hottest'});
+// Whether a device without its preferred label answers with nothing or with
+// the hottest of its temperature inputs.
+const SELECTION_MODE = objectFreeze({EXACT: 'exact', HOTTEST: 'hottest'});
 const PACKAGE_LABEL = /^Package id \d+$/u;
 const AMD_PACKAGE_LABEL = /^(?:Tctl|Tdie)$/u;
 // The CPU package zone on x86, and the SoC zone on ARM boards.
 const CPU_ZONE_TYPE = /^(?:x86_pkg_temp|cpu-thermal)$/u;
-// What the NVMe threshold was set against.
-const NVME_LABEL = /^Sensor 2$/u;
-// Every place a temperature is read, in the order asked: the first source
-// that answers is the reading, and it is named in the line. Within a source,
-// each device answers with its preferred input (or, where the source falls
-// back, its hottest input) and the hottest device answers for the source.
+const NVME_COMPOSITE_LABEL = /^(?:Composite|temp1)$/u;
+const NVME_AUX_LABEL = /^Sensor 2$/u;
+
+const CPU_SENSORS_CORETEMP = objectFreeze({
+  origin: ORIGIN.SENSORS, driver: DRIVER.CORETEMP, label: PACKAGE_LABEL,
+  mode: SELECTION_MODE.EXACT,
+});
+const CPU_SENSORS_K10TEMP = objectFreeze({
+  origin: ORIGIN.SENSORS, driver: DRIVER.K10TEMP, label: AMD_PACKAGE_LABEL,
+  mode: SELECTION_MODE.EXACT,
+});
+const CPU_SYSFS_ZONE = objectFreeze({
+  origin: ORIGIN.THERMAL_ZONE, driver: DRIVER.THERMAL_ZONE, label: CPU_ZONE_TYPE,
+  mode: SELECTION_MODE.EXACT,
+});
+const CPU_SYSFS_K10TEMP = objectFreeze({
+  origin: ORIGIN.HWMON, driver: DRIVER.K10TEMP, label: AMD_PACKAGE_LABEL,
+  mode: SELECTION_MODE.HOTTEST,
+});
+const CPU_SYSFS_CORETEMP = objectFreeze({
+  origin: ORIGIN.HWMON, driver: DRIVER.CORETEMP, label: PACKAGE_LABEL,
+  mode: SELECTION_MODE.HOTTEST,
+});
+const NVME_COMPOSITE_SENSORS = objectFreeze({
+  origin: ORIGIN.SENSORS, driver: DRIVER.NVME, label: NVME_COMPOSITE_LABEL,
+  mode: SELECTION_MODE.EXACT,
+});
+const NVME_COMPOSITE_HWMON = objectFreeze({
+  origin: ORIGIN.HWMON, driver: DRIVER.NVME, label: NVME_COMPOSITE_LABEL,
+  mode: SELECTION_MODE.EXACT,
+});
+const NVME_AUX_SENSORS = objectFreeze({
+  origin: ORIGIN.SENSORS, driver: DRIVER.NVME, label: NVME_AUX_LABEL,
+  mode: SELECTION_MODE.HOTTEST,
+});
+const NVME_AUX_HWMON = objectFreeze({
+  origin: ORIGIN.HWMON, driver: DRIVER.NVME, label: NVME_AUX_LABEL,
+  mode: SELECTION_MODE.HOTTEST,
+});
+
 const CPU_SOURCES = objectFreeze([
-  objectFreeze({origin: ORIGIN.SENSORS, driver: DRIVER.CORETEMP, label: PACKAGE_LABEL,
-    fallback: FALLBACK.NONE}),
-  objectFreeze({origin: ORIGIN.SENSORS, driver: DRIVER.K10TEMP, label: AMD_PACKAGE_LABEL,
-    fallback: FALLBACK.NONE}),
-  objectFreeze({origin: ORIGIN.THERMAL_ZONE, driver: DRIVER.THERMAL_ZONE, label: CPU_ZONE_TYPE,
-    fallback: FALLBACK.NONE}),
-  objectFreeze({origin: ORIGIN.HWMON, driver: DRIVER.K10TEMP, label: AMD_PACKAGE_LABEL,
-    fallback: FALLBACK.HOTTEST}),
-  objectFreeze({origin: ORIGIN.HWMON, driver: DRIVER.CORETEMP, label: PACKAGE_LABEL,
-    fallback: FALLBACK.HOTTEST}),
+  CPU_SENSORS_CORETEMP, CPU_SENSORS_K10TEMP,
+  CPU_SYSFS_ZONE, CPU_SYSFS_K10TEMP, CPU_SYSFS_CORETEMP,
 ]);
-const NVME_SOURCES = objectFreeze([
-  objectFreeze({origin: ORIGIN.SENSORS, driver: DRIVER.NVME, label: NVME_LABEL,
-    fallback: FALLBACK.HOTTEST}),
-  objectFreeze({origin: ORIGIN.HWMON, driver: DRIVER.NVME, label: NVME_LABEL,
-    fallback: FALLBACK.HOTTEST}),
+const CPU_SYSFS_FIRST_SOURCES = objectFreeze([
+  CPU_SYSFS_ZONE, CPU_SYSFS_K10TEMP, CPU_SYSFS_CORETEMP,
+  CPU_SENSORS_CORETEMP, CPU_SENSORS_K10TEMP,
 ]);
+const NVME_COMPOSITE_SOURCES = objectFreeze([
+  NVME_COMPOSITE_SENSORS, NVME_COMPOSITE_HWMON,
+]);
+const NVME_COMPOSITE_SYSFS_FIRST_SOURCES = objectFreeze([
+  NVME_COMPOSITE_HWMON, NVME_COMPOSITE_SENSORS,
+]);
+const NVME_SOURCES = objectFreeze([NVME_AUX_SENSORS, NVME_AUX_HWMON]);
+const NVME_SYSFS_FIRST_SOURCES = objectFreeze([NVME_AUX_HWMON, NVME_AUX_SENSORS]);
 
 // What a reading is. `skipped` is never read: it stands for the one skip.
 const THERMAL_STATE = objectFreeze({
@@ -149,12 +186,26 @@ const REASON = objectFreeze({
 const LINE = objectFreeze({
   PREFIX: 'thermal: ',
 });
-// A temperature no source answered for.
 const UNMEASURED = 'unmeasured';
 const NOT_MEASURED = objectFreeze({celsius: null, source: UNMEASURED});
-const SKIPPED_READING = objectFreeze({state: THERMAL_STATE.SKIPPED,
-  cpuCelsius: null, cpuSource: UNMEASURED, nvmeCelsius: null, nvmeSource: UNMEASURED,
-  reason: REASON.SKIPPED});
+const SKIPPED_READING = objectFreeze({
+  state: THERMAL_STATE.SKIPPED,
+  cpuCelsius: null,
+  cpuSource: UNMEASURED,
+  nvmeCompositeCelsius: null,
+  nvmeCompositeSource: UNMEASURED,
+  nvmeCelsius: null,
+  nvmeSource: UNMEASURED,
+  reason: REASON.SKIPPED,
+});
+const DEGREE_UNIT = 'C';
+const CPU_LABEL_PREFIX = 'CPU package ';
+const NVME_COMPOSITE_LABEL_PREFIX = 'NVMe Composite ';
+const NVME_AUX_LABEL_PREFIX = 'NVMe ';
+const GTE_INFIX = ' >= ';
+const GT_INFIX = ' > ';
+const RESUME_SUFFIX = 'C resume';
+const ABORT_SUFFIX = 'C abort';
 
 function readSensorsJson() {
   const result = spawnSync(
@@ -203,8 +254,7 @@ function sensorsReadings(parsed) {
   return readings;
 }
 
-// A sysfs file's text, or null when it cannot be read (absent, or a sensor
-// that answers ENODATA).
+// A sysfs file's text, or null when it cannot be read (absent, or ENODATA).
 function readSysText(file) {
   try {
     return stringTrim(fs.readFileSync(file, TEXT_ENCODING));
@@ -286,8 +336,15 @@ function hotter(current, candidate) {
     (current.celsius === null || candidate.celsius > current.celsius) ? candidate : current;
 }
 
+function hasDriverReadings(readings, driver) {
+  for (let index = 0; index < readings.length; index += 1) {
+    if (readings[index].driver === driver) return true;
+  }
+  return false;
+}
+
 // One source's answer over its readings: per device the preferred input or,
-// where the source falls back, the hottest; then the hottest device.
+// when configured as HOTTEST, the hottest; then the hottest device.
 function sourceAnswer(source, readings) {
   const devices = objectCreate(null);
   const order = [];
@@ -307,49 +364,151 @@ function sourceAnswer(source, readings) {
   let answer = NOT_MEASURED;
   for (let index = 0; index < order.length; index += 1) {
     const device = devices[order[index]];
-    const fallsBack = device.preferred.celsius === null && source.fallback === FALLBACK.HOTTEST;
-    answer = hotter(answer, fallsBack ? device.hottest : device.preferred);
+    const useHottest = device.preferred.celsius === null && source.mode === SELECTION_MODE.HOTTEST;
+    answer = hotter(answer, useHottest ? device.hottest : device.preferred);
   }
   return answer;
 }
 
-function firstAnswer(sources, readingsOf) {
+function firstAnswer(sources, readingsOf, stopOnDriverPresence = false) {
   for (let index = 0; index < sources.length; index += 1) {
-    const answer = sourceAnswer(sources[index], readingsOf(sources[index].origin));
+    const source = sources[index];
+    const readings = readingsOf(source.origin);
+    const answer = sourceAnswer(source, readings);
     if (answer.celsius !== null) return answer;
+    if (stopOnDriverPresence && hasDriverReadings(readings, source.driver)) return NOT_MEASURED;
   }
   return NOT_MEASURED;
 }
 
 function degrees(celsius) {
-  return `${mathRound(celsius)}C`;
+  return `${mathRound(celsius)}${DEGREE_UNIT}`;
 }
 
-function holdReason({cpuCelsius, nvmeCelsius}) {
-  if (cpuCelsius !== null && cpuCelsius >= CPU_HOLD_CELSIUS) {
-    return `CPU package ${degrees(cpuCelsius)} >= ${CPU_HOLD_CELSIUS}C`;
+function holdReason({cpuCelsius, nvmeCompositeCelsius, nvmeCelsius}) {
+  if (cpuCelsius !== null && cpuCelsius >= THERMAL_THRESHOLDS.CPU_HOLD_C) {
+    return `${CPU_LABEL_PREFIX}${degrees(cpuCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.CPU_HOLD_C}${DEGREE_UNIT}`;
   }
-  if (nvmeCelsius !== null && nvmeCelsius >= NVME_HOLD_CELSIUS) {
-    return `NVMe ${degrees(nvmeCelsius)} >= ${NVME_HOLD_CELSIUS}C`;
+  if (nvmeCompositeCelsius !== null &&
+      nvmeCompositeCelsius >= THERMAL_THRESHOLDS.NVME_COMPOSITE_HOLD_C) {
+    return `${NVME_COMPOSITE_LABEL_PREFIX}${degrees(nvmeCompositeCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_COMPOSITE_HOLD_C}${DEGREE_UNIT}`;
+  }
+  if (nvmeCelsius !== null && nvmeCelsius >= THERMAL_THRESHOLDS.NVME_AUX_HOLD_C) {
+    return `${NVME_AUX_LABEL_PREFIX}${degrees(nvmeCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_AUX_HOLD_C}${DEGREE_UNIT}`;
   }
   return REASON.OK;
+}
+
+function withinLimit(celsius, limit) {
+  return celsius === null || celsius === undefined || celsius <= limit;
+}
+
+function atOrAboveLimit(celsius, limit) {
+  return typeof celsius === 'number' && numberIsFinite(celsius) && celsius >= limit;
+}
+
+/**
+ * Whether every measured thermal dimension has cooled to or below its
+ * hysteresis resume threshold.
+ * @param {Object|null} reading
+ * @return {boolean}
+ */
+function isThermalCooled(reading) {
+  if (!reading || reading.state === THERMAL_STATE.UNMEASURABLE ||
+      reading.state === THERMAL_STATE.SKIPPED) {
+    return true;
+  }
+  if (reading.state === THERMAL_STATE.HOLD) return false;
+  return withinLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_RESUME_C) &&
+    withinLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) &&
+    withinLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_RESUME_C);
+}
+
+/**
+ * Whether any measured thermal dimension has reached or exceeded its critical
+ * abort threshold.
+ * @param {Object|null} reading
+ * @return {boolean}
+ */
+function isThermalCriticalAbort(reading) {
+  if (!reading || reading.state === THERMAL_STATE.UNMEASURABLE ||
+      reading.state === THERMAL_STATE.SKIPPED) {
+    return false;
+  }
+  return atOrAboveLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_ABORT_C) ||
+    atOrAboveLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_ABORT_C) ||
+    atOrAboveLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_ABORT_C);
+}
+
+function criticalAbortReason(reading) {
+  if (!reading) return REASON.OK;
+  if (atOrAboveLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_ABORT_C)) {
+    return `${CPU_LABEL_PREFIX}${degrees(reading.cpuCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.CPU_ABORT_C}${ABORT_SUFFIX}`;
+  }
+  if (atOrAboveLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_ABORT_C)) {
+    return `${NVME_COMPOSITE_LABEL_PREFIX}${degrees(reading.nvmeCompositeCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_COMPOSITE_ABORT_C}${ABORT_SUFFIX}`;
+  }
+  if (atOrAboveLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_ABORT_C)) {
+    return `${NVME_AUX_LABEL_PREFIX}${degrees(reading.nvmeCelsius)}${GTE_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_AUX_ABORT_C}${ABORT_SUFFIX}`;
+  }
+  return REASON.OK;
+}
+
+function cooldownReason(reading) {
+  if (reading.state === THERMAL_STATE.HOLD) return reading.reason;
+  if (reading.cpuCelsius !== null && reading.cpuCelsius > THERMAL_THRESHOLDS.CPU_RESUME_C) {
+    return `${CPU_LABEL_PREFIX}${degrees(reading.cpuCelsius)}${GT_INFIX}` +
+      `${THERMAL_THRESHOLDS.CPU_RESUME_C}${RESUME_SUFFIX}`;
+  }
+  if (reading.nvmeCompositeCelsius !== null &&
+      reading.nvmeCompositeCelsius > THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) {
+    return `${NVME_COMPOSITE_LABEL_PREFIX}${degrees(reading.nvmeCompositeCelsius)}${GT_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C}${RESUME_SUFFIX}`;
+  }
+  if (reading.nvmeCelsius !== null && reading.nvmeCelsius > THERMAL_THRESHOLDS.NVME_AUX_RESUME_C) {
+    return `${NVME_AUX_LABEL_PREFIX}${degrees(reading.nvmeCelsius)}${GT_INFIX}` +
+      `${THERMAL_THRESHOLDS.NVME_AUX_RESUME_C}${RESUME_SUFFIX}`;
+  }
+  return reading.reason;
 }
 
 /**
  * One reading of this host's thermal headroom, each temperature from the
  * first source in its table that answers, and named by it.
- * @param {{sensors?: Function, sysRoot?: string}} [sources] where readings
- *   come from: `sensors` returns the parsed `sensors -j` document or null
+ * @param {{sensors?: Function, sysRoot?: string, preferSysfs?: boolean}} [sources]
  * @return {{state: string, cpuCelsius: number|null, cpuSource: string,
+ *   nvmeCompositeCelsius: number|null, nvmeCompositeSource: string,
  *   nvmeCelsius: number|null, nvmeSource: string, reason: string}}
  */
-export function readThermalHeadroom({sensors = readSensorsJson, sysRoot = SYS_ROOT} = {}) {
+function readThermalHeadroom({
+  sensors = readSensorsJson,
+  sysRoot = SYS_ROOT,
+  preferSysfs = false,
+} = {}) {
   const readingsOf = readingCollector(sensors, sysRoot);
-  const cpu = firstAnswer(CPU_SOURCES, readingsOf);
-  const nvme = firstAnswer(NVME_SOURCES, readingsOf);
-  const temperatures = {cpuCelsius: cpu.celsius, cpuSource: cpu.source,
-    nvmeCelsius: nvme.celsius, nvmeSource: nvme.source};
-  if (cpu.celsius === null && nvme.celsius === null) {
+  const sysfsFirst = preferSysfs === true && (sensors === readSensorsJson || sysRoot !== SYS_ROOT);
+  const cpu = firstAnswer(sysfsFirst ? CPU_SYSFS_FIRST_SOURCES : CPU_SOURCES, readingsOf);
+  const nvmeComposite = firstAnswer(
+    sysfsFirst ? NVME_COMPOSITE_SYSFS_FIRST_SOURCES : NVME_COMPOSITE_SOURCES,
+    readingsOf,
+    true,
+  );
+  const nvme = firstAnswer(sysfsFirst ? NVME_SYSFS_FIRST_SOURCES : NVME_SOURCES, readingsOf);
+  const temperatures = {
+    cpuCelsius: cpu.celsius,
+    cpuSource: cpu.source,
+    nvmeCompositeCelsius: nvmeComposite.celsius,
+    nvmeCompositeSource: nvmeComposite.source,
+    nvmeCelsius: nvme.celsius,
+    nvmeSource: nvme.source,
+  };
+  if (cpu.celsius === null && nvmeComposite.celsius === null && nvme.celsius === null) {
     return {state: THERMAL_STATE.UNMEASURABLE, ...temperatures, reason: REASON.UNMEASURABLE};
   }
   const reason = holdReason(temperatures);
@@ -383,38 +542,50 @@ function formatHoldLine(reading, poll, polls, attempts) {
     `waiting ${poll / MS_PER_SECOND}s (poll ${polls}/${attempts})`;
 }
 
+function needsCooldown(reading, enteredHold) {
+  if (reading.state === THERMAL_STATE.HOLD) return true;
+  return enteredHold && reading.state === THERMAL_STATE.OK && !isThermalCooled(reading);
+}
+
+function asHoldReading(reading) {
+  if (reading.state === THERMAL_STATE.HOLD) return reading;
+  return {...reading, state: THERMAL_STATE.HOLD, reason: cooldownReason(reading)};
+}
+
 function pollWhileHeld({poll, attempts, log, read, sleep, initialReading}) {
   let reading = initialReading;
+  const enteredHold = reading.state === THERMAL_STATE.HOLD;
   let polls = 0;
-  while (reading.state === THERMAL_STATE.HOLD && polls < attempts) {
+  while (needsCooldown(reading, enteredHold) && polls < attempts) {
     polls += 1;
-    log(formatHoldLine(reading, poll, polls, attempts));
+    log(formatHoldLine(asHoldReading(reading), poll, polls, attempts));
     sleep(poll);
     if (polls < attempts) reading = read();
   }
-  return reading;
+  return needsCooldown(reading, enteredHold) ? asHoldReading(reading) : reading;
 }
 
 async function pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading}) {
   let reading = initialReading;
+  const enteredHold = reading.state === THERMAL_STATE.HOLD;
   let polls = 0;
-  while (reading.state === THERMAL_STATE.HOLD && polls < attempts) {
+  while (needsCooldown(reading, enteredHold) && polls < attempts) {
     polls += 1;
-    log(formatHoldLine(reading, poll, polls, attempts));
+    log(formatHoldLine(asHoldReading(reading), poll, polls, attempts));
     await sleep(poll);
     if (polls < attempts) reading = read();
   }
-  return reading;
+  return needsCooldown(reading, enteredHold) ? asHoldReading(reading) : reading;
 }
 
 /**
- * Wait, bounded, for thermal headroom. A hold is logged and waited out with
- * the poll; the result is a named outcome, never an inference.
+ * Wait, bounded, for thermal headroom with hysteresis cooldown. A hold is
+ * logged and waited out with the poll; the result is a named outcome.
  * @param {{poll?: number, attempts?: number, log?: Function, read?: Function,
  *   sleep?: Function, env?: Object}} [options]
  * @return {{outcome: string, reading: Object, attempts: number, poll: number}}
  */
-export function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_POLL_ATTEMPTS,
+function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_POLL_ATTEMPTS,
   log = () => {}, read = readThermalHeadroom, sleep = sleepSync, env = process.env} = {}) {
   const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
   const reading = pollWhileHeld({poll, attempts, log, read, sleep, initialReading});
@@ -423,12 +594,12 @@ export function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_
 
 /**
  * Asynchronous counterpart of `waitForThermalHeadroom` for continuous worker
- * dispatch so waiting on thermal headroom never blocks in-flight test children.
+ * dispatch so waiting on thermal headroom never blocks in-flight child work.
  * @param {{poll?: number, attempts?: number, log?: Function, read?: Function,
  *   sleep?: Function, env?: Object}} [options]
  * @return {Promise<{outcome: string, reading: Object, attempts: number, poll: number}>}
  */
-export async function waitForThermalHeadroomAsync({poll = POLL_INTERVAL_MS,
+async function waitForThermalHeadroomAsync({poll = POLL_INTERVAL_MS,
   attempts = MAX_POLL_ATTEMPTS, log = () => {}, read = readThermalHeadroom,
   sleep = sleepAsync, env = process.env} = {}) {
   const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
@@ -441,7 +612,7 @@ export async function waitForThermalHeadroomAsync({poll = POLL_INTERVAL_MS,
  * @param {{outcome: string, reading: Object, attempts: number, poll: number}} result
  * @return {string}
  */
-export function formatThermalOutcome({outcome, reading, attempts, poll}) {
+function formatThermalOutcome({outcome, reading, attempts, poll}) {
   if (outcome === HEADROOM.OK) return `${LINE.PREFIX}${THERMAL_STATE.OK} ${readingText(reading)}`;
   if (outcome === HEADROOM.EXHAUSTED) {
     return `${LINE.PREFIX}${THERMAL_REFUSAL} - still over the hold threshold after ` +
@@ -450,8 +621,23 @@ export function formatThermalOutcome({outcome, reading, attempts, poll}) {
   return `${LINE.PREFIX}${reading.state} (${reading.reason})`;
 }
 
-export {HEADROOM, SKIP_ENV as THERMAL_SKIP_ENV, THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT,
-  THERMAL_REFUSAL_LINE, THERMAL_SOURCE};
+export {
+  HEADROOM,
+  SKIP_ENV as THERMAL_SKIP_ENV,
+  THERMAL_REFUSAL,
+  THERMAL_REFUSAL_EXIT,
+  THERMAL_REFUSAL_LINE,
+  THERMAL_SOURCE,
+  THERMAL_STATE,
+  THERMAL_THRESHOLDS,
+  criticalAbortReason,
+  formatThermalOutcome,
+  isThermalCooled,
+  isThermalCriticalAbort,
+  readThermalHeadroom,
+  waitForThermalHeadroom,
+  waitForThermalHeadroomAsync,
+};
 
 // It takes no argument: anything given is refused, never waited on.
 const USAGE_LINE = 'usage: node scripts/checks/wait-for-thermal-headroom.js ' +

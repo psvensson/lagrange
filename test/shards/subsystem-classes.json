@@ -20,15 +20,15 @@
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
-    "test-infrastructure": 193,
+    "test-infrastructure": 194,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-e2f4b3c0",
+  "censusSize": 3074,
+  "digest": "fnv1a32-6b1d430e",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-66f34576",
+  "observationDigest": "fnv1a32-fbab586e",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2794,6 +2794,7 @@
     "test/scripts/test-subsystem-classification.test.js": "test-infrastructure",
     "test/scripts/test-subsystem-repository-index.test.js": "test-infrastructure",
     "test/scripts/test-timeout-declarations.test.js": "test-infrastructure",
+    "test/scripts/thermal-watchdog-and-admission.test.js": "test-infrastructure",
     "test/scripts/transaction-redundant-progress-writes-guard.test.js": "test-infrastructure",
     "test/scripts/wait-for-load-headroom.test.js": "test-infrastructure",
     "test/scripts/workspace-injection-candidates.test.js": "test-infrastructure",
@@ -31551,7 +31552,6 @@
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
@@ -31584,7 +31584,11 @@
         "src"
       ],
       "env": [
-        "LAGRANGE_PROBE"
+        "CFG",
+        "INTERVAL_ENV",
+        "LAGRANGE_PROBE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/agent-tooling-command-cleanup.test.js": {
@@ -31646,7 +31650,6 @@
         "scripts/checks/quest-agent-tooling-acceptance.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
@@ -31710,7 +31713,11 @@
         "test/solve"
       ],
       "env": [
-        "LAGRANGE_PROBE"
+        "CFG",
+        "INTERVAL_ENV",
+        "LAGRANGE_PROBE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/agent-tooling-process.test.js": {
@@ -32724,7 +32731,14 @@
         "package.json",
         "scripts/check-cognitive-complexity.js",
         "scripts/check-complexity.js",
+        "scripts/solve/landing-lock.js",
         "test/manifests/proof-obligations.json"
+      ],
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/content-bound-review-and-interaction-proof.test.js": {
@@ -32796,7 +32810,6 @@
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -32824,10 +32837,14 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAB_LOCK_DIR",
         "LAGRANGE_CONTROLLER_WINDOW_TOKEN",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "PATH",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -33855,7 +33872,6 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -33891,11 +33907,15 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
         "COLUMNS",
         "CORPUS_GATE_SEQUENCE_STATE",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "PATH",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -34498,7 +34518,14 @@
         "knip.json",
         "package-lock.json",
         "package.json",
+        "scripts/solve/landing-lock.js",
         "test/manifests/proof-obligations.json"
+      ],
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/proof-receipt-execution-report.test.js": {
@@ -34548,7 +34575,6 @@
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
@@ -34570,6 +34596,12 @@
         "data/releases",
         "scripts",
         "src"
+      ],
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/publish-head.test.js": {
@@ -34591,7 +34623,6 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -34628,9 +34659,14 @@
       ],
       "env": [
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAB_LOCK_DIR",
         "LAGRANGE_LAB_HOME",
+        "LAGRANGE_SKIP_THERMAL_GATE",
+        "MAX_HOLD_ENV",
         "NODE_OPTIONS",
+        "SYS_ROOT_ENV",
         "XDG_CONFIG_HOME"
       ]
     },
@@ -35387,6 +35423,7 @@
         "scripts/check-file-size-thresholds.js",
         "scripts/checks/file-size-change-ratchet.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/solve/landing-lock.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "solve/oracle/steering-stabilization-20261022.json",
         "src/control-plane/priority-recovery-observation-snapshot.js",
@@ -35407,10 +35444,14 @@
         "test"
       ],
       "env": [
+        "CFG",
+        "INTERVAL_ENV",
         "LANG",
         "LC_ALL",
+        "MAX_HOLD_ENV",
         "NODE_OPTIONS",
         "NODE_PATH",
+        "SYS_ROOT_ENV",
         "TZ"
       ]
     },
@@ -35589,6 +35630,86 @@
       "env": [
         "TAP_TIMEOUT",
         "TAP_TIMEOUT_FLOOR"
+      ]
+    },
+    "test/scripts/thermal-watchdog-and-admission.test.js": {
+      "files": [
+        ".githooks/pre-commit",
+        "CHANGELOG.md",
+        "Dockerfile",
+        "README.md",
+        "dependency-cruiser.config.cjs",
+        "package-lock.json",
+        "package.json",
+        "scripts/check-file-size-thresholds.js",
+        "scripts/check-guideline-ambient-intrinsics.js",
+        "scripts/check-guideline-decision-boundaries.js",
+        "scripts/check-guideline-literals.js",
+        "scripts/check-guideline-navigability.js",
+        "scripts/check-guideline-silent-catch.js",
+        "scripts/checks/daily-change-selection.js",
+        "scripts/checks/local-corpus-execution.js",
+        "scripts/checks/local-corpus-observation.js",
+        "scripts/checks/proof-machinery.js",
+        "scripts/checks/push-gate-change-proof.js",
+        "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/run-static-audits.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
+        "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/generate-test-subsystem-classes.js",
+        "scripts/inventory-ordinal-segments.js",
+        "scripts/lab/placement-execution-report-relay.js",
+        "scripts/publish-head.js",
+        "scripts/run-classified-test-files.js",
+        "scripts/run-test-files.js",
+        "scripts/select-change-tests.js",
+        "scripts/solve/landing-lock.js",
+        "scripts/test-dispatch-gate.js",
+        "scripts/test-execution-continuation.js",
+        "scripts/test-execution-delta.js",
+        "scripts/test-execution-report.js",
+        "scripts/test-execution-sections.js",
+        "solve/changes/global-owner-debt-inventory/inventory.json",
+        "src/INDEX.md",
+        "src/admin/admin-authoritative-repair-policy.js",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/static/playback-viewer.html",
+        "src/cli/cli-constants.js",
+        "src/constants/entrypoint.js",
+        "src/topology/node-host-identity.js",
+        "src/utils/canonical-json-data.js",
+        "test/distributed/config/convergence-sealed-bars.json",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/cluster-node-owner-operations.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/manifests/proof-obligations.json",
+        "test/shards/impact-contracts.json",
+        "test/shards/impact-graph-seal.json",
+        "test/shards/primary-classes.json",
+        "test/shards/resource-classes.json",
+        "test/shards/subsystem-classes.json"
+      ],
+      "directories": [
+        "data",
+        "data/releases",
+        "scripts",
+        "scripts/checks",
+        "solve/changes/evidence-relocation",
+        "solve/epics",
+        "solve/epics/raft-rs-full-cutover",
+        "solve/quests",
+        "src",
+        "src/test-helpers",
+        "test"
+      ],
+      "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "LAB_LOCK_DIR",
+        "LAGRANGE_PROBE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/scripts/transaction-redundant-progress-writes-guard.test.js": {
@@ -36387,7 +36508,6 @@
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
-        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
@@ -36434,8 +36554,12 @@
         "test"
       ],
       "env": [
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_PROBE",
-        "PATH"
+        "MAX_HOLD_ENV",
+        "PATH",
+        "SYS_ROOT_ENV"
       ]
     },
     "test/solve/migrate-v1.test.js": {

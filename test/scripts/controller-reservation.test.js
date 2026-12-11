@@ -19,14 +19,20 @@ import {
   CONTROLLER_RESERVATION_REFUSAL,
   CONTROLLER_RESERVATION_REFUSAL_EXIT,
   CONTROLLER_WINDOW_TOKEN_ENV,
+  EXCLUSIVE_LOCK_FILENAME,
   acquireControllerReservation,
+  acquireExclusiveControllerLease,
+  acquireExclusiveControllerLeaseAsync,
   activeForeignReservation,
   formatReservationReason,
   resolveReservationDir,
   waitForControllerReservationClear,
 } from '../../scripts/lab/controller-reservation.js';
 import {controllerHeadroom, planLabSplit} from '../../scripts/lab/probe.js';
-import {waitForLoadHeadroomSync} from '../../scripts/checks/wait-for-load-headroom.js';
+import {
+  LOAD_HEADROOM_OUTCOME,
+  waitForLoadHeadroomSync,
+} from '../../scripts/checks/wait-for-load-headroom.js';
 import {runClassifiedTestFiles} from '../../scripts/run-classified-test-files.js';
 import {publishExactHead} from '../../scripts/publish-head.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
@@ -130,13 +136,18 @@ test('acquire -> own token admitted -> foreign blocked/demoted across all 3 hook
       'reserved controller takes no lab-fittable files (demoted to HOT)',
     );
 
-    // 3. Hook 2: waitForLoadHeadroomSync yields for foreign caller, skips wait for own token.
+    // 3. Hook 2: waitForLoadHeadroomSync admits own token, fails closed for foreign caller.
     const ownSlept = [];
     const ownLoad = waitForLoadHeadroomSync({
       threshold: 6, maxWaitMs: 15000, pollMs: 5000,
       sample: () => 1, sleep: (ms) => ownSlept.push(ms), log: () => {}, env: ownEnv,
+      checkThermal: okThermalHeadroom,
     });
-    assert.deepEqual(ownLoad, {waitedMs: 0, load: 1, skipped: false});
+    assert.equal(ownLoad.outcome, LOAD_HEADROOM_OUTCOME.CLEAR);
+    assert.equal(ownLoad.reserved, false);
+    assert.equal(ownLoad.waitedMs, 0);
+    assert.equal(ownLoad.load, 1);
+    assert.equal(ownLoad.skipped, false);
     assert.deepEqual(ownSlept, []);
 
     const foreignSlept = [];
@@ -147,20 +158,30 @@ test('acquire -> own token admitted -> foreign blocked/demoted across all 3 hook
       sleep: (ms) => foreignSlept.push(ms),
       log: (line) => foreignLogs.push(line),
       env: foreignEnv,
+      checkThermal: okThermalHeadroom,
     });
     assert.deepEqual(foreignSlept, [5000, 5000, 2000]);
-    assert.deepEqual(foreignLoad, {waitedMs: 12000, load: 1, skipped: false});
-    assert.match(foreignLogs[0], /waiting while controller reserved by publication: publish abc123456/u);
-    assert.match(foreignLogs.at(-1), /controller still reserved by publication: publish abc123456 after 12000 ms/u);
+    assert.equal(foreignLoad.outcome, LOAD_HEADROOM_OUTCOME.RESERVATION_REFUSED);
+    assert.equal(foreignLoad.reserved, true);
+    assert.equal(foreignLoad.reservation?.token, lease.token);
+    assert.equal(foreignLoad.waitedMs, 12000);
+    assert.equal(foreignLoad.skipped, false);
+    assert.match(foreignLogs[0],
+      /waiting while controller reserved by publication: publish abc123456/u);
+    assert.match(foreignLogs.at(-1),
+      /controller-reservation: controller-reservation-active - still reserved by publication: publish abc123456 after 12000 ms/u);
 
-    // Respects existing LAGRANGE_SKIP_LOAD_GATE=1 contract.
+    // LAGRANGE_SKIP_LOAD_GATE=1 never bypasses an active foreign reservation.
     const skipSlept = [];
-    assert.deepEqual(waitForLoadHeadroomSync({
-      threshold: 6, maxWaitMs: 15000, pollMs: 5000,
+    const skippedForeign = waitForLoadHeadroomSync({
+      threshold: 6, maxWaitMs: 5000, pollMs: 5000,
       sample: () => 99, sleep: (ms) => skipSlept.push(ms), log: () => {},
       env: {...foreignEnv, LAGRANGE_SKIP_LOAD_GATE: '1'},
-    }), {waitedMs: 0, load: null, skipped: true});
-    assert.deepEqual(skipSlept, []);
+      checkThermal: okThermalHeadroom,
+    });
+    assert.equal(skippedForeign.outcome, LOAD_HEADROOM_OUTCOME.RESERVATION_REFUSED);
+    assert.equal(skippedForeign.reserved, true);
+    assert.deepEqual(skipSlept, [5000]);
 
     // 4. Hook 3: runClassifiedTestFiles admits own token, refuses foreign caller cleanly after bound.
     const ownSpawns = [];
@@ -212,10 +233,16 @@ test('acquire -> own token admitted -> foreign blocked/demoted across all 3 hook
       {fit: true, reason: null},
     );
     const afterSlept = [];
-    assert.deepEqual(waitForLoadHeadroomSync({
+    const afterLoad = waitForLoadHeadroomSync({
       threshold: 6, maxWaitMs: 10000, pollMs: 5000,
       sample: () => 1, sleep: (ms) => afterSlept.push(ms), log: () => {}, env: foreignEnv,
-    }), {waitedMs: 0, load: 1, skipped: false});
+      checkThermal: okThermalHeadroom,
+    });
+    assert.equal(afterLoad.outcome, LOAD_HEADROOM_OUTCOME.CLEAR);
+    assert.equal(afterLoad.reserved, false);
+    assert.equal(afterLoad.waitedMs, 0);
+    assert.equal(afterLoad.load, 1);
+    assert.equal(afterLoad.skipped, false);
     assert.deepEqual(afterSlept, []);
     const afterSpawns = [];
     const afterStatus = runClassifiedTestFiles([ORDINARY_TEST], {
@@ -256,9 +283,14 @@ test('foreign callers proceed immediately when reservation clears mid-wait', (t)
     },
     log: () => {},
     env: foreignEnv,
+    checkThermal: okThermalHeadroom,
   });
   assert.deepEqual(slept, [5000]);
-  assert.deepEqual(loadResult, {waitedMs: 5000, load: 2, skipped: false});
+  assert.equal(loadResult.outcome, LOAD_HEADROOM_OUTCOME.CLEAR);
+  assert.equal(loadResult.reserved, false);
+  assert.equal(loadResult.waitedMs, 5000);
+  assert.equal(loadResult.load, 2);
+  assert.equal(loadResult.skipped, false);
 
   const lease2 = acquireControllerReservation({
     kind: CONTROLLER_RESERVATION_KIND.BENCHMARK,
@@ -449,7 +481,8 @@ test('publishExactHead acquires publication reservation, propagates token to gat
 
     const {root} = createPublishRepo(t, hookBody);
     const head = git(root, ['rev-parse', 'HEAD']);
-    publishExactHead(root, {}, {queryCi: false, reservationDir});
+    const skipThermal = {env: {LAGRANGE_SKIP_THERMAL_GATE: '1'}};
+    publishExactHead(root, {}, {queryCi: false, reservationDir, thermalOptions: skipThermal});
 
     const observed = JSON.parse(fs.readFileSync(observedPath, UTF8));
     assert.equal(observed.leases.length, 1, 'one active publication lease during gate');
@@ -463,7 +496,10 @@ test('publishExactHead acquires publication reservation, propagates token to gat
 
     // Failing gate must also release the publication lease in finally.
     const failing = createPublishRepo(t, 'cat >/dev/null\ngrep -q two tracked.txt && exit 1\nexit 0');
-    assert.throws(() => publishExactHead(failing.root, {}, {queryCi: false, reservationDir}),
+    assert.throws(
+      () => publishExactHead(failing.root, {}, {
+        queryCi: false, reservationDir, thermalOptions: skipThermal,
+      }),
       /pre-push failed/u);
     assert.deepEqual(fs.readdirSync(reservationDir), [],
       'publication lease is released in finally even when gate fails');
@@ -676,5 +712,174 @@ test('local-corpus failedExecutionState distinguishes exit 75 controller reserva
       stdout: 'thermal: thermal-headroom-exhausted - CPU package 80C >= 75C\n',
     }, null);
     assert.equal(thermal.reason, 'the machine stayed too hot to run it (thermal-headroom-exhausted)');
+  },
+);
+
+test('acquireExclusiveControllerLease enforces atomic single-owner mutex, re-entrancy, and stale lock reaping',
+  async (t) => {
+    const labLockDir = makeTempDir(t, 'ctrl-res-excl-');
+    const baseEnv = {LAB_LOCK_DIR: labLockDir};
+    const leaseDir = resolveReservationDir({env: baseEnv});
+
+    // 1. All 5 kinds are valid; acquire writes both exclusive.lock and PID-scoped .json lease.
+    for (const kind of [
+      CONTROLLER_RESERVATION_KIND.PUBLICATION,
+      CONTROLLER_RESERVATION_KIND.BENCHMARK,
+      CONTROLLER_RESERVATION_KIND.LANDING,
+      CONTROLLER_RESERVATION_KIND.STATIC_AUDITS,
+      CONTROLLER_RESERVATION_KIND.LOCAL_TESTS,
+    ]) {
+      const lease = acquireExclusiveControllerLease({
+        kind, purpose: `verify ${kind}`, env: baseEnv, maxWaitMs: 0, registerSignalHandlers: false,
+      });
+      assert.equal(lease.outcome, CONTROLLER_RESERVATION_OUTCOME.CLEAR);
+      assert.equal(lease.inherited, false);
+      assert.equal(fs.existsSync(lease.leasePath), true);
+      assert.equal(fs.existsSync(path.join(leaseDir, EXCLUSIVE_LOCK_FILENAME)), true);
+      lease.release();
+      assert.deepEqual(fs.readdirSync(leaseDir), []);
+    }
+
+    // 2. Re-entrant child inherits matching live lease without stealing or releasing parent lock.
+    const parent = acquireExclusiveControllerLease({
+      kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
+      purpose: 'publish parent',
+      env: baseEnv,
+      maxWaitMs: 0,
+      registerSignalHandlers: false,
+    });
+    t.after(() => parent.release());
+
+    const reentrant = await acquireExclusiveControllerLeaseAsync({
+      kind: CONTROLLER_RESERVATION_KIND.STATIC_AUDITS,
+      purpose: 'test:static child',
+      env: {...baseEnv, ...parent.env},
+      maxWaitMs: 0,
+      registerSignalHandlers: false,
+    });
+    assert.equal(reentrant.outcome, CONTROLLER_RESERVATION_OUTCOME.CLEAR);
+    assert.equal(reentrant.inherited, true);
+    assert.equal(reentrant.token, parent.token);
+    assert.equal(reentrant.leasePath, null);
+    reentrant.release();
+    assert.equal(fs.existsSync(parent.leasePath), true, 're-entrant release preserves parent');
+    assert.equal(fs.existsSync(parent.lockPath), true);
+
+    // 3. Contender without matching token (or with forged token) is refused cleanly without stealing.
+    for (const contenderEnv of [baseEnv, {...baseEnv, [CONTROLLER_WINDOW_TOKEN_ENV]: 'forged'}]) {
+      const logs = [];
+      const slept = [];
+      const refused = acquireExclusiveControllerLease({
+        kind: CONTROLLER_RESERVATION_KIND.LANDING,
+        purpose: 'land contender',
+        env: contenderEnv,
+        maxWaitMs: 100,
+        pollMs: 50,
+        sleep: (ms) => slept.push(ms),
+        log: (line) => logs.push(line),
+        registerSignalHandlers: false,
+      });
+      assert.equal(refused.outcome, CONTROLLER_RESERVATION_OUTCOME.REFUSED);
+      assert.equal(refused.inherited, false);
+      assert.equal(refused.reservation?.token, parent.token);
+      assert.deepEqual(slept, [50, 50]);
+      assert.match(logs.at(-1), /controller-reservation: controller-reservation-active /u);
+    }
+
+    // 4. publishExactHead refuses with exitCode 75 while foreign exclusive lease is held.
+    const repo = createPublishRepo(t, 'cat >/dev/null\nexit 0');
+    assert.throws(() => publishExactHead(repo.root, {}, {
+      queryCi: false,
+      reservationDir: leaseDir,
+      reservationOptions: {maxWaitMs: 0, env: baseEnv},
+      thermalOptions: {env: {LAGRANGE_SKIP_THERMAL_GATE: '1'}},
+    }), (error) => error.exitCode === CONTROLLER_RESERVATION_REFUSAL_EXIT &&
+      /controller-reservation-active/u.test(error.message));
+
+    parent.release();
+    assert.deepEqual(fs.readdirSync(leaseDir), []);
+
+    // 5. Stale/dead-PID exclusive.lock is automatically reaped and acquired cleanly.
+    fs.writeFileSync(path.join(leaseDir, EXCLUSIVE_LOCK_FILENAME), JSON.stringify({
+      token: 'dead-lock-tok', kind: 'static-audits', priority: 'high', pid: 99999999,
+      pidStartTime: '1', pidNamespace: 'pid:[1]', purpose: 'dead holder',
+      startedAt: new Date().toISOString(), createdAt: Date.now(), expectedMinutes: null,
+    }));
+    const reaped = acquireExclusiveControllerLease({
+      kind: CONTROLLER_RESERVATION_KIND.LANDING,
+      purpose: 'land after reap',
+      env: baseEnv,
+      maxWaitMs: 0,
+      registerSignalHandlers: false,
+    });
+    assert.equal(reaped.outcome, CONTROLLER_RESERVATION_OUTCOME.CLEAR);
+    assert.equal(reaped.inherited, false);
+    reaped.release();
+    assert.deepEqual(fs.readdirSync(leaseDir), []);
+
+    // 6. Real concurrent race across two child processes: strictly one acquires, one refuses.
+    // Winner holds the lock until parent closes stdin after both children report their outcome,
+    // eliminating startup-jitter flakiness on slower lab hosts.
+    const racerScript = `
+      import {acquireExclusiveControllerLease} from './scripts/lab/controller-reservation.js';
+      const lease = acquireExclusiveControllerLease({
+        kind: 'static-audits',
+        purpose: 'race-' + process.pid,
+        maxWaitMs: 0,
+      });
+      process.stdout.write(JSON.stringify({outcome: lease.outcome, token: lease.token}) + '\\n');
+      if (lease.outcome === 'reservation-clear') {
+        process.stdin.resume();
+        process.stdin.once('end', () => {
+          lease.release();
+          process.exit(0);
+        });
+      }
+    `;
+    const racerEnv = {...process.env, LAB_LOCK_DIR: labLockDir};
+    delete racerEnv[CONTROLLER_WINDOW_TOKEN_ENV];
+    const startRacer = () => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', racerScript], {
+        cwd: ROOT,
+        env: racerEnv,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      let out = '';
+      child.stdout.setEncoding(UTF8);
+      const outcomePromise = new Promise((resolve, reject) => {
+        child.stdout.on('data', (chunk) => {
+          out += chunk;
+          const nl = out.indexOf('\n');
+          if (nl >= 0) resolve(JSON.parse(out.slice(0, nl)));
+        });
+        child.on('error', reject);
+        child.on('close', (code) => {
+          if (!out.includes('\n')) {
+            reject(new Error(`racer exited ${code} without JSON output: ${out}`));
+          }
+        });
+      });
+      const exitPromise = new Promise((resolve, reject) => {
+        child.on('error', reject);
+        child.on('close', (code) => resolve(code));
+      });
+      return {child, outcomePromise, exitPromise};
+    };
+    const r1 = startRacer();
+    const r2 = startRacer();
+    t.after(() => {
+      r1.child.kill('SIGKILL');
+      r2.child.kill('SIGKILL');
+    });
+    const [first, second] = await Promise.all([r1.outcomePromise, r2.outcomePromise]);
+    r1.child.stdin.end();
+    r2.child.stdin.end();
+    await Promise.all([r1.exitPromise, r2.exitPromise]);
+    const outcomes = [first.outcome, second.outcome].sort();
+    assert.deepEqual(outcomes, [
+      CONTROLLER_RESERVATION_OUTCOME.CLEAR,
+      CONTROLLER_RESERVATION_OUTCOME.REFUSED,
+    ], 'atomic exclusive.lock admits strictly one concurrent process');
+    assert.deepEqual(fs.readdirSync(leaseDir), [], 'winning child cleaned up exclusive.lock');
   },
 );
