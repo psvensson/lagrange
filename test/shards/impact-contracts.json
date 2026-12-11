@@ -2664,7 +2664,6 @@
         "src/runtime/wasi-component-core-memory-budget.js",
         "src/runtime/wasi-component-cell-cpu-monitor.js",
         "src/runtime/wasi-component-cell-runtime.js",
-        "src/runtime/wasi-component-cell-worker.js",
         "src/runtime/wasi-component-cell-slot-pool.js",
         "src/runtime/wasi-component-cell-slot-pool-admission.js",
         "src/runtime/runtime-driver.js",
@@ -5843,7 +5842,6 @@
             "src/runtime/wasi-component-core-memory-budget.js",
             "src/runtime/wasi-component-cell-cpu-monitor.js",
             "src/runtime/wasi-component-cell-runtime.js",
-            "src/runtime/wasi-component-cell-worker.js",
             "src/runtime/wasi-component-cell-slot-pool.js",
             "src/runtime/wasi-component-cell-slot-pool-admission.js"
           ]
