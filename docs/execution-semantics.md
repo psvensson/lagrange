@@ -78,10 +78,47 @@ a 15-second activation window.
 The request invocation owner accepts cancellation and separates each caller's
 wait from shared execution. Aborting one waiter detaches it; other waiters keep
 the invocation alive. The last waiter leaving, an explicit invocation cancel,
-or shutdown signals cancellation through that owner. This does not prove that
-all remotely dispatched work stopped or that an already recorded transaction
-decision was rolled back. A dropped connection still leaves the caller without
-a terminal answer.
+or shutdown signals cancellation through that owner. When cancellation or a
+caller deadline expires while the invocation is still queued in the Cell slot
+pool before guest entry, the invocation settles pre-execution (`invoked: false`,
+`CANCELLED` or `DEADLINE_EXHAUSTED`, journal `CANCELLED` with `safeToRetry: true`)
+and never enters the guest. Once guest execution has begun, cancellation cannot
+prove that remotely dispatched work stopped or that an already recorded
+transaction decision was rolled back, so the outcome stays `invoked: true` and
+`AMBIGUOUS` (`safeToRetry: false`). A dropped connection still leaves the caller
+without a terminal answer.
+
+## Cell slot-pool admission and overload
+
+Each Cell replica executes component invocations through a bounded warm worker
+slot pool (`maxSlotsPerService` base slots, `maxParentHoldExpansionSlots`
+parent-hold reserve slots, and `maxQueueDepth` queued waiters). Admission
+decisions do not depend on whether an expanding worker slot is still starting
+or already warm, and pre-execution refusals name the actual barrier (queue
+overload, memory pressure, generation staleness, replica drain/stop, or
+parent-hold reserve exhaustion).
+
+- **Request Cells** queue arrivals up to `maxQueueDepth` bounded by deadline
+  and `AbortSignal` even when all active slots are waiting on nested host calls;
+  they are never refused as parent-hold reserve exhaustion. When a replica's
+  pool cannot admit an arrival before guest entry, the refusal is typed
+  pre-execution (`invoked: false`, HTTP `429` `OVERLOADED` for capacity
+  saturation, HTTP `503` `TARGET_STALE` for drain/stop/generation barriers,
+  or terminal HTTP `504` `DEADLINE_EXHAUSTED` / HTTP `499` `CANCELLED` for
+  caller deadline or abort), settles the durable invocation journal as
+  `CANCELLED` with `safeToRetry: true`, and allows ingress failover
+  (`CellDispatchAttemptOwner`) to exclude the saturated or stale replica and
+  dispatch to an idle healthy replica or lets a keyed retry re-arm once
+  capacity frees.
+- **Call Cells** reserve expansion capacity and waiter priority for nested
+  descendants (`POOL_DESCENDANT` and `NESTED_EXTERNAL`) ahead of unrelated
+  arrivals (`UNRELATED`). If a higher-priority descendant arrives when the
+  queue is full, the pool evicts a lower-priority queued waiter pre-execution
+  to stay within `maxQueueDepth`; if all slots are parent-held and no reserve
+  expansion can be admitted, the pool breaks the cycle promptly with a typed
+  pre-execution refusal (`TARGET_STALE` with `staleKind: replica`,
+  `invoked: false`, surfaced to parent callers as `TARGET_UNAVAILABLE` rather
+  than `TARGET_FAILED`).
 
 Once the deadline or a shard failure prevents progress, the shard dispatcher
 stops admitting new shards; started work must settle and incomplete results
@@ -307,6 +344,7 @@ context sizes. Query execution has a separate ambient budget.
 | Batch or partial bound | Too many rows, bytes, emits, or malformed partials | Terminal until the design or budget changes |
 | Guest failure | Exception or invalid component result | Terminal for the same input unless application policy says otherwise |
 | Deadline | Absolute deadline passed | Terminal for that invocation; measure before raising limits |
+| Slot-pool overload or reserve refusal | Queue full, memory pressure, or Call-Cell parent-hold cycle before guest entry | Retryable before guest execution (`invoked: false`); Request Cells surface HTTP 429 `OVERLOADED` and fail over to idle replicas, Call Cells surface `TARGET_STALE` (`replica`) |
 | Host Cell unavailable | Activation or temporary capacity gap | Retryable before guest execution |
 | Target stale | Partition, Cell, or version moved | Retryable after re-resolution |
 | Unclassified transport outcome | Delivery may have reached guest code | Ambiguous; no automatic retry |

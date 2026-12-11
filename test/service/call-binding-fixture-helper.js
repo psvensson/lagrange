@@ -20,6 +20,8 @@ function sha256(value) {
 
 function buildBindingDeployment({
   artifactDigest,
+  budgets = {},
+  bytes = null,
   kind = 'call',
   name,
   packageId,
@@ -45,14 +47,14 @@ function buildBindingDeployment({
     schema_version: 3,
     version: '1.0.0',
   };
-  const label = payloadLabel || `fixture-${name}`;
+  const payload = bytes ?? Buffer.from(payloadLabel || `fixture-${name}`);
   const artifact = {
     artifactDigest,
-    bytes: Buffer.from(label),
+    bytes: payload,
     manifest,
     manifestDigest: sha256(canonicalJson(manifest)),
     packageId,
-    payloadDigest: sha256(label),
+    payloadDigest: sha256(payload),
   };
   const source = kind === 'request' ?
     {kind: 'request', method: 'POST', path} :
@@ -66,6 +68,7 @@ function buildBindingDeployment({
         memory_bytes: 64 * 1024 * 1024,
         output_bytes: 4_096,
         wall_time_ms: 1_000,
+        ...budgets,
       },
       name,
       schema_version: 2,
@@ -83,7 +86,7 @@ function buildBindingDeployment({
   const compiled = buildRequestBindingServiceDefinition(bindingRow, artifact);
   const definition =
     buildActivatedRequestBindingServiceDefinition(compiled, binding);
-  return {bindingRow, definition};
+  return {artifact, bindingRow, definition};
 }
 
 function createRuntimeReplicaRow(

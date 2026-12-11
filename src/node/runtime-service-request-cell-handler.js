@@ -6,7 +6,7 @@ import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {
   isDrainTimeoutError,
   isTargetOutcomeUncertainError,
-  translateDrainFailureError,
+  translateRequestCellDrainFailure,
 } from '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
@@ -627,16 +627,7 @@ async function handleRequestCellInvocation(handler, envelope) {
     );
     return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    const {error: effectiveError} = translateDrainFailureError(
-      error,
-      RequestCellRoutingError,
-      {
-        ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
-        ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
-        retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
-        staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-      },
-    );
+    const {error: effectiveError} = translateRequestCellDrainFailure(error);
     const executionTrace = resolveFailedExecutionTrace(
       handler, invocation?.id, effectiveError, bridgeCompleted, driverTraceState,
     );

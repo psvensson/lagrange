@@ -9,24 +9,20 @@ import {
 } from './wasi-component-cell-pressure-tracker.js';
 import {
   abortEntryDrain, beginEntryDrain, createPreExecutionDrainingError,
-  createPreExecutionNotReadyError, createPreExecutionStoppedError, notifyEntryDrainProgress,
+  createPreExecutionGenerationStaleError, createPreExecutionNotReadyError,
+  createPreExecutionOverloadedError, createPreExecutionStoppedError,
+  notifyEntryDrainProgress,
 } from './wasi-component-cell-drain.js';
-
-const DEFAULT_MIN_WARM_SLOTS = 1;
-const DEFAULT_MAX_SLOTS_PER_SERVICE = 4;
-const DEFAULT_MAX_PARENT_HOLD_EXPANSION_SLOTS = 4;
-const DEFAULT_MAX_QUEUE_DEPTH = 64;
-const DEFAULT_SLOT_IDLE_TTL_MS = 30_000;
-const WALL_BUDGET_FIELD = 'wall_time_ms';
-const WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS = 1;
-const ABORT_EVENT = 'abort';
-const SLOT_POOL_MESSAGE = Object.freeze({
-  INVOCATION_CANCELLED: 'Component invocation cancelled',
-  PARENT_HOLD_RESERVE_EXHAUSTED:
-    'Binding slot pool parent-hold reserve exhausted',
-  QUEUE_DEPTH_EXHAUSTED: 'Binding slot wait queue depth exhausted',
-  WAIT_CANCELLED: 'Component invocation cancelled while waiting for a slot',
-});
+import {
+  SCALE_UP_DECLINE_REASON, SCALE_UP_OUTCOME, assertWaiterNotCancelled,
+  canTakeIdleSlot, classifyPoolArrival, cleanupWaiterHandles,
+  countParentHeldPoolSlots, createDeclineRefusalError, effectiveScaleUpLimit,
+  enqueueSlotWaiter, evictLowerPriorityWaiter, hasReserveEligibleWaiter,
+  isAllSlotsParentHeldNoStarting, isCallCellPool, isLifecycleDeclineReason,
+  queueDepthExhaustedMessage, rejectDeadlockedReserveWaiters,
+  resolveSlotPoolConfig, selectBestEligibleWaiterIndex,
+  sweepExpiredOrAbortedWaiters,
+} from './wasi-component-cell-slot-pool-admission.js';
 const PRESERVABLE_HOST_FAULT_CODES = new Set([
   'budget-exhausted',
   CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
@@ -55,57 +51,6 @@ function isCallModeHostCallAuthorized(options) {
     Number.isSafeInteger(budget) &&
     budget > 0;
 }
-function resolveOptionPositiveInt(cellValue, runtimeValue, defaultValue) {
-  if (Number.isSafeInteger(cellValue) && cellValue > 0) return cellValue;
-  if (Number.isSafeInteger(runtimeValue) && runtimeValue > 0) {
-    return runtimeValue;
-  }
-  return defaultValue;
-}
-
-function resolveOptionNonNegativeInt(cellValue, runtimeValue, defaultValue) {
-  if (Number.isSafeInteger(cellValue) && cellValue >= 0) return cellValue;
-  if (Number.isSafeInteger(runtimeValue) && runtimeValue >= 0) {
-    return runtimeValue;
-  }
-  return defaultValue;
-}
-
-function resolveSlotPoolConfig(runtimeOptions, cell) {
-  const maxSlotsPerService = resolveOptionPositiveInt(
-    cell?.maxSlotsPerService,
-    runtimeOptions?.maxSlotsPerService,
-    DEFAULT_MAX_SLOTS_PER_SERVICE,
-  );
-  const rawMinWarmSlots = resolveOptionPositiveInt(
-    cell?.minWarmSlots,
-    runtimeOptions?.minWarmSlots,
-    DEFAULT_MIN_WARM_SLOTS,
-  );
-  const minWarmSlots = Math.min(rawMinWarmSlots, maxSlotsPerService);
-  const maxQueueDepth = resolveOptionNonNegativeInt(
-    cell?.maxQueueDepth,
-    runtimeOptions?.maxQueueDepth,
-    DEFAULT_MAX_QUEUE_DEPTH,
-  );
-  const maxParentHoldExpansionSlots = resolveOptionNonNegativeInt(
-    cell?.maxParentHoldExpansionSlots,
-    runtimeOptions?.maxParentHoldExpansionSlots,
-    DEFAULT_MAX_PARENT_HOLD_EXPANSION_SLOTS,
-  );
-  const slotIdleTtlMs = resolveOptionPositiveInt(
-    cell?.slotIdleTtlMs,
-    runtimeOptions?.slotIdleTtlMs,
-    DEFAULT_SLOT_IDLE_TTL_MS,
-  );
-  return Object.freeze({
-    maxParentHoldExpansionSlots,
-    maxQueueDepth,
-    maxSlotsPerService,
-    minWarmSlots,
-    slotIdleTtlMs,
-  });
-}
 
 function createCellSlotPool(
   cell,
@@ -127,6 +72,7 @@ function createCellSlotPool(
     maxQueueDepth: poolConfig.maxQueueDepth,
     maxSlotsPerService: poolConfig.maxSlotsPerService,
     minWarmSlots: poolConfig.minWarmSlots,
+    nextWaiterSeq: 1,
     ready: false,
     readySettled: false,
     serviceGeneration,
@@ -144,21 +90,7 @@ function isSlotPool(entry) {
 
 function countParentHeldSlots(pool) {
   if (!isSlotPool(pool)) return 0;
-  let count = 0;
-  for (const slot of pool.slots) {
-    if (slot?.busy === true && slot?.waitingOnHostCall === true) {
-      count += 1;
-    }
-  }
-  return count;
-}
-
-function effectivePoolSlotLimit(pool) {
-  const parentHeld = countParentHeldSlots(pool);
-  const reserve = Number.isSafeInteger(pool.maxParentHoldExpansionSlots) ?
-    pool.maxParentHoldExpansionSlots :
-    0;
-  return pool.maxSlotsPerService + Math.min(parentHeld, reserve);
+  return countParentHeldPoolSlots(pool);
 }
 
 function shouldRefuseConcurrentInvocation(pool) {
@@ -184,33 +116,8 @@ function computeInvocationWallBudget(cell, options) {
   });
 }
 
-function createQueueBudgetExhaustedError(limitMs, customMessage) {
-  const actualMs = limitMs + WALL_BUDGET_EXHAUSTED_ACTUAL_OFFSET_MS;
-  const message = customMessage ||
-    `Binding ${WALL_BUDGET_FIELD} budget exhausted (${actualMs} > ${limitMs})`;
-  return new WasiComponentCellError(
-    WASI_COMPONENT_CELL_ERROR_CODE.BUDGET_EXHAUSTED,
-    message,
-    {preserveReplicaState: true},
-  );
-}
-
 function stoppedPoolError() {
   return createPreExecutionStoppedError();
-}
-
-function assertWaiterNotCancelled(wallBudget, options, cancelOperation) {
-  if (options?.signal?.aborted === true) {
-    cancelOperation(SLOT_POOL_MESSAGE.INVOCATION_CANCELLED);
-    throw createQueueBudgetExhaustedError(
-      wallBudget.configuredBudgetMs,
-      SLOT_POOL_MESSAGE.WAIT_CANCELLED,
-    );
-  }
-  if (Date.now() >= wallBudget.deadlineMs) {
-    cancelOperation(`Binding ${WALL_BUDGET_FIELD} budget exhausted`);
-    throw createQueueBudgetExhaustedError(wallBudget.configuredBudgetMs);
-  }
 }
 
 function clearSlotIdleTimer(slot) {
@@ -247,17 +154,6 @@ function scheduleSlotIdleTimer(runtime, pool, slot) {
   slot.idleTimer = timer;
 }
 
-function cleanupWaiterHandles(waiter) {
-  if (waiter.timer) {
-    clearTimeout(waiter.timer);
-    waiter.timer = null;
-  }
-  if (waiter.signal && waiter.onAbort) {
-    waiter.signal.removeEventListener(ABORT_EVENT, waiter.onAbort);
-    waiter.onAbort = null;
-  }
-}
-
 function rejectAllPoolWaiters(pool, error) {
   if (!isSlotPool(pool)) return;
   const waiters = pool.waiters.splice(0, pool.waiters.length);
@@ -271,22 +167,14 @@ function rejectAllPoolWaiters(pool, error) {
 
 function handOffSlotOrIdle(runtime, pool, slot) {
   if (pool.stopped || pool.draining) return;
-  if (!slot.ready || slot.terminated) return;
-  while (pool.waiters.length > 0) {
-    const waiter = pool.waiters.shift();
+  if (!slot.ready || slot.terminated || slot.busy) return;
+  sweepExpiredOrAbortedWaiters(pool);
+  const nextIndex = selectBestEligibleWaiterIndex(pool);
+  if (nextIndex !== -1) {
+    const [waiter] = pool.waiters.splice(nextIndex, 1);
     cleanupWaiterHandles(waiter);
-    if (waiter.settled) continue;
-    if (waiter.signal?.aborted === true ||
-        Date.now() >= waiter.wallBudget.deadlineMs) {
-      waiter.settled = true;
-      waiter.cancelOperation(`Binding ${WALL_BUDGET_FIELD} budget exhausted`);
-      waiter.reject(
-        createQueueBudgetExhaustedError(waiter.wallBudget.configuredBudgetMs),
-      );
-      continue;
-    }
     waiter.settled = true;
-    markCellBusy(slot, waiter.wallBudget.deadlineMs);
+    markCellBusy(slot, waiter.wallBudget.deadlineMs, Date.now(), waiter.invocationId);
     waiter.resolve({pool, slot, wallBudget: waiter.wallBudget});
     return;
   }
@@ -300,20 +188,69 @@ function handOffSlotOrIdle(runtime, pool, slot) {
   }
 }
 
-function spawnScaleUpSlot(runtime, pool) {
-  if (!isSlotPool(pool) ||
-      pool.stopped ||
-      pool.draining ||
-      !runtime.isCurrentServiceGeneration(
-        pool.cell.serviceId,
-        pool.serviceGeneration,
-      ) ||
-      !pool.derivedFiles ||
-      pool.slots.length + pool.startingSlots.size >=
-        effectivePoolSlotLimit(pool) ||
-      (pool.slots.length + pool.startingSlots.size >= pool.minWarmSlots &&
-        runtime.pressureTracker.isMemoryPressured())) {
+function isPoolActiveForCurrentGeneration(runtime, pool) {
+  return isSlotPool(pool) &&
+    !pool.stopped &&
+    !pool.draining &&
+    runtime.isCurrentServiceGeneration(
+      pool.cell.serviceId,
+      pool.serviceGeneration,
+    );
+}
+
+function handOffReadyIdleSlots(runtime, pool) {
+  for (const slot of [...pool.slots]) {
+    if (!slot.ready || slot.terminated || slot.busy) continue;
+    clearSlotIdleTimer(slot);
+    handOffSlotOrIdle(runtime, pool, slot);
+    if (pool.waiters.length === 0) return;
+  }
+}
+
+function wakeEligibleWaiters(runtime, pool) {
+  if (!isPoolActiveForCurrentGeneration(runtime, pool) ||
+      pool.waiters.length === 0) {
     return;
+  }
+  handOffReadyIdleSlots(runtime, pool);
+  if (pool.waiters.length === 0) return;
+  const allowReserve = hasReserveEligibleWaiter(pool);
+  const spawn = spawnScaleUpSlot(runtime, pool, {allowReserve});
+  if (spawn.outcome === SCALE_UP_OUTCOME.DECLINED) {
+    rejectDeadlockedReserveWaiters(pool, spawn.reason, cleanupWaiterHandles);
+  }
+}
+
+function resolveScaleUpDeclineReason(runtime, pool, allowReserve) {
+  if (!isSlotPool(pool) || !pool.derivedFiles) {
+    return SCALE_UP_DECLINE_REASON.NOT_READY;
+  }
+  if (pool.draining) return SCALE_UP_DECLINE_REASON.DRAINING;
+  if (pool.stopped) return SCALE_UP_DECLINE_REASON.STOPPED;
+  if (!runtime.isCurrentServiceGeneration(
+    pool.cell.serviceId,
+    pool.serviceGeneration,
+  )) {
+    return SCALE_UP_DECLINE_REASON.GENERATION_STALE;
+  }
+  const totalSlots = pool.slots.length + pool.startingSlots.size;
+  const limit = effectiveScaleUpLimit(pool, allowReserve);
+  if (totalSlots >= limit) {
+    return allowReserve && countParentHeldSlots(pool) > 0 ?
+      SCALE_UP_DECLINE_REASON.RESERVE_EXHAUSTED :
+      SCALE_UP_DECLINE_REASON.SLOT_LIMIT_REACHED;
+  }
+  if (totalSlots >= pool.minWarmSlots &&
+      runtime.pressureTracker.isMemoryPressured()) {
+    return SCALE_UP_DECLINE_REASON.MEMORY_PRESSURE;
+  }
+  return SCALE_UP_DECLINE_REASON.NONE;
+}
+
+function spawnScaleUpSlot(runtime, pool, {allowReserve = true} = {}) {
+  const declineReason = resolveScaleUpDeclineReason(runtime, pool, allowReserve);
+  if (declineReason !== SCALE_UP_DECLINE_REASON.NONE) {
+    return {outcome: SCALE_UP_OUTCOME.DECLINED, reason: declineReason};
   }
   const slot = runtime.spawnPoolSlotWorker(pool);
   pool.startingSlots.add(slot);
@@ -338,63 +275,36 @@ function spawnScaleUpSlot(runtime, pool) {
       pool.startingSlots.delete(slot);
       if (pool.slots.length === 0 && pool.startingSlots.size === 0) {
         rejectAllPoolWaiters(pool, error);
+        return;
+      }
+      if (pool.slots.length > 0 && pool.startingSlots.size === 0) {
+        const failureReason = runtime.pressureTracker.isMemoryPressured() ?
+          SCALE_UP_DECLINE_REASON.MEMORY_PRESSURE :
+          SCALE_UP_DECLINE_REASON.RESERVE_EXHAUSTED;
+        rejectDeadlockedReserveWaiters(pool, failureReason, cleanupWaiterHandles);
       }
     },
   );
+  return {outcome: SCALE_UP_OUTCOME.SPAWNED, slot};
 }
 
 function handlePoolHostCallRequest(runtime, state, message) {
+  const hostCallToken = (state.hostCallSeq = (state.hostCallSeq ?? 0) + 1);
   state.waitingOnHostCall = true;
-  if (state.pool && !state.pool.draining && state.pool.waiters.length > 0) {
-    spawnScaleUpSlot(runtime, state.pool);
+  const pool = state.pool;
+  if (pool && !pool.draining && !pool.stopped && pool.waiters.length > 0 &&
+      hasReserveEligibleWaiter(pool)) {
+    const spawn = spawnScaleUpSlot(runtime, pool, {allowReserve: true});
+    if (spawn.outcome === SCALE_UP_OUTCOME.DECLINED) {
+      rejectDeadlockedReserveWaiters(pool, spawn.reason, cleanupWaiterHandles);
+    }
   }
   void Promise.resolve(state.hostCallResponder?.handleRequest(message))
     .finally(() => {
-      state.waitingOnHostCall = false;
+      if (state.hostCallSeq === hostCallToken) {
+        state.waitingOnHostCall = false;
+      }
     });
-}
-
-function enqueueSlotWaiter(pool, wallBudget, cancelOperation, options) {
-  return new Promise((resolve, reject) => {
-    const remainingMs = Math.max(1, wallBudget.deadlineMs - Date.now());
-    const waiter = {
-      cancelOperation,
-      onAbort: null,
-      reject,
-      resolve,
-      settled: false,
-      signal: options?.signal ?? null,
-      timer: null,
-      wallBudget,
-    };
-    const removeWaiter = () => {
-      const idx = pool.waiters.indexOf(waiter);
-      if (idx !== -1) pool.waiters.splice(idx, 1);
-    };
-    waiter.timer = setTimeout(() => {
-      if (waiter.settled) return;
-      waiter.settled = true;
-      removeWaiter();
-      cleanupWaiterHandles(waiter);
-      cancelOperation(`Binding ${WALL_BUDGET_FIELD} budget exhausted`);
-      reject(createQueueBudgetExhaustedError(wallBudget.configuredBudgetMs));
-    }, remainingMs);
-    if (waiter.signal) {
-      waiter.onAbort = () => {
-        if (waiter.settled) return;
-        waiter.settled = true;
-        removeWaiter();
-        cleanupWaiterHandles(waiter);
-        cancelOperation(SLOT_POOL_MESSAGE.INVOCATION_CANCELLED);
-        reject(createQueueBudgetExhaustedError(
-          wallBudget.configuredBudgetMs,
-          SLOT_POOL_MESSAGE.WAIT_CANCELLED,
-        ));
-      };
-      waiter.signal.addEventListener(ABORT_EVENT, waiter.onAbort, {once: true});
-    }
-    pool.waiters.push(waiter);
-  });
 }
 
 function acquireRawSlotSync(entry, cancelOperation, options) {
@@ -416,16 +326,44 @@ function acquireRawSlotSync(entry, cancelOperation, options) {
   return {pending: false, pool: null, slot: entry, wallBudget};
 }
 
-function assertPoolAcquirable(entry) {
+function assertPoolAcquirable(runtime, entry) {
   if (entry.draining) {
     throw createPreExecutionDrainingError();
   }
   if (entry.stopped) {
     throw createPreExecutionStoppedError();
   }
+  if (!runtime.isCurrentServiceGeneration(
+    entry.cell.serviceId,
+    entry.serviceGeneration,
+  )) {
+    throw createPreExecutionGenerationStaleError();
+  }
   if (!entry.slots.some((slot) => slot.ready) && entry.startingSlots.size === 0) {
     throw createPreExecutionNotReadyError();
   }
+}
+
+function admitCallReserveEligibleArrival(
+  runtime, entry, wallBudget, cancelOperation, options, arrival,
+) {
+  const spawn = spawnScaleUpSlot(runtime, entry, {allowReserve: true});
+  if (spawn.outcome === SCALE_UP_OUTCOME.DECLINED) {
+    if (isLifecycleDeclineReason(spawn.reason) ||
+        isAllSlotsParentHeldNoStarting(entry)) {
+      throw createDeclineRefusalError(spawn.reason);
+    }
+  }
+  if (entry.waiters.length >= entry.maxQueueDepth &&
+      !evictLowerPriorityWaiter(entry, arrival, cleanupWaiterHandles)) {
+    throw createPreExecutionOverloadedError(
+      queueDepthExhaustedMessage(entry.waiters.length, entry.maxQueueDepth),
+    );
+  }
+  return {
+    pending: true,
+    promise: enqueueSlotWaiter(entry, wallBudget, cancelOperation, options, arrival),
+  };
 }
 
 function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
@@ -436,14 +374,17 @@ function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
   if (!isSlotPool(entry)) {
     return acquireRawSlotSync(entry, cancelOperation, options);
   }
-  assertPoolAcquirable(entry);
-  const idleSlot = entry.slots.find((slot) => slot.ready && !slot.busy);
-  if (idleSlot) {
-    clearSlotIdleTimer(idleSlot);
-    const wallBudget = computeInvocationWallBudget(entry.cell, options);
-    assertWaiterNotCancelled(wallBudget, options, cancelOperation);
-    markCellBusy(idleSlot, wallBudget.deadlineMs);
-    return {pending: false, pool: entry, slot: idleSlot, wallBudget};
+  assertPoolAcquirable(runtime, entry);
+  const wallBudget = computeInvocationWallBudget(entry.cell, options);
+  assertWaiterNotCancelled(wallBudget, options, cancelOperation);
+  const arrival = classifyPoolArrival(entry, options);
+  if (canTakeIdleSlot(entry, arrival)) {
+    const idleSlot = entry.slots.find((slot) => slot.ready && !slot.busy);
+    if (idleSlot) {
+      clearSlotIdleTimer(idleSlot);
+      markCellBusy(idleSlot, wallBudget.deadlineMs, Date.now(), arrival.invocationId);
+      return {pending: false, pool: entry, slot: idleSlot, wallBudget};
+    }
   }
   if (shouldRefuseConcurrentInvocation(entry)) {
     throw new WasiComponentCellError(
@@ -451,31 +392,42 @@ function acquirePoolSlotSync(runtime, serviceId, cancelOperation, options) {
       WASI_COMPONENT_CELL_ERROR_MESSAGE.ALREADY_INVOKING,
     );
   }
-  const wallBudget = computeInvocationWallBudget(entry.cell, options);
-  assertWaiterNotCancelled(wallBudget, options, cancelOperation);
-  if (entry.waiters.length >= entry.maxQueueDepth) {
-    throw createQueueBudgetExhaustedError(
-      wallBudget.configuredBudgetMs,
-      `${SLOT_POOL_MESSAGE.QUEUE_DEPTH_EXHAUSTED} ` +
-        `(${entry.waiters.length} >= ${entry.maxQueueDepth})`,
+  if (isCallCellPool(entry) && arrival.canUseReserve) {
+    return admitCallReserveEligibleArrival(
+      runtime, entry, wallBudget, cancelOperation, options, arrival,
     );
   }
-  spawnScaleUpSlot(runtime, entry);
-  if (entry.slots.length > 0 &&
-      countParentHeldSlots(entry) === entry.slots.length &&
-      entry.startingSlots.size === 0) {
-    throw createQueueBudgetExhaustedError(
-      wallBudget.configuredBudgetMs,
-      SLOT_POOL_MESSAGE.PARENT_HOLD_RESERVE_EXHAUSTED,
+  if (entry.waiters.length >= entry.maxQueueDepth) {
+    throw createPreExecutionOverloadedError(
+      queueDepthExhaustedMessage(entry.waiters.length, entry.maxQueueDepth),
     );
+  }
+  const spawn = spawnScaleUpSlot(runtime, entry, {allowReserve: arrival.canUseReserve});
+  if (spawn.outcome === SCALE_UP_OUTCOME.DECLINED &&
+      isLifecycleDeclineReason(spawn.reason)) {
+    throw createDeclineRefusalError(spawn.reason);
   }
   return {
     pending: true,
-    promise: enqueueSlotWaiter(entry, wallBudget, cancelOperation, options),
+    promise: enqueueSlotWaiter(entry, wallBudget, cancelOperation, options, arrival),
   };
 }
 
+function retireReleasedPoolSlot(runtime, pool, slot, slotUsable, poolUsable) {
+  if (!slotUsable || !pool.draining) {
+    removePoolSlot(pool, slot);
+    if (!slot.terminated) {
+      void runtime.terminateCellState(slot);
+    }
+  }
+  notifyEntryDrainProgress(pool);
+  if (!slotUsable && poolUsable) {
+    wakeEligibleWaiters(runtime, pool);
+  }
+}
+
 function releasePoolSlot(runtime, pool, slot, releaseHostCall) {
+  slot.hostCallSeq = (slot.hostCallSeq ?? 0) + 1;
   slot.waitingOnHostCall = false;
   clearCellBusy(slot);
   releaseHostCall(slot);
@@ -485,16 +437,9 @@ function releasePoolSlot(runtime, pool, slot, releaseHostCall) {
     return;
   }
   const slotUsable = !slot.terminated && slot.ready;
-  const poolUsable = !pool.stopped && !pool.draining &&
-    runtime.isCurrentServiceGeneration(
-      pool.cell.serviceId,
-      pool.serviceGeneration,
-    );
+  const poolUsable = isPoolActiveForCurrentGeneration(runtime, pool);
   if (!slotUsable || !poolUsable) {
-    if (!slotUsable || !pool.draining) {
-      removePoolSlot(pool, slot);
-    }
-    notifyEntryDrainProgress(pool);
+    retireReleasedPoolSlot(runtime, pool, slot, slotUsable, poolUsable);
     return;
   }
   handOffSlotOrIdle(runtime, pool, slot);
@@ -525,18 +470,22 @@ async function handleRawSlotFault(runtime, serviceId, slot, error) {
 async function handlePoolSlotFault(runtime, serviceId, pool, slot, error, cancelOperation) {
   cancelOperation(error?.message);
   if (!pool) return handleRawSlotFault(runtime, serviceId, slot, error);
+  slot.hostCallSeq = (slot.hostCallSeq ?? 0) + 1;
+  slot.waitingOnHostCall = false;
   removePoolSlot(pool, slot);
   clearCellBusy(slot);
-  await runtime.terminateCellState(slot);
-  notifyEntryDrainProgress(pool);
   const drainingOrStopped = pool.draining || pool.stopped;
   const keepReplica = drainingOrStopped ||
     hasSurvivingPoolActivity(runtime, serviceId, pool, error);
-  if (keepReplica) {
-    if (!drainingOrStopped &&
-        pool.slots.length + pool.startingSlots.size < Math.max(pool.minWarmSlots, 1)) {
+  if (keepReplica && !drainingOrStopped) {
+    if (pool.slots.length + pool.startingSlots.size < Math.max(pool.minWarmSlots, 1)) {
       spawnScaleUpSlot(runtime, pool);
     }
+    wakeEligibleWaiters(runtime, pool);
+  }
+  await runtime.terminateCellState(slot);
+  notifyEntryDrainProgress(pool);
+  if (keepReplica) {
     throw markPreserveReplicaState(error);
   }
   await runtime.stop(serviceId, {force: true});
@@ -626,6 +575,9 @@ async function evictExpiredBusyPoolSlots(runtime, entry) {
     removePoolSlot(entry, expired);
     await runtime.terminateCellState(expired);
   }
+  if (expiredBusySlots.length > 0) {
+    wakeEligibleWaiters(runtime, entry);
+  }
 }
 
 async function resolveReadyPoolSlots(entry) {
@@ -642,6 +594,10 @@ async function resolveReadyPoolSlots(entry) {
   return entry.slots.filter((slot) => slot.ready);
 }
 
+function isPoolStoppedOrDraining(entry) {
+  return entry.stopped === true || entry.draining === true;
+}
+
 async function probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, sendPing) {
   let healthy = false;
   try {
@@ -649,9 +605,11 @@ async function probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, send
   } catch {
     healthy = isCellBusyWithinDeadline(idleSlot);
   }
+  if (isPoolStoppedOrDraining(entry)) return false;
   if (healthy) return true;
   removePoolSlot(entry, idleSlot);
   await runtime.terminateCellState(idleSlot);
+  if (isPoolStoppedOrDraining(entry)) return false;
   if (entry.slots.some((slot) => slot.ready)) return true;
   await runtime._stop(serviceId, {force: true});
   return false;
@@ -663,9 +621,11 @@ async function checkPoolHealth(runtime, serviceId, sendPing) {
   if (!isSlotPool(entry)) {
     return checkRawSlotHealth(runtime, serviceId, entry, sendPing);
   }
-  if (entry.stopped || entry.draining) return false;
+  if (isPoolStoppedOrDraining(entry)) return false;
   await evictExpiredBusyPoolSlots(runtime, entry);
+  if (isPoolStoppedOrDraining(entry)) return false;
   const readySlots = await resolveReadyPoolSlots(entry);
+  if (isPoolStoppedOrDraining(entry)) return false;
   if (readySlots.length === 0) {
     await runtime._stop(serviceId, {force: true});
     return false;
@@ -759,7 +719,7 @@ function handlePoolWorkerFailure(runtime, state) {
     notifyEntryDrainProgress(state.pool);
     if (!state.pool.stopped && !state.pool.draining &&
         state.pool.waiters.length > 0) {
-      spawnScaleUpSlot(runtime, state.pool);
+      wakeEligibleWaiters(runtime, state.pool);
     } else if (shouldDeleteSettledEmptyPool(runtime, state)) {
       runtime.cells.delete(state.cell.serviceId);
     }

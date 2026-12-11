@@ -1,0 +1,78 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "productionFileDigests": {
+    "src/runtime/wasi-component-cell-errors.js": "b5b7f463269e2c1ff9e947cf50a4930fc6f0bfcf0fcf14860d7138db410a27b3",
+    "src/runtime/wasi-component-cell-drain.js": "7d03a7150f5ab228529d66a41e5b4d2bb5bc8c433a0a6e03851a2f57062bc65f",
+    "src/runtime/wasi-component-cell-pressure-tracker.js": "98e5293bbe9a9a7266295a34ba7cefe45fa1d09302dbe11436a6f5cdb5322b08",
+    "src/runtime/wasi-component-cell-slot-pool-admission.js": "d66901b6a41f6aef3b9ce8672749c3cccad5c5152fb9d0d68a06b82d4cce1b1e",
+    "src/runtime/wasi-component-cell-slot-pool.js": "20c846fbc938a8241dd83936916e50d31ddead222131f0ef2b11e0679048e15d",
+    "src/runtime/wasi-component-cell-runtime.js": "f159ea3fbc215ddb90a03d629377db9ca1a69ce4cff57fee96e3986914138a2a",
+    "src/runtime/call-cell-driver-invoke.js": "a81439b5c22027085c143ecf1fa5882a5aaa35adde56320885d65dab32ab50a5",
+    "src/runtime/request-cell-bridge-delegate.js": "630f6c64a9df23d7d7ad1a3ed1ddf064267799db7974ee2abd28f23922e8767d",
+    "src/runtime/wasm-component-driver.js": "2415c5ee1951f065741bea152c7291c244e9bc3f37272e636269ee22f7b93d13",
+    "src/runtime/wasm-component-driver-shutdown-methods.js": "a18c952dc21f3e324ca7c28c86b6407455aee75534c514bc30b0f7ed881bb00d",
+    "src/runtime/service-runtime-lifecycle-operation-methods.js": "08a14d075996e15eebdae19f6489cfc8491b4b567d86d6780ffb3f9c3116f07b",
+    "src/runtime/request-cell-invocation-owner.js": "0fef0986348cc02a92e4c044b92894db48b244b41c1ce10c52893ec868579049",
+    "src/node/runtime-service-request-cell-handler.js": "4171e72530593f0c83eff199e759a99dfb281d829c56b54c9f9192c5e52c09ca",
+    "src/node/runtime-service-call-cell-handler.js": "c7c151698189645e30e04a0096918d7f3aa2fa523fc3082682ea927d47445a36",
+    "src/service/request-cell-http-adapter.js": "7c7eea1c1a67b10d3071e733fc2772d646b1d3ad89ee94ba3b26fb4db9ae65f8",
+    "src/service/cell-ingress-transport.js": "ea1f6694fc364a9a1a5fa0d194a01199c6ed99158d2b27ecfc201bd161d05797"
+  },
+  "testFileDigests": {
+    "test/runtime/wasi-component-cell-slot-pool-admission-fixture.js": "712f8c4d36e37f4f30a4ad9299fbaba4892f8e4f0c77bd297e774d9fcf7e27f7",
+    "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "6fde69abf20651b6b36de511cacca1d9c99d87d6a1a89e429cf4a39dbb0ba000",
+    "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js": "5e2e97a4c62647f45c6ae996262dae4926db1f097d04c875190020afeabdcf9c",
+    "test/service/call-binding-fixture-helper.js": "3b14793b6ce721fdd04d28ca2051263b7367ace91466d8945ac5cca5f662b174",
+    "test/service/minimal-deployment-request-cell-routing-fixture.js": "1c9e4bba101bad29cf9d3b32492b3810e010bf1886d7002881e025387909c46e"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-approved",
+      "passed": true,
+      "reason": "Independent design review (subagent:8f2aebcf-c3ca-4033-bfaf-56ed02682cfd) approved evidence/transition-record.md with conditions B1-B5; log.ndjson records transition-record-approved and transition-record.md updated to match implemented B1-B5 invariants."
+    },
+    {
+      "id": "pre-execution-refusal-typing",
+      "passed": true,
+      "reason": "W1, W1b, W1c, W5a, W5b pass (26/26 new witnesses + 28/28 ingress/routing/H4/reclaim controls): Request-Cell pre-execution refusals surface HTTP 429 OVERLOADED / HTTP 503 TARGET_STALE (invoked:false, journal CANCELLED+safeToRetry:true, replica failover via CellDispatchAttemptOwner, keyed retry succeeds, never retries invoked:true OVERLOADED); Call-Cell pre-execution refusals surface retryable TARGET_STALE (staleKind:replica, invoked:false) -> TARGET_UNAVAILABLE."
+    },
+    {
+      "id": "request-cell-queues-not-refuses",
+      "passed": true,
+      "reason": "W2 (1+1 and production defaults 4+4/queue 64), W2 queue bound & deadline, W4g, W4g-concurrent, and strengthened W4g-drain pass: non-reentrant Request Cell queues within deadline/maxQueueDepth instead of throwing parent-hold reserve exhaustion; idempotent start keeps serviceGeneration stable across async health probe and full lifecycle.stop (unpublishAndStopDriver) racing mid-probe and post-beginDrain reconciles preserves draining work without force-killing, resurrecting ACTIVE, or projecting FAILED."
+    },
+    {
+      "id": "admission-independent-of-spawn-timing",
+      "passed": true,
+      "reason": "W3, W6a (reserve taken and reserve starting), W4a, W4b, W4g, W4g-concurrent, and W4g-drain pass: admission outcome does not invert on startingSlots.size and names exact refusal causes (overload, memory pressure, generation, drain, reserve)."
+    },
+    {
+      "id": "call-cell-dependency-progress",
+      "passed": true,
+      "reason": "W6a (reserve taken & starting), W6a-burst (evicts lower-priority waiter keeping waiters<=maxQueueDepth), W6b (zero-reserve control), W6c (cross-pool NESTED_EXTERNAL mutual cycle), W6d (wakeEligibleWaiters on idle reserve slot after base-slot fault), plus 20/20 scenario-b controls (including R4) pass."
+    },
+    {
+      "id": "cancellation-deadline-drain-pressure",
+      "passed": true,
+      "reason": "C1, C1b (caller AbortSignal disconnect matching journal CANCELLED+safeToRetry:true), C2 (post-entry AMBIGUOUS+safeToRetry:false), D1a, D1b, W4g-drain, W2 deadline, W5b deadline, W4a/W4b pressure, plus 17/17 runtime slot-pool & graceful drain controls and 100/100 driver conformance & lifecycle tests pass."
+    },
+    {
+      "id": "repeated-overload-no-leaks",
+      "passed": true,
+      "reason": "R1 repeated overload/recovery cycles pass with zero leaked waiters, starting slots, workers, or non-terminal journal rows; W6d verifies replacement warm slot spawn synchronously before worker termination."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "reason": "Full npm run test:static passed 39/39 audits (unused/ratchet, deps, file-size <= 800 lines, complexity, metrics, impact-contracts, shards, guidelines, doc-ascii, doc-audience, source-owner-index, quest-log-append-only, lint) with zero raised baselines."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "verifier": "subagent:8f2aebcf-c3ca-4033-bfaf-56ed02682cfd",
+      "verdict": "approve",
+      "reason": "Round-3 independent final quest-review approved (diff sha256 39de76ba95cc5963572a014dd5c80a021230d2d69bb0ad95de69d2807231a74f; 21/21 production/test digests matched; B1-B5, Round-1 B1/B2/NB1, and Round-2 B1-r2 verified; 143/143 Round-3 tests + 29/29 Round-1 controls + all static/impact/guideline audits independently verified green; zero blockers)."
+    }
+  ]
+}

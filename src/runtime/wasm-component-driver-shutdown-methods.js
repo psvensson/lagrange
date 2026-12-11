@@ -54,6 +54,28 @@ function createWasmComponentDriverShutdownMethods() {
   };
 }
 
+function isDriverServiceDraining(driver, serviceId) {
+  return driver._draining.has(serviceId) ||
+    driver._componentRuntime.isDraining(serviceId);
+}
+
+function markDrainingStartResult(driver, serviceId, result) {
+  if (isDriverServiceDraining(driver, serviceId)) {
+    result.draining = true;
+  }
+  return result;
+}
+
+function finalizeFailedRequestCellStart(driver, serviceId, generation, result) {
+  const draining = isDriverServiceDraining(driver, serviceId);
+  if (!draining && driver._serviceGenerations.get(serviceId) === generation) {
+    driver._replicaContexts.delete(serviceId);
+    driver._running.delete(serviceId);
+  }
+  if (draining) result.draining = true;
+  return result;
+}
+
 async function stopDriverRequestCell(
   driver,
   serviceId,
@@ -69,7 +91,7 @@ async function stopDriverRequestCell(
     return;
   }
   const generation = advanceGeneration(serviceId);
-  if (driver._running.has(serviceId)) {
+  if (driver._running.has(serviceId) || driver._draining.has(serviceId)) {
     driver._draining.add(serviceId);
   } else {
     clearRequestCellState(serviceId);
@@ -90,4 +112,10 @@ async function stopDriverRequestCell(
   await stopPromise;
 }
 
-export {createWasmComponentDriverShutdownMethods, stopDriverRequestCell};
+export {
+  createWasmComponentDriverShutdownMethods,
+  finalizeFailedRequestCellStart,
+  isDriverServiceDraining,
+  markDrainingStartResult,
+  stopDriverRequestCell,
+};

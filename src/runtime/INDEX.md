@@ -89,6 +89,7 @@ documentClass: generated
 - [wasi-component-cell-errors.js](wasi-component-cell-errors.js) - Typed error vocabulary of the WASI component Cell runtime and its derivation owner: one error class and one closed... (importers: many)
 - [wasi-component-cell-pressure-tracker.js](wasi-component-cell-pressure-tracker.js) - No leading comment; first export: CELL_EMIT_BUFFER_META_SLOTS. (importers: many)
 - [wasi-component-cell-runtime.js](wasi-component-cell-runtime.js) - No leading comment; first export: WasiComponentCellRuntime. (importers: hub)
+- [wasi-component-cell-slot-pool-admission.js](wasi-component-cell-slot-pool-admission.js) - World-aware slot-pool admission classification, priority waiter selection, bounded queue eviction, truthful scale-up... (importers: few)
 - [wasi-component-cell-slot-pool.js](wasi-component-cell-slot-pool.js) - No leading comment; first export: abortUnreadyEntryOnStop. (importers: few)
 - [wasi-component-cell-worker.js](wasi-component-cell-worker.js) - No leading comment and no named export. (importers: none)
 - [wasi-component-core-memory-budget.js](wasi-component-core-memory-budget.js) - No leading comment; first export: capComponentCoreMemory. (importers: one)

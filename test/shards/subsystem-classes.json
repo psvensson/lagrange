@@ -16,7 +16,7 @@
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 184,
+    "services-runtime": 186,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3063,
-  "digest": "fnv1a32-9e828f2a",
+  "censusSize": 3065,
+  "digest": "fnv1a32-8b7abcb0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d3456b68",
+  "observationDigest": "fnv1a32-ef58e8b9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2595,6 +2595,8 @@
     "test/runtime/service-runtime-lifecycle.test.js": "services-runtime",
     "test/runtime/sql-query-loop-parallel-reduce-sql.test.js": "services-runtime",
     "test/runtime/state-projection.test.js": "services-runtime",
+    "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js": "services-runtime",
+    "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "services-runtime",
     "test/runtime/wasi-component-cell-slot-pool.test.js": "services-runtime",
     "test/runtime/wasi-component-derivation.test.js": "services-runtime",
     "test/runtime/wasi-component-startup-budget.test.js": "services-runtime",
@@ -31280,6 +31282,39 @@
       "files": [
         "src/runtime/runtime-driver-registry.js",
         "src/runtime/service-runtime-lifecycle.js"
+      ]
+    },
+    "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/node/runtime-service-handler.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-cell-fanout-contract.js",
+        "src/service/request-cell-routing-contract.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/runtime/wasi-component-startup-witness-fixture.js"
+      ]
+    },
+    "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/node/runtime-service-handler.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/request-cell-routing-contract.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/service/minimal-deployment-request-cell-routing-fixture.js"
       ]
     },
     "test/runtime/wasi-component-cell-slot-pool.test.js": {

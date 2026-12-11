@@ -1,0 +1,48 @@
+{
+  "schema": "solve-quest/2",
+  "id": "cell-slot-pool-overload-admission",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Slot-pool capacity pressure never breaks a decision (R12): an invocation the WASI Cell slot pool cannot admit before guest entry receives either bounded, deadline- and cancellation-aware queueing or a typed pre-execution refusal (invoked false, retry-safe, no terminal COMPONENT_FAILED, no FAILED-terminal idempotency settlement, replica state untouched), instead of the terminal 502 'Binding slot pool parent-hold reserve exhausted' seen 9 times on GCP r5 (19a9f218d) in request Cell account-risk--request--fetch r2/r3. A pool that no descendant can re-enter queues rather than refusing when its slots are parent-held; a pool where same-pool dependency is possible keeps a cycle breaker and gives descendant progress priority over unrelated arrivals; admission outcome no longer depends on whether a reserve slot happened to be starting; refusal causes are named truthfully (memory pressure, generation, reserve). Worker, queue, expansion and memory budgets stay bounded; graceful drain and nested execution custody stay intact; started or ambiguous invocations are never made blindly retryable.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/cell-slot-pool-overload-admission/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-approved",
+        "pre-execution-refusal-typing",
+        "request-cell-queues-not-refuses",
+        "admission-independent-of-spawn-timing",
+        "call-cell-dependency-progress",
+        "cancellation-deadline-drain-pressure",
+        "repeated-overload-no-leaks",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/runtime slot pool, drain and pressure owners; the request-cell and call-cell handlers and invocation owner error mapping under src/node, src/runtime and src/service; ingress failover classification only where a typed pre-execution refusal must reach it; their tests and docs/execution-semantics.md. No placement, rebalancer, activation-lease or routing change; P0-B (call-cell-partition-fence-replan) owns stale re-planning."
+    },
+    {
+      "id": "no-limit-raising",
+      "statement": "Defaults for maxSlotsPerService, maxParentHoldExpansionSlots, maxQueueDepth and timeouts are not raised to make a benchmark pass; any default change needs a measured, separately recorded justification."
+    },
+    {
+      "id": "one-scheduler",
+      "statement": "Admission stays in the existing slot-pool owner and reuses the existing pre-execution vocabulary (wasi-component-cell-drain.js createPreExecution*, OVERLOADED); no second scheduler, queue or retry path."
+    },
+    {
+      "id": "proof",
+      "statement": "Deterministic witnesses with real worker execution through production seams, red on 19a9f218d; the R4 zero-reserve self-nesting cycle-breaker test stays green; production 4/4 defaults exercised, not only the Scenario B harness's 6/8."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating",
+    "concurrency-serialization",
+    "owner-interaction"
+  ],
+  "sealedAt": "19a9f218d21289edd0a51914a680f2c419dd2eb5"
+}

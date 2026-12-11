@@ -559,11 +559,15 @@ function createRequestCellInvocationOwner(deps) {
         if (finished) return;
         finished = true;
         cleanup();
-        const cancelError =
-          waiterSignal.reason instanceof RequestCellRoutingError ?
-            waiterSignal.reason : buildInvocationCancelledError(entry.driverStarted);
+        const explicitReason = waiterSignal.reason instanceof RequestCellRoutingError ?
+          waiterSignal.reason : null;
+        const cancelError = explicitReason ?? buildInvocationCancelledError(entry.driverStarted);
         if (entry.waiters.size === 0 && !entry.settled) {
           entry.invocationController.abort(cancelError);
+          if (!explicitReason && entry.preExecutionAbortSettled) {
+            reject(buildInvocationCancelledError(false));
+            return;
+          }
         }
         reject(cancelError);
       }
@@ -585,8 +589,10 @@ function createRequestCellInvocationOwner(deps) {
     });
   }
 
-  function raceWithInvocationSignal(promise, signal, isDriverStarted) {
-    if (signal.aborted) {
+  function raceWithInvocationSignal(
+    promise, signal, isDriverStarted, isPreExecutionAbortSettled,
+  ) {
+    if (signal.aborted && !isPreExecutionAbortSettled?.()) {
       return Promise.reject(
         signal.reason instanceof Error ?
           signal.reason : buildInvocationCancelledError(isDriverStarted()),
@@ -596,12 +602,15 @@ function createRequestCellInvocationOwner(deps) {
       let settled = false;
       function onAbort() {
         if (settled) return;
-        settled = true;
-        signal.removeEventListener(ABORT_EVENT, onAbort);
-        reject(
-          signal.reason instanceof Error ?
-            signal.reason : buildInvocationCancelledError(isDriverStarted()),
-        );
+        queueMicrotask(() => {
+          if (settled || isPreExecutionAbortSettled?.()) return;
+          settled = true;
+          signal.removeEventListener(ABORT_EVENT, onAbort);
+          reject(
+            signal.reason instanceof Error ?
+              signal.reason : buildInvocationCancelledError(isDriverStarted()),
+          );
+        });
       }
       signal.addEventListener(ABORT_EVENT, onAbort, {once: true});
       Promise.resolve(promise).then(
@@ -662,8 +671,15 @@ function createRequestCellInvocationOwner(deps) {
       }
       invocation.assertCurrentTarget?.();
       entry.driverStarted = true;
+      const control = {
+        onPreExecutionAbortSettled: () => {
+          entry.preExecutionAbortSettled = true;
+        },
+        signal: entry.invocationController.signal,
+      };
       value = await raceWithInvocationSignal(
-        invokeDriver(), entry.invocationController.signal, () => entry.driverStarted,
+        invokeDriver(control), entry.invocationController.signal,
+        () => entry.driverStarted, () => entry.preExecutionAbortSettled,
       );
     } catch (error) {
       await settleFailedInvocation(executor, operation, error);
@@ -723,6 +739,7 @@ function createRequestCellInvocationOwner(deps) {
       intentDigest: effectiveIntent,
       invocationController: new AbortController(),
       pinnedBindingVersionId: resolvePinnedRevision(invocation),
+      preExecutionAbortSettled: false,
       promise: null,
       settled: false,
       waiters: new Set(),

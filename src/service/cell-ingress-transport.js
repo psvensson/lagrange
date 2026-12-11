@@ -17,6 +17,7 @@ const DEFAULT_MAX_ATTEMPTS = 3;
 const DEFAULT_MAX_IN_FLIGHT = 128;
 const DEFAULT_MAX_IN_FLIGHT_PER_TARGET = 32;
 const RETRYABLE_CLASSIFICATION = 'retryable';
+const NO_EXCLUSION_FAILURE = null;
 const ROUTE_MATCH_FIELDS = Object.freeze([
   'bindingVersionId',
   'replicaId',
@@ -127,6 +128,24 @@ function defaultReplicaExclusionPredicate() {
   return false;
 }
 
+function shouldSubstituteLastExclusionFailure(
+  lastExclusionFailure,
+  attemptedReplicaId,
+  excludeReplicaIds,
+  options,
+  failure,
+  isReplicaExclusionFailure,
+) {
+  return lastExclusionFailure !== null &&
+    attemptedReplicaId === null &&
+    excludeReplicaIds.size > 0 &&
+    !options.signal?.aborted &&
+    failure.retryable === true &&
+    failure.classification === RETRYABLE_CLASSIFICATION &&
+    !failure.invoked &&
+    isReplicaExclusionFailure(failure) === true;
+}
+
 class CellDispatchAttemptOwner {
   constructor(maxAttempts, normalizeError, {
     exhaustedRetryDelayMs,
@@ -145,7 +164,7 @@ class CellDispatchAttemptOwner {
 
   async run(executeAttempt, options = {}) {
     const excludeReplicaIds = new Set();
-    return this._runAttempt(executeAttempt, 1, excludeReplicaIds, options);
+    return this._runAttempt(executeAttempt, 1, excludeReplicaIds, options, null);
   }
 
   async _waitExhaustedBackoffOrThrow(failure, options) {
@@ -160,7 +179,38 @@ class CellDispatchAttemptOwner {
     await sleepAbortableDelay(backoff.delayMs, options.signal, failure);
   }
 
-  async _runAttempt(executeAttempt, attempt, excludeReplicaIds, options = {}) {
+  async _advanceExclusionState(
+    failure,
+    effectiveFailure,
+    attemptedReplicaId,
+    excludeReplicaIds,
+    lastExclusionFailure,
+    options,
+  ) {
+    const shouldExclude = this._isReplicaExclusionFailure(failure) === true;
+    if (attemptedReplicaId !== null && shouldExclude) {
+      if (excludeReplicaIds.has(attemptedReplicaId)) {
+        await this._waitExhaustedBackoffOrThrow(failure, options);
+      } else {
+        excludeReplicaIds.add(attemptedReplicaId);
+      }
+      return failure;
+    } else if (attemptedReplicaId === null && excludeReplicaIds.size > 0) {
+      await this._waitExhaustedBackoffOrThrow(effectiveFailure, options);
+      excludeReplicaIds.clear();
+      return NO_EXCLUSION_FAILURE;
+    } else {
+      return lastExclusionFailure;
+    }
+  }
+
+  async _runAttempt(
+    executeAttempt,
+    attempt,
+    excludeReplicaIds,
+    options = {},
+    lastExclusionFailure = NO_EXCLUSION_FAILURE,
+  ) {
     let attemptedReplicaId = null;
     const attemptContext = Object.freeze({
       excludeReplicaIds,
@@ -174,23 +224,32 @@ class CellDispatchAttemptOwner {
       return await executeAttempt(attempt, attemptContext);
     } catch (error) {
       const failure = this._normalizeError(error);
+      const effectiveFailure = shouldSubstituteLastExclusionFailure(
+        lastExclusionFailure,
+        attemptedReplicaId,
+        excludeReplicaIds,
+        options,
+        failure,
+        this._isReplicaExclusionFailure,
+      ) ? lastExclusionFailure : failure;
       if (!isAttemptRetryable(failure, attempt, this._maxAttempts, options)) {
-        throw failure;
+        throw effectiveFailure;
       }
       options.onPreExecutionRetry?.();
-      const shouldExclude = this._isReplicaExclusionFailure(failure) === true;
-      if (attemptedReplicaId !== null && shouldExclude) {
-        if (excludeReplicaIds.has(attemptedReplicaId)) {
-          await this._waitExhaustedBackoffOrThrow(failure, options);
-        } else {
-          excludeReplicaIds.add(attemptedReplicaId);
-        }
-      } else if (attemptedReplicaId === null && excludeReplicaIds.size > 0) {
-        await this._waitExhaustedBackoffOrThrow(failure, options);
-        excludeReplicaIds.clear();
-      }
+      const nextLastExclusionFailure = await this._advanceExclusionState(
+        failure,
+        effectiveFailure,
+        attemptedReplicaId,
+        excludeReplicaIds,
+        lastExclusionFailure,
+        options,
+      );
       return this._runAttempt(
-        executeAttempt, attempt + 1, excludeReplicaIds, options,
+        executeAttempt,
+        attempt + 1,
+        excludeReplicaIds,
+        options,
+        nextLastExclusionFailure,
       );
     }
   }
