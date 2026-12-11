@@ -1,5 +1,6 @@
 import {sameSourceFailure} from './managed-split-descriptor-cleanup.js';
 import {RECORD_CHANGE_REFUSAL, refuseRecordChange} from './managed-workflow-record-store.js';
+import {reportGroupRetirementFailure} from './group-retirement-redrive.js';
 import {
   MANAGED_SPLIT_LOG_MSG,
   PARTITION_TRANSITION_STATE,
@@ -83,9 +84,13 @@ class ManagedSplitWorkflowAbortMethods {
       if (completed) this.groupRetirementRedrive.settle(workflowId, partitionId, attempt);
       return completed;
     } catch (error) {
-      this.groupRetirementRedrive.report({workflowId, partitionId, attempt, unacknowledged: [],
-        superseded: error?.superseded === true,
-        redrive: () => this.abortSplitOnSourceFailure(workflowId, authorization)});
+      reportGroupRetirementFailure(this.groupRetirementRedrive, {
+        workflowId,
+        partitionId,
+        attempt,
+        error,
+        redrive: () => this.abortSplitOnSourceFailure(workflowId, authorization),
+      });
       throw error;
     }
   }

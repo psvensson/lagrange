@@ -8,7 +8,7 @@ import {
 import {SIBLING_DESCRIPTOR_ACTION} from './partition-sibling-descriptor-effect.js';
 import {submitSplitSiblingDescriptor} from './managed-split-sibling-descriptor.js';
 import {RECORD_UNCHANGED, hasPendingSourceGrants, refuseRecordChange} from './managed-workflow-record-store.js';
-import {isRetryableManagedSplitExecutionFailure} from './managed-split-retry-policy.js';
+import {reportGroupRetirementFailure} from './group-retirement-redrive.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -352,7 +352,10 @@ class ManagedSplitWorkflowDissolutionMethods {
       const deleteWitness =
         await this.deletePartitionMetadata(sourcePartitionId);
       if (!this.isDissolutionWitnessPersisted(deleteWitness)) {
-        throw new Error(MANAGED_SPLIT_LOG_MSG.DISSOLUTION_WITNESS_MISSING);
+        throw new Error(
+          MANAGED_SPLIT_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
+          deleteWitness ? {cause: deleteWitness} : undefined,
+        );
       }
       await this.workflowCoordinator.acknowledgeOwnerOutcome(workflowId, {
         [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]:
@@ -447,16 +450,10 @@ class ManagedSplitWorkflowDissolutionMethods {
    * @private
    */
   reportIncompleteGroupRetirement(workflowId, partitionId, error, redrive) {
-    const hasUnacknowledged = Array.isArray(error?.unacknowledged);
-    if (!hasUnacknowledged && !isRetryableManagedSplitExecutionFailure(error)) {
-      return;
-    }
-    this.groupRetirementRedrive.report({
+    reportGroupRetirementFailure(this.groupRetirementRedrive, {
       workflowId,
       partitionId,
-      unacknowledged: hasUnacknowledged ? error.unacknowledged : [],
-      superseded: error?.superseded === true,
-      membershipUnavailable: error?.membershipUnavailable === true,
+      error,
       redrive,
     });
   }
@@ -580,11 +577,15 @@ class ManagedSplitWorkflowDissolutionMethods {
             childPartitionId,
             error: error?.message || error,
           });
-          this.groupRetirementRedrive.report({workflowId, attempt, partitionId: childPartitionId,
-            unacknowledged: error?.unacknowledged ?? [],
-            superseded: error?.superseded === true,
-            membershipUnavailable: error?.membershipUnavailable === true,
-            redrive: () => this.teardownAbortedSplitChild(workflowId, workflow, childPartitionId)});
+          reportGroupRetirementFailure(this.groupRetirementRedrive, {
+            workflowId,
+            attempt,
+            partitionId: childPartitionId,
+            error,
+            redrive: () => this.teardownAbortedSplitChild(
+              workflowId, workflow, childPartitionId,
+            ),
+          });
         }
       }, {attempt});
   }
@@ -623,9 +624,13 @@ class ManagedSplitWorkflowDissolutionMethods {
       } catch (error) {
         this.logger.warn(MANAGED_SPLIT_LOG_MSG.CHILD_TEARDOWN_FAILED, {workflowId, partitionId,
           error: error?.message || error});
-        this.groupRetirementRedrive.report({workflowId, partitionId, attempt, unacknowledged: [],
-          superseded: error?.superseded === true,
-          redrive: () => this.finalizeAbortedSplitSibling(workflow, subject)});
+        reportGroupRetirementFailure(this.groupRetirementRedrive, {
+          workflowId,
+          partitionId,
+          attempt,
+          error,
+          redrive: () => this.finalizeAbortedSplitSibling(workflow, subject),
+        });
       }
     }, {attempt});
   }

@@ -29,6 +29,10 @@ import {
   PARTICIPANT_RELEASE_TRIGGER as TRIGGER,
   PARTICIPANT_RELEASE_TYPE,
 } from '../../src/partition/partition-participant-transaction-cutover-constants.js';
+import {PARTITION_ROWID_LIMIT} from
+  '../../src/partition/partition-statement-admission-constants.js';
+import {TOPOLOGY_TRANSITION_KIND} from
+  '../../src/partition/partition-participant-transaction-topology-fence.js';
 import {runtimeBuildProvenance} from '../../src/diagnostics/runtime-build-provenance.js';
 import {SERVICES_SCHEMA} from '../../src/bootstrap/system-table-core-schema-definitions.js';
 import {SQL_TRANSACTIONS_SCHEMA} from
@@ -770,4 +774,117 @@ test('Witness 5 (A3): paused sql_transactions-p1 refreshPausedControlCohort prop
       buildDeliveryEnvelope({acknowledged: true}, {[RESULT_FIELD]: healed}),
     );
     assert.equal(verifiedReply[RESULT_FIELD].outcome, OUTCOME.CUT_OVER);
+  });
+
+function timeoutDeliveryEnvelope() {
+  return buildDeliveryEnvelope({
+    deliveryState: TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED,
+    errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+    error: 'wait_bound_spent',
+  });
+}
+
+async function assertUnavailableWithDefectEntersPause(h, interceptR2Inspect, label) {
+  const controlActions = [];
+  h.setReleaseInterceptor(async (baseDeliver, address, payload, ...rest) => {
+    if (payload.partitionId === CONTROL_PARTITION) {
+      controlActions.push({action: payload.action, replicaId: payload.replicaId ?? null});
+    }
+    if (payload.partitionId === CONTROL_PARTITION && payload.action === ACTION.INSPECT) {
+      if (payload.replicaId === h.r1.replicaId) return timeoutDeliveryEnvelope();
+      if (payload.replicaId === h.r2.replicaId && interceptR2Inspect !== null) {
+        return interceptR2Inspect(baseDeliver, address, payload, ...rest);
+      }
+    }
+    return baseDeliver(address, payload, ...rest);
+  });
+  const result = await h.releaseExistingOriginOn(NODE_3, CONTROL_PARTITION);
+  assert.equal(controlActions.some((entry) => entry.action === ACTION.PAUSE), true,
+    `${label}: must enter PAUSE instead of open shortcut: ${JSON.stringify(result)}`);
+  assert.notEqual(participantCutoverPauseOf(h.r3), null, `${label}: leader r3 must pause`);
+  assert.equal(participantReleaseAdmissionOf(h.r3).state, ADMISSION.CLOSED);
+  h.setReleaseInterceptor(null);
+  const healed = await h.releaseExistingOriginOn(NODE_3, CONTROL_PARTITION);
+  assert.equal(healed.outcome, OUTCOME.CUT_OVER, `${label} recovery: ${JSON.stringify(healed)}`);
+  for (const member of [h.r1, h.r2, h.r3]) {
+    assert.equal(participantReleaseAdmissionOf(member).state, ADMISSION.OPEN);
+  }
+  return result;
+}
+
+function mutateObservedInspectReply(mutator) {
+  return async (baseDeliver, address, payload, ...rest) => {
+    const delivered = await baseDeliver(address, payload, ...rest);
+    const facts = deliveryAnswerOf(delivered)?.[RESULT_FIELD];
+    assert.equal(facts?.outcome, OUTCOME.OBSERVED);
+    return buildDeliveryEnvelope({acknowledged: true}, {[RESULT_FIELD]: mutator(facts)});
+  };
+}
+
+test('Witness 6 (B1): OPEN sql_transactions-p1 with UNAVAILABLE follower never skips PAUSE when another voter is paused, INVALID, or has a non-transient defect',
+  {timeout: TEST_TIMEOUT_MS}, async (t) => {
+    const h = await createControlStabilityHarness(t);
+
+    // 6A: synced paused follower r2 + UNAVAILABLE follower r1 while leader r3 is OPEN ->
+    // must enter PAUSE (never leave paused follower r2 permanently unhealed) and heal on retry.
+    raiseParticipantCutoverPause(h.r2);
+    assert.equal(participantReleaseAdmissionOf(h.r2).state, ADMISSION.CLOSED);
+    assert.equal(participantReleaseAdmissionOf(h.r3).state, ADMISSION.OPEN);
+    const pausedPlusUnavailable = await assertUnavailableWithDefectEntersPause(
+      h, null, 'synced paused follower + UNAVAILABLE follower',
+    );
+    assert.equal(pausedPlusUnavailable.outcome, OUTCOME.UNAVAILABLE);
+
+    // 6B: UNAVAILABLE follower r1 + INVALID follower r2 while leader r3 is OPEN ->
+    // must enter PAUSE (never mask r2 OUTCOME.INVALID behind r1 OUTCOME.UNAVAILABLE).
+    await assertUnavailableWithDefectEntersPause(
+      h,
+      () => buildDeliveryEnvelope({acknowledged: true}, {
+        [RESULT_FIELD]: {
+          outcome: OUTCOME.INVALID,
+          partitionId: CONTROL_PARTITION,
+          phase: ACTION.INSPECT,
+        },
+      }),
+      'UNAVAILABLE follower + INVALID follower',
+    );
+
+    // 6C: UNAVAILABLE follower r1 + unpaused OBSERVED follower r2 with non-transient defects
+    // (blocking topology, rowid ceiling reached, unreplicated origin) -> must enter PAUSE.
+    const nonTransientMutations = [
+      [
+        'blocking topology on OBSERVED follower',
+        (facts) => ({
+          ...facts,
+          topology: {
+            kind: TOPOLOGY_TRANSITION_KIND.UNAVAILABLE,
+            state: null,
+            reason: 'transition_read_unavailable',
+          },
+        }),
+      ],
+      [
+        'rowid ceiling reached on OBSERVED follower',
+        (facts) => ({
+          ...facts,
+          rowid: {
+            kind: 'rowid',
+            maximum: String(PARTITION_ROWID_LIMIT.CEILING),
+            belowCeiling: false,
+          },
+        }),
+      ],
+      [
+        'unreplicated origin (appliedIndex < originIndex) on OBSERVED follower',
+        (facts) => ({
+          ...facts,
+          membership: {...facts.membership, appliedIndex: facts.origin.originIndex - 1},
+        }),
+      ],
+    ];
+    for (const [label, mutator] of nonTransientMutations) {
+      await assertUnavailableWithDefectEntersPause(
+        h, mutateObservedInspectReply(mutator), label,
+      );
+    }
   });

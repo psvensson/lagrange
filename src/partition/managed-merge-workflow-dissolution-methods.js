@@ -9,8 +9,8 @@ import {
   refuseRecordChange,
 } from './managed-workflow-record-store.js';
 import {
-  isRetryableManagedSplitExecutionFailure,
-} from './managed-split-retry-policy.js';
+  reportGroupRetirementFailure,
+} from './group-retirement-redrive.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -227,7 +227,10 @@ class ManagedMergeWorkflowDissolutionMethods {
       const deleteWitness =
         await this.deleteSourcePartitionMetadata(sourcePartitionId);
       if (!this.isDissolutionWitnessPersisted(deleteWitness)) {
-        throw new Error(MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING);
+        throw new Error(
+          MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
+          deleteWitness ? {cause: deleteWitness} : undefined,
+        );
       }
       await this.workflowCoordinator.acknowledgeOwnerOutcome(workflowId, {
         [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]:
@@ -306,16 +309,10 @@ class ManagedMergeWorkflowDissolutionMethods {
    * @private
    */
   reportIncompleteMergeRetirement(workflowId, partitionId, error, redrive) {
-    const hasUnacknowledged = Array.isArray(error?.unacknowledged);
-    if (!hasUnacknowledged && !isRetryableManagedSplitExecutionFailure(error)) {
-      return;
-    }
-    this.groupRetirementRedrive.report({
+    reportGroupRetirementFailure(this.groupRetirementRedrive, {
       workflowId,
       partitionId,
-      unacknowledged: hasUnacknowledged ? error.unacknowledged : [],
-      superseded: error?.superseded === true,
-      membershipUnavailable: error?.membershipUnavailable === true,
+      error,
       redrive,
     });
   }
@@ -344,12 +341,11 @@ class ManagedMergeWorkflowDissolutionMethods {
       this.groupRetirementRedrive?.settle?.(workflowId, partitionId, attempt);
       return completed;
     } catch (error) {
-      this.groupRetirementRedrive?.report?.({
+      reportGroupRetirementFailure(this.groupRetirementRedrive, {
         workflowId,
         partitionId,
         attempt,
-        unacknowledged: [],
-        superseded: error?.superseded === true,
+        error,
         redrive: () => this.abortMergeOnSourceFailure(workflowId, ackStatus),
       });
       throw error;
@@ -498,13 +494,11 @@ class ManagedMergeWorkflowDissolutionMethods {
               targetPartitionId,
               error: error?.message || error,
             });
-            this.groupRetirementRedrive.report({
+            reportGroupRetirementFailure(this.groupRetirementRedrive, {
               workflowId,
               attempt,
               partitionId: targetPartitionId,
-              unacknowledged: error?.unacknowledged ?? [],
-              superseded: error?.superseded === true,
-              membershipUnavailable: error?.membershipUnavailable === true,
+              error,
               redrive: () => this.teardownAbortedMergeTarget(workflowId, workflow),
             });
           }

@@ -53,8 +53,10 @@ import {
 import {
   isRetryableManagedSplitExecutionFailure,
   isRetryableManagedSplitTransition,
+  resolvePersistedFailureRetryableField,
 } from '../../src/partition/managed-split-retry-policy.js';
 import {
+  assertWorkflowRecordHeld,
   renewWorkflowOwnershipCore,
 } from '../../src/partition/managed-workflow-ownership-core.js';
 import {PartitionService} from '../../src/partition/partition-service.js';
@@ -439,7 +441,23 @@ test('strict non-retryability: REFUSED, SUPERSEDED, and UNCONFIRMED wrapping ' +
     const err = recordChangeRefusedError('wf-strict', {outcome, refusal: {reason: 'stale_fence'}});
     assert.equal(isRetryableManagedSplitExecutionFailure(err), false,
       `${outcome} must be strictly non-retryable`);
+    assert.deepEqual(
+      resolvePersistedFailureRetryableField(err),
+      {retryable: false},
+      `${outcome} must resolve persisted failure field to {retryable: false}`,
+    );
   }
+  const transientUnconfirmed = recordChangeRefusedError('wf-strict', {
+    outcome: RECORD_CHANGE_OUTCOME.UNCONFIRMED,
+    submitError: new Error('transient write failure'),
+  });
+  assert.deepEqual(
+    resolvePersistedFailureRetryableField(transientUnconfirmed),
+    {retryable: true},
+    'transient UNCONFIRMED resolves persisted failure field to {retryable: true}',
+  );
+  assert.deepEqual(resolvePersistedFailureRetryableField(new Error('plain error')), {});
+  assert.deepEqual(resolvePersistedFailureRetryableField(null), {});
 
   const thrownShutdown = Object.assign(new Error('CDC closed'), {code: CDC_ERROR_CODE.SHUT_DOWN});
   const resolvedShutdown = {
@@ -468,6 +486,11 @@ test('strict non-retryability: REFUSED, SUPERSEDED, and UNCONFIRMED wrapping ' +
     const err = recordChangeRefusedError('wf-nonretry', write);
     assert.equal(isRetryableManagedSplitExecutionFailure(err), false,
       `${label}: must be non-retryable`);
+    assert.deepEqual(
+      resolvePersistedFailureRetryableField(err),
+      {retryable: false},
+      `${label}: resolvePersistedFailureRetryableField must return {retryable: false}`,
+    );
     if (label.includes('SHUT_DOWN')) {
       assert.equal(isControlPlaneWriterShutDown(err), true,
         `${label}: isControlPlaneWriterShutDown must detect cause`);
@@ -579,6 +602,56 @@ test('transitionRefusedError and renewWorkflowOwnershipCore preserve cause ' +
     'renewWorkflowOwnershipCore preserves failed submission');
   assert.equal(renewErr.cause?.errorCode, CDC_ERROR_CODE.SHUT_DOWN);
   assert.equal(isControlPlaneWriterShutDown(renewErr), true);
+
+  // Probe 6: thrown submitError on claimWorkflow shapes UNCONFIRMED with cause,
+  // superseded=false, and preserves retryable vs non-retryable classification.
+  const transientSubmit = new Error('transient tables write failed');
+  cdc.updateSystemTableRow = async () => {
+    throw transientSubmit;
+  };
+  const heldTransient = await assertWorkflowRecordHeld(
+    workflow, 'wf-trans-unconfirmed', new Set([PARTITION_TRANSITION_STATE.SPLIT_PREPARING]),
+  ).then(() => null, (error) => error);
+  assert.ok(heldTransient, 'thrown transient submitError rejects assertWorkflowRecordHeld');
+  assert.equal(heldTransient.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(heldTransient.cause, transientSubmit);
+  assert.equal(heldTransient.superseded, false);
+  assert.deepEqual(heldTransient.unacknowledged, []);
+  assert.equal(isRetryableManagedSplitExecutionFailure(heldTransient), true);
+
+  const renewTransient = await renewWorkflowOwnershipCore(
+    workflow, 'wf-trans-unconfirmed', 'ownership lost',
+  ).then(() => null, (error) => error);
+  assert.ok(renewTransient, 'thrown transient submitError rejects renewWorkflowOwnershipCore');
+  assert.equal(renewTransient.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(renewTransient.cause, transientSubmit);
+  assert.equal(renewTransient.superseded, false);
+  assert.equal(isRetryableManagedSplitExecutionFailure(renewTransient), true);
+
+  for (const [label, fatalSubmit] of [
+    ['SHUT_DOWN', Object.assign(new Error('CDC closed'), {code: CDC_ERROR_CODE.SHUT_DOWN})],
+    ['retryable=false', Object.assign(new Error('fatal write error'), {retryable: false})],
+  ]) {
+    cdc.updateSystemTableRow = async () => {
+      throw fatalSubmit;
+    };
+    const heldFatal = await assertWorkflowRecordHeld(
+      workflow, 'wf-trans-unconfirmed', new Set([PARTITION_TRANSITION_STATE.SPLIT_PREPARING]),
+    ).then(() => null, (error) => error);
+    assert.equal(heldFatal.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+    assert.equal(heldFatal.cause, fatalSubmit);
+    assert.equal(heldFatal.superseded, false);
+    assert.equal(isRetryableManagedSplitExecutionFailure(heldFatal), false,
+      `assertWorkflowRecordHeld ${label}: must stay non-retryable`);
+    const renewFatal = await renewWorkflowOwnershipCore(
+      workflow, 'wf-trans-unconfirmed', 'ownership lost',
+    ).then(() => null, (error) => error);
+    assert.equal(renewFatal.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+    assert.equal(renewFatal.cause, fatalSubmit);
+    assert.equal(renewFatal.superseded, false);
+    assert.equal(isRetryableManagedSplitExecutionFailure(renewFatal), false,
+      `renewWorkflowOwnershipCore ${label}: must stay non-retryable`);
+  }
 });
 
 test('single-flight durable mirror resumption guard deduplicates concurrent ' +

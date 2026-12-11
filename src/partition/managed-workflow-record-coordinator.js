@@ -215,6 +215,17 @@ function acknowledgementNotLandedError(workflowId, write) {
     });
 }
 
+function unconfirmedClaimError(workflowId, write) {
+  const error = recordChangeRefusedError(workflowId, write);
+  const detail = typeof write.submitError?.message === 'string' ?
+    write.submitError.message :
+    (typeof write.submitError === 'string' ? write.submitError : '');
+  if (detail.length > 0) {
+    error.message = `${error.message}: ${detail}`;
+  }
+  return error;
+}
+
 // The ACCEPTED answer: the record's acknowledgement time, and the accepted
 // source failure when this acknowledgement is the one that recorded it.
 function acceptedAcknowledgementOf(coordinator, write, key, ack) {
@@ -407,9 +418,7 @@ class RecordProjectedWorkflowCoordinator extends DurableWorkflowCoordinator {
     }
     if (write.submitError &&
         write.outcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED) {
-      // A submission that failed and moved nothing a read could see is the
-      // submission's own failure, answered as such.
-      throw write.submitError;
+      throw unconfirmedClaimError(workflowId, write);
     }
     return {accepted: false, result: claimResultOf(write),
       outcome: write.outcome, cause: recordChangeErrorCause(write) ?? null,

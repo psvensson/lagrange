@@ -1441,34 +1441,35 @@ test('Track 1 START UNCONFIRMED: reserveSourceMirrorCustody and ' +
   assert.equal(mergePostCustody.sourceStartOutcome, SOURCE_START_OUTCOME.ANSWER_UNKNOWN,
     'merge post-custody UNCONFIRMED must set ANSWER_UNKNOWN');
 
-  // (3) UNCONFIRMED wrapping CDC_ERROR_CODE.SHUT_DOWN must still rethrow (not retryable).
-  const shutdownSource = await admittedMirrorSource(tapContextOf(t), SOURCE, columns);
-  shutdownSource.sqlQueryEngine = {
-    managedSplitWorkflow: {
-      reserveSourceMirrorCustody: async () => {
-        throw unconfirmedErr({success: false, errorCode: CDC_ERROR_CODE.SHUT_DOWN});
-      },
-    },
-    managedMergeWorkflow: {
-      reserveSourceMirrorCustody: async () => {
-        throw unconfirmedErr({success: false, errorCode: CDC_ERROR_CODE.SHUT_DOWN});
-      },
-    },
-  };
-  await assert.rejects(
-    () => shutdownSource.handleStartSplitReplication({
-      partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
-      transitionMetadata: splitMeta,
-    }),
-    /did not land/u,
-    'split SHUT_DOWN UNCONFIRMED must rethrow unchanged',
-  );
-  await assert.rejects(
-    () => shutdownSource.handleStartMergeReplication({
-      partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
-      transitionMetadata: mergeMeta,
-    }),
-    /did not land/u,
-    'merge SHUT_DOWN UNCONFIRMED must rethrow unchanged',
-  );
+  // (3) Non-retryable UNCONFIRMED (SHUT_DOWN or cause.retryable=false) must rethrow.
+  const nonRetryableCauses = [
+    ['SHUT_DOWN', {success: false, errorCode: CDC_ERROR_CODE.SHUT_DOWN}],
+    ['cause.retryable=false', Object.assign(new Error('non-retryable fatal'), {retryable: false})],
+  ];
+  for (const [label, cause] of nonRetryableCauses) {
+    const failSource = await admittedMirrorSource(tapContextOf(t), SOURCE, columns);
+    const throwUnconfirmed = async () => {
+      throw unconfirmedErr(cause);
+    };
+    failSource.sqlQueryEngine = {
+      managedSplitWorkflow: {reserveSourceMirrorCustody: throwUnconfirmed},
+      managedMergeWorkflow: {reserveSourceMirrorCustody: throwUnconfirmed},
+    };
+    await assert.rejects(
+      () => failSource.handleStartSplitReplication({
+        partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+        transitionMetadata: splitMeta,
+      }),
+      /did not land/u,
+      `split ${label} UNCONFIRMED must rethrow instead of returning retryable`,
+    );
+    await assert.rejects(
+      () => failSource.handleStartMergeReplication({
+        partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+        transitionMetadata: mergeMeta,
+      }),
+      /did not land/u,
+      `merge ${label} UNCONFIRMED must rethrow instead of returning retryable`,
+    );
+  }
 });

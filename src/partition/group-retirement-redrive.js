@@ -75,6 +75,9 @@ import {wasNodeRecordReadyWhenWritten} from '../node/node-readiness-policy.js';
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
 import {claimWorkflowOwnershipCore} from './managed-workflow-ownership-core.js';
 import {
+  isRetryableManagedSplitExecutionFailure,
+} from './managed-split-retry-policy.js';
+import {
   readWaitClock,
   reportWaitBoundSpent,
 } from '../logging/wait-bound-spent.js';
@@ -642,7 +645,81 @@ async function renewHeldWorkflowLease(owner, workflowId, attempt) {
   return false;
 }
 
+function hasUnacknowledgedMembers(error) {
+  return Array.isArray(error?.unacknowledged) && error.unacknowledged.length > 0;
+}
+
+/**
+ * Canonical predicate deciding whether a retirement or fail-safe abort step
+ * failure should enter GroupRetirementRedrive.
+ * Superseded failures always report so GroupRetirementRedrive settles cleanly.
+ * Otherwise only incomplete member retirements, unavailable membership,
+ * refused owner-outcome acknowledgements, or retryable execution failures
+ * enter redrive; non-retryable failures never enter an infinite redrive loop.
+ * @param {*} error
+ * @return {boolean}
+ */
+function shouldReportRetirementRedrive(error) {
+  if (error?.superseded === true) {
+    return true;
+  }
+  return hasUnacknowledgedMembers(error) ||
+    error?.membershipUnavailable === true ||
+    Boolean(error?.acknowledgementRefused) ||
+    isRetryableManagedSplitExecutionFailure(error);
+}
+
+function normalizeErrorArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function buildRetirementRedriveReport({
+  workflowId,
+  partitionId,
+  attempt,
+  error,
+  redrive,
+}) {
+  const report = {
+    workflowId,
+    partitionId,
+    unacknowledged: normalizeErrorArray(error?.unacknowledged),
+    acknowledgedReplicaIds: normalizeErrorArray(error?.acknowledgedReplicaIds),
+    superseded: error?.superseded === true,
+    membershipUnavailable: error?.membershipUnavailable === true,
+    acknowledgementRefused: Boolean(error?.acknowledgementRefused),
+    redrive,
+  };
+  if (attempt !== undefined) {
+    report.attempt = attempt;
+  }
+  return report;
+}
+
+/**
+ * Report a retirement or abort failure to GroupRetirementRedrive only when it
+ * satisfies shouldReportRetirementRedrive; non-retryable failures settle any
+ * prior tracked entry and do not schedule redrive.
+ * @param {Object|null|undefined} groupRetirementRedrive
+ * @param {Object} options
+ * @return {boolean} True when reported to groupRetirementRedrive.
+ */
+function reportGroupRetirementFailure(groupRetirementRedrive, options) {
+  if (!groupRetirementRedrive?.report) {
+    return false;
+  }
+  if (!shouldReportRetirementRedrive(options.error)) {
+    groupRetirementRedrive.settle?.(
+      options.workflowId, options.partitionId, options.attempt,
+    );
+    return false;
+  }
+  groupRetirementRedrive.report(buildRetirementRedriveReport(options));
+  return true;
+}
+
 export {
   createGroupRetirementRedrive,
   observeSystemRows,
+  reportGroupRetirementFailure,
 };

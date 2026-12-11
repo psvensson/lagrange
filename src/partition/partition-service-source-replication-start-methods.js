@@ -16,8 +16,8 @@ import {
   forwardSourceReplicationStart,
 } from './managed-source-replication-start-delivery.js';
 import {
-  isControlPlaneWriterShutDown,
-} from '../control-plane/control-plane-error-classification.js';
+  isRetryableManagedSplitExecutionFailure,
+} from './managed-split-retry-policy.js';
 import {RECORD_CHANGE_OUTCOME} from './managed-workflow-record-store.js';
 import {
   PARTITION_SERVICE_ERROR_MSG,
@@ -167,7 +167,7 @@ function rejected(error, details = null) {
 
 function unconfirmedStartRecordRejection(error, custodyAcquired) {
   if (error?.recordChangeOutcome !== RECORD_CHANGE_OUTCOME.UNCONFIRMED ||
-      isControlPlaneWriterShutDown(error)) {
+      !isRetryableManagedSplitExecutionFailure(error)) {
     return null;
   }
   return rejected(error.message, {

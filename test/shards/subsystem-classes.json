@@ -28,7 +28,7 @@
   "censusSize": 3062,
   "digest": "fnv1a32-e63f11f9",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0e3d4ebb",
+  "observationDigest": "fnv1a32-faeef758",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -16422,6 +16422,8 @@
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
         "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-topology-fence.js",
+        "src/partition/partition-statement-admission-constants.js",
         "src/raft/raft-committed-membership-constants.js",
         "src/raft/raft-committed-membership-stamp.js",
         "src/raft/raft-operation-port-constants.js",

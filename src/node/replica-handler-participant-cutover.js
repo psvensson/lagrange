@@ -3,30 +3,25 @@
 // grants permission, and an unavailable member keeps admission closed.
 import {RAFT_ROLE} from '../raft/constants.js';
 import {TABLES} from '../constants/tables.js';
-import {INITIAL_PARTITION_IDS} from
-  '../bootstrap/system-table-schemas-constants.js';
+import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
 import {COMMITTED_MEMBERSHIP_READ_PURPOSE} from '../raft/raft-committed-membership-constants.js';
-import {
-  participantCutoverPauseOf,
-  raiseParticipantCutoverPause,
-  readParticipantReleaseFacts,
-} from '../partition/partition-participant-transaction-pause.js';
-import {readPartitionWriteOrigin} from
-  '../partition/partition-participant-transaction-store.js';
-import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, releaseAnswer,
-  releaseCensusDefect, releaseIdentityOf, releaseIdentityValid, releaseMemberIds} from
+import {participantCutoverPauseOf, raiseParticipantCutoverPause,
+  readParticipantReleaseFacts} from '../partition/partition-participant-transaction-pause.js';
+import {readPartitionWriteOrigin} from '../partition/partition-participant-transaction-store.js';
+import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, originEqual,
+  participantReleaseGenerationValid, releaseAnswer, releaseCensusDefect, releaseIdentityOf,
+  releaseIdentityValid, releaseMemberIds} from
   '../partition/partition-participant-release-contract.js';
+import {TOPOLOGY_TRANSITION_KIND} from
+  '../partition/partition-participant-transaction-topology-fence.js';
+import {PARTITION_ROWID_LIMIT, PARTITION_STATEMENT_INTEGER_TEXT} from
+  '../partition/partition-statement-admission-constants.js';
 import {askParticipantRelease, participantReleaseAbsoluteClockValid, participantReleaseWaitRemainingMs,
   releaseNodeOfAddress, requestParticipantRelease} from
   './participant-release-client.js';
-import {
-  acceptsRedirectedControlRelease,
-  alternateControlPeerNodeIds,
-  isNonEmptyString,
-  resolveControlOwnerDiscovery,
-  selectLocalPartitionLeader,
-  shouldRedirectControlRelease,
-} from './participant-cutover-control-discovery.js';
+import {acceptsRedirectedControlRelease, alternateControlPeerNodeIds, isNonEmptyString,
+  resolveControlOwnerDiscovery, selectLocalPartitionLeader,
+  shouldRedirectControlRelease} from './participant-cutover-control-discovery.js';
 import {captureParticipantControlRefusal, captureParticipantReleaseDiagnosticTrigger,
   participantReleaseAttemptAgeObservation, participantReleaseClockMeasured,
   readParticipantReleaseClock} from './participant-release-diagnostic-observation.js';
@@ -42,12 +37,13 @@ import {PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_CUTOVER_OUTCOME as OUT
   '../partition/partition-participant-transaction-cutover-constants.js';
 
 const RUNS = new WeakMap();
-const RETRYABLE_MEMBER_OUTCOMES = new Set([
-  OUTCOME.DRAIN_PENDING,
-  OUTCOME.STALE,
-  OUTCOME.CENSUS_REFUSED,
-  OUTCOME.ORIGIN_REPLICATION_PENDING,
-]);
+const RETRYABLE_MEMBER_OUTCOMES = new Set([OUTCOME.DRAIN_PENDING, OUTCOME.STALE,
+  OUTCOME.CENSUS_REFUSED, OUTCOME.ORIGIN_REPLICATION_PENDING]);
+const OPEN_CONTROL_TOPOLOGY_KINDS = Object.freeze(new Set([
+  TOPOLOGY_TRANSITION_KIND.SPLIT_HANDLE, TOPOLOGY_TRANSITION_KIND.MERGE_HANDLE,
+  TOPOLOGY_TRANSITION_KIND.DURABLE_ROW,
+]));
+const OPEN_CONTROL_ROWID_KIND = Object.freeze({WITHOUT: 'without_rowid', ROWID: 'rowid'});
 
 function localLeader(handler, request) {
   return selectLocalPartitionLeader(handler, request.partitionId);
@@ -105,12 +101,8 @@ async function enableAndObserveCohort(handler, release, attempt, trace, census, 
 }
 
 async function actOnCohort(handler, release, attempt, trace, action, census, fields = {}) {
-  return Promise.all(census.map((facts) => askParticipantRelease(
-    handler,
-    facts.generation.nodeId,
-    requestFor(release, attempt, action, facts, fields),
-    trace,
-  )));
+  return Promise.all(census.map((facts) => askParticipantRelease(handler,
+    facts.generation.nodeId, requestFor(release, attempt, action, facts, fields), trace)));
 }
 
 function attemptRefusal(request, outcome, fields = {}) {
@@ -254,10 +246,7 @@ async function releaseControlOwnerFirst(handler, service, request) {
   if (service.tableName === TABLES.SQL_TRANSACTIONS) return null;
   const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
   const discovery = await resolveControlOwnerDiscovery(
-    handler,
-    releaseQueryEngine(handler, service),
-    partitionId,
-  );
+    handler, releaseQueryEngine(handler, service), partitionId);
   let nodeId = discovery.nodeId;
   if (!isNonEmptyString(nodeId)) {
     return attemptRefusal(request, OUTCOME.UNAVAILABLE,
@@ -272,27 +261,14 @@ async function releaseControlOwnerFirst(handler, service, request) {
     targetBuildDigest: request.targetBuildDigest, trigger,
     deadlineAtMs: request.deadlineAtMs, authorization});
   if (shouldRedirectControlRelease(answer)) {
-    const alternates = alternateControlPeerNodeIds(
-      handler,
-      partitionId,
-      nodeId,
-      discovery.localPeerHints,
-      discovery.excludeLocalNode,
-    );
+    const alternates = alternateControlPeerNodeIds(handler, partitionId, nodeId,
+      discovery.localPeerHints, discovery.excludeLocalNode);
     for (const candidateNodeId of alternates) {
-      const redirected = await requestParticipantRelease(handler, {
-        partitionId,
-        nodeId: candidateNodeId,
-        targetBuildDigest: request.targetBuildDigest,
-        trigger,
-        deadlineAtMs: request.deadlineAtMs,
-        authorization,
-      });
-      if (acceptsRedirectedControlRelease(
-        redirected,
-        request.targetBuildDigest,
-        controlReleaseAnswerValid,
-      )) {
+      const redirected = await requestParticipantRelease(handler, {partitionId,
+        nodeId: candidateNodeId, targetBuildDigest: request.targetBuildDigest, trigger,
+        deadlineAtMs: request.deadlineAtMs, authorization});
+      if (acceptsRedirectedControlRelease(redirected, request.targetBuildDigest,
+        controlReleaseAnswerValid)) {
         answer = redirected;
         nodeId = candidateNodeId;
         break;
@@ -468,19 +444,53 @@ function cohortMatchesOpenLeaderConsensus(release, census, local) {
     facts.leaderReplicaId === local.leaderReplicaId);
 }
 
-function canRefuseUnavailableOpenControl(service, release, own, census) {
-  if (!isUnchangedOpenControlLeader(service, own) ||
-      own.buildDigest !== release.targetBuildDigest ||
-      !isCurrentOriginRevalidatableQueryCensus(own, {originRequired: true})) {
+function hasValidOpenControlRowid(rowid) {
+  if (rowid?.kind === OPEN_CONTROL_ROWID_KIND.WITHOUT) return rowid.maximum === null;
+  if (rowid?.kind !== OPEN_CONTROL_ROWID_KIND.ROWID) return false;
+  return rowid.maximum === null || (typeof rowid.maximum === 'string' &&
+    PARTITION_STATEMENT_INTEGER_TEXT.CANONICAL_DECIMAL.test(rowid.maximum) &&
+    BigInt(rowid.maximum) < PARTITION_ROWID_LIMIT.CEILING);
+}
+
+function hasOpenControlMemberFacts(release, own, facts) {
+  return facts?.outcome === OUTCOME.OBSERVED && facts.partitionId === release.partitionId &&
+    facts.buildDigest === release.targetBuildDigest && Boolean(facts.membership) &&
+    Boolean(facts.connection) && Boolean(facts.work) &&
+    participantReleaseGenerationValid(facts.generation) &&
+    isCurrentOriginRevalidatableQueryCensus(facts, {originRequired: true}) &&
+    originEqual(facts.origin, own.origin);
+}
+
+function hasMatchingOpenControlSchema(own, facts) {
+  const actual = facts.queryCensus;
+  const expected = own.queryCensus;
+  return actual.schemaVersion === expected.schemaVersion &&
+    actual.semanticVersion === expected.semanticVersion &&
+    actual.enforcement?.schemaDigest === expected.enforcement?.schemaDigest &&
+    actual.enforcement?.enforcerDigest === expected.enforcement?.enforcerDigest;
+}
+
+function hasNoNonTransientOpenControlDefect(release, own, facts) {
+  if (!hasOpenControlMemberFacts(release, own, facts)) return false;
+  const topologyOk = facts.topology === null ||
+    (typeof facts.topology === 'object' && OPEN_CONTROL_TOPOLOGY_KINDS.has(facts.topology.kind));
+  return topologyOk && Number.isSafeInteger(facts.membership.appliedIndex) &&
+    facts.membership.appliedIndex >= facts.origin.originIndex &&
+    hasValidOpenControlRowid(facts.rowid) && hasMatchingOpenControlSchema(own, facts);
+}
+
+function canRefuseUnavailableOpenControl(service, release, own, cohort, census) {
+  if (!isUnchangedOpenControlLeader(service, own) || own.paused !== false ||
+      !hasNoNonTransientOpenControlDefect(release, own, own)) {
     return false;
   }
-  return census.every((facts) => facts.outcome !== OUTCOME.OBSERVED ||
-    (facts.buildDigest === release.targetBuildDigest &&
-      isCurrentOriginRevalidatableQueryCensus(facts, {originRequired: true})));
+  return census.every((facts, index) => facts?.outcome === OUTCOME.UNAVAILABLE ||
+    (facts?.paused === false && facts.generation?.replicaId === cohort[index]?.replicaId &&
+      hasNoNonTransientOpenControlDefect(release, own, facts)));
 }
 
 function isNonDestructiveReadOnlyDefect(release, census, local, defect, allUnpaused) {
-  if (!census.every((facts) => facts.buildDigest === release.targetBuildDigest)) {
+  if (!census.every((facts) => hasNoNonTransientOpenControlDefect(release, local, facts))) {
     return false;
   }
   if (defect === OUTCOME.DRAIN_PENDING) return allUnpaused;
@@ -537,7 +547,7 @@ async function tryReadOnlyCurrentControlCutover(handler, service, request, trace
     {...request, release}, census, cohort, (member) => member?.replicaId);
   if (unavailable !== null) {
     return unavailable.outcome === OUTCOME.UNAVAILABLE &&
-      canRefuseUnavailableOpenControl(service, release, own, census) ?
+      canRefuseUnavailableOpenControl(service, release, own, cohort, census) ?
       unavailable : null;
   }
   return readOnlyControlCutoverAnswer(service, request, release, attempt, own, census);

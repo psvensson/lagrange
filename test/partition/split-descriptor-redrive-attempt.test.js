@@ -117,7 +117,10 @@ test('a delayed split retirement on P leaves the reused child, retry and ' +
     if (id === child) {
       calls.push(attempt);
       if (calls.length === 1 || (attempt !== first.workflowAttempt && !allowSuccessor)) {
-        throw new Error('child destination unavailable at submission');
+        throw Object.assign(
+          new Error('child destination unavailable at submission'),
+          {retryable: true},
+        );
       }
     }
     return finalizer(record, id);
@@ -275,7 +278,10 @@ test('an exhausted descriptor-only cleanup obligation wakes on PARTITIONS ' +
   const finalizer = p.finalizeAbortedSplitChild.bind(p);
   p.finalizeAbortedSplitChild = async (record, id) => {
     if (id === child && !destinationAvailable) {
-      throw new Error('child destination unavailable at submission');
+      throw Object.assign(
+        new Error('child destination unavailable at submission'),
+        {retryable: true},
+      );
     }
     return finalizer(record, id);
   };

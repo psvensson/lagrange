@@ -446,10 +446,11 @@ const PERSISTED_FAILURE_RETRYABLE_FIELD = Object.freeze({
 });
 
 function isNonRetryablePersistedFailure(error) {
-  return isControlPlaneWriterShutDown(error) ||
-    error?.retryable === false ||
-    error?.cause?.retryable === false ||
-    error?.recordChangeOutcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED;
+  if (!error || typeof error !== LOCAL_STR_OBJECT) {
+    return false;
+  }
+  return isExplicitlyNonRetryableManagedSplitFailure(error) ||
+    error.recordChangeOutcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED;
 }
 
 function resolvePersistedFailureRetryableField(error) {
