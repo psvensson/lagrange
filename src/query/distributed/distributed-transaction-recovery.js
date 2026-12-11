@@ -40,6 +40,8 @@ import {
   reportRecoveryDiscoveryRefusal,
   restoreDiscoveredRows,
 } from './distributed-transaction-recovery-discovery.js';
+import {schedulePromptRecoverySweep} from
+  './distributed-transaction-settlement-outcome.js';
 
 // The session-lane kind recovery's re-drives are measured under.
 const RECOVERY_OPERATION = TRANSACTION_OPERATION_KIND.RECOVERY;
@@ -470,6 +472,15 @@ const distributedTransactionRecoveryMethods = {
   },
 
   /**
+   * Request one bounded, single-flight, event-driven pass into the existing
+   * recovery sweep owner (no new scheduler or polling loop).
+   * @return {boolean} True when a pass was scheduled, false when coalesced or stopped.
+   */
+  requestPromptRecoveryPass() {
+    return schedulePromptRecoverySweep(this);
+  },
+
+  /**
    * Start periodic transaction recovery sweep and run its first discovery
    * pass.
    * @return {Promise<void>} The first pass (resolved at once when the sweep
@@ -477,6 +488,7 @@ const distributedTransactionRecoveryMethods = {
    */
 
   startRecoverySweep() {
+    this.promptRecoveryStopped = false;
     if (this.recoverySweepTimer) {
       return Promise.resolve();
     }
@@ -498,6 +510,12 @@ const distributedTransactionRecoveryMethods = {
    */
 
   stopRecoverySweep() {
+    this.promptRecoveryStopped = true;
+    this.promptRecoveryScheduled = false;
+    if (this.promptRecoveryImmediate) {
+      clearImmediate(this.promptRecoveryImmediate);
+      this.promptRecoveryImmediate = null;
+    }
     if (!this.recoverySweepTimer) {
       return;
     }

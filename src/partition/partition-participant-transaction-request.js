@@ -417,7 +417,7 @@ async function prepareSession(service, payload, session) {
         {deferRetry: true, ...participantOutcomeOf(null, volatileStateOf(session))});
     }
     const topology = topologyRefusalOf(service, payload);
-    if (topology !== null) return topology;
+    if (topology !== null) return {...topology, deferRetry: false};
   }
   const sealRefusal = session.sealed === null ?
     sealSession(service, payload, session) : null;

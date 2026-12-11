@@ -307,6 +307,11 @@
       "id": "public-transaction-unknown-outcome",
       "area": "Transactions",
       "summary": "Public PostgreSQL-wire callers have no general idempotency-key/retry contract. A timeout or lost reply can leave COMMIT outcome unknown; do not infer rollback or retry an ambiguous mutation blindly."
+    },
+    {
+      "id": "application-database-transaction-outcome-scope",
+      "area": "Transactions",
+      "summary": "Embedded application sessions and PostgreSQL wire share canonical transaction outcome and settlement reporting (distinguishing storage-level retry safety from application callback replay ownership, where Core never auto-replays user callbacks). Architectural Limit L1 (the TX1 v10 section 8.1 Leg B split-cutover barrier for pre-split PREPARED rows) and PostgreSQL wire ErrorResponse DETAIL topology redaction remain tracked separately and are not claimed under this contract."
     }
   ]
 }

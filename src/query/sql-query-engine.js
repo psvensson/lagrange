@@ -9,6 +9,12 @@ import {
 import {SQLQueryEngineWriteExecution} from './sql-query-engine-write-execution.js';
 import {COMMIT_POINT_REACHED_FIELD} from
   './distributed/distributed-transaction-commit-point.js';
+import {
+  TRANSACTION_SETTLEMENT_FIELD,
+  readTransactionSettlement,
+} from './distributed/distributed-transaction-settlement-outcome.js';
+import {isApplicationDatabaseSession} from
+  './application-database-statement-policy.js';
 import {createSQLQueryEngineTableRoutingMethods} from './sql-query-engine-table-routing-methods.js';
 import {
   composeDisjointMethodBags,
@@ -34,6 +40,7 @@ const LOCAL_STR_SYNTAX = 'syntax';
 const LOCAL_STR_TABLE_NOT_FOUND = 'table not found';
 const LOCAL_STR_TIMEOUT = 'timeout';
 const LOCAL_STR_BOOLEAN = 'boolean';
+const LOCAL_STR_EXPECTED_TRANSACTION_ID = 'expectedTransactionId';
 
 const {
   CONTROL_PLANE_READINESS_DIMENSION,
@@ -80,6 +87,33 @@ const NON_TRANSACTIONAL_WRITE_TRACKING_DISPOSITION = Object.freeze({
     'skip_retryable_control_plane_failure',
 });
 
+function copyTransactionSettlement(source, target) {
+  const settlement = readTransactionSettlement(source);
+  if (settlement !== null) target[TRANSACTION_SETTLEMENT_FIELD] = settlement;
+}
+
+function hasOwnExpectedTransactionId(options) {
+  return Boolean(
+    options && typeof options === LOCAL_STR_OBJECT &&
+    Object.hasOwn(options, LOCAL_STR_EXPECTED_TRANSACTION_ID) &&
+    options.expectedTransactionId !== undefined,
+  );
+}
+
+function buildTransactionControlOptions(options, preserveExtras) {
+  const base = preserveExtras && options && typeof options === LOCAL_STR_OBJECT ?
+    {...options} : {};
+  base.relinquishSessionCustody =
+    base.relinquishSessionCustody === true ||
+    isApplicationDatabaseSession(options);
+  if (hasOwnExpectedTransactionId(options)) {
+    base.expectedTransactionId = options.expectedTransactionId;
+  } else {
+    delete base.expectedTransactionId;
+  }
+  return base;
+}
+
 function buildCommitCatchFailure({
   caught,
   currentTx,
@@ -107,6 +141,7 @@ function buildCommitCatchFailure({
   if (typeof error?.[COMMIT_POINT_REACHED_FIELD] === LOCAL_STR_BOOLEAN) {
     result[COMMIT_POINT_REACHED_FIELD] = error[COMMIT_POINT_REACHED_FIELD];
   }
+  copyTransactionSettlement(error, result);
   return result;
 }
 
@@ -315,19 +350,18 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
       participants: txState?.participants || [],
     });
 
+    const commitOptions = buildTransactionControlOptions(options, false);
     let result;
     try {
-      result = await this.transactionCoordinator.commit(sessionId, {
-        expectedTransactionId: options.expectedTransactionId ?? null,
-      });
+      result = await this.transactionCoordinator.commit(sessionId, commitOptions);
     } catch (error) {
       // A COMMIT that threw is answered as a failed COMMIT carrying the
-      // coordinator's commit-point fact (absent: unknown).
+      // coordinator's commit-point and settlement facts (absent: unknown).
       return buildCommitCatchFailure({
         caught: this.buildCaughtQueryExecutionFailure(error),
         currentTx: this.transactionCoordinator.getTransaction(sessionId),
         priorTx: txState,
-        expectedTransactionId: options.expectedTransactionId,
+        expectedTransactionId: options?.expectedTransactionId,
         error,
       });
     }
@@ -355,7 +389,8 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
       participants: txState?.participants || [],
     });
 
-    const result = await this.transactionCoordinator.rollback(sessionId, options);
+    const rollbackOptions = buildTransactionControlOptions(options, true);
+    const result = await this.transactionCoordinator.rollback(sessionId, rollbackOptions);
     if (!result.success && !result.errorCode) {
       return {
         ...result,
@@ -699,6 +734,7 @@ class SQLQueryEngine extends SQLQueryEngineWriteExecution {
     if (error?.details && typeof error.details === LOCAL_STR_OBJECT) {
       result.details = {...error.details};
     }
+    copyTransactionSettlement(error, result);
     return projectTransactionParticipantFailure(result);
   }
 

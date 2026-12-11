@@ -1,5 +1,9 @@
 import {types as utilTypes} from 'node:util';
 import {
+  APPLICATION_DATABASE_ERROR_CODE,
+  APPLICATION_DATABASE_ERROR_MSG,
+} from './application-database-constants.js';
+import {
   copyResultPreservingLazyRows,
   readOwnOrLazyRows,
 } from './sql-value-presentation.js';
@@ -45,6 +49,43 @@ const APPLICATION_DATABASE_CAUSE_FIELD = Object.freeze({
 const NO_AFFECTED_ROWS = 0;
 const NO_AFFECTED_ROW_COUNT = null;
 const NO_CAUSE_FIELD = null;
+const UUID_PATTERN =
+  /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/iu;
+const HOST_PORT_PATTERN =
+  /\b(?:127\.0\.0\.1|localhost|\d{1,3}(?:\.\d{1,3}){3}):\d+\b/u;
+const INTERNAL_LOCATOR_PATTERN =
+  /\/partition\/|\b[a-z][a-z0-9_-]*-p\d+(?:-r\d+)?\b|application:[^:\s]+:[^\s]+|\b(?:node|replica|partition)[-_][a-z0-9_-]+\b|\b(?:partition|replica|node|leader|participant|peer|member|host)\s*(?:id)?\s*[:=]\s*\S+/iu;
+const INTERNAL_TX_ID_PATTERN = /\btransaction\s+[0-9a-f]{16,}\b/iu;
+const INTERNAL_PATH_PATTERN =
+  /(?:^|\s)\/(?:home|mnt|tmp|var|etc|usr|opt)\/\S+/u;
+const SANITIZED_PUBLIC_MESSAGE_BY_CODE = Object.freeze({
+  [APPLICATION_DATABASE_ERROR_CODE.RUNTIME_START_FAILED]:
+    APPLICATION_DATABASE_ERROR_MSG.RUNTIME_START_FAILED,
+  [APPLICATION_DATABASE_ERROR_CODE.SQL_CORE_UNAVAILABLE]:
+    APPLICATION_DATABASE_ERROR_MSG.SQL_CORE_UNAVAILABLE,
+  [APPLICATION_DATABASE_ERROR_CODE.TRANSACTION_OUTCOME_UNKNOWN]:
+    APPLICATION_DATABASE_ERROR_MSG.TRANSACTION_OUTCOME_UNKNOWN,
+  DISTRIBUTED_PARTICIPANT_FAILURE:
+    'Database operation failed due to transient storage unavailability',
+  NO_TRANSACTION:
+    'The active transaction is no longer held by the database',
+  ROUTING_METADATA_UNAVAILABLE:
+    'Database routing authority is temporarily unavailable',
+  STALE_PARTITION_EPOCH:
+    'Database operation aborted due to routing epoch change',
+  TIMEOUT: 'Database operation timed out',
+  TOPOLOGY_TRANSITION_ACTIVE:
+    'Database operation deferred during storage topology transition',
+  TRANSACTION_COMMIT_DECIDED:
+    'Transaction commit was already decided and cannot be rolled back',
+  TRANSACTION_CONFLICT: 'Transaction aborted due to conflict',
+  TRANSACTION_DECISION_IN_DOUBT:
+    APPLICATION_DATABASE_ERROR_MSG.TRANSACTION_OUTCOME_UNKNOWN,
+  TRANSACTION_STATE_PERSISTENCE_UNAVAILABLE:
+    'Database transaction state persistence is temporarily unavailable',
+  WRITE_CONFLICT: 'Write conflict detected',
+});
+const regExpTest = RegExp.prototype.test;
 const LOCAL_STR_OBJECT = 'object';
 const LOCAL_STR_FUNCTION = 'function';
 const LOCAL_STR_STRING = 'string';
@@ -214,6 +255,37 @@ function projectApplicationDatabaseResult(result) {
   return objectFreeze(projected);
 }
 
+function containsInternalTopologyToken(message) {
+  return (
+    reflectApply(regExpTest, UUID_PATTERN, [message]) ||
+    reflectApply(regExpTest, HOST_PORT_PATTERN, [message]) ||
+    reflectApply(regExpTest, INTERNAL_LOCATOR_PATTERN, [message]) ||
+    reflectApply(regExpTest, INTERNAL_TX_ID_PATTERN, [message]) ||
+    reflectApply(regExpTest, INTERNAL_PATH_PATTERN, [message])
+  );
+}
+
+/**
+ * Scrub topology locators, internal node/partition/replica/session IDs, and
+ * host paths from public engine error messages while preserving clean SQL and
+ * application-visible diagnostic messages.
+ * @param {?string} code
+ * @param {?string} rawMessage
+ * @return {?string}
+ */
+function sanitizePublicEngineMessage(code, rawMessage) {
+  if (typeof rawMessage !== LOCAL_STR_STRING || rawMessage.length === 0) {
+    return rawMessage;
+  }
+  if (!containsInternalTopologyToken(rawMessage)) {
+    return rawMessage;
+  }
+  const fixed = typeof code === LOCAL_STR_STRING ?
+    SANITIZED_PUBLIC_MESSAGE_BY_CODE[code] :
+    undefined;
+  return fixed ?? APPLICATION_DATABASE_ERROR_MSG.QUERY_FAILED;
+}
+
 function readCauseString(source, property) {
   const value = readOwnDataValue(source, property);
   return typeof value === LOCAL_STR_STRING && value.length > 0 ?
@@ -230,11 +302,15 @@ function readCauseString(source, property) {
  */
 function projectEngineFailureCause(thrown) {
   const cause = objectCreate(null);
-  cause.code = readCauseString(thrown, APPLICATION_DATABASE_CAUSE_FIELD.CODE);
-  cause.message = readCauseString(
+  const code = readCauseString(thrown, APPLICATION_DATABASE_CAUSE_FIELD.CODE);
+  const rawMessage = readCauseString(
     thrown,
     APPLICATION_DATABASE_CAUSE_FIELD.MESSAGE,
   );
+  cause.code = code;
+  cause.message = rawMessage === NO_CAUSE_FIELD ?
+    NO_CAUSE_FIELD :
+    sanitizePublicEngineMessage(code, rawMessage);
   return objectFreeze(cause);
 }
 
@@ -245,5 +321,6 @@ export {
   projectEngineFailureCause,
   readAffectedRowCount,
   readExecutedStatementType,
+  sanitizePublicEngineMessage,
   withExecutedStatementType,
 };

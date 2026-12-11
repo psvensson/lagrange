@@ -1,44 +1,19 @@
 import {splitDescriptorIntentFields} from './split-descriptor-delivery-fields.js';
 import {SPLIT_DESCRIPTOR_ERROR, carriesSplitDescriptorIntent, descriptorRefusal} from '../partition/partition-split-descriptor-command.js';
-import {
-  STATEMENT_INGRESS_FIELD,
-  resolveStatementIngress,
-} from './sql-statement-ingress.js';
+import {STATEMENT_INGRESS_FIELD, resolveStatementIngress} from './sql-statement-ingress.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {SQLQueryEngineTransactionRecoveryMethods} from './sql-query-engine-transaction-recovery-methods.js';
-import {
-  STATEMENT_ADMISSION,
-  admitBoundedDeleteExecution,
-  admitExpectedTransaction,
-} from './sql-query-engine-statement-admission.js';
-import {
-  SERVICE_PARTITION_ACCESS_KIND,
-  TRANSACTION_MODE,
-} from '../constants/index.js';
-import {COMMIT_POINT_REACHED_FIELD} from
-  './distributed/distributed-transaction-commit-point.js';
-import {
-  checkWriteStatementReservations,
-  stageWriteReservationsAfterExecution,
-} from './sql-locking-read-execution.js';
-import {
-  LOCKING_READ_ERROR_CODE,
-  LOCKING_READ_SQL_STATE,
-} from './sql-locking-read-constants.js';
-import {
-  resolveWriteExecutionPlanWithAuthorityRefresh,
-} from './sql-query-engine-metadata-authority-refresh.js';
-import {
-  executeAutocommitWriteWithEpochReplan,
-} from './sql-query-engine-write-epoch-replan.js';
-import {
-  executeEngineWriteWithGlobalIndexes,
-  hasActiveGlobalIndexes,
-} from './sql-query-engine-global-index-integration.js';
-import {
-  resolveRoutingKeyFenceExpectation,
-} from '../partition/partition-routing-key-fence.js';
-
+import {STATEMENT_ADMISSION, admitBoundedDeleteExecution, admitExpectedTransaction} from './sql-query-engine-statement-admission.js';
+import {PARTICIPANT_COMMIT_OUTCOME, SERVICE_PARTITION_ACCESS_KIND, TRANSACTION_MODE} from '../constants/index.js';
+import {COMMIT_POINT_REACHED_FIELD} from './distributed/distributed-transaction-commit-point.js';
+import {recordObservedTableEpochs, validateObservedTableEpochs} from './distributed/distributed-transaction-participant-set.js';
+import {TRANSACTION_SETTLEMENT_FIELD, readTransactionSettlement, settlementForUnresolved} from './distributed/distributed-transaction-settlement-outcome.js';
+import {checkWriteStatementReservations, stageWriteReservationsAfterExecution} from './sql-locking-read-execution.js';
+import {LOCKING_READ_ERROR_CODE, LOCKING_READ_SQL_STATE} from './sql-locking-read-constants.js';
+import {resolveWriteExecutionPlanWithAuthorityRefresh} from './sql-query-engine-metadata-authority-refresh.js';
+import {executeAutocommitWriteWithEpochReplan} from './sql-query-engine-write-epoch-replan.js';
+import {executeEngineWriteWithGlobalIndexes, hasActiveGlobalIndexes} from './sql-query-engine-global-index-integration.js';
+import {resolveRoutingKeyFenceExpectation} from '../partition/partition-routing-key-fence.js';
 
 const {
   QUERY_AST_TYPE,
@@ -55,6 +30,7 @@ const WRITE_TRANSACTION_OWNERSHIP = Object.freeze({
 });
 const STATEMENT_AUTOCOMMIT_SESSION_PREFIX = 'statement-autocommit';
 const ROW_KEY_WAIT_CYCLE_DETECTED = 'ROW_KEY_WAIT_CYCLE_DETECTED';
+const LOCAL_STR_OBJECT = 'object';
 // The planner and routing log of each partition-routed write statement.
 const PARTITION_ROUTED_WRITE = Object.freeze({
   [QUERY_AST_TYPE.UPDATE]: Object.freeze({
@@ -103,6 +79,44 @@ function isDefinitiveStatementConflict(transaction, result) {
     result.rollbackFailedParticipants.length === 0;
 }
 
+function statementAutocommitEndOptions(transaction) {
+  return {
+    expectedTransactionId: transaction.transactionState?.transactionId,
+    relinquishSessionCustody: true,
+  };
+}
+
+function mergeFailedAutocommitRollback(result, rollbackResult) {
+  const settlement = readTransactionSettlement(rollbackResult) ?? settlementForUnresolved();
+  const base = result !== null && typeof result === LOCAL_STR_OBJECT ? result : {success: false};
+  if (settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED) {
+    return {...base, [TRANSACTION_SETTLEMENT_FIELD]: settlement};
+  }
+  const unresolvedCode =
+    rollbackResult?.errorCode === QUERY_ERROR_CODE.TRANSACTION_COMMIT_DECIDED ?
+      QUERY_ERROR_CODE.TRANSACTION_COMMIT_DECIDED :
+      QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT;
+  return {
+    ...base,
+    errorCode: unresolvedCode,
+    deferRetry: false,
+    [COMMIT_POINT_REACHED_FIELD]: true,
+    [TRANSACTION_SETTLEMENT_FIELD]: settlement,
+  };
+}
+
+function stampThrownAutocommitRollbackSettlement(error, rollbackResult) {
+  if (rollbackResult?.success === true || !error || typeof error !== LOCAL_STR_OBJECT ||
+      !Object.isExtensible(error)) {
+    return;
+  }
+  const settlement = readTransactionSettlement(rollbackResult) ?? settlementForUnresolved();
+  error[TRANSACTION_SETTLEMENT_FIELD] = settlement;
+  if (settlement.outcome !== PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED) {
+    error[COMMIT_POINT_REACHED_FIELD] = true;
+  }
+}
+
 async function rollbackOnExplicitLockConflict(engine, writeTransaction, finalResult, sessionId) {
   if (writeTransaction.ownership !== WRITE_TRANSACTION_OWNERSHIP.EXPLICIT ||
       finalResult?.success !== false) {
@@ -133,6 +147,36 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
    */
   resolveWriteFencePartitionVersion(tableInfo) {
     return this.resolveActivePartitionVersion(tableInfo);
+  }
+
+  hasExplicitTransactionForWrite(sessionId, queryOptions) {
+    return Boolean(
+      this.transactionCoordinator?.getTransaction?.(sessionId) ||
+      queryOptions?.expectedTransactionId,
+    );
+  }
+
+  resolveExplicitWriteObservedEpochEntry(statement, writeTransaction) {
+    if (writeTransaction.ownership !== WRITE_TRANSACTION_OWNERSHIP.EXPLICIT ||
+        writeTransaction.failure ||
+        this.isSystemTable?.(statement.tableName)) {
+      return null;
+    }
+    const liveTx =
+      this.transactionCoordinator?.transactionsBySession?.get(statement.sessionId) ?? null;
+    const version = this.resolveWriteFencePartitionVersion(statement.tableInfo) ??
+      statement.tableInfo?.partitionVersion ?? null;
+    return liveTx ? {liveTx, entries: [[statement.tableName, version]]} : null;
+  }
+
+  validateExplicitWriteObservedEpoch(statement, writeTransaction) {
+    const target = this.resolveExplicitWriteObservedEpochEntry(statement, writeTransaction);
+    return target ? validateObservedTableEpochs(target.liveTx, target.entries) : null;
+  }
+
+  recordExplicitWriteObservedEpoch(statement, writeTransaction) {
+    const target = this.resolveExplicitWriteObservedEpochEntry(statement, writeTransaction);
+    if (target) recordObservedTableEpochs(target.liveTx, target.entries);
   }
 
   /**
@@ -277,33 +321,41 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
     );
   }
 
+  async rollbackStatementAutocommit(transaction) {
+    try {
+      return await this.transactionCoordinator.rollback(
+        transaction.sessionId,
+        statementAutocommitEndOptions(transaction),
+      );
+    } catch (rollbackError) {
+      return rollbackError;
+    }
+  }
+
   async finishWriteTransaction(transaction, result) {
-    if (
-      transaction.ownership !==
-      WRITE_TRANSACTION_OWNERSHIP.STATEMENT_AUTOCOMMIT ||
-      transaction.failure
-    ) {
+    if (transaction.ownership !== WRITE_TRANSACTION_OWNERSHIP.STATEMENT_AUTOCOMMIT ||
+        transaction.failure) {
       return result;
     }
     if (result?.success !== true) {
-      await this.transactionCoordinator.rollback(transaction.sessionId);
-      return result;
+      const rollbackResult = await this.rollbackStatementAutocommit(transaction);
+      return rollbackResult?.success === true ?
+        result :
+        mergeFailedAutocommitRollback(result, rollbackResult);
     }
-    const commitResult =
-      await this.transactionCoordinator.commit(transaction.sessionId);
-    return commitResult.success === true ?
-      {...result, transaction: commitResult} :
-      commitResult;
+    const commitResult = await this.transactionCoordinator.commit(
+      transaction.sessionId,
+      statementAutocommitEndOptions(transaction),
+    );
+    return commitResult.success === true ? {...result, transaction: commitResult} : commitResult;
   }
 
-  async rollbackOwnedWriteTransaction(transaction) {
-    if (
-      transaction.ownership ===
-        WRITE_TRANSACTION_OWNERSHIP.STATEMENT_AUTOCOMMIT &&
-      !transaction.failure &&
-      this.transactionCoordinator.getTransaction(transaction.sessionId)
-    ) {
-      await this.transactionCoordinator.rollback(transaction.sessionId);
+  async rollbackOwnedWriteTransaction(transaction, error = null) {
+    if (transaction.ownership === WRITE_TRANSACTION_OWNERSHIP.STATEMENT_AUTOCOMMIT &&
+        !transaction.failure &&
+        this.transactionCoordinator.getTransaction(transaction.sessionId)) {
+      const rollbackResult = await this.rollbackStatementAutocommit(transaction);
+      stampThrownAutocommitRollbackSettlement(error, rollbackResult);
     }
   }
   /**
@@ -340,7 +392,9 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
         const writePlan = this.distributedWriteCoordinator.createWritePlan(
           ast, params, {sessionId, ...writeIdentityOf(attemptOptions)},
         );
-        this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        if (!this.hasExplicitTransactionForWrite(sessionId, attemptOptions)) {
+          this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        }
         const owned = await this.runOwnedWriteStatement({
           sessionId, queryOptions: attemptOptions, params, writePlan, tableName, tableInfo,
           dualWriteMigration, statementType: QUERY_AST_TYPE.INSERT, ast,
@@ -359,71 +413,27 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
     });
   }
 
-  /**
-   * Execute an UPDATE statement.
-   * @param {Object} ast - Parsed UPDATE AST.
-   * @param {Array} params - Query parameters.
-   * @param {string} sessionId - Session ID.
-   * @param {Object} [queryOptions={}] - Query execution options.
-   * @return {Promise<Object>} Update result.
-   * @private
-   */
   async executeUpdate(ast, params, sessionId, queryOptions = {}) {
-    return this.executePartitionRoutedWrite(ast, params, sessionId,
-      queryOptions, QUERY_AST_TYPE.UPDATE);
+    return this.executePartitionRoutedWrite(
+      ast, params, sessionId, queryOptions, QUERY_AST_TYPE.UPDATE);
   }
 
-  /**
-   * Execute a DELETE statement.
-   * @param {Object} ast - Parsed DELETE AST.
-   * @param {Array} params - Query parameters.
-   * @param {string} sessionId - Session ID.
-   * @param {Object} [queryOptions={}] - Query execution options.
-   * @return {Promise<Object>} Delete result.
-   * @private
-   */
   async executeDelete(ast, params, sessionId, queryOptions = {}) {
-    return this.executePartitionRoutedWrite(ast, params, sessionId,
-      queryOptions, QUERY_AST_TYPE.DELETE);
+    return this.executePartitionRoutedWrite(
+      ast, params, sessionId, queryOptions, QUERY_AST_TYPE.DELETE);
   }
 
-  /**
-   * Execute a TRUNCATE statement across all partitions of the targeted tables.
-   * @param {Object} ast - Parsed TRUNCATE AST.
-   * @param {Array} params - Query parameters.
-   * @param {string} sessionId - Session ID.
-   * @param {Object} [queryOptions={}] - Query execution options.
-   * @return {Promise<Object>} Truncate result.
-   * @private
-   */
   async executeTruncate(ast, params, sessionId, queryOptions = {}) {
     const tables = ast.tables;
     const results = [];
     for (let index = 0; index < tables.length; index += 1) {
-      const tableName = tables[index];
-      const deleteAst = {
-        type: QUERY_AST_TYPE.DELETE,
-        table: tableName,
-        where: null,
-      };
+      const deleteAst = {type: QUERY_AST_TYPE.DELETE, table: tables[index], where: null};
       const res = await this.executePartitionRoutedWrite(
-        deleteAst,
-        params,
-        sessionId,
-        queryOptions,
-        QUERY_AST_TYPE.DELETE,
-      );
-      if (res?.success === false) {
-        return res;
-      }
+        deleteAst, params, sessionId, queryOptions, QUERY_AST_TYPE.DELETE);
+      if (res?.success === false) return res;
       results.push(res);
     }
-    return {
-      success: true,
-      operation: QUERY_OPERATION.TRUNCATE,
-      tables,
-      results,
-    };
+    return {success: true, operation: QUERY_OPERATION.TRUNCATE, tables, results};
   }
 
   /**
@@ -459,7 +469,9 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
         const writePlan = this.distributedWriteCoordinator.createWritePlan(
           ast, params, {sessionId, partitionIds, ...writeIdentityOf(attemptOptions)},
         );
-        this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        if (!this.hasExplicitTransactionForWrite(sessionId, attemptOptions)) {
+          this.addTransitionMirrorParticipants(writePlan, ast, tableInfo);
+        }
         const boundedDeleteAdmission = admitBoundedDeleteExecution({
           ast,
           tableName,
@@ -627,6 +639,10 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
       statementType,
       tableName: statement.tableName,
     };
+    const epochFailure = this.validateExplicitWriteObservedEpoch(statement, writeTransaction);
+    if (epochFailure) {
+      return {result: epochFailure, executionDurationMs: 0};
+    }
     const reservationConflict = await checkWriteStatementReservations({
       engine: this,
       statement,
@@ -664,18 +680,20 @@ class SQLQueryEngineWriteExecution extends SQLQueryEngineTransactionRecoveryMeth
             statementType,
           ),
         }),
-        (executionSessionId, transactionIdentity) =>
-          executeEngineWriteWithGlobalIndexes(this, {
+        (executionSessionId, transactionIdentity) => {
+          this.recordExplicitWriteObservedEpoch(statement, writeTransaction);
+          return executeEngineWriteWithGlobalIndexes(this, {
             statement,
             writePlan,
             params,
             writeExecutionOptions,
             executionSessionId,
             transactionIdentity,
-          }),
+          });
+        },
       );
     } catch (error) {
-      await this.rollbackOwnedWriteTransaction(writeTransaction);
+      await this.rollbackOwnedWriteTransaction(writeTransaction, error);
       const settled = await this.resolveRetryableSystemTableMutationFailure({
         ...failureContext,
         queryOptions,

@@ -7,10 +7,11 @@ import {
   APPLICATION_DATABASE_ERROR_MSG,
   APPLICATION_DATABASE_TRANSACTION_STATE,
 } from './application-database-constants.js';
+import {createApplicationDatabaseError} from './application-database-error.js';
 import {
-  ApplicationDatabaseError,
-  createApplicationDatabaseError,
-} from './application-database-error.js';
+  buildTransactionAbortError,
+  translateQueryFailure,
+} from './application-database-outcome.js';
 import {
   snapshotApplicationDatabaseOpenOptions,
   snapshotParams,
@@ -24,9 +25,8 @@ import {
   projectApplicationDatabaseResult,
   projectEngineFailureCause,
 } from './application-database-result.js';
-import {COMMIT_POINT_REACHED_FIELD} from
-  './distributed/distributed-transaction-commit-point.js';
-import {isStatementWriteOutcomeUnknown} from './query-execution-budget.js';
+import {projectTransactionParticipantFailure} from
+  './distributed/transaction-participant-error-projection.js';
 import {turnFromForeignAnswer} from '../raft/raft-rs-turn-answer.js';
 
 const LOCAL_STR_BEGIN = 'BEGIN';
@@ -36,23 +36,13 @@ const LOCAL_STR_STRING = 'string';
 const LOCAL_STR_BEGIN_OPERATION = 'begin';
 const LOCAL_STR_COMMIT_OPERATION = 'commit';
 const LOCAL_STR_QUERY_OPERATION = 'query';
-const LOCAL_STR_ROLLBACK_OPERATION = 'rollback';
 const LOCAL_STR_VALUE = 'value';
 const LOCAL_STR_TRANSACTION_ID = 'transactionId';
-const LOCAL_STR_STAGE = 'stage';
 const LOCAL_STR_FAILURE_CODE = 'failureCode';
 const LOCAL_STR_PARTICIPANT_FAILURES = 'participantFailures';
-const NO_RETRY_AFTER_MS = null;
+const LOCAL_STR_FIRST_FAILED_PARTICIPANT = 'firstFailedParticipant';
 const FAILURE_METADATA_PROPERTY = Object.freeze({
-  CODE: 'code',
-  DEFERRED: 'deferred',
-  DEFER_RETRY: 'deferRetry',
-  ERROR: 'error',
   ERROR_CODE: 'errorCode',
-  MESSAGE: 'message',
-  OPERATION: 'operation',
-  PENDING: 'pending',
-  RETRY_AFTER_MS: 'retryAfterMs',
   SUCCESS: 'success',
 });
 const PromiseConstructor = Promise;
@@ -63,9 +53,6 @@ const objectDefineProperty = Object.defineProperty;
 const objectFreeze = Object.freeze;
 const objectGetOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
 const objectHasOwn = Object.hasOwn;
-const numberIsFinite = Number.isFinite;
-const numberIsSafeInteger = Number.isSafeInteger;
-const objectIs = Object.is;
 const promiseReject = Promise.reject;
 const promiseResolve = Promise.resolve;
 const promiseThen = Promise.prototype.then;
@@ -81,12 +68,14 @@ const CALLBACK_SETTLEMENT_STATE = objectFreeze({
   UNKNOWN: 'unknown',
 });
 
+function isInspectableObject(source) {
+  return source !== null &&
+    (typeof source === 'object' || typeof source === 'function') &&
+    !isProxy(source);
+}
+
 function readOwnData(source, property) {
-  if (
-    source === null ||
-    (typeof source !== 'object' && typeof source !== 'function') ||
-    isProxy(source)
-  ) {
+  if (!isInspectableObject(source)) {
     return undefined;
   }
   const descriptor = objectGetOwnPropertyDescriptor(source, property);
@@ -95,111 +84,22 @@ function readOwnData(source, property) {
     undefined;
 }
 
-function resolveFailureString(value, fallback) {
-  return typeof value === LOCAL_STR_STRING && value.length > 0 ?
-    value :
-    fallback;
-}
-
-function resolveRetryAfterMs(source) {
-  const retryAfterMs = readOwnData(
-    source,
-    FAILURE_METADATA_PROPERTY.RETRY_AFTER_MS,
-  );
+function projectOwnParticipantFailure(result) {
   if (
-    !numberIsFinite(retryAfterMs) ||
-    !numberIsSafeInteger(retryAfterMs) ||
-    retryAfterMs < 0
+    !isInspectableObject(result) ||
+    readOwnData(result, FAILURE_METADATA_PROPERTY.SUCCESS) !== false
   ) {
-    return NO_RETRY_AFTER_MS;
+    return result;
   }
-  return objectIs(retryAfterMs, -0) ? 0 : retryAfterMs;
-}
-
-/**
- * Whether a failed operation is a COMMIT the engine did not type as before
- * its commit point (commitPointReached: false): it may have committed some
- * changes.
- * @param {*} source - The failed answer, or what was thrown.
- * @param {string} operation - The facade operation.
- * @return {boolean}
- */
-function isCommitOutcomeUnknown(source, operation) {
-  return operation === LOCAL_STR_COMMIT_OPERATION &&
-    readOwnData(source, COMMIT_POINT_REACHED_FIELD) !== false;
-}
-
-/**
- * Whether a failed query sent outside transaction(callback) left a write's
- * outcome unknown (isStatementWriteOutcomeUnknown, read from the answer's
- * own data): the statement is its own transaction and may have committed.
- * Inside transaction(callback) the same failure only fails the transaction,
- * whose ROLLBACK discards what the statement staged.
- * @param {*} source - The failed answer, or what was thrown.
- * @param {boolean} autocommit - Whether the query ran as its own
- *   transaction.
- * @return {boolean}
- */
-function isAutocommitWriteOutcomeUnknown(source, autocommit) {
-  return autocommit && isStatementWriteOutcomeUnknown({
-    failureCode: readOwnData(source, LOCAL_STR_FAILURE_CODE),
-    participantFailures: readOwnData(source, LOCAL_STR_PARTICIPANT_FAILURES),
-  });
-}
-
-/**
- * The typed outcome-unknown error for a COMMIT, or an autocommit query,
- * that may have committed some changes, never a plain failure that reads
- * as "nothing was committed".
- * @param {*} source - The failed answer, or what was thrown.
- * @param {string} operation - The facade operation.
- * @param {*} cause - The engine failure cause.
- * @return {ApplicationDatabaseError}
- */
-function createOutcomeUnknownError(source, operation, cause) {
-  const engineCause = objectFreeze({
-    code: readOwnData(source, FAILURE_METADATA_PROPERTY.ERROR_CODE) ??
-      readOwnData(source, FAILURE_METADATA_PROPERTY.CODE) ?? null,
-    message: readOwnData(source, FAILURE_METADATA_PROPERTY.ERROR) ??
-      readOwnData(source, FAILURE_METADATA_PROPERTY.MESSAGE) ?? null,
-    stage: readOwnData(source, LOCAL_STR_STAGE) ?? null,
-  });
-  return createApplicationDatabaseError(
-    APPLICATION_DATABASE_ERROR_CODE.TRANSACTION_OUTCOME_UNKNOWN,
-    APPLICATION_DATABASE_ERROR_MSG.TRANSACTION_OUTCOME_UNKNOWN,
-    {cause: cause ?? engineCause, operation},
-  );
-}
-
-function translateQueryFailure(source, operation, cause = null,
-  autocommit = false) {
-  if (!isProxy(source) && source instanceof ApplicationDatabaseError) {
-    return source;
+  if (
+    !objectHasOwn(result, FAILURE_METADATA_PROPERTY.ERROR_CODE) &&
+    !objectHasOwn(result, LOCAL_STR_FAILURE_CODE) &&
+    !objectHasOwn(result, LOCAL_STR_PARTICIPANT_FAILURES) &&
+    !objectHasOwn(result, LOCAL_STR_FIRST_FAILED_PARTICIPANT)
+  ) {
+    return result;
   }
-  if (isCommitOutcomeUnknown(source, operation) ||
-      isAutocommitWriteOutcomeUnknown(source, autocommit)) {
-    return createOutcomeUnknownError(source, operation, cause);
-  }
-  const sourceCode = readOwnData(source, FAILURE_METADATA_PROPERTY.ERROR_CODE) ??
-    readOwnData(source, FAILURE_METADATA_PROPERTY.CODE);
-  const sourceMessage = readOwnData(source, FAILURE_METADATA_PROPERTY.ERROR) ??
-    readOwnData(source, FAILURE_METADATA_PROPERTY.MESSAGE);
-  return createApplicationDatabaseError(
-    resolveFailureString(
-      sourceCode,
-      APPLICATION_DATABASE_ERROR_CODE.QUERY_FAILED,
-    ),
-    resolveFailureString(
-      sourceMessage,
-      APPLICATION_DATABASE_ERROR_MSG.QUERY_FAILED,
-    ), {
-      cause,
-      deferred: readOwnData(source, FAILURE_METADATA_PROPERTY.DEFER_RETRY) ===
-          true ||
-        readOwnData(source, FAILURE_METADATA_PROPERTY.DEFERRED) === true,
-      operation,
-      retryAfterMs: resolveRetryAfterMs(source),
-    });
+  return projectTransactionParticipantFailure(result);
 }
 
 async function executeCanonical(sqlCore, sql, params, options, operation,
@@ -213,10 +113,17 @@ async function executeCanonical(sqlCore, sql, params, options, operation,
       operation,
       projectEngineFailureCause(thrown),
       autocommit,
+      true,
     );
   }
   if (readOwnData(result, FAILURE_METADATA_PROPERTY.SUCCESS) !== true) {
-    throw translateQueryFailure(result, operation, null, autocommit);
+    throw translateQueryFailure(
+      projectOwnParticipantFailure(result),
+      operation,
+      null,
+      autocommit,
+      false,
+    );
   }
   return project(result);
 }
@@ -228,15 +135,6 @@ function projectBeginTransactionId(result) {
 
 function createSessionId(applicationId) {
   return `application:${applicationId}:${randomUUID()}`;
-}
-
-function normalizeCallbackFailure(error) {
-  if (!isProxy(error) && error instanceof Error) return error;
-  return createApplicationDatabaseError(
-    APPLICATION_DATABASE_ERROR_CODE.QUERY_FAILED,
-    APPLICATION_DATABASE_ERROR_MSG.QUERY_FAILED,
-    {cause: error},
-  );
 }
 
 function validateTransactionCallback(callback, inheritedRecord) {
@@ -257,36 +155,26 @@ function validateTransactionCallback(callback, inheritedRecord) {
   }
 }
 
-async function rollbackAndThrow(sqlCore, record, controlOptions, error) {
-  const primaryError = translateQueryFailure(
-    error,
-    readOwnData(error, FAILURE_METADATA_PROPERTY.OPERATION) ||
-      LOCAL_STR_QUERY_OPERATION,
-    error,
-  );
+async function rollbackAndThrow(sqlCore, record, controlOptions, abortSpec) {
   record.state = APPLICATION_DATABASE_TRANSACTION_STATE.ROLLING_BACK;
+  let rollbackResult = null;
+  let rollbackThrown = null;
   try {
-    await executeCanonical(
-      sqlCore,
+    rollbackResult = await sqlCore.executeQuery(
       LOCAL_STR_ROLLBACK,
       [],
       controlOptions,
-      LOCAL_STR_ROLLBACK_OPERATION,
     );
-  } catch (rollbackError) {
-    throw createApplicationDatabaseError(
-      primaryError.code,
-      primaryError.message,
-      {
-        cause: primaryError,
-        deferred: primaryError.deferred,
-        operation: primaryError.operation,
-        retryAfterMs: primaryError.retryAfterMs,
-        rollbackError,
-      },
-    );
+  } catch (thrown) {
+    rollbackThrown = thrown;
   }
-  throw primaryError;
+  throw buildTransactionAbortError({
+    primaryFailure: abortSpec.primaryFailure,
+    isCallbackOrigin: abortSpec.isCallbackOrigin,
+    callbackRawError: abortSpec.callbackRawError,
+    rollbackResult,
+    rollbackThrown,
+  });
 }
 
 function closeCallbackAdmission(record) {
@@ -410,7 +298,13 @@ function createApplicationDatabaseFacade(options) {
 
   function enqueueTransactionQuery(record, sqlSnapshot, paramsSnapshot) {
     const statement = reflectApply(promiseThen, record.tail, [async () => {
-      if (record.failedError) throw record.failedError;
+      if (record.firstStatementFailure) throw record.firstStatementFailure;
+      if (record.hasCallbackFailure) {
+        throw createApplicationDatabaseError(
+          APPLICATION_DATABASE_ERROR_CODE.TRANSACTION_CLOSED,
+          APPLICATION_DATABASE_ERROR_MSG.TRANSACTION_CLOSED,
+        );
+      }
       try {
         return await executeCanonical(
           sqlCore,
@@ -421,7 +315,7 @@ function createApplicationDatabaseFacade(options) {
           LOCAL_STR_QUERY_OPERATION,
         );
       } catch (error) {
-        record.failedError ||= error;
+        record.firstStatementFailure ||= error;
         throw error;
       }
     }]);
@@ -454,7 +348,7 @@ function createApplicationDatabaseFacade(options) {
       objectFreeze({
         admit() {
           if (validationError) {
-            record.failedError ||= validationError;
+            record.firstStatementFailure ||= validationError;
             rejectAdmission(validationError);
             return;
           }
@@ -494,7 +388,7 @@ function createApplicationDatabaseFacade(options) {
       sqlSnapshot = snapshotSql(sql);
       paramsSnapshot = snapshotParams(params);
     } catch (error) {
-      record.failedError ||= error;
+      record.firstStatementFailure ||= error;
       return reflectApply(promiseReject, PromiseConstructor, [error]);
     }
     return enqueueTransactionQuery(record, sqlSnapshot, paramsSnapshot);
@@ -522,15 +416,17 @@ function createApplicationDatabaseFacade(options) {
 
     const release = generation.acquire();
     const record = {
+      callbackFailure: undefined,
       callbackSettlementState: CALLBACK_SETTLEMENT_STATE.INACTIVE,
       deferredAdmissions: [],
-      failedError: null,
+      firstStatementFailure: null,
+      hasCallbackFailure: false,
       sessionId: createSessionId(applicationId),
       state: APPLICATION_DATABASE_TRANSACTION_STATE.OPEN,
       tail: reflectApply(promiseResolve, PromiseConstructor, []),
       transactionId: null,
     };
-    const controlOptions = createApplicationDatabaseExecutionOptions(
+    const beginControlOptions = createApplicationDatabaseExecutionOptions(
       record.sessionId,
       true,
     );
@@ -539,9 +435,14 @@ function createApplicationDatabaseFacade(options) {
         sqlCore,
         LOCAL_STR_BEGIN,
         [],
-        controlOptions,
+        beginControlOptions,
         LOCAL_STR_BEGIN_OPERATION,
         projectBeginTransactionId,
+      );
+      const txControlOptions = createApplicationDatabaseExecutionOptions(
+        record.sessionId,
+        true,
+        record.transactionId,
       );
       try {
         let callbackResult;
@@ -559,18 +460,25 @@ function createApplicationDatabaseFacade(options) {
             await settlement.pending;
           settlementOwner.close();
         } catch (error) {
-          record.failedError ||= normalizeCallbackFailure(error);
+          record.hasCallbackFailure = true;
+          record.callbackFailure = error;
         }
 
         record.state = APPLICATION_DATABASE_TRANSACTION_STATE.DRAINING;
         await record.tail;
-        if (record.failedError) {
-          await rollbackAndThrow(
-            sqlCore,
-            record,
-            controlOptions,
-            record.failedError,
-          );
+        if (record.firstStatementFailure) {
+          await rollbackAndThrow(sqlCore, record, txControlOptions, {
+            primaryFailure: record.firstStatementFailure,
+            isCallbackOrigin: false,
+            callbackRawError: undefined,
+          });
+        }
+        if (record.hasCallbackFailure) {
+          await rollbackAndThrow(sqlCore, record, txControlOptions, {
+            primaryFailure: null,
+            isCallbackOrigin: true,
+            callbackRawError: record.callbackFailure,
+          });
         }
 
         record.state = APPLICATION_DATABASE_TRANSACTION_STATE.COMMITTING;
@@ -578,7 +486,7 @@ function createApplicationDatabaseFacade(options) {
           sqlCore,
           LOCAL_STR_COMMIT,
           [],
-          controlOptions,
+          txControlOptions,
           LOCAL_STR_COMMIT_OPERATION,
         );
         return callbackResult;
@@ -589,7 +497,11 @@ function createApplicationDatabaseFacade(options) {
         ) {
           throw error;
         }
-        await rollbackAndThrow(sqlCore, record, controlOptions, error);
+        await rollbackAndThrow(sqlCore, record, txControlOptions, {
+          primaryFailure: error,
+          isCallbackOrigin: false,
+          callbackRawError: undefined,
+        });
         throw error;
       }
     } finally {

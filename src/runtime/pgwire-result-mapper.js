@@ -4,6 +4,7 @@
  * @module runtime/pgwire-result-mapper
  */
 
+import {PARTICIPANT_COMMIT_OUTCOME} from '../constants/index.js';
 import {
   OWNER_FACT_UNAVAILABLE_REASON,
 } from '../control-plane/control-plane-owner-fact-read-contract.js';
@@ -15,6 +16,12 @@ import {
 } from '../query/application-database-result.js';
 import {AST_TYPE} from '../query/parser-constants.js';
 import {QUERY_ERROR_CODE, QUERY_OPERATION} from '../query/query-constants.js';
+import {isStatementWriteOutcomeUnknown} from
+  '../query/query-execution-budget.js';
+import {COMMIT_POINT_REACHED_FIELD} from
+  '../query/distributed/distributed-transaction-commit-point.js';
+import {readTransactionSettlement} from
+  '../query/distributed/distributed-transaction-settlement-outcome.js';
 import {
   PARTICIPANT_TRANSACTION_FAILURE_CODE,
 } from '../partition/partition-participant-transaction-constants.js';
@@ -204,6 +211,10 @@ const SQLSTATE_BY_ENGINE_ERROR_CODE = new Map([
     PG_ERROR_CODE.SERIALIZATION_FAILURE],
   [QUERY_ERROR_CODE.WRITE_CONFLICT,
     PG_ERROR_CODE.SERIALIZATION_FAILURE],
+  [PARTICIPANT_TRANSACTION_FAILURE_CODE.NOT_ACTIVE,
+    PG_ERROR_CODE.SERIALIZATION_FAILURE],
+  [QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT,
+    PG_ERROR_CODE.TRANSACTION_RESOLUTION_UNKNOWN],
   [QUERY_ERROR_CODE.TIMEOUT,
     PG_ERROR_CODE.TRANSACTION_TIMEOUT],
   [ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
@@ -247,22 +258,54 @@ function resolveParticipantEntrySqlState(failure) {
   return PG_ERROR_CODE.INTERNAL_ERROR;
 }
 
+function hasUnknownTransactionOutcome(failure) {
+  if (isStatementWriteOutcomeUnknown(failure)) return true;
+  if (failure?.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT) {
+    return true;
+  }
+  if (failure?.[COMMIT_POINT_REACHED_FIELD] === true) return true;
+  const settlement = readTransactionSettlement(failure);
+  return settlement !== null &&
+    settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.UNKNOWN;
+}
+
+function forbidsSerializationRetrySqlState(failure) {
+  const settlement = readTransactionSettlement(failure);
+  return settlement !== null && settlement.storageRetrySafe === false;
+}
+
+function resolveKnownFailureSqlState(failure) {
+  let sqlState;
+  if (typeof failure?.sqlState === LOCAL_STR_STRING) {
+    sqlState = failure.sqlState;
+  } else if (hasConflictFailure(failure)) {
+    sqlState = PG_ERROR_CODE.SERIALIZATION_FAILURE;
+  } else {
+    sqlState = lookupMappedSqlState(failure) ??
+      resolveParticipantEntrySqlState(failure);
+  }
+  return sqlState;
+}
+
 /**
- * The SQLSTATE an ErrorResponse carries for a failure: the failure's own
- * sqlState, else the PostgreSQL condition its engine error code, failureCode,
- * or participant failures name (including write conflicts, transient authority
- * unavailability, and timeouts), else XX000.
+ * The SQLSTATE an ErrorResponse carries for a failure: 08007 whenever
+ * transaction resolution is unknown, else the failure's own sqlState, else
+ * the PostgreSQL condition its engine error code, failureCode, or participant
+ * failures name (never mapping a storage-retry-unsafe failure to 40001),
+ * else XX000.
  *
  * @param {Object} failure - Thrown error or failed SqlCore result fields.
  * @return {string} SQLSTATE.
  */
 function resolveFailureSqlState(failure) {
-  if (typeof failure?.sqlState === LOCAL_STR_STRING) return failure.sqlState;
-  if (hasConflictFailure(failure)) {
-    return PG_ERROR_CODE.SERIALIZATION_FAILURE;
+  if (hasUnknownTransactionOutcome(failure)) {
+    return PG_ERROR_CODE.TRANSACTION_RESOLUTION_UNKNOWN;
   }
-  return lookupMappedSqlState(failure) ??
-    resolveParticipantEntrySqlState(failure);
+  const candidate = resolveKnownFailureSqlState(failure);
+  return candidate === PG_ERROR_CODE.SERIALIZATION_FAILURE &&
+      forbidsSerializationRetrySqlState(failure) ?
+    PG_ERROR_CODE.INTERNAL_ERROR :
+    candidate;
 }
 
 function extractParticipantFailureWireDetail(error) {

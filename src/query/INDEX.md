@@ -12,12 +12,13 @@ documentClass: generated
 
 ## Files
 
-- [application-database-constants.js](application-database-constants.js) - No leading comment; first export: APPLICATION_DATABASE_ERROR_CODE. (importers: many)
-- [application-database-error.js](application-database-error.js) - No leading comment; first export: ApplicationDatabaseError. (importers: many)
+- [application-database-constants.js](application-database-constants.js) - No leading comment; first export: APPLICATION_DATABASE_CALLBACK_RECOVERY_REASON. (importers: many)
+- [application-database-error.js](application-database-error.js) - Recover the original application callback exception from a Core-branded `ApplicationDatabaseError`. (importers: many)
 - [application-database-input.js](application-database-input.js) - No leading comment; first export: snapshotApplicationDatabaseOpenOptions. (importers: one)
+- [application-database-outcome.js](application-database-outcome.js) - Canonical public outcome, provenance, and settlement projection for `ApplicationDatabaseError`. (importers: one)
 - [application-database-result.js](application-database-result.js) - Read the affected-row count a SqlCore result reports. (importers: many)
 - [application-database-statement-policy.js](application-database-statement-policy.js) - Whether execution options belong to an embedded application session (the private session marker the facade sets). (importers: many)
-- [application-database.js](application-database.js) - Whether a failed operation is a COMMIT the engine did not type as before its commit point (commitPointReached:... (importers: few)
+- [application-database.js](application-database.js) - No leading comment; first export: createBoundApplicationDatabaseRuntime. (importers: many)
 - [application-runtime-generation.js](application-runtime-generation.js) - No leading comment; first export: createApplicationRuntimeGeneration. (importers: few)
 - [bootstrap-leader-selection.js](bootstrap-leader-selection.js) - No leading comment; first export: resolveBootstrapLeaderSelection. (importers: few)
 - [broadcast-primitive.js](broadcast-primitive.js) - Broadcast primitive - ctx.broadcast(ref, dataset) and ctx.useBroadcast(ref). (importers: few)

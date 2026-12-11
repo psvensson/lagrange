@@ -3,15 +3,12 @@
  * NULL is unknown legacy authority, never an empty set. */
 import {PARTICIPANT_SET_STATE} from '../../constants/index.js';
 import {
-  PARTICIPANT_TRANSACTION_FAILURE_CODE,
-} from '../../partition/partition-participant-transaction-constants.js';
-import {
-  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
-} from '../../partition/partition-membership-recovery-constants.js';
-import {
   QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
 } from '../query-constants.js';
+import {
+  isNonRetryableTopologyParticipantFailure,
+} from '../sql-query-engine-participant-wire.js';
 import {
   QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
 } from '../query-execution-budget.js';
@@ -137,20 +134,77 @@ function readOnlyParticipantsOf(tx) {
   return tx.readOnlyParticipants;
 }
 
-const NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES = Object.freeze(new Set([
-  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE,
-  PARTICIPANT_TRANSACTION_FAILURE_CODE.REMOVAL_FENCED,
-  PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
-  QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
-  QUERY_ERROR_CODE.TOPOLOGY_TRANSITION_ACTIVE,
-]));
+function normalizeObservedPartitionVersion(partitionVersion) {
+  if (partitionVersion === null || partitionVersion === undefined) {
+    return null;
+  }
+  const numeric = Number(partitionVersion);
+  return Number.isSafeInteger(numeric) && numeric > 0 ? numeric : null;
+}
 
-function isNonRetryableBeginTopologyFailure(error) {
-  return Boolean(
-    error &&
-    (NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES.has(error.failureCode) ||
-      NON_RETRYABLE_BEGIN_TOPOLOGY_FAILURE_CODES.has(error.errorCode)),
-  );
+function observedTableEpochsOf(tx) {
+  if (!(tx.observedTableEpochs instanceof Map)) {
+    tx.observedTableEpochs = new Map();
+  }
+  return tx.observedTableEpochs;
+}
+
+function recordObservedTableEpoch(tx, tableName, partitionVersion) {
+  const normalized = normalizeObservedPartitionVersion(partitionVersion);
+  if (!tx || typeof tableName !== 'string' || tableName.length === 0 ||
+      normalized === null) {
+    return null;
+  }
+  observedTableEpochsOf(tx).set(tableName, normalized);
+  return normalized;
+}
+
+function validateObservedTableEpoch(tx, tableName, partitionVersion) {
+  const observedVersion = normalizeObservedPartitionVersion(partitionVersion);
+  if (!tx || typeof tableName !== 'string' || tableName.length === 0 ||
+      observedVersion === null) {
+    return {ok: true};
+  }
+  const epochs = tx.observedTableEpochs instanceof Map ? tx.observedTableEpochs : null;
+  const expectedVersion = epochs?.has(tableName) ? epochs.get(tableName) : null;
+  if (expectedVersion !== null && expectedVersion !== observedVersion) {
+    return {ok: false, expectedVersion, observedVersion};
+  }
+  return {ok: true};
+}
+
+function buildStaleObservedTableEpochFailure(tableName, epochCheck) {
+  return {
+    success: false,
+    errorCode: QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+    error: `Table ${tableName} partition epoch changed mid-transaction ` +
+      `(${epochCheck.expectedVersion} -> ${epochCheck.observedVersion})`,
+    tableName,
+    expectedPartitionVersion: epochCheck.expectedVersion,
+    observedPartitionVersion: epochCheck.observedVersion,
+  };
+}
+
+function validateObservedTableEpochs(tx, entries) {
+  if (!tx || !Array.isArray(entries) || entries.length === 0) {
+    return null;
+  }
+  for (const [tableName, partitionVersion] of entries) {
+    const check = validateObservedTableEpoch(tx, tableName, partitionVersion);
+    if (!check.ok) {
+      return buildStaleObservedTableEpochFailure(tableName, check);
+    }
+  }
+  return null;
+}
+
+function recordObservedTableEpochs(tx, entries) {
+  if (!tx || !Array.isArray(entries)) {
+    return;
+  }
+  for (const [tableName, partitionVersion] of entries) {
+    recordObservedTableEpoch(tx, tableName, partitionVersion);
+  }
 }
 
 function isProvenPreSubmissionBeginFailure(error) {
@@ -165,7 +219,7 @@ function isSafeToRemoveFailedVolatileParticipant(participant, error) {
   if (!participant || participant.status !== PARTICIPANT_STATUS.FAILED) {
     return false;
   }
-  if (isNonRetryableBeginTopologyFailure(error)) {
+  if (isNonRetryableTopologyParticipantFailure(error)) {
     return true;
   }
   return participant.beginDeliveryMayHaveReached !== true &&
@@ -173,7 +227,7 @@ function isSafeToRemoveFailedVolatileParticipant(participant, error) {
 }
 
 function isDeferredParticipantBeginFailure(error) {
-  if (isNonRetryableBeginTopologyFailure(error)) {
+  if (isNonRetryableTopologyParticipantFailure(error)) {
     return false;
   }
   return Boolean(
@@ -554,5 +608,11 @@ const distributedTransactionParticipantSetMethods = {
   },
 };
 
-export {participantSetTextOf, readParticipantSet, incompleteParticipantSet,
-  distributedTransactionParticipantSetMethods};
+export {
+  distributedTransactionParticipantSetMethods,
+  incompleteParticipantSet,
+  participantSetTextOf,
+  readParticipantSet,
+  recordObservedTableEpochs,
+  validateObservedTableEpochs,
+};

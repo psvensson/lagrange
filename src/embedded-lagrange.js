@@ -1,14 +1,17 @@
-import {types as utilTypes} from 'node:util';
 import {
   APPLICATION_DATABASE_ERROR_CODE,
   APPLICATION_DATABASE_ERROR_MSG,
+  APPLICATION_DATABASE_FAILURE_PROVENANCE,
   APPLICATION_DATABASE_LIMIT,
+  APPLICATION_DATABASE_TRANSACTION_OUTCOME,
+  APPLICATION_DATABASE_TRANSACTION_SETTLEMENT,
 } from './query/application-database-constants.js';
 import {
-  ApplicationDatabaseError,
   createApplicationDatabaseError,
-} from
-  './query/application-database-error.js';
+  isCoreBrandedApplicationDatabaseError,
+} from './query/application-database-error.js';
+import {projectEngineFailureCause} from
+  './query/application-database-result.js';
 import {
   snapshotEmbeddedEnvironment,
   snapshotEmbeddedFactoryConfiguration,
@@ -36,16 +39,24 @@ const EMBEDDED_STOP_WAIT = objectFreeze({
   wait: 'APPLICATION_DATABASE_LIMIT.STOP_TIMEOUT_MS',
   awaited: 'embedded runtime shutdownRuntime() settled',
 });
-const {isProxy} = utilTypes;
 
 function normalizeStartupFailure(error) {
-  if (!isProxy(error) && error instanceof ApplicationDatabaseError) {
+  if (isCoreBrandedApplicationDatabaseError(error)) {
     return error;
   }
   return createApplicationDatabaseError(
     APPLICATION_DATABASE_ERROR_CODE.RUNTIME_START_FAILED,
     APPLICATION_DATABASE_ERROR_MSG.RUNTIME_START_FAILED,
-    {cause: error, operation: LOCAL_STR_START},
+    {
+      cause: projectEngineFailureCause(error),
+      operation: LOCAL_STR_START,
+      provenance: APPLICATION_DATABASE_FAILURE_PROVENANCE.TRANSACTION_ADMISSION,
+      transactionOutcome:
+        APPLICATION_DATABASE_TRANSACTION_OUTCOME.NOT_COMMITTED,
+      transactionSettlement:
+        APPLICATION_DATABASE_TRANSACTION_SETTLEMENT.NOT_STARTED,
+      storageRetrySafe: false,
+    },
   );
 }
 

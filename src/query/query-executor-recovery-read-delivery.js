@@ -5,6 +5,7 @@ import {
   applySuccessfulCandidateAffinity,
   resolveRedirectParticipantNodeId,
   shouldAbortFailedRedirectResponse,
+  shouldAbortRedirectedWriteFailure,
 } from './query-executor-partition-failure.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
 import {UNKNOWN_OUTCOME_DECISION} from './query-executor-unknown-outcome.js';
@@ -343,15 +344,49 @@ function resolveRedirectFailureMessage(redirectResponse) {
   return ERRORS.QUERY_FAILED;
 }
 
+function maybeWidenRedirectWriteCandidate(
+  context, redirectFailureMessage, redirectResponse, redirectUnknownDecision,
+) {
+  const {executor, isLeaderPinnedDelivery, response, widenWriteCandidate} = context;
+  if (redirectUnknownDecision === UNKNOWN_OUTCOME_DECISION.REDELIVER ||
+      (isLeaderPinnedDelivery &&
+       executor.isLeaderUnavailable(redirectFailureMessage, redirectResponse?.errorCode))) {
+    widenWriteCandidate(response.leaderAddress);
+  }
+}
+
+function resolveContinuedRedirectStep(
+  context, redirectFailureMessage, redirectResponse, redirectUnknownDecision, transport,
+) {
+  const {
+    candidateIndex, executor, followRetryDecision, forRead, partitionId, response,
+  } = context;
+  const redirectRetryDecision = executor.resolveControlPlaneWriteRetryDecision(
+    partitionId, redirectResponse, forRead, transport);
+  if (redirectRetryDecision.state !== CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE) {
+    return followRetryDecision(redirectRetryDecision, response.leaderAddress) ?
+      {action: REDIRECT_STEP_ACTION.BREAK} :
+      {action: REDIRECT_STEP_ACTION.CONTINUE, candidateIndex};
+  } else if (shouldAbortRedirectedWriteFailure({
+    executor, forRead, redirectFailureMessage, redirectResponse,
+    redirectRetryDecision, redirectUnknownDecision, transport,
+  })) {
+    return {action: REDIRECT_STEP_ACTION.RETURN, useLastFailure: true};
+  } else {
+    maybeWidenRedirectWriteCandidate(
+      context, redirectFailureMessage, redirectResponse, redirectUnknownDecision,
+    );
+    return {action: REDIRECT_STEP_ACTION.CONTINUE, candidateIndex};
+  }
+}
+
 function handleFailedRedirectResponse(context, redirectAddress,
   redirectParticipantNodeId, redirectResponse, redirectUnknownDecision, transport) {
-  const {
-    candidateIndex, candidateState, executor, followRetryDecision, forRead,
-    isLeaderPinnedDelivery, partitionId, recordCandidateFailure, response,
-    widenWriteCandidate,
-  } = context;
+  const {candidateState, forRead, recordCandidateFailure} = context;
   candidateState.markAttemptedAddress?.(redirectAddress);
   const redirectFailureMessage = resolveRedirectFailureMessage(redirectResponse);
+  recordCandidateFailure(
+    redirectFailureMessage, redirectResponse, redirectParticipantNodeId, redirectAddress);
   if (shouldAbortFailedRedirectResponse(
     forRead,
     redirectUnknownDecision,
@@ -359,25 +394,11 @@ function handleFailedRedirectResponse(context, redirectAddress,
     redirectResponse,
     transport,
   )) {
-    recordCandidateFailure(
-      redirectFailureMessage, redirectResponse, redirectParticipantNodeId, redirectAddress);
     return {action: REDIRECT_STEP_ACTION.RETURN, useLastFailure: true};
   }
-  const redirectRetryDecision = executor.resolveControlPlaneWriteRetryDecision(
-    partitionId, redirectResponse, forRead, transport);
-  recordCandidateFailure(
-    redirectFailureMessage, redirectResponse, redirectParticipantNodeId, redirectAddress);
-  if (redirectRetryDecision.state !== CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE) {
-    return followRetryDecision(redirectRetryDecision, response.leaderAddress) ?
-      {action: REDIRECT_STEP_ACTION.BREAK} :
-      {action: REDIRECT_STEP_ACTION.CONTINUE, candidateIndex};
-  }
-  if (redirectUnknownDecision === UNKNOWN_OUTCOME_DECISION.REDELIVER ||
-      (isLeaderPinnedDelivery &&
-       executor.isLeaderUnavailable(redirectFailureMessage, redirectResponse?.errorCode))) {
-    widenWriteCandidate(response.leaderAddress);
-  }
-  return {action: REDIRECT_STEP_ACTION.CONTINUE, candidateIndex};
+  return resolveContinuedRedirectStep(
+    context, redirectFailureMessage, redirectResponse, redirectUnknownDecision, transport,
+  );
 }
 
 // A write redirect whose target is cooling down yields to the next candidate

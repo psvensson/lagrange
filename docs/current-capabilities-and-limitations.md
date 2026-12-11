@@ -104,6 +104,18 @@ the callback API. The current lifecycle permits one runtime start per process
 lifetime. A start requires the node's host identity (`NODE_HOST_ID` or
 configuration `node.hostId`, the machine it runs on) and is refused without it.
 
+Rejected queries and callback transactions surface a frozen, Core-branded
+`ApplicationDatabaseError` carrying immutable `provenance`,
+`transactionOutcome`, `transactionSettlement`, and `storageRetrySafe`
+fields alongside `recoverApplicationCallbackError(error)`. Storage-level
+retry safety (`storageRetrySafe: true`) establishes only that storage did not
+commit (completed rollback or an irrevocable durable `ROLLBACK` retained
+under recovery custody); it never implies callback replay safety for external
+side effects, and Core never auto-replays user callbacks. Callback exceptions
+unwrap through `recoverApplicationCallbackError(error)` only when rollback
+completed cleanly (`transactionSettlement: 'rolled_back'`,
+`rollbackError: null`).
+
 Code that constructs `BootstrapService` or `NodeJoiningService` directly
 must first reserve the node's boot incarnation with the exported
 `reserveBootIncarnation(dataDir)` and pass it as `bootIncarnation`; both
@@ -209,6 +221,7 @@ turning evidence into a product claim.
 | Replication | Automatic partition checkpoint cadence (10,000 entries or 256 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions on raft-rs. Control-plane system partitions and message groups remain excluded from snapshot compaction, and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA. |
 | PostgreSQL compatibility | SQL INSERT and UPDATE expression evaluation supports safe string literal escaping, dollar-quoted strings, arithmetic, type casts, and functions, while unsupported AST nodes fail closed with SQLSTATE 0A000 before mutation. |
 | Transactions | Public PostgreSQL-wire callers have no general idempotency-key/retry contract. A timeout or lost reply can leave COMMIT outcome unknown; do not infer rollback or retry an ambiguous mutation blindly. |
+| Transactions | Embedded application sessions and PostgreSQL wire share canonical transaction outcome and settlement reporting (distinguishing storage-level retry safety from application callback replay ownership, where Core never auto-replays user callbacks). Architectural Limit L1 (the TX1 v10 section 8.1 Leg B split-cutover barrier for pre-split PREPARED rows) and PostgreSQL wire ErrorResponse DETAIL topology redaction remain tracked separately and are not claimed under this contract. |
 
 Continue with [security](security.md), [operations readiness](operations-readiness.md),
 [execution semantics](execution-semantics.md), and the

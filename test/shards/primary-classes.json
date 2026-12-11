@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2680,
+    "unit": 2682,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3064,
-  "digest": "fnv1a32-b44be839",
+  "censusSize": 3066,
+  "digest": "fnv1a32-dacc24f3",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1741,6 +1741,7 @@
     "test/policy/table-policy-service.test.js": "unit",
     "test/policy/table-policy-target-refusal.test.js": "unit",
     "test/query/aggregate-function-correctness.property.test.js": "unit",
+    "test/query/application-database-transaction-outcome-contract.test.js": "unit",
     "test/query/application-database.test.js": "unit",
     "test/query/authoritative-read-and-composite-pk-consumers.test.js": "unit",
     "test/query/automatic-partition-key.property.test.js": "unit",
@@ -1780,6 +1781,7 @@
     "test/query/distributed-sql-hard-cutover.guard.test.js": "unit",
     "test/query/distributed-transaction-coordinator.property.test.js": "unit",
     "test/query/distributed-transaction-coordinator.test.js": "unit",
+    "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js": "unit",
     "test/query/distributed-transaction-wait-bound-spent.test.js": "unit",
     "test/query/distributed-write-coordinator-participant-failure-log.test.js": "unit",
     "test/query/distributed-write-coordinator.property.test.js": "unit",

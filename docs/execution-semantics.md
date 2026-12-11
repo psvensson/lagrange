@@ -249,6 +249,48 @@ nodes fail closed with a typed refusal before mutation. `CREATE TABLE` enforces
 partition, while `FOREIGN KEY` and `REFERENCES` declarations across distributed
 partitions are explicitly refused before creation.
 
+## Application database transaction outcomes
+
+The embedded application database surface rejects failed queries and callback
+transactions with a frozen, Core-branded `ApplicationDatabaseError` carrying
+immutable `provenance`, `transactionOutcome`, `transactionSettlement`, and
+`storageRetrySafe` fields (see
+[application database sessions](../architecture/application-database-sessions.md)).
+
+- **Provenance and outcome separation:** Failures are classified by origin
+  (`application_callback`, `sql_statement`, `transaction_admission`,
+  `infrastructure_authority`, `rollback_failure`, or `ambiguous_outcome`) and
+  authoritative coordinator settlement (`not_committed`, `committed`, or
+  `unknown` paired with `not_started`, `rolled_back`,
+  `abort_decided_cleanup_pending`, `committed`, or `unresolved`). Callback
+  throws retain `code: 'QUERY_FAILED'` with
+  `provenance: 'application_callback'`, while forged or caller-constructed
+  errors can never mint Core provenance or `storageRetrySafe: true`.
+- **Storage-level vs callback retry ownership:** `storageRetrySafe: true`
+  establishes only that storage state did not commit (either because rollback
+  settled to `rolled_back` or because an irrevocable durable `ROLLBACK`
+  decision is recorded under recovery custody as
+  `abort_decided_cleanup_pending` with prompt recovery handoff). Storage retry
+  safety never implies application callback replay safety for external side
+  effects: Core never auto-replays user callbacks, and
+  `recoverApplicationCallbackError(error)` unwraps the exact callback-thrown
+  value only when `error` is Core-branded with
+  `provenance === 'application_callback'`,
+  `transactionOutcome === 'not_committed'`,
+  `transactionSettlement === 'rolled_back'`, and `rollbackError === null`.
+- **Fail-closed uncertainty and PGWire alignment:** Ambiguous `COMMIT`
+  outcomes, ambiguous multi-partition autocommit writes, uncertain decision
+  persistence, and unresolved rollback failures clear top-level
+  `deferred: false` and `retryAfterMs: null` and report `unknown` /
+  `unresolved` / `storageRetrySafe: false`. Both the embedded application
+  database and PostgreSQL wire share canonical coordinator settlement
+  semantics: PostgreSQL wire maps to SQLSTATE `40001` only when
+  storage-retry-safe and preserves `08007` whenever transaction resolution is
+  uncertain.
+- **Explicit scope ceiling:** Architectural Limit L1 (the TX1 v10 section 8.1
+  Leg B split-cutover barrier for pre-split `PREPARED` rows) remains tracked
+  separately; no guarantee depending on Leg B is claimed here.
+
 ## Movement
 
 Partition split, replica movement, Binding replacement, and Cell replacement

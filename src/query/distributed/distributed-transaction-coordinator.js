@@ -22,6 +22,23 @@ import {
   TRANSACTION_STATUS,
   WRITE_OPERATION_STATUS,
 } from './distributed-transaction-coordinator-constants.js';
+import {
+  finalizeFailedTransactionSettlement,
+  isInvalidExplicitTransactionId,
+  resolveCommitCallTarget,
+  resolveCommitSettlement,
+  resolveMissingCommitResult,
+  resolveMissingRollbackResult,
+  resolveRollbackCallTarget,
+  settleClosedSessionDecidedRollback,
+  settleCommitCatchError,
+  settleRedrivenRollbackResult,
+  settleRollbackCatchError,
+  settlementForUnresolved,
+  shouldHandoffClosedDecidedRollback,
+  transferDecidedTransactionToRecovery,
+  withTransactionSettlement,
+} from './distributed-transaction-settlement-outcome.js';
 import {distributedTransactionRecoveryMethods} from
   './distributed-transaction-recovery.js';
 import {redriveAuthoritativeRecovery} from
@@ -152,6 +169,9 @@ class DistributedTransactionCoordinator {
     this.recoverySweepInFlight = false;
     this.recoverySweepDeferredUntilMs = 0;
     this.recoverySweepDeferredAttempts = 0;
+    this.promptRecoveryScheduled = false;
+    this.promptRecoveryStopped = false;
+    this.promptRecoveryImmediate = null;
     this.workflowCoordinator =
       options.workflowCoordinator ||
       new DurableWorkflowCoordinator({
@@ -205,14 +225,44 @@ class DistributedTransactionCoordinator {
   }
 
   /**
+   * Whether the exact transaction currently remains under identifiable
+   * coordinator recovery custody.
+   * @param {?string} transactionId
+   * @return {boolean}
+   */
+  hasRecoveryCustodyForTransaction(transactionId) {
+    if (typeof transactionId !== 'string' || transactionId.length === 0) {
+      return false;
+    }
+    const held = this.heldRecoveryObligation(transactionId);
+    return held !== null &&
+      this.recoveredTransactionIds.has(transactionId) &&
+      this.transactionsBySession.get(held.sessionId) !== held;
+  }
+
+  /**
+   * Transfer a decided non-terminal transaction to recovery custody and
+   * request one single-flight prompt recovery pass. Idempotent.
+   * @param {Object} tx
+   * @return {boolean}
+   */
+  handoffDecidedTransactionToRecovery(tx) {
+    return transferDecidedTransactionToRecovery(this, tx);
+  }
+
+  /**
    * Close a session: mark any in-flight BEGINs closed so they dispose on
-   * completion, and roll back any active transaction held by the session.
+   * completion, hand off any decided non-terminal transaction to recovery
+   * custody, or roll back any active transaction held by the session.
    * @param {string} sessionId - Session ID.
-   * @return {Promise<Object>} Rollback settlement result.
+   * @return {Promise<Object>} Rollback or recovery handoff settlement result.
    */
   async closeSession(sessionId) {
     this.markInFlightBeginsClosed(sessionId);
-    return this.rollback(sessionId, {sessionClosed: true});
+    return this.rollback(sessionId, {
+      sessionClosed: true,
+      relinquishSessionCustody: true,
+    });
   }
 
   /**
@@ -489,38 +539,44 @@ class DistributedTransactionCoordinator {
    * @return {Promise<Object>} Commit result.
    */
   async commit(sessionId, options = {}) {
-    const expectedTransactionId = options.expectedTransactionId ??
-      this.transactionsBySession.get(sessionId)?.transactionId ?? null;
+    const {expectedTransactionId, ownedOptions} =
+      resolveCommitCallTarget(this, sessionId, options);
     return this.runTransactionOperation(
       sessionId, TRANSACTION_OPERATION_KIND.COMMIT,
-      () => this.commitOwned(sessionId, expectedTransactionId),
+      () => this.commitOwned(sessionId, expectedTransactionId, ownedOptions),
     );
   }
 
-  async commitOwned(sessionId, expectedTransactionId = null) {
-    const tx = this.transactionsBySession.get(sessionId);
+  async commitOwned(sessionId, expectedTransactionId = null, options = {}) {
+    const invalidExplicitId =
+      isInvalidExplicitTransactionId(expectedTransactionId, options);
+    const tx = invalidExplicitId ? null : this.transactionsBySession.get(sessionId);
     if (!tx || tx.transactionId !== expectedTransactionId) {
-      return this.recoveryObligationAnswer(expectedTransactionId,
-        QUERY_OPERATION.COMMIT) ?? {
-        success: false,
-        error: QUERY_ERROR_MSG.NO_TRANSACTION_COMMIT,
-        errorCode: QUERY_ERROR_CODE.NO_TRANSACTION,
-        ...this.endedTransactions.commitPointFor(sessionId,
-          expectedTransactionId),
-      };
+      return resolveMissingCommitResult(
+        this, sessionId, expectedTransactionId, invalidExplicitId,
+      );
     }
     // Not stamped with a commit point: the restored status is a progress
     // hint, so the held answer is outcome-unknown, never "not committed".
     const held = this.recoveryObligationStageRefusal(tx, QUERY_OPERATION.COMMIT);
-    if (held) return held;
+    if (held) return withTransactionSettlement(held, settlementForUnresolved());
+    let freezeInProgress = false;
     try {
       if (isUnregisteredReadOnlyTransaction(tx)) {
-        return withCommitPoint(await this.completeUnregisteredReadOnlyCommit(tx), tx);
+        const readOnlyResult = withCommitPoint(
+          await this.completeUnregisteredReadOnlyCommit(tx), tx,
+        );
+        return resolveCommitSettlement(tx, this, readOnlyResult);
       }
+      freezeInProgress = true;
       await this.freezeParticipantSet(tx);
-      return withCommitPoint(await this.runCommitProtocol(tx), tx);
+      freezeInProgress = false;
+      const result = withCommitPoint(await this.runCommitProtocol(tx), tx);
+      return finalizeFailedTransactionSettlement(this, tx, result, options, true);
     } catch (error) {
-      await this.releaseReadOnlyParticipants(tx).catch(() => {});
+      await settleCommitCatchError(
+        this, sessionId, tx, error, options, freezeInProgress,
+      );
       throw stampThrownCommitPoint(error, tx);
     }
   }
@@ -531,52 +587,49 @@ class DistributedTransactionCoordinator {
    * @return {Promise<Object>} Rollback result.
    */
   async rollback(sessionId, options = {}) {
-    const hasExpectedTransactionId =
-      typeof options.expectedTransactionId === 'string' &&
-      options.expectedTransactionId.length > 0;
     if (options.sessionClosed === true) {
       this.markInFlightBeginsClosed(sessionId);
     }
-    const capturedTransactionId = hasExpectedTransactionId ?
-      options.expectedTransactionId :
-      this.transactionsBySession.get(sessionId)?.transactionId ?? null;
+    const {explicitExpectedId, capturedTransactionId, ownedOptions} =
+      resolveRollbackCallTarget(this, sessionId, options);
     return this.runTransactionOperation(
       sessionId, TRANSACTION_OPERATION_KIND.ROLLBACK,
-      () => this.rollbackOwned(
-        sessionId,
-        hasExpectedTransactionId ?
-          options.expectedTransactionId :
-          capturedTransactionId ??
-            this.transactionsBySession.get(sessionId)?.transactionId ?? null,
-      ),
+      () => {
+        const currentTx = !explicitExpectedId && capturedTransactionId === null ?
+          this.transactionsBySession.get(sessionId) :
+          null;
+        const targetId = currentTx ? currentTx.transactionId : capturedTransactionId;
+        return this.rollbackOwned(sessionId, targetId, ownedOptions);
+      },
     );
   }
 
-  async rollbackOwned(sessionId, expectedTransactionId) {
-    const tx = this.transactionsBySession.get(sessionId);
+  async rollbackOwned(sessionId, expectedTransactionId, options = {}) {
+    const invalidExplicitId =
+      isInvalidExplicitTransactionId(expectedTransactionId, options);
+    const tx = invalidExplicitId ? null : this.transactionsBySession.get(sessionId);
     if (!tx || tx.transactionId !== expectedTransactionId) {
-      const settledCycleRollback = this.consumeSettledCycleRollback?.(
-        sessionId, expectedTransactionId);
-      if (settledCycleRollback) return settledCycleRollback;
-      return this.recoveryObligationAnswer(expectedTransactionId,
-        QUERY_OPERATION.ROLLBACK) ?? {
-        success: false,
-        error: QUERY_ERROR_MSG.NO_TRANSACTION_ROLLBACK,
-        errorCode: QUERY_ERROR_CODE.NO_TRANSACTION,
-      };
+      return resolveMissingRollbackResult(
+        this, sessionId, expectedTransactionId, invalidExplicitId,
+      );
     }
-    if (tx.recoveryDiscovered === true) {
-      const redriven = await redriveAuthoritativeRecovery(this, tx, {
-        allowLiveSessionRollback: true,
-      });
-      this.clearSettledCycleRollback?.(sessionId);
-      if (redriven.path === QUERY_OPERATION.ROLLBACK &&
-          redriven.result?.success === true) {
-        return redriven.result;
+    if (shouldHandoffClosedDecidedRollback(tx, options)) {
+      return settleClosedSessionDecidedRollback(this, tx);
+    }
+    try {
+      if (tx.recoveryDiscovered === true) {
+        const redriven = await redriveAuthoritativeRecovery(this, tx, {
+          allowLiveSessionRollback: true,
+        });
+        this.clearSettledCycleRollback?.(sessionId);
+        return settleRedrivenRollbackResult(this, tx, redriven, options);
       }
-      return this.recoveryObligationStageRefusal(tx, QUERY_OPERATION.ROLLBACK);
+      const result = await this.runRollbackProtocol(tx);
+      return finalizeFailedTransactionSettlement(this, tx, result, options, false);
+    } catch (error) {
+      await settleRollbackCatchError(this, tx, error, options);
+      throw error;
     }
-    return this.runRollbackProtocol(tx);
   }
 
   getTransaction(sessionId) {

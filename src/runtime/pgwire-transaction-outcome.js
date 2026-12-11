@@ -27,6 +27,7 @@
  * @module runtime/pgwire-transaction-outcome
  */
 
+import {PARTICIPANT_COMMIT_OUTCOME} from '../constants/index.js';
 import {readExecutedStatementType} from
   '../query/application-database-result.js';
 import {AST_TYPE} from '../query/parser-constants.js';
@@ -35,6 +36,8 @@ import {isStatementWriteOutcomeUnknown} from
   '../query/query-execution-budget.js';
 import {COMMIT_POINT_REACHED_FIELD} from
   '../query/distributed/distributed-transaction-commit-point.js';
+import {readTransactionSettlement} from
+  '../query/distributed/distributed-transaction-settlement-outcome.js';
 import {SESSION_TRANSACTION_ACTIVE_FIELD} from
   '../query/sql-query-engine-statement-admission.js';
 import {
@@ -203,7 +206,12 @@ function failedCommitOutcome(failure, engineHoldsTransaction) {
   const state = engineHoldsTransaction() ?
     PG_TRANSACTION_STATE.FAILED :
     PG_TRANSACTION_STATE.IDLE;
-  if (failure?.[COMMIT_POINT_REACHED_FIELD] !== false) {
+  const settlement = readTransactionSettlement(failure);
+  if (settlement !== null) {
+    if (settlement.outcome !== PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED) {
+      return outcomeUnknownError(failure, state);
+    }
+  } else if (failure?.[COMMIT_POINT_REACHED_FIELD] !== false) {
     return outcomeUnknownError(failure, state);
   }
   const rolledBack = ROLLED_BACK_BEFORE_COMMIT_MESSAGE.get(failure.errorCode);
@@ -227,6 +235,32 @@ function failedCommitOutcome(failure, engineHoldsTransaction) {
  *   error; ENGINE_ERROR answers the engine's own error. `state` is the
  *   session's next transaction state.
  */
+function isIdleOutcomeUnknown(failure) {
+  if (!failure) return false;
+  const settlement = readTransactionSettlement(failure);
+  return isStatementWriteOutcomeUnknown(failure) ||
+    failure.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT ||
+    failure[COMMIT_POINT_REACHED_FIELD] === true ||
+    (settlement !== null &&
+      settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.UNKNOWN);
+}
+
+function isRollbackOutcomeUnknown(failure, settlement) {
+  return Boolean(
+    (settlement !== null &&
+      settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.UNKNOWN) ||
+    (failure &&
+      failure.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT),
+  );
+}
+
+function failedNoTransactionRollbackOutcome(failure, settlement) {
+  return settlement !== null &&
+    settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.UNKNOWN ?
+    outcomeUnknownError(failure, PG_TRANSACTION_STATE.IDLE) :
+    complete(AST_TYPE.ROLLBACK, PG_TRANSACTION_STATE.IDLE, false);
+}
+
 function resolveFailedStatementOutcome({
   stateBefore, statementType, failure, engineHoldsTransaction,
 }) {
@@ -238,9 +272,7 @@ function resolveFailedStatementOutcome({
       failure, engineHoldsTransaction});
   }
   if (idle) {
-    return isStatementWriteOutcomeUnknown(failure) ||
-        failure?.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT ||
-        failure?.[COMMIT_POINT_REACHED_FIELD] === true ?
+    return isIdleOutcomeUnknown(failure) ?
       outcomeUnknownError(failure, PG_TRANSACTION_STATE.IDLE) :
       engineError(PG_TRANSACTION_STATE.IDLE);
   }
@@ -260,14 +292,22 @@ function resolveFailedStatementOutcome({
 function failedTransactionEndOutcome({idle, noTransaction, statementType,
   failure, engineHoldsTransaction}) {
   const rollback = statementType === AST_TYPE.ROLLBACK;
-  if (noTransaction && (rollback || idle)) {
-    return complete(statementType, PG_TRANSACTION_STATE.IDLE, idle);
+  const settlement = readTransactionSettlement(failure);
+  if (noTransaction && idle) {
+    return complete(statementType, PG_TRANSACTION_STATE.IDLE, true);
+  }
+  if (noTransaction && rollback) {
+    return failedNoTransactionRollbackOutcome(failure, settlement);
   }
   if (!rollback && !idle) {
     return failedCommitOutcome(failure, engineHoldsTransaction);
   }
-  return engineError(engineHoldsTransaction() ?
-    PG_TRANSACTION_STATE.FAILED : PG_TRANSACTION_STATE.IDLE);
+  const nextState = engineHoldsTransaction() ?
+    PG_TRANSACTION_STATE.FAILED :
+    PG_TRANSACTION_STATE.IDLE;
+  return isRollbackOutcomeUnknown(failure, settlement) ?
+    outcomeUnknownError(failure, nextState) :
+    engineError(nextState);
 }
 
 /**

@@ -65,5 +65,5 @@ documentClass: generated
 - [index.js](index.js) - Daemon-only process adapter. (importers: one)
 - [lagrange-runtime-process-claim.js](lagrange-runtime-process-claim.js) - No leading comment; first export: claimProcessRuntime. (importers: many)
 - [lagrange-runtime-startup.js](lagrange-runtime-startup.js) - No leading comment; first export: startLagrangeRuntime. (importers: many)
-- [public-api.js](public-api.js) - Side-effect-free public API for embedding Lagrange components. (importers: few)
+- [public-api.js](public-api.js) - Side-effect-free public API for embedding Lagrange components. (importers: many)
 - [sea-entry.js](sea-entry.js) - Single Executable Application Entry Point This entry point handles version/help flags before loading the main... (importers: none)

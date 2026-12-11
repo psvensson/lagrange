@@ -2,6 +2,8 @@ import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {hostname, tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from '../../src/test-helpers/tap.js';
+import {findTopologyLeaks} from
+  '../../src/test-helpers/topology-leak-check.js';
 import {createEmbeddedLagrangeHandle} from '../../src/embedded-lagrange.js';
 import {createBoundApplicationDatabaseRuntime} from
   '../../src/query/application-database.js';
@@ -115,7 +117,9 @@ test('public starts reserve one process claim before asynchronous startup',
 
 test('public start normalizes raw startup failures', async (t) => {
   resetProcessRuntimeClaimForTests();
+  const rawNodeId = '6a6be293-dbd7-4a81-999d-1153f09d18e1';
   const cause = new Error('bootstrap broke');
+  cause.nodeId = rawNodeId;
   const handle = createEmbeddedLagrangeHandle({
     configurationSnapshot: Object.freeze(Object.create(null)),
     environmentSnapshot: Object.freeze(Object.create(null)),
@@ -125,7 +129,16 @@ test('public start normalizes raw startup failures', async (t) => {
   });
   const error = await captureThrownAsync(() => handle.start());
   t.equal(error.code, 'RUNTIME_START_FAILED');
-  t.equal(error.cause, cause);
+  t.equal(error.provenance, 'transaction_admission');
+  t.equal(error.transactionOutcome, 'not_committed');
+  t.equal(error.transactionSettlement, 'not_started');
+  t.equal(error.storageRetrySafe, false);
+  t.not(error.cause, cause, 'raw startup error is never exposed directly');
+  t.equal(Object.getPrototypeOf(error.cause), null);
+  t.ok(Object.isFrozen(error.cause));
+  t.same({...error.cause}, {code: null, message: 'bootstrap broke'});
+  t.same(findTopologyLeaks(error, {forbiddenValues: [rawNodeId]}), [],
+    'no topology leaks through startup failure envelope');
   resetProcessRuntimeClaimForTests();
 });
 

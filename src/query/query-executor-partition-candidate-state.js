@@ -369,18 +369,11 @@ function createPartitionTargetRetryTracker({
     return false;
   }
 
-  function mergeFailureRetryDetails(previousDetails, nextDetails) {
-    if (!nextDetails || isTargetDeferralRequested(nextDetails)) {
-      return nextDetails;
-    }
-    const activeMaxDelayMs = getMaxRemainingDelayMs();
-    if (activeMaxDelayMs <= 0) return nextDetails;
-    return {
-      ...nextDetails,
-      retryAfterMs: activeMaxDelayMs,
-      ...(previousDetails?.deferRetry === true ? {deferRetry: true} : {}),
-      ...(previousDetails?.backpressured === true ? {backpressured: true} : {}),
-    };
+  function mergeFailureRetryDetails(_previousDetails, nextDetails) {
+    // Keep retryAfterMs, deferRetry, and backpressured strictly bound to
+    // nextDetails so a prior candidate's deferral never contaminates a
+    // subsequent candidate's definitive or non-deferred refusal.
+    return nextDetails;
   }
 
   return Object.freeze({

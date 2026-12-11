@@ -53,9 +53,17 @@ export {
 export {LineageTracker} from './lineage-tracker.js';
 export {DedupeRegistry, buildDedupeKey} from './dedupe-registry.js';
 export {CancellationToken} from './cancellation-token.js';
-export {ApplicationDatabaseError} from './application-database-error.js';
-export {APPLICATION_DATABASE_ERROR_CODE} from
-  './application-database-constants.js';
+export {
+  ApplicationDatabaseError,
+  recoverApplicationCallbackError,
+} from './application-database-error.js';
+export {
+  APPLICATION_DATABASE_CALLBACK_RECOVERY_REASON,
+  APPLICATION_DATABASE_ERROR_CODE,
+  APPLICATION_DATABASE_FAILURE_PROVENANCE,
+  APPLICATION_DATABASE_TRANSACTION_OUTCOME,
+  APPLICATION_DATABASE_TRANSACTION_SETTLEMENT,
+} from './application-database-constants.js';
 export {
   GUARDRAIL_FIELD,
   GUARDRAIL_ERROR_MSG,

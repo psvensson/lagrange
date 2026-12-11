@@ -1,0 +1,188 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "f4382815a48ef1b8688800f040607eaa7dfd0c9a",
+  "labVerification": {
+    "adamLaptop": {
+      "host": "adam-laptop",
+      "snapshot": "a1cf44693355",
+      "suitesPassed": 9,
+      "suitesTotal": 9,
+      "assertionsPassed": 989,
+      "finishCpuCelsius": 66,
+      "suites": [
+        "test/query/application-database-transaction-outcome-contract.test.js",
+        "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js",
+        "test/query/application-database.test.js",
+        "test/entrypoint/application-database-runtime-composition.test.js",
+        "test/entrypoint/embedded-lagrange-input.test.js",
+        "test/release/public-consumer-contract-ratchet.test.js",
+        "test/release/public-api-side-effect-boundary.test.js",
+        "test/integration/public-application-database-transaction-facade.integration.test.js",
+        "test/integration/public-consumer-contract-ratchet.integration.test.js"
+      ],
+      "postFinalCleanupWitnessReverify": {
+        "snapshot": "f07792dd93ec",
+        "suitesPassed": 2,
+        "suitesTotal": 2,
+        "assertionsPassed": 571,
+        "finishCpuCelsius": 62,
+        "finishNvmeCompositeCelsius": 18.9,
+        "suites": [
+          "test/query/application-database-transaction-outcome-contract.test.js",
+          "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js"
+        ]
+      }
+    },
+    "lenovoLaptop": {
+      "host": "lenovo-laptop",
+      "snapshot": "18a34b495799",
+      "suitesPassed": 11,
+      "suitesTotal": 11,
+      "assertionsPassed": 437,
+      "finishCpuCelsius": 66,
+      "suites": [
+        "test/query/transaction-redundant-progress-writes.test.js",
+        "test/query/transaction-coordinator-participant-protocol.test.js",
+        "test/query/distributed-transaction-coordinator.test.js",
+        "test/query/distributed-transaction-coordinator.property.test.js",
+        "test/query/select-split-retirement-transaction.test.js",
+        "test/query/partition-transaction-seam-falsifiers.test.js",
+        "test/query/transaction-owned-commit-mode-guard.test.js",
+        "test/query/query-executor-executeonpartition-leader-resolution.test.js",
+        "test/runtime/pgwire-transaction-outcome.test.js",
+        "test/runtime/pgwire-result-mapper.test.js",
+        "test/runtime/pgwire-protocol-handler.test.js"
+      ],
+      "postPgwireDecisionBoundaryRefactorReverify": {
+        "snapshot": "ce32a283014e",
+        "decisionBoundaryViolations": 0,
+        "suitesPassed": 3,
+        "suitesTotal": 3,
+        "assertionsPassed": 102,
+        "finishCpuCelsius": 61,
+        "suites": [
+          "test/runtime/pgwire-transaction-outcome.test.js",
+          "test/runtime/pgwire-result-mapper.test.js",
+          "test/runtime/pgwire-protocol-handler.test.js"
+        ]
+      }
+    },
+    "tvDator": {
+      "host": "tv-dator",
+      "snapshot": "c2cd6315a3e4",
+      "staticAuditsPassed": 39,
+      "staticAuditsTotal": 39,
+      "finishCpuCelsius": 57,
+      "finishNvmeCompositeCelsius": 32.9,
+      "sealByteDigest": "a0fdf4aa8be0bb57b78dd2ecfe283390d75be1e972b1076495a7959379f219cb",
+      "navigabilityBaselinesTightened": {
+        "two_source_fallback_reads": "1578->1576",
+        "legacy_term_identifiers": "2486->2484"
+      }
+    },
+    "adamsGamlaRedOnRevert": {
+      "host": "adams-gamla",
+      "baseRevertSnapshot": "acc543f9e636",
+      "behavioralSnapshots": [
+        "e5ca5afe8a6f",
+        "559212d142d9",
+        "27b3da178ad9"
+      ],
+      "baseSourceRevert": {
+        "witness1Exit": 1,
+        "witness2Exit": 1
+      },
+      "surgicalBehavioralReverts": {
+        "R1_mergeFailureRetryDetails": "exit 1 (5 fails in Witness #8)",
+        "R2_redirectWriteFastFail": "exit 1 (3 fails in Witness #6)",
+        "R3_pgwire40001And08007": "exit 1 (8 fails in E4 PGWire alignment)",
+        "R4_participantWireNotActive": "exit 1 (transaction-redundant-progress-writes)",
+        "R5_coreProvenanceBrand": "exit 1 (6 fails in Witness #2)",
+        "R6_autocommitDecisionInDoubt": "exit 1 (7 fails in Witness #9)",
+        "R7_e2RecoveryCustodyCheck": "exit 1 (5 fails in Witness #5)"
+      }
+    }
+  },
+  "productionFileDigests": {
+    "src/embedded-lagrange.js": "e4a3e5efac6fbe23f1675b063b0863cc5525d7bd5a9f53890e80634884a483db",
+    "src/partition/partition-participant-transaction-request.js": "ef06c07a44b5ca378592a958239641ad5024a524ba6f622565fcb4081ec753a2",
+    "src/query/application-database-constants.js": "3f27ef3c3d9725808023b951ae1142b544fb406cad17db56e5d985dd8dc49b5d",
+    "src/query/application-database-error.js": "5169dd4cc6d89af5431665c7482ee96b3c6ba1bcfa95ed63340bfa4e02a33d4b",
+    "src/query/application-database-outcome.js": "efd519a2ad3a29c0eca4ebe509b7e896233bb8c0628160e6f5ad93c45f08c4ba",
+    "src/query/application-database-result.js": "33454f6960782b254f57bfcd4a6f529c9a51edd2af54ba8f61e57b84fce4918d",
+    "src/query/application-database.js": "36555901a99729da87d2538895663fa9d748982a7675b318e00ab3595db326e4",
+    "src/query/distributed/distributed-transaction-commit-point.js": "9539135bea16bf7eedfa6070fa3b9ec47c16f105eea190cf18676f6e10e7ece6",
+    "src/query/distributed/distributed-transaction-coordinator.js": "3bb079c9f3c41cd6f42329dbd5fa2a60c3343cd7108f5f3150cad159f1643fce",
+    "src/query/distributed/distributed-transaction-decision-protocol.js": "3354a6a785a56a9442d1e39481a9ce822d36f93b8a4b2b3ad27461eee8818504",
+    "src/query/distributed/distributed-transaction-participant-set.js": "055d32c540793935e417b5679db14b59bea6ee5d7efb1248bac75a89af9752de",
+    "src/query/distributed/distributed-transaction-recovery.js": "932a1e0487422c73905bc408194b666ca1fec3fef4779f504082b4982f3360d4",
+    "src/query/distributed/distributed-transaction-settlement-outcome.js": "5234a6b998f982b1cee2583591674800d384e8ae067d7ea39a25d731af252e6d",
+    "src/query/distributed/transaction-participant-error-projection.js": "c6066ba6d0afe89e547b791367fbce9867bd9f80bd324220cdfb2426bd93a100",
+    "src/query/index.js": "82bd61c30fb7034bc1543a791489d96470e4ad5e9e7c5e5a08e5e6cd5884031f",
+    "src/query/query-executor-partition-candidate-state.js": "439b7e2e2c55a1b3fb08e80c5f1f20cdacbd3b4596caeeb8291f2f7f46cd20ab",
+    "src/query/query-executor-partition-failure.js": "76c6851c1492506f3415c4bdeb2f515000fba5a177d348ae095765697a875be8",
+    "src/query/query-executor-recovery-read-delivery.js": "d54cde97bb553b3b9fcf20ee9fea31e4eb5a2a780a97f6cb37e5d4c2641cbf7f",
+    "src/query/query-executor-unknown-outcome.js": "24f8ea883b8a95c04764b5558b2287d1be34623923aeb1821be94d699887317f",
+    "src/query/sql-query-engine-participant-wire.js": "f21bba7087d7911b414d6744cecc99ee8790e61d9687ee71a2245ff98b8c3b91",
+    "src/query/sql-query-engine-select-execution.js": "ff9d70967c84a13a7de36901d8f9440ed1490fda53881539a5227077fa0fa309",
+    "src/query/sql-query-engine-write-execution.js": "d34a0050723c5b9b6fbf26a43d5cd2cc56e5a699f1ab7b868addee938b9b67e5",
+    "src/query/sql-query-engine.js": "b23ea7d5bdcb681686f3ea00d028167c199c3f39aba61b0396b4042e0407baa3",
+    "src/runtime/pgwire-result-mapper.js": "db0dd92ef8a328eb85d0ee41610c1f340d5724088c21fd710abb89f66d3f3864",
+    "src/runtime/pgwire-transaction-outcome.js": "d5615a1ca6fdbc0f86d4dbb00de7555e756dc24f5d3b3d4f317ceeb2feab8fd8"
+  },
+  "testFileDigests": {
+    "test/query/application-database-transaction-outcome-contract.test.js": "0e034ed829a008db68e10198af776f2a72fc1c0b1654056b729392d85e83c9a7",
+    "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js": "55a8363d64e261ea3f3f79f93e077bc2eb5887148183b16d6920c69f5dae4ece",
+    "test/query/application-database.test.js": "b0b23d78c4a5677f781be456643d2a3f3bd6d19cf063471156caf3e9979d067c",
+    "test/query/transaction-redundant-progress-writes.test.js": "77d5ea8c6802cf14ef7898ed6558a349827cd6a5b691e33777f786e43c91ea30",
+    "test/query/transaction-coordinator-participant-protocol.test.js": "b1f99243e50e762b586830ef80f1809a464c46af9cb788806f99839854514f92",
+    "test/entrypoint/application-database-runtime-composition.test.js": "41d2785fcb65d76b5e968d6154e5738926b39cc9009892997c716033aa0c121d"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "summary": "Pure-ASCII 8-point contract-first transition record authored at solve/quests/application-database-transaction-outcome-contract/evidence/transition-record.md capturing approved E1-E4 decisions, disjoint ownership matrix, and supersessions; verified by audit:documentation-current and audit:doc-ascii."
+    },
+    {
+      "id": "topology-liveness-and-volatile-session-repairs",
+      "passed": true,
+      "testFile": "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js",
+      "summary": "Unified participant-wire NOT_ACTIVE and non-retryable topology refusals into REFUSED (clearing deferRetry), stripped deferRetry on unsealed PREPARE topology refusals (verified directly through routeParticipantTransactionRequest), fixed LEADER_REDIRECT write fast-fail and read staging-refusal fast-fail, eliminated sticky deferRetry contamination in mergeFailureRetryDetails, made validateObservedTableEpochs pure with explicit recordObservedTableEpochs, added open-transaction table epoch pinning, superseded unbound-rollback fast-fail, and STATEMENT_AUTOCOMMIT expectedTransactionId/relinquishSessionCustody/unresolved-rollback propagation; verified on adam-laptop (a1cf44693355, f07792dd93ec) and lenovo-laptop (18a34b495799)."
+    },
+    {
+      "id": "coordinator-settlement-and-prompt-recovery-handoff",
+      "passed": true,
+      "testFile": "test/query/distributed-transaction-outcome-settlement-and-liveness.test.js",
+      "summary": "Added canonical distributed-transaction-settlement-outcome.js owner enforcing all five E2 invariants for abort_decided_cleanup_pending (including strict custody checks under recoveredTransactionIds and detachment from transactionsBySession), fail-closed redriven-rollback settlement on adopted COMMIT or missing custody handoff, try/catch fail-closed settlement on rollbackOwned protocol throws, strict expectedTransactionId matching on COMMIT/ROLLBACK, E3 fail-closed pre-commit freeze cleanup without stamping commitPointReached:false on recovery-discovered rows, and bounded single-flight event-driven recovery handoff on session custody relinquishment with periodic recovery retained as fallback."
+    },
+    {
+      "id": "public-error-contract-and-cross-ingress-alignment",
+      "passed": true,
+      "testFile": "test/query/application-database-transaction-outcome-contract.test.js",
+      "summary": "Added immutable provenance, transactionOutcome, transactionSettlement, and storageRetrySafe fields on ApplicationDatabaseError with unexported Core WeakSet/token branding and named-outcome recoverApplicationCallbackError requiring rolled_back + callback provenance + rollbackError===null (retaining QUERY_FAILED for callback throws), hardened option reads against Object.prototype pollution via strict own-data descriptors and Proxy-in-prototype spoofing via util.types.isNativeError, cleared top-level deferred/retryAfterMs whenever storageRetrySafe !== true, sanitized engine/startup/outcome-unknown messages, aligned autocommit unknown outcome and PGWire 40001/08007 semantics (including gating explicit sqlState 40001), and persisted docs in architecture/application-database-sessions.md, docs/execution-semantics.md, and regenerated docs/current-capabilities-and-limitations.md."
+    },
+    {
+      "id": "twelve-generic-witnesses-and-negative-controls",
+      "passed": true,
+      "testFile": "test/query/application-database-transaction-outcome-contract.test.js",
+      "summary": "All 12 required generic Core-owned witnesses and all negative controls (including Round 1 B1-B4 and NB1-NB4 regressions) passed on adam-laptop (9/9 suites, 989/989 assertions including real embedded runtime facade and consumer-ratchet integration suites on a1cf44693355, plus post-final-cleanup reverify 2/2 suites, 571/571 assertions on f07792dd93ec) and lenovo-laptop (11/11 suites, 437/437 assertions on 18a34b495799, plus post-PGWire-refactor 3/3 suites, 102/102 assertions on ce32a283014e) with zero failures and zero topology leaks."
+    },
+    {
+      "id": "red-on-revert-evidence",
+      "passed": true,
+      "summary": "Verified on adams-gamla: full src/ revert to f4382815a fails both new witness suites RED (W1_EXIT=1, W2_EXIT=1), and all 7 surgical behavioral single-fix reverts (R1 mergeFailureRetryDetails 5 fails, R2 redirect write fast-fail 3 fails, R3 PGWire 40001/08007 8 fails, R4 participant-wire NOT_ACTIVE fail, R5 Core provenance brand 6 fails, R6 autocommit DECISION_IN_DOUBT 7 fails, R7 E2 recovery custody 5 fails) fail behaviorally RED."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "summary": "Full npm run test:static passed 39/39 audits (static-audits: all 39 audits passed, 0 ESLint warnings) on tv-dator (snapshot c2cd6315a3e4, finish 57C CPU / 32.9C NVMe) with refreshed test/shards/ (sealByteDigest a0fdf4aa8be0bb57b78dd2ecfe283390d75be1e972b1076495a7959379f219cb) and src/**/INDEX.md; navigability baselines tightened (two_source_fallback_reads 1578->1576, legacy_term_identifiers 2486->2484, 0 violations)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "summary": "Independent adversarial quest-review Round 2 APPROVE by subagent:653fa93c-2012-40ed-8663-944a662e7a87 (0 blocking, 0 non-blocking): verified all 25 production and 6 test SHA-256 digests + sealByteDigest a0fdf4aa8be0bb57b78dd2ecfe283390d75be1e972b1076495a7959379f219cb, verified B1-B4 and NB1-NB4 fixes with live adversarial probes, verified R28/R29 Core independence, pure ASCII, <= 800 line src files, and all Round 2 lab logs (989+437 assertions, 39/39 static audits, red-on-revert)."
+    }
+  ]
+}

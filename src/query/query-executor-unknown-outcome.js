@@ -4,9 +4,19 @@ import {TRANSPORT_DELIVERY_OUTCOME_REASON_CODE} from
   '../transport/transport-semantic-outcome.js';
 import {isWriteOutcomeUnknown} from '../partition/partition-write-kernel.js';
 import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from '../partition/partition-service-constants.js';
-import {PARTICIPANT_TRANSACTION_FAILURE_CODE} from
-  '../partition/partition-participant-transaction-constants.js';
+import {
+  PARTICIPANT_TRANSACTION_FAILURE_CODE,
+  PARTICIPANT_TRANSACTION_REFUSAL_CAUSE,
+  PARTICIPANT_TRANSACTION_SESSION_PHASE,
+} from '../partition/partition-participant-transaction-constants.js';
+import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../partition/partition-membership-recovery-constants.js';
 import {QUERY_ERROR_CODE} from './query-constants.js';
+import {
+  isIrrecoverableActiveParticipantSessionFailure,
+  isNonRetryableTopologyParticipantFailure,
+} from './sql-query-engine-participant-wire.js';
 
 // The executor's partition delivery is the one owner that re-delivers a
 // write whose outcome is not known. A write is delivered under one entryId
@@ -70,23 +80,45 @@ const SETTLED_PARTICIPANT_STAGING_FAILURE_CODES = Object.freeze(new Set([
   PARTICIPANT_TRANSACTION_FAILURE_CODE.DETERMINISM_SELF_CHECK_FAILED,
   PARTICIPANT_TRANSACTION_FAILURE_CODE.UNREPLICATED_LOCAL_MUTATION,
   PARTICIPANT_TRANSACTION_FAILURE_CODE.CONNECTION_SERVED_LEGACY,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_UNAVAILABLE,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.REMOVAL_FENCED,
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+  PARTICIPANT_TRANSACTION_SESSION_PHASE.DOOMED,
+  PARTICIPANT_TRANSACTION_REFUSAL_CAUSE.LOCK_CONFLICT,
+  QUERY_ERROR_CODE.LOCK_NOT_AVAILABLE,
+  QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+  QUERY_ERROR_CODE.TOPOLOGY_TRANSITION_ACTIVE,
 ]));
 
 function isNonEmptyString(value) {
   return typeof value === STRING_TYPE && value.length > 0;
 }
 
+function isSettledParticipantStagingFailure(failure) {
+  if (!failure || typeof failure !== 'object' || isWriteOutcomeUnknown(failure)) {
+    return false;
+  }
+  if (isIrrecoverableActiveParticipantSessionFailure(failure) ||
+      isNonRetryableTopologyParticipantFailure(failure)) {
+    return true;
+  }
+  if (failure.deferRetry === true) {
+    return false;
+  }
+  return SETTLED_PARTICIPANT_STAGING_FAILURE_CODES.has(failure.failureCode) ||
+    SETTLED_PARTICIPANT_STAGING_FAILURE_CODES.has(failure.errorCode) ||
+    failure.refusalCause === PARTICIPANT_TRANSACTION_REFUSAL_CAUSE.LOCK_CONFLICT;
+}
+
 function isSettledWriteFailureAnswer(answer, isParticipantStagingWrite = false) {
   if (answer?.committed === true) {
     return true;
   }
-  if (!isParticipantStagingWrite || answer?.deferRetry === true) {
+  if (!isParticipantStagingWrite) {
     return false;
   }
-  if (answer?.errorCode === QUERY_ERROR_CODE.LOCK_NOT_AVAILABLE) {
-    return true;
-  }
-  return SETTLED_PARTICIPANT_STAGING_FAILURE_CODES.has(answer?.failureCode);
+  return isSettledParticipantStagingFailure(answer);
 }
 
 function resolveNonUnknownAnswerDecision(entryId, unresolved) {
@@ -306,5 +338,6 @@ export {
   UNKNOWN_OUTCOME_DECISION,
   UNKNOWN_OUTCOME_REDELIVERY_MAX_DELAY_MS,
   createUnknownOutcomeRedelivery,
+  isSettledParticipantStagingFailure,
   withWriteEntryIdentity,
 };

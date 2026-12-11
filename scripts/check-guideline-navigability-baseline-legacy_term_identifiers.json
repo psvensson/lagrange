@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-10T23:36:34.658Z",
-  "rawViolationCount": 2486,
+  "generatedAt": "2026-12-11T13:57:53.291Z",
+  "rawViolationCount": 2484,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-local-diagnostics-methods.js",
@@ -10724,7 +10724,7 @@
     },
     {
       "filePath": "src/node/replica-handler-participant-cutover.js",
-      "line": 174,
+      "line": 180,
       "column": 4,
       "functionName": "queryDrainRefusalFields",
       "kind": "legacy_term_identifiers",
@@ -11048,7 +11048,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 464,
+      "line": 480,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11057,7 +11057,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 465,
+      "line": 481,
       "column": 4,
       "functionName": "retryRetiredPlans",
       "kind": "legacy_term_identifiers",
@@ -11066,7 +11066,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 605,
+      "line": 621,
       "column": 35,
       "functionName": "handleRemoveReplica",
       "kind": "legacy_term_identifiers",
@@ -11192,7 +11192,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 89,
+      "line": 92,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11201,7 +11201,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 95,
+      "line": 98,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11210,7 +11210,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 114,
+      "line": 117,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11219,7 +11219,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 118,
+      "line": 121,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11228,7 +11228,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 245,
+      "line": 248,
       "column": 59,
       "functionName": "report",
       "kind": "legacy_term_identifiers",
@@ -11237,7 +11237,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 260,
+      "line": 263,
       "column": 9,
       "functionName": "report",
       "kind": "legacy_term_identifiers",
@@ -11246,7 +11246,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 450,
+      "line": 453,
       "column": 9,
       "functionName": "armIfStalled",
       "kind": "legacy_term_identifiers",
@@ -11255,7 +11255,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 454,
+      "line": 457,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11264,7 +11264,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 458,
+      "line": 461,
       "column": 10,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11273,7 +11273,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 459,
+      "line": 462,
       "column": 8,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11282,7 +11282,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 464,
+      "line": 467,
       "column": 13,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11291,7 +11291,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 467,
+      "line": 470,
       "column": 52,
       "functionName": "lastObserved",
       "kind": "legacy_term_identifiers",
@@ -11300,7 +11300,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 478,
+      "line": 481,
       "column": 46,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11327,7 +11327,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-execution-gate-methods.js",
-      "line": 367,
+      "line": 368,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11336,7 +11336,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-execution-gate-methods.js",
-      "line": 372,
+      "line": 373,
       "column": 13,
       "functionName": "isMergeParticipantTransitionAllowed",
       "kind": "legacy_term_identifiers",
@@ -11534,7 +11534,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-coordinator.js",
-      "line": 217,
+      "line": 256,
       "column": 6,
       "functionName": "constructor",
       "kind": "legacy_term_identifiers",
@@ -11543,7 +11543,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-coordinator.js",
-      "line": 400,
+      "line": 438,
       "column": 11,
       "functionName": "acknowledgeParticipant",
       "kind": "legacy_term_identifiers",
@@ -11552,7 +11552,7 @@
     },
     {
       "filePath": "src/partition/managed-workflow-record-coordinator.js",
-      "line": 434,
+      "line": 468,
       "column": 11,
       "functionName": "authorizeParticipantStart",
       "kind": "legacy_term_identifiers",
@@ -12446,24 +12446,6 @@
       "line": 424,
       "column": 8,
       "functionName": "updateTablePolicy",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/application-database.js",
-      "line": 98,
-      "column": 37,
-      "functionName": "resolveFailureString",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/query/application-database.js",
-      "line": 101,
-      "column": 4,
-      "functionName": "resolveFailureString",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
       "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
@@ -15746,7 +15728,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 52,
+      "line": 68,
       "column": 45,
       "functionName": "normalizeOptionalQueryString",
       "kind": "legacy_term_identifiers",
@@ -15755,7 +15737,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 56,
+      "line": 72,
       "column": 4,
       "functionName": "normalizeOptionalQueryString",
       "kind": "legacy_term_identifiers",
@@ -15764,7 +15746,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 260,
+      "line": 276,
       "column": 57,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -15773,7 +15755,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 263,
+      "line": 279,
       "column": 54,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -15782,7 +15764,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-failure.js",
-      "line": 264,
+      "line": 280,
       "column": 4,
       "functionName": "resolveRedirectParticipantNodeId",
       "kind": "legacy_term_identifiers",
@@ -16151,7 +16133,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-select-execution.js",
-      "line": 161,
+      "line": 180,
       "column": 6,
       "functionName": "buildAuthoritativeSystemTableReadOptions",
       "kind": "legacy_term_identifiers",
@@ -19544,7 +19526,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 145,
+      "line": 146,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19553,7 +19535,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 154,
+      "line": 155,
       "column": 28,
       "functionName": "releaseInvocationHostCall",
       "kind": "legacy_term_identifiers",
@@ -19562,7 +19544,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 300,
+      "line": 301,
       "column": 25,
       "functionName": "spawnCellWorker",
       "kind": "legacy_term_identifiers",

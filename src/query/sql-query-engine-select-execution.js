@@ -18,6 +18,9 @@ import {
 import {PARTICIPANT_ENLISTMENT_MODE} from
   './distributed/distributed-transaction-coordinator-constants.js';
 import {
+  recordObservedTableEpochs, validateObservedTableEpochs,
+} from './distributed/distributed-transaction-participant-set.js';
+import {
   executeLockingReadReservations,
   isLockingReadAst,
 } from './sql-locking-read-execution.js';
@@ -72,28 +75,44 @@ const {
   isRetryableControlPlaneError,
 } = SQL_QUERY_ENGINE_SHARED;
 
+function selectTableEpochEntries(engine, ast) {
+  return collectAllBaseTableNames(ast).map((name) => {
+    const info = engine.getTableInfo?.(name);
+    const version = info && !engine.isSystemTable?.(name) ?
+      (engine.resolveActivePartitionVersion?.(info) ?? info.partitionVersion ?? null) : null;
+    return [name, version];
+  });
+}
+
+function selectEnlistOptions(lockingRead, opts) {
+  return {
+    durableBeforePrepare: lockingRead,
+    failFastOnEmptyNoHandlerRoute: true,
+    ...(opts.timeoutMs !== undefined ? {timeoutMs: opts.timeoutMs} : {}),
+    ...(opts.timeoutBudget ? {timeoutBudget: opts.timeoutBudget} : {}),
+    ...(opts.cancellationToken ? {cancellationToken: opts.cancellationToken} : {}),
+  };
+}
+
 async function enlistTransactionSelectParticipants(
-  ast, distributedPlan, transactionRead, queryOptions = {},
+  engine, sessionId, ast, distributedPlan, transactionRead, queryOptions = {},
 ) {
   if (!transactionRead) return null;
+  const tx = engine.transactionCoordinator?.transactionsBySession?.get(sessionId) ?? null;
+  const tableEpochs = selectTableEpochEntries(engine, ast);
+  const epochFailure = validateObservedTableEpochs(tx, tableEpochs,
+    {skipIfPristine: transactionRead.isPristineBeforeRead?.() === true});
+  if (epochFailure) return epochFailure;
   const allParticipants = Array.from(distributedPlan.tablePlans.values())
     .flatMap((plan) => plan.partitions);
   const lockingRead = isLockingReadAst(ast);
+  const mode = lockingRead ?
+    PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE : PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ;
   const enlisted = await transactionRead.enlist(
-    allParticipants,
-    lockingRead ?
-      PARTICIPANT_ENLISTMENT_MODE.AUTHORITATIVE :
-      PARTICIPANT_ENLISTMENT_MODE.VOLATILE_READ,
-    {
-      durableBeforePrepare: lockingRead,
-      failFastOnEmptyNoHandlerRoute: true,
-      ...(queryOptions.timeoutMs !== undefined ? {timeoutMs: queryOptions.timeoutMs} : {}),
-      ...(queryOptions.timeoutBudget ? {timeoutBudget: queryOptions.timeoutBudget} : {}),
-      ...(queryOptions.cancellationToken ?
-        {cancellationToken: queryOptions.cancellationToken} : {}),
-    },
-  );
-  return enlisted.success === true ? null : enlisted;
+    allParticipants, mode, selectEnlistOptions(lockingRead, queryOptions));
+  if (enlisted.success !== true) return enlisted;
+  recordObservedTableEpochs(tx, tableEpochs);
+  return null;
 }
 
 const ADMISSIBLE_SYSTEM_TABLE_SELECT_READ_MODES = Object.freeze([
@@ -501,7 +520,7 @@ class SQLQueryEngineSelectExecution extends SQLQueryEngineBootstrapRoutingOverla
             transactionRead, preferSameLatencyGroup,
           );
           const enlistmentFailure = await enlistTransactionSelectParticipants(
-            ast, distributedPlan, transactionRead, attemptOpts,
+            this, sessionId, ast, distributedPlan, transactionRead, attemptOpts,
           );
           if (enlistmentFailure) return enlistmentFailure;
           const executionStartTimeMs = Date.now();

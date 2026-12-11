@@ -22,8 +22,11 @@
  * @module query/distributed/distributed-transaction-commit-point
  */
 
+import {PARTICIPANT_COMMIT_OUTCOME} from '../../constants/index.js';
 import {TRANSACTION_STATUS} from
   './distributed-transaction-coordinator-constants.js';
+import {TRANSACTION_SETTLEMENT_STATE} from
+  './distributed-transaction-settlement-outcome.js';
 
 const COMMIT_POINT_REACHED_FIELD = 'commitPointReached';
 // Ended-transaction records kept (oldest dropped first; a dropped record
@@ -54,27 +57,67 @@ function commitPointReached(tx) {
     tx?.status === TRANSACTION_STATUS.COMMITTED;
 }
 
+const ENDED_SETTLEMENT_UNKNOWN = Object.freeze({
+  settledOutcome: PARTICIPANT_COMMIT_OUTCOME.UNKNOWN,
+  settlement: TRANSACTION_SETTLEMENT_STATE.UNRESOLVED,
+});
+const ENDED_SETTLEMENT_ROLLED_BACK = Object.freeze({
+  settledOutcome: PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED,
+  settlement: TRANSACTION_SETTLEMENT_STATE.ROLLED_BACK,
+});
+const ENDED_SETTLEMENT_COMMITTED = Object.freeze({
+  settledOutcome: PARTICIPANT_COMMIT_OUTCOME.COMMITTED,
+  settlement: TRANSACTION_SETTLEMENT_STATE.COMMITTED,
+});
+
+function resolveEndedSettlement(tx) {
+  let settled = ENDED_SETTLEMENT_UNKNOWN;
+  if (tx?.recoveryDiscovered === true) {
+    settled = ENDED_SETTLEMENT_UNKNOWN;
+  } else if (
+    tx?.status === TRANSACTION_STATUS.ROLLED_BACK &&
+    !commitPointReached(tx)
+  ) {
+    settled = ENDED_SETTLEMENT_ROLLED_BACK;
+  } else if (tx?.status === TRANSACTION_STATUS.COMMITTED) {
+    settled = ENDED_SETTLEMENT_COMMITTED;
+  }
+  return settled;
+}
+
 /**
  * Stamp a failed COMMIT answer with the transaction's commit point.
+ * When `tx.recoveryDiscovered === true` and the commit point is not known to
+ * have been reached, omit `commitPointReached` rather than stamping `false`
+ * so consumers fail closed to UNKNOWN (E3).
  * @param {Object} result - The commit protocol result.
  * @param {Object} tx - Transaction state.
  * @return {Object} The result (stamped when failed).
  */
 function withCommitPoint(result, tx) {
   if (result?.success !== false) return result;
-  return {...result, [COMMIT_POINT_REACHED_FIELD]: commitPointReached(tx)};
+  const reached = commitPointReached(tx);
+  if (tx?.recoveryDiscovered === true && !reached) {
+    return result;
+  }
+  return {...result, [COMMIT_POINT_REACHED_FIELD]: reached};
 }
 
 /**
  * Stamp an error thrown out of the commit protocol with the transaction's
  * commit point, so its failed answer still carries the fact.
+ * Never stamps `commitPointReached: false` on a `recoveryDiscovered`
+ * transaction (E3).
  * @param {Error} error - The thrown error.
  * @param {Object} tx - Transaction state.
  * @return {Error} The error.
  */
 function stampThrownCommitPoint(error, tx) {
   if (error && typeof error === 'object') {
-    error[COMMIT_POINT_REACHED_FIELD] = commitPointReached(tx);
+    const reached = commitPointReached(tx);
+    if (tx?.recoveryDiscovered !== true || reached) {
+      error[COMMIT_POINT_REACHED_FIELD] = reached;
+    }
   }
   return error;
 }
@@ -91,27 +134,40 @@ function createEndedTransactionRecords() {
      * @param {Object} tx - The ended transaction.
      */
     record(tx) {
-      bySession.delete(tx.sessionId);
-      bySession.set(tx.sessionId, Object.freeze({
+      const reached = commitPointReached(tx);
+      const endedSettlement = resolveEndedSettlement(tx);
+      const entry = {
         transactionId: tx.transactionId,
-        [COMMIT_POINT_REACHED_FIELD]: commitPointReached(tx),
-      }));
+        settledOutcome: endedSettlement.settledOutcome,
+        settlement: endedSettlement.settlement,
+      };
+      if (tx?.recoveryDiscovered !== true || reached) {
+        entry[COMMIT_POINT_REACHED_FIELD] = reached;
+      }
+      bySession.delete(tx.sessionId);
+      bySession.set(tx.sessionId, Object.freeze(entry));
       if (bySession.size > ENDED_TRANSACTION_RECORD_LIMIT) {
         bySession.delete(bySession.keys().next().value);
       }
     },
     /**
-     * The commit-point fields for a COMMIT that found no transaction.
+     * The commit-point fields for a COMMIT/ROLLBACK that found no transaction.
      * @param {string} sessionId - Session ID.
-     * @param {?string} [transactionId] - The COMMIT's own transaction, when
+     * @param {?string} [transactionId] - The operation's own transaction, when
      *   known: another transaction's record never answers for it.
-     * @return {Object} {commitPointReached, transactionId} from the record,
-     *   or {} when there is none or it is another transaction's (unknown).
+     * @return {Object} {commitPointReached, transactionId, settledOutcome,
+     *   settlement} from the record, or {} when absent or mismatched.
      */
-    commitPointFor(sessionId, transactionId = null) {
+    commitPointFor(sessionId, transactionId = undefined) {
       const ended = bySession.get(sessionId);
-      if (!ended || (transactionId && ended.transactionId !== transactionId)) {
+      if (!ended) {
         return {};
+      }
+      if (transactionId !== undefined && transactionId !== null) {
+        if (typeof transactionId !== 'string' ||
+            ended.transactionId !== transactionId) {
+          return {};
+        }
       }
       return {...ended};
     },

@@ -217,6 +217,18 @@ the callback API. The current lifecycle permits one runtime start per process
 lifetime. A start requires the node's host identity (\`NODE_HOST_ID\` or
 configuration \`node.hostId\`, the machine it runs on) and is refused without it.
 
+Rejected queries and callback transactions surface a frozen, Core-branded
+\`ApplicationDatabaseError\` carrying immutable \`provenance\`,
+\`transactionOutcome\`, \`transactionSettlement\`, and \`storageRetrySafe\`
+fields alongside \`recoverApplicationCallbackError(error)\`. Storage-level
+retry safety (\`storageRetrySafe: true\`) establishes only that storage did not
+commit (completed rollback or an irrevocable durable \`ROLLBACK\` retained
+under recovery custody); it never implies callback replay safety for external
+side effects, and Core never auto-replays user callbacks. Callback exceptions
+unwrap through \`recoverApplicationCallbackError(error)\` only when rollback
+completed cleanly (\`transactionSettlement: 'rolled_back'\`,
+\`rollbackError: null\`).
+
 Code that constructs \`BootstrapService\` or \`NodeJoiningService\` directly
 must first reserve the node's boot incarnation with the exported
 \`reserveBootIncarnation(dataDir)\` and pass it as \`bootIncarnation\`; both

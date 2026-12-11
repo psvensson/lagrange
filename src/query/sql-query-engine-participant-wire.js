@@ -19,13 +19,15 @@
  * - the write kernel's unknown outcome is UNKNOWN (retried under the same
  *   identity, never success and never definitive noncommitment);
  * - an answer that defers (a reservation, a decision reaching a PREPARE in
- *   flight, a removal fence) or a retryable kernel refusal is DEFER: the
+ *   flight, a cutover pause) or a retryable kernel refusal is DEFER: the
  *   same request is asked again, it is never PREPARED;
+ * - an absent volatile session (NOT_ACTIVE, lost with its leader) and
+ *   non-retryable topology or removal fences are definitive REFUSED,
+ *   overriding deferRetry: never retried on volatile sessions, and the
+ *   coordinator decides ROLLBACK;
  * - any other typed refusal is REFUSED: definitive, never retried (a durable
  *   PREPARE refusal and its cause, a terminal row, a doomed or refused
- *   session statement, an identity or binding refusal);
- * - a session that is not active here (lost with its leader) keeps the
- *   bounded attempt retry, then fails: the coordinator decides ROLLBACK.
+ *   session statement, an identity or binding refusal).
  *
  * @module query/sql-query-engine-participant-wire
  */
@@ -42,6 +44,9 @@ import {
   PARTICIPANT_TRANSACTION_STATE,
 } from '../partition/partition-participant-transaction-constants.js';
 import {
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR,
+} from '../partition/partition-membership-recovery-constants.js';
+import {
   beginEntryIdOf,
   decisionEntryIdOf,
   outcomeEntryIdOf,
@@ -49,6 +54,7 @@ import {
   unboundRollbackEntryIdOf,
 } from '../partition/partition-participant-transaction-bytes.js';
 import {
+  QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
   QUERY_OPERATION,
 } from './query-constants.js';
@@ -100,9 +106,29 @@ const OPERATION_FAILURE_MESSAGE = Object.freeze({
   [QUERY_OPERATION.COMMIT]: QUERY_ERROR_MSG.COMMIT_FAILED,
   [QUERY_OPERATION.ROLLBACK]: QUERY_ERROR_MSG.ROLLBACK_FAILED,
 });
+const NON_RETRYABLE_TOPOLOGY_PARTICIPANT_FAILURE_CODES = Object.freeze(new Set([
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_UNAVAILABLE,
+  PARTICIPANT_TRANSACTION_FAILURE_CODE.REMOVAL_FENCED,
+  PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED,
+  QUERY_ERROR_CODE.STALE_PARTITION_EPOCH,
+  QUERY_ERROR_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+]));
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
+}
+
+function isNonRetryableTopologyParticipantFailure(answer) {
+  return Boolean(
+    answer &&
+    (NON_RETRYABLE_TOPOLOGY_PARTICIPANT_FAILURE_CODES.has(answer.failureCode) ||
+      NON_RETRYABLE_TOPOLOGY_PARTICIPANT_FAILURE_CODES.has(answer.errorCode)),
+  );
+}
+
+function isIrrecoverableActiveParticipantSessionFailure(answer) {
+  return answer?.failureCode === PARTICIPANT_TRANSACTION_FAILURE_CODE.NOT_ACTIVE;
 }
 
 /**
@@ -208,15 +234,24 @@ function dispositionOf(answer) {
   if (isWriteOutcomeUnknown(answer)) {
     return PARTICIPANT_ANSWER_DISPOSITION.UNKNOWN;
   }
+  if (isIrrecoverableActiveParticipantSessionFailure(answer) ||
+      isNonRetryableTopologyParticipantFailure(answer)) {
+    return PARTICIPANT_ANSWER_DISPOSITION.REFUSED;
+  }
   if (answer?.deferRetry === true ||
       isRetryableWriteFailureCode(answer?.failureCode)) {
     return PARTICIPANT_ANSWER_DISPOSITION.DEFER;
   }
-  if (answer?.failureCode === PARTICIPANT_TRANSACTION_FAILURE_CODE.NOT_ACTIVE ||
-      !isNonEmptyString(answer?.failureCode)) {
+  if (!isNonEmptyString(answer?.failureCode)) {
     return null;
   }
   return PARTICIPANT_ANSWER_DISPOSITION.REFUSED;
+}
+
+function resolveFailureDeferRetry(resolved, captured) {
+  return resolved === PARTICIPANT_ANSWER_DISPOSITION.REFUSED ?
+    false :
+    captured.deferRetry === true;
 }
 
 /**
@@ -240,9 +275,9 @@ function participantFailureOf(operation, answer, disposition = undefined) {
   if (isNonEmptyString(captured.errorCode)) {
     failure.errorCode = captured.errorCode;
   }
-  failure.deferRetry = captured.deferRetry === true;
   const resolved = disposition === undefined ? dispositionOf(captured) :
     disposition;
+  failure.deferRetry = resolveFailureDeferRetry(resolved, captured);
   if (resolved !== null) {
     failure[PARTICIPANT_ANSWER_DISPOSITION_FIELD] = resolved;
   }
@@ -416,8 +451,12 @@ function participantDeliveryKeyOf({transactionId, partitionId, operation}) {
 }
 
 export {
+  NON_RETRYABLE_TOPOLOGY_PARTICIPANT_FAILURE_CODES,
   beginAnswerOf,
   committedAnswerOf,
+  dispositionOf,
+  isIrrecoverableActiveParticipantSessionFailure,
+  isNonRetryableTopologyParticipantFailure,
   isParticipantTransactionAnswer,
   isTerminalParticipantDecisionAnswer,
   participantDeliveryAnswerOf,

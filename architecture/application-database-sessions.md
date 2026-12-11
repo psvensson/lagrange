@@ -48,11 +48,11 @@ This follows the system model: public request paths converge on the one
 ```js
 const runtime = createEmbeddedLagrange({configuration});
 await runtime.start();
-const db = runtime.openApplicationDatabase({applicationId: 'lagrange-images'});
+const db = runtime.openApplicationDatabase({applicationId: 'example-app'});
 
-const image = await db.transaction(async (tx) => {
-  await tx.query('INSERT INTO images (id, body) VALUES (?, ?)', [id, body]);
-  return tx.query('SELECT * FROM images WHERE id = ?', [id]);
+const record = await db.transaction(async (tx) => {
+  await tx.query('INSERT INTO records (id, body) VALUES (?, ?)', [id, body]);
+  return tx.query('SELECT * FROM records WHERE id = ?', [id]);
 });
 
 await runtime.stop();
@@ -106,16 +106,24 @@ or, before commit begins:
 `OPEN -> DRAINING -> ROLLING_BACK -> CLOSED`
 
 After `BEGIN` succeeds, each accepted statement is synchronously appended to
-one serialized promise tail. When the callback settles, admission changes to
-`DRAINING` before any await; the owner drains every already-admitted statement,
-then rechecks the first statement/callback failure. This makes unawaited and
-parallel calls deterministic and prevents COMMIT overtaking in-flight work.
+one serialized promise tail and tagged with `expectedTransactionId` from
+`BEGIN`. The facade also passes `expectedTransactionId` on `COMMIT` and
+`ROLLBACK`; missing, stale, or mismatched transaction identity fails closed and
+never falls back to another transaction held by the session. When the callback
+settles, admission changes to `DRAINING` before any await; the owner drains
+every already-in-flight statement, then rechecks the authoritative failure
+precedence. This makes unawaited and parallel calls deterministic and prevents
+`COMMIT` from overtaking in-flight work.
 
-Synchronous validation failure also records the transaction's first failure
-before throwing, so catching it cannot permit commit. After the first failure,
-later queued calls settle with that failure without reaching `SqlCore`. Every
-inherited record except `CLOSED` counts as nested; only a closed delayed
-descendant may begin a fresh top-level transaction.
+Statement failures (`firstStatementFailure`) and callback throws
+(`callbackFailure`) are tracked separately. Once `callbackFailure` is recorded,
+queued statements that have not been dispatched stop before `SqlCore`, while
+any statement already in flight drains to completion; if an in-flight statement
+fails authoritatively, `firstStatementFailure` takes precedence over
+`callbackFailure`. Synchronous validation failure also records the
+transaction's first failure before throwing, so catching it cannot permit
+commit. Every inherited record except `CLOSED` counts as nested; only a closed
+delayed descendant may begin a fresh top-level transaction.
 
 Any statement failure dooms the transaction even if callback code catches the
 promise. A pre-commit failure issues exactly one `ROLLBACK`. Once `COMMIT` starts,
@@ -203,13 +211,126 @@ internal result.
 | Canonical SQL composition has no router | `SQL_CORE_UNAVAILABLE` | Startup fails closed before returning an opener. |
 | Invalid query/params/callback | `INVALID_ARGUMENT` | Reject before executing SQL. |
 | Raw transaction-control SQL | `TRANSACTION_CONTROL_RESERVED` | Canonical parsed-AST boundary refuses it. |
-| `SqlCore` returns `success:false` | Preserved owned `errorCode`, or `QUERY_FAILED` | Throw immutable `ApplicationDatabaseError`; copy only known retry/deferred metadata. |
-| `SqlCore` throws | Preserved primitive `code`, or `QUERY_FAILED` | The `cause` is a frozen null-prototype `{code, message}` of primitive strings (or `null`); the thrown engine error (stack, participant, node, partition or address fields) never reaches the application. |
+| `SqlCore` returns `success:false` | Preserved owned `errorCode`, or `QUERY_FAILED` | Throw frozen Core-branded `ApplicationDatabaseError` with `provenance`, `transactionOutcome`, `transactionSettlement`, and `storageRetrySafe`; clear `deferred: false` and `retryAfterMs: null` whenever the authoritative outcome does not permit retry. |
+| `SqlCore` throws | Preserved primitive `code`, or `QUERY_FAILED` | The `cause` is a sanitized frozen null-prototype `{code, message}` of primitive strings (or `null`); raw engine errors and topology values (stack, participant, node, partition, or address fields) never cross the public boundary or `toJSON()`. |
 | `EXPLAIN DISTRIBUTED` from an application session | `DIAGNOSTIC_STATEMENT_RESERVED` | Refused by the statement policy before the planner runs. |
 | Nested active callback transaction | `TRANSACTION_NESTED` | Refuse before `BEGIN`. |
 | Transaction handle after draining/settlement | `TRANSACTION_CLOSED` | Refuse before reaching `SqlCore`. |
-| Callback/statement failure after `BEGIN`, before commit | Original typed error | Attempt one rollback. A rollback failure is normalized into the immutable `rollbackError` field without replacing the original error. |
-| Failed/deferred/uncertain `COMMIT` | Commit typed error | Propagate it; issue no rollback. |
+| Callback throws after `BEGIN`, before commit | `QUERY_FAILED` (`provenance: 'application_callback'`) | Attempt one identity-bound `ROLLBACK`. When rollback completes cleanly, set `transactionOutcome: 'not_committed'`, `transactionSettlement: 'rolled_back'`, `storageRetrySafe: true`, `rollbackError: null`, and expose the exact thrown value only through `recoverApplicationCallbackError(error)`. |
+| Statement failure after `BEGIN`, before commit | Authoritative SQL/authority error | Attempt one identity-bound `ROLLBACK`. A rollback failure is recorded in immutable `rollbackError` without replacing primary `cause`; when rollback is unresolved, fail closed (`transactionOutcome: 'unknown'`, `transactionSettlement: 'unresolved'`, `storageRetrySafe: false`, `deferred: false`, `retryAfterMs: null`). |
+| Failed/deferred/uncertain `COMMIT` or ambiguous multi-partition autocommit | `TRANSACTION_OUTCOME_UNKNOWN` (`provenance: 'ambiguous_outcome'`) | Propagate without issuing a competing rollback; always set `transactionOutcome: 'unknown'`, `transactionSettlement: 'unresolved'`, `storageRetrySafe: false`, `deferred: false`, `retryAfterMs: null`. |
+
+## Transaction outcome and settlement contract
+
+Every rejection from `ApplicationDatabase` uses the single frozen
+`ApplicationDatabaseError` envelope carrying additive immutable fields:
+
+- `provenance` (`APPLICATION_DATABASE_FAILURE_PROVENANCE`):
+  `'application_callback'`, `'sql_statement'`, `'transaction_admission'`,
+  `'infrastructure_authority'`, `'rollback_failure'`, or `'ambiguous_outcome'`.
+- `transactionOutcome` (`APPLICATION_DATABASE_TRANSACTION_OUTCOME`):
+  `'not_committed'`, `'committed'`, or `'unknown'`.
+- `transactionSettlement` (`APPLICATION_DATABASE_TRANSACTION_SETTLEMENT`):
+  `'not_started'`, `'rolled_back'`, `'abort_decided_cleanup_pending'`,
+  `'committed'`, or `'unresolved'`.
+- `storageRetrySafe`: `true` only when the canonical transaction owner
+  positively proves storage non-commitment; otherwise `false`.
+
+### Private Core provenance branding and callback recovery
+
+Core provenance is guarded by an unexported `WeakSet`, a private construction
+token, and an unexported `WeakMap` callback-exception vault. Publicly
+constructed `new ApplicationDatabaseError(...)` instances, callback-thrown
+objects carrying Core-like fields (`name`, `code`, `errorCode`, `operation`,
+`deferred`, `deferRetry`, `retryAfterMs`, `commitPointReached`, `provenance`,
+`storageRetrySafe`), spread copies, `Object.create` chains, prototype-mutated
+lookalikes, and `Proxy` wrappers can never mint Core provenance or
+`storageRetrySafe: true`. Standalone publicly constructed instances default to
+`provenance: null`, `transactionOutcome: 'unknown'`,
+`transactionSettlement: 'unresolved'`, and `storageRetrySafe: false`.
+
+`recoverApplicationCallbackError(error)` returns a frozen null-prototype
+outcome:
+
+- `{recovered: true, error}` ONLY when `error` is Core-branded,
+  `provenance === 'application_callback'`,
+  `transactionOutcome === 'not_committed'`,
+  `transactionSettlement === 'rolled_back'`, and `rollbackError === null`
+  (preserving exact thrown values, including primitives and `undefined`).
+- `{recovered: false, reason}` otherwise, with `reason` from
+  `APPLICATION_DATABASE_CALLBACK_RECOVERY_REASON`: `'not_core_error'`,
+  `'not_callback_failure'`, `'rollback_not_completed'`, or
+  `'unresolved_rollback_failure'`.
+
+### Durable abort versus completed rollback and prompt recovery handoff
+
+Core distinguishes completed rollback (`'rolled_back'`) from durable abort with
+pending participant cleanup (`'abort_decided_cleanup_pending'`). The coordinator
+exposes `storageRetrySafe: true` for `'abort_decided_cleanup_pending'` only
+when all five invariants hold:
+
+1. the exact transaction has an irrevocable durable `ROLLBACK` decision in
+   `sql_transactions` with a validated `decisionDigest`;
+2. no participant can subsequently commit that transaction;
+3. delayed or replayed participant requests cannot resurrect it
+   (`participantSetState === 'FROZEN'` and bound rollback tombstone rules);
+4. outstanding participant cleanup obligations remain under identifiable
+   recovery custody (`TRANSACTION_RECOVERY_OWNER_KEY` and
+   `recoveredTransactionIds`); and
+5. beginning a fresh transaction cannot violate storage correctness.
+
+Storage retry safety never implies application callback replay safety with
+respect to external side effects: Core never auto-replays user callbacks, and
+`recoverApplicationCallbackError(error)` refuses to unwrap while cleanup is
+pending (`'abort_decided_cleanup_pending'`), preserving the full authoritative
+envelope.
+
+When an ephemeral session relinquishes custody of a decided non-terminal
+transaction (`ROLLING_BACK` or `COMMITTING` with recorded `tx.decision`), the
+coordinator transfers the exact workflow to recovery custody
+(`TRANSACTION_RECOVERY_OWNER_KEY`, `WORKFLOW_ID_ONLY`) and invokes a single,
+bounded, single-flight event-driven wakeup (`requestPromptRecoveryPass()`) into
+the existing recovery sweep owner. Repeated notifications coalesce into at most
+one pass and obey existing deferral backoff without creating extra timers or
+raising sweep polling frequency; periodic recovery sweep remains the fallback.
+
+### Decision persistence, freeze cleanup, and topology-liveness rules
+
+Uncertain decision persistence remains fail-closed: without authoritative
+readback of a recorded `ROLLBACK` decision, Core never emits `'not_committed'`
+or `storageRetrySafe: true`. After a failed `freezeParticipantSet`, canonical
+rollback cleanup runs only when the exact transaction remains `ACTIVE` with
+`recoveryDiscovered !== true`, `decision == null`, and
+`commitPointReached !== true`. If `persistAdmittedParticipantSet` threw and
+marked `recoveryDiscovered = true`, Core neither stamps
+`commitPointReached: false` nor issues a competing rollback; it retains the
+transaction under recovery custody and answers `'unknown'`.
+
+Pre-`PREPARE` volatile session loss (`NOT_ACTIVE`) and split or removal
+topology fences (`TOPOLOGY_TRANSITION_ACTIVE`, `REMOVAL_FENCED`,
+`RETIRED_MEMBER_FENCED`, `STALE_PARTITION_EPOCH`) fail fast as definitive
+refusals without reopening empty sessions, contaminating retry details, or
+burning timeout budgets. Durable `PREPARED` rows survive leadership change and
+retry bound `COMMIT` atomically under their exact decision binding. Non-pristine
+explicit transactions pin the observed table partition version separately from
+`transactionEpoch` so mid-transaction epoch advances fail fast with
+`STALE_PARTITION_EPOCH` instead of mixing epochs.
+
+### Cross-ingress alignment and scope boundaries
+
+`ApplicationDatabase` and the PostgreSQL wire ingress share the canonical
+coordinator `transactionSettlement` fact: PGWire maps failures to SQLSTATE
+`40001` only when storage-retry-safe and preserves `08007` across ambiguous
+commits, ambiguous multi-partition autocommit writes, and unsettled rollbacks.
+No topology fields cross `ApplicationDatabaseError` envelopes, sanitized
+causes, or `toJSON()`.
+
+Explicit exclusions tracked as separate work items:
+
+- Architectural Limit L1 (TX1 v10 section 8.1 Leg B split-cutover barrier for
+  pre-split `PREPARED` rows); no guarantees depending on Leg B are claimed
+  here.
+- PostgreSQL wire `ErrorResponse` `DETAIL` topology redaction.
 
 ## Embedded lifecycle and shutdown ownership
 

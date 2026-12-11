@@ -2,7 +2,13 @@ import {
   isSystemTablePartition,
 } from '../bootstrap/system-partition-classification.js';
 import {QUERY_EXECUTOR_SHARED} from './query-executor-shared.js';
-import {pickTypedWriteAnswer} from '../partition/partition-write-kernel.js';
+import {
+  isWriteOutcomeUnknown,
+  pickTypedWriteAnswer,
+} from '../partition/partition-write-kernel.js';
+import {
+  PARTICIPANT_TRANSACTION_BYTES,
+} from '../partition/partition-participant-transaction-constants.js';
 import {
   OWNER_FACT_UNAVAILABLE_REASON,
 } from '../control-plane/control-plane-owner-fact-read-contract.js';
@@ -17,14 +23,21 @@ import {
 import {
   ROUTER_RESPONSE_FRAME_OVERSIZED_ERROR_CODE,
 } from '../transport/transport-error-codes.js';
+import {QUERY_OPERATION} from './query-constants.js';
 import {QUERY_RESULT_BUDGET_ERROR_CODE} from './query-result-budget.js';
+import {
+  UNKNOWN_OUTCOME_DECISION,
+  isSettledParticipantStagingFailure,
+} from './query-executor-unknown-outcome.js';
 
 const {
+  CONTROL_PLANE_WRITE_RETRY_DECISION_STATE,
   ERRORS,
   QUERY_ERROR_CODE,
   QUERY_ERROR_MSG,
   QUERY_EXECUTOR_LITERAL,
   QUERY_LOG_MSG,
+  QUERY_RESPONSE_TYPE,
   QUERY_ROUTING_REPAIR_REASON,
   normalizeParticipantRetryAfterMs,
   resolveParticipantBackpressureState,
@@ -41,6 +54,9 @@ const LOCAL_PLANNING_REFRESH_PENDING_CODES = Object.freeze([
   'serve_eligibility_unavailable',
 ]);
 const ADDRESS_NODE_SEPARATOR = '/';
+const UNBOUND_ROLLBACK_ENTRY_SUFFIX =
+  `${PARTICIPANT_TRANSACTION_BYTES.IDENTITY_SEPARATOR}` +
+  `${PARTICIPANT_TRANSACTION_BYTES.UNBOUND_ROLLBACK_ENTRY_SUFFIX}`;
 
 // A candidate failure is a thrown router Error or one delivery reading (the
 // partition's answer, or the transport outcome when undelivered); its text
@@ -408,15 +424,31 @@ function isDeterministicNonRetryableReadErrorCode(errorCode) {
     errorCode === QUERY_ERROR_CODE.STALE_PARTITION_EPOCH;
 }
 
-// Deterministic payload/frame size refusals will fail identically on every
-// replica and retry round; abort read delivery immediately on the first answer.
+function isMemberRemovalFencedFailure(failure, failureFacts) {
+  return failure?.failureCode === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED ||
+    failureFacts?.failureCode === PARTITION_MEMBERSHIP_RECOVERY_ERROR.RETIRED_MEMBER_FENCED;
+}
+
+// Deterministic payload/frame size refusals and settled participant staging
+// refusals fail identically across retry rounds; abort read delivery on the
+// first answer. Replica-local RETIRED_MEMBER_FENCED stays eligible for
+// published-leader refresh and surviving-replica failover.
 function isDeterministicNonRetryableReadFailure(failure, delivery = null) {
   const transportErrorCode = delivery ?
     deliveryTransportOf(delivery).errorCode :
     null;
-  const failureErrorCode = failureFactsOf(failure).errorCode ?? null;
-  return isDeterministicNonRetryableReadErrorCode(transportErrorCode) ||
-    isDeterministicNonRetryableReadErrorCode(failureErrorCode);
+  const failureFacts = failureFactsOf(failure);
+  const failureErrorCode = failureFacts.errorCode ?? null;
+  if (isDeterministicNonRetryableReadErrorCode(transportErrorCode) ||
+      isDeterministicNonRetryableReadErrorCode(failureErrorCode)) {
+    return true;
+  }
+  if (isWriteOutcomeUnknown(failure) || isWriteOutcomeUnknown(failureFacts) ||
+      isMemberRemovalFencedFailure(failure, failureFacts)) {
+    return false;
+  }
+  return isSettledParticipantStagingFailure(failure) ||
+    isSettledParticipantStagingFailure(failureFacts);
 }
 
 function shouldAbortFailedRedirectResponse(
@@ -435,6 +467,38 @@ function shouldAbortFailedRedirectResponse(
   );
 }
 
+function isChainedLeaderRedirectResponse(response) {
+  return response?.redirect === QUERY_RESPONSE_TYPE.LEADER_REDIRECT &&
+    Boolean(response?.leaderAddress);
+}
+
+function shouldAbortRedirectedWriteFailure({
+  executor,
+  forRead,
+  redirectFailureMessage,
+  redirectResponse,
+  redirectRetryDecision,
+  redirectUnknownDecision,
+  transport,
+}) {
+  if (forRead ||
+      redirectRetryDecision.state !== CONTROL_PLANE_WRITE_RETRY_DECISION_STATE.NONE ||
+      redirectUnknownDecision !== UNKNOWN_OUTCOME_DECISION.NONE) {
+    return false;
+  }
+  if (transport?.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.NO_HANDLER ||
+      isChainedLeaderRedirectResponse(redirectResponse)) {
+    return false;
+  }
+  if (isSettledParticipantStagingFailure(redirectResponse)) {
+    return true;
+  }
+  return !executor.isLeaderUnavailable(
+    redirectFailureMessage,
+    redirectResponse?.errorCode,
+  );
+}
+
 function resolveCaughtDeliveryErrorMessage(error) {
   return typeof error?.message === QUERY_EXECUTOR_LITERAL.STRING_STRING &&
     error.message.length > 0 ?
@@ -442,21 +506,45 @@ function resolveCaughtDeliveryErrorMessage(error) {
     ERRORS.QUERY_FAILED;
 }
 
+function isUnboundRollbackSettlement(executionOptions) {
+  if (!executionOptions || typeof executionOptions !== 'object') {
+    return false;
+  }
+  if (executionOptions.unboundRollback === true) {
+    return true;
+  }
+  if (normalizeOptionalQueryString(executionOptions.decisionDigest) !== null) {
+    return false;
+  }
+  if (executionOptions.transactionOperation === QUERY_OPERATION.ROLLBACK) {
+    return true;
+  }
+  const entryId = normalizeOptionalQueryString(executionOptions.entryId);
+  return entryId !== null && entryId.endsWith(UNBOUND_ROLLBACK_ENTRY_SUFFIX);
+}
+
+function shouldBoundNoHandlerSelectBeginWrite(
+  executionOptions, sawNoHandler, deliveryMayHaveReachedHandler, isSettlement, partitionId,
+) {
+  return executionOptions?.failFastOnEmptyNoHandlerRoute === true &&
+    sawNoHandler &&
+    !deliveryMayHaveReachedHandler &&
+    !isSettlement &&
+    !isSystemTablePartition({partitionId});
+}
+
 function canRetryEmptyWriteCandidates({
   attempt, maxAttempts, hasRoutableService, hasPartitionRecord, isSuperseded,
   sawNoHandler, deliveryMayHaveReachedHandler, readRetryLimit, partitionId, executionOptions,
 }) {
   const isSettlement = executionOptions?.postAdmissionSettlement === true;
-  if (isSuperseded && !isSettlement) {
+  if (isSuperseded && (!isSettlement || isUnboundRollbackSettlement(executionOptions))) {
     return false;
   }
-  const shouldBoundNoHandlerSelectBegin =
-    executionOptions?.failFastOnEmptyNoHandlerRoute === true &&
-    sawNoHandler &&
-    !deliveryMayHaveReachedHandler &&
-    !isSettlement &&
-    !isSystemTablePartition({partitionId});
-  const effectiveMax = shouldBoundNoHandlerSelectBegin ?
+  const shouldBound = shouldBoundNoHandlerSelectBeginWrite(
+    executionOptions, sawNoHandler, deliveryMayHaveReachedHandler, isSettlement, partitionId,
+  );
+  const effectiveMax = shouldBound ?
     Math.min(maxAttempts, readRetryLimit) : maxAttempts;
   return attempt < effectiveMax && (hasRoutableService || hasPartitionRecord);
 }
@@ -506,5 +594,6 @@ export {
   resolveRedirectParticipantNodeId,
   settleUnresolvedCaughtWriteError,
   shouldAbortFailedRedirectResponse,
+  shouldAbortRedirectedWriteFailure,
   shouldBreakForPublishedLeaderReadRefusal,
 };

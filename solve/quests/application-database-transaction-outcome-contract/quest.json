@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "application-database-transaction-outcome-contract",
+  "class": "fix",
+  "statement": "Establish a general-purpose, application-independent Core contract for application-database transaction failure provenance, authoritative settlement, storage-level retry safety, and topology-liveness fast-fail through existing owners: add immutable provenance, transactionOutcome, transactionSettlement and storageRetrySafe fields with private Core provenance branding and recoverApplicationCallbackError on ApplicationDatabaseError (retaining QUERY_FAILED for callback exceptions and fail-closed deferred/retryAfterMs clearing), enforce expectedTransactionId on COMMIT/ROLLBACK, expose canonical coordinator settlement truth with bounded single-flight prompt recovery handoff for decided non-terminal transactions, align PGWire 40001/08007 and autocommit unknown-outcome semantics, resolve volatile NOT_ACTIVE and split/merge topology conflicts through canonical decision/recovery owners without retry burn or deferRetry contamination, and prove all 12 generic Core-owned witnesses with negative controls and red-on-revert evidence.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/application-database-transaction-outcome-contract/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-complete",
+        "topology-liveness-and-volatile-session-repairs",
+        "coordinator-settlement-and-prompt-recovery-handoff",
+        "public-error-contract-and-cross-ingress-alignment",
+        "twelve-generic-witnesses-and-negative-controls",
+        "red-on-revert-evidence",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "strict-application-independence-r28-r29",
+      "statement": "Zero downstream application references, dependencies, fixtures, or application-specific error classes anywhere in product code, tests, witnesses, or documentation (R28, R29)."
+    },
+    {
+      "id": "zero-fallback-parallel-state-or-outcome-store",
+      "statement": "Consume existing canonical transaction decision, recovery, and participant-wire owners directly. Introduce no parallel transaction state machine, duplicate recovery authority, new outcome store, polling endpoint, new scheduler, increased global polling frequency, or weakened recovery fences."
+    },
+    {
+      "id": "approved-e1-e4-contract-decisions",
+      "statement": "Retain QUERY_FAILED for callback exceptions; prevent public ApplicationDatabaseError construction, callback properties, copies, prototypes, or proxies from minting Core provenance; clear top-level deferred/retryAfterMs when outcome forbids retry; pass expectedTransactionId fail-closed on COMMIT/ROLLBACK; require transactionSettlement === rolled_back, callback provenance, and rollbackError === null for recoverApplicationCallbackError; grant storageRetrySafe:true for abort_decided_cleanup_pending only when all five durable-abort and recovery-custody invariants hold; preserve fail-closed uncertain decision persistence and pre-commit freeze cleanup only without commit ownership; keep Leg B cutover barrier and PGWire DETAIL redaction out of scope (R16/R17)."
+    },
+    {
+      "id": "file-size-complexity-and-independent-proof",
+      "statement": "All modified and added src/ files must remain <= 800 lines, pass ESLint max-len <= 100 and complexity <= 12, pass 39/39 npm run test:static, execute behavioral and witness suites across the home-lab fleet, provide red-on-revert proof, and receive independent adversarial review before landing."
+    }
+  ],
+  "sealedAt": "f4382815a48ef1b8688800f040607eaa7dfd0c9a"
+}

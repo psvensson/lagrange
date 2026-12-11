@@ -681,7 +681,7 @@ test('statements of a transaction are sent for the BEGIN\'s transaction',
       ['BEGIN', null],
       ['SELECT in tx', 'tx-from-begin'],
       ['SELECT facade in tx', 'tx-from-begin'],
-      ['COMMIT', null],
+      ['COMMIT', 'tx-from-begin'],
       ['SELECT outside', null],
     ]);
   });
@@ -790,10 +790,15 @@ test('rollback failure preserves primary typed metadata', async (t) => {
   }));
   t.equal(error.code, 'BROKEN');
   t.equal(error.operation, 'query');
-  t.equal(error.deferred, true);
-  t.equal(error.retryAfterMs, 11);
+  t.equal(error.deferred, false);
+  t.equal(error.retryAfterMs, null);
+  t.equal(error.transactionOutcome, 'unknown');
+  t.equal(error.transactionSettlement, 'unresolved');
+  t.equal(error.storageRetrySafe, false);
   t.equal(error.rollbackError.code, 'RB');
   t.equal(error.cause.code, 'BROKEN');
+  t.equal(error.cause.deferred, true);
+  t.equal(error.cause.retryAfterMs, 11);
 });
 
 test('nested transactions reject while closed descendants may start later',

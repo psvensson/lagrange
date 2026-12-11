@@ -155,10 +155,10 @@ test('kept: a participant that lost its session is not begun again; the ' +
 
 const ROLLED_BACK_TOMBSTONE = Object.freeze([
   Object.freeze({state: 'ROLLED_BACK', decision: 'ROLLBACK'})]);
+// Superseded by quest application-database-transaction-outcome-contract:
+// NOT_ACTIVE on a lost volatile ACTIVE session now resolves as definitive
+// REFUSED (fast-fail on the first PREPARE without 3 retries).
 const REFUSED_PREPARES = Object.freeze([
-  'PREPARE:participant_transaction_not_active',
-  'PREPARE:participant_transaction_not_active',
-  'PREPARE:participant_transaction_not_active',
   'PREPARE:participant_transaction_not_active',
   'ROLLBACK:ok']);
 
@@ -200,7 +200,7 @@ test('kept: a participant that never began (its BEGIN never arrived) ends ' +
   assert.deepEqual(facts.statements, [{success: false,
     errorCode: 'INTERNAL_ERROR', stage: null}]);
   assert.deepEqual(facts.finished, {success: false,
-    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE', stage: 'PREPARING'});
+    errorCode: 'TRANSACTION_CONFLICT', stage: 'PREPARING'});
   assert.deepEqual(facts.finishAnswers, REFUSED_PREPARES,
     'PREPARE is refused, never answered by a session the COMMIT opened');
   assert.deepEqual(settlementFactsOf(facts), {
@@ -221,7 +221,7 @@ test('kept: a participant-leader change between enlistment and COMMIT is ' +
   assert.deepEqual(facts.statements.map((answer) => answer.success),
     [true, true]);
   assert.deepEqual(facts.finished, {success: false,
-    errorCode: 'DISTRIBUTED_PARTICIPANT_FAILURE', stage: 'PREPARING'});
+    errorCode: 'TRANSACTION_CONFLICT', stage: 'PREPARING'});
   assert.deepEqual(facts.finishAnswers, REFUSED_PREPARES);
   assert.deepEqual(settlementFactsOf(facts), {
     transactionRow: {status: 'ROLLED_BACK', decision: 'ROLLBACK'},
