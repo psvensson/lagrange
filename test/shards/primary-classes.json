@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2679,
+    "unit": 2680,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3063,
-  "digest": "fnv1a32-195157e1",
+  "censusSize": 3064,
+  "digest": "fnv1a32-b44be839",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2767,6 +2767,7 @@
     "test/scripts/test-subsystem-classification.test.js": "unit",
     "test/scripts/test-subsystem-repository-index.test.js": "unit",
     "test/scripts/test-timeout-declarations.test.js": "unit",
+    "test/scripts/thermal-watchdog-and-admission.test.js": "unit",
     "test/scripts/transaction-redundant-progress-writes-guard.test.js": "unit",
     "test/scripts/wait-for-load-headroom.test.js": "unit",
     "test/scripts/workspace-injection-candidates.test.js": "unit",

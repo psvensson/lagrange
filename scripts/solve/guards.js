@@ -17,7 +17,10 @@ import {
   IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH, PROOF_CONE_CONTRACTS_PATH,
 } from '../checks/impact-proof-cone-constants.js';
 import {INERT_PATH_RULES} from '../checks/change-selection-constants.js';
-import {waitForLoadHeadroomSync} from '../checks/wait-for-load-headroom.js';
+import {
+  LOAD_HEADROOM_OUTCOME, waitForLoadHeadroomSync,
+} from '../checks/wait-for-load-headroom.js';
+import {formatReservationReason} from '../lab/controller-reservation.js';
 import {
   importGraphResolverStateDigest, javascriptSourceDigest,
   listImportGraphInputFiles, listJavaScriptFiles,
@@ -294,6 +297,11 @@ const IMPORT_GRAPH_TIMEOUT_NOTE = 'import-graph verification timed out twice ' +
   '(first and retry) at ';
 const IMPORT_GRAPH_TIMEOUT_SUFFIX = ' ms; the producer is not making progress ' +
   `on this machine - rerun when load drops or raise ${IMPORT_GRAPH_VERIFY_TIMEOUT_ENV}`;
+const IMPORT_GRAPH_RESERVATION_REFUSAL_PREFIX = 'controller admission refused (';
+const IMPORT_GRAPH_RESERVATION_UNKNOWN = 'controller reserved by another heavy job';
+const IMPORT_GRAPH_THERMAL_REFUSAL_PREFIX = 'thermal headroom refused (';
+const IMPORT_GRAPH_THERMAL_UNKNOWN = 'thermal headroom exhausted';
+const REFUSAL_CLOSE_PAREN = ')';
 const CANONICAL_DIGEST_PATTERN = /^[a-f0-9]{64}$/u;
 const IMPORT_GRAPH_REQUIRED_INPUTS = Object.freeze([
   IMPORT_GRAPH_PRODUCER_PATH, IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH,
@@ -356,6 +364,22 @@ function timedOut(result) {
   return result?.error?.code === IMPORT_GRAPH_TIMEOUT_ERROR_CODE;
 }
 
+function loadGateRefusalProblem(gate) {
+  if (!gate || typeof gate !== 'object') return null;
+  if (gate.reserved === true || gate.outcome === LOAD_HEADROOM_OUTCOME.RESERVATION_REFUSED) {
+    const detail = gate.reservation ? formatReservationReason(gate.reservation) :
+      IMPORT_GRAPH_RESERVATION_UNKNOWN;
+    return `${IMPORT_GRAPH_PROBLEM_PREFIX}${IMPORT_GRAPH_RESERVATION_REFUSAL_PREFIX}` +
+      `${detail}${REFUSAL_CLOSE_PAREN}`;
+  }
+  if (gate.outcome === LOAD_HEADROOM_OUTCOME.THERMAL_REFUSED) {
+    const detail = gate.thermal?.reading?.reason || IMPORT_GRAPH_THERMAL_UNKNOWN;
+    return `${IMPORT_GRAPH_PROBLEM_PREFIX}${IMPORT_GRAPH_THERMAL_REFUSAL_PREFIX}` +
+      `${detail}${REFUSAL_CLOSE_PAREN}`;
+  }
+  return null;
+}
+
 /**
  * The tracked import graph and seal must be canonical for the exact tree
  * before the change proof runs. `spawn` and `loadGate` are injectable for
@@ -370,7 +394,8 @@ function canonicalImportGraphProblem(root, timeout = importGraphVerifyTimeout(),
   spawn = spawnSync, loadGate = waitForLoadHeadroomSync) {
   const required = requiredImportGraphProblem(root);
   if (required) return required;
-  loadGate();
+  const gateProblem = loadGateRefusalProblem(loadGate());
+  if (gateProblem) return gateProblem;
   const producer = path.join(root, IMPORT_GRAPH_PRODUCER_PATH);
   const spawnArguments = [producer, IMPORT_GRAPH_VERIFY_ARGUMENT];
   const spawnOptions = {cwd: root, encoding: TEXT_ENCODING,

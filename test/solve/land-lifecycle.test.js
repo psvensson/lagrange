@@ -316,10 +316,12 @@ test('lock-per-worktree: a land in another worktree is not blocked, and the lock
     approve(roots[name]);
   }
   const park = path.join(base, 'park');
+  const childLabLockDir = path.join(base, 'lab-a');
   const child = spawn(process.execPath, ['--input-type=module', '-e',
     `import {land} from ${JSON.stringify(COMMANDS_MODULE)};` +
     `land(${JSON.stringify(roots.a)}, {id: ${JSON.stringify(QUEST_ID)}});`],
-  {env: {...process.env, [PARK_ENV]: park}, stdio: ['ignore', 'inherit', 'inherit']});
+  {env: {...process.env, [PARK_ENV]: park, LAB_LOCK_DIR: childLabLockDir},
+    stdio: ['ignore', 'inherit', 'inherit']});
   const exited = new Promise((resolve) => child.on('exit', resolve));
   t.after(() => child.kill());
   for (let waited = 0; !fs.existsSync(`${park}.held`); waited += 1) {

@@ -21,8 +21,14 @@ import {executeLocalCorpus} from './checks/local-corpus-execution.js';
 import {LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExecutionState,
   corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
   requireGroupTermination, withCorpusMutation} from './checks/local-corpus-observation.js';
-import {CONTROLLER_RESERVATION_KIND, acquireControllerReservation}
-  from './lab/controller-reservation.js';
+import {
+  CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
+  CONTROLLER_RESERVATION_REFUSAL_EXIT, acquireExclusiveControllerLease, formatReservationOutcome,
+} from './lab/controller-reservation.js';
+import {
+  HEADROOM, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitForThermalHeadroom,
+} from './checks/wait-for-thermal-headroom.js';
+import {runSupervisedSync} from './checks/thermal-watchdog.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -110,16 +116,10 @@ const RUNNER_ARGUMENT = '--runner';
 const FIXES_RED_ARGUMENT = '--fixes-red';
 const RED_REPAIR_REFUSED_PREFIX = 'publish: repairing a red shared branch is ';
 const PUSH_REFUSED_PREFIX = 'publish: pushing the gated head is ';
-// The whole corpus is a fact about the commit, so a gate run that proved it
-// leaves a durable receipt - but only AFTER the push, when the commit is on
-// origin/main and the receipt's own push is exempt from the gate. Recording
-// inside the gate re-entered it and always timed out
-// (proof-ref-push-fast-path). The gate's scope file is the fact: the run that
-// decided writes it, and it names the sha it proved.
+// The whole corpus is recorded AFTER push when the commit is on origin/main
+// and the receipt push is exempt from the gate. The scope file names the sha.
 const PROOF_AUTHORITY_SCRIPT = 'scripts/proof-authority.js';
 const PROOF_RECORD_COMMAND = 'record';
-// The receipt is recorded only from the run's execution report
-// (proof-receipt-bound-to-validated-execution).
 const PROOF_REPORT_FLAG = '--report';
 const CORPUS_PROOF_ID = 'corpus-full-v1';
 const RECORD_TIMEOUT_MS = 60000;
@@ -130,13 +130,7 @@ const RECEIPT_SKIPPED_PREFIX =
   'publish: no whole-corpus receipt (the gate proved a cone, not the corpus)';
 const RECEIPT_FAILED_PREFIX = 'publish: whole-corpus receipt not recorded: ';
 const RECEIPT_NO_REASON = 'the authority gave no reason';
-// Retention, on the routine path. test-output/ reached 6.7 GB in July because
-// the pruner existed but was never invoked; the fix wired it into the
-// rolling-restart stat-gate only, so it grew to 40 GB by September the same
-// way. Every publish now runs it, with the stat-gate's own history-safe
-// policy: 7 days, and floors of 24 reports and playbacks - deliberately above
-// the harness's 20-report comparison window, so retention can never degrade a
-// baseline comparison.
+// History-safe test-output retention (7d, floors of 24 reports/playbacks).
 const PRUNE_SCRIPT = 'scripts/prune-test-output.js';
 const PRUNE_ARGUMENTS = Object.freeze([
   '--apply', '--keep-days', '7',
@@ -185,6 +179,7 @@ const REPORT_SUFFIX = '.report.json';
 const UTF8 = 'utf8';
 const REMOTE_MAIN_REF = 'refs/heads/main';
 const GATE_DESCRIPTION = `${BASH_COMMAND} ${PRE_PUSH_HOOK}`;
+const GATE_THERMAL_ABORT_ERROR = `${GATE_DESCRIPTION} failed (thermal headroom exhausted)`;
 const RETAINED_PREFIX = 'publish: gate diagnostics retained in ';
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arraySort = Function.call.bind(Array.prototype.sort);
@@ -439,10 +434,16 @@ function gateExactHead(run, root, worktree, head, remoteBefore, args, reservatio
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
   if (!preparation.ok) throw new Error(preparation.problem);
   const refLine = `HEAD ${head} refs/heads/main ${remoteBefore}\n`;
-  const hookResult = run(BASH_COMMAND, [PRE_PUSH_HOOK], childOptions({
+  const runHook = run === spawnSync ? runSupervisedSync : run;
+  const hookResult = runHook(BASH_COMMAND, [PRE_PUSH_HOOK], childOptions({
     cwd: worktree, env: gateEnv, input: refLine, streamOutput: true,
   }));
   const custodyError = verifyGateCheckoutIntegrity(root, worktree, head, dependencyLinks);
+  if (hookResult.status === THERMAL_REFUSAL_EXIT) {
+    const error = new Error(GATE_THERMAL_ABORT_ERROR);
+    error.exitCode = THERMAL_REFUSAL_EXIT;
+    throw error;
+  }
   checkedResult(hookResult, `${BASH_COMMAND} ${PRE_PUSH_HOOK}`, {});
   if (custodyError !== null) throw custodyError;
   linkWorkspaceDependencies(root, worktree);
@@ -582,19 +583,8 @@ function buildPublishReceipt(observed, args) {
 }
 
 // --- The local corpus (owner rule, 2026-09-18) ------------------------------
-// The whole corpus is proved on local machines, never on a GitHub-hosted
-// runner while a local alternative exists. A publish whose gate proved a cone
-// starts, after its push, a detached run of exactly the rest of the corpus for
-// the pushed commit - what the cone did not prove at that commit - in a fresh
-// exact checkout, where placement spreads it over the lab machines. Green, it
-// records the whole-corpus receipt; red or lost, the next publish says so
-// first. Only a newer head that reached main supersedes a running one, after
-// its push is verified - as the hosted canary's cancel-in-progress did - so a
-// publish that fails leaves the proof of what is on main running. It runs
-// from the main checkout, never from a quest worktree that may be removed
-// while it runs. Thermal headroom is its runner's to gate, before every batch
-// on every host; a machine that stays too hot is the runner's typed refusal,
-// recorded lost. None of this can fail a publish.
+// Detached local proof for the rest of a pushed cone (or post-merge head).
+// Runs from the main checkout; runner gates thermal headroom per batch.
 const LOCAL_CORPUS_ARGUMENT = '--local-corpus';
 const LOCAL_CORPUS_DIRECTORY = 'lagrange-local-corpus';
 const LOCAL_CORPUS_KEEP = 20;
@@ -949,17 +939,8 @@ function localCorpusBookkeeping(write, action) {
 }
 
 // --- The post-merge arm (owner process change, 2026-09-23) ------------------
-// A head merged through GitHub never met the local gate or this publisher, so
-// no corpus ran for it and it holds no whole-corpus receipt. The operator runs
-// this arm for such a head. It refuses anything that is not a head of
-// origin/main (on its first-parent history) or that already holds a receipt;
-// plans the whole corpus from a clean temporary checkout of that sha - no
-// local gate proved a cone for it, and a local receipt never reads what the
-// hosted run claimed; and starts the same detached local corpus a publish
-// starts, which records the receipt only when green. It pushes, stages and
-// amends nothing. The receipt is its one outward write: the action authority
-// is asked here, before a run that could not record, and again by the proof
-// authority when it writes.
+// Starts the detached local corpus for a GitHub-merged origin/main head that
+// lacks a whole-corpus receipt; pushes, stages, and amends nothing.
 const POST_MERGE_ARGUMENT = '--post-merge';
 const POST_MERGE_FIRST_PARENT = Object.freeze(['rev-list', '--first-parent']);
 // The proof authority is spawned, never imported, as on the record path: an
@@ -1158,15 +1139,28 @@ export function publishExactHead(root, args = {}, options = {}) {
     reportLocalCorpus(localCorpus.dir, writeLine);
   });
   publishStage(PUBLISH_STAGE_LABEL.CREATE_WORKTREE);
-  const reservation = acquireControllerReservation({
+  const stderrLog = (line) => process.stderr.write(`${line}${NEWLINE}`);
+  const reservation = acquireExclusiveControllerLease({
     kind: CONTROLLER_RESERVATION_KIND.PUBLICATION,
     purpose: `${PUBLISH_RESERVATION_PREFIX}${head.slice(0, PUBLISH_SHORT_SHA_LENGTH)}`,
     sha: head, expectedMinutes: PUBLISH_RESERVATION_MINUTES, dir: options.reservationDir,
+    log: stderrLog, ...(options.reservationOptions ?? {}),
   });
+  if (reservation.outcome === CONTROLLER_RESERVATION_OUTCOME.REFUSED) {
+    const error = new Error(formatReservationOutcome(reservation));
+    error.exitCode = CONTROLLER_RESERVATION_REFUSAL_EXIT;
+    throw error;
+  }
   let worktree = null;
   let added = false;
   let retained = null;
   try {
+    const thermal = waitForThermalHeadroom({log: stderrLog, ...(options.thermalOptions ?? {})});
+    if (thermal.outcome === HEADROOM.EXHAUSTED) {
+      const error = new Error(formatThermalOutcome(thermal));
+      error.exitCode = THERMAL_REFUSAL_EXIT;
+      throw error;
+    }
     const parent = path.join(root, ...PUBLISH_WORKTREE_PARENT);
     fs.mkdirSync(parent, {recursive: true});
     worktree = fs.mkdtempSync(path.join(parent, PUBLISH_WORKTREE_PREFIX));
@@ -1267,7 +1261,7 @@ function main() {
     process.stdout.write(`${JSON.stringify(receipt, null, 2)}\n`);
   } catch (error) {
     reportPublishFailure(error);
-    process.exitCode = 1;
+    process.exitCode = error?.exitCode || 1;
   }
 }
 

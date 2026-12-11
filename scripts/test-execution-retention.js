@@ -13,7 +13,9 @@ import path from 'node:path';
 import {spawnGit} from './checks/git-invocation.js';
 import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {proofMachineryChanges} from './checks/proof-machinery.js';
-import {defaultLoadThreshold} from './checks/wait-for-load-headroom.js';
+import {
+  LOAD_HEADROOM_OUTCOME, defaultLoadThreshold,
+} from './checks/wait-for-load-headroom.js';
 import {
   AUTOMATIC_RERUN_MAX_FILES, CONTINUATION_COMMAND_LABEL, CONTINUATION_OUTCOME,
   CONTINUATION_REFUSAL, CONTINUATION_TRIGGER, EXECUTION_REPORT_PATH, RETRY_FAILED_ONCE_ENV,
@@ -541,6 +543,11 @@ function firstFailureLine(report, file) {
 function controllerIsLoaded(waitForLoad) {
   const threshold = defaultLoadThreshold();
   const waited = waitForLoad({threshold});
+  if (waited?.reserved === true ||
+      waited?.outcome === LOAD_HEADROOM_OUTCOME.RESERVATION_REFUSED ||
+      waited?.outcome === LOAD_HEADROOM_OUTCOME.THERMAL_REFUSED) {
+    return true;
+  }
   return waited.skipped !== true && waited.load >= threshold;
 }
 

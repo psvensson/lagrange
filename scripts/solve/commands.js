@@ -11,6 +11,14 @@ import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 
 import {requiresInventoryRefresh} from '../generate-integration-metadata.js';
+import {waitForLoadHeadroomSync} from '../checks/wait-for-load-headroom.js';
+import {
+  HEADROOM, formatThermalOutcome, waitForThermalHeadroom,
+} from '../checks/wait-for-thermal-headroom.js';
+import {
+  CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
+  acquireExclusiveControllerLease, formatReservationOutcome,
+} from '../lab/controller-reservation.js';
 
 import {
   CERTIFICATION_ONLY_PROBES, CLASS_FIX, ENTRY_TYPE, EPIC_PROOF, EPIC_STATUS,
@@ -51,6 +59,7 @@ const RECENT_ENTRIES = 3;
 const LANDING_MARKER_ENV = 'LAGRANGE_SOLVER_LANDING';
 const LANDING_MARKER_VALUE = '1';
 const SKIP_PRECOMMIT_ENV = 'LAGRANGE_SKIP_PRECOMMIT';
+const LAND_RESERVATION_PREFIX = 'land ';
 const NPM = 'npm';
 const INTEGRATION_METADATA_ARGUMENTS = Object.freeze(['run', '-s', 'generate:integration-metadata']);
 const SOURCE_OWNER_INDEX_ROOT = 'src/INDEX.md';
@@ -292,9 +301,9 @@ function altitudeProblems(state) {
   ] : [];
 }
 
-function refreshIntegrationMetadata(root) {
+function refreshIntegrationMetadata(root, env = process.env) {
   const refreshed = spawnSync(NPM, INTEGRATION_METADATA_ARGUMENTS,
-    {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER});
+    {cwd: root, encoding: TEXT_ENCODING, maxBuffer: SPAWN_MAX_BUFFER, env});
   if (refreshed.status !== 0) {
     refuse(`integration metadata refresh failed: ${refreshed.error || refreshed.stderr || refreshed.stdout}`);
   }
@@ -346,47 +355,74 @@ function usesStagedPreCommitOwner(root) {
 function preLandingStaticProblems(root, paths) {
   return usesStagedPreCommitOwner(root) ? [] : staticQualityProblems(root, paths);
 }
-function runStagedPreCommitCheck(root) {
+function runStagedPreCommitCheck(root, baseEnv = process.env) {
   if (!usesStagedPreCommitOwner(root)) return false;
-  const hookProblem = preCommitProblem(root);
+  const hookProblem = preCommitProblem(root, baseEnv);
   if (hookProblem) {
     refuse(hookProblem);
   }
   return true;
 }
 
-// Refresh the generated inventories, verify the canonical import graph, stage
-// the change set and run the staged commit-time checks. Staging precedes the
-// checks because the index IS the change set: a checker reading the
-// repository through `git ls-files` must see the tree that will be committed.
-// A refused check gives the index back. No test is executed here: the
-// candidate's outstanding execution obligations belong to the publication gate.
-function stageCandidate(root, quest, paths, candidate) {
+// Acquire exclusive controller admission and check thermal headroom, then
+// refresh generated inventories, verify the canonical import graph, stage
+// the change set, and run the staged commit-time checks. A refused check gives
+// the index back and always releases the exclusive controller lease.
+function stageCandidate(root, quest, paths, candidate, options = {}) {
   const shouldRefresh = requiresInventoryRefresh(paths);
   recheckLandingCandidate(root, quest.id, candidate);
-  const before = git(root, GIT_TREE).trim();
+  const env = options.env ?? process.env;
+  const stderrLog = (line) => process.stderr.write(`${line}${LINE_SEPARATOR}`);
+  const lease = acquireExclusiveControllerLease({
+    kind: CONTROLLER_RESERVATION_KIND.LANDING,
+    purpose: `${LAND_RESERVATION_PREFIX}${quest.id}`,
+    env,
+    log: stderrLog,
+    ...(options.reservationOptions ?? {}),
+  });
+  if (lease.outcome === CONTROLLER_RESERVATION_OUTCOME.REFUSED) {
+    refuse(`${MESSAGE.LAND_REFUSED} ${formatReservationOutcome(lease)}`);
+  }
   try {
-    stageLanding(root, quest, paths);
-    if (shouldRefresh) {
-      refreshIntegrationMetadata(root);
-      const graphProblem = canonicalImportGraphProblem(root);
-      if (graphProblem) refuse(graphProblem);
-      recheckLandingCandidate(root, quest.id, candidate, true);
+    const thermal = waitForThermalHeadroom({
+      env,
+      log: stderrLog,
+      ...(options.thermalOptions ?? {}),
+    });
+    if (thermal.outcome === HEADROOM.EXHAUSTED) {
+      refuse(`${MESSAGE.LAND_REFUSED} ${formatThermalOutcome(thermal)}`);
     }
-    const hookRan = runStagedPreCommitCheck(root);
-    const current = recheckLandingCandidate(root, quest.id, candidate, true);
-    return {hookRan, quest: current.quest, before};
-  } catch (error) {
-    unstageLanding(root, quest, paths, before);
-    throw error;
+    const childEnv = {...env, ...lease.env};
+    const before = git(root, GIT_TREE).trim();
+    try {
+      stageLanding(root, quest, paths);
+      if (shouldRefresh) {
+        refreshIntegrationMetadata(root, childEnv);
+        const graphProblem = canonicalImportGraphProblem(
+          root, undefined, undefined, (gateOptions) => waitForLoadHeadroomSync({
+            ...gateOptions,
+            env: childEnv,
+          }));
+        if (graphProblem) refuse(graphProblem);
+        recheckLandingCandidate(root, quest.id, candidate, true);
+      }
+      const hookRan = runStagedPreCommitCheck(root, childEnv);
+      const current = recheckLandingCandidate(root, quest.id, candidate, true);
+      return {hookRan, quest: current.quest, before};
+    } catch (error) {
+      unstageLanding(root, quest, paths, before);
+      throw error;
+    }
+  } finally {
+    lease.release();
   }
 }
 
 // Staged pre-commit hook with landing marker; strips LAGRANGE_SKIP_PRECOMMIT.
-function preCommitProblem(root) {
+function preCommitProblem(root, baseEnv = process.env) {
   const hook = path.join(root, PRE_COMMIT_HOOK);
   if (!fs.existsSync(hook)) return null;
-  const env = {...process.env, [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE};
+  const env = {...baseEnv, [LANDING_MARKER_ENV]: LANDING_MARKER_VALUE};
   delete env[SKIP_PRECOMMIT_ENV];
   const result = spawnSync(SHELL, [hook], {cwd: root, encoding: TEXT_ENCODING,
     maxBuffer: SPAWN_MAX_BUFFER, timeout: PRE_COMMIT_TIMEOUT_MS, env});
@@ -521,7 +557,7 @@ function prepareCandidate(root, landing, options) {
       problems.join(`${LINE_SEPARATOR}${MESSAGE.PROBLEM_BULLET}`));
   }
   return withLandingLock(root, options, () => {
-    const staged = stageCandidate(root, quest, paths, {digest, log: initialLog});
+    const staged = stageCandidate(root, quest, paths, {digest, log: initialLog}, options);
     const logBefore = fs.readFileSync(logFile(root, quest.id));
     const prepared = appendPrepared(root, quest, state, {measured, digest, paths});
     const commit = commitEntry(root, staged.quest, () => staged.hookRan,
