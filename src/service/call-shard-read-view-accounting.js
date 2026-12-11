@@ -5,7 +5,6 @@
  */
 
 import fs from 'node:fs';
-import Database from 'better-sqlite3';
 import {RaftRsDurableStore} from '../raft/raft-rs-durable-store.js';
 import {
   CallCellValueError,
@@ -15,6 +14,7 @@ import {
   CUSTODY_STATE,
   POLICY_DOMAIN,
 } from '../storage/retained-read-view-custody.js';
+import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
   PAGED_CONSISTENCY_SCOPE,
   PAGED_EXECUTION_ERROR_CODE,
@@ -26,10 +26,11 @@ import {
 } from './call-shard-read-view-cursor.js';
 
 const WAL_SUFFIX = '-wal';
+const STAT_NO_THROW_OPTIONS = Object.freeze({throwIfNoEntry: false});
+const MAX_RETAINED_PAGE_STATEMENTS = 64;
 const BEGIN_DEFERRED_SQL = 'BEGIN DEFERRED';
 const PIN_WAL_SNAPSHOT_SQL = 'SELECT count(*) AS c FROM sqlite_master';
 const ROLLBACK_SQL = 'ROLLBACK';
-const PRAGMA_SCHEMA_VERSION = 'schema_version';
 const SELECT_TABLE_EXISTS_SQL =
   'SELECT 1 FROM sqlite_master WHERE type = \'table\' AND name = ?';
 const SELECT_LOG_TERM_SQL =
@@ -55,65 +56,63 @@ function readWalFileSizeBytes(dbPath) {
   if (typeof dbPath !== 'string' || dbPath.length === 0) {
     return 0;
   }
-  const walPath = `${dbPath}${WAL_SUFFIX}`;
-  if (!fs.existsSync(walPath)) {
-    return 0;
-  }
-  return fs.statSync(walPath).size;
+  const stat = fs.statSync(`${dbPath}${WAL_SUFFIX}`, STAT_NO_THROW_OPTIONS);
+  return stat ? stat.size : 0;
 }
 
-function tableExistsInDb(readerDb, tableName) {
-  return readerDb.prepare(SELECT_TABLE_EXISTS_SQL).get(tableName) !== undefined;
+function tableExistsInDb(connState, tableName) {
+  return connState.statement(SELECT_TABLE_EXISTS_SQL).get(tableName) !== undefined;
 }
 
-function readLogTerm(readerDb, partitionId, snapshotAppliedIndex) {
-  if (snapshotAppliedIndex === null || !tableExistsInDb(readerDb, TABLE_RAFT_RS_LOG)) {
+function readLogTerm(connState, partitionId, snapshotAppliedIndex) {
+  if (snapshotAppliedIndex === null || !tableExistsInDb(connState, TABLE_RAFT_RS_LOG)) {
     return null;
   }
-  const row = readerDb
-    .prepare(SELECT_LOG_TERM_SQL)
+  const row = connState
+    .statement(SELECT_LOG_TERM_SQL)
     .get(partitionId, BigInt(snapshotAppliedIndex));
   return row && row.term !== undefined && row.term !== null ?
     String(row.term) :
     null;
 }
 
-function readSnapshotRowTerm(readerDb, partitionId, snapshotAppliedIndex) {
-  if (snapshotAppliedIndex === null || !tableExistsInDb(readerDb, TABLE_RAFT_RS_SNAPSHOT)) {
+function readSnapshotRowTerm(connState, partitionId, snapshotAppliedIndex) {
+  if (snapshotAppliedIndex === null || !tableExistsInDb(connState, TABLE_RAFT_RS_SNAPSHOT)) {
     return null;
   }
-  const row = readerDb.prepare(SELECT_SNAPSHOT_TERM_SQL).get(partitionId);
+  const row = connState.statement(SELECT_SNAPSHOT_TERM_SQL).get(partitionId);
   return row && String(row.snapshot_index) === String(snapshotAppliedIndex) ?
     String(row.snapshot_term) :
     null;
 }
 
-function readHardTerm(readerDb, partitionId) {
-  if (!tableExistsInDb(readerDb, TABLE_RAFT_RS_HARD_STATE)) {
+function readHardTerm(connState, partitionId) {
+  if (!tableExistsInDb(connState, TABLE_RAFT_RS_HARD_STATE)) {
     return null;
   }
-  const row = readerDb.prepare(SELECT_HARD_STATE_TERM_SQL).get(partitionId);
+  const row = connState.statement(SELECT_HARD_STATE_TERM_SQL).get(partitionId);
   return row && row.term !== undefined && row.term !== null ?
     String(row.term) :
     null;
 }
 
-function readPinnedSnapshotTerm(readerDb, partitionId, snapshotAppliedIndex) {
+function readPinnedSnapshotTerm(connState, partitionId, snapshotAppliedIndex) {
   if (typeof partitionId !== 'string' || partitionId.length === 0) {
     return null;
   }
-  return readLogTerm(readerDb, partitionId, snapshotAppliedIndex) ??
-    readSnapshotRowTerm(readerDb, partitionId, snapshotAppliedIndex) ??
-    readHardTerm(readerDb, partitionId);
+  return readLogTerm(connState, partitionId, snapshotAppliedIndex) ??
+    readSnapshotRowTerm(connState, partitionId, snapshotAppliedIndex) ??
+    readHardTerm(connState, partitionId);
 }
 
 function readPinnedSnapshotMetadata(readerDb, partitionId) {
-  const schemaVersion = readerDb.pragma(PRAGMA_SCHEMA_VERSION, {simple: true});
+  const connState = sqliteConnectionState(readerDb);
+  const schemaVersion = connState.schemaVersion();
   const snapshotAppliedIndex = typeof partitionId === 'string' && partitionId.length > 0 ?
     RaftRsDurableStore.readAppliedIndexIn(readerDb, partitionId) :
     null;
   const snapshotTerm = readPinnedSnapshotTerm(
-    readerDb,
+    connState,
     partitionId,
     snapshotAppliedIndex,
   );
@@ -147,7 +146,9 @@ function collectViewsByDbPath(activeViews, unclosedViews) {
   return {fileViewsByPath, totalNativeHandleBytes, totalSnapshotBufferBytes};
 }
 
-function recomputeRetainedByteTotals(activeViews, unclosedViews) {
+function recomputeRetainedByteTotals(
+  activeViews, unclosedViews, observedWalBytesByDbPath = null,
+) {
   const {
     fileViewsByPath,
     totalNativeHandleBytes,
@@ -158,7 +159,9 @@ function recomputeRetainedByteTotals(activeViews, unclosedViews) {
   const walBytesByDbPath = new Map();
 
   for (const [dbPath, views] of fileViewsByPath.entries()) {
-    const walBytes = readWalFileSizeBytes(dbPath);
+    const walBytes = observedWalBytesByDbPath && observedWalBytesByDbPath.has(dbPath) ?
+      observedWalBytesByDbPath.get(dbPath) :
+      readWalFileSizeBytes(dbPath);
     walBytesByDbPath.set(dbPath, walBytes);
     totalObservedWalBytes += walBytes;
     const share = Math.floor(walBytes / views.length);
@@ -180,6 +183,10 @@ function recomputeRetainedByteTotals(activeViews, unclosedViews) {
   };
 }
 
+function rollbackReaderTransaction(readerDb) {
+  sqliteConnectionState(readerDb).statement(ROLLBACK_SQL).run();
+}
+
 function runCloseSteps(readerDb, view, customCloseReader) {
   if (typeof customCloseReader === 'function') {
     const outcome = customCloseReader(readerDb, view);
@@ -193,7 +200,7 @@ function runCloseSteps(readerDb, view, customCloseReader) {
   }
   if (readerDb.open) {
     if (readerDb.inTransaction) {
-      readerDb.exec(ROLLBACK_SQL);
+      rollbackReaderTransaction(readerDb);
     }
     readerDb.close();
   }
@@ -215,12 +222,16 @@ function closeReaderHandle(readerDb, view, customCloseReader) {
     {closed: true, error: null};
 }
 
-function openPinnedWalReader(dbPath, partitionId, options, onOpenedReader) {
-  const readerDb = new Database(dbPath, {readonly: true});
+function openPinnedWalReader({
+  acquireReader, incarnation, onOpenedReader, options, partitionId,
+}) {
+  const dbPath = incarnation.dbPath;
+  const readerDb = acquireReader(incarnation);
   onOpenedReader(readerDb);
   options.onSnapshotStage?.(STAGE_AFTER_OPEN, {dbPath, partitionId, readerDb});
-  readerDb.exec(BEGIN_DEFERRED_SQL);
-  readerDb.prepare(PIN_WAL_SNAPSHOT_SQL).get();
+  const connState = sqliteConnectionState(readerDb);
+  connState.statement(BEGIN_DEFERRED_SQL).run();
+  connState.statement(PIN_WAL_SNAPSHOT_SQL).get();
   options.onSnapshotStage?.(STAGE_AFTER_PIN, {dbPath, partitionId, readerDb});
   const snapshotMeta = readPinnedSnapshotMetadata(readerDb, partitionId);
   options.onSnapshotStage?.(STAGE_AFTER_WATERMARK, {
@@ -239,7 +250,10 @@ function queryRowsFromRetainedView(
     boundParameters, keyColumns, lastKeyTuple, pageRowBound, statement,
   });
   if (view.readerDb) {
-    const rows = view.readerDb.prepare(query.sql).all(...query.parameters);
+    const connState = sqliteConnectionState(view.readerDb);
+    const rows = connState
+      .boundedStatement(query.sql, MAX_RETAINED_PAGE_STATEMENTS)
+      .all(...query.parameters);
     let hasMore = false;
     if (rows.length === pageRowBound) {
       const lastRowTuple = extractKeyTupleFromRow(
@@ -251,8 +265,8 @@ function queryRowsFromRetainedView(
         pageRowBound: 1,
         statement,
       });
-      const peekRows = view.readerDb
-        .prepare(peekQuery.sql)
+      const peekRows = connState
+        .boundedStatement(peekQuery.sql, MAX_RETAINED_PAGE_STATEMENTS)
         .all(...peekQuery.parameters);
       hasMore = peekRows.length > 0;
     }
@@ -366,5 +380,6 @@ export {
   readWalFileSizeBytes,
   recomputeRetainedByteTotals,
   resolvePrevTuple,
+  rollbackReaderTransaction,
   toPagedCellBatch,
 };

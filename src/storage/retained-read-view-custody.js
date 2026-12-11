@@ -51,9 +51,13 @@ const CUSTODY_STATE = Object.freeze({
 
 const POLICY_DOMAIN = Object.freeze({
   CDC_IMAGE: 'cdc_image',
+  IDLE_POOLED_QUERY_READER: 'idle_pooled_query_reader',
   PERSISTED_TERM_READER: 'persisted_term_reader',
   QUERY_READ_VIEW: 'query_read_view',
 });
+const IDLE_CLOSABLE_DOMAINS = new Set([
+  POLICY_DOMAIN.IDLE_POOLED_QUERY_READER, POLICY_DOMAIN.PERSISTED_TERM_READER,
+]);
 
 const PERSISTED_TERM_STATE = Object.freeze({
   OBSERVED: 'observed',
@@ -144,7 +148,7 @@ class RetainedReadViewCustodyRegistry {
       closeHandler: entry.closeHandler, custodyState: CUSTODY_STATE.ACTIVE,
       dbPath: entry.incarnation.dbPath, incarnation: entry.incarnation,
       incarnationKey: entry.incarnation.incarnationKey, lastCloseError: DEFAULT_CLOSE_FAILED_MSG,
-      policyDomain: domain, viewId: entry.viewId,
+      policyDomain: domain, readerDb: entry.readerDb ?? null, viewId: entry.viewId,
     };
     this.custodyEntries.set(entry.viewId, record);
     return record;
@@ -169,7 +173,7 @@ class RetainedReadViewCustodyRegistry {
       dbPath: entry.incarnation.dbPath, incarnation: entry.incarnation,
       incarnationKey: entry.incarnation.incarnationKey,
       lastCloseError: entry.error ? String(entry.error.message) : DEFAULT_CLOSE_FAILED_MSG,
-      policyDomain: domain, viewId: entry.viewId,
+      policyDomain: domain, readerDb: entry.readerDb ?? null, viewId: entry.viewId,
     };
     this.custodyEntries.set(entry.viewId, record);
     return record;
@@ -182,7 +186,7 @@ class RetainedReadViewCustodyRegistry {
   closeIdleTermReadersForDbPath(normalizedDbPath, reason = DEFAULT_TERM_READER_RETIRE_REASON) {
     for (const entry of [...this.custodyEntries.values()]) {
       if (entry.dbPath === normalizedDbPath &&
-          entry.policyDomain === POLICY_DOMAIN.PERSISTED_TERM_READER) {
+          IDLE_CLOSABLE_DOMAINS.has(entry.policyDomain)) {
         entry.closeHandler(reason);
       }
     }
@@ -221,8 +225,10 @@ class RetainedReadViewCustodyRegistry {
       if (entry.dbPath !== normalized) continue;
       if (entry.custodyState === CUSTODY_STATE.CLOSING_FAILED) return true;
       if (entry.custodyState !== CUSTODY_STATE.ACTIVE) continue;
-      if (entry.policyDomain !== POLICY_DOMAIN.PERSISTED_TERM_READER) return true;
-      if (entry.incarnation?.dbInstance?.inTransaction === true) return true;
+      if (!IDLE_CLOSABLE_DOMAINS.has(entry.policyDomain)) return true;
+      if (entry.policyDomain === POLICY_DOMAIN.IDLE_POOLED_QUERY_READER ?
+        !entry.readerDb || entry.readerDb.inTransaction !== false :
+        entry.incarnation?.dbInstance?.inTransaction === true) return true;
     }
     return false;
   }
@@ -347,7 +353,7 @@ function matchesIncarnationTarget(entry, incarnation) {
   if (entry.incarnationKey === incarnation.incarnationKey) {
     return true;
   }
-  if (entry.policyDomain === POLICY_DOMAIN.PERSISTED_TERM_READER &&
+  if (IDLE_CLOSABLE_DOMAINS.has(entry.policyDomain) &&
       incarnation.dbPath !== null &&
       entry.dbPath === incarnation.dbPath) {
     return true;

@@ -16,7 +16,7 @@
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 191,
+    "services-runtime": 192,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-e2f4b3c0",
+  "censusSize": 3074,
+  "digest": "fnv1a32-b7e8a3ec",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-66f34576",
+  "observationDigest": "fnv1a32-0b787d26",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2821,6 +2821,7 @@
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
+    "test/service/call-shard-read-view-reader-pool.test.js": "services-runtime",
     "test/service/cell-ingress-removing-replica-failover.test.js": "services-runtime",
     "test/service/data-local-owner-boundaries.test.js": "services-runtime",
     "test/service/external-service-manifest.test.js": "services-runtime",
@@ -35710,6 +35711,19 @@
     "test/service/call-cell-statement-adapter.test.js": {
       "files": [
         "src/service/call-cell-statement-adapter.js"
+      ]
+    },
+    "test/service/call-shard-read-view-reader-pool.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/service/cell-ingress-removing-replica-failover.test.js": {

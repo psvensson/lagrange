@@ -1,0 +1,47 @@
+{
+  "schema": "solve-quest/2",
+  "id": "call-shard-read-view-reader-pool",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Eliminate per-invocation SQLite readonly handle open/close churn, uncached .prepare()/.pragma()/.exec() calls, single-page 500 ms setInterval reaper churn, and redundant -wal statSync calls in Call Cell local shard read views via a bounded per-manager idle-reader pool keyed strictly by storage incarnationKey, canonical sqliteConnectionState prepared-statement caching, and full retained-read-view-custody integration (POLICY_DOMAIN.IDLE_POOLED_QUERY_READER) while preserving 100% of WAL snapshot pinning, wal_checkpoint(TRUNCATE) non-blocking idle marks, replica artifact removal, snapshot install fencing, and storage incarnation custody invariants.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/call-shard-read-view-reader-pool/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-complete",
+        "reader-reuse-and-snapshot-isolation",
+        "wal-truncate-and-custody-fencing",
+        "pool-bounds-ttl-shutdown-and-error-fidelity",
+        "reaper-and-wal-stat-deduplication",
+        "affected-existing-suites",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/service/call-shard-read-view-*.js (including new src/service/call-shard-read-view-reader-pool.js), src/service/INDEX.md, src/storage/retained-read-view-custody.js (<= 795 lines), src/storage/INDEX.md, solve/epics/scenario-b-nested-query-scaleout.md, test/service/call-shard-read-view-reader-pool.test.js, and test/shards/*. No changes to routing, placement, slot pool, or unrelated storage modules."
+    },
+    {
+      "id": "incarnation-key-and-custody",
+      "statement": "Idle readers are keyed strictly by incarnation.incarnationKey (never dbPath alone), registered under POLICY_DOMAIN.IDLE_POOLED_QUERY_READER with exact synchronous closeHandler on clean CLOSE_MODE_RELEASE only (never on CLOSE_MODE_INVALIDATE or when customCloseReader !== null), allow wal_checkpoint(TRUNCATE) to 0 bytes when !inTransaction, and close synchronously on inspectDbPath and endStorageIncarnationCustody (failing closed on close error)."
+    },
+    {
+      "id": "bounds-and-canonical-statements",
+      "statement": "Pool occupancy is bounded by maxIdleReaders (default 32, LRU eviction) and idleReaderTtlMs (default 60000 ms unref'd timer), drains completely on manager.shutdown(), and uses sqliteConnectionState for all statement/pragma/transaction preparation (boundedStatement cap 64 for page queries) while preserving exact onSnapshotStage hooks."
+    },
+    {
+      "id": "proof",
+      "statement": "Deterministic witnesses on real WAL SQLite files prove reuse, prepared-statement caching, fresh WAL snapshot isolation, wal_checkpoint(TRUNCATE) parity, custody fencing and same-path reopen isolation, LRU/TTL/shutdown/invalidate/customCloseReader/ROLLBACK-failure fidelity, zero single-page setInterval churn, deduplicated -wal statSync, all affected existing tests, and 39/39 npm run test:static green."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "sweep-timer",
+    "concurrency-serialization"
+  ],
+  "sealedAt": "fc4642888459a988766f34e69a93b4c897648fc6"
+}

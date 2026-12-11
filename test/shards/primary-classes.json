@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2687,
+    "unit": 2688,
     "integration": 142,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-7e59c4df",
+  "censusSize": 3074,
+  "digest": "fnv1a32-a7b3a8d8",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2802,6 +2802,7 @@
     "test/service/call-cell-statement-adapter.test.js": "unit",
     "test/service/call-direct-invocation-replay.test.js": "unit",
     "test/service/call-shard-dispatch-pool.test.js": "unit",
+    "test/service/call-shard-read-view-reader-pool.test.js": "unit",
     "test/service/cell-ingress-removing-replica-failover.test.js": "unit",
     "test/service/data-local-owner-boundaries.test.js": "unit",
     "test/service/external-service-manifest.test.js": "unit",
