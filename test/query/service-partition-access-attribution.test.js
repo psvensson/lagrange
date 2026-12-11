@@ -369,3 +369,119 @@ test('service_partition_access system table is registered end-to-end', (t) => {
   );
   t.end();
 });
+
+test('publisher clears per-service window start on success across idle gaps ' +
+  'and active siblings, while failed publishes preserve earlier start',
+async (t) => {
+  const intervalMs = 30_000;
+  const metrics = new ServicePartitionAccessMetrics();
+  const upserts = [];
+  let nextOutcome = {success: true};
+  const gateway = {
+    upsertSystemTableRow: async (_tableName, row) => {
+      if (nextOutcome.success === false) {
+        return nextOutcome;
+      }
+      upserts.push(row);
+      return {success: true};
+    },
+  };
+  let nowMs = 0;
+  const publisher = new ServicePartitionAccessPublisher({
+    nodeId: NODE_ID,
+    metrics,
+    getGateway: () => gateway,
+    getLogger: () => null,
+    intervalMs,
+    now: () => nowMs,
+  });
+
+  // 1. Initial publish at t=30s covers [0, 30s].
+  metrics.record(SVC_ID, ['p1'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  nowMs = 30_000;
+  t.same(await publisher.publishOnce(), {published: 1, failed: 0});
+  t.equal(upserts[0][SPA_COL.WINDOW_STARTED_AT], 0);
+  t.equal(upserts[0][SPA_COL.PUBLISHED_AT], 30_000);
+
+  // 2. Three idle ticks advance the window anchor to 120s.
+  for (const idleMs of [60_000, 90_000, 120_000]) {
+    nowMs = idleMs;
+    t.same(await publisher.publishOnce(), {published: 0, failed: 0});
+  }
+
+  // 3. Resumed traffic during 120s..150s must report a 30s window, not 120s.
+  metrics.record(SVC_ID, ['p1'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  nowMs = 150_000;
+  t.same(await publisher.publishOnce(), {published: 1, failed: 0});
+  t.equal(upserts[1][SPA_COL.WINDOW_STARTED_AT], 120_000,
+    'idle gap does not poison window_started_at on resumed traffic');
+  t.equal(
+    upserts[1][SPA_COL.PUBLISHED_AT] - upserts[1][SPA_COL.WINDOW_STARTED_AT],
+    30_000,
+    'resumed traffic reports exact 30s duration instead of 120s',
+  );
+
+  // 4. Sibling service active at t=180s advances anchor so SVC_ID resuming at
+  //    180s..210s reports [180s, 210s] (30s, not 60s).
+  metrics.record('svc-sibling', ['p2'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  nowMs = 180_000;
+  t.same(await publisher.publishOnce(), {published: 1, failed: 0});
+  metrics.record(SVC_ID, ['p1'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  nowMs = 210_000;
+  t.same(await publisher.publishOnce(), {published: 1, failed: 0});
+  t.equal(upserts[3][SPA_COL.WINDOW_STARTED_AT], 180_000,
+    'active sibling advances window anchor for idle service');
+  t.equal(
+    upserts[3][SPA_COL.PUBLISHED_AT] - upserts[3][SPA_COL.WINDOW_STARTED_AT],
+    30_000,
+  );
+
+  // 5. Deferred/failed publish at t=30s retried at t=60s preserves start=0
+  //    (60s duration), then clears on success so later idle gaps stay bounded.
+  const retryMetrics = new ServicePartitionAccessMetrics();
+  const retryUpserts = [];
+  let retryNowMs = 0;
+  const retryPublisher = new ServicePartitionAccessPublisher({
+    nodeId: NODE_ID,
+    metrics: retryMetrics,
+    getGateway: () => ({
+      upsertSystemTableRow: async (_tableName, row) => {
+        if (nextOutcome.success === false) {
+          return nextOutcome;
+        }
+        retryUpserts.push(row);
+        return {success: true};
+      },
+    }),
+    getLogger: () => null,
+    intervalMs,
+    now: () => retryNowMs,
+  });
+  retryMetrics.record(SVC_ID, ['p1'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  retryNowMs = 30_000;
+  nextOutcome = {success: false, outcome: 'mutation_readiness_deferred'};
+  t.same(await retryPublisher.publishOnce(), {published: 0, failed: 1});
+
+  retryNowMs = 60_000;
+  nextOutcome = {success: true};
+  t.same(await retryPublisher.publishOnce(), {published: 1, failed: 0});
+  t.equal(retryUpserts[0][SPA_COL.WINDOW_STARTED_AT], 0,
+    'retried publish preserves earlier window_started_at across deferral');
+  t.equal(
+    retryUpserts[0][SPA_COL.PUBLISHED_AT] -
+      retryUpserts[0][SPA_COL.WINDOW_STARTED_AT],
+    60_000,
+    'retried publish reports exact 60s accumulated duration',
+  );
+
+  retryNowMs = 90_000;
+  t.same(await retryPublisher.publishOnce(), {published: 0, failed: 0});
+  retryNowMs = 120_000;
+  t.same(await retryPublisher.publishOnce(), {published: 0, failed: 0});
+  retryMetrics.record(SVC_ID, ['p1'], SERVICE_PARTITION_ACCESS_KIND.READ);
+  retryNowMs = 150_000;
+  t.same(await retryPublisher.publishOnce(), {published: 1, failed: 0});
+  t.equal(retryUpserts[1][SPA_COL.WINDOW_STARTED_AT], 120_000,
+    'successful retry clears tracked start so later idle ticks stay clean');
+  t.end();
+});

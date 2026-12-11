@@ -301,16 +301,27 @@ function canWritePreserveReplicaState(error) {
   return Object.isExtensible(error);
 }
 
+function copyPreservableErrorFields(wrapped, error) {
+  if (!error || typeof error !== 'object') return;
+  if (typeof error.name === 'string' && error.name.length > 0) {
+    wrapped.name = error.name;
+  }
+  if (error.code !== undefined) wrapped.code = error.code;
+  if (error.classification !== undefined) {
+    wrapped.classification = error.classification;
+  }
+  if (error.invoked === true) wrapped.invoked = true;
+}
+
 function wrapPreservableError(error) {
   const message = typeof error?.message === 'string' && error.message.length > 0 ?
     error.message :
     DEFAULT_SIGNAL_ABORT_MESSAGE;
-  const wrapped = new Error(message, {cause: error});
-  if (error?.code !== undefined) wrapped.code = error.code;
-  if (error?.classification !== undefined) {
-    wrapped.classification = error.classification;
-  }
-  if (error?.invoked === true) wrapped.invoked = true;
+  const wrapped = new Error(
+    message,
+    error !== undefined ? {cause: error} : undefined,
+  );
+  copyPreservableErrorFields(wrapped, error);
   return wrapped;
 }
 
@@ -326,24 +337,22 @@ function markPreserveReplicaState(error) {
 }
 
 function tagCallerSignalAbortError(reason) {
-  const base = reason instanceof Error ?
-    reason :
-    new Error(
-      DEFAULT_SIGNAL_ABORT_MESSAGE,
-      reason !== undefined ? {cause: reason} : undefined,
-    );
-  const target = canWritePreserveReplicaState(base) ?
-    base :
-    wrapPreservableError(base);
-  if (!isCallerSignalAbortError(target)) {
-    Object.defineProperty(target, CALLER_SIGNAL_ABORT_MARKER, {
-      configurable: false,
-      enumerable: false,
-      value: true,
-      writable: false,
-    });
+  const wrapped = wrapPreservableError(reason);
+  Object.defineProperty(wrapped, CALLER_SIGNAL_ABORT_MARKER, {
+    configurable: false,
+    enumerable: false,
+    value: true,
+    writable: false,
+  });
+  return wrapped;
+}
+
+function assertInvocationSignalNotAborted(signal) {
+  if (signal instanceof globalThis.AbortSignal && signal.aborted) {
+    const wrapped = wrapPreservableError(signal.reason);
+    wrapped.preserveReplicaState = true;
+    throw wrapped;
   }
-  return target;
 }
 
 function createInvocationSignalWatcher(signal, onAbortCleanup) {
@@ -380,6 +389,7 @@ export {
   CELL_EMIT_BUFFER_META_SLOTS,
   DEFAULT_CELL_EMIT_BUFFER_BYTES,
   WasiComponentCellPressureTracker,
+  assertInvocationSignalNotAborted,
   clearCellBusy,
   createInvocationSignalWatcher,
   isCallerSignalAbortError,

@@ -35,6 +35,9 @@ import {
   PLACEMENT_OWNER_DATA_AFFINITY_SCORE,
 } from './placement-owner-constants.js';
 import {isHealthyReplicaRecord} from './placement-owner-evidence.js';
+import {
+  runtimeServiceReplicaBelongsToEntity,
+} from './runtime-service-replica-identity.js';
 
 // Rows older than this are ignored: ~4 publish windows (publisher
 // default 30s), so a departed or wedged node's stale counts age out of
@@ -390,8 +393,11 @@ function resolveHealthyRuntimeServiceIncumbentNodeIds(cache, serviceId) {
   const replicaRows = cache.filter(
     TABLES.SERVICES,
     (service) =>
-      service?.[COLUMN.PARTITION_ID] === serviceId &&
       service?.[COLUMN.SERVICE_TYPE] === UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE &&
+      runtimeServiceReplicaBelongsToEntity(
+        service?.[COLUMN.SERVICE_ID],
+        serviceId,
+      ) &&
       isHealthyReplicaRecord(service),
   ) || [];
   return [...new Set(replicaRows.map((row) => row[COLUMN.NODE_ID]))];

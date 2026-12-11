@@ -52,6 +52,13 @@ import {
 } from '../../src/rebalancer/rebalancer-constants.js';
 import {ReplicaStatus} from '../../src/rebalancer/replica-status.js';
 import {
+  runtimeServiceReplicaBelongsToEntity,
+} from '../../src/rebalancer/runtime-service-replica-identity.js';
+import {
+  buildServiceDataAffinityWeights,
+  createServiceDataAffinityHistory,
+} from '../../src/rebalancer/service-data-affinity-weights.js';
+import {
   buildActivationLeaseId,
 } from '../../src/service/call-activation-lease-owner.js';
 import {
@@ -168,11 +175,10 @@ function upsertNodeRow(cache, nodeId, cpu, memory, nowMs) {
   });
 }
 
-function upsertRuntimeReplica(cache, entityId, replicaId, nodeId) {
+function upsertRuntimeReplica(cache, replicaId, nodeId) {
   cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.UPSERT, {
     address: `${nodeId}/runtime/${replicaId}`,
     node_id: nodeId,
-    partition_id: entityId,
     replica_id: replicaId,
     service_id: replicaId,
     service_type: REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE,
@@ -251,9 +257,7 @@ function createClusterHarness({
   }
   let nextReplicaSeq = 1;
   for (const nodeId of initialIncumbentNodeIds) {
-    upsertRuntimeReplica(
-      cache, serviceId, `${serviceId}-r${nextReplicaSeq}`, nodeId,
-    );
+    upsertRuntimeReplica(cache, `${serviceId}-r${nextReplicaSeq}`, nodeId);
     nextReplicaSeq += 1;
   }
 
@@ -304,9 +308,7 @@ function createClusterHarness({
 
   function applyPlannedMove(move) {
     if (move.type === REBALANCER_MOVE_TYPE.ADD) {
-      upsertRuntimeReplica(
-        cache, serviceId, `${serviceId}-r${nextReplicaSeq}`, move.nodeId,
-      );
+      upsertRuntimeReplica(cache, `${serviceId}-r${nextReplicaSeq}`, move.nodeId);
       nextReplicaSeq += 1;
       return;
     }
@@ -314,14 +316,12 @@ function createClusterHarness({
       const sourceRow = cache.filter(
         TABLES.SERVICES,
         (row) =>
-          row.partition_id === serviceId &&
+          runtimeServiceReplicaBelongsToEntity(row.service_id, serviceId) &&
           row.service_type === REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE &&
           (row.service_id === move.replicaId ||
             row.node_id === move.sourceNodeId),
       )[0];
-      upsertRuntimeReplica(
-        cache, serviceId, `${serviceId}-r${nextReplicaSeq}`, move.nodeId,
-      );
+      upsertRuntimeReplica(cache, `${serviceId}-r${nextReplicaSeq}`, move.nodeId);
       nextReplicaSeq += 1;
       if (sourceRow) {
         cache.applySystemTableChange(TABLES.SERVICES, CDC_OPERATION.DELETE, {
@@ -334,7 +334,7 @@ function createClusterHarness({
       const targetRow = cache.filter(
         TABLES.SERVICES,
         (row) =>
-          row.partition_id === serviceId &&
+          runtimeServiceReplicaBelongsToEntity(row.service_id, serviceId) &&
           row.service_type === REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE &&
           (row.service_id === move.replicaId || row.node_id === move.nodeId),
       )[0];
@@ -572,6 +572,87 @@ describe('Fix 2: runtime-service dataAffinity no ping-pong & adaptability', () =
         finalNodes,
         ['n05', 'n06', 'n07'],
         'all 3 replicas must converge onto the hot partition hosts',
+      );
+    } finally {
+      harness.shutdown();
+    }
+  });
+
+  it('guards initial incumbent flush on real-shape RUNTIME_SERVICE rows without ' +
+    'partition_id via runtimeServiceReplicaBelongsToEntity',
+  async () => {
+    const harness = createClusterHarness({
+      bindingName: 'call-initial-flush-guard',
+      digitChar: 'c',
+      initialIncumbentNodeIds: ['n01', 'n05', 'n06'],
+      partitionCount: 9,
+    });
+    try {
+      const runtimeRows = harness.cache.filter(
+        TABLES.SERVICES,
+        (row) =>
+          row.service_type === REBALANCER_ENTITY_TYPE.RUNTIME_SERVICE &&
+          runtimeServiceReplicaBelongsToEntity(row.service_id, harness.serviceId),
+      );
+      assert.equal(runtimeRows.length, 3);
+      for (const row of runtimeRows) {
+        assert.equal(
+          row.partition_id,
+          undefined,
+          'real RUNTIME_SERVICE rows never carry partition_id',
+        );
+      }
+
+      // First staggered publish window: only n01 flushes reads for p0 (hosted on
+      // {n01, n02, n03}), while active table-holding incumbents n05 and n06 have
+      // not flushed their first window yet.
+      const firstFlushMs = BASE_NOW_MS + 30_000;
+      harness.setNowMs(firstFlushMs);
+      const n01Publisher = harness.nodePublishers.get('n01');
+      for (let i = 0; i < 20; i += 1) {
+        n01Publisher.metrics.record(
+          harness.serviceId, [harness.partitions[0].id], SERVICE_PARTITION_ACCESS_KIND.READ,
+        );
+      }
+      await n01Publisher.publisher.publishOnce();
+
+      const history = createServiceDataAffinityHistory(harness.serviceId);
+      const firstSweep = buildServiceDataAffinityWeights({
+        guardInitialIncumbentFlush: true,
+        history,
+        nowMs: firstFlushMs,
+        serviceId: harness.serviceId,
+        systemTableCache: harness.cache,
+      });
+      assert.equal(firstSweep.nodeWeights.n01, 1);
+      assert.equal(
+        firstSweep.awaitingInitialIncumbentFlush,
+        true,
+        'guardInitialIncumbentFlush must return true on real-shape RUNTIME_SERVICE ' +
+          'rows lacking partition_id during the first publish sweep',
+      );
+
+      // Once a second publish window arrives, the initial flush guard clears.
+      const secondFlushMs = BASE_NOW_MS + 60_000;
+      harness.setNowMs(secondFlushMs);
+      for (let i = 0; i < 20; i += 1) {
+        n01Publisher.metrics.record(
+          harness.serviceId, [harness.partitions[0].id], SERVICE_PARTITION_ACCESS_KIND.READ,
+        );
+      }
+      await n01Publisher.publisher.publishOnce();
+
+      const secondSweep = buildServiceDataAffinityWeights({
+        guardInitialIncumbentFlush: true,
+        history,
+        nowMs: secondFlushMs,
+        serviceId: harness.serviceId,
+        systemTableCache: harness.cache,
+      });
+      assert.equal(
+        secondSweep.awaitingInitialIncumbentFlush,
+        false,
+        'guard clears once >= 2 windows have been observed',
       );
     } finally {
       harness.shutdown();

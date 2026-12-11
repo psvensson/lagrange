@@ -205,6 +205,22 @@ function pruneKnownLeaseEntries(knownLeaseExpiryByLeaseId, nowMs) {
   }
 }
 
+function readActiveKnownLeaseExpiry(
+  knownLeaseExpiryByLeaseId,
+  leaseId,
+  nowMs,
+) {
+  const localKnown = knownLeaseExpiryByLeaseId.get(leaseId);
+  if (typeof localKnown !== TYPE_NUMBER || !Number.isFinite(localKnown)) {
+    return {present: false};
+  }
+  if (localKnown <= nowMs) {
+    knownLeaseExpiryByLeaseId.delete(leaseId);
+    return {present: false};
+  }
+  return {leaseExpiresAt: localKnown, present: true};
+}
+
 function evaluateActivationLeaseRenewalState({
   halfLifeMs,
   inFlightByLeaseId,
@@ -214,22 +230,22 @@ function evaluateActivationLeaseRenewalState({
   snapshot,
 }) {
   let maxExpiry = Number.NEGATIVE_INFINITY;
-  let leased = false;
   if (snapshot.present) {
-    leased = true;
     maxExpiry = Math.max(maxExpiry, snapshot.leaseExpiresAt);
   }
-  const localKnown = knownLeaseExpiryByLeaseId.get(leaseId);
-  if (typeof localKnown === TYPE_NUMBER && Number.isFinite(localKnown)) {
-    leased = true;
-    maxExpiry = Math.max(maxExpiry, localKnown);
+  const known = readActiveKnownLeaseExpiry(
+    knownLeaseExpiryByLeaseId,
+    leaseId,
+    nowMs,
+  );
+  if (known.present) {
+    maxExpiry = Math.max(maxExpiry, known.leaseExpiresAt);
   }
   const inFlight = readInFlightTargetExpiry(inFlightByLeaseId.get(leaseId));
   if (inFlight.present) {
-    leased = true;
     maxExpiry = Math.max(maxExpiry, inFlight.leaseExpiresAt);
   }
-  if (!leased) {
+  if (!(maxExpiry > nowMs)) {
     return Object.freeze({
       leaseId,
       outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.NOT_LEASED,
@@ -321,7 +337,7 @@ function createCallActivationLeaseOwner(options = {}) {
   const knownLeaseExpiryByLeaseId = new Map();
 
   function recordKnownLeaseExpiry(leaseId, leaseExpiresAt, nowMs) {
-    if (!Number.isFinite(leaseExpiresAt)) {
+    if (!Number.isFinite(leaseExpiresAt) || leaseExpiresAt <= nowMs) {
       return;
     }
     const prior = knownLeaseExpiryByLeaseId.get(leaseId);
@@ -481,10 +497,11 @@ function createCallActivationLeaseOwner(options = {}) {
   }
 
   /**
-   * Renew an existing activation lease on a healthy shard hit only when its
-   * remaining TTL has entered the second half-life (`<= leaseMs / 2`).
-   * Unleased hosts (e.g. unpinned base RF replicas) emit zero writes; fresh
-   * or already-renewing leases coalesce cleanly with zero follow-up storm.
+   * Renew an existing LIVE activation lease on a healthy shard hit only when
+   * its remaining TTL has entered the second half-life (`0 < remaining <=
+   * leaseMs / 2`). Unleased or already-expired hosts (e.g. unpinned base RF
+   * replicas) emit zero writes; fresh or already-renewing leases coalesce
+   * cleanly with zero follow-up storm.
    */
   const renewActivationLeaseIfApproachingExpiry = createActivationLeaseRenewer({
     halfLifeMs,

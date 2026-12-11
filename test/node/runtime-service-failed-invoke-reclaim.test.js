@@ -14,6 +14,9 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
+import {
+  attachSqlRuntimeToStartupOwner,
+} from '../../src/bootstrap/shared/startup-sql-runtime-handoff.js';
 import {SYSTEM_TABLE_NAME} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {UNIFIED_SERVICE_TYPE, WORKFLOW_STEP} from '../../src/constants/index.js';
 import {
@@ -486,6 +489,126 @@ describe('Fix 4A: RuntimeServiceHandler failed-invoke reclaim & authoritative re
         appliedBefore - 1,
       );
     } finally {
+      await h.close();
+    }
+  });
+
+  it('rebinds RuntimeServiceHandler state projection owner across bootstrap engine_1 -> ' +
+    'steady-state engine_2 swap via attachSqlRuntimeToStartupOwner',
+  async () => {
+    const h = createHarness({directProjectionWriter: false});
+    const replicaId = `${h.entityId}-r1`;
+    const servicesOwner2 = new ServicesOwner({
+      controlPlaneSystemTableGateway: h.handler.controlPlaneSystemTableGateway,
+      systemTableCache: h.cache,
+    });
+    const projectionOwner2 = new RuntimeReplicaStateProjectionOwner({
+      hostNodeId: NODE_A,
+      servicesOwner: servicesOwner2,
+    });
+    try {
+      await h.handler.handleCreateReplica({
+        [ReplicaOperationField.ENTITY_ID]: h.entityId,
+        [ReplicaOperationField.OPERATION_ID]: 'op-create-handoff-r1',
+        [ReplicaOperationField.REPLICA_ID]: replicaId,
+      });
+      await waitFor(
+        () => h.handler.getLocalReplica(replicaId)?.status === ReplicaStatus.ACTIVE,
+        'r1 reaches ACTIVE on bootstrap engine_1',
+      );
+      await h.waitProjectionsSettled();
+
+      const engine1ListenersBefore = h.projectionOwner.listenerCount(
+        RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED,
+      );
+      assert.equal(
+        projectionOwner2.listenerCount(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED),
+        0,
+      );
+
+      // Swap bootstrap engine_1 -> steady-state engine_2 via the production startup handoff.
+      const engine1 = {runtimeReplicaStateProjectionOwner: h.projectionOwner};
+      const engine2 = {runtimeReplicaStateProjectionOwner: projectionOwner2};
+      const cdcService = {
+        nodeId: NODE_A,
+        sqlQueryEngine: engine1,
+        setSqlQueryEngine(nextEngine) {
+          this.sqlQueryEngine = nextEngine;
+        },
+        setSystemTableCache() {},
+      };
+      const startupOwner = {
+        cdcIntegrationService: cdcService,
+        runtimeServiceHandler: h.handler,
+        sqlQueryEngine: engine1,
+      };
+      attachSqlRuntimeToStartupOwner({
+        owner: startupOwner,
+        sqlQueryEngine: engine2,
+        systemTableCache: h.cache,
+      });
+      // Second attach is idempotent (must not duplicate the listener on engine_2).
+      attachSqlRuntimeToStartupOwner({
+        owner: startupOwner,
+        sqlQueryEngine: engine2,
+        systemTableCache: h.cache,
+      });
+
+      assert.equal(
+        h.projectionOwner.listenerCount(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED),
+        engine1ListenersBefore - 1,
+        'abandoned bootstrap engine_1 projection owner listener must be detached',
+      );
+      assert.equal(
+        projectionOwner2.listenerCount(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED),
+        1,
+        'steady-state engine_2 projection owner must have exactly one handler listener',
+      );
+
+      // Spurious APPLIED(FAILED) from abandoned engine_1 must NOT affect localReplicas.
+      h.projectionOwner.emit(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, {
+        serviceId: replicaId,
+        status: RUNTIME_REPLICA_STATUS.FAILED,
+      });
+      assert.equal(
+        h.handler.getLocalReplica(replicaId)?.status,
+        ReplicaStatus.ACTIVE,
+        'abandoned engine_1 events must be ignored after handoff',
+      );
+
+      // Steady-state engine_2 APPLIED(FAILED) updates localReplicas to FAILED.
+      const applied2 = new Promise((resolve) => {
+        projectionOwner2.once(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, resolve);
+      });
+      projectionOwner2.submit(replicaId, {
+        address: `${NODE_A}/runtime/${replicaId}`,
+        node_id: NODE_A,
+        service_id: replicaId,
+        service_type: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+        status: RUNTIME_REPLICA_STATUS.FAILED,
+      });
+      await applied2;
+      assert.equal(
+        h.handler.getLocalReplica(replicaId)?.status,
+        ReplicaStatus.FAILED,
+        'engine_2 APPLIED(FAILED) must synchronize localReplicas to FAILED',
+      );
+
+      // shutdown() detaches from engine_2 and subsequent rebind after shutdown stays detached.
+      h.handler.shutdown();
+      assert.equal(
+        projectionOwner2.listenerCount(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED),
+        0,
+        'shutdown() must detach listener from steady-state engine_2 projection owner',
+      );
+      h.handler.setStateProjectionOwner(projectionOwner2);
+      assert.equal(
+        projectionOwner2.listenerCount(RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED),
+        0,
+        'stopped handler must not re-attach projection listener',
+      );
+    } finally {
+      projectionOwner2.shutdown();
       await h.close();
     }
   });

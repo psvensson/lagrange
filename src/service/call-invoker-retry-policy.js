@@ -483,11 +483,13 @@ function isPreExecutionReduceFailoverError(error, signal) {
   if (signal?.aborted) {
     return false;
   }
-  return callFailureProvesNoExecution(error) === true &&
-    error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE &&
-    (error.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
-      error.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE) &&
-    error.staleKind !== CALL_CELL_STALE_KIND.PARTITION_FENCE;
+  const isRetryableCode =
+    (error?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+      error?.staleKind === CALL_CELL_STALE_KIND.REPLICA) ||
+    error?.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE;
+  return isRetryableCode &&
+    callFailureProvesNoExecution(error) === true &&
+    error.classification === CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE;
 }
 
 async function sleepReduceBackoffOrThrow(
@@ -585,14 +587,16 @@ async function handleReduceDispatchFailure(
   dispatchError, state, reduceRoute, attempt, maxAttempts, backoffMs,
 ) {
   const {deps, excludeReplicaIds, params} = state;
+  if (callFailureProvesNoExecution(dispatchError) === true) {
+    await releaseUnusedReduceLease(
+      deps, params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
+      params.coordinationOptions,
+    );
+  }
   if (attempt >= maxAttempts ||
       !isPreExecutionReduceFailoverError(dispatchError, params.signal)) {
     throw dispatchError;
   }
-  await releaseUnusedReduceLease(
-    deps, params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
-    params.coordinationOptions,
-  );
   if (excludeReplicaIds.has(reduceRoute.replicaId)) {
     await sleepReduceBackoffOrThrow(
       backoffMs, params.deadlineMs, params.signal, deps.now, dispatchError,
@@ -616,7 +620,15 @@ async function runReduceFailoverAttempt(state, attempt, maxAttempts, backoffMs) 
     params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
     ...(params.coordinationOptions ? [params.coordinationOptions] : []),
   );
-  assertNotExpiredOrAborted(params.deadlineMs, params.signal, deps.now);
+  try {
+    assertNotExpiredOrAborted(params.deadlineMs, params.signal, deps.now);
+  } catch (abortError) {
+    await releaseUnusedReduceLease(
+      deps, params.invocationId, reduceRoute.replicaId, params.reduceLeaseSlotId,
+      params.coordinationOptions,
+    );
+    throw abortError;
+  }
   let reduceDelivery;
   try {
     reduceDelivery = await deps.statementAdapter.invoke(

@@ -96,6 +96,12 @@ function bindCallCellTelemetryStore(
   owner.callCellTelemetry = telemetryStore;
 }
 
+function bindRuntimeServiceStateProjectionOwner(owner, sqlQueryEngine) {
+  owner.runtimeServiceHandler?.setStateProjectionOwner?.(
+    sqlQueryEngine.runtimeReplicaStateProjectionOwner ?? null,
+  );
+}
+
 function shutdownOneReplacedSqlEngine(previousEngine, runtimeHandoffOwner) {
   previousEngine.transactionCoordinator?.stopRecoverySweep?.();
   previousEngine.managedSplitWorkflow?.shutdown?.();
@@ -228,6 +234,7 @@ function attachSqlRuntimeToStartupOwner(options) {
       sqlQueryEngine.setCDCIntegrationService(cdcIntegrationService);
     }
   }
+  bindRuntimeServiceStateProjectionOwner(owner, sqlQueryEngine);
 
   const rebalanceCoordinator = owner.rebalanceCoordinator || null;
   if (typeof sqlQueryEngine.setRebalanceCoordinator === LOCAL_STR_FUNCTION) {

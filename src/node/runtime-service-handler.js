@@ -299,6 +299,22 @@ class RuntimeServiceHandler extends EventEmitter {
     attachLifecycleProjectionListeners(this);
   }
 
+  /** Bind or rebind the runtime replica state projection owner idempotently. */
+  setStateProjectionOwner(owner) {
+    const nextOwner = owner instanceof EventEmitter ? owner : null;
+    if (this.stateProjectionOwner instanceof EventEmitter) {
+      this.stateProjectionOwner.removeListener(
+        RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, this.onProjectedReplicaState,
+      );
+    }
+    this.stateProjectionOwner = nextOwner;
+    if (!this.stopped && this.stateProjectionOwner instanceof EventEmitter) {
+      this.stateProjectionOwner.on(
+        RUNTIME_REPLICA_STATE_PROJECTION_EVENT.APPLIED, this.onProjectedReplicaState,
+      );
+    }
+  }
+
   /** Validate required dependencies. */
   initialize() {
     this.logger.debug(RUNTIME_SERVICE_HANDLER_LOG_MSG.INITIALIZING, {nodeId: this.nodeId});

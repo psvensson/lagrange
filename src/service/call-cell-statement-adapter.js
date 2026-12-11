@@ -238,7 +238,8 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
   createShutdownFailure,
   failureFromDelivery,
   isReplicaExclusionFailure: (failure) =>
-    failure?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
+    (failure?.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+      failure?.staleKind === CALL_CELL_STALE_KIND.REPLICA) ||
     failure?.code === CALL_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
   mapProcessedDelivery: (delivery, fields) => Object.freeze({
     componentResult: normalizeCallComponentResult(
@@ -418,8 +419,10 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
       const dispatchId = randomUUID();
       const attemptOptions = {
         canRetry: (failure) => !(
-          Boolean(partitionFence) &&
-          failure.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE
+          failure.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE && (
+            Boolean(partitionFence) ||
+            failure.staleKind !== CALL_CELL_STALE_KIND.REPLICA
+          )
         ) && (canRetry ? canRetry(failure) === true : true),
         deadlineMs: absoluteDeadlineMs,
         onPreExecutionRetry: () => {

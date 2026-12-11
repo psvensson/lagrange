@@ -521,3 +521,120 @@ test('cross-node CDC renewal works when Node A publishes and Node B serves ' +
   );
   assert.equal(leaseStore.getWriteCommits(), 2);
 });
+
+test('expired activation leases in cache or local high-water map return ' +
+  'NOT_LEASED with 0 SQL writes and never resurrect on healthy hits', async () => {
+  const fixture = buildBindingFixture();
+  const serviceId = fixture.definition.service_id;
+  const node4LeaseId = buildActivationLeaseId(serviceId, 'node-4');
+  const expiredAtMs = BASE_NOW_MS + ACTIVATION_LEASE_MS;
+
+  // 1. Expired lease row in systemTableCache (empty local high-water map) at
+  //    exact boundary (nowMs === lease_expires_at) and past expiry returns
+  //    NOT_LEASED with 0 SQL writes.
+  const cacheWithExpiredRow = seedSystemCache(fixture, ['node-1', 'node-4']);
+  cacheWithExpiredRow.applySystemTableChange(
+    SYSTEM_TABLE_NAME.CALL_ACTIVATION_LEASES,
+    CDC_OPERATION.UPSERT,
+    {
+      lease_expires_at: expiredAtMs,
+      lease_id: node4LeaseId,
+      node_id: 'node-4',
+      requested_at: BASE_NOW_MS,
+      service_id: serviceId,
+    },
+  );
+  let sqlCalls = 0;
+  let currentNowMs = expiredAtMs;
+  const cacheOnlyOwner = createCallActivationLeaseOwner({
+    executeInternal: async () => {
+      sqlCalls += 1;
+      throw new Error('expired lease must emit 0 SQL writes');
+    },
+    leaseMs: ACTIVATION_LEASE_MS,
+    nowProvider: () => currentNowMs,
+  });
+
+  const boundaryOutcome = await cacheOnlyOwner.renewActivationLeaseIfApproachingExpiry(
+    serviceId,
+    'node-4',
+    {systemTableCache: cacheWithExpiredRow},
+  );
+  assert.deepEqual(boundaryOutcome, {
+    leaseId: node4LeaseId,
+    outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.NOT_LEASED,
+  });
+  currentNowMs = expiredAtMs + 30_000;
+  const pastExpiryOutcome = await cacheOnlyOwner.renewActivationLeaseIfApproachingExpiry(
+    serviceId,
+    'node-4',
+    {systemTableCache: cacheWithExpiredRow},
+  );
+  assert.deepEqual(pastExpiryOutcome, {
+    leaseId: node4LeaseId,
+    outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.NOT_LEASED,
+  });
+  assert.equal(sqlCalls, 0, 'expired cache row emits 0 SQL calls');
+
+  // 2. Expired entry in knownLeaseExpiryByLeaseId (both with empty cache and
+  //    through a live healthy CallCellInvoker hit on an unpinned base RF host)
+  //    returns NOT_LEASED with 0 writes and never resurrects into a live pin.
+  const liveCache = seedSystemCache(fixture, ['node-1', 'node-4']);
+  const leaseStore = createLeaseStore({caches: [liveCache]});
+  let invokerNowMs = BASE_NOW_MS;
+  const owner = createCallActivationLeaseOwner({
+    executeInternal: leaseStore.executeInternal,
+    leaseMs: ACTIVATION_LEASE_MS,
+    nowProvider: () => invokerNowMs,
+  });
+
+  await owner.publishActivationLease(serviceId, 'node-4');
+  assert.equal(leaseStore.getWriteCommits(), 1);
+
+  // Exact expiry boundary with empty systemTableCache tests knownLeaseExpiryByLeaseId alone.
+  invokerNowMs = expiredAtMs;
+  const knownOnlyOutcome = await owner.renewActivationLeaseIfApproachingExpiry(
+    serviceId,
+    'node-4',
+    {systemTableCache: new SystemTableCache()},
+  );
+  assert.deepEqual(knownOnlyOutcome, {
+    leaseId: node4LeaseId,
+    outcome: ACTIVATION_LEASE_RENEWAL_OUTCOME.NOT_LEASED,
+  });
+  assert.equal(leaseStore.getWriteCommits(), 1, 'expired local known entry emits 0 writes');
+
+  // Healthy CallCellInvoker hits past expiry on node-1 (whose prior lease expired)
+  // never resurrect the expired lease into a live activation pin.
+  await owner.publishActivationLease(serviceId, 'node-1');
+  assert.equal(leaseStore.getWriteCommits(), 2);
+  const node1ExpiredAt = invokerNowMs + ACTIVATION_LEASE_MS;
+  invokerNowMs = node1ExpiredAt + 5_000;
+  const harness = makeInvokerHarness({
+    activationLeases: owner,
+    cache: liveCache,
+    nowProvider: () => invokerNowMs,
+    shardHostNodeId: () => 'node-1',
+  });
+  const healthyRes = await harness.invoker.invoke({
+    argumentsJson: '{}',
+    name: BINDING_NAME,
+    securityContext: SECURITY_CONTEXT,
+  });
+  assert.equal(healthyRes, '{"ok":true}');
+  await flushAsyncRenewals();
+  assert.equal(
+    leaseStore.getWriteCommits(),
+    2,
+    'healthy hit against expired unpinned base RF replica emits 0 writes',
+  );
+  assert.deepEqual(
+    liveActivationPinNodeIds({
+      nowMs: invokerNowMs,
+      serviceId,
+      systemTableCache: liveCache,
+    }),
+    [],
+    'expired lease is never resurrected into a live pin',
+  );
+});

@@ -59,6 +59,9 @@ import {
   CallCellRoutingError,
 } from '../../src/service/call-cell-routing-contract.js';
 import {
+  mapCallHandlerNonRoutingErrorCode,
+} from '../../src/service/call-nested-invocation-custody.js';
+import {
   STARTUP_WITNESS_CELL_BUDGETS,
   STARTUP_WITNESS_COMPONENT_BYTES,
   STARTUP_WITNESS_SECOND_COMPONENT_BYTES,
@@ -164,6 +167,140 @@ before(async () => {
   });
   callComponentBytes = component;
 });
+
+function createCallCellAbortFixture({
+  digestChar,
+  maxSlotsPerService,
+  minWarmSlots,
+  name,
+  nodeId,
+  packageChar,
+  tenantId,
+}) {
+  const sha256 = (value) => `sha256:${createHash('sha256').update(value).digest('hex')}`;
+  const bytes = new Uint8Array(callComponentBytes);
+  const manifest = {
+    artifact: {
+      digest: `sha256:${digestChar.repeat(64)}`,
+      media_type: 'application/wasm',
+      ref: `registry.example.test/acme/${name}:1.0.0`,
+      type: 'oci',
+    },
+    capabilities: [],
+    exports: [{interface: 'call_v1', name: EXPORT_RUN}],
+    name,
+    runtime: {kind: RUNTIME_KIND.WASM_COMPONENT},
+    schema_version: 3,
+    version: '1.0.0',
+  };
+  const artifact = {
+    artifactDigest: manifest.artifact.digest,
+    bytes,
+    manifest,
+    manifestDigest: sha256(canonicalJson(manifest)),
+    packageId: `service-package-${packageChar.repeat(64)}`,
+    payloadDigest: sha256(bytes),
+  };
+  const declaration = bindDeploymentArtifact(
+    normalizeDeploymentBinding({
+      budgets: {
+        ...STARTUP_WITNESS_CELL_BUDGETS,
+        context_bytes: CONTEXT_BYTES_64_KIB,
+        wall_time_ms: 10_000,
+      },
+      name: `${name}-op`,
+      schema_version: 2,
+      source: {kind: 'call', name: `${name}-op`, statement: 'SELECT id FROM items'},
+      target: {
+        export_name: EXPORT_RUN,
+        manifest_digest: artifact.manifestDigest,
+        package_id: artifact.packageId,
+      },
+    }),
+    artifact,
+  );
+  const bindingRow = buildBindingRow(
+    declaration,
+    {principal: 'app-user', roles: ['application'], tenantId},
+    1,
+  );
+  const compiled = buildRequestBindingServiceDefinition(bindingRow, artifact);
+  const definition = buildActivatedRequestBindingServiceDefinition(
+    compiled, projectBinding(bindingRow),
+  );
+  const replicaId = `${definition.service_id}-r1`;
+  const handle = {
+    ...definition,
+    entityId: definition.service_id,
+    nodeId,
+    replicaId,
+    serviceId: replicaId,
+    serviceType: UNIFIED_SERVICE_TYPE.RUNTIME_SERVICE,
+    tenantId,
+  };
+  const state = {blockBridge: false, bridgeEnteredCount: 0, bridgeWaiter: null};
+  const projectedStatuses = [];
+  const cellRuntime = new WasiComponentCellRuntime({maxSlotsPerService, minWarmSlots});
+  const driver = new WasmComponentDriver({
+    artifactLoader: async () => artifact,
+    componentRuntime: cellRuntime,
+  });
+  driver.setRequestCallBridge(async () => {
+    if (state.blockBridge) {
+      state.bridgeEnteredCount += 1;
+      state.bridgeWaiter?.(state.bridgeEnteredCount);
+      await new Promise(() => {});
+    }
+    return JSON.stringify({ok: true});
+  });
+  const registry = new RuntimeDriverRegistry();
+  registry.register(driver);
+  registry.freeze();
+  const lifecycle = new ServiceRuntimeLifecycle(registry);
+  lifecycle.setStateProjectionWriter(async (_serviceId, stateRow) => {
+    projectedStatuses.push(stateRow.status);
+  });
+  const batch = toCellBatch(BATCH_ROWS, BATCH_ROWS.length);
+  const invokeCell = (signal = null) => lifecycle.invoke(handle, {
+    args: [batch, JSON.stringify({topN: 2})],
+    callCell: {emitBudget: EMIT_BUDGET_THREE, nestedCallBudget: NESTED_CALL_BUDGET_ONE},
+    durableFence: false,
+    exportName: EXPORT_RUN,
+    ...(signal ? {signal} : {}),
+  });
+  return {
+    batch, cellRuntime, driver, handle, invokeCell, lifecycle, projectedStatuses, replicaId, state,
+  };
+}
+
+async function waitForPoolReadyCount(pool, expectedCount) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    if (pool.slots.filter((slot) => slot.ready && !slot.busy).length >= expectedCount) {
+      return;
+    }
+    await sleep(10);
+  }
+  assert.fail(`Timed out waiting for ${expectedCount} ready warm slots`);
+}
+
+function spySlotPostMessages(slots) {
+  let invokeCount = 0;
+  const originals = slots.map((slot) => {
+    const original = slot.worker.postMessage.bind(slot.worker);
+    slot.worker.postMessage = (message, ...rest) => {
+      if (message?.type === 'invoke') invokeCount += 1;
+      return original(message, ...rest);
+    };
+    return {original, slot};
+  });
+  return {
+    getInvokeCount: () => invokeCount,
+    restore: () => {
+      for (const {original, slot} of originals) slot.worker.postMessage = original;
+    },
+  };
+}
 
 describe('WasiComponentCellRuntime warm component slot pool', () => {
   it('scales concurrent invocations across warm slots and drains queued ' +
@@ -715,7 +852,10 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
         const invokePromise = invokeCell(controller.signal);
         await hostCallEntered.promise;
 
-        controller.abort(scenario.reason());
+        const reason = scenario.reason();
+        const hadPreserveProp = Object.hasOwn(reason, 'preserveReplicaState');
+        const initialPreserveValue = reason.preserveReplicaState;
+        controller.abort(reason);
         let caughtError = null;
         try {
           await invokePromise;
@@ -723,6 +863,14 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
           caughtError = error;
         }
         assert.ok(caughtError, `aborted invoke must reject (${scenario.label})`);
+        assert.notEqual(
+          caughtError,
+          reason,
+          `caller abort must return a fresh wrapper without mutating signal.reason (${scenario.label})`,
+        );
+        assert.equal(Object.hasOwn(reason, 'preserveReplicaState'), hadPreserveProp);
+        assert.equal(reason.preserveReplicaState, initialPreserveValue);
+        assert.equal(Object.getOwnPropertySymbols(reason).length, 0);
         assert.equal(
           caughtError.preserveReplicaState,
           true,
@@ -733,6 +881,11 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
             caughtError.cause?.code ?? caughtError.code,
             scenario.expectedCode,
             `must preserve routing error code (${scenario.label})`,
+          );
+          assert.equal(
+            mapCallHandlerNonRoutingErrorCode(caughtError),
+            scenario.expectedCode,
+            `wrapped abort error must map cleanly to ${scenario.expectedCode} (${scenario.label})`,
           );
         }
         assert.equal(
@@ -806,6 +959,164 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
         assert.deepEqual(terminatedSlots, [rawSlot]);
         assert.equal(stopCalls, 0);
       }
+    } finally {
+      await lifecycle.shutdown().catch(() => {});
+    }
+  });
+
+  it('terminates all concurrent slots on a shared AbortController (including pre-marked ' +
+    'preserveReplicaState:true reason) without mutating signal.reason, and fails fast ' +
+    'without posting INVOKE on pre-aborted signals',
+  async () => {
+    const fixture = createCallCellAbortFixture({
+      digestChar: '5',
+      maxSlotsPerService: MAX_SLOTS_TWO,
+      minWarmSlots: MIN_WARM_SLOTS_TWO,
+      name: 'shared-abort-call-cell',
+      nodeId: 'shared-abort-node-1',
+      packageChar: '6',
+      tenantId: 'tenant-shared-abort',
+    });
+    const {
+      batch, cellRuntime, driver, handle, invokeCell, lifecycle,
+      projectedStatuses, replicaId, state,
+    } = fixture;
+    try {
+      await lifecycle.prepare(handle, {nodeId: handle.nodeId});
+      await lifecycle.start(handle);
+      assert.deepEqual(projectedStatuses, ['created', 'active']);
+      const pool = cellRuntime.cells.get(replicaId);
+      assert.equal(pool.slots.length, MIN_WARM_SLOTS_TWO);
+
+      for (const preserveBefore of [true, false]) {
+        await waitForPoolReadyCount(pool, MIN_WARM_SLOTS_TWO);
+        const [slotA, slotB] = [...pool.slots];
+        const bothEntered = deferred();
+        state.blockBridge = true;
+        state.bridgeEnteredCount = 0;
+        state.bridgeWaiter = (count) => {
+          if (count >= 2) bothEntered.resolve();
+        };
+
+        const sharedController = new AbortController();
+        const sharedReason = new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          `shared fan-out abort (preserve=${preserveBefore})`,
+          {preserveReplicaState: preserveBefore},
+        );
+        const p1 = invokeCell(sharedController.signal).catch((err) => err);
+        const p2 = invokeCell(sharedController.signal).catch((err) => err);
+        await bothEntered.promise;
+
+        sharedController.abort(sharedReason);
+        const [err1, err2] = await Promise.all([p1, p2]);
+        for (const err of [err1, err2]) {
+          assert.ok(err instanceof Error);
+          assert.notEqual(err, sharedReason);
+          assert.notEqual(err.cause, sharedReason);
+          assert.equal(err.cause?.cause, sharedReason);
+          assert.equal(err.preserveReplicaState, true);
+          assert.equal(err.cause?.preserveReplicaState, true);
+          assert.equal(err.cause?.code, CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED);
+          assert.equal(
+            mapCallHandlerNonRoutingErrorCode(err),
+            CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          );
+          assert.equal(
+            mapCallHandlerNonRoutingErrorCode(err.cause),
+            CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          );
+        }
+        assert.notEqual(err1.cause, err2.cause, 'each concurrent invocation receives its own wrapper');
+        assert.equal(
+          sharedReason.preserveReplicaState,
+          preserveBefore,
+          'shared signal.reason must never be mutated in place',
+        );
+        assert.equal(Object.getOwnPropertySymbols(sharedReason).length, 0);
+        assert.equal(slotA.terminated, true, 'first aborted slot worker must terminate');
+        assert.equal(slotB.terminated, true, 'second aborted slot worker must terminate');
+        assert.equal(pool.slots.includes(slotA), false);
+        assert.equal(pool.slots.includes(slotB), false);
+        assert.deepEqual(projectedStatuses, ['created', 'active']);
+        assert.deepEqual(await driver.health(handle), {status: HEALTH_STATUS.HEALTHY});
+
+        await waitForPoolReadyCount(pool, MIN_WARM_SLOTS_TWO);
+        state.blockBridge = false;
+        const [ok1, ok2] = await Promise.all([invokeCell(), invokeCell()]);
+        assert.equal(ok1.partials.length, EMIT_BUDGET_THREE);
+        assert.equal(ok2.partials.length, EMIT_BUDGET_THREE);
+      }
+
+      // Pre-aborted AbortSignal (both before invoke() and right before worker send())
+      // fails fast without posting INVOKE to any worker or killing a warm healthy slot.
+      await waitForPoolReadyCount(pool, MIN_WARM_SLOTS_TWO);
+      const warmSlotsBefore = [...pool.slots];
+      const spy = spySlotPostMessages(warmSlotsBefore);
+      try {
+        const preAbortedController = new AbortController();
+        const preReason = new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          'already aborted before invoke',
+          {preserveReplicaState: false},
+        );
+        preAbortedController.abort(preReason);
+        await assert.rejects(
+          () => invokeCell(preAbortedController.signal),
+          (error) => error?.preserveReplicaState === true,
+        );
+        assert.equal(preReason.preserveReplicaState, false);
+        assert.equal(Object.getOwnPropertySymbols(preReason).length, 0);
+
+        const preSendController = new AbortController();
+        const preSendReason = new CallCellRoutingError(
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+          'aborted right before worker send',
+          {preserveReplicaState: false},
+        );
+        const preSendError = await cellRuntime.invoke(
+          replicaId,
+          [batch, JSON.stringify({topN: 2})],
+          () => [],
+          () => {},
+          () => {},
+          {
+            beforeComponentInvoke: () => preSendController.abort(preSendReason),
+            callContext: {
+              emitBudget: EMIT_BUDGET_THREE,
+              nestedCallBudget: NESTED_CALL_BUDGET_ONE,
+            },
+            exportName: EXPORT_RUN,
+            signal: preSendController.signal,
+          },
+        ).catch((err) => err);
+        assert.ok(preSendError instanceof Error);
+        assert.notEqual(preSendError, preSendReason);
+        assert.equal(preSendError.cause, preSendReason);
+        assert.equal(preSendError.preserveReplicaState, true);
+        assert.equal(preSendError.code, CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED);
+        assert.equal(
+          mapCallHandlerNonRoutingErrorCode(preSendError),
+          CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+        );
+        assert.equal(preSendReason.preserveReplicaState, false);
+        assert.equal(Object.getOwnPropertySymbols(preSendReason).length, 0);
+        assert.equal(
+          spy.getInvokeCount(),
+          0,
+          'pre-aborted signals must never post CELL_MESSAGE.INVOKE to a worker',
+        );
+        for (const slot of warmSlotsBefore) {
+          assert.equal(slot.terminated, false, 'pre-aborted signal must not kill warm slot');
+          assert.equal(pool.slots.includes(slot), true);
+        }
+      } finally {
+        spy.restore();
+      }
+
+      const afterPreAbort = await invokeCell();
+      assert.equal(afterPreAbort.partials.length, EMIT_BUDGET_THREE);
+      assert.deepEqual(projectedStatuses, ['created', 'active']);
     } finally {
       await lifecycle.shutdown().catch(() => {});
     }

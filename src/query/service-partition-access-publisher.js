@@ -120,9 +120,8 @@ class ServicePartitionAccessPublisher {
     if (!this.metrics?.hasData()) {
       // Advance window anchor across idle intervals so resuming traffic
       // reports a bounded window duration instead of the entire idle gap.
-      const nowMs = this.now();
-      this.windowStartedAtMs = nowMs;
-      this.pruneTrackedServiceWindows(nowMs);
+      this.windowStartedAtMs = this.now();
+      this.windowStartedAtByService.clear();
       return {published: 0, failed: 0};
     }
     const gateway = this.getGateway?.();
@@ -194,7 +193,7 @@ class ServicePartitionAccessPublisher {
       };
       if (await this.publishServiceRow(gateway, serviceId, row)) {
         published += 1;
-        this.recordServiceWindowStart(serviceId, publishedAtMs);
+        this.windowStartedAtByService.delete(serviceId);
       } else {
         failed += 1;
         // Preserve the earlier window start so merged-back multi-interval

@@ -13,7 +13,8 @@ import {
 } from './cell-host-call-protocol.js';
 import {
   CELL_EMIT_BUFFER_META_SLOTS, DEFAULT_CELL_EMIT_BUFFER_BYTES as CELL_EMIT_BUFFER_BYTES,
-  WasiComponentCellPressureTracker, createInvocationSignalWatcher,
+  WasiComponentCellPressureTracker, assertInvocationSignalNotAborted,
+  createInvocationSignalWatcher, isCallerSignalAbortError,
   normalizeCallInvokeOptions, prepareCallEmitPayload,
 } from './wasi-component-cell-pressure-tracker.js';
 import {
@@ -536,15 +537,11 @@ class WasiComponentCellRuntime {
   }
 
   async invokeComponent(state, args, tableReads, wallBudget, options) {
+    assertInvocationSignalNotAborted(options.signal);
     const payload = {
-      args,
-      deadlineMs: wallBudget.deadlineMs,
-      tableReads,
-      tables: options.tables || [],
+      args, deadlineMs: wallBudget.deadlineMs, tableReads, tables: options.tables || [],
     };
-    if (options.exportName !== undefined) {
-      payload.exportName = options.exportName;
-    }
+    if (options.exportName !== undefined) payload.exportName = options.exportName;
     const {emitBuffer, releaseEmitBuffer} = prepareCallEmitPayload(
       this.pressureTracker,
       payload,
@@ -562,6 +559,7 @@ class WasiComponentCellRuntime {
         options.beforeComponentInvoke();
       }
       assertCellNotTerminated(state);
+      assertInvocationSignalNotAborted(options.signal);
       const cpuMonitor = this.monitorCpuBudget(
         state, initialCpu, state.cell.budgets.cpu_time_ms,
       );
@@ -672,7 +670,7 @@ class WasiComponentCellRuntime {
       return result.partials !== undefined ?
         {partials: result.partials, value: result.value} : result.value;
     } catch (error) {
-      if (error?.preserveReplicaState !== true) {
+      if (error?.preserveReplicaState !== true || isCallerSignalAbortError(error)) {
         await handlePoolSlotFault(this, serviceId, pool, state, error, cancelOperation);
       }
       throw error;
