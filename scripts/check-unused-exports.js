@@ -17,7 +17,7 @@ import {createOptions} from 'knip/session';
 import {printRatchetTighteningHint} from './metric-check-helpers.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  requireCurrentMetricReport,
+  readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 // 2026-08-03: tightened 1448 -> 1445 (un-exported the internal-only
@@ -135,6 +135,9 @@ function writeBaselineIdentities(baselineFilePath, identities) {
 const args = process.argv.slice(2);
 const writeBaseline = args.includes(WRITE_BASELINE_FLAG);
 const fromReport = args.includes(FROM_REPORT_FLAG);
+const extraArgs = args.filter(
+  (arg) => arg !== WRITE_BASELINE_FLAG && arg !== FROM_REPORT_FLAG,
+);
 if (fromReport && writeBaseline) {
   console.error(`Refusing ${FROM_REPORT_FLAG}: cannot combine with ${WRITE_BASELINE_FLAG}.`);
   process.exit(EXIT_FAILURE);
@@ -160,21 +163,32 @@ if (fromReport) {
     process.exit(EXIT_FAILURE);
   }
 } else {
-  const measurement = beginMetricMeasurement(METRIC_ID_UNUSED_EXPORTS);
-  const issues = await collectKnipExportIssues();
-  perFile = issues
-    .filter((entry) => entry.unusedExportCount > ZERO_COUNT)
-    .sort((left, right) =>
-      right.unusedExportCount - left.unusedExportCount ||
-      left.filePath.localeCompare(right.filePath));
-  totalUnusedExports = perFile.reduce(
-    (sum, entry) => sum + entry.unusedExportCount,
-    ZERO_COUNT,
-  );
-  currentIdentities = perFile
-    .flatMap((entry) => entry.identities)
-    .sort((left, right) => left.localeCompare(right));
-  finishMetricMeasurement(measurement, {perFile, totalUnusedExports, currentIdentities});
+  const cached = !writeBaseline && extraArgs.length === ZERO_COUNT ?
+    readReusableMetricReport(process.cwd(), METRIC_ID_UNUSED_EXPORTS) :
+    null;
+  if (Array.isArray(cached?.perFile) &&
+      Number.isInteger(cached?.totalUnusedExports) &&
+      Array.isArray(cached?.currentIdentities)) {
+    perFile = cached.perFile;
+    totalUnusedExports = cached.totalUnusedExports;
+    currentIdentities = cached.currentIdentities;
+  } else {
+    const measurement = beginMetricMeasurement(METRIC_ID_UNUSED_EXPORTS);
+    const issues = await collectKnipExportIssues();
+    perFile = issues
+      .filter((entry) => entry.unusedExportCount > ZERO_COUNT)
+      .sort((left, right) =>
+        right.unusedExportCount - left.unusedExportCount ||
+        left.filePath.localeCompare(right.filePath));
+    totalUnusedExports = perFile.reduce(
+      (sum, entry) => sum + entry.unusedExportCount,
+      ZERO_COUNT,
+    );
+    currentIdentities = perFile
+      .flatMap((entry) => entry.identities)
+      .sort((left, right) => left.localeCompare(right));
+    finishMetricMeasurement(measurement, {perFile, totalUnusedExports, currentIdentities});
+  }
 }
 const baselineFilePath = path.resolve(process.cwd(), BASELINE_RELATIVE_PATH);
 

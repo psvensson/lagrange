@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {test} from 'node:test';
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
+import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {collectLiveInputs, refreshImportGraphReport, verifyImportGraphReport} from
   '../../scripts/generate-global-owner-debt-inventory.js';
 import {buildInventory as buildPriorityRecoveryInventory} from
@@ -343,4 +347,261 @@ test('all 6 metric checkers refuse missing/stale/tampered reports in --from-repo
     'mutating docs/benchmarks/cloud/ invalidates unusedExports report digest');
   assert.equal(runMetricProducer(root, 'check-unused-exports.js', [FROM_REPORT_FLAG]).status, 1,
     '--from-report refuses stale unusedExports report after docs/benchmarks/cloud/ edit');
+});
+
+function createSiblingWorktreeFixture(t) {
+  const primaryRoot = createMetricFixture();
+  const siblingParent = fs.mkdtempSync(path.join(os.tmpdir(), 'metric-provenance-sibling-'));
+  const siblingRoot = path.join(siblingParent, 'worktree');
+  const env = gitProcessEnvironment();
+  const added = spawnGit(['worktree', 'add', '--quiet', '--detach', siblingRoot, 'HEAD'], {
+    cwd: primaryRoot, encoding: 'utf8', env,
+  });
+  assert.equal(added.status, 0, added.stderr || 'git worktree add succeeded');
+  const siblingModules = path.join(siblingRoot, 'node_modules');
+  if (!fs.existsSync(siblingModules)) {
+    fs.symlinkSync(
+      fs.realpathSync(path.join(primaryRoot, 'node_modules')),
+      siblingModules,
+    );
+  }
+  const commonGitDir = path.join(primaryRoot, '.git');
+  t.after(() => {
+    fs.rmSync(siblingParent, {recursive: true, force: true});
+    fs.rmSync(primaryRoot, {recursive: true, force: true});
+  });
+  return {primaryRoot, siblingRoot, commonGitDir};
+}
+
+function runProducerWithEnv(root, script, args = [], extraEnv = {}) {
+  const env = gitProcessEnvironment();
+  delete env.LAGRANGE_CHECK_BASE;
+  delete env.LAGRANGE_WORKSPACE_INJECTIONS;
+  Object.assign(env, extraEnv);
+  const result = spawnSync(process.execPath, [`scripts/${script}`, ...args], {
+    cwd: root, encoding: 'utf8', env,
+  });
+  if (![0, 1].includes(result.status)) {
+    throw new Error(result.stderr || result.error?.message || 'producer failed');
+  }
+  return result;
+}
+
+function sharedMirrorFile(commonGitDir, id) {
+  return path.join(commonGitDir, 'lagrange-metric-reports', `${id}.json`);
+}
+
+function appendBytePreservingMtime(filePath, byte = ' ') {
+  const original = fs.readFileSync(filePath);
+  const stat = fs.statSync(filePath);
+  fs.writeFileSync(filePath, Buffer.concat([original, Buffer.from(byte)]));
+  fs.utimesSync(filePath, stat.atime, stat.mtime);
+  return () => {
+    fs.writeFileSync(filePath, original);
+    fs.utimesSync(filePath, stat.atime, stat.mtime);
+  };
+}
+
+test('sibling git worktrees hydrate and reuse sealed metric reports without recomputing', (t) => {
+  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+  const portableCheckers = [
+    {script: 'check-complexity.js', ids: ['complexity']},
+    {script: 'check-cognitive-complexity.js', ids: ['cognitive']},
+    {script: 'check-duplication.js', ids: ['duplicationSource', 'duplicationTest']},
+    {script: 'check-file-size-thresholds.js', ids: ['fileSize']},
+    {script: 'check-unused-exports.js', ids: ['unusedExports']},
+  ];
+  const primaryRuns = new Map();
+  const mirrorInodes = new Map();
+
+  for (const {script, ids} of portableCheckers) {
+    const primary = runProducerWithEnv(primaryRoot, script);
+    assert.equal(primary.status, 0, `${script} in primaryRoot: ${primary.stdout}${primary.stderr}`);
+    primaryRuns.set(script, primary);
+    for (const id of ids) {
+      const mirror = sharedMirrorFile(commonGitDir, id);
+      assert.equal(fs.existsSync(mirror), true, `${id} mirrored under common git dir`);
+      mirrorInodes.set(id, fs.statSync(mirror).ino);
+      assert.equal(fs.existsSync(path.join(siblingRoot, METRIC_REPORTS[id].reportPath)), false,
+        `${id} absent in sibling worktree before hydration`);
+    }
+  }
+
+  const stripJscpdBanner = (output) => output.replace(/^.*JSON report saved to .*\n/gmu, '');
+  for (const {script, ids} of portableCheckers) {
+    const sibling = runProducerWithEnv(siblingRoot, script);
+    const primary = primaryRuns.get(script);
+    assert.equal(sibling.status, primary.status, `${script} status matches across worktrees`);
+    assert.equal(
+      stripJscpdBanner(sibling.stdout),
+      stripJscpdBanner(primary.stdout),
+      `${script} verdict matches across worktrees`,
+    );
+    if (script === 'check-duplication.js') {
+      assert.match(primary.stdout, /JSON report saved to/u,
+        'cold duplication run invoked jscpd live');
+      assert.doesNotMatch(sibling.stdout, /JSON report saved to/u,
+        'sibling worktree reused sealed duplication report without invoking jscpd');
+    }
+    for (const id of ids) {
+      const mirror = sharedMirrorFile(commonGitDir, id);
+      const localPrimary = path.join(primaryRoot, METRIC_REPORTS[id].reportPath);
+      const localSibling = path.join(siblingRoot, METRIC_REPORTS[id].reportPath);
+      assert.equal(fs.existsSync(localSibling), true, `${id} hydrated into sibling worktree`);
+      assert.equal(fs.readFileSync(localSibling, 'utf8'), fs.readFileSync(localPrimary, 'utf8'),
+        `${id} hydrated report is byte-identical`);
+      assert.equal(fs.statSync(mirror).ino, mirrorInodes.get(id),
+        `${id} shared mirror inode stays untouched (no live recompute)`);
+    }
+  }
+
+  // Escape hatch LAGRANGE_METRIC_NO_REUSE=1 forces live recomputation.
+  const forced = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], {
+    LAGRANGE_METRIC_NO_REUSE: '1',
+  });
+  assert.equal(forced.status, 0, forced.stdout + forced.stderr);
+  assert.notEqual(
+    fs.statSync(sharedMirrorFile(commonGitDir, 'complexity')).ino,
+    mirrorInodes.get('complexity'),
+    'LAGRANGE_METRIC_NO_REUSE=1 bypasses reuse and rewrites sealed report',
+  );
+
+  // Escape hatch LAGRANGE_METRIC_NO_SHARED_CACHE=1 disables shared mirror lookup.
+  const siblingComplexityPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
+  fs.rmSync(siblingComplexityPath, {force: true});
+  const savedNoShared = process.env.LAGRANGE_METRIC_NO_SHARED_CACHE;
+  try {
+    process.env.LAGRANGE_METRIC_NO_SHARED_CACHE = '1';
+    assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
+      'LAGRANGE_METRIC_NO_SHARED_CACHE=1 refuses shared mirror lookup');
+    assert.equal(fs.existsSync(siblingComplexityPath), false,
+      'disabled shared cache does not hydrate local report');
+  } finally {
+    if (savedNoShared === undefined) delete process.env.LAGRANGE_METRIC_NO_SHARED_CACHE;
+    else process.env.LAGRANGE_METRIC_NO_SHARED_CACHE = savedNoShared;
+  }
+
+  // Root-bound cycle resolver facts fail closed across different worktrees and rehydrate in-root.
+  const primaryCycles = runProducerWithEnv(primaryRoot, 'check-circular-dependencies.js');
+  assert.equal(primaryCycles.status, 0, primaryCycles.stdout + primaryCycles.stderr);
+  assert.equal(readCurrentMetricReport(siblingRoot, 'cycles'), null,
+    'cycles resolver custody refuses cross-worktree reuse fail-closed');
+  const primaryCyclesPath = path.join(primaryRoot, METRIC_REPORTS.cycles.reportPath);
+  fs.rmSync(primaryCyclesPath, {force: true});
+  assert.ok(readCurrentMetricReport(primaryRoot, 'cycles'),
+    'same-root cycles report rehydrates from verified shared mirror');
+});
+
+test('1-byte mutation in source, scripts, root config, or NODE_OPTIONS refuses shared mirror', (t) => {
+  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+  const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
+  const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
+  const cases = [
+    {
+      label: '1-byte mutation in measured test file',
+      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'test/subject.test.js')),
+      extraEnv: {},
+    },
+    {
+      label: '1-byte mutation in scripts/',
+      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'scripts/check-complexity.js')),
+      extraEnv: {},
+    },
+    {
+      label: '1-byte mutation in root package.json',
+      apply: () => appendBytePreservingMtime(path.join(siblingRoot, 'package.json'), '\n'),
+      extraEnv: {},
+    },
+    {
+      label: 'NODE_OPTIONS runtime change',
+      apply: () => {
+        const saved = process.env.NODE_OPTIONS;
+        process.env.NODE_OPTIONS = `${saved || ''} --no-warnings`.trim();
+        return () => {
+          if (saved === undefined) delete process.env.NODE_OPTIONS;
+          else process.env.NODE_OPTIONS = saved;
+        };
+      },
+      extraEnv: {NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --no-warnings`.trim()},
+    },
+  ];
+
+  for (const item of cases) {
+    const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js', [], {
+      LAGRANGE_METRIC_NO_REUSE: '1',
+    });
+    assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+    const mirrorInoBefore = fs.statSync(mirrorPath).ino;
+    fs.rmSync(siblingLocalPath, {force: true});
+    const restore = item.apply();
+    try {
+      assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
+        `${item.label}: refuses shared mirror`);
+      assert.equal(fs.existsSync(siblingLocalPath), false,
+        `${item.label}: never hydrates refused mirror`);
+      const recomputed = runProducerWithEnv(siblingRoot, 'check-complexity.js', [], item.extraEnv);
+      assert.equal(recomputed.status, 0, `${item.label}: ${recomputed.stdout}${recomputed.stderr}`);
+      assert.equal(fs.existsSync(siblingLocalPath), true,
+        `${item.label}: writes fresh local report`);
+      assert.notEqual(fs.statSync(mirrorPath).ino, mirrorInoBefore,
+        `${item.label}: forced live recomputation updated mirror`);
+    } finally {
+      restore();
+    }
+  }
+});
+
+test('corrupt local report is never silently rescued by a valid shared mirror', (t) => {
+  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
+  assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
+  const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+  const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
+  assert.ok(readCurrentMetricReport(siblingRoot, 'complexity'),
+    'valid mirror hydrates clean sibling worktree');
+
+  const corruptPayloads = [
+    JSON.stringify({...validReport, count: 999}),
+    JSON.stringify({...validReport, provenance: {...validReport.provenance, schema: 'forged'}}),
+    '{',
+  ];
+  for (const corrupt of corruptPayloads) {
+    fs.writeFileSync(siblingLocalPath, corrupt);
+    assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
+      'corrupt local report fails closed without consulting valid mirror');
+    assert.equal(fs.readFileSync(siblingLocalPath, 'utf8'), corrupt,
+      'corrupt local bytes remain untouched');
+    const fromReport = runProducerWithEnv(siblingRoot, 'check-complexity.js', [FROM_REPORT_FLAG]);
+    assert.equal(fromReport.status, 1, '--from-report refuses corrupt local report');
+  }
+});
+
+test('tampered shared mirror is rejected fail-closed and never written to local worktree', (t) => {
+  const {primaryRoot, siblingRoot, commonGitDir} = createSiblingWorktreeFixture(t);
+  const seeded = runProducerWithEnv(primaryRoot, 'check-complexity.js');
+  assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr);
+  const mirrorPath = sharedMirrorFile(commonGitDir, 'complexity');
+  const validReport = JSON.parse(fs.readFileSync(mirrorPath, 'utf8'));
+  const siblingLocalPath = path.join(siblingRoot, METRIC_REPORTS.complexity.reportPath);
+
+  const tamperedMirrors = [
+    JSON.stringify({...validReport, count: 777}),
+    JSON.stringify({...validReport, provenance: {...validReport.provenance, id: 'cognitive'}}),
+    '{not-json',
+  ];
+  for (const tampered of tamperedMirrors) {
+    fs.rmSync(siblingLocalPath, {force: true});
+    fs.writeFileSync(mirrorPath, tampered);
+    assert.equal(readCurrentMetricReport(siblingRoot, 'complexity'), null,
+      'tampered shared mirror is rejected fail-closed');
+    assert.equal(fs.existsSync(siblingLocalPath), false,
+      'tampered shared mirror is never hydrated to local worktree');
+  }
+
+  const liveRun = runProducerWithEnv(siblingRoot, 'check-complexity.js');
+  assert.equal(liveRun.status, 0, liveRun.stdout + liveRun.stderr);
+  const restored = readCurrentMetricReport(siblingRoot, 'complexity');
+  assert.ok(restored, 'live execution replaces tampered mirror with verified seal');
+  assert.equal(restored.count, validReport.count, 'live recomputation matches true count');
 });

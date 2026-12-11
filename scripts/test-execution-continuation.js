@@ -1,35 +1,15 @@
 /**
- * The continuation of an execution report (execution-obligation-continuation):
- * the obligations a report leaves outstanding (failed, interrupted,
- * unexecuted) are re-run alone, on the same candidate and environment, and the
- * report names those runs. A non-receipt-minting proof unit may also carry a
- * corrected-candidate delta continuation (`deltaContinuation`) that preserves
- * exact per-file commit/tree/dependency provenance for unaffected passing files
- * while executing every affected or outstanding file fresh on the new candidate.
- *
- * Admission is the execution-report authority's (scripts/test-execution-report.js);
- * this leaf holds the closed vocabulary and the set arithmetic, takes the
- * authority's own computations as arguments and imports nothing, so the
- * authority stays one owner with one merge.
+ * Continuation set arithmetic for execution reports (same-SHA and
+ * corrected-candidate delta continuation). Admission stays owned by
+ * scripts/test-execution-report.js; this leaf imports nothing.
  */
 
-// The most outstanding files re-run AUTOMATICALLY, the runner's own standalone
-// retry included. A count of failures is a diagnostic signal, not a proof of
-// dependency: beyond it nothing re-runs by itself, and no other file's result
-// is invalidated or discarded.
+// Max outstanding files re-run automatically (runner standalone retry included).
 const AUTOMATIC_RERUN_MAX_FILES = 5;
-// Release-certificate policy (2026-08-23): a lane enabling retry runs each
-// failed file once more standalone (scripts/run-test-files.js). It spends the
-// file's automatic re-run budget below.
 const RETRY_FAILED_ONCE_ENV = 'LAGRANGE_RETRY_FAILED_ONCE';
 const RETRY_FAILED_ONCE_ENABLED = '1';
-// How many automatic re-runs one file has IN TOTAL, read from the attempts the
-// evidence records, never from an environment.
 const AUTOMATIC_RERUNS_PER_FILE = 1;
-// What a command executed. A test execution's failure is settled ONLY by the
-// per-file verdicts of its runs. Any non-test obligation (checkout preparation,
-// injection links, checkout integrity, static check) is NEVER settled by a
-// continuation: its failure refuses continuation and runs the unit whole.
+// Only test-execution commands are settled by continuation; non-test obligations refuse.
 const TEST_EXECUTION_OBLIGATION = 'test-execution';
 const CONTINUATION_TRIGGER = Object.freeze({AUTOMATIC: 'automatic', EXPLICIT: 'explicit'});
 const CLEARED_BY_CONTINUATION = 'continuation';
@@ -84,12 +64,7 @@ function listOf(value) {
   return Array.isArray(value) ? value : [];
 }
 
-/**
- * The per-file results a run settled: its end section's when it ended, else
- * the file sections it appended before it was cut short.
- * @param {Object} run
- * @return {Object[]}
- */
+// Per-file results a run settled (end section's, else file sections before truncation).
 function settledResultsOf(run) {
   return run?.complete === true ? listOf(run.results) : listOf(run?.settled);
 }
@@ -125,12 +100,7 @@ function outstandingKind(result) {
   return result.ok !== true || !(Number(result.assertions) > 0) ? OUTSTANDING.FAILED : null;
 }
 
-/**
- * What the runs leave outstanding of the planned files: the latest settled
- * result of each file decides.
- * @param {{planned: string[], runs: Object[], inSubject: Function, automatic?: Set<string>}} input
- * @return {{failed: string[], interrupted: string[], unexecuted: string[], files: string[]}}
- */
+// What the runs leave outstanding of the planned files: latest settled result decides.
 function outstandingOf({planned, runs, inSubject, automatic = new Set()}) {
   const latest = latestSettled(runs, inSubject, automatic);
   const outstanding = {failed: [], interrupted: [], unexecuted: []};
@@ -146,9 +116,7 @@ function outstandingOf({planned, runs, inSubject, automatic = new Set()}) {
 
 function isRound(round) {
   if (round === null || typeof round !== 'object' || !isNames(round.runs) ||
-      round.runs.length === 0) {
-    return false;
-  }
+      round.runs.length === 0) return false;
   if (round.trigger === CONTINUATION_TRIGGER.AUTOMATIC) return round.reason === undefined;
   return round.trigger === CONTINUATION_TRIGGER.EXPLICIT && typeof round.reason === 'string' &&
     round.reason.trim() !== '';
@@ -169,26 +137,14 @@ function declaredContinuation(declared) {
     files.size > 0 && runIds.size > 0 ? {files, runIds, rounds: declared.rounds} : null;
 }
 
-/**
- * The runs of a report's automatic continuation rounds; none when it declares
- * no well-formed continuation.
- * @param {*} declared
- * @return {Set<string>}
- */
+// Runs of automatic continuation rounds (none if declaration is malformed).
 function automaticRunIds(declared) {
   return new Set(isDeclaration(declared) ? declared.rounds
     .filter((round) => round.trigger === CONTINUATION_TRIGGER.AUTOMATIC)
     .flatMap((round) => round.runs) : []);
 }
 
-/**
- * How many automatic re-runs each file has had, from the attempts the runs in
- * the subject recorded: every attempt after a run's first (the runner's in-run
- * retry) and every attempt of an automatic round.
- * @param {Object[]} runs
- * @param {{inSubject: Function, automatic: Set<string>}} subject
- * @return {Map<string, number>}
- */
+// Automatic re-runs per file: every attempt after first plus every automatic round.
 function automaticReruns(runs, {inSubject, automatic}) {
   const spent = new Map();
   for (const run of runs.filter(inSubject)) {
@@ -229,15 +185,7 @@ function runProblems(later, files, inSubject) {
   ];
 }
 
-/**
- * The failed files no automatic round may re-run: those that spent their
- * automatic re-run budget, and those that failed again in any continuation
- * round.
- * @param {Object} report
- * @param {string[]} failed
- * @param {Function} inSubject
- * @return {string[]}
- */
+// Failed files that spent their automatic re-run budget or failed again in a round.
 function spentBudget(report, failed, inSubject) {
   const runs = listOf(report.runs);
   const spent = automaticReruns(runs, {inSubject, automatic: automaticRunIds(report.continuation)});
@@ -265,13 +213,8 @@ function redFilesOf(run) {
   return listOf(run?.planned).filter((file) => !settledOk.has(file));
 }
 
-function runFailed(run) {
-  return run?.complete !== true || run.exitStatus !== 0;
-}
-
-function explainedFailure(run) {
-  return run?.complete !== true || redFilesOf(run).length > 0;
-}
+const runFailed = (run) => run?.complete !== true || run.exitStatus !== 0;
+const explainedFailure = (run) => run?.complete !== true || redFilesOf(run).length > 0;
 
 function forgivenRunIds(runs, rounds, files, inSubject) {
   const deciding = new Set(listOf(rounds.at(-1)?.runs));
@@ -293,16 +236,7 @@ function accountedRuns(command, byId, inSubject) {
   return failed.length > 0 && failed.every(explainedFailure) ? failed : null;
 }
 
-/**
- * What the failed commands of a report still owe. A test execution whose runs
- * account for its status owes its files (outstandingOf); one they cannot
- * account for, and a command naming no obligation, are untyped. Any non-test
- * obligation (checkout integrity, injection links, checkout preparation, static
- * checks) is NEVER settled by a continuation and always refuses continuation.
- * @param {Object} report
- * @param {{inSubject: Function}} subject
- * @return {{untyped: string[], obligations: string[]}}
- */
+// Failed commands' owed obligations; non-test obligations always refuse continuation.
 function commandObligations(report, {inSubject}) {
   const commands = listOf(report.commands);
   const byId = new Map(listOf(report.runs).map((run) => [run?.runId, run]));
@@ -351,29 +285,34 @@ function isPriorCommit(entry, sha) {
     FULL_SHA.test(String(entry.tree));
 }
 
-function isDeltaDeclaration(delta, sha) {
-  if (delta === null || typeof delta !== 'object') return false;
-  if (!FULL_SHA.test(String(delta.fromSha)) || delta.fromSha === sha) return false;
-  if (!FULL_SHA.test(String(delta.fromTree)) || !HEX_DIGEST.test(String(delta.of))) return false;
-  if (!Array.isArray(delta.priorCommits) || delta.priorCommits.length === 0 ||
-      !delta.priorCommits.every((entry) => isPriorCommit(entry, sha))) {
-    return false;
-  }
-  if (!Array.isArray(delta.changedPaths) ||
-      !delta.changedPaths.every((entry) => typeof entry === 'string')) {
-    return false;
-  }
-  if (!Array.isArray(delta.invalidatedFiles) ||
-      !delta.invalidatedFiles.every((entry) => typeof entry === 'string' && entry !== '')) {
-    return false;
-  }
-  if (!Array.isArray(delta.reusedFiles) || delta.reusedFiles.length === 0 ||
-      !delta.reusedFiles.every(isReusedEntry)) {
-    return false;
-  }
-  if (!isNames(delta.executedFiles) || delta.executedFiles.length === 0) return false;
-  return Array.isArray(delta.rounds) && delta.rounds.length > 0 && delta.rounds.every(isRound);
+function isValidMergeParents(mergeParents, sha) {
+  if (mergeParents === undefined) return true;
+  return Array.isArray(mergeParents) && mergeParents.length >= 2 &&
+    mergeParents.every((entry) => FULL_SHA.test(String(entry)) && entry !== sha) &&
+    new Set(mergeParents).size === mergeParents.length;
 }
+
+function isDeltaHeader(delta, sha) {
+  if (delta === null || typeof delta !== 'object' || !FULL_SHA.test(String(delta.fromSha)) ||
+      delta.fromSha === sha || !FULL_SHA.test(String(delta.fromTree)) ||
+      !HEX_DIGEST.test(String(delta.of))) return false;
+  return Array.isArray(delta.priorCommits) && delta.priorCommits.length > 0 &&
+    delta.priorCommits.every((entry) => isPriorCommit(entry, sha)) &&
+    isValidMergeParents(delta.mergeParents, sha);
+}
+
+function isDeltaLists(delta) {
+  return Array.isArray(delta.changedPaths) &&
+    delta.changedPaths.every((entry) => typeof entry === 'string') &&
+    Array.isArray(delta.invalidatedFiles) &&
+    delta.invalidatedFiles.every((entry) => typeof entry === 'string' && entry !== '') &&
+    Array.isArray(delta.reusedFiles) && delta.reusedFiles.length > 0 &&
+    delta.reusedFiles.every(isReusedEntry) && isNames(delta.executedFiles) &&
+    delta.executedFiles.length > 0 && Array.isArray(delta.rounds) && delta.rounds.length > 0 &&
+    delta.rounds.every(isRound);
+}
+
+const isDeltaDeclaration = (delta, sha) => isDeltaHeader(delta, sha) && isDeltaLists(delta);
 
 function addCommitMapping(commits, sha, tree) {
   if (!FULL_SHA.test(String(sha)) || !FULL_SHA.test(String(tree))) return true;
@@ -382,41 +321,38 @@ function addCommitMapping(commits, sha, tree) {
   return true;
 }
 
+const COMMIT_FIELD = Object.freeze({
+  SHA: 'sha', TREE: 'tree', FROM_SHA: 'fromSha', FROM_TREE: 'fromTree',
+});
+
+function addCommitList(commits, entries, shaKey, treeKey) {
+  return listOf(entries).every((entry) => addCommitMapping(commits, entry?.[shaKey],
+    entry?.[treeKey]));
+}
+
 function consistentDeltaCommits(delta) {
   const commits = new Map();
-  if (!addCommitMapping(commits, delta?.fromSha, delta?.fromTree)) return null;
-  for (const entry of listOf(delta?.priorCommits)) {
-    if (!addCommitMapping(commits, entry?.sha, entry?.tree)) return null;
-  }
-  for (const entry of listOf(delta?.reusedFiles)) {
-    if (!addCommitMapping(commits, entry?.fromSha, entry?.fromTree)) return null;
-  }
-  return commits;
+  const ok = addCommitMapping(commits, delta?.fromSha, delta?.fromTree) &&
+    addCommitList(commits, delta?.priorCommits, COMMIT_FIELD.SHA, COMMIT_FIELD.TREE) &&
+    addCommitList(commits, delta?.reusedFiles, COMMIT_FIELD.FROM_SHA, COMMIT_FIELD.FROM_TREE);
+  return ok ? commits : null;
 }
 
 function parseDeltaDeclaration(delta, sha) {
-  if (!isDeltaDeclaration(delta, sha)) return null;
-  const commits = consistentDeltaCommits(delta);
+  const commits = isDeltaDeclaration(delta, sha) ? consistentDeltaCommits(delta) : null;
   if (commits === null) return null;
-  const reusedMap = new Map();
-  for (const entry of delta.reusedFiles) {
-    if (reusedMap.has(entry.file)) return null;
-    reusedMap.set(entry.file, entry);
-  }
+  const mergeParents = new Set(listOf(delta.mergeParents));
+  if ([...mergeParents].some((parentSha) => !commits.has(parentSha))) return null;
+  const reusedMap = new Map(delta.reusedFiles.map((entry) => [entry.file, entry]));
   const executedFiles = new Set(delta.executedFiles);
-  if (executedFiles.size !== delta.executedFiles.length) return null;
   const ids = delta.rounds.flatMap((round) => round.runs);
   const runIds = new Set(ids);
-  if (runIds.size !== ids.length || runIds.size === 0) return null;
+  if (reusedMap.size !== delta.reusedFiles.length ||
+      executedFiles.size !== delta.executedFiles.length ||
+      runIds.size !== ids.length || runIds.size === 0) return null;
   return {
-    fromSha: delta.fromSha,
-    fromTree: delta.fromTree,
-    commits,
-    reusedMap,
-    executedFiles,
-    invalidatedFiles: new Set(delta.invalidatedFiles),
-    rounds: delta.rounds,
-    runIds,
+    fromSha: delta.fromSha, fromTree: delta.fromTree, commits, mergeParents, reusedMap,
+    executedFiles, invalidatedFiles: new Set(delta.invalidatedFiles), rounds: delta.rounds, runIds,
   };
 }
 
@@ -433,9 +369,7 @@ function deltaCoverageProblems(parsed, planned) {
   const plannedSet = new Set(listOf(planned));
   const covered = new Set([...parsed.reusedMap.keys(), ...parsed.executedFiles]);
   for (const file of plannedSet) {
-    if (!covered.has(file)) {
-      problems.push(refusal(CONTINUATION_DETAIL.DELTA_PLAN_MISMATCH + file));
-    }
+    if (!covered.has(file)) problems.push(refusal(CONTINUATION_DETAIL.DELTA_PLAN_MISMATCH + file));
   }
   for (const file of covered) {
     if (!plannedSet.has(file)) {
@@ -452,14 +386,16 @@ function isCleanPriorCheckout(run, allowedCommits) {
     allowedCommits.has(head) && allowedCommits.get(head) === tree;
 }
 
+function matchesPriorCheckout(run, sha, tree) {
+  const checkout = run?.checkout;
+  return checkout?.head === sha && checkout?.tree === tree && checkout?.clean === true;
+}
+
 function priorResultsBefore(priorRuns, entry, targetIndex, file) {
   const earlier = [];
   for (let index = 0; index < targetIndex; index += 1) {
     const run = priorRuns[index];
-    if (run?.checkout?.head !== entry.fromSha || run?.checkout?.tree !== entry.fromTree ||
-        run?.checkout?.clean !== true) {
-      continue;
-    }
+    if (!matchesPriorCheckout(run, entry.fromSha, entry.fromTree)) continue;
     for (const result of settledResultsOf(run)) {
       if (result?.file === file) earlier.push(result);
     }
@@ -467,9 +403,8 @@ function priorResultsBefore(priorRuns, entry, targetIndex, file) {
   return earlier;
 }
 
-function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits) {
+function indexPriorRuns(priorRuns, allowedCommits) {
   const problems = [];
-  const reusedByFile = new Map();
   const priorById = new Map();
   const priorIndexById = new Map();
   for (let index = 0; index < priorRuns.length; index += 1) {
@@ -480,26 +415,72 @@ function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits) {
       problems.push(refusal(CONTINUATION_DETAIL.DELTA_PRIOR_CHECKOUT + String(run?.runId)));
     }
   }
-  const latestByCommit = new Map();
-  for (const commit of allowedCommits.keys()) {
-    latestByCommit.set(commit, latestResults(priorRuns, (run) =>
-      run?.checkout?.head === commit && run?.checkout?.clean === true));
+  return {problems, priorById, priorIndexById};
+}
+
+const isPassingResult = (result) => result?.ok === true && Number(result.assertions) > 0;
+
+function priorDeltaCommandRunIds(commands, currentRunIds) {
+  return new Set(listOf(commands)
+    .filter((cmd) => cmd?.label === DELTA_CONTINUATION_COMMAND_LABEL)
+    .flatMap((cmd) => listOf(cmd.runs))
+    .filter((id) => !currentRunIds.has(id)));
+}
+
+function latestResultsWithIndex(runs, predicate) {
+  const latest = new Map();
+  for (let index = 0; index < runs.length; index += 1) {
+    const run = runs[index];
+    if (!predicate(run)) continue;
+    if (run?.complete !== true) {
+      listOf(run?.planned).forEach((file) => latest.set(file, {result: CUT_SHORT, index}));
+    }
+    for (const result of settledResultsOf(run)) latest.set(result?.file, {result, index});
   }
+  return latest;
+}
+
+// Cross-commit failure clearance is forbidden on merge compositions and only valid on a
+// linear delta-continuation run that strictly follows a non-fromSha ancestor's failure.
+function canCrossCommitClear({parsed, reusedEntry, reusedIndex, failingSha, failingIndex,
+  priorDeltaRunIds}) {
+  if (parsed.mergeParents.size > 0 || !priorDeltaRunIds.has(reusedEntry.runId)) return false;
+  return failingSha !== parsed.fromSha && failingIndex < reusedIndex;
+}
+
+function otherCommitsBlockReuse({parsed, file, entry, runIndex, latestByCommit, priorDeltaRunIds}) {
+  for (const [commit, commitLatest] of latestByCommit) {
+    const other = commit === entry.fromSha ? null : commitLatest.get(file);
+    if (!other || isPassingResult(other.result)) continue;
+    if (!canCrossCommitClear({
+      parsed, reusedEntry: entry, reusedIndex: runIndex,
+      failingSha: commit, failingIndex: other.index, priorDeltaRunIds,
+    })) return true;
+  }
+  return false;
+}
+
+function verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits, priorDeltaRunIds) {
+  const {problems, priorById, priorIndexById} = indexPriorRuns(priorRuns, allowedCommits);
+  const reusedByFile = new Map();
+  const latestByCommit = new Map([...allowedCommits.keys()].map((commit) => [commit,
+    latestResultsWithIndex(priorRuns,
+      (run) => run?.checkout?.head === commit && run?.checkout?.clean === true)]));
   for (const [file, entry] of parsed.reusedMap) {
     const run = priorById.get(entry.runId);
     const runIndex = priorIndexById.get(entry.runId);
-    const inRun = run && run.checkout?.head === entry.fromSha &&
-      run.checkout?.tree === entry.fromTree && run.checkout?.clean === true ?
+    const inRun = matchesPriorCheckout(run, entry.fromSha, entry.fromTree) ?
       settledResultsOf(run).find((result) => result?.file === file) : null;
-    const latest = latestByCommit.get(entry.fromSha)?.get(file);
-    const valid = inRun?.ok === true && Number(inRun.assertions) > 0 &&
-      latest?.ok === true && Number(latest.assertions) > 0;
-    if (!valid) {
+    const latest = latestByCommit.get(entry.fromSha)?.get(file)?.result;
+    if (!isPassingResult(inRun) || !isPassingResult(latest) || otherCommitsBlockReuse({
+      parsed, file, entry, runIndex, latestByCommit, priorDeltaRunIds,
+    })) {
       problems.push(refusal(CONTINUATION_DETAIL.DELTA_REUSE_UNPROVEN + file));
-    } else {
-      const earlier = priorResultsBefore(priorRuns, entry, runIndex, file);
-      reusedByFile.set(file, {entry, earlier, result: inRun, runIndex});
+      continue;
     }
+    reusedByFile.set(file, {
+      entry, earlier: priorResultsBefore(priorRuns, entry, runIndex, file), result: inRun, runIndex,
+    });
   }
   return {problems, reusedByFile};
 }
@@ -511,37 +492,74 @@ function deltaAutomaticRunIds(rounds, {countFirstRound}) {
     .flatMap((round) => round.runs));
 }
 
-function priorAttemptCounts(runs, inSubject) {
-  const totalAttempts = new Map();
-  const inRunRetries = new Map();
-  for (const run of runs.filter(inSubject)) {
-    for (const result of settledResultsOf(run)) {
-      const count = Math.max(listOf(result?.attempts).length, 1);
-      totalAttempts.set(result?.file, (totalAttempts.get(result?.file) ?? 0) + count);
-      inRunRetries.set(result?.file, (inRunRetries.get(result?.file) ?? 0) + (count - 1));
-    }
-  }
-  return {totalAttempts, inRunRetries};
+function failedAttemptCount(result) {
+  const attempts = listOf(result?.attempts);
+  return attempts.length > 0 ? attempts.filter((attempt) => attempt?.ok !== true).length :
+    (result?.ok === true ? 0 : 1);
 }
 
-function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject}) {
-  const problems = [];
-  const {totalAttempts, inRunRetries} = priorAttemptCounts(priorRuns, isAllowedPrior);
-  const allDeltaAuto = deltaAutomaticRunIds(parsed.rounds, {countFirstRound: true});
-  const followUpAuto = deltaAutomaticRunIds(parsed.rounds, {countFirstRound: false});
-  const deltaSpentUnchanged = automaticReruns(deltaRuns, {inSubject, automatic: allDeltaAuto});
-  const deltaSpentChanged = automaticReruns(deltaRuns, {inSubject, automatic: followUpAuto});
-  for (const file of parsed.executedFiles) {
-    if (parsed.invalidatedFiles.has(file)) {
-      if ((deltaSpentChanged.get(file) ?? 0) > AUTOMATIC_RERUNS_PER_FILE) {
-        problems.push(refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + file));
-      }
-      continue;
+function recordFileCounts(state, {file, commit, count, failed, isPriorDelta}) {
+  state.totalAttempts.set(file, (state.totalAttempts.get(file) ?? 0) + count);
+  state.inRunRetries.set(file, (state.inRunRetries.get(file) ?? 0) + (count - 1));
+  const prevFailed = state.failedAttempts.get(file) ?? 0;
+  if (isPriorDelta && prevFailed > 0) {
+    state.crossCommitRetries.set(file, (state.crossCommitRetries.get(file) ?? 0) + 1);
+  }
+  state.failedAttempts.set(file, prevFailed + failed);
+  const byCommit = state.attemptsByCommit.get(file) ?? new Map();
+  byCommit.set(commit, (byCommit.get(commit) ?? 0) + count);
+  state.attemptsByCommit.set(file, byCommit);
+}
+
+function priorAttemptCounts(runs, inSubject, {priorDeltaRunIds = new Set()} = {}) {
+  const state = {
+    totalAttempts: new Map(), inRunRetries: new Map(), failedAttempts: new Map(),
+    crossCommitRetries: new Map(), attemptsByCommit: new Map(),
+  };
+  for (const run of runs.filter(inSubject)) {
+    const commit = run?.checkout?.head ?? '';
+    const isPriorDelta = priorDeltaRunIds.has(run?.runId);
+    for (const result of settledResultsOf(run)) {
+      recordFileCounts(state, {
+        file: result?.file, commit, count: Math.max(listOf(result?.attempts).length, 1),
+        failed: failedAttemptCount(result), isPriorDelta,
+      });
     }
-    const priorAuto = Math.max(0, (totalAttempts.get(file) ?? 0) - 1);
-    const priorInRun = inRunRetries.get(file) ?? 0;
+  }
+  return state;
+}
+
+function sameCommitReruns(attemptsByCommit, file) {
+  let reruns = 0;
+  for (const attempts of (attemptsByCommit?.get(file) ?? new Map()).values()) {
+    reruns += Math.max(0, attempts - 1);
+  }
+  return reruns;
+}
+
+// Automatic re-runs already spent before current candidate: in-run retries, same-commit
+// retries (including [F]->[P]), repeated failures, and prior cross-commit delta retries.
+function priorAutomaticReruns(counts, file) {
+  return Math.max(
+    counts.inRunRetries.get(file) ?? 0, sameCommitReruns(counts.attemptsByCommit, file),
+    Math.max(0, (counts.failedAttempts.get(file) ?? 0) - 1),
+    counts.crossCommitRetries?.get(file) ?? 0,
+  );
+}
+
+function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject,
+  priorDeltaRunIds}) {
+  const problems = [];
+  const counts = priorAttemptCounts(priorRuns, isAllowedPrior, {priorDeltaRunIds});
+  const deltaSpentUnchanged = automaticReruns(deltaRuns,
+    {inSubject, automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: true})});
+  const deltaSpentChanged = automaticReruns(deltaRuns,
+    {inSubject, automatic: deltaAutomaticRunIds(parsed.rounds, {countFirstRound: false})});
+  for (const file of parsed.executedFiles) {
     const deltaAuto = deltaSpentUnchanged.get(file) ?? 0;
-    const effective = deltaAuto > 0 ? priorAuto + deltaAuto : priorInRun;
+    const effective = parsed.invalidatedFiles.has(file) ? (deltaSpentChanged.get(file) ?? 0) :
+      (deltaAuto > 0 ? priorAutomaticReruns(counts, file) + deltaAuto :
+        (counts.inRunRetries.get(file) ?? 0));
     if (effective > AUTOMATIC_RERUNS_PER_FILE) {
       problems.push(refusal(CONTINUATION_DETAIL.AUTOMATIC_BUDGET + file));
     }
@@ -549,14 +567,8 @@ function deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSu
   return problems;
 }
 
-/**
- * The failed files of a retained delta report that cannot run automatically on
- * a subsequent invocation of the same candidate.
- * @param {Object} report
- * @param {string[]} failed
- * @param {Function} inSubject
- * @return {string[]}
- */
+const allowedDeltaCommits = (delta) => consistentDeltaCommits(delta) ?? new Map();
+
 function deltaSpentBudget(report, failed, inSubject) {
   const delta = report?.deltaContinuation;
   if (!delta || typeof delta !== 'object') return [];
@@ -567,45 +579,54 @@ function deltaSpentBudget(report, failed, inSubject) {
   const priorRuns = runs.filter((run) => !deltaIds.has(run?.runId));
   const deltaRuns = runs.filter((run) => deltaIds.has(run?.runId));
   const allowedCommits = allowedDeltaCommits(delta);
-  const isAllowedPrior = (run) => isCleanPriorCheckout(run, allowedCommits);
-  const {totalAttempts} = priorAttemptCounts(priorRuns, isAllowedPrior);
-  const allDeltaAuto = deltaAutomaticRunIds(rounds, {countFirstRound: true});
-  const followUpAuto = deltaAutomaticRunIds(rounds, {countFirstRound: false});
-  const deltaSpentUnchanged = automaticReruns(deltaRuns, {inSubject, automatic: allDeltaAuto});
-  const deltaSpentChanged = automaticReruns(deltaRuns, {inSubject, automatic: followUpAuto});
+  const counts = priorAttemptCounts(priorRuns, (run) => isCleanPriorCheckout(run, allowedCommits),
+    {priorDeltaRunIds: priorDeltaCommandRunIds(report.commands, deltaIds)});
+  const deltaSpentUnchanged = automaticReruns(deltaRuns,
+    {inSubject, automatic: deltaAutomaticRunIds(rounds, {countFirstRound: true})});
+  const deltaSpentChanged = automaticReruns(deltaRuns,
+    {inSubject, automatic: deltaAutomaticRunIds(rounds, {countFirstRound: false})});
   const followUpIds = new Set(rounds.slice(1).flatMap((round) => listOf(round?.runs)));
   const failedInFollowUp = new Set(deltaRuns
     .filter((run) => followUpIds.has(run?.runId) && inSubject(run))
     .flatMap((run) => settledResultsOf(run).map((result) => result?.file)));
-  return failed.filter((file) => {
-    if (failedInFollowUp.has(file)) return true;
-    if (invalidated.has(file)) {
-      return (deltaSpentChanged.get(file) ?? 0) >= AUTOMATIC_RERUNS_PER_FILE;
-    }
-    const priorAuto = Math.max(0, (totalAttempts.get(file) ?? 0) - 1);
-    return priorAuto + (deltaSpentUnchanged.get(file) ?? 0) >= AUTOMATIC_RERUNS_PER_FILE;
+  return failed.filter((file) => failedInFollowUp.has(file) ||
+    (invalidated.has(file) ? (deltaSpentChanged.get(file) ?? 0) :
+      priorAutomaticReruns(counts, file) + (deltaSpentUnchanged.get(file) ?? 0)) >=
+    AUTOMATIC_RERUNS_PER_FILE);
+}
+
+function isFileClearedForPriorRun(file, run, index, parsed, reusedByFile, priorDeltaRunIds) {
+  if (parsed.executedFiles.has(file)) return true;
+  const reused = reusedByFile.get(file);
+  if (!reused) return false;
+  if (matchesPriorCheckout(run, reused.entry.fromSha, reused.entry.fromTree)) {
+    return reused.runIndex > index;
+  }
+  return canCrossCommitClear({
+    parsed, reusedEntry: reused.entry, reusedIndex: reused.runIndex,
+    failingSha: run?.checkout?.head, failingIndex: index, priorDeltaRunIds,
   });
 }
 
-function allowedDeltaCommits(delta) {
-  return consistentDeltaCommits(delta) ?? new Map();
+function isClearedPriorRun(run, index, parsed, reusedByFile, priorDeltaRunIds) {
+  return runFailed(run) && explainedFailure(run) && redFilesOf(run).every((file) =>
+    isFileClearedForPriorRun(file, run, index, parsed, reusedByFile, priorDeltaRunIds));
 }
 
 function deltaForgivenRunIds({
-  priorRuns, deltaRuns, parsed, reusedByFile, inSubject, isAllowedPrior,
+  priorRuns, deltaRuns, parsed, reusedByFile, inSubject, isAllowedPrior, priorDeltaRunIds,
 }) {
   const deciding = new Set(listOf(parsed.rounds.at(-1)?.runs));
   const forgiven = new Set();
   for (let index = 0; index < priorRuns.length; index += 1) {
     const run = priorRuns[index];
-    if (!isAllowedPrior(run) || !runFailed(run) || !explainedFailure(run)) continue;
-    const cleared = redFilesOf(run).every((file) => parsed.executedFiles.has(file) ||
-      (reusedByFile.has(file) && reusedByFile.get(file).runIndex > index));
-    if (cleared) forgiven.add(run.runId);
+    if (isAllowedPrior(run) &&
+        isClearedPriorRun(run, index, parsed, reusedByFile, priorDeltaRunIds)) {
+      forgiven.add(run.runId);
+    }
   }
   for (const run of deltaRuns) {
-    if (!inSubject(run) || deciding.has(run?.runId)) continue;
-    if (runFailed(run) && explainedFailure(run) &&
+    if (inSubject(run) && !deciding.has(run?.runId) && runFailed(run) && explainedFailure(run) &&
         redFilesOf(run).every((file) => parsed.executedFiles.has(file))) {
       forgiven.add(run.runId);
     }
@@ -615,64 +636,42 @@ function deltaForgivenRunIds({
 
 function deltaContinuationOf(report, {sha, inSubject, allowDelta}) {
   if (allowDelta !== true) {
-    return {
-      ...NO_CONTINUATION,
-      problems: [{
-        code: DELTA_NOT_RECEIPTABLE_CODE,
-        detail: CONTINUATION_DETAIL.DELTA_NOT_RECEIPTABLE,
-      }],
-    };
+    return {...NO_CONTINUATION, problems: [{code: DELTA_NOT_RECEIPTABLE_CODE,
+      detail: CONTINUATION_DETAIL.DELTA_NOT_RECEIPTABLE}]};
   }
   const parsed = parseDeltaDeclaration(report.deltaContinuation, sha);
   if (parsed === null) {
     return {...NO_CONTINUATION, problems: [refusal(CONTINUATION_DETAIL.DELTA_MALFORMED)]};
   }
-  const allowedCommits = parsed.commits;
-  const isAllowedPrior = (run) => isCleanPriorCheckout(run, allowedCommits);
+  const isAllowedPrior = (run) => isCleanPriorCheckout(run, parsed.commits);
   const priorRuns = listOf(report.runs).filter((run) => !parsed.runIds.has(run?.runId));
   const deltaRuns = listOf(report.runs).filter((run) => parsed.runIds.has(run?.runId));
-  const verifiedReuse = verifyDeltaReusedFiles(parsed, priorRuns, allowedCommits);
-  const deltaCheckoutProblems = deltaRuns.filter((run) => !inSubject(run))
-    .map((run) => refusal(CONTINUATION_DETAIL.DELTA_EXEC_CHECKOUT + String(run?.runId)));
+  const priorDeltaRunIds = priorDeltaCommandRunIds(report.commands, parsed.runIds);
+  const verifiedReuse = verifyDeltaReusedFiles(parsed, priorRuns, parsed.commits, priorDeltaRunIds);
   const problems = [
-    ...deltaCoverageProblems(parsed, report.planned),
-    ...verifiedReuse.problems,
-    ...deltaCheckoutProblems,
+    ...deltaCoverageProblems(parsed, report.planned), ...verifiedReuse.problems,
+    ...deltaRuns.filter((run) => !inSubject(run))
+      .map((run) => refusal(CONTINUATION_DETAIL.DELTA_EXEC_CHECKOUT + String(run?.runId))),
     ...runProblems(deltaRuns, parsed.executedFiles, inSubject),
-    ...deltaBudgetProblems({priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject}),
+    ...deltaBudgetProblems({
+      priorRuns, deltaRuns, parsed, isAllowedPrior, inSubject, priorDeltaRunIds,
+    }),
   ];
-  if (problems.length > 0) {
-    return {...NO_CONTINUATION, problems, runIds: parsed.runIds};
-  }
-  const inAnyValidCheckout = (run) => inSubject(run) || isAllowedPrior(run);
+  if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: parsed.runIds};
   const forgivenRuns = deltaForgivenRunIds({
     priorRuns, deltaRuns, parsed, reusedByFile: verifiedReuse.reusedByFile,
-    inSubject, isAllowedPrior,
+    inSubject, isAllowedPrior, priorDeltaRunIds,
   });
-  const allowedPriorRuns = new Set(priorRuns.filter(isAllowedPrior).map((run) => run.runId));
   return {
-    problems,
-    active: true,
-    delta: true,
-    runIds: parsed.runIds,
-    forgivenRuns,
+    problems, active: true, delta: true, runIds: parsed.runIds, forgivenRuns,
     forgivenCommands: settledCommandSet(report.commands,
-      {runs: report.runs, forgivenRuns, inSubject: inAnyValidCheckout}),
-    allowedPriorRuns,
-    reusedByFile: verifiedReuse.reusedByFile,
-    invalidatedFiles: parsed.invalidatedFiles,
+      {runs: report.runs, forgivenRuns, inSubject: (run) => inSubject(run) || isAllowedPrior(run)}),
+    allowedPriorRuns: new Set(priorRuns.filter(isAllowedPrior).map((run) => run.runId)),
+    reusedByFile: verifiedReuse.reusedByFile, invalidatedFiles: parsed.invalidatedFiles,
   };
 }
 
-/**
- * What the report's declared continuation (or delta continuation, when
- * `allowDelta` is true) admits.
- * @param {Object} report
- * @param {{inSubject: Function, sha?: string, allowDelta?: boolean}} authority
- * @return {{problems: Object[], active: boolean, delta: boolean, runIds: Set<string>,
- *   forgivenRuns: Set<string>, forgivenCommands: Set<Object>, allowedPriorRuns: Set<string>,
- *   reusedByFile: Map<string, Object>, invalidatedFiles: Set<string>}}
- */
+// What the report's declared continuation (or delta continuation) admits.
 function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
   if (report.continuation !== undefined && report.deltaContinuation !== undefined) {
     return {...NO_CONTINUATION, problems: [refusal(CONTINUATION_DETAIL.MALFORMED)]};
@@ -696,13 +695,9 @@ function continuationOf(report, {inSubject, sha = null, allowDelta = false}) {
   if (problems.length > 0) return {...NO_CONTINUATION, problems, runIds: declared.runIds};
   const forgivenRuns = forgivenRunIds(report.runs, declared.rounds, declared.files, inSubject);
   return {
-    ...NO_CONTINUATION,
-    problems,
-    active: true,
-    runIds: declared.runIds,
-    forgivenRuns,
-    forgivenCommands: settledCommandSet(report.commands, {runs: report.runs, forgivenRuns,
-      inSubject}),
+    ...NO_CONTINUATION, problems, active: true, runIds: declared.runIds, forgivenRuns,
+    forgivenCommands: settledCommandSet(report.commands,
+      {runs: report.runs, forgivenRuns, inSubject}),
   };
 }
 
@@ -720,17 +715,16 @@ function upsertSettledResult(settled, next) {
   return [...list.slice(0, index), next, ...list.slice(index + 1)];
 }
 
-function deltaMergedEntries(runs, continuation, inSubject, merge) {
-  const byFile = new Map();
-  for (const [file, {earlier, result}] of continuation.reusedByFile) {
-    byFile.set(file, earlier.length > 0 ? merge(file, earlier, [result]) : merge(file, [result]));
-  }
+function deltaRunSide(run, continuation, inSubject) {
+  if (continuation.runIds.has(run?.runId) && inSubject(run)) return CONTINUATION_SIDE.LATER;
+  return continuation.allowedPriorRuns.has(run?.runId) ? CONTINUATION_SIDE.EARLIER : null;
+}
+
+function collectDeltaExecuted(runs, continuation, inSubject, byFile) {
   const executed = new Map();
   for (const run of runs) {
-    const isDeltaRun = continuation.runIds.has(run?.runId) && inSubject(run);
-    const isPriorRun = continuation.allowedPriorRuns.has(run?.runId);
-    if (!isDeltaRun && !isPriorRun) continue;
-    const side = isDeltaRun ? CONTINUATION_SIDE.LATER : CONTINUATION_SIDE.EARLIER;
+    const side = deltaRunSide(run, continuation, inSubject);
+    if (side === null) continue;
     for (const result of settledResultsOf(run)) {
       if (byFile.has(result?.file)) continue;
       const held = executed.get(result?.file) || {earlier: [], later: []};
@@ -738,7 +732,16 @@ function deltaMergedEntries(runs, continuation, inSubject, merge) {
       executed.set(result?.file, held);
     }
   }
-  for (const [file, {earlier, later}] of executed) {
+  return executed;
+}
+
+function deltaMergedEntries(runs, continuation, inSubject, merge) {
+  const byFile = new Map();
+  for (const [file, {earlier, result}] of continuation.reusedByFile) {
+    byFile.set(file, earlier.length > 0 ? merge(file, earlier, [result]) : merge(file, [result]));
+  }
+  for (const [file, {earlier, later}] of collectDeltaExecuted(runs, continuation, inSubject,
+    byFile)) {
     byFile.set(file, merge(file, earlier, later, !continuation.invalidatedFiles.has(file)));
   }
   return byFile;
@@ -770,5 +773,5 @@ export {
   TEST_EXECUTION_OBLIGATION, allowedDeltaCommits, automaticReruns, automaticRunIds,
   commandObligations, continuationOf, deltaAutomaticRunIds, deltaContinuationPlan,
   deltaMergedEntries, deltaSpentBudget, isCleanPriorCheckout, outstandingOf, priorAttemptCounts,
-  settledResultsOf, spentBudget, upsertSettledResult,
+  priorAutomaticReruns, settledResultsOf, spentBudget, upsertSettledResult,
 };

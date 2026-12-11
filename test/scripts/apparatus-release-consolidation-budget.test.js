@@ -188,6 +188,11 @@ function metFixture() {
     'IMPORT_GRAPH_SEAL_PATH snapshotDigest sealBindsGraph\n');
   write(root, 'test/shards/safety-spine.json',
     `${JSON.stringify({tests: ['test/a.test.js']})}\n`);
+  write(root, 'test/manifests/developer-smoke-proof-manifest.json',
+    `${JSON.stringify({commands: [
+      {id: 'focused-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/c.test.js']},
+    ]})}\n`);
   write(root, 'test/manifests/project-hardening-proof-postpush-manifest.json',
     `${JSON.stringify({commands: [
       {id: 'focused-contracts', executable: 'node',
@@ -269,6 +274,11 @@ function offendingFixture() {
   write(root, 'scripts/checks/two.js', '\n\n');
   write(root, 'test/shards/safety-spine.json',
     `${JSON.stringify({tests: ['test/a.test.js']})}\n`);
+  write(root, 'test/manifests/developer-smoke-proof-manifest.json',
+    `${JSON.stringify({commands: [
+      {id: 'focused-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/c.test.js']},
+    ]})}\n`);
   write(root, 'test/manifests/project-hardening-proof-postpush-manifest.json',
     `${JSON.stringify({commands: [
       {id: 'focused-contracts', executable: 'node',
@@ -466,6 +476,41 @@ test('duplicate_metric_productions distinguishes --from-report consumers from du
     '      - name: produce-2\n        run: npm run test:complexity\n');
   assert.equal(byName(measureConsolidationBudget(root)).get('duplicate metric productions').value, 1,
     'a second producing run inside the same workflow is caught as a duplicate');
+});
+
+test('duplicate_fixed_test_runs catches overlap with developer-smoke across all postpush commands', () => {
+  const root = metFixture();
+  const count = () => byName(measureConsolidationBudget(root))
+    .get('duplicate fixed test runs').value;
+  assert.equal(count(), 0, 'disjoint spine, developer-smoke, and postpush manifests measure 0');
+  write(root, 'test/manifests/developer-smoke-proof-manifest.json',
+    `${JSON.stringify({commands: [
+      {id: 'focused-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/smoke/contract.test.js']},
+    ]})}\n`);
+  write(root, 'test/manifests/project-hardening-proof-postpush-manifest.json',
+    `${JSON.stringify({commands: [
+      {id: 'extra-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/smoke/contract.test.js']},
+      {id: 'model-contracts', executable: 'npm', argv: ['run', 'model:contracts']},
+    ]})}\n`);
+  assert.equal(count(), 1,
+    'a developer-smoke test repeated in any postpush manifest command fails > 0');
+  write(root, 'test/manifests/project-hardening-proof-postpush-manifest.json',
+    `${JSON.stringify({commands: [
+      {id: 'extra-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/smoke/contract.test.js']},
+      {id: 'focused-contracts', executable: 'node',
+        argv: ['scripts/run-test-files.js', 'test/a.test.js']},
+      {id: 'model-contracts', executable: 'npm', argv: ['run', 'model:contracts']},
+    ]})}\n`);
+  assert.equal(count(), 2,
+    'duplicates across both developer-smoke and safety-spine accumulate across all commands');
+  const liveRows = byName(measureConsolidationBudget(REPO_ROOT));
+  assert.equal(liveRows.get('duplicate fixed test runs').value, 0,
+    'live postpush manifest has zero overlap with safety-spine or developer-smoke');
+  assert.equal(liveRows.get('whole tree checks without input trigger').value, 0,
+    'every remaining postpush manifest command is declared in proof-obligations.json');
 });
 
 

@@ -16,12 +16,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import {spawn} from 'node:child_process';
+import {createHash, randomBytes} from 'node:crypto';
+import {spawn, spawnSync} from 'node:child_process';
 import https from 'node:https';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {CONFIGS} from './model-tlc-configs.js';
 import {TLC_NO_ERROR_VERDICT} from './model-tlc-constants.js';
 import {deterministicTlcOutputTail} from './model-tlc-output-tail.js';
+import {spawnGit} from './checks/git-invocation.js';
+import {gitProcessEnvironment} from './checks/git-process-environment.js';
 import {
   HEADROOM,
   THERMAL_REFUSAL_EXIT,
@@ -66,6 +69,40 @@ const UNEXPECTED_ARGUMENT_PREFIX = 'model-tlc: unexpected argument: ';
 const UNKNOWN_MODE_PREFIX = 'model-tlc: unknown registered mode: ';
 const OPTION_PREFIX = '--';
 const NEWLINE = '\n';
+const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
+const NO_REUSE_ENV = 'LAGRANGE_TLC_NO_REUSE';
+const DISABLED_ENV_VALUE = '1';
+const JAVA_BINARY = 'java';
+const JAVA_VERSION_FLAG = '-version';
+const GIT_COMMON_DIR_ARGS = Object.freeze(['rev-parse', '--git-common-dir']);
+const TLC_RECEIPT_DIR = 'lagrange-tlc-receipts';
+const TLC_RECEIPT_SCHEMA = 'tlc-evidence-receipt-v1';
+const TLC_REPORT_SCHEMA_VERSION = 'active-gate-model-report-v1';
+const TLC_REPORT_SOURCE = 'tlc';
+const TLC_RUNNER_SCRIPTS = Object.freeze([
+  'model-tlc.js',
+  'model-tlc-configs.js',
+  'model-tlc-tail-configs.js',
+  'model-tlc-constants.js',
+  'model-tlc-output-tail.js',
+]);
+const SCRIPTS_PREFIX = 'scripts';
+const REGISTERED_CONFIG_IDS = new Set(CONFIGS.map((config) => config.id));
+const DIGEST_ALGORITHM = 'sha256';
+const HEX_ENCODING = 'hex';
+const SORT_LOCALE = 'en';
+const POSIX_SEPARATOR = '/';
+const TLA_EXTENSION = '.tla';
+const CFG_EXTENSION = '.cfg';
+const JSON_EXTENSION = '.json';
+const TEMP_EXTENSION = '.tmp';
+const RANDOM_SUFFIX_BYTES = 6;
+const JSON_INDENT = 2;
+const ZERO_EXIT = 0;
+const EMPTY_STRING = '';
+const REUSED_RECEIPT_SUFFIX = ' (reused verified receipt)';
+const MISSING_JAVA_VERSION_ERROR =
+  'model-tlc: javaVersion is required to compute TLC input digest';
 
 function modeArgumentIndexes(argv) {
   const indexes = [];
@@ -284,9 +321,9 @@ function interpret(config, run) {
 
 function buildTlcReport(config, run, verdict) {
   return {
-    schemaVersion: 'active-gate-model-report-v1',
+    schemaVersion: TLC_REPORT_SCHEMA_VERSION,
     modelReport: true,
-    source: 'tlc',
+    source: TLC_REPORT_SOURCE,
     mode: config.mode,
     scenario: config.scenario,
     owner: config.owner,
@@ -316,31 +353,260 @@ export function renderTlcReport(config, run) {
   return {verdict, report: buildTlcReport(config, run, verdict)};
 }
 
+function sha256(value) {
+  return createHash(DIGEST_ALGORITHM).update(value).digest(HEX_ENCODING);
+}
+
+function normalizeRelativePath(root, filePath) {
+  return path.relative(root, filePath).split(path.sep).join(POSIX_SEPARATOR);
+}
+
+function collectModelInputEntries(root, config) {
+  const files = new Set([path.resolve(config.module), path.resolve(config.cfg)]);
+  const moduleDir = path.dirname(path.resolve(config.module));
+  for (const entry of fs.readdirSync(moduleDir, {withFileTypes: true})) {
+    if (!entry.name.endsWith(TLA_EXTENSION) && !entry.name.endsWith(CFG_EXTENSION)) {
+      continue;
+    }
+    const fullPath = path.join(moduleDir, entry.name);
+    if (fs.statSync(fullPath).isFile()) {
+      files.add(fullPath);
+    }
+  }
+  return [...files]
+    .map((filePath) => [
+      normalizeRelativePath(root, filePath),
+      sha256(fs.readFileSync(filePath)),
+    ])
+    .sort(([left], [right]) => left.localeCompare(right, SORT_LOCALE));
+}
+
+function collectRunnerScriptEntries(scriptsDir) {
+  return TLC_RUNNER_SCRIPTS.map((name) => [
+    `${SCRIPTS_PREFIX}${POSIX_SEPARATOR}${name}`,
+    sha256(fs.readFileSync(path.join(scriptsDir, name))),
+  ]);
+}
+
+export function computeTlcInputDigest(
+  config,
+  {root = process.cwd(), jarPath = JAR_PATH, javaVersion, scriptsDir = SCRIPT_DIR} = {},
+) {
+  if (typeof javaVersion !== 'string' || javaVersion.length === 0) {
+    throw new Error(MISSING_JAVA_VERSION_ERROR);
+  }
+  const payload = {
+    schema: TLC_RECEIPT_SCHEMA,
+    modelFiles: collectModelInputEntries(root, config),
+    runnerScripts: collectRunnerScriptEntries(scriptsDir),
+    jarDigest: sha256(fs.readFileSync(jarPath)),
+    javaVersion,
+    contract: {
+      id: config.id,
+      mode: config.mode,
+      scenario: config.scenario,
+      owner: config.owner,
+      boundary: config.boundary,
+      expectConverged: config.expectConverged,
+      expectedFailurePattern: config.expectedFailurePattern || null,
+      report: config.report,
+      module: normalizeRelativePath(root, config.module),
+      cfg: normalizeRelativePath(root, config.cfg),
+    },
+  };
+  return sha256(JSON.stringify(payload));
+}
+
+function resolveTlcReceiptsDir(root) {
+  try {
+    const result = spawnGit(GIT_COMMON_DIR_ARGS, {
+      cwd: root,
+      encoding: UTF_EIGHT_ENCODING,
+      env: gitProcessEnvironment(),
+    });
+    if (result.error || result.status !== ZERO_EXIT) return null;
+    const output = String(result.stdout || EMPTY_STRING).trim();
+    if (!output) return null;
+    return path.join(path.resolve(root, output), TLC_RECEIPT_DIR);
+  } catch {
+    return null;
+  }
+}
+
+function readLiveJavaVersion() {
+  const result = spawnSync(JAVA_BINARY, [JAVA_VERSION_FLAG], {
+    encoding: UTF_EIGHT_ENCODING,
+  });
+  if (result.error || result.status !== ZERO_EXIT) return null;
+  const combined = `${result.stdout || EMPTY_STRING}${result.stderr || EMPTY_STRING}`.trim();
+  return combined.length > 0 ? combined : null;
+}
+
+function createTlcReuseContext(root, jarPath, env = process.env) {
+  if (env[INVOCATION_LOG_ENV] || env[NO_REUSE_ENV] === DISABLED_ENV_VALUE) {
+    return null;
+  }
+  const receiptsDir = resolveTlcReceiptsDir(root);
+  if (!receiptsDir) return null;
+  const javaVersion = readLiveJavaVersion();
+  if (!javaVersion) return null;
+  return {root, jarPath, javaVersion, receiptsDir, scriptsDir: SCRIPT_DIR};
+}
+
+function receiptPathForConfig(receiptsDir, config) {
+  if (!receiptsDir || !REGISTERED_CONFIG_IDS.has(config.id)) return null;
+  return path.join(receiptsDir, `${config.id}${JSON_EXTENSION}`);
+}
+
+function hasPassingReceiptVerdict(verdict, report) {
+  if (!verdict || typeof verdict !== 'object') return false;
+  if (!report || typeof report !== 'object') return false;
+  return verdict.expectationMet === true && report.expectationMet === true;
+}
+
+function matchesReceiptOutcome(verdict, report, config) {
+  const expectedPattern = config.expectedFailurePattern || null;
+  const expectedFailureSatisfied =
+    config.expectConverged || report.expectedFailureObserved === true;
+  const expectedFields = [
+    [verdict.converged, report.converged],
+    [verdict.livenessHolds, report.livenessHolds],
+    [verdict.temporalViolated, report.temporalViolated],
+    [verdict.expectedFailureObserved, report.expectedFailureObserved],
+    [report.schemaVersion, TLC_REPORT_SCHEMA_VERSION],
+    [report.source, TLC_REPORT_SOURCE],
+    [report.mode, config.mode],
+    [report.owner, config.owner],
+    [report.boundary, config.boundary],
+    [report.scenario, config.scenario],
+    [report.expectConverged, config.expectConverged],
+    [report.converged, config.expectConverged],
+    [report.expectedFailurePattern, expectedPattern],
+    [expectedFailureSatisfied, true],
+  ];
+  return expectedFields.every(([actual, expected]) => actual === expected);
+}
+
+function readVerifiedTlcReceipt(receiptPath, config, inputDigest) {
+  if (!receiptPath) return null;
+  let receipt;
+  try {
+    receipt = JSON.parse(fs.readFileSync(receiptPath, UTF_EIGHT_ENCODING));
+  } catch {
+    return null;
+  }
+  if (!receipt || typeof receipt !== 'object' ||
+      receipt.schema !== TLC_RECEIPT_SCHEMA ||
+      receipt.id !== config.id ||
+      receipt.inputDigest !== inputDigest) {
+    return null;
+  }
+  if (!hasPassingReceiptVerdict(receipt.verdict, receipt.report) ||
+      !matchesReceiptOutcome(receipt.verdict, receipt.report, config)) {
+    return null;
+  }
+  if (receipt.reportDigest !== sha256(JSON.stringify(receipt.report))) {
+    return null;
+  }
+  return {verdict: receipt.verdict, report: receipt.report};
+}
+
+function writeTlcReceiptAtomic(receiptPath, config, inputDigest, rendered) {
+  if (!receiptPath) return;
+  const {verdict, report} = rendered;
+  if (verdict.expectationMet !== true || report.expectationMet !== true) return;
+  const receipt = {
+    schema: TLC_RECEIPT_SCHEMA,
+    id: config.id,
+    inputDigest,
+    reportDigest: sha256(JSON.stringify(report)),
+    verdict,
+    report,
+  };
+  const serialized = `${JSON.stringify(receipt, null, JSON_INDENT)}${NEWLINE}`;
+  const suffix = randomBytes(RANDOM_SUFFIX_BYTES).toString(HEX_ENCODING);
+  const temporary = `${receiptPath}.${process.pid}.${suffix}${TEMP_EXTENSION}`;
+  try {
+    fs.mkdirSync(path.dirname(receiptPath), {recursive: true});
+    fs.writeFileSync(temporary, serialized);
+    fs.renameSync(temporary, receiptPath);
+  } catch {
+    fs.rmSync(temporary, {force: true});
+  }
+}
+
+function tryComputeTlcInputDigest(config, reuseContext) {
+  if (!reuseContext) return null;
+  try {
+    return computeTlcInputDigest(config, reuseContext);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveSelectedTlcOutcomes(selectedConfigs, reuseContext) {
+  const outcomes = new Array(selectedConfigs.length);
+  const pending = [];
+  for (let index = 0; index < selectedConfigs.length; index += 1) {
+    const config = selectedConfigs[index];
+    const inputDigest = tryComputeTlcInputDigest(config, reuseContext);
+    const receiptPath = receiptPathForConfig(reuseContext?.receiptsDir, config);
+    const cached = inputDigest ?
+      readVerifiedTlcReceipt(receiptPath, config, inputDigest) :
+      null;
+    if (cached) {
+      outcomes[index] = {...cached, reused: true};
+    } else {
+      pending.push({config, index, inputDigest, receiptPath});
+    }
+  }
+  if (pending.length === 0) return outcomes;
+  const runs = await runSelectedTlcConfigs(pending.map((item) => item.config));
+  for (let offset = 0; offset < pending.length; offset += 1) {
+    const {config, index, inputDigest, receiptPath} = pending[offset];
+    const rendered = renderTlcReport(config, runs[offset]);
+    outcomes[index] = {...rendered, reused: false};
+    const currentDigest = inputDigest ?
+      tryComputeTlcInputDigest(config, reuseContext) :
+      null;
+    if (inputDigest && currentDigest === inputDigest) {
+      writeTlcReceiptAtomic(receiptPath, config, inputDigest, rendered);
+    }
+  }
+  return outcomes;
+}
+
+function writeTlcEvidence(config, report, verdict, reused) {
+  const target = path.join(REPORTS_DIR, config.report);
+  const serialized = `${JSON.stringify(report, null, JSON_INDENT)}${NEWLINE}`;
+  fs.writeFileSync(target, serialized);
+  // Contract records cite versioned evidence copies (system-contract
+  // validation requires them in fresh checkouts); refresh any that exist
+  // so a re-run can never leave stale evidence behind.
+  const evidenceTarget = path.join(CONTRACT_EVIDENCE_DIR, config.report);
+  if (fs.existsSync(evidenceTarget)) {
+    fs.writeFileSync(evidenceTarget, serialized);
+  }
+  const rel = path.relative(process.cwd(), target);
+  const suffix = reused ? REUSED_RECEIPT_SUFFIX : EMPTY_STRING;
+  console.log(
+    `  ${config.mode}: converged=${verdict.converged} ` +
+    `expect=${config.expectConverged} met=${verdict.expectationMet} -> ${rel}${suffix}`,
+  );
+}
+
 async function main(argv = process.argv.slice(2)) {
   const selectedConfigs = selectTlcConfigs(argv);
   await ensureJar();
   fs.mkdirSync(REPORTS_DIR, {recursive: true});
 
-  const runs = await runSelectedTlcConfigs(selectedConfigs);
+  const reuseContext = createTlcReuseContext(process.cwd(), JAR_PATH);
+  const outcomes = await resolveSelectedTlcOutcomes(selectedConfigs, reuseContext);
   let allMet = true;
   for (let index = 0; index < selectedConfigs.length; index += 1) {
     const config = selectedConfigs[index];
-    const run = runs[index];
-    const {verdict, report} = renderTlcReport(config, run);
-    const target = path.join(REPORTS_DIR, config.report);
-    fs.writeFileSync(target, `${JSON.stringify(report, null, 2)}\n`);
-    // Contract records cite versioned evidence copies (system-contract
-    // validation requires them in fresh checkouts); refresh any that exist
-    // so a re-run can never leave stale evidence behind.
-    const evidenceTarget = path.join(CONTRACT_EVIDENCE_DIR, config.report);
-    if (fs.existsSync(evidenceTarget)) {
-      fs.writeFileSync(evidenceTarget, `${JSON.stringify(report, null, 2)}\n`);
-    }
-    const rel = path.relative(process.cwd(), target);
-    console.log(
-      `  ${config.mode}: converged=${verdict.converged} ` +
-      `expect=${config.expectConverged} met=${verdict.expectationMet} -> ${rel}`,
-    );
+    const {verdict, report, reused} = outcomes[index];
+    writeTlcEvidence(config, report, verdict, reused);
     if (!verdict.expectationMet) allMet = false;
   }
 

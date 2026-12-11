@@ -25,26 +25,6 @@
       }
     },
     {
-      "id": "focused-contracts",
-      "executable": "node",
-      "argv": [
-        "scripts/run-test-files.js",
-        "--jobs=1",
-        "test/release/release-pipeline-proof-reuse.test.js",
-        "test/admin/admin-websocket-external-bind-policy.test.js",
-        "test/runtime/pgwire-protocol-ordering.test.js",
-        "test/compatibility/pgwire-client-compat.test.js"
-      ],
-      "timeoutMs": 600000,
-      "acceptableExitCodes": [
-        0
-      ],
-      "requiredArtifact": {
-        "mode": "captured-output",
-        "path": "test-output/acceptance/project-hardening-postpush/focused-contracts.json"
-      }
-    },
-    {
       "id": "model-contracts",
       "executable": "npm",
       "argv": [

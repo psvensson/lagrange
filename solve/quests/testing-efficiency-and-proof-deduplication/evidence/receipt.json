@@ -1,0 +1,172 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "c62dd5981d78f33070fb3a041c4bddf303260bc5",
+  "sealByteDigest": "6c4339798c11a2545b67c9d85bbfea64234412c9f765b4948fffb02e51a05bc2",
+  "labVerification": {
+    "adamLaptop": {
+      "host": "adam-laptop",
+      "round2Snapshot": "219363a97ead",
+      "round2SuitesPassed": 10,
+      "round2SuitesTotal": 10,
+      "round2AssertionsPassed": 204,
+      "round2FinishCpuCelsius": 62,
+      "round2FinishNvmeCompositeCelsius": 20.9,
+      "postDedupSnapshot": "46f9c32654cd",
+      "postDedupSuitesPassed": 3,
+      "postDedupSuitesTotal": 3,
+      "postDedupAssertionsPassed": 57,
+      "postDedupFinishCpuCelsius": 62,
+      "postDedupFinishNvmeCompositeCelsius": 18.9,
+      "suites": [
+        "test/scripts/acceptance-proof-manifest-runner.test.js",
+        "test/scripts/apparatus-release-consolidation-budget.test.js",
+        "test/scripts/static-audit-input-triggers.test.js",
+        "test/release/project-hardening-contracts.test.js",
+        "test/release/release-pipeline-proof-reuse.test.js",
+        "test/scripts/proof-obligations-knip-coverage.test.js",
+        "test/scripts/push-gate-change-proof.test.js",
+        "test/scripts/proof-machinery-placement.test.js",
+        "test/scripts/selected-obligation-prerequisites.test.js",
+        "test/scripts/pre-push-hook-control-flow.test.js"
+      ]
+    },
+    "lenovoLaptop": {
+      "host": "lenovo-laptop",
+      "snapshot": "9f6eded59e44",
+      "suitesPassed": 14,
+      "suitesTotal": 14,
+      "assertionsPassed": 435,
+      "finishCpuCelsius": 56,
+      "suites": [
+        "test/scripts/metric-report-provenance.test.js",
+        "test/scripts/metric-cycle-custody.test.js",
+        "test/scripts/metric-cycle-resolution.test.js",
+        "test/scripts/metric-duplication-inputs.test.js",
+        "test/scripts/metric-report-inputs.test.js",
+        "test/scripts/check-file-size-thresholds.test.js",
+        "test/scripts/complexity-ratchet-closure.test.js",
+        "test/scripts/model-tlc-mode-selection.test.js",
+        "test/scripts/model-tlc-output-tail.test.js",
+        "test/scripts/nightly-static-models.test.js",
+        "test/scripts/execution-obligation-continuation.test.js",
+        "test/scripts/delta-continuation-acceptance.test.js",
+        "test/scripts/proof-receipt-execution-report.test.js",
+        "test/scripts/thermal-watchdog-and-admission.test.js"
+      ]
+    },
+    "tvDator": {
+      "host": "tv-dator",
+      "snapshot": "2da7e7f781cd",
+      "staticAuditsPassed": 39,
+      "staticAuditsTotal": 39,
+      "durationSeconds": 582,
+      "finishCpuCelsius": 55,
+      "finishNvmeCompositeCelsius": 30.9,
+      "cognitiveBaselineTightened": "137->136"
+    },
+    "adamsGamlaTimings": {
+      "host": "adams-gamla",
+      "part1Snapshot": "cd9805ead47f",
+      "part2Snapshot": "88a8c412e231",
+      "tlcColdMs": 43172,
+      "tlcWarmReceiptMs": 727,
+      "fileSizeColdMs": 2356,
+      "fileSizeWarmMirrorMs": 949,
+      "complexityColdMs": 52272,
+      "complexityWarmMirrorMs": 1076,
+      "unusedExportsColdMs": 36154,
+      "unusedExportsWarmMirrorMs": 1577,
+      "staticChainFullDocsMs": 24992,
+      "staticChainRangeAwareDocsMs": 3360,
+      "predecessorClosureCheckMs": 222
+    }
+  },
+  "sourceFileDigests": {
+    ".github/workflows/ci.yml": "2f75b71eb1140a80af2f90f1edb896c171d4f2cda0db8183301662bbd9bc4af5",
+    "test/manifests/project-hardening-proof-postpush-manifest.json": "30f60f8ca9184cc21521dd6637b3b3e0693a14822f28690fe5ed7690baf9a0d5",
+    "scripts/checks/apparatus-release-consolidation-budget.js": "13a2428a7e0c15f41698a521cab557862bb134062e284709097424cf9dd837fc",
+    "scripts/checks/run-static-audits.js": "445cca4bb50605ad81d22a5809062002f8d003e3ed060461e467cd9f838ccafa",
+    "scripts/checks/proof-machinery.js": "46929fc7cfdca5ae4095472d4eb65485c89a79fa44f219dab8f656454ca88c91",
+    "scripts/checks/proof-machinery-execution-closure.js": "0b54fcaa5b5c4821d7a72d533c5a0ae12e059ae1ea1c414a1787a95c882e81ce",
+    "scripts/checks/change-selection-constants.js": "5deff65a7820681d7039f59f34555888584a7c5b8cd880c0963e8fc14d04727f",
+    "scripts/metric-report-provenance.js": "be10f7158c375c891370c37e534ddecf42fc76ed286a3bbbcd45ad574d2dc034",
+    "scripts/check-complexity.js": "2259e54f52dd3b94a0f3d89b779409eb4b98882d528c1e05c281bd77e362288c",
+    "scripts/check-cognitive-complexity.js": "6dc872c1174df4019849c368231bc74028928b41ee4f43d157d5ac1aa39c2a3e",
+    "scripts/check-unused-exports.js": "c23d8e3df1fc4dd1c07ad31629056c8f904f913c754768c929a34ce1a87861ea",
+    "scripts/check-circular-dependencies.js": "e13b416cddc2fe2f12cac37c06eda2af561a8d8061c7f0233496ad270fe4c2da",
+    "scripts/check-file-size-thresholds.js": "88e716ad2664ae9242c68d6925c1a503628f972e0799bfd316e555f2168339b4",
+    "scripts/check-duplication.js": "33922cb26c86fa848cc3a1dd96942c9d4b52702a403654f513e41e0e33d4c0b2",
+    "scripts/model-tlc.js": "3b63f2f03a7309d7723dcdef2ad78fa6c40805ba3dd7efb08f1fba47509e9b9d",
+    "scripts/test-execution-retention.js": "fd6e98835c734f63eaad2e2d71f28bb24dbb96c6ecb381bf1146bfee3187221d",
+    "scripts/test-execution-delta.js": "c1d427f80d3cbff153167315ff057d21747bb3d874249795b5676ea80d446435",
+    "scripts/test-execution-continuation.js": "8c8990a2ac43871246d4d02672b05a491649259d521ff510e879813f637dd8b9"
+  },
+  "testFileDigests": {
+    "test/scripts/acceptance-proof-manifest-runner.test.js": "1a5c4ff20d66678264688ba931313292af7f997a4470b77d85010986adb6ec90",
+    "test/scripts/apparatus-release-consolidation-budget.test.js": "cb6c6de9b812c3db39a8fb21507dcf19a3b5d11450b8f44a456ff786e2a8bf52",
+    "test/scripts/static-audit-input-triggers.test.js": "3c7defb41e8d1ee1ef7e9c87be1767f982905e9935ce097d28cb010c9c8a72c8",
+    "test/scripts/proof-machinery-placement.test.js": "1fdb2810f2b9502bd7b0c357a38765a37e81547367893d2de254e5ce4e4f0392",
+    "test/scripts/metric-report-provenance.test.js": "7cb18f00f0de83ea7fe3a0999c9ac2e647f59eb7ff8b23c4a96fae010e3ba3d3",
+    "test/scripts/model-tlc-mode-selection.test.js": "17055b16415eecc4de1b903a0bb8d5636be971d8eedb4433847a5e9c0def389b",
+    "test/scripts/delta-continuation-acceptance.test.js": "febdbb2a72661c2c51d701d4e5ecdc952be6ee46fe76f51ff485b8ac7926f4a0",
+    "test/scripts/execution-obligation-continuation.test.js": "1ae381508966c50d06cb1a19115d0a89d6b1241ba5ab784aa6c578accdc19a75"
+  },
+  "receipts": [
+    {
+      "id": "execution-census-six-layers",
+      "passed": true,
+      "summary": "Six-layer execution census authored at solve/quests/testing-efficiency-and-proof-deduplication/evidence/execution-census.md covering original Quest tests, independent review, static audits, publication stages (including c62dd5981 live 25m18s publish), hosted CI runs (48793205684, 48785569079, 48774328311, 48736218379), and local qualification (7-node w32 9m10s + 3-physical-machine lab gate 25m33s + 7-logical-on-3-physical feasibility summary)."
+    },
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "summary": "Pure-ASCII transition record authored and synced at solve/quests/testing-efficiency-and-proof-deduplication/evidence/transition-record.md naming all canonical owners, fail-closed invariants, disjoint execution tracks, and falsifier obligations."
+    },
+    {
+      "id": "manifest-deduplication-and-budget-guard",
+      "passed": true,
+      "testFile": "test/scripts/apparatus-release-consolidation-budget.test.js",
+      "summary": "Removed duplicate Stage 2 focused-contracts (4 files verbatim in developer-smoke-proof-manifest.json) from test/manifests/project-hardening-proof-postpush-manifest.json, verified all 4 remain required in developer-smoke-proof-manifest.json via acceptance-proof-manifest-runner.test.js (25 assertions), and extended duplicateFixedTestRuns in apparatus-release-consolidation-budget.js to fail on any overlap between postpush fixed commands and either safety-spine.json or developer-smoke-proof-manifest.json (0/0 on live tree; 11/11 budget tests pass on adam-laptop 219363a97ead)."
+    },
+    {
+      "id": "predecessor-safe-lab-placement-and-adversarial-controls",
+      "passed": true,
+      "testFile": "test/scripts/proof-machinery-placement.test.js",
+      "summary": "Implemented cryptographic predecessorExecutionClosureIdentical in scripts/checks/proof-machinery-execution-closure.js (non-executable helper, 712/800 lines, covered by proof-machinery[a-z-]* in PROOF_MACHINERY_RULES) and wired safe predecessor placement in scripts/checks/proof-machinery.js (459/800 lines). Walks static imports + dynamically discovered PROOF_CHECKOUT_GENERATORS producers (generate-global-owner-debt-inventory.js) and dataset fetchScripts (download-movielens.js -> movie-ranking.js) directly from the extracted trusted base tree (76 verified files including scripts/lab/**, eslint.config.js, dependency-cruiser.config.cjs, dependency-policy.json, package.json, package-lock.json, .taprc), rejecting MemberExpression/computed require/non-resolve-only createRequire and failing closed to local predecessorLeaf on any 1-byte diff or dirty checkout while always admitting through the extracted predecessor executionReportProblems. Verified 9/9 placement tests + 39/39 push-gate-change-proof tests + 37/37 selected-obligation-prerequisites tests on adam-laptop (219363a97ead, 46f9c32654cd)."
+    },
+    {
+      "id": "exact-candidate-metric-and-tlc-reuse-with-falsifiers",
+      "passed": true,
+      "testFile": "test/scripts/metric-report-provenance.test.js",
+      "summary": "Added bounded cross-worktree exact-input metric report mirroring under <git-common-dir>/lagrange-metric-reports/ in scripts/metric-report-provenance.js (never rescuing existing corrupt/stale local files; full live metric-report-provenance-v2 verification before hydrating) consumed by all 6 full-scope metric checkers while preserving live per-file git size comparison, plus cryptographically input-bound TLC receipt reuse in scripts/model-tlc.js (<git-common-dir>/lagrange-tlc-receipts/, binding all .tla/.cfg in moduleDir, all 5 model-tlc*.js scripts, tla2tools.jar bytes, live java -version, and full config+report metadata). Verified 9/9 metric-report-provenance, 92/92 model-tlc-mode-selection, and all 7 sibling metric suites on lenovo-laptop (9f6eded59e44) and adam-laptop (46f9c32654cd)."
+    },
+    {
+      "id": "retained-green-cone-and-composition-merge-proof",
+      "passed": true,
+      "testFile": "test/scripts/delta-continuation-acceptance.test.js",
+      "summary": "Added separate bounded green cone evidence under <git-common-dir>/lagrange-cone-evidence/ in scripts/test-execution-retention.js (preserving lagrange-corpus-continuation red-only contracts and dual invalidation in invalidateRetainedUnits) and composition-aware multi-parent merge proof in scripts/test-execution-delta.js and scripts/test-execution-continuation.js. Enforces fresh safety-spine.json on every merge commit (1 or 2+ retained parents), blocks cross-commit reuse hiding failing parents or reordered chains, preserves same-commit and cross-commit automatic retry budgets, prevents green cones from shadowing unsettled red cones on the same SHA, and keeps proof-authority refusing delta reports for exact-SHA whole-corpus receipts. Verified 32/32 delta-continuation-acceptance, 61/61 execution-obligation-continuation, and 78/78 proof-receipt-execution-report on lenovo-laptop (9f6eded59e44)."
+    },
+    {
+      "id": "hosted-ci-analysis-deduplication-and-range-aware-static",
+      "passed": true,
+      "testFile": "test/scripts/static-audit-input-triggers.test.js",
+      "summary": "Added opt-in --range-aware flag to scripts/checks/run-static-audits.js --chain (failing closed on empty/unbounded ranges, undeclared paths, and unlisted commands while keeping wholeTree:true audits mandatory and default npm run test:static full-39), trimmed unused helm/wasm-tools/postgresql-client installs from .github/workflows/ci.yml analysis job (keeping hosted gate job untouched as independent trust root), and enabled -- --range-aware on analysis test:static:from-reports. Verified 14/14 static-audit-input-triggers and 14/14 project-hardening-contracts on adam-laptop (219363a97ead)."
+    },
+    {
+      "id": "measured-before-after-timings",
+      "passed": true,
+      "summary": "Measured live on adams-gamla (snapshots cd9805ead47f, 88a8c412e231): model-tlc.js 43,172ms cold -> 727ms warm receipt (-98.3%, 59.4x); check-complexity.js 52,272ms -> 1,076ms cross-worktree mirror (-97.9%, 48.6x); check-unused-exports.js 36,154ms -> 1,577ms (-95.6%, 22.9x); check-file-size-thresholds.js 2,356ms -> 949ms (-59.7%, 2.5x); static --chain docs-only 24,992ms -> 3,360ms --range-aware (-86.6%, 7.4x); predecessorExecutionClosureIdentical full AST+OID verification 222ms."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "summary": "Full npm run test:static passed 39/39 audits (static-audits: all 39 audits passed, 0 ESLint warnings, 0 new guideline violations, cognitive baseline tightened 137->136 in scripts/check-cognitive-complexity.js, test duplication within 574/574 baseline) on tv-dator (snapshot 2da7e7f781cd, 582s, finish 55C CPU / 30.9C NVMe) with refreshed test/shards/ (sealByteDigest 6c4339798c11a2545b67c9d85bbfea64234412c9f765b4948fffb02e51a05bc2)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "summary": "Independent adversarial quest-review by subagent:e282a24a-98cb-4aea-aae6-5bdc41d27211: Round 1 identified 5 blocking findings (B1, B2, D1, D2, D3) + 4 hardening items (NB1-NB4); all 5 blockers + NB1/NB2/NB4 fixed and verified via live adversarial PoCs in Round 2 with 0 blocking findings remaining, followed by final evidence-bound digest and lab/static log verification."
+    }
+  ]
+}

@@ -299,12 +299,30 @@ describe('acceptance proof manifest runner', () => {
     ));
     assert.deepEqual(postpush.commands.map((entry) => entry.id), [
       'static-analysis-postpush',
-      'focused-contracts',
       'model-contracts',
       'owner-debt-report-inputs',
       'golden-capability-guard-scenarios',
       'change-proof',
     ]);
+    const developerSmoke = JSON.parse(fs.readFileSync(
+      'test/manifests/developer-smoke-proof-manifest.json',
+      'utf8',
+    ));
+    const developerSmokeTests = developerSmoke.commands.flatMap(
+      (entry) => entry.argv,
+    );
+    for (const required of [
+      'test/release/release-pipeline-proof-reuse.test.js',
+      'test/admin/admin-websocket-external-bind-policy.test.js',
+      'test/runtime/pgwire-protocol-ordering.test.js',
+      'test/compatibility/pgwire-client-compat.test.js',
+    ]) {
+      assert.equal(
+        developerSmokeTests.includes(required),
+        true,
+        `${required} remains covered by developer-smoke-proof-manifest.json`,
+      );
+    }
     for (const required of [
       'test/scripts/run-test-files.test.js',
       'test/scripts/acceptance-proof-manifest-runner.test.js',

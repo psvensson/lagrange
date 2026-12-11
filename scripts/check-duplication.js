@@ -15,7 +15,7 @@ import path from 'node:path';
 import {METRIC_REPORTS} from './metric-report-constants.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  requireCurrentMetricReport,
+  readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 import fs from 'node:fs';
@@ -364,6 +364,10 @@ async function measureTargetDuplication(target) {
   if (fromReport) {
     const report = requireCurrentMetricReport(process.cwd(), target.metricId);
     return summarizeDuplicationReport(report, reportRelativePath);
+  }
+  const cached = readReusableMetricReport(process.cwd(), target.metricId);
+  if (cached?.statistics?.formats?.javascript?.sources && cached?.statistics?.total) {
+    return summarizeDuplicationReport(cached, reportRelativePath);
   }
   const measurement = beginMetricMeasurement(target.metricId);
   await detectClones({

@@ -22,10 +22,12 @@ import {gitProcessEnvironment} from '../../scripts/checks/git-process-environmen
 import {CORPUS_FULL_PROOF, validatedExecution} from '../../scripts/proof-authority.js';
 import {
   EXECUTION_SECTIONS_ENV, RETRY_FAILED_ONCE_ENABLED, RETRY_FAILED_ONCE_ENV, SECTION_KIND,
-  appendExecutionSection, executionReportProblems, readExecutionRuns, RETRY_POLICY,
+  appendExecutionSection, buildExecutionReport, executionReportProblems, readExecutionRuns,
+  RETRY_POLICY,
 } from '../../scripts/test-execution-report.js';
 import {
-  describeEnvelope, retentionDirectory, validateRerunRequest, withRerunRequest,
+  coneEvidenceDirectory, describeEnvelope, invalidateRetainedUnits, retentionDirectory,
+  validateRerunRequest, withRerunRequest,
 } from '../../scripts/test-execution-retention.js';
 import {
   FIRST_FAILURE, REPORT_FILE_A, REPORT_FILE_B, REPORT_FILE_C, failedResult, passingResult,
@@ -979,4 +981,254 @@ test('a failed round names only the files it left outstanding', (t) => {
   })), 1);
   assert.match(lines.join(''), /the authority refused the continued report/u);
   assert.doesNotMatch(lines.join(''), /failed again/u);
+});
+
+// ---- Bounded green cone evidence separation & invalidation ----
+
+test('a passing cone deletes corpus-continuation and retains bounded green cone evidence', (t) => {
+  const fixture = repositoryFixture(t);
+  const greenDir = coneEvidenceDirectory(fixture.root, fixture.sha, fixture.files);
+  assert.equal(path.basename(path.dirname(greenDir)), 'lagrange-cone-evidence');
+  assert.equal(path.basename(greenDir), path.basename(fixture.directory()));
+
+  // Seed 21 older green cone directories to verify pruning to RETENTION_KEEP = 20.
+  const greenParent = path.dirname(greenDir);
+  for (let index = 0; index < 21; index += 1) {
+    const other = path.join(greenParent, index.toString(16).padStart(40, '0'));
+    fs.mkdirSync(other, {recursive: true});
+    fs.writeFileSync(path.join(other, 'state.json'), JSON.stringify({retainedAt: index + 1}));
+  }
+
+  const calls = [];
+  assert.equal(runDecision(conePlan(), CONE_DECISION, runners(fixture, {
+    runCone: sectionsRunner(fixture, calls),
+  })), 0);
+  assert.equal(fs.existsSync(fixture.directory()), false,
+    'lagrange-corpus-continuation directory is still removed on green cone');
+  assert.equal(fs.existsSync(greenDir), true,
+    'clean admitted cone writes green evidence under lagrange-cone-evidence');
+  const state = readJson(path.join(greenDir, 'state.json'));
+  const text = fs.readFileSync(path.join(greenDir, 'execution-report.json'), UTF8);
+  assert.deepEqual(Object.keys(state).sort(), ['envelope', 'label', 'planned', 'reportDigest',
+    'retainedAt', 'sha', 'tree']);
+  assert.equal(state.sha, fixture.sha);
+  assert.equal(state.tree, fixture.tree);
+  assert.equal(state.reportDigest, createHash('sha256').update(text).digest('hex'));
+  const kept = fs.readdirSync(greenParent);
+  assert.equal(kept.length, 20, 'lagrange-cone-evidence is pruned to 20 newest entries');
+  assert.ok(kept.includes(path.basename(greenDir)));
+  assert.ok(!kept.includes('0'.repeat(40)));
+});
+
+test('full-corpus and dirty cone runs never write to lagrange-cone-evidence', (t) => {
+  const fixture = repositoryFixture(t);
+  const greenDir = coneEvidenceDirectory(fixture.root, fixture.sha, fixture.files);
+  const greenParent = path.dirname(greenDir);
+
+  assert.equal(runDecision(conePlan(), FULL_CORPUS_DECISION, runners(fixture, {
+    runFull: wholeRunner(fixture, []),
+  })), 0);
+  assert.equal(fs.existsSync(greenParent), false, 'full-corpus never writes green cone evidence');
+
+  // Uncommitted edit makes the checkout dirty -> cone must NOT retain green cone evidence.
+  fs.writeFileSync(path.join(fixture.root, REPORT_FILE_A), '// dirty\n');
+  assert.equal(runDecision(conePlan(), CONE_DECISION, runners(fixture, {
+    runCone: sectionsRunner(fixture, []),
+  })), 0);
+  assert.equal(fs.existsSync(greenDir), false, 'dirty passing cone never writes green evidence');
+});
+
+test('invalidateRetainedUnits moves aside matching entries in both retention and green cone dirs', (t) => {
+  const fixture = repositoryFixture(t);
+  const greenDir = coneEvidenceDirectory(fixture.root, fixture.sha, fixture.files);
+  assert.equal(runDecision(conePlan(), CONE_DECISION, runners(fixture, {
+    runCone: sectionsRunner(fixture, []),
+  })), 0);
+  assert.equal(fs.existsSync(greenDir), true);
+  // Also plant a retained red directory for the same SHA.
+  plantRetained(fixture, redExecutionReport(fixture));
+  assert.equal(fs.existsSync(fixture.directory()), true);
+
+  const moved = invalidateRetainedUnits(fixture.root, fixture.sha, {now: 12345});
+  assert.equal(moved.length, 2, 'moves aside both corpus-continuation and cone-evidence entries');
+  assert.equal(fs.existsSync(fixture.directory()), false);
+  assert.equal(fs.existsSync(greenDir), false);
+  assert.ok(moved.some((entry) => entry.includes('lagrange-corpus-continuation') &&
+    path.basename(entry).startsWith(`replaced-${path.basename(fixture.directory())}-12345`)));
+  assert.ok(moved.some((entry) => entry.includes('lagrange-cone-evidence') &&
+    path.basename(entry).startsWith(`replaced-${path.basename(greenDir)}-12345`)));
+});
+
+// ---- Adversarial delta validation regressions (D1, D3) ----
+
+function makeDeltaReportFixture({
+  shaA, treeA, shaB, treeB, shaM, treeM, commands, runs, deltaContinuation,
+}) {
+  return buildExecutionReport({
+    candidate: {sha: shaM, tree: treeM, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'delta-adversarial'},
+    commands,
+    planned: [...CONE_FILES],
+    runs,
+    deltaContinuation: {
+      fromSha: shaB, fromTree: treeB,
+      priorCommits: [{sha: shaA, tree: treeA}, {sha: shaB, tree: treeB}],
+      of: '9'.repeat(64), changedPaths: [ORDINARY_SOURCE], invalidatedFiles: [REPORT_FILE_B],
+      reusedFiles: [
+        {file: REPORT_FILE_A, fromSha: shaA, fromTree: treeA, runId: 'run-A',
+          dependencyDigest: '1'.repeat(64)},
+        {file: REPORT_FILE_C, fromSha: shaB, fromTree: treeB, runId: 'run-B',
+          dependencyDigest: '2'.repeat(64)},
+      ],
+      executedFiles: [REPORT_FILE_B],
+      rounds: [{trigger: 'automatic', runs: ['run-M']}],
+      ...deltaContinuation,
+    },
+  });
+}
+
+test('D1: validator refuses 2-parent conflicting reuse [run-A fail, run-B pass] under both policies', () => {
+  const [shaA, treeA, shaB, treeB, shaM, treeM] = ['a', '1', 'b', '2', 'c', '3']
+    .map((ch) => ch.repeat(40));
+  const baseRuns = [
+    {runId: 'run-A', checkout: {head: shaA, tree: treeA, clean: true}, complete: true,
+      exitStatus: 1, planned: [...CONE_FILES],
+      results: [passingResult(REPORT_FILE_A), passingResult(REPORT_FILE_B),
+        failedResult(REPORT_FILE_C)]},
+    {runId: 'run-B', checkout: {head: shaB, tree: treeB, clean: true}, complete: true,
+      exitStatus: 0, planned: [...CONE_FILES],
+      results: CONE_FILES.map((file) => passingResult(file))},
+    {runId: 'run-M', checkout: {head: shaM, tree: treeM, clean: true}, complete: true,
+      exitStatus: 0, planned: [REPORT_FILE_B], results: [passingResult(REPORT_FILE_B)]},
+  ];
+  const variants = [
+    // Independent cone runs without mergeParents.
+    makeDeltaReportFixture({
+      shaA, treeA, shaB, treeB, shaM, treeM, runs: baseRuns,
+      commands: [
+        {label: 'cone', argv: [], exitStatus: 1, obligation: 'test-execution', runs: ['run-A']},
+        {label: 'cone', argv: [], exitStatus: 0, obligation: 'test-execution', runs: ['run-B']},
+        {label: 'delta-continuation', argv: [], exitStatus: 0, obligation: 'test-execution',
+          runs: ['run-M']},
+      ],
+    }),
+    // Diamond merge with mergeParents where run-B was itself a delta-continuation.
+    makeDeltaReportFixture({
+      shaA, treeA, shaB, treeB, shaM, treeM, runs: baseRuns,
+      commands: [
+        {label: 'cone', argv: [], exitStatus: 1, obligation: 'test-execution', runs: ['run-A']},
+        {label: 'delta-continuation', argv: [], exitStatus: 0, obligation: 'test-execution',
+          runs: ['run-B']},
+        {label: 'delta-continuation', argv: [], exitStatus: 0, obligation: 'test-execution',
+          runs: ['run-M']},
+      ],
+      deltaContinuation: {mergeParents: [shaA, shaB]},
+    }),
+  ];
+  for (const report of variants) {
+    for (const retryPolicy of [RETRY_POLICY.REFUSE, RETRY_POLICY.ADMIT_QUALIFIED]) {
+      const checked = executionReportProblems(report, {
+        sha: shaM, tree: treeM, retryPolicy, allowDelta: true,
+      });
+      assert.ok(checked.problems.some((problem) =>
+        problem.detail.includes(`cannot prove prior pass for reused file: ${REPORT_FILE_C}`)),
+      `must refuse conflicting reuse under ${retryPolicy}: ${JSON.stringify(checked.problems)}`);
+    }
+  }
+});
+
+test('D1: validator refuses reordered [run-C2 (shaB, fail), run-C1 (shaA, pass)] cross-commit reuse', () => {
+  const [shaA, treeA, shaB, treeB, shaM, treeM] = ['a', '1', 'b', '2', 'c', '3']
+    .map((ch) => ch.repeat(40));
+  for (const c1Label of ['cone', 'delta-continuation']) {
+    const report = makeDeltaReportFixture({
+      shaA, treeA, shaB, treeB, shaM, treeM,
+      commands: [
+        {label: 'delta-continuation', argv: [], exitStatus: 1, obligation: 'test-execution',
+          runs: ['run-C2']},
+        {label: c1Label, argv: [], exitStatus: 0, obligation: 'test-execution', runs: ['run-C1']},
+        {label: 'delta-continuation', argv: [], exitStatus: 0, obligation: 'test-execution',
+          runs: ['run-M']},
+      ],
+      runs: [
+        {runId: 'run-C2', checkout: {head: shaB, tree: treeB, clean: true}, complete: true,
+          exitStatus: 1, planned: [...CONE_FILES],
+          results: [passingResult(REPORT_FILE_A), passingResult(REPORT_FILE_B),
+            failedResult(REPORT_FILE_C)]},
+        {runId: 'run-C1', checkout: {head: shaA, tree: treeA, clean: true}, complete: true,
+          exitStatus: 0, planned: [...CONE_FILES],
+          results: CONE_FILES.map((file) => passingResult(file))},
+        {runId: 'run-M', checkout: {head: shaM, tree: treeM, clean: true}, complete: true,
+          exitStatus: 0, planned: [REPORT_FILE_B], results: [passingResult(REPORT_FILE_B)]},
+      ],
+      deltaContinuation: {
+        fromSha: shaB, fromTree: treeB,
+        reusedFiles: [
+          {file: REPORT_FILE_A, fromSha: shaA, fromTree: treeA, runId: 'run-C1',
+            dependencyDigest: '1'.repeat(64)},
+          {file: REPORT_FILE_C, fromSha: shaA, fromTree: treeA, runId: 'run-C1',
+            dependencyDigest: '2'.repeat(64)},
+        ],
+      },
+    });
+    for (const retryPolicy of [RETRY_POLICY.REFUSE, RETRY_POLICY.ADMIT_QUALIFIED]) {
+      const checked = executionReportProblems(report, {
+        sha: shaM, tree: treeM, retryPolicy, allowDelta: true,
+      });
+      assert.ok(checked.problems.some((problem) =>
+        problem.detail.includes(`cannot prove prior pass for reused file: ${REPORT_FILE_C}`)),
+      `must refuse reordered reuse (${c1Label}/${retryPolicy}): ${JSON.stringify(checked.problems)}`);
+    }
+  }
+});
+
+test('D3: same-commit [F]->[P] retry on C1 consumes automatic budget and blocks C2 automatic retry', () => {
+  const [sha1, tree1, sha2, tree2] = ['a', '1', 'b', '2'].map((ch) => ch.repeat(40));
+  const buildReport = (round) => buildExecutionReport({
+    candidate: {sha: sha2, tree: tree2, clean: true, identity: null},
+    producer: {kind: 'test-fixture', id: 'delta-budget'},
+    commands: [
+      {label: 'cone', argv: [], exitStatus: 1, obligation: 'test-execution', runs: ['r1']},
+      {label: 'continuation', argv: [], exitStatus: 0, obligation: 'test-execution', runs: ['r2']},
+      {label: 'delta-continuation', argv: [], exitStatus: 0, obligation: 'test-execution',
+        runs: ['r3']},
+    ],
+    planned: [...CONE_FILES],
+    runs: [
+      {runId: 'r1', checkout: {head: sha1, tree: tree1, clean: true}, complete: true, exitStatus: 1,
+        argv: [...CONE_FILES], planned: [...CONE_FILES],
+        results: [failedResult(REPORT_FILE_A), passingResult(REPORT_FILE_B),
+          passingResult(REPORT_FILE_C)]},
+      {runId: 'r2', checkout: {head: sha1, tree: tree1, clean: true}, complete: true, exitStatus: 0,
+        argv: [REPORT_FILE_A], planned: [REPORT_FILE_A], results: [passingResult(REPORT_FILE_A)]},
+      {runId: 'r3', checkout: {head: sha2, tree: tree2, clean: true}, complete: true, exitStatus: 0,
+        argv: [REPORT_FILE_A], planned: [REPORT_FILE_A], results: [passingResult(REPORT_FILE_A)]},
+    ],
+    deltaContinuation: {
+      fromSha: sha1, fromTree: tree1, priorCommits: [{sha: sha1, tree: tree1}],
+      of: '9'.repeat(64), changedPaths: [ORDINARY_SOURCE], invalidatedFiles: [],
+      reusedFiles: [
+        {file: REPORT_FILE_B, fromSha: sha1, fromTree: tree1, runId: 'r1',
+          dependencyDigest: '1'.repeat(64)},
+        {file: REPORT_FILE_C, fromSha: sha1, fromTree: tree1, runId: 'r1',
+          dependencyDigest: '2'.repeat(64)},
+      ],
+      executedFiles: [REPORT_FILE_A],
+      rounds: [round],
+    },
+  });
+
+  const automatic = executionReportProblems(buildReport({trigger: 'automatic', runs: ['r3']}), {
+    sha: sha2, tree: tree2, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta: true,
+  });
+  assert.ok(automatic.problems.some((problem) =>
+    problem.detail.includes(`spent its automatic re-run budget: ${REPORT_FILE_A}`)),
+  `expected automatic budget refusal, got: ${JSON.stringify(automatic.problems)}`);
+
+  // Positive control: explicit human-reasoned round is still admitted.
+  const explicit = executionReportProblems(
+    buildReport({trigger: 'explicit', reason: 'verified race fix', runs: ['r3']}), {
+      sha: sha2, tree: tree2, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED, allowDelta: true,
+    });
+  assert.deepEqual(explicit.problems, []);
 });

@@ -9,7 +9,7 @@
 import {METRIC_REPORTS} from './metric-report-constants.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  requireCurrentMetricReport,
+  readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 import {analyzeMetricCycles} from './metric-cycle-analyzer.js';
@@ -28,8 +28,10 @@ const STRICT_FLAG = '--strict';
 const METRIC_ID_CYCLES = 'cycles';
 const SOURCE_DIRECTORIES = METRIC_REPORTS.cycles.targets;
 const REPORT_RELATIVE_PATH = METRIC_REPORTS.cycles.reportPath;
-const strict = process.argv.includes(STRICT_FLAG);
-const fromReport = process.argv.includes(FROM_REPORT_FLAG);
+const args = process.argv.slice(2);
+const strict = args.includes(STRICT_FLAG);
+const fromReport = args.includes(FROM_REPORT_FLAG);
+const extraArgs = args.filter((arg) => arg !== STRICT_FLAG && arg !== FROM_REPORT_FLAG);
 
 let cycleGroups;
 if (fromReport) {
@@ -45,10 +47,17 @@ if (fromReport) {
     process.exit(1);
   }
 } else {
-  const measurement = beginMetricMeasurement(METRIC_ID_CYCLES);
-  const {analysis, inputs} = await analyzeMetricCycles(measurement.root, SOURCE_DIRECTORIES);
-  cycleGroups = analysis.circular();
-  finishMetricMeasurement(measurement, {cycleGroups}, inputs);
+  const cached = extraArgs.length === 0 ?
+    readReusableMetricReport(process.cwd(), METRIC_ID_CYCLES) :
+    null;
+  if (Array.isArray(cached?.cycleGroups)) {
+    cycleGroups = cached.cycleGroups;
+  } else {
+    const measurement = beginMetricMeasurement(METRIC_ID_CYCLES);
+    const {analysis, inputs} = await analyzeMetricCycles(measurement.root, SOURCE_DIRECTORIES);
+    cycleGroups = analysis.circular();
+    finishMetricMeasurement(measurement, {cycleGroups}, inputs);
+  }
 }
 const cycleGroupCount = cycleGroups.length;
 

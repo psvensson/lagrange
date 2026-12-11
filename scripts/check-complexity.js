@@ -29,6 +29,7 @@ import {
   FROM_REPORT_FLAG,
   beginMetricMeasurement,
   finishMetricMeasurement,
+  readReusableMetricReport,
   requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
@@ -147,35 +148,44 @@ if (fromReport) {
   }
   assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
 } else {
-  // Self-contained like check-cognitive-complexity.js: without this, the
-  // checker resolves a repo eslintrc that no longer exists and silently lints
-  // nothing, emptying the complexity report the owner-debt inventory pins.
-  const eslint = new LegacyESLint({
-    cwd: process.cwd(),
-    useEslintrc: false,
-    overrideConfig: ESLINT_OVERRIDE_CONFIG,
-  });
-  const measurement = beginMetricMeasurement(LOCAL_STR_COMPLEXITY, {
-    targets: lintTargets,
-    reportPath: reportRelativePath,
-  });
-  const results = await eslint.lintFiles(lintTargets);
-  scanCompleteness = collectScanCompleteness(results, {
-    ruleId: LOCAL_STR_COMPLEXITY,
-    targets: lintTargets,
-    analyzer: ANALYZER_ESLINT,
-  });
-  assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
-  violations = collectRuleViolations(results, LOCAL_STR_COMPLEXITY);
-  finishMetricMeasurement(measurement, {
-    targetThreshold: TARGET_THRESHOLD,
-    baselineCount: BASELINE_COUNT,
-    scoped,
-    targets: lintTargets,
-    count: violations.length,
-    scanCompleteness,
-    violations,
-  });
+  const cached = !scoped && !writeBaseline && scopedTargets.length === ZERO_COUNT ?
+    readReusableMetricReport(process.cwd(), LOCAL_STR_COMPLEXITY) :
+    null;
+  if (cached?.scanCompleteness && Array.isArray(cached.violations)) {
+    scanCompleteness = cached.scanCompleteness;
+    violations = cached.violations;
+    assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
+  } else {
+    // Self-contained like check-cognitive-complexity.js: without this, the
+    // checker resolves a repo eslintrc that no longer exists and silently lints
+    // nothing, emptying the complexity report the owner-debt inventory pins.
+    const eslint = new LegacyESLint({
+      cwd: process.cwd(),
+      useEslintrc: false,
+      overrideConfig: ESLINT_OVERRIDE_CONFIG,
+    });
+    const measurement = beginMetricMeasurement(LOCAL_STR_COMPLEXITY, {
+      targets: lintTargets,
+      reportPath: reportRelativePath,
+    });
+    const results = await eslint.lintFiles(lintTargets);
+    scanCompleteness = collectScanCompleteness(results, {
+      ruleId: LOCAL_STR_COMPLEXITY,
+      targets: lintTargets,
+      analyzer: ANALYZER_ESLINT,
+    });
+    assertScanCompleteness(scanCompleteness, LOCAL_STR_COMPLEXITY);
+    violations = collectRuleViolations(results, LOCAL_STR_COMPLEXITY);
+    finishMetricMeasurement(measurement, {
+      targetThreshold: TARGET_THRESHOLD,
+      baselineCount: BASELINE_COUNT,
+      scoped,
+      targets: lintTargets,
+      count: violations.length,
+      scanCompleteness,
+      violations,
+    });
+  }
 }
 const count = violations.length;
 

@@ -39,25 +39,19 @@ const EXIT_FAILURE = 1;
 const EXIT_SUCCESS = 0;
 const LOG_PREFIX = '[test-execution-retention]';
 const FILE_SEPARATOR = ', ';
-const PROC_DIR = '/proc';
-const PROC_STAT_FILENAME = 'stat';
-const STAT_COMM_CLOSE = ')';
-const STAT_STARTTIME_OFFSET = 19;
-const STAT_FIELD_DELIMITER = /\s+/u;
-
+const PROC_STAT = Object.freeze({
+  DIR: '/proc', FILE: 'stat', CLOSE: ')', STARTTIME_OFFSET: 19, DELIM: /\s+/u,
+});
 const RETENTION_DIRECTORY = 'lagrange-corpus-continuation';
+const GREEN_CONE_DIRECTORY = 'lagrange-cone-evidence';
 const RETENTION_FILE = Object.freeze({
   STATE: 'state.json', REPORT: 'execution-report.json', SECTIONS: 'sections.ndjson',
   OUTPUTS: 'outputs', RERUN_OUTPUTS: 'rerun-outputs',
 });
 const RETENTION_KEEP = 20;
-// An earlier retention of a key that a new whole run or outer gate integrity
-// failure replaces is kept beside it under this prefix, never deleted unseen.
 const REPLACED_PREFIX = 'replaced-';
 const PARENT_DIR_SEGMENT = '..';
-const RETENTION_TTL_HOURS = 24;
-const MS_PER_HOUR = 3600000;
-const RETENTION_TTL_MS = RETENTION_TTL_HOURS * MS_PER_HOUR;
+const RETENTION_TTL_MS = 24 * 3600000;
 const KEY_DIGEST_LENGTH = 16;
 const CONTINUATION_HOST_LOADED = 'continuation-host-loaded';
 const CONTINUATION_INVESTIGATE = 'continuation-investigate';
@@ -71,23 +65,15 @@ const DIGEST_ENCODING = 'hex';
 const REQUEST_CLEANUP_SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 const SIGNAL_EXIT_BASE = 128;
 
-// The files that decide and carry out a continuation: a range that changes one
-// cannot be cleared by the continuation it changed.
+// Files that decide and carry out a continuation; ranges changing one cannot use it.
 const CONTINUATION_OWNERS = Object.freeze([
-  'scripts/test-execution-report.js',
-  'scripts/test-execution-continuation.js',
-  'scripts/test-execution-retention.js',
-  'scripts/test-execution-sections.js',
-  'scripts/test-execution-delta.js',
-  'scripts/test-dispatch-gate.js',
-  'scripts/run-test-files.js',
-  'scripts/checks/push-gate-change-proof.js',
-  'scripts/checks/push-gate-corpus-worktree.js',
-  'scripts/checks/proof-machinery.js',
-  'scripts/lab/placement-execution-report-relay.js',
-  'scripts/publish-head.js',
-  'scripts/checks/local-corpus-observation.js',
-  'scripts/checks/local-corpus-execution.js',
+  'scripts/test-execution-report.js', 'scripts/test-execution-continuation.js',
+  'scripts/test-execution-retention.js', 'scripts/test-execution-sections.js',
+  'scripts/test-execution-delta.js', 'scripts/test-dispatch-gate.js',
+  'scripts/run-test-files.js', 'scripts/checks/push-gate-change-proof.js',
+  'scripts/checks/push-gate-corpus-worktree.js', 'scripts/checks/proof-machinery.js',
+  'scripts/lab/placement-execution-report-relay.js', 'scripts/publish-head.js',
+  'scripts/checks/local-corpus-observation.js', 'scripts/checks/local-corpus-execution.js',
 ]);
 const AUTOMATIC_ROUND = Object.freeze({trigger: CONTINUATION_TRIGGER.AUTOMATIC});
 const REQUEST_REFUSED = 'continuation-request-refused';
@@ -116,13 +102,21 @@ function digestOf(content) {
   return createHash(DIGEST_ALGORITHM).update(content).digest(DIGEST_ENCODING);
 }
 
-function commonDirectory(checkoutRoot, git) {
+function gitCommonDir(checkoutRoot, git) {
   const common = git([...COMMON_DIR_ARGUMENTS], {
     cwd: checkoutRoot, encoding: UTF8, env: gitProcessEnvironment(),
   });
   return common?.status === EXIT_SUCCESS ?
-    path.join(path.resolve(checkoutRoot, stringTrim(String(common.stdout))), RETENTION_DIRECTORY) :
-    null;
+    path.resolve(checkoutRoot, stringTrim(String(common.stdout))) : null;
+}
+
+function commonSubdirectory(checkoutRoot, subdirectory, git) {
+  const common = gitCommonDir(checkoutRoot, git);
+  return common === null ? null : path.join(common, subdirectory);
+}
+
+function greenConeParent(directory) {
+  return path.join(path.dirname(path.dirname(directory)), GREEN_CONE_DIRECTORY);
 }
 
 function subjectTree(checkoutRoot, sha) {
@@ -147,11 +141,11 @@ function isProcessAlive(pid) {
 function readPidStartTime(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return null;
   try {
-    const content = fs.readFileSync(path.join(PROC_DIR, String(pid), PROC_STAT_FILENAME), UTF8);
-    const close = content.lastIndexOf(STAT_COMM_CLOSE);
+    const content = fs.readFileSync(path.join(PROC_STAT.DIR, String(pid), PROC_STAT.FILE), UTF8);
+    const close = content.lastIndexOf(PROC_STAT.CLOSE);
     if (close < 0) return null;
-    const fields = stringTrim(content.slice(close + 1)).split(STAT_FIELD_DELIMITER);
-    const value = fields[STAT_STARTTIME_OFFSET];
+    const fields = stringTrim(content.slice(close + 1)).split(PROC_STAT.DELIM);
+    const value = fields[PROC_STAT.STARTTIME_OFFSET];
     return typeof value === 'string' && value.length > 0 ? value : null;
   } catch {
     return null;
@@ -176,24 +170,23 @@ function activeRerunRequest(state) {
   return request;
 }
 
-/**
- * Where the evidence of this candidate, environment and unit lives, or null
- * when git cannot say.
- * @param {string} checkoutRoot
- * @param {string} sha
- * @param {string[]} planned
- * @param {{env?: Object, git?: Function, prepared?: boolean}} [options]
- * @return {string|null}
- */
-export function retentionDirectory(checkoutRoot, sha, planned, {env = process.env,
-  git = spawnGit, prepared = false} = {}) {
-  const parent = commonDirectory(checkoutRoot, git);
+function keyedDirectory(checkoutRoot, subdirectory, sha, planned,
+  {env = process.env, git = spawnGit, prepared = false} = {}) {
+  const parent = commonSubdirectory(checkoutRoot, subdirectory, git);
   if (parent === null) return null;
   const key = digestOf(JSON.stringify({
     envelope: describeEnvelope(checkoutRoot, env, {prepared}),
     planned: [...planned].sort(),
   })).slice(0, KEY_DIGEST_LENGTH);
   return path.join(parent, `${sha}${KEY_SEPARATOR}${key}`);
+}
+
+export function retentionDirectory(checkoutRoot, sha, planned, options) {
+  return keyedDirectory(checkoutRoot, RETENTION_DIRECTORY, sha, planned, options);
+}
+
+export function coneEvidenceDirectory(checkoutRoot, sha, planned, options) {
+  return keyedDirectory(checkoutRoot, GREEN_CONE_DIRECTORY, sha, planned, options);
 }
 
 function isInsideDirectory(candidatePath, directory) {
@@ -214,25 +207,8 @@ function nextReplacedPath(parent, entry, now) {
   return destination;
 }
 
-/**
- * Move aside every retained unit of `sha` under the git common directory
- * (`replaced-<entry>-<now>`), so an outer gate failure that invalidated the
- * checkout (broken injection links, dirty checkout mutation) can never be
- * continued to green by a later invocation. When `excludePath` points inside
- * an actively recording unit whose caller records the failed gate section
- * directly into its report, that unit is left for its caller to finalize.
- * @param {string} checkoutRoot
- * @param {string} sha
- * @param {{now?: number, git?: Function, excludePath?: string}} [options]
- * @return {string[]} paths moved aside
- */
-export function invalidateRetainedUnits(checkoutRoot, sha, {
-  now = Date.now(), git = spawnGit, excludePath = '',
-} = {}) {
-  if (typeof sha !== 'string' || sha.length === 0) return [];
-  const parent = commonDirectory(checkoutRoot, git);
+function invalidateUnitsInParent(parent, prefix, now, excludePath) {
   if (parent === null || !fs.existsSync(parent)) return [];
-  const prefix = `${sha}${KEY_SEPARATOR}`;
   const moved = [];
   for (const entry of fs.readdirSync(parent)) {
     if (!stringStartsWith(entry, prefix)) continue;
@@ -246,19 +222,28 @@ export function invalidateRetainedUnits(checkoutRoot, sha, {
   return moved;
 }
 
-/**
- * The retained units an operator's explicit request would stand for.
- * @param {string} checkoutRoot
- * @param {string} sha
- * @param {string|undefined} reason
- * @return {string[]}
- */
+// Move aside every retained unit and green cone evidence directory for `sha`.
+export function invalidateRetainedUnits(checkoutRoot, sha, {
+  now = Date.now(), git = spawnGit, excludePath = '',
+} = {}) {
+  if (typeof sha !== 'string' || sha.length === 0) return [];
+  const common = gitCommonDir(checkoutRoot, git);
+  if (common === null) return [];
+  const prefix = `${sha}${KEY_SEPARATOR}`;
+  return [
+    ...invalidateUnitsInParent(
+      path.join(common, RETENTION_DIRECTORY), prefix, now, excludePath),
+    ...invalidateUnitsInParent(
+      path.join(common, GREEN_CONE_DIRECTORY), prefix, now, excludePath),
+  ];
+}
+
 export function validateRerunRequest(checkoutRoot, sha, reason) {
   if (reason === undefined) return [];
   if (stringTrim(String(reason ?? EMPTY_TEXT)) === EMPTY_TEXT) {
     throw new Error(`${REQUEST_REFUSED}: ${RETENTION_TEXT.NO_REASON}`);
   }
-  const parent = commonDirectory(checkoutRoot, spawnGit);
+  const parent = commonSubdirectory(checkoutRoot, RETENTION_DIRECTORY, spawnGit);
   const units = parent === null || !fs.existsSync(parent) ? [] : fs.readdirSync(parent)
     .filter((entry) => stringStartsWith(entry, `${sha}${KEY_SEPARATOR}`))
     .map((entry) => path.join(parent, entry))
@@ -284,17 +269,7 @@ function withdrawRerunRequests(units, ownerPid, ownerStartTime) {
   }
 }
 
-/**
- * An operator's explicit request, bound to one invocation `work`: recorded with
- * host, PID, and /proc start-time ticks, withdrawn on return, throw, or signal,
- * and ignored if its owner exited or was recycled.
- * @param {string} checkoutRoot
- * @param {string} sha
- * @param {string|undefined} reason
- * @param {Function} work
- * @param {{now?: number}} [options]
- * @return {*} what work returns
- */
+// Operator explicit request bound to one invocation (host, PID, /proc start time).
 export function withRerunRequest(checkoutRoot, sha, reason, work, {now = Date.now()} = {}) {
   const units = validateRerunRequest(checkoutRoot, sha, reason);
   const ownerPid = process.pid;
@@ -372,53 +347,44 @@ function failedGateCommands(gateSections, label) {
   return commands;
 }
 
-// The report as far as the evidence goes: a first execution cut short has only
-// its sections, a continuation cut short has them beside the report it
-// continued. Any failed gate check recorded in the sections is carried too so
-// a killed dirty-checkout run can never be continued.
+function appendPartialReport(report, {state, partial, addedCommands, text}) {
+  const base = {
+    ...report,
+    commands: [...report.commands, ...addedCommands],
+    runs: [...report.runs, ...partial],
+  };
+  if (partial.length === 0) return base;
+  const round = state.round ?? AUTOMATIC_ROUND;
+  if (report.deltaContinuation) {
+    const rounds = [...report.deltaContinuation.rounds,
+      {...round, runs: partial.map((run) => run.runId)}];
+    return {...base, deltaContinuation: {...report.deltaContinuation, rounds}};
+  }
+  return {
+    ...base,
+    continuation: continuationOfRound(report, {
+      runs: partial, round, sha: state.sha, of: state.reportDigest ?? digestOf(text),
+    }),
+  };
+}
+
+// Recover an interrupted execution from sections beside any earlier report.
 function recoveredReport({state, report, partial, gateSections = [], text}) {
-  const gateFailed = failedGateCommands(gateSections,
-    report === null ? state.label : CONTINUATION_COMMAND_LABEL);
+  const label = report === null ? state.label : CONTINUATION_COMMAND_LABEL;
+  const gateFailed = failedGateCommands(gateSections, label);
   if (partial.length === 0 && gateFailed.length === 0) return report;
   const failed = partial.length > 0 ? [{
-    label: report === null ? state.label : CONTINUATION_COMMAND_LABEL,
-    argv: [],
-    exitStatus: EXIT_FAILURE,
-    obligation: TEST_EXECUTION_OBLIGATION,
+    label, argv: [], exitStatus: EXIT_FAILURE, obligation: TEST_EXECUTION_OBLIGATION,
     runs: partial.map((run) => run.runId),
   }] : [];
   const addedCommands = [...failed, ...gateFailed];
   if (report === null) {
     return buildExecutionReport({
       candidate: {sha: state.sha, tree: state.tree, clean: true, identity: null},
-      producer: PRODUCER,
-      commands: addedCommands,
-      planned: state.planned,
-      runs: partial,
+      producer: PRODUCER, commands: addedCommands, planned: state.planned, runs: partial,
     });
   }
-  if (report.deltaContinuation) {
-    const rounds = [...report.deltaContinuation.rounds,
-      ...(partial.length > 0 ? [{...(state.round ?? AUTOMATIC_ROUND),
-        runs: partial.map((run) => run.runId)}] : [])];
-    return {
-      ...report,
-      commands: [...report.commands, ...addedCommands],
-      runs: [...report.runs, ...partial],
-      deltaContinuation: {...report.deltaContinuation, rounds},
-    };
-  }
-  return {
-    ...report,
-    commands: [...report.commands, ...addedCommands],
-    runs: [...report.runs, ...partial],
-    ...(partial.length > 0 ? {
-      continuation: continuationOfRound(report, {
-        runs: partial, round: state.round ?? AUTOMATIC_ROUND,
-        sha: state.sha, of: state.reportDigest ?? digestOf(text),
-      }),
-    } : {}),
-  };
+  return appendPartialReport(report, {state, partial, addedCommands, text});
 }
 
 function continuationOfRound(report, {runs, round, sha, of}) {
@@ -572,10 +538,33 @@ function beginRetention({directory, sha, tree, unit, checkoutRoot, env, now, pre
   return state;
 }
 
-function settleRetention({directory, outputsRoot, reportFile, state, status, continued, log,
-  now}) {
+function retainGreenConeEvidence({directory, reportFile, report, state, now}) {
+  if (report === null || typeof report !== 'object' || !Array.isArray(report.runs)) return;
+  if (report.candidate?.clean !== true) return;
+  const {problems} = executionReportProblems(report, {
+    sha: state.sha, tree: state.tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+    allowDelta: true,
+  });
+  if (problems.length > 0) return;
+  const text = fs.readFileSync(reportFile, UTF8);
+  const greenParent = greenConeParent(directory);
+  const greenDirectory = path.join(greenParent, path.basename(directory));
+  fs.mkdirSync(greenDirectory, {recursive: true});
+  fs.writeFileSync(path.join(greenDirectory, RETENTION_FILE.REPORT), text, UTF8);
+  writeState(greenDirectory, {
+    sha: state.sha, tree: state.tree, label: state.label, planned: [...state.planned],
+    retainedAt: now, envelope: state.envelope, reportDigest: digestOf(text),
+  });
+  pruneRetained(greenParent);
+}
+
+function settleRetention({directory, allowDelta = false, outputsRoot, reportFile, state, status,
+  continued, log, now}) {
   const sections = path.join(directory, RETENTION_FILE.SECTIONS);
   const report = readExecutionReport(reportFile);
+  if (allowDelta && status === EXIT_SUCCESS) {
+    retainGreenConeEvidence({directory, reportFile, report, state, now});
+  }
   if (status === EXIT_SUCCESS && !continued) {
     fs.rmSync(directory, {recursive: true, force: true});
     return;
@@ -668,8 +657,9 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   });
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({
-    directory, outputsRoot: unit.outputs, reportFile: ops.reportFile, state, status,
-    continued: continued ?? deltaContinued, log, now: now(),
+    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: continued ?? deltaContinued,
+    log, now: now(),
   });
   sayFindings(log, files, status, {report: verdict.report, reportFile: ops.reportFile, sha},
     directory);
@@ -695,7 +685,9 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
     round,
     fromSha: verdict.fromSha,
     fromTree: verdict.fromTree,
-    of: prior.retained.state.reportDigest ?? digestOf(prior.retained.text),
+    ...(verdict.priorCommits ? {priorCommits: verdict.priorCommits} : {}),
+    ...(verdict.mergeParents ? {mergeParents: verdict.mergeParents} : {}),
+    of: verdict.of ?? prior.retained.state.reportDigest ?? digestOf(prior.retained.text),
     changedPaths: verdict.changedPaths,
     invalidatedFiles: verdict.invalidatedFiles,
     reusedFiles: verdict.reusedFiles,
@@ -710,8 +702,8 @@ function continueDelta(ops, reportedRun, unit, directory, verdict, prior) {
   });
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
   settleOrSay({
-    directory, outputsRoot: unit.outputs, reportFile: ops.reportFile, state, status,
-    continued: deltaContinued, log, now: now(),
+    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: deltaContinued, log, now: now(),
   });
   return status;
 }
@@ -729,8 +721,8 @@ function runUnitWhole(ops, reportedRun, unit, directory, env) {
     sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS),
   }, unit.run);
   settleOrSay({
-    directory, outputsRoot: unit.outputs, reportFile: ops.reportFile, state, status,
-    continued: null, log, now: ops.now(),
+    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: null, log, now: ops.now(),
   });
   return status;
 }
@@ -741,21 +733,32 @@ function investigate(log, verdict, directory) {
   return EXIT_FAILURE;
 }
 
-/**
- * Execute a unit with retention: continue this key's retained evidence when it
- * can be continued, or evaluate corrected-candidate delta continuation when
- * `unit.allowDelta` is true and no exact-SHA retention exists, otherwise run
- * the unit whole.
- * @param {Object} ops
- * @param {Function} reportedRun
- * @param {Object} unit
- * @return {number} the exit status
- */
+function executeDeltaIfEligible(settled, reportedRun, unit, directory) {
+  const {checkoutRoot, plan, sha, log, env, prepared, classifyDelta = null} = settled;
+  if (directory === null || unit.allowDelta !== true || classifyDelta === null) return null;
+  const delta = classifyDelta({
+    checkoutRoot, parent: path.dirname(directory), greenParent: greenConeParent(directory),
+    plan, sha, unit, env, prepared, now: settled.now(), ttlMs: RETENTION_TTL_MS,
+    replacedPrefix: REPLACED_PREFIX, keySeparator: KEY_SEPARATOR,
+    continuationOwners: CONTINUATION_OWNERS, readRetained, recoveredReport, subjectTree,
+    changesOwners, digestOf,
+  });
+  if (delta === null) return null;
+  if (delta.verdict.outcome === CONTINUATION_OUTCOME.CONTINUE) {
+    return continueDelta(settled, reportedRun, unit, directory, delta.verdict, delta.prior);
+  }
+  if (delta.verdict.outcome === CONTINUATION_OUTCOME.INVESTIGATE) {
+    return investigate(log, delta.verdict, delta.prior.directory);
+  }
+  log(`${LOG_PREFIX} ${RETENTION_TEXT.NOT_USED} (${delta.verdict.reason}): ` +
+    `${RETENTION_TEXT.UNIT_WHOLE}${NEWLINE}`);
+  return null;
+}
+
 export function executeWithContinuation(ops, reportedRun, unit) {
-  const {checkoutRoot, plan, sha, log, classifyDelta = null} = ops;
+  const {checkoutRoot, plan, sha, log} = ops;
   const env = ops.env ?? process.env;
   const prepared = ops.prepared === true;
-  const allowDelta = unit.allowDelta === true;
   const settled = {
     ...ops, env, prepared,
     reportFile: ops.reportFile ?? path.join(ops.reportRoot, EXECUTION_REPORT_PATH),
@@ -764,7 +767,8 @@ export function executeWithContinuation(ops, reportedRun, unit) {
   const retained = directory === null ? null : readRetained(directory);
   if (retained !== null) {
     const verdict = classifyRetained(retained, {
-      checkoutRoot, plan, sha, now: ops.now(), planned: unit.planned, env, prepared, allowDelta,
+      checkoutRoot, plan, sha, now: ops.now(), planned: unit.planned, env, prepared,
+      allowDelta: unit.allowDelta === true,
     });
     if (verdict.outcome === CONTINUATION_OUTCOME.CONTINUE) {
       return continueRetained(settled, reportedRun, unit, directory, verdict, retained);
@@ -776,23 +780,7 @@ export function executeWithContinuation(ops, reportedRun, unit) {
       `${RETENTION_TEXT.UNIT_WHOLE}${NEWLINE}`);
     return runUnitWhole(settled, reportedRun, unit, directory, env);
   }
-  if (directory !== null && allowDelta && classifyDelta !== null) {
-    const delta = classifyDelta({
-      checkoutRoot, parent: path.dirname(directory), plan, sha, unit, env, prepared,
-      now: ops.now(), ttlMs: RETENTION_TTL_MS, replacedPrefix: REPLACED_PREFIX,
-      keySeparator: KEY_SEPARATOR, continuationOwners: CONTINUATION_OWNERS,
-      readRetained, recoveredReport, subjectTree, changesOwners, digestOf,
-    });
-    if (delta !== null) {
-      if (delta.verdict.outcome === CONTINUATION_OUTCOME.CONTINUE) {
-        return continueDelta(settled, reportedRun, unit, directory, delta.verdict, delta.prior);
-      }
-      if (delta.verdict.outcome === CONTINUATION_OUTCOME.INVESTIGATE) {
-        return investigate(log, delta.verdict, delta.prior.directory);
-      }
-      log(`${LOG_PREFIX} ${RETENTION_TEXT.NOT_USED} (${delta.verdict.reason}): ` +
-        `${RETENTION_TEXT.UNIT_WHOLE}${NEWLINE}`);
-    }
-  }
-  return runUnitWhole(settled, reportedRun, unit, directory, env);
+  const deltaStatus = executeDeltaIfEligible(settled, reportedRun, unit, directory);
+  return deltaStatus === null ? runUnitWhole(settled, reportedRun, unit, directory, env) :
+    deltaStatus;
 }

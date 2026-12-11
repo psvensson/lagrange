@@ -45,6 +45,7 @@ import {workflowDeclaresConcurrency, workflowJobs} from './workflow-job-segments
 const stringReplaceAll = Function.call.bind(String.prototype.replaceAll);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const arrayFlatMap = Function.call.bind(Array.prototype.flatMap);
 const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const arrayIndexOf = Function.call.bind(Array.prototype.indexOf);
 const arrayMap = Function.call.bind(Array.prototype.map);
@@ -101,9 +102,9 @@ const PRE_COMMIT_HOOK = '.githooks/pre-commit';
 const PRE_PUSH_HOOK = '.githooks/pre-push';
 const CORPUS_WORKTREE_MODULE = 'scripts/checks/push-gate-corpus-worktree.js';
 const FAST_STATIC_MODULE = 'scripts/check-fast-static.js';
-const POSTPUSH_MANIFEST =
-  'test/manifests/project-hardening-proof-postpush-manifest.json';
+const POSTPUSH_MANIFEST = 'test/manifests/project-hardening-proof-postpush-manifest.json';
 const SAFETY_SPINE = 'test/shards/safety-spine.json';
+const DEVELOPER_SMOKE_MANIFEST = 'test/manifests/developer-smoke-proof-manifest.json';
 const PROOF_OBLIGATIONS = 'test/manifests/proof-obligations.json';
 const CI_RESOURCE_PLAN = 'test/manifests/ci-resource-plan.json';
 const REPOSITORY_HEALTH_WORKFLOW = '.github/workflows/repository-health.yml';
@@ -411,17 +412,20 @@ function duplicateMetricProductions(root) {
   return duplicates;
 }
 
-// Tests both in the safety spine and in the focused-contracts command.
+function manifestTestPaths(manifest) {
+  const commands = Array.isArray(manifest?.commands) ? manifest.commands : [];
+  const args = arrayFlatMap(commands, (cmd) => (Array.isArray(cmd?.argv) ? cmd.argv : []));
+  return arrayFilter(args, (arg) => typeof arg === 'string' && stringEndsWith(arg, TEST_SUFFIX));
+}
+
+// Tests in any post-push manifest command also in safety-spine or developer-smoke.
 function duplicateFixedTestRuns(root) {
   const spine = readJsonOrNull(root, SAFETY_SPINE);
-  const manifest = readJsonOrNull(root, POSTPUSH_MANIFEST);
   const spineTests = Array.isArray(spine?.tests) ? spine.tests : [];
-  const focused = arrayFind(Array.isArray(manifest?.commands) ? manifest.commands : [],
-    (command) => command.id === FOCUSED_CONTRACTS_ID);
-  const focusedTests = arrayFilter(Array.isArray(focused?.argv) ? focused.argv : [],
-    (argument) => stringEndsWith(argument, TEST_SUFFIX));
-  return arrayFilter(focusedTests,
-    (testPath) => arrayIncludes(spineTests, testPath)).length;
+  const smokeTests = manifestTestPaths(readJsonOrNull(root, DEVELOPER_SMOKE_MANIFEST));
+  const postpushTests = manifestTestPaths(readJsonOrNull(root, POSTPUSH_MANIFEST));
+  return arrayFilter(postpushTests, (testPath) =>
+    arrayIncludes(spineTests, testPath) || arrayIncludes(smokeTests, testPath)).length;
 }
 
 // Modules that decide for themselves whether the seal binds the graph,

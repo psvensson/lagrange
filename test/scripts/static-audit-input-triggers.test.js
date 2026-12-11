@@ -6,7 +6,10 @@
 // never cause; over-running costs minutes.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {test} from 'node:test';
+import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {
   COMPOSITE_SUBTASKS,
   PRIORITY_AUDIT_SCRIPTS,
@@ -16,6 +19,7 @@ import {
   auditIsOwed,
   inputMatches,
   loadProofObligationsRegistry,
+  runStaticAudits,
   skippingIsAdmissible,
   validateProofObligationsSchema,
 } from '../../scripts/checks/run-static-audits.js';
@@ -273,4 +277,155 @@ test('logicalOwnerAndAmbiguitySummary aggregates logical-owner footprint and uno
   assert.equal(summary.contractAmbiguity.unownedSourceFileCount, 3);
   assert.equal(summary.contractAmbiguity.unownedSourceSignalCount, 5);
   assert.equal(summary.contractAmbiguity.unownedSourceScore, 29);
+});
+
+const CHAIN_UNDER_TEST = [
+  'npm run test:deps',
+  'npm run audit:file-size:from-report',
+  'npm run test:complexity:from-report',
+  'npm run audit:doc-audience',
+  'npm run audit:documentation-current',
+  'npm run audit:no-kiro',
+  'npm run audit:no-legacy-naming',
+  'npm run audit:closed-quest-shape',
+].join(' && ');
+
+const ALL_CHAIN_SCRIPTS = Object.freeze([
+  'test:deps',
+  'audit:file-size:from-report',
+  'test:complexity:from-report',
+  'audit:doc-audience',
+  'audit:documentation-current',
+  'audit:no-kiro',
+  'audit:no-legacy-naming',
+  'audit:closed-quest-shape',
+]);
+
+function createGitFixture(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'static-audit-range-'));
+  const lockDir = fs.mkdtempSync(path.join(os.tmpdir(), 'static-audit-lock-'));
+  t.after(() => {
+    fs.rmSync(root, {recursive: true, force: true});
+    fs.rmSync(lockDir, {recursive: true, force: true});
+  });
+  const git = (args) => {
+    const result = spawnGit(
+      ['-c', 'user.name=test', '-c', 'user.email=test@example.com', ...args],
+      {cwd: root, encoding: UTF8},
+    );
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  git(['init', '-q']);
+  const obligationsTarget = path.join(root, REGISTRY_PATH);
+  fs.mkdirSync(path.dirname(obligationsTarget), {recursive: true});
+  fs.copyFileSync(REGISTRY_PATH, obligationsTarget);
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'See AGENTS.md\n', UTF8);
+  fs.writeFileSync(path.join(root, 'RELEASE.md'), 'Release notes\n', UTF8);
+  git(['add', '.']);
+  git(['commit', '-q', '-m', 'base']);
+  const baseSha = git(['rev-parse', 'HEAD']);
+  return {root, lockDir, git, baseSha};
+}
+
+async function runChainFixture({root, lockDir, baseSha, extraFlags = []}) {
+  const executed = [];
+  const env = {LAB_LOCK_DIR: lockDir};
+  if (baseSha !== undefined) env.LAGRANGE_CHECK_BASE = baseSha;
+  const exitCode = await runStaticAudits({
+    argv: ['node', 'run-static-audits.js', '--chain', CHAIN_UNDER_TEST, ...extraFlags],
+    root,
+    env,
+    log: () => {},
+    reservationOptions: {maxWaitMs: 0, registerSignalHandlers: false},
+    thermalOptions: {
+      poll: 1,
+      attempts: 1,
+      sleep: async () => {},
+      read: () => ({status: 'unavailable', reason: 'test'}),
+    },
+    watchdogOptions: {
+      intervalMs: 60_000,
+      read: () => ({status: 'unavailable', reason: 'test'}),
+    },
+    runLeaf: async (scriptName) => {
+      executed.push(scriptName);
+      return {exitCode: 0, output: '', scriptName};
+    },
+  });
+  assert.equal(exitCode, 0);
+  return executed;
+}
+
+test('--chain without --range-aware runs all chained scripts even on docs-only ranges', async (t) => {
+  const {root, lockDir, git, baseSha} = createGitFixture(t);
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'See AGENTS.md (updated)\n', UTF8);
+  git(['add', 'CLAUDE.md']);
+  git(['commit', '-q', '-m', 'docs only']);
+  const executed = await runChainFixture({root, lockDir, baseSha});
+  assert.deepEqual([...executed].sort(), [...ALL_CHAIN_SCRIPTS].sort());
+});
+
+test('--chain with --range-aware on a declared docs-only range skips non-governing audits and keeps governing, wholeTree, and unlisted audits', async (t) => {
+  const {root, lockDir, git, baseSha} = createGitFixture(t);
+  fs.writeFileSync(path.join(root, 'CLAUDE.md'), 'See AGENTS.md (updated)\n', UTF8);
+  git(['add', 'CLAUDE.md']);
+  git(['commit', '-q', '-m', 'docs only']);
+  const executed = await runChainFixture({
+    root,
+    lockDir,
+    baseSha,
+    extraFlags: ['--range-aware'],
+  });
+  assert.equal(executed.includes('test:deps'), false,
+    'test:deps does not govern CLAUDE.md and must be skipped');
+  assert.equal(executed.includes('audit:file-size:from-report'), false,
+    'audit:file-size:from-report does not govern CLAUDE.md and must be skipped');
+  for (const required of [
+    'audit:doc-audience',
+    'audit:documentation-current',
+    'audit:no-kiro',
+    'audit:no-legacy-naming',
+    'audit:closed-quest-shape',
+    'test:complexity:from-report',
+  ]) {
+    assert.equal(executed.includes(required), true,
+      `${required} must still run on CLAUDE.md range (governing, wholeTree, or unlisted fail-closed)`);
+  }
+});
+
+test('--chain with --range-aware fails closed on undeclared paths, empty ranges, and unbounded ranges', async (t) => {
+  const {root, lockDir, git, baseSha} = createGitFixture(t);
+  // Empty range: base === HEAD.
+  const emptyExecuted = await runChainFixture({
+    root,
+    lockDir,
+    baseSha,
+    extraFlags: ['--range-aware'],
+  });
+  assert.deepEqual([...emptyExecuted].sort(), [...ALL_CHAIN_SCRIPTS].sort(),
+    'empty range must fail closed and run every chained script');
+
+  // Unbounded range: no LAGRANGE_CHECK_BASE and no origin/main ref.
+  const unboundedExecuted = await runChainFixture({
+    root,
+    lockDir,
+    baseSha: undefined,
+    extraFlags: ['--range-aware'],
+  });
+  assert.deepEqual([...unboundedExecuted].sort(), [...ALL_CHAIN_SCRIPTS].sort(),
+    'unbounded range must fail closed and run every chained script');
+
+  // Undeclared changed path: RELEASE.md is not declared by any obligation.
+  fs.writeFileSync(path.join(root, 'RELEASE.md'), 'Release notes (updated)\n', UTF8);
+  git(['add', 'RELEASE.md']);
+  git(['commit', '-q', '-m', 'undeclared path']);
+  const undeclaredExecuted = await runChainFixture({
+    root,
+    lockDir,
+    baseSha,
+    extraFlags: ['--range-aware'],
+  });
+  assert.deepEqual([...undeclaredExecuted].sort(), [...ALL_CHAIN_SCRIPTS].sort(),
+    'undeclared changed path must fail closed and run every chained script');
 });

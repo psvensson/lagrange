@@ -72,6 +72,7 @@ const NPM_BINARY = 'npm';
 const NPM_RUN_ARGUMENTS = Object.freeze(['run', '-s']);
 const FAST_FAIL_FLAG = '--fast-fail';
 const CHAIN_FLAG = '--chain';
+const RANGE_AWARE_FLAG = '--range-aware';
 const CHAIN_SCRIPT_PATTERN = /npm run (?:-s )?([A-Za-z0-9:_-]+)/gu;
 const MAXIMUM_PARALLEL_AUDITS = 8;
 const MAXIMUM_HEAVY_PARALLEL_AUDITS = 4;
@@ -324,8 +325,8 @@ function isUnboundedRange(range) {
 
 // The changed paths of the range this gate is proving, or null when there is
 // no committed range to read.
-function rangeChangedPaths(root) {
-  const range = resolvedCheckRange(null, process.env, root);
+function rangeChangedPaths(root, env = process.env) {
+  const range = resolvedCheckRange(null, env, root);
   if (isUnboundedRange(range)) return null;
   return semanticPaths(changedRecords({root, base: range.base}));
 }
@@ -399,6 +400,25 @@ function selectOwedAudits(scripts, maySkip, inputsByCommand, changedPaths) {
     }
   }
   return {owed, skipped};
+}
+
+function resolveAuditPlan(argv, root, env) {
+  const chainScripts = resolveChainScripts(argv);
+  const scripts = chainScripts || STATIC_AUDIT_SCRIPTS;
+  const rangeAware = !chainScripts || arrayIncludes(argv, RANGE_AWARE_FLAG);
+  if (!rangeAware) {
+    return {
+      changedPaths: null,
+      ...selectOwedAudits(scripts, false, new Map(), null),
+    };
+  }
+  const changedPaths = rangeChangedPaths(root, env);
+  const inputsByCommand = obligationInputs(root);
+  const maySkip = skippingIsAdmissible(changedPaths, inputsByCommand);
+  return {
+    changedPaths,
+    ...selectOwedAudits(scripts, maySkip, inputsByCommand, changedPaths),
+  };
 }
 
 function expandAuditTasks(owed) {
@@ -571,16 +591,35 @@ function writeSummary(skipped, results, changedPaths) {
   return 0;
 }
 
-async function runStaticAudits({
-  argv = process.argv,
-  root = process.cwd(),
-  env = process.env,
-  log = (line) => process.stderr.write(`${line}${NEWLINE}`),
-  reservationOptions = {},
-  thermalOptions = {},
-  watchdogOptions = {},
-  runLeaf = runLeafAudit,
-} = {}) {
+function defaultLog(line) {
+  process.stderr.write(`${line}${NEWLINE}`);
+}
+
+function resolveRunOptions(options = {}) {
+  return {
+    argv: process.argv,
+    root: process.cwd(),
+    env: process.env,
+    log: defaultLog,
+    reservationOptions: {},
+    thermalOptions: {},
+    watchdogOptions: {},
+    runLeaf: runLeafAudit,
+    ...options,
+  };
+}
+
+async function runStaticAudits(options = {}) {
+  const {
+    argv,
+    root,
+    env,
+    log,
+    reservationOptions,
+    thermalOptions,
+    watchdogOptions,
+    runLeaf,
+  } = resolveRunOptions(options);
   const lease = await acquireExclusiveControllerLeaseAsync({
     kind: CONTROLLER_RESERVATION_KIND.STATIC_AUDITS,
     purpose: STATIC_AUDITS_PURPOSE,
@@ -625,19 +664,7 @@ async function runStaticAudits({
       },
     });
     const fastFail = arrayIncludes(argv, FAST_FAIL_FLAG);
-    const chainScripts = resolveChainScripts(argv);
-    const changedPaths = chainScripts ? null : rangeChangedPaths(root);
-    const inputsByCommand = chainScripts ? new Map() : obligationInputs(root);
-    const maySkip = chainScripts ?
-      false :
-      skippingIsAdmissible(changedPaths, inputsByCommand);
-    const scripts = chainScripts || STATIC_AUDIT_SCRIPTS;
-    const {owed, skipped} = selectOwedAudits(
-      scripts,
-      maySkip,
-      inputsByCommand,
-      changedPaths,
-    );
+    const {changedPaths, owed, skipped} = resolveAuditPlan(argv, root, env);
     const results = await executeOwedAudits(owed, fastFail, {
       childEnv: {...env, ...lease.env},
       activeChildren,

@@ -6,7 +6,7 @@ import process from 'node:process';
 import {fileURLToPath} from 'node:url';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  requireCurrentMetricReport,
+  readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 const ENCODING_UTF8 = 'utf8';
@@ -261,6 +261,10 @@ async function resolveFileSizeEntries(explicitFilePaths, fromReport) {
       sourceEntries: explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.SOURCE),
       testEntries: explicitEntries.filter((entry) => entry.scope === FILE_SIZE_SCOPE.TEST),
     };
+  }
+  const cached = readReusableMetricReport(process.cwd(), METRIC_ID_FILE_SIZE);
+  if (Array.isArray(cached?.sourceEntries) && Array.isArray(cached?.testEntries)) {
+    return {sourceEntries: cached.sourceEntries, testEntries: cached.testEntries};
   }
   const measurement = beginMetricMeasurement(METRIC_ID_FILE_SIZE);
   const sourceEntries = await buildFileSizeEntries(FILE_SIZE_SCOPE.SOURCE, DIRECTORY_SRC);

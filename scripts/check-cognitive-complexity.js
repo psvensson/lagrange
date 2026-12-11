@@ -9,7 +9,7 @@
 import {METRIC_REPORTS} from './metric-report-constants.js';
 import {
   FROM_REPORT_FLAG, beginMetricMeasurement, finishMetricMeasurement,
-  requireCurrentMetricReport,
+  readReusableMetricReport, requireCurrentMetricReport,
 } from './metric-report-provenance.js';
 
 import * as sonarjsNamespace from 'eslint-plugin-sonarjs';
@@ -64,7 +64,8 @@ const TARGET_THRESHOLD = 20;
 // 2026-12-09 (4-track 7-node GCP stabilization stack): tightened 140 -> 138
 // on the checker hint across Tracks W2 and W4.
 // 2026-12-10 (Wave 1 + Wave 1.5 composition): tightened 138 -> 137 on the checker hint.
-const BASELINE_COUNT = 137;
+// 2026-12-11 (testing-efficiency-and-proof-deduplication): tightened 137 -> 136 on checker hint.
+const BASELINE_COUNT = 136;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const METRIC_ID_COGNITIVE = 'cognitive';
@@ -142,34 +143,43 @@ if (fromReport) {
   }
   assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
 } else {
-  const eslint = new LegacyESLint({
-    cwd: process.cwd(),
-    useEslintrc: false,
-    plugins: {
-      [SONAR_PLUGIN_NAME]: SONAR_PLUGIN,
-    },
-    overrideConfig: ESLINT_OVERRIDE_CONFIG,
-  });
-  const measurement = beginMetricMeasurement(METRIC_ID_COGNITIVE, {
-    targets: lintTargets, reportPath: reportRelativePath,
-  });
-  const results = await eslint.lintFiles(lintTargets);
-  scanCompleteness = collectScanCompleteness(results, {
-    ruleId: SONAR_RULE_ID,
-    targets: lintTargets,
-    analyzer: ANALYZER_ESLINT,
-  });
-  assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
-  violations = collectRuleViolations(results, SONAR_RULE_ID);
-  finishMetricMeasurement(measurement, {
-    targetThreshold: TARGET_THRESHOLD,
-    baselineCount: BASELINE_COUNT,
-    scoped,
-    targets: lintTargets,
-    count: violations.length,
-    scanCompleteness,
-    violations,
-  });
+  const cached = !scoped && scopedTargets.length === 0 ?
+    readReusableMetricReport(process.cwd(), METRIC_ID_COGNITIVE) :
+    null;
+  if (cached?.scanCompleteness && Array.isArray(cached.violations)) {
+    scanCompleteness = cached.scanCompleteness;
+    violations = cached.violations;
+    assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
+  } else {
+    const eslint = new LegacyESLint({
+      cwd: process.cwd(),
+      useEslintrc: false,
+      plugins: {
+        [SONAR_PLUGIN_NAME]: SONAR_PLUGIN,
+      },
+      overrideConfig: ESLINT_OVERRIDE_CONFIG,
+    });
+    const measurement = beginMetricMeasurement(METRIC_ID_COGNITIVE, {
+      targets: lintTargets, reportPath: reportRelativePath,
+    });
+    const results = await eslint.lintFiles(lintTargets);
+    scanCompleteness = collectScanCompleteness(results, {
+      ruleId: SONAR_RULE_ID,
+      targets: lintTargets,
+      analyzer: ANALYZER_ESLINT,
+    });
+    assertScanCompleteness(scanCompleteness, SONAR_RULE_ID);
+    violations = collectRuleViolations(results, SONAR_RULE_ID);
+    finishMetricMeasurement(measurement, {
+      targetThreshold: TARGET_THRESHOLD,
+      baselineCount: BASELINE_COUNT,
+      scoped,
+      targets: lintTargets,
+      count: violations.length,
+      scanCompleteness,
+      violations,
+    });
+  }
 }
 const count = violations.length;
 

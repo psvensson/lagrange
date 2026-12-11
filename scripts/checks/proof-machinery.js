@@ -11,7 +11,12 @@
 //      longer does (the candidate cannot narrow its own acceptance: a dropped
 //      test still on disk runs; one deleted, and not renamed, is outstanding);
 //   2. execution and accounting: the predecessor's classified runner and its leaf
-//      runner execute that union once and write the execution sections;
+//      runner execute that union once and write the execution sections; when
+//      every file in the predecessor's execution/placement/reporting/preparation
+//      closure (plus scripts/lab/, package.json, package-lock.json and .taprc)
+//      is byte-identical (mode:type:oid) between base and HEAD on a clean
+//      checkout, execution may run through the placed classified runner entry
+//      while selection and admission remain the extracted predecessor's;
 //   3. admission: the predecessor's execution-report validation must find every
 //      planned file executed and passed, at the candidate's exact sha and tree.
 // The files executed are the candidate tree's tests against the candidate tree's
@@ -31,9 +36,13 @@ import {
 } from './change-selection-constants.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
+import {
+  predecessorExecutionClosureIdentical,
+} from './proof-machinery-execution-closure.js';
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
 const objectHasOwn = Object.hasOwn;
+const objectValues = Object.values;
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const arrayJoin = Function.call.bind(Array.prototype.join);
@@ -50,6 +59,9 @@ const NEWLINE = '\n';
 // What the predecessor's machinery needs to run: its modules and their package
 // type. Its test files are never taken: the candidate's tests are under proof.
 const PREDECESSOR_PATHS = Object.freeze(['package.json', 'scripts', 'src']);
+const OPTIONAL_PREDECESSOR_PATHS = Object.freeze([
+  'examples/service-data-affinity', 'eslint.config.js',
+]);
 const PREDECESSOR_PARENT = Object.freeze(['test-output', 'predecessor-proof']);
 const PREDECESSOR_PREFIX = 'base-';
 const ARCHIVE_FILE = 'predecessor.tar';
@@ -73,6 +85,7 @@ const GIT_LIST_TREE = Object.freeze(['ls-tree', '-r', '-z', '--name-only']);
 const GIT_RENAMES = Object.freeze(['diff', '--name-status', '-M', '-z']);
 const GIT_SHOW = 'show';
 const GIT_REV_PARSE = 'rev-parse';
+const STDIN_FLAG = '--stdin';
 const REPORT_EXPORTS = Object.freeze(['openExecutionSections', 'describeCheckout',
   'readExecutionRuns', 'buildExecutionReport', 'writeExecutionReport',
   'executionReportProblems']);
@@ -111,6 +124,9 @@ const TEXT = Object.freeze({
   UNION: 'test(s) for the predecessor to execute and admit; it selected',
   RETAINED: 'retained from the base\'s curated obligations',
   ADMITTED: 'predecessor admitted the execution of',
+  PLACED_ACTIVE: 'predecessor placement active: execution closure identical to',
+  PLACED_LOCAL_CLOSURE: 'predecessor execution closure changed; staying local',
+  PLACED_LOCAL_CHECKOUT: 'predecessor placement refused; staying local',
 });
 
 // A rule names a path unless it exempts that path by name.
@@ -141,10 +157,23 @@ function predecessorDirectory(root) {
   return fs.mkdtempSync(path.join(parent, PREDECESSOR_PREFIX));
 }
 
+function predecessorArchivePaths(root, base) {
+  const paths = [...PREDECESSOR_PATHS];
+  for (const optional of OPTIONAL_PREDECESSOR_PATHS) {
+    const listed = spawnGit([...GIT_LIST_TREE, base, PATHSPEC_SEPARATOR, optional],
+      {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+    if (listed.status === EXIT_SUCCESS && stringTrim(String(listed.stdout ?? '')).length > 0) {
+      paths.push(optional);
+    }
+  }
+  return paths;
+}
+
 function extract(root, base, directory) {
   const archive = path.join(directory, ARCHIVE_FILE);
   const archived = spawnGit([...GIT_ARCHIVE, archive, base, PATHSPEC_SEPARATOR,
-    ...PREDECESSOR_PATHS], {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
+    ...predecessorArchivePaths(root, base)],
+  {cwd: root, encoding: UTF8, env: gitProcessEnvironment()});
   if (archived.status !== EXIT_SUCCESS) return String(archived.stderr || archived.error);
   const unpacked = spawnSync(TAR, [TAR_EXTRACT, archive, TAR_DIRECTORY, directory],
     {encoding: UTF8});
@@ -157,7 +186,7 @@ function extract(root, base, directory) {
 
 async function importModules(directory) {
   const modules = {};
-  for (const relative of Object.values(MODULE)) {
+  for (const relative of objectValues(MODULE)) {
     try {
       modules[relative] = await import(pathToFileURL(path.join(directory, relative)).href);
     } catch (error) {
@@ -175,6 +204,7 @@ async function importModules(directory) {
 const STDIN_FD = 0;
 const STDERR_FD = 2;
 const RUNNER_STDIO = Object.freeze([STDIN_FD, STDERR_FD, STDERR_FD]);
+const PLACED_RUNNER_STDIO = Object.freeze(['pipe', STDERR_FD, STDERR_FD]);
 const writeRunner = (text) => process.stderr.write(text);
 function predecessorLeaf(directory) {
   const leaf = path.join(directory, LEAF_RUNNER);
@@ -183,6 +213,15 @@ function predecessorLeaf(directory) {
     return spawnSync(command, [leaf, ...args.slice(1)], {...options, stdio: [...RUNNER_STDIO]});
   };
 }
+
+function runPlacedRunner(files, {root, env}) {
+  const result = spawnSync(process.execPath, [MODULE.RUNNER, STDIN_FLAG], {
+    cwd: root, env, input: arrayJoin(files, NEWLINE) + NEWLINE, stdio: [...PLACED_RUNNER_STDIO],
+  });
+  return typeof result.status === 'number' ? result.status : EXIT_FAILURE;
+}
+
+const isNonEmptyString = (value) => typeof value === 'string' && value.length > 0;
 
 /**
  * The predecessor machinery in `directory`, bound to prove the candidate
@@ -196,13 +235,21 @@ export async function predecessorIn({directory, root, base, changedPaths, vanish
   if (missing.length > 0) {
     return {problem: `${PROBLEM.NO_EXPORT} ${arrayJoin(missing, LIST_SEPARATOR)} (${base})`};
   }
+  const runFiles = (files, {env}) => modules[MODULE.RUNNER].runClassifiedTestFiles(files,
+    {root, env, spawn: predecessorLeaf(directory), write: writeRunner});
+  const hasPlacedRunner =
+    typeof modules[MODULE.RUNNER].runPlacedClassifiedTestFiles === 'function';
   return {predecessor: {
     base,
+    directory,
+    hasPlacedRunner,
     plan: () => modules[MODULE.SELECTION].selectDailyProofPlan(
       {root, changedPaths, vanishedPaths}),
     planTestPaths: modules[MODULE.PLAN].planTestPaths,
-    runFiles: (files, {env}) => modules[MODULE.RUNNER].runClassifiedTestFiles(files,
-      {root, env, spawn: predecessorLeaf(directory), write: writeRunner}),
+    runFiles,
+    defaultRunFiles: runFiles,
+    runPlacedFiles: (files, {root: checkoutRoot = root, env}) =>
+      runPlacedRunner(files, {root: checkoutRoot, env}),
     report: modules[MODULE.REPORT],
   }};
 }
@@ -301,15 +348,55 @@ function blockedBefore(predecessor, plan) {
     `${PROBLEM.OUTSTANDING} ${arrayJoin(outstanding, LIST_SEPARATOR)}` : null;
 }
 
+function hasCleanCandidateCheckout(checkout, sha, tree) {
+  return checkout?.clean === true &&
+    isNonEmptyString(tree) &&
+    checkout.head === sha &&
+    checkout.tree === tree;
+}
+
+function canAttemptPlacedExecution(predecessor) {
+  return predecessor.hasPlacedRunner === true &&
+    isNonEmptyString(predecessor.directory) &&
+    typeof predecessor.runPlacedFiles === 'function' &&
+    predecessor.runFiles === predecessor.defaultRunFiles;
+}
+
+function executePredecessorTests(predecessor, tests, {checkoutRoot, checkout, sha, tree,
+  env, say}) {
+  if (tests.length === 0) return EXIT_SUCCESS;
+  if (!canAttemptPlacedExecution(predecessor)) {
+    return predecessor.runFiles(tests, {env});
+  }
+  if (!hasCleanCandidateCheckout(checkout, sha, tree)) {
+    say(`${TEXT.PLACED_LOCAL_CHECKOUT} (checkout is not clean at candidate ${sha})`);
+    return predecessor.runFiles(tests, {env});
+  }
+  const closure = predecessorExecutionClosureIdentical({
+    directory: predecessor.directory,
+    root: checkoutRoot,
+    base: predecessor.base,
+    sha,
+  });
+  if (!closure.identical) {
+    say(`${TEXT.PLACED_LOCAL_CLOSURE} (${closure.reason})`);
+    return predecessor.runFiles(tests, {env});
+  }
+  say(`${TEXT.PLACED_ACTIVE} ${predecessor.base}`);
+  return predecessor.runPlacedFiles(tests, {root: checkoutRoot, env});
+}
+
 // The predecessor's runner executes `tests` once; its report owner writes and
 // validates the report. The problems that refuse admission, none when admitted.
-function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha}) {
+function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say}) {
   const {report} = predecessor;
   const sections = report.openExecutionSections(
-    path.join(reportRoot, report.EXECUTION_SECTIONS_PATH));
+    path.resolve(reportRoot, report.EXECUTION_SECTIONS_PATH));
   const checkout = report.describeCheckout(checkoutRoot);
-  const status = tests.length === 0 ? EXIT_SUCCESS :
-    predecessor.runFiles(tests, {env: {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections}});
+  const tree = treeOf(checkoutRoot, sha);
+  const env = {...process.env, [report.EXECUTION_SECTIONS_ENV]: sections};
+  const status = executePredecessorTests(predecessor, tests,
+    {checkoutRoot, checkout, sha, tree, env, say});
   const execution = report.buildExecutionReport({
     candidate: {sha: checkout.head, tree: checkout.tree, clean: checkout.clean, identity: null},
     producer: {kind: REPORT_PRODUCER.kind, id: `${REPORT_PRODUCER.idPrefix}${process.pid}`},
@@ -319,7 +406,7 @@ function executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha}) {
   });
   report.writeExecutionReport(path.join(reportRoot, report.EXECUTION_REPORT_PATH), execution);
   return report.executionReportProblems(execution, {sha,
-    tree: treeOf(checkoutRoot, sha), retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
+    tree, retryPolicy: report.RETRY_POLICY.ADMIT_QUALIFIED,
     requiredFiles: tests}).problems;
 }
 
@@ -363,10 +450,10 @@ export function provePredecessor({predecessor, candidateTests, checkoutRoot, rep
   const {tests, ownCount, retainedCount, runLiveE2e} = resolved;
   say(`${TEXT.PLAN} ${predecessor.base}: ${tests.length} ${TEXT.UNION} ${ownCount}, ` +
     `${retainedCount} ${TEXT.RETAINED}`);
-  const problems = executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha});
+  const problems = executeAndAdmit(predecessor, tests, {checkoutRoot, reportRoot, sha, say});
   for (const found of problems) say(`${PROBLEM.NOT_ADMITTED} ${found.code} ${found.detail}`);
   if (problems.length === 0) say(`${TEXT.ADMITTED} ${tests.length} test(s) at ${sha}`);
   return {status: problems.length === 0 ? EXIT_SUCCESS : EXIT_FAILURE, tests, runLiveE2e};
 }
 
-export {TEXT as PROOF_MACHINERY_TEXT};
+export {TEXT as PROOF_MACHINERY_TEXT, predecessorExecutionClosureIdentical};

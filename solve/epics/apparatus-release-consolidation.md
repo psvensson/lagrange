@@ -46,6 +46,7 @@ quests:
   - proof-requirement-by-change-risk
   - land-evidence-reuse-and-analysis-job
   - selected-obligation-prerequisites
+  - testing-efficiency-and-proof-deduplication
 authorizes:
   - scripts
   - test

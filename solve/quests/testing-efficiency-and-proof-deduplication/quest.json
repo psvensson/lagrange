@@ -1,0 +1,47 @@
+{
+  "schema": "solve-quest/2",
+  "id": "testing-efficiency-and-proof-deduplication",
+  "epic": "apparatus-release-consolidation",
+  "statement": "Produce a complete six-layer execution census (Quest tests, independent review, static audits, publication stages, hosted CI, and local qualification) and eliminate measured redundant execution without reducing proof obligations or weakening predecessor authority: remove the four developer-smoke test files repeated in project-hardening-proof-postpush-manifest.json and enforce zero postpush/developer-smoke overlap in apparatus-release-consolidation-budget.js; enable predecessor-verified safe lab placement in scripts/checks/proof-machinery.js only when the complete predecessor-derived execution/placement/report closure is cryptographically byte-identical between base and HEAD; add fail-closed cross-worktree exact-input metric report reuse in scripts/metric-report-provenance.js and cryptographically input-bound TLC evidence reuse in scripts/model-tlc.js; add opt-in range-aware static chain filtering in scripts/checks/run-static-audits.js and trim unused tool installs in ci.yml analysis without weakening hosted gate independence; and retain bounded green cone evidence under lagrange-cone-evidence for composition-aware multi-parent merge proof in scripts/test-execution-delta.js while keeping safety spine, cross-branch interacting tests, and movielens-3node fresh and refusing whole-corpus receipt minting from delta reports.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/testing-efficiency-and-proof-deduplication/evidence/receipt.json",
+      "requiredReceipts": [
+        "execution-census-six-layers",
+        "transition-record-complete",
+        "manifest-deduplication-and-budget-guard",
+        "predecessor-safe-lab-placement-and-adversarial-controls",
+        "exact-candidate-metric-and-tlc-reuse-with-falsifiers",
+        "retained-green-cone-and-composition-merge-proof",
+        "hosted-ci-analysis-deduplication-and-range-aware-static",
+        "measured-before-after-timings",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "zero-weakening-fail-closed",
+      "statement": "Reduce redundant work without reducing any proof obligation. Every reuse, placement, or range-skipping mechanism must fail closed on any 1-byte source, test, transitive dependency, observed surface, script, config, tool, runtime, or envelope drift."
+    },
+    {
+      "id": "preserve-predecessor-proof-authority",
+      "statement": "Preserve predecessor proof authority strictly (a candidate never authorizes itself). Predecessor lab placement is admissible only when the clean checkout and every file in the predecessor-derived execution/placement/relay/thermal/report closure have identical Git blob OIDs between base and HEAD; any 1-byte diff in that closure fails closed to local predecessorLeaf execution, and admission always stays with the extracted predecessor report validator."
+    },
+    {
+      "id": "no-new-executable-script-or-workflow",
+      "statement": "Extend existing canonical owners and test suites only; introduce zero new executable scripts, zero new workflows, and zero revival of superseded generic per-file content caches (test-file-content-receipts)."
+    },
+    {
+      "id": "hosted-ci-trust-boundary",
+      "statement": "Hosted CI gate remains an independent trust root: never skip hosted gate execution via local-machine receipts, preserve gate job name 'gate' and separate continue-on-error analysis job parity."
+    },
+    {
+      "id": "zero-gcp-spend-and-independent-review",
+      "statement": "Incur zero GCP expenditure. Validate all receipt-acceptance, predecessor-placement, and composition-merge changes with adversarial falsifier tests, full 39/39 npm run test:static, lab-fleet test execution, measured before/after durations, and independent adversarial review before landing."
+    }
+  ],
+  "sealedAt": "c62dd5981d78f33070fb3a041c4bddf303260bc5"
+}
