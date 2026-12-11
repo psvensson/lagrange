@@ -256,6 +256,7 @@ function buildShardDispatchPayload(request, defaultCallCell, executionEvidence) 
     canRetry: () => !executionEvidence?.started && !executionEvidence?.failed,
     deadlineMs: request.deadlineMs,
     exportName: RUN_EXPORT,
+    ...(request.fusedReduce !== undefined ? {fusedReduce: request.fusedReduce} : {}),
     hostNodeId: hostTopology?.hostNodeId,
     invocationId: createCallSlotInvocationId(request.invocationId, request.slotId),
     name: request.name,

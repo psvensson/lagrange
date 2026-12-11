@@ -20,6 +20,10 @@ import {
   handleCallCellInvocation,
 } from '../../src/node/runtime-service-call-cell-handler.js';
 import {
+  CALL_CELL_FUSED_REDUCE_STATUS,
+  prepareFusedReduceInputs,
+} from '../../src/service/call-cell-fused-reduce-contract.js';
+import {
   CALL_CELL_PARTIAL_KEY_PREFIX,
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
@@ -64,6 +68,33 @@ function makeMinimalCoordinator() {
       return {partials: merged, witness: {slotCount: slotIds.length}};
     },
     seedInvocation: async () => {},
+  };
+}
+
+function buildLeafRunOutcome(invocation) {
+  const runOutcome = {
+    partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}leaf`, partial: '1'}],
+    result: JSON.stringify({leaf: true}),
+  };
+  if (!invocation.fusedReduce) return runOutcome;
+  const prepared = prepareFusedReduceInputs({
+    formattedPartials: runOutcome.partials,
+    invocationId: invocation.invocationId,
+    pageMeta: invocation.fusedReduce.pageMeta,
+    partitionId: invocation.executingPartitionId ?? null,
+    rawRunResult: runOutcome.result,
+    route: invocation.fusedReduce.route,
+    spec: invocation.fusedReduce.spec,
+    userArgumentsJson: invocation.fusedReduce.userArgumentsJson,
+  });
+  return {
+    ...runOutcome,
+    fusedReduce: {
+      componentResult: JSON.stringify(prepared.encodedPartials),
+      inputPartialsDigest: prepared.inputPartialsDigest,
+      replicaId: prepared.replicaId,
+      status: CALL_CELL_FUSED_REDUCE_STATUS.COMPLETED,
+    },
   };
 }
 
@@ -234,10 +265,7 @@ function buildPagedBridgeHarness({
           return {partials: [], result: JSON.stringify(invocation.args[0])};
         }
         if (invocation.invocationBindingName === 'op-leaf') {
-          return {
-            partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}leaf`, partial: '1'}],
-            result: JSON.stringify({leaf: true}),
-          };
+          return buildLeafRunOutcome(invocation);
         }
         const parsedArgs = JSON.parse(invocation.args[1]);
         const pageIndex = parsedArgs.__lagrangePagedStep.pageIndex;

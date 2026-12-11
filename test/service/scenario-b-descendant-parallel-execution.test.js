@@ -39,6 +39,9 @@ import {
   encodeCanonicalPartialValue,
 } from '../../src/service/call-canonical-partial-codec.js';
 import {
+  CALL_CELL_FUSED_REDUCE_STATUS,
+} from '../../src/service/call-cell-fused-reduce-contract.js';
+import {
   CALL_CELL_ROUTE_ERROR_CODE,
   createCallRoutingFailure,
 } from '../../src/service/call-cell-routing-contract.js';
@@ -285,21 +288,31 @@ function createMultiNodeCallMesh({
               throw cause;
             },
             invokeComponent: async (_svcId, args, _read, _write, opts) => {
+              const reducePairs = (pairs) => {
+                const reduced = (pairs || []).map(([, val]) => JSON.parse(val));
+                return JSON.stringify(reduced.length === 1 ? reduced[0] : reduced);
+              };
               if (opts.exportName === 'reduce') {
-                const pairs = args[0] || [];
-                const reduced = pairs.map(([, val]) => JSON.parse(val));
-                return {
-                  partials: [],
-                  value: JSON.stringify(reduced.length === 1 ? reduced[0] : reduced),
-                };
+                return {partials: [], value: reducePairs(args[0])};
               }
-              return executeRunOnNode({
+              const runResult = await executeRunOnNode({
                 args: JSON.parse(args[1] || '{}'),
                 bindingCallDelegate: opts.bindingCallDelegate,
                 invocation,
                 nodeId,
                 serviceId: handle.serviceId,
               });
+              if (!opts.prepareFusedReduce) return runResult;
+              const prepared = await opts.prepareFusedReduce(runResult);
+              return {
+                ...runResult,
+                fusedReduce: {
+                  componentResult: reducePairs(prepared.args[0]),
+                  inputPartialsDigest: prepared.inputPartialsDigest,
+                  replicaId: prepared.replicaId,
+                  status: CALL_CELL_FUSED_REDUCE_STATUS.COMPLETED,
+                },
+              };
             },
             requestCallBridge: (req) => bridge.invoke(req),
             stopComponent: async () => {},

@@ -9,6 +9,9 @@ import {
   CALL_DELEGATION_USAGE_ZERO,
 } from '../service/call-delegation-contract.js';
 import {
+  prepareFusedReduceInputs,
+} from '../service/call-cell-fused-reduce-contract.js';
+import {
   DEPLOYMENT_BINDING_SOURCE_KIND,
 } from '../control-plane/owners/deployment-binding-contract.js';
 import {createCallContextHost} from './call-cell-context-host.js';
@@ -121,7 +124,12 @@ function readCallCellNoopContexts() {
 
 function writeCallCellNoopEffects() {}
 
-function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
+function buildCallComponentInvokeOptions(
+  invocation,
+  budgets,
+  hasCallBounded,
+  prepareFusedReduce,
+) {
   const options = {
     beforeComponentInvoke: invocation.assertCurrentTarget,
     callContext: {
@@ -149,6 +157,9 @@ function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
   }
   if (invocation.onWorkerCpuDeltaUs !== undefined) {
     options.onWorkerCpuDeltaUs = invocation.onWorkerCpuDeltaUs;
+  }
+  if (prepareFusedReduce !== undefined) {
+    options.prepareFusedReduce = prepareFusedReduce;
   }
   return options;
 }
@@ -187,34 +198,100 @@ function completeCallCellBridgeInvocation(
   };
 }
 
-function attachUsageOnFailure(cause, deps, invocationId, bridgeCompleted) {
-  if (bridgeCompleted) return;
-  const {delegationUsage, executionTrace} = completeCallCellBridgeInvocation(
-    deps, invocationId, false,
-  );
-  if (cause && typeof cause === 'object') {
-    if (delegationUsage) cause.delegationUsage = delegationUsage;
-    if (executionTrace) cause.executionTrace = executionTrace;
+function attachUsageOnFailure(
+  cause,
+  deps,
+  invocationId,
+  bridgeCompleted,
+  settledBridge,
+) {
+  const resolved = bridgeCompleted ?
+    settledBridge :
+    completeCallCellBridgeInvocation(deps, invocationId, false);
+  if (!resolved || !cause || typeof cause !== 'object' || !Object.isExtensible(cause)) {
+    return;
+  }
+  if (resolved.delegationUsage && cause.delegationUsage === undefined) {
+    cause.delegationUsage = resolved.delegationUsage;
+  }
+  if (resolved.executionTrace && cause.executionTrace === undefined) {
+    cause.executionTrace = resolved.executionTrace;
   }
 }
 
-async function runCallCellComponent(deps, invocation, serviceId, budgets, hasCallBounded) {
-  let bridgeCompleted = false;
+function collectFormattedRunPartials(rawPartials, emits, host) {
+  for (const [key, partial] of rawPartials) {
+    host.emit(key, partial);
+  }
+  assertCallCellPartials(emits);
+  return emits.map(([key, partial]) => Object.freeze({
+    key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
+    partial,
+  }));
+}
+
+function buildFusedReducePreparer({deps, emits, host, invocation, state}) {
+  const fused = invocation?.fusedReduce;
+  if (!fused) return undefined;
+  return (runResult) => {
+    fused.onRunCompleted?.();
+    state.bridgeCompleted = true;
+    state.settledBridge = completeCallCellBridgeInvocation(
+      deps, invocation.invocationId, true,
+    );
+    const {rawPartials, value} = unwrapCallCellComponentOutcome(runResult);
+    const formattedPartials = collectFormattedRunPartials(rawPartials, emits, host);
+    state.preparedRun = {formattedPartials, value};
+    const prepared = prepareFusedReduceInputs({
+      formattedPartials,
+      invocationId: invocation.invocationId,
+      pageMeta: fused.pageMeta,
+      partitionId: invocation.executingPartitionId ?? null,
+      rawRunResult: value,
+      route: fused.route,
+      spec: fused.spec,
+      userArgumentsJson: fused.userArgumentsJson,
+    });
+    fused.onFusedReduceStarted?.();
+    return {
+      args: prepared.args,
+      inputPartialsDigest: prepared.inputPartialsDigest,
+      onFusedReduceInvoked: fused.onFusedReduceInvoked,
+      onWorkerCpuDeltaUs: fused.onWorkerCpuDeltaUs,
+      replicaId: prepared.replicaId,
+    };
+  };
+}
+
+async function runCallCellComponent(
+  deps, invocation, serviceId, budgets, hasCallBounded, fusedState, prepareFusedReduce,
+) {
   try {
     const result = await deps.invokeComponent(
       serviceId,
       invocation.args || [],
       readCallCellNoopContexts,
       writeCallCellNoopEffects,
-      buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded),
+      buildCallComponentInvokeOptions(
+        invocation, budgets, hasCallBounded, prepareFusedReduce,
+      ),
     );
-    bridgeCompleted = true;
-    const {delegationUsage, executionTrace} = completeCallCellBridgeInvocation(
-      deps, invocation?.invocationId, true,
-    );
-    return {delegationUsage, executionTrace, result};
+    if (!fusedState.bridgeCompleted) {
+      fusedState.bridgeCompleted = true;
+      fusedState.settledBridge = completeCallCellBridgeInvocation(
+        deps, invocation?.invocationId, true,
+      );
+    }
+    return {
+      delegationUsage: fusedState.settledBridge?.delegationUsage ?? null,
+      executionTrace: fusedState.settledBridge?.executionTrace ?? null,
+      result,
+    };
   } catch (cause) {
-    attachUsageOnFailure(cause, deps, invocation?.invocationId, bridgeCompleted);
+    attachUsageOnFailure(
+      cause, deps, invocation?.invocationId,
+      fusedState.bridgeCompleted, fusedState.settledBridge,
+    );
     if (cause?.preserveReplicaState === true) throw cause;
     await deps.stopComponent(serviceId);
     deps.failLifecycle(cause);
@@ -230,21 +307,35 @@ async function invokeCallCell(deps, invocation, serviceId, cell) {
     nestedCallBudget: budgets.nestedCallBudget,
     onCallBounded: budgets.onCallBounded,
   });
+  const fusedState = {
+    bridgeCompleted: false,
+    preparedRun: null,
+    settledBridge: null,
+  };
+  const prepareFusedReduce = buildFusedReducePreparer({
+    deps, emits, host, invocation, state: fusedState,
+  });
   const {delegationUsage, executionTrace, result} = await runCallCellComponent(
     deps, invocation, serviceId, budgets, hasCallBounded,
+    fusedState, prepareFusedReduce,
   );
-  const {rawPartials, value} = unwrapCallCellComponentOutcome(result);
-  for (const [key, partial] of rawPartials) {
-    host.emit(key, partial);
+  let formattedPartials;
+  let value;
+  if (fusedState.preparedRun !== null) {
+    formattedPartials = fusedState.preparedRun.formattedPartials;
+    value = fusedState.preparedRun.value;
+  } else {
+    const unwrapped = unwrapCallCellComponentOutcome(result);
+    formattedPartials = collectFormattedRunPartials(unwrapped.rawPartials, emits, host);
+    value = unwrapped.value;
   }
-  assertCallCellPartials(emits);
   const outcome = {
-    partials: emits.map(([key, partial]) => Object.freeze({
-      key: `${CALL_CELL_PARTIAL_KEY_PREFIX}${key}`,
-      partial,
-    })),
+    partials: formattedPartials,
     result: value,
   };
+  if (result && typeof result === 'object' && result.fusedReduce !== undefined) {
+    outcome.fusedReduce = result.fusedReduce;
+  }
   if (delegationUsage) outcome.delegationUsage = delegationUsage;
   if (executionTrace) outcome.executionTrace = executionTrace;
   return outcome;

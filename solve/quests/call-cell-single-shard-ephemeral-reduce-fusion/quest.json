@@ -1,0 +1,45 @@
+{
+  "schema": "solve-quest/2",
+  "id": "call-cell-single-shard-ephemeral-reduce-fusion",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Eliminate the redundant second RPC, second admission, second health PING, second slot acquisition, and single-node reduce funnel on 100% of single-shard ephemeral Call Cell invocations by executing the guest's reduce(partials, userArgumentsJson) export on the same held WasiComponentCellRuntime worker slot immediately after run completes and before releasePoolSlot. Keyed direct calls, unbridged direct calls, and multi-shard calls remain strictly on the separate reduce path; single-shard ephemeral calls never fall back to a separate reduce RPC if fused reduce is missing, malformed, replica-mismatched, or digest-mismatched. Paged single-shard ephemeral calls defer fused reduce on non-final pages (hasMore === true) and execute held-slot fused reduce on the final page after completing nested bridge custody and canonical partial/paged-outcome admission. Receiver phase telemetry records both run (stopping at run completion) and reduce (admissionMs=0, healthMs=0, inputReadMs=0, invokeMs, totalMs, workerCpuMs) without changing call-cell-telemetry.js schemaVersion=1, wasi-component-cell-worker.js, wit/world.wit, request-cell-call-bridge.js, or examples/.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/call-cell-single-shard-ephemeral-reduce-fusion/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-complete",
+        "worker-fused-reduce-witness",
+        "single-shard-fused-reduce-witness",
+        "existing-seam-and-regression-suites",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/service/call-cell-fused-reduce-contract.js, src/runtime/wasi-component-cell-fused-reduce.js, Call Cell invoker/adapter/retry/paged exports under src/service, Call Cell driver/runtime/pressure/slot-pool/lifecycle wiring under src/runtime, receiver handler under src/node, receiver phase telemetry under src/diagnostics/call-cell-receiver-phase-telemetry.js, affected tests and shard metadata under test/, epic/quest records under solve/, and generated INDEX.md files. Keep src/diagnostics/call-cell-telemetry.js, src/runtime/wasi-component-cell-worker.js, wit/world.wit, src/service/request-cell-call-bridge.js, and examples/ untouched."
+    },
+    {
+      "id": "zero-fallback",
+      "statement": "Zero fallback (R11): when fusedReduce is requested on a single-shard ephemeral call, missing, malformed, replica-mismatched, or digest-mismatched fusedReduce fails closed with typed CallCellRoutingError and never falls back to _executeReducePhase."
+    },
+    {
+      "id": "held-slot-isolation",
+      "statement": "Held-slot reduce executes before releasePoolSlot with bindingCallDelegate=undefined, beforeComponentInvoke=undefined (never marking preInvokeState.refused), callContext={emitBudget:0,nestedCallBudget:0,onCallBounded:false}, heldEmitBuffer reuse (header reset, zero extra SharedArrayBuffer allocation or pressure check), independent input_bytes/cpu_time_ms/output_bytes/context_bytes/wall_time_ms budgets clamped by options.deadlineMs, and bridge completion + canonical partial/paged admission before guest reduce entry."
+    },
+    {
+      "id": "file-size-and-invariants",
+      "statement": "Every touched and new src/ file stays <= 800 lines; every test/ file stays <= 1500 lines; zero raised ratchets; full npm run test:static green."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating",
+    "transport-delivery"
+  ],
+  "sealedAt": "fc4642888459a988766f34e69a93b4c897648fc6"
+}

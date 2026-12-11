@@ -32,6 +32,7 @@ quests:
   - cell-slot-pool-overload-admission
   - call-shard-read-view-reader-pool
   - request-cell-ingress-colocation-and-hotpath
+  - call-cell-single-shard-ephemeral-reduce-fusion
 authorizes:
   - architecture
   - wit
