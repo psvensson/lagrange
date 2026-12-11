@@ -894,4 +894,63 @@ test('Witness #2 Adversarial Controls (B1, B2, NB1): Object.prototype pollution,
     assertCleanTopology(t, unavailErr);
     await unavailRuntime.close();
   }
+
+  // Already-rolled-back NO_TRANSACTION + SETTLEMENT_ROLLED_BACK settles cleanly;
+  // NO_TRANSACTION + SETTLEMENT_UNRESOLVED fails closed with rollbackError.
+  const alreadyRolledBackErr = new Error('callback abort after server rollback');
+  const alreadyRbRuntime = createBoundApplicationDatabaseRuntime(createCore(async (sql) => {
+    if (sql === 'BEGIN') return {success: true, transactionId: 'tx-already-rb'};
+    if (sql === 'ROLLBACK') {
+      return {
+        success: false,
+        errorCode: QUERY_ERROR_CODE.NO_TRANSACTION,
+        error: 'No active transaction to rollback',
+        transactionId: 'tx-already-rb',
+        commitPointReached: false,
+        transactionSettlement: {
+          outcome: 'NOT_COMMITTED',
+          settlement: 'rolled_back',
+          storageRetrySafe: true,
+        },
+      };
+    }
+    return {success: true, rows: []};
+  }));
+  const alreadyRbDb = alreadyRbRuntime.openApplicationDatabase({applicationId: APP_ID});
+  const alreadyRbCaught = await captureRejection(alreadyRbDb.transaction(async () => {
+    throw alreadyRolledBackErr;
+  }));
+  t.equal(alreadyRbCaught.provenance, PROVENANCE.APPLICATION_CALLBACK);
+  t.equal(alreadyRbCaught.transactionSettlement, TX_SETTLEMENT.ROLLED_BACK);
+  t.equal(alreadyRbCaught.storageRetrySafe, true);
+  t.equal(alreadyRbCaught.rollbackError, null);
+  assertRecovery(t, alreadyRbCaught, {recovered: true, error: alreadyRolledBackErr});
+  await alreadyRbRuntime.close();
+
+  const unresolvedNoTxRuntime = createBoundApplicationDatabaseRuntime(createCore(async (sql) => {
+    if (sql === 'BEGIN') return {success: true, transactionId: 'tx-unres-rb'};
+    if (sql === 'ROLLBACK') {
+      return {
+        success: false,
+        errorCode: QUERY_ERROR_CODE.NO_TRANSACTION,
+        error: 'No active transaction to rollback',
+        transactionSettlement: {
+          outcome: 'UNKNOWN',
+          settlement: 'unresolved',
+          storageRetrySafe: false,
+        },
+      };
+    }
+    return {success: true, rows: []};
+  }));
+  const unresolvedNoTxDb = unresolvedNoTxRuntime.openApplicationDatabase({applicationId: APP_ID});
+  const unresolvedNoTxCaught = await captureRejection(unresolvedNoTxDb.transaction(async () => {
+    throw alreadyRolledBackErr;
+  }));
+  t.equal(unresolvedNoTxCaught.provenance, PROVENANCE.ROLLBACK_FAILURE);
+  t.equal(unresolvedNoTxCaught.transactionSettlement, TX_SETTLEMENT.UNRESOLVED);
+  t.equal(unresolvedNoTxCaught.storageRetrySafe, false);
+  t.ok(unresolvedNoTxCaught.rollbackError instanceof ApplicationDatabaseError);
+  assertRecovery(t, unresolvedNoTxCaught, {recovered: false});
+  await unresolvedNoTxRuntime.close();
 });

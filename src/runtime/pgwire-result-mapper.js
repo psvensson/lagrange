@@ -258,8 +258,16 @@ function resolveParticipantEntrySqlState(failure) {
   return PG_ERROR_CODE.INTERNAL_ERROR;
 }
 
-function hasUnknownTransactionOutcome(failure) {
-  if (isStatementWriteOutcomeUnknown(failure)) return true;
+function hasUnknownTransactionOutcome(
+  failure,
+  allowStatementWriteOutcomeUnknown = true,
+) {
+  if (
+    allowStatementWriteOutcomeUnknown &&
+    isStatementWriteOutcomeUnknown(failure)
+  ) {
+    return true;
+  }
   if (failure?.errorCode === QUERY_ERROR_CODE.TRANSACTION_DECISION_IN_DOUBT) {
     return true;
   }
@@ -295,10 +303,16 @@ function resolveKnownFailureSqlState(failure) {
  * else XX000.
  *
  * @param {Object} failure - Thrown error or failed SqlCore result fields.
+ * @param {Object} [options] - Optional resolution flags.
+ * @param {boolean} [options.allowStatementWriteOutcomeUnknown=true] - False
+ *   for in-block statement errors where resolveFailedStatementOutcome already
+ *   classified the block as FAILED rather than transaction-resolution-unknown.
  * @return {string} SQLSTATE.
  */
-function resolveFailureSqlState(failure) {
-  if (hasUnknownTransactionOutcome(failure)) {
+function resolveFailureSqlState(failure, options = undefined) {
+  const allowStatementWriteOutcomeUnknown =
+    options?.allowStatementWriteOutcomeUnknown !== false;
+  if (hasUnknownTransactionOutcome(failure, allowStatementWriteOutcomeUnknown)) {
     return PG_ERROR_CODE.TRANSACTION_RESOLUTION_UNKNOWN;
   }
   const candidate = resolveKnownFailureSqlState(failure);

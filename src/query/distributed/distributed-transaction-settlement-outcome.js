@@ -515,10 +515,11 @@ function resolveMissingRollbackResult(
       ended.settlement === TRANSACTION_SETTLEMENT_STATE.ROLLED_BACK
     ) {
       return withTransactionSettlement({
-        success: true,
-        operation: QUERY_OPERATION.ROLLBACK,
+        success: false,
+        error: QUERY_ERROR_MSG.NO_TRANSACTION_ROLLBACK,
+        errorCode: QUERY_ERROR_CODE.NO_TRANSACTION,
         transactionId: expectedTransactionId,
-        alreadyRolledBack: true,
+        [COMMIT_POINT_FIELD]: false,
       }, SETTLEMENT_ROLLED_BACK);
     }
   }
@@ -562,6 +563,28 @@ function stampErrorSettlement(error, settlement) {
   }
 }
 
+const SETTLEMENT_NOT_COMMITTED_UNRESOLVED = Object.freeze({
+  outcome: PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED,
+  settlement: TRANSACTION_SETTLEMENT_STATE.UNRESOLVED,
+  storageRetrySafe: false,
+});
+
+function isLocallyOriginatedPrePrepareFreezeFailure(tx) {
+  return Boolean(
+    tx &&
+    tx.recoveredFromPersistedState !== true &&
+    !tx.decision &&
+    tx.status === TRANSACTION_STATUS.ACTIVE &&
+    tx[COMMIT_POINT_FIELD] !== true,
+  );
+}
+
+async function releaseReadOnlyIfLocallyOwned(coordinator, tx) {
+  if (tx?.recoveryDiscovered !== true) {
+    await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+  }
+}
+
 async function settleFailedCommitFreeze(coordinator, sessionId, tx, error, options = {}) {
   if (isPreCommitActiveFreezeCandidate(coordinator, sessionId, tx)) {
     let settlement = SETTLEMENT_UNRESOLVED;
@@ -572,15 +595,18 @@ async function settleFailedCommitFreeze(coordinator, sessionId, tx, error, optio
       );
       settlement = settled[TRANSACTION_SETTLEMENT_FIELD];
     } catch (_rollbackError) {
-      await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+      await releaseReadOnlyIfLocallyOwned(coordinator, tx);
       settlement = SETTLEMENT_UNRESOLVED;
     }
     stampErrorSettlement(error, settlement);
     return;
   }
-  await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+  await releaseReadOnlyIfLocallyOwned(coordinator, tx);
   retainUncertainFreezeForRecovery(coordinator, tx, options);
-  stampErrorSettlement(error, SETTLEMENT_UNRESOLVED);
+  const failedFreezeSettlement = isLocallyOriginatedPrePrepareFreezeFailure(tx) ?
+    SETTLEMENT_NOT_COMMITTED_UNRESOLVED :
+    SETTLEMENT_UNRESOLVED;
+  stampErrorSettlement(error, failedFreezeSettlement);
 }
 
 function hasExplicitExpectedTransactionId(options) {
@@ -658,7 +684,7 @@ async function settleCommitCatchError(
     await settleFailedCommitFreeze(coordinator, sessionId, tx, error, options);
     return;
   }
-  await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+  await releaseReadOnlyIfLocallyOwned(coordinator, tx);
   handoffIfRelinquishingDecided(coordinator, tx, options);
   if (error && typeof error === LOCAL_STR_OBJECT &&
       !(TRANSACTION_SETTLEMENT_FIELD in error)) {
@@ -667,7 +693,7 @@ async function settleCommitCatchError(
 }
 
 async function settleRollbackCatchError(coordinator, tx, error, options = {}) {
-  await coordinator.releaseReadOnlyParticipants(tx).catch(() => {});
+  await releaseReadOnlyIfLocallyOwned(coordinator, tx);
   if (options?.relinquishSessionCustody === true) {
     handoffIfRelinquishingDecided(coordinator, tx, options);
     retainUncertainFreezeForRecovery(coordinator, tx, options);

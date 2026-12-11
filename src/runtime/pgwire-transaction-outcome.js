@@ -207,11 +207,11 @@ function failedCommitOutcome(failure, engineHoldsTransaction) {
     PG_TRANSACTION_STATE.FAILED :
     PG_TRANSACTION_STATE.IDLE;
   const settlement = readTransactionSettlement(failure);
-  if (settlement !== null) {
-    if (settlement.outcome !== PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED) {
-      return outcomeUnknownError(failure, state);
-    }
-  } else if (failure?.[COMMIT_POINT_REACHED_FIELD] !== false) {
+  if (
+    failure?.[COMMIT_POINT_REACHED_FIELD] !== false ||
+    (settlement !== null &&
+      settlement.outcome !== PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED)
+  ) {
     return outcomeUnknownError(failure, state);
   }
   const rolledBack = ROLLED_BACK_BEFORE_COMMIT_MESSAGE.get(failure.errorCode);
@@ -365,7 +365,10 @@ function answerFailedStatement({failure, stateBefore, session, write}) {
   }
   write(buildErrorResponse(
     PG_SEVERITY.ERROR,
-    resolveFailureSqlState(failure),
+    resolveFailureSqlState(failure, {
+      allowStatementWriteOutcomeUnknown:
+        stateBefore === PG_TRANSACTION_STATE.IDLE,
+    }),
     failure.message,
     extractWireErrorDetail(failure),
   ));

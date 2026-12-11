@@ -742,7 +742,9 @@ test('Witness #11 + Negative Control: restart during ROLLING_BACK recovery and E
     t.same(valRollbacks, ['p1'], 'canonical rollback cleanup ran for ACTIVE non-recovered tx');
     t.equal(valCoord.hasActiveTransaction('sess-e3-a'), false);
 
-    // E3-b: persistAdmittedParticipantSet throw retains recovery custody, no competing rollback.
+    // E3-b1: local persistAdmittedParticipantSet throw before PREPARE retains recovery custody,
+    // never issues competing rollback, and never treats commitPointReached:false alone as
+    // storageRetrySafe:true.
     const persistRollbacks = [];
     const persistCoord = createTestTransactionCoordinator({
       sleep: async () => {},
@@ -762,10 +764,51 @@ test('Witness #11 + Negative Control: restart during ROLLING_BACK recovery and E
     const wf = persistCoord.workflowCoordinator.getWorkflowById(persistBegun.transactionId);
     t.equal(wf?.recoveryDiscovered, true);
     t.equal(persistCoord.recoveredTransactionIds.has(persistBegun.transactionId), true);
-    t.not(persistFailure?.[COMMIT_POINT_REACHED_FIELD], false,
-      'must NOT stamp commitPointReached: false on uncertain freeze persist');
-    t.not(readTransactionSettlement(persistFailure)?.storageRetrySafe, true);
+    t.equal(persistFailure?.[COMMIT_POINT_REACHED_FIELD], false,
+      'locally-begun pre-PREPARE freeze failure preserves PO-2 commitPointReached: false');
+    t.equal(readTransactionSettlement(persistFailure)?.settlement,
+      TRANSACTION_SETTLEMENT_STATE.UNRESOLVED);
+    t.equal(readTransactionSettlement(persistFailure)?.storageRetrySafe, false,
+      'E3: commitPointReached: false alone never grants storageRetrySafe: true');
     t.same(persistRollbacks, [], 'must NOT issue competing rollback');
+
+    // E3-b2: row restored from persisted state (recoverFromSystemTables) NEVER stamps
+    // commitPointReached: false on failed COMMIT and stays outcome UNKNOWN.
+    const persistedRowCoord = createTestTransactionCoordinator({
+      sleep: async () => {},
+      readTransaction: async () => ({found: false}),
+    });
+    persistedRowCoord.recoverFromSystemTables({
+      transactions: [{
+        transaction_id: 'tx-e3-b2',
+        session_id: 'sess-e3-b2',
+        transaction_epoch: 1,
+        status: 'ACTIVE',
+        transaction_mode: 'EXPLICIT',
+        participant_set_state: 'OPEN',
+        commit_mode: 'NOT_SELECTED',
+        frozen_participant_count: 0,
+        participant_set_text: 'tx-e3-b2:p1',
+        created_at: 1,
+        updated_at: 1,
+        timeout_deadline: 9999999999999,
+      }],
+      participants: [{
+        transaction_id: 'tx-e3-b2',
+        participant_id: 'tx-e3-b2:p1',
+        partition_id: 'p1',
+        status: 'ACTIVE',
+        created_at: 1,
+        updated_at: 1,
+      }],
+    });
+    const persistedRowCommit = await persistedRowCoord.commit('sess-e3-b2', {
+      expectedTransactionId: 'tx-e3-b2',
+    });
+    t.equal(persistedRowCommit.success, false);
+    t.not(persistedRowCommit[COMMIT_POINT_REACHED_FIELD], false,
+      'recoveredFromPersistedState row must NEVER stamp commitPointReached: false');
+    t.same(readTransactionSettlement(persistedRowCommit), EXPECTED_UNRESOLVED);
   });
 
 test('E4 PGWire cross-ingress alignment: 40001 only when storage-retry-safe, 08007 on uncertainty',

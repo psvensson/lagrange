@@ -707,6 +707,7 @@ const distributedTransactionRecoveryMethods = {
           writeOperations: [],
           participantSetText: row.participant_set_text ?? row.participantSetText ?? null,
           recoveryDiscovered: true,
+          recoveredFromPersistedState: true,
           transactionRowInserted: true,
           createdAt: row.created_at || row.createdAt || this.now(),
           updatedAt,

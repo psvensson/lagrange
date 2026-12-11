@@ -41,8 +41,10 @@ import {
 } from './application-database-result.js';
 import {COMMIT_POINT_REACHED_FIELD} from
   './distributed/distributed-transaction-commit-point.js';
-import {readTransactionSettlement} from
-  './distributed/distributed-transaction-settlement-outcome.js';
+import {
+  TRANSACTION_SETTLEMENT_STATE,
+  readTransactionSettlement,
+} from './distributed/distributed-transaction-settlement-outcome.js';
 import {QUERY_ERROR_CODE} from './query-constants.js';
 import {isStatementWriteOutcomeUnknown} from './query-execution-budget.js';
 
@@ -598,16 +600,30 @@ function resolvePrimarySpec(primaryFailure, isCallbackOrigin, callbackRawError) 
   };
 }
 
+function isAlreadyRolledBackNoTransactionResult(rollbackResult, settlement) {
+  return Boolean(
+    readFirstOwnString(
+      rollbackResult,
+      FAILURE_METADATA_PROPERTY.ERROR_CODE,
+      FAILURE_METADATA_PROPERTY.CODE,
+    ) === QUERY_ERROR_CODE.NO_TRANSACTION &&
+    settlement !== null &&
+    settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED &&
+    settlement.settlement === TRANSACTION_SETTLEMENT_STATE.ROLLED_BACK &&
+    settlement.storageRetrySafe === true,
+  );
+}
+
 function isRollbackCleanlyCompleted(rollbackResult, rollbackThrown) {
   if (rollbackThrown !== null && rollbackThrown !== undefined) {
     return false;
   }
-  if (readOwnData(rollbackResult, FAILURE_METADATA_PROPERTY.SUCCESS) !== true) {
-    return false;
-  }
   const settlement = readTransactionSettlement(rollbackResult);
-  return settlement === null ||
-    settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED;
+  if (readOwnData(rollbackResult, FAILURE_METADATA_PROPERTY.SUCCESS) === true) {
+    return settlement === null ||
+      settlement.outcome === PARTICIPANT_COMMIT_OUTCOME.NOT_COMMITTED;
+  }
+  return isAlreadyRolledBackNoTransactionResult(rollbackResult, settlement);
 }
 
 function isProvenPendingCleanupSettlement(publicSettlement) {

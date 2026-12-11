@@ -85,11 +85,15 @@ function resolveEndedSettlement(tx) {
   return settled;
 }
 
+function hasUncertainRecoveredCommitPoint(tx, reached = commitPointReached(tx)) {
+  return tx?.recoveredFromPersistedState === true && !reached;
+}
+
 /**
  * Stamp a failed COMMIT answer with the transaction's commit point.
- * When `tx.recoveryDiscovered === true` and the commit point is not known to
- * have been reached, omit `commitPointReached` rather than stamping `false`
- * so consumers fail closed to UNKNOWN (E3).
+ * When `tx.recoveredFromPersistedState === true` and the commit point is not
+ * known to have been reached, omit `commitPointReached` rather than stamping
+ * `false` so consumers fail closed to UNKNOWN (E3).
  * @param {Object} result - The commit protocol result.
  * @param {Object} tx - Transaction state.
  * @return {Object} The result (stamped when failed).
@@ -97,7 +101,7 @@ function resolveEndedSettlement(tx) {
 function withCommitPoint(result, tx) {
   if (result?.success !== false) return result;
   const reached = commitPointReached(tx);
-  if (tx?.recoveryDiscovered === true && !reached) {
+  if (hasUncertainRecoveredCommitPoint(tx, reached)) {
     return result;
   }
   return {...result, [COMMIT_POINT_REACHED_FIELD]: reached};
@@ -106,7 +110,7 @@ function withCommitPoint(result, tx) {
 /**
  * Stamp an error thrown out of the commit protocol with the transaction's
  * commit point, so its failed answer still carries the fact.
- * Never stamps `commitPointReached: false` on a `recoveryDiscovered`
+ * Never stamps `commitPointReached: false` on a `recoveredFromPersistedState`
  * transaction (E3).
  * @param {Error} error - The thrown error.
  * @param {Object} tx - Transaction state.
@@ -115,7 +119,7 @@ function withCommitPoint(result, tx) {
 function stampThrownCommitPoint(error, tx) {
   if (error && typeof error === 'object') {
     const reached = commitPointReached(tx);
-    if (tx?.recoveryDiscovered !== true || reached) {
+    if (!hasUncertainRecoveredCommitPoint(tx, reached)) {
       error[COMMIT_POINT_REACHED_FIELD] = reached;
     }
   }
@@ -141,7 +145,7 @@ function createEndedTransactionRecords() {
         settledOutcome: endedSettlement.settledOutcome,
         settlement: endedSettlement.settlement,
       };
-      if (tx?.recoveryDiscovered !== true || reached) {
+      if (!hasUncertainRecoveredCommitPoint(tx, reached)) {
         entry[COMMIT_POINT_REACHED_FIELD] = reached;
       }
       bySession.delete(tx.sessionId);
