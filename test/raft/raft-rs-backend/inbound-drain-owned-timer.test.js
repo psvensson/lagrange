@@ -811,20 +811,21 @@ test('scheduled inbound drain bounds batches to 32 entries per turn and avoids '
       },
     });
     assert.equal(cluster.settle(() => cluster.leaderReplicaId() === A), true);
-    let heartbeat = null;
-    for (let round = 0; round < 12 && !heartbeat; round += 1) {
-      cluster.node(A).tick();
-      const inbox = cluster.replica(B).inbox;
-      const idx = inbox.findIndex((item) =>
-        item.message.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT);
-      if (idx !== -1) heartbeat = inbox.splice(idx, 1)[0];
-    }
-    assert.ok(heartbeat, 'setup: captured heartbeat envelope');
+    assert.equal(cluster.propose(A, {bounded: 'warm'}).result.outcome,
+      RAFT_OPERATION_OUTCOME.CORE_OK);
+    assert.equal(cluster.settle(() => cluster.replica(B).appliedCommands.length === 1), true);
+    assert.equal(cluster.propose(A, {bounded: 'drain'}).result.outcome,
+      RAFT_OPERATION_OUTCOME.CORE_OK);
+    const inbox = cluster.replica(B).inbox;
+    const idx = inbox.findIndex((item) =>
+      item.message.msgType === RAFT_RS_MESSAGE_TYPE.APPEND);
+    assert.notEqual(idx, -1, 'setup: captured append envelope');
+    const appendEnvelope = inbox.splice(idx, 1)[0];
     for (const clock of clocks.values()) clock.advance(0);
     return {
       cluster,
       clockB: clocks.get(B),
-      heartbeat,
+      envelope: appendEnvelope,
       heldB,
       setHold: (next) => {
         holdB = next;
@@ -857,11 +858,11 @@ test('scheduled inbound drain bounds batches to 32 entries per turn and avoids '
       throw new globalThis.WebAssembly.RuntimeError('drain-step-trap');
     }
   });
-  // B's own turn held on a real send: a tick turn steps a heartbeat and its
+  // B's own turn held on a real send: a tick turn steps an append and its
   // reply waits on the held send. (A follower's proposal is refused and
   // sends nothing: raft-rs-proposal-term.js.)
   const holdTurnOfB = () => {
-    ctx.cluster.node(B).step(ctx.heartbeat);
+    ctx.cluster.node(B).step(ctx.envelope);
     return turnChainValue(ctx.cluster.node(B).tick());
   };
   try {
@@ -872,7 +873,7 @@ test('scheduled inbound drain bounds batches to 32 entries per turn and avoids '
     }
     assert.equal(ctx.heldB.length, 1, 'setup: B owner turn held on send');
     for (let i = 0; i < 40; i += 1) {
-      ctx.cluster.node(B).step(ctx.heartbeat);
+      ctx.cluster.node(B).step(ctx.envelope);
     }
     ctx.setHold(false);
     ctx.heldB.splice(0).forEach((gate) => gate.resolve());
@@ -894,7 +895,7 @@ test('scheduled inbound drain bounds batches to 32 entries per turn and avoids '
     }
     assert.equal(ctx.heldB.length, 1);
     for (let i = 0; i < 5; i += 1) {
-      ctx.cluster.node(B).step(ctx.heartbeat);
+      ctx.cluster.node(B).step(ctx.envelope);
     }
     ctx.setHold(false);
     ctx.heldB.splice(0).forEach((gate) => gate.resolve());

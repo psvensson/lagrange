@@ -11,7 +11,7 @@ import {admitRaftRsMessage} from './raft-rs-ingress.js';
 import {RAFT_RS_OPENING_HISTORY} from './raft-rs-opening-history-constants.js';
 import {RAFT_RS_INGRESS_REFUSAL, RAFT_RS_MESSAGE_TYPE} from './raft-rs-ingress-constants.js';
 import {recordInboundStepRefusal, sendMessages} from './raft-rs-peer-delivery.js';
-import {INBOUND_QUEUE_FULL, clearInboundQueue, dequeueInboundEnvelope, inboundQueueLength, queueInboundEnvelope, stepBatchableInboundResponses} from './raft-rs-inbound-queue.js';
+import {INBOUND_QUEUE_FULL, clearInboundQueue, createInboundQueueState, dequeueInboundEnvelope, inboundQueueLength, queueInboundEnvelope, stepBatchableInboundResponses} from './raft-rs-inbound-queue.js';
 import {answerPendingSnapshotResponse, clearStalePendingSnapshots} from './raft-rs-pending-snapshot.js';
 import {openedLastIndex, persistedLastIndexAfter} from './raft-rs-local-log-guard.js';
 import {applicationFailureOf, durableProgressOf, durableRecordReadFailure, enterReseedHold, hostFailure, recordReseedHold, refuseInboundStep, reportCoreTrap, reportRuntimeReplaced, reportTransferAdmissionFailure, reportWaitBoundExceeded} from './raft-rs-runtime-faults.js';
@@ -2175,7 +2175,7 @@ function createRuntimeDispatcher(request) {
     reconstructing: false,
     tail: null,
     queuedProposals: [], queuedTicks: 0,
-    inbound: [], inboundHead: 0, inboundBytes: 0,
+    ...createInboundQueueState(),
     draining: false,
     inboundDrainScheduled: false,
     inboundDrainTimer: null,

@@ -185,7 +185,7 @@ test('W4e a record whose table row is gone: the owner\'s change is ' +
 
 test('W4c an earlier write of this owner landed while it saw a failure: ' +
   'nothing is sent on it, the record is adopted (never regressed), the ' +
-  'abort is derived from it (no self-deadlock)', async (t) => {
+  'deferral is derived from it and retry completes cleanly', async (t) => {
   const store = openRecordStore({partitions: [{partition_id: SOURCE}]});
   const clock = {now: 1000};
   const provisioned = [];
@@ -226,22 +226,103 @@ test('W4c an earlier write of this owner landed while it saw a failure: ' +
       view.thaw();
     }
   };
-  const first = await a.workflow.execute(SOURCE).then((value) => value,
-    (error) => ({threw: error.message}));
+  const first = await a.workflow.execute(SOURCE);
   t.ok(flipped && store.lostAcks.length === 0,
     'setup: the flip landed and its acknowledgement was lost');
-  t.ok(first.threw, 'the attempt failed on the unconfirmed flip');
+  t.equal(first.success, false, 'first attempt does not complete on unconfirmed flip');
+  t.equal(first.state, 'deferred', 'unconfirmed pre-START flip defers cleanly');
   t.same(provisioned, [], 'nothing was sent on an unconfirmed flip');
   t.equal(a.log.lines.filter((line) => line.level === 'warn' &&
     /another owner holds the record/u.test(line.message)).length, 0,
-  'the refused abort re-read the record and adopted its own landed flip ' +
+  'the refused deferral re-read the record and adopted its own landed flip ' +
     '(never superseded, no rebase)');
-  t.equal(store.tablesRow().partition_transition_state, 'failed',
-    'the abort was derived from the adopted record and landed');
+  t.equal(store.tablesRow().partition_transition_state, 'deferred',
+    'the deferral was derived from the adopted record and landed');
+  t.equal(store.metadata().failure?.retryable, true,
+    'deferred unconfirmed failure is marked retryable');
+  t.equal(store.metadata().failure?.recordChangeOutcome, 'unconfirmed',
+    'deferred failure preserves recordChangeOutcome=unconfirmed');
   t.same(store.metadata().targetProvisioning,
     {[LEFT]: 'dispatched', [RIGHT]: 'none'},
     'LEFT\'s landed DISPATCHED was never written back to NONE');
   t.equal(store.metadata().workflowOwnerId, 'owner-A', 'A still holds it');
+
+  // Follow-up retry after backoff reuses the adopted plan and completes cleanly.
+  clock.now = Date.parse(store.metadata().retry.nextAttemptAt) + 1000;
+  const second = await a.workflow.execute(SOURCE);
+  t.equal(second.success, true, 'retry after unconfirmed flip completes provisioning cleanly');
+  t.equal(store.tablesRow().partition_transition_state, 'split_backfilling',
+    'the record reached backfilling without cleanup deadlock');
+  t.same(store.metadata().targetProvisioning,
+    {[LEFT]: 'dispatched', [RIGHT]: 'dispatched'},
+    'both children are durably DISPATCHED after retry');
+  t.same([...provisioned].sort(), [LEFT, RIGHT].sort(),
+    'both children were provisioned on retry');
+});
+
+test('W4c non-retryable failure after unconfirmed landed flip still adopts ' +
+  'the landed flip and lands failed (no self-deadlock)', async (t) => {
+  const store = openRecordStore({partitions: [{partition_id: SOURCE}]});
+  const clock = {now: 1000};
+  const provisioned = [];
+  const view = openView(store);
+  const a = splitOwner(store, view, 'A', clock, {
+    provisionInitialTablePartition: async (context) => {
+      provisioned.push(context.partitionId);
+    },
+  });
+  let authoritativeDown = false;
+  a.workflow.readAuthoritativeWorkflowRecord = async () => {
+    if (authoritativeDown) throw new Error('owner unreachable');
+    return store.tablesRow();
+  };
+  const cdc = a.workflow.getCDCIntegrationService();
+  const realCdcUpdate = cdc.updateSystemTableRow.bind(cdc);
+  cdc.updateSystemTableRow = async (...args) => {
+    try {
+      return await realCdcUpdate(...args);
+    } catch (error) {
+      if (authoritativeDown) {
+        error.retryable = false;
+      }
+      throw error;
+    }
+  };
+  store.loseAckOnce(flipOf(LEFT));
+  const coordinator = a.workflow.workflowCoordinator;
+  const realUpdate = coordinator.updateWorkflow.bind(coordinator);
+  let flipped = false;
+  coordinator.updateWorkflow = async (workflowId, updates) => {
+    const isLeftFlip = !flipped && typeof updates === 'function' &&
+      updates(coordinator.getWorkflowById(workflowId))?.metadata
+        ?.targetProvisioning?.[LEFT] === 'dispatched';
+    if (!isLeftFlip) {
+      return realUpdate(workflowId, updates);
+    }
+    flipped = true;
+    view.freeze(store.tablesRow());
+    authoritativeDown = true;
+    try {
+      return await realUpdate(workflowId, updates);
+    } finally {
+      authoritativeDown = false;
+      view.thaw();
+    }
+  };
+  const first = await a.workflow.execute(SOURCE).then((value) => value,
+    (error) => ({threw: error.message}));
+  t.ok(first.threw, 'non-retryable unconfirmed flip aborts and throws');
+  t.same(provisioned, [], 'nothing was sent on the unconfirmed flip');
+  t.equal(a.log.lines.filter((line) => line.level === 'warn' &&
+    /another owner holds the record/u.test(line.message)).length, 0,
+  'adopted its own landed flip with zero false-loss WARN');
+  t.equal(store.tablesRow().partition_transition_state, 'failed',
+    'the non-retryable abort landed failed from the adopted record');
+  t.equal(store.metadata().failure?.retryable, false,
+    'non-retryable unconfirmed failure stamps retryable=false');
+  t.same(store.metadata().targetProvisioning,
+    {[LEFT]: 'dispatched', [RIGHT]: 'none'},
+    'LEFT\'s landed DISPATCHED was preserved on failed abort');
 });
 
 test('W5 a healthy owner renews its lease through a long retirement; a ' +

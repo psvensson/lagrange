@@ -18,6 +18,7 @@ import {
   extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
+  resolvePersistedFailureRetryableField,
   resolveRetryableManagedSplitExecutionDecisionType,
 } from './managed-split-retry-policy.js';
 
@@ -98,7 +99,7 @@ class ManagedMergeWorkflowPersistenceMethods {
         message: error?.message || MANAGED_MERGE_ERROR_MSG.START_FAILED,
         failedAt: new Date(this.now()).toISOString(),
         ...extractTypedFailureDiagnosticFields(error),
-        ...(isRetryableManagedSplitExecutionFailure(error) ? {retryable: true} : {}),
+        ...resolvePersistedFailureRetryableField(error),
         ...(timeoutClassification ? {timeoutClassification} : {}),
       };
       // Pre-cutover only: after the cutover the failure is a typed

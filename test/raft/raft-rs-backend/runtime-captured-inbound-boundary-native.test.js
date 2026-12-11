@@ -264,14 +264,16 @@ async function guardedRemainder(f) {
 }
 
 test('runtime owner captures all preaccepted input when the queued turn is admitted',
-  (t) => runCase(t, 'w07-companion-queued-capture', queuedCapture, null, {bLeads: true}));
+  (t) => runCase(t, 'w07-companion-queued-capture', queuedCapture, null,
+    {bLeads: true, preserveDuplicateHeartbeats: true}));
 
 test('runtime owner preserves remainder service after the owned wake already fired',
   (t) => runCase(t, 'w07-companion-consumed-wake', consumedWakeRemainder, null,
     {bLeads: true}));
 
 test('runtime owner guards the generation before removing the next captured envelope',
-  (t) => runCase(t, 'w07-companion-pre-dequeue-guard', guardedRemainder));
+  (t) => runCase(t, 'w07-companion-pre-dequeue-guard', guardedRemainder, null,
+    {preserveDuplicateHeartbeats: true}));
 
 test('runtime owner captures input after native ensureExecution reconstruction waits',
   (t) => {

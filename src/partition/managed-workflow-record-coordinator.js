@@ -29,6 +29,7 @@ import {
   RECORD_CHANGE_REFUSAL,
   applyRecordChange,
   forgetWorkflowRecord,
+  recordChangeErrorCause,
   recordChangeRefusedError,
   refuseRecordChange,
 } from './managed-workflow-record-store.js';
@@ -78,6 +79,7 @@ const COORDINATOR_ERROR_MSG = Object.freeze({
   OUTCOME_REFUSED: 'Owner-recorded workflow outcome refused by the record; ' +
     'the step is not complete and stays re-drivable',
   ACK_NOT_LANDED: 'Participant acknowledgement did not land for ',
+  TRANSITION_UNCONFIRMED: 'Workflow transition record write unconfirmed',
   PRE_BUILT: 'Workflow record mutation refused: pass a change function of ' +
     'the stored record, never a pre-built update (',
   PERSIST_AS_IS: 'Workflow record mutation refused: the in-memory state is ' +
@@ -179,12 +181,38 @@ function refusedOutcomeFieldsOf(workflowId, ack, result) {
     currentStatus: result?.currentStatus ?? null};
 }
 
+function transitionRefusedMessage(write) {
+  if (write.refusal?.details?.message) {
+    return write.refusal.details.message;
+  }
+  return write.outcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED ?
+    COORDINATOR_ERROR_MSG.TRANSITION_UNCONFIRMED :
+    WORKFLOW_ERROR_MSG.STALE_FENCE_TOKEN;
+}
+
 // The typed error of a step transition the record refused.
 function transitionRefusedError(write) {
-  return Object.assign(new Error(write.refusal?.details?.message ??
-    WORKFLOW_ERROR_MSG.STALE_FENCE_TOKEN), {
-    recordChangeOutcome: write.outcome, refusal: write.refusal ?? null,
-    superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED});
+  const cause = recordChangeErrorCause(write);
+  return Object.assign(
+    new Error(transitionRefusedMessage(write),
+      cause !== undefined ? {cause} : undefined), {
+      recordChangeOutcome: write.outcome,
+      refusal: write.refusal ?? null,
+      superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
+    });
+}
+
+function acknowledgementNotLandedError(workflowId, write) {
+  const cause = recordChangeErrorCause(write);
+  return Object.assign(
+    new Error(COORDINATOR_ERROR_MSG.ACK_NOT_LANDED +
+      `${workflowId} (${write.outcome})`,
+    cause !== undefined ? {cause} : undefined), {
+      recordChangeOutcome: write.outcome,
+      superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
+      unacknowledged: [],
+      acknowledgedReplicaIds: [],
+    });
 }
 
 // The ACCEPTED answer: the record's acknowledgement time, and the accepted
@@ -384,7 +412,8 @@ class RecordProjectedWorkflowCoordinator extends DurableWorkflowCoordinator {
       throw write.submitError;
     }
     return {accepted: false, result: claimResultOf(write),
-      outcome: write.outcome, workflow: this.getWorkflowById(workflowId)};
+      outcome: write.outcome, cause: recordChangeErrorCause(write) ?? null,
+      workflow: this.getWorkflowById(workflowId)};
   }
 
   /**
@@ -411,11 +440,7 @@ class RecordProjectedWorkflowCoordinator extends DurableWorkflowCoordinator {
     if (write.outcome === RECORD_CHANGE_OUTCOME.REFUSED) {
       return this.respondToAckRejection(workflowId, write.refusal);
     }
-    throw Object.assign(new Error(COORDINATOR_ERROR_MSG.ACK_NOT_LANDED +
-      `${workflowId} (${write.outcome})`), {
-      recordChangeOutcome: write.outcome,
-      superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
-      unacknowledged: [], acknowledgedReplicaIds: []});
+    throw acknowledgementNotLandedError(workflowId, write);
   }
 
   /**
@@ -446,11 +471,7 @@ class RecordProjectedWorkflowCoordinator extends DurableWorkflowCoordinator {
     if (write.outcome === RECORD_CHANGE_OUTCOME.REFUSED) {
       return this.respondToAckRejection(workflowId, write.refusal);
     }
-    throw Object.assign(new Error(COORDINATOR_ERROR_MSG.ACK_NOT_LANDED +
-      `${workflowId} (${write.outcome})`), {
-      recordChangeOutcome: write.outcome,
-      superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
-      unacknowledged: [], acknowledgedReplicaIds: []});
+    throw acknowledgementNotLandedError(workflowId, write);
   }
 
   /**

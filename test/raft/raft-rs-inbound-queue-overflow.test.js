@@ -153,11 +153,15 @@ test('F-3: a full inbound queue drops the envelope, counted and visible; the ' +
   try {
     await scenario.elect();
     const before = await scenario.authority(FOLLOWER);
-    scenario.heartbeat();
-    const heartbeat = scenario.take((item) => item.to === FOLLOWER);
-    assert.equal(heartbeat?.envelope?.message?.msgType, RAFT_RS_MESSAGE_TYPE.HEARTBEAT,
-      'the leader produced a heartbeat for the follower');
-    const answers = await scenario.burst(heartbeat.envelope,
+    await turnChainValue(scenario.port(LEADER).propose({append: 'overflow'}));
+    const append = scenario.take((item) => item.to === FOLLOWER &&
+      item.envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.APPEND &&
+      (item.envelope.message.entries ?? []).length > 0);
+    assert.equal(append?.envelope?.message?.msgType, RAFT_RS_MESSAGE_TYPE.APPEND,
+      'the leader produced an append for the follower');
+    // Context-free heartbeats coalesce per (from, term); burst a real leader
+    // APPEND so the queue reaches its envelope-count bound (16384) cleanly.
+    const answers = await scenario.burst(append.envelope,
       DEFAULT_MAX_INBOUND_QUEUE_LENGTH + EXCESS);
     const atBurst = await scenario.authority(FOLLOWER);
     const refusals = scenario.refusalsOf(FOLLOWER);
@@ -187,7 +191,7 @@ test('F-3: a full inbound queue drops the envelope, counted and visible; the ' +
     assert.ok(atBurst.inboundQueued <= DEFAULT_MAX_INBOUND_QUEUE_LENGTH,
       `the queue holds at most its bound: ${report}`);
     const dropped = refusals.find((refusal) => refusal.from ===
-      String(heartbeat.envelope.message.from));
+      String(append.envelope.message.from));
     assert.equal(dropped?.refusalCount, EXCESS,
       `every envelope that did not fit is counted, visibly, per sender: ${report}`);
     assert.ok(appliedAfter > appliedBefore,

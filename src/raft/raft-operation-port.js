@@ -28,7 +28,8 @@ const RAFT_OPERATION_PORT_METHODS = Object.freeze([
 ]);
 
 function isFreezableValue(value) {
-  return value !== null && (typeof value === 'object' || typeof value === 'function');
+  return value !== null && (typeof value === 'object' || typeof value === 'function') &&
+    !ArrayBuffer.isView(value);
 }
 
 function deepFreeze(value, seen = null) {

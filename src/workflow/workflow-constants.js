@@ -38,6 +38,21 @@ const WORKFLOW_CLAIM_RESULT = Object.freeze({
   UNKNOWN: 'unknown',
 });
 
+// What one durable workflow record change came to.
+const RECORD_CHANGE_OUTCOME = Object.freeze({
+  // Written by this change (or its lost acknowledgement recognised).
+  ACCEPTED: 'accepted',
+  // The change's postcondition already held on the record: nothing written.
+  ALREADY_APPLIED: 'already-applied',
+  // The change's precondition is false on the authoritative record.
+  REFUSED: 'refused',
+  // The record is no longer this owner's workflow.
+  SUPERSEDED: 'superseded',
+  // Nothing could be decided (no authoritative answer, a lagging read, the
+  // bounded attempts spent): nothing written, nothing adopted.
+  UNCONFIRMED: 'unconfirmed',
+});
+
 /**
  * How a workflow restored from a recovery row is registered. OWNER_KEY binds
  * it to its owner key (unless a newer live owner holds that key); a
@@ -207,6 +222,7 @@ export {
   WORKFLOW_ERROR_MSG,
   PARTICIPANT_ACK_RESULT,
   WORKFLOW_CLAIM_RESULT,
+  RECORD_CHANGE_OUTCOME,
   RECOVERED_WORKFLOW_BINDING,
   WORKFLOW_DEFAULT_NODE_ID,
   PROTOTYPE_CONSTRUCTOR_METHOD,

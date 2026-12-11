@@ -120,10 +120,17 @@ function send(f, from, address, packet) {
   }));
 }
 
+const READ_INDEX_CONTEXT_B64 = Buffer.from('w07-companion-read').toString('base64');
+
 // {bLeads}: B leads the term after the captured heartbeat's (leadNextTerm);
-// otherwise B follows A, which sent it. f.replyType is the type of B's real
-// native reply to a stepped copy of the captured heartbeat.
-function fixture(name, applyFor = null, {bLeads = false} = {}) {
+// otherwise B follows A, which sent it. {preserveDuplicateHeartbeats}: attach
+// ReadIndex context bytes so back-to-back queued heartbeat copies stay distinct
+// rather than coalescing under context-free heartbeat coalescing.
+function fixture(
+  name,
+  applyFor = null,
+  {bLeads = false, preserveDuplicateHeartbeats = false} = {},
+) {
   const f = {events: [], gates: [], owned: [],
     control: {hold: null, capture: false},
     clocks: new Map(REPLICAS.map((id) =>
@@ -133,7 +140,11 @@ function fixture(name, applyFor = null, {bLeads = false} = {}) {
     sendFor: (from, address, packet) => send(f, from, address, packet)});
   try {
     form(f.cluster);
-    f.heartbeat = captureHeartbeat(f.cluster);
+    const captured = captureHeartbeat(f.cluster);
+    f.heartbeat = preserveDuplicateHeartbeats ? {
+      ...captured,
+      message: {...captured.message, context: READ_INDEX_CONTEXT_B64},
+    } : captured;
     f.replyType = bLeads ? leadNextTerm(f.cluster, A, B) :
       RAFT_RS_MESSAGE_TYPE.HEARTBEAT_RESPONSE;
     f.peer = f.cluster.raftPeerIdOf(B);

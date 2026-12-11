@@ -14,9 +14,11 @@ import {
 import {ManagedMergeTopologyAdapter} from '../../src/partition/managed-merge-topology-adapter.js';
 import {
   SOURCE_REPLICATION_START_ERROR_CODE,
+  SOURCE_START_OUTCOME,
   deliverProcessedSourceReplicationStart,
   sourceReplicationStartAnswerMayBeLost,
 } from '../../src/partition/managed-source-replication-start-delivery.js';
+import {CDC_ERROR_CODE} from '../../src/cdc/cdc-constants.js';
 import {
   MANAGED_MERGE_LOG_MSG,
   MANAGED_SPLIT_LOG_MSG,
@@ -34,7 +36,10 @@ import {
 } from '../../src/partition/split-ack-constants.js';
 import {PARTICIPANT_ACK_FIELD} from '../../src/workflow/workflow-constants.js';
 import {MERGE_TARGET_CLEANUP_PENDING} from '../../src/partition/managed-merge-target-cleanup.js';
-import {RECORD_CHANGE_REFUSAL} from '../../src/partition/managed-workflow-record-store.js';
+import {
+  RECORD_CHANGE_OUTCOME,
+  RECORD_CHANGE_REFUSAL,
+} from '../../src/partition/managed-workflow-record-store.js';
 import {
   readDurableMirrorRetentionCustodyIn,
 } from '../../src/partition/partition-mirror-effect-retention.js';
@@ -1304,5 +1309,166 @@ test('N2: deliveryAnswerMayBeLost handles reasonCode CONNECTION_CLOSED symmetric
       assert.equal(sourceReplicationStartAnswerMayBeLost(error), false);
       return true;
     },
+  );
+});
+
+test('Track 1 START UNCONFIRMED: reserveSourceMirrorCustody and ' +
+  'acknowledgeCommittedStart return typed retryable rejections (ANSWER_UNKNOWN ' +
+  'only after custodyAcquired) while SHUT_DOWN still rethrows', async (t) => {
+  const columns = [{name: 'id', type: 'TEXT', primaryKey: true}];
+  const source = await admittedMirrorSource(tapContextOf(t), SOURCE, columns);
+  const unconfirmedErr = (cause) => Object.assign(
+    new Error('Participant acknowledgement did not land (unconfirmed)',
+      cause ? {cause} : undefined),
+    {recordChangeOutcome: RECORD_CHANGE_OUTCOME.UNCONFIRMED, superseded: false},
+  );
+  const splitMeta = {
+    workflowId: 'wf-start-unconfirmed-split', workflowAttempt: 1, workflowFenceToken: 1,
+    primaryKeyColumn: 'id', sourcePartitionId: SOURCE, splitKey: 'm',
+    targetPartitionIds: ['users-p-left', 'users-p-right'], targetPartitionVersion: 2,
+  };
+  const mergeMeta = {
+    workflowId: 'wf-start-unconfirmed-merge', workflowAttempt: 1, workflowFenceToken: 1,
+    primaryKeyColumn: 'id', sourcePartitionIds: [SOURCE, 'users-p2'],
+    targetPartitionIds: ['users-p-merged'], targetPartitionVersion: 2,
+  };
+
+  // (1) Pre-custody reserveSourceMirrorCustody UNCONFIRMED -> retryable, NO ANSWER_UNKNOWN.
+  source.sqlQueryEngine = {
+    managedSplitWorkflow: {
+      reserveSourceMirrorCustody: async () => {
+        throw unconfirmedErr();
+      },
+    },
+    managedMergeWorkflow: {
+      reserveSourceMirrorCustody: async () => {
+        throw unconfirmedErr();
+      },
+    },
+  };
+  const splitPreCustody = await source.handleStartSplitReplication({
+    partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+    transitionMetadata: splitMeta,
+  });
+  assert.equal(splitPreCustody.success, false);
+  assert.equal(splitPreCustody.retryable, true);
+  assert.equal(splitPreCustody.deferRetry, true);
+  assert.equal(splitPreCustody.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(splitPreCustody.sourceStartOutcome, undefined,
+    'pre-custody UNCONFIRMED must NOT set ANSWER_UNKNOWN');
+  assert.equal(source.splitReplication, null, 'provisional split handle discarded');
+
+  const mergePreCustody = await source.handleStartMergeReplication({
+    partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+    transitionMetadata: mergeMeta,
+  });
+  assert.equal(mergePreCustody.success, false);
+  assert.equal(mergePreCustody.retryable, true);
+  assert.equal(mergePreCustody.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(mergePreCustody.sourceStartOutcome, undefined,
+    'merge pre-custody UNCONFIRMED must NOT set ANSWER_UNKNOWN');
+  assert.equal(source.mergeReplication, null, 'provisional merge handle discarded');
+
+  // Verify buildStartRefusalError propagates recordChangeOutcome through delivery.
+  await assert.rejects(
+    () => deliverProcessedSourceReplicationStart(
+      {deliver: async () => buildDeliveryEnvelope({acknowledged: true}, splitPreCustody)},
+      'node-a/service/users-p1', {type: 'START'}, 'start failed',
+    ),
+    (error) => {
+      assert.equal(error.retryable, true);
+      assert.equal(error.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+      assert.equal(sourceReplicationStartAnswerMayBeLost(error), false);
+      assert.equal(isRetryableManagedSplitExecutionFailure(error), true);
+      return true;
+    },
+  );
+
+  // (2) Post-custody acknowledgeCommittedStart UNCONFIRMED -> retryable WITH ANSWER_UNKNOWN.
+  source.sqlQueryEngine = {
+    managedSplitWorkflow: {
+      reserveSourceMirrorCustody: async () => true,
+      acknowledgeSourceParticipant: async () => {
+        throw unconfirmedErr();
+      },
+      confirmSplitReplicationStart: async () => {
+        throw unconfirmedErr();
+      },
+    },
+    managedMergeWorkflow: {
+      reserveSourceMirrorCustody: async () => true,
+      acknowledgeMergeSourceParticipant: async () => {
+        throw unconfirmedErr();
+      },
+      confirmMergeReplicationStart: async () => {
+        throw unconfirmedErr();
+      },
+    },
+  };
+  const splitPostCustody = await source.handleStartSplitReplication({
+    partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+    transitionMetadata: splitMeta,
+  });
+  assert.equal(splitPostCustody.success, false);
+  assert.equal(splitPostCustody.retryable, true);
+  assert.equal(splitPostCustody.deferRetry, true);
+  assert.equal(splitPostCustody.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(splitPostCustody.sourceStartOutcome, SOURCE_START_OUTCOME.ANSWER_UNKNOWN,
+    'post-custody UNCONFIRMED must set ANSWER_UNKNOWN');
+
+  await assert.rejects(
+    () => deliverProcessedSourceReplicationStart(
+      {deliver: async () => buildDeliveryEnvelope({acknowledged: true}, splitPostCustody)},
+      'node-a/service/users-p1', {type: 'START'}, 'start failed',
+    ),
+    (error) => {
+      assert.equal(error.retryable, true);
+      assert.equal(error.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+      assert.equal(sourceReplicationStartAnswerMayBeLost(error), true);
+      return true;
+    },
+  );
+
+  const mergeSource = await admittedMirrorSource(tapContextOf(t), SOURCE, columns);
+  mergeSource.sqlQueryEngine = source.sqlQueryEngine;
+  const mergePostCustody = await mergeSource.handleStartMergeReplication({
+    partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+    transitionMetadata: mergeMeta,
+  });
+  assert.equal(mergePostCustody.success, false);
+  assert.equal(mergePostCustody.retryable, true);
+  assert.equal(mergePostCustody.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  assert.equal(mergePostCustody.sourceStartOutcome, SOURCE_START_OUTCOME.ANSWER_UNKNOWN,
+    'merge post-custody UNCONFIRMED must set ANSWER_UNKNOWN');
+
+  // (3) UNCONFIRMED wrapping CDC_ERROR_CODE.SHUT_DOWN must still rethrow (not retryable).
+  const shutdownSource = await admittedMirrorSource(tapContextOf(t), SOURCE, columns);
+  shutdownSource.sqlQueryEngine = {
+    managedSplitWorkflow: {
+      reserveSourceMirrorCustody: async () => {
+        throw unconfirmedErr({success: false, errorCode: CDC_ERROR_CODE.SHUT_DOWN});
+      },
+    },
+    managedMergeWorkflow: {
+      reserveSourceMirrorCustody: async () => {
+        throw unconfirmedErr({success: false, errorCode: CDC_ERROR_CODE.SHUT_DOWN});
+      },
+    },
+  };
+  await assert.rejects(
+    () => shutdownSource.handleStartSplitReplication({
+      partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+      transitionMetadata: splitMeta,
+    }),
+    /did not land/u,
+    'split SHUT_DOWN UNCONFIRMED must rethrow unchanged',
+  );
+  await assert.rejects(
+    () => shutdownSource.handleStartMergeReplication({
+      partitionId: SOURCE, tableId: TABLE_ID, tableName: 'users',
+      transitionMetadata: mergeMeta,
+    }),
+    /did not land/u,
+    'merge SHUT_DOWN UNCONFIRMED must rethrow unchanged',
   );
 });

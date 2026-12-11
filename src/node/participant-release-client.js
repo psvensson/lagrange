@@ -97,10 +97,11 @@ function participantReleaseRequestBudget(owner, deadlineAtMs, ceilingAtMs) {
     timeoutMs});
 }
 
-function observationUnavailable(request, nodeId, reason = null) {
+function observationUnavailable(request, nodeId, reason = null, deliveryState = null) {
   return releaseAnswer(OUTCOME.UNAVAILABLE, request,
     {missingFact: MISSING_FACT.REPLICA_RELEASE_REPLY, owner: nodeId,
       ...captureReleaseInspectTarget(request, nodeId),
+      ...(deliveryState === null ? {} : {deliveryState}),
       ...(reason === null ? {} : {reason}), retryAfterMs: BOUND.PAUSE_RETRY_AFTER_MS});
 }
 
@@ -130,10 +131,10 @@ function participantReleaseDeliveryAnswer(delivery, prepared, nodeId) {
   const result = answer?.[PARTICIPANT_RELEASE_RESULT_FIELD];
   if (isDeliveredTransportDeliveryOutcome(transport) &&
       result && typeof result === 'object') return result;
-  return prepared.observation &&
+  const reason = prepared.observation &&
     transport.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ?
-    observationUnavailable(prepared.request, nodeId, transport.reasonCode) :
-    observationUnavailable(prepared.request, nodeId);
+    transport.reasonCode : null;
+  return observationUnavailable(prepared.request, nodeId, reason, transport.deliveryState);
 }
 
 function precheckParticipantReleaseRequest(owner, nodeId, request, prepared) {
@@ -193,7 +194,7 @@ function handleParticipantReleaseDeliveryError(
   const reason = prepared.observation &&
     delivery.reasonCode === TRANSPORT_DELIVERY_OUTCOME_REASON_CODE.MESSAGE_TIMEOUT ?
     delivery.reasonCode : String(error?.message ?? error);
-  return observationUnavailable(prepared.request, nodeId, reason);
+  return observationUnavailable(prepared.request, nodeId, reason, delivery.deliveryState);
 }
 
 async function askParticipantRelease(owner, nodeId, request, trace) {

@@ -29,7 +29,7 @@ import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {
   extractTypedFailureDiagnosticFields,
-  isRetryableManagedSplitExecutionFailure,
+  resolvePersistedFailureRetryableField,
 } from './managed-split-retry-policy.js';
 
 const LOCAL_STR_OBJECT = 'object';
@@ -131,7 +131,7 @@ class ManagedSplitWorkflowPersistenceMethods {
         message: error?.message || QUERY_ERROR_MSG.TABLE_SPLIT_START_FAILED,
         failedAt: new Date(this.now()).toISOString(),
         ...extractTypedFailureDiagnosticFields(error),
-        ...(isRetryableManagedSplitExecutionFailure(error) ? {retryable: true} : {}),
+        ...resolvePersistedFailureRetryableField(error),
         ...(timeoutClassification ? {timeoutClassification} : {}),
       };
       // Pre-cutover only: after the cutover the failure is a typed

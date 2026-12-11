@@ -11,7 +11,14 @@ import {ERRORS} from '../constants/index.js';
 import {RAFT_ROLE} from '../raft/constants.js';
 import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
-import {forwardSourceReplicationStart} from './managed-source-replication-start-delivery.js';
+import {
+  SOURCE_START_OUTCOME,
+  forwardSourceReplicationStart,
+} from './managed-source-replication-start-delivery.js';
+import {
+  isControlPlaneWriterShutDown,
+} from '../control-plane/control-plane-error-classification.js';
+import {RECORD_CHANGE_OUTCOME} from './managed-workflow-record-store.js';
 import {
   PARTITION_SERVICE_ERROR_MSG,
   PARTITION_SERVICE_LOG_MSG,
@@ -156,6 +163,21 @@ function consumeAuthorizedPredecessors(service, handle, family) {
 
 function rejected(error, details = null) {
   return {success: false, error, ...(details || {})};
+}
+
+function unconfirmedStartRecordRejection(error, custodyAcquired) {
+  if (error?.recordChangeOutcome !== RECORD_CHANGE_OUTCOME.UNCONFIRMED ||
+      isControlPlaneWriterShutDown(error)) {
+    return null;
+  }
+  return rejected(error.message, {
+    retryable: true,
+    deferRetry: true,
+    recordChangeOutcome: RECORD_CHANGE_OUTCOME.UNCONFIRMED,
+    ...(custodyAcquired ?
+      {sourceStartOutcome: SOURCE_START_OUTCOME.ANSWER_UNKNOWN} :
+      {}),
+  });
 }
 
 function snapshotExecutionMetadata(metadata) {
@@ -337,6 +359,7 @@ class PartitionServiceSourceReplicationStartMethods {
 
   async authorizeAndRunSplitReplication(handle) {
     const workflow = this.sqlQueryEngine?.managedSplitWorkflow;
+    let custodyAcquired = false;
     try {
       const custodyGate = await resolveAuthorizedBackfillCustody(
         this, handle, WORKFLOW_FAMILY.SPLIT);
@@ -355,6 +378,7 @@ class PartitionServiceSourceReplicationStartMethods {
         );
       }
       await acquireSourceCustody(this, handle, WORKFLOW_FAMILY.SPLIT, RECOVERED_SPLIT_PHASES);
+      custodyAcquired = true;
       const custodyAbort = evaluateSourceStartAbort({
         service: this, handle, activeHandle: this.splitReplication,
         leaderRole: RaftRole.LEADER,
@@ -380,6 +404,11 @@ class PartitionServiceSourceReplicationStartMethods {
       refreshAuthorizedReplayQueue(this, handle, RECOVERED_SPLIT_PHASES, WORKFLOW_FAMILY.SPLIT);
     } catch (error) {
       invokeStartMethod(this, START_METHOD.DISCARD_SPLIT, handle);
+      const retryableRejection = unconfirmedStartRecordRejection(
+        error, custodyAcquired);
+      if (retryableRejection) {
+        return retryableRejection;
+      }
       throw error;
     }
     handle.authorized = true;
@@ -484,6 +513,7 @@ class PartitionServiceSourceReplicationStartMethods {
 
   async authorizeAndRunMergeReplication(handle) {
     const workflow = this.sqlQueryEngine?.managedMergeWorkflow;
+    let custodyAcquired = false;
     try {
       const custodyGate = await resolveAuthorizedBackfillCustody(
         this, handle, WORKFLOW_FAMILY.MERGE);
@@ -502,6 +532,7 @@ class PartitionServiceSourceReplicationStartMethods {
         );
       }
       await acquireSourceCustody(this, handle, WORKFLOW_FAMILY.MERGE, RECOVERED_MERGE_PHASES);
+      custodyAcquired = true;
       const custodyAbort = evaluateSourceStartAbort({
         service: this, handle, activeHandle: this.mergeReplication,
         leaderRole: RaftRole.LEADER,
@@ -527,6 +558,11 @@ class PartitionServiceSourceReplicationStartMethods {
       refreshAuthorizedReplayQueue(this, handle, RECOVERED_MERGE_PHASES, WORKFLOW_FAMILY.MERGE);
     } catch (error) {
       invokeStartMethod(this, START_METHOD.DISCARD_MERGE, handle);
+      const retryableRejection = unconfirmedStartRecordRejection(
+        error, custodyAcquired);
+      if (retryableRejection) {
+        return retryableRejection;
+      }
       throw error;
     }
     handle.authorized = true;

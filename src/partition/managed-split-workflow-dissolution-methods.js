@@ -7,8 +7,8 @@ import {
 } from './managed-split-descriptor-cleanup.js';
 import {SIBLING_DESCRIPTOR_ACTION} from './partition-sibling-descriptor-effect.js';
 import {submitSplitSiblingDescriptor} from './managed-split-sibling-descriptor.js';
-import {RECORD_UNCHANGED, refuseRecordChange} from './managed-workflow-record-store.js';
-import {hasPendingSourceGrants} from './managed-workflow-record-store.js';
+import {RECORD_UNCHANGED, hasPendingSourceGrants, refuseRecordChange} from './managed-workflow-record-store.js';
+import {isRetryableManagedSplitExecutionFailure} from './managed-split-retry-policy.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -447,13 +447,18 @@ class ManagedSplitWorkflowDissolutionMethods {
    * @private
    */
   reportIncompleteGroupRetirement(workflowId, partitionId, error, redrive) {
-    if (!Array.isArray(error?.unacknowledged)) {
+    const hasUnacknowledged = Array.isArray(error?.unacknowledged);
+    if (!hasUnacknowledged && !isRetryableManagedSplitExecutionFailure(error)) {
       return;
     }
-    this.groupRetirementRedrive.report({workflowId, partitionId,
-      unacknowledged: error.unacknowledged,
-      superseded: error.superseded === true,
-      membershipUnavailable: error.membershipUnavailable === true, redrive});
+    this.groupRetirementRedrive.report({
+      workflowId,
+      partitionId,
+      unacknowledged: hasUnacknowledged ? error.unacknowledged : [],
+      superseded: error?.superseded === true,
+      membershipUnavailable: error?.membershipUnavailable === true,
+      redrive,
+    });
   }
 
   /**

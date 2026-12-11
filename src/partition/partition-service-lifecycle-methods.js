@@ -196,6 +196,8 @@ class PartitionServiceLifecycleMethods {
       return this.shutdownSettlement;
     }
     this.isShutdown = true;
+    this.pendingSplitReplicationResumePromise = null;
+    this.pendingMergeReplicationResumePromise = null;
     stopReplicaAdmission(this);
     this.initialized = false;
     const {promise, resolve, reject} = Promise.withResolvers();

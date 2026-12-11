@@ -90,7 +90,10 @@ import {
 } from '../control-plane/control-plane-system-table-gateway.js';
 import {PRESSURE_WORK_CLASS} from '../control-plane/pressure-governor.js';
 import {RESUME_TRIGGER} from './partition-constants.js';
-import {WORKFLOW_CLAIM_RESULT} from '../workflow/workflow-constants.js';
+import {
+  RECORD_CHANGE_OUTCOME,
+  WORKFLOW_CLAIM_RESULT,
+} from '../workflow/workflow-constants.js';
 import {
   readWaitClock,
   reportWaitBoundSpent,
@@ -106,21 +109,6 @@ const RECORD_CHANGE_ATTEMPTS_WAIT = Object.freeze({
 });
 const STATE_COLUMN = 'partition_transition_state';
 const READ_BASE_OPTION = 'readBase';
-
-// What one record change came to.
-const RECORD_CHANGE_OUTCOME = Object.freeze({
-  // Written by this change (or its lost acknowledgement recognised).
-  ACCEPTED: 'accepted',
-  // The change's postcondition already held on the record: nothing written.
-  ALREADY_APPLIED: 'already-applied',
-  // The change's precondition is false on the authoritative record.
-  REFUSED: 'refused',
-  // The record is no longer this owner's workflow.
-  SUPERSEDED: 'superseded',
-  // Nothing could be decided (no authoritative answer, a lagging read, the
-  // bounded attempts spent): nothing written, nothing adopted.
-  UNCONFIRMED: 'unconfirmed',
-});
 
 const LANDED_OUTCOMES = Object.freeze(new Set([
   RECORD_CHANGE_OUTCOME.ACCEPTED,
@@ -557,18 +545,27 @@ function adoptAuthoritative(owner, workflowId, reread) {
   }
 }
 
+function unconfirmedExtra(submitError, submission) {
+  return {submitError, ...(submission?.success === false ? {submission} : {})};
+}
+
+function recordChangeErrorCause(write) {
+  return write?.submitError ??
+    (write?.submission?.success === false ? write.submission : undefined);
+}
+
 /**
  * Decide a refused write from the authoritative re-read (settled or next base).
  * @param {Object} owner
  * @param {string} workflowId
- * @param {Object} attempt - {reread, base, written, next, submitError}.
+ * @param {Object} attempt - {reread, base, written, next, submitError, submission}.
  * @return {Object} {settled} or {base}.
  */
 function decideRefusedWrite(owner, workflowId, attempt) {
-  const {reread, base, written, next, submitError} = attempt;
+  const {reread, base, written, next, submitError, submission} = attempt;
   if (reread === undefined) {
     return {settled: settled(RECORD_CHANGE_OUTCOME.UNCONFIRMED,
-      {submitError})};
+      unconfirmedExtra(submitError, submission))};
   }
   if (reread && sameBytes(reread, written)) {
     // A lost acknowledgement: the record holds exactly this change.
@@ -578,7 +575,8 @@ function decideRefusedWrite(owner, workflowId, attempt) {
   }
   if (rereadLagsBase(reread, base)) {
     return submitError && sameBytes(reread, base) ? {base} :
-      {settled: settled(RECORD_CHANGE_OUTCOME.UNCONFIRMED, {submitError})};
+      {settled: settled(RECORD_CHANGE_OUTCOME.UNCONFIRMED,
+        unconfirmedExtra(submitError, submission))};
   }
   adoptAuthoritative(owner, workflowId, reread);
   return {base: reread};
@@ -621,6 +619,7 @@ async function runChange(owner, workflowId, change, options) {
     // own.
     write: null};
   let submitError = null;
+  let submission = null;
   const startedAtMs = readWaitClock(owner);
   for (let attempt = 0; attempt < MAX_COMPARE_AND_SWAP_ATTEMPTS;
     attempt += 1) {
@@ -635,13 +634,16 @@ async function runChange(owner, workflowId, change, options) {
     const {base, write} = turn;
     const swap = await compareAndSwap(owner, turn.tableId, base, write.encoded);
     submitError = swap.submitError;
+    submission = swap.submission ?? null;
     if (swap.landed) {
       return settled(RECORD_CHANGE_OUTCOME.ACCEPTED, {
         workflow: acknowledge(owner, workflowId, write.written, write.next)});
     }
     const reread = await authoritativeRecordOf(owner, turn.tableId);
-    const decided = decideRefusedWrite(owner, workflowId,
-      {reread, base, written: write.written, next: write.next, submitError});
+    const decided = decideRefusedWrite(owner, workflowId, {
+      reread, base, written: write.written, next: write.next,
+      submitError, submission,
+    });
     if (decided.settled) {
       return decided.settled;
     }
@@ -659,7 +661,8 @@ async function runChange(owner, workflowId, change, options) {
         null}),
     scope: {workflowId, tableId: turn.tableId},
   });
-  return settled(RECORD_CHANGE_OUTCOME.UNCONFIRMED, {submitError});
+  return settled(RECORD_CHANGE_OUTCOME.UNCONFIRMED,
+    unconfirmedExtra(submitError, submission));
 }
 
 // A change's first base: this owner's acknowledged record of the workflow,
@@ -757,39 +760,21 @@ function applyRecordChange(owner, workflowId, change, options) {
     () => runChange(owner, id, change, options));
 }
 
-/**
- * The typed error a change that must land throws when it did not:
- * `superseded` when another owner holds the record (group retirement stops
- * re-driving on it), `unconfirmed` when nothing could be decided.
- * @param {string} workflowId
- * @param {Object} write - applyRecordChange's answer.
- * @return {Error}
- */
 function recordChangeRefusedError(workflowId, write) {
-  return Object.assign(new Error(RECORD_CHANGE_ERROR_MSG.REFUSED +
-    `${workflowId} (${write.outcome}` +
-    `${write.refusal ? `: ${write.refusal.reason}` : ''})`), {
-    recordChangeOutcome: write.outcome,
-    refusal: write.refusal ?? null,
+  const cause = recordChangeErrorCause(write);
+  const message = RECORD_CHANGE_ERROR_MSG.REFUSED + `${workflowId} (${write.outcome}` +
+    `${write.refusal ? `: ${write.refusal.reason}` : ''})`;
+  return Object.assign(new Error(message, cause !== undefined ? {cause} : undefined), {
+    recordChangeOutcome: write.outcome, refusal: write.refusal ?? null,
     superseded: write.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
-    unacknowledged: [],
-    acknowledgedReplicaIds: [],
+    unacknowledged: [], acknowledgedReplicaIds: [],
   });
 }
 
 export {
-  authoritativeRecordOf,
-  acknowledgeMirrorCustodyRelease,
-  RECORD_CHANGE_KIND,
-  RECORD_CHANGE_OUTCOME,
-  RECORD_CHANGE_REFUSAL,
-  RECORD_CLEARED,
-  RECORD_UNCHANGED,
-  INDEX_BUILD_RECORD_STATE,
-  SCHEMA_MIGRATION_RECORD_STATE,
-  applyRecordChange,
-  forgetWorkflowRecord,
-  isRefusal as isRecordRefusal,
-  recordChangeRefusedError,
-  refuseRecordChange,
+  authoritativeRecordOf, acknowledgeMirrorCustodyRelease, RECORD_CHANGE_KIND,
+  RECORD_CHANGE_OUTCOME, RECORD_CHANGE_REFUSAL, RECORD_CLEARED, RECORD_UNCHANGED,
+  INDEX_BUILD_RECORD_STATE, SCHEMA_MIGRATION_RECORD_STATE, applyRecordChange,
+  forgetWorkflowRecord, isRefusal as isRecordRefusal, recordChangeErrorCause,
+  recordChangeRefusedError, refuseRecordChange,
 };

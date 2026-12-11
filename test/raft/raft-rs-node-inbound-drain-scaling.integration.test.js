@@ -75,7 +75,7 @@ class DrainWorld {
     this.delivered = new Map();
     this.stepped = new Map();
     this.stepLog = [];
-    this.lastHeartbeat = new Map();
+    this.lastAppend = new Map();
     this.nodeOfReplica = new Map();
     this.nodeClocks = new Map(NODES.map((node) => [node, this.nodeClock(node)]));
     this.groups = [];
@@ -148,8 +148,8 @@ class DrainWorld {
         signatureOf(envelope.message));
     }
     if (this.nodeOfReplica.get(to) === MEASURED_NODE &&
-        envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT) {
-      this.lastHeartbeat.set(group.partitionId, {to, envelope});
+        envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.APPEND) {
+      this.lastAppend.set(group.partitionId, {to, envelope});
     }
     group.cluster.node(to).step(envelope);
   }
@@ -214,15 +214,15 @@ class DrainWorld {
     this.stepLog = [];
     this.recording = true;
     const [first, ...rest] = this.groups;
-    const burstOf = this.lastHeartbeat.get(first.partitionId);
+    const burstOf = this.lastAppend.get(first.partitionId);
     assert.ok(this.groups.every((group) =>
-      this.lastHeartbeat.has(group.partitionId)),
-    'every measured replica received a heartbeat to replay');
+      this.lastAppend.has(group.partitionId)),
+    'every measured replica received an append to replay');
     for (let copy = 0; copy < FAIRNESS_BURST; copy += 1) {
       this.deliver(first, burstOf.to, burstOf.envelope);
     }
     for (const group of rest) {
-      const single = this.lastHeartbeat.get(group.partitionId);
+      const single = this.lastAppend.get(group.partitionId);
       this.deliver(group, single.to, single.envelope);
     }
     await this.run(TAIL_MS);
@@ -246,7 +246,7 @@ class DrainWorld {
     this.stepLog = [];
     this.recording = true;
     for (const group of this.groups) {
-      const replay = this.lastHeartbeat.get(group.partitionId);
+      const replay = this.lastAppend.get(group.partitionId);
       for (let copy = 0; copy < MULTI_GROUP_BURST_PER_GROUP; copy += 1) {
         this.deliver(group, replay.to, replay.envelope);
       }
@@ -288,7 +288,7 @@ class DrainWorld {
     const trio = this.groups.slice(0, 3);
     const perGroup = 30;
     for (const group of trio) {
-      const replay = this.lastHeartbeat.get(group.partitionId);
+      const replay = this.lastAppend.get(group.partitionId);
       for (let copy = 0; copy < perGroup; copy += 1) {
         this.deliver(group, replay.to, replay.envelope);
       }
@@ -392,7 +392,7 @@ test('microtask-only peer delivery hops do not reset drainInbound turn budget or
     let elapsedPerStepMs = 0;
     let steppedCount = 0;
     let measuring = false;
-    let lastHeartbeat = null;
+    let lastAppend = null;
     const replicaIds = NODES.map((n) => `mt-g0-${n}`);
     const cluster = new PartitionNodeCluster({
       partitionId: 'mt-g0',
@@ -401,8 +401,8 @@ test('microtask-only peer delivery hops do not reset drainInbound turn budget or
       sendFor: (_from, address, envelope) => {
         const to = cluster.replicaIdOf(address);
         if (to === replicaIds[0] &&
-            envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.HEARTBEAT) {
-          lastHeartbeat = envelope;
+            envelope.message.msgType === RAFT_RS_MESSAGE_TYPE.APPEND) {
+          lastAppend = envelope;
         }
         if (!measuring) {
           clock.setTimeout(() => cluster.node(to).step(envelope), LINK_DELAY_MS);
@@ -431,20 +431,21 @@ test('microtask-only peer delivery hops do not reset drainInbound turn budget or
         clock.advance(1);
         await settleHost();
       }
-      assert.ok(lastHeartbeat, 'measured follower received a heartbeat to replay');
+      assert.ok(lastAppend, 'measured follower received an append to replay');
       for (const id of replicaIds) cluster.node(id).stopScheduling();
       for (let i = 0; i < TAIL_MS; i += 1) {
         clock.advance(1);
         await settleHost();
       }
 
-      // Enqueue 24 envelopes onto replicaIds[0] (whose Ready sends a heartbeat
-      // response that resolves via queueMicrotask) and arm a 0ms macrotask timer.
+      // Enqueue 24 non-coalescing APPEND envelopes onto replicaIds[0] (whose
+      // Ready sends an append response that resolves via queueMicrotask) and
+      // arm a 0ms macrotask timer.
       measuring = true;
       elapsedPerStepMs = 6;
       const BURST = 24;
       for (let i = 0; i < BURST; i += 1) {
-        cluster.node(replicaIds[0]).step(lastHeartbeat);
+        cluster.node(replicaIds[0]).step(lastAppend);
       }
       let stepsWhenMacrotaskTimerFired = -1;
       clock.setTimeout(() => {

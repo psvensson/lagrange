@@ -13,6 +13,7 @@ import {
   CONTROL_PLANE_READINESS_DIMENSION,
 } from '../control-plane/control-plane-readiness-constants.js';
 import {
+  RECORD_CHANGE_OUTCOME,
   WORKFLOW_CLAIM_RESULT,
 } from '../workflow/workflow-constants.js';
 import {
@@ -20,7 +21,6 @@ import {
   RESUME_TRIGGER,
 } from './partition-constants.js';
 
-const RECORD_CHANGE_SUPERSEDED = 'superseded';
 const WORKFLOW_RECORD_NOT_HELD = 'Workflow record not held by this owner ' +
   'at apply time; the irreversible step is refused for ';
 
@@ -122,14 +122,19 @@ async function renewWorkflowOwnershipCore(
     renew: true, attempt,
   });
   if (claim.accepted !== true) {
+    const cause = claim.cause ?? undefined;
     throw Object.assign(
       new Error(
         ownershipLostMessage +
         ` (${workflowId}: ${String(
           claim.result || WORKFLOW_CLAIM_RESULT.UNKNOWN,
         )})`,
+        cause !== undefined ? {cause} : undefined,
       ),
-      {superseded: claim.outcome === RECORD_CHANGE_SUPERSEDED},
+      {
+        recordChangeOutcome: claim.outcome ?? null,
+        superseded: claim.outcome === RECORD_CHANGE_OUTCOME.SUPERSEDED,
+      },
     );
   }
   return {
@@ -171,13 +176,29 @@ function registerWorkflowWithClaim(owner, record, tableInfo) {
  */
 async function assertWorkflowRecordHeld(owner, workflowId, states = null, attempt) {
   const workflow = owner.workflowCoordinator.getWorkflowById(workflowId);
-  const held = workflow &&
-    workflow.workflowOwnerId === owner.workflowOwnerId &&
-    (await owner.workflowCoordinator.claimWorkflow(workflowId,
-      {renew: true, requireStates: states, attempt})).accepted === true;
-  if (!held) {
+  if (!workflow || workflow.workflowOwnerId !== owner.workflowOwnerId) {
     throw Object.assign(new Error(WORKFLOW_RECORD_NOT_HELD + workflowId), {
-      superseded: true, unacknowledged: [], acknowledgedReplicaIds: []});
+      recordChangeOutcome: null,
+      superseded: true,
+      unacknowledged: [],
+      acknowledgedReplicaIds: [],
+    });
+  }
+  const claim = await owner.workflowCoordinator.claimWorkflow(workflowId,
+    {renew: true, requireStates: states, attempt});
+  if (claim?.accepted !== true) {
+    const unconfirmed = claim?.outcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED;
+    const cause = claim?.cause ?? undefined;
+    throw Object.assign(
+      new Error(WORKFLOW_RECORD_NOT_HELD + workflowId,
+        cause !== undefined ? {cause} : undefined),
+      {
+        recordChangeOutcome: claim?.outcome ?? null,
+        superseded: !unconfirmed,
+        unacknowledged: [],
+        acknowledgedReplicaIds: [],
+      },
+    );
   }
 }
 

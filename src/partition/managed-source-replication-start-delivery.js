@@ -181,6 +181,9 @@ function copyStartRefusalCodes(error, delivered, refusal, transport) {
   if (isNonEmptyString(refusal.reasonCode)) {
     error.reasonCode = refusal.reasonCode;
   }
+  if (isNonEmptyString(refusal.recordChangeOutcome)) {
+    error.recordChangeOutcome = refusal.recordChangeOutcome;
+  }
 }
 
 function buildStartRefusalError(transport, answer, delivered, errorMessage) {
@@ -290,6 +293,8 @@ async function forwardSourceReplicationStart(messageRouter, address, message) {
       deferRetry: error.deferRetry === true, retryAfterMs: error.retryAfterMs,
       ...(isNonEmptyString(error.code) ? {code: error.code} : {}),
       ...(isNonEmptyString(error.reasonCode) ? {reasonCode: error.reasonCode} : {}),
+      ...(isNonEmptyString(error.recordChangeOutcome) ?
+        {recordChangeOutcome: error.recordChangeOutcome} : {}),
       ...(sourceReplicationStartAnswerMayBeLost(error) ?
         {sourceStartOutcome: SOURCE_START_OUTCOME.ANSWER_UNKNOWN} : {})};
   }
@@ -308,6 +313,7 @@ async function startSourceReplicationWithConfirmation({start, isRetryable, confi
 
 export {
   SOURCE_REPLICATION_START_ERROR_CODE,
+  SOURCE_START_OUTCOME,
   deliverProcessedSourceReplicationStart,
   deliverSourceReplicationStartToPartition,
   forwardSourceReplicationStart,

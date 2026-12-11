@@ -31,6 +31,7 @@ import {
 import {acknowledgeSourceStartAtRecordTurn, mergeStartAuthorization} from
   './managed-source-replication-start-authorization.js';
 import {buildManagedOwnershipRefusalOutcome} from './managed-split-retry-policy.js';
+import {resolveMergeAbortRedrivePartitionId} from './managed-merge-workflow-dissolution-methods.js';
 
 const LOCAL_STR_PARTITION_MERGE_WORKFLOW = 'partition:merge:workflow';
 const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
@@ -501,33 +502,26 @@ class ManagedMergeWorkflowExecutionGateMethods {
    */
   async abortMergeOnSourceFailure(workflowId, ackStatus) {
     const workflow = this.resolveWorkflowState(workflowId);
-    if (this.isMergeWorkflowStateUnavailable(workflow)) {
-      return false;
-    }
+    if (this.isMergeWorkflowStateUnavailable(workflow)) return false;
+    const partitionId = resolveMergeAbortRedrivePartitionId(workflow);
+    const attempt = workflow.metadata?.workflowAttempt;
     if (workflow.status === PARTITION_TRANSITION_STATE.FAILED) {
+      this.groupRetirementRedrive?.settle?.(workflowId, partitionId, attempt);
       return true;
     }
     if (endsSourceExecutionAttempt(workflow.status)) {
+      this.groupRetirementRedrive?.settle?.(workflowId, partitionId, attempt);
       return false;
     }
     if (!PRE_CUTOVER_MERGE_STATES.has(workflow.status)) {
-      this.logger.error(
-        MANAGED_MERGE_LOG_MSG.POST_CUTOVER_SOURCE_FAILURE_RECORDED,
-        {workflowId, status: workflow.status, ackStatus},
-      );
+      this.groupRetirementRedrive?.settle?.(workflowId, partitionId, attempt);
+      this.logger.error(MANAGED_MERGE_LOG_MSG.POST_CUTOVER_SOURCE_FAILURE_RECORDED,
+        {workflowId, status: workflow.status, ackStatus});
       return false;
     }
-
-    // The FAILED persist AND the target teardown run in one FIFO owner-
-    // lane slot: nothing can interleave a cutover between them, and any
-    // cutover step enqueued later re-validates against the FAILED status.
-    return this.runSerializedOwnerStep(workflow.ownerKey, () =>
-      this.runMergeAbortStep(
-        workflowId,
-        workflow.ownerKey,
-        ackStatus,
-        MERGE_OWNER_STEP_LANE_SUFFIX,
-      ));
+    return this.runMergeAbortWithRedrive(
+      workflow, ackStatus, MERGE_OWNER_STEP_LANE_SUFFIX,
+    );
   }
 
   /**

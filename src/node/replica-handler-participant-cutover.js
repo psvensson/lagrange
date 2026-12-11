@@ -134,6 +134,28 @@ function normalizeMemberRefusal(request, answer) {
     {retryAfterMs: BOUND.PAUSE_RETRY_AFTER_MS, ...answer});
 }
 
+function unavailableCohortRefusal(request, answers, members, replicaIdOf) {
+  const index = answers.findIndex((facts) => facts.outcome !== OUTCOME.OBSERVED);
+  if (index === -1) return null;
+  const normalized = normalizeMemberRefusal(request, answers[index]);
+  const blockedReplicaId = replicaIdOf(members[index]);
+  if (!isNonEmptyString(blockedReplicaId) ||
+      isNonEmptyString(normalized?.blockedReplicaId)) {
+    return normalized;
+  }
+  return releaseAnswer(normalized.outcome, {...request, ...normalized},
+    {...normalized, blockedReplicaId});
+}
+
+function blockedDrainRefusalFields(census) {
+  const blockedDrain = census.find((facts) => !isReleaseDrained(facts.work));
+  if (blockedDrain === undefined) return {};
+  return {
+    blockedDrain: {generation: blockedDrain.generation, work: blockedDrain.work},
+    blockedReplicaId: blockedDrain.generation.replicaId,
+  };
+}
+
 async function resumeCohort(handler, service, request, release, attempt, trace, census,
   fields = {}) {
   // Both first-origin and current-origin releases must re-establish control
@@ -317,53 +339,30 @@ function isRevalidatableSqlTransactionsCohort(service, census) {
       isCurrentOriginRevalidatableQueryCensus(facts, {originRequired: true}));
 }
 
-async function refreshPausedControlCohort(
-  handler,
-  service,
-  release,
-  attempt,
-  trace,
-  pausedCensus,
-) {
+async function refreshPausedControlCohort(handler, service, request, release, attempt, trace,
+  pausedCensus) {
   const local = pausedCensus.find((facts) =>
     facts?.generation?.replicaId === service.replicaId);
   if (!(local?.work?.appliedIndex > 0) ||
       !Number.isSafeInteger(local?.membership?.term)) {
-    return pausedCensus;
+    return {census: pausedCensus, refusal: null};
   }
-  const observed = await actOnCohort(
-    handler,
-    release,
-    attempt,
-    trace,
-    ACTION.OBSERVE_APPLIED_POSITION,
-    pausedCensus,
-    {
-      origin: {
-        originIndex: local.work.appliedIndex,
-        originTerm: local.membership.term,
-      },
-    },
-  );
-  if (unavailableCensus(observed) !== null) return pausedCensus;
-  const refreshed = await actOnCohort(
-    handler,
-    release,
-    attempt,
-    trace,
-    ACTION.PAUSE,
-    pausedCensus,
-  );
-  return unavailableCensus(refreshed) === null ? refreshed : pausedCensus;
+  const replicaIdOf = (facts) => facts?.generation?.replicaId;
+  const observed = await actOnCohort(handler, release, attempt, trace,
+    ACTION.OBSERVE_APPLIED_POSITION, pausedCensus,
+    {origin: {originIndex: local.work.appliedIndex, originTerm: local.membership.term}});
+  const observedRefusal = unavailableCohortRefusal(
+    {...request, release}, observed, pausedCensus, replicaIdOf);
+  if (observedRefusal !== null) return {census: pausedCensus, refusal: observedRefusal};
+  const refreshed = await actOnCohort(handler, release, attempt, trace, ACTION.PAUSE, pausedCensus);
+  const refreshedRefusal = unavailableCohortRefusal(
+    {...request, release}, refreshed, pausedCensus, replicaIdOf);
+  return refreshedRefusal === null ?
+    {census: refreshed, refusal: null} :
+    {census: pausedCensus, refusal: refreshedRefusal};
 }
 
-function refusedRevalidatableControlCohort(
-  service,
-  request,
-  release,
-  attempt,
-  census,
-) {
+function refusedRevalidatableControlCohort(service, request, release, attempt, census) {
   const local = census.find((facts) =>
     facts?.generation?.replicaId === service.replicaId);
   const defect = local ?
@@ -372,6 +371,7 @@ function refusedRevalidatableControlCohort(
   return attemptRefusal(
     {...request, release},
     defect ?? OUTCOME.CENSUS_REFUSED,
+    defect === OUTCOME.DRAIN_PENDING ? blockedDrainRefusalFields(census) : {},
   );
 }
 
@@ -380,23 +380,13 @@ async function proveCurrentControlCohort(handler, service, request,
   let census = pausedCensus;
   if (!cleanCurrentControlCohort(service, release, attempt, census)) {
     if (!isRevalidatableSqlTransactionsCohort(service, census)) return null;
-    census = await refreshPausedControlCohort(
-      handler,
-      service,
-      release,
-      attempt,
-      trace,
-      census,
-    );
+    const {census: refreshed, refusal} = await refreshPausedControlCohort(
+      handler, service, request, release, attempt, trace, census);
+    if (refusal !== null) return refusal;
+    census = refreshed;
     if (!cleanCurrentControlCohort(service, release, attempt, census)) {
       return isRevalidatableSqlTransactionsCohort(service, census) ?
-        refusedRevalidatableControlCohort(
-          service,
-          request,
-          release,
-          attempt,
-          census,
-        ) :
+        refusedRevalidatableControlCohort(service, request, release, attempt, census) :
         null;
     }
   }
@@ -478,6 +468,26 @@ function cohortMatchesOpenLeaderConsensus(release, census, local) {
     facts.leaderReplicaId === local.leaderReplicaId);
 }
 
+function canRefuseUnavailableOpenControl(service, release, own, census) {
+  if (!isUnchangedOpenControlLeader(service, own) ||
+      own.buildDigest !== release.targetBuildDigest ||
+      !isCurrentOriginRevalidatableQueryCensus(own, {originRequired: true})) {
+    return false;
+  }
+  return census.every((facts) => facts.outcome !== OUTCOME.OBSERVED ||
+    (facts.buildDigest === release.targetBuildDigest &&
+      isCurrentOriginRevalidatableQueryCensus(facts, {originRequired: true})));
+}
+
+function isNonDestructiveReadOnlyDefect(release, census, local, defect, allUnpaused) {
+  if (!census.every((facts) => facts.buildDigest === release.targetBuildDigest)) {
+    return false;
+  }
+  if (defect === OUTCOME.DRAIN_PENDING) return allUnpaused;
+  if (defect !== OUTCOME.STALE && defect !== OUTCOME.CENSUS_REFUSED) return false;
+  return allUnpaused || !cohortMatchesOpenLeaderConsensus(release, census, local);
+}
+
 function readOnlyControlCutoverAnswer(service, request, release, attempt, own, census) {
   const local = census.find((facts) =>
     facts?.generation?.replicaId === service.replicaId);
@@ -492,13 +502,9 @@ function readOnlyControlCutoverAnswer(service, request, release, attempt, own, c
   if (allUnpaused && defect === null) {
     return releaseAnswer(OUTCOME.CUT_OVER, {...request, release}, {release, census});
   }
-  const allMatchingBuild = census.every((facts) =>
-    facts.buildDigest === release.targetBuildDigest);
-  const nonDestructiveDefect = defect === OUTCOME.STALE ||
-    defect === OUTCOME.CENSUS_REFUSED;
-  if (allMatchingBuild && nonDestructiveDefect &&
-      (allUnpaused || !cohortMatchesOpenLeaderConsensus(release, census, local))) {
-    return attemptRefusal({...request, release}, defect);
+  if (isNonDestructiveReadOnlyDefect(release, census, local, defect, allUnpaused)) {
+    return attemptRefusal({...request, release}, defect,
+      defect === OUTCOME.DRAIN_PENDING ? blockedDrainRefusalFields(census) : {});
   }
   return null;
 }
@@ -508,10 +514,11 @@ function readOnlyControlCutoverAnswer(service, request, release, attempt, own, c
 // verify all committed voters with a fresh read-only INSPECT first. Only when
 // every voter is OBSERVED, drained, schema-enforced and defect-free without
 // pausing do we answer CUT_OVER without interrupting sql_transactions-p1 writes.
-// Transient consensus disagreement (STALE / CENSUS_REFUSED) refuses the
-// dependent check without destructively pausing OPEN sql_transactions-p1; any
-// missing voter, synced paused follower, pending drain/proposal, build/schema
-// mismatch, or state change returns null so runCutoverAttempt enters PAUSE.
+// Transient unavailability (UNAVAILABLE), unpaused drain lag (DRAIN_PENDING), or
+// consensus disagreement (STALE / CENSUS_REFUSED) refuses the dependent check
+// fail-closed without destructively pausing OPEN sql_transactions-p1; any synced
+// paused follower, build/schema mismatch, or leader/state change returns null so
+// runCutoverAttempt enters PAUSE.
 async function tryReadOnlyCurrentControlCutover(handler, service, request, trace) {
   if (!isEligibleOpenControlReadOnlyProbe(service, request)) return null;
   const own = await readParticipantReleaseFacts(handler, service,
@@ -526,7 +533,13 @@ async function tryReadOnlyCurrentControlCutover(handler, service, request, trace
   const attempt = buildCutoverAttempt(service, own, request, null);
   const census = await readCohort(handler, service.partitionId, cohort,
     request.deadlineAtMs, trace);
-  if (unavailableCensus(census) !== null) return null;
+  const unavailable = unavailableCohortRefusal(
+    {...request, release}, census, cohort, (member) => member?.replicaId);
+  if (unavailable !== null) {
+    return unavailable.outcome === OUTCOME.UNAVAILABLE &&
+      canRefuseUnavailableOpenControl(service, release, own, census) ?
+      unavailable : null;
+  }
   return readOnlyControlCutoverAnswer(service, request, release, attempt, own, census);
 }
 

@@ -33,7 +33,10 @@ import {
 } from './partition-constants.js';
 import {splitCleanupRefusal} from './managed-split-descriptor-cleanup.js';
 import {mergeTargetCleanupRefusal} from './managed-merge-target-cleanup.js';
-import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
+import {
+  RECORD_CHANGE_OUTCOME,
+  RECORD_CHANGE_REFUSAL,
+} from './managed-workflow-record-store.js';
 import {WORKFLOW_CLAIM_RESULT} from '../workflow/workflow-constants.js';
 
 const LOCAL_STR_OBJECT = 'object';
@@ -131,9 +134,23 @@ function isRetryablePlacementAdmissionFailure(errorOrFailure) {
   );
 }
 
+const NON_RETRYABLE_RECORD_CHANGE_OUTCOMES = Object.freeze(new Set([
+  RECORD_CHANGE_OUTCOME.REFUSED,
+  RECORD_CHANGE_OUTCOME.SUPERSEDED,
+]));
+
+function isExplicitlyNonRetryableManagedSplitFailure(errorOrFailure) {
+  return isControlPlaneWriterShutDown(errorOrFailure) ||
+    errorOrFailure.retryable === false ||
+    (errorOrFailure.retryable === undefined &&
+      errorOrFailure.cause?.retryable === false) ||
+    NON_RETRYABLE_RECORD_CHANGE_OUTCOMES.has(errorOrFailure.recordChangeOutcome);
+}
+
 function hasStructuredRetryableManagedSplitSignal(errorOrFailure) {
   return errorOrFailure.retryable === true ||
     errorOrFailure.cause?.retryable === true ||
+    errorOrFailure.recordChangeOutcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED ||
     errorOrFailure.reasonCode ===
       REPLICA_OPERATION_REPOSITORY_ERROR_CODE.ENTITY_OPERATION_OBSERVATION_INCOMPLETE ||
     isRetryablePlacementAdmissionFailure(errorOrFailure) ||
@@ -144,8 +161,7 @@ function isRetryableManagedSplitExecutionFailure(errorOrFailure) {
   if (!errorOrFailure || typeof errorOrFailure !== LOCAL_STR_OBJECT) {
     return false;
   }
-  if (isControlPlaneWriterShutDown(errorOrFailure) ||
-      errorOrFailure.retryable === false) {
+  if (isExplicitlyNonRetryableManagedSplitFailure(errorOrFailure)) {
     return false;
   }
   if (hasStructuredRetryableManagedSplitSignal(errorOrFailure) ||
@@ -416,7 +432,33 @@ function extractTypedFailureDiagnosticFields(error) {
   if (typeof error?.reasonCode === 'string' && error.reasonCode.length > 0) {
     fields.reasonCode = error.reasonCode;
   }
+  if (typeof error?.recordChangeOutcome === 'string' &&
+      error.recordChangeOutcome.length > 0) {
+    fields.recordChangeOutcome = error.recordChangeOutcome;
+  }
   return fields;
+}
+
+const PERSISTED_FAILURE_RETRYABLE_FIELD = Object.freeze({
+  RETRYABLE: Object.freeze({retryable: true}),
+  NON_RETRYABLE: Object.freeze({retryable: false}),
+  UNSPECIFIED: Object.freeze({}),
+});
+
+function isNonRetryablePersistedFailure(error) {
+  return isControlPlaneWriterShutDown(error) ||
+    error?.retryable === false ||
+    error?.cause?.retryable === false ||
+    error?.recordChangeOutcome === RECORD_CHANGE_OUTCOME.UNCONFIRMED;
+}
+
+function resolvePersistedFailureRetryableField(error) {
+  if (isRetryableManagedSplitExecutionFailure(error)) {
+    return PERSISTED_FAILURE_RETRYABLE_FIELD.RETRYABLE;
+  }
+  return isNonRetryablePersistedFailure(error) ?
+    PERSISTED_FAILURE_RETRYABLE_FIELD.NON_RETRYABLE :
+    PERSISTED_FAILURE_RETRYABLE_FIELD.UNSPECIFIED;
 }
 
 export {
@@ -427,5 +469,6 @@ export {
   isRetryableManagedSplitTransition,
   resolveForeignPreCutoverSplitDeferral,
   resolveManagedTransitionDeferral,
+  resolvePersistedFailureRetryableField,
   resolveRetryableManagedSplitExecutionDecisionType,
 };

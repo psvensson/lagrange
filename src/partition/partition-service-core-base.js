@@ -318,8 +318,10 @@ class PartitionServiceCoreBase extends EventEmitter {
     this.learnerPromotionWake = createLearnerPromotionWakeState();
     this.splitReplication = null;
     this.splitReplicationRun = null;
+    this.pendingSplitReplicationResumePromise = null;
     this.mergeReplication = null;
     this.mergeReplicationRun = null;
+    this.pendingMergeReplicationResumePromise = null;
     this.splitSnapshotBackfillYieldEveryRows =
       SPLIT_SNAPSHOT_BACKFILL_YIELD_EVERY_ROWS;
   }

@@ -41,6 +41,13 @@ import {
   MERGE_ACK_STATUS,
   buildMergeSourceParticipantKey,
 } from '../../src/partition/merge-ack-constants.js';
+import {
+  assertWorkflowRecordHeld,
+} from '../../src/partition/managed-workflow-ownership-core.js';
+import {
+  RECORD_CHANGE_OUTCOME,
+} from '../../src/partition/managed-workflow-record-store.js';
+import {CDC_ERROR_CODE} from '../../src/cdc/cdc-constants.js';
 import {tablesColumnOf} from './tables-row-defaults.js';
 
 const TABLE_ID = 'tbl-claim';
@@ -578,4 +585,206 @@ test('RF a resume that throws is one WARN, never silent', async (t) => {
   t.match(failed[0]?.fields?.error ?? '', /control plane unavailable/u,
     'naming the error');
   t.equal(owner.steps, 0, 'nothing driven');
+});
+
+test('assertWorkflowRecordHeld: UNCONFIRMED (submitError=null) throws ' +
+  'superseded=false and preserves cause so redrive retries, while ' +
+  'SUPERSEDED/REFUSED throws superseded=true and settles', async (t) => {
+  const store = createStore();
+  const clock = {now: NOW};
+  const scheduler = createScheduler();
+  installRecord(store, 'split');
+  const owner = openOwner(store, 'split', 'n1', {clock, scheduler});
+  owner.readAuthoritativeWorkflowRecord = async () => store.rows.get(TABLE_ID);
+  hydrate(store);
+  await turns();
+  t.equal(owner.steps, 1, 'setup: owner claimed workflow');
+
+  // Inject UNCONFIRMED with submitError=null and resolved failed submission.
+  const shutdownSubmission = {
+    success: false,
+    errorCode: CDC_ERROR_CODE.SHUT_DOWN,
+    error: 'CDC writer shut down',
+  };
+  const realUpdate = store.gateway.updateSystemTableRow;
+  store.gateway.updateSystemTableRow = async () => shutdownSubmission;
+  owner.readAuthoritativeWorkflowRecord = async () => {
+    throw new Error('authoritative reader down');
+  };
+  const unconfirmedErr = await assertWorkflowRecordHeld(
+    owner, WORKFLOW_ID, new Set([PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE]),
+  ).then(() => null, (error) => error);
+  t.ok(unconfirmedErr, 'UNCONFIRMED renewal throws');
+  t.equal(unconfirmedErr.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED,
+    'throws recordChangeOutcome=unconfirmed');
+  t.equal(unconfirmedErr.superseded, false,
+    'UNCONFIRMED must set superseded=false so redrive retries instead of settling');
+  t.same(unconfirmedErr.unacknowledged, [], 'carries empty unacknowledged array');
+  t.equal(unconfirmedErr.cause, shutdownSubmission,
+    'preserves failed submission as Error.cause even when submitError===null');
+
+  // Verify redrive keeps tracking (does NOT settle) when reporting UNCONFIRMED.
+  let redriven = 0;
+  owner.groupRetirementRedrive.report({
+    workflowId: WORKFLOW_ID,
+    partitionId: 'p1-unconfirmed',
+    unacknowledged: unconfirmedErr.unacknowledged,
+    superseded: unconfirmedErr.superseded,
+    redrive: async () => {
+      redriven += 1;
+    },
+  });
+  await turns(20);
+  t.ok(redriven >= 1, 'UNCONFIRMED (superseded=false) triggers redrive instead of settling');
+  t.ok(owner.groupRetirementRedrive.unacknowledged().some(
+    (entry) => entry.partitionId === 'p1-unconfirmed'),
+  'UNCONFIRMED entry stays tracked in groupRetirementRedrive');
+
+  // Genuine state refusal (REFUSED): superseded=true -> settles.
+  store.gateway.updateSystemTableRow = realUpdate;
+  owner.readAuthoritativeWorkflowRecord = async () => store.rows.get(TABLE_ID);
+  const refusedErr = await assertWorkflowRecordHeld(
+    owner, WORKFLOW_ID, new Set([PARTITION_TRANSITION_STATE.FAILED]),
+  ).then(() => null, (error) => error);
+  t.ok(refusedErr, 'state mismatch throws');
+  t.equal(refusedErr.recordChangeOutcome, RECORD_CHANGE_OUTCOME.REFUSED);
+  t.equal(refusedErr.superseded, true, 'REFUSED sets superseded=true');
+  owner.groupRetirementRedrive.report({
+    workflowId: WORKFLOW_ID,
+    partitionId: 'p1-unconfirmed',
+    unacknowledged: refusedErr.unacknowledged,
+    superseded: refusedErr.superseded,
+    redrive: async () => {},
+  });
+  t.equal(owner.groupRetirementRedrive.unacknowledged().some(
+    (entry) => entry.partitionId === 'p1-unconfirmed'), false,
+  'superseded=true settles and removes entry from redrive');
+
+  // Genuine foreign takeover (SUPERSEDED): superseded=true.
+  const row = store.rows.get(TABLE_ID);
+  const meta = JSON.parse(row.partition_transition_metadata);
+  meta.workflowOwnerId = 'foreign-owner';
+  meta.workflowFenceToken += 1;
+  meta.workflowLeaseExpiresAt = NOW + LEASE_MS;
+  row.partition_transition_metadata = JSON.stringify(meta);
+  row.partition_transition_generation = (row.partition_transition_generation ?? 0) + 1;
+  const supersededErr = await assertWorkflowRecordHeld(
+    owner, WORKFLOW_ID, new Set([PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE]),
+  ).then(() => null, (error) => error);
+  t.ok(supersededErr, 'foreign takeover throws');
+  t.equal(supersededErr.recordChangeOutcome, RECORD_CHANGE_OUTCOME.SUPERSEDED);
+  t.equal(supersededErr.superseded, true, 'SUPERSEDED sets superseded=true');
+});
+
+test('reportIncompleteGroupRetirement and reportIncompleteMergeRetirement ' +
+  'report raw thrown retryable submitErrors without .unacknowledged and ' +
+  'ignore non-retryable programming errors', async (t) => {
+  for (const [family, method] of [
+    ['split', 'reportIncompleteGroupRetirement'],
+    ['merge', 'reportIncompleteMergeRetirement'],
+  ]) {
+    const store = createStore();
+    const clock = {now: NOW};
+    const scheduler = createScheduler();
+    const owner = openOwner(store, family, 'n1', {clock, scheduler});
+    let redriveCount = 0;
+    const rawSubmitError = new Error('Message timeout while updating tables');
+    owner[method](WORKFLOW_ID, 'p-submit', rawSubmitError, async () => {
+      redriveCount += 1;
+    });
+    await turns(20);
+    t.ok(redriveCount >= 1,
+      `${family}: raw retryable submitError without .unacknowledged schedules redrive`);
+    t.ok(owner.groupRetirementRedrive.unacknowledged().some(
+      (entry) => entry.partitionId === 'p-submit'),
+    `${family}: raw retryable submitError is tracked with empty unacknowledged`);
+
+    let bugRedrive = 0;
+    owner[method](WORKFLOW_ID, 'p-bug', new TypeError('null deref'), async () => {
+      bugRedrive += 1;
+    });
+    await turns(10);
+    t.equal(bugRedrive, 0, `${family}: non-retryable programming error is ignored`);
+    t.equal(owner.groupRetirementRedrive.unacknowledged().some(
+      (entry) => entry.partitionId === 'p-bug'), false,
+    `${family}: programming error is not tracked in redrive`);
+  }
+});
+
+test('abortMergeOnSourceFailure: UNCONFIRMED abort record write schedules ' +
+  'groupRetirementRedrive and heals to FAILED on retry', async (t) => {
+  const store = createStore();
+  const clock = {now: NOW};
+  const scheduler = createScheduler();
+  const owner = openOwner(store, 'merge', 'n1', {clock, scheduler});
+  owner.getCDCIntegrationService = () => store.gateway;
+  owner.teardownAbortedMergeTarget = async () => {};
+  owner.restoreAbortedMergeSiblings = async () => {};
+  owner.readAuthoritativeWorkflowRecord = async () => store.rows.get(TABLE_ID);
+  const meta = {
+    workflowId: WORKFLOW_ID,
+    workflowAttempt: 1,
+    targetPartitionVersion: 2,
+    sourcePartitionIds: ['pa', 'pb'],
+    targetPartitionIds: ['pm'],
+    participants: {
+      [buildMergeSourceParticipantKey('pa')]: {
+        status: MERGE_ACK_STATUS.BACKFILL_FAILED, fenceToken: 1, acknowledgedAt: NOW,
+      },
+      [buildMergeSourceParticipantKey('pb')]: {
+        status: MERGE_ACK_STATUS.SNAPSHOT_STARTED, fenceToken: 1, acknowledgedAt: NOW,
+      },
+    },
+    workflowOwnerId: owner.workflowOwnerId,
+    workflowFenceToken: 1,
+    workflowLeaseExpiresAt: NOW + LEASE_MS,
+  };
+  store.rows.set(TABLE_ID, {
+    table_id: TABLE_ID,
+    active_partition_version: 1,
+    pending_partition_version: 2,
+    partition_transition_state: PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+    partition_transition_metadata: JSON.stringify(meta),
+    partition_transition_generation: 1,
+  });
+  owner.resolveWorkflowState(WORKFLOW_ID);
+
+  // First abort write returns UNCONFIRMED (zero rows + unreachable authoritative read).
+  const realUpdate = store.gateway.updateSystemTableRow;
+  let failAbortOnce = true;
+  store.gateway.updateSystemTableRow = async (...args) => {
+    if (failAbortOnce) {
+      failAbortOnce = false;
+      return {success: true, affectedRows: 0};
+    }
+    return realUpdate(...args);
+  };
+  owner.readAuthoritativeWorkflowRecord = async () => {
+    if (!failAbortOnce && store.rows.get(TABLE_ID).partition_transition_state !==
+        PARTITION_TRANSITION_STATE.FAILED) {
+      throw new Error('tables leader unreachable during abort');
+    }
+    return store.rows.get(TABLE_ID);
+  };
+
+  let abortErr = null;
+  try {
+    await owner.abortMergeOnSourceFailure(WORKFLOW_ID, MERGE_ACK_STATUS.BACKFILL_FAILED);
+  } catch (error) {
+    abortErr = error;
+  }
+  t.ok(abortErr, 'initial UNCONFIRMED merge abort rejects');
+  t.equal(abortErr.recordChangeOutcome, RECORD_CHANGE_OUTCOME.UNCONFIRMED);
+  t.equal(abortErr.superseded, false);
+
+  // Restore authoritative reader and let groupRetirementRedrive heal the abort.
+  owner.readAuthoritativeWorkflowRecord = async () => store.rows.get(TABLE_ID);
+  await turns(50);
+  scheduler.fireAll();
+  await turns(50);
+  t.equal(store.rows.get(TABLE_ID).partition_transition_state,
+    PARTITION_TRANSITION_STATE.FAILED,
+    'groupRetirementRedrive retried abortMergeOnSourceFailure and landed FAILED');
+  t.same(owner.groupRetirementRedrive.unacknowledged(), [],
+    'settled merge abort removes entry from groupRetirementRedrive');
 });

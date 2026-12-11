@@ -8,6 +8,9 @@ import {
   hasPendingSourceGrants,
   refuseRecordChange,
 } from './managed-workflow-record-store.js';
+import {
+  isRetryableManagedSplitExecutionFailure,
+} from './managed-split-retry-policy.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -68,6 +71,14 @@ function resolveMergeSourceParticipantStatus(workflow, partitionId) {
     ) :
     null;
   return readParticipantCurrentStatus(participant);
+}
+
+function resolveMergeAbortRedrivePartitionId(workflow) {
+  const sourcePartitionIds = workflow?.metadata?.sourcePartitionIds;
+  if (Array.isArray(sourcePartitionIds) && sourcePartitionIds.length > 0) {
+    return String(sourcePartitionIds[0]);
+  }
+  return workflow?.ownerKey ? String(workflow.ownerKey) : '';
 }
 
 /**
@@ -295,13 +306,54 @@ class ManagedMergeWorkflowDissolutionMethods {
    * @private
    */
   reportIncompleteMergeRetirement(workflowId, partitionId, error, redrive) {
-    if (!Array.isArray(error?.unacknowledged)) {
+    const hasUnacknowledged = Array.isArray(error?.unacknowledged);
+    if (!hasUnacknowledged && !isRetryableManagedSplitExecutionFailure(error)) {
       return;
     }
-    this.groupRetirementRedrive.report({workflowId, partitionId,
-      unacknowledged: error.unacknowledged,
-      superseded: error.superseded === true,
-      membershipUnavailable: error.membershipUnavailable === true, redrive});
+    this.groupRetirementRedrive.report({
+      workflowId,
+      partitionId,
+      unacknowledged: hasUnacknowledged ? error.unacknowledged : [],
+      superseded: error?.superseded === true,
+      membershipUnavailable: error?.membershipUnavailable === true,
+      redrive,
+    });
+  }
+
+  /**
+   * Run the serialized merge abort with group-retirement redrive on non-superseded
+   * record write failure (mirrors abortSplitOnSourceFailure).
+   * @param {Object} workflow - Pre-cutover workflow snapshot.
+   * @param {string} ackStatus - The failure MERGE_ACK_STATUS received.
+   * @param {string} ownerStepLaneSuffix - Owner-lane step key suffix.
+   * @return {Promise<boolean>} True when the merge is (now) aborted.
+   * @private
+   */
+  async runMergeAbortWithRedrive(workflow, ackStatus, ownerStepLaneSuffix) {
+    const workflowId = workflow.workflowId;
+    const partitionId = resolveMergeAbortRedrivePartitionId(workflow);
+    const attempt = workflow.metadata?.workflowAttempt;
+    try {
+      const completed = await this.runSerializedOwnerStep(workflow.ownerKey, () =>
+        this.runMergeAbortStep(
+          workflowId,
+          workflow.ownerKey,
+          ackStatus,
+          ownerStepLaneSuffix,
+        ));
+      this.groupRetirementRedrive?.settle?.(workflowId, partitionId, attempt);
+      return completed;
+    } catch (error) {
+      this.groupRetirementRedrive?.report?.({
+        workflowId,
+        partitionId,
+        attempt,
+        unacknowledged: [],
+        superseded: error?.superseded === true,
+        redrive: () => this.abortMergeOnSourceFailure(workflowId, ackStatus),
+      });
+      throw error;
+    }
   }
 
   /**
@@ -552,4 +604,7 @@ class ManagedMergeWorkflowDissolutionMethods {
   }
 }
 
-export {ManagedMergeWorkflowDissolutionMethods};
+export {
+  ManagedMergeWorkflowDissolutionMethods,
+  resolveMergeAbortRedrivePartitionId,
+};

@@ -136,6 +136,80 @@ async function resumeStoppedMerge(service, previous) {
   return (await service.waitForMergeReplicationStart(handle, true)).success === true;
 }
 
+function canStartDurableMergeResume(service) {
+  return !service.isShutdown && service.role === RAFT_ROLE.LEADER &&
+    !service.splitReplication && !service.mergeReplication;
+}
+
+async function resumeMergeReplicationFromDurable(service) {
+  const transition = findDurableMirrorTransitionForService(service, {
+    activeStates: [
+      PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
+      PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
+      PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
+    ],
+    matchesSource: (metadata) =>
+      Array.isArray(metadata.sourcePartitionIds) &&
+      metadata.sourcePartitionIds.includes(service.partitionId),
+    normalizeMetadata: (rawMetadata) => {
+      const normalized = service.normalizeMergeTransitionMetadata(rawMetadata);
+      const source = retiringSourceStatus(GROUP_RETIREMENT_KIND.MERGE_SOURCE,
+        rawMetadata, service.partitionId);
+      return normalized && source.retiring ? {...normalized,
+        retiringSourceStatus: source.participantStatus} : normalized;
+    },
+  });
+  if (!transition) {
+    return false;
+  }
+  // A source that already finished mirroring is ending with its group
+  // (group-retirement-evidence.js): nothing of it resumes. Its leader only
+  // re-delivers mirror-removed, so the workflow owner of this node resumes
+  // an unfinished dissolution from the durable record.
+  if (transition.metadata.retiringSourceStatus) {
+    if (transition.metadata.retiringSourceStatus !==
+        MERGE_ACK_STATUS.SOURCE_DISSOLVED) {
+      await service.emitMergeSourceAck(transition.metadata,
+        MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED);
+    }
+    return false;
+  }
+  if (!canStartDurableMergeResume(service)) {
+    return false;
+  }
+  const resolved = await resolveResumedMergeTransition(service, transition);
+  if (!resolved.proceed || !canStartDurableMergeResume(service)) {
+    return false;
+  }
+  // Seed the catch-up queue from the DURABLE Raft log behind the
+  // persisted replay watermark (mirrors the split reconstruction).
+  const replayedDeltas = loadDurableDeltasBehindWatermark(
+    service,
+    resolved.metadata.replayWatermarkIndex,
+  );
+  service.mergeReplication = {
+    metadata: resolved.metadata,
+    phase: resolved.phase,
+    pendingEntries: replayedDeltas,
+    flushPromise: null,
+    startedAt: Date.now(),
+    lastError: null,
+    snapshotBarrierIndex: resolved.metadata.snapshotBarrierIndex,
+    replayWatermarkIndex: resolved.metadata.replayWatermarkIndex,
+  };
+  service.logger.info(
+    PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_RECONSTRUCTED,
+    {
+      partitionId: service.partitionId,
+      phase: resolved.phase,
+      workflowId: resolved.metadata.workflowId,
+    },
+  );
+  const response = await startMergeReplicationHandleForService(
+    service, service.mergeReplication);
+  return response.success === true;
+}
+
 class PartitionServiceMergeReplicationResumptionMethods {
   /**
    * Start-or-resume the merge replication worker after a source restart
@@ -147,9 +221,9 @@ class PartitionServiceMergeReplicationResumptionMethods {
    * @return {Promise<boolean>} True when a worker is running.
    * @private
    */
-  async startOrResumeMergeReplicationFromDurable() {
+  startOrResumeMergeReplicationFromDurable() {
     if (this.isShutdown || this.role !== RAFT_ROLE.LEADER || this.splitReplication) {
-      return false;
+      return Promise.resolve(false);
     }
     const previous = this.mergeReplication;
     if (previous) {
@@ -160,72 +234,21 @@ class PartitionServiceMergeReplicationResumptionMethods {
           });
         return previous.resumePromise;
       }
-      if (!acceptsSourceWork(previous)) return false;
-      return (await this.waitForMergeReplicationStart(previous, true)).success === true;
+      if (!acceptsSourceWork(previous)) return Promise.resolve(false);
+      return this.waitForMergeReplicationStart(previous, true)
+        .then((response) => response.success === true);
     }
-    const transition = findDurableMirrorTransitionForService(this, {
-      activeStates: [
-        PARTITION_TRANSITION_STATE.MERGE_BACKFILLING,
-        PARTITION_TRANSITION_STATE.MERGE_CATCHUP,
-        PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
-      ],
-      matchesSource: (metadata) =>
-        Array.isArray(metadata.sourcePartitionIds) &&
-        metadata.sourcePartitionIds.includes(this.partitionId),
-      normalizeMetadata: (rawMetadata) => {
-        const normalized = this.normalizeMergeTransitionMetadata(rawMetadata);
-        const source = retiringSourceStatus(GROUP_RETIREMENT_KIND.MERGE_SOURCE,
-          rawMetadata, this.partitionId);
-        return normalized && source.retiring ? {...normalized,
-          retiringSourceStatus: source.participantStatus} : normalized;
-      },
-    });
-    if (!transition) {
-      return false;
+    if (this.pendingMergeReplicationResumePromise) {
+      return this.pendingMergeReplicationResumePromise;
     }
-    // A source that already finished mirroring is ending with its group
-    // (group-retirement-evidence.js): nothing of it resumes. Its leader only
-    // re-delivers mirror-removed, so the workflow owner of this node resumes
-    // an unfinished dissolution from the durable record.
-    if (transition.metadata.retiringSourceStatus) {
-      if (transition.metadata.retiringSourceStatus !==
-          MERGE_ACK_STATUS.SOURCE_DISSOLVED) {
-        await this.emitMergeSourceAck(transition.metadata,
-          MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED);
-      }
-      return false;
-    }
-    const resolved = await resolveResumedMergeTransition(this, transition);
-    if (!resolved.proceed) {
-      return false;
-    }
-    // Seed the catch-up queue from the DURABLE Raft log behind the
-    // persisted replay watermark (mirrors the split reconstruction).
-    const replayedDeltas = loadDurableDeltasBehindWatermark(
-      this,
-      resolved.metadata.replayWatermarkIndex,
-    );
-    this.mergeReplication = {
-      metadata: resolved.metadata,
-      phase: resolved.phase,
-      pendingEntries: replayedDeltas,
-      flushPromise: null,
-      startedAt: Date.now(),
-      lastError: null,
-      snapshotBarrierIndex: resolved.metadata.snapshotBarrierIndex,
-      replayWatermarkIndex: resolved.metadata.replayWatermarkIndex,
-    };
-    this.logger.info(
-      PARTITION_SERVICE_LOG_MSG.MERGE_REPLICATION_RECONSTRUCTED,
-      {
-        partitionId: this.partitionId,
-        phase: resolved.phase,
-        workflowId: resolved.metadata.workflowId,
-      },
-    );
-    const response = await startMergeReplicationHandleForService(
-      this, this.mergeReplication);
-    return response.success === true;
+    const resumePromise = resumeMergeReplicationFromDurable(this)
+      .finally(() => {
+        if (this.pendingMergeReplicationResumePromise === resumePromise) {
+          this.pendingMergeReplicationResumePromise = null;
+        }
+      });
+    this.pendingMergeReplicationResumePromise = resumePromise;
+    return resumePromise;
   }
 }
 

@@ -169,7 +169,7 @@ test('P2 the durable flip fails: nothing is provisioned, both children are ' +
   cdc.updateSystemTableRow = async (tableName, where, data, options) => {
     if (tableName === TABLES.TABLES && String(
       data?.partition_transition_metadata || '').includes('"dispatched"')) {
-      throw new Error('tables write failed');
+      throw Object.assign(new Error('tables write failed'), {retryable: false});
     }
     return update(tableName, where, data, options);
   };
@@ -217,7 +217,10 @@ async (t) => {
       data?.partition_transition_metadata || '').includes('"dispatched"')) {
       dispatchedWrites += 1;
       if (dispatchedWrites === 2) {
-        throw new Error('tables write failed on right child flip');
+        throw Object.assign(
+          new Error('tables write failed on right child flip'),
+          {retryable: false},
+        );
       }
     }
     return update(tableName, where, data, options);

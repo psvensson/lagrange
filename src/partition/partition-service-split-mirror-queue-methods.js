@@ -162,6 +162,56 @@ async function resumeStoppedSplit(service, previous) {
   return (await service.waitForSplitReplicationStart(handle, true)).success === true;
 }
 
+function canStartDurableSplitResume(service) {
+  return !service.isShutdown && service.role === RaftRole.LEADER &&
+    !service.mergeReplication && !service.splitReplication;
+}
+
+async function resumeSplitReplicationFromDurable(service) {
+  const transition = findDurableMirrorTransitionForService(service, {
+    activeStates: [
+      PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
+      PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+      PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
+    ],
+    matchesSource: (metadata) =>
+      metadata.sourcePartitionId === service.partitionId,
+    normalizeMetadata: (rawMetadata) => withRetiringSourceStatus(
+      service.normalizeSplitTransitionMetadata(rawMetadata),
+      retiringSourceStatus(GROUP_RETIREMENT_KIND.SPLIT_SOURCE, rawMetadata,
+        service.partitionId)),
+  });
+  if (!transition) {
+    return false;
+  }
+  // A source that already finished mirroring is ending with its group
+  // (group-retirement-evidence.js): nothing of it resumes. Its leader only
+  // re-delivers the finished acknowledgement, so the workflow owner of
+  // this node resumes an unfinished dissolution from the durable record
+  // (the DISSOLUTION_FAILED -> CLEANUP_COMPLETED edge, or a duplicate
+  // CLEANUP_COMPLETED after an owner restart mid-dissolution).
+  if (await handleRetiringSplitSourceTransition(service, transition)) {
+    return false;
+  }
+  if (!canStartDurableSplitResume(service)) {
+    return false;
+  }
+  const resolved = await resolveResumedSplitTransition(service, transition);
+  if (!resolved.proceed || !canStartDurableSplitResume(service)) {
+    return false;
+  }
+  const reconstructed = service.reconstructSplitExecutionState({
+    phase: resolved.phase,
+    metadata: resolved.metadata,
+  });
+  if (!reconstructed) {
+    return false;
+  }
+  const response = await startSplitReplicationHandleForService(
+    service, reconstructed);
+  return response.success === true;
+}
+
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
 
 /**
@@ -277,8 +327,10 @@ class PartitionServiceSplitMirrorQueueMethods {
    * @return {Promise<boolean>} True when a worker is running.
    * @private
    */
-  async startOrResumeSplitReplicationFromDurable() {
-    if (this.isShutdown || this.role !== RaftRole.LEADER || this.mergeReplication) return false;
+  startOrResumeSplitReplicationFromDurable() {
+    if (this.isShutdown || this.role !== RaftRole.LEADER || this.mergeReplication) {
+      return Promise.resolve(false);
+    }
     const previous = this.splitReplication;
     if (previous) {
       if (isStoppedSplitWorker(previous)) {
@@ -288,48 +340,21 @@ class PartitionServiceSplitMirrorQueueMethods {
           });
         return previous.resumePromise;
       }
-      if (!acceptsSourceWork(previous)) return false;
-      return (await this.waitForSplitReplicationStart(previous, true)).success === true;
+      if (!acceptsSourceWork(previous)) return Promise.resolve(false);
+      return this.waitForSplitReplicationStart(previous, true)
+        .then((response) => response.success === true);
     }
-    const transition = findDurableMirrorTransitionForService(this, {
-      activeStates: [
-        PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
-        PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
-        PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
-      ],
-      matchesSource: (metadata) =>
-        metadata.sourcePartitionId === this.partitionId,
-      normalizeMetadata: (rawMetadata) => withRetiringSourceStatus(
-        this.normalizeSplitTransitionMetadata(rawMetadata),
-        retiringSourceStatus(GROUP_RETIREMENT_KIND.SPLIT_SOURCE, rawMetadata,
-          this.partitionId)),
-    });
-    if (!transition) {
-      return false;
+    if (this.pendingSplitReplicationResumePromise) {
+      return this.pendingSplitReplicationResumePromise;
     }
-    // A source that already finished mirroring is ending with its group
-    // (group-retirement-evidence.js): nothing of it resumes. Its leader only
-    // re-delivers the finished acknowledgement, so the workflow owner of
-    // this node resumes an unfinished dissolution from the durable record
-    // (the DISSOLUTION_FAILED -> CLEANUP_COMPLETED edge, or a duplicate
-    // CLEANUP_COMPLETED after an owner restart mid-dissolution).
-    if (await handleRetiringSplitSourceTransition(this, transition)) {
-      return false;
-    }
-    const resolved = await resolveResumedSplitTransition(this, transition);
-    if (!resolved.proceed) {
-      return false;
-    }
-    const reconstructed = this.reconstructSplitExecutionState({
-      phase: resolved.phase,
-      metadata: resolved.metadata,
-    });
-    if (!reconstructed) {
-      return false;
-    }
-    const response = await startSplitReplicationHandleForService(
-      this, reconstructed);
-    return response.success === true;
+    const resumePromise = resumeSplitReplicationFromDurable(this)
+      .finally(() => {
+        if (this.pendingSplitReplicationResumePromise === resumePromise) {
+          this.pendingSplitReplicationResumePromise = null;
+        }
+      });
+    this.pendingSplitReplicationResumePromise = resumePromise;
+    return resumePromise;
   }
 
   /**
