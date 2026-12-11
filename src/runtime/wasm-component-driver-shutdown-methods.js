@@ -13,6 +13,43 @@
 
 const CLEANUP_REJECTED = 'rejected';
 const CLEANUP_FAILED = 'WASM driver retained cleanup failures';
+const COMPONENT_RUNTIME_OBJECT_REQUIRED =
+  'WasmComponentDriver requires a componentRuntime object';
+const COMPONENT_RUNTIME_METHODS_MISSING_PREFIX =
+  'WasmComponentDriver componentRuntime missing required method(s): ';
+const COMPONENT_RUNTIME_METHOD_SEPARATOR = ', ';
+const REQUIRED_COMPONENT_RUNTIME_METHODS = Object.freeze([
+  'beginDrain',
+  'health',
+  'invoke',
+  'isDraining',
+  'prepareComponent',
+  'releaseComponent',
+  'shutdown',
+  'start',
+  'stop',
+  'witness',
+]);
+
+function assertComponentRuntimeContract(componentRuntime) {
+  if (!componentRuntime || typeof componentRuntime !== 'object') {
+    throw new TypeError(COMPONENT_RUNTIME_OBJECT_REQUIRED);
+  }
+  const missing = [];
+  for (const methodName of REQUIRED_COMPONENT_RUNTIME_METHODS) {
+    const member = componentRuntime[methodName];
+    if (typeof member !== 'function') {
+      missing.push(methodName);
+    }
+  }
+  if (missing.length > 0) {
+    throw new TypeError(
+      `${COMPONENT_RUNTIME_METHODS_MISSING_PREFIX}` +
+      `${missing.join(COMPONENT_RUNTIME_METHOD_SEPARATOR)}`,
+    );
+  }
+  return componentRuntime;
+}
 
 function createWasmComponentDriverShutdownMethods() {
   return {
@@ -113,6 +150,7 @@ async function stopDriverRequestCell(
 }
 
 export {
+  assertComponentRuntimeContract,
   createWasmComponentDriverShutdownMethods,
   finalizeFailedRequestCellStart,
   isDriverServiceDraining,

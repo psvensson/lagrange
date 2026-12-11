@@ -56,11 +56,9 @@ import {WasiComponentCellRuntime} from
   './wasi-component-cell-runtime.js';
 import {createDriverPreExecutionError} from './wasi-component-cell-drain.js';
 import {
-  createWasmComponentDriverShutdownMethods,
-  finalizeFailedRequestCellStart,
-  isDriverServiceDraining,
-  markDrainingStartResult,
-  stopDriverRequestCell,
+  assertComponentRuntimeContract, createWasmComponentDriverShutdownMethods,
+  finalizeFailedRequestCellStart, isDriverServiceDraining,
+  markDrainingStartResult, stopDriverRequestCell,
 } from './wasm-component-driver-shutdown-methods.js';
 import {WASM_COMPONENT_ERROR, DRIVER_ACTION, DRIVER_SEPARATOR, buildDriverStatusResult} from
   './wasm-component-driver-vocabulary.js';
@@ -201,8 +199,10 @@ class WasmComponentDriver extends RuntimeDriver {
     this._wasmServiceLifecycle = options.wasmServiceLifecycle || null;
 
     this._artifactLoader = options.artifactLoader || null;
-    this._componentRuntime =
-      options.componentRuntime || new WasiComponentCellRuntime();
+    this._componentRuntime = assertComponentRuntimeContract(
+      options.componentRuntime === undefined ?
+        new WasiComponentCellRuntime() : options.componentRuntime,
+    );
     this._requestCells = new Map();
     this._replicaContexts = new Map();
     this._draining = new Set();

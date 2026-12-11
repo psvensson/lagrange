@@ -235,10 +235,26 @@ function waitForMatchingEvent(emitter, eventName, predicate) {
 }
 
 function createPlacementComponentRuntime() {
+  const draining = new Set();
+  const generations = new Map();
   const running = new Set();
+  let nextGeneration = 1;
   return {
-    health(serviceId) {
-      return running.has(serviceId);
+    beginDrain(serviceId) {
+      if (running.has(serviceId)) {
+        draining.add(serviceId);
+      }
+    },
+    async health(serviceId) {
+      return running.has(serviceId) && !draining.has(serviceId);
+    },
+    async invoke(serviceId) {
+      throw new Error(
+        `Placement component runtime double does not support invoke(${serviceId})`,
+      );
+    },
+    isDraining(serviceId) {
+      return draining.has(serviceId);
     },
     // The driver triggers the runtime's component derivation at prepare and
     // releases it at stop; this placement fake derives nothing.
@@ -246,11 +262,37 @@ function createPlacementComponentRuntime() {
       return Promise.resolve({files: {}, outcome: 'derived'});
     },
     releaseComponent() {},
-    start(cell) {
+    async shutdown() {
+      running.clear();
+      draining.clear();
+      generations.clear();
+    },
+    async start(cell) {
+      if (!running.has(cell.serviceId)) {
+        draining.delete(cell.serviceId);
+        const generation = nextGeneration;
+        nextGeneration += 1;
+        generations.set(
+          cell.serviceId,
+          `placement-generation-${generation}`,
+        );
+      }
       running.add(cell.serviceId);
     },
-    stop(serviceId) {
+    async stop(serviceId) {
       running.delete(serviceId);
+      draining.delete(serviceId);
+      generations.delete(serviceId);
+    },
+    witness(serviceId) {
+      if (!running.has(serviceId) || draining.has(serviceId)) {
+        return null;
+      }
+      return Object.freeze({
+        componentInvocationCount: 0,
+        generation: generations.get(serviceId),
+        serviceId,
+      });
     },
   };
 }

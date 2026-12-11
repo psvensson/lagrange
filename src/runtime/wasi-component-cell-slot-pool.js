@@ -23,6 +23,9 @@ import {
   resolveSlotPoolConfig, selectBestEligibleWaiterIndex,
   sweepExpiredOrAbortedWaiters,
 } from './wasi-component-cell-slot-pool-admission.js';
+// Section 5.1 requires fencing and stopping instances with dangling child work
+// rather than preserving a single-slot pool, so UNFINISHED_CHILD_WORK is
+// intentionally excluded from PRESERVABLE_HOST_FAULT_CODES.
 const PRESERVABLE_HOST_FAULT_CODES = new Set([
   'budget-exhausted',
   CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
@@ -37,7 +40,6 @@ const PRESERVABLE_HOST_FAULT_CODES = new Set([
   HOST_CALL_ERROR_CODE.TARGET_OUTCOME_UNCERTAIN,
   HOST_CALL_ERROR_CODE.TARGET_UNAVAILABLE,
   'undeclared-capability',
-  HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
   HOST_CALL_ERROR_CODE.UNSUPPORTED_CONCURRENCY,
 ]);
 

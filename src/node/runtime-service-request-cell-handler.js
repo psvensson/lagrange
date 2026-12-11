@@ -38,8 +38,10 @@ const REQUEST_CELL_RUNTIME_MESSAGE = Object.freeze({
 });
 
 const FETCH_HANDLER_ID = 'fetch';
-const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
+const UNFINISHED_CHILD_WORK_CODE =
+  REQUEST_CELL_ROUTE_ERROR_CODE.UNFINISHED_CHILD_WORK;
 const TARGET_UNAVAILABLE_CODE = 'target_unavailable';
+const MAX_FAILURE_CAUSE_DEPTH = 8;
 const RUNTIME_EXECUTION_TRACE_HEADER = 'x-lagrange-runtime-execution-trace';
 const RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX = 'z1:';
 const RUNTIME_TRACE_BODY_BYTES_PROP = 'bodyBytes';
@@ -86,15 +88,30 @@ function valueOrFallback(value, fallback) {
   return value === undefined ? fallback : value;
 }
 
+function hasCauseChainErrorCode(error, expectedCode) {
+  const visited = new Set();
+  let cursor = error;
+  for (let depth = 0; depth < MAX_FAILURE_CAUSE_DEPTH && cursor; depth += 1) {
+    if (visited.has(cursor)) {
+      return false;
+    }
+    visited.add(cursor);
+    if (cursor.code === expectedCode) {
+      return true;
+    }
+    cursor = cursor.cause;
+  }
+  return false;
+}
+
 function isTransientTargetUnavailable(error) {
-  return error?.code === TARGET_UNAVAILABLE_CODE ||
-    error?.cause?.code === TARGET_UNAVAILABLE_CODE;
+  return hasCauseChainErrorCode(error, TARGET_UNAVAILABLE_CODE);
 }
 
 function resolveFailureCode(error, routingError, overrides) {
   if (overrides.code !== undefined) return overrides.code;
   if (routingError.code !== undefined) return routingError.code;
-  if (error?.code === UNFINISHED_CHILD_WORK_CODE) {
+  if (hasCauseChainErrorCode(error, UNFINISHED_CHILD_WORK_CODE)) {
     return UNFINISHED_CHILD_WORK_CODE;
   }
   if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {

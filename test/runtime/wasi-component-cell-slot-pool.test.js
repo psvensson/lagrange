@@ -36,12 +36,16 @@ import {
   buildRequestBindingServiceDefinition,
 } from '../../src/control-plane/owners/request-binding-service-definition-contract.js';
 import {invokeCallCell} from '../../src/runtime/call-cell-driver-invoke.js';
+import {
+  HOST_CALL_ERROR_CODE,
+} from '../../src/runtime/cell-host-call-protocol.js';
 import {toCellBatch} from '../../src/runtime/call-cell-value-mapping.js';
 import {HEALTH_STATUS} from '../../src/runtime/runtime-driver.js';
 import {RuntimeDriverRegistry} from '../../src/runtime/runtime-driver-registry.js';
 import {ServiceRuntimeLifecycle} from '../../src/runtime/service-runtime-lifecycle.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE,
+  WasiComponentCellError,
 } from '../../src/runtime/wasi-component-cell-errors.js';
 import {
   DEFAULT_CELL_EMIT_BUFFER_BYTES,
@@ -1120,5 +1124,98 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
     } finally {
       await lifecycle.shutdown().catch(() => {});
     }
+  });
+
+  it('fences and stops single-slot pools and raw slots on UNFINISHED_CHILD_WORK ' +
+    'instead of preserving replica state',
+  async () => {
+    const serviceId = 'unfinished-child-work-fence-svc';
+    const makeFault = () => new WasiComponentCellError(
+      HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
+      'request returned with unfinished child work',
+    );
+
+    // 1. Single-slot pool path (minWarmSlots: 1, no surviving sibling activity)
+    const poolSlot = {
+      busy: true,
+      draining: false,
+      hostCallSeq: 0,
+      idleTimer: null,
+      ready: true,
+      terminated: false,
+      waitingOnHostCall: false,
+    };
+    const pool = {
+      cell: {serviceId, world: 'request-cell'},
+      derivedFiles: {},
+      drainWaiters: [],
+      draining: false,
+      isSlotPool: true,
+      maxParentHoldExpansionSlots: 0,
+      maxQueueDepth: 0,
+      maxSlotsPerService: 1,
+      minWarmSlots: 1,
+      serviceGeneration: 1,
+      slots: [poolSlot],
+      startingSlots: new Set(),
+      stopped: false,
+      waiters: [],
+    };
+    const poolStops = [];
+    const poolTerminated = [];
+    let spawnCalls = 0;
+    const poolRuntime = {
+      isCurrentServiceGeneration: () => true,
+      spawnPoolSlotWorker() {
+        spawnCalls += 1;
+        throw new Error('must not respawn a slot on UNFINISHED_CHILD_WORK');
+      },
+      async stop(id, opts) {
+        poolStops.push({id, opts});
+      },
+      async terminateCellState(slot) {
+        poolTerminated.push(slot);
+      },
+    };
+    let poolThrown = null;
+    try {
+      await handlePoolSlotFault(
+        poolRuntime, serviceId, pool, poolSlot, makeFault(), () => {},
+      );
+    } catch (error) {
+      poolThrown = error;
+    }
+    assert.ok(poolThrown);
+    assert.equal(poolThrown.code, HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK);
+    assert.notEqual(poolThrown.preserveReplicaState, true);
+    assert.equal(spawnCalls, 0);
+    assert.deepEqual(poolTerminated, [poolSlot]);
+    assert.deepEqual(poolStops, [{id: serviceId, opts: {force: true}}]);
+
+    // 2. Raw slot path
+    const rawSlot = {busy: true, draining: false};
+    const rawStops = [];
+    const rawTerminated = [];
+    const rawRuntime = {
+      async stop(id, opts) {
+        rawStops.push({id, opts});
+      },
+      async terminateCellState(slot) {
+        rawTerminated.push(slot);
+      },
+    };
+    let rawThrown = null;
+    try {
+      await handlePoolSlotFault(
+        rawRuntime, serviceId, null, rawSlot, makeFault(), () => {},
+      );
+    } catch (error) {
+      rawThrown = error;
+    }
+    assert.ok(rawThrown);
+    assert.equal(rawThrown.code, HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK);
+    assert.notEqual(rawThrown.preserveReplicaState, true);
+    assert.deepEqual(rawTerminated, []);
+    assert.deepEqual(rawStops, [{id: serviceId, opts: {force: true}}]);
   });
 });

@@ -74,6 +74,13 @@ import {
   HEALTH_STATUS,
 } from '../../src/runtime/runtime-driver.js';
 import {
+  DriverLifecycleError,
+  LifecycleOrchestrationError,
+} from '../../src/runtime/runtime-driver-errors.js';
+import {
+  WasiComponentCellError,
+} from '../../src/runtime/wasi-component-cell-errors.js';
+import {
   WasiComponentCellRuntime,
 } from '../../src/runtime/wasi-component-cell-runtime.js';
 import {
@@ -956,5 +963,135 @@ describe('H3 — Fetch ingress fidelity and request-scoped client composition', 
       assert.ok(afterWitness);
       assert.notEqual(afterWitness.generation, beforeWitness.generation);
     });
+  });
+});
+
+describe('handleRequestCellInvocation unfinished_child_work cause-chain preservation', () => {
+  function createWrappedFailureHarness(buildError) {
+    const wrappedRoute = Object.freeze({
+      admittedUrl: 'http://localhost/api/wrapped-unfinished',
+      bindingId: 'binding-wrapped-unfinished',
+      bindingVersionId: 'bv-wrapped-unfinished',
+      handlerId: 'fetch',
+      hostNodeId: NODE_ID,
+      mountPath: '/api',
+      nodeId: NODE_ID,
+      replicaId: 'rep-wrapped-unfinished',
+      serviceId: 'svc-wrapped-unfinished',
+      tenantId: TENANT_ID,
+    });
+    const handler = {
+      localReplicas: new Map([[wrappedRoute.replicaId, {
+        entityId: wrappedRoute.serviceId,
+        replicaHandle: {
+          replicaId: wrappedRoute.replicaId,
+          serviceId: wrappedRoute.serviceId,
+        },
+        replicaId: wrappedRoute.replicaId,
+        status: ReplicaStatus.ACTIVE,
+      }]]),
+      nodeId: NODE_ID,
+      requestBindingRouteResolver: {
+        assertSelectedRoute: () => wrappedRoute,
+      },
+      serviceRuntimeLifecycle: {
+        async health() {
+          return {status: HEALTH_STATUS.HEALTHY};
+        },
+        async invoke() {
+          throw buildError();
+        },
+      },
+    };
+    let lastAnswer = null;
+    const wrappedAdapter = new RequestCellHttpAdapter({
+      authenticateRequest: async () => ({
+        principal: PRINCIPAL_ID,
+        roles: ['application'],
+        tenantId: TENANT_ID,
+      }),
+      routeResolver: {
+        resolve: () => wrappedRoute,
+      },
+      serviceDispatcher: {
+        async dispatch(envelope) {
+          const answer = await handleRequestCellInvocation(handler, envelope);
+          lastAnswer = answer;
+          return {answer};
+        },
+      },
+    });
+    return {
+      adapter: wrappedAdapter,
+      getLastAnswer: () => lastAnswer,
+      handler,
+      route: wrappedRoute,
+    };
+  }
+
+  it('preserves unfinished_child_work (HTTP 502) through ' +
+    'LifecycleOrchestrationError -> DriverLifecycleError -> WasiComponentCellError',
+  async () => {
+    const harness = createWrappedFailureHarness(() => {
+      const rootCause = new WasiComponentCellError(
+        HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK,
+        'request returned with unfinished child work',
+      );
+      const driverError = new DriverLifecycleError(
+        'wasm_component',
+        'invoke',
+        `${rootCause.code}: ${rootCause.message}`,
+        {cause: rootCause},
+      );
+      return new LifecycleOrchestrationError(
+        'invoke',
+        'wasm_component',
+        'svc-wrapped-unfinished',
+        driverError.message,
+        {cause: driverError},
+      );
+    });
+
+    const reply = createMockReply();
+    const outcome = await harness.adapter.handle({
+      headers: {},
+      method: 'POST',
+      url: 'http://localhost/api/wrapped-unfinished',
+    }, reply);
+
+    assert.equal(reply.getStatusCode(), 502);
+    assert.equal(
+      outcome.code,
+      REQUEST_CELL_ROUTE_ERROR_CODE.UNFINISHED_CHILD_WORK,
+    );
+    const answer = harness.getLastAnswer();
+    assert.equal(answer.processed, false);
+    assert.equal(
+      answer.invocationOutcome.code,
+      REQUEST_CELL_ROUTE_ERROR_CODE.UNFINISHED_CHILD_WORK,
+    );
+    assert.equal(answer.invocationOutcome.classification, 'terminal');
+    assert.equal(answer.invocationOutcome.invoked, true);
+  });
+
+  it('terminates cleanly on cyclic error.cause chains without hanging', async () => {
+    const harness = createWrappedFailureHarness(() => {
+      const cyclic = new Error('cyclic failure');
+      cyclic.cause = cyclic;
+      return cyclic;
+    });
+
+    const reply = createMockReply();
+    const outcome = await harness.adapter.handle({
+      headers: {},
+      method: 'POST',
+      url: 'http://localhost/api/wrapped-unfinished',
+    }, reply);
+
+    assert.equal(reply.getStatusCode(), 502);
+    assert.equal(
+      outcome.code,
+      REQUEST_CELL_ROUTE_ERROR_CODE.COMPONENT_FAILED,
+    );
   });
 });
