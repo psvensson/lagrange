@@ -573,6 +573,11 @@ test('CallCellInvoker._executeReducePhase fails closed for untagged and ' +
 
   // 1. Untagged TARGET_STALE and PARTITION_FENCE TARGET_STALE fail closed with
   //    0 retries (attempts === 1) while releasing the unused pre-exec lease.
+  //    Rationale (Quest call-cell-partition-fence-replan): reduce carries no
+  //    partition fence, and the owned consequence for PARTITION_FENCE is the
+  //    outer per-slot shard re-plan in CallCellInvoker /
+  //    call-invoker-partition-fence-replan.js; the reduce phase intentionally
+  //    remains fail-closed.
   const failClosedCases = [
     ['untagged TARGET_STALE', undefined],
     ['PARTITION_FENCE TARGET_STALE', CALL_CELL_STALE_KIND.PARTITION_FENCE],
@@ -823,7 +828,10 @@ test('direct CallCellStatementAdapter.invoke without partitionFence enforces ' +
   assert.notEqual(replicaAttempts[0], replicaAttempts[1]);
 
   // Untagged and PARTITION_FENCE TARGET_STALE fail closed with 0 retries even
-  // without partitionFence.
+  // without partitionFence. Rationale (Quest call-cell-partition-fence-replan):
+  // CallCellStatementAdapter is the per-attempt transport owner and never
+  // retries PARTITION_FENCE; the owned outer per-slot re-plan lives above the
+  // adapter in CallCellInvoker / call-invoker-partition-fence-replan.js.
   for (const staleKind of [undefined, CALL_CELL_STALE_KIND.PARTITION_FENCE]) {
     let dispatches = 0;
     const strictAdapter = new CallCellStatementAdapter({

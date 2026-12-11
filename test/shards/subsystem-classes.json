@@ -16,7 +16,7 @@
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 184,
+    "services-runtime": 187,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3063,
-  "digest": "fnv1a32-9e828f2a",
+  "censusSize": 3066,
+  "digest": "fnv1a32-c035360f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d3456b68",
+  "observationDigest": "fnv1a32-b9087c07",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1200,6 +1200,8 @@
     "test/integration/benchmark-system-table-read-path.integration.test.js": "query-sql",
     "test/integration/benchmark-table-create-timeout-diagnostics.integration.test.js": "convergence-topology",
     "test/integration/bidirectional-websocket.integration.test.js": "transport-messaging",
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": "services-runtime",
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": "services-runtime",
     "test/integration/call-cell-public-outcome-adversarial.integration.test.js": "services-runtime",
     "test/integration/cdc-bootstrap-control-plane-pressure.integration.test.js": "cdc-metadata",
     "test/integration/cdc-group-boundary-handoff.integration.test.js": "cdc-metadata",
@@ -2804,6 +2806,7 @@
     "test/service/call-cell-invoker-parallel.test.js": "services-runtime",
     "test/service/call-cell-invoker.test.js": "services-runtime",
     "test/service/call-cell-paged-and-abort-conservation.test.js": "services-runtime",
+    "test/service/call-cell-partition-fence-replan.test.js": "services-runtime",
     "test/service/call-cell-public-outcome.test.js": "services-runtime",
     "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "services-runtime",
@@ -13683,6 +13686,60 @@
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js"
+      ]
+    },
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": {
+      "files": [
+        "src/bootstrap/shared/call-cell-invocation-setup.js",
+        "src/bootstrap/shared/runtime-service-handler-setup.js",
+        "src/config/configuration-manager.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/external-service-manifest.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
+      ],
+      "directories": [
+        "wit"
+      ]
+    },
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": {
+      "files": [
+        "src/bootstrap/shared/call-cell-invocation-setup.js",
+        "src/bootstrap/shared/runtime-service-handler-setup.js",
+        "src/config/configuration-manager.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/external-service-manifest.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/integration/call-cell-public-outcome-adversarial.integration.test.js": {

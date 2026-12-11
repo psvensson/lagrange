@@ -260,7 +260,19 @@ preventing split/routing placement divergence, while mixed-type key spaces
 fail closed.
 
 A stale target detected before guest execution is refused with a typed failure
-and may be re-resolved within the retry budget. An uncertain outcome after
+and may be re-resolved within the retry budget. Specifically, when a shard run
+is refused before guest execution with `TARGET_STALE` (`staleKind:
+PARTITION_FENCE`), the Call Cell invoker performs at most one bounded outer
+per-slot re-plan from the dispatcher's own canonical routing view (polling on
+the `5 x 250 ms` topology cadence, bounded by the caller deadline, activation
+window, abort signal, and concurrent sibling failures, without trusting a
+refusing receiver's diagnostic hint and without re-sending an identical fence).
+Per-slot re-plan applies only to a leader-only move at equal `partitionVersion`
+and `activePartitionVersion` (`NORMAL` state), and is permitted on unpaged runs
+and paged `pageIndex === 0` before a read view is opened; `pageIndex > 0` stays
+fail-fast. A topology-epoch or state change (`SPLITTING`, superseded parent, or
+a new active epoch) stops immediately and surfaces the typed retry-safe refusal
+so the caller can re-invoke on a fresh plan. An uncertain outcome after
 delivery remains ambiguous under the retry rules above. Topology movement does
 not justify treating every failure as safe to retry or as replica corruption.
 
