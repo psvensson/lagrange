@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3041,
+    "ordinary": 3044,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3068,
-  "digest": "fnv1a32-56cce793",
+  "censusSize": 3071,
+  "digest": "fnv1a32-598ae62f",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1182,6 +1182,8 @@
     "test/integration/benchmark-system-table-read-path.integration.test.js": "ordinary",
     "test/integration/benchmark-table-create-timeout-diagnostics.integration.test.js": "ordinary",
     "test/integration/bidirectional-websocket.integration.test.js": "ordinary",
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": "ordinary",
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": "ordinary",
     "test/integration/call-cell-public-outcome-adversarial.integration.test.js": "ordinary",
     "test/integration/cdc-bootstrap-control-plane-pressure.integration.test.js": "ordinary",
     "test/integration/cdc-group-boundary-handoff.integration.test.js": "ordinary",
@@ -2789,6 +2791,7 @@
     "test/service/call-cell-invoker-total-duration.test.js": "ordinary",
     "test/service/call-cell-invoker.test.js": "ordinary",
     "test/service/call-cell-paged-and-abort-conservation.test.js": "ordinary",
+    "test/service/call-cell-partition-fence-replan.test.js": "ordinary",
     "test/service/call-cell-public-outcome.test.js": "ordinary",
     "test/service/call-cell-reduce-local-preference.test.js": "ordinary",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "ordinary",

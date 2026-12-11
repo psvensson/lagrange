@@ -304,6 +304,7 @@ class CallCellInvoker {
       callCellBudgets: this._callCellBudgets,
       logger: this._logger,
       now: this._now,
+      partitionTopology: this._partitionTopology,
       routeResolver: this._routeResolver,
       statementAdapter: this._statementAdapter,
     });

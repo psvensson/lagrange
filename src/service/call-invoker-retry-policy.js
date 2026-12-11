@@ -3,10 +3,12 @@
  * guards, and bounded invocation parameter fence helpers.
  *
  * Every retry decision is grounded in the canonical `callFailureProvesNoExecution`
- * predicate: partition-fence TARGET_STALE never retries mid-slot (the outer
- * invocation must re-plan all shards cleanly on a coherent topology epoch), and
- * any execution evidence, ambiguity, terminal failure, or abort signal refuses
- * immediately with zero retry.
+ * predicate: partition-fence TARGET_STALE never retries the same fence mid-slot
+ * (leader-only moves at equal routing epoch perform at most one bounded outer
+ * per-slot re-plan from the dispatcher's own canonical view, while epoch or
+ * state moves stop immediately with a typed refusal), and any execution
+ * evidence, ambiguity, terminal failure, or abort signal refuses immediately
+ * with zero retry.
  */
 
 import {TRANSPORT_EVENT} from '../constants/transport.js';
@@ -26,6 +28,9 @@ import {
   createCallSlotInvocationId,
   normalizeCallComponentResult,
 } from './call-cell-routing-contract.js';
+import {
+  tryReplanPartitionFenceShard,
+} from './call-invoker-partition-fence-replan.js';
 
 const RETRY_POLICY_MESSAGE = Object.freeze({
   DEADLINE_EXPIRED: 'Call Cell invocation deadline expired before dispatch',
@@ -377,18 +382,32 @@ async function tryRetryReplicaStaleShard(
   return true;
 }
 
+const PARTITION_FENCE_REPLAN_POLICY = Object.freeze({
+  assertNotExpiredOrAborted,
+  isShardFailurePreExecutionRetryable,
+  maxWaits: CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.MAX_RETRIES,
+  retryIntervalMs: CALL_INVOKER_TOPOLOGY_RETRY_DEFAULT.RETRY_INTERVAL_MS,
+  sleepAbortable,
+});
+
 async function handleShardDispatchFailure(
   error, request, loopState, executionEvidence, deps,
 ) {
   if (await tryRetryRouteUnavailableShard(
     error, request, loopState, executionEvidence, deps,
   )) {
-    return;
+    return false;
   }
   if (await tryRetryReplicaStaleShard(
     error, request, loopState, executionEvidence, deps,
   )) {
-    return;
+    return false;
+  }
+  if (await tryReplanPartitionFenceShard(
+    error, request, loopState, executionEvidence, deps,
+    PARTITION_FENCE_REPLAN_POLICY,
+  )) {
+    return true;
   }
   if (canRetryHostCellActivation(error, {
     activationLeases: deps.activationLeases,
@@ -400,7 +419,7 @@ async function handleShardDispatchFailure(
     await waitActivationLeaseOrThrow(error, request, loopState, deps);
     if (executionEvidence?.failed) throw error;
     assertNotExpiredOrAborted(request.deadlineMs, request.signal, deps.now);
-    return;
+    return false;
   }
   throw error;
 }
@@ -453,13 +472,14 @@ async function dispatchShardRunWithRetry(
   const loopState = {
     activationDeadline,
     nextLeaseRefreshAtMs: Number.NEGATIVE_INFINITY,
+    partitionFenceReplans: 0,
     publishedActivationLease: false,
     replicaStaleRetries: 0,
     routeRetries: 0,
     startedAtMs,
     telemetry,
   };
-  const payload = buildShardDispatchPayload(
+  let payload = buildShardDispatchPayload(
     request, deps.callCellBudgets, executionEvidence,
   );
   for (;;) {
@@ -472,9 +492,14 @@ async function dispatchShardRunWithRetry(
       renewActivationLeaseOnHealthyHit(request, loopState, deps);
       return delivery;
     } catch (error) {
-      await handleShardDispatchFailure(
+      const replanned = await handleShardDispatchFailure(
         error, request, loopState, executionEvidence, deps,
       );
+      if (replanned) {
+        payload = buildShardDispatchPayload(
+          request, deps.callCellBudgets, executionEvidence,
+        );
+      }
     }
   }
 }

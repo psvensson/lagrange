@@ -30,6 +30,7 @@ documentClass: generated
 - [call-cell-statement-adapter.js](call-cell-statement-adapter.js) - No leading comment; first export: CallCellStatementAdapter. (importers: many)
 - [call-delegation-contract.js](call-delegation-contract.js) - Bounded multi-node delegation reservation conservation contract for nested Call Cell invocations. (importers: many)
 - [call-direct-invocation-replay.js](call-direct-invocation-replay.js) - Direct public CALL BINDING identity, durable admission record, and replay owner. (importers: few)
+- [call-invoker-partition-fence-replan.js](call-invoker-partition-fence-replan.js) - Bounded per-slot outer re-plan for pre-execution PARTITION_FENCE refusals in CallCellInvoker. (importers: one)
 - [call-invoker-retry-policy.js](call-invoker-retry-policy.js) - Call-cell invocation retry authority, abortable waiting, deadline/cancellation guards, and bounded invocation... (importers: few)
 - [call-nested-invocation-custody.js](call-nested-invocation-custody.js) - Request-wide nested Call Cell invocation lineage, shared budget/depth/cycle/ duplicate-branch enforcement, and... (importers: many)
 - [call-partition-topology.js](call-partition-topology.js) - Shard-host topology resolution for data-local call dispatch (sole owner of the call-path view onto partition ownership). (importers: few)

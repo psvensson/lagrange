@@ -1,0 +1,45 @@
+{
+  "schema": "solve-quest/2",
+  "id": "call-cell-partition-fence-replan",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "A Call Cell shard dispatch refused before guest execution with TARGET_STALE staleKind PARTITION_FENCE (shard partition leader or topology epoch moved after dispatch) is re-planned from the dispatcher's own canonical routing view within the invocation deadline and retry budget, as docs/execution-semantics.md and the CALL_CELL_STALE_KIND contract already require, instead of surfacing request_cell_route_unavailable (r5 r002 measurement:3:5, n06 -> stale leader n01 for tbl-83bc..._p_1e4240e9_left after the leader moved to n05). The receiver fence, data locality and serving authority stay unchanged; the fence is never rebuilt from the refusing node's host hint; executed or ambiguous attempts are never retried.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/call-cell-partition-fence-replan/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-approved",
+        "stale-leader-replan-witness",
+        "negative-controls",
+        "fail-fast-tests-revised",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: the Call Cell invocation owner and its retry/routing contract under src/service, the receiver handler under src/node only if the refusal evidence it returns is insufficient, their tests, and docs/execution-semantics.md. No slot-pool, rebalancer, activation-lease, placement or receiver-fence semantic change."
+    },
+    {
+      "id": "authority",
+      "statement": "Re-resolution consumes the dispatcher's canonical routing view (R03); the refusing receiver's host hint is never used to build a fence; no new routing authority or competing algorithm (R11)."
+    },
+    {
+      "id": "safety",
+      "statement": "Retry only when the refusal proves no guest execution (callFailureProvesNoExecution), the page has not advanced, the deadline and signal allow, and the attempt budget remains; a view that never converges ends in a bounded typed retry-safe failure."
+    },
+    {
+      "id": "proof",
+      "statement": "Deterministic witness red on 19a9f218d with negative controls; the two existing fail-fast tests are revised deliberately with recorded rationale, never deleted."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "admission-gating",
+    "transport-delivery"
+  ],
+  "sealedAt": "19a9f218d21289edd0a51914a680f2c419dd2eb5"
+}

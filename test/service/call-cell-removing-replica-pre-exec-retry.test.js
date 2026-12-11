@@ -7,7 +7,10 @@
  *      executes on the replacement replica, and commits without aborting or
  *      re-executing the sibling shard.
  *   2. Genuine partition-fence TARGET_STALE from assertPartitionFenceCurrent
- *      (staleKind=PARTITION_FENCE) fails fast with zero retries.
+ *      (staleKind=PARTITION_FENCE) is never re-dispatched while the dispatcher
+ *      view is unchanged (bounded wait), stops immediately when the routing
+ *      epoch advances, and re-plans once (2 dispatches) when the dispatcher
+ *      view moves leader at the same epoch.
  *   3. Untagged TARGET_STALE, invoked=true, AMBIGUOUS, concurrent sibling
  *      failure, and mid-shard paged (pageIndex > 0) refusals fail closed with
  *      zero retries.
@@ -263,7 +266,8 @@ test('shard hitting locally REMOVING replica after sibling shard started ' +
 });
 
 test('genuine partition-fence TARGET_STALE from assertPartitionFenceCurrent ' +
-  'fails fast with zero retries', async () => {
+  'is never re-dispatched while the dispatcher view is unchanged; surfaces ' +
+  'the typed refusal after the bounded re-plan wait', async () => {
   const deployment = buildCallDeployment();
   const serviceId = deployment.definition.service_id;
   const cache = new SystemTableCache();
@@ -379,7 +383,224 @@ test('genuine partition-fence TARGET_STALE from assertPartitionFenceCurrent ' +
       return true;
     },
   );
-  assert.equal(dispatches, 1, 'partition-fence TARGET_STALE never retries');
+  assert.equal(
+    dispatches,
+    1,
+    'identical partition fence is never re-dispatched while dispatcher view is unchanged',
+  );
+});
+
+test('genuine partition-fence TARGET_STALE re-plans once when the dispatcher ' +
+  'view moves leader at equal epoch (2 dispatches total)', async () => {
+  const deployment = buildCallDeployment();
+  const serviceId = deployment.definition.service_id;
+  const cache = new SystemTableCache();
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICE_BINDINGS,
+    CDC_OPERATION.UPSERT,
+    deployment.bindingRow,
+  );
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+    CDC_OPERATION.UPSERT,
+    deployment.definition,
+  );
+  const r1 = `${serviceId}-r1`;
+  const r2 = `${serviceId}-r2`;
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICES,
+    CDC_OPERATION.UPSERT,
+    createReplicaRow(serviceId, r1, 'node-1', ReplicaStatus.ACTIVE),
+  );
+  cache.applySystemTableChange(
+    SYSTEM_TABLE_NAME.SERVICES,
+    CDC_OPERATION.UPSERT,
+    createReplicaRow(serviceId, r2, 'node-2', ReplicaStatus.ACTIVE),
+  );
+  const routeResolver = new CallBindingRouteResolver({systemTableCache: cache});
+  let currentLeader = 'node-1';
+  const dispatchedNodes = [];
+
+  const statementAdapter = new CallCellStatementAdapter({
+    maxAttempts: 3,
+    routeResolver,
+    serviceDispatcher: {
+      dispatch: async (envelope) => {
+        const {exportName} = envelope.payload.invocation;
+        const {targetNodeId, replicaId} = envelope.payload.route;
+        if (exportName === 'reduce') {
+          return {
+            answer: {
+              componentResult: JSON.stringify({total: 42}),
+              handlerProcessed: true,
+              partials: [],
+              processed: true,
+              replicaId,
+            },
+          };
+        }
+        dispatchedNodes.push(targetNodeId);
+        if (targetNodeId === 'node-1') {
+          currentLeader = 'node-2';
+          let fenceError;
+          try {
+            assertPartitionFenceCurrent({
+              cdcIntegrationService: {
+                sqlQueryEngine: {
+                  getTableInfo: () => ({active_partition_version: 1, table_name: 'orders'}),
+                  queryExecutor: {
+                    getCanonicalPartitionLeaderRoutingState: () => ({
+                      canonicalLeaderNodeId: 'node-2',
+                    }),
+                    getPartitionRecord: () => ({
+                      leader_node_id: 'node-2',
+                      partition_id: envelope.payload.partitionId,
+                      partition_version: 1,
+                      state: 'NORMAL',
+                      table_name: 'orders',
+                    }),
+                  },
+                  resolveActivePartitionVersion: (info) => info.active_partition_version,
+                },
+              },
+              nodeId: 'node-1',
+            }, envelope.payload);
+          } catch (err) {
+            fenceError = err;
+          }
+          return {
+            answer: {
+              handlerProcessed: true,
+              invocationOutcome: {
+                classification: fenceError.classification,
+                code: fenceError.code,
+                invoked: fenceError.invoked,
+                message: fenceError.message,
+                staleKind: fenceError.staleKind,
+              },
+              partials: [],
+              processed: false,
+            },
+          };
+        }
+        assert.equal(envelope.payload.partitionFence.hostNodeId, 'node-2');
+        assert.equal(envelope.payload.partitionFence.partitionVersion, 1);
+        return {
+          answer: {
+            componentResult: '{"ok":true}',
+            handlerProcessed: true,
+            partials: [{key: `${CALL_CELL_PARTIAL_KEY_PREFIX}p1`, partial: '42'}],
+            processed: true,
+            replicaId,
+          },
+        };
+      },
+    },
+  });
+
+  const invoker = new CallCellInvoker({
+    activationWaitMs: 5_000,
+    batchExecutor: {
+      executeBatches: async () => [],
+      planShards: () => ({shards: [{partitionId: 'orders-p1'}], tableName: 'orders'}),
+    },
+    batchRowBound: 64,
+    emitBudget: 8,
+    nestedCallBudget: 4,
+    partialLimit: 64,
+    partitionTopology: {
+      resolveShardHost: (_table, partitionId) => Object.freeze({
+        activePartitionVersion: 1,
+        hostNodeId: currentLeader,
+        partitionId,
+        partitionState: 'NORMAL',
+        partitionVersion: 1,
+      }),
+    },
+    reduceCoordinator: createCoordinator(),
+    routeResolver,
+    statementAdapter,
+  });
+
+  const result = await invoker.invoke({
+    argumentsJson: '{}',
+    name: BINDING_NAME,
+    securityContext: SECURITY_CONTEXT,
+  });
+  assert.equal(result, JSON.stringify({total: 42}));
+  assert.deepEqual(dispatchedNodes, ['node-1', 'node-2'],
+    'exactly two dispatches: refused stale leader then re-planned leader');
+});
+
+test('genuine partition-fence TARGET_STALE stops immediately with zero waits ' +
+  'when the dispatcher view advances routing epoch', async () => {
+  let resolveCount = 0;
+  let dispatches = 0;
+  const invoker = new CallCellInvoker({
+    activationWaitMs: 5_000,
+    batchExecutor: {
+      executeBatches: async () => [],
+      planShards: () => ({shards: [{partitionId: 'orders-p1'}], tableName: 'orders'}),
+    },
+    batchRowBound: 64,
+    emitBudget: 8,
+    nestedCallBudget: 4,
+    partialLimit: 64,
+    partitionTopology: {
+      resolveShardHost: (_table, partitionId) => {
+        resolveCount += 1;
+        const version = resolveCount === 1 ? 1 : 2;
+        return Object.freeze({
+          activePartitionVersion: version,
+          hostNodeId: resolveCount === 1 ? 'node-1' : 'node-2',
+          partitionId,
+          partitionState: 'NORMAL',
+          partitionVersion: version,
+        });
+      },
+    },
+    reduceCoordinator: createCoordinator(),
+    routeResolver: {
+      resolve: () => Object.freeze({
+        bindingVersionId: 'bv-1',
+        name: BINDING_NAME,
+        replicaId: 'r1',
+        serviceId: 'svc-1',
+        statement: DECLARED_STATEMENT,
+        targetNodeId: 'node-1',
+        tenantId: TENANT_ID,
+      }),
+    },
+    statementAdapter: {
+      invoke: async () => {
+        dispatches += 1;
+        throw createCallRoutingFailure(
+          CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+          'epoch moved after dispatch',
+          {
+            classification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+            staleKind: CALL_CELL_STALE_KIND.PARTITION_FENCE,
+          },
+        );
+      },
+    },
+  });
+
+  const startedAtMs = Date.now();
+  await assert.rejects(
+    () => invoker.invoke({
+      argumentsJson: '{}',
+      name: BINDING_NAME,
+      securityContext: SECURITY_CONTEXT,
+    }),
+    (err) => err.code === CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE &&
+      err.staleKind === CALL_CELL_STALE_KIND.PARTITION_FENCE &&
+      err.invoked === false,
+  );
+  assert.equal(dispatches, 1, 'epoch move never re-dispatches per slot');
+  assert.equal(resolveCount, 2, 'initial plan + poll-0 check, zero wait sleeps');
+  assert.ok(Date.now() - startedAtMs < 200,
+    'epoch move exits immediately without sleeping the topology retry cadence');
 });
 
 test('untagged TARGET_STALE, invoked=true, AMBIGUOUS, and mid-shard pageIndex>0 ' +
