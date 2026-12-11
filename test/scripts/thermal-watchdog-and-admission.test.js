@@ -59,6 +59,14 @@ import {
   redExecutionReport,
 } from './execution-report-fixture.js';
 import {execGit} from '../../scripts/checks/git-invocation.js';
+import {LANE_JOBS_CAP_ENV} from '../../scripts/checks/test-resource-classification-constants.js';
+import {
+  ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
+  runAcceptanceManifest,
+} from '../../scripts/checks/acceptance-proof-manifest-runner.js';
+import {runSelectedTlcConfigs, tlcWorkerCount} from '../../scripts/model-tlc.js';
+import {publishExactHead} from '../../scripts/publish-head.js';
+import {createPublishHeadRepoFixture} from './publish-head-repo-fixture.js';
 import {createHash} from 'node:crypto';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -738,5 +746,281 @@ test('canonicalImportGraphProblem, solve land, and test-execution-retention fail
     }
     assert.equal(coneCalls, 0);
     assert.match(logs.join(''), /continuation-host-loaded/u);
+  },
+);
+
+test('tlcWorkerCount and runSelectedTlcConfigs enforce measured thermal concurrency cap and fail closed on exhaustion',
+  async () => {
+    const measuredReading = makeReading({cpu: 52, composite: 40, aux: 50});
+    const unmeasurableReading = {state: THERMAL_STATE.UNMEASURABLE};
+    assert.equal(tlcWorkerCount(4, {env: {}, reading: measuredReading}), 1,
+      'measured host caps TLC to 1 concurrent JVM');
+    assert.equal(
+      tlcWorkerCount(4, {env: {}, reading: measuredReading, availableParallelism: 8}),
+      1,
+    );
+    assert.equal(
+      tlcWorkerCount(4, {env: {}, reading: unmeasurableReading, availableParallelism: 8}),
+      4,
+      'unmeasurable CI host preserves up to 4 parallel TLC JVMs',
+    );
+    assert.equal(
+      tlcWorkerCount(4, {env: {}, reading: unmeasurableReading}),
+      Math.min(os.availableParallelism(), 4),
+    );
+    assert.equal(
+      tlcWorkerCount(4, {env: {[THERMAL_SKIP_ENV]: '1'}, availableParallelism: 8}),
+      4,
+      'LAGRANGE_SKIP_THERMAL_GATE=1 preserves parallel TLC workers',
+    );
+    assert.equal(
+      tlcWorkerCount(4, {
+        env: {MODEL_TLC_INVOCATION_LOG: '/tmp/tlc-log.ndjson'},
+        reading: unmeasurableReading,
+        availableParallelism: 8,
+      }),
+      1,
+      'invocation log keeps TLC serial',
+    );
+    assert.equal(
+      tlcWorkerCount(1, {env: {}, reading: unmeasurableReading, availableParallelism: 8}),
+      1,
+    );
+
+    const configs = [
+      {id: 'a', mode: 'a', module: '/tmp/tlc-dir-a/A.tla', cfg: '/tmp/tlc-dir-a/A.cfg'},
+      {id: 'b', mode: 'b', module: '/tmp/tlc-dir-b/B.tla', cfg: '/tmp/tlc-dir-b/B.cfg'},
+    ];
+    for (const reading of [measuredReading, unmeasurableReading]) {
+      let spawned = 0;
+      let cleaned = 0;
+      await assert.rejects(
+        () => runSelectedTlcConfigs(configs, {
+          env: {},
+          reading,
+          log: () => {},
+          waitForThermal: async () => ({
+            outcome: HEADROOM.EXHAUSTED,
+            reading: makeReading({cpu: 81}),
+            attempts: 2,
+            poll: 30_000,
+          }),
+          runConfig: async () => {
+            spawned += 1;
+            return {exitCode: 0, output: ''};
+          },
+          cleanTrace: () => {
+            cleaned += 1;
+          },
+        }),
+        (error) => error.exitCode === THERMAL_REFUSAL_EXIT &&
+          /^thermal: thermal-headroom-exhausted\b/u.test(error.message),
+      );
+      assert.equal(spawned, 0, 'thermal exhaustion spawns zero TLC JVMs');
+      assert.equal(cleaned, 0);
+    }
+
+    let thermalChecks = 0;
+    const ranModes = [];
+    const cleanedModules = [];
+    const runs = await runSelectedTlcConfigs(configs, {
+      env: {},
+      reading: measuredReading,
+      log: () => {},
+      waitForThermal: async () => {
+        thermalChecks += 1;
+        return {outcome: HEADROOM.OK, reading: measuredReading, attempts: 1, poll: 1000};
+      },
+      runConfig: async (config) => {
+        ranModes.push(config.mode);
+        return {exitCode: 0, output: 'No error has been found'};
+      },
+      cleanTrace: (modulePath) => cleanedModules.push(modulePath),
+    });
+    assert.equal(runs.length, 2);
+    assert.equal(thermalChecks, 2, 'thermal headroom is gated before every TLC config');
+    assert.deepEqual(ranModes, ['a', 'b']);
+    assert.deepEqual(cleanedModules, ['/tmp/tlc-dir-a/A.tla', '/tmp/tlc-dir-b/B.tla']);
+  },
+);
+
+test('runAcceptanceManifest gates thermal headroom before every command and fails closed on exhaustion',
+  (t) => {
+    const makeCommand = (id) => ({
+      id,
+      executable: 'node',
+      argv: ['-e', 'process.exit(0)'],
+      timeoutMs: 1000,
+      acceptableExitCodes: [0],
+      requiredArtifact: {mode: 'captured-output', path: `artifacts/${id}.json`},
+    });
+    const makeFixture = (ids) => {
+      const root = makeTempDir(t, 'acceptance-thermal-');
+      const manifestPath = 'proof-manifest.json';
+      fs.writeFileSync(path.join(root, manifestPath), JSON.stringify({
+        schemaVersion: ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
+        id: 'thermal-gate-test-manifest',
+        environment: {inherit: false, set: {PROOF_TEST: '1'}},
+        commands: ids.map(makeCommand),
+      }, null, 2), UTF8);
+      return {root, manifestPath};
+    };
+
+    const exhaustedResult = {
+      outcome: HEADROOM.EXHAUSTED,
+      reading: makeReading({cpu: 79, composite: 40, aux: 50}),
+      attempts: 2,
+      poll: 30_000,
+    };
+    const okResult = {
+      outcome: HEADROOM.OK,
+      reading: makeReading({cpu: 50, composite: 40, aux: 50}),
+      attempts: 1,
+      poll: 30_000,
+    };
+
+    // 1. Exhausted before first command: zero execute calls, exitCode 75, remaining NOT_RUN.
+    const firstFixture = makeFixture(['first', 'second']);
+    let executeCalls = 0;
+    const observedChecks = [];
+    const firstReport = runAcceptanceManifest({
+      ...firstFixture,
+      waitForThermal: (cmdEnv, command) => {
+        observedChecks.push({id: command.id, proofTest: cmdEnv.PROOF_TEST});
+        return exhaustedResult;
+      },
+      execute: () => {
+        executeCalls += 1;
+        return {status: 0, signal: null, stdout: 'ok\n', stderr: '', error: null};
+      },
+    });
+    assert.equal(executeCalls, 0, 'exhausted thermal headroom executes zero commands');
+    assert.deepEqual(observedChecks, [{id: 'first', proofTest: '1'}]);
+    assert.equal(firstReport.passed, false);
+    assert.deepEqual(firstReport.summary, {total: 2, passed: 0, failed: 1, notRun: 1});
+    assert.equal(firstReport.commands[0].status, 'FAIL');
+    assert.equal(firstReport.commands[0].exitCode, THERMAL_REFUSAL_EXIT);
+    assert.equal(firstReport.commands[0].artifactIdentity, null);
+    assert.equal(firstReport.commands[0].reasons.length, 1);
+    assert.match(firstReport.commands[0].reasons[0], /^thermal: thermal-headroom-exhausted\b/u);
+    assert.equal(firstReport.commands[1].status, 'NOT_RUN');
+    assert.equal(firstReport.commands[1].artifactIdentity, null);
+
+    // 2. First command passes, exhausted before second: stops before second and skips third.
+    const midFixture = makeFixture(['first', 'second', 'third']);
+    const ranIds = [];
+    const checkedIds = [];
+    const midReport = runAcceptanceManifest({
+      ...midFixture,
+      waitForThermal: (_cmdEnv, command) => {
+        checkedIds.push(command.id);
+        return command.id === 'second' ? exhaustedResult : okResult;
+      },
+      execute: (command) => {
+        ranIds.push(command.id);
+        return {status: 0, signal: null, stdout: 'ok\n', stderr: '', error: null};
+      },
+    });
+    assert.deepEqual(checkedIds, ['first', 'second'],
+      'stops thermal polling after refusal without probing NOT_RUN commands');
+    assert.deepEqual(ranIds, ['first']);
+    assert.equal(midReport.passed, false);
+    assert.deepEqual(midReport.summary, {total: 3, passed: 1, failed: 1, notRun: 1});
+    assert.equal(midReport.commands[0].status, 'PASS');
+    assert.equal(midReport.commands[1].status, 'FAIL');
+    assert.equal(midReport.commands[1].exitCode, THERMAL_REFUSAL_EXIT);
+    assert.equal(midReport.commands[1].artifactIdentity, null);
+    assert.match(midReport.commands[1].reasons[0], /^thermal: thermal-headroom-exhausted\b/u);
+    assert.equal(midReport.commands[2].status, 'NOT_RUN');
+  },
+);
+
+test('publishExactHead injects LAGRANGE_LANE_JOBS_CAP=2 on measured hosts, preserves caller override, and omits when unmeasured or skipped',
+  (t) => {
+    const unmeasurableReading = {
+      state: THERMAL_STATE.UNMEASURABLE,
+      cpuCelsius: null,
+      cpuSource: 'unmeasured',
+      nvmeCompositeCelsius: null,
+      nvmeCompositeSource: 'unmeasured',
+      nvmeCelsius: null,
+      nvmeSource: 'unmeasured',
+      reason: 'no sensors',
+    };
+    const captureGateEnv = ({thermalOptions, presetCap}) => {
+      const priorCap = process.env[LANE_JOBS_CAP_ENV];
+      if (presetCap === undefined) delete process.env[LANE_JOBS_CAP_ENV];
+      else process.env[LANE_JOBS_CAP_ENV] = presetCap;
+      try {
+        const parent = makeTempDir(t, 'publish-lane-cap-');
+        const {root} = createPublishHeadRepoFixture({parent});
+        const labLockDir = makeTempDir(t, 'publish-lane-lock-');
+        const reservationDir = resolveReservationDir({env: {LAB_LOCK_DIR: labLockDir}});
+        let observedEnv = null;
+        publishExactHead(root, {}, {
+          queryCi: false,
+          log: () => {},
+          write: () => {},
+          reservationDir,
+          reservationOptions: {maxWaitMs: 0, env: {LAB_LOCK_DIR: labLockDir}},
+          thermalOptions,
+          run: (_command, args, opts) => {
+            if (args[0] === '.githooks/pre-push') observedEnv = opts.env;
+            return {status: 0, stdout: '', stderr: ''};
+          },
+        });
+        assert.ok(observedEnv, 'captured gate child environment');
+        return observedEnv;
+      } finally {
+        if (priorCap === undefined) delete process.env[LANE_JOBS_CAP_ENV];
+        else process.env[LANE_JOBS_CAP_ENV] = priorCap;
+      }
+    };
+
+    const measuredEnv = captureGateEnv({
+      presetCap: undefined,
+      thermalOptions: {
+        env: {},
+        poll: 1,
+        attempts: 1,
+        sleep: () => {},
+        read: () => makeReading({cpu: 50, composite: 40, aux: 50}),
+      },
+    });
+    assert.equal(measuredEnv[LANE_JOBS_CAP_ENV], '2',
+      'measured host injects LAGRANGE_LANE_JOBS_CAP=2 when unset');
+
+    const preservedEnv = captureGateEnv({
+      presetCap: '3',
+      thermalOptions: {
+        env: {},
+        poll: 1,
+        attempts: 1,
+        sleep: () => {},
+        read: () => makeReading({cpu: 50, composite: 40, aux: 50}),
+      },
+    });
+    assert.equal(preservedEnv[LANE_JOBS_CAP_ENV], '3',
+      'explicit caller LAGRANGE_LANE_JOBS_CAP is preserved');
+
+    const unmeasurableEnv = captureGateEnv({
+      presetCap: undefined,
+      thermalOptions: {
+        env: {},
+        poll: 1,
+        attempts: 1,
+        sleep: () => {},
+        read: () => unmeasurableReading,
+      },
+    });
+    assert.equal(unmeasurableEnv[LANE_JOBS_CAP_ENV], undefined,
+      'unmeasurable host omits LAGRANGE_LANE_JOBS_CAP');
+
+    const skippedEnv = captureGateEnv({
+      presetCap: undefined,
+      thermalOptions: {env: {[THERMAL_SKIP_ENV]: '1'}},
+    });
+    assert.equal(skippedEnv[LANE_JOBS_CAP_ENV], undefined,
+      'skipped thermal gate omits LAGRANGE_LANE_JOBS_CAP');
   },
 );

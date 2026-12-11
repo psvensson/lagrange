@@ -1,0 +1,35 @@
+{
+  "schema": "solve-quest/2",
+  "id": "publish-stage-thermal-concurrency-cap",
+  "class": "fix",
+  "statement": "Close the three remaining publish-pipeline thermal and concurrency gaps on measured hosts with zero legacy or fallback paths: cap scripts/model-tlc.js to 1 concurrent TLC JVM on measured hosts via resolveThermalConcurrency and gate each TLC config with waitForThermalHeadroomAsync (exiting 75 on exhaustion), gate every command in scripts/checks/acceptance-proof-manifest-runner.js with waitForThermalHeadroom (failing closed with exitCode 75 and NOT_RUN tail on exhaustion), and inject LAGRANGE_LANE_JOBS_CAP=2 in scripts/publish-head.js for measured controller gate runs when unset by the caller.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/publish-stage-thermal-concurrency-cap/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record-complete",
+        "model-tlc-thermal-concurrency-and-gate",
+        "acceptance-manifest-inter-command-thermal-gate",
+        "publish-head-measured-controller-lane-cap",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "zero-fallback-or-legacy",
+      "statement": "All thermal concurrency and admission decisions consume wait-for-thermal-headroom.js and thermal-watchdog.js directly with zero fallback defaults, zero legacy shims, and explicit typed exit-75 refusal on HEADROOM.EXHAUSTED."
+    },
+    {
+      "id": "file-size-and-guideline-compliance",
+      "statement": "scripts/publish-head.js must stay <= 1287 lines; all other edited scripts <= 800 lines; all edited JS must pass ESLint max-len <= 100 and repository guideline audits; all Quest documentation must remain pure ASCII."
+    },
+    {
+      "id": "independent-verification-and-lab-execution",
+      "statement": "Full behavioral test suites, test:metadata:refresh, and 39/39 npm run test:static execute on dedicated cool desktop host tv-dator and undergo independent subagent review before landing."
+    }
+  ],
+  "sealedAt": "46ae8813b1a54ca526e485c812031233f7c8cc95"
+}
