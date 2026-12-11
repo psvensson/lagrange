@@ -13,6 +13,7 @@ const DEFAULT_MEMORY_PRESSURE_RATIO = 0.85;
 const ZERO = 0;
 const ONE = 1;
 const UNSET_TIMESTAMP = null;
+const UNSET_INVOCATION_ID = null;
 const MEMORY_PRESSURE_EXCEEDED_CODE =
   'request_cell_runtime_memory_pressure_exceeded';
 
@@ -51,16 +52,26 @@ function acquireSlotEmitBuffer(state, emitBufferBytes) {
   return state.reusableEmitBuffer;
 }
 
-function markCellBusy(state, deadlineMs, nowMs = Date.now()) {
+function markCellBusy(
+  state,
+  deadlineMs,
+  nowMs = Date.now(),
+  activeInvocationId = UNSET_INVOCATION_ID,
+) {
   state.busy = true;
   state.busySinceMs = nowMs;
   state.activeDeadlineMs = deadlineMs;
+  state.activeInvocationId =
+    typeof activeInvocationId === 'string' && activeInvocationId.length > 0 ?
+      activeInvocationId :
+      UNSET_INVOCATION_ID;
 }
 
 function clearCellBusy(state) {
   state.busy = false;
   state.busySinceMs = UNSET_TIMESTAMP;
   state.activeDeadlineMs = UNSET_TIMESTAMP;
+  state.activeInvocationId = UNSET_INVOCATION_ID;
 }
 
 function isCellBusyWithinDeadline(state, nowMs = Date.now()) {

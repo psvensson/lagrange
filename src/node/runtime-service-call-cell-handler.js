@@ -700,8 +700,12 @@ function finalizeHandlerFailure({
     translateDrainFailureError(error, CallCellRoutingError, {
       ambiguousClassification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
       ambiguousCode: CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+      cancelledCode: CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      deadlineCode: CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
       retryableClassification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
       staleCode: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+      staleKind: CALL_CELL_STALE_KIND.REPLICA,
+      terminalClassification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
     });
   const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
   const usageResolution = extractFailureDelegationUsage(effectiveError, bridgeUsage);
@@ -711,7 +715,6 @@ function finalizeHandlerFailure({
   return buildInvocationFailure(effectiveError, {
     ...(usageResolution.present ? {delegationUsage: usageResolution.usage} : {}),
     ...(executionTrace ? {executionTrace} : {}),
-    ...(preExecDrain ? {staleKind: CALL_CELL_STALE_KIND.REPLICA} : {}),
     invoked: resolveInvocationFailureStarted(
       effectiveError, invocationStarted, preInvokeRefused || preExecDrain,
     ),

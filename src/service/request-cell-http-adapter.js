@@ -404,7 +404,8 @@ const REQUEST_CELL_INGRESS_KIT = Object.freeze({
   failureFromDelivery,
   isReplicaExclusionFailure: (failure) =>
     failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
-    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE ||
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.OVERLOADED,
   mapProcessedDelivery: (delivery) => delivery.componentResponse,
   normalizeDispatchError,
 });

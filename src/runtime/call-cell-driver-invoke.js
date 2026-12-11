@@ -131,6 +131,9 @@ function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
     },
     deadlineMs: invocation.deadlineMs,
     exportName: invocation.exportName,
+    ...(typeof invocation.invocationId === 'string' && invocation.invocationId.length > 0 ?
+      {invocationId: invocation.invocationId} :
+      {}),
     tables: [],
   };
   if (budgets.emitBufferBytes !== undefined) {

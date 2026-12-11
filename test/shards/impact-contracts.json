@@ -2529,6 +2529,35 @@
         "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js",
         "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js"
       ]
+    },
+    "cell-slot-pool-overload-admission": {
+      "description": "Warm component Cell slot-pool admission, world-aware queueing/descendant priority, idempotent start generation fencing, and canonical pre-execution refusal vocabulary change together with the driver/handler translation, durable invocation journal settlement, and ingress replica-failover consumers.",
+      "owners": [
+        "src/runtime/wasi-component-cell-slot-pool.js",
+        "src/runtime/wasi-component-cell-slot-pool-admission.js",
+        "src/runtime/wasi-component-cell-drain.js",
+        "src/runtime/wasi-component-cell-errors.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasi-component-cell-pressure-tracker.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/runtime/wasm-component-driver-shutdown-methods.js",
+        "src/runtime/request-cell-bridge-delegate.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/service-runtime-lifecycle-operation-methods.js",
+        "src/runtime/request-cell-invocation-owner.js",
+        "src/node/runtime-service-request-cell-handler.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/cell-ingress-transport.js"
+      ],
+      "tests": [
+        "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js",
+        "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
     }
   },
   "coupledPairs": {
@@ -5498,6 +5527,46 @@
         "test/distributed/harness/__tests__/tidb-canonical-semantic-case-completion.test.js",
         "test/distributed/harness/__tests__/real-product-postgres-sync-ha-standby.test.js",
         "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js"
+      ]
+    },
+    "cell-slot-pool-overload-admission": {
+      "description": "Slot-pool admission, world-aware queueing/reserve protection, idempotent start generation fencing, and canonical pre-execution refusal reasons change together with the driver/handler translation, durable invocation journal settlement, and ingress replica-failover consumers.",
+      "endpoints": [
+        {
+          "id": "slot-pool-admission-and-pre-execution-owner",
+          "owners": [
+            "src/runtime/wasi-component-cell-slot-pool.js",
+            "src/runtime/wasi-component-cell-slot-pool-admission.js",
+            "src/runtime/wasi-component-cell-drain.js",
+            "src/runtime/wasi-component-cell-errors.js",
+            "src/runtime/wasi-component-cell-runtime.js",
+            "src/runtime/wasi-component-cell-pressure-tracker.js"
+          ]
+        },
+        {
+          "id": "invocation-fence-handler-and-ingress-consumers",
+          "owners": [
+            "src/runtime/wasm-component-driver.js",
+            "src/runtime/wasm-component-driver-shutdown-methods.js",
+            "src/runtime/request-cell-bridge-delegate.js",
+            "src/runtime/call-cell-driver-invoke.js",
+            "src/runtime/service-runtime-lifecycle-operation-methods.js",
+            "src/runtime/request-cell-invocation-owner.js",
+            "src/node/runtime-service-request-cell-handler.js",
+            "src/node/runtime-service-call-cell-handler.js",
+            "src/service/request-cell-http-adapter.js",
+            "src/service/cell-ingress-transport.js"
+          ]
+        }
+      ],
+      "contract": "cell-slot-pool-overload-admission",
+      "witnessTests": [
+        "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js",
+        "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js"
       ]
     }
   }

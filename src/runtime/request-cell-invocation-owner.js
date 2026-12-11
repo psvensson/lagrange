@@ -9,6 +9,9 @@ import {
   isTargetOutcomeUncertainError,
 } from './wasi-component-cell-drain.js';
 import {
+  raceWithInvocationSignal,
+} from './request-cell-invocation-signal-race.js';
+import {
   DEFAULT_INVOCATION_RETENTION_WINDOW_MS,
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
@@ -566,11 +569,15 @@ function createRequestCellInvocationOwner(deps) {
         if (finished) return;
         finished = true;
         cleanup();
-        const cancelError =
-          waiterSignal.reason instanceof RequestCellRoutingError ?
-            waiterSignal.reason : buildInvocationCancelledError(entry.driverStarted);
+        const explicitReason = waiterSignal.reason instanceof RequestCellRoutingError ?
+          waiterSignal.reason : null;
+        const cancelError = explicitReason ?? buildInvocationCancelledError(entry.driverStarted);
         if (entry.waiters.size === 0 && !entry.settled) {
           entry.invocationController.abort(cancelError);
+          if (!explicitReason && entry.preExecutionAbortSettled) {
+            reject(buildInvocationCancelledError(false));
+            return;
+          }
         }
         reject(cancelError);
       }
@@ -586,42 +593,6 @@ function createRequestCellInvocationOwner(deps) {
           if (finished) return;
           finished = true;
           cleanup();
-          reject(error);
-        },
-      );
-    });
-  }
-
-  function raceWithInvocationSignal(promise, signal, isDriverStarted) {
-    if (signal.aborted) {
-      return Promise.reject(
-        signal.reason instanceof Error ?
-          signal.reason : buildInvocationCancelledError(isDriverStarted()),
-      );
-    }
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      function onAbort() {
-        if (settled) return;
-        settled = true;
-        signal.removeEventListener(ABORT_EVENT, onAbort);
-        reject(
-          signal.reason instanceof Error ?
-            signal.reason : buildInvocationCancelledError(isDriverStarted()),
-        );
-      }
-      signal.addEventListener(ABORT_EVENT, onAbort, {once: true});
-      Promise.resolve(promise).then(
-        (value) => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener(ABORT_EVENT, onAbort);
-          resolve(value);
-        },
-        (error) => {
-          if (settled) return;
-          settled = true;
-          signal.removeEventListener(ABORT_EVENT, onAbort);
           reject(error);
         },
       );
@@ -671,8 +642,16 @@ function createRequestCellInvocationOwner(deps) {
       }
       invocation.assertCurrentTarget?.();
       entry.driverStarted = true;
+      const control = {
+        onPreExecutionAbortSettled: () => {
+          entry.preExecutionAbortSettled = true;
+        },
+        signal: entry.invocationController.signal,
+      };
       value = await raceWithInvocationSignal(
-        invokeDriver(), entry.invocationController.signal, () => entry.driverStarted,
+        invokeDriver(control), entry.invocationController.signal,
+        () => entry.driverStarted, () => entry.preExecutionAbortSettled,
+        buildInvocationCancelledError,
       );
     } catch (error) {
       const failedSettleStartedAtMs = timing.note(JOURNAL_PHASE.DRIVER, driverStartedAtMs);
@@ -737,6 +716,7 @@ function createRequestCellInvocationOwner(deps) {
       intentDigest: effectiveIntent,
       invocationController: new AbortController(),
       pinnedBindingVersionId: resolvePinnedRevision(invocation),
+      preExecutionAbortSettled: false,
       promise: null,
       settled: false,
       waiters: new Set(),

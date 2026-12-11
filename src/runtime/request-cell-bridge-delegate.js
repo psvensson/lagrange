@@ -19,8 +19,12 @@
  *   leaking parent-side internals to the guest.
  */
 
+import {createPreExecutionCancelledError} from './wasi-component-cell-drain.js';
+
 const REQUEST_CALL_BRIDGE_REQUIRED =
   'request Cell call bridge must be a function';
+const REQUEST_CANCELLED_BEFORE_EXECUTION =
+  'Request Cell invocation cancelled before execution';
 
 function assertRequestCallBridge(bridgeInvoke) {
   if (typeof bridgeInvoke !== 'function') {
@@ -92,10 +96,48 @@ function attachExecutionTraceToError(targetError, cause) {
   return targetError;
 }
 
+function assertRequestInvocationNotAborted(invocation) {
+  if (invocation?.signal?.aborted === true) {
+    invocation.onPreExecutionAbortSettled?.();
+    throw createPreExecutionCancelledError(
+      REQUEST_CANCELLED_BEFORE_EXECUTION,
+      invocation.signal.reason,
+    );
+  }
+}
+
+function buildRequestCellComponentInvokeOptions(
+  bridgeInvoke,
+  replicaContext,
+  invocation,
+  tables,
+) {
+  const options = {
+    beforeComponentInvoke: invocation.assertCurrentTarget,
+    bindingCallDelegate: buildRequestCellBridgeDelegate(
+      bridgeInvoke, replicaContext, invocation,
+    ),
+    deadlineMs: invocation.deadlineMs,
+    tables,
+  };
+  if (typeof invocation.invocationId === 'string' && invocation.invocationId.length > 0) {
+    options.invocationId = invocation.invocationId;
+  }
+  if (invocation.signal instanceof globalThis.AbortSignal) {
+    options.signal = invocation.signal;
+  }
+  const onPreExecutionAbortSettled = invocation.onPreExecutionAbortSettled ?? null;
+  if (onPreExecutionAbortSettled !== null) {
+    options.onPreExecutionAbortSettled = onPreExecutionAbortSettled;
+  }
+  return options;
+}
+
 export {
   assertRequestCallBridge,
+  assertRequestInvocationNotAborted,
   attachExecutionTraceToError,
-  buildRequestCellBridgeDelegate,
+  buildRequestCellComponentInvokeOptions,
   completeRequestCallSafely,
   resolveRequestCallBridgeCompletion,
 };

@@ -29,6 +29,7 @@ quests:
   - scenario-b-publish-one-retry-owner
   - scenario-b-warm-path-phase-telemetry
   - call-cell-partition-fence-replan
+  - cell-slot-pool-overload-admission
 authorizes:
   - architecture
   - wit

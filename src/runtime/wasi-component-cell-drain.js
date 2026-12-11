@@ -22,11 +22,25 @@
 
 import {DEPLOYMENT_BINDING_BUDGET_LIMITS} from '../constants/deployment-binding.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
+import {
+  REQUEST_CELL_ROUTE_CLASSIFICATION,
+  REQUEST_CELL_ROUTE_ERROR_CODE,
+  RequestCellRoutingError,
+} from '../service/request-cell-routing-contract.js';
 import {HOST_CALL_ERROR_CODE} from './cell-host-call-protocol.js';
 import {
+  PRE_EXECUTION_REASON,
   WASI_COMPONENT_CELL_ERROR_CODE,
-  WASI_COMPONENT_CELL_ERROR_MESSAGE,
   WasiComponentCellError,
+  createPreExecutionCancelledError,
+  createPreExecutionDeadlineError,
+  createPreExecutionDrainingError,
+  createPreExecutionGenerationStaleError,
+  createPreExecutionMemoryPressureError,
+  createPreExecutionNotReadyError,
+  createPreExecutionOverloadedError,
+  createPreExecutionReserveExhaustedError,
+  createPreExecutionStoppedError,
 } from './wasi-component-cell-errors.js';
 
 // ends-on: all in-flight component invocations settle or forced shutdown preempts drain
@@ -49,9 +63,23 @@ const ABORT_EVENT = 'abort';
 const DRAIN_LISTENER_FAILURE_MESSAGE = 'Drain outcome listeners failed';
 const RESOLVED_CELL_STOP_OPTIONS = Symbol('resolved_cell_stop_options');
 const CELL_DRAIN_ERROR_MESSAGE = Object.freeze({
-  DRAINING: 'Component instance is draining',
   DRAIN_INTERRUPTED: 'Component instance terminated while invocation was in flight',
   DRAIN_TIMED_OUT: 'Component instance drain timed out',
+});
+const CAPACITY_PRE_EXECUTION_REASONS = new Set([
+  PRE_EXECUTION_REASON.MEMORY_PRESSURE,
+  PRE_EXECUTION_REASON.OVERLOADED,
+  PRE_EXECUTION_REASON.PARENT_HOLD_RESERVE_EXHAUSTED,
+]);
+const REQUEST_CELL_DRAIN_TRANSLATION = Object.freeze({
+  ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
+  ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+  cancelledCode: REQUEST_CELL_ROUTE_ERROR_CODE.CANCELLED,
+  deadlineCode: REQUEST_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+  overloadedCode: REQUEST_CELL_ROUTE_ERROR_CODE.OVERLOADED,
+  retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
+  staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+  terminalClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.TERMINAL,
 });
 
 function isPoolEntry(entry) {
@@ -119,39 +147,6 @@ function resolveEffectiveDrainTimeoutMs(entry, stopOptions, nowMs = Date.now()) 
   return Math.min(stretchedMs, MAX_CELL_DRAIN_TIMEOUT_MS);
 }
 
-function createPreExecutionDrainingError() {
-  return new WasiComponentCellError(
-    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-    CELL_DRAIN_ERROR_MESSAGE.DRAINING,
-    {
-      detail: {draining: true, preExecution: true},
-      preserveReplicaState: true,
-    },
-  );
-}
-
-function createPreExecutionStoppedError() {
-  return new WasiComponentCellError(
-    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-    WASI_COMPONENT_CELL_ERROR_MESSAGE.STOPPED,
-    {
-      detail: {preExecution: true},
-      preserveReplicaState: true,
-    },
-  );
-}
-
-function createPreExecutionNotReadyError() {
-  return new WasiComponentCellError(
-    WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
-    WASI_COMPONENT_CELL_ERROR_MESSAGE.NOT_READY,
-    {
-      detail: {preExecution: true},
-      preserveReplicaState: true,
-    },
-  );
-}
-
 function createDrainTimeoutError() {
   return new WasiComponentCellError(
     WASI_COMPONENT_CELL_ERROR_CODE.COMPONENT_UNAVAILABLE,
@@ -201,6 +196,17 @@ function isPreExecutionDrainError(error) {
     cursor = cursor.cause;
   }
   return false;
+}
+
+function resolvePreExecutionReason(error) {
+  let cursor = error;
+  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
+    if (typeof cursor.preExecutionReason === 'string') {
+      return cursor.preExecutionReason;
+    }
+    cursor = cursor.cause;
+  }
+  return PRE_EXECUTION_REASON.NONE;
 }
 
 function isDrainTimeoutError(error) {
@@ -382,39 +388,69 @@ function resolveLifecycleStopOptions(stopConfig) {
 }
 
 function copyPreExecutionErrorMetadata(target, source) {
-  if (source?.preExecution === true) target.preExecution = true;
+  if (isPreExecutionDrainError(source)) target.preExecution = true;
+  const reason = resolvePreExecutionReason(source);
+  if (reason !== PRE_EXECUTION_REASON.NONE) target.preExecutionReason = reason;
   if (source?.draining === true) target.draining = true;
   if (source?.preserveReplicaState === true) target.preserveReplicaState = true;
   if (isDrainTimeoutError(source)) target.drainTimedOut = true;
   return target;
 }
 
-function translateDrainFailureError(
-  error,
-  RoutingErrorClass,
-  {
-    ambiguousClassification,
-    ambiguousCode,
+function resolvePreExecutionTranslation(reason, options) {
+  const {
+    cancelledCode,
+    deadlineCode,
+    overloadedCode,
     retryableClassification,
     staleCode,
-  },
-) {
-  if (error instanceof RoutingErrorClass) {
-    return {error, preExecution: false, translated: false};
+    staleKind,
+    terminalClassification,
+  } = options;
+  if (reason === PRE_EXECUTION_REASON.DEADLINE_EXHAUSTED && deadlineCode) {
+    return {classification: terminalClassification ?? retryableClassification, code: deadlineCode};
   }
-  if (isPreExecutionDrainError(error)) {
+  if (reason === PRE_EXECUTION_REASON.CANCELLED && (cancelledCode || deadlineCode)) {
     return {
-      error: new RoutingErrorClass(staleCode, error.message, {
-        cause: error,
-        classification: retryableClassification,
-        invoked: false,
-        preserveReplicaState: true,
-      }),
-      preExecution: true,
-      translated: true,
+      classification: terminalClassification ?? retryableClassification,
+      code: cancelledCode ?? deadlineCode,
     };
   }
-  if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {
+  if (CAPACITY_PRE_EXECUTION_REASONS.has(reason) && overloadedCode) {
+    return {classification: retryableClassification, code: overloadedCode};
+  }
+  return {
+    classification: retryableClassification,
+    code: staleCode,
+    ...(staleKind !== undefined ? {staleKind} : {}),
+  };
+}
+
+function translateDrainFailureError(error, RoutingErrorClass, options) {
+  const {ambiguousClassification, ambiguousCode} = options;
+  if (error instanceof RoutingErrorClass) {
+    return {
+      error,
+      preExecution: false,
+      preExecutionReason: PRE_EXECUTION_REASON.NONE,
+      translated: false,
+    };
+  } else if (isPreExecutionDrainError(error)) {
+    const reason = resolvePreExecutionReason(error);
+    const spec = resolvePreExecutionTranslation(reason, options);
+    return {
+      error: new RoutingErrorClass(spec.code, error.message, {
+        cause: error,
+        classification: spec.classification,
+        invoked: false,
+        preserveReplicaState: true,
+        ...(spec.staleKind !== undefined ? {staleKind: spec.staleKind} : {}),
+      }),
+      preExecution: true,
+      preExecutionReason: reason,
+      translated: true,
+    };
+  } else if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {
     return {
       error: new RoutingErrorClass(ambiguousCode, error.message, {
         cause: error,
@@ -423,10 +459,25 @@ function translateDrainFailureError(
         preserveReplicaState: true,
       }),
       preExecution: false,
+      preExecutionReason: PRE_EXECUTION_REASON.NONE,
       translated: true,
     };
+  } else {
+    return {
+      error,
+      preExecution: false,
+      preExecutionReason: PRE_EXECUTION_REASON.NONE,
+      translated: false,
+    };
   }
-  return {error, preExecution: false, translated: false};
+}
+
+function translateRequestCellDrainFailure(error) {
+  return translateDrainFailureError(
+    error,
+    RequestCellRoutingError,
+    REQUEST_CELL_DRAIN_TRANSLATION,
+  );
 }
 
 function createDriverPreExecutionError(
@@ -628,6 +679,16 @@ async function forceCleanupDrainingDriver(stopState, replicaContext) {
   }
 }
 
+async function forceStopFailedStartDriver(driver, replicaContext, drainingSuperseded) {
+  if (drainingSuperseded || !driver) return null;
+  try {
+    await driver.stop(replicaContext, {force: true});
+    return null;
+  } catch (cleanupError) {
+    return cleanupError;
+  }
+}
+
 async function runInvocationWithinWallBudget({
   abortSignal,
   cancelMessage,
@@ -672,12 +733,19 @@ export {
   copyPreExecutionErrorMetadata,
   createDrainTimeoutError,
   createDriverPreExecutionError,
+  createPreExecutionCancelledError,
+  createPreExecutionDeadlineError,
   createPreExecutionDrainingError,
+  createPreExecutionGenerationStaleError,
+  createPreExecutionMemoryPressureError,
   createPreExecutionNotReadyError,
+  createPreExecutionOverloadedError,
+  createPreExecutionReserveExhaustedError,
   createPreExecutionStoppedError,
   createTerminatedCellDrainError,
   executeRuntimeCellStop,
   forceCleanupDrainingDriver,
+  forceStopFailedStartDriver,
   isDrainTimeoutError,
   isTargetOutcomeUncertainError,
   notifyEntryDrainProgress,
@@ -689,4 +757,5 @@ export {
   runInvocationWithinWallBudget,
   scheduleRuntimeCellStop,
   translateDrainFailureError,
+  translateRequestCellDrainFailure,
 };

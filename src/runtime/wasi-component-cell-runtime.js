@@ -25,6 +25,9 @@ import {
   removePoolSlot, startCellSlotPool, terminatePoolEntry,
 } from './wasi-component-cell-slot-pool.js';
 import {
+  startOrReuseLivePool,
+} from './wasi-component-cell-slot-pool-admission.js';
+import {
   abortActiveInvocation, clearActiveInvocationAbort, createTerminatedCellDrainError,
   executeRuntimeCellStop, resolveNonNegativeMs, runInvocationWithinWallBudget,
   scheduleRuntimeCellStop,
@@ -244,11 +247,14 @@ class WasiComponentCellRuntime {
   start(cell) {
     const current = this.operations.get(cell.serviceId);
     if (current?.type === CELL_OPERATION_TYPE.START) return current.promise;
-    const startGeneration = this.advanceServiceGeneration(cell.serviceId);
+    const existing = this.cells.get(cell.serviceId);
+    const reuse = !current && existing && !existing.stopped && !existing.draining ?
+      existing : null;
+    const startGeneration = reuse ?
+      null : this.advanceServiceGeneration(cell.serviceId);
     return this.scheduleOperation(
-      cell.serviceId,
-      CELL_OPERATION_TYPE.START,
-      () => this._start(cell, startGeneration),
+      cell.serviceId, CELL_OPERATION_TYPE.START,
+      () => this._start(cell, startGeneration, reuse),
     );
   }
 
@@ -331,24 +337,15 @@ class WasiComponentCellRuntime {
     return state;
   }
 
-  async _start(cell, startGeneration) {
-    if (!this.isCurrentServiceGeneration(cell.serviceId, startGeneration)) {
-      return;
-    }
-    const existing = this.cells.get(cell.serviceId);
-    if (existing && await this.health(cell.serviceId)) return;
-    if (existing) await this._stop(cell.serviceId, {force: true});
-    if (!this.isCurrentServiceGeneration(cell.serviceId, startGeneration)) {
-      return;
-    }
-    const derivation = await this.prepareComponent(cell);
-    if (derivation.outcome !== DERIVATION_OUTCOME.DERIVED) {
-      throw derivation.error;
-    }
-    this.assertCurrentServiceGeneration(cell.serviceId, startGeneration);
-    await startCellSlotPool(
-      this, cell, derivation.files, startGeneration, stoppedCellError,
-    );
+  async _start(cell, startGeneration, reuse = null) {
+    await startOrReuseLivePool(this, cell, startGeneration, reuse, async (effectiveGen) => {
+      const derivation = await this.prepareComponent(cell);
+      if (derivation.outcome !== DERIVATION_OUTCOME.DERIVED) throw derivation.error;
+      this.assertCurrentServiceGeneration(cell.serviceId, effectiveGen);
+      await startCellSlotPool(
+        this, cell, derivation.files, effectiveGen, stoppedCellError,
+      );
+    });
   }
 
   onMessage(state, message) {
@@ -749,6 +746,10 @@ class WasiComponentCellRuntime {
 
   beginDrain(serviceId) {
     beginPoolDrain(this, serviceId, stoppedCellError);
+  }
+
+  isDraining(serviceId) {
+    return this.cells.get(serviceId)?.draining === true;
   }
 
   stop(serviceId, options = {}) {
