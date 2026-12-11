@@ -6,7 +6,11 @@ import {spawnSync} from 'node:child_process';
 import tap from 'tap';
 
 import {CONFIGS} from '../../scripts/model-tlc-configs.js';
-import {selectTlcConfigs} from '../../scripts/model-tlc.js';
+import {selectTlcConfigs, tlcWorkerCount} from '../../scripts/model-tlc.js';
+import {
+  THERMAL_SKIP_ENV,
+  THERMAL_STATE,
+} from '../../scripts/checks/wait-for-thermal-headroom.js';
 
 const RUNNER_PATH = 'scripts/model-tlc.js';
 const MODE_ARGUMENT = '--mode';
@@ -38,6 +42,7 @@ const JAVA_SOURCE =
 const TEST_NAME = Object.freeze({
   exact: 'exact mode selection returns only the registered configuration',
   all: 'no mode selector preserves the complete registered corpus',
+  workers: 'tlcWorkerCount caps measured hosts to 1 JVM and keeps 4 when unmeasured or skipped',
   cli: 'CLI runs only the exact selected configuration',
   cliAll: 'CLI without a selector runs every registered configuration',
   invalid: 'CLI rejects malformed and non-exact mode selectors before TLC',
@@ -77,6 +82,7 @@ function runCli(fixture, argv) {
       TLA_TOOLS_JAR: fixture.jar,
       [INVOCATION_LOG_ENV]: fixture.log,
       [EXPECTED_OUTCOMES_ENV]: JSON.stringify(outcomes),
+      [THERMAL_SKIP_ENV]: '1',
       PATH: `${fixture.bin}${path.delimiter}${process.env.PATH}`,
     },
   });
@@ -98,6 +104,15 @@ tap.test(TEST_NAME.all, (t) => {
   t.equal(selectTlcConfigs([]), CONFIGS);
   t.same(selectTlcConfigs([]).map((config) => config.mode),
     CONFIGS.map((config) => config.mode));
+  t.end();
+});
+
+tap.test(TEST_NAME.workers, (t) => {
+  const measured = {state: THERMAL_STATE.OK, cpuCelsius: 55};
+  const unmeasurable = {state: THERMAL_STATE.UNMEASURABLE};
+  t.equal(tlcWorkerCount(4, {env: {}, reading: measured, availableParallelism: 8}), 1);
+  t.equal(tlcWorkerCount(4, {env: {}, reading: unmeasurable, availableParallelism: 8}), 4);
+  t.equal(tlcWorkerCount(4, {env: {[THERMAL_SKIP_ENV]: '1'}, availableParallelism: 8}), 4);
   t.end();
 });
 

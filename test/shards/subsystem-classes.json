@@ -28,7 +28,7 @@
   "censusSize": 3064,
   "digest": "fnv1a32-27089328",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-dcfe95f8",
+  "observationDigest": "fnv1a32-c06f9661",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -12528,9 +12528,13 @@
       "env": [
         "ALLOY_BIN",
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_CAPTURE_LOGS",
         "LAGRANGE_DEBUG_LOGS",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "TAP",
         "TLA_TOOLS_JAR",
         "XDG_CONFIG_HOME"
@@ -31350,7 +31354,9 @@
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/npm-runtime-process.js",
         "scripts/npm-runtime-smoke-consumer.js",
@@ -31447,8 +31453,10 @@
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/quest-agent-tooling-acceptance.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
@@ -32609,6 +32617,7 @@
         "scripts/checks/push-gate-corpus-worktree.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -33671,6 +33680,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -33912,7 +33922,11 @@
         "architecture/contracts/evidence"
       ],
       "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
         "PATH",
+        "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
       ]
     },
@@ -33924,7 +33938,11 @@
         "architecture/contracts/evidence"
       ],
       "env": [
+        "CFG",
+        "INTERVAL_ENV",
+        "MAX_HOLD_ENV",
         "PATH",
+        "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
       ]
     },
@@ -34023,8 +34041,12 @@
       "env": [
         "ALLOY_BIN",
         "APPDATA",
+        "CFG",
+        "INTERVAL_ENV",
         "LAGRANGE_LAB_HOME",
+        "MAX_HOLD_ENV",
         "SSH_ORIGINAL_COMMAND",
+        "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR",
         "XDG_CONFIG_HOME"
       ]
@@ -34272,8 +34294,12 @@
       ],
       "env": [
         "ALLOY_BIN",
+        "CFG",
         "CREDENTIALS_DIRECTORY",
+        "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
       ]
     },
@@ -34373,7 +34399,9 @@
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",
@@ -34422,6 +34450,7 @@
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/lab/process.js",
         "scripts/proof-authority.js",
@@ -35434,6 +35463,7 @@
     "test/scripts/thermal-watchdog-and-admission.test.js": {
       "files": [
         ".githooks/pre-commit",
+        ".githooks/pre-push",
         "CHANGELOG.md",
         "Dockerfile",
         "README.md",
@@ -35457,7 +35487,10 @@
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/generate-test-subsystem-classes.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
+        "scripts/proof-authority.js",
+        "scripts/prune-test-output.js",
         "scripts/publish-head.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
@@ -35467,6 +35500,7 @@
         "scripts/test-execution-continuation.js",
         "scripts/test-execution-delta.js",
         "scripts/test-execution-report.js",
+        "scripts/test-execution-retention.js",
         "scripts/test-execution-sections.js",
         "solve/changes/global-owner-debt-inventory/inventory.json",
         "src/INDEX.md",
@@ -35490,6 +35524,8 @@
         "test/shards/subsystem-classes.json"
       ],
       "directories": [
+        ".githooks",
+        "architecture/contracts/evidence",
         "data",
         "data/releases",
         "scripts",
@@ -35508,7 +35544,8 @@
         "LAB_LOCK_DIR",
         "LAGRANGE_PROBE",
         "MAX_HOLD_ENV",
-        "SYS_ROOT_ENV"
+        "SYS_ROOT_ENV",
+        "TLA_TOOLS_JAR"
       ]
     },
     "test/scripts/transaction-redundant-progress-writes-guard.test.js": {
@@ -36241,8 +36278,12 @@
       ],
       "env": [
         "ALLOY_BIN",
+        "CFG",
         "CREDENTIALS_DIRECTORY",
+        "INTERVAL_ENV",
         "LAGRANGE_PROBE",
+        "MAX_HOLD_ENV",
+        "SYS_ROOT_ENV",
         "TLA_TOOLS_JAR"
       ]
     },
@@ -36305,8 +36346,10 @@
         "scripts/checks/proof-machinery.js",
         "scripts/checks/push-gate-change-proof.js",
         "scripts/checks/push-gate-corpus-worktree.js",
+        "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",
         "scripts/inventory-ordinal-segments.js",
+        "scripts/lab/controller-reservation.js",
         "scripts/lab/placement-execution-report-relay.js",
         "scripts/proof-authority.js",
         "scripts/prune-test-output.js",

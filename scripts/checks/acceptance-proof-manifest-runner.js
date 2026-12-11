@@ -8,6 +8,13 @@ import {
   ACCEPTANCE_PROOF,
   DEFAULT_ACCEPTANCE_MANIFEST,
 } from './acceptance-proof-manifest-constants.js';
+import {
+  HEADROOM,
+  THERMAL_REFUSAL_EXIT,
+  formatThermalOutcome,
+  readThermalHeadroom,
+  waitForThermalHeadroom,
+} from './wait-for-thermal-headroom.js';
 
 export {
   ACCEPTANCE_MANIFEST_SCHEMA_VERSION,
@@ -34,6 +41,7 @@ const MAX_BUFFER_BYTES = 64 * 1024 * 1024;
 const NO_COMMAND_FAILURE_REASONS = Object.freeze([]);
 const ARTIFACT_NOT_PRODUCED_PREFIX =
   'required artifact is stale or was not produced or updated: ';
+const NEWLINE = '\n';
 
 function sha256(value) {
   return createHash(ACCEPTANCE_PROOF.HASH_ALGORITHM)
@@ -336,6 +344,36 @@ function executeManifestCommand({
   };
 }
 
+function defaultWaitForThermal(cmdEnv) {
+  const result = waitForThermalHeadroom({
+    env: cmdEnv,
+    read: () => readThermalHeadroom({preferSysfs: true}),
+    log: (line) => process.stderr.write(`${line}${NEWLINE}`),
+  });
+  if (result.outcome === HEADROOM.EXHAUSTED) {
+    process.stderr.write(`${formatThermalOutcome(result)}${NEWLINE}`);
+  }
+  return result;
+}
+
+function thermalRefusedCommand(command, thermalResult) {
+  const timestamp = new Date().toISOString();
+  return {
+    id: command.id,
+    status: ACCEPTANCE_PROOF.STATUS_FAIL,
+    executable: command.executable,
+    argv: command.argv,
+    timeoutMs: command.timeoutMs,
+    exitCode: THERMAL_REFUSAL_EXIT,
+    signal: null,
+    startedAt: timestamp,
+    finishedAt: timestamp,
+    reasons: [formatThermalOutcome(thermalResult)],
+    artifactBeforeIdentity: null,
+    artifactIdentity: null,
+  };
+}
+
 function notRunCommand(command) {
   return {
     id: command.id,
@@ -383,11 +421,19 @@ export function runAcceptanceManifest(options = {}) {
   if (validationProblems.length > 0) return report;
 
   const execute = options.execute || defaultExecute;
+  const waitForThermal = options.waitForThermal ??
+    (options.execute ? null : defaultWaitForThermal);
   const env = commandEnvironment(initial.manifest.environment);
   let stopped = false;
   for (const command of initial.manifest.commands) {
     if (stopped) {
       report.commands.push(notRunCommand(command));
+      continue;
+    }
+    const thermalResult = waitForThermal ? waitForThermal(env, command) : null;
+    if (thermalResult?.outcome === HEADROOM.EXHAUSTED) {
+      report.commands.push(thermalRefusedCommand(command, thermalResult));
+      stopped = true;
       continue;
     }
     const result = executeManifestCommand({

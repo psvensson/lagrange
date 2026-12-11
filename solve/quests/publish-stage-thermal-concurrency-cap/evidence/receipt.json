@@ -1,0 +1,63 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "46ae8813b1a54ca526e485c812031233f7c8cc95",
+  "labVerification": {
+    "host": "tv-dator",
+    "snapshot": "99fb58f8848e",
+    "testSuitesPassed": 10,
+    "testSuitesTotal": 10,
+    "assertionsPassed": 365,
+    "staticAuditsPassed": 39,
+    "staticAuditsTotal": 39,
+    "watchdogLiveHoldsObserved": 5,
+    "peakHoldCpuCelsius": 79,
+    "finishCpuCelsius": 57,
+    "finishNvmeCompositeCelsius": 30.9,
+    "sealByteDigest": "3fc1da80864d3eaea55cc1fd2b29fa52924fe532b75cd9d40793b16ef488b357"
+  },
+  "productionFileDigests": {
+    "scripts/checks/acceptance-proof-manifest-runner.js": "7644b02259358594bdfe4617252767993519f0b88b4f8ba53864a2114441168b",
+    "scripts/model-tlc.js": "a0916b556bf9c66db745ca717de1f6b2058f9fba2c70b6564315891d5a3e6fbd",
+    "scripts/publish-head.js": "453f38d13f5be04f66ed31d353f0ffb18defc258c3ff06921bde3d0a90663f95"
+  },
+  "testFileDigests": {
+    "test/scripts/model-tlc-mode-selection.test.js": "558194de15e94363eee9631a5289847439695f410619bbc85c190d89eba87e64",
+    "test/scripts/thermal-watchdog-and-admission.test.js": "748842dcfa68825e2d9e3ffa689f29816f754ad45d0d969ddd72f617f9e4e821"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "summary": "Pure-ASCII 8-point contract-first transition record authored at solve/quests/publish-stage-thermal-concurrency-cap/evidence/transition-record.md and verified by audit:documentation-current and audit:doc-ascii on tv-dator."
+    },
+    {
+      "id": "model-tlc-thermal-concurrency-and-gate",
+      "passed": true,
+      "testFile": "test/scripts/model-tlc-mode-selection.test.js",
+      "summary": "Wired scripts/model-tlc.js tlcWorkerCount to resolveThermalConcurrency (1 concurrent TLC JVM on measured hosts; up to 4 on unmeasurable CI or LAGRANGE_SKIP_THERMAL_GATE=1) and gated runSelectedTlcConfigs via waitForThermalHeadroomAsync (exitCode 75 on HEADROOM.EXHAUSTED); verified on tv-dator (model-tlc-mode-selection 27 assertions, model-tlc-output-tail 4 assertions, thermal-watchdog-and-admission 8 test groups)."
+    },
+    {
+      "id": "acceptance-manifest-inter-command-thermal-gate",
+      "passed": true,
+      "testFile": "test/scripts/thermal-watchdog-and-admission.test.js",
+      "summary": "Wired runAcceptanceManifest in scripts/checks/acceptance-proof-manifest-runner.js to check waitForThermalHeadroom before every real command (fail-closed exitCode 75 + thermal refusal reason + NOT_RUN tail on HEADROOM.EXHAUSTED); verified on tv-dator (acceptance-proof-manifest-runner 25 assertions, thermal-watchdog-and-admission 8 test groups)."
+    },
+    {
+      "id": "publish-head-measured-controller-lane-cap",
+      "passed": true,
+      "testFile": "test/scripts/publish-head.test.js",
+      "summary": "Wired scripts/publish-head.js (1280 lines <= 1281 base ratchet) to inject LAGRANGE_LANE_JOBS_CAP='2' into gateExactHead child env on measured thermal hosts when unset while preserving explicit caller overrides and omitting on unmeasurable/skipped hosts; verified on tv-dator (publish-head 148 assertions, thermal-watchdog-and-admission 8 test groups)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "summary": "Full npm run test:static passed 39/39 audits (static-audits: all 39 audits passed) and 10/10 behavioral suites (365 assertions) passed on tv-dator (snapshot 99fb58f8848e) across 5 live watchdog holds (peak 79C, finish 57C CPU / 30.9C NVMe Composite) with byte-identical impact-graph-seal.json and refreshed subsystem-classes.json."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "summary": "Approved on Round 1 by independent final quest-review (subagent:820c1bf7-e175-4da2-a4e9-9c8ddfa62dbc): 5/5 code/test SHA-256 digests and live sealBindsGraph verified byte-for-byte; 8/8 writable scope contained; zero legacy/fallback logic; publish-head.js 1280 lines <= 1281 base ratchet; tv-dator snapshot 99fb58f8848e verified 10/10 suites (365 assertions) + 39/39 static audits across 5 live holds."
+    }
+  ]
+}
