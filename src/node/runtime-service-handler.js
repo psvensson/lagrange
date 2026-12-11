@@ -341,7 +341,8 @@ class RuntimeServiceHandler extends EventEmitter {
       RUNTIME_SERVICE_HANDLER_LOG_MSG.MESSAGE_RECEIVED,
       {type, correlationId, operationId: payload?.operationId},
     );
-    const response = await dispatchRuntimeServiceMessage(this, type, payload, serviceEnvelope);
+    const response = await dispatchRuntimeServiceMessage(
+      this, type, payload, serviceEnvelope, envelope.sourceNodeId);
     return {...response, correlationId};
   }
 
@@ -670,8 +671,8 @@ class RuntimeServiceHandler extends EventEmitter {
     return assertCurrentRequestCellTarget(this, request, route, invocation);
   }
 
-  async handleRequestCellInvocation(envelope) {
-    return handleRequestCellInvocation(this, envelope);
+  async handleRequestCellInvocation(envelope, sourceNodeId = null) {
+    return handleRequestCellInvocation(this, envelope, sourceNodeId);
   }
 
   assertCurrentCallCellTarget(call, route, invocation) {

@@ -597,6 +597,7 @@ class WasiComponentCellRuntime {
       if (state.pool) state.pool.componentInvocationCount += 1;
       const cpuBudget = state.cell.budgets.cpu_time_ms;
       if (Number.isFinite(result?.cpuDeltaUs)) {
+        options.onWorkerCpuDeltaUs?.(result.cpuDeltaUs);
         const actualMs = Math.ceil(result.cpuDeltaUs / MICROSECONDS_PER_MILLISECOND);
         if (actualMs > cpuBudget) {
           throw budgetFailure(CELL_BUDGET_FIELD.CPU_TIME_MS, actualMs, cpuBudget);

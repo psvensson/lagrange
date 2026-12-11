@@ -136,6 +136,7 @@ test('records invocation counters, latency/count histograms, rolling ring, coord
     reduceMs: 12.5,
     selectedPartitionCount: 4,
     shardDispatchMs: 30.25,
+    totalMs: 44.5,
   });
   store.recordInvocation({
     activationLeasesPublished: 0,
@@ -159,6 +160,7 @@ test('records invocation counters, latency/count histograms, rolling ring, coord
     reduceMs: 4,
     selectedPartitionCount: 1,
     shardDispatchMs: 6,
+    totalMs: 11,
   });
 
   store.recordCoordinationMetric({
@@ -217,7 +219,8 @@ test('records invocation counters, latency/count histograms, rolling ring, coord
   t.equal(snapAfter.invocations.histograms.bytesEmittedAsPartials.count, 3);
   t.equal(snapAfter.invocations.histograms.bytesEmittedAsPartials.sum, 2560);
   t.equal(snapAfter.invocations.histograms.totalMs.count, 3);
-  t.equal(snapAfter.invocations.histograms.totalMs.sumMs, 42.75 + 55 + 10);
+  // totalMs is the producer's end-to-end value, never dispatch + reduce.
+  t.equal(snapAfter.invocations.histograms.totalMs.sumMs, 44.5 + 55 + 11);
   t.equal(snapAfter.invocations.histograms.totalMs.bucketCounts.length,
     TELEMETRY_HISTOGRAM_BUCKET_COUNT);
   t.equal(snapAfter.invocations.histograms.shardDispatchMs.sumMs, 86.25);

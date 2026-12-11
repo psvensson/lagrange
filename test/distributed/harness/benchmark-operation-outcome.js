@@ -213,6 +213,7 @@ function optionalAttemptFields(options) {
   return {
     ...(options.closedByWatchdog ? {closedByWatchdog: true} : {}),
     endpoint: options.endpoint ?? null,
+    ...nonEmptyStringProp('ingressEndpoint', options.ingressEndpoint),
     serverConnectionId: options.serverConnectionId ?? null,
     ...nonEmptyStringProp('sessionId', options.sessionId),
     ...nonEmptyStringProp('transactionId', options.transactionId),

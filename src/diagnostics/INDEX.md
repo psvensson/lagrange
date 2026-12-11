@@ -9,6 +9,7 @@ documentClass: generated
 
 - [budget-timeout-accounting-helpers.js](budget-timeout-accounting-helpers.js) - No leading comment; first export: budgetRatio. (importers: one)
 - [budget-timeout-accounting.js](budget-timeout-accounting.js) - No leading comment; first export: accountBudgets. (importers: few)
+- [call-cell-receiver-phase-telemetry.js](call-cell-receiver-phase-telemetry.js) - Receiver-side phase timings of Call Cell shard and reduce invocations (quest scenario-b-warm-path-phase-telemetry):... (importers: few)
 - [call-cell-telemetry.js](call-cell-telemetry.js) - Per-call cost attribution telemetry owner for Call Cell invocations and replicated reduce coordination (quest... (importers: many)
 - [causal-analysis-schema.js](causal-analysis-schema.js) - No leading comment; first export: ABSENT_VALUE. (importers: many)
 - [causal-graph-builder.js](causal-graph-builder.js) - No leading comment; first export: buildCausalGraph. (importers: few)
@@ -29,6 +30,7 @@ documentClass: generated
 - [raft-churn-sync-sections.js](raft-churn-sync-sections.js) - Sync-section site names + thin wrappers for the raft-formation churn burst attribution (quest... (importers: many)
 - [raft-durability-census.js](raft-durability-census.js) - Bounded, zero-allocation host-level Raft durability and scheduling census (quest... (importers: many)
 - [raft-formation-attribution.js](raft-formation-attribution.js) - Raft/formation-diagnostics interaction contract. (importers: few)
+- [request-cell-journal-telemetry.js](request-cell-journal-telemetry.js) - Request Cell invocation-journal timings (quest scenario-b-warm-path-phase-telemetry): the claim INSERT, the driver... (importers: many)
 - [resource-cpu-capacity.js](resource-cpu-capacity.js) - No leading comment; first export: effectiveCpuCores. (importers: few)
 - [resource-diagnostics-sampler.js](resource-diagnostics-sampler.js) - Runtime resource diagnostics sampler. (importers: many)
 - [runtime-build-provenance.js](runtime-build-provenance.js) - One immutable boot measurement. (importers: hub)

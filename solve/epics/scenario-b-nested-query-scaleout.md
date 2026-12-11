@@ -27,6 +27,7 @@ quests:
   - scenario-ab-live-campaign-spend-custody
   - scenario-b-lagrange-services-invoked-evidence
   - scenario-b-publish-one-retry-owner
+  - scenario-b-warm-path-phase-telemetry
 authorizes:
   - architecture
   - wit

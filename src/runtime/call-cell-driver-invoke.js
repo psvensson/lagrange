@@ -144,6 +144,9 @@ function buildCallComponentInvokeOptions(invocation, budgets, hasCallBounded) {
   if (invocation.signal instanceof globalThis.AbortSignal) {
     options.signal = invocation.signal;
   }
+  if (invocation.onWorkerCpuDeltaUs !== undefined) {
+    options.onWorkerCpuDeltaUs = invocation.onWorkerCpuDeltaUs;
+  }
   return options;
 }
 
