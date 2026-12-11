@@ -1,0 +1,64 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "productionFileDigests": {
+    "src/runtime/wasi-component-derivation.js": "b67564ab5df0f7b23a36639cf49b168358e46d398f937b3bc7c88a65206364c6",
+    "src/runtime/wasi-component-cell-cpu-monitor.js": "77c7468857a09f93a287c79524385d723b9d472bc467e0da09e9562908de226a",
+    "src/runtime/wasi-component-cell-runtime.js": "4999e666e726c7f26634a495ec1a2bd466bc1ea9191b47f0d2b3e98ab8ce9f27",
+    "src/runtime/wasi-component-cell-worker.js": "4718346d080aa1a0466757e88b1248bbedafb6ac6a890ebd43c26bb39fb7095f",
+    "src/runtime/wasi-component-cell-slot-pool.js": "de2575395cc6283249f99eeb4830662ec2cf03e37bc09c09de2abfbb1ac3a989",
+    "src/runtime/wasi-component-cell-slot-pool-admission.js": "ba7302f8718d9298dc9c03693b04eb50a929578f54e9025166030dacf6de463b",
+    "src/runtime/runtime-driver.js": "9837c8b07d5314e1f3d8ff1cb36d2e005d1feb2a74ca6db51539ca8b1859a01a",
+    "src/runtime/wasm-component-driver.js": "4240c3d732093220f98da735f66a2bb917f9173f2ecc04cbd9081ae8651d00a3",
+    "src/runtime/service-runtime-lifecycle-operation-methods.js": "713d4e13c4fe6847e407ede088add91e2a5e3ecb4d9ee26fbacfb0a693535fae",
+    "src/node/runtime-service-call-cell-handler.js": "0b44e2080545dcdbbc5285d2196218f133f8e71a00fb6cf97a46d0fd136af775",
+    "src/node/runtime-service-request-cell-handler.js": "4c325796ad5db10a70b6198a7239dd0fc449c2dbe518616d4771294ec9804d5b"
+  },
+  "testFileDigests": {
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": "a768a838febeeb094f612e40db9cee85b5ce55fd399b8287b3eaa9e8bf7a9b74"
+  },
+  "receipts": [
+    {
+      "id": "transition-record",
+      "passed": true,
+      "reason": "Contract-first 8-item transition record recorded in solve/quests/wasi-component-runtime-warm-efficiency/evidence/transition-record.md matching all implemented symbols, shapes, generation fences, R13 bounds, and fail-closed contracts."
+    },
+    {
+      "id": "shared-compiled-wasm-module",
+      "passed": true,
+      "reason": "Witnesses 1-2 in test/runtime/wasi-component-runtime-warm-efficiency.test.js pass: compileForMemoryBudget compiles once per (derivation, memoryBytes) across concurrent starts and scale-up workers, omits raw derivedFiles from workerData, preserves 100% isolated linear memory across concurrent workers, rejects bad memory_bytes before worker spawn without cache poisoning, self-evicts transient WebAssembly.compile rejections, bounds per-entry LRU at 8 variants, and releases compiled module references on pool stop, enforceRetention, and shutdown. Exact worker import(moduleUrl) npm-package static check passes."
+    },
+    {
+      "id": "cpu-monitor-host-call-pause-and-adaptive-budget",
+      "passed": true,
+      "reason": "Witness 3 in test/runtime/wasi-component-runtime-warm-efficiency.test.js passes: fast <250 ms warm calls perform 0 worker.cpuUsage() polls, Atomics.wait host calls pause polling (0 polls while blocked for 260 ms), post-host-call runaway infinite loop is killed within 50 ms + <= 15 ms after resume, direct 50 ms runaway loop is killed accurately in 1-4 adaptive polls, and PONG refreshes state.lastKnownCpuUsage."
+    },
+    {
+      "id": "admission-health-freshness-window",
+      "passed": true,
+      "reason": "Witness 4 in test/runtime/wasi-component-runtime-warm-efficiency.test.js passes: HEALTH_CHECK_MODE.ADMISSION skips idle-slot PING within 5 s across #startRequestCell post-start check, Request Cell handler, and Call Cell handler, fails closed immediately on drain/stop/worker-exit and invalid modes, falls back to PING on >5 s expiry or backward clock skew, keeps error INVOKE_RESULT from stamping freshness while non-error INVOKE_RESULT/PONG refresh lastHealthyAtMs, and keeps default/ACTIVE_PROBE actively PINGing."
+    },
+    {
+      "id": "slot-idle-ttl-and-pressure-eviction",
+      "passed": true,
+      "reason": "Witness 5 in test/runtime/wasi-component-runtime-warm-efficiency.test.js passes: DEFAULT_SLOT_IDLE_TTL_MS === 300_000 and DEFAULT_MIN_WARM_SLOTS === 1 via resolveSlotPoolConfig and live default pools, extra slots stay warm under normal memory conditions, and extra slots are evicted immediately on release under runtime.pressureTracker.isMemoryPressured()."
+    },
+    {
+      "id": "regression-controls",
+      "passed": true,
+      "reason": "186/186 tests passed across all 13 affected suites (wasi-component-runtime-warm-efficiency, wasi-component-derivation Witnesses 1-4, wasi-component-startup-budget, wasi-component-cell-slot-pool, wasi-component-cell-slot-pool-overload-admission including W4g, wasi-component-call-cell-slot-pool-admission, runtime-graceful-drain-edge-contracts, minimal-deployment-request-cell-runtime-readiness, call-cell-worker, call-cell-receiver-phase-telemetry, wasm-driver-contract-conformance, wasm-component-driver, service-runtime-lifecycle-idempotency) plus npm-package unresolvedPackageImports static assertion."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "reason": "Full npm run test:static passed 39/39 audits (unused, unused:prod, unused:src:added, unused:ratchet 1282/1282, deps 0, file-size <= 800 lines for all 11 touched/new src files, complexity 1540/1540, metrics, impact-contracts 113/89, shards 3074, guidelines 0 new violations, doc-audience, doc-ascii, source-owner-index, quest-log-append-only, lint) with zero raised baselines."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "verifier": "subagent:e2b3b388-b295-402d-b48d-5705ddc69ab5",
+      "verdict": "approve",
+      "reason": "Independent final quest-review approved (12/12 receipt digests matched; all 11 src files <= 797 lines; shared WebAssembly.Module + 300s idle TTL, host-call paused adaptive CPU monitor, and HEALTH_CHECK_MODE.ADMISSION 5s freshness verified; 72/72 targeted + 87/87 coupled tests and static/guideline/impact audits independently verified green; zero blockers)."
+    }
+  ]
+}

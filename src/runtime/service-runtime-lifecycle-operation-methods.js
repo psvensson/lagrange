@@ -667,7 +667,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
    * @return {Promise<{status: string, detail?: string}>}
    * @throws {LifecycleOrchestrationError} On driver failure.
    */
-    async health(replicaContext) {
+    async health(replicaContext, options) {
       const definition = replicaContext?.definition ?? replicaContext;
       const runtimeKind = resolveRuntimeKind(definition);
       const serviceId = resolveServiceId(definition);
@@ -690,7 +690,9 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
 
       try {
         const driver = this._resolveDriver(runtimeKind);
-        const result = await driver.health(replicaContext);
+        const result = options === undefined ?
+          await driver.health(replicaContext) :
+          await driver.health(replicaContext, options);
         const durationMs = Date.now() - start;
         this.emit(LIFECYCLE_EVENT.HEALTH_RESULT, {
           runtimeKind, serviceId, durationMs, result,

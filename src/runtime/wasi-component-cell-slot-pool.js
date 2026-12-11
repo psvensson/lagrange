@@ -1,4 +1,5 @@
 import {HOST_CALL_ERROR_CODE} from './cell-host-call-protocol.js';
+import {HEALTH_CHECK_MODE} from './runtime-driver.js';
 import {CALL_CELL_ROUTE_ERROR_CODE} from '../service/call-cell-routing-contract.js';
 import {
   WASI_COMPONENT_CELL_ERROR_CODE, WASI_COMPONENT_CELL_ERROR_MESSAGE, WasiComponentCellError,
@@ -23,6 +24,8 @@ import {
   resolveSlotPoolConfig, selectBestEligibleWaiterIndex,
   sweepExpiredOrAbortedWaiters,
 } from './wasi-component-cell-slot-pool-admission.js';
+const ADMISSION_HEALTH_FRESHNESS_WINDOW_MS = 5_000;
+
 // Section 5.1 requires fencing and stopping instances with dangling child work
 // rather than preserving a single-slot pool, so UNFINISHED_CHILD_WORK is
 // intentionally excluded from PRESERVABLE_HOST_FAULT_CODES.
@@ -56,15 +59,15 @@ function isCallModeHostCallAuthorized(options) {
 
 function createCellSlotPool(
   cell,
-  derivedFiles,
+  compiledComponent,
   serviceGeneration,
   poolConfig,
   initialGeneration,
 ) {
   return {
     cell,
+    compiledComponent,
     componentInvocationCount: 0,
-    derivedFiles,
     drainAborted: false,
     drainWaiters: [],
     draining: false,
@@ -224,7 +227,7 @@ function wakeEligibleWaiters(runtime, pool) {
 }
 
 function resolveScaleUpDeclineReason(runtime, pool, allowReserve) {
-  if (!isSlotPool(pool) || !pool.derivedFiles) {
+  if (!isSlotPool(pool) || !pool.compiledComponent) {
     return SCALE_UP_DECLINE_REASON.NOT_READY;
   }
   if (pool.draining) return SCALE_UP_DECLINE_REASON.DRAINING;
@@ -293,6 +296,7 @@ function spawnScaleUpSlot(runtime, pool, {allowReserve = true} = {}) {
 function handlePoolHostCallRequest(runtime, state, message) {
   const hostCallToken = (state.hostCallSeq = (state.hostCallSeq ?? 0) + 1);
   state.waitingOnHostCall = true;
+  state.activeCpuMonitor?.pause();
   const pool = state.pool;
   if (pool && !pool.draining && !pool.stopped && pool.waiters.length > 0 &&
       hasReserveEligibleWaiter(pool)) {
@@ -305,6 +309,7 @@ function handlePoolHostCallRequest(runtime, state, message) {
     .finally(() => {
       if (state.hostCallSeq === hostCallToken) {
         state.waitingOnHostCall = false;
+        state.activeCpuMonitor?.resume();
       }
     });
 }
@@ -535,6 +540,7 @@ async function terminatePoolEntry(runtime, entry) {
   }
   entry.stopped = true;
   entry.ready = false;
+  entry.compiledComponent = null;
   if (runtime.cells.get(entry.cell.serviceId) === entry) {
     runtime.cells.delete(entry.cell.serviceId);
   }
@@ -550,12 +556,35 @@ async function terminatePoolEntry(runtime, entry) {
   );
 }
 
-async function checkRawSlotHealth(runtime, serviceId, state, sendPing) {
+function resolveHealthCheckMode(options) {
+  const mode = options?.mode;
+  if (mode === undefined || mode === HEALTH_CHECK_MODE.ACTIVE_PROBE) {
+    return HEALTH_CHECK_MODE.ACTIVE_PROBE;
+  }
+  if (mode === HEALTH_CHECK_MODE.ADMISSION) {
+    return HEALTH_CHECK_MODE.ADMISSION;
+  }
+  throw new RangeError(`Unsupported health check mode '${String(mode)}'`);
+}
+
+function isSlotFreshForAdmission(slot, nowMs) {
+  if (slot.ready !== true || slot.terminated || !Number.isFinite(slot.lastHealthyAtMs)) {
+    return false;
+  }
+  const ageMs = nowMs - slot.lastHealthyAtMs;
+  return ageMs >= 0 && ageMs <= ADMISSION_HEALTH_FRESHNESS_WINDOW_MS;
+}
+
+async function checkRawSlotHealth(runtime, serviceId, state, sendPing, mode) {
   if (!state?.ready || state.draining) return false;
   if (state.busy === true) {
     if (isCellBusyWithinDeadline(state)) return true;
     await runtime._stop(serviceId, {force: true});
     return false;
+  }
+  if (mode === HEALTH_CHECK_MODE.ADMISSION &&
+      isSlotFreshForAdmission(state, Date.now())) {
+    return true;
   }
   let healthy = false;
   try {
@@ -617,11 +646,12 @@ async function probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, send
   return false;
 }
 
-async function checkPoolHealth(runtime, serviceId, sendPing) {
+async function checkPoolHealth(runtime, serviceId, sendPing, options) {
+  const mode = resolveHealthCheckMode(options);
   const entry = runtime.cells.get(serviceId);
   if (!entry) return false;
   if (!isSlotPool(entry)) {
-    return checkRawSlotHealth(runtime, serviceId, entry, sendPing);
+    return checkRawSlotHealth(runtime, serviceId, entry, sendPing, mode);
   }
   if (isPoolStoppedOrDraining(entry)) return false;
   await evictExpiredBusyPoolSlots(runtime, entry);
@@ -635,9 +665,15 @@ async function checkPoolHealth(runtime, serviceId, sendPing) {
   if (readySlots.some((slot) => isCellBusyWithinDeadline(slot))) {
     return true;
   }
-  const idleSlot = readySlots.find((slot) => !slot.busy);
-  if (!idleSlot) return true;
-  return probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlot, sendPing);
+  const idleSlots = readySlots.filter((slot) => !slot.busy);
+  if (idleSlots.length === 0) return true;
+  if (mode === HEALTH_CHECK_MODE.ADMISSION) {
+    const nowMs = Date.now();
+    if (idleSlots.some((slot) => isSlotFreshForAdmission(slot, nowMs))) {
+      return true;
+    }
+  }
+  return probeIdlePoolSlotHealth(runtime, serviceId, entry, idleSlots[0], sendPing);
 }
 
 function buildPoolWitness(runtime, serviceId) {
@@ -664,14 +700,14 @@ function buildPoolWitness(runtime, serviceId) {
 async function startCellSlotPool(
   runtime,
   cell,
-  derivedFiles,
+  compiledComponent,
   startGeneration,
   createStoppedError,
 ) {
   const poolConfig = resolveSlotPoolConfig(runtime.poolOptions, cell);
   const pool = createCellSlotPool(
     cell,
-    derivedFiles,
+    compiledComponent,
     startGeneration,
     poolConfig,
     `request-cell-generation-${runtime.nextGeneration}`,

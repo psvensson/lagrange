@@ -86,6 +86,7 @@ documentClass: generated
 - [service-runtime-state-projection-handoff.js](service-runtime-state-projection-handoff.js) - No leading comment; first export: RUNTIME_REPLICA_STATE_PROJECTION_STATE. (importers: few)
 - [sql-query-loop-parallel-reduce.js](sql-query-loop-parallel-reduce.js) - Stable work ownership and atomic snapshot exchange for the SQL query loop's cross-replica reduce mode. (importers: many)
 - [sql-query-loop-runtime-module.js](sql-query-loop-runtime-module.js) - SqlQueryLoopRuntimeModule - lifecycle-capable native JS module that periodically issues a configured SQL statement... (importers: many)
+- [wasi-component-cell-cpu-monitor.js](wasi-component-cell-cpu-monitor.js) - Per-invocation CPU budget monitor for WasiComponentCellRuntime workers. (importers: one)
 - [wasi-component-cell-drain.js](wasi-component-cell-drain.js) - Canonical bounded drain coordinator for WASI component Cell runtime pools and raw slots. (importers: many)
 - [wasi-component-cell-errors.js](wasi-component-cell-errors.js) - Typed error vocabulary of the WASI component Cell runtime and its derivation owner: one error class and one closed... (importers: many)
 - [wasi-component-cell-fused-reduce.js](wasi-component-cell-fused-reduce.js) - Held-slot two-turn execution owner for single-shard ephemeral Call Cell reduce fusion. (importers: one)

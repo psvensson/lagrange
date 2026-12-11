@@ -1,0 +1,47 @@
+{
+  "schema": "solve-quest/2",
+  "id": "wasi-component-runtime-warm-efficiency",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Eliminate three measured warm-execution overheads in WasiComponentCellRuntime without weakening isolation, lifecycle fencing, or resource bounds: (1) compile each derived WASI component once per (derivation, memory_bytes) inside WasiComponentDerivationOwner with bounded per-entry cache and failure eviction, pass shared WebAssembly.Module instances and glueModuleUrl into workers (zero 12.5 MiB derivedFiles cloning, single canonical worker path, zero capComponentCoreMemory fallback), and raise DEFAULT_SLOT_IDLE_TTL_MS to 300_000 ms while preserving DEFAULT_MIN_WARM_SLOTS=1 and immediate memory-pressure eviction; (2) extract src/runtime/wasi-component-cell-cpu-monitor.js, pause worker.cpuUsage() polling while a slot is blocked in Atomics.wait on a host call, schedule CPU samples adaptively from remaining budget clamped to [2, 250] ms, and include totalCpuUsage in worker PONG responses; (3) introduce canonical HEALTH_CHECK_MODE (ACTIVE_PROBE default, ADMISSION) with a 5 s per-slot freshness window stamped on READY and non-error INVOKE_RESULT/PONG so Call Cell, Request Cell, and post-start admission skip redundant worker PINGs while retaining all synchronous stop/drain/exit guards and active PING for default/admin/reconcile/W4g probes.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/wasi-component-runtime-warm-efficiency/evidence/receipt.json",
+      "requiredReceipts": [
+        "transition-record",
+        "shared-compiled-wasm-module",
+        "cpu-monitor-host-call-pause-and-adaptive-budget",
+        "admission-health-freshness-window",
+        "slot-idle-ttl-and-pressure-eviction",
+        "regression-controls",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/runtime/ (wasi-component-derivation.js, wasi-component-cell-runtime.js, wasi-component-cell-cpu-monitor.js, wasi-component-cell-worker.js, wasi-component-cell-slot-pool.js, wasi-component-cell-slot-pool-admission.js, runtime-driver.js, wasm-component-driver.js, service-runtime-lifecycle-operation-methods.js, INDEX.md), src/node/ (runtime-service-call-cell-handler.js, runtime-service-request-cell-handler.js), test/runtime/, test/shards/, scripts/check-*baseline*.json (tightening only, never raising), solve/epics/scenario-b-nested-query-scaleout.md, solve/quests/wasi-component-runtime-warm-efficiency/."
+    },
+    {
+      "id": "single-canonical-path",
+      "statement": "Zero fallback or legacy paths: workers instantiate solely from precompiled workerData.compiledModules and workerData.glueModuleUrl (preserving exact 'const moduleUrl = workerData.glueModuleUrl; const generated = await import(moduleUrl);' for npm package audit); HEALTH_CHECK_MODE defaults strictly to ACTIVE_PROBE; zero R28/R29 violations."
+    },
+    {
+      "id": "file-size-and-bounds",
+      "statement": "Every touched and new src/ file stays <= 800 lines; compiled-module cache is bounded per derivation entry and released on retention eviction and shutdown (R13); no ratchet baselines are raised."
+    },
+    {
+      "id": "proof",
+      "statement": "Deterministic witnesses with real worker threads prove shared compilation with isolated linear memory, bad memory_bytes pre-spawn failure without cache poisoning, retention/shutdown release, host-call CPU monitor pause/resume and accurate runaway kills, ADMISSION freshness skip plus fail-closed exit/drain/expiry and ACTIVE_PROBE control, and 300_000 ms TTL with memory-pressure eviction."
+    }
+  ],
+  "verificationTemplates": [
+    "admission-gating",
+    "concurrency-serialization",
+    "owner-interaction"
+  ],
+  "sealedAt": "fc4642888459a988766f34e69a93b4c897648fc6"
+}

@@ -33,6 +33,7 @@ quests:
   - call-shard-read-view-reader-pool
   - request-cell-ingress-colocation-and-hotpath
   - call-cell-single-shard-ephemeral-reduce-fusion
+  - wasi-component-runtime-warm-efficiency
 authorizes:
   - architecture
   - wit

@@ -1,7 +1,5 @@
 import {parentPort, workerData} from 'node:worker_threads';
 
-import {capComponentCoreMemory} from
-  './wasi-component-core-memory-budget.js';
 import {
   RequestCellTableReadBoundError,
   indexRequestCellTableReads,
@@ -427,27 +425,29 @@ function resolveWorkerHostImports() {
   });
 }
 
-// The component arrives already derived (glue JS plus core modules) from
-// the runtime's derivation owner; this worker only caps memory, imports the
-// glue, compiles and instantiates under the parent's liveness bound.
+// The component arrives already derived, memory-capped, and compiled
+// (glueModuleUrl plus WebAssembly.Module map) from the runtime's
+// derivation owner; this worker only imports the glue and instantiates
+// under the parent's liveness bound.
 async function instantiateComponent() {
   parentPort.postMessage({
     phase: CELL_START_PHASE_INSTANTIATE,
     type: WORKER_MESSAGE.PHASE,
   });
-  const derivedFiles = workerData.derivedFiles;
-  const boundedCoreModules = capComponentCoreMemory(
-    derivedFiles,
-    workerData.memoryBytes,
-  );
-  const moduleBytes = derivedFiles[`${cellWorld}.js`];
-  const moduleUrl = `data:text/javascript;base64,${
-    Buffer.from(moduleBytes).toString('base64')}`;
+  const moduleUrl = workerData.glueModuleUrl;
   const generated = await import(moduleUrl);
+  const compiledModules = workerData.compiledModules;
   componentExports = await generated.instantiate(
-    async (path) => globalThis.WebAssembly.compile(
-      boundedCoreModules[path] || derivedFiles[path],
-    ),
+    async (path) => {
+      const compiled = compiledModules[path];
+      if (!(compiled instanceof globalThis.WebAssembly.Module)) {
+        throw new ComponentPolicyError(
+          WORKER_ERROR_CODE.INVOCATION_FAILED,
+          `Precompiled core module '${path}' is unavailable`,
+        );
+      }
+      return compiled;
+    },
     resolveWorkerHostImports(),
   );
   selectedExport = resolveComponentExport(
@@ -659,7 +659,11 @@ function flushCallEmits(context) {
 
 parentPort.on(WORKER_EVENT.MESSAGE, (message) => {
   if (message.type === WORKER_MESSAGE.PING) {
-    parentPort.postMessage({id: message.id, type: WORKER_MESSAGE.PONG});
+    parentPort.postMessage({
+      id: message.id,
+      totalCpuUsage: process.threadCpuUsage(),
+      type: WORKER_MESSAGE.PONG,
+    });
   } else if (message.type === WORKER_MESSAGE.INVOKE) {
     currentCallContext = resolveMessageCallContext(message);
     currentBindingCallBridge = resolveMessageBindingCallBridge(message);

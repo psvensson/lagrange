@@ -38,6 +38,14 @@ import {
   WasiComponentCellError,
 } from './wasi-component-cell-errors.js';
 import {
+  CPU_MONITOR_IDLE,
+  assertCellCpuBudget,
+  clearActiveCpuMonitor,
+  enforceCellCpuResult,
+  monitorCellCpuBudget,
+  resetActiveCpuMonitor,
+} from './wasi-component-cell-cpu-monitor.js';
+import {
   DERIVATION_OUTCOME, WasiComponentDerivationOwner,
 } from './wasi-component-derivation.js';
 import {invokeOnAcquiredSlot} from './wasi-component-cell-fused-reduce.js';
@@ -49,8 +57,7 @@ const BYTE_ENCODING = 'utf8';
 const STARTUP_TIMEOUT_MS = 10_000; // ends-on: the cell worker posts its ready message
 const CELL_START_PHASE_SPAWN = 'spawn';
 const HEALTH_TIMEOUT_MS = 1_000; // ends-on: the cell worker answers the health probe
-const CPU_SAMPLE_INTERVAL_MS = 2;
-const MICROSECONDS_PER_MILLISECOND = 1_000;
+const SLOT_HEALTH_UNPROVEN_AT_MS = Number.NaN;
 const CELL_STARTUP_WAIT = Object.freeze({
   wait: 'STARTUP_TIMEOUT_MS',
   awaited: 'component cell worker ready message',
@@ -101,6 +108,7 @@ const CELL_MESSAGE = Object.freeze({
 function handleCellReadyMessage(state, message) {
   if (state.readySettled) return;
   state.ready = true;
+  state.lastHealthyAtMs = Date.now();
   state.lastKnownCpuUsage = message.cpuUsage ?? null;
   state.readyResolve?.();
 }
@@ -274,12 +282,13 @@ class WasiComponentCellRuntime {
     return promise;
   }
 
-  workerDataForCell(cell, derivedFiles) {
+  workerDataForCell(cell, compiledComponent) {
     return {
       capabilities: cell.capabilities,
+      compiledModules: compiledComponent.compiledModules,
       contextBytes: cell.budgets.context_bytes,
-      derivedFiles,
       exportName: cell.exportName,
+      glueModuleUrl: compiledComponent.glueModuleUrl,
       memoryBytes: cell.budgets.memory_bytes,
       requestCellWorker: true,
       world: cellWorld(cell),
@@ -287,14 +296,15 @@ class WasiComponentCellRuntime {
   }
 
   spawnPoolSlotWorker(pool) {
-    return this.spawnCellWorker(pool.cell, pool.derivedFiles, pool);
+    return this.spawnCellWorker(pool.cell, pool.compiledComponent, pool);
   }
 
-  spawnCellWorker(cell, derivedFiles, pool = null) {
+  spawnCellWorker(cell, compiledComponent, pool = null) {
     const worker = new Worker(this.workerPath, {
-      workerData: this.workerDataForCell(cell, derivedFiles),
+      workerData: this.workerDataForCell(cell, compiledComponent),
     });
     const state = {
+      activeCpuMonitor: CPU_MONITOR_IDLE,
       activeDeadlineMs: null,
       startPhase: CELL_START_PHASE_SPAWN,
       busy: false,
@@ -307,6 +317,7 @@ class WasiComponentCellRuntime {
       generation: `request-cell-generation-${this.nextGeneration}`,
       hostCallResponder: HOST_CALL_RESPONDER_RETIRED,
       idleTimer: null,
+      lastHealthyAtMs: SLOT_HEALTH_UNPROVEN_AT_MS,
       pending: new Map(),
       pool,
       ready: false,
@@ -343,8 +354,14 @@ class WasiComponentCellRuntime {
       const derivation = await this.prepareComponent(cell);
       if (derivation.outcome !== DERIVATION_OUTCOME.DERIVED) throw derivation.error;
       this.assertCurrentServiceGeneration(cell.serviceId, effectiveGen);
+      const compiled = await this.derivations.compileForMemoryBudget(
+        derivation,
+        cell.budgets.memory_bytes,
+        cellWorld(cell),
+      );
+      this.assertCurrentServiceGeneration(cell.serviceId, effectiveGen);
       await startCellSlotPool(
-        this, cell, derivation.files, effectiveGen, stoppedCellError,
+        this, cell, compiled, effectiveGen, stoppedCellError,
       );
     });
   }
@@ -386,6 +403,10 @@ class WasiComponentCellRuntime {
         message.error.message || WASI_COMPONENT_CELL_ERROR_MESSAGE.INVOCATION_FAILED,
       ));
     } else {
+      if (message.type === CELL_MESSAGE.INVOKE_RESULT ||
+          message.type === CELL_MESSAGE.PONG) {
+        state.lastHealthyAtMs = Date.now();
+      }
       pending.resolve(message);
     }
   }
@@ -393,6 +414,7 @@ class WasiComponentCellRuntime {
   onWorkerFailure(state, error) {
     clearSlotIdleTimer(state);
     state.ready = false;
+    state.lastHealthyAtMs = SLOT_HEALTH_UNPROVEN_AT_MS;
     state.readyReject?.(new WasiComponentCellError(
       WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
       error.message,
@@ -481,7 +503,7 @@ class WasiComponentCellRuntime {
     });
   }
 
-  async health(serviceId) {
+  async health(serviceId, options) {
     return checkPoolHealth(
       this,
       serviceId,
@@ -491,6 +513,7 @@ class WasiComponentCellRuntime {
         );
         return result.type === CELL_MESSAGE.PONG;
       },
+      options,
     );
   }
 
@@ -561,6 +584,7 @@ class WasiComponentCellRuntime {
       const cpuMonitor = this.monitorCpuBudget(
         state, initialCpu, state.cell.budgets.cpu_time_ms,
       );
+      state.activeCpuMonitor = cpuMonitor;
       state.hostCallResponder =
         attachInvocationHostCall(state, payload, options);
       const signalWatcher = createInvocationSignalWatcher(
@@ -587,22 +611,16 @@ class WasiComponentCellRuntime {
       } finally {
         signalWatcher.cancel();
         cpuMonitor.cancel();
+        clearActiveCpuMonitor(state, cpuMonitor);
         // Late host-call responses after the invocation settles are
         // dropped: retiring the responder closes the shared channel.
         releaseInvocationHostCall(state);
       }
       state.componentInvocationCount += 1;
       if (state.pool) state.pool.componentInvocationCount += 1;
-      const cpuBudget = state.cell.budgets.cpu_time_ms;
-      if (Number.isFinite(result?.cpuDeltaUs)) {
-        options.onWorkerCpuDeltaUs?.(result.cpuDeltaUs);
-        const actualMs = Math.ceil(result.cpuDeltaUs / MICROSECONDS_PER_MILLISECOND);
-        if (actualMs > cpuBudget) {
-          throw budgetFailure(CELL_BUDGET_FIELD.CPU_TIME_MS, actualMs, cpuBudget);
-        }
-      } else {
-        await this.assertCpuBudget(state, initialCpu, cpuBudget);
-      }
+      await enforceCellCpuResult(
+        state, initialCpu, result, options, budgetFailure,
+      );
       if (emitBuffer !== undefined) result = this.attachCallEmitPartials(result, emitBuffer);
       return result;
     } finally {
@@ -703,37 +721,11 @@ class WasiComponentCellRuntime {
   }
 
   async assertCpuBudget(state, initialCpu, limitMs) {
-    const usage = await state.worker.cpuUsage(initialCpu);
-    const actualMs = Math.ceil((usage.system + usage.user) / MICROSECONDS_PER_MILLISECOND);
-    if (actualMs > limitMs) {
-      throw budgetFailure(CELL_BUDGET_FIELD.CPU_TIME_MS, actualMs, limitMs);
-    }
+    return assertCellCpuBudget(state, initialCpu, limitMs, budgetFailure);
   }
 
   monitorCpuBudget(state, initialCpu, limitMs) {
-    let active = true;
-    let timer = null;
-    const promise = new Promise((_resolve, reject) => {
-      const sample = async () => {
-        if (!active) return;
-        try {
-          await this.assertCpuBudget(state, initialCpu, limitMs);
-          timer = setTimeout(sample, CPU_SAMPLE_INTERVAL_MS);
-          timer.unref();
-        } catch (error) {
-          reject(error);
-        }
-      };
-      timer = setTimeout(sample, CPU_SAMPLE_INTERVAL_MS);
-      timer.unref();
-    });
-    return {
-      cancel() {
-        active = false;
-        if (timer) clearTimeout(timer);
-      },
-      promise,
-    };
+    return monitorCellCpuBudget(state, initialCpu, limitMs, budgetFailure);
   }
 
   beginDrain(serviceId) {
@@ -762,6 +754,8 @@ class WasiComponentCellRuntime {
   async terminateCellState(state) {
     if (!state) return;
     state.terminated = true;
+    state.lastHealthyAtMs = SLOT_HEALTH_UNPROVEN_AT_MS;
+    resetActiveCpuMonitor(state);
     clearSlotIdleTimer(state);
     releaseInvocationHostCall(state);
     delete state.reusableEmitBuffer;

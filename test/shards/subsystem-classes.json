@@ -12,11 +12,11 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 328,
+    "placement-rebalance": 329,
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 191,
+    "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3074,
-  "digest": "fnv1a32-6b1d430e",
+  "censusSize": 3080,
+  "digest": "fnv1a32-f63b79d0",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-fbab586e",
+  "observationDigest": "fnv1a32-a376f712",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2405,6 +2405,7 @@
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "placement-rebalance",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "placement-rebalance",
     "test/rebalancer/replica-status-completeness.property.test.js": "placement-rebalance",
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": "placement-rebalance",
     "test/rebalancer/required-entity-operation-observation.test.js": "placement-rebalance",
     "test/rebalancer/reservation-expiry-operation-aware.test.js": "placement-rebalance",
     "test/rebalancer/reservation-fail-closed-dispatch-gate.test.js": "placement-rebalance",
@@ -2494,6 +2495,7 @@
     "test/release/version-single-source.test.js": "release-packaging",
     "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "services-runtime",
     "test/runtime/call-cell-reduce-coordinator.test.js": "services-runtime",
+    "test/runtime/call-cell-worker-fused-reduce.test.js": "services-runtime",
     "test/runtime/call-cell-worker.test.js": "services-runtime",
     "test/runtime/cell-host-call-protocol.test.js": "services-runtime",
     "test/runtime/component-export-resolution.test.js": "services-runtime",
@@ -2605,6 +2607,7 @@
     "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "services-runtime",
     "test/runtime/wasi-component-cell-slot-pool.test.js": "services-runtime",
     "test/runtime/wasi-component-derivation.test.js": "services-runtime",
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": "services-runtime",
     "test/runtime/wasi-component-startup-budget.test.js": "services-runtime",
     "test/runtime/wasm-api-compat.test.js": "services-runtime",
     "test/runtime/wasm-component-driver.test.js": "services-runtime",
@@ -2819,9 +2822,11 @@
     "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
+    "test/service/call-cell-single-shard-fused-reduce.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
+    "test/service/call-shard-read-view-reader-pool.test.js": "services-runtime",
     "test/service/cell-ingress-removing-replica-failover.test.js": "services-runtime",
     "test/service/data-local-owner-boundaries.test.js": "services-runtime",
     "test/service/external-service-manifest.test.js": "services-runtime",
@@ -2847,6 +2852,7 @@
     "test/service/request-binding-route-resolver.test.js": "services-runtime",
     "test/service/request-cell-call-bridge.test.js": "services-runtime",
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
     "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
@@ -29483,6 +29489,18 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
     "test/rebalancer/required-entity-operation-observation.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -30919,6 +30937,15 @@
         "src/runtime/call-cell-reduce-coordinator.js"
       ]
     },
+    "test/runtime/call-cell-worker-fused-reduce.test.js": {
+      "files": [
+        "src/runtime/call-cell-reduce-coordinator.js"
+      ],
+      "directories": [
+        "src/authoring",
+        "wit"
+      ]
+    },
     "test/runtime/call-cell-worker.test.js": {
       "files": [
         "src/runtime/call-cell-value-mapping.js",
@@ -31498,6 +31525,20 @@
         "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "test/wasm-service/runtime-service-replica-handle.js"
+      ]
+    },
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/runtime/wasi-component-startup-budget.test.js": {
@@ -35833,6 +35874,19 @@
         "src/service/call-cell-statement-adapter.js"
       ]
     },
+    "test/service/call-shard-read-view-reader-pool.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/service/cell-ingress-removing-replica-failover.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -36032,6 +36086,21 @@
         "src/constants/unified-service-lifecycle.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/service/request-binding-route-resolver.js"
+      ]
+    },
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/cache/read-only-system-table-cache.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/request-cell-http-adapter.js"
       ]
     },
     "test/service/retained-read-view-generation-custody.test.js": {

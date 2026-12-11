@@ -1147,7 +1147,7 @@ describe('WasiComponentCellRuntime warm component slot pool', () => {
     };
     const pool = {
       cell: {serviceId, world: 'request-cell'},
-      derivedFiles: {},
+      compiledComponent: {},
       drainWaiters: [],
       draining: false,
       isSlotPool: true,
