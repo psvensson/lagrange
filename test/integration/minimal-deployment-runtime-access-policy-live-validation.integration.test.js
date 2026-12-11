@@ -267,6 +267,9 @@ function createAuthenticatedAdapter(engine) {
 
 class TableQueryingComponentRuntime {
   constructor() {
+    this.draining = new Set();
+    this.generations = new Map();
+    this.nextGeneration = 1;
     this.running = new Set();
     this.invocations = 0;
     this.executeTableQuery = null;
@@ -274,6 +277,16 @@ class TableQueryingComponentRuntime {
 
   setTableQueryExecutor(executeTableQuery) {
     this.executeTableQuery = executeTableQuery;
+  }
+
+  beginDrain(serviceId) {
+    if (this.running.has(serviceId)) {
+      this.draining.add(serviceId);
+    }
+  }
+
+  isDraining(serviceId) {
+    return this.draining.has(serviceId);
   }
 
   // The driver triggers the runtime's component derivation at prepare and
@@ -285,11 +298,20 @@ class TableQueryingComponentRuntime {
   releaseComponent() {}
 
   async start(cell) {
+    if (!this.running.has(cell.serviceId)) {
+      this.draining.delete(cell.serviceId);
+      const generation = this.nextGeneration;
+      this.nextGeneration += 1;
+      this.generations.set(
+        cell.serviceId,
+        `table-querying-generation-${generation}`,
+      );
+    }
     this.running.add(cell.serviceId);
   }
 
   async health(serviceId) {
-    return this.running.has(serviceId);
+    return this.running.has(serviceId) && !this.draining.has(serviceId);
   }
 
   async invoke(
@@ -311,6 +333,25 @@ class TableQueryingComponentRuntime {
 
   async stop(serviceId) {
     this.running.delete(serviceId);
+    this.draining.delete(serviceId);
+    this.generations.delete(serviceId);
+  }
+
+  async shutdown() {
+    this.running.clear();
+    this.draining.clear();
+    this.generations.clear();
+  }
+
+  witness(serviceId) {
+    if (!this.running.has(serviceId) || this.draining.has(serviceId)) {
+      return null;
+    }
+    return Object.freeze({
+      componentInvocationCount: this.invocations,
+      generation: this.generations.get(serviceId),
+      serviceId,
+    });
   }
 }
 

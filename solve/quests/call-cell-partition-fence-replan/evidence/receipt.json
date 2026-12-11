@@ -1,0 +1,62 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "call-cell-partition-fence-replan",
+  "status": "pass",
+  "baseCommit": "19a9f218d21289edd0a51914a680f2c419dd2eb5",
+  "generatedAt": "2026-12-11T07:42:29.147Z",
+  "productionFileDigests": {
+    "src/service/call-cell-invoker.js": "34c364fa02e82921b9836bc7966a58f0c7a13bbae0586ea734864a28d31cfbc4",
+    "src/service/call-invoker-retry-policy.js": "2f9a6525294d59857108245e23646d0111941eeeed14e59ce6403a8ac699c392",
+    "src/service/call-invoker-partition-fence-replan.js": "c1bd9e21a78d49c5b7b8aae0819356ffc849bc9bb41c92c99fb1230b02df54be"
+  },
+  "testFileDigests": {
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": "2a0ec47ccbe2f875ff60e1ed46452125dba75fe3ffcebf11f27a16e70c2a2409",
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": "8720e7a07bbf8b5c18143ddc7b0b09b853319d83ecaf4f1a0a6ec548b23140b2",
+    "test/service/call-cell-partition-fence-replan.test.js": "6c44f84b82c0d3f0b317c41ead3ec5ae9fe6862b8880532251cb9c45475df29e",
+    "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "f23ed7b202fa2b8d5532e6718b68d64a4171a7587e8ac5a1348ad08516d18b5b",
+    "test/service/cell-ingress-removing-replica-failover.test.js": "f2822faabb9e190571bc077cb86d986bf03d9755a30e2a8752a0eb486c2f99d5",
+    "test/integration/http-to-call-composition.integration.test.js": "0a6fdcd58b69c79a9f36ce8493cb0040e2363e6f1fb4c6a949b65972167457a0"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-approved",
+      "passed": true,
+      "verifier": "subagent:6e5a3edd-3fa3-4a09-a48e-7d6e6dab3acf",
+      "detail": "Independent design review approved evidence/transition-record.md with rulings D1-D6 and conditions C1-C5; transition-record updated to match Phase-2 implementation."
+    },
+    {
+      "id": "stale-leader-replan-witness",
+      "passed": true,
+      "command": "timeout 90 node --test test/integration/call-cell-partition-fence-replan.integration.test.js && timeout 90 node --test test/service/call-cell-partition-fence-replan.test.js",
+      "testFile": "test/integration/call-cell-partition-fence-replan.integration.test.js",
+      "detail": "6/6 integration witnesses + baselines pass (4 formerly-RED witnesses turned GREEN: bridged request Cell 200, direct two-shard custody [05,07], dispatcher view never receiver hint, cold-host activation handover; 2 baselines green) and 8/8 unit edge tests pass (C4 edges 1-7 + R11 unexpected-error propagation)."
+    },
+    {
+      "id": "negative-controls",
+      "passed": true,
+      "command": "timeout 90 node --test test/integration/call-cell-partition-fence-replan-controls.integration.test.js",
+      "testFile": "test/integration/call-cell-partition-fence-replan-controls.integration.test.js",
+      "detail": "8/8 integration refusal-safety controls pass (view never converges, SPLITTING, superseded parent, new epoch same id, lost answer, forged invoked=true, caller deadline preempting retry budget 550ms < 900ms < 1250ms, abort during wait)."
+    },
+    {
+      "id": "fail-fast-tests-revised",
+      "passed": true,
+      "command": "timeout 90 node --test test/service/call-cell-removing-replica-pre-exec-retry.test.js test/service/cell-ingress-removing-replica-failover.test.js",
+      "testFile": "test/service/call-cell-removing-replica-pre-exec-retry.test.js",
+      "detail": "10/10 pass: call-cell-removing-replica-pre-exec-retry.test.js (5/5: unchanged-view test revised with rationale + leader-move 2-dispatch + epoch-move fast-exit + REPLICA + fail-closed) and cell-ingress-removing-replica-failover.test.js (5/5: reduce and direct-adapter fail-closed assertions preserved with rationale comments)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "command": "npm run test:static",
+      "detail": "39/39 static audits passed (including unused-export ratchet 1282/1282, file-size ratchet, complexity ratchet, metrics, guidelines 0 new violations, impact-contracts, shards, source-owner-index, documentation-current, doc-ascii, lint)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "verifier": "subagent:6e5a3edd-3fa3-4a09-a48e-7d6e6dab3acf",
+      "verdict": "approve",
+      "detail": "Independent final quest-review approved (tracked diff sha256 eb4a7f56481f4def35297aec48b71556fad250bb7de0ca8105e0d59e24ebc307, 20-file candidate sha256 83102f1551bc4bc31c9e039370141d7dc8d9074058ebc112f9fdc2c5d8f630c5; 9/9 receipt file digests matched; D1-D6 and C1-C5 verified; 6/6 integration witnesses, 8/8 negative controls, 29/29 unit/fail-fast/custody tests, and static/impact audits independently verified green; zero blockers)."
+    }
+  ]
+}

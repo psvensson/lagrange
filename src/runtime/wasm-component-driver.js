@@ -28,6 +28,7 @@ import {
   PREPARE_STATUS,
   START_STATUS,
   HEALTH_STATUS,
+  HEALTH_CHECK_MODE,
 } from './runtime-driver.js';
 import {DriverValidationError, DriverLifecycleError} from './runtime-driver-errors.js';
 import {
@@ -42,8 +43,9 @@ import {
 } from './call-cell-driver-invoke.js';
 import {
   assertRequestCallBridge,
+  assertRequestInvocationNotAborted,
   attachExecutionTraceToError,
-  buildRequestCellBridgeDelegate,
+  buildRequestCellComponentInvokeOptions,
   completeRequestCallSafely,
   resolveRequestCallBridgeCompletion,
 } from './request-cell-bridge-delegate.js';
@@ -55,8 +57,9 @@ import {WasiComponentCellRuntime} from
   './wasi-component-cell-runtime.js';
 import {createDriverPreExecutionError} from './wasi-component-cell-drain.js';
 import {
-  createWasmComponentDriverShutdownMethods,
-  stopDriverRequestCell,
+  assertComponentRuntimeContract, createWasmComponentDriverShutdownMethods,
+  finalizeFailedRequestCellStart, isDriverServiceDraining,
+  markDrainingStartResult, stopDriverRequestCell,
 } from './wasm-component-driver-shutdown-methods.js';
 import {WASM_COMPONENT_ERROR, DRIVER_ACTION, DRIVER_SEPARATOR, buildDriverStatusResult} from
   './wasm-component-driver-vocabulary.js';
@@ -197,8 +200,10 @@ class WasmComponentDriver extends RuntimeDriver {
     this._wasmServiceLifecycle = options.wasmServiceLifecycle || null;
 
     this._artifactLoader = options.artifactLoader || null;
-    this._componentRuntime =
-      options.componentRuntime || new WasiComponentCellRuntime();
+    this._componentRuntime = assertComponentRuntimeContract(
+      options.componentRuntime === undefined ?
+        new WasiComponentCellRuntime() : options.componentRuntime,
+    );
     this._requestCells = new Map();
     this._replicaContexts = new Map();
     this._draining = new Set();
@@ -443,13 +448,10 @@ class WasmComponentDriver extends RuntimeDriver {
     }
 
     if (!this._prepared.has(serviceId)) {
-      return buildDriverStatusResult(
+      return markDrainingStartResult(this, serviceId, buildDriverStatusResult(
         START_STATUS.FAILED,
-        buildDriverServiceScopedError(
-          WASM_COMPONENT_ERROR.NOT_PREPARED,
-          serviceId,
-        ),
-      );
+        buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_PREPARED, serviceId),
+      ));
     }
 
     const bound = hasConsensusCreation(this._prepared.get(serviceId));
@@ -483,11 +485,15 @@ class WasmComponentDriver extends RuntimeDriver {
   async #startRequestCell(requestCell, replicaContext, serviceId) {
     const generation = this._serviceGenerations.get(serviceId);
     try {
+      if (isDriverServiceDraining(this, serviceId)) {
+        throw new Error(WASM_COMPONENT_ERROR.NOT_STARTED);
+      }
       await this._componentRuntime.start(runtimeCellFor(requestCell));
       if (this._serviceGenerations.get(serviceId) !== generation ||
           this._requestCells.get(serviceId) !== requestCell ||
-          !await this._componentRuntime.health(serviceId) ||
-          this._serviceGenerations.get(serviceId) !== generation) {
+          !await this._componentRuntime.health(serviceId, {mode: HEALTH_CHECK_MODE.ADMISSION}) ||
+          this._serviceGenerations.get(serviceId) !== generation ||
+          isDriverServiceDraining(this, serviceId)) {
         throw new Error(WASM_COMPONENT_ERROR.NOT_STARTED);
       }
       this._draining.delete(serviceId);
@@ -495,14 +501,10 @@ class WasmComponentDriver extends RuntimeDriver {
       this._running.add(serviceId);
       return {status: START_STATUS.RUNNING};
     } catch (cause) {
-      if (this._serviceGenerations.get(serviceId) === generation) {
-        this._replicaContexts.delete(serviceId);
-        this._running.delete(serviceId);
-      }
-      return buildDriverStatusResult(
-        START_STATUS.FAILED,
-        `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_START_FAILED}` +
-          `${DRIVER_SEPARATOR.DETAIL}${cause.message}`,
+      const detail = `${cause.code || WASM_COMPONENT_ERROR.COMPONENT_START_FAILED}` +
+        `${DRIVER_SEPARATOR.DETAIL}${cause.message}`;
+      return finalizeFailedRequestCellStart(
+        this, serviceId, generation, buildDriverStatusResult(START_STATUS.FAILED, detail),
       );
     }
   }
@@ -634,11 +636,11 @@ class WasmComponentDriver extends RuntimeDriver {
     });
   }
 
-  async #probeRunningHealth(serviceId) {
+  async #probeRunningHealth(serviceId, options) {
     const requestCell = this._requestCells.get(serviceId);
     const lifecycle = this._lifecycles.get(serviceId);
     const replica = requestCell ?
-      await this._componentRuntime.health(serviceId) :
+      await this._componentRuntime.health(serviceId, options) :
       lifecycle ? lifecycle.getReplica(serviceId) : true;
     if (!replica) this._running.delete(serviceId);
     return replica ? {status: HEALTH_STATUS.HEALTHY} : {
@@ -650,9 +652,10 @@ class WasmComponentDriver extends RuntimeDriver {
   /**
    * Check health of a wasm_component service replica.
    * @param {Object} replicaContext - Must include {serviceId}.
+   * @param {Object} [options] - Optional health check options ({mode}).
    * @return {Promise<{status: string, detail?: string}>}
    */
-  async health(replicaContext) {
+  async health(replicaContext, options) {
     let result;
     const serviceId = replicaContext && typeof replicaContext === 'object' ?
       resolveDriverServiceId(replicaContext) : null;
@@ -674,7 +677,7 @@ class WasmComponentDriver extends RuntimeDriver {
         detail: buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_STARTED, serviceId),
       };
     } else {
-      result = await this.#probeRunningHealth(serviceId);
+      result = await this.#probeRunningHealth(serviceId, options);
     }
     return result;
   }
@@ -709,6 +712,7 @@ class WasmComponentDriver extends RuntimeDriver {
           cell, invocation, serviceId, currentContext, cancellationToken);
       }
       this.#requireInvocableCell(serviceId);
+      assertRequestInvocationNotAborted(invocation);
       outcome = await this._componentRuntime.invoke(
         serviceId, invocation.args || [],
         (wallBudget) => readRequestCellContexts({
@@ -720,13 +724,9 @@ class WasmComponentDriver extends RuntimeDriver {
           serviceId, tables, tenantId, wallBudget,
         }),
         (reason) => cancellationToken.cancel(reason),
-        {
-          beforeComponentInvoke: invocation.assertCurrentTarget,
-          bindingCallDelegate: buildRequestCellBridgeDelegate(
-            this._requestCallBridge, currentContext, invocation,
-          ),
-          deadlineMs: invocation.deadlineMs, tables,
-        },
+        buildRequestCellComponentInvokeOptions(
+          this._requestCallBridge, currentContext, invocation, tables,
+        ),
       );
     } catch (cause) {
       if (!callCellMode) {

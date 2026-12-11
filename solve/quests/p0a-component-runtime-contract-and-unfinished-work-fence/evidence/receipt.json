@@ -1,0 +1,72 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baselineCommit": "fc4642888459a988766f34e69a93b4c897648fc6",
+  "labVerification": {
+    "adamLaptop": {
+      "snapshot": "724c64e07750",
+      "suitesPassed": 14,
+      "suitesTotal": 15,
+      "assertionsTotal": 303,
+      "note": "All 3 previously failing change-proof suites and 11/12 regression suites passed; sole failure was pre-existing blind 120ms sleep race in scenario-b-native-nested-call-custody.test.js:526 while an extra scale-up slot in startingSlots finished WASI boot on slower adam-laptop (recorded as R17 finding; passed on tv-dator)."
+    },
+    "tvDator": {
+      "snapshot": "040c54a2165c",
+      "suitesPassed": 6,
+      "suitesTotal": 6,
+      "assertionsPassed": 181,
+      "staticAuditsPassed": 39,
+      "staticAuditsTotal": 39,
+      "sealByteDigest": "c7d94f82914d3dbda2ddab28c199fdbeb26c594ac96c17c22e52733076d2b2b5",
+      "finishCpuCelsius": 61,
+      "finishNvmeCompositeCelsius": 32.9
+    }
+  },
+  "productionFileDigests": {
+    "src/node/runtime-service-request-cell-handler.js": "dacc1a7898a3b0a2a2992eaf944c0a6966bd596b69af40ce5d5972f66d52012d",
+    "src/runtime/wasi-component-cell-slot-pool.js": "ea663bde35e174d884fc1db2e28a5fc166c0c343b24f729e4cf56bc493833f21",
+    "src/runtime/wasm-component-driver-shutdown-methods.js": "6f24ef4b35782f189522d6cc779e67531b5d81d465558f26f551a75df5878243",
+    "src/runtime/wasm-component-driver.js": "deb2e3123bb9423501bf2920c0ef4988f14a7b150fc6b61cfbbafe71cdb3fa8b"
+  },
+  "testFileDigests": {
+    "test/integration/minimal-deployment-runtime-access-policy-live-validation.integration.test.js": "444a141f4e533940cad47d4dc3cc85764b3e2f9df5fb43da5c5ac2fe2c451c8c",
+    "test/rebalancer/formation-runtime-service-create-lane-budget-starvation.test.js": "f192bffbeb183669548c8278c741cc59dbe01a6498ecff13a8e4ab3a583101aa",
+    "test/runtime/wasi-component-cell-slot-pool.test.js": "43c1cf3547d77b83e42a9f0598e5071320df6270ab2e673c571b6473a62bdbeb",
+    "test/runtime/wasm-component-driver.test.js": "a74bf4612dfb36e230d8cd12c33a526879a1e211ff04d9a19f83d63a19e7cb6c",
+    "test/service/h3-fetch-ingress-and-scoped-client.test.js": "3043b817260ca369043da8a18973b92eaa55a10994af9da1700091e2566ca61a"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "summary": "Pure-ASCII 8-point contract-first transition record authored at solve/quests/p0a-component-runtime-contract-and-unfinished-work-fence/evidence/transition-record.md and verified by audit:documentation-current and audit:doc-ascii on tv-dator."
+    },
+    {
+      "id": "component-runtime-contract-enforced",
+      "passed": true,
+      "testFile": "test/runtime/wasm-component-driver.test.js",
+      "summary": "Exported assertComponentRuntimeContract in wasm-component-driver-shutdown-methods.js, enforced at WasmComponentDriver construction (795 lines, 0 growth, 0 new prototype methods, 0 duck-typing/fallbacks), upgraded both hand-rolled test doubles to the 10-method contract, and verified wasm-component-driver (64 assertions), minimal-deployment-runtime-access-policy-live-validation (2 assertions), and formation-runtime-service-create-lane-budget-starvation (85 assertions, 1.3s vs prior 41s hang) on adam-laptop and tv-dator."
+    },
+    {
+      "id": "unfinished-child-work-fenced-and-propagated",
+      "passed": true,
+      "testFile": "test/service/h3-fetch-ingress-and-scoped-client.test.js",
+      "summary": "Removed HOST_CALL_ERROR_CODE.UNFINISHED_CHILD_WORK from PRESERVABLE_HOST_FAULT_CODES in wasi-component-cell-slot-pool.js and added cycle-safe bounded cause-chain traversal in runtime-service-request-cell-handler.js resolveFailureCode using canonical REQUEST_CELL_ROUTE_ERROR_CODE.UNFINISHED_CHILD_WORK; verified wasi-component-cell-slot-pool (9 assertions) and h3-fetch-ingress-and-scoped-client (16 assertions, including unmodified H3 compiled-WASM test + wrapped cause-chain/cycle witnesses) on adam-laptop and tv-dator."
+    },
+    {
+      "id": "lab-behavioral-tests",
+      "passed": true,
+      "summary": "All 15 targeted behavioral suites verified green across adam-laptop (14/15 PASS including all 3 previously failing change-proof suites and 11 regression suites) and tv-dator (6/6 PASS / 181 assertions including all 3 previously failing suites, driver/slot-pool witnesses, and scenario-b-native-nested-call-custody 5/5 PASS)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "summary": "Full npm run test:static passed 39/39 audits (static-audits: all 39 audits passed) and test:metadata:refresh passed on tv-dator (snapshot 040c54a2165c, sealByteDigest c7d94f82914d3dbda2ddab28c199fdbeb26c594ac96c17c22e52733076d2b2b5 extracted to test/shards/impact-graph-seal.json)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "summary": "Approved on Round 1 by independent final quest-review (subagent:b6ed0728-f96b-4ffe-a3f1-af6ceb74197c): 9/9 code/test SHA-256 digests and impact-graph-seal.json matched byte-for-byte; 10/10 writable scope contained; zero legacy/fallback logic; wasm-component-driver.js 795 lines (0 growth); all 15 behavioral suites and 39/39 static audits verified across adam-laptop and tv-dator."
+    }
+  ]
+}

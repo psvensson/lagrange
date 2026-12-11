@@ -17,6 +17,10 @@ import {
   buildKeysetPageQuery,
   createPagedRoutingError,
 } from './call-shard-read-view-cursor.js';
+import {
+  resolveIdleReaderTtlMs,
+  resolveMaxIdleReaders,
+} from './call-shard-read-view-reader-pool.js';
 
 const UTF8_ENCODING = 'utf8';
 const DEFAULT_MAX_SHARD_ROWS = 262144;
@@ -87,8 +91,12 @@ function resolveManagerLimits(options) {
     maxViewAgeMs :
     options.maxIdleMs;
   const reapIntervalMs = options.reapIntervalMs ?? DEFAULT_REAP_INTERVAL_MS;
+  const maxIdleReaders = resolveMaxIdleReaders(options.maxIdleReaders);
+  const idleReaderTtlMs = resolveIdleReaderTtlMs(options.idleReaderTtlMs);
   return {
+    idleReaderTtlMs,
     maxIdleMs,
+    maxIdleReaders,
     maxRetainedBytes,
     maxRetainedViews: options.maxRetainedViews ?? DEFAULT_MAX_RETAINED_VIEWS,
     maxRetainedWalBytes: options.maxRetainedWalBytes ?? maxRetainedBytes,
@@ -140,9 +148,11 @@ function resolveCheckTargetService(request, view) {
 }
 
 function assertFileWalBudgets(dbPath, totals, limits) {
-  const additionalWal = totals.walBytesByDbPath.has(dbPath) ?
-    0 :
+  const hasObservedWal = totals.walBytesByDbPath.has(dbPath);
+  const observedWalBytes = hasObservedWal ?
+    totals.walBytesByDbPath.get(dbPath) :
     readWalFileSizeBytes(dbPath);
+  const additionalWal = hasObservedWal ? 0 : observedWalBytes;
   if (totals.totalObservedWalBytes + additionalWal > limits.maxRetainedWalBytes) {
     throw createPagedRoutingError(
       PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
@@ -157,67 +167,74 @@ function assertFileWalBudgets(dbPath, totals, limits) {
       VIEW_ERROR_MSG.BYTE_LIMIT_REACHED,
     );
   }
+  return observedWalBytes;
 }
 
-async function openSnapshotHandle({
-  incarnation, partitionId, partitionService, statement,
-  keyColumns, boundParameters, deadlineMs, totals, limits, options,
+function openFileSnapshotHandle({
+  acquireReader, incarnation, partitionId, totals, limits, options,
   onOpenedReader,
 }) {
-  if (incarnation.dbPath) {
-    assertFileWalBudgets(incarnation.dbPath, totals, limits);
-    const {readerDb, snapshotMeta} = openPinnedWalReader(
-      incarnation.dbPath,
-      partitionId,
-      options,
-      onOpenedReader,
+  const observedWalBytes = assertFileWalBudgets(
+    incarnation.dbPath, totals, limits);
+  const {readerDb, snapshotMeta} = openPinnedWalReader({
+    acquireReader,
+    incarnation,
+    onOpenedReader,
+    options,
+    partitionId,
+  });
+  return {
+    nativeHandleBytes: limits.nativeHandleOverheadBytes,
+    observedWalBytes,
+    readerDb,
+    snapshotBufferBytes: 0,
+    snapshotMeta,
+    snapshotRows: null,
+  };
+}
+
+async function openQuerySnapshotHandle({
+  partitionService, statement, keyColumns, boundParameters, deadlineMs,
+  totals, limits,
+}) {
+  if (!partitionService.executeQuery) {
+    throw createPagedRoutingError(
+      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
+      VIEW_ERROR_MSG.BACKEND_NO_SNAPSHOT,
     );
-    return {
-      nativeHandleBytes: limits.nativeHandleOverheadBytes,
-      readerDb,
-      snapshotBufferBytes: 0,
-      snapshotMeta,
-      snapshotRows: null,
-    };
   }
-  if (partitionService.executeQuery) {
-    const fullQuery = buildKeysetPageQuery({
-      boundParameters,
-      keyColumns,
-      lastKeyTuple: null,
-      pageRowBound: DEFAULT_MAX_SHARD_ROWS,
-      statement,
-    });
-    const res = await partitionService.executeQuery(
-      fullQuery.sql,
-      fullQuery.parameters,
-      {
-        resultDeadlineMs: deadlineMs,
-        resultMaxBytes: limits.maxRetainedBytes,
-        resultMaxRows: DEFAULT_MAX_SHARD_ROWS,
-      },
-    );
-    const snapshotRows = Object.freeze([...(res?.rows || [])]);
-    const snapshotBufferBytes = Buffer.byteLength(
-      JSON.stringify(snapshotRows), UTF8_ENCODING);
-    if (totals.totalPinnedBytes + snapshotBufferBytes > limits.maxRetainedBytes) {
-      throw createPagedRoutingError(
-        PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
-        VIEW_ERROR_MSG.BYTE_LIMIT_REACHED,
-      );
-    }
-    return {
-      nativeHandleBytes: 0,
-      readerDb: null,
-      snapshotBufferBytes,
-      snapshotMeta: null,
-      snapshotRows,
-    };
-  }
-  throw createPagedRoutingError(
-    PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
-    VIEW_ERROR_MSG.BACKEND_NO_SNAPSHOT,
+  const fullQuery = buildKeysetPageQuery({
+    boundParameters,
+    keyColumns,
+    lastKeyTuple: null,
+    pageRowBound: DEFAULT_MAX_SHARD_ROWS,
+    statement,
+  });
+  const res = await partitionService.executeQuery(
+    fullQuery.sql,
+    fullQuery.parameters,
+    {
+      resultDeadlineMs: deadlineMs,
+      resultMaxBytes: limits.maxRetainedBytes,
+      resultMaxRows: DEFAULT_MAX_SHARD_ROWS,
+    },
   );
+  const snapshotRows = Object.freeze([...(res?.rows || [])]);
+  const snapshotBufferBytes = Buffer.byteLength(
+    JSON.stringify(snapshotRows), UTF8_ENCODING);
+  if (totals.totalPinnedBytes + snapshotBufferBytes > limits.maxRetainedBytes) {
+    throw createPagedRoutingError(
+      PAGED_EXECUTION_ERROR_CODE.READ_VIEW_UNAVAILABLE,
+      VIEW_ERROR_MSG.BYTE_LIMIT_REACHED,
+    );
+  }
+  return {
+    nativeHandleBytes: 0,
+    readerDb: null,
+    snapshotBufferBytes,
+    snapshotMeta: null,
+    snapshotRows,
+  };
 }
 
 export {
@@ -225,7 +242,8 @@ export {
   assertAcquisitionPreconditions,
   assertViewActive,
   isViewTimedOut,
-  openSnapshotHandle,
+  openFileSnapshotHandle,
+  openQuerySnapshotHandle,
   resolveCheckTargetService,
   resolveEffectiveDeadline,
   resolveManagerLimits,

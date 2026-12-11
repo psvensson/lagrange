@@ -252,6 +252,8 @@ function requestBindingOf(attempts) {
   const last = attempts[attempts.length - ONE];
   return {
     endpoint: last.endpoint,
+    ...(typeof last.ingressEndpoint === 'string' && last.ingressEndpoint !== '' ?
+      {ingressEndpoint: last.ingressEndpoint} : {}),
     serverConnectionId: last.serverConnectionId,
     ...(typeof last.sessionId === 'string' && last.sessionId !== '' ?
       {sessionId: last.sessionId} : {}),

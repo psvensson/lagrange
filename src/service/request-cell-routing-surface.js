@@ -75,6 +75,7 @@ function createRequestCellRoutingSurface(options = {}) {
         options.authenticateRequest ||
         createRequestCellBasicAuthenticator(options.env),
       deadlineMs: options.deadlineMs,
+      localNodeIdProvider: options.localNodeIdProvider,
       maxAttempts: options.maxAttempts,
       maxInFlight: options.maxInFlight,
       maxInFlightPerTarget: options.maxInFlightPerTarget,

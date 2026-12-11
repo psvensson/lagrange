@@ -2,21 +2,21 @@
   "schemaVersion": 1,
   "id": "test-subsystem-classification",
   "counts": {
-    "admin-diagnostics": 129,
+    "admin-diagnostics": 130,
     "architecture-governance": 21,
-    "bootstrap-membership": 375,
+    "bootstrap-membership": 376,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 250,
     "convergence-topology": 88,
-    "distributed-harness": 252,
+    "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 328,
+    "placement-rebalance": 329,
     "query-sql": 262,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 184,
+    "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3066,
-  "digest": "fnv1a32-befc29de",
+  "censusSize": 3082,
+  "digest": "fnv1a32-ba966812",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-b3777650",
+  "observationDigest": "fnv1a32-7636e8a0",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -880,6 +880,7 @@
     "test/diagnostics/admission-observer-ready-lease-witness.test.js": "admin-diagnostics",
     "test/diagnostics/budget-timeout-accounting.test.js": "admin-diagnostics",
     "test/diagnostics/call-cell-telemetry.test.js": "admin-diagnostics",
+    "test/diagnostics/call-cell-warm-path-phase-telemetry.test.js": "admin-diagnostics",
     "test/diagnostics/causal-analysis-schema.test.js": "admin-diagnostics",
     "test/diagnostics/causal-graph-builder.test.js": "admin-diagnostics",
     "test/diagnostics/comparative-efficiency-opportunity-calculator.test.js": "admin-diagnostics",
@@ -1107,6 +1108,7 @@
     "test/distributed/harness/__tests__/scenario-b-native-public-path-lab-proof.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-primary-profile-realization.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-b-v3-harness-and-telemetry-wiring.test.js": "distributed-harness",
+    "test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-certification.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-config.test.js": "distributed-harness",
     "test/distributed/harness/__tests__/scenario-discovery.test.js": "distributed-harness",
@@ -1200,6 +1202,8 @@
     "test/integration/benchmark-system-table-read-path.integration.test.js": "query-sql",
     "test/integration/benchmark-table-create-timeout-diagnostics.integration.test.js": "convergence-topology",
     "test/integration/bidirectional-websocket.integration.test.js": "transport-messaging",
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": "services-runtime",
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": "services-runtime",
     "test/integration/call-cell-public-outcome-adversarial.integration.test.js": "services-runtime",
     "test/integration/cdc-bootstrap-control-plane-pressure.integration.test.js": "cdc-metadata",
     "test/integration/cdc-group-boundary-handoff.integration.test.js": "cdc-metadata",
@@ -1382,6 +1386,7 @@
     "test/model/active-gate/active-gate-convergence.model.test.js": "architecture-governance",
     "test/model/active-gate/manifest-drift.test.js": "architecture-governance",
     "test/node/call-cell-partition-fence.test.js": "bootstrap-membership",
+    "test/node/call-cell-receiver-phase-telemetry.test.js": "bootstrap-membership",
     "test/node/concurrent-operation-limits.property.test.js": "bootstrap-membership",
     "test/node/entry-time-tracking.property.test.js": "bootstrap-membership",
     "test/node/event-emission-completeness.property.test.js": "bootstrap-membership",
@@ -2402,6 +2407,7 @@
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "placement-rebalance",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "placement-rebalance",
     "test/rebalancer/replica-status-completeness.property.test.js": "placement-rebalance",
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": "placement-rebalance",
     "test/rebalancer/required-entity-operation-observation.test.js": "placement-rebalance",
     "test/rebalancer/reservation-expiry-operation-aware.test.js": "placement-rebalance",
     "test/rebalancer/reservation-fail-closed-dispatch-gate.test.js": "placement-rebalance",
@@ -2491,6 +2497,7 @@
     "test/release/version-single-source.test.js": "release-packaging",
     "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "services-runtime",
     "test/runtime/call-cell-reduce-coordinator.test.js": "services-runtime",
+    "test/runtime/call-cell-worker-fused-reduce.test.js": "services-runtime",
     "test/runtime/call-cell-worker.test.js": "services-runtime",
     "test/runtime/cell-host-call-protocol.test.js": "services-runtime",
     "test/runtime/component-export-resolution.test.js": "services-runtime",
@@ -2554,6 +2561,7 @@
     "test/runtime/pgwire-transaction-outcome.test.js": "pgwire-compat",
     "test/runtime/request-cell-definition-classification.test.js": "services-runtime",
     "test/runtime/request-cell-invocation-owner.test.js": "services-runtime",
+    "test/runtime/request-cell-journal-telemetry.test.js": "services-runtime",
     "test/runtime/request-cell-table-read-index.test.js": "services-runtime",
     "test/runtime/runtime-adapter-determinism.test.js": "services-runtime",
     "test/runtime/runtime-adapter-ingress.test.js": "services-runtime",
@@ -2597,8 +2605,11 @@
     "test/runtime/service-runtime-lifecycle.test.js": "services-runtime",
     "test/runtime/sql-query-loop-parallel-reduce-sql.test.js": "services-runtime",
     "test/runtime/state-projection.test.js": "services-runtime",
+    "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js": "services-runtime",
+    "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "services-runtime",
     "test/runtime/wasi-component-cell-slot-pool.test.js": "services-runtime",
     "test/runtime/wasi-component-derivation.test.js": "services-runtime",
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": "services-runtime",
     "test/runtime/wasi-component-startup-budget.test.js": "services-runtime",
     "test/runtime/wasm-api-compat.test.js": "services-runtime",
     "test/runtime/wasm-component-driver.test.js": "services-runtime",
@@ -2805,15 +2816,19 @@
     "test/service/call-cell-authority-custody-contracts.test.js": "services-runtime",
     "test/service/call-cell-batch-executor.test.js": "services-runtime",
     "test/service/call-cell-invoker-parallel.test.js": "services-runtime",
+    "test/service/call-cell-invoker-total-duration.test.js": "services-runtime",
     "test/service/call-cell-invoker.test.js": "services-runtime",
     "test/service/call-cell-paged-and-abort-conservation.test.js": "services-runtime",
+    "test/service/call-cell-partition-fence-replan.test.js": "services-runtime",
     "test/service/call-cell-public-outcome.test.js": "services-runtime",
     "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
+    "test/service/call-cell-single-shard-fused-reduce.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
+    "test/service/call-shard-read-view-reader-pool.test.js": "services-runtime",
     "test/service/cell-ingress-removing-replica-failover.test.js": "services-runtime",
     "test/service/data-local-owner-boundaries.test.js": "services-runtime",
     "test/service/external-service-manifest.test.js": "services-runtime",
@@ -2839,6 +2854,7 @@
     "test/service/request-binding-route-resolver.test.js": "services-runtime",
     "test/service/request-cell-call-bridge.test.js": "services-runtime",
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
     "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
@@ -8121,6 +8137,11 @@
         "src/bootstrap/shared/startup-sql-runtime-handoff.js"
       ]
     },
+    "test/diagnostics/call-cell-warm-path-phase-telemetry.test.js": {
+      "files": [
+        "src/admin/admin-call-cell-telemetry-answer.js"
+      ]
+    },
     "test/diagnostics/causal-graph-builder.test.js": {
       "directories": [
         "test/scripts/__fixtures__/topology-convergence"
@@ -8479,6 +8500,7 @@
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-rtt-working-set-static-web.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/harness/scenario-c-comparison-static-web.js",
         "test/distributed/harness/scenario-host-topology.js",
@@ -9538,6 +9560,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -9606,6 +9629,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -9716,6 +9740,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -9798,6 +9823,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -9880,6 +9906,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -9997,6 +10024,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -10058,6 +10086,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -10138,6 +10167,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -10222,6 +10252,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -10351,6 +10382,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -10872,6 +10904,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11464,6 +11497,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11524,6 +11558,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11582,6 +11617,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11630,6 +11666,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11678,6 +11715,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -11973,6 +12011,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12047,6 +12086,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12142,6 +12182,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12213,6 +12254,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12277,6 +12319,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12341,6 +12384,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12429,6 +12473,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -12454,6 +12499,69 @@
         "LAGRANGE_SCENARIO_A_PAYMENT_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_STOCK_LEVEL_EVIDENCE_PATH",
         "LAGRANGE_SCENARIO_A_VISIBILITY_EVIDENCE_PATH"
+      ]
+    },
+    "test/distributed/harness/__tests__/scenario-b-warm-path-harness-telemetry.test.js": {
+      "files": [
+        "Dockerfile",
+        "data/tidb-comparison/admitted-lab-measurements.json",
+        "data/tidb-comparison/invalidations.ndjson",
+        "data/tidb-comparison/raw-observations.ndjson",
+        "docs/benchmarks/cloud/gcp-spend-admission.mjs",
+        "docs/benchmarks/cloud/provision-gcp.sh",
+        "examples/scenario-b-risk-decision/lagrange.service.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-compiler.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-deployment.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-ingress.js",
+        "examples/scenario-b-risk-decision/scenario-b-service-placement.js",
+        "src/admin/admin-call-cell-telemetry-answer.js",
+        "src/admin/admin-owner-operations.js",
+        "src/admin/admin-transaction-telemetry-answer.js",
+        "src/admin/static/playback-viewer.html",
+        "src/diagnostics/call-cell-telemetry.js",
+        "src/diagnostics/transaction-telemetry-collection.js",
+        "src/index.js",
+        "src/query/query-executor-delivery-telemetry.js",
+        "src/service/artifact-payload-publish-client.js",
+        "src/topology/node-host-identity.js",
+        "test/distributed/config/local.json",
+        "test/distributed/harness/active-probe-snapshot-lane-constants.js",
+        "test/distributed/harness/benchmark-oltp-attempt-capture.js",
+        "test/distributed/harness/benchmark-oltp-state-reconciliation.js",
+        "test/distributed/harness/benchmark-operation-outcome.js",
+        "test/distributed/harness/benchmark-scenario-a-run.js",
+        "test/distributed/harness/benchmark-workload-dispatch.js",
+        "test/distributed/harness/container-memory-working-set.js",
+        "test/distributed/harness/gcp-vm-lifetime.js",
+        "test/distributed/harness/oltp-baseline-dataset.js",
+        "test/distributed/harness/oltp-baseline-transaction-executor.js",
+        "test/distributed/harness/oltp-baseline-workload.js",
+        "test/distributed/harness/oltp-error-classification.js",
+        "test/distributed/harness/oltp-open-loop-step-owner.js",
+        "test/distributed/harness/oltp-paired-retry-owner.js",
+        "test/distributed/harness/oltp-scenario-a-lagrange-public-pg-context.js",
+        "test/distributed/harness/oltp-scenario-a-semantic-profile.js",
+        "test/distributed/harness/run-benchmark-workload.js",
+        "test/distributed/harness/scenario-b-call-cell-telemetry.js",
+        "test/distributed/harness/scenario-b-configuration-registry.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js",
+        "test/distributed/harness/scenario-b-dynamic-investigation-oracle.js",
+        "test/distributed/harness/scenario-b-risk-dataset.js",
+        "test/distributed/harness/scenario-b-risk-oracle.js",
+        "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
+        "test/distributed/harness/scenario-b-workload-adapters.js",
+        "test/distributed/reference-client/lagrange-oltp-adapter.js",
+        "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
+        "test/distributed/reference-client/oltp-state-snapshot-shared.js",
+        "test/distributed/reference-client/postgresql-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-adapter.js",
+        "test/distributed/reference-client/tidb-oltp-state-snapshot.js",
+        "test/distributed/scenarios/tidb-scenario-b-decision-journey.js"
+      ],
+      "directories": [
+        "data/tidb-comparison/forensic",
+        "src"
       ]
     },
     "test/distributed/harness/__tests__/scenario-certification.test.js": {
@@ -13042,6 +13150,7 @@
         "test/distributed/harness/scenario-b-risk-dataset.js",
         "test/distributed/harness/scenario-b-risk-oracle.js",
         "test/distributed/harness/scenario-b-run.js",
+        "test/distributed/harness/scenario-b-window-aligned-node-diagnostics.js",
         "test/distributed/harness/scenario-b-workload-adapters.js",
         "test/distributed/reference-client/lagrange-oltp-adapter.js",
         "test/distributed/reference-client/lagrange-oltp-state-snapshot.js",
@@ -13691,6 +13800,60 @@
         "src/admin/static/playback-viewer.html",
         "test/distributed/config/local.json",
         "test/distributed/harness/active-probe-snapshot-lane-constants.js"
+      ]
+    },
+    "test/integration/call-cell-partition-fence-replan-controls.integration.test.js": {
+      "files": [
+        "src/bootstrap/shared/call-cell-invocation-setup.js",
+        "src/bootstrap/shared/runtime-service-handler-setup.js",
+        "src/config/configuration-manager.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/external-service-manifest.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
+      ],
+      "directories": [
+        "wit"
+      ]
+    },
+    "test/integration/call-cell-partition-fence-replan.integration.test.js": {
+      "files": [
+        "src/bootstrap/shared/call-cell-invocation-setup.js",
+        "src/bootstrap/shared/runtime-service-handler-setup.js",
+        "src/config/configuration-manager.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/owners/deployment-binding-contract.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/node/runtime-service-generic-replica.js",
+        "src/rebalancer/runtime-service-replica-identity.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/external-service-manifest.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/control-plane/serve-eligibility-test-support.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js",
+        "test/wasm-service/runtime-service-replica-handle.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/integration/call-cell-public-outcome-adversarial.integration.test.js": {
@@ -15881,6 +16044,11 @@
     "test/node/call-cell-partition-fence.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
+        "src/node/runtime-service-call-cell-handler.js"
+      ]
+    },
+    "test/node/call-cell-receiver-phase-telemetry.test.js": {
+      "files": [
         "src/node/runtime-service-call-cell-handler.js"
       ]
     },
@@ -29395,6 +29563,18 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
     "test/rebalancer/required-entity-operation-observation.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -30831,6 +31011,15 @@
         "src/runtime/call-cell-reduce-coordinator.js"
       ]
     },
+    "test/runtime/call-cell-worker-fused-reduce.test.js": {
+      "files": [
+        "src/runtime/call-cell-reduce-coordinator.js"
+      ],
+      "directories": [
+        "src/authoring",
+        "wit"
+      ]
+    },
     "test/runtime/call-cell-worker.test.js": {
       "files": [
         "src/runtime/call-cell-value-mapping.js",
@@ -31060,6 +31249,12 @@
     "test/runtime/pgwire-transaction-outcome.test.js": {
       "files": [
         "src/runtime/pgwire-transaction-outcome.js"
+      ]
+    },
+    "test/runtime/request-cell-journal-telemetry.test.js": {
+      "files": [
+        "src/runtime/request-cell-invocation-owner.js",
+        "src/runtime/runtime-driver.js"
       ]
     },
     "test/runtime/runtime-cli-compat.test.js": {
@@ -31357,6 +31552,39 @@
         "src/runtime/service-runtime-lifecycle.js"
       ]
     },
+    "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/node/runtime-service-handler.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-cell-fanout-contract.js",
+        "src/service/request-cell-routing-contract.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/runtime/wasi-component-startup-witness-fixture.js"
+      ]
+    },
+    "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/node/runtime-service-handler.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/request-cell-routing-contract.js",
+        "test/runtime/helpers/drain-witness-cell-worker.js",
+        "test/service/minimal-deployment-request-cell-routing-fixture.js"
+      ]
+    },
     "test/runtime/wasi-component-cell-slot-pool.test.js": {
       "files": [
         "test/wasm-service/fixtures/call-cell-world/guest.js"
@@ -31371,6 +31599,20 @@
         "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "test/wasm-service/runtime-service-replica-handle.js"
+      ]
+    },
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/runtime/wasi-component-startup-budget.test.js": {
@@ -35739,6 +35981,19 @@
         "src/service/call-cell-statement-adapter.js"
       ]
     },
+    "test/service/call-shard-read-view-reader-pool.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/service/cell-ingress-removing-replica-failover.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -35938,6 +36193,21 @@
         "src/constants/unified-service-lifecycle.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/service/request-binding-route-resolver.js"
+      ]
+    },
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/cache/read-only-system-table-cache.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/request-cell-http-adapter.js"
       ]
     },
     "test/service/retained-read-view-generation-custody.test.js": {

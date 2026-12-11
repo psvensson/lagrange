@@ -5,17 +5,19 @@ import {prepareConsensusBootstrap, startConsensusBootstrap, retireConsensusBoots
 import {PREPARE_STATUS} from './runtime-driver.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
-  REQUEST_CELL_ROUTE_CLASSIFICATION,
-  REQUEST_CELL_ROUTE_ERROR_CODE,
   RequestCellRoutingError,
 } from '../service/request-cell-routing-contract.js';
+import {
+  CallCellRoutingError,
+} from '../service/call-cell-routing-contract.js';
 import {createRequestCellInvocationOwner} from
   './request-cell-invocation-owner.js';
 import {
   copyPreExecutionErrorMetadata,
   forceCleanupDrainingDriver,
+  forceStopFailedStartDriver,
   resolveLifecycleStopOptions,
-  translateDrainFailureError,
+  translateRequestCellDrainFailure,
 } from './wasi-component-cell-drain.js';
 import {
   ARTIFACT_PAYLOAD_ERROR_CODE,
@@ -66,6 +68,18 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     WASM_OPERATION_STATE,
   });
 
+  async function projectFailedStartState(
+    owner, serviceId, definition, err, causeId, operation, drainingSuperseded,
+  ) {
+    if (drainingSuperseded) return;
+    await owner._removeEndpoint(serviceId, definition);
+    await owner._projectReplicaState(
+      serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
+      {error_message: err.message},
+      {causeId: causeId || getOrCreateCauseId(operation?.operationId)},
+    );
+  }
+
   function assertDriverStartSucceeded(result, runtimeKind, serviceId, operation) {
     if (result?.status === START_STATUS.FAILED) {
       throw new LifecycleOrchestrationError(
@@ -108,47 +122,31 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
     return error;
   }
 
-  function assertDriverPrepareSucceeded(
-    result, runtimeKind, serviceId, operation,
-  ) {
+  function assertDriverPrepareSucceeded(result, runtimeKind, serviceId, operation) {
     if (result?.status === PREPARE_STATUS.FAILED) {
       throw withStoreUnavailableDeferral(new LifecycleOrchestrationError(
-        operation,
-        runtimeKind,
-        serviceId,
+        operation, runtimeKind, serviceId,
         result.error || RUNTIME_DRIVER_PREPARE_FAILED,
         {cause: result.cause},
       ), result.cause);
     }
   }
 
-  function shouldReconcileIdempotentRuntime(
-    owner, runtimeKind, definition,
-  ) {
-    return owner._resolveDriver(runtimeKind)
-      .requiresRuntimeReconciliation(definition);
+  function shouldReconcileIdempotentRuntime(owner, runtimeKind, definition) {
+    return owner._resolveDriver(runtimeKind).requiresRuntimeReconciliation(definition);
   }
 
   function withIdempotentOperation(result, operation) {
     if (!operation?.idempotent) return result;
-    return {
-      ...result,
-      idempotent: true,
-      operationId: operation.operationId,
-    };
+    return {...result, idempotent: true, operationId: operation.operationId};
   }
 
-  function wrapInvokeOrchestrationError(
-    error, operation, runtimeKind, serviceId,
-  ) {
+  function wrapInvokeOrchestrationError(error, operation, runtimeKind, serviceId) {
     if (error instanceof LifecycleOrchestrationError) return error;
     if (error instanceof RequestCellRoutingError) return error;
+    if (error instanceof CallCellRoutingError) return error;
     const orchestrationError = new LifecycleOrchestrationError(
-      operation,
-      runtimeKind,
-      serviceId,
-      error.message,
-      {cause: error},
+      operation, runtimeKind, serviceId, error.message, {cause: error},
     );
     if (error?.delegationUsage !== undefined) {
       orchestrationError.delegationUsage = error.delegationUsage;
@@ -438,6 +436,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
       let operation = null;
       let causeId = null;
       let driver = null;
+      let drainingSuperseded = false;
 
       try {
         operation = await this._journalCreate(
@@ -483,6 +482,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
 
         driver = this._resolveDriver(runtimeKind);
         const result = await driver.start(replicaContext);
+        drainingSuperseded = result?.draining === true;
         assertDriverStartSucceeded(result, runtimeKind, serviceId, op);
         const durationMs = Date.now() - start;
 
@@ -543,7 +543,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         return withIdempotentOperation(result, operation);
       } catch (err) {
         const durationMs = Date.now() - start;
-        await driver?.stop(replicaContext, {force: true}).catch(() => {});
+        await forceStopFailedStartDriver(driver, replicaContext, drainingSuperseded);
         if (operation && !(err instanceof OperationJournalError) &&
           !(err instanceof IdempotencyCheckError)) {
           await this._journalTransition(
@@ -553,11 +553,8 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
             {message: err.message},
           ).catch(() => {});
         }
-        await this._removeEndpoint(serviceId, definition);
-        await this._projectReplicaState(
-          serviceId, definition, RUNTIME_REPLICA_STATUS.FAILED,
-          {error_message: err.message},
-          {causeId: causeId || getOrCreateCauseId(operation?.operationId)},
+        await projectFailedStartState(
+          this, serviceId, definition, err, causeId, operation, drainingSuperseded,
         );
         this.emit(LIFECYCLE_EVENT.START_FAILURE, {
           runtimeKind, serviceId, durationMs, error: err,
@@ -670,7 +667,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
    * @return {Promise<{status: string, detail?: string}>}
    * @throws {LifecycleOrchestrationError} On driver failure.
    */
-    async health(replicaContext) {
+    async health(replicaContext, options) {
       const definition = replicaContext?.definition ?? replicaContext;
       const runtimeKind = resolveRuntimeKind(definition);
       const serviceId = resolveServiceId(definition);
@@ -693,7 +690,9 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
 
       try {
         const driver = this._resolveDriver(runtimeKind);
-        const result = await driver.health(replicaContext);
+        const result = options === undefined ?
+          await driver.health(replicaContext) :
+          await driver.health(replicaContext, options);
         const durationMs = Date.now() - start;
         this.emit(LIFECYCLE_EVENT.HEALTH_RESULT, {
           runtimeKind, serviceId, durationMs, result,
@@ -746,16 +745,19 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
         }
         const invokeDriver = () => driver.invoke(replicaContext, invocation);
         if (invocation?.invocationId && invocation?.durableFence !== false) {
-          const invokeFencedDriver = async () => {
+          const invokeFencedDriver = async (invocationControl = null) => {
             try {
-              return await invokeDriver();
+              const driverInvocation = invocationControl ?
+                {
+                  ...invocation,
+                  onPreExecutionAbortSettled:
+                    invocationControl.onPreExecutionAbortSettled,
+                  signal: invocationControl.signal,
+                } :
+                invocation;
+              return await driver.invoke(replicaContext, driverInvocation);
             } catch (error) {
-              throw translateDrainFailureError(error, RequestCellRoutingError, {
-                ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
-                ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
-                retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
-                staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-              }).error;
+              throw translateRequestCellDrainFailure(error).error;
             }
           };
           return await invokeWithDurableFence(

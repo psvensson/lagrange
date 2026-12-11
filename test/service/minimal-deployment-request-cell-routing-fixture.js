@@ -164,6 +164,7 @@ function createBindingDeclaration(
       memory_bytes: 64 * 1024 * 1024,
       output_bytes: 4_096,
       wall_time_ms: 1_000,
+      ...(overrides.budgets || {}),
     },
     name: overrides.name || 'routing-cell',
     schema_version: 2,
@@ -283,7 +284,7 @@ class MemoryInvocationJournal {
     return {changes: 1, success: true};
   }
 
-  executeUpdate(params) {
+  executeUpdate(sql, params) {
     if (
       params[0] === WASM_OPERATION_STATE.COMPLETED &&
       this.completionFailuresRemaining > 0
@@ -298,14 +299,19 @@ class MemoryInvocationJournal {
       return {changes: 0, success: true};
     }
     row.state = params[0];
-    row.updated_at = params[1];
-    if (row.state === WASM_OPERATION_STATE.COMPLETED) {
-      row.result = params[2];
-    } else if (
-      row.state === WASM_OPERATION_STATE.FAILED ||
-      row.state === WASM_OPERATION_STATE.CANCELLED
-    ) {
-      row.error = params[2];
+    if (sql.includes('error = $2, updated_at = $3')) {
+      row.error = params[1];
+      row.updated_at = params[2];
+    } else {
+      row.updated_at = params[1];
+      if (row.state === WASM_OPERATION_STATE.COMPLETED) {
+        row.result = params[2];
+      } else if (
+        row.state === WASM_OPERATION_STATE.FAILED ||
+        row.state === WASM_OPERATION_STATE.CANCELLED
+      ) {
+        row.error = params[2];
+      }
     }
     return {changes: 1, success: true};
   }
@@ -318,7 +324,7 @@ class MemoryInvocationJournal {
       return this.executeInsert(params);
     }
     if (sql.startsWith(JOURNAL_SQL_PREFIX.UPDATE)) {
-      return this.executeUpdate(params);
+      return this.executeUpdate(sql, params);
     }
     return {error: UNSUPPORTED_JOURNAL_SQL, success: false};
   }

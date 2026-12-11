@@ -13,6 +13,43 @@
 
 const CLEANUP_REJECTED = 'rejected';
 const CLEANUP_FAILED = 'WASM driver retained cleanup failures';
+const COMPONENT_RUNTIME_OBJECT_REQUIRED =
+  'WasmComponentDriver requires a componentRuntime object';
+const COMPONENT_RUNTIME_METHODS_MISSING_PREFIX =
+  'WasmComponentDriver componentRuntime missing required method(s): ';
+const COMPONENT_RUNTIME_METHOD_SEPARATOR = ', ';
+const REQUIRED_COMPONENT_RUNTIME_METHODS = Object.freeze([
+  'beginDrain',
+  'health',
+  'invoke',
+  'isDraining',
+  'prepareComponent',
+  'releaseComponent',
+  'shutdown',
+  'start',
+  'stop',
+  'witness',
+]);
+
+function assertComponentRuntimeContract(componentRuntime) {
+  if (!componentRuntime || typeof componentRuntime !== 'object') {
+    throw new TypeError(COMPONENT_RUNTIME_OBJECT_REQUIRED);
+  }
+  const missing = [];
+  for (const methodName of REQUIRED_COMPONENT_RUNTIME_METHODS) {
+    const member = componentRuntime[methodName];
+    if (typeof member !== 'function') {
+      missing.push(methodName);
+    }
+  }
+  if (missing.length > 0) {
+    throw new TypeError(
+      `${COMPONENT_RUNTIME_METHODS_MISSING_PREFIX}` +
+      `${missing.join(COMPONENT_RUNTIME_METHOD_SEPARATOR)}`,
+    );
+  }
+  return componentRuntime;
+}
 
 function createWasmComponentDriverShutdownMethods() {
   return {
@@ -54,6 +91,28 @@ function createWasmComponentDriverShutdownMethods() {
   };
 }
 
+function isDriverServiceDraining(driver, serviceId) {
+  return driver._draining.has(serviceId) ||
+    driver._componentRuntime.isDraining(serviceId);
+}
+
+function markDrainingStartResult(driver, serviceId, result) {
+  if (isDriverServiceDraining(driver, serviceId)) {
+    result.draining = true;
+  }
+  return result;
+}
+
+function finalizeFailedRequestCellStart(driver, serviceId, generation, result) {
+  const draining = isDriverServiceDraining(driver, serviceId);
+  if (!draining && driver._serviceGenerations.get(serviceId) === generation) {
+    driver._replicaContexts.delete(serviceId);
+    driver._running.delete(serviceId);
+  }
+  if (draining) result.draining = true;
+  return result;
+}
+
 async function stopDriverRequestCell(
   driver,
   serviceId,
@@ -69,7 +128,7 @@ async function stopDriverRequestCell(
     return;
   }
   const generation = advanceGeneration(serviceId);
-  if (driver._running.has(serviceId)) {
+  if (driver._running.has(serviceId) || driver._draining.has(serviceId)) {
     driver._draining.add(serviceId);
   } else {
     clearRequestCellState(serviceId);
@@ -90,4 +149,11 @@ async function stopDriverRequestCell(
   await stopPromise;
 }
 
-export {createWasmComponentDriverShutdownMethods, stopDriverRequestCell};
+export {
+  assertComponentRuntimeContract,
+  createWasmComponentDriverShutdownMethods,
+  finalizeFailedRequestCellStart,
+  isDriverServiceDraining,
+  markDrainingStartResult,
+  stopDriverRequestCell,
+};

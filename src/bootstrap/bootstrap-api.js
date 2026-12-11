@@ -238,6 +238,7 @@ class BootstrapAPI {
         deadlineMs: options.requestCellDeadlineMs ??
           DEFAULT_REQUEST_CELL_DEADLINE_MS,
         env: options.requestCellEnv,
+        localNodeIdProvider: () => this.seedNodeId,
         logger: this.logger,
         maxAttempts: options.requestCellMaxAttempts,
         maxInFlight: options.requestCellMaxInFlight,

@@ -456,6 +456,37 @@ async function createNode({
   return {cellRuntime, runtimeInvocationOwner, runtimeServiceHandler};
 }
 
+// The PRODUCTION assembly over one node's engine and system table cache:
+// the bootstrap attachment composes the invoker onto the lifecycle command
+// owner dependency slot, and — when the consumer passes the driver and
+// policy-owner seams — the request-call bridge onto the wasm component
+// driver. The dispatching node's own view is whatever engine and cache
+// the caller passes.
+function createInvokerAttachment({engine, messageRouter, systemTableCache}) {
+  return function attachInvoker(attachOptions = {}) {
+    const serviceLifecycleCommandOwner = {};
+    const invoker = attachCallCellInvoker({
+      messageRouterProvider: () => messageRouter,
+      onInvocationTelemetry: attachOptions.onInvocationTelemetry,
+      runtimeAccessPolicyOwner: attachOptions.runtimeAccessPolicyOwner,
+      serviceLifecycleCommandOwner,
+      sqlQueryEngine: engine,
+      systemTableCacheProvider: () => systemTableCache,
+      tunables: {
+        batchRowBound: BATCH_ROW_BOUND,
+        emitBudget: EMIT_BUDGET,
+        nestedCallBudget: NESTED_CALL_BUDGET,
+        partialLimit: PARTIAL_LIMIT,
+        reduceLeaseMs: REDUCE_LEASE_MS,
+        slotCount: SLOT_COUNT,
+        ...attachOptions.tunables,
+      },
+      wasmComponentDriver: attachOptions.wasmComponentDriver,
+    });
+    return {invoker, serviceLifecycleCommandOwner};
+  };
+}
+
 // Full two-node production composition shared by the consuming tests:
 // routed shard table split across the nodes, registered coordination
 // system tables in real SQLite, real handler-setup factories, and real
@@ -568,33 +599,9 @@ async function composeTwoNodeDeployment(testContext, options = {}) {
     await engine.shutdown();
   });
 
-  // The PRODUCTION assembly: the bootstrap attachment composes the
-  // invoker onto the lifecycle command owner dependency slot, and —
-  // when the consumer passes the driver and policy-owner seams — the
-  // request-call bridge onto the wasm component driver.
-  function attachInvoker(attachOptions = {}) {
-    const serviceLifecycleCommandOwner = {};
-    const invoker = attachCallCellInvoker({
-      messageRouterProvider: () => messageRouter,
-      onInvocationTelemetry: attachOptions.onInvocationTelemetry,
-      runtimeAccessPolicyOwner: attachOptions.runtimeAccessPolicyOwner,
-      serviceLifecycleCommandOwner,
-      sqlQueryEngine: engine,
-      systemTableCacheProvider: () => systemTableCache,
-      tunables: {
-        batchRowBound: BATCH_ROW_BOUND,
-        emitBudget: EMIT_BUDGET,
-        nestedCallBudget: NESTED_CALL_BUDGET,
-        partialLimit: PARTIAL_LIMIT,
-        reduceLeaseMs: REDUCE_LEASE_MS,
-        slotCount: SLOT_COUNT,
-        ...attachOptions.tunables,
-      },
-      wasmComponentDriver: attachOptions.wasmComponentDriver,
-    });
-    return {invoker, serviceLifecycleCommandOwner};
-  }
-
+  const attachInvoker = createInvokerAttachment({
+    engine, messageRouter, systemTableCache,
+  });
   return {attachInvoker, engine, messageRouter, nodes, partitionStores,
     replicaByNode, rows, systemTableCache};
 }
@@ -605,9 +612,17 @@ export {
   EXPECTED_RESULT_JSON,
   NODE_A,
   NODE_B,
+  PARTITION_ONE,
+  PARTITION_TWO,
   REDUCE_LEASE_SLOT_ID,
   SECURITY_CONTEXT,
   TENANT_ID,
   TOP_N,
   composeTwoNodeDeployment,
+  createDeploymentRows,
+  createInvokerAttachment,
+  createNode,
+  createPartitionStores,
+  createSharedMessageRouter,
+  seedTableRouting,
 };

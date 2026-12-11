@@ -27,6 +27,13 @@ quests:
   - scenario-ab-live-campaign-spend-custody
   - scenario-b-lagrange-services-invoked-evidence
   - scenario-b-publish-one-retry-owner
+  - scenario-b-warm-path-phase-telemetry
+  - call-cell-partition-fence-replan
+  - cell-slot-pool-overload-admission
+  - call-shard-read-view-reader-pool
+  - request-cell-ingress-colocation-and-hotpath
+  - call-cell-single-shard-ephemeral-reduce-fusion
+  - wasi-component-runtime-warm-efficiency
 authorizes:
   - architecture
   - wit
@@ -34,6 +41,8 @@ authorizes:
   - src/runtime
   - src/wasm-service
   - src/bootstrap/shared
+  - src/bootstrap/bootstrap-api.js
+  - src/rebalancer
   - src/diagnostics
   - src/raft
   - src/partition
@@ -44,6 +53,7 @@ authorizes:
   - src/node
   - src/authoring
   - src/query
+  - src/storage
   - examples/scenario-b-risk-decision
   - test
   - docs/benchmarks
@@ -226,3 +236,7 @@ historical concurrency or capacity claims.
   proper A/B GCP measurements, reader-first generated comparison views and
   conditional 0.4.3 release after genuine installed artifact checks. Added
   bounded successor proposals; Q1–Q4 retained, Q5/Q6 unchanged.
+
+- 2026-12-11: Added `call-shard-read-view-reader-pool` (W3) and authorized
+  `src/storage` under this epic for `POLICY_DOMAIN.IDLE_POOLED_QUERY_READER`
+  integration in `src/storage/retained-read-view-custody.js`.

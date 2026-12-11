@@ -37,11 +37,16 @@ import {
   assertAcquisitionPreconditions,
   assertViewActive,
   isViewTimedOut,
-  openSnapshotHandle,
+  openFileSnapshotHandle,
+  openQuerySnapshotHandle,
   resolveCheckTargetService,
   resolveEffectiveDeadline,
   resolveManagerLimits,
 } from './call-shard-read-view-policies.js';
+import {
+  POOL_RETURN_OUTCOME,
+  createShardReadViewReaderPool,
+} from './call-shard-read-view-reader-pool.js';
 
 const DEFAULT_PAGE_ROW_BOUND = 4096;
 const DEFAULT_PAGE_BYTE_BOUND = 8388608;
@@ -68,14 +73,29 @@ function createShardReadViewManager(options = {}) {
   let closeFailureCount = 0;
   let isShutdown = false;
   let reaperTimer = null;
+  const readerPool = createShardReadViewReaderPool({
+    idleReaderTtlMs: limits.idleReaderTtlMs,
+    maxIdleReaders: limits.maxIdleReaders,
+    nowProvider: limits.nowProvider,
+    onUnclosedEntry: () => {
+      if (!isShutdown) {
+        ensureReaperRunning();
+      }
+    },
+  });
 
-  function refreshTotals() {
-    return recomputeRetainedByteTotals(activeViews, unclosedViews);
+  function refreshTotals(observedWalBytesByDbPath = null) {
+    return recomputeRetainedByteTotals(
+      activeViews, unclosedViews, observedWalBytesByDbPath);
+  }
+
+  function hasRetainedWorkForReaper() {
+    return activeViews.size > 0 || unclosedViews.size > 0 ||
+      openingViews.size > 0 || readerPool.stats().unclosedCount > 0;
   }
 
   function maybeStopReaper() {
-    if (reaperTimer && activeViews.size === 0 &&
-        unclosedViews.size === 0 && openingViews.size === 0) {
+    if (reaperTimer && !hasRetainedWorkForReaper()) {
       clearInterval(reaperTimer);
       reaperTimer = null;
     }
@@ -90,6 +110,12 @@ function createShardReadViewManager(options = {}) {
       reapExpiredViews(limits.nowProvider());
     }, limits.reapIntervalMs);
     reaperTimer.unref?.();
+  }
+
+  function armReaperIfRetained() {
+    if (hasRetainedWorkForReaper()) {
+      ensureReaperRunning();
+    }
   }
 
   function recordCloseFailure(view, closeResult, reason) {
@@ -121,10 +147,29 @@ function createShardReadViewManager(options = {}) {
     return false;
   }
 
+  function canReturnViewReaderToPool(view, mode) {
+    if (mode !== CLOSE_MODE_RELEASE || customCloseReader !== null ||
+        isShutdown || !view.readerDb || !view.incarnation?.dbPath ||
+        view.custodyState !== CUSTODY_STATE.ACTIVE || !readerPool.canPool()) {
+      return false;
+    }
+    const currentIncarnation = resolveStorageIncarnation(view.partitionServiceRef);
+    return currentIncarnation.incarnationKey === view.incarnation.incarnationKey &&
+      isIncarnationAdmissible(currentIncarnation);
+  }
+
   function closeAndSettleView(view, mode, reason) {
-    const closeResult = closeReaderHandle(view.readerDb, view, customCloseReader);
-    if (!closeResult.closed) {
-      return recordCloseFailure(view, closeResult, reason);
+    let settledInPool = false;
+    if (canReturnViewReaderToPool(view, mode)) {
+      const returnResult = readerPool.returnIdleReader(
+        view.incarnation, view.readerDb, limits.nowProvider());
+      settledInPool = returnResult.outcome === POOL_RETURN_OUTCOME.POOLED;
+    }
+    if (!settledInPool) {
+      const closeResult = closeReaderHandle(view.readerDb, view, customCloseReader);
+      if (!closeResult.closed) {
+        return recordCloseFailure(view, closeResult, reason);
+      }
     }
     view.custodyState = CUSTODY_STATE.CLOSED;
     view.readerDb = null;
@@ -139,7 +184,9 @@ function createShardReadViewManager(options = {}) {
     activeViews.delete(view.readViewId);
     unclosedViews.delete(view.readViewId);
     unregisterRetainedReaderCustody(view.readViewId);
-    refreshTotals();
+    if (activeViews.size > 0 || unclosedViews.size > 0) {
+      refreshTotals();
+    }
     maybeStopReaper();
     return true;
   }
@@ -187,8 +234,11 @@ function createShardReadViewManager(options = {}) {
     expiredReapedViewIds.add(readViewId);
   }
 
-  function reapActiveViews(nowMs, closedIds, failedIds) {
+  function reapActiveViews(nowMs, closedIds, failedIds, excludeViewId = null) {
     for (const view of [...activeViews.values()]) {
+      if (excludeViewId !== null && view.readViewId === excludeViewId) {
+        continue;
+      }
       const currentIncarnation = resolveStorageIncarnation(view.partitionServiceRef);
       const incarnationGone =
         currentIncarnation.incarnationKey !== view.incarnation.incarnationKey ||
@@ -210,12 +260,20 @@ function createShardReadViewManager(options = {}) {
     }
   }
 
-  function reapExpiredViews(nowMs = limits.nowProvider()) {
+  function reapExpiredViewsInternal(nowMs, excludeViewId = null) {
     const closedIds = [];
     const failedIds = [];
     retryUnclosedViews(closedIds, failedIds);
-    reapActiveViews(nowMs, closedIds, failedIds);
-    refreshTotals();
+    reapActiveViews(nowMs, closedIds, failedIds, excludeViewId);
+    const poolReap = readerPool.reapExpired(nowMs);
+    failedIds.push(...poolReap.failedIds);
+    const totals = refreshTotals();
+    maybeStopReaper();
+    return {closedIds, failedIds, totals};
+  }
+
+  function reapExpiredViews(nowMs = limits.nowProvider()) {
+    const {closedIds, failedIds} = reapExpiredViewsInternal(nowMs);
     return Object.freeze({closedIds, failedIds});
   }
 
@@ -276,7 +334,9 @@ function createShardReadViewManager(options = {}) {
     throw err;
   }
 
-  function assertOpenedViewHealthyAndBounded(viewRecord, partitionService) {
+  function assertOpenedViewHealthyAndBounded(
+    viewRecord, partitionService, observedWalBytesByDbPath = null,
+  ) {
     const currentIncarnation = resolveStorageIncarnation(partitionService);
     if (viewRecord.custodyState !== CUSTODY_STATE.ACTIVE ||
         !isIncarnationAdmissible(currentIncarnation)) {
@@ -292,7 +352,7 @@ function createShardReadViewManager(options = {}) {
         VIEW_ERROR_MSG.INCARNATION_ENDED,
       );
     }
-    const postTotals = refreshTotals();
+    const postTotals = refreshTotals(observedWalBytesByDbPath);
     if (postTotals.totalObservedWalBytes > limits.maxRetainedWalBytes ||
         postTotals.totalPinnedBytes > limits.maxRetainedBytes) {
       closeAndSettleView(
@@ -309,13 +369,44 @@ function createShardReadViewManager(options = {}) {
     }
   }
 
+  function finalizeOpenedReadView(
+    viewRecord, opened, partitionService, incarnation, preTotals, deferReaper,
+  ) {
+    openingViews.delete(viewRecord.readViewId);
+    applyOpenedSnapshotToView(viewRecord, opened);
+    if (!opened.readerDb && viewRecord.custodyState === CUSTODY_STATE.ACTIVE &&
+        isIncarnationAdmissible(resolveStorageIncarnation(partitionService))) {
+      registerRetainedReaderCustody({
+        closeHandler: (reason) => invalidateReadView(viewRecord.readViewId, reason),
+        incarnation,
+        policyDomain: POLICY_DOMAIN.QUERY_READ_VIEW,
+        viewId: viewRecord.readViewId,
+      });
+    }
+    if (viewRecord.custodyState === CUSTODY_STATE.ACTIVE) {
+      activeViews.set(viewRecord.readViewId, viewRecord);
+    }
+    let turnObservedWalBytes = null;
+    if (!options.onSnapshotStage && incarnation.dbPath &&
+        Number.isFinite(opened.observedWalBytes)) {
+      turnObservedWalBytes = new Map(preTotals.walBytesByDbPath);
+      turnObservedWalBytes.set(incarnation.dbPath, opened.observedWalBytes);
+    }
+    assertOpenedViewHealthyAndBounded(
+      viewRecord, partitionService, turnObservedWalBytes);
+    if (!deferReaper) {
+      ensureReaperRunning();
+    }
+  }
+
   async function acquireReadView({
     invocationId, attemptId = DEFAULT_ATTEMPT_ID, partitionId,
     partitionVersion = 1, bindingVersionId = null, hostNodeId = null,
     partitionService, deadlineMs, statement, keyColumns, boundParameters = [],
+    deferReaper = false,
   }) {
     const nowMs = limits.nowProvider();
-    reapExpiredViews(nowMs);
+    const {totals: preTotals} = reapExpiredViewsInternal(nowMs);
     const incarnation = resolveStorageIncarnation(partitionService);
     assertAcquisitionPreconditions({
       deadlineMs, incarnation, isShutdown, maxViews: limits.maxRetainedViews,
@@ -336,39 +427,33 @@ function createShardReadViewManager(options = {}) {
     openingViews.set(readViewId, viewRecord);
     let opened;
     try {
-      opened = await openSnapshotHandle({
-        boundParameters, deadlineMs, incarnation, keyColumns, limits, options,
-        onOpenedReader: (readerDb) =>
-          attachOpenedReaderCustody(viewRecord, readerDb, incarnation),
-        partitionId, partitionService, statement, totals: refreshTotals(),
-      });
+      opened = incarnation.dbPath ?
+        openFileSnapshotHandle({
+          acquireReader: (targetIncarnation) =>
+            readerPool.acquireReader(targetIncarnation, nowMs),
+          incarnation, limits,
+          onOpenedReader: (readerDb) =>
+            attachOpenedReaderCustody(viewRecord, readerDb, incarnation),
+          options, partitionId, totals: preTotals,
+        }) :
+        await openQuerySnapshotHandle({
+          boundParameters, deadlineMs, keyColumns, limits,
+          partitionService, statement, totals: preTotals,
+        });
     } catch (err) {
       settleOpeningFailure(viewRecord, partitionService, err);
     }
-    openingViews.delete(readViewId);
-    applyOpenedSnapshotToView(viewRecord, opened);
-    if (!opened.readerDb && viewRecord.custodyState === CUSTODY_STATE.ACTIVE &&
-        isIncarnationAdmissible(resolveStorageIncarnation(partitionService))) {
-      registerRetainedReaderCustody({
-        closeHandler: (reason) => invalidateReadView(readViewId, reason),
-        incarnation, policyDomain: POLICY_DOMAIN.QUERY_READ_VIEW, viewId: readViewId,
-      });
-    }
-    if (viewRecord.custodyState === CUSTODY_STATE.ACTIVE) {
-      activeViews.set(readViewId, viewRecord);
-    }
-    assertOpenedViewHealthyAndBounded(viewRecord, partitionService);
-    ensureReaperRunning();
+    finalizeOpenedReadView(
+      viewRecord, opened, partitionService, incarnation, preTotals, deferReaper);
     return viewRecord;
   }
 
-  function assertHealthyReadView(view, request) {
+  function assertHealthyReadView(view, request, nowMs = limits.nowProvider()) {
     assertViewActive(view);
-    const nowMs = limits.nowProvider();
     if (nowMs >= resolveEffectiveDeadline(request, view) ||
         isViewTimedOut(view, nowMs, limits)) {
       trackExpiredViewId(view.readViewId);
-      releaseReadView(view.readViewId);
+      invalidateReadView(view.readViewId, VIEW_EXPIRED_REASON);
       throw createPagedRoutingError(
         PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
         VIEW_ERROR_MSG.VIEW_EXPIRED,
@@ -395,6 +480,36 @@ function createShardReadViewManager(options = {}) {
     }
   }
 
+  function maybeReapOtherViewsOnRead(nowMs, currentReadViewId) {
+    if (activeViews.size > 1 || unclosedViews.size > 0 ||
+        readerPool.stats().unclosedCount > 0) {
+      reapExpiredViewsInternal(nowMs, currentReadViewId);
+    }
+  }
+
+  function resolveActiveViewForPage(readViewId, request) {
+    const nowMs = limits.nowProvider();
+    const view = activeViews.get(readViewId);
+    if (!view && expiredReapedViewIds.has(readViewId)) {
+      reapExpiredViews(nowMs);
+      throw createPagedRoutingError(
+        PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
+        VIEW_ERROR_MSG.VIEW_EXPIRED,
+      );
+    }
+    assertHealthyReadView(view, request, nowMs);
+    view.lastReadAtMs = nowMs;
+    maybeReapOtherViewsOnRead(nowMs, view.readViewId);
+    if (activeViews.get(view.readViewId) !== view) {
+      throw createPagedRoutingError(
+        PAGED_EXECUTION_ERROR_CODE.READ_VIEW_LOST,
+        VIEW_ERROR_MSG.VIEW_LOST,
+      );
+    }
+    assertViewActive(view);
+    return view;
+  }
+
   function readPage(request) {
     const {
       readViewId, statement, keyColumns,
@@ -402,18 +517,7 @@ function createShardReadViewManager(options = {}) {
       pageRowBound = DEFAULT_PAGE_ROW_BOUND,
       pageByteBound = DEFAULT_PAGE_BYTE_BOUND,
     } = request;
-    const view = activeViews.get(readViewId);
-    if (!view && expiredReapedViewIds.has(readViewId)) {
-      reapExpiredViews(limits.nowProvider());
-      throw createPagedRoutingError(
-        PAGED_EXECUTION_ERROR_CODE.READ_VIEW_EXPIRED,
-        VIEW_ERROR_MSG.VIEW_EXPIRED,
-      );
-    }
-    assertHealthyReadView(view, request);
-    reapExpiredViews(limits.nowProvider());
-    view.lastReadAtMs = limits.nowProvider();
-    refreshTotals();
+    const view = resolveActiveViewForPage(readViewId, request);
     const resolvedKeys = Array.isArray(keyColumns) && keyColumns.length > 0 ?
       keyColumns : resolveDeterministicKeyColumns(statement);
     const prevTuple = resolvePrevTuple(
@@ -453,12 +557,17 @@ function createShardReadViewManager(options = {}) {
   }
 
   function stats() {
-    reapActiveViews(limits.nowProvider(), [], []);
+    const nowMs = limits.nowProvider();
+    reapActiveViews(nowMs, [], []);
+    readerPool.reapExpired(nowMs);
+    maybeStopReaper();
     const totals = refreshTotals();
     return Object.freeze({
       activeViewCount: activeViews.size,
       closeFailureCount,
+      readerPool: readerPool.stats(),
       reapedViewCount,
+      reaperArmed: Boolean(reaperTimer),
       retainedViewCount: activeViews.size + unclosedViews.size,
       totalNativeHandleBytes: totals.totalNativeHandleBytes,
       totalObservedWalBytes: totals.totalObservedWalBytes,
@@ -487,8 +596,11 @@ function createShardReadViewManager(options = {}) {
         failedIds.push(view.readViewId);
       }
     }
+    const poolShutdown = readerPool.shutdown();
+    failedIds.push(...poolShutdown.failedIds);
     return Object.freeze({
       closedIds: Object.freeze(closedIds),
+      closedPooledReaderIds: poolShutdown.closedIds,
       failedIds: Object.freeze(failedIds),
       ok: failedIds.length === 0,
     });
@@ -496,6 +608,7 @@ function createShardReadViewManager(options = {}) {
 
   return Object.freeze({
     acquireReadView,
+    armReaperIfRetained,
     getCustodyRecord: (readViewId) =>
       activeViews.get(readViewId) || unclosedViews.get(readViewId) || null,
     getReadView: (readViewId) => activeViews.get(readViewId) || null,
@@ -533,7 +646,7 @@ function resolvePageReadBounds(pageRequest, invocation) {
 }
 
 async function ensureHandlerReadViewId({
-  mgr, pageRequest, keyColumns, route, boundParameters,
+  mgr, pageRequest, keyColumns, route, boundParameters, deferReaper,
   invocation, handler, payload, partitionService, partitionVersion,
 }) {
   if (pageRequest.readViewId) return pageRequest.readViewId;
@@ -548,6 +661,7 @@ async function ensureHandlerReadViewId({
     bindingVersionId: route.bindingVersionId ?? null,
     boundParameters,
     deadlineMs: invocation.deadlineMs,
+    deferReaper,
     hostNodeId: handler.nodeId ?? null,
     invocationId: invocation.id,
     keyColumns,
@@ -569,29 +683,38 @@ async function executeLocalShardPageRead({
   });
   const partitionVersion = Number(
     payload?.partitionFence?.partitionVersion ?? 1);
+  const acquiredHere = !pageRequest.readViewId;
+  const willReleaseFinal = pageRequest.releaseOnFinalPage !== false;
+  const deferReaper = acquiredHere && willReleaseFinal;
   const readViewId = await ensureHandlerReadViewId({
-    boundParameters, handler, invocation, keyColumns,
+    boundParameters, deferReaper, handler, invocation, keyColumns,
     mgr, pageRequest, partitionService, partitionVersion, payload, route,
   });
-  const {pageByteBound, pageRowBound} = resolvePageReadBounds(
-    pageRequest, invocation);
-  const pageResult = mgr.readPage({
-    boundParameters,
-    deadlineMs: invocation.deadlineMs,
-    keyColumns,
-    pageByteBound,
-    pageCursor: pageRequest.pageCursor ?? null,
-    pageIndex: pageRequest.pageIndex ?? 0,
-    pageRowBound,
-    partitionService,
-    partitionVersion,
-    readViewId,
-    statement: route.statement,
-  });
-  if (!pageResult.pageMeta.hasMore && pageRequest.releaseOnFinalPage !== false) {
-    mgr.releaseReadView(readViewId);
+  try {
+    const {pageByteBound, pageRowBound} = resolvePageReadBounds(
+      pageRequest, invocation);
+    const pageResult = mgr.readPage({
+      boundParameters,
+      deadlineMs: invocation.deadlineMs,
+      keyColumns,
+      pageByteBound,
+      pageCursor: pageRequest.pageCursor ?? null,
+      pageIndex: pageRequest.pageIndex ?? 0,
+      pageRowBound,
+      partitionService,
+      partitionVersion,
+      readViewId,
+      statement: route.statement,
+    });
+    if (!pageResult.pageMeta.hasMore && willReleaseFinal) {
+      mgr.releaseReadView(readViewId);
+    }
+    return pageResult;
+  } finally {
+    if (deferReaper) {
+      mgr.armReaperIfRetained();
+    }
   }
-  return pageResult;
 }
 
 export {

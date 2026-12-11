@@ -1,0 +1,57 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "verificationHost": "adam-laptop (snapshot fa3fad0bfad6, factor=1.87, jobs=3)",
+  "productionFileDigests": {
+    "src/storage/retained-read-view-custody.js": "82aefaf2d1293715e431e4497c33e02fd62a2b3f11b06a459813d6c0de03c73e",
+    "src/service/call-shard-read-view-reader-pool.js": "683a61fc43d0bc90ac92963dc7470118eca455cd43c61f060fac1968b31d1f1e",
+    "src/service/call-shard-read-view-accounting.js": "c277c14e4b6c6b7a40113ff3587e995b1a119c39af23cc939a26a752dc1288a4",
+    "src/service/call-shard-read-view-policies.js": "234dd61198ffe2bdc7e903f83d64fbf665362f767fc11ebd352578852ebf032f",
+    "src/service/call-shard-read-view-manager.js": "c3eb3a9169c49ba2daba668797991b564416af9b35fd11939316464393476529"
+  },
+  "testFileDigests": {
+    "test/service/call-shard-read-view-reader-pool.test.js": "d520d388da39a26668d055d401dc1219c376965f9d6ff77658e1d6c589d83523"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "reason": "Contract-first 8-point transition record synced in solve/quests/call-shard-read-view-reader-pool/evidence/transition-record.md covering all producer/consumer symbols (including openFileSnapshotHandle, openQuerySnapshotHandle, resolveMaxIdleReaders, resolveIdleReaderTtlMs, process-unique poolId in poolEntryId, single-timestamp resolveActiveViewForPage exclusion, and fail-closed inTransaction !== false)."
+    },
+    {
+      "id": "reader-reuse-and-snapshot-isolation",
+      "passed": true,
+      "reason": "Verified on adam-laptop: same-incarnation-reuse-statement-cache-and-snapshot-isolation and sync-file-acquire-no-microtask-toctou-and-mid-open-wal-growth pass in test/service/call-shard-read-view-reader-pool.test.js (9/9 assertions total), proving zero extra prepare() compilations, zero microtask TOCTOU yield on file-backed acquireReadView, live re-stat rejection on mid-open WAL growth, and DDL schema_version isolation."
+    },
+    {
+      "id": "wal-truncate-and-custody-fencing",
+      "passed": true,
+      "reason": "Verified on adam-laptop: wal-checkpoint-truncate-idle-pooled-vs-active-view, custody-retirement-unlink-snapshot-install-and-same-path-reopen-isolation, and cross-manager-custody-key-isolation pass, proving process-unique CUSTODY_REGISTRY keys across concurrent managers (same incarnation and null storageIncarnationId), fail-closed inTransaction !== false WAL truncate gating, and synchronous close on inspectDbPathCustody / removeReplicaStorageArtifacts / requestSnapshotInstall / endStorageIncarnationCustody."
+    },
+    {
+      "id": "pool-bounds-ttl-shutdown-and-error-fidelity",
+      "passed": true,
+      "reason": "Verified on adam-laptop: pool-bounds-lru-ttl-shutdown-invalidate-custom-close-and-rollback-failure and ticking-clock-read-page-and-hardening-invariants pass, proving finite/positive pool bounds, LRU eviction, TTL timer expiry, shutdown drain, single nowProvider() call + self-reap exclusion in resolveActiveViewForPage, stats() reaper disarm, and accurate openCount."
+    },
+    {
+      "id": "reaper-and-wal-stat-deduplication",
+      "passed": true,
+      "reason": "Verified on adam-laptop: single-page-reaper-deferral-and-wal-stat-deduplication passes, proving zero setInterval creation on single-page reads, zero existsSync calls, at most one -wal statSync per single-page read, and live totalObservedWalBytes accuracy."
+    },
+    {
+      "id": "affected-existing-suites",
+      "passed": true,
+      "reason": "Verified on adam-laptop: 18/18 suites passed (759 assertions, 0 failures) via run-test-files.js --jobs=3 covering 13 node:test suites (call-shard-read-view-reader-pool, retained-read-view-generation-custody, q3-call-shard-paged-execution, call-cell-paged-and-abort-conservation, call-cell-authority-custody-contracts, call-cell-partition-fence-replan, call-cell-removing-replica-pre-exec-retry, partition-snapshot-cadence, sqlite-connection-state, durable-store-connection-custody, durable-store-committed-entries, scenario-b-native-nested-call-custody, connection-held-raft-facts) and 5 tap suites (call-shard-dispatch-pool, sqlite-store, read-completion-authority-and-storage-term, self-published-leader-term-fenced-peer-probing, h5-compiled-public-hono-journey)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "reason": "Verified on adam-laptop: npm run test:static passed 39/39 audits green (unused/ratchet 1282/1282, deps 0 violations, file-size <= 800 lines with retained-read-view-custody.js at 792/795, complexity 0 new/worsened, metrics, impact-contracts, shards, all guideline audits 0 new violations, doc-audience/ascii/current, source-owner-index, quest-log-append-only, steering:check, lint:scripts, lint)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "reason": "Round-2 independent final quest-review approved by subagent:95f68e98-175e-48d2-8c7f-68070c220373 (6/6 SHA-256 digests matched, all B1-B3 blockers + 5 hardening items resolved and witnessed, 39/39 npm run test:static + 18/18 suites / 759 assertions verified on adam-laptop, zero blockers)."
+    }
+  ]
+}

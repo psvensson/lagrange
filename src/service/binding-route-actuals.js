@@ -30,6 +30,10 @@ import {
   WASM_SERVICE_DEFINITION_STATUS,
 } from '../wasm-service/wasm-service-constants.js';
 
+import {
+  readReadyRuntimeActualsDirect,
+} from './binding-route-projection-cache.js';
+
 const HASH_ALGORITHM = 'sha256';
 const HASH_ENCODING = 'hex';
 const SELECTION_HASH_HEX_LENGTH = 12;
@@ -62,17 +66,34 @@ function filterExcludedReplicaActuals(actuals, excludeReplicaIds) {
   return actuals.filter((candidate) => !excluded.has(candidate.service_id));
 }
 
+function narrowPreferredHostActuals(actuals, preferredHostNodeId) {
+  if (typeof preferredHostNodeId !== 'string' || preferredHostNodeId.length === 0) {
+    return actuals;
+  }
+  const local = [];
+  for (const candidate of actuals) {
+    if (candidate?.node_id === preferredHostNodeId) {
+      local.push(candidate);
+    }
+  }
+  return local.length > 0 ? local : actuals;
+}
+
 function selectReplicaActual(actuals, selectionKey, options = {}) {
-  const candidates = filterExcludedReplicaActuals(
+  const available = filterExcludedReplicaActuals(
     actuals,
     options.excludeReplicaIds,
   );
-  if (candidates.length === 0) {
+  if (available.length === 0) {
     return Object.freeze({
       allExcluded: actuals.length > 0,
       found: false,
     });
   }
+  const candidates = narrowPreferredHostActuals(
+    available,
+    options.preferredHostNodeId,
+  );
   const ordered = candidates.slice().sort(
     (left, right) =>
       String(left.service_id).localeCompare(String(right.service_id)),
@@ -138,21 +159,47 @@ function filterGenerationalBindingCandidates(bindings, request, cache) {
   return {ambiguous: false, candidates};
 }
 
-function findActiveReadyBindingCandidate(candidates, cache, sourceKind) {
+function evaluateActiveDefinitionMatch(cache, candidate, sourceKind) {
+  const serviceId =
+    deriveRequestServiceDefinitionId(candidate.bindingVersionId);
+  const definition = cache.get(
+    SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
+    serviceId,
+  );
+  const isActive = isActiveDefinitionForBinding(
+    definition,
+    candidate,
+    sourceKind,
+  );
+  return Object.freeze({definition, isActive, serviceId});
+}
+
+function findActiveReadyBindingCandidate(
+  candidates,
+  cache,
+  sourceKind,
+  projectionCache = null,
+) {
   for (const candidate of candidates) {
-    const serviceId =
-      deriveRequestServiceDefinitionId(candidate.bindingVersionId);
-    const definition = cache.get(
-      SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
-      serviceId,
-    );
-    const actuals =
-      (cache.getAll(SYSTEM_TABLE_NAME.SERVICES) || [])
-        .filter((actual) => isReadyRuntimeActual(actual, serviceId));
-    if (
-      isActiveDefinitionForBinding(definition, candidate, sourceKind) &&
-      actuals.length > 0
-    ) {
+    const {definition, isActive, serviceId} = projectionCache ?
+      projectionCache.lookupDefinitionMatch(
+        cache,
+        candidate,
+        sourceKind,
+        evaluateActiveDefinitionMatch,
+      ) :
+      evaluateActiveDefinitionMatch(cache, candidate, sourceKind);
+    if (!isActive) {
+      continue;
+    }
+    const actuals = projectionCache ?
+      projectionCache.lookupReadyRuntimeActuals(
+        cache,
+        serviceId,
+        isReadyRuntimeActual,
+      ) :
+      readReadyRuntimeActualsDirect(cache, serviceId, isReadyRuntimeActual);
+    if (actuals.length > 0) {
       return {
         chosenActuals: actuals,
         chosenBinding: candidate,

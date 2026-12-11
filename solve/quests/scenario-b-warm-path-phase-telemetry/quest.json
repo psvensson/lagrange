@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "scenario-b-warm-path-phase-telemetry",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Make the Scenario B warm execution path measurable without changing its behaviour: the Call Cell invoker records its real total duration (today totalMs is never set and falls back to dispatch+reduce, src/diagnostics/call-cell-telemetry.js:268-273); receiver phases (admission, health check, input read, run invoke, reduce invoke), worker CPU per export, the request Cell's invocation-journal write pair and the ingress node versus executing node are exposed through the existing diagnostics surfaces (GET /api/admin/diagnostics/call-cells and its request-cell counterpart); and the Scenario B harness records the actual ingress node per request and captures window-aligned node and resource diagnostics as Scenario A already does. No product decision, timing, retry or durable write changes.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/scenario-b-warm-path-phase-telemetry/evidence/receipt.json",
+      "requiredReceipts": [
+        "invoker-total-duration",
+        "receiver-phase-telemetry",
+        "request-cell-journal-telemetry",
+        "harness-ingress-and-window-telemetry",
+        "behaviour-neutral",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/diagnostics, telemetry recording points in the Call Cell invoker and receiver and the request Cell invocation owner (recording only), the Scenario B harness under test/distributed/harness and examples/scenario-b-risk-decision, their tests. The slot-pool files belong to cell-slot-pool-overload-admission and the retry/re-plan files to call-cell-partition-fence-replan: do not edit src/runtime/wasi-component-cell-slot-pool.js or src/service/call-invoker-retry-policy.js."
+    },
+    {
+      "id": "zero-io",
+      "statement": "Telemetry stays in memory and bounded (no new durable writes, no unbounded maps, no new timers on the hot path); recording is O(1) per event."
+    },
+    {
+      "id": "benchmark-semantics",
+      "statement": "The harness change adds observations only; workload, warmup, timing boundaries and accounting stay identical so historical and TiDB comparisons remain valid."
+    }
+  ],
+  "verificationTemplates": [
+    "harness-fidelity",
+    "owner-interaction"
+  ],
+  "sealedAt": "19a9f218d21289edd0a51914a680f2c419dd2eb5"
+}

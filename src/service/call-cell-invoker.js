@@ -51,6 +51,12 @@ import {
   executeReducePhaseWithFailover,
   planInvocationShardsWithRetry,
 } from './call-invoker-retry-policy.js';
+import {
+  CALL_CELL_REDUCE_MODE,
+  buildFusedReduceWireSpec,
+  consumeVerifiedFusedReduceResult,
+} from './call-cell-fused-reduce-contract.js';
+import {readTelemetryClockMs} from '../diagnostics/telemetry-histogram.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {mintEphemeralReduceToken} from '../runtime/call-cell-ephemeral-reduce-store.js';
 
@@ -126,6 +132,11 @@ const REDUCE_COORDINATOR_REQUIRED_METHODS = Object.freeze([
   'resolveCompletePartialSet',
   'publishFinalSnapshot',
 ]);
+
+function resolveDeliveryReplicaId(delivery, resolution) {
+  return delivery?.replicaId === undefined || delivery?.replicaId === null ?
+    resolution.replicaId : delivery.replicaId;
+}
 
 function recordShardTrace(executionEvidence, source) {
   if (source?.executionTrace) {
@@ -303,6 +314,7 @@ class CallCellInvoker {
       callCellBudgets: this._callCellBudgets,
       logger: this._logger,
       now: this._now,
+      partitionTopology: this._partitionTopology,
       routeResolver: this._routeResolver,
       statementAdapter: this._statementAdapter,
     });
@@ -339,6 +351,7 @@ class CallCellInvoker {
       delegationPool.acquireForShard(this._callCellBudgets) :
       null;
     const tracker = createPagedShardUsageTracker();
+    let lastDelivery = null;
     try {
       const outcome = await executePagedShardSlot({
         dispatchPage: async (pageTurn) => {
@@ -366,6 +379,7 @@ class CallCellInvoker {
                 readViewId: pageTurn.readViewId,
               },
             }, telemetry, executionEvidence);
+            lastDelivery = delivery;
             recordPagedDeliveryUsage(tracker, delivery);
             recordShardTrace(executionEvidence, delivery);
             return delivery;
@@ -381,7 +395,8 @@ class CallCellInvoker {
         progressTracker: this._progressTracker,
         reduceCoordinator: this._reduceCoordinator, request, telemetry,
       });
-      return outcome.slotId;
+      const replicaId = resolveDeliveryReplicaId(lastDelivery, request.resolution);
+      return {fusedReduce: lastDelivery?.fusedReduce, replicaId, slotId: outcome.slotId};
     } catch (error) {
       executionEvidence.failed = true;
       throw error;
@@ -398,27 +413,17 @@ class CallCellInvoker {
       shardId: request.shard?.partitionId,
       slotId: request.slotId,
     });
-    const replicaId = delivery.replicaId === undefined || delivery.replicaId === null ?
-      request.resolution.replicaId : delivery.replicaId;
+    const replicaId = resolveDeliveryReplicaId(delivery, request.resolution);
     const partialJson = encodeCanonicalPartialValue(entries);
     if (telemetry) telemetry.bytesEmittedAsPartials += Buffer.byteLength(partialJson);
-    const coordinationOptions = request.coordinationOptions;
-    if (coordinationOptions) {
-      await this._reduceCoordinator.acquireReduceLease(
-        request.invocationId, replicaId, request.slotId, coordinationOptions,
-      );
-      await this._reduceCoordinator.publishPartial(
-        request.invocationId, request.slotId, replicaId, partialJson, this._now(),
-        coordinationOptions,
-      );
-      return;
-    }
+    const coordArgs = request.coordinationOptions ? [request.coordinationOptions] : [];
     await this._reduceCoordinator.acquireReduceLease(
-      request.invocationId, replicaId, request.slotId,
+      request.invocationId, replicaId, request.slotId, ...coordArgs,
     );
     await this._reduceCoordinator.publishPartial(
-      request.invocationId, request.slotId, replicaId, partialJson, this._now(),
+      request.invocationId, request.slotId, replicaId, partialJson, this._now(), ...coordArgs,
     );
+    return replicaId;
   }
 
   // One complete per-slot pipeline: host-restricted dispatch (with
@@ -447,8 +452,8 @@ class CallCellInvoker {
       }
       recordShardTrace(executionEvidence, delivery);
       executionEvidence.started = true;
-      await this._publishShardPartials(request, delivery, telemetry);
-      return request.slotId;
+      const replicaId = await this._publishShardPartials(request, delivery, telemetry);
+      return {fusedReduce: delivery.fusedReduce, replicaId, slotId: request.slotId};
     } catch (error) {
       executionProvenAbsent = callFailureProvesNoExecution(error);
       executionEvidence.failed = true;
@@ -468,6 +473,7 @@ class CallCellInvoker {
   }
 
   async invoke(request) {
+    const invocationStartedAtMs = readTelemetryClockMs();
     const telemetry = {
       activationLeasesPublished: 0,
       bytesEmittedAsPartials: 0,
@@ -478,6 +484,7 @@ class CallCellInvoker {
       reduceMs: 0,
       selectedPartitionCount: 0,
       shardDispatchMs: 0,
+      totalMs: 0,
     };
     const executionEvidence = {failed: false, shardTraces: [], started: false};
     try {
@@ -497,6 +504,7 @@ class CallCellInvoker {
         CALL_INVOKER_TELEMETRY_UNTYPED_FAILURE;
       throw error;
     } finally {
+      telemetry.totalMs = readTelemetryClockMs() - invocationStartedAtMs;
       this._logger?.debug?.(CALL_INVOKER_TELEMETRY_LOG, telemetry);
       this._onInvocationTelemetry?.(Object.freeze(telemetry));
     }
@@ -625,6 +633,34 @@ class CallCellInvoker {
     });
   }
 
+  _resolveFusedReducePlan(ephemeralToken, batches, request, resolution) {
+    const mode = Boolean(ephemeralToken) && batches.length === 1 ?
+      CALL_CELL_REDUCE_MODE.FUSED_SINGLE_SHARD : CALL_CELL_REDUCE_MODE.SEPARATE;
+    if (mode !== CALL_CELL_REDUCE_MODE.FUSED_SINGLE_SHARD) {
+      return {fusedReduce: undefined, isFusedSingleShard: false};
+    }
+    const pagedLimits = this._isPagedOperation({...request, resolution}) ?
+      this._resolvePagedExecutionLimits(resolution) : undefined;
+    return {
+      fusedReduce: buildFusedReduceWireSpec({
+        pagedLimits,
+        partialByteLimit: this._partialByteLimit,
+        partialLimit: this._partialLimit,
+      }),
+      isFusedSingleShard: true,
+    };
+  }
+
+  async _resolveFinalReduceResult(isFusedSingleShard, dispatchOutcome, reduceParams) {
+    if (!isFusedSingleShard) return this._executeReducePhase(reduceParams);
+    const slotOutcome = dispatchOutcome.settled[0]?.value;
+    return consumeVerifiedFusedReduceResult({
+      fusedReduce: slotOutcome?.fusedReduce,
+      partials: reduceParams.partials,
+      shardReplicaId: slotOutcome?.replicaId,
+    });
+  }
+
   async _invokeWithTelemetry(request, telemetry, executionEvidence, sourceRequest) {
     const {
       name, argumentsJson, callerServiceId, securityContext, deadlineMs,
@@ -649,6 +685,9 @@ class CallCellInvoker {
           invocationId, securityContext, resolution, argumentsJson),
         request, executionEvidence, {now: this._now},
       );
+    const {fusedReduce, isFusedSingleShard} = this._resolveFusedReducePlan(
+      ephemeralToken, batches, request, resolution,
+    );
     const effectiveDelegation = request.callCellDelegation ||
       buildRootCallDelegation(this._callCellBudgets);
     const effectiveShardLimit = resolveDelegatedShardLimit(
@@ -662,10 +701,10 @@ class CallCellInvoker {
       }
       assertNotExpiredOrAborted(deadlineMs, request.signal, this._now);
       const reduceLeaseSlotId = slotIds.length + 1;
+      const seedSlotIds = isFusedSingleShard ? slotIds : [...slotIds, reduceLeaseSlotId];
       if (!request._skipSeedIfRetry) {
         await this._reduceCoordinator.seedInvocation(
-          invocationId, [...slotIds, reduceLeaseSlotId], request._admissionMeta,
-          ...coordinationArgs,
+          invocationId, seedSlotIds, request._admissionMeta, ...coordinationArgs,
         );
       }
 
@@ -688,6 +727,7 @@ class CallCellInvoker {
           callerServiceId,
           ...(coordinationOptions ? {coordinationOptions} : {}),
           deadlineMs,
+          ...(fusedReduce ? {fusedReduce} : {}),
           invocationId,
           name,
           pagedExecution,
@@ -712,11 +752,13 @@ class CallCellInvoker {
         invocationId, slotIds, coordinationOptions,
       );
       const reduceStartedAt = this._now();
-      const resultJson = await this._executeReducePhase({
-        argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
-        invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
-        resolution, securityContext, signal: request.signal,
-      });
+      const resultJson = await this._resolveFinalReduceResult(
+        isFusedSingleShard, dispatchOutcome, {
+          argumentsJson, callerServiceId, coordinationOptions, deadlineMs,
+          invocationId, name, normalizedParams, partials, reduceLeaseSlotId,
+          resolution, securityContext, signal: request.signal,
+        },
+      );
       const finalWitness = request._admissionMeta ?
         await this._directCallReplay.recordCompleted(
           invocationId, request._admissionMeta, resultJson, witness,

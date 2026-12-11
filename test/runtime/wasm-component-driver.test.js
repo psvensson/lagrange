@@ -88,6 +88,65 @@ describe('WasmComponentDriver', () => {
         driver.kind = 'other';
       });
     });
+
+    it('throws TypeError at construction for incomplete componentRuntime double', () => {
+      const incompleteDouble = {
+        beginDrain() {},
+        health: async () => true,
+        invoke: async () => ({}),
+        prepareComponent: async () => ({files: {}, outcome: 'derived'}),
+        releaseComponent() {},
+        shutdown: async () => {},
+        start: async () => {},
+        stop: async () => {},
+        witness: () => null,
+      };
+      assert.throws(
+        () => new WasmComponentDriver({
+          artifactLoader: async () => ({}),
+          componentRuntime: incompleteDouble,
+        }),
+        (err) => {
+          assert.ok(err instanceof TypeError);
+          assert.match(err.message, /isDraining/u);
+          return true;
+        },
+      );
+    });
+
+    it('throws TypeError at construction for null or non-object componentRuntime', () => {
+      for (const invalidRuntime of [null, 'not-an-object', 42]) {
+        assert.throws(
+          () => new WasmComponentDriver({
+            componentRuntime: invalidRuntime,
+          }),
+          (err) => {
+            assert.ok(err instanceof TypeError);
+            assert.match(err.message, /componentRuntime object/u);
+            return true;
+          },
+        );
+      }
+    });
+
+    it('accepts a complete 10-method componentRuntime collaborator', () => {
+      const completeDouble = {
+        beginDrain() {},
+        health: async () => true,
+        invoke: async () => ({}),
+        isDraining: () => false,
+        prepareComponent: async () => ({files: {}, outcome: 'derived'}),
+        releaseComponent() {},
+        shutdown: async () => {},
+        start: async () => {},
+        stop: async () => {},
+        witness: () => null,
+      };
+      const configured = new WasmComponentDriver({
+        componentRuntime: completeDouble,
+      });
+      assert.equal(configured.kind, RUNTIME_KIND.WASM_COMPONENT);
+    });
   });
 
   describe('validateDescriptor', () => {

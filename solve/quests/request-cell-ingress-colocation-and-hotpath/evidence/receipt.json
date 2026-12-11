@@ -1,0 +1,56 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "fc4642888459a988766f34e69a93b4c897648fc6",
+  "generatedAt": "2026-12-11T10:19:00.000Z",
+  "verificationHost": "tv-dator (snapshot af1c202efe35, factor=1.38, jobs=3)",
+  "productionFileDigests": {
+    "src/bootstrap/bootstrap-api.js": "453884b0df416f0f748b0489f7f1865c0900bcfbec64cf2abd513cd6dd194d56",
+    "src/node/runtime-service-request-cell-handler.js": "19e6762cc089ce625c925df5ae54785a4e4785b85c0cb61620a9398cfe34bf9a",
+    "src/rebalancer/runtime-service-policy.js": "8ab975759448ede1e1718fe56f488a6c06bfdac451514c7b5cc94644e8f9cbc5",
+    "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js": "ba113dbdef403a582aaee520a9980042aebed389f400a5ccab898e63bc9f9471",
+    "src/service/binding-route-actuals.js": "ac798be0898bf6267d1b9a58a2146b597f8db617f663972b9a451c53f8cd4ee6",
+    "src/service/binding-route-projection-cache.js": "5a5e698f18d8c7f922378e722937d75bb23d7898c545a2dc58eb02c250981c1e",
+    "src/service/request-binding-route-resolver.js": "8c244d2d0417196580e760bea7e5d44594624ea227cecc1ffcc3143fb31b909d",
+    "src/service/request-cell-http-adapter.js": "2456967a486ce37aaf226efb131b455dfb7147ecd977efdfa0922a1b2b348c0c",
+    "src/service/request-cell-http-normalization.js": "ff610acff74bad3085ec9e29e9da4418d364c82341b70355ca0f4f14b3bfe190",
+    "src/service/request-cell-keyed-pin-store.js": "b62ef06ecd3881c65a7ce42631e3c0b70bb56b5f21f14616f1e7247c17af7565",
+    "src/service/request-cell-routing-surface.js": "1c80e9863b78c707bd3eb8ca73a8e5a482f445ed26651e01b4bfe8ca746d2d04"
+  },
+  "testFileDigests": {
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": "c9624b8d355c4614a2cbf30e4456d134fd0a14bf62f11971683895cd846c7db8",
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": "a7efc3ad8db5dd9bca02fcf96146516d11fa407c6ec4bd35204988838cb594f8"
+  },
+  "receipts": [
+    {
+      "id": "request-binding-ingress-placement",
+      "passed": true,
+      "reason": "Verified on tv-dator: test/rebalancer/request-binding-ingress-placement-policy.test.js (3/3 assertions) and runtime-service-entity/definition-authority/compilation-owner-guard suites pass, proving stateless request-binding definitions clamp targetReplicaCount to clamp(ingressNodeCount, 3, 7) while call/other bindings remain at base 3 + data-local pins and built-in definitions keep explicit replica_count."
+    },
+    {
+      "id": "ingress-local-replica-preference",
+      "passed": true,
+      "reason": "Verified on tv-dator: witnesses W1, W1b, and W2 in test/service/request-cell-ingress-colocation-and-hotpath.test.js pass, proving BootstrapAPI wires localNodeIdProvider for 0% forwarding on 7 nodes, zero request.server.nodeId fallback when unconfigured, single resolve() on unkeyed ingress via baseInvocationId reuse, clean remote failover on local exclusion, and preserved Idempotency-Key coalescing/replay."
+    },
+    {
+      "id": "hotpath-dedup-projection-deflate-bounds",
+      "passed": true,
+      "reason": "Verified on tv-dator: witnesses W3, W4, W5, and W5b in test/service/request-cell-ingress-colocation-and-hotpath.test.js pass, proving attempt-1 context reuse on keyed ingress, Z_BEST_SPEED raw deflate compatible with inflateRawSync preserving z1: header and bodyBytes, bounded keyed pin maps without evicting in-flight keys, and secondary-scope retry/replay invocationId preservation under pin-cap churn."
+    },
+    {
+      "id": "route-projection-staleness-fencing",
+      "passed": true,
+      "reason": "Verified on tv-dator: witnesses W6, W6b, and W6c in test/service/request-cell-ingress-colocation-and-hotpath.test.js plus 13/13 affected suites (178 assertions, 0 failures) pass, proving instance-held WeakMap cache keying, (vBindings, vDefs) and vServices mutation-version fencing, bounded negative-lookup byBucket/byServiceId maps (R13), explicit corrupt boolean flag (R07), and bypass when mutation version is absent (R10)."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "reason": "Verified on tv-dator: generate:source-owner-index + test:metadata:refresh + npm run test:static passed 39/39 audits green (all 11 touched src files <= 670 lines, 0 dependency/cycle/complexity/guideline/lint/shard/impact-contract violations)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "reason": "Independent final quest-review approved on Round 1 by subagent:4ad8bed0-47c6-4d5e-a4a5-f013ac3b7f4f (13/13 SHA-256 digests + 5/5 pulled metadata files matched, all 11 src files <= 670 lines, zero fallback/legacy, 39/39 npm run test:static + 13/13 suites / 178 assertions green on tv-dator, zero blockers)."
+    }
+  ]
+}

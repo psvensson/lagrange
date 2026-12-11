@@ -114,6 +114,7 @@
       "description": "Call-cell routing and value-mapping contract.",
       "owners": [
         "src/service/call-cell-",
+        "src/service/call-invoker-",
         "src/runtime/call-cell-value-mapping.js"
       ],
       "tests": [
@@ -930,13 +931,18 @@
       "owners": [
         "src/service/call-cell-routing-contract.js",
         "src/service/call-cell-invoker.js",
+        "src/service/call-invoker-retry-policy.js",
+        "src/service/call-invoker-partition-fence-replan.js",
         "src/service/service-lifecycle-command-failure.js",
         "src/service/service-lifecycle-command-owner.js"
       ],
       "tests": [
         "test/service/call-cell-public-outcome.test.js",
         "test/service/call-cell-invoker.test.js",
+        "test/service/call-cell-partition-fence-replan.test.js",
         "test/integration/call-cell-public-outcome-adversarial.integration.test.js",
+        "test/integration/call-cell-partition-fence-replan.integration.test.js",
+        "test/integration/call-cell-partition-fence-replan-controls.integration.test.js",
         "test/integration/public-binding-cell-invocation-seam.integration.test.js"
       ]
     },
@@ -2524,6 +2530,36 @@
         "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js"
       ]
     },
+    "cell-slot-pool-overload-admission": {
+      "description": "Warm component Cell slot-pool admission, world-aware queueing/descendant priority, idempotent start generation fencing, and canonical pre-execution refusal vocabulary change together with the driver/handler translation, durable invocation journal settlement, and ingress replica-failover consumers.",
+      "owners": [
+        "src/runtime/wasi-component-cell-slot-pool.js",
+        "src/runtime/wasi-component-cell-slot-pool-admission.js",
+        "src/runtime/wasi-component-cell-drain.js",
+        "src/runtime/wasi-component-cell-errors.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasi-component-cell-pressure-tracker.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/runtime/wasm-component-driver-shutdown-methods.js",
+        "src/runtime/request-cell-bridge-delegate.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/service-runtime-lifecycle-operation-methods.js",
+        "src/runtime/request-cell-invocation-owner.js",
+        "src/runtime/request-cell-invocation-signal-race.js",
+        "src/node/runtime-service-request-cell-handler.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/cell-ingress-transport.js"
+      ],
+      "tests": [
+        "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js",
+        "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
+    },
     "controller-heavy-admission-and-thermal-guard": {
       "description": "Atomic exclusive controller admission, fail-closed load and thermal gating, dual-NVMe hysteresis cooldown, live 5s thermal watchdog supervision, and measured-host concurrency caps across static audits, acceptance manifests, TLC model runs, publication, landing, and test continuation.",
       "owners": [
@@ -2545,6 +2581,106 @@
         "test/scripts/run-classified-test-files.test.js",
         "test/scripts/model-tlc-mode-selection.test.js",
         "test/scripts/acceptance-proof-manifest-runner.test.js"
+      ]
+    },
+    "call-shard-read-view-reader-pool": {
+      "description": "Call-shard read-view idle reader pooling, canonical sqliteConnectionState prepared-statement caching, single-page reaper deferral, and turn-local -wal stat deduplication change together with physical storage-incarnation custody (POLICY_DOMAIN.IDLE_POOLED_QUERY_READER), WAL TRUNCATE non-blocking checks, and replica unlink/snapshot-install fencing.",
+      "owners": [
+        "src/storage/retained-read-view-custody.js",
+        "src/storage/sqlite-connection-state.js",
+        "src/service/call-shard-read-view-reader-pool.js",
+        "src/service/call-shard-read-view-accounting.js",
+        "src/service/call-shard-read-view-policies.js",
+        "src/service/call-shard-read-view-manager.js"
+      ],
+      "tests": [
+        "test/service/call-shard-read-view-reader-pool.test.js",
+        "test/service/retained-read-view-generation-custody.test.js",
+        "test/partition/partition-snapshot-cadence.test.js",
+        "test/storage/sqlite-connection-state.test.js"
+      ]
+    },
+    "request-cell-ingress-colocation-and-hotpath": {
+      "description": "Core request-binding ingress-colocated placement policy (clamp(readyNodeCount, 3, 7) for request bindings only), BootstrapAPI localNodeIdProvider wiring and local-replica routing preference with pre-execution failover, attempt-1 context deduplication, bounded keyed pin eviction, cache-versioned binding route projection invalidation, and fast Z_BEST_SPEED receiver execution-trace deflation.",
+      "owners": [
+        "src/rebalancer/runtime-service-policy.js",
+        "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
+        "src/bootstrap/bootstrap-api.js",
+        "src/service/request-cell-routing-surface.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/request-cell-http-normalization.js",
+        "src/service/request-cell-keyed-pin-store.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/binding-route-actuals.js",
+        "src/service/binding-route-projection-cache.js",
+        "src/node/runtime-service-request-cell-handler.js"
+      ],
+      "tests": [
+        "test/rebalancer/request-binding-ingress-placement-policy.test.js",
+        "test/service/request-cell-ingress-colocation-and-hotpath.test.js",
+        "test/service/request-cell-http-adapter.test.js",
+        "test/service/request-binding-route-resolver.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js",
+        "test/service/minimal-deployment-request-cell-routing.test.js",
+        "test/service/h4-http-invocation-recovery-and-cancellation.test.js",
+        "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js",
+        "test/node/runtime-service-definition-authority.test.js",
+        "test/rebalancer/runtime-service-entity.test.js"
+      ]
+    },
+    "call-cell-single-shard-ephemeral-reduce-fusion": {
+      "description": "Single-shard ephemeral Call Cell invocations fuse the guest reduce turn into the same held WasiComponentCellRuntime worker slot immediately after run completes (and on the final page for paged single-shard calls) with canonical partial digest verification, zero fallback to separate reduce RPCs, heldEmitBuffer reuse, independent Turn-2 budgets, nested usage conservation, and paired run+reduce receiver phase telemetry.",
+      "owners": [
+        "src/service/call-cell-fused-reduce-contract.js",
+        "src/service/call-cell-invoker.js",
+        "src/service/call-invoker-retry-policy.js",
+        "src/service/call-cell-statement-adapter.js",
+        "src/service/call-shard-paged-execution.js",
+        "src/service/call-nested-invocation-custody.js",
+        "src/runtime/wasi-component-cell-fused-reduce.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasi-component-cell-slot-pool.js",
+        "src/runtime/wasi-component-cell-pressure-tracker.js",
+        "src/runtime/call-cell-driver-invoke.js",
+        "src/runtime/service-runtime-lifecycle-operation-methods.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/diagnostics/call-cell-receiver-phase-telemetry.js"
+      ],
+      "tests": [
+        "test/runtime/call-cell-worker-fused-reduce.test.js",
+        "test/service/call-cell-single-shard-fused-reduce.test.js",
+        "test/runtime/call-cell-nested-ephemeral-coordination.test.js",
+        "test/service/call-cell-paged-and-abort-conservation.test.js",
+        "test/service/scenario-b-descendant-parallel-execution.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js",
+        "test/node/runtime-service-call-cell-handler.test.js"
+      ]
+    },
+    "wasi-component-runtime-warm-efficiency": {
+      "description": "Shared compiled WebAssembly.Module caching per (derivation, memory_bytes), host-call paused adaptive CPU monitoring, 300 s idle TTL with pressure eviction, and HEALTH_CHECK_MODE.ADMISSION freshness checks span derivation, worker instantiation, slot-pool health, driver/lifecycle plumbing, and Request/Call Cell handlers.",
+      "owners": [
+        "src/runtime/wasi-component-derivation.js",
+        "src/runtime/wasi-component-core-memory-budget.js",
+        "src/runtime/wasi-component-cell-cpu-monitor.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasi-component-cell-slot-pool.js",
+        "src/runtime/wasi-component-cell-slot-pool-admission.js",
+        "src/runtime/runtime-driver.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/runtime/service-runtime-lifecycle-operation-methods.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/node/runtime-service-request-cell-handler.js"
+      ],
+      "tests": [
+        "test/runtime/wasi-component-runtime-warm-efficiency.test.js",
+        "test/runtime/wasi-component-derivation.test.js",
+        "test/runtime/wasi-component-startup-budget.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js",
+        "test/runtime/call-cell-worker.test.js",
+        "test/runtime/wasm-driver-contract-conformance.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js"
       ]
     }
   },
@@ -5517,6 +5653,47 @@
         "test/distributed/harness/__tests__/scenario-a-semantic-proof-journey.test.js"
       ]
     },
+    "cell-slot-pool-overload-admission": {
+      "description": "Slot-pool admission, world-aware queueing/reserve protection, idempotent start generation fencing, and canonical pre-execution refusal reasons change together with the driver/handler translation, durable invocation journal settlement, and ingress replica-failover consumers.",
+      "endpoints": [
+        {
+          "id": "slot-pool-admission-and-pre-execution-owner",
+          "owners": [
+            "src/runtime/wasi-component-cell-slot-pool.js",
+            "src/runtime/wasi-component-cell-slot-pool-admission.js",
+            "src/runtime/wasi-component-cell-drain.js",
+            "src/runtime/wasi-component-cell-errors.js",
+            "src/runtime/wasi-component-cell-runtime.js",
+            "src/runtime/wasi-component-cell-pressure-tracker.js"
+          ]
+        },
+        {
+          "id": "invocation-fence-handler-and-ingress-consumers",
+          "owners": [
+            "src/runtime/wasm-component-driver.js",
+            "src/runtime/wasm-component-driver-shutdown-methods.js",
+            "src/runtime/request-cell-bridge-delegate.js",
+            "src/runtime/call-cell-driver-invoke.js",
+            "src/runtime/service-runtime-lifecycle-operation-methods.js",
+            "src/runtime/request-cell-invocation-owner.js",
+            "src/runtime/request-cell-invocation-signal-race.js",
+            "src/node/runtime-service-request-cell-handler.js",
+            "src/node/runtime-service-call-cell-handler.js",
+            "src/service/request-cell-http-adapter.js",
+            "src/service/cell-ingress-transport.js"
+          ]
+        }
+      ],
+      "contract": "cell-slot-pool-overload-admission",
+      "witnessTests": [
+        "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js",
+        "test/runtime/wasi-component-call-cell-slot-pool-admission.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
+    },
     "controller-heavy-admission-and-thermal-guard": {
       "description": "Controller exclusive-lease, load-gate, and dual-NVMe thermal watchdog owners change together with their static-audit, acceptance-manifest, TLC model-checker, publication, landing, and retention consumers.",
       "endpoints": [
@@ -5549,6 +5726,147 @@
         "test/scripts/run-classified-test-files.test.js",
         "test/scripts/model-tlc-mode-selection.test.js",
         "test/scripts/acceptance-proof-manifest-runner.test.js"
+      ]
+    },
+    "call-shard-read-view-reader-pool": {
+      "description": "Retained read-view physical storage custody and per-connection SQLite statement state change together with Call-shard read-view idle reader pooling, WAL snapshot pinning, and manager lifecycle cleanup.",
+      "endpoints": [
+        {
+          "id": "storage-custody-and-connection-state-owners",
+          "owners": [
+            "src/storage/retained-read-view-custody.js",
+            "src/storage/sqlite-connection-state.js"
+          ]
+        },
+        {
+          "id": "call-shard-read-view-pool-and-manager",
+          "owners": [
+            "src/service/call-shard-read-view-reader-pool.js",
+            "src/service/call-shard-read-view-accounting.js",
+            "src/service/call-shard-read-view-policies.js",
+            "src/service/call-shard-read-view-manager.js"
+          ]
+        }
+      ],
+      "contract": "call-shard-read-view-reader-pool",
+      "witnessTests": [
+        "test/service/call-shard-read-view-reader-pool.test.js",
+        "test/service/retained-read-view-generation-custody.test.js",
+        "test/partition/partition-snapshot-cadence.test.js",
+        "test/storage/sqlite-connection-state.test.js"
+      ]
+    },
+    "request-cell-ingress-colocation-and-hotpath": {
+      "description": "Core request-binding ingress-colocated placement policy and BootstrapAPI local-node wiring change together with local-replica route selection, attempt-1 deduplication, bounded keyed pin storage, version-fenced binding route projection caching, and fast receiver trace deflation.",
+      "endpoints": [
+        {
+          "id": "ingress-colocation-placement-and-wiring",
+          "owners": [
+            "src/rebalancer/runtime-service-policy.js",
+            "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
+            "src/bootstrap/bootstrap-api.js",
+            "src/service/request-cell-routing-surface.js"
+          ]
+        },
+        {
+          "id": "request-cell-hotpath-routing-and-handler",
+          "owners": [
+            "src/service/request-cell-http-adapter.js",
+            "src/service/request-cell-http-normalization.js",
+            "src/service/request-cell-keyed-pin-store.js",
+            "src/service/request-binding-route-resolver.js",
+            "src/service/binding-route-actuals.js",
+            "src/service/binding-route-projection-cache.js",
+            "src/node/runtime-service-request-cell-handler.js"
+          ]
+        }
+      ],
+      "contract": "request-cell-ingress-colocation-and-hotpath",
+      "witnessTests": [
+        "test/rebalancer/request-binding-ingress-placement-policy.test.js",
+        "test/service/request-cell-ingress-colocation-and-hotpath.test.js",
+        "test/service/request-cell-http-adapter.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js",
+        "test/service/minimal-deployment-request-cell-routing.test.js",
+        "test/service/h4-http-invocation-recovery-and-cancellation.test.js",
+        "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js"
+      ]
+    },
+    "call-cell-single-shard-ephemeral-reduce-fusion": {
+      "description": "Single-shard ephemeral fused-reduce dispatch wire contract and digest verification change together with the receiver handler, held-slot two-turn runtime execution, lifecycle error pass-through, and receiver phase telemetry.",
+      "endpoints": [
+        {
+          "id": "fused-reduce-caller-and-wire-contract",
+          "owners": [
+            "src/service/call-cell-fused-reduce-contract.js",
+            "src/service/call-cell-invoker.js",
+            "src/service/call-invoker-retry-policy.js",
+            "src/service/call-cell-statement-adapter.js",
+            "src/service/call-shard-paged-execution.js",
+            "src/service/call-nested-invocation-custody.js"
+          ]
+        },
+        {
+          "id": "fused-reduce-receiver-and-held-slot-runtime",
+          "owners": [
+            "src/runtime/wasi-component-cell-fused-reduce.js",
+            "src/runtime/wasi-component-cell-runtime.js",
+            "src/runtime/wasi-component-cell-slot-pool.js",
+            "src/runtime/wasi-component-cell-pressure-tracker.js",
+            "src/runtime/call-cell-driver-invoke.js",
+            "src/runtime/service-runtime-lifecycle-operation-methods.js",
+            "src/node/runtime-service-call-cell-handler.js",
+            "src/diagnostics/call-cell-receiver-phase-telemetry.js"
+          ]
+        }
+      ],
+      "contract": "call-cell-single-shard-ephemeral-reduce-fusion",
+      "witnessTests": [
+        "test/runtime/call-cell-worker-fused-reduce.test.js",
+        "test/service/call-cell-single-shard-fused-reduce.test.js",
+        "test/runtime/call-cell-nested-ephemeral-coordination.test.js",
+        "test/service/call-cell-paged-and-abort-conservation.test.js",
+        "test/service/scenario-b-descendant-parallel-execution.test.js",
+        "test/service/scenario-b-native-nested-call-custody.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js",
+        "test/node/runtime-service-call-cell-handler.test.js"
+      ]
+    },
+    "wasi-component-runtime-warm-efficiency": {
+      "description": "Compiled WebAssembly.Module handoff, host-call paused adaptive CPU monitoring, and HEALTH_CHECK_MODE.ADMISSION freshness contract couple the derivation/runtime/worker/slot-pool owners with driver, lifecycle, and Request/Call Cell admission consumers.",
+      "endpoints": [
+        {
+          "id": "derivation-compile-cpu-monitor-and-worker",
+          "owners": [
+            "src/runtime/wasi-component-derivation.js",
+            "src/runtime/wasi-component-core-memory-budget.js",
+            "src/runtime/wasi-component-cell-cpu-monitor.js",
+            "src/runtime/wasi-component-cell-runtime.js",
+            "src/runtime/wasi-component-cell-slot-pool.js",
+            "src/runtime/wasi-component-cell-slot-pool-admission.js"
+          ]
+        },
+        {
+          "id": "driver-lifecycle-and-handler-admission-health",
+          "owners": [
+            "src/runtime/runtime-driver.js",
+            "src/runtime/wasm-component-driver.js",
+            "src/runtime/service-runtime-lifecycle-operation-methods.js",
+            "src/node/runtime-service-call-cell-handler.js",
+            "src/node/runtime-service-request-cell-handler.js"
+          ]
+        }
+      ],
+      "contract": "wasi-component-runtime-warm-efficiency",
+      "witnessTests": [
+        "test/runtime/wasi-component-runtime-warm-efficiency.test.js",
+        "test/runtime/wasi-component-derivation.test.js",
+        "test/runtime/wasi-component-startup-budget.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js",
+        "test/runtime/call-cell-worker.test.js",
+        "test/runtime/wasm-driver-contract-conformance.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js"
       ]
     }
   }

@@ -16,6 +16,7 @@ import {WasiComponentCellRuntime} from
   '../../src/runtime/wasi-component-cell-runtime.js';
 import {toCellBatch} from
   '../../src/runtime/call-cell-value-mapping.js';
+import {invokeCallCell} from '../../src/runtime/call-cell-driver-invoke.js';
 
 const CANONICAL_WIT_DIRECTORY = new URL('../../wit', import.meta.url);
 const WORLD_NAME = 'call-cell';
@@ -192,6 +193,49 @@ test(
         ),
         /host import is unavailable/u,
       );
+    } finally {
+      await cellRuntime.stop(cell.serviceId);
+    }
+  },
+);
+
+test(
+  'call-cell worker reports each export\'s CPU delta to the invocation\'s ' +
+    'telemetry sink through the driver invoke path',
+  async () => {
+    const component = await componentizeFixtureGuest();
+    const cellRuntime = new WasiComponentCellRuntime();
+    const cell = createCallCell(component);
+    await cellRuntime.start(cell);
+    const cpuSamples = [];
+    const deps = {
+      cell,
+      invokeComponent: (id, args, read, write, options) =>
+        cellRuntime.invoke(id, args, read, write, () => {}, options),
+      stopComponent: () => Promise.resolve(),
+      failLifecycle: (cause) => {
+        throw cause;
+      },
+    };
+    try {
+      const batch = toCellBatch(BATCH_ROWS, BATCH_ROWS.length);
+      const run = await invokeCallCell(deps, {
+        args: [batch, TOP_N_ARGUMENTS],
+        callCell: {emitBudget: EMIT_BUDGET, nestedCallBudget: NESTED_CALL_BUDGET},
+        exportName: CELL_EXPORT_RUN,
+        onWorkerCpuDeltaUs: (cpuDeltaUs) => cpuSamples.push(['run', cpuDeltaUs]),
+      }, cell.serviceId);
+      assert.equal(run.partials.length, EMIT_BUDGET);
+      await invokeCallCell(deps, {
+        args: [run.partials.map(({key, partial}) => [key, partial]), TOP_N_ARGUMENTS],
+        callCell: {emitBudget: EMIT_BUDGET, nestedCallBudget: NESTED_CALL_BUDGET},
+        exportName: CELL_EXPORT_REDUCE,
+      }, cell.serviceId);
+      assert.equal(cpuSamples.length, 1,
+        'only the invocation that carries a sink reports, once per invocation');
+      assert.equal(cpuSamples[0][0], 'run');
+      assert.ok(Number.isFinite(cpuSamples[0][1]) && cpuSamples[0][1] >= 0,
+        'the worker-measured CPU delta is a finite microsecond count');
     } finally {
       await cellRuntime.stop(cell.serviceId);
     }

@@ -2,13 +2,10 @@ import {randomUUID} from 'node:crypto';
 
 import {SERVICE_MESSAGE_FIELD, UNIFIED_SERVICE_TYPE} from
   '../constants/unified-service-lifecycle.js';
-import {canonicalizeAdmittedRequestUrl} from
-  '../control-plane/owners/deployment-binding-contract.js';
 import {
   CellIngressAdapterBase, createActiveRequest, createRequestCancellationAwaiter,
 } from './cell-ingress-transport.js';
 import {
-  BODY_FORBIDDEN_STATUSES,
   DEFAULT_INVOCATION_RETENTION_WINDOW_MS,
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
@@ -22,44 +19,32 @@ import {
   createSemanticInvocationIntentDigest,
   freezeSecurityContext,
 } from './request-cell-routing-contract.js';
+import {
+  DEFAULT_MAX_REQUEST_INPUT_BYTES,
+  applyResponseHeadersToReply,
+  applyResponseMethodAndStatusRules,
+  isFetchMountRoute,
+  normalizeFetchHttpRequest,
+  normalizeHttpRequest,
+  rejectAuthorityHeaders,
+  requestPath,
+  selectReplyBodyPayload,
+} from './request-cell-http-normalization.js';
+import {
+  DEFAULT_MAX_KEYED_PIN_ENTRIES,
+  KEY_SCOPE_DELIMITER,
+  resolveScopedInvocationIdBounded,
+  trimKeyedPinMapsToCap,
+  validateOrRecordPinnedKeyBounded,
+} from './request-cell-keyed-pin-store.js';
 import {ServicePolicyViolationError} from './service-lifecycle-errors.js';
 
 const IDEMPOTENCY_HEADER = 'idempotency-key';
 const RESPONSE_CONTENT_TYPE = 'content-type';
-const SET_COOKIE_HEADER = 'set-cookie';
-const CONNECTION_HEADER = 'connection';
 const JSON_CONTENT_TYPE = 'application/json; charset=utf-8';
-const REQUEST_CELL_URL_ORIGIN = 'http://request-cell.local';
-const FETCH_HANDLER_ID = 'fetch';
 const FETCH_ENVELOPE_MODE = 'fetch';
-const GET_METHOD = 'GET';
-const HEAD_METHOD = 'HEAD';
-const UTF8_ENCODING = 'utf8';
-const BASE64_ENCODING = 'base64';
-const HEADER_TOKEN_DELIMITER = ',';
-const KEY_SCOPE_DELIMITER = ':';
 const ABORT_EVENT = 'abort';
-const BODY_BYTES_PROPERTY = 'bodyBytes';
-const DEFAULT_MAX_REQUEST_INPUT_BYTES = 1048576;
-const HTTP_STATUS_BAD_REQUEST = 400;
-const HTTP_STATUS_CONFLICT = 409;
-const HTTP_STATUS_GONE = 410;
-const HTTP_STATUS_PAYLOAD_TOO_LARGE = 413;
 const HTTP_STATUS_CLIENT_CLOSED_REQUEST = 499;
-const HTTP_STATUS_SERVICE_UNAVAILABLE = 503;
-const INVALID_JSON_BODY_MESSAGE = 'Request body must be a valid JSON object';
-const NON_OBJECT_JSON_BODY_MESSAGE = 'Request body must be a JSON object';
-const REQUEST_BODY_TOO_LARGE_MESSAGE = 'Request body exceeds the configured input byte limit';
-const FORWARDED_REQUEST_HEADERS = Object.freeze(['accept', 'content-type']);
-const FORBIDDEN_HOP_HEADERS = Object.freeze([
-  'connection', 'content-length', 'keep-alive', 'proxy-authenticate',
-  'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade',
-]);
-const HOP_BY_HOP_REQUEST_HEADERS = Object.freeze(new Set(FORBIDDEN_HOP_HEADERS));
-const CONSUMED_INGRESS_CREDENTIAL_HEADERS = Object.freeze(new Set([
-  'authorization', 'x-lagrange-token',
-]));
-const COMPONENT_FORBIDDEN_RESPONSE_HEADERS = new Set(FORBIDDEN_HOP_HEADERS);
 const REQUEST_CELL_ADAPTER_MESSAGE = Object.freeze({
   CANCELLED: 'Request Cell invocation was cancelled',
   DEADLINE_EXPIRED: 'Request Cell deadline expired',
@@ -75,217 +60,6 @@ const REQUEST_CELL_ADAPTER_MESSAGE = Object.freeze({
   REQUIRE_RESOLVER: 'RequestCellHttpAdapter requires RequestBindingRouteResolver',
   SHUTTING_DOWN: 'Request Cell ingress is shutting down',
 });
-const FORBIDDEN_AUTHORITY_HEADERS = Object.freeze([
-  'x-binding-version-id', 'x-principal', 'x-replica-id',
-  'x-service-id', 'x-target-node-id', 'x-tenant-id',
-]);
-
-function requestPath(request) {
-  return new URL(request.url, REQUEST_CELL_URL_ORIGIN).pathname;
-}
-
-function normalizedRequestHeaders(headers = {}) {
-  const selected = {};
-  for (const name of FORWARDED_REQUEST_HEADERS) {
-    if (typeof headers[name] === 'string') selected[name] = headers[name];
-  }
-  return selected;
-}
-
-function parseConnectionHeaderTokens(headers = {}) {
-  const excluded = new Set();
-  for (const [key, rawValue] of Object.entries(headers)) {
-    if (key.toLowerCase() !== CONNECTION_HEADER || !rawValue) continue;
-    const text = Array.isArray(rawValue) ?
-      rawValue.join(HEADER_TOKEN_DELIMITER) : String(rawValue);
-    for (const token of text.split(HEADER_TOKEN_DELIMITER)) {
-      const normalized = token.trim().toLowerCase();
-      if (normalized.length > 0) excluded.add(normalized);
-    }
-  }
-  return excluded;
-}
-
-function isFilteredRequestHeader(lowerName, connectionTokens) {
-  return HOP_BY_HOP_REQUEST_HEADERS.has(lowerName) ||
-    CONSUMED_INGRESS_CREDENTIAL_HEADERS.has(lowerName) ||
-    connectionTokens.has(lowerName);
-}
-
-function appendNormalizedHeaderEntries(entries, lowerName, rawValue) {
-  if (rawValue === undefined || rawValue === null) return;
-  if (Array.isArray(rawValue)) {
-    for (const item of rawValue) {
-      if (item !== undefined && item !== null) {
-        entries.push(Object.freeze([lowerName, String(item)]));
-      }
-    }
-    return;
-  }
-  entries.push(Object.freeze([lowerName, String(rawValue)]));
-}
-
-function normalizeFetchRequestHeaders(headers = {}) {
-  const connectionTokens = parseConnectionHeaderTokens(headers);
-  const sortedKeys = Object.keys(headers).sort((a, b) =>
-    a.toLowerCase().localeCompare(b.toLowerCase()));
-  const entries = [];
-  for (const key of sortedKeys) {
-    const lowerName = key.toLowerCase();
-    if (!isFilteredRequestHeader(lowerName, connectionTokens)) {
-      appendNormalizedHeaderEntries(entries, lowerName, headers[key]);
-    }
-  }
-  return Object.freeze(entries);
-}
-
-function resolveRawRequestBodyBytes(request, method) {
-  if (method === GET_METHOD || method === HEAD_METHOD) return null;
-  const rawBody = request.rawBody !== undefined ? request.rawBody : request.body;
-  if (rawBody === undefined || rawBody === null) return null;
-  if (Buffer.isBuffer(rawBody) || rawBody instanceof Uint8Array) {
-    return Buffer.from(rawBody);
-  }
-  if (typeof rawBody === 'string') return Buffer.from(rawBody, UTF8_ENCODING);
-  return Buffer.from(JSON.stringify(rawBody), UTF8_ENCODING);
-}
-
-function resolveAdmittedFetchUrl(request, route) {
-  if (typeof route?.admittedUrl === 'string') return route.admittedUrl;
-  try {
-    return canonicalizeAdmittedRequestUrl({
-      headers: request.headers, url: request.url,
-    }).url;
-  } catch (cause) {
-    throw createRoutingFailure(
-      REQUEST_CELL_ROUTE_ERROR_CODE.INVALID_REQUEST,
-      cause.message,
-      {cause, httpStatus: HTTP_STATUS_BAD_REQUEST},
-    );
-  }
-}
-
-function normalizeFetchHttpRequest(
-  request, method, path, route, maxInputBytes = DEFAULT_MAX_REQUEST_INPUT_BYTES,
-) {
-  const bodyBytes = resolveRawRequestBodyBytes(request, method);
-  if (bodyBytes && bodyBytes.byteLength > maxInputBytes) {
-    throw createRoutingFailure(
-      REQUEST_CELL_ROUTE_ERROR_CODE.BUDGET_EXHAUSTED,
-      REQUEST_BODY_TOO_LARGE_MESSAGE,
-      {httpStatus: HTTP_STATUS_PAYLOAD_TOO_LARGE},
-    );
-  }
-  const url = resolveAdmittedFetchUrl(request, route);
-  return Object.freeze({
-    body: bodyBytes ? bodyBytes.toString(UTF8_ENCODING) : null,
-    bodyBase64: bodyBytes ? bodyBytes.toString(BASE64_ENCODING) : null,
-    headers: normalizeFetchRequestHeaders(request.headers),
-    method, path, url,
-  });
-}
-
-function isFetchMountRoute(route) {
-  return route?.handlerId === FETCH_HANDLER_ID ||
-    typeof route?.mountPath === 'string';
-}
-
-function isPlainObject(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
-}
-
-function normalizeHttpRequestBody(rawBody) {
-  if (rawBody === undefined || rawBody === null) return null;
-  if (typeof rawBody === 'string') {
-    if (rawBody.trim().length === 0) return null;
-    let parsed;
-    try {
-      parsed = JSON.parse(rawBody);
-    } catch (cause) {
-      throw createRoutingFailure(
-        REQUEST_CELL_ROUTE_ERROR_CODE.INVALID_REQUEST,
-        INVALID_JSON_BODY_MESSAGE,
-        {cause, httpStatus: HTTP_STATUS_BAD_REQUEST},
-      );
-    }
-    if (!isPlainObject(parsed)) {
-      throw createRoutingFailure(
-        REQUEST_CELL_ROUTE_ERROR_CODE.INVALID_REQUEST,
-        NON_OBJECT_JSON_BODY_MESSAGE,
-        {httpStatus: HTTP_STATUS_BAD_REQUEST},
-      );
-    }
-    return parsed;
-  }
-  if (isPlainObject(rawBody)) return rawBody;
-  throw createRoutingFailure(
-    REQUEST_CELL_ROUTE_ERROR_CODE.INVALID_REQUEST,
-    NON_OBJECT_JSON_BODY_MESSAGE,
-    {httpStatus: HTTP_STATUS_BAD_REQUEST},
-  );
-}
-
-function normalizeHttpRequest(request, method, path) {
-  const body = normalizeHttpRequestBody(request.body);
-  return Object.freeze({
-    body: body ? Object.freeze({...body}) : null,
-    headers: Object.freeze(normalizedRequestHeaders(request.headers)),
-    method, path, query: Object.freeze({...request.query}),
-  });
-}
-
-function rejectAuthorityHeaders(headers = {}) {
-  const entries = Object.entries(headers);
-  const forbidden = FORBIDDEN_AUTHORITY_HEADERS.find((name) =>
-    entries.some(([k, v]) => k.toLowerCase() === name && v !== undefined));
-  if (forbidden) {
-    throw createRoutingFailure(
-      REQUEST_CELL_ROUTE_ERROR_CODE.AUTHORITY_FIELD_REJECTED,
-      `Client authority header is forbidden: ${forbidden}`,
-    );
-  }
-}
-
-function applyResponseMethodAndStatusRules(response, method) {
-  if (method !== HEAD_METHOD && !BODY_FORBIDDEN_STATUSES.has(response.status)) {
-    return response;
-  }
-  const stripped = {body: '', headers: response.headers, status: response.status};
-  if (response.bodyBase64 !== undefined) stripped.bodyBase64 = '';
-  Object.defineProperty(stripped, BODY_BYTES_PROPERTY, {
-    configurable: false, enumerable: false, value: Buffer.alloc(0), writable: false,
-  });
-  return Object.freeze(stripped);
-}
-
-function applyResponseHeadersToReply(headers, reply) {
-  const setCookieValues = [];
-  for (const [name, value] of headers) {
-    const lower = name.toLowerCase();
-    if (COMPONENT_FORBIDDEN_RESPONSE_HEADERS.has(lower)) continue;
-    if (lower === SET_COOKIE_HEADER) {
-      setCookieValues.push(value);
-      continue;
-    }
-    reply.header(name, value);
-  }
-  if (setCookieValues.length === 1) {
-    reply.header(SET_COOKIE_HEADER, setCookieValues[0]);
-  } else if (setCookieValues.length > 1) {
-    reply.header(SET_COOKIE_HEADER, setCookieValues);
-  }
-}
-
-function selectReplyBodyPayload(response) {
-  const bytes = response.bodyBytes;
-  if (Buffer.isBuffer(bytes) &&
-      Buffer.from(response.body, UTF8_ENCODING).compare(bytes) !== 0) {
-    return bytes;
-  }
-  return response.body;
-}
 
 function buildEnvelopeInvocationPayload(fields) {
   if (!fields.fetchMode) {
@@ -404,7 +178,8 @@ const REQUEST_CELL_INGRESS_KIT = Object.freeze({
   failureFromDelivery,
   isReplicaExclusionFailure: (failure) =>
     failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE ||
-    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE,
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.ROUTE_UNAVAILABLE ||
+    failure?.code === REQUEST_CELL_ROUTE_ERROR_CODE.OVERLOADED,
   mapProcessedDelivery: (delivery) => delivery.componentResponse,
   normalizeDispatchError,
 });
@@ -441,9 +216,26 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       options.retentionWindowMs, DEFAULT_INVOCATION_RETENTION_WINDOW_MS,
     );
     this._now = typeof options.now === 'function' ? options.now : Date.now;
+    this._localNodeIdProvider = options.localNodeIdProvider || null;
+    this._maxKeyedPinEntries =
+      Number.isSafeInteger(options.maxKeyedPinEntries) &&
+      options.maxKeyedPinEntries > 0 ?
+        options.maxKeyedPinEntries :
+        DEFAULT_MAX_KEYED_PIN_ENTRIES;
     this._pinnedRevisionsByKeyScope = new Map();
     this._inFlightKeyedWaiters = new Map();
     this._primaryKeyScopeByTenantKey = new Map();
+  }
+
+  _resolveLocalNodeId() {
+    const configured = this._localNodeIdProvider?.();
+    return typeof configured === 'string' && configured.length > 0 ?
+      configured : null;
+  }
+
+  _resolvePreferredHostOpt() {
+    const localNodeId = this._resolveLocalNodeId();
+    return localNodeId ? {preferredHostNodeId: localNodeId} : {};
   }
 
   _normalizeRequestForRoute(request, method, path, route) {
@@ -460,32 +252,21 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
     return {fetchMode, intentPath, normalizedRequest, requestDigest, semanticIntentDigest};
   }
 
-  _resolveScopedInvocationId(securityContext, rawKey, bindingScope) {
-    const baseId = createInvocationIdentity(securityContext.tenantId, rawKey);
-    if (typeof rawKey !== 'string' || rawKey.length === 0) {
-      return {invocationId: baseId, keyScope: null};
-    }
-    const tenantKey = [securityContext.tenantId, rawKey].join(KEY_SCOPE_DELIMITER);
-    const keyScope = [
-      securityContext.tenantId, securityContext.principal, bindingScope, rawKey,
-    ].join(KEY_SCOPE_DELIMITER);
-    const primaryScope = this._primaryKeyScopeByTenantKey.get(tenantKey);
-    if (!primaryScope) {
-      this._primaryKeyScopeByTenantKey.set(tenantKey, keyScope);
-      return {invocationId: baseId, keyScope};
-    }
-    if (primaryScope === keyScope) return {invocationId: baseId, keyScope};
-    return {
-      invocationId: createInvocationIdentity(
-        securityContext.tenantId, rawKey,
-        {bindingId: bindingScope, principal: securityContext.principal},
-      ),
-      keyScope,
-    };
+  _resolveScopedInvocationId(securityContext, rawKey, bindingScope, baseInvocationId = null) {
+    return resolveScopedInvocationIdBounded({
+      baseInvocationId,
+      bindingScope,
+      inFlightKeyedWaiters: this._inFlightKeyedWaiters,
+      maxEntries: this._maxKeyedPinEntries,
+      pinnedRevisionsByKeyScope: this._pinnedRevisionsByKeyScope,
+      primaryKeyScopeByTenantKey: this._primaryKeyScopeByTenantKey,
+      rawKey,
+      securityContext,
+    });
   }
 
   _resolvePinnedRoute(request, method, path, securityContext, invocationId,
-    initialRoute, pinned, excludeReplicaIds = null) {
+    initialRoute, pinned, excludeReplicaIds = null, preferredHostOpt = {}) {
     if (!pinned || initialRoute.bindingVersionId === pinned.bindingVersionId) {
       return initialRoute;
     }
@@ -493,6 +274,7 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       return this._routeResolver.resolve({
         bindingVersionId: pinned.bindingVersionId,
         ...(excludeReplicaIds?.size ? {excludeReplicaIds} : {}),
+        ...preferredHostOpt,
         headers: request.headers, invocationId, method, path,
         securityContext, url: request.url,
       });
@@ -503,73 +285,47 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
 
   _validateOrRecordPinnedKey(keyScope, route, semanticIntentDigest,
     explicitBindingVersionId, invocationId, tenantId) {
-    if (!keyScope) return null;
-    const nowMs = this._now();
-    const existing = this._pinnedRevisionsByKeyScope.get(keyScope);
-    if (!existing) {
-      const record = {
-        bindingId: route.bindingId || route.serviceId,
-        bindingVersionId: route.bindingVersionId,
-        invocationId, recordedAt: nowMs, semanticIntentDigest,
-        tenantId, uncertainOutcome: false,
-      };
-      this._pinnedRevisionsByKeyScope.set(keyScope, record);
-      return record;
-    }
-    if (nowMs - existing.recordedAt > this._retentionWindowMs) {
-      throw createRoutingFailure(
-        REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_EXPIRED,
-        REQUEST_CELL_ADAPTER_MESSAGE.INVOCATION_EXPIRED,
-        {httpStatus: HTTP_STATUS_GONE},
-      );
-    }
-    const versionConflict =
-      typeof explicitBindingVersionId === 'string' &&
-      explicitBindingVersionId.length > 0 &&
-      explicitBindingVersionId !== existing.bindingVersionId;
-    if (existing.semanticIntentDigest !== semanticIntentDigest || versionConflict) {
-      throw createRoutingFailure(
-        REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_CONFLICT,
-        REQUEST_CELL_ADAPTER_MESSAGE.INTENT_CONFLICT,
-        {httpStatus: HTTP_STATUS_CONFLICT},
-      );
-    }
-    if (existing.uncertainOutcome === true) {
-      throw createRoutingFailure(
-        REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
-        REQUEST_CELL_ADAPTER_MESSAGE.OUTCOME_AMBIGUOUS,
-        {
-          classification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
-          httpStatus: HTTP_STATUS_SERVICE_UNAVAILABLE,
-          invoked: true,
-        },
-      );
-    }
-    return existing;
+    return validateOrRecordPinnedKeyBounded({
+      explicitBindingVersionId,
+      inFlightKeyedWaiters: this._inFlightKeyedWaiters,
+      invocationId,
+      keyScope,
+      maxEntries: this._maxKeyedPinEntries,
+      messages: REQUEST_CELL_ADAPTER_MESSAGE,
+      nowMs: this._now(),
+      pinnedRevisionsByKeyScope: this._pinnedRevisionsByKeyScope,
+      retentionWindowMs: this._retentionWindowMs,
+      route,
+      semanticIntentDigest,
+      tenantId,
+    });
   }
 
   _prepareAttemptContext(request, method, path, securityContext, rawKey,
     excludeReplicaIds = null) {
     const excludeOpt = excludeReplicaIds?.size ? {excludeReplicaIds} : {};
+    const preferredHostOpt = this._resolvePreferredHostOpt();
     const baseInvocationId = createInvocationIdentity(securityContext.tenantId, rawKey);
     const probeRoute = this._routeResolver.resolve({
-      ...excludeOpt, headers: request.headers, invocationId: baseInvocationId,
+      ...excludeOpt, ...preferredHostOpt,
+      headers: request.headers, invocationId: baseInvocationId,
       method, path, securityContext, url: request.url,
     });
     const bindingScope = probeRoute.bindingId || probeRoute.serviceId;
-    const {invocationId, keyScope} = this._resolveScopedInvocationId(
-      securityContext, rawKey, bindingScope,
-    );
+    const {invocationId: scopedInvocationId, keyScope, tenantKey} =
+      this._resolveScopedInvocationId(securityContext, rawKey, bindingScope, baseInvocationId);
+    const existingPin = keyScope ? this._pinnedRevisionsByKeyScope.get(keyScope) : null;
+    const invocationId = existingPin ? existingPin.invocationId : scopedInvocationId;
     const initialRoute = invocationId === baseInvocationId ?
       probeRoute :
       this._routeResolver.resolve({
-        ...excludeOpt, headers: request.headers, invocationId,
+        ...excludeOpt, ...preferredHostOpt,
+        headers: request.headers, invocationId,
         method, path, securityContext, url: request.url,
       });
-    const existingPin = keyScope ? this._pinnedRevisionsByKeyScope.get(keyScope) : null;
     const route = this._resolvePinnedRoute(
       request, method, path, securityContext, invocationId,
-      initialRoute, existingPin, excludeReplicaIds,
+      initialRoute, existingPin, excludeReplicaIds, preferredHostOpt,
     );
     const normalized = this._normalizeRequestForRoute(
       request, method, path, {...route, tenantId: securityContext.tenantId},
@@ -590,7 +346,7 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       fetchMode: normalized.fetchMode, intentDigest, invocationId, keyScope,
       normalizedRequest: normalized.normalizedRequest,
       pinnedBindingVersionId: effectiveBindingVersionId, pinnedRecord,
-      route, semanticIntentDigest: normalized.semanticIntentDigest,
+      route, semanticIntentDigest: normalized.semanticIntentDigest, tenantKey,
     };
   }
 
@@ -661,7 +417,7 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
   }
 
   _executeSingleAttemptLoop(request, method, path, securityContext, rawKey,
-    deadlineMs, dispatchId, executionActiveRequest) {
+    deadlineMs, dispatchId, executionActiveRequest, initialPrepared = null) {
     const attemptOptions = {
       deadlineMs,
       onPreExecutionRetry: () => {
@@ -669,6 +425,7 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       },
       signal: executionActiveRequest.abortController.signal,
     };
+    const ingressNodeId = this._resolveLocalNodeId();
     return this._attemptOwner.run(async (attempt, attemptContext) => {
       this._assertOpen(executionActiveRequest);
       if (this._now() >= deadlineMs) {
@@ -677,16 +434,21 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
           REQUEST_CELL_ADAPTER_MESSAGE.DEADLINE_EXPIRED,
         );
       }
-      const prepared = this._prepareAttemptContext(
-        request, method, path, securityContext, rawKey,
-        attemptContext.excludeReplicaIds,
-      );
+      const prepared =
+        attempt === 1 &&
+        initialPrepared !== null &&
+        attemptContext.excludeReplicaIds.size === 0 ?
+          initialPrepared :
+          this._prepareAttemptContext(
+            request, method, path, securityContext, rawKey,
+            attemptContext.excludeReplicaIds,
+          );
       return this._dispatchAttempt({
         activeRequest: executionActiveRequest, attempt, attemptContext,
         deadlineMs, dispatchId,
         explicitBindingVersionId: prepared.explicitBindingVersionId,
         fetchMode: prepared.fetchMode,
-        ingressNodeId: request.server?.nodeId || null,
+        ingressNodeId,
         intentDigest: prepared.intentDigest, invocationId: prepared.invocationId,
         normalizedRequest: prepared.normalizedRequest,
         pinnedBindingVersionId: prepared.pinnedBindingVersionId,
@@ -713,16 +475,23 @@ class RequestCellHttpAdapter extends CellIngressAdapterBase {
       invocationActiveRequest, invocationId: initialPrepared.invocationId,
       keyScope, pinnedRecord: initialPrepared.pinnedRecord, promise: null,
       semanticIntentDigest: initialPrepared.semanticIntentDigest,
-      settled: false, tenantId: securityContext.tenantId, waiters: new Set(),
+      settled: false, tenantId: securityContext.tenantId,
+      tenantKey: initialPrepared.tenantKey, waiters: new Set(),
     };
     entry.promise = this._executeSingleAttemptLoop(
       request, method, path, securityContext, rawKey,
-      deadlineMs, dispatchId, invocationActiveRequest,
+      deadlineMs, dispatchId, invocationActiveRequest, initialPrepared,
     ).finally(() => {
       entry.settled = true;
       if (this._inFlightKeyedWaiters.get(keyScope) === entry) {
         this._inFlightKeyedWaiters.delete(keyScope);
       }
+      trimKeyedPinMapsToCap(
+        this._pinnedRevisionsByKeyScope,
+        this._primaryKeyScopeByTenantKey,
+        this._inFlightKeyedWaiters,
+        this._maxKeyedPinEntries,
+      );
       invocationActiveRequest.resolveSettled();
     });
     this._inFlightKeyedWaiters.set(keyScope, entry);

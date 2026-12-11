@@ -1,6 +1,6 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {SERVICE_PARTITION_ACCESS_KIND} from '../constants/index.js';
-import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {HEALTH_CHECK_MODE, HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {translateDrainFailureError} from '../runtime/wasi-component-cell-drain.js';
 import {
   resolveLocalPartitionServicesForPartition,
@@ -38,6 +38,25 @@ import {
   extractUserArgumentsJson,
   stampPagedCallArguments,
 } from '../service/call-shard-paged-execution.js';
+import {
+  buildHandlerExecutionTrace,
+  extractExecutionTrace,
+  extractFailureDelegationUsage,
+} from './runtime-service-call-cell-execution-trace.js';
+import {
+  CALL_CELL_FUSED_REDUCE_STATUS,
+  validateFusedReduceDeliveryOutcome,
+  validateFusedReduceWireSpec,
+} from '../service/call-cell-fused-reduce-contract.js';
+import {
+  CALL_CELL_RECEIVER_PHASE,
+  callCellReceiverFusedReduceHooks,
+  callCellReceiverWorkerCpuSink,
+  finishCallCellReceiverPhases,
+  markCallCellReceiverFailed,
+  markCallCellReceiverPhase,
+  startCallCellReceiverPhases,
+} from '../diagnostics/call-cell-receiver-phase-telemetry.js';
 
 const CALL_CELL_RUNTIME_MESSAGE = Object.freeze({
   ACTUAL_NOT_ACTIVE:
@@ -69,7 +88,6 @@ const CALL_CELL_RUNTIME_MESSAGE = Object.freeze({
   TARGET_MOVED: 'Call Cell actual moved to another node',
 });
 const DEFAULT_BATCH_BYTE_BOUND = 8388608;
-const MAX_ERROR_CAUSE_DEPTH = 4;
 const CALL_CELL_INVOCATION_EXPORT_NAME = Object.freeze({
   RUN: 'run',
   REDUCE: 'reduce',
@@ -106,9 +124,15 @@ function resolveDefinedValue(value, defaultValue) {
   return value === undefined ? defaultValue : value;
 }
 
+function optionalNonEmptyString(value) {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
 function buildInvocationFailure(error, overrides = {}) {
   const routingError = error instanceof CallCellRoutingError ? error : {};
   const staleKind = resolveDefinedValue(overrides.staleKind, routingError.staleKind);
+  const reason = optionalNonEmptyString(routingError.reason);
+  const pagedCode = optionalNonEmptyString(routingError.pagedCode);
   const failure = {
     handlerProcessed: true,
     invocationOutcome: {
@@ -128,6 +152,8 @@ function buildInvocationFailure(error, overrides = {}) {
       message: resolveDefinedValue(
         error?.message, CALL_CELL_RUNTIME_MESSAGE.INVOCATION_FAILED,
       ),
+      ...(pagedCode !== undefined ? {pagedCode} : {}),
+      ...(reason !== undefined ? {reason} : {}),
       ...(staleKind !== undefined ? {staleKind} : {}),
     },
     partials: [],
@@ -156,20 +182,6 @@ function resolveInvocationFailureStarted(
     return invocationStarted;
   }
   return invocationStarted && !preInvokeRefused;
-}
-
-function extractFailureDelegationUsage(error, bridgeUsage) {
-  let cursor = error;
-  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
-    if (cursor.delegationUsage) {
-      return {present: true, usage: cursor.delegationUsage};
-    }
-    cursor = cursor.cause;
-  }
-  if (bridgeUsage) {
-    return {present: true, usage: bridgeUsage};
-  }
-  return {present: false};
 }
 
 function assertCallCellRuntimeOwner(serviceRuntimeLifecycle) {
@@ -506,23 +518,26 @@ function resolveAbortSignalOrNull(signal) {
   return signal instanceof globalThis.AbortSignal ? signal : null;
 }
 
+function buildHandlerFusedReduceOptions(admitted, pageMeta, receiverPhases) {
+  if (!admitted?.fusedReduceSpec || pageMeta?.hasMore === true) return undefined;
+  return Object.freeze({
+    ...callCellReceiverFusedReduceHooks(receiverPhases),
+    pageMeta,
+    route: admitted.route,
+    spec: admitted.fusedReduceSpec,
+    userArgumentsJson: admitted.userArgumentsJson,
+  });
+}
+
 function buildCallCellInvocation(
-  handler,
-  call,
-  batch,
-  partials,
-  route,
-  invocation,
-  securityContext,
-  partitionId = null,
-  preInvokeState = null,
+  handler, call, batch, partials, route, invocation, securityContext,
+  partitionId, preInvokeState, receiverPhases, fusedReduce,
 ) {
   const exportName = resolveCallCellExportName(invocation);
   const rawArguments = call.arguments ?? EMPTY_JSON_OBJECT;
+  const onWorkerCpuDeltaUs = callCellReceiverWorkerCpuSink(receiverPhases);
   return {
-    args: buildCallCellInvocationArgs(
-      route, exportName, batch, partials, call.arguments,
-    ),
+    args: buildCallCellInvocationArgs(route, exportName, batch, partials, call.arguments),
     assertCurrentTarget: createTrackedTargetAssert(
       handler, call, route, invocation, preInvokeState,
     ),
@@ -537,11 +552,13 @@ function buildCallCellInvocation(
     executingPartitionId: partitionId,
     executingReplicaId: route?.replicaId ?? null,
     exportName,
+    ...(fusedReduce !== undefined ? {fusedReduce} : {}),
     intentDigest: invocation.intentDigest,
     invocationArgumentsJson: extractUserArgumentsJson(rawArguments),
     invocationBindingName: call.name,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
+    ...(onWorkerCpuDeltaUs ? {onWorkerCpuDeltaUs} : {}),
     securityContext,
     signal: resolveAbortSignalOrNull(invocation.signal),
     tenantId: securityContext.tenantId,
@@ -557,59 +574,14 @@ function unwrapInvocationComponentResult(result) {
 }
 
 function resolveResponseDelegationUsage(componentResult, bridgeUsage) {
-  if (componentResult.delegationUsage) {
-    return componentResult.delegationUsage;
-  }
-  if (bridgeUsage) {
-    return bridgeUsage;
-  }
+  if (componentResult.delegationUsage) return componentResult.delegationUsage;
+  if (bridgeUsage) return bridgeUsage;
   return null;
 }
 
-function safeIntOrZero(value) {
-  return Number.isSafeInteger(value) ? value : 0;
-}
-
-function frozenListOrEmpty(value) {
-  return Object.freeze(Array.isArray(value) ? [...value] : []);
-}
-
-function extractExecutionTrace(source, bridgeUsage) {
-  let cursor = source;
-  for (let depth = 0; depth < MAX_ERROR_CAUSE_DEPTH && cursor; depth += 1) {
-    if (cursor.executionTrace) return cursor.executionTrace;
-    cursor = cursor.cause;
-  }
-  return (bridgeUsage && bridgeUsage.executionTrace) || null;
-}
-
-function buildHandlerExecutionTrace({handler, partitionId, route, trace}) {
-  const t = trace || {};
-  const r = route || {};
-  const h = handler || {};
-  return Object.freeze({
-    bindingVersionId: r.bindingVersionId || null,
-    branchTraces: frozenListOrEmpty(t.branchTraces),
-    fanOutGroups: frozenListOrEmpty(t.fanOutGroups),
-    maxConcurrentObserved: safeIntOrZero(t.maxConcurrentObserved),
-    receiverNodeId: h.nodeId || null,
-    receiverPartitionId: partitionId || null,
-    receiverReplicaId: r.replicaId || null,
-    totalAllocatedCalls: safeIntOrZero(t.totalAllocatedCalls),
-  });
-}
-
 function buildSuccessfulInvocationResponse(
-  result,
-  route,
-  pageMeta = null,
-  bridgeUsage = null,
-  executionTrace = null,
+  result, componentResult, route, pageMeta, delegationUsage, executionTrace, fusedReduceSpec,
 ) {
-  const componentResult = unwrapInvocationComponentResult(result);
-  const delegationUsage = resolveResponseDelegationUsage(
-    componentResult, bridgeUsage,
-  );
   const replayed = result?.replayed === true;
   const response = {
     componentResult: normalizeCallComponentResult(componentResult.result),
@@ -624,6 +596,11 @@ function buildSuccessfulInvocationResponse(
     processed: true,
     replicaId: route?.replicaId ?? null,
   };
+  if (fusedReduceSpec) {
+    response.fusedReduce = pageMeta?.hasMore === true ?
+      Object.freeze({status: CALL_CELL_FUSED_REDUCE_STATUS.DEFERRED_NON_FINAL_PAGE}) :
+      validateFusedReduceDeliveryOutcome(componentResult.fusedReduce, pageMeta);
+  }
   if (delegationUsage) response.delegationUsage = delegationUsage;
   if (executionTrace) response.executionTrace = executionTrace;
   if (pageMeta) response.pageMeta = pageMeta;
@@ -692,16 +669,24 @@ async function resolveRunInputBatch(handler, payload, route, invocation, boundPa
   return {batch, pageMeta: null};
 }
 
-async function admitCallCellInvocation(handler, envelope) {
+async function admitCallCellInvocation(handler, envelope, receiverPhases) {
   const payload = envelope?.payload || {};
   const {batch, call, invocation, partials, partitionId, route} = payload;
   assertCallCellRuntimeOwner(handler.serviceRuntimeLifecycle);
   assertCallCellInvocationPayload(invocation, route, call, batch, partials, partitionId);
+  const fusedReduceSpec = validateFusedReduceWireSpec(
+    payload.fusedReduce, resolveCallCellExportName(invocation),
+  );
   const securityContext = resolveEnvelopeSecurityContext(envelope);
   assertCallCellRouteTenant(route, securityContext);
   const admittedCall = {...call, securityContext};
   let localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
-  const health = await handler.serviceRuntimeLifecycle.health(localReplica.replicaHandle);
+  markCallCellReceiverPhase(receiverPhases, CALL_CELL_RECEIVER_PHASE.HEALTH_STARTED);
+  const health = await handler.serviceRuntimeLifecycle.health(
+    localReplica.replicaHandle,
+    {mode: HEALTH_CHECK_MODE.ADMISSION},
+  );
+  markCallCellReceiverPhase(receiverPhases, CALL_CELL_RECEIVER_PHASE.HEALTH_ENDED);
   localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
   assertHealthyCallCellActual(health);
   assertPartitionFenceCurrent(handler, payload);
@@ -716,32 +701,37 @@ async function admitCallCellInvocation(handler, envelope) {
   const releaseParameterFence = acquireHandlerInvocationParameterFence(
     handler, securityContext, invocation, route, userArgumentsJson, verifiedParameters);
   return {
-    admittedCall, invocation, localReplica, partials,
+    admittedCall, fusedReduceSpec, invocation, localReplica, partials,
     partitionId: partitionId ?? null, payload, releaseParameterFence, route,
-    securityContext, verifiedParameters,
+    securityContext, userArgumentsJson, verifiedParameters,
   };
 }
 
 function finalizeHandlerFailure({
   error, handler, invocationId, invocationStarted,
-  partitionId, preInvokeRefused, route,
+  partitionId, preInvokeRefused, route, settledBridge,
 }) {
   const {error: effectiveError, preExecution: preExecDrain} =
     translateDrainFailureError(error, CallCellRoutingError, {
       ambiguousClassification: CALL_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
       ambiguousCode: CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
+      cancelledCode: CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
+      deadlineCode: CALL_CELL_ROUTE_ERROR_CODE.DEADLINE_EXHAUSTED,
       retryableClassification: CALL_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
       staleCode: CALL_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
+      staleKind: CALL_CELL_STALE_KIND.REPLICA,
+      terminalClassification: CALL_CELL_ROUTE_CLASSIFICATION.TERMINAL,
     });
-  const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, false);
+  const bridgeUsage = settledBridge ?
+    settledBridge.delegationUsage :
+    completeHandlerBridgeInvocation(handler, invocationId, false);
   const usageResolution = extractFailureDelegationUsage(effectiveError, bridgeUsage);
-  const rawTrace = extractExecutionTrace(effectiveError, bridgeUsage);
+  const rawTrace = extractExecutionTrace(effectiveError, settledBridge || bridgeUsage);
   const executionTrace = (invocationStarted && !preExecDrain) || rawTrace ?
     buildHandlerExecutionTrace({handler, partitionId, route, trace: rawTrace}) : null;
   return buildInvocationFailure(effectiveError, {
     ...(usageResolution.present ? {delegationUsage: usageResolution.usage} : {}),
     ...(executionTrace ? {executionTrace} : {}),
-    ...(preExecDrain ? {staleKind: CALL_CELL_STALE_KIND.REPLICA} : {}),
     invoked: resolveInvocationFailureStarted(
       effectiveError, invocationStarted, preInvokeRefused || preExecDrain,
     ),
@@ -752,41 +742,56 @@ async function handleCallCellInvocation(handler, envelope) {
   const payload = (envelope && envelope.payload) || {};
   const invocationId = payload.invocation && payload.invocation.id;
   let invocationStarted = false;
+  let settledBridge = null;
   const preInvokeState = {refused: false};
   let releaseParameterFence = null;
+  const phases = startCallCellReceiverPhases(
+    handler?.cdcIntegrationService?.sqlQueryEngine?.callCellTelemetry,
+    payload.invocation?.exportName,
+  );
   try {
-    const admitted = await admitCallCellInvocation(handler, envelope);
+    const admitted = await admitCallCellInvocation(handler, envelope, phases);
     releaseParameterFence = admitted.releaseParameterFence;
+    markCallCellReceiverPhase(phases, CALL_CELL_RECEIVER_PHASE.ADMITTED);
     const {batch, pageMeta} = await resolveRunInputBatch(
       handler, admitted.payload, admitted.route, admitted.invocation,
       admitted.verifiedParameters.boundParameters,
     );
+    markCallCellReceiverPhase(phases, CALL_CELL_RECEIVER_PHASE.INPUT_READ);
     const invokeCall = stampPagedCallArguments(admitted.admittedCall, pageMeta);
+    const fusedReduce = buildHandlerFusedReduceOptions(admitted, pageMeta, phases);
     invocationStarted = true;
     const result = await handler.serviceRuntimeLifecycle.invoke(
       admitted.localReplica.replicaHandle,
       buildCallCellInvocation(
         handler, invokeCall, batch, admitted.partials, admitted.route,
         admitted.invocation, admitted.securityContext, admitted.partitionId,
-        preInvokeState,
+        preInvokeState, phases, fusedReduce,
       ),
     );
+    markCallCellReceiverPhase(phases, CALL_CELL_RECEIVER_PHASE.INVOKED);
+    const componentResult = unwrapInvocationComponentResult(result);
     const bridgeUsage = completeHandlerBridgeInvocation(handler, invocationId, true);
-    const rawTrace = extractExecutionTrace(unwrapInvocationComponentResult(result), bridgeUsage);
+    const delegationUsage = resolveResponseDelegationUsage(componentResult, bridgeUsage);
+    const rawTrace = extractExecutionTrace(componentResult, bridgeUsage);
+    settledBridge = {delegationUsage, executionTrace: rawTrace};
     const executionTrace = buildHandlerExecutionTrace({
       handler, partitionId: admitted.partitionId, route: admitted.route, trace: rawTrace,
     });
     return buildSuccessfulInvocationResponse(
-      result, admitted.route, pageMeta, bridgeUsage, executionTrace,
+      result, componentResult, admitted.route, pageMeta,
+      delegationUsage, executionTrace, admitted.fusedReduceSpec,
     );
   } catch (error) {
+    markCallCellReceiverFailed(phases);
     return finalizeHandlerFailure({
       error, handler, invocationId, invocationStarted,
       partitionId: payload.partitionId || null,
-      preInvokeRefused: preInvokeState.refused, route: payload.route || null,
+      preInvokeRefused: preInvokeState.refused, route: payload.route || null, settledBridge,
     });
   } finally {
     if (releaseParameterFence) releaseParameterFence();
+    finishCallCellReceiverPhases(phases);
   }
 }
 

@@ -55,6 +55,11 @@ const HEALTH_STATUS = Object.freeze({
   UNKNOWN: 'unknown',
 });
 
+const HEALTH_CHECK_MODE = Object.freeze({
+  ACTIVE_PROBE: 'active_probe',
+  ADMISSION: 'admission',
+});
+
 /**
  * @typedef {Object} ValidationResult
  * @property {boolean} valid - Whether the descriptor is valid.
@@ -168,10 +173,11 @@ class RuntimeDriver {
    * Check health of a service replica.
    *
    * @param {Object} replicaContext - Replica execution context.
+   * @param {Object} [_options] - Optional health check options ({mode}).
    * @return {Promise<{status: string, detail?: string}>} Health result.
    * @abstract
    */
-  async health(_replicaContext) {
+  async health(_replicaContext, _options) {
     throw new DriverNotImplementedError(this.kind, LOCAL_STR_HEALTH);
   }
 
@@ -190,4 +196,5 @@ export {
   PREPARE_STATUS,
   START_STATUS,
   HEALTH_STATUS,
+  HEALTH_CHECK_MODE,
 };

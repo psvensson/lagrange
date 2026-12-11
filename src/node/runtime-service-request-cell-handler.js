@@ -1,14 +1,17 @@
 import {Buffer} from 'node:buffer';
-import {deflateRawSync} from 'node:zlib';
+import {constants as zlibConstants, deflateRawSync} from 'node:zlib';
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
-import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {HEALTH_CHECK_MODE, HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {
   isDrainTimeoutError,
   isTargetOutcomeUncertainError,
-  translateDrainFailureError,
+  translateRequestCellDrainFailure,
 } from '../runtime/wasi-component-cell-drain.js';
 import {ReplicaStatus} from '../rebalancer/replica-status.js';
+import {
+  createRequestCellJournalTelemetrySink,
+} from '../diagnostics/request-cell-journal-telemetry.js';
 import {
   REQUEST_CELL_ROUTE_CLASSIFICATION,
   REQUEST_CELL_ROUTE_ERROR_CODE,
@@ -35,13 +38,15 @@ const REQUEST_CELL_RUNTIME_MESSAGE = Object.freeze({
 });
 
 const FETCH_HANDLER_ID = 'fetch';
-const UNFINISHED_CHILD_WORK_CODE = 'unfinished_child_work';
+const UNFINISHED_CHILD_WORK_CODE =
+  REQUEST_CELL_ROUTE_ERROR_CODE.UNFINISHED_CHILD_WORK;
 const TARGET_UNAVAILABLE_CODE = 'target_unavailable';
+const MAX_FAILURE_CAUSE_DEPTH = 8;
 const RUNTIME_EXECUTION_TRACE_HEADER = 'x-lagrange-runtime-execution-trace';
 const RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX = 'z1:';
 const RUNTIME_TRACE_BODY_BYTES_PROP = 'bodyBytes';
 const COMPACT_KEY_DIGEST_HEX_LEN = 16;
-const DEFLATE_LEVEL_BEST = 9;
+const DEFLATE_LEVEL_FAST = zlibConstants.Z_BEST_SPEED;
 const UTF8_ENCODING = 'utf8';
 const BASE64_ENCODING = 'base64';
 const REQUEST_CELL_DEADLINE_WAIT = Object.freeze({
@@ -83,15 +88,30 @@ function valueOrFallback(value, fallback) {
   return value === undefined ? fallback : value;
 }
 
+function hasCauseChainErrorCode(error, expectedCode) {
+  const visited = new Set();
+  let cursor = error;
+  for (let depth = 0; depth < MAX_FAILURE_CAUSE_DEPTH && cursor; depth += 1) {
+    if (visited.has(cursor)) {
+      return false;
+    }
+    visited.add(cursor);
+    if (cursor.code === expectedCode) {
+      return true;
+    }
+    cursor = cursor.cause;
+  }
+  return false;
+}
+
 function isTransientTargetUnavailable(error) {
-  return error?.code === TARGET_UNAVAILABLE_CODE ||
-    error?.cause?.code === TARGET_UNAVAILABLE_CODE;
+  return hasCauseChainErrorCode(error, TARGET_UNAVAILABLE_CODE);
 }
 
 function resolveFailureCode(error, routingError, overrides) {
   if (overrides.code !== undefined) return overrides.code;
   if (routingError.code !== undefined) return routingError.code;
-  if (error?.code === UNFINISHED_CHILD_WORK_CODE) {
+  if (hasCauseChainErrorCode(error, UNFINISHED_CHILD_WORK_CODE)) {
     return UNFINISHED_CHILD_WORK_CODE;
   }
   if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {
@@ -266,6 +286,13 @@ function buildGuestRequestEnvelope(request, route, invocation, securityContext) 
   };
 }
 
+function buildOptionalInvocationHooks(onExecutionTrace, onInvocationJournalTelemetry) {
+  return {
+    ...(onExecutionTrace ? {onExecutionTrace} : {}),
+    ...(onInvocationJournalTelemetry ? {onInvocationJournalTelemetry} : {}),
+  };
+}
+
 function buildRequestCellInvocation(
   handler,
   request,
@@ -274,6 +301,7 @@ function buildRequestCellInvocation(
   invocation,
   securityContext,
   onExecutionTrace = null,
+  onInvocationJournalTelemetry = null,
 ) {
   // v3 handler-aware invocation: the fixed handle-request export takes
   // the bound handler id as its first argument (the sealed v2 ABI's
@@ -306,7 +334,7 @@ function buildRequestCellInvocation(
     intentDigest: invocation.intentDigest,
     invocationId: invocation.id,
     invocationServiceId: route.serviceId,
-    ...(onExecutionTrace ? {onExecutionTrace} : {}),
+    ...buildOptionalInvocationHooks(onExecutionTrace, onInvocationJournalTelemetry),
     pinnedBindingVersionId:
       invocation.pinnedBindingVersionId || route.bindingVersionId || null,
     retentionWindowMs: invocation.retentionWindowMs,
@@ -429,7 +457,7 @@ function buildRuntimeExecutionTraceHeaderValue(trace) {
   };
   const deflated = deflateRawSync(
     Buffer.from(JSON.stringify(payload), UTF8_ENCODING),
-    {level: DEFLATE_LEVEL_BEST},
+    {level: DEFLATE_LEVEL_FAST},
   );
   return `${RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX}${deflated.toString(BASE64_ENCODING)}`;
 }
@@ -571,7 +599,14 @@ function resolveFailedExecutionTrace(
   return completeRequestHandlerBridgeInvocation(handler, invocationId, false);
 }
 
-async function handleRequestCellInvocation(handler, envelope) {
+/**
+ * @param {Object} handler - The RuntimeServiceHandler.
+ * @param {Object} envelope - The request Cell service envelope.
+ * @param {string|null} [sourceNodeId] - The node the delivery came from,
+ *   recorded as telemetry only.
+ * @return {Promise<Object>}
+ */
+async function handleRequestCellInvocation(handler, envelope, sourceNodeId = null) {
   const payload = envelope?.payload;
   const invocation = payload?.invocation;
   const route = payload?.route;
@@ -600,6 +635,7 @@ async function handleRequestCellInvocation(handler, envelope) {
     );
     const health = await handler.serviceRuntimeLifecycle.health(
       localReplica.replicaHandle,
+      {mode: HEALTH_CHECK_MODE.ADMISSION},
     );
     localReplica = assertCurrentRequestCellTarget(
       handler,
@@ -619,6 +655,11 @@ async function handleRequestCellInvocation(handler, envelope) {
         invocation,
         securityContext,
         onExecutionTrace,
+        createRequestCellJournalTelemetrySink(
+          handler.cdcIntegrationService?.sqlQueryEngine?.callCellTelemetry,
+          handler.nodeId,
+          sourceNodeId,
+        ),
       ),
     );
     bridgeCompleted = true;
@@ -627,16 +668,7 @@ async function handleRequestCellInvocation(handler, envelope) {
     );
     return buildSuccessfulInvocationResponse(result, executionTrace);
   } catch (error) {
-    const {error: effectiveError} = translateDrainFailureError(
-      error,
-      RequestCellRoutingError,
-      {
-        ambiguousClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.AMBIGUOUS,
-        ambiguousCode: REQUEST_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS,
-        retryableClassification: REQUEST_CELL_ROUTE_CLASSIFICATION.RETRYABLE,
-        staleCode: REQUEST_CELL_ROUTE_ERROR_CODE.TARGET_STALE,
-      },
-    );
+    const {error: effectiveError} = translateRequestCellDrainFailure(error);
     const executionTrace = resolveFailedExecutionTrace(
       handler, invocation?.id, effectiveError, bridgeCompleted, driverTraceState,
     );
