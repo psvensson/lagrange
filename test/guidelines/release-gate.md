@@ -186,8 +186,10 @@ harness orchestration. The specification and its existing Quest evidence name:
 1. The user, useful outcome, declared prerequisites and supported configuration.
 2. A reproducible invocation through the supported installed CLI, PostgreSQL
    wire, lifecycle SQL, public HTTP or documented subscription surface.
-3. The real production factories and owners reached. Observation and named
-   fault injection are allowed; fixtures cannot supply missing runtime wiring,
+3. The real production factories and owners reached. Bounded read-only
+   observation and named harness or fixture fault injection are allowed (never
+   fault injection on production surfaces, R28); Core journeys remain
+   application-independent (R29). Fixtures cannot supply missing runtime wiring,
    seed internal authority, replace the feature mechanism or require
    undocumented private preparation. Public setup consumes the supported
    lifecycle/configuration owner rather than bypassing product admission.
