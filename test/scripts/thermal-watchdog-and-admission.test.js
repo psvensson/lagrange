@@ -444,7 +444,7 @@ test('run-static-audits refuses foreign reservation and thermal exhaustion, admi
     assert.deepEqual(fs.readdirSync(resolveReservationDir({env: {LAB_LOCK_DIR: labLockDir}})), [],
       'lease released in finally after thermal refusal');
 
-    // 4. Measured host caps parallel workers to 4 (instead of 8).
+    // 4. Measured host caps parallel workers to 2 (1 heavy + 1 regular, instead of 8).
     let active = 0;
     let peakActive = 0;
     const chain = Array.from({length: 6}, (_, i) => `npm run audit:t${i}`).join(' && ');
@@ -468,7 +468,7 @@ test('run-static-audits refuses foreign reservation and thermal exhaustion, admi
       },
     });
     assert.equal(capExit, 0);
-    assert.equal(peakActive, 4, 'measured thermal host caps parallel audits to 4');
+    assert.equal(peakActive, 2, 'measured thermal host caps parallel audits to 2');
 
     // 5. Watchdog critical abort kills active detached child and exits 75, releasing lease.
     let killedChild = null;
