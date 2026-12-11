@@ -2578,6 +2578,23 @@
         "test/scripts/thermal-watchdog-and-admission.test.js",
         "test/scripts/run-classified-test-files.test.js"
       ]
+    },
+    "call-shard-read-view-reader-pool": {
+      "description": "Call-shard read-view idle reader pooling, canonical sqliteConnectionState prepared-statement caching, single-page reaper deferral, and turn-local -wal stat deduplication change together with physical storage-incarnation custody (POLICY_DOMAIN.IDLE_POOLED_QUERY_READER), WAL TRUNCATE non-blocking checks, and replica unlink/snapshot-install fencing.",
+      "owners": [
+        "src/storage/retained-read-view-custody.js",
+        "src/storage/sqlite-connection-state.js",
+        "src/service/call-shard-read-view-reader-pool.js",
+        "src/service/call-shard-read-view-accounting.js",
+        "src/service/call-shard-read-view-policies.js",
+        "src/service/call-shard-read-view-manager.js"
+      ],
+      "tests": [
+        "test/service/call-shard-read-view-reader-pool.test.js",
+        "test/service/retained-read-view-generation-custody.test.js",
+        "test/partition/partition-snapshot-cadence.test.js",
+        "test/storage/sqlite-connection-state.test.js"
+      ]
     }
   },
   "coupledPairs": {
@@ -5618,6 +5635,34 @@
         "test/scripts/wait-for-load-headroom.test.js",
         "test/scripts/thermal-watchdog-and-admission.test.js",
         "test/scripts/run-classified-test-files.test.js"
+      ]
+    },
+    "call-shard-read-view-reader-pool": {
+      "description": "Retained read-view physical storage custody and per-connection SQLite statement state change together with Call-shard read-view idle reader pooling, WAL snapshot pinning, and manager lifecycle cleanup.",
+      "endpoints": [
+        {
+          "id": "storage-custody-and-connection-state-owners",
+          "owners": [
+            "src/storage/retained-read-view-custody.js",
+            "src/storage/sqlite-connection-state.js"
+          ]
+        },
+        {
+          "id": "call-shard-read-view-pool-and-manager",
+          "owners": [
+            "src/service/call-shard-read-view-reader-pool.js",
+            "src/service/call-shard-read-view-accounting.js",
+            "src/service/call-shard-read-view-policies.js",
+            "src/service/call-shard-read-view-manager.js"
+          ]
+        }
+      ],
+      "contract": "call-shard-read-view-reader-pool",
+      "witnessTests": [
+        "test/service/call-shard-read-view-reader-pool.test.js",
+        "test/service/retained-read-view-generation-custody.test.js",
+        "test/partition/partition-snapshot-cadence.test.js",
+        "test/storage/sqlite-connection-state.test.js"
       ]
     }
   }

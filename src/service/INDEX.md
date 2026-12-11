@@ -41,6 +41,7 @@ documentClass: generated
 - [call-shard-read-view-cursor.js](call-shard-read-view-cursor.js) - Owner of deterministic keyset cursor planning, validation, and SQL query construction for Call-shard paged execution... (importers: many)
 - [call-shard-read-view-manager.js](call-shard-read-view-manager.js) - Owner of per-shard retained read-view custody and local partition page reads for Call-shard paged execution (Q3 /... (importers: one)
 - [call-shard-read-view-policies.js](call-shard-read-view-policies.js) - Admission preconditions, WAL/byte budget enforcement, snapshot opening, and age/deadline policy helpers for... (importers: one)
+- [call-shard-read-view-reader-pool.js](call-shard-read-view-reader-pool.js) - Bounded per-manager idle SQLite read-only reader pool for Call-shard retained read views. (importers: few)
 - [cell-ingress-transport.js](cell-ingress-transport.js) - Mechanical ingress transport machinery shared by the request Cell and call Cell dispatch surfaces. (importers: few)
 - [docker-buildx-oci-layout-exporter.js](docker-buildx-oci-layout-exporter.js) - No leading comment; first export: DockerBuildxOciLayoutExporter. (importers: few)
 - [external-service-manifest.js](external-service-manifest.js) - Structural contract for externally installable service manifests. (importers: hub)
