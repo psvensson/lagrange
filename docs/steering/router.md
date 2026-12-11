@@ -1,6 +1,6 @@
 ---
 audience: agent
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-11
 ---
 
 # Owner router
@@ -34,6 +34,7 @@ Load only relevant owners; `npm run audit:doc-audience` governs public links.
 | Work | Read |
 | --- | --- |
 | roadmap scope or a `roadmapRow` | [`agpl-feature-map.md`](../development/agpl-feature-map.md) |
+| proposing a public, admin, diagnostics or config API, or reproducing a downstream defect | [R28](../../architecture/contracts/authority-and-recovery.md#public-surfaces-express-intent-core-owns-internal-transitions) and [R29](../../architecture/contracts/authority-and-recovery.md#core-remains-strictly-application-independent) in `authority-and-recovery.md` |
 | distributed harness or convergence | [`operational-ground-truth.md`](../../test/distributed/operational-ground-truth.md) |
 | writing or changing tests | [`test/guidelines/`](../../test/guidelines/INDEX.md) |
 | verifying someone else's change | [`verification-templates/`](../development/verification-templates/INDEX.md) |

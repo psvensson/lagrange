@@ -80,6 +80,13 @@ If production code is hard to test, choose the smallest justified design repair:
 The test suite must prove that production code works — not that a
 test-friendly fork of it works.
 
+Deliberate manipulation of internal partition, replica, leadership and
+transaction lifecycle mechanisms belongs inside Core-owned deterministic test
+fixtures, never on production surfaces (R28), and Core witnesses for defects
+discovered by downstream applications must remain minimal and
+application-independent (R29; see
+[`authority-and-recovery.md`](../../architecture/contracts/authority-and-recovery.md#core-remains-strictly-application-independent)).
+
 ## No Flag-Coupled Tests
 
 The "No Test-Only Code Paths" rule above forbids a flag that *only a test* reads.

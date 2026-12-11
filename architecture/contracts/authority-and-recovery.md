@@ -99,9 +99,9 @@ documentClass: current
 }
 -->
 
-Owner: architecture. Approved direction: user instruction of 2026-10-08.
-This elaborates steering R01-R05, R09-R14 and R18-R23; it does not create a
-parallel runtime framework or reinterpret a sealed Quest.
+Owner: architecture. Approved direction: user instructions of 2026-10-08 and
+2026-12-11. This elaborates steering R01-R05, R09-R14, R18-R23, R28 and R29; it
+does not create a parallel runtime framework or reinterpret a sealed Quest.
 
 ## Guiding principles
 
@@ -141,6 +141,74 @@ Raft entries; coordinator frozen participant manifest and atomic decision),
 participant/transaction settlement), **Required for observability** (explicitly
 requested operator diagnostic markers or durable security failure records only),
 or **Redundant** (forbidden on hot execution paths).
+
+### Public surfaces express intent; Core owns internal transitions
+
+Applications, administrators and agents express intent and policy, for example
+table and placement policy, service definitions, retention, or the retirement
+of a node they operate. Core keeps exclusive authority over internal
+transitions: splits, merges, leadership, replica creation and removal,
+transaction lifecycle, consensus membership, and the scheduling, execution,
+recovery and completion of each. A public or admin operation never names an
+internal mechanism as its effect ("transfer leadership of partition P to node
+N", "split partition P now", "pause a statement between planning and
+execution"), and no production surface exposes fault injection.
+
+- **Policy has effective-state semantics.** The canonical configuration or
+  policy owner refuses an invalid or unsupported value explicitly; it never
+  substitutes a default silently. An accepted change states when and where it
+  takes effect, and a surface never reports a change as applied when nothing
+  will consume it.
+- **Observation is read-only and bounded.** Diagnostics may expose internal
+  state for operators and tests, labelled as volatile (in memory, node-local,
+  lost on restart) or durable evidence. They avoid additional replicated
+  bookkeeping beyond the Required-for-observability class above, and never
+  become an authority.
+- **Internal interleavings are Core's to test.** Deliberate leader transfers,
+  split timing, planning pauses, transaction lifecycle transitions and similar
+  interleavings are driven by Core-owned deterministic fixtures over the real
+  owners, never through production surfaces. Core's own physical and chaos
+  witnesses (for example stopping a node in the lab) remain external faults
+  applied by Core's harness, not product surfaces.
+- **Downstream applications test documented outcomes.** An application or
+  integration witness exercises ordinary application behaviour and the
+  documented outcomes, such as typed errors and retry contracts. It does not
+  manipulate or depend on internal topology.
+
+Apply this to every API proposal: a proposal whose operation is an internal
+mechanism is restated as intent, policy or read-only observation, or refused.
+Enforcement is by design review and independent verification; no executable
+check covers this rule.
+
+### Core remains strictly application-independent
+
+Lagrange Core maintains strict application independence. The dependency
+direction is strictly one-way: applications depend on Core; Core does not depend
+on applications.
+
+- **No downstream dependency or reference in Core.** Core must not depend on,
+  import, reference or require Images, Life, Lagrange AI or any other
+  downstream application in its product implementation or qualification suite.
+- **Application-specific tests stay downstream.** All application-specific
+  tests, reproducers and compatibility qualification belong in the respective
+  downstream repositories. Downstream repositories retain their original
+  reproducers and independently qualify repaired Core revisions.
+- **Extract general invariants into minimal Core witnesses.** When a downstream
+  application discovers a Core defect, extract the general violated contract or
+  invariant and reproduce it using a minimal, application-independent Core
+  witness.
+- **General product justification for public capabilities.** Do not introduce
+  production APIs, diagnostics, configuration options or testing dependencies
+  solely to accommodate a particular application's tests. Any proposed public
+  capability must justify itself through a general product requirement.
+- **Core owns internal lifecycle mechanisms and fixtures.** Internal partition,
+  replica, leadership and transaction lifecycle mechanisms remain exclusively
+  Core-owned. Deterministic manipulation of those mechanisms belongs inside
+  Core's own test fixtures.
+
+Apply this alongside R28 to every API, diagnostic, configuration and test
+proposal. Enforcement is by design review and independent verification; no
+executable check covers this rule.
 
 ### Recovery must not depend on the condition it restores
 

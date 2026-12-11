@@ -25,7 +25,11 @@ parallel authority is not justified merely to simplify a test.
    table, factory, or seam the design consumes. An uncited surface is unknown
    until checked; say whether it is an unresolved dependency or a proposed
    addition. Do not silently invent it or treat historical design text as
-   current wiring.
+   current wiring. A proposed public or admin operation states intent, policy
+   or read-only observation, never an internal mechanism (R28), and any
+   proposed production API, diagnostic, configuration option or testing
+   dependency must be justified by a general product requirement rather than a
+   particular downstream application's tests (R29).
 2. **Typed failure edges.** Follow the bounded operation from trigger and
    admission through durable effect, response, loss, retry, and recovery. Give
    each relevant failure edge the owner-defined typed outcome and caller
@@ -48,6 +52,9 @@ bounds separately. Name the deterministic, native, and physical evidence needed
 for the actual claim, and which can be reused through the current proof owner.
 A helper-only test is insufficient when production never reaches the helper.
 An unavailable execution or invalid fixture cannot count as a product pass.
+When reproducing a defect discovered by a downstream application, extract the
+general violated contract into a minimal, application-independent Core witness
+(R29).
 
 The verifier reports all concrete findings within the scoped categories in one
 pass, each with an invariant, reachable path, and evidence. Route unrelated

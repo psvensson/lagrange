@@ -1,6 +1,6 @@
 ---
 audience: agent
-last_reviewed: 2026-11-26
+last_reviewed: 2026-12-11
 ---
 
 # Rules
@@ -157,68 +157,60 @@ For a major feature, proof includes a useful user journey through its supported 
 
 ## R20. Terminal state is not terminal proof
 
-**Invariant.** Recording that work is finished is separate from retaining the
-evidence that makes the claim reproducible; a closed unit keeps that evidence
-and nothing else.
+**Invariant.** Recording that work is finished is separate from retaining the evidence that makes the claim reproducible; a closed unit keeps that evidence and nothing else.
 **Owner.** `terminal-proof`
 **On conflict.** Keep exactly what the sealed claim requires.
 
 ## R21. History is append-only
 
-**Invariant.** Recorded findings, attempts, verdicts and terminal entries are
-appended to; they are never rewritten, truncated, relocated or deleted. A current
-summary is a mutable index to those records, not a replacement for them.
+**Invariant.** Recorded findings, attempts, verdicts and terminal entries are appended to; they are never rewritten, truncated, relocated or deleted. A current summary is a mutable index to those records, not a replacement for them.
 **Owner.** `record-history`
-**On conflict.** Append a correction in the current open owning or successor
-record, linked to the original; never edit or reopen a terminal record.
+**On conflict.** Append a correction in the current open owning or successor record, linked to the original; never edit or reopen a terminal record.
 
 ## R22. A claim names the exact head it is true of
 
-**Invariant.** Statements about landing, publishing or continuous integration
-identify the exact commit they were measured on.
+**Invariant.** Statements about landing, publishing or continuous integration identify the exact commit they were measured on.
 **Owner.** `publication`
-**On conflict.** Re-measure or establish applicability through the existing proof
-owner before claiming coverage; exact-candidate publication and release gates
-still run where required.
+**On conflict.** Re-measure or establish applicability through the existing proof owner before claiming coverage; exact-candidate publication and release gates still run where required.
 
 ## R23. No gate is bypassed to obtain a green state
 
-**Invariant.** Gates are satisfied, not skipped, weakened or worked around,
-and a red shared branch is repaired by naming the failure and the head it
-repairs.
+**Invariant.** Gates are satisfied, not skipped, weakened or worked around, and a red shared branch is repaired by naming the failure and the head it repairs.
 **Owner.** `publication`
 **On conflict.** Fix the cause the gate found.
 
 ## R24. Steering routes; owners hold detail
 
-**Invariant.** Steering states cross-cutting invariants and routes to owners.
-Detail lives with its owner and is loaded only when relevant.
+**Invariant.** Steering states cross-cutting invariants and routes to owners. Detail lives with its owner and is loaded only when relevant.
 **Owner.** `steering`
 **On conflict.** Move the detail to its owner and leave a route.
 
 ## R25. Memory informs, authority decides
 
-**Invariant.** Notes, prior reports, historical records and conversation
-context inform work; current owners decide repository semantics under the user's
-instructions and standing authority.
+**Invariant.** Notes, prior reports, historical records and conversation context inform work; current owners decide repository semantics under the user's instructions and standing authority.
 **Owner.** `steering`
 **On conflict.** Verify against the owner before acting on remembered detail.
 
 ## R26. An outward or irreversible action waits for authority it lacks
 
-**Invariant.** An action that cannot be taken back, or that leaves this
-repository, is performed only where the operator's authority for it already
-exists.
+**Invariant.** An action that cannot be taken back, or that leaves this repository, is performed only where the operator's authority for it already exists.
 **Owner.** `action-authority`
-**On conflict.** Ask for the missing authority and explain the boundary. Existing
-authorization for the same scope persists; unrelated authorization does not
-extend it.
+**On conflict.** Ask for the missing authority and explain the boundary. Existing authorization for the same scope persists; unrelated authorization does not extend it.
 
 ## R27. A probe measures, it never acts
 
-**Invariant.** A Solver acceptance probe reads the candidate tree or retained
-evidence and returns a numeric measurement; it never starts a cluster, demo or
-network call. Solver marks measurement; every harness refuses to run under that mark.
+**Invariant.** A Solver acceptance probe reads the candidate tree or retained evidence and returns a numeric measurement; it never starts a cluster, demo or network call. Solver marks measurement; every harness refuses to run under that mark.
 **Owner.** `solve-probes`
-**On conflict.** Move the work the probe would have started into an attempt;
-a probe that needs to act is a harness wearing a probe's name.
+**On conflict.** Move the work the probe would have started into an attempt; a probe that needs to act is a harness wearing a probe's name.
+
+## R28. Public surfaces express intent; Core owns internal transitions
+
+**Invariant.** Applications, administrators and agents state intent and policy; Core alone decides, schedules, executes, recovers and completes internal table, partition, replica, leadership, transaction lifecycle and consensus transitions. No public or admin surface offers mechanism-level manipulation, and no production surface offers fault injection.
+**Owner.** `architecture`
+**On conflict.** Restate the need as intent, policy or bounded read-only observation through the owning surface; drive deliberate internal interleavings with Core-owned deterministic fixtures, never through a production surface.
+
+## R29. Core remains strictly application-independent
+
+**Invariant.** Dependencies flow strictly one-way: downstream applications depend on Core; Core never depends on, imports, references or requires downstream applications (such as Images, Life or Lagrange AI) in its product implementation or qualification suite, and introduces no production API, diagnostic, configuration option or testing dependency solely to accommodate a particular application's tests.
+**Owner.** `architecture`
+**On conflict.** Extract the general violated Core contract or invariant into a minimal, application-independent Core witness; keep application-specific tests, reproducers and compatibility qualification in the downstream repository; justify any proposed public capability through a general product requirement.
