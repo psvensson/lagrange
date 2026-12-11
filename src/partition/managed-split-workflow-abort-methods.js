@@ -148,9 +148,12 @@ class ManagedSplitWorkflowAbortMethods {
       if (current &&
           current.status !== PARTITION_TRANSITION_STATE.FAILED &&
           PRE_CUTOVER_SPLIT_STATES.has(current.status)) {
-        throw new Error(
-          `Managed split abort did not reach FAILED for ${workflowId} ` +
-          `(observed ${current.status})`,
+        throw Object.assign(
+          new Error(
+            `Managed split abort did not reach FAILED for ${workflowId} ` +
+            `(observed ${current.status})`,
+          ),
+          {retryable: true},
         );
       }
       return false;

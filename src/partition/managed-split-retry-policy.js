@@ -2,6 +2,7 @@ import {
   CONTROL_PLANE_FAILURE_REASON,
   isControlPlaneWriterShutDown,
   isRetryableControlPlaneError,
+  isTerminalTypedDistributedFailure,
 } from '../control-plane/control-plane-error-classification.js';
 import {
   CONTROL_PLANE_READINESS_REASON,
@@ -139,8 +140,42 @@ const NON_RETRYABLE_RECORD_CHANGE_OUTCOMES = Object.freeze(new Set([
   RECORD_CHANGE_OUTCOME.SUPERSEDED,
 ]));
 
+function isNativeProgrammingError(value) {
+  return value instanceof TypeError ||
+    value instanceof ReferenceError ||
+    value instanceof RangeError ||
+    value instanceof SyntaxError;
+}
+
+function isNonRetryableDescriptorCleanupPayload(payload) {
+  return Boolean(
+    payload &&
+    (isControlPlaneWriterShutDown(payload) ||
+      payload.retryable === false ||
+      isNativeProgrammingError(payload) ||
+      isNativeProgrammingError(payload.cause) ||
+      isTerminalTypedDistributedFailure(payload)),
+  );
+}
+
+/**
+ * Determine whether a failed or unconfirmed descriptor cleanup or dissolution
+ * mutation result should remain retryable under GroupRetirementRedrive.
+ * Only explicit terminal results (shut-down writer, retryable=false, native
+ * programming error, or terminal typed distributed failure) refuse retry.
+ * @param {*} result - Gateway mutation result, partitionResult, or null/undefined.
+ * @return {boolean}
+ */
+function isRetryableDescriptorCleanupResult(result) {
+  return !isNonRetryableDescriptorCleanupPayload(result) &&
+    !isNonRetryableDescriptorCleanupPayload(result?.partitionResult);
+}
+
 function isExplicitlyNonRetryableManagedSplitFailure(errorOrFailure) {
   return isControlPlaneWriterShutDown(errorOrFailure) ||
+    isNativeProgrammingError(errorOrFailure) ||
+    isNativeProgrammingError(errorOrFailure.cause) ||
+    isTerminalTypedDistributedFailure(errorOrFailure) ||
     errorOrFailure.retryable === false ||
     (errorOrFailure.retryable === undefined &&
       errorOrFailure.cause?.retryable === false) ||
@@ -466,6 +501,7 @@ export {
   buildManagedOwnershipRefusalOutcome,
   extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
+  isRetryableDescriptorCleanupResult,
   isRetryableManagedSplitExecutionFailure,
   isRetryableManagedSplitTransition,
   resolveForeignPreCutoverSplitDeferral,

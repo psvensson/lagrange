@@ -72,7 +72,7 @@ documentClass: generated
 - [query-executor-unknown-outcome.js](query-executor-unknown-outcome.js) - The execution options a write is delivered under: the caller's entryId, or one minted once for the whole delivery... (importers: many)
 - [query-executor-write-retry-routing.js](query-executor-write-retry-routing.js) - Queue alternative live replica targets after the canonical leader path has been disproven at runtime. (importers: few)
 - [query-executor.js](query-executor.js) - No leading comment; first export: QueryExecutor. (importers: hub)
-- [query-result-budget.js](query-result-budget.js) - Collect bounded SQLite rows as a TypedRowSet using `.raw(true)`, `.safeIntegers(true)`, `.columns()`, and per-row... (importers: many)
+- [query-result-budget.js](query-result-budget.js) - Collect bounded SQLite rows as a TypedRowSet using `.raw(true)`, `.safeIntegers(true)`, `.columns()`, and per-row... (importers: hub)
 - [result-stream.js](result-stream.js) - ResultStream - streams callback results with per-query result budget enforcement. (importers: few)
 - [runtime-constants.js](runtime-constants.js) - Constants for the runtime.run API surface. (importers: hub)
 - [runtime-replica-state-projection-owner.js](runtime-replica-state-projection-owner.js) - No leading comment; first export: RUNTIME_REPLICA_STATE_PROJECTION_EVENT. (importers: many)

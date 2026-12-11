@@ -29,6 +29,7 @@ import {classifyControlPlaneMutationResult} from
   '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {
   extractTypedFailureDiagnosticFields,
+  isRetryableDescriptorCleanupResult,
   resolvePersistedFailureRetryableField,
 } from './managed-split-retry-policy.js';
 
@@ -621,8 +622,13 @@ class ManagedSplitWorkflowPersistenceMethods {
     }, {...this.buildManagedSplitMutationOptions(), splitDescriptorIntent,
       idempotencyKey: splitDescriptorWriteKey(splitDescriptorIntent)});
     if (result?.success !== true) {
-      throw Object.assign(new Error(result?.error || DESCRIPTOR_SUBMISSION_FAILED_MESSAGE),
-        {cause: result});
+      throw Object.assign(
+        new Error(
+          result?.error || DESCRIPTOR_SUBMISSION_FAILED_MESSAGE,
+          result !== undefined ? {cause: result} : undefined,
+        ),
+        {retryable: isRetryableDescriptorCleanupResult(result)},
+      );
     }
     return result.partitionResult;
   }

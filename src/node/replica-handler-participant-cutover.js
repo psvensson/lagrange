@@ -8,14 +8,11 @@ import {COMMITTED_MEMBERSHIP_READ_PURPOSE} from '../raft/raft-committed-membersh
 import {participantCutoverPauseOf, raiseParticipantCutoverPause,
   readParticipantReleaseFacts} from '../partition/partition-participant-transaction-pause.js';
 import {readPartitionWriteOrigin} from '../partition/partition-participant-transaction-store.js';
-import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, originEqual,
-  participantReleaseGenerationValid, releaseAnswer, releaseCensusDefect, releaseIdentityOf,
-  releaseIdentityValid, releaseMemberIds} from
+import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained,
+  isTopologyBlockingRelease, originEqual, participantReleaseGenerationValid,
+  releaseAnswer, releaseCensusDefect, releaseIdentityOf, releaseIdentityValid,
+  releaseMemberIds, rowidValid} from
   '../partition/partition-participant-release-contract.js';
-import {TOPOLOGY_TRANSITION_KIND} from
-  '../partition/partition-participant-transaction-topology-fence.js';
-import {PARTITION_ROWID_LIMIT, PARTITION_STATEMENT_INTEGER_TEXT} from
-  '../partition/partition-statement-admission-constants.js';
 import {askParticipantRelease, participantReleaseAbsoluteClockValid, participantReleaseWaitRemainingMs,
   releaseNodeOfAddress, requestParticipantRelease} from
   './participant-release-client.js';
@@ -39,11 +36,6 @@ import {PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_CUTOVER_OUTCOME as OUT
 const RUNS = new WeakMap();
 const RETRYABLE_MEMBER_OUTCOMES = new Set([OUTCOME.DRAIN_PENDING, OUTCOME.STALE,
   OUTCOME.CENSUS_REFUSED, OUTCOME.ORIGIN_REPLICATION_PENDING]);
-const OPEN_CONTROL_TOPOLOGY_KINDS = Object.freeze(new Set([
-  TOPOLOGY_TRANSITION_KIND.SPLIT_HANDLE, TOPOLOGY_TRANSITION_KIND.MERGE_HANDLE,
-  TOPOLOGY_TRANSITION_KIND.DURABLE_ROW,
-]));
-const OPEN_CONTROL_ROWID_KIND = Object.freeze({WITHOUT: 'without_rowid', ROWID: 'rowid'});
 
 function localLeader(handler, request) {
   return selectLocalPartitionLeader(handler, request.partitionId);
@@ -444,14 +436,6 @@ function cohortMatchesOpenLeaderConsensus(release, census, local) {
     facts.leaderReplicaId === local.leaderReplicaId);
 }
 
-function hasValidOpenControlRowid(rowid) {
-  if (rowid?.kind === OPEN_CONTROL_ROWID_KIND.WITHOUT) return rowid.maximum === null;
-  if (rowid?.kind !== OPEN_CONTROL_ROWID_KIND.ROWID) return false;
-  return rowid.maximum === null || (typeof rowid.maximum === 'string' &&
-    PARTITION_STATEMENT_INTEGER_TEXT.CANONICAL_DECIMAL.test(rowid.maximum) &&
-    BigInt(rowid.maximum) < PARTITION_ROWID_LIMIT.CEILING);
-}
-
 function hasOpenControlMemberFacts(release, own, facts) {
   return facts?.outcome === OUTCOME.OBSERVED && facts.partitionId === release.partitionId &&
     facts.buildDigest === release.targetBuildDigest && Boolean(facts.membership) &&
@@ -471,12 +455,12 @@ function hasMatchingOpenControlSchema(own, facts) {
 }
 
 function hasNoNonTransientOpenControlDefect(release, own, facts) {
-  if (!hasOpenControlMemberFacts(release, own, facts)) return false;
-  const topologyOk = facts.topology === null ||
-    (typeof facts.topology === 'object' && OPEN_CONTROL_TOPOLOGY_KINDS.has(facts.topology.kind));
-  return topologyOk && Number.isSafeInteger(facts.membership.appliedIndex) &&
+  return hasOpenControlMemberFacts(release, own, facts) &&
+    !isTopologyBlockingRelease(facts, {originRequired: true}) &&
+    Number.isSafeInteger(facts.membership.appliedIndex) &&
     facts.membership.appliedIndex >= facts.origin.originIndex &&
-    hasValidOpenControlRowid(facts.rowid) && hasMatchingOpenControlSchema(own, facts);
+    rowidValid(facts.rowid) &&
+    hasMatchingOpenControlSchema(own, facts);
 }
 
 function canRefuseUnavailableOpenControl(service, release, own, cohort, census) {

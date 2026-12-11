@@ -30,7 +30,7 @@ documentClass: generated
 - [managed-source-replication-start-delivery.js](managed-source-replication-start-delivery.js) - Require a source START response that reached and completed its registered handler. (importers: many)
 - [managed-split-descriptor-cleanup.js](managed-split-descriptor-cleanup.js) - No leading comment; first export: PRE_CUTOVER_SPLIT_STATES. (importers: many)
 - [managed-split-metrics-provider.js](managed-split-metrics-provider.js) - The one QPM authority for automatic split/merge decisions. (importers: few)
-- [managed-split-retry-policy.js](managed-split-retry-policy.js) - Determine whether a persisted split or merge transition cannot be started or redriven yet because teardown/mirror... (importers: hub)
+- [managed-split-retry-policy.js](managed-split-retry-policy.js) - Determine whether a failed or unconfirmed descriptor cleanup or dissolution mutation result should remain retryable... (importers: hub)
 - [managed-split-sibling-descriptor.js](managed-split-sibling-descriptor.js) - Submit an issued TABLES plan subject through the ordinary descriptor write path. (importers: few)
 - [managed-split-sibling-plan.js](managed-split-sibling-plan.js) - TABLES records every operand before a sibling promotion can be submitted. (importers: few)
 - [managed-split-topology-adapter.js](managed-split-topology-adapter.js) - List authoritative partitions rows belonging to one table. (importers: few)

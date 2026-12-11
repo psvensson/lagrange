@@ -5,6 +5,7 @@ import {splitDescriptorWriteKey} from './partition-split-descriptor-command.js';
 import {siblingIntent} from './managed-split-sibling-plan.js';
 import {SIBLING_DESCRIPTOR_ACTION,
   isSiblingDescriptorReceiptFor, siblingDescriptorMutation} from './partition-sibling-descriptor-effect.js';
+import {isRetryableDescriptorCleanupResult} from './managed-split-retry-policy.js';
 
 const SIBLING_PLAN_MISMATCH = Object.freeze({
   MESSAGE: 'Sibling descriptor subject differs from the issued split plan',
@@ -28,8 +29,10 @@ function assertIssuedSiblingSubject(workflow, intent, action) {
   if (!intent || workflow.workflowId !== intent.workflowId || workflow.status !== state ||
       byId.has(undefined) || byId.size !== issued.length ||
       retained?.priorAttempt !== intent.priorAttempt) {
-    throw Object.assign(new Error(SIBLING_PLAN_MISMATCH.MESSAGE),
-      {code: SIBLING_PLAN_MISMATCH.CODE});
+    throw Object.assign(new Error(SIBLING_PLAN_MISMATCH.MESSAGE), {
+      code: SIBLING_PLAN_MISMATCH.CODE,
+      retryable: false,
+    });
   }
 }
 
@@ -50,8 +53,16 @@ async function submitSplitSiblingDescriptor(owner, workflow, subject, action) {
     }));
   const answer = result?.partitionResult;
   if (siblingReceiptUnconfirmed(result, answer, intent)) {
-    throw Object.assign(new Error(result?.error || UNCONFIRMED_SIBLING_EFFECT_MESSAGE),
-      {code: result?.errorCode || UNCONFIRMED_SIBLING_EFFECT_CODE, cause: result});
+    throw Object.assign(
+      new Error(
+        result?.error || UNCONFIRMED_SIBLING_EFFECT_MESSAGE,
+        result !== undefined ? {cause: result} : undefined,
+      ),
+      {
+        code: result?.errorCode || UNCONFIRMED_SIBLING_EFFECT_CODE,
+        retryable: isRetryableDescriptorCleanupResult(result),
+      },
+    );
   }
   return answer;
 }

@@ -109,21 +109,24 @@ test('a delayed split retirement on P leaves the reused child, retry and ' +
     if (partitionId === peer) peerPasses.push([record.metadata.workflowAttempt, record.fenceToken]);
     return teardown(id, record, partitionId);
   };
-  const finalizer = p.finalizeAbortedSplitChild.bind(p);
+  const gateway = p.getControlPlaneSystemTableGateway();
+  const submit = gateway.submitMutation.bind(gateway);
   const calls = [];
   let allowSuccessor = false;
-  p.finalizeAbortedSplitChild = async (record, id) => {
-    const attempt = record.metadata.workflowAttempt;
-    if (id === child) {
-      calls.push(attempt);
-      if (calls.length === 1 || (attempt !== first.workflowAttempt && !allowSuccessor)) {
-        throw Object.assign(
-          new Error('child destination unavailable at submission'),
-          {retryable: true},
-        );
+  gateway.submitMutation = async (mutation, options) => {
+    const intent = options?.splitDescriptorIntent;
+    if (intent?.action === 'finalizeChild' && intent.partitionId === child) {
+      calls.push(intent.workflowAttempt);
+      if (calls.length === 1 ||
+          (intent.workflowAttempt !== first.workflowAttempt && !allowSuccessor)) {
+        return {
+          success: false,
+          errorCode: 'LEADER_UNAVAILABLE',
+          error: 'child destination unavailable at submission',
+        };
       }
     }
-    return finalizer(record, id);
+    return submit(mutation, options);
   };
   let held;
   const acknowledge = p.acknowledgeAbortedSplitDescriptor.bind(p);
@@ -275,15 +278,19 @@ test('an exhausted descriptor-only cleanup obligation wakes on PARTITIONS ' +
   const first = store.metadata();
 
   let destinationAvailable = false;
-  const finalizer = p.finalizeAbortedSplitChild.bind(p);
-  p.finalizeAbortedSplitChild = async (record, id) => {
-    if (id === child && !destinationAvailable) {
-      throw Object.assign(
-        new Error('child destination unavailable at submission'),
-        {retryable: true},
-      );
+  const gateway = p.getControlPlaneSystemTableGateway();
+  const submit = gateway.submitMutation.bind(gateway);
+  gateway.submitMutation = async (mutation, options) => {
+    const intent = options?.splitDescriptorIntent;
+    if (intent?.action === 'finalizeChild' && intent.partitionId === child &&
+        !destinationAvailable) {
+      return {
+        success: false,
+        errorCode: 'LEADER_UNAVAILABLE',
+        error: 'child destination unavailable at submission',
+      };
     }
-    return finalizer(record, id);
+    return submit(mutation, options);
   };
 
   const failure = await p.acknowledgeSourceParticipant(workflowId, {

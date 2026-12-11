@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2678,
+    "unit": 2679,
     "integration": 140,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3062,
-  "digest": "fnv1a32-c0350f72",
+  "censusSize": 3063,
+  "digest": "fnv1a32-195157e1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1503,6 +1503,7 @@
     "test/partition/exact-shape-system-table-replacement.test.js": "unit",
     "test/partition/extracted-module-api-equivalence.property.test.js": "unit",
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": "integration",
+    "test/partition/group-retirement-cleanup-redrive-contracts.test.js": "unit",
     "test/partition/group-retirement-committed-node-and-lease-liveness.test.js": "unit",
     "test/partition/group-retirement-epoch-decode.test.js": "unit",
     "test/partition/group-retirement-provisioning-mark.test.js": "unit",

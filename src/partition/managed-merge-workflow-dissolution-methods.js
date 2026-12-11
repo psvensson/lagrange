@@ -11,6 +11,7 @@ import {
 import {
   reportGroupRetirementFailure,
 } from './group-retirement-redrive.js';
+import {isRetryableDescriptorCleanupResult} from './managed-split-retry-policy.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -227,9 +228,12 @@ class ManagedMergeWorkflowDissolutionMethods {
       const deleteWitness =
         await this.deleteSourcePartitionMetadata(sourcePartitionId);
       if (!this.isDissolutionWitnessPersisted(deleteWitness)) {
-        throw new Error(
-          MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
-          deleteWitness ? {cause: deleteWitness} : undefined,
+        throw Object.assign(
+          new Error(
+            MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
+            deleteWitness !== undefined ? {cause: deleteWitness} : undefined,
+          ),
+          {retryable: isRetryableDescriptorCleanupResult(deleteWitness)},
         );
       }
       await this.workflowCoordinator.acknowledgeOwnerOutcome(workflowId, {
@@ -482,8 +486,11 @@ class ManagedMergeWorkflowDissolutionMethods {
               await this.deleteSourcePartitionMetadata(targetPartitionId);
             if (deleteResult?.success !== true) {
               throw Object.assign(
-                new Error(MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING),
-                {cause: deleteResult},
+                new Error(
+                  MANAGED_MERGE_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
+                  deleteResult !== undefined ? {cause: deleteResult} : undefined,
+                ),
+                {retryable: isRetryableDescriptorCleanupResult(deleteResult)},
               );
             }
             await this.acknowledgeAbortedMergeTargetCleaned(workflow, targetPartitionId);

@@ -263,7 +263,8 @@ function releaseAnswer(outcome, request = {}, fields = {}) {
     phase: request.action ?? null, ...fields});
 }
 
-export {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained, originEqual,
-  releaseAnswer, releaseCensusDefect, participantReleaseGenerationValid,
-  releaseIdentityOf, releaseIdentityValid, releaseMemberIds,
-  sameReplicaGeneration, transactionReleaseProofValid};
+export {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained,
+  isTopologyBlockingRelease, originEqual, participantReleaseGenerationValid,
+  releaseAnswer, releaseCensusDefect, releaseIdentityOf, releaseIdentityValid,
+  releaseMemberIds, rowidValid, sameReplicaGeneration,
+  transactionReleaseProofValid};

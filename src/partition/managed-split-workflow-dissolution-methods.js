@@ -7,6 +7,7 @@ import {
 } from './managed-split-descriptor-cleanup.js';
 import {SIBLING_DESCRIPTOR_ACTION} from './partition-sibling-descriptor-effect.js';
 import {submitSplitSiblingDescriptor} from './managed-split-sibling-descriptor.js';
+import {isRetryableDescriptorCleanupResult} from './managed-split-retry-policy.js';
 import {RECORD_UNCHANGED, hasPendingSourceGrants, refuseRecordChange} from './managed-workflow-record-store.js';
 import {reportGroupRetirementFailure} from './group-retirement-redrive.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
@@ -352,9 +353,12 @@ class ManagedSplitWorkflowDissolutionMethods {
       const deleteWitness =
         await this.deletePartitionMetadata(sourcePartitionId);
       if (!this.isDissolutionWitnessPersisted(deleteWitness)) {
-        throw new Error(
-          MANAGED_SPLIT_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
-          deleteWitness ? {cause: deleteWitness} : undefined,
+        throw Object.assign(
+          new Error(
+            MANAGED_SPLIT_LOG_MSG.DISSOLUTION_WITNESS_MISSING,
+            deleteWitness !== undefined ? {cause: deleteWitness} : undefined,
+          ),
+          {retryable: isRetryableDescriptorCleanupResult(deleteWitness)},
         );
       }
       await this.workflowCoordinator.acknowledgeOwnerOutcome(workflowId, {
@@ -501,8 +505,17 @@ class ManagedSplitWorkflowDissolutionMethods {
         !Number.isSafeInteger(result.logIndex) || result.logIndex < 1 ||
         !Number.isSafeInteger(result.term) || result.term < 1 ||
         !intent) {
-      throw Object.assign(new Error(SPLIT_CLEANUP_ACK.RECEIPT_REQUIRED), {
-        code: SPLIT_CLEANUP_ACK.UNCONFIRMED_CODE, intent});
+      throw Object.assign(
+        new Error(
+          SPLIT_CLEANUP_ACK.RECEIPT_REQUIRED,
+          result !== undefined ? {cause: result} : undefined,
+        ),
+        {
+          code: SPLIT_CLEANUP_ACK.UNCONFIRMED_CODE,
+          intent,
+          retryable: isRetryableDescriptorCleanupResult(result),
+        },
+      );
     }
     return this.workflowCoordinator.updateWorkflow(workflow.workflowId, (record) => {
       if (record.status !== PARTITION_TRANSITION_STATE.FAILED ||
