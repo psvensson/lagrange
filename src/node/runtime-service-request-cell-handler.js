@@ -2,7 +2,7 @@ import {Buffer} from 'node:buffer';
 import {deflateRawSync} from 'node:zlib';
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
-import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {HEALTH_CHECK_MODE, HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {
   isDrainTimeoutError,
   isTargetOutcomeUncertainError,
@@ -618,6 +618,7 @@ async function handleRequestCellInvocation(handler, envelope, sourceNodeId = nul
     );
     const health = await handler.serviceRuntimeLifecycle.health(
       localReplica.replicaHandle,
+      {mode: HEALTH_CHECK_MODE.ADMISSION},
     );
     localReplica = assertCurrentRequestCellTarget(
       handler,

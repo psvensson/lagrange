@@ -1,6 +1,6 @@
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {SERVICE_PARTITION_ACCESS_KIND} from '../constants/index.js';
-import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
+import {HEALTH_CHECK_MODE, HEALTH_STATUS} from '../runtime/runtime-driver.js';
 import {translateDrainFailureError} from '../runtime/wasi-component-cell-drain.js';
 import {
   resolveLocalPartitionServicesForPartition,
@@ -670,7 +670,10 @@ async function admitCallCellInvocation(handler, envelope, receiverPhases) {
   const admittedCall = {...call, securityContext};
   let localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
   markCallCellReceiverPhase(receiverPhases, CALL_CELL_RECEIVER_PHASE.HEALTH_STARTED);
-  const health = await handler.serviceRuntimeLifecycle.health(localReplica.replicaHandle);
+  const health = await handler.serviceRuntimeLifecycle.health(
+    localReplica.replicaHandle,
+    {mode: HEALTH_CHECK_MODE.ADMISSION},
+  );
   markCallCellReceiverPhase(receiverPhases, CALL_CELL_RECEIVER_PHASE.HEALTH_ENDED);
   localReplica = assertCurrentCallCellTarget(handler, admittedCall, route, invocation);
   assertHealthyCallCellActual(health);

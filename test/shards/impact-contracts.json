@@ -2559,6 +2559,33 @@
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
       ]
+    },
+    "wasi-component-runtime-warm-efficiency": {
+      "description": "Shared compiled WebAssembly.Module caching per (derivation, memory_bytes), host-call paused adaptive CPU monitoring, 300 s idle TTL with pressure eviction, and HEALTH_CHECK_MODE.ADMISSION freshness checks span derivation, worker instantiation, slot-pool health, driver/lifecycle plumbing, and Request/Call Cell handlers.",
+      "owners": [
+        "src/runtime/wasi-component-derivation.js",
+        "src/runtime/wasi-component-core-memory-budget.js",
+        "src/runtime/wasi-component-cell-cpu-monitor.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasi-component-cell-worker.js",
+        "src/runtime/wasi-component-cell-slot-pool.js",
+        "src/runtime/wasi-component-cell-slot-pool-admission.js",
+        "src/runtime/runtime-driver.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/runtime/service-runtime-lifecycle-operation-methods.js",
+        "src/node/runtime-service-call-cell-handler.js",
+        "src/node/runtime-service-request-cell-handler.js"
+      ],
+      "tests": [
+        "test/runtime/wasi-component-runtime-warm-efficiency.test.js",
+        "test/runtime/wasi-component-derivation.test.js",
+        "test/runtime/wasi-component-startup-budget.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js",
+        "test/runtime/call-cell-worker.test.js",
+        "test/runtime/wasm-driver-contract-conformance.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js"
+      ]
     }
   },
   "coupledPairs": {
@@ -5569,6 +5596,44 @@
         "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
+    },
+    "wasi-component-runtime-warm-efficiency": {
+      "description": "Compiled WebAssembly.Module handoff, host-call paused adaptive CPU monitoring, and HEALTH_CHECK_MODE.ADMISSION freshness contract couple the derivation/runtime/worker/slot-pool owners with driver, lifecycle, and Request/Call Cell admission consumers.",
+      "endpoints": [
+        {
+          "id": "derivation-compile-cpu-monitor-and-worker",
+          "owners": [
+            "src/runtime/wasi-component-derivation.js",
+            "src/runtime/wasi-component-core-memory-budget.js",
+            "src/runtime/wasi-component-cell-cpu-monitor.js",
+            "src/runtime/wasi-component-cell-runtime.js",
+            "src/runtime/wasi-component-cell-worker.js",
+            "src/runtime/wasi-component-cell-slot-pool.js",
+            "src/runtime/wasi-component-cell-slot-pool-admission.js"
+          ]
+        },
+        {
+          "id": "driver-lifecycle-and-handler-admission-health",
+          "owners": [
+            "src/runtime/runtime-driver.js",
+            "src/runtime/wasm-component-driver.js",
+            "src/runtime/service-runtime-lifecycle-operation-methods.js",
+            "src/node/runtime-service-call-cell-handler.js",
+            "src/node/runtime-service-request-cell-handler.js"
+          ]
+        }
+      ],
+      "contract": "wasi-component-runtime-warm-efficiency",
+      "witnessTests": [
+        "test/runtime/wasi-component-runtime-warm-efficiency.test.js",
+        "test/runtime/wasi-component-derivation.test.js",
+        "test/runtime/wasi-component-startup-budget.test.js",
+        "test/runtime/wasi-component-cell-slot-pool.test.js",
+        "test/runtime/minimal-deployment-request-cell-runtime-readiness.test.js",
+        "test/runtime/call-cell-worker.test.js",
+        "test/runtime/wasm-driver-contract-conformance.test.js",
+        "test/node/call-cell-receiver-phase-telemetry.test.js"
       ]
     }
   }

@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2687,
+    "unit": 2688,
     "integration": 142,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-7e59c4df",
+  "censusSize": 3074,
+  "digest": "fnv1a32-3d7a92cd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -2586,6 +2586,7 @@
     "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "unit",
     "test/runtime/wasi-component-cell-slot-pool.test.js": "unit",
     "test/runtime/wasi-component-derivation.test.js": "unit",
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": "unit",
     "test/runtime/wasi-component-startup-budget.test.js": "unit",
     "test/runtime/wasm-api-compat.test.js": "unit",
     "test/runtime/wasm-component-driver.test.js": "unit",

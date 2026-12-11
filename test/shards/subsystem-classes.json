@@ -16,7 +16,7 @@
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 191,
+    "services-runtime": 192,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-e2f4b3c0",
+  "censusSize": 3074,
+  "digest": "fnv1a32-fa4a516d",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-66f34576",
+  "observationDigest": "fnv1a32-b4e6e426",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2605,6 +2605,7 @@
     "test/runtime/wasi-component-cell-slot-pool-overload-admission.test.js": "services-runtime",
     "test/runtime/wasi-component-cell-slot-pool.test.js": "services-runtime",
     "test/runtime/wasi-component-derivation.test.js": "services-runtime",
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": "services-runtime",
     "test/runtime/wasi-component-startup-budget.test.js": "services-runtime",
     "test/runtime/wasm-api-compat.test.js": "services-runtime",
     "test/runtime/wasm-component-driver.test.js": "services-runtime",
@@ -31497,6 +31498,20 @@
         "src/rebalancer/runtime-service-replica-identity.js",
         "src/runtime/wasi-component-cell-runtime.js",
         "test/wasm-service/runtime-service-replica-handle.js"
+      ]
+    },
+    "test/runtime/wasi-component-runtime-warm-efficiency.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "test/wasm-service/fixtures/call-cell-world/guest.js"
+      ],
+      "directories": [
+        "wit"
       ]
     },
     "test/runtime/wasi-component-startup-budget.test.js": {

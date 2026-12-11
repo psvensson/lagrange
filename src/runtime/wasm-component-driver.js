@@ -28,6 +28,7 @@ import {
   PREPARE_STATUS,
   START_STATUS,
   HEALTH_STATUS,
+  HEALTH_CHECK_MODE,
 } from './runtime-driver.js';
 import {DriverValidationError, DriverLifecycleError} from './runtime-driver-errors.js';
 import {
@@ -490,7 +491,7 @@ class WasmComponentDriver extends RuntimeDriver {
       await this._componentRuntime.start(runtimeCellFor(requestCell));
       if (this._serviceGenerations.get(serviceId) !== generation ||
           this._requestCells.get(serviceId) !== requestCell ||
-          !await this._componentRuntime.health(serviceId) ||
+          !await this._componentRuntime.health(serviceId, {mode: HEALTH_CHECK_MODE.ADMISSION}) ||
           this._serviceGenerations.get(serviceId) !== generation ||
           isDriverServiceDraining(this, serviceId)) {
         throw new Error(WASM_COMPONENT_ERROR.NOT_STARTED);
@@ -635,11 +636,11 @@ class WasmComponentDriver extends RuntimeDriver {
     });
   }
 
-  async #probeRunningHealth(serviceId) {
+  async #probeRunningHealth(serviceId, options) {
     const requestCell = this._requestCells.get(serviceId);
     const lifecycle = this._lifecycles.get(serviceId);
     const replica = requestCell ?
-      await this._componentRuntime.health(serviceId) :
+      await this._componentRuntime.health(serviceId, options) :
       lifecycle ? lifecycle.getReplica(serviceId) : true;
     if (!replica) this._running.delete(serviceId);
     return replica ? {status: HEALTH_STATUS.HEALTHY} : {
@@ -651,9 +652,10 @@ class WasmComponentDriver extends RuntimeDriver {
   /**
    * Check health of a wasm_component service replica.
    * @param {Object} replicaContext - Must include {serviceId}.
+   * @param {Object} [options] - Optional health check options ({mode}).
    * @return {Promise<{status: string, detail?: string}>}
    */
-  async health(replicaContext) {
+  async health(replicaContext, options) {
     let result;
     const serviceId = replicaContext && typeof replicaContext === 'object' ?
       resolveDriverServiceId(replicaContext) : null;
@@ -675,7 +677,7 @@ class WasmComponentDriver extends RuntimeDriver {
         detail: buildDriverServiceScopedError(WASM_COMPONENT_ERROR.NOT_STARTED, serviceId),
       };
     } else {
-      result = await this.#probeRunningHealth(serviceId);
+      result = await this.#probeRunningHealth(serviceId, options);
     }
     return result;
   }

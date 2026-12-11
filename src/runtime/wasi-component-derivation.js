@@ -37,6 +37,8 @@ import {
   WASI_COMPONENT_CELL_ERROR_CODE,
   WasiComponentCellError,
 } from './wasi-component-cell-errors.js';
+import {capComponentCoreMemory} from
+  './wasi-component-core-memory-budget.js';
 
 // Part of every derivation key. A guard test pins it to package.json.
 const DERIVATION_TOOLCHAIN = '@bytecodealliance/jco-transpile@0.4.2';
@@ -103,6 +105,10 @@ const DERIVATION_WORKER_SOURCE_FILE = 'wasi-component-derivation-worker.js';
 const DERIVATION_WORKER_BUNDLE_FILE = 'component-derivation-worker.bundle.mjs';
 const DIGEST_ALGORITHM = 'sha256';
 const DIGEST_ENCODING = 'hex';
+const BASE64_ENCODING = 'base64';
+const GLUE_DATA_URL_PREFIX = 'data:text/javascript;base64,';
+const GLUE_FILE_SUFFIX = '.js';
+const MAX_COMPILED_BUDGET_VARIANTS_PER_ENTRY = 8;
 const KEY_SEPARATOR = '\u0000';
 const DERIVATION_MODULE_DIR = resolveModuleDirectory(resolveModuleDirectory);
 
@@ -168,6 +174,60 @@ function resolveDerivationWorkerPath() {
   });
 }
 
+function resolveDerivedEntryForCompilation(owner, derivation, memoryBytes, world) {
+  if (!derivation ||
+      derivation.outcome !== DERIVATION_OUTCOME.DERIVED ||
+      !derivation.files) {
+    throw new WasiComponentCellError(
+      WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
+      DERIVATION_ERROR_MESSAGE.FAILED,
+    );
+  }
+  if (!Number.isSafeInteger(memoryBytes) || memoryBytes <= 0) {
+    throw new WasiComponentCellError(
+      WASI_COMPONENT_CELL_ERROR_CODE.BUDGET_EXHAUSTED,
+      `Binding memory_bytes budget invalid (${memoryBytes})`,
+    );
+  }
+  const entry = derivation.key === undefined ?
+    null : owner.entries.get(derivation.key);
+  if (!entry || entry.state !== DERIVATION_STATE.DERIVED || entry.world !== world) {
+    throw new WasiComponentCellError(
+      DERIVATION_ERROR_CODE.UNAVAILABLE,
+      DERIVATION_ERROR_MESSAGE.UNAVAILABLE,
+    );
+  }
+  return entry;
+}
+
+function capAndEncodeComponentModules(files, memoryBytes, world) {
+  const glueFileName = `${world}${GLUE_FILE_SUFFIX}`;
+  const glueBytes = files[glueFileName];
+  if (!glueBytes) {
+    throw new WasiComponentCellError(
+      WASI_COMPONENT_CELL_ERROR_CODE.START_FAILED,
+      `Derived component glue '${glueFileName}' is unavailable`,
+    );
+  }
+  const boundedCoreModules = capComponentCoreMemory(files, memoryBytes);
+  const glueModuleUrl =
+    `${GLUE_DATA_URL_PREFIX}${Buffer.from(glueBytes).toString(BASE64_ENCODING)}`;
+  return {boundedCoreModules, glueModuleUrl};
+}
+
+async function compileBoundedCoreModules(boundedCoreModules, glueModuleUrl) {
+  const compiledEntries = await Promise.all(
+    Object.entries(boundedCoreModules).map(async ([name, bytes]) => [
+      name,
+      await globalThis.WebAssembly.compile(bytes),
+    ]),
+  );
+  return Object.freeze({
+    compiledModules: Object.freeze(Object.fromEntries(compiledEntries)),
+    glueModuleUrl,
+  });
+}
+
 class WasiComponentDerivationOwner {
   constructor() {
     this.workerPath = resolveDerivationWorkerPath();
@@ -176,7 +236,7 @@ class WasiComponentDerivationOwner {
     this.holderKeys = new Map();
     this.lane = Promise.resolve();
     this.counts = {
-      cancelled: 0, completed: 0, refused: 0, runs: 0, unavailable: 0,
+      cancelled: 0, compiles: 0, completed: 0, refused: 0, runs: 0, unavailable: 0,
     };
   }
 
@@ -221,6 +281,7 @@ class WasiComponentDerivationOwner {
     const entry = {
       bytes: component.bytes,
       byteLength: component.bytes.byteLength,
+      compiledByMemoryBytes: new Map(),
       holders: new Set(),
       key,
       state: DERIVATION_STATE.QUEUED,
@@ -295,8 +356,11 @@ class WasiComponentDerivationOwner {
       worker.once(DERIVATION_WORKER_EVENT.ONLINE, scheduleCpuSample);
       worker.on(DERIVATION_WORKER_EVENT.MESSAGE, (message) => {
         finish(message.type === DERIVATION_WORKER_MESSAGE.DERIVED ?
-          Object.freeze({files: message.files,
-            outcome: DERIVATION_OUTCOME.DERIVED}) :
+          Object.freeze({
+            files: message.files,
+            key: entry.key,
+            outcome: DERIVATION_OUTCOME.DERIVED,
+          }) :
           refused(DERIVATION_ERROR_CODE.FAILED,
             message.message || DERIVATION_ERROR_MESSAGE.FAILED,
             {componentBytes: entry.byteLength}));
@@ -326,9 +390,47 @@ class WasiComponentDerivationOwner {
     if (entry.holders.size === 0) this.enforceRetention();
   }
 
+  compileForMemoryBudget(derivation, memoryBytes, world) {
+    let entry;
+    try {
+      entry = resolveDerivedEntryForCompilation(this, derivation, memoryBytes, world);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    const compiledByMemoryBytes = entry.compiledByMemoryBytes;
+    const existing = compiledByMemoryBytes.get(memoryBytes);
+    if (existing) {
+      compiledByMemoryBytes.delete(memoryBytes);
+      compiledByMemoryBytes.set(memoryBytes, existing);
+      return existing;
+    }
+    let encoded;
+    try {
+      encoded = capAndEncodeComponentModules(derivation.files, memoryBytes, world);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    this.counts.compiles += 1;
+    const compilePromise = compileBoundedCoreModules(
+      encoded.boundedCoreModules,
+      encoded.glueModuleUrl,
+    );
+    if (compiledByMemoryBytes.size >= MAX_COMPILED_BUDGET_VARIANTS_PER_ENTRY) {
+      compiledByMemoryBytes.delete(compiledByMemoryBytes.keys().next().value);
+    }
+    compiledByMemoryBytes.set(memoryBytes, compilePromise);
+    compilePromise.catch(() => {
+      if (compiledByMemoryBytes.get(memoryBytes) === compilePromise) {
+        compiledByMemoryBytes.delete(memoryBytes);
+      }
+    });
+    return compilePromise;
+  }
+
   // A non-retained outcome drops the entry and its holders' claims, so the
   // next acquire of the key enqueues a fresh derivation.
   forget(entry) {
+    entry.compiledByMemoryBytes.clear();
     if (this.entries.get(entry.key) === entry) this.entries.delete(entry.key);
     for (const holderId of entry.holders) {
       if (this.holderKeys.get(holderId) === entry.key) {
@@ -345,6 +447,7 @@ class WasiComponentDerivationOwner {
     for (const entry of unheld) {
       if (retainedBytes <= DERIVATION_RETAINED_UNHELD_BYTES) return;
       retainedBytes -= entry.filesBytes;
+      entry.compiledByMemoryBytes.clear();
       this.entries.delete(entry.key);
     }
   }
@@ -352,20 +455,23 @@ class WasiComponentDerivationOwner {
   telemetry() {
     let inFlight = 0;
     let retained = 0;
+    let compiledRetained = 0;
     for (const entry of this.entries.values()) {
       if (entry.state === DERIVATION_STATE.QUEUED ||
           entry.state === DERIVATION_STATE.RUNNING) {
         inFlight += 1;
       } else if (entry.state === DERIVATION_STATE.DERIVED) {
         retained += 1;
+        compiledRetained += entry.compiledByMemoryBytes.size;
       }
     }
-    return Object.freeze({...this.counts, inFlight, retained});
+    return Object.freeze({...this.counts, compiledRetained, inFlight, retained});
   }
 
   async shutdown() {
     const terminations = [];
     for (const entry of [...this.entries.values()]) {
+      entry.compiledByMemoryBytes.clear();
       if (entry.state === DERIVATION_STATE.QUEUED) {
         this.settle(entry, cancelledOutcome());
       } else if (entry.state === DERIVATION_STATE.RUNNING) {
