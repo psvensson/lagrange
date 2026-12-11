@@ -22,6 +22,16 @@ import {pathToFileURL} from 'node:url';
 import {CONFIGS} from './model-tlc-configs.js';
 import {TLC_NO_ERROR_VERDICT} from './model-tlc-constants.js';
 import {deterministicTlcOutputTail} from './model-tlc-output-tail.js';
+import {
+  HEADROOM,
+  THERMAL_REFUSAL_EXIT,
+  THERMAL_SKIP_ENV,
+  THERMAL_STATE,
+  formatThermalOutcome,
+  readThermalHeadroom,
+  waitForThermalHeadroomAsync,
+} from './checks/wait-for-thermal-headroom.js';
+import {resolveThermalConcurrency} from './checks/thermal-watchdog.js';
 
 const JAR_PATH = process.env.TLA_TOOLS_JAR ||
   path.resolve('tools', 'tla2tools.jar');
@@ -55,6 +65,7 @@ const MISSING_MODE_PROBLEM =
 const UNEXPECTED_ARGUMENT_PREFIX = 'model-tlc: unexpected argument: ';
 const UNKNOWN_MODE_PREFIX = 'model-tlc: unknown registered mode: ';
 const OPTION_PREFIX = '--';
+const NEWLINE = '\n';
 
 function modeArgumentIndexes(argv) {
   const indexes = [];
@@ -167,11 +178,38 @@ function cleanTraceArtifacts(modulePath) {
   }
 }
 
-function tlcWorkerCount(configCount) {
-  if (process.env[INVOCATION_LOG_ENV] || configCount <= SERIAL_TLC_WORKERS) {
+export function tlcWorkerCount(
+  configCount,
+  {env = process.env, reading = null, availableParallelism = os.availableParallelism()} = {},
+) {
+  if (env[INVOCATION_LOG_ENV] || configCount <= SERIAL_TLC_WORKERS) {
     return SERIAL_TLC_WORKERS;
   }
-  return Math.min(os.availableParallelism(), MAX_PARALLEL_TLC_WORKERS, configCount);
+  const thermalReading = reading ?? (env[THERMAL_SKIP_ENV] ?
+    {state: THERMAL_STATE.SKIPPED} : readThermalHeadroom({preferSysfs: true}));
+  const thermalCap = resolveThermalConcurrency({
+    reading: thermalReading,
+    defaultMax: MAX_PARALLEL_TLC_WORKERS,
+    measuredMax: SERIAL_TLC_WORKERS,
+  });
+  return Math.min(availableParallelism, thermalCap, configCount);
+}
+
+async function requireTlcThermalHeadroom({
+  env = process.env,
+  waitForThermal = waitForThermalHeadroomAsync,
+  log = (line) => process.stderr.write(`${line}${NEWLINE}`),
+} = {}) {
+  const thermal = await waitForThermal({
+    env,
+    log,
+    read: () => readThermalHeadroom({preferSysfs: true}),
+  });
+  if (thermal.outcome === HEADROOM.EXHAUSTED) {
+    const error = new Error(formatThermalOutcome(thermal));
+    error.exitCode = THERMAL_REFUSAL_EXIT;
+    throw error;
+  }
 }
 
 function groupConfigsByModuleDir(selectedConfigs) {
@@ -185,14 +223,24 @@ function groupConfigsByModuleDir(selectedConfigs) {
   return [...queues.values()];
 }
 
-async function runSelectedTlcConfigs(selectedConfigs) {
+export async function runSelectedTlcConfigs(selectedConfigs, {
+  env = process.env,
+  reading = null,
+  waitForThermal = waitForThermalHeadroomAsync,
+  runConfig = runTlc,
+  cleanTrace = cleanTraceArtifacts,
+  log = (line) => process.stderr.write(`${line}${NEWLINE}`),
+} = {}) {
   const runs = new Array(selectedConfigs.length);
-  const workerCount = tlcWorkerCount(selectedConfigs.length);
+  const workerCount = tlcWorkerCount(selectedConfigs.length, {env, reading});
+  const executeConfig = async (config, index) => {
+    await requireTlcThermalHeadroom({env, waitForThermal, log});
+    runs[index] = await runConfig(config);
+    cleanTrace(config.module);
+  };
   if (workerCount === SERIAL_TLC_WORKERS) {
     for (let index = 0; index < selectedConfigs.length; index += 1) {
-      const config = selectedConfigs[index];
-      runs[index] = await runTlc(config);
-      cleanTraceArtifacts(config.module);
+      await executeConfig(selectedConfigs[index], index);
     }
     return runs;
   }
@@ -203,8 +251,7 @@ async function runSelectedTlcConfigs(selectedConfigs) {
       const queue = queues[nextQueue];
       nextQueue += 1;
       for (const {config, index} of queue) {
-        runs[index] = await runTlc(config);
-        cleanTraceArtifacts(config.module);
+        await executeConfig(config, index);
       }
     }
   };
@@ -311,7 +358,8 @@ function isDirectRun() {
 
 if (isDirectRun()) {
   main().catch((err) => {
-    console.error(err.stack || String(err));
-    process.exit(1);
+    const isThermalRefusal = err?.exitCode === THERMAL_REFUSAL_EXIT;
+    console.error(isThermalRefusal ? err.message : (err?.stack || String(err)));
+    process.exit(Number.isInteger(err?.exitCode) ? err.exitCode : 1);
   });
 }

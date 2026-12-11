@@ -21,14 +21,13 @@ import {executeLocalCorpus} from './checks/local-corpus-execution.js';
 import {LOCAL_CORPUS_STATE, LOCAL_CORPUS_SUFFIX, failedAssertionFile, failedExecutionState,
   corpusStateDirectoryExists, observedGroup, ownsCorpusLeader, readLocalCorpusRecord,
   requireGroupTermination, withCorpusMutation} from './checks/local-corpus-observation.js';
-import {
-  CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
-  CONTROLLER_RESERVATION_REFUSAL_EXIT, acquireExclusiveControllerLease, formatReservationOutcome,
-} from './lab/controller-reservation.js';
-import {
-  HEADROOM, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitForThermalHeadroom,
-} from './checks/wait-for-thermal-headroom.js';
-import {runSupervisedSync} from './checks/thermal-watchdog.js';
+import {CONTROLLER_RESERVATION_KIND, CONTROLLER_RESERVATION_OUTCOME,
+  CONTROLLER_RESERVATION_REFUSAL_EXIT, acquireExclusiveControllerLease, formatReservationOutcome}
+  from './lab/controller-reservation.js';
+import {HEADROOM, THERMAL_REFUSAL_EXIT, formatThermalOutcome, waitForThermalHeadroom}
+  from './checks/wait-for-thermal-headroom.js';
+import {resolveThermalConcurrency, runSupervisedSync} from './checks/thermal-watchdog.js';
+import {LANE_JOBS_CAP_ENV} from './checks/test-resource-classification-constants.js';
 
 const RECEIPT_REFUSAL = Object.freeze({
   INVALID_HEAD: 'publish: invalid receipt head',
@@ -52,8 +51,7 @@ const PUBLISH_LINE_PREFIX = '[publish] ';
 const PUBLISH_INITIAL_STAGE = 'preflight';
 const PUBLISH_MILLISECONDS_PER_SECOND = 1000;
 const PUBLISH_NOT_PUSHED_NOTE =
-  'nothing was pushed unless the failed stage is AFTER ' +
-  '"pushing HEAD to origin/main"';
+  'nothing was pushed unless the failed stage is AFTER "pushing HEAD to origin/main"';
 const NEWLINE = '\n';
 const PUBLISH_SHORT_SHA_LENGTH = 9;
 const PUBLISH_STAGE_LABEL = Object.freeze({
@@ -70,8 +68,7 @@ const PUBLISH_STAGE_LABEL = Object.freeze({
 });
 let currentPublishStage = PUBLISH_INITIAL_STAGE;
 function publishElapsedSeconds() {
-  return Math.round(
-    (Date.now() - PUBLISH_STARTED_AT_MS) / PUBLISH_MILLISECONDS_PER_SECOND);
+  return Math.round((Date.now() - PUBLISH_STARTED_AT_MS) / PUBLISH_MILLISECONDS_PER_SECOND);
 }
 function publishStage(label) {
   currentPublishStage = label;
@@ -147,8 +144,7 @@ const RERUN_OUTSTANDING_ARGUMENT = '--rerun-outstanding';
 const POST_MERGE_OPTIONS = Object.freeze(['postMerge', 'rerunOutstanding']);
 const STATUS_COMMAND = 'status';
 const PORCELAIN_ARGUMENT = '--porcelain';
-const DIRTY_GATE_ERROR =
-  'publish: pre-push gate mutated the exact-HEAD worktree';
+const DIRTY_GATE_ERROR = 'publish: pre-push gate mutated the exact-HEAD worktree';
 const MISSING_VALUE_ERROR = 'publish: option requires a value: ';
 const ALLOW_MISSING_DATA_ARGUMENT = '--allow-missing-data';
 const DATA_DIRECTORY = 'data';
@@ -185,12 +181,12 @@ const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arrayFind = Function.call.bind(Array.prototype.find);
 const stringEndsWith = Function.call.bind(String.prototype.endsWith);
-const DEPENDENCY_LINK_ERROR =
-  'publish: pre-push gate mutated the temporary dependency link';
+const DEPENDENCY_LINK_ERROR = 'publish: pre-push gate mutated the temporary dependency link';
 const DIRECTORY_LINK_TYPE = 'dir';
 const FILE_LINK_TYPE = 'file';
 const PUBLISH_RESERVATION_PREFIX = 'publish ';
 const PUBLISH_RESERVATION_MINUTES = 15;
+const CONTROLLER_LANE_CAP = Object.freeze({UNMEASURED: 4, MEASURED: 2});
 
 function childOptions(options) {
   return {
@@ -376,15 +372,13 @@ function retainGateDiagnostics(root, worktree, head) {
     const replaced = fs.existsSync(destination);
     fs.rmSync(destination, {recursive: true, force: true});
     fs.mkdirSync(destination, {recursive: true});
-    fs.copyFileSync(
-      path.join(source, newest), path.join(destination, newest));
+    fs.copyFileSync(path.join(source, newest), path.join(destination, newest));
     kept = replaced ? `${destination}${GATE_DIAGNOSTIC_REPLACED}` : destination;
     const age = (name) => -fs.statSync(path.join(parent, name)).mtimeMs;
     const older = arraySort(fs.readdirSync(parent), (left, right) => age(left) - age(right))
       .slice(GATE_DIAGNOSTIC_KEEP);
     for (const name of older) fs.rmSync(path.join(parent, name), {recursive: true, force: true});
-    const report = JSON.parse(
-      fs.readFileSync(path.join(source, newest), UTF8));
+    const report = JSON.parse(fs.readFileSync(path.join(source, newest), UTF8));
     const failing = arrayFind(report.commands || [],
       (command) => command.status === ACCEPTANCE_PROOF.STATUS_FAIL);
     const artifact = failing &&
@@ -426,9 +420,15 @@ function verifyGateCheckoutIntegrity(root, worktree, head, dependencyLinks) {
   return new Error(`${DIRTY_GATE_ERROR}${NEWLINE}${gateStatus}`);
 }
 
-function gateExactHead(run, root, worktree, head, remoteBefore, args, reservationEnv = {}) {
+function gateExactHead(run, root, worktree, head, remoteBefore, args,
+  reservationEnv = {}, thermalReading = null) {
   const dependencyLinks = linkWorkspaceDependencies(root, worktree);
   const gateEnv = {...firstPublicationGateEnvironment(), ...reservationEnv};
+  const laneCap = resolveThermalConcurrency({reading: thermalReading,
+    defaultMax: CONTROLLER_LANE_CAP.UNMEASURED, measuredMax: CONTROLLER_LANE_CAP.MEASURED});
+  if (gateEnv[LANE_JOBS_CAP_ENV] === undefined && laneCap < CONTROLLER_LANE_CAP.UNMEASURED) {
+    gateEnv[LANE_JOBS_CAP_ENV] = String(laneCap);
+  }
   gateEnv[WORKSPACE_INJECTION_ENV] = GATE_WORKSPACE_DIRECTORIES.join(INJECTION_SEPARATOR);
   if (args.fixesRed) gateEnv.LAGRANGE_PUSH_ON_RED = ENABLED_ENV_VALUE;
   const preparation = prepareProofCheckout(worktree, {env: gateEnv});
@@ -470,9 +470,7 @@ function pushGatedHead(run, root, worktree, head, gateEnv, queryCi) {
     recordProvedCorpus(run, root, worktree, head);
   }
   if (remoteAfter !== head) {
-    throw new Error(
-      `publish: remote verification failed (expected ${head}, got ${remoteAfter})`,
-    );
+    throw new Error(`publish: remote verification failed (expected ${head}, got ${remoteAfter})`);
   }
   pruneTestOutput(run, root);
   const ciUrl = queryCi === false ? '' : ciRunUrl(run, root, head);
@@ -1169,8 +1167,9 @@ export function publishExactHead(root, args = {}, options = {}) {
     added = true;
     publishStage(PUBLISH_STAGE_LABEL.RUN_GATE);
     // An operator's request holds for this gate alone, however it ends.
-    const gateEnv = withRerunRequest(root, head, args.rerunOutstanding,
-      () => gateExactHead(run, root, worktree, head, remoteBefore, args, reservation.env));
+    const gateEnv = withRerunRequest(root, head, args.rerunOutstanding, () =>
+      gateExactHead(run, root, worktree, head, remoteBefore, args, reservation.env,
+        thermal.reading));
     publishStage(PUBLISH_STAGE_LABEL.PUSH);
     const {ciUrl, remoteAfter} = pushGatedHead(run, root, worktree, head, gateEnv, options.queryCi);
     // Daytime publishes supersede any stale prior full-corpus run for an older

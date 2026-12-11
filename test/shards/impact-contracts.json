@@ -2561,13 +2561,15 @@
       ]
     },
     "controller-heavy-admission-and-thermal-guard": {
-      "description": "Atomic exclusive controller admission, fail-closed load and thermal gating, dual-NVMe hysteresis cooldown, and live 5s thermal watchdog supervision across static audits, publication, landing, and test continuation.",
+      "description": "Atomic exclusive controller admission, fail-closed load and thermal gating, dual-NVMe hysteresis cooldown, live 5s thermal watchdog supervision, and measured-host concurrency caps across static audits, acceptance manifests, TLC model runs, publication, landing, and test continuation.",
       "owners": [
         "scripts/lab/controller-reservation.js",
         "scripts/checks/wait-for-load-headroom.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/checks/thermal-watchdog.js",
         "scripts/checks/run-static-audits.js",
+        "scripts/checks/acceptance-proof-manifest-runner.js",
+        "scripts/model-tlc.js",
         "scripts/publish-head.js",
         "scripts/solve/guards.js",
         "scripts/test-execution-retention.js"
@@ -2576,7 +2578,9 @@
         "test/scripts/controller-reservation.test.js",
         "test/scripts/wait-for-load-headroom.test.js",
         "test/scripts/thermal-watchdog-and-admission.test.js",
-        "test/scripts/run-classified-test-files.test.js"
+        "test/scripts/run-classified-test-files.test.js",
+        "test/scripts/model-tlc-mode-selection.test.js",
+        "test/scripts/acceptance-proof-manifest-runner.test.js"
       ]
     }
   },
@@ -5591,7 +5595,7 @@
       ]
     },
     "controller-heavy-admission-and-thermal-guard": {
-      "description": "Controller exclusive-lease, load-gate, and dual-NVMe thermal watchdog owners change together with their static-audit, publication, landing, and retention consumers.",
+      "description": "Controller exclusive-lease, load-gate, and dual-NVMe thermal watchdog owners change together with their static-audit, acceptance-manifest, TLC model-checker, publication, landing, and retention consumers.",
       "endpoints": [
         {
           "id": "controller-admission-and-thermal-owners",
@@ -5606,6 +5610,8 @@
           "id": "heavy-job-admission-and-watchdog-consumers",
           "owners": [
             "scripts/checks/run-static-audits.js",
+            "scripts/checks/acceptance-proof-manifest-runner.js",
+            "scripts/model-tlc.js",
             "scripts/publish-head.js",
             "scripts/solve/guards.js",
             "scripts/test-execution-retention.js"
@@ -5617,7 +5623,9 @@
         "test/scripts/controller-reservation.test.js",
         "test/scripts/wait-for-load-headroom.test.js",
         "test/scripts/thermal-watchdog-and-admission.test.js",
-        "test/scripts/run-classified-test-files.test.js"
+        "test/scripts/run-classified-test-files.test.js",
+        "test/scripts/model-tlc-mode-selection.test.js",
+        "test/scripts/acceptance-proof-manifest-runner.test.js"
       ]
     }
   }
