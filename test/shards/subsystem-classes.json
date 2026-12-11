@@ -12,11 +12,11 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 328,
+    "placement-rebalance": 329,
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 191,
+    "services-runtime": 192,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-e2f4b3c0",
+  "censusSize": 3075,
+  "digest": "fnv1a32-612ad08f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-66f34576",
+  "observationDigest": "fnv1a32-57aba8c9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2405,6 +2405,7 @@
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "placement-rebalance",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "placement-rebalance",
     "test/rebalancer/replica-status-completeness.property.test.js": "placement-rebalance",
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": "placement-rebalance",
     "test/rebalancer/required-entity-operation-observation.test.js": "placement-rebalance",
     "test/rebalancer/reservation-expiry-operation-aware.test.js": "placement-rebalance",
     "test/rebalancer/reservation-fail-closed-dispatch-gate.test.js": "placement-rebalance",
@@ -2846,6 +2847,7 @@
     "test/service/request-binding-route-resolver.test.js": "services-runtime",
     "test/service/request-cell-call-bridge.test.js": "services-runtime",
     "test/service/request-cell-http-adapter.test.js": "services-runtime",
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": "services-runtime",
     "test/service/retained-read-view-generation-custody.test.js": "services-runtime",
     "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "services-runtime",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "services-runtime",
@@ -29482,6 +29484,18 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js"
+      ]
+    },
     "test/rebalancer/required-entity-operation-observation.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -35911,6 +35925,21 @@
         "src/constants/unified-service-lifecycle.js",
         "src/control-plane/owners/request-binding-service-definition-contract.js",
         "src/service/request-binding-route-resolver.js"
+      ]
+    },
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schema-sql.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/cache/read-only-system-table-cache.js",
+        "src/constants/unified-service-lifecycle.js",
+        "src/control-plane/owners/request-binding-service-definition-contract.js",
+        "src/runtime/runtime-driver-registry.js",
+        "src/runtime/service-runtime-lifecycle.js",
+        "src/runtime/wasi-component-cell-runtime.js",
+        "src/runtime/wasm-component-driver.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/request-cell-http-adapter.js"
       ]
     },
     "test/service/retained-read-view-generation-custody.test.js": {

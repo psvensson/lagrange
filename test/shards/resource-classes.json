@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3046,
+    "ordinary": 3048,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-4e349df3",
+  "censusSize": 3075,
+  "digest": "fnv1a32-d931fbea",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2385,6 +2385,7 @@
     "test/rebalancer/replica-removal-deferral-dispatch-reconcile.test.js": "ordinary",
     "test/rebalancer/replica-retirement-terminal-actuals-coherence.test.js": "ordinary",
     "test/rebalancer/replica-status-completeness.property.test.js": "ordinary",
+    "test/rebalancer/request-binding-ingress-placement-policy.test.js": "ordinary",
     "test/rebalancer/required-entity-operation-observation.test.js": "ordinary",
     "test/rebalancer/reservation-expiry-operation-aware.test.js": "ordinary",
     "test/rebalancer/reservation-fail-closed-dispatch-gate.test.js": "ordinary",
@@ -2826,6 +2827,7 @@
     "test/service/request-binding-route-resolver.test.js": "ordinary",
     "test/service/request-cell-call-bridge.test.js": "ordinary",
     "test/service/request-cell-http-adapter.test.js": "ordinary",
+    "test/service/request-cell-ingress-colocation-and-hotpath.test.js": "ordinary",
     "test/service/retained-read-view-generation-custody.test.js": "ordinary",
     "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js": "ordinary",
     "test/service/scenario-b-compiled-risk-decision-journey.test.js": "ordinary",

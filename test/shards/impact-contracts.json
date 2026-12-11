@@ -2559,6 +2559,34 @@
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
       ]
+    },
+    "request-cell-ingress-colocation-and-hotpath": {
+      "description": "Core request-binding ingress-colocated placement policy (clamp(readyNodeCount, 3, 7) for request bindings only), BootstrapAPI localNodeIdProvider wiring and local-replica routing preference with pre-execution failover, attempt-1 context deduplication, bounded keyed pin eviction, cache-versioned binding route projection invalidation, and fast Z_BEST_SPEED receiver execution-trace deflation.",
+      "owners": [
+        "src/rebalancer/runtime-service-policy.js",
+        "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
+        "src/bootstrap/bootstrap-api.js",
+        "src/service/request-cell-routing-surface.js",
+        "src/service/request-cell-http-adapter.js",
+        "src/service/request-cell-http-normalization.js",
+        "src/service/request-cell-keyed-pin-store.js",
+        "src/service/request-binding-route-resolver.js",
+        "src/service/binding-route-actuals.js",
+        "src/service/binding-route-projection-cache.js",
+        "src/node/runtime-service-request-cell-handler.js"
+      ],
+      "tests": [
+        "test/rebalancer/request-binding-ingress-placement-policy.test.js",
+        "test/service/request-cell-ingress-colocation-and-hotpath.test.js",
+        "test/service/request-cell-http-adapter.test.js",
+        "test/service/request-binding-route-resolver.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js",
+        "test/service/minimal-deployment-request-cell-routing.test.js",
+        "test/service/h4-http-invocation-recovery-and-cancellation.test.js",
+        "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js",
+        "test/node/runtime-service-definition-authority.test.js",
+        "test/rebalancer/runtime-service-entity.test.js"
+      ]
     }
   },
   "coupledPairs": {
@@ -5569,6 +5597,42 @@
         "test/runtime/runtime-graceful-drain-edge-contracts.test.js",
         "test/service/scenario-b-native-nested-call-custody.test.js",
         "test/service/cell-ingress-removing-replica-failover.test.js"
+      ]
+    },
+    "request-cell-ingress-colocation-and-hotpath": {
+      "description": "Core request-binding ingress-colocated placement policy and BootstrapAPI local-node wiring change together with local-replica route selection, attempt-1 deduplication, bounded keyed pin storage, version-fenced binding route projection caching, and fast receiver trace deflation.",
+      "endpoints": [
+        {
+          "id": "ingress-colocation-placement-and-wiring",
+          "owners": [
+            "src/rebalancer/runtime-service-policy.js",
+            "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
+            "src/bootstrap/bootstrap-api.js",
+            "src/service/request-cell-routing-surface.js"
+          ]
+        },
+        {
+          "id": "request-cell-hotpath-routing-and-handler",
+          "owners": [
+            "src/service/request-cell-http-adapter.js",
+            "src/service/request-cell-http-normalization.js",
+            "src/service/request-cell-keyed-pin-store.js",
+            "src/service/request-binding-route-resolver.js",
+            "src/service/binding-route-actuals.js",
+            "src/service/binding-route-projection-cache.js",
+            "src/node/runtime-service-request-cell-handler.js"
+          ]
+        }
+      ],
+      "contract": "request-cell-ingress-colocation-and-hotpath",
+      "witnessTests": [
+        "test/rebalancer/request-binding-ingress-placement-policy.test.js",
+        "test/service/request-cell-ingress-colocation-and-hotpath.test.js",
+        "test/service/request-cell-http-adapter.test.js",
+        "test/service/cell-ingress-removing-replica-failover.test.js",
+        "test/service/minimal-deployment-request-cell-routing.test.js",
+        "test/service/h4-http-invocation-recovery-and-cancellation.test.js",
+        "test/service/scenario-b-bootstrap-trace-and-policy-wiring.test.js"
       ]
     }
   }
