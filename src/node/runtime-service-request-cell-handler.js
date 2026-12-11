@@ -1,5 +1,5 @@
 import {Buffer} from 'node:buffer';
-import {deflateRawSync} from 'node:zlib';
+import {constants as zlibConstants, deflateRawSync} from 'node:zlib';
 
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {HEALTH_STATUS} from '../runtime/runtime-driver.js';
@@ -46,7 +46,7 @@ const RUNTIME_EXECUTION_TRACE_HEADER = 'x-lagrange-runtime-execution-trace';
 const RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX = 'z1:';
 const RUNTIME_TRACE_BODY_BYTES_PROP = 'bodyBytes';
 const COMPACT_KEY_DIGEST_HEX_LEN = 16;
-const DEFLATE_LEVEL_BEST = 9;
+const DEFLATE_LEVEL_FAST = zlibConstants.Z_BEST_SPEED;
 const UTF8_ENCODING = 'utf8';
 const BASE64_ENCODING = 'base64';
 const REQUEST_CELL_DEADLINE_WAIT = Object.freeze({
@@ -457,7 +457,7 @@ function buildRuntimeExecutionTraceHeaderValue(trace) {
   };
   const deflated = deflateRawSync(
     Buffer.from(JSON.stringify(payload), UTF8_ENCODING),
-    {level: DEFLATE_LEVEL_BEST},
+    {level: DEFLATE_LEVEL_FAST},
   );
   return `${RUNTIME_EXECUTION_TRACE_ENCODING_PREFIX}${deflated.toString(BASE64_ENCODING)}`;
 }

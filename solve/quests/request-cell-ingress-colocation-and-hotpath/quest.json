@@ -1,0 +1,41 @@
+{
+  "schema": "solve-quest/2",
+  "id": "request-cell-ingress-colocation-and-hotpath",
+  "class": "fix",
+  "epic": "scenario-b-nested-query-scaleout",
+  "statement": "Eliminate Request-Cell 3-replica slot bottleneck and hot-path ingress/receiver overhead strictly inside Core owners (R01-R29): (1) Core's runtime-service placement policy targets all ready ingress nodes bounded by maxReplicaCount (clamp(ingressNodeCount, defaultTarget=3, maxReplicaCount=7)) for stateless request-binding service definitions while keeping call and other bindings at base 3 + data-local activation pins; (2) BootstrapAPI wires localNodeIdProvider into RequestCellHttpAdapter so ingress populates ingressNodeId and RequestBindingRouteResolver prefers a ready non-excluded local replica while failing over cleanly on exclusion or local absence and preserving all Idempotency-Key coalescing, durable replay, and conflict invariants; (3) RequestCellHttpAdapter reuses attempt-1 context on keyed ingress, bounds _pinnedRevisionsByKeyScope and _primaryKeyScopeByTenantKey without evicting in-flight keys (R13), binding route resolution memoizes parsed binding/definition/actuals projections strictly keyed by SystemTableCache table mutation versions with immediate invalidation on any cache mutation, and runtime-service-request-cell-handler uses fast raw deflate (Z_BEST_SPEED) for x-lagrange-runtime-execution-trace headers.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/request-cell-ingress-colocation-and-hotpath/evidence/receipt.json",
+      "requiredReceipts": [
+        "request-binding-ingress-placement",
+        "ingress-local-replica-preference",
+        "hotpath-dedup-projection-deflate-bounds",
+        "route-projection-staleness-fencing",
+        "static-checks",
+        "independent-final-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "scope",
+      "statement": "Writable: src/rebalancer/runtime-service-policy.js, src/rebalancer/unified-rebalancer-policy-scheduler-methods.js, src/bootstrap/bootstrap-api.js, src/service/request-cell-routing-surface.js, src/service/request-cell-http-adapter.js (+ cohesive helper), src/service/request-binding-route-resolver.js, src/service/binding-route-actuals.js (+ cohesive helper), src/node/runtime-service-request-cell-handler.js, their tests, impact-contracts/metadata/INDEX files, and Quest/epic records. Zero edits to examples/; zero app-level placement mechanisms (R28/R29)."
+    },
+    {
+      "id": "no-weakened-fencing-or-idempotency",
+      "statement": "Every assertCurrentRequestCellTarget / assertSelectedRoute staleness check and every Idempotency-Key coalescing, durable replay, revision pinning, retention expiry, and conflict guarantee remains intact with immediate invalidation on any service_bindings, service_definitions, or services mutation."
+    },
+    {
+      "id": "bounded-files-and-memory",
+      "statement": "Every modified src/ file stays <= 800 lines; adapter keyed pin maps stay bounded under arbitrary distinct keys without evicting in-flight keys (R13); route projection memo uses WeakMap keyed by cache identity and authoritative table mutation versions (R05/R13)."
+    }
+  ],
+  "verificationTemplates": [
+    "owner-interaction",
+    "concurrency-serialization",
+    "recovery-replay"
+  ],
+  "sealedAt": "fc4642888459a988766f34e69a93b4c897648fc6"
+}

@@ -31,6 +31,7 @@ quests:
   - call-cell-partition-fence-replan
   - cell-slot-pool-overload-admission
   - call-shard-read-view-reader-pool
+  - request-cell-ingress-colocation-and-hotpath
 authorizes:
   - architecture
   - wit
@@ -38,6 +39,8 @@ authorizes:
   - src/runtime
   - src/wasm-service
   - src/bootstrap/shared
+  - src/bootstrap/bootstrap-api.js
+  - src/rebalancer
   - src/diagnostics
   - src/raft
   - src/partition

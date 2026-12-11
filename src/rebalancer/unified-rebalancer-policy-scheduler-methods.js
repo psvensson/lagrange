@@ -1,4 +1,7 @@
 import {readPolicyForPartition} from '../policy/table-policy-resolution.js';
+import {
+  DEPLOYMENT_BINDING_SOURCE_KIND,
+} from '../control-plane/owners/deployment-binding-contract.js';
 
 import {UNIFIED_REBALANCER_SHARED} from './unified-rebalancer-shared.js';
 import {liveActivationPinNodeIds} from
@@ -26,6 +29,40 @@ const {
 } = UNIFIED_REBALANCER_SHARED;
 
 const POLICY_SCHEDULER_CONSTRUCTOR = 'constructor';
+
+function addNonEmptyNodeIds(target, items, readId) {
+  if (!items) return;
+  for (const item of items) {
+    const nodeId = readId(item);
+    if (typeof nodeId === UNIFIED_REBALANCER_LITERAL.STRING &&
+        nodeId.length > 0) {
+      target.add(nodeId);
+    }
+  }
+}
+
+function readNodeRowId(node) {
+  return node?.node_id;
+}
+
+function readNodeIdString(nodeId) {
+  return nodeId;
+}
+
+function resolveRuntimeServiceIngressNodeCount(rebalancer) {
+  const availableNodes = rebalancer?.getAvailableNodes?.();
+  if (!Array.isArray(availableNodes)) {
+    return null;
+  }
+  const nodeIds = new Set();
+  addNonEmptyNodeIds(nodeIds, availableNodes, readNodeRowId);
+  const deferred =
+    rebalancer?.getTransientlyDeferredProcessAliveMemberNodeIds?.();
+  if (deferred instanceof Set) {
+    addNonEmptyNodeIds(nodeIds, deferred, readNodeIdString);
+  }
+  return nodeIds.size;
+}
 
 class UnifiedRebalancerPolicySchedulerMethods {
   /**
@@ -83,10 +120,16 @@ class UnifiedRebalancerPolicySchedulerMethods {
       SYSTEM_TABLE_NAME.SERVICE_DEFINITIONS,
       this.entityId,
     );
-    const decision = resolveRuntimeServiceDefinitionPolicy(definition);
-    if (decision.state !== RUNTIME_SERVICE_POLICY_STATE.READY) {
-      throw new RuntimeServicePolicyUnavailableError(decision);
+    const baseDecision = resolveRuntimeServiceDefinitionPolicy(definition);
+    if (baseDecision.state !== RUNTIME_SERVICE_POLICY_STATE.READY) {
+      throw new RuntimeServicePolicyUnavailableError(baseDecision);
     }
+    const decision =
+      baseDecision.bindingSourceKind === DEPLOYMENT_BINDING_SOURCE_KIND.REQUEST ?
+        resolveRuntimeServiceDefinitionPolicy(definition, {
+          readyNodeCount: resolveRuntimeServiceIngressNodeCount(this),
+        }) :
+        baseDecision;
     policy.targetReplicaCount = decision.targetReplicaCount;
     // Data-local call activation pins: LIVE bounded leases published by
     // the call invocation owner deterministically pin their nodes into
