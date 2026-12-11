@@ -791,7 +791,9 @@ export {
   executeLocalShardPageRead,
   executePagedShardSlot,
   extractUserArgumentsJson,
+  parsePagedComponentOutcome,
   resolveDeterministicKeyColumns,
+  resolvePagedSlotLimits,
   stampPagedCallArguments,
   validateKeysetPageCursor,
 };

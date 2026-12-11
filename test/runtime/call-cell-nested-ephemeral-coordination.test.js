@@ -11,6 +11,10 @@ import {
   createCallCellReduceCoordinator,
 } from '../../src/runtime/call-cell-reduce-coordinator.js';
 import {
+  CALL_CELL_FUSED_REDUCE_STATUS,
+  computeResolvedPartialsDigest,
+} from '../../src/service/call-cell-fused-reduce-contract.js';
+import {
   CALL_CELL_ROUTE_CLASSIFICATION,
   CALL_CELL_ROUTE_ERROR_CODE,
 } from '../../src/service/call-cell-routing-contract.js';
@@ -568,12 +572,21 @@ test('CallCellInvoker trusts ephemeral mode ONLY for requests authorized by Requ
         }),
       },
       statementAdapter: {
-        invoke: async ({exportName}) => {
+        invoke: async ({exportName, fusedReduce}) => {
           if (exportName === 'reduce') {
             return {componentResult: '{"score":7}', replicaId: 'replica-1'};
           }
+          const partials = [{key: 'partial:acct-1', partial: '7'}];
           return {
-            partials: [{key: 'partial:acct-1', partial: '7'}],
+            ...(fusedReduce ? {
+              fusedReduce: {
+                componentResult: '{"score":7}',
+                inputPartialsDigest: computeResolvedPartialsDigest([['acct-1', 7]]),
+                replicaId: 'replica-1',
+                status: CALL_CELL_FUSED_REDUCE_STATUS.COMPLETED,
+              },
+            } : {}),
+            partials,
             replicaId: 'replica-1',
           };
         },

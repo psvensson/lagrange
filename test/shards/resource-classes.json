@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3046,
+    "ordinary": 3048,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-4e349df3",
+  "censusSize": 3075,
+  "digest": "fnv1a32-41b37a49",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2474,6 +2474,7 @@
     "test/release/version-single-source.test.js": "ordinary",
     "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "ordinary",
     "test/runtime/call-cell-reduce-coordinator.test.js": "ordinary",
+    "test/runtime/call-cell-worker-fused-reduce.test.js": "ordinary",
     "test/runtime/call-cell-worker.test.js": "external-toolchain",
     "test/runtime/cell-host-call-protocol.test.js": "ordinary",
     "test/runtime/component-export-resolution.test.js": "ordinary",
@@ -2798,6 +2799,7 @@
     "test/service/call-cell-reduce-local-preference.test.js": "ordinary",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "ordinary",
     "test/service/call-cell-routing-contract.test.js": "ordinary",
+    "test/service/call-cell-single-shard-fused-reduce.test.js": "ordinary",
     "test/service/call-cell-statement-adapter.test.js": "ordinary",
     "test/service/call-direct-invocation-replay.test.js": "ordinary",
     "test/service/call-shard-dispatch-pool.test.js": "ordinary",

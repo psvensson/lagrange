@@ -16,7 +16,7 @@
     "query-sql": 260,
     "release-packaging": 15,
     "runtime-primitives": 25,
-    "services-runtime": 191,
+    "services-runtime": 193,
     "solver-tooling": 8,
     "storage-partition": 298,
     "storage-raft": 179,
@@ -25,10 +25,10 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3073,
-  "digest": "fnv1a32-e2f4b3c0",
+  "censusSize": 3075,
+  "digest": "fnv1a32-286d9658",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-66f34576",
+  "observationDigest": "fnv1a32-065e932d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2494,6 +2494,7 @@
     "test/release/version-single-source.test.js": "release-packaging",
     "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "services-runtime",
     "test/runtime/call-cell-reduce-coordinator.test.js": "services-runtime",
+    "test/runtime/call-cell-worker-fused-reduce.test.js": "services-runtime",
     "test/runtime/call-cell-worker.test.js": "services-runtime",
     "test/runtime/cell-host-call-protocol.test.js": "services-runtime",
     "test/runtime/component-export-resolution.test.js": "services-runtime",
@@ -2818,6 +2819,7 @@
     "test/service/call-cell-reduce-local-preference.test.js": "services-runtime",
     "test/service/call-cell-removing-replica-pre-exec-retry.test.js": "services-runtime",
     "test/service/call-cell-routing-contract.test.js": "services-runtime",
+    "test/service/call-cell-single-shard-fused-reduce.test.js": "services-runtime",
     "test/service/call-cell-statement-adapter.test.js": "services-runtime",
     "test/service/call-direct-invocation-replay.test.js": "services-runtime",
     "test/service/call-shard-dispatch-pool.test.js": "services-runtime",
@@ -30916,6 +30918,15 @@
     "test/runtime/call-cell-reduce-coordinator.test.js": {
       "files": [
         "src/runtime/call-cell-reduce-coordinator.js"
+      ]
+    },
+    "test/runtime/call-cell-worker-fused-reduce.test.js": {
+      "files": [
+        "src/runtime/call-cell-reduce-coordinator.js"
+      ],
+      "directories": [
+        "src/authoring",
+        "wit"
       ]
     },
     "test/runtime/call-cell-worker.test.js": {

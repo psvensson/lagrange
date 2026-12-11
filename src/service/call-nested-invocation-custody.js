@@ -72,6 +72,18 @@ const DIRECT_NON_ROUTING_ERROR_MAP = new Map([
   ],
 ]);
 
+const MAX_NON_ROUTING_CAUSE_DEPTH = 4;
+
+function resolveCodedNonRoutingError(error) {
+  let cursor = error;
+  for (let depth = 0; depth <= MAX_NON_ROUTING_CAUSE_DEPTH; depth += 1) {
+    if (!cursor || typeof cursor !== 'object') break;
+    if (cursor.code) return cursor;
+    cursor = cursor.cause;
+  }
+  return error?.cause ?? error;
+}
+
 function isWallTimeBudgetExhausted(code, message) {
   return (
     code === NON_ROUTING_ERROR_CODE.BUDGET_EXHAUSTED &&
@@ -83,7 +95,7 @@ function mapCallHandlerNonRoutingErrorCode(error) {
   if (isDrainTimeoutError(error) || isTargetOutcomeUncertainError(error)) {
     return CALL_CELL_ROUTE_ERROR_CODE.INVOCATION_AMBIGUOUS;
   }
-  const sourceError = error?.code ? error : error?.cause;
+  const sourceError = resolveCodedNonRoutingError(error);
   const code = sourceError?.code;
   const mappedDirect = DIRECT_NON_ROUTING_ERROR_MAP.get(code);
   if (mappedDirect) {

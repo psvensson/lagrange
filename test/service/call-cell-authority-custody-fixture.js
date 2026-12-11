@@ -16,6 +16,10 @@ import {
   handleCallCellInvocation,
 } from '../../src/node/runtime-service-call-cell-handler.js';
 import {
+  CALL_CELL_FUSED_REDUCE_STATUS,
+  prepareFusedReduceInputs,
+} from '../../src/service/call-cell-fused-reduce-contract.js';
+import {
   CALL_CELL_PARTIAL_KEY_PREFIX,
 } from '../../src/service/call-cell-routing-contract.js';
 import {CallCellInvoker} from '../../src/service/call-cell-invoker.js';
@@ -287,7 +291,27 @@ function createTwoNodeCluster({
           if (invocation.exportName === 'reduce') {
             return {partials: [], result: JSON.stringify(invocation.args[0])};
           }
-          return onExecuteOnNode({bridge, invocation, nodeId});
+          const runOutcome = await onExecuteOnNode({bridge, invocation, nodeId});
+          if (!invocation.fusedReduce) return runOutcome;
+          const prepared = prepareFusedReduceInputs({
+            formattedPartials: runOutcome.partials || [],
+            invocationId: invocation.invocationId,
+            pageMeta: invocation.fusedReduce.pageMeta,
+            partitionId: invocation.executingPartitionId ?? null,
+            rawRunResult: runOutcome.result,
+            route: invocation.fusedReduce.route,
+            spec: invocation.fusedReduce.spec,
+            userArgumentsJson: invocation.fusedReduce.userArgumentsJson,
+          });
+          return {
+            ...runOutcome,
+            fusedReduce: {
+              componentResult: JSON.stringify(prepared.encodedPartials),
+              inputPartialsDigest: prepared.inputPartialsDigest,
+              replicaId: prepared.replicaId,
+              status: CALL_CELL_FUSED_REDUCE_STATUS.COMPLETED,
+            },
+          };
         },
       },
       systemTableCache: {

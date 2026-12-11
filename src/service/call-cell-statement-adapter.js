@@ -29,6 +29,10 @@ import {
   assertDispatchedSelectorParameters,
   normalizeCallSelectorInvocationParameters,
 } from './call-selector-parameter-contract.js';
+import {
+  validateFusedReduceDeliveryOutcome,
+  validateFusedReduceWireSpec,
+} from './call-cell-fused-reduce-contract.js';
 import {ServicePolicyViolationError} from
   './service-lifecycle-errors.js';
 
@@ -121,6 +125,9 @@ function buildEnvelope(fields) {
         intentDigest: fields.intentDigest,
         ...(fields.signal !== undefined ? {signal: fields.signal} : {}),
       }),
+      ...(fields.fusedReduce !== undefined ?
+        {fusedReduce: fields.fusedReduce} :
+        {}),
       ...(fields.pageRequest !== undefined ?
         {pageRequest: fields.pageRequest} :
         {}),
@@ -197,6 +204,22 @@ function resolveOutcomeStaleKind(outcome) {
     undefined;
 }
 
+function attachDeliveryFailureMetadata(failure, outcome, delivery) {
+  if (typeof outcome.reason === 'string' && outcome.reason.length > 0) {
+    failure.reason = outcome.reason;
+  }
+  if (typeof outcome.pagedCode === 'string' && outcome.pagedCode.length > 0) {
+    failure.pagedCode = outcome.pagedCode;
+  }
+  if (delivery?.delegationUsage !== undefined) {
+    failure.delegationUsage = delivery.delegationUsage;
+  }
+  if (delivery?.executionTrace !== undefined) {
+    failure.executionTrace = delivery.executionTrace;
+  }
+  return failure;
+}
+
 function failureFromDelivery(delivery) {
   const outcome = delivery?.invocationOutcome;
   if (!outcome || typeof outcome.code !== 'string') {
@@ -219,13 +242,7 @@ function failureFromDelivery(delivery) {
       ...(staleKind !== undefined ? {staleKind} : {}),
     },
   );
-  if (delivery?.delegationUsage !== undefined) {
-    failure.delegationUsage = delivery.delegationUsage;
-  }
-  if (delivery?.executionTrace !== undefined) {
-    failure.executionTrace = delivery.executionTrace;
-  }
-  return failure;
+  return attachDeliveryFailureMetadata(failure, outcome, delivery);
 }
 
 const CALL_CELL_INGRESS_KIT = Object.freeze({
@@ -251,6 +268,12 @@ const CALL_CELL_INGRESS_KIT = Object.freeze({
     ...(delivery.executionTrace !== undefined ?
       {executionTrace: delivery.executionTrace} :
       {}),
+    ...(fields.fusedReduce !== undefined ? {
+      fusedReduce: validateFusedReduceDeliveryOutcome(
+        delivery.fusedReduce,
+        delivery.pageMeta,
+      ),
+    } : {}),
     ...(delivery.pageMeta !== undefined ? {pageMeta: delivery.pageMeta} : {}),
     partials: Array.isArray(delivery.partials) ?
       delivery.partials :
@@ -384,6 +407,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     canRetry,
     parameters,
     parametersDigest,
+    fusedReduce,
     pageRequest,
     partitionId,
     partitionFence,
@@ -404,6 +428,9 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
     try {
       this._assertOpen(activeRequest);
       const frozenContext = freezeCallSecurityContext(securityContext);
+      const validatedFusedReduce = validateFusedReduceWireSpec(
+        fusedReduce, exportName,
+      );
       const callArguments = normalizeCallArguments(argumentsJson);
       const userCallArguments = extractUserCallArguments(callArguments);
       const argumentsDigest = sha256Hex(userCallArguments);
@@ -488,6 +515,7 @@ class CallCellStatementAdapter extends CellIngressAdapterBase {
           deadlineMs: absoluteDeadlineMs,
           dispatchId,
           exportName,
+          ...(validatedFusedReduce !== null ? {fusedReduce: validatedFusedReduce} : {}),
           ingressNodeId: null,
           intentDigest,
           invocationId,

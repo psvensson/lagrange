@@ -234,18 +234,40 @@ function resolveEffectiveMaxEmitPayloadBytes(
   return undefined;
 }
 
-function prepareCallEmitPayload(
+function buildCallContextPayload(callContext, emitBuffer, emitBufferBytes) {
+  return {
+    emitBudget: Number.isSafeInteger(callContext.emitBudget) ?
+      callContext.emitBudget :
+      ZERO,
+    emitBuffer,
+    maxEmitPayloadBytes: resolveEffectiveMaxEmitPayloadBytes(
+      callContext,
+      emitBuffer,
+      emitBufferBytes,
+    ),
+    nestedCallBudget:
+      Number.isSafeInteger(callContext.nestedCallBudget) ?
+        callContext.nestedCallBudget :
+        ZERO,
+    onCallBounded: callContext.onCallBounded === true,
+  };
+}
+
+function acquireHeldCallEmitBuffer(
   tracker,
-  payload,
-  options,
-  createPressureError,
+  callContext,
   state,
+  createPressureError,
 ) {
-  if (options.callContext === undefined) {
-    return {emitBuffer: undefined, releaseEmitBuffer: () => {}};
+  if (callContext === undefined) {
+    return {
+      emitBuffer: undefined,
+      emitBufferBytes: ZERO,
+      releaseEmitBuffer: () => {},
+    };
   }
   const emitBufferBytes = tracker.resolveEmitBufferBytes(
-    options.callContext,
+    callContext,
     state?.cell,
   );
   const releaseEmitBuffer = tracker.acquireEmitBuffer(
@@ -259,23 +281,61 @@ function prepareCallEmitPayload(
     releaseEmitBuffer();
     throw error;
   }
-  payload.callContext = {
-    emitBudget: Number.isSafeInteger(options.callContext.emitBudget) ?
-      options.callContext.emitBudget :
-      ZERO,
-    emitBuffer,
-    maxEmitPayloadBytes: resolveEffectiveMaxEmitPayloadBytes(
+  return {emitBuffer, emitBufferBytes, releaseEmitBuffer};
+}
+
+function prepareCallEmitPayload(
+  tracker,
+  payload,
+  options,
+  createPressureError,
+  state,
+) {
+  const noop = () => {};
+  if (options.callContext === undefined) {
+    return {
+      abortReleaseEmitBuffer: noop,
+      emitBuffer: undefined,
+      releaseEmitBuffer: noop,
+    };
+  }
+  if (options.heldEmitBuffer instanceof SharedArrayBuffer) {
+    resetEmitBufferHeader(options.heldEmitBuffer);
+    const emitBufferBytes = Number.isSafeInteger(options.heldEmitBufferBytes) &&
+        options.heldEmitBufferBytes > ZERO ?
+      options.heldEmitBufferBytes :
+      tracker.resolveEmitBufferBytes(options.callContext, state?.cell);
+    payload.callContext = buildCallContextPayload(
       options.callContext,
-      emitBuffer,
+      options.heldEmitBuffer,
       emitBufferBytes,
-    ),
-    nestedCallBudget:
-      Number.isSafeInteger(options.callContext.nestedCallBudget) ?
-        options.callContext.nestedCallBudget :
-        ZERO,
-    onCallBounded: options.callContext.onCallBounded === true,
+    );
+    const abortReleaseEmitBuffer = options.releaseHeldEmitBuffer === undefined ?
+      noop :
+      options.releaseHeldEmitBuffer;
+    return {
+      abortReleaseEmitBuffer,
+      emitBuffer: options.heldEmitBuffer,
+      releaseEmitBuffer: noop,
+    };
+  }
+  const {emitBuffer, emitBufferBytes, releaseEmitBuffer} =
+    acquireHeldCallEmitBuffer(
+      tracker,
+      options.callContext,
+      state,
+      createPressureError,
+    );
+  payload.callContext = buildCallContextPayload(
+    options.callContext,
+    emitBuffer,
+    emitBufferBytes,
+  );
+  return {
+    abortReleaseEmitBuffer: releaseEmitBuffer,
+    emitBuffer,
+    releaseEmitBuffer,
   };
-  return {emitBuffer, releaseEmitBuffer};
 }
 
 function normalizeCallInvokeOptions(options = {}) {
@@ -400,6 +460,7 @@ export {
   CELL_EMIT_BUFFER_META_SLOTS,
   DEFAULT_CELL_EMIT_BUFFER_BYTES,
   WasiComponentCellPressureTracker,
+  acquireHeldCallEmitBuffer,
   assertInvocationSignalNotAborted,
   clearCellBusy,
   createInvocationSignalWatcher,

@@ -738,6 +738,7 @@ export {
   buildPoolWitness,
   checkPoolHealth,
   clearSlotIdleTimer,
+  computeInvocationWallBudget,
   handlePoolHostCallRequest,
   handlePoolSlotFault,
   handlePoolWorkerFailure,

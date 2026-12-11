@@ -7,6 +7,9 @@ import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   RequestCellRoutingError,
 } from '../service/request-cell-routing-contract.js';
+import {
+  CallCellRoutingError,
+} from '../service/call-cell-routing-contract.js';
 import {createRequestCellInvocationOwner} from
   './request-cell-invocation-owner.js';
 import {
@@ -141,6 +144,7 @@ function createServiceRuntimeLifecycleOperationMethods(deps) {
   function wrapInvokeOrchestrationError(error, operation, runtimeKind, serviceId) {
     if (error instanceof LifecycleOrchestrationError) return error;
     if (error instanceof RequestCellRoutingError) return error;
+    if (error instanceof CallCellRoutingError) return error;
     const orchestrationError = new LifecycleOrchestrationError(
       operation, runtimeKind, serviceId, error.message, {cause: error},
     );

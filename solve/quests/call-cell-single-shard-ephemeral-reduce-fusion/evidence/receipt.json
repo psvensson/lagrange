@@ -1,0 +1,64 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "call-cell-single-shard-ephemeral-reduce-fusion",
+  "status": "pass",
+  "baseCommit": "fc4642888459a988766f34e69a93b4c897648fc6",
+  "generatedAt": "2026-12-11T10:10:00.000Z",
+  "verificationHost": "tv-dator (snapshot 3541d2ff299f, factor=1.38, jobs=3)",
+  "productionFileDigests": {
+    "src/service/call-cell-fused-reduce-contract.js": "29537fef58b6d621b1996c8a46193aaa814bad689c5a3deb9587c7bd544be4a1",
+    "src/runtime/wasi-component-cell-fused-reduce.js": "09f0007d603b11fba0eb05a98b228aa2f6151f377c5ba042918618458fdc7a67",
+    "src/diagnostics/call-cell-receiver-phase-telemetry.js": "55a108a8c0ef95ec46cefdf5b72ad9d5d0841b07d362378a288d6a6e8cefe0ff",
+    "src/node/runtime-service-call-cell-handler.js": "bf9ca5357d63431b6b3eaca131c98689433f9d63731d4a5117447ec33811b0d0",
+    "src/runtime/call-cell-driver-invoke.js": "151f4fa5a07a0e692e4f82b543bcd05456e89a88ae486d7c921e1a77398a7462",
+    "src/runtime/service-runtime-lifecycle-operation-methods.js": "1532e3c8591024b112580dc0f50d94c26a25e1f4e1d2153b195de9918d911661",
+    "src/runtime/wasi-component-cell-pressure-tracker.js": "00d49a196db4cd72c66578fcb7dcd071caae3189eb2e4ae2920bb519c9829ad8",
+    "src/runtime/wasi-component-cell-runtime.js": "1dc01b9281c03c5c8961c00877f1135aa45cbf50fde30b4bc7f973592eb76fd5",
+    "src/runtime/wasi-component-cell-slot-pool.js": "a773a15cc8367077b58332a7febcedfebbdf7a7d5b40a45c88227247924848ed",
+    "src/service/call-cell-invoker.js": "a2d0335933b7d3244e89bbe328a2d22bc5d4ad7fe370146841b29908ed4be3fb",
+    "src/service/call-cell-statement-adapter.js": "4d2d43fae85aa23ebb9f1939044a1e7188158663444140dcdcb8c00130946419",
+    "src/service/call-invoker-retry-policy.js": "e15d1f1c59cf064d3925f833d43ce6e43663227611ad619f268d4b808c8690e7",
+    "src/service/call-nested-invocation-custody.js": "0c6add7d7cd2b127cfc8e2cb1af6aef4ed4e1ab0a7251da2704c714da6d93000",
+    "src/service/call-shard-paged-execution.js": "31de541fbbd1584aa6f2fc3b4ac417626bab287e6668f8a1644c6ee197ef8351"
+  },
+  "testFileDigests": {
+    "test/runtime/call-cell-worker-fused-reduce.test.js": "6825a99a3f38bd512c98f9ae9aa303059f9a099825bc9b0f2157622a5c0e2d4d",
+    "test/service/call-cell-single-shard-fused-reduce.test.js": "3e00673b3107652020e293ecee2a80d33f6f1e423a13c6a578b78e080282699c",
+    "test/runtime/call-cell-nested-ephemeral-coordination.test.js": "9040aa9c0a46f9a9cb447668c60fda0db9a7282199e706b104d8e5a2cb1a0fc5",
+    "test/service/call-cell-paged-and-abort-conservation.test.js": "a6e4c4d6d0872356f09e5a44661b569cd7838cba9557713b46cea5905dd81749",
+    "test/service/scenario-b-descendant-parallel-execution.test.js": "3c7f307856c1a833347d0593667f8a5acf1d2cd58a3dd7832bc68e788d2afebf",
+    "test/service/call-cell-authority-custody-fixture.js": "03e399b1399fd36ec646367d41590220f0062b5ca905087afd0e67e901fc86e2"
+  },
+  "receipts": [
+    {
+      "id": "transition-record-complete",
+      "passed": true,
+      "detail": "Complete contract-first transition record in solve/quests/call-cell-single-shard-ephemeral-reduce-fusion/evidence/transition-record.md covering all 8 checklist items and exact exported symbols."
+    },
+    {
+      "id": "worker-fused-reduce-witness",
+      "passed": true,
+      "detail": "Verified on tv-dator: test/runtime/call-cell-worker-fused-reduce.test.js passed (7/7 assertions, including held-slot two-turn execution, Turn-2 isolation, budget enforcement, nested delegationUsage/executionTrace conservation on malformed Turn-2 reduce JSON, and healthy worker slot preservation)."
+    },
+    {
+      "id": "single-shard-fused-reduce-witness",
+      "passed": true,
+      "detail": "Verified on tv-dator: test/service/call-cell-single-shard-fused-reduce.test.js passed (6/6 assertions, proving 0 separate reduce RPCs on single-shard ephemeral calls, separate reduce preserved for keyed/unbridged/multi-shard calls, fail-closed digest/replica/missing/malformed refusal with zero fallback, and paged deferral to final page)."
+    },
+    {
+      "id": "existing-seam-and-regression-suites",
+      "passed": true,
+      "detail": "Verified on tv-dator: 20/20 test suites passed (442 assertions, 0 failures) covering all impact-contract witnesses, call-cell-nested-ephemeral-coordination, call-cell-paged-and-abort-conservation, scenario-b-descendant-parallel-execution, scenario-b-native-nested-call-custody, call-cell-receiver-phase-telemetry, runtime-service-call-cell-handler, call-cell-invoker/parallel/statement-adapter/partition-fence-replan/removing-replica/q3-paged, call-cell-worker, call-cell-reduce-coordinator, slot-pool-admission, and runtime-drain-timeout-e2e-attribution."
+    },
+    {
+      "id": "static-checks",
+      "passed": true,
+      "detail": "Verified on tv-dator: npm run test:static passed 39/39 audits (unused, deps, file-size 18/21 src <=800, complexity, metrics, metadata-gateway, runtime-grammar, all censuses, impact-contracts, shards, guidelines, doc-audience/ascii/current, source-owner-index, roadmap-authority, steering:check, lint:scripts, lint)."
+    },
+    {
+      "id": "independent-final-review",
+      "passed": true,
+      "detail": "Independent final quest-review approved on Round 1 by subagent:85958963 (20/20 receipt SHA-256 digests matched, all 14 src files <= 800 lines, held-slot two-turn fusion + Turn-2 isolation + malformed-JSON usage/trace conservation + paged deferral + telemetry verified, 39/39 npm run test:static + 20/20 suites / 442 assertions on tv-dator, zero blockers)."
+    }
+  ]
+}

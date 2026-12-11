@@ -40,6 +40,7 @@ import {
 import {
   DERIVATION_OUTCOME, WasiComponentDerivationOwner,
 } from './wasi-component-derivation.js';
+import {invokeOnAcquiredSlot} from './wasi-component-cell-fused-reduce.js';
 
 const BYTE_ENCODING = 'utf8';
 // Liveness bound over spawn, memory cap, glue import, core compile and
@@ -539,7 +540,7 @@ class WasiComponentCellRuntime {
       args, deadlineMs: wallBudget.deadlineMs, tableReads, tables: options.tables || [],
     };
     if (options.exportName !== undefined) payload.exportName = options.exportName;
-    const {emitBuffer, releaseEmitBuffer} = prepareCallEmitPayload(
+    const {abortReleaseEmitBuffer, emitBuffer, releaseEmitBuffer} = prepareCallEmitPayload(
       this.pressureTracker,
       payload,
       options,
@@ -566,7 +567,7 @@ class WasiComponentCellRuntime {
         options.signal,
         () => {
           releaseInvocationHostCall(state);
-          releaseEmitBuffer();
+          abortReleaseEmitBuffer();
         },
       );
       let result;
@@ -654,19 +655,10 @@ class WasiComponentCellRuntime {
     const invocationAbort = new AbortController();
     state.activeInvocationAbort = invocationAbort;
     try {
-      await this.requireInputBudget(serviceId, state, args);
-      const tableReads = await this.readInvocationContexts(
-        state, readContexts, wallBudget, cancelOperation, invocationAbort.signal,
-      );
-      const result = await this.invokeComponent(state, args, tableReads, wallBudget, options);
-      this.requireResultBudgets(state, result, tableReads);
-      await this.runWithinWallBudget(
-        () => writeEffects(result.effects, wallBudget),
-        wallBudget.deadlineMs, wallBudget.configuredBudgetMs,
-        cancelOperation, invocationAbort.signal,
-      );
-      return result.partials !== undefined ?
-        {partials: result.partials, value: result.value} : result.value;
+      return await invokeOnAcquiredSlot({
+        args, cancelOperation, invocationAbort, options,
+        readContexts, runtime: this, serviceId, state, wallBudget, writeEffects,
+      });
     } catch (error) {
       if (error?.preserveReplicaState !== true || isCallerSignalAbortError(error)) {
         await handlePoolSlotFault(this, serviceId, pool, state, error, cancelOperation);

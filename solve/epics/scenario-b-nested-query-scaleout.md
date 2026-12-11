@@ -30,6 +30,7 @@ quests:
   - scenario-b-warm-path-phase-telemetry
   - call-cell-partition-fence-replan
   - cell-slot-pool-overload-admission
+  - call-cell-single-shard-ephemeral-reduce-fusion
 authorizes:
   - architecture
   - wit

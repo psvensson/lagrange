@@ -92,14 +92,26 @@ function snapshotCallCellReceiverPhases(state) {
 
 const UNSET_MS = -1;
 
+const ZERO_MS = 0;
+
 function elapsedBetween(fromMs, toMs) {
   return fromMs >= 0 && toMs >= 0 ? toMs - fromMs : null;
+}
+
+function workerCpuMsOf(cpuUs) {
+  return cpuUs >= 0 && Number.isFinite(cpuUs) ? cpuUs / MICROSECONDS_PER_MS : null;
 }
 
 const NOOP_RECEIVER_PHASE_RECORDER = Object.freeze({
   fail() {},
   finish() {},
+  fusedReduceWorkerCpuSink() {
+    return undefined;
+  },
   mark() {},
+  markFusedReduceInvoked() {},
+  markRunCompletedForFusedReduce() {},
+  startFusedReduce() {},
   workerCpuSink() {
     return undefined;
   },
@@ -108,6 +120,10 @@ const NOOP_RECEIVER_PHASE_RECORDER = Object.freeze({
 class CallCellReceiverPhaseRecorder {
   #exportName;
   #failed = false;
+  #fusedReduceFailed = false;
+  #fusedReduceInvokedAtMs = UNSET_MS;
+  #fusedReduceStartedAtMs = UNSET_MS;
+  #fusedReduceWorkerCpuUs = UNSET_MS;
   #marks = {
     admittedAtMs: UNSET_MS,
     healthEndedAtMs: UNSET_MS,
@@ -115,6 +131,7 @@ class CallCellReceiverPhaseRecorder {
     inputReadAtMs: UNSET_MS,
     invokedAtMs: UNSET_MS,
   };
+  #runCompletedAtMs = UNSET_MS;
   #startedAtMs;
   #store;
   #workerCpuUs = UNSET_MS;
@@ -126,10 +143,34 @@ class CallCellReceiverPhaseRecorder {
   }
 
   mark(phase) {
+    if (phase === CALL_CELL_RECEIVER_PHASE.INVOKED && this.#runCompletedAtMs >= 0) {
+      if (this.#fusedReduceStartedAtMs >= 0 && this.#fusedReduceInvokedAtMs < 0) {
+        this.#fusedReduceInvokedAtMs = readTelemetryClockMs();
+      }
+      return;
+    }
     this.#marks[phase] = readTelemetryClockMs();
   }
 
+  markRunCompletedForFusedReduce() {
+    const now = readTelemetryClockMs();
+    this.#runCompletedAtMs = now;
+    this.#marks.invokedAtMs = now;
+  }
+
+  startFusedReduce() {
+    this.#fusedReduceStartedAtMs = readTelemetryClockMs();
+  }
+
+  markFusedReduceInvoked() {
+    this.#fusedReduceInvokedAtMs = readTelemetryClockMs();
+  }
+
   fail() {
+    if (this.#fusedReduceStartedAtMs >= 0) {
+      this.#fusedReduceFailed = true;
+      return;
+    }
     this.#failed = true;
   }
 
@@ -139,8 +180,18 @@ class CallCellReceiverPhaseRecorder {
     };
   }
 
+  fusedReduceWorkerCpuSink() {
+    return (cpuDeltaUs) => {
+      this.#fusedReduceWorkerCpuUs = cpuDeltaUs;
+    };
+  }
+
   finish() {
     const m = this.#marks;
+    const finishedAtMs = readTelemetryClockMs();
+    const runEndedAtMs = this.#runCompletedAtMs >= 0 && !this.#failed ?
+      this.#runCompletedAtMs :
+      finishedAtMs;
     this.#store.recordReceiverPhases({
       admissionMs: elapsedBetween(this.#startedAtMs, m.admittedAtMs),
       exportName: this.#exportName,
@@ -148,10 +199,24 @@ class CallCellReceiverPhaseRecorder {
       inputReadMs: elapsedBetween(m.admittedAtMs, m.inputReadAtMs),
       invokeMs: elapsedBetween(m.inputReadAtMs, m.invokedAtMs),
       succeeded: !this.#failed,
-      totalMs: readTelemetryClockMs() - this.#startedAtMs,
-      workerCpuMs: this.#workerCpuUs >= 0 && Number.isFinite(this.#workerCpuUs) ?
-        this.#workerCpuUs / MICROSECONDS_PER_MS : null,
+      totalMs: runEndedAtMs - this.#startedAtMs,
+      workerCpuMs: workerCpuMsOf(this.#workerCpuUs),
     });
+    if (this.#fusedReduceStartedAtMs >= 0) {
+      const reduceInvokeEndMs = this.#fusedReduceInvokedAtMs >= 0 ?
+        this.#fusedReduceInvokedAtMs :
+        finishedAtMs;
+      this.#store.recordReceiverPhases({
+        admissionMs: ZERO_MS,
+        exportName: REDUCE_EXPORT,
+        healthMs: ZERO_MS,
+        inputReadMs: ZERO_MS,
+        invokeMs: elapsedBetween(this.#fusedReduceStartedAtMs, reduceInvokeEndMs),
+        succeeded: !this.#fusedReduceFailed,
+        totalMs: finishedAtMs - this.#fusedReduceStartedAtMs,
+        workerCpuMs: workerCpuMsOf(this.#fusedReduceWorkerCpuUs),
+      });
+    }
   }
 }
 
@@ -192,6 +257,17 @@ function callCellReceiverWorkerCpuSink(phases) {
   return phases ? phases.workerCpuSink() : undefined;
 }
 
+function callCellReceiverFusedReduceHooks(phases) {
+  if (!phases) return Object.freeze({});
+  const onWorkerCpuDeltaUs = phases.fusedReduceWorkerCpuSink();
+  return Object.freeze({
+    onFusedReduceInvoked: () => phases.markFusedReduceInvoked(),
+    onFusedReduceStarted: () => phases.startFusedReduce(),
+    onRunCompleted: () => phases.markRunCompletedForFusedReduce(),
+    ...(onWorkerCpuDeltaUs ? {onWorkerCpuDeltaUs} : {}),
+  });
+}
+
 /**
  * Write the invocation's one record into the store.
  * @param {Object} phases
@@ -205,6 +281,7 @@ export {
   CALL_CELL_RECEIVER_EXPORTS,
   CALL_CELL_RECEIVER_HISTOGRAM_FIELDS,
   CALL_CELL_RECEIVER_PHASE,
+  callCellReceiverFusedReduceHooks,
   callCellReceiverWorkerCpuSink,
   createCallCellReceiverPhaseState,
   finishCallCellReceiverPhases,
