@@ -337,6 +337,7 @@ function buildPhaseExecutionDelegates(service) {
         .createCdcPipelineReadinessGate(stc),
     emit: (event, data) => self.emit(event, data),
     sleep: (ms) => self.sleep(ms),
+    yieldEventLoopTurn: () => self.yieldEventLoopTurn(),
 
     resolvePartitionDbPath: (partitionId, replicaId) => {
       if (self.dataDirectoryManager &&

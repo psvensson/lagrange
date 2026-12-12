@@ -1,4 +1,8 @@
+import {setImmediate as waitForHostTurn} from 'node:timers/promises';
 import {test} from '../../src/test-helpers/tap.js';
+import {BootstrapService} from '../../src/bootstrap/bootstrap-service.js';
+import {NodeService} from '../../src/node/node-service.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {SeedPartitionsPhase} from
   '../../src/bootstrap/phases/seed-partitions-phase.js';
 import {SeedRegistrationPhase} from
@@ -233,4 +237,49 @@ test('registration owns the exact dependency cut and spends its gate once',
       'both consumers reuse the partition owner\'s one existing wait budget');
     t.notOk(Object.hasOwn(phase, 'requiredPartitionLeadershipSatisfied'),
       'registration keeps no duplicate satisfaction authority');
+  });
+
+test('seed registration holds the next size batch until the node clock advances',
+  async (t) => {
+    const firstBatchSize = 4;
+    const partitionIds = Array.from({length: firstBatchSize + 1},
+      (_unused, index) => `partition-${index + 1}`);
+    const timeSource = new VirtualTimeSource();
+    const bootstrap = new BootstrapService({
+      bootIncarnation: 1,
+      nodeId: 'seed-a',
+      nodeService: new NodeService({timeSource}),
+    });
+    const continuation = createSeedPhaseContinuationFixture();
+    const phase = new SeedRegistrationPhase({delegates: {
+      ...bootstrap.seedRegistrationPhase.delegates,
+      ...continuation.delegates,
+    }});
+    const writtenPartitions = [];
+    bootstrap.systemTableWriter = {
+      async updateSystemTableRow(_tableName, key) {
+        writtenPartitions.push(key.partition_id);
+      },
+    };
+    for (const partitionId of partitionIds) {
+      bootstrap.partitionServices.set(partitionId, {
+        partitionId,
+        async calculatePartitionSize() {
+          return 4096;
+        },
+      });
+    }
+
+    const updating = phase.updatePartitionSizes();
+    await Promise.race([updating, waitForHostTurn()]);
+    t.same(writtenPartitions, partitionIds.slice(0, firstBatchSize),
+      'the first batch completes while the next remains held');
+    t.equal(timeSource.pendingTimerCount(), 1,
+      'the real bootstrap delegate schedules the batch boundary on the node clock');
+
+    timeSource.advance(0);
+    await updating;
+    t.same(writtenPartitions, partitionIds,
+      'one zero-delay turn releases the remaining writes in iteration order');
+    t.equal(timeSource.pendingTimerCount(), 0, 'the final batch leaves no timer');
   });

@@ -471,6 +471,7 @@ class PartitionServiceMergeReplicationMethods {
       }),
       {
         carriesEntryId: Boolean(entryId),
+        timeSource: this.timeSource,
         assertStillActive,
         assertDescriptorEpoch: () => this.assertMergeRoutingDescriptorEpoch(metadata),
       },

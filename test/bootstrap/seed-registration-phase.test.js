@@ -190,6 +190,7 @@ test('SeedRegistrationPhase projects local meta service endpoints into cache dur
     const phase = new SeedRegistrationPhase({
       delegates: {
         ...continuation.delegates,
+        async yieldEventLoopTurn() {},
         getLogger: () => ({
           debug() {},
           error() {},
@@ -236,6 +237,7 @@ test('SeedRegistrationPhase waits only for cache-hydration leader partitions bef
     const phase = new SeedRegistrationPhase({
       delegates: {
         ...continuation.delegates,
+        async yieldEventLoopTurn() {},
         getLogger: () => ({
           debug() {},
           error() {},

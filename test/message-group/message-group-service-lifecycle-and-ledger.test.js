@@ -23,6 +23,7 @@ import {ENTITY_TYPE} from '../../src/constants/addresses.js';
 import {
   RAFT_OPERATION_OUTCOME,
 } from '../../src/raft/raft-operation-port-constants.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
 } from '../../src/message-group/message-group-forwarding-owner.js';
 import {
@@ -46,6 +47,21 @@ import {withTestDbPath} from '../test-helpers/message-group-db-path.js';
 
 setTestPortBase(25000);
 registerMessageGroupServiceLifecycleHooks();
+
+class IntervalTrackingClock extends VirtualTimeSource {
+  intervals = new Map();
+
+  setInterval(callback, intervalMs) {
+    const handle = super.setInterval(callback, intervalMs);
+    this.intervals.set(handle, callback);
+    return handle;
+  }
+
+  clearInterval(handle) {
+    this.intervals.delete(handle);
+    super.clearInterval(handle);
+  }
+}
 
 test('MessageGroupService - querySystemCache returns data', async (t) => {
   const {router, nodeId, cleanup} = await createTestTransport();
@@ -157,18 +173,20 @@ test('MessageGroupService - single replica becomes leader', async (t) => {
 test('MessageGroupService - single-replica initialization fails closed ' +
   'when its port refuses the campaign', async (t) => {
   const {router, nodeId, cleanup} = await createTestTransport();
+  const clock = new IntervalTrackingClock();
   try {
     const port = new ControllableConsensusPort();
-    port.setCampaignHandler(() => ({
-      outcome: RAFT_OPERATION_OUTCOME.CORE_REFUSED,
-      reason: 'test-campaign-refused',
-    }));
+    port.setCampaignHandler(() => {
+      t.equal(clock.intervals.size, 1, 'compaction is armed before the campaign');
+      return {outcome: RAFT_OPERATION_OUTCOME.CORE_REFUSED, reason: 'test-campaign-refused'};
+    });
     const service = createControllableMessageGroupService({
       groupId: 'mg-campaign-refused',
       replicaId: 'mg-campaign-refused-r1',
       nodeId,
       replicaIds: ['mg-campaign-refused-r1'],
       transport: router,
+      timeSource: clock,
     }, port);
 
     const refusal = await service.initialize().then(() => null, (error) => error);
@@ -177,12 +195,77 @@ test('MessageGroupService - single-replica initialization fails closed ' +
     t.equal(service.isLeaderReplica(), false,
       'a refused campaign publishes no leadership');
     t.equal(service.raft, null, 'the refused port is released');
+    t.equal(service.db, null, 'the database opened before campaign refusal is closed');
+    t.equal(clock.intervals.size, 0, 'campaign refusal clears the owned compaction interval');
 
     await service.shutdown().catch(() => {});
   } finally {
     await cleanup();
   }
 });
+
+test('MessageGroupService - compaction timer is retired on post-open failure and retry',
+  async (t) => {
+    const {router, nodeId, cleanup} = await createTestTransport();
+    const clock = new IntervalTrackingClock();
+    const groupId = 'mg-post-open-failure';
+    const service = new MessageGroupService(withTestDbPath({
+      groupId,
+      replicaId: `${groupId}-r1`,
+      replicaIds: [`${groupId}-r1`, `${groupId}-r2`],
+      nodeId,
+      transport: router,
+      timeSource: clock,
+      deferElection: true,
+    }));
+    try {
+      const failure = new Error('test failure after opening consensus');
+      const initializeCDC = service.cdcHandler.initialize.bind(service.cdcHandler);
+      let failedCallback;
+      service.cdcHandler.initialize = () => {
+        t.ok(service.db.open, 'the attempted initialization opened storage');
+        t.equal(clock.intervals.size, 1, 'the attempt armed one compaction interval');
+        failedCallback = clock.intervals.get(service.raftLogCompactionTimer.handle);
+        throw failure;
+      };
+
+      await service.initialize().catch((error) => {
+        t.equal(error, failure, 'the original initialization failure is preserved');
+        t.equal(service.initialized, false);
+        t.equal(service.raftLogCompactionTimer, null);
+        t.equal(service.raft, null);
+        t.equal(service.db, null);
+        t.equal(clock.intervals.size, 0, 'the failed interval has been canceled');
+        service.cdcHandler.initialize = initializeCDC;
+        return service.initialize();
+      });
+
+      t.equal(service.initialized, true, 'retry can start immediately after rejection');
+      t.equal(clock.intervals.size, 1, 'only the retry interval is pending');
+      const retryCallback = clock.intervals.get(service.raftLogCompactionTimer.handle);
+      t.not(retryCallback, failedCallback, 'retry registers a fresh interval');
+      const idleCompaction = service.raftLogCompactionInFlight;
+      failedCallback();
+      t.equal(service.raftLogCompactionInFlight, idleCompaction,
+        'a callback queued before cancellation cannot run against reopened consensus');
+      retryCallback();
+      const retryTick = service.raftLogCompactionInFlight;
+      t.ok(retryTick, 'the new interval can run against reopened consensus');
+      await retryTick;
+
+      service.timeSource = new IntervalTrackingClock();
+      await service.shutdown();
+      t.equal(clock.intervals.size, 0, 'shutdown cancels the interval on its registering clock');
+      retryCallback();
+      t.equal(service.raftLogCompactionInFlight, null, 'a retired callback cannot start a tick');
+    } finally {
+      try {
+        await service.shutdown();
+      } finally {
+        await cleanup();
+      }
+    }
+  });
 
 test('MessageGroupService - leader activation dedupes same-term flaps', async (t) => {
   const {router, nodeId, cleanup} = await createTestTransport();

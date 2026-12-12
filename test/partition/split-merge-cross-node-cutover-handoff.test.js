@@ -244,6 +244,23 @@ async function waitUntil(predicate, maxTurns = 400) {
   return predicate();
 }
 
+// The source cannot settle while its remote owner is paused. Drive the
+// receiving workflow's cutover wait to its deadline, leaving its longer
+// ownership-lease timer armed for the takeover scenario.
+async function expireForeignCutoverWait(t, scheduler) {
+  const waitDeadline = () => scheduler.pending().find((timer) => timer.ms === 5000);
+  t.ok(await waitUntil(waitDeadline), 'the owner scheduler holds the cutover deadline');
+  const deadline = waitDeadline();
+  if (!deadline) throw new Error('cutover deadline was not scheduled');
+  const poll = scheduler.pending().find((timer) => timer.ms === 100);
+  t.ok(poll, 'the same scheduler holds the cutover observation poll');
+  poll.cleared = true;
+  poll.fn();
+  t.ok(scheduler.pending().some((timer) => timer.ms === 100), 'pending cutover re-arms its poll');
+  deadline.cleared = true;
+  deadline.fn();
+}
+
 async function setupCrossNodeSplitPair(t, seedEntries) {
   const store = await openDescriptorRecordStore(t, {
     partitions: [{partition_id: SOURCE, leader_node_id: 'n1'}],
@@ -325,6 +342,7 @@ test('cross-node split with live foreign owner cuts over via CDC without spin an
       tableId: source.tableId, tableName: source.tableName, transitionMetadata: delivery.startMeta,
     });
     t.equal(started.success, true, 'Node B started split replication');
+    await expireForeignCutoverWait(t, schedulerB);
     await source.splitReplicationRun;
 
     const metaAfterCatchup = store.metadata();
@@ -403,6 +421,7 @@ test('cross-node split dead-owner lease takeover upgrades fence and drains all g
     await source.handleStartSplitReplication({
       tableId: source.tableId, tableName: source.tableName, transitionMetadata: delivery.startMeta,
     });
+    await expireForeignCutoverWait(t, schedulerB);
     await source.splitReplicationRun;
 
     const initialPin = readDurableMirrorRetentionCustodyIn(source.db);
@@ -635,13 +654,17 @@ test('B2: cutover readiness refusal (lane-time and pre-check) causes zero CDC wr
       const {workflowId} = prepared;
       const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
       for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY]) {
-        await nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
+        const acknowledgement = nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
           [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
           [PARTICIPANT_ACK_FIELD.STATUS]: status,
           [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
           [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
           [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
         });
+        if (status === SPLIT_ACK_STATUS.CATCHUP_READY) {
+          await expireForeignCutoverWait(t, schedulerB);
+        }
+        await acknowledgement;
       }
       const writesAtCatchup = store.tablesWritesBy('A').length;
       await turns(80);
@@ -685,13 +708,17 @@ test('B2: cutover readiness refusal (lane-time and pre-check) causes zero CDC wr
       const {workflowId} = prepared;
       const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
       for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY]) {
-        await nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
+        const acknowledgement = nodeB.workflow.acknowledgeSourceParticipant(workflowId, {
           [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
           [PARTICIPANT_ACK_FIELD.STATUS]: status,
           [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
           [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
           [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
         });
+        if (status === SPLIT_ACK_STATUS.CATCHUP_READY) {
+          await expireForeignCutoverWait(t, schedulerB);
+        }
+        await acknowledgement;
       }
       await turns(80);
       const resumeWarns = nodeA.log.lines.filter((line) =>

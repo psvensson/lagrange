@@ -89,20 +89,6 @@ const REGISTRATION_REQUIRED_LEADER_PARTITION_IDS = Object.freeze(
 );
 const SEED_REGISTRATION_YIELD_BATCH_SIZE = 4;
 
-function yieldSeedRegistrationTurn() {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
-async function runYieldedSeedBatches(items, worker) {
-  for (let index = 0; index < items.length; index += SEED_REGISTRATION_YIELD_BATCH_SIZE) {
-    const batch = items.slice(index, index + SEED_REGISTRATION_YIELD_BATCH_SIZE);
-    await Promise.all(batch.map(worker));
-    if (index + SEED_REGISTRATION_YIELD_BATCH_SIZE < items.length) {
-      await yieldSeedRegistrationTurn();
-    }
-  }
-}
-
 /**
  * Handles the registration phase of seed bootstrap.
  */
@@ -147,15 +133,15 @@ class SeedRegistrationPhase {
 
     await this.registerMessageGroup(timestamp);
     await this.registerServices(timestamp);
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await this.registerMetaServiceDefinitions();
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await this.registerSystemTables(timestamp);
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await this.updatePartitionSizes();
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await this.seedDynamicConfiguration();
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await this.persistCurrentEpochIfMissing();
     await this.persistClusterIdIfMissing();
 
@@ -319,11 +305,11 @@ class SeedRegistrationPhase {
       }
       registeredPartitionCount += 1;
       if (registeredPartitionCount % SEED_REGISTRATION_YIELD_BATCH_SIZE === 0) {
-        await yieldSeedRegistrationTurn();
+        await d.yieldEventLoopTurn();
       }
     }
 
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     await activatePartitionServiceRows({
       nodeId,
       systemTableWriter,
@@ -365,7 +351,7 @@ class SeedRegistrationPhase {
     const maybeYieldMetaUpsert = async () => {
       metaUpsertCount += 1;
       if (metaUpsertCount % SEED_REGISTRATION_YIELD_BATCH_SIZE === 0) {
-        await yieldSeedRegistrationTurn();
+        await d.yieldEventLoopTurn();
       }
     };
     const metaServices =
@@ -378,7 +364,7 @@ class SeedRegistrationPhase {
           await maybeYieldMetaUpsert();
         },
       });
-    await yieldSeedRegistrationTurn();
+    await d.yieldEventLoopTurn();
     const metaEndpoints =
       await registerBuiltInMetaServiceEndpoints({
         upsertRow: async (tableName, row) => {
@@ -433,6 +419,16 @@ class SeedRegistrationPhase {
     }
   }
 
+  async #runYieldedBatches(items, worker) {
+    for (let index = 0; index < items.length; index += SEED_REGISTRATION_YIELD_BATCH_SIZE) {
+      const batch = items.slice(index, index + SEED_REGISTRATION_YIELD_BATCH_SIZE);
+      await Promise.all(batch.map(worker));
+      if (index + SEED_REGISTRATION_YIELD_BATCH_SIZE < items.length) {
+        await this.delegates.yieldEventLoopTurn();
+      }
+    }
+  }
+
   /**
    * Register system tables metadata.
    * @param {number} now - Current timestamp.
@@ -444,7 +440,7 @@ class SeedRegistrationPhase {
     const systemTableWriter = this.ensureSystemTableWriter();
     const nodeId = d.getNodeId();
 
-    await runYieldedSeedBatches(SYSTEM_TABLE_SCHEMAS, async (schema) => {
+    await this.#runYieldedBatches(SYSTEM_TABLE_SCHEMAS, async (schema) => {
       const tableData = seedTableRow(schema, now);
       try {
         await systemTableWriter.upsertSystemTableRow(
@@ -460,8 +456,8 @@ class SeedRegistrationPhase {
       }
     });
 
-    await yieldSeedRegistrationTurn();
-    await runYieldedSeedBatches(SYSTEM_TABLE_SCHEMAS, async (schema) => {
+    await d.yieldEventLoopTurn();
+    await this.#runYieldedBatches(SYSTEM_TABLE_SCHEMAS, async (schema) => {
       const partitionData = seedPartitionRow(schema, nodeId, now);
       try {
         await systemTableWriter.upsertSystemTableRow(
@@ -502,7 +498,7 @@ class SeedRegistrationPhase {
       uniquePartitionServices.push(partitionService);
     }
 
-    await runYieldedSeedBatches(uniquePartitionServices, async (partitionService) => {
+    await this.#runYieldedBatches(uniquePartitionServices, async (partitionService) => {
       const partitionId = partitionService.partitionId;
       try {
         const sizeBytes = await partitionService.calculatePartitionSize();

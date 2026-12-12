@@ -1138,7 +1138,7 @@ const DRAINED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.DRAINED});
 function applyEntries(group, expectedGeneration, entries) {
   return applyCommittedEntrySlices({
     entries, maxNormalSlice: MAX_NORMAL_APPLY_SLICE, maxSliceBytes: MAX_NORMAL_APPLY_SLICE_BYTES,
-    maxTurnMs: APPLY_SLICE_YIELD_BUDGET_MS, clockSource: group.timers,
+    maxTurnMs: APPLY_SLICE_YIELD_BUDGET_MS, clockSource: group.providedTimeSource,
     applySlice: (slice) => applyCommittedSlice(group, expectedGeneration, slice),
     beforeResumedSlice: (resume) => {
       const refused = refusedExecution(group, expectedGeneration);
@@ -2148,7 +2148,7 @@ function createRuntimeDispatcher(request) {
     pendingSnapshotGateOpen: false, membershipGenerationIndex: 0n,
     membershipGenerationKnown: true, gateOpen: false,
     timing: request.timing, timers: request.timers, store: null,
-    sendToPeer: request.sendToPeer,
+    providedTimeSource: request.providedTimeSource, sendToPeer: request.sendToPeer,
     resolvePeerAddress: request.resolvePeerAddress,
     resolvePeerIdentity: request.resolvePeerIdentity,
     resolvePeerNodeId: request.resolvePeerNodeId,

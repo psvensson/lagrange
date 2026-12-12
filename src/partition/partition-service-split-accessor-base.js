@@ -1,3 +1,4 @@
+import {yieldTimeSourceTurn} from '../time/time-source.js';
 import {PARTICIPANT_ACK_RESULT} from '../workflow/workflow-constants.js';
 import {reconcileFailedMirrorCustody} from './partition-mirror-custody-lifecycle.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
@@ -414,18 +415,12 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
     this[ACTIVE_SPLIT_SNAPSHOT_PATHS] ||= new Set();
     return openDetachedSplitSnapshotDatabase({
       dbPath: this.dbPath, tableName: this.tableName,
-      activeSnapshotPaths: this[ACTIVE_SPLIT_SNAPSHOT_PATHS],
+      activeSnapshotPaths: this[ACTIVE_SPLIT_SNAPSHOT_PATHS], timeSource: this.providedTimeSource,
     });
   }
   /** @private */
   async yieldSplitBackfillTurn() {
-    await new Promise((resolve) => {
-      if (typeof setImmediate === 'function') {
-        setImmediate(resolve);
-        return;
-      }
-      setTimeout(resolve, 0);
-    });
+    await yieldTimeSourceTurn(this.providedTimeSource);
   }
   /** @private */
   createSplitSnapshotRowIterator(snapshotDb, metadata) {
@@ -472,6 +467,7 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
       queryExecutor: this.sqlQueryEngine?.queryExecutor || null,
       tableName: this.tableName,
       batchSequence,
+      timeSource: this.timeSource,
       assertStillActive: () => this.assertSplitBackfillActive(handle),
       resolveDescriptorEpochEvidence: () =>
         this.resolveSplitDescriptorEpochEvidence(metadata),

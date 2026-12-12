@@ -1,4 +1,4 @@
-import {RealTimeSource, resolveTimeSource} from '../time/time-source.js';
+import {RealTimeSource, resolveOwnedTimeSource} from '../time/time-source.js';
 import {
   runRaftApplySlice,
   runRaftProtocolActivity,
@@ -525,9 +525,8 @@ function createRaftRsOperationPort(request) {
   // The host's acknowledgement of the opening's prior-existence fact: absent,
   // or the promise of that write (RAFT_OPERATION_PORT_REQUEST).
   const identityRecordPending = identityRecorded !== undefined;
-  const timers = resolveTimeSource({
-    timeSource: request[RAFT_OPERATION_PORT_REQUEST.SUBSTRATE]?.timeSource ?? HOST_TIME_SOURCE,
-  });
+  const {providedTimeSource, timeSource: timers} = resolveOwnedTimeSource(
+    request[RAFT_OPERATION_PORT_REQUEST.SUBSTRATE] ?? {}, HOST_TIME_SOURCE);
   let tickIntervalMs = tickIntervalOf(timing);
   let closed = false;
   const lifecycleIncarnation = lifecycle.incarnation;
@@ -543,6 +542,7 @@ function createRaftRsOperationPort(request) {
     identityRecordPending,
     timing,
     timers,
+    providedTimeSource,
     sendToPeer: required(
       request, RAFT_OPERATION_PORT_REQUEST.SEND_TO_PEER),
     // An address exists only for a reserved identity; the runtime records

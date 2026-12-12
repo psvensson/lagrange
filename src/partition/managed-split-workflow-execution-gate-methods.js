@@ -1,3 +1,4 @@
+import {addAbortListener} from 'node:events';
 import {TABLES} from '../constants/index.js';
 import {generationOf} from './managed-workflow-record-bytes.js';
 import {issueSplitSiblingPlan, sameIssuedSiblingPlan} from './managed-split-sibling-plan.js';
@@ -123,7 +124,8 @@ function resolveForeignCutoverWaitMs(owner, workflow) {
 }
 
 function awaitForeignOwnerCutover(owner, context, waitMs) {
-  if (!(waitMs > 0)) {
+  const {cutoverWaitSignal: signal, workflowScheduler: scheduler} = owner;
+  if (!(waitMs > 0) || signal.aborted) {
     return Promise.resolve(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED);
   }
   return new Promise((resolve) => {
@@ -131,19 +133,30 @@ function awaitForeignOwnerCutover(owner, context, waitMs) {
     let unsubscribe = null;
     let pollTimer = null;
     let deadlineTimer = null;
+    let abortListener = null;
     const finish = (decision) => {
       if (settled) return;
       settled = true;
-      clearTimeout(deadlineTimer);
-      clearInterval(pollTimer);
+      abortListener?.[Symbol.dispose]();
+      scheduler.clearTimeout(deadlineTimer);
+      scheduler.clearTimeout(pollTimer);
       unsubscribe?.();
       resolve(decision);
     };
     const inspect = (observedRow = null) => {
+      if (settled || signal.aborted) return;
       const workflow = readObservedWorkflow(
         owner, context.workflowId, context, observedRow);
       const decision = classifyForeignCutoverState(owner, workflow, context);
       if (decision !== FOREIGN_CUTOVER_DECISION.PENDING) finish(decision);
+    };
+    const schedulePoll = () => {
+      pollTimer = scheduler.setTimeout(() => {
+        if (settled) return;
+        schedulePoll();
+        inspect();
+      }, FOREIGN_OWNER_CUTOVER_WAIT_POLL_MS);
+      pollTimer?.unref?.();
     };
     unsubscribe = owner.observeSystemRows?.((tableName, op, row) => {
       if (tableName === TABLES.TABLES &&
@@ -151,17 +164,39 @@ function awaitForeignOwnerCutover(owner, context, waitMs) {
         inspect(op === SYSTEM_ROW_DELETE_OP ? null : row);
       }
     }) || null;
-    deadlineTimer = setTimeout(() => {
+    if (settled) {
+      unsubscribe?.();
+      return;
+    }
+    if (signal.aborted) return finish(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED);
+    abortListener = addAbortListener(signal, () => finish(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED));
+    deadlineTimer = scheduler.setTimeout(() => {
       inspect();
       finish(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED);
     }, waitMs);
-    pollTimer = setInterval(() => inspect(), FOREIGN_OWNER_CUTOVER_WAIT_POLL_MS);
-    pollTimer.unref?.();
+    schedulePoll();
     inspect();
   });
 }
 
+async function observeForeignCutover(owner, current, workflowId, expectedAttempt, ackFence) {
+  await delegateForeignWorkflowToResume(owner, workflowId, current);
+  if (owner.cutoverWaitSignal.aborted) return FOREIGN_CUTOVER_DECISION.FAILED_CLOSED;
+  const context = {
+    workflowId, tableId: String(current?.tableId || ''),
+    expectedAttempt, ackFence,
+    initialGeneration: generationOf(owner.workflowRecordLineages?.get?.(workflowId)),
+  };
+  const after = readObservedWorkflow(owner, workflowId, context);
+  const decision = classifyForeignCutoverState(owner, after, context);
+  return decision === FOREIGN_CUTOVER_DECISION.PENDING ?
+    awaitForeignOwnerCutover(owner, context, resolveForeignCutoverWaitMs(owner, after)) : decision;
+}
+
 async function reactToSplitCutoverOnAck(owner, workflowId, ack) {
+  const signal = owner.cutoverWaitSignal;
+  const stopped = {applied: false, readiness: null};
+  if (signal.aborted) return stopped;
   const current = owner.resolveWorkflowState(workflowId);
   const ackFence = ack?.[PARTICIPANT_ACK_FIELD.FENCE_TOKEN];
   const expectedAttempt = resolveExpectedAttempt(ack, current);
@@ -171,25 +206,13 @@ async function reactToSplitCutoverOnAck(owner, workflowId, ack) {
       readiness: null,
     };
   }
-  if (!isForeignWorkflowOwner(owner, current)) {
-    return owner.resolveSplitCutoverOutcome(workflowId);
-  }
-  await delegateForeignWorkflowToResume(owner, workflowId, current);
-  const lineage = owner.workflowRecordLineages?.get?.(workflowId) || null;
-  const context = {
-    workflowId, tableId: String(current?.tableId || ''),
-    expectedAttempt, ackFence, initialGeneration: generationOf(lineage),
-  };
-  const after = readObservedWorkflow(owner, workflowId, context);
-  let decision = classifyForeignCutoverState(owner, after, context);
-  if (decision === FOREIGN_CUTOVER_DECISION.PENDING) {
-    decision = await awaitForeignOwnerCutover(
-      owner, context, resolveForeignCutoverWaitMs(owner, after));
-  }
-  if (decision === FOREIGN_CUTOVER_DECISION.LOCAL_OWNER) {
-    return owner.resolveSplitCutoverOutcome(workflowId);
-  }
-  return {applied: decision === FOREIGN_CUTOVER_DECISION.APPLIED, readiness: null};
+  if (!isForeignWorkflowOwner(owner, current)) return owner.resolveSplitCutoverOutcome(workflowId);
+  const decision = await observeForeignCutover(owner, current, workflowId, expectedAttempt,
+    ackFence);
+  if (signal.aborted) return stopped;
+  return decision === FOREIGN_CUTOVER_DECISION.LOCAL_OWNER ?
+    owner.resolveSplitCutoverOutcome(workflowId) :
+    {applied: decision === FOREIGN_CUTOVER_DECISION.APPLIED, readiness: null};
 }
 
 async function resolveDuplicateSplitCutoverOutcome(owner, workflowId,

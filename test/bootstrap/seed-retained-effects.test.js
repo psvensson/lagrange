@@ -689,6 +689,7 @@ function registrationRecorder(originalTimestamp) {
   let clockReads = 0;
   const delegates = {
     assertOriginalSeedContinuation: () => events.push(['continuation']),
+    yieldEventLoopTurn: async () => events.push(['yield']),
     getLogger: () => ({debug() {}}),
     getTimeSource: () => ({now: () => {
       clockReads++;
@@ -730,8 +731,9 @@ test('SeedRegistrationPhase keeps the ordinary delegate clock and exact original
         assert.equal(f.clockReads(), original ? 0 : 1);
         assert.deepEqual(f.events, [['continuation'], ['leadership'], ['writer'],
           ['registerMessageGroup', stamp], ['registerServices', stamp],
-          ['registerMetaServiceDefinitions'], ['registerSystemTables', stamp],
-          ['updatePartitionSizes'], ['seedDynamicConfiguration'],
+          ['yield'], ['registerMetaServiceDefinitions'], ['yield'],
+          ['registerSystemTables', stamp], ['yield'], ['updatePartitionSizes'],
+          ['yield'], ['seedDynamicConfiguration'], ['yield'],
           ['persistCurrentEpochIfMissing'], ['persistClusterIdIfMissing']]);
       });
     }

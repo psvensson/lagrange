@@ -18,7 +18,7 @@ import {
   reserveAndAdmitGroupPeer,
   takeGroupAdmissionsInFlight,
 } from '../raft/raft-rs-group-membership-admission.js';
-import {wireReplicaLifecycleEvents} from '../raft/replica-leadership-state.js';
+import {applyReplicaDemotion, wireReplicaLifecycleEvents} from '../raft/replica-leadership-state.js';
 import {resolveReplicaRaftTiming} from '../raft/replica-raft-timing.js';
 import {isPeerRowStatusAdmissible} from '../rebalancer/replica-status.js';
 import {
@@ -54,6 +54,27 @@ function enableJoinConvergenceMetadataPublication(service, options) {
 }
 
 const SERVICE_SHUTDOWN = 'message_group_service_shutdown';
+
+async function closeFailedMessageGroupOpening(service) {
+  try {
+    service.cancelLeaderOwnedActivation();
+    service.electionStarted = false;
+    service.lastLeaderCdcResubscribeTerm = undefined;
+    if (service.role !== RaftRole.FOLLOWER || service.leaderId !== null) {
+      service.leaderNodeMutationHelper.cancelRetry();
+      applyReplicaDemotion(service, RaftRole.FOLLOWER);
+    }
+    await service.quiesceRebalancing();
+  } finally {
+    try {
+      await closeMessageGroupConsensus(service);
+    } finally {
+      if (service.cdcHandler.initialized) {
+        service.cdcHandler.shutdown();
+      }
+    }
+  }
+}
 
 function isThisGroupsServiceRow(service, row) {
   return (row?.[COLUMN.GROUP_ID] || row?.group_id) === service.groupId &&
@@ -215,11 +236,11 @@ function assignRaftLifecycle(serviceClass) {
       }
       const {promise, resolve, reject} = Promise.withResolvers();
       this.initializationSettlement = promise;
-      this.initializeUnserialized().then(resolve, reject).finally(() => {
+      this.initializeUnserialized().finally(() => {
         if (this.initializationSettlement === promise) {
           this.initializationSettlement = null;
         }
-      });
+      }).then(resolve, reject);
       return promise;
     },
     async initializeUnserialized() {
@@ -244,6 +265,24 @@ function assignRaftLifecycle(serviceClass) {
       this.raftTimingConfig = resolveReplicaRaftTiming(this);
       try {
         await this.openConsensus();
+        if (this.isShutdown) {
+          throw Object.assign(new Error(SERVICE_SHUTDOWN), {code: SERVICE_SHUTDOWN});
+        }
+        this.cdcHandler.initialize();
+        this.initialized = true;
+        this.maybeInitializeRebalancer();
+        this.logger.info(
+          MESSAGE_GROUP_SERVICE_LITERAL.MESSAGE_GROUP_SERVICE_INITIALIZED,
+          {
+            groupId: this.groupId,
+            replicaId: this.replicaId,
+            role: this.role,
+          },
+        );
+        this.emit(MESSAGE_GROUP_SERVICE_LITERAL.INITIALIZED, {
+          groupId: this.groupId,
+          replicaId: this.replicaId,
+        });
       } catch (error) {
         this.logger.error(
           MESSAGE_GROUP_SERVICE_LITERAL.FAILED_DURING_INITIALIZE_CLEANING_UP_RAFT,
@@ -253,9 +292,10 @@ function assignRaftLifecycle(serviceClass) {
             error: error.message,
           },
         );
+        this.initialized = false;
         this.startupFailure = error;
         try {
-          await closeMessageGroupConsensus(this);
+          await closeFailedMessageGroupOpening(this);
         } catch (cleanup) {
           this.startupFailure = withRaftOpeningCleanupFailure(error, cleanup);
           throw this.startupFailure;
@@ -263,24 +303,6 @@ function assignRaftLifecycle(serviceClass) {
         this.startupFailure = null;
         throw error;
       }
-      if (this.isShutdown) {
-        throw Object.assign(new Error(SERVICE_SHUTDOWN), {code: SERVICE_SHUTDOWN});
-      }
-      this.cdcHandler.initialize();
-      this.initialized = true;
-      this.maybeInitializeRebalancer();
-      this.logger.info(
-        MESSAGE_GROUP_SERVICE_LITERAL.MESSAGE_GROUP_SERVICE_INITIALIZED,
-        {
-          groupId: this.groupId,
-          replicaId: this.replicaId,
-          role: this.role,
-        },
-      );
-      this.emit(MESSAGE_GROUP_SERVICE_LITERAL.INITIALIZED, {
-        groupId: this.groupId,
-        replicaId: this.replicaId,
-      });
     },
     /**
      * Open the port and wire everything that follows it.

@@ -22,6 +22,7 @@ import {
   resolveModuleDirectory,
   resolvePackagedRuntimeFile,
 } from '../sea/runtime-file-resolution.js';
+import {yieldTimeSourceTurn} from '../time/time-source.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {readRaftRsPeerIdentityReservations} from './raft-rs-peer-identity.js';
 import {
@@ -614,6 +615,7 @@ async function runSingleWriterIncrementalVacuumAsync(db, {
   pageBudget = SINGLE_WRITER_VACUUM_PAGE_BUDGET,
   maxSteps = SINGLE_WRITER_VACUUM_MAX_STEPS,
   shouldContinue = null,
+  timeSource,
 } = {}) {
   if (!isIncrementalVacuumReady(db, pageBudget, maxSteps, shouldContinue)) {
     return null;
@@ -629,7 +631,7 @@ async function runSingleWriterIncrementalVacuumAsync(db, {
     reclaimedPages += remaining - nextRemaining;
     remaining = nextRemaining;
     if (steps < maxSteps && remaining > 0) {
-      await new Promise((resolve) => setImmediate(resolve));
+      await yieldTimeSourceTurn(timeSource);
     }
   }
   return {reclaimedPages, remainingFreelistPages: remaining, steps};

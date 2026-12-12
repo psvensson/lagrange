@@ -476,6 +476,7 @@ test('every-critical-table-declares-the-same-target', () => {
     const phase = new SeedRegistrationPhase({delegates: {
       getLogger: () => ({info(){}, warn(){}, error(){}, debug(){}}),
       getNodeId: () => 'seed',
+      async yieldEventLoopTurn() {},
       getLeaderMessageGroupService: () => null,
     }});
     phase.ensureSystemTableWriter = () => ({
@@ -1070,6 +1071,7 @@ test('partitions-creation-site-follows-its-own-declaration', () => {
     const phase = new SeedRegistrationPhase({delegates: {
       getLogger: () => ({info(){}, warn(){}, error(){}, debug(){}}),
       getNodeId: () => 'seed',
+      async yieldEventLoopTurn() {},
     }});
     phase.ensureSystemTableWriter = () => ({
       upsertSystemTableRow: async (table, row) => {rows.push([table, row]);},

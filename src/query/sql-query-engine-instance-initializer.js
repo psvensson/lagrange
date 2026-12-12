@@ -1,4 +1,5 @@
 import {TABLES} from '../constants/index.js';
+import {resolveTimeSource} from '../time/time-source.js';
 import {SQL_QUERY_ENGINE_SHARED} from './sql-query-engine-shared.js';
 import {
   ServicePartitionAccessMetrics,
@@ -149,6 +150,8 @@ function wireDefaultManagedSplitWorkflow(engine, options) {
   }
   engine.managedSplitWorkflow = new ManagedSplitWorkflow({
     nodeId: engine.nodeId,
+    now: engine.nowFn,
+    groupRetirementScheduler: options.timeSource,
     topologyAdapter: new ManagedSplitTopologyAdapter({
       sqlQueryEngine: engine,
     }),
@@ -220,7 +223,8 @@ function initializeSqlQueryEngineInstance(engine, options = {}) {
     getServicesForPartition: (partitionId) =>
       engine.getBootstrapRoutingOverlayServices(partitionId),
   };
-  engine.nowFn = options.nowFn || (() => Date.now());
+  const timeSource = resolveTimeSource(options);
+  engine.nowFn = options.nowFn || (() => timeSource.now());
   engine.authoritativeControlPlaneView =
     options.authoritativeControlPlaneView || null;
   engine.controlPlaneTimeoutPolicy =

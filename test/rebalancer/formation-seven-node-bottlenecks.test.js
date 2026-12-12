@@ -14,6 +14,7 @@
 // - Seed registration: SeedRegistrationPhase yields macrotask turns across 46-partition
 //   registration, system-table registration, and partition-size batches.
 import {test} from 'node:test';
+import {setImmediate as nextCheckPhase} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
 import {
@@ -46,6 +47,7 @@ import {
 import {
   ReplicaDispatchOperationExecution,
 } from '../../src/control-plane/replica-dispatch-operation-execution.js';
+import {BootstrapService} from '../../src/bootstrap/bootstrap-service.js';
 import {SeedRegistrationPhase} from '../../src/bootstrap/phases/seed-registration-phase.js';
 import {SYSTEM_TABLE_SCHEMAS} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {createReadinessServiceForTest} from '../helpers/readiness-service-fixture.js';
@@ -774,6 +776,16 @@ test('Seed registration yields macrotask turns across 46-partition service, tabl
     });
   }
 
+  const bootstrap = new BootstrapService({nodeId: 'n01', bootIncarnation: 1});
+  const {yieldEventLoopTurn} = bootstrap.seedRegistrationPhase.delegates;
+  const order = [];
+  await Promise.all([
+    nextCheckPhase().then(() => order.push('before')),
+    yieldEventLoopTurn().then(() => order.push('seed')),
+    nextCheckPhase().then(() => order.push('after')),
+  ]);
+  assert.deepEqual(order, ['before', 'seed', 'after']);
+
   let currentTurnCount = 0;
   let maxConsecutiveInOneTurn = 0;
   let macrotaskYieldsObserved = 0;
@@ -815,6 +827,7 @@ test('Seed registration yields macrotask turns across 46-partition service, tabl
   const phase = new SeedRegistrationPhase({
     delegates: {
       assertOriginalSeedContinuation() {},
+      yieldEventLoopTurn,
       getLogger: () => createSilentLogger(),
       getNodeId: () => 'n01',
       getPartitionServices: () => partitionServices,

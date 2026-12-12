@@ -6,6 +6,7 @@
  */
 
 import {createHash} from 'node:crypto';
+import {resolveTimeSource} from '../time/time-source.js';
 import {TABLES} from '../constants/tables.js';
 import {QUERY_ERROR_CODE} from '../query/query-constants.js';
 import {
@@ -442,9 +443,9 @@ function isTransientSnapshotBatchError(error, {carriesEntryId = false} = {}) {
   return isTransientWriteFailure(error, {carriesEntryId});
 }
 
-function sleepDelay(ms) {
+function sleepDelay(ms, scheduler) {
   return new Promise((resolve) => {
-    const timer = setTimeout(resolve, ms);
+    const timer = scheduler.setTimeout(resolve, ms);
     timer?.unref?.();
   });
 }
@@ -464,7 +465,8 @@ function nonNegativeNumOr(value, defaultValue) {
 }
 
 function resolveBatchDeliveryConfig(options = {}) {
-  const {sleep = sleepDelay} = options;
+  const timeSource = resolveTimeSource(options);
+  const sleep = options.sleep ?? ((ms) => sleepDelay(ms, timeSource));
   return {
     maxAttempts: positiveIntOr(options.maxAttempts, SNAPSHOT_BATCH_MAX_ATTEMPTS),
     baseDelayMs: nonNegativeNumOr(options.baseDelayMs, SNAPSHOT_BATCH_BASE_DELAY_MS),
@@ -569,6 +571,7 @@ async function dispatchSplitPartitionSnapshotRows(
     assertStillActive: descriptor.options.assertStillActive,
     assertDescriptorEpoch: descriptor.assertEpoch,
     sleep: descriptor.options.retrySleep,
+    timeSource: descriptor.options.timeSource,
   };
   await chunks.reduce(
     (chain, chunk) => chain.then(() => routeSnapshotBatchWithRetry(

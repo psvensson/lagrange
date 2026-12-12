@@ -5,7 +5,7 @@ import {
   readRaftDurabilityClockMs,
   recordRaftWalCheckpoint,
 } from '../diagnostics/raft-durability-census.js';
-import {RealTimeSource} from '../time/time-source.js';
+import {yieldTimeSourceTurn} from '../time/time-source.js';
 import {decodeCommittedProposal} from './raft-rs-proposal-codec.js';
 import {RAFT_RS_ENTRY_TYPE} from './raft-rs-ready-loop-constants.js';
 import {pendingTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
@@ -291,15 +291,11 @@ function applyCommittedEntrySliceTransaction({store, groupId, entries,
   });
 }
 
-function yieldApplyMacrotask() {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
 function resolveSliceClockNow(now, clockSource) {
   if (now !== null) {
     return now;
   }
-  if (clockSource && !(clockSource instanceof RealTimeSource)) {
+  if (clockSource != null) {
     return () => Number(clockSource.now());
   }
   return readRaftDurabilityClockMs;
@@ -352,7 +348,7 @@ function applyCommittedEntrySlices({
   maxTurnMs = APPLY_SLICE_YIELD_BUDGET_MS,
   clockSource = null,
   now = null,
-  yieldTurn = yieldApplyMacrotask,
+  yieldTurn = () => yieldTimeSourceTurn(clockSource),
   applySlice,
   beforeResumedSlice = null,
   onComplete,

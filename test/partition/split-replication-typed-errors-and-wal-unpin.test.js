@@ -5,6 +5,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 import Database from 'better-sqlite3';
 
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
@@ -167,6 +168,48 @@ test('Bug 1B: detached snapshot copy unpins SQLite WAL while preserving exact po
     fs.rmSync(tmpDir, {recursive: true, force: true});
   }
 });
+
+test('a clocked split or merge source takes its local snapshot copy budget and turns on its clock',
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-clocked-snapshot-'));
+    const dbPath = path.join(dir, 'source.db');
+    const liveDb = new Database(dbPath);
+    try {
+      liveDb.exec('CREATE TABLE items (id INTEGER PRIMARY KEY); INSERT INTO items VALUES (1), (2)');
+      const timeSource = new VirtualTimeSource();
+      // Charge each elapsed-time read eight milliseconds of this source's work.
+      const ownerClock = {
+        now() {
+          timeSource.advance(8);
+          return timeSource.now();
+        },
+        setTimeout: (...args) => timeSource.setTimeout(...args),
+      };
+      const service = new PartitionService(withFoundingStamp({
+        nodeId: 'clocked-node', partitionId: 'items-p1', replicaId: 'items-p1-r1',
+        replicaIds: ['items-p1-r1'], tableId: 'items', tableName: 'items',
+        dbPath, timeSource: ownerClock,
+      }));
+      const snapshot = service.openSplitSnapshotDatabase();
+      try {
+        const copying = snapshot.materialize({yieldTurn: () => service.yieldSplitBackfillTurn()});
+        for (let row = 0; row < 2; row += 1) {
+          assert.equal(timeSource.pendingTimerCount(), 1, 'elapsed budget schedules an owned turn');
+          timeSource.advance(0);
+          await Promise.resolve();
+          await Promise.resolve();
+        }
+        await copying;
+        assert.equal(timeSource.pendingTimerCount(), 0);
+        assert.deepEqual(snapshot.prepare('SELECT id FROM items ORDER BY id').pluck().all(), [1, 2]);
+      } finally {
+        snapshot.close();
+      }
+    } finally {
+      liveDb.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    }
+  });
 
 test('Bug 1B: materialize aborts mid-copy on leadership loss and cleans up temp file', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-split-snap-abort-'));

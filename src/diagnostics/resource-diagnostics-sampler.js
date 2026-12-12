@@ -143,6 +143,8 @@ class ResourceDiagnosticsSampler {
    * @param {number} [options.historyLimit]
    * @param {number} [options.trendWindowSamples]
    * @param {number} [options.topSignalLimit]
+   * @param {Function} [options.pressureObservationNowFn] - Clock for lightweight
+   *   pressure observation stamps and freshness. Host sample intervals are separate.
    */
   constructor(options = {}) {
     this.nodeId = options.nodeId || UNKNOWN_NODE_ID;
@@ -160,6 +162,7 @@ class ResourceDiagnosticsSampler {
       RESOURCE_DIAGNOSTICS_DEFAULT.TOP_SIGNAL_LIMIT,
     );
     this.nowFn = options.nowFn ?? defaultNowMs;
+    this.pressureObservationNowFn = options.pressureObservationNowFn;
     this.intervalClock = options.nowFn ?? (() => performance.now());
     this.cpuUsageFn = options.cpuUsageFn ?? (() => process.cpuUsage());
     this.cpusFn = options.cpusFn ?? (() => hostCpus(os));
@@ -275,7 +278,9 @@ class ResourceDiagnosticsSampler {
    */
   collectProcessPressureSample() {
     const state = this.pressureState;
-    const nowMs = this.nowFn();
+    const hostNowMs = this.nowFn();
+    const sampledAtMs = this.pressureObservationNowFn ?
+      this.pressureObservationNowFn() : hostNowMs;
     const intervalEndMs = this.intervalClock();
     const cpuUsage = this.cpuUsageFn();
     const cpuDeltaTotalUs = Math.max(0, cpuUsage.user - state.lastCpuUsage.user) +
@@ -297,7 +302,7 @@ class ResourceDiagnosticsSampler {
     state.nextSampleId += 1;
     const sample = {
       sampleId: state.nextSampleId,
-      timestamp: nowMs,
+      timestamp: sampledAtMs,
       process: {
         cpuCount,
         processCpuPercentOfHostCores: this.calculateProcessCpuPercentOfHostCores(
@@ -305,7 +310,7 @@ class ResourceDiagnosticsSampler {
         sampleIntervalMs: sampleIntervalMs > 0 ? sampleIntervalMs : null,
         mainThreadCpuPercent: mainThreadCpuPercentOf(threadDeltaUs, intervalUs),
         processCpuCores: intervalUs > 0 ? cpuDeltaTotalUs / intervalUs : null,
-        effectiveCpuCores: this.readCachedEffectiveCpuCores(nowMs),
+        effectiveCpuCores: this.readCachedEffectiveCpuCores(hostNowMs),
         hostCpuUtilizationPercent: intervalUs > 0 ?
           hostBusyPercent(previousHostTicks, currentHostTicks) : null,
         eventLoopUtilizationPercent: intervalUs > 0 && Number.isFinite(eluDelta.utilization) ?
@@ -314,7 +319,7 @@ class ResourceDiagnosticsSampler {
       },
     };
     state.lastSample = sample;
-    state.lastTimestampMs = nowMs;
+    state.lastTimestampMs = sampledAtMs;
     return sample;
   }
 
@@ -328,7 +333,8 @@ class ResourceDiagnosticsSampler {
     maxAgeMs = RESOURCE_DIAGNOSTICS_DEFAULT.MILLIS_PER_SECOND,
   ) {
     const state = this.pressureState;
-    const nowMs = this.nowFn();
+    const nowMs = this.pressureObservationNowFn ?
+      this.pressureObservationNowFn() : this.nowFn();
     const normalizedMaxAgeMs = Number.isFinite(maxAgeMs) && maxAgeMs > 0 ?
       maxAgeMs :
       0;

@@ -24,6 +24,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {describe, it} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 import Database from 'better-sqlite3';
 
 import {AddressManager} from '../../src/address/address-manager.js';
@@ -65,8 +66,10 @@ import {
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {RaftRsDurableStore} from '../../src/raft/raft-rs-durable-store.js';
 import {RaftRsPeerIdentityRegistry} from '../../src/raft/raft-rs-peer-identity.js';
+import {runSnapshotWorkerTask} from '../../src/raft/snapshot-io-worker.js';
 import {REPLICA_DB_PRAGMA} from '../../src/storage/storage-constants.js';
 import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {MessageRouter} from '../../src/transport/message-router.js';
 import {
   LARGE_PARTITION_BENCHMARK_TIER,
@@ -82,6 +85,21 @@ import {
 import {withFoundingStamp} from './partition-founding-stamp.js';
 import {resumeFixtureParticipantAdmission} from '../test-helpers/participant-transaction-fixture.js';
 import {TEST_BOOT_INCARNATION} from '../test-helpers/boot-incarnation-fixture.js';
+
+async function settleVirtualMaintenance(clock, operation) {
+  let settled = false;
+  const result = operation.finally(() => {
+    settled = true;
+  });
+  const deadline = performance.now() + 2000;
+  while (!settled && performance.now() < deadline) {
+    clock.advance(0);
+    // Let SQLite worker results complete while advancing only cooperative turns.
+    await delay(1);
+  }
+  assert.ok(settled, 'replica maintenance settled on clock turns and local worker I/O');
+  return result;
+}
 
 function hashRows(rows) {
   const hash = createHash('sha256');
@@ -649,7 +667,9 @@ describe('Track B: Split transfer pipelining, wire/hash/lex efficiency, and Raft
     await router.initialize();
     t.after(() => router.shutdown());
 
-    const openMg = () => new MessageGroupService({
+    const clock = new VirtualTimeSource();
+    const openMg = (timeSource) => new MessageGroupService({
+      timeSource,
       groupId: 'mg-track-b',
       replicaId: 'mg-track-b-r1',
       nodeId: 'track-b-mg',
@@ -661,9 +681,15 @@ describe('Track B: Split transfer pipelining, wire/hash/lex efficiency, and Raft
       publishLeaderNodeMetadata: false,
     });
 
-    const mg = openMg();
-    await mg.initialize();
+    const mg = openMg(clock);
     try {
+      const initialization = mg.initialize();
+      assert.equal(mg.initialize(), initialization);
+      await initialization;
+      const scheduledTimer = mg.raftLogCompactionTimer;
+      await mg.initialize();
+      assert.equal(mg.raftLogCompactionTimer, scheduledTimer);
+
       assert.equal(mg.db.pragma('auto_vacuum', {simple: true}), 2,
         'mg-*.db enables auto_vacuum = INCREMENTAL');
       assert.equal(mg.db.pragma('wal_autocheckpoint', {simple: true}), 0,
@@ -760,7 +786,13 @@ describe('Track B: Split transfer pipelining, wire/hash/lex efficiency, and Raft
           'mg-track-b-r3': baseApplied + 505,
         },
       });
-      const boundedTick = await mg.runRaftLogCompactionTick();
+      const intervalMs = MESSAGE_GROUP_COMPACTION_DEFAULT.INTERVAL_MS;
+      clock.advance(intervalMs - 1);
+      assert.equal(mg.raftLogCompactionInFlight, null, 'the clock has not reached the interval');
+      clock.advance(1);
+      const scheduledPass = mg.raftLogCompactionInFlight;
+      assert.ok(scheduledPass, 'the replica clock starts log compaction when the interval elapses');
+      const boundedTick = await settleVirtualMaintenance(clock, scheduledPass);
       assert.equal(boundedTick.outcome, MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED);
       assert.equal(boundedTick.compactedIndex, baseApplied + 505,
         '3-replica leader compacts only through min(followerProgress)');
@@ -785,41 +817,118 @@ describe('Track B: Split transfer pipelining, wire/hash/lex efficiency, and Raft
         role: RAFT_ROLE.FOLLOWER,
         peers: [{replicaIdentity: 'mg-track-b-r1'}, {replicaIdentity: 'mg-track-b-r3'}],
       });
-      const followerCertified = await mg.runRaftLogCompactionTick({entryThreshold: 10});
+      const maintenanceTimers = clock.pendingTimerCount();
+      const followerPass = mg.runRaftLogCompactionTick({entryThreshold: 10, deleteChunkSize: 5});
+      assert.equal(clock.pendingTimerCount(), maintenanceTimers + 1,
+        'the service schedules its next log deletion chunk on the replica clock');
+      const pendingFollowerRows = mg.db.prepare(
+        'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ? AND log_index <= ?',
+      ).get('mg-track-b', baseApplied + 518).n;
+      assert.equal(pendingFollowerRows, 8, 'only the first chunk commits before clock advancement');
+      const followerCertified = await settleVirtualMaintenance(
+        clock, followerPass,
+      );
       assert.equal(followerCertified.outcome, MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED);
       assert.equal(followerCertified.compactedIndex, baseApplied + 518,
         'follower compacts strictly to leader-certified COMPACT_FLOOR');
 
       // Restore lone-replica status with explicit requiredReplicaCount=1 and finish drain.
-      mg.raft = origRaft;
-      const finalTick = await mg.runRaftLogCompactionTick({
+      let portClosing = false;
+      let logRowsAtClose;
+      const closingPort = {
+        ...origRaft,
+        close: () => {
+          portClosing = true;
+          logRowsAtClose = mg.db.prepare(
+            'SELECT log_index, term, entry_type, data FROM _raft_rs_log WHERE group_id = ?',
+          ).all('mg-track-b');
+          return origRaft.close();
+        },
+      };
+      mg.raft = closingPort;
+      const workerStarted = Promise.withResolvers();
+      const workerFinished = Promise.withResolvers();
+      const lastPass = mg.runRaftLogCompactionTick({
+        runWorkerTask: async (...args) => {
+          workerStarted.resolve();
+          await workerFinished.promise;
+          return runSnapshotWorkerTask(...args);
+        },
         entryThreshold: 1,
         requiredReplicaCount: 1,
       });
+      let closing;
+      try {
+        const workerArrived = Promise.race([workerStarted.promise, lastPass.then(() => {
+          throw new Error('compaction settled before the checkpoint worker ran');
+        })]);
+        await settleVirtualMaintenance(clock, workerArrived);
+        clock.advance(intervalMs);
+        assert.equal(mg.raftLogCompactionInFlight, lastPass);
+        const duplicate = await mg.runRaftLogCompactionTick();
+        assert.equal(duplicate.outcome, MESSAGE_GROUP_COMPACTION_OUTCOME.ALREADY_IN_FLIGHT);
+        closing = mg.shutdown();
+        assert.equal(mg.raftLogCompactionTimer, null);
+        assert.equal(mg.raft, closingPort);
+        assert.equal(portClosing, false, 'port close waits for the active compaction pass');
+        assert.ok(mg.db.open, 'database stays open until compaction settles');
+        const remainingRows = mg.db.prepare(
+          'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ? AND log_index <= ?',
+        ).get('mg-track-b', targetIndex).n;
+        assert.equal(remainingRows, 0, 'all compacted mg-* _raft_rs_log rows drained');
+      } finally {
+        workerFinished.resolve();
+      }
+      const finalTick = await lastPass;
       assert.equal(finalTick.outcome, MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED);
       assert.equal(finalTick.compactedIndex, targetIndex);
-
-      const remainingRows = mg.db.prepare(
-        'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
-      ).get('mg-track-b').n;
-      assert.equal(remainingRows, 0, 'all compacted mg-* _raft_rs_log rows drained');
+      await closing;
+      assert.equal(portClosing, true);
+      assert.deepEqual(logRowsAtClose, [], 'all group log rows are drained before consensus closes');
+      assert.equal(mg.db, null);
+      assert.equal(mg.raft, null);
       const sizeAfter = fs.statSync(dbPath).size;
       assert.ok(sizeAfter < sizeBefore * 0.5,
         `mg-*.db physically shrank after compaction (${sizeBefore} -> ${sizeAfter})`);
     } finally {
-      await mg.shutdown();
+      await settleVirtualMaintenance(clock, mg.shutdown());
     }
 
     // Reopen MessageGroupService from compacted database and verify it resumes cleanly.
     const restarted = openMg();
-    await restarted.initialize();
+    const realIntervalMs = 10;
+    restarted.raftLogCompactionIntervalMs = realIntervalMs;
+    const scheduledTick = Promise.withResolvers();
+    const realClock = restarted.timeSource;
+    const scheduleInterval = realClock.setInterval.bind(realClock);
+    let firings = 0;
+    realClock.setInterval = (callback, intervalMs) => scheduleInterval(() => {
+      firings += 1;
+      callback();
+      scheduledTick.resolve(restarted.raftLogCompactionInFlight);
+    }, intervalMs);
     try {
+      await restarted.initialize();
+      assert.equal(restarted.raftLogCompactionTimer.handle.hasRef(), false);
       const restartedStatus = restarted.raft.readStatus();
       assert.equal(restartedStatus.role, RAFT_ROLE.LEADER);
       assert.ok(restartedStatus.appliedIndex >= 520);
+      const deadline = setTimeout(() => {
+        scheduledTick.reject(new Error('the real replica clock never fired its compaction timer'));
+      }, 1000);
+      try {
+        const realTick = await scheduledTick.promise;
+        assert.equal(realTick.outcome, MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY);
+      } finally {
+        clearTimeout(deadline);
+      }
     } finally {
       await restarted.shutdown();
     }
+    const firingsAtShutdown = firings;
+    assert.ok(firingsAtShutdown > 0);
+    await delay(3 * realIntervalMs);
+    assert.equal(firings, firingsAtShutdown, 'closing the replica cancels its real clock interval');
   });
 
   it('6. interleaves Scenario B table chunks round-robin with bit-for-bit identical digest and runs focused adaptation benchmark helper cleanly', async (t) => {

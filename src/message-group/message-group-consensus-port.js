@@ -360,6 +360,7 @@ function isMessageGroupCompactionOpen(service) {
   return Boolean(
     service &&
     !service.isShutdown &&
+    !service.startupFailure &&
     !service.shutdownSettlement &&
     !service.consensusCloseSettlement &&
     service.db?.open &&
@@ -378,6 +379,7 @@ async function checkpointMessageGroupCompactedWalAsync(service, compaction, opti
   const runWorkerTask = options.runWorkerTask ?? runSnapshotWorkerTask;
   await runSingleWriterIncrementalVacuumAsync(service.db, {
     shouldContinue: () => isMessageGroupCompactionOpen(service),
+    timeSource: service.providedTimeSource,
   });
   if (!isMessageGroupCompactionOpen(service)) {
     return null;
@@ -390,9 +392,10 @@ async function checkpointMessageGroupCompactedWalAsync(service, compaction, opti
 
 async function drainPendingMessageGroupLogAsync(service, compactedIndex, options) {
   const store = new RaftRsDurableStore(service.db);
-  const drainOpts = options.deleteChunkSize !== undefined ?
-    {deleteChunkSize: options.deleteChunkSize} : {};
-  const compaction = await store.drainCompactedLogPrefixAsync(service.groupId, drainOpts);
+  const compaction = await store.drainCompactedLogPrefixAsync(service.groupId, {
+    deleteChunkSize: options.deleteChunkSize,
+    timeSource: service.providedTimeSource,
+  });
   await checkpointMessageGroupCompactedWalAsync(service, compaction, options);
   return Object.freeze({
     outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED,
@@ -505,8 +508,8 @@ async function executeMessageGroupCompactionTick(service, options = {}) {
     {
       toIndex: plan.toIndex,
       retentionFloorIndex: plan.toIndex,
-      ...(options.deleteChunkSize !== undefined ?
-        {deleteChunkSize: options.deleteChunkSize} : {}),
+      deleteChunkSize: options.deleteChunkSize,
+      timeSource: service.providedTimeSource,
     },
     NO_MIRROR_EFFECTS_PRUNE,
   );
@@ -560,24 +563,28 @@ function compactMessageGroupRaftLogOnce(service, options = {}) {
 }
 
 function startMessageGroupLogCompaction(service) {
-  if (service.raftLogCompactionTimer) {
+  if (service.raftLogCompactionTimer != null) {
     return;
   }
   const intervalMs = resolvePositiveIntOption(
     service.raftLogCompactionIntervalMs,
     MESSAGE_GROUP_COMPACTION_DEFAULT.INTERVAL_MS,
   );
-  const timer = setInterval(() => {
-    compactMessageGroupRaftLogOnce(service);
+  const timer = {timeSource: service.timeSource};
+  timer.handle = timer.timeSource.setInterval(() => {
+    if (service.raftLogCompactionTimer === timer) {
+      compactMessageGroupRaftLogOnce(service);
+    }
   }, intervalMs);
-  timer.unref?.();
   service.raftLogCompactionTimer = timer;
+  timer.handle.unref?.();
 }
 
 function clearMessageGroupLogCompactionTimer(service) {
-  if (service.raftLogCompactionTimer) {
-    clearInterval(service.raftLogCompactionTimer);
+  const timer = service.raftLogCompactionTimer;
+  if (timer != null) {
     service.raftLogCompactionTimer = null;
+    timer.timeSource.clearInterval(timer.handle);
   }
 }
 

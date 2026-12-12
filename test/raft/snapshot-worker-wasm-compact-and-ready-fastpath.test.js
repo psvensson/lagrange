@@ -29,6 +29,7 @@ import {getSharedSyncSectionRegistry} from
 import {RAFT_CHURN_SYNC_SECTION} from
   '../../src/diagnostics/raft-churn-sync-sections.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from
   '../../src/partition/partition-mirror-effect-retention.js';
 import {
@@ -819,7 +820,8 @@ test('snapshot-transfer-receiver cancel() closes staging handle and releases roo
   assert.equal(done.outcome, RAFT_SNAPSHOT_TRANSFER_OUTCOME.COMPLETED);
 });
 
-test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user transaction between chunks instead of stranding rows', async (t) => {
+test('compactRaftRsCommittedPrefixAsync waits on the replica clock ' +
+  'through a user transaction', async (t) => {
   const workDir = makeTempDir(t, 'track-a1-chunk-wait-');
   const dbPath = path.join(workDir, 'chunk-wait.db');
   const db = new Database(dbPath);
@@ -829,6 +831,7 @@ test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user tran
   const totalEntries = 2500;
   seedLargeReplica(db, totalEntries, 16);
 
+  const clock = new VirtualTimeSource();
   const store = new RaftRsDurableStore(db);
   let txNumber = 0;
   let userTxInjected = false;
@@ -842,7 +845,7 @@ test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user tran
     if (txNumber === 1) {
       userTxInjected = true;
       db.exec('BEGIN');
-      setTimeout(() => {
+      clock.setTimeout(() => {
         if (db.open && db.inTransaction) {
           db.exec('COMMIT');
           userTxCommitted = true;
@@ -852,13 +855,23 @@ test('compactRaftRsCommittedPrefixAsync waits through brief concurrent user tran
     return result;
   };
 
-  const result = await compactRaftRsCommittedPrefixAsync(
+  const drain = compactRaftRsCommittedPrefixAsync(
     store,
     PARTITION_ID,
-    {toIndex: totalEntries, deleteChunkSize: 500},
+    {toIndex: totalEntries, deleteChunkSize: 500, timeSource: clock},
     pruneCompactedStatementOutcomeEffectsIn,
   );
   assert.equal(userTxInjected, true);
+  assert.equal(clock.pendingTimerCount(), 2, 'only clock-owned work can admit the next chunk');
+  clock.advance(0);
+  await Promise.resolve();
+  assert.equal(clock.pendingTimerCount(), 2, 'an occupied writer arms an owned admission poll');
+  assert.equal(txNumber, 1, 'a pending user transaction prevents subsequent chunk writes');
+  for (let turn = 0; turn < 8; turn += 1) {
+    clock.advance(8);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  const result = await drain;
   assert.equal(userTxCommitted, true, 'chunk drain waited for the brief user transaction to commit');
   assert.equal(result.outcome, RAFT_COMPACTION_OUTCOME.COMPACTED);
   assert.equal(result.removedEntryCount, totalEntries, 'all 2500 compacted rows deleted across chunks');

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 import Database from 'better-sqlite3';
+import {yieldTimeSourceTurn} from '../time/time-source.js';
 import {
   PARTITION_BOUNDARY_KEY_TYPE,
   decodePartitionBoundaryValue,
@@ -108,10 +109,6 @@ async function unlinkSnapshotArtifactsAsync(snapshotPath) {
       fs.promises.rm(`${snapshotPath}${suffix}`, {force: true}),
     ),
   );
-}
-
-function yieldImmediateTurn() {
-  return new Promise((resolve) => setImmediate(resolve));
 }
 
 function estimateRawRowBytes(rawRow) {
@@ -304,6 +301,7 @@ async function copyPinnedTableToDetachedDb({
   tableSql,
   assertStillActive,
   yieldTurn,
+  now,
   isClosed,
   onIteratorOpen,
   onIteratorClose,
@@ -321,12 +319,11 @@ async function copyPinnedTableToDetachedDb({
     .raw(true)
     .safeIntegers(true)
     .iterate();
-  const yieldNextTurn = yieldTurn ?? yieldImmediateTurn;
   onIteratorOpen(iterator);
   try {
     let chunk = [];
     let chunkBytes = 0;
-    let turnStartMs = performance.now();
+    let turnStartMs = now();
     while (!isClosed()) {
       const next = iterator.next();
       if (next.done) {
@@ -337,15 +334,15 @@ async function copyPinnedTableToDetachedDb({
       const shouldFlush =
         chunk.length >= MATERIALIZE_CHUNK_MAX_ROWS ||
         chunkBytes >= MATERIALIZE_CHUNK_MAX_BYTES ||
-        (performance.now() - turnStartMs) >= MATERIALIZE_CHUNK_MAX_ELAPSED_MS;
+        (now() - turnStartMs) >= MATERIALIZE_CHUNK_MAX_ELAPSED_MS;
       if (shouldFlush) {
         if (!flushCopyChunk(statements, chunk, assertStillActive, isClosed)) {
           return;
         }
         chunk = [];
         chunkBytes = 0;
-        await yieldNextTurn();
-        turnStartMs = performance.now();
+        await yieldTurn();
+        turnStartMs = now();
       }
     }
     if (chunk.length > 0 && !isClosed()) {
@@ -364,6 +361,7 @@ async function copyPinnedTableToDetachedDb({
  * @param {Object} params
  * @param {string} params.dbPath - Source SQLite database path.
  * @param {string} params.tableName - Logical table name to snapshot.
+ * @param {Object} [params.timeSource] - Clock supplied to the source replica.
  * @param {Set<string>} [params.activeSnapshotPaths] - Owner-tracked active snapshot paths.
  * @return {Object} Snapshot reader {prepare, materialize, close, snapshotPath}.
  */
@@ -371,6 +369,7 @@ function openDetachedSplitSnapshotDatabase({
   dbPath,
   tableName,
   activeSnapshotPaths = new Set(),
+  timeSource = null,
 }) {
   cleanupStaleSplitSnapshotFiles(dbPath, activeSnapshotPaths);
   const {sourceReadDb, tableSql} = openPinnedSourceReadDb(dbPath, tableName);
@@ -487,7 +486,8 @@ function openDetachedSplitSnapshotDatabase({
           tableName,
           tableSql,
           assertStillActive,
-          yieldTurn,
+          yieldTurn: yieldTurn ?? (() => yieldTimeSourceTurn(timeSource)),
+          now: timeSource ? () => timeSource.now() : () => performance.now(),
           isClosed: () => closed,
           onIteratorOpen: (iterator) => {
             activeIterator = iterator;

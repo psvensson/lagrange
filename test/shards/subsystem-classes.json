@@ -28,7 +28,7 @@
   "censusSize": 3089,
   "digest": "fnv1a32-d3ac05aa",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-d4909386",
+  "observationDigest": "fnv1a32-e8a33b0d",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -27215,7 +27215,8 @@
     },
     "test/rebalancer/message-group-rebalancer-wiring.test.js": {
       "files": [
-        "src/control-plane/control-plane-system-table-gateway-constants.js"
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/message-group/message-group-service-runtime-support.js"
       ]
     },
     "test/rebalancer/move-skip-log-typed-refusal-reason.test.js": {

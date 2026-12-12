@@ -254,14 +254,27 @@ function resolveTimeSource(options = {}) {
  * which mechanism schedules, not just which clock it reads.
  *
  * @param {Object} [options] - Owner options.
+ * @param {Object} [hostTimeSource] - Shared native clock for this owner.
  * @return {{providedTimeSource: Object|null, timeSource: Object}}
  */
-function resolveOwnedTimeSource(options = {}) {
+function resolveOwnedTimeSource(options = {}, hostTimeSource = null) {
   const provided =
     options.timeSource && typeof options.timeSource.now === 'function' ?
       options.timeSource :
       null;
-  return {providedTimeSource: provided, timeSource: resolveTimeSource(options)};
+  return {
+    providedTimeSource: provided,
+    timeSource: provided ?? hostTimeSource ?? new RealTimeSource(),
+  };
+}
+
+// Keep production's check-phase ordering. A supplied virtual clock owns the
+// corresponding cooperative turn in its scheduler.
+function yieldTimeSourceTurn(timeSource) {
+  if (timeSource != null) {
+    return new Promise((resolve) => timeSource.setTimeout(resolve, 0));
+  }
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
 export {
@@ -269,4 +282,5 @@ export {
   VirtualTimeSource,
   resolveOwnedTimeSource,
   resolveTimeSource,
+  yieldTimeSourceTurn,
 };

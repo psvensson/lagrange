@@ -427,6 +427,9 @@ class ControlPlaneSetup {
     const placementDiagnosticsSampler = new ResourceDiagnosticsSampler({
       nodeId,
       owner: rebalanceCoordinator,
+      // Placement and heartbeat share this observation. Its freshness belongs
+      // to the node's clock, while the sampler measures host resource usage.
+      pressureObservationNowFn: options.now,
     });
     const readNodeObservation = createControlPlanePlacementNodeObservationReader({
       localNodeId: nodeId,

@@ -351,6 +351,11 @@ describe('ControlPlaneSetup', () => {
         createdServices.push(result);
 
         assert.ok(result.heartbeatService);
+        const beforePressureSampleMs = Date.now();
+        const pressureSample = result.heartbeatService.resourceDiagnosticsSampler
+          .collectProcessPressureSample();
+        assert.ok(pressureSample.timestamp >= beforePressureSampleMs &&
+          pressureSample.timestamp <= Date.now(), 'ordinary nodes use wall-clock observation stamps');
         assert.ok(result.leaseService);
         assert.ok(result.endpointService);
         assert.ok(result.dispatchService);
@@ -403,6 +408,33 @@ describe('ControlPlaneSetup', () => {
         } finally {
           result.serviceLifecycleCommandOwner.loadComponentArtifact = originalLoad;
         }
+      });
+
+    it('stamps the shared placement and heartbeat pressure sample on the supplied clock',
+      async () => {
+        let nodeNowMs = 4_000;
+        const maxAgeMs = 1_000;
+        const result = await ControlPlaneSetup.create({
+          bootIncarnation: TEST_BOOT_INCARNATION,
+          nodeId: TEST_NODE_ID,
+          nodeAddress: TEST_NODE_ADDRESS,
+          messageRouter: mockMessageRouter,
+          cdcIntegrationService: mockCdcIntegrationService,
+          systemTableCache: mockSystemTableCache,
+          tablePolicyService: mockTablePolicyService,
+          now: () => nodeNowMs,
+        });
+        createdServices.push(result);
+
+        const sampler = result.heartbeatService.resourceDiagnosticsSampler;
+        const first = sampler.getSharedProcessPressureSample(maxAgeMs);
+        assert.strictEqual(first.timestamp, nodeNowMs);
+        nodeNowMs += maxAgeMs - 1;
+        assert.strictEqual(sampler.getSharedProcessPressureSample(maxAgeMs), first);
+        nodeNowMs += 1;
+        const next = sampler.getSharedProcessPressureSample(maxAgeMs);
+        assert.strictEqual(next.timestamp, nodeNowMs);
+        assert.strictEqual(next.sampleId, first.sampleId + 1);
       });
 
     it('should keep lease sweep frozen until activation barrier',

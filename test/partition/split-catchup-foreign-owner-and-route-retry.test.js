@@ -14,6 +14,7 @@ import {TABLES} from '../../src/constants/index.js';
 import {
   PARTITION_SPLIT_MIRROR_ORIGIN,
   PARTITION_TRANSITION_STATE,
+  PARTITION_TRANSITION_METADATA_FIELD,
 } from '../../src/partition/partition-constants.js';
 import {
   PARTITION_WRITE_LEADERSHIP_REFUSAL,
@@ -35,6 +36,9 @@ import {
   PARTICIPANT_ACK_RESULT,
 } from '../../src/workflow/workflow-constants.js';
 import {SPLIT_ACK_STATUS} from '../../src/partition/split-ack-constants.js';
+import {SQLQueryEngine} from '../../src/query/sql-query-engine.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {QueryExecutor} from '../../src/query/query-executor.js';
 import {
   QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
@@ -59,6 +63,7 @@ import {
   parsePartitionTransition,
   readAuthoritativelyFrom,
   recordingLogger,
+  turns,
 } from './workflow-record-sqlite-world.js';
 
 ConfigurationManager.getInstance().initialize();
@@ -71,6 +76,7 @@ const LEASE_MS = 60_000;
 function createScheduler() {
   const armed = [];
   return {
+    pending: () => armed.filter((timer) => !timer.cleared),
     setTimeout(fn, ms) {
       const entry = {fn, ms, cleared: false};
       armed.push(entry);
@@ -198,14 +204,15 @@ async function openTwoOwnerSplitPair(t, startNow) {
   const nodeA = createSplitOwner({
     store, bus, name: 'A', clock, scheduler: createScheduler(),
   });
+  const schedulerB = createScheduler();
   const nodeB = createSplitOwner({
-    store, bus, name: 'B', clock, scheduler: createScheduler(),
+    store, bus, name: 'B', clock, scheduler: schedulerB,
   });
   t.teardown(() => {
     nodeA.workflow.shutdown();
     nodeB.workflow.shutdown();
   });
-  return {store, bus, clock, nodeA, nodeB};
+  return {store, bus, clock, nodeA, nodeB, schedulerB};
 }
 
 test('Class E: foreign-owner CATCHUP_READY waits for live owner cutover via CDC ' +
@@ -272,6 +279,7 @@ async (t) => {
   // bumped fence (fence + 1 >= ackFence) for the SAME (workflowId, attempt),
   // vs negative controls: different attempt and lower fence.
   const stubOwner = (state) => ({
+    cutoverWaitSignal: nodeB.workflow.cutoverWaitSignal,
     workflowOwnerId: 'owner-B',
     resolveWorkflowState: () => state,
     workflowCoordinator: {
@@ -320,7 +328,7 @@ test('Class E negative controls: foreign-owner wait fails closed immediately on 
   'FAILED, superseded/cleared transition, and bounded lease expiry',
 async (t) => {
   for (const scenario of ['failed', 'cleared', 'expired']) {
-    const {store, bus, clock, nodeA, nodeB} = await openTwoOwnerSplitPair(t, 30_000);
+    const {store, bus, clock, nodeA, nodeB, schedulerB} = await openTwoOwnerSplitPair(t, 30_000);
     nodeA.state.dead = true;
 
     const prepared = await nodeA.workflow.execute(SOURCE);
@@ -362,12 +370,128 @@ async (t) => {
     }
 
     const startMs = Date.now();
-    const res = await nodeB.workflow.acknowledgeSourceParticipant(
+    const waiting = nodeB.workflow.acknowledgeSourceParticipant(
       workflowId, makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now),
     );
+    if (scenario === 'expired') {
+      await turns();
+      const cutoverDeadline = schedulerB.pending().filter((timer) => timer.ms === 60).at(-1);
+      t.ok(cutoverDeadline, 'the receiving workflow owns its remaining-lease deadline');
+      clock.now += 60;
+      cutoverDeadline.fn();
+    }
+    const res = await waiting;
     const elapsedMs = Date.now() - startMs;
     t.equal(res.splitCutoverApplied, false, `${scenario}: fails closed`);
     t.ok(elapsedMs < 2000, `${scenario}: exited promptly without hanging (${elapsedMs}ms)`);
+  }
+});
+
+test('a default SQL managed split workflow uses its engine clock and scheduler', async (t) => {
+  const timeSource = new VirtualTimeSource({startMs: 1200});
+  for (const nowFn of [undefined, () => timeSource.now() + 2700]) {
+    const engine = new SQLQueryEngine({
+      timeSource, nowFn, nodeId: 'clocked-split', tablePartitionProvisioningTimeoutMs: 1000,
+      systemCache: new SystemTableCache(),
+      controlPlaneReadinessService: createCommittedServeEligibilityOwner(),
+      autoStartDistributedTransactionRecovery: false,
+    });
+    try {
+      const workflow = engine.managedSplitWorkflow;
+      const start = nowFn ? nowFn() : timeSource.now();
+      t.equal(workflow.now(), start);
+      const transition = {state: PARTITION_TRANSITION_STATE.DEFERRED, metadata: {
+        [PARTITION_TRANSITION_METADATA_FIELD.RETRY]: {
+          nextAttemptAt: new Date(start + 1000).toISOString(),
+        },
+      }};
+      const budget = workflow.createExecutionTimeoutBudget();
+      t.equal(budget.startedAtMs, start, 'the topology adapter and workflow share one clock');
+      const allocate = () => engine.allocateControlPlaneTimeoutBudget({
+        timeoutBudget: budget, requestedBudgetMs: 1000, minimumBudgetMs: 1,
+      });
+      t.equal(allocate().configuredBudgetMs, 1000);
+      t.equal(engine.isManagedSplitRetryDue(transition), false);
+      timeSource.advance(999);
+      t.equal(allocate().configuredBudgetMs, 1, 'one millisecond remains for the child operation');
+      t.equal(engine.isManagedSplitRetryDue(transition), false, 'retry stays deferred');
+      timeSource.advance(1);
+      t.equal(engine.isManagedSplitRetryDue(transition), true, 'retry becomes due at its deadline');
+      t.throws(allocate, 'the same instant exhausts the split execution budget');
+      let calls = 0;
+      workflow.groupRetirementRedrive.scheduleDeferredCheck('retirement', () => {
+        calls += 1;
+      }, {attempt: 1, delaysMs: [5]});
+      timeSource.advance(4);
+      await Promise.resolve();
+      t.equal(calls, 0);
+      timeSource.advance(1);
+      await Promise.resolve();
+      t.equal(calls, 1, 'source dissolution redrive is paced by the supplied scheduler');
+    } finally {
+      await engine.shutdown();
+    }
+  }
+});
+
+test('shutting down the receiving workflow settles its pending foreign cutover wait', async (t) => {
+  const {store, bus, clock, nodeA, nodeB, schedulerB} = await openTwoOwnerSplitPair(t, 30_000);
+  const prepared = await nodeA.workflow.execute(SOURCE);
+  nodeA.state.dead = true;
+  const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
+  const ack = (status) => nodeB.workflow.acknowledgeSourceParticipant(prepared.workflowId,
+    makeSourceAck(status, fence, attempt, clock.now));
+  await ack(SPLIT_ACK_STATUS.SNAPSHOT_STARTED);
+  const initialListeners = new Set(bus.listeners);
+  const waiting = ack(SPLIT_ACK_STATUS.CATCHUP_READY);
+  await turns();
+  const waitListeners = [...bus.listeners].filter((listener) => !initialListeners.has(listener));
+  const pending = schedulerB.pending();
+  t.equal(waitListeners.length, 1, 'the foreign row observation is live');
+  t.ok(pending.some((timer) => timer.ms === 100) && pending.some((timer) => timer.ms === 5000));
+  nodeB.workflow.shutdown();
+  t.equal((await waiting).splitCutoverApplied, false, 'shutdown settles without advancing time');
+  t.equal(schedulerB.pending().length, 0, 'all receiving timers are released');
+  t.notOk(bus.listeners.has(waitListeners[0]), 'the receiving row observer was released');
+  const before = store.tablesWritesBy('B').length;
+  clock.now += LEASE_MS;
+  for (const timer of pending) timer.fn();
+  bus.emit();
+  await turns();
+  t.equal(store.tablesWritesBy('B').length, before, 'stale wakeups after shutdown do no work');
+  t.equal((await ack(SPLIT_ACK_STATUS.CATCHUP_READY)).splitCutoverApplied, false);
+  t.equal(schedulerB.pending().length, 0, 'redelivery cannot arm a retired workflow');
+});
+
+test('synchronous observation and a failed subscription retain no foreign cutover wait', async (t) => {
+  for (const throws of [false, true]) {
+    const {store, clock, nodeA, nodeB, schedulerB} = await openTwoOwnerSplitPair(t, 30_000);
+    const prepared = await nodeA.workflow.execute(SOURCE);
+    nodeA.state.dead = true;
+    const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
+    await nodeB.workflow.acknowledgeSourceParticipant(prepared.workflowId,
+      makeSourceAck(SPLIT_ACK_STATUS.SNAPSHOT_STARTED, fence, attempt, clock.now));
+    let detached = 0;
+    const error = new Error('row subscription unavailable');
+    nodeB.workflow.observeSystemRows = (observe) => {
+      if (throws) throw error;
+      store.db.prepare('UPDATE tables SET partition_transition_state = ?, ' +
+        'partition_transition_generation = partition_transition_generation + 1 WHERE table_id = ?')
+        .run(PARTITION_TRANSITION_STATE.FAILED, store.tablesRow().table_id);
+      observe(TABLES.TABLES, 'UPDATE', store.tablesRow());
+      return () => {
+        detached += 1;
+      };
+    };
+    const pending = nodeB.workflow.acknowledgeSourceParticipant(prepared.workflowId,
+      makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now));
+    if (throws) {
+      await t.rejects(pending, error);
+    } else {
+      t.equal((await pending).splitCutoverApplied, false);
+      t.equal(detached, 1, 'a synchronous result releases the observer when subscribe returns');
+    }
+    t.equal(schedulerB.pending().filter((timer) => [100, 5000].includes(timer.ms)).length, 0);
   }
 });
 
@@ -438,7 +562,17 @@ async (t) => {
 
     // End-to-end through routeSnapshotBatchWithRetry: retries and succeeds once leader lands.
     let attempts = 0;
-    const retried = await routeSnapshotBatchWithRetry(async () => {
+    const timeSource = new VirtualTimeSource();
+    const retryArmed = Promise.withResolvers();
+    const clock = {
+      now: () => timeSource.now(),
+      setTimeout(fn, delayMs) {
+        const handle = timeSource.setTimeout(fn, delayMs);
+        retryArmed.resolve();
+        return handle;
+      },
+    };
+    const delivery = routeSnapshotBatchWithRetry(async () => {
       attempts += 1;
       if (attempts === 2) {
         systemCache.partitions[0].leader_node_id = 'node-1';
@@ -449,7 +583,13 @@ async (t) => {
       );
       if (!res.success) throw attachMirroredWriteErrorMetadata(new Error(res.error), res);
       return res;
-    }, {baseDelayMs: 0, maxDelayMs: 0, maxAttempts: 3});
+    }, {timeSource: clock, baseDelayMs: 10, maxDelayMs: 10, maxAttempts: 3});
+    await retryArmed.promise;
+    t.equal(timeSource.pendingTimerCount(), 1, 'the source owns the snapshot retry delay');
+    timeSource.advance(9);
+    t.equal(attempts, 1, 'backfill does not retry early');
+    timeSource.advance(1);
+    const retried = await delivery;
     t.equal(retried.success, true, 'Class C retry succeeds once child leader publishes');
     t.equal(attempts, 2);
   }

@@ -225,16 +225,18 @@ async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
   if (checked.resumeDrainOnly) {
     return store.drainCompactedLogPrefixAsync(groupId, {
       deleteChunkSize: request.deleteChunkSize,
+      timeSource: request.timeSource,
     });
   }
+  const spec = buildRaftRsCompactionSpec(
+    validated.descriptor,
+    checked.toIndex,
+    request.retentionFloorIndex,
+    request.deleteChunkSize,
+  );
   return store.compactCommittedPrefixAsync(
     groupId,
-    buildRaftRsCompactionSpec(
-      validated.descriptor,
-      checked.toIndex,
-      request.retentionFloorIndex,
-      request.deleteChunkSize,
-    ),
+    {...spec, timeSource: request.timeSource},
     pruneCompactedEffectsIn,
   );
 }

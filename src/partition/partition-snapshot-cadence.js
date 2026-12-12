@@ -137,7 +137,10 @@ async function checkpointCompactedReplicaWalAsync(
   const canRun = () => isWalCheckpointDbReady(service?.db) &&
     !isWalCheckpointFenced(service, checkpointsRoot);
   if (allowTruncate) {
-    await runSingleWriterIncrementalVacuumAsync(service.db, {shouldContinue: canRun});
+    await runSingleWriterIncrementalVacuumAsync(service.db, {
+      shouldContinue: canRun,
+      timeSource: service.providedTimeSource,
+    });
     if (!canRun()) return;
   }
   const result = await runWorkerTask(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE, {
@@ -349,27 +352,21 @@ function checkpointMutationPausedResult(service, checkpointsRoot) {
   return tickResult(RAFT_SNAPSHOT_CADENCE_OUTCOME.NOT_LEADER, {role: service.role});
 }
 
-async function compactToGenerationAsync(service, creation, options = {}) {
+async function compactToGenerationAsync(
+  service, {descriptor, checkpointDir}, {deleteChunkSize} = {},
+) {
   const mirrorBarrierIndex = resolveActiveMirrorRetentionBarrierIndex(service);
-  const lastIncludedIndex = creation.descriptor.lastIncludedIndex;
+  const {lastIncludedIndex} = descriptor;
   const retentionFloorIndex = mirrorBarrierIndex !== null ?
     Math.min(lastIncludedIndex, mirrorBarrierIndex) :
     undefined;
-  const toIndex = retentionFloorIndex !== undefined ?
-    retentionFloorIndex :
-    lastIncludedIndex;
-  return compactRaftRsCommittedEntries(
-    service.db,
-    service.partitionId,
-    {
-      toIndex,
-      proof: {checkpointDir: creation.checkpointDir},
-      ...(retentionFloorIndex !== undefined ? {retentionFloorIndex} : {}),
-      ...(options.deleteChunkSize !== undefined ?
-        {deleteChunkSize: options.deleteChunkSize} : {}),
-    },
-    pruneCompactedStatementOutcomeEffectsIn,
-  );
+  return compactRaftRsCommittedEntries(service.db, service.partitionId, {
+    toIndex: retentionFloorIndex ?? lastIncludedIndex,
+    proof: {checkpointDir},
+    timeSource: service.providedTimeSource,
+    retentionFloorIndex,
+    deleteChunkSize,
+  }, pruneCompactedStatementOutcomeEffectsIn);
 }
 
 function isCompactionPinnedByMirrorBarrier(service, compactedIndex, uncompactedCheckpoint) {
@@ -459,10 +456,11 @@ async function resumeCompactedLogDrainAsync(service, checkpointsRoot, thresholds
   if (!canMutateCheckpoints(service, checkpointsRoot)) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }
-  const drainOpts = options.deleteChunkSize !== undefined ?
-    {deleteChunkSize: options.deleteChunkSize} : {};
   const compaction = await drainCompactedRaftRsLogPrefixAsync(
-    service.db, service.partitionId, drainOpts);
+    service.db, service.partitionId, {
+      deleteChunkSize: options.deleteChunkSize,
+      timeSource: service.providedTimeSource,
+    });
   if (!service.db?.open && !compaction.changed) {
     return checkpointMutationPausedResult(service, checkpointsRoot);
   }

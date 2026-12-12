@@ -1,0 +1,19 @@
+{
+  "schema": "solve-quest/2",
+  "id": "organic-adaptation-owned-scheduling-044",
+  "class": "fix",
+  "statement": "Restore replica and node scheduling ownership on organic adaptation paths that bypass their supplied scheduling authority. Preserve production event-loop ordering, compaction safety, durable settlement and seed fairness. Demonstrate strict formation through the existing production-composed witness, timer lifecycle on both clocks, range-wide audit, inexpensive regression coverage and independent review. The GCP observation remains attributed to the predecessor.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/organic-adaptation-owned-scheduling-044/evidence/receipt.json",
+      "requiredReceipts": [
+        "strict-formation",
+        "timer-lifecycle",
+        "range-audit-and-selection",
+        "adversarial-review"
+      ]
+    }
+  },
+  "sealedAt": "6378c4fa6cbac5e1058fbef2a81e6093cb045106"
+}

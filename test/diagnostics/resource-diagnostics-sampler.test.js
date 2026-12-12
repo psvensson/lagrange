@@ -524,3 +524,39 @@ test('getSharedProcessPressureSample caches lightweight metrics without componen
   teardown();
   t.end();
 });
+
+test('pressure observation stamps and cache age can advance independently of host metrics', (t) => {
+  setup();
+  t.teardown(teardown);
+  let hostNowMs = 2_000_000;
+  let nodeNowMs = 4_000;
+  let cpuUserUs = 0;
+  const sampler = new ResourceDiagnosticsSampler({
+    nowFn: () => hostNowMs,
+    pressureObservationNowFn: () => nodeNowMs,
+    cpuUsageFn: () => ({user: cpuUserUs, system: 0}),
+    cpusFn: () => [{model: 'test-cpu'}],
+    eluFn: () => ({utilization: 0.25}),
+    eventLoopDelayProvider: () => 10,
+  });
+
+  hostNowMs += 200;
+  cpuUserUs = 100_000;
+  const first = sampler.getSharedProcessPressureSample();
+  t.equal(first.timestamp, nodeNowMs, 'the pressure observation is stamped on the node clock');
+  t.equal(first.process.sampleIntervalMs, 200, 'the sample interval follows host elapsed time');
+  t.equal(first.process.processCpuCores, 0.5, 'CPU deltas are divided by host elapsed time');
+  t.equal(first.process.eventLoopUtilizationPercent, 25, 'ELU comes from the physical metric provider');
+
+  hostNowMs += 2_000;
+  nodeNowMs += 500;
+  t.equal(sampler.getSharedProcessPressureSample(), first, 'host time alone does not age the observation');
+  hostNowMs += 500;
+  nodeNowMs += 500;
+  const next = sampler.getSharedProcessPressureSample();
+  t.equal(next.timestamp, nodeNowMs, 'expiration produces a sample on the same node clock');
+  t.equal(next.sampleId, first.sampleId + 1);
+  t.equal(next.process.sampleIntervalMs, 2_500, 'the next CPU interval still follows host elapsed time');
+  t.equal(sampler.getReport().latest.timestamp, hostNowMs, 'full reports still use the host clock');
+  t.end();
+});

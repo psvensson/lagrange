@@ -9,6 +9,8 @@ import {
   EntityType,
 } from '../../src/rebalancer/unified-rebalancer.js';
 import {MessageGroupService} from '../../src/message-group/message-group-service.js';
+import {MESSAGE_GROUP_SERVICE_LITERAL} from
+  '../../src/message-group/message-group-service-runtime-support.js';
 import {ConfigurationManager} from '../../src/config/configuration-manager.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
 import {NodeService} from '../../src/node/node-service.js';
@@ -258,7 +260,7 @@ test('Task 6 - message-group rebalancer wiring', async (t) => {
     }));
     service.systemTableCache = nodeService.getSystemTableCache();
 
-    await service.initialize();
+    t.teardown(() => service.shutdown());
     service.setCdcIntegrationService({
       insertSystemTableRow: async () => ({success: true}),
       updateSystemTableRow: async () => ({success: true}),
@@ -269,6 +271,29 @@ test('Task 6 - message-group rebalancer wiring', async (t) => {
     });
     service.setRebalanceCoordinator(createMockCoordinator());
 
+    const openingFailure = new Error('test initialized listener failed');
+    let abandonedRebalancer;
+    service.once(MESSAGE_GROUP_SERVICE_LITERAL.INITIALIZED, () => {
+      abandonedRebalancer = service.rebalancer;
+      t.ok(abandonedRebalancer?.isLeader, 'the first opening acquired rebalancer leadership');
+      t.ok(service.electionStarted, 'the first opening started lone-replica election');
+      throw openingFailure;
+    });
+    const actualFailure = await service.initialize().then(() => null, (error) => error);
+    t.equal(actualFailure, openingFailure, 'post-open failure retains its original error');
+    t.equal(service.raft, null);
+    t.equal(service.db, null);
+    t.equal(service.raftLogCompactionTimer, null);
+    t.equal(service.rebalancer, null);
+    t.equal(service.cdcHandler.initialized, false);
+    t.equal(abandonedRebalancer?.isLeader, false);
+    t.equal(abandonedRebalancer?.initialized, false);
+    t.equal(service.isLeaderReplica(), false);
+    t.equal(service.getLeaderId(), null);
+    t.equal(service.electionStarted, false);
+
+    await service.initialize();
+    t.not(service.rebalancer, abandonedRebalancer, 'retry creates a fresh rebalancer lifetime');
     t.ok(service.rebalancer, 'should instantiate message-group UnifiedRebalancer');
     t.equal(
       service.rebalancer.entityType,

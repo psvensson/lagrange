@@ -52,6 +52,7 @@ import {
 import {genesisStamp} from
   '../../src/raft/raft-committed-membership-stamp.js';
 import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
+import {RealTimeSource, VirtualTimeSource} from '../../src/time/time-source.js';
 import {
   RAFT_CHURN_SYNC_SECTION,
   trackRaftAfterCommitEffects,
@@ -601,6 +602,67 @@ async (t) => {
     'real port commit effects tagged raft_after_commit_effects in watchdog');
 });
 
+test('a bulk committed apply slice yields through its elapsed-time clock', async (t) => {
+  const clock = new VirtualTimeSource();
+  class ReplicaClock extends RealTimeSource {
+    now() {
+      return clock.now();
+    }
+
+    setTimeout(callback, delayMs) {
+      return clock.setTimeout(callback, delayMs);
+    }
+  }
+  const applied = [];
+  const entries = ['1', '2'].map((index) => ({
+    index, term: '1', entryType: RAFT_RS_ENTRY_TYPE.NORMAL, data: 'a',
+  }));
+  const turn = applyCommittedEntrySlices({
+    entries,
+    maxNormalSlice: 1,
+    clockSource: new ReplicaClock(),
+    applySlice: ([entry]) => {
+      applied.push(entry.index);
+      clock.advance(20);
+      return {ok: true};
+    },
+    onComplete: () => applied.length,
+  });
+  t.equal(turn.settled, false);
+  t.same(applied, ['1']);
+  t.equal(clock.pendingTimerCount(), 1, 'the second durable slice waits on the group clock');
+  clock.advance(0);
+  t.equal(await turnChainValue(turn), 2);
+  t.same(applied, ['1', '2']);
+
+  const nativeOrder = await new Promise((resolve, reject) => {
+    fs.stat(os.tmpdir(), (error) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      const observed = [];
+      let nowMs = 0;
+      setTimeout(() => {
+        observed.push('timers phase');
+        resolve(observed);
+      }, 0);
+      turnChainValue(applyCommittedEntrySlices({
+        entries,
+        maxNormalSlice: 1,
+        now: () => nowMs,
+        applySlice: ([entry]) => {
+          observed.push(entry.index);
+          nowMs += 20;
+          return {ok: true};
+        },
+        onComplete: () => undefined,
+      })).catch(reject);
+    });
+  });
+  t.same(nativeOrder, ['1', '2', 'timers phase'], 'native apply resumes in the Node check phase');
+});
+
 test('single-writer WAL maintenance + BEGIN IMMEDIATE prevents SQLITE_BUSY and ' +
   'SQLITE_BUSY_SNAPSHOT under concurrent off-thread WAL_CHECKPOINT_PASSIVE',
 async (t) => {
@@ -630,6 +692,19 @@ async (t) => {
   });
   const freelistBefore = db.pragma('freelist_count', {simple: true});
   t.ok(freelistBefore > 0, 'deleted rows produced reclaimable freelist pages');
+
+  const clock = new VirtualTimeSource();
+  const ownedVacuum = runSingleWriterIncrementalVacuumAsync(db, {
+    pageBudget: 1, maxSteps: 2, timeSource: clock,
+  });
+  const freelistAfterFirstStep = db.pragma('freelist_count', {simple: true});
+  t.ok(freelistAfterFirstStep < freelistBefore && freelistAfterFirstStep > 0,
+    'one real incremental vacuum step leaves work on the replica freelist');
+  t.equal(clock.pendingTimerCount(), 1, 'another vacuum step waits on the replica clock');
+  clock.advance(0);
+  const ownedVacuumResult = await ownedVacuum;
+  t.equal(ownedVacuumResult.steps, 2);
+  t.ok(ownedVacuumResult.remainingFreelistPages < freelistAfterFirstStep);
 
   // Hammer RaftRsDurableStore.transaction (SELECT-then-INSERT inside tx)
   // concurrently with off-thread WAL_CHECKPOINT_PASSIVE (allowTruncate=true).

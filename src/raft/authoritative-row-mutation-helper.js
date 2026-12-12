@@ -672,13 +672,17 @@ class AuthoritativeRowMutationHelper {
     });
   }
 
-  shutdown() {
-    this.shuttingDown = true;
-    this.followUpFlushOwed = false;
-    if (this.retryTimer) {
+  cancelRetry() {
+    if (this.retryTimer != null) {
       this.clearTimeoutFn(this.retryTimer);
       this.retryTimer = null;
     }
+  }
+
+  shutdown() {
+    this.shuttingDown = true;
+    this.followUpFlushOwed = false;
+    this.cancelRetry();
     this.followUpFlushScheduled = false;
     this.pendingValue = null;
     this.retryAttemptCount = 0;

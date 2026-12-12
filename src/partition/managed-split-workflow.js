@@ -1,3 +1,4 @@
+import {RealTimeSource} from '../time/time-source.js';
 import {createGroupRetirementRedrive} from
   './group-retirement-redrive.js';
 import {
@@ -115,6 +116,7 @@ const DEFAULT_WORKFLOW_LEASE_MS = 60000;
  * First-class managed split workflow owner.
  */
 class ManagedSplitWorkflow {
+  #cutoverWaits = new AbortController();
   /**
    * @param {Object} options - Workflow options.
    */
@@ -150,8 +152,8 @@ class ManagedSplitWorkflow {
       options.workflowLeaseMs > 0 ?
       Math.floor(options.workflowLeaseMs) :
       DEFAULT_WORKFLOW_LEASE_MS;
-    this.groupRetirementRedrive =
-      createGroupRetirementRedrive(this, options);
+    this.cutoverWaitSignal = this.#cutoverWaits.signal;
+    this.#initializeRetirementScheduling(options);
     // The in-memory workflows are projections of their durable records;
     // every mutation is a change of the record (owner decision 2026-10-05).
     this.workflowCoordinator = new RecordProjectedWorkflowCoordinator({
@@ -192,11 +194,19 @@ class ManagedSplitWorkflow {
       finalize: (workflowId) =>
         this.finalizeSplitDissolutionIfReady(workflowId),
       teardown: (workflowId, workflow) => this.resumeAbortedSplitCleanup(workflowId, workflow),
-      scheduler: options.groupRetirementScheduler,
+      scheduler: this.workflowScheduler,
+    });
+  }
+
+  #initializeRetirementScheduling(options) {
+    this.workflowScheduler = options.groupRetirementScheduler ?? new RealTimeSource();
+    this.groupRetirementRedrive = createGroupRetirementRedrive(this, {
+      ...options, groupRetirementScheduler: this.workflowScheduler,
     });
   }
 
   shutdown() {
+    this.#cutoverWaits.abort();
     this.resumeGroupRetirement?.stop?.();
     this.groupRetirementRedrive?.shutdown?.();
   }

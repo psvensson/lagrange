@@ -4,6 +4,7 @@
 // compacted `_raft_rs_log` rows in a single SYNCED SQLite transaction.
 
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
+import {resolveTimeSource, yieldTimeSourceTurn} from '../time/time-source.js';
 import {RAFT_COMPACTION_OUTCOME} from './compaction-policy.js';
 import {
   RAFT_RS_COMMIT_DURABILITY,
@@ -624,15 +625,7 @@ function compactRaftRsCommittedPrefix(store, groupId, options = {},
 const CHUNK_ADMISSION_WAIT_POLL_MS = 8;
 const CHUNK_ADMISSION_MAX_POLLS = 10;
 
-function yieldEventLoopTurn() {
-  return new Promise((resolve) => setImmediate(resolve));
-}
-
-function waitChunkAdmissionPollMs(delayMs) {
-  return new Promise((resolve) => setTimeout(resolve, delayMs));
-}
-
-async function awaitChunkPersistenceAdmission(store) {
+async function awaitChunkPersistenceAdmission(store, timeSource) {
   if (!store.db.open) {
     return false;
   }
@@ -640,7 +633,7 @@ async function awaitChunkPersistenceAdmission(store) {
     return true;
   }
   for (let poll = 0; poll < CHUNK_ADMISSION_MAX_POLLS; poll += 1) {
-    await waitChunkAdmissionPollMs(CHUNK_ADMISSION_WAIT_POLL_MS);
+    await new Promise((resolve) => timeSource.setTimeout(resolve, CHUNK_ADMISSION_WAIT_POLL_MS));
     if (!store.db.open) {
       return false;
     }
@@ -664,13 +657,14 @@ function runLogChunkDeleteTx(store, groupId, exactToIndex, chunkSize) {
 }
 
 async function deleteCompactedLogChunksAsync(store, groupId, exactToIndex, chunkSize,
-  {initialRemoved = 0, initialChunks = 0, initialComplete = false} = {}) {
+  {initialRemoved = 0, initialChunks = 0, initialComplete = false, timeSource} = {}) {
+  const clock = resolveTimeSource({timeSource});
   let removedEntryCount = initialRemoved;
   let deletedChunks = initialChunks;
   let logDrainComplete = initialComplete;
   while (!logDrainComplete && store.db.open) {
-    if (deletedChunks > 0) await yieldEventLoopTurn();
-    if (!(await awaitChunkPersistenceAdmission(store))) break;
+    if (deletedChunks > 0) await yieldTimeSourceTurn(timeSource);
+    if (!(await awaitChunkPersistenceAdmission(store, clock))) break;
     const removed = runLogChunkDeleteTx(store, groupId, exactToIndex, chunkSize);
     if (removed === 0) {
       logDrainComplete = true;
@@ -715,7 +709,9 @@ async function drainCompactedLogPrefixAsync(store, groupId, options = {}) {
   }
   const chunkSize = resolveDeleteChunkSize(options);
   const {snapTerm, maxCommittedHlc} = readSnapshotBoundaryInfo(store, groupId);
-  const drained = await deleteCompactedLogChunksAsync(store, groupId, snapshotIndex, chunkSize);
+  const drained = await deleteCompactedLogChunksAsync(store, groupId, snapshotIndex, chunkSize, {
+    timeSource: options?.timeSource,
+  });
   return compactedOutcome(snapshotIndex, snapTerm, drained.removedEntryCount,
     maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete,
     drained.removedEntryCount > 0);
@@ -739,6 +735,7 @@ async function compactRaftRsCommittedPrefixAsync(store, groupId, options = {},
     initialRemoved: first.removedInFirstChunk,
     initialChunks: 1,
     initialComplete: first.removedInFirstChunk < chunkSize,
+    timeSource: options.timeSource,
   });
   return compactedOutcome(exactToIndex, first.boundaryTerm, drained.removedEntryCount,
     first.maxCommittedHlc, drained.deletedChunks, drained.logDrainComplete);

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {describe, it} from 'node:test';
+import {setTimeout as delay} from 'node:timers/promises';
 
 import Database from 'better-sqlite3';
 
@@ -24,6 +25,7 @@ import {
 } from '../../src/raft/snapshot-io-worker.js';
 import {resolveReplicaCheckpointsRoot} from '../../src/raft/snapshot-install.js';
 import {pinCatchupInstallRoot} from '../../src/raft/snapshot-retention.js';
+import {VirtualTimeSource} from '../../src/time/time-source.js';
 import {
   PERSISTED_TERM_STATE,
   POLICY_DOMAIN,
@@ -640,6 +642,13 @@ describe('partition snapshot cadence', () => {
         'setup: replica -wal is non-empty before compaction');
 
       const beforeWalCheckpoints = readRaftDurabilityCensusSnapshot().walCheckpoints.count;
+      const clock = new VirtualTimeSource();
+      const firstWake = Promise.withResolvers();
+      const scheduleTimeout = clock.setTimeout.bind(clock);
+      clock.setTimeout = (callback, timeoutMs) => {
+        firstWake.resolve(timeoutMs);
+        return scheduleTimeout(callback, timeoutMs);
+      };
       const service = {
         partitionId,
         tableName: 'items',
@@ -648,9 +657,28 @@ describe('partition snapshot cadence', () => {
         role: RAFT_ROLE.LEADER,
         isShutdown: false,
         isShuttingDown: false,
+        providedTimeSource: clock,
       };
-      const cadence = createPartitionSnapshotCadence({service, entryThreshold: 10});
-      const outcome = await cadence.tick(Date.now());
+      const cadence = createPartitionSnapshotCadence({
+        service, entryThreshold: 10, deleteChunkSize: 10,
+      });
+      let settled = false;
+      const tick = cadence.tick(clock.now()).finally(() => {
+        settled = true;
+      });
+      const wakeDelay = await Promise.race([firstWake.promise, tick.then(() => {
+        assert.fail('partition drained a nonempty prefix without yielding on its clock');
+      })]);
+      assert.equal(wakeDelay, 0);
+      const rows = db.prepare('SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?');
+      assert.equal(rows.get(partitionId).n, 30, 'only the first chunk commits before the clock moves');
+      const deadline = performance.now() + 2000;
+      while (!settled && performance.now() < deadline) {
+        clock.advance(0);
+        await delay(1);
+      }
+      assert.ok(settled, 'the remaining chunks and worker checkpoint settle');
+      const outcome = await tick;
       assert.equal(outcome.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
       assert.equal(outcome.logDrainComplete, true);
       assert.ok(outcome.compaction.removedEntryCount >= 40);
