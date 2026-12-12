@@ -12,7 +12,7 @@ import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../checks/impact-proof-cone-constants.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../checks/proof-checkout-preparation.js';
 import {
-  LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES,
+  LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES, REQUIRES_DOCKER,
 } from '../checks/test-resource-classification-constants.js';
 import {
   PlacementRefusal, nodeAtLeast, parseVersion, shardDroppable, unmetRequirements,
@@ -28,7 +28,7 @@ import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
 import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
-  placementNicePrefix, placementRunnerLaunchLines, remoteLaneJobsCap, run,
+  classifiedWorkerLaunchLines, placementPreparationLines, remoteLaneJobsCap, run,
   sshControlIsolationArgs} from './process.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {loadState, saveState} from './state.js';
@@ -214,7 +214,7 @@ const LAB_HOLD_ENTRY = Object.freeze([
   'set -u',
   'lock_wait="$1"; holder_head="$2"; expected_minutes="$3"',
   'shift 3',
-  'pid=""; holding=""',
+  'pid=""; holding=""; contained=""',
   ...LAB_LOCK_PATHS,
   'trap \'if [ -n "$holding" ]; then rm -f "$lab_holder"; fi\' EXIT',
   'trap \'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null; fi; ' +
@@ -1392,6 +1392,7 @@ function jobsOn(machine, cost) {
 function fits(machine, cost) {
   if (unmetRequirements(machine.capability, cost.requires ?? []).length > 0) return false;
   if (machine.controller) return true;
+  if (machine.sshTarget && cost.requires?.includes(REQUIRES_DOCKER)) return false;
   return !machine.avoid?.includes(cost.file) &&
     cost.ms * machine.speed <= PLACEMENT_FILE_FIT_MS;
 }
@@ -1836,7 +1837,7 @@ const PLACEMENT_SCRIPT_HEAD = [
   'holder_head="${12}"; expected_minutes="${13}"; exec_report="${14:-}"',
   // Before nvm, which reads its arguments (see the capability script).
   'set --',
-  'pid=""; holding=""',
+  'pid=""; holding=""; contained=""',
   ...LAB_LOCK_PATHS,
   // The controller stops a shard by signalling this shell, whose trap stops
   // the runner's group and whose exit removes everything below.
@@ -1852,19 +1853,19 @@ const PLACEMENT_SCRIPT_HEAD = [
     'rm -f "$list"; if [ -n "$bundle" ]; then rm -f "$bundle"; fi; fi; ' +
     'if [ -n "$holding" ]; then rm -f "$lab_holder"; fi; }',
   'trap cleanup EXIT',
-  // Stop the runner's whole group and wait for the runner, so cleanup never
-  // races a dying test writing into the worktree. The runner and its tests
-  // install no TERM handler, so the wait ends with them.
+  // A new namespace init ignores TERM before it installs handlers.
   'stop() {',
+  '  trap "" HUP INT TERM',
   '  if [ -n "$pid" ]; then',
-  '    kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM -- "$pid" 2>/dev/null',
+  '    if [ -n "$contained" ]; then',
+  '      kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL -- "$pid" 2>/dev/null',
+  '    else kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM -- "$pid" 2>/dev/null; fi',
   '    wait "$pid"',
   '  fi',
   `  exit ${PLACEMENT_EXIT.TERMINATED}`,
   '}',
   'trap stop HUP INT TERM',
-  // One run per machine and a stoppable runner group are what this relies
-  // on: a machine without flock or setsid runs nothing placed.
+  // A machine without flock or setsid runs nothing placed.
   'if ! command -v flock >/dev/null 2>&1 || ! command -v setsid >/dev/null 2>&1; then',
   '  echo "placement needs flock and setsid on this machine" >&2',
   `  exit ${PLACEMENT_EXIT.SETUP}`,
@@ -1925,16 +1926,11 @@ const PLACEMENT_SCRIPT_HEAD = [
   'done',
   `cat > "$list" <<'${PLACEMENT_FILES_MARK}'`,
 ];
-const PLACEMENT_SCRIPT_TAIL = [
+const PLACEMENT_SCRIPT_INPUT = [
   PLACEMENT_FILES_MARK,
   `cd "$wt" || exit ${PLACEMENT_EXIT.SETUP}`,
-  // The generated import graph a fresh checkout lacks (CI's "Prepare
-  // generated test metadata"), produced for this commit by its own producer:
-  // without it the tests that read the sealed graph are red only here.
-  `if [ -f ${PLACEMENT_IMPORT_GRAPH.PRODUCER} ]; then`,
-  `  ${placementNicePrefix()} node ${PLACEMENT_IMPORT_GRAPH.PRODUCER} ` +
-    `${PLACEMENT_IMPORT_GRAPH.FLAG} >/dev/null || ` +
-    `{ echo "placement: the import graph could not be generated" >&2; exit ${PLACEMENT_EXIT.SETUP}; }`,
+];
+const PLACEMENT_SCRIPT_ENV = [
   // A producer that rewrote tracked metadata means the commit's generated
   // metadata is stale: refused, as the local materializer refuses it.
   '  stale="$(git status --porcelain --untracked-files=no | cut -c4- | tr \'\\n\' \' \')"',
@@ -1959,19 +1955,21 @@ const PLACEMENT_SCRIPT_TAIL = [
     `retry:\${${PLACEMENT_FORWARDED_ENV.RETRY}:-} timeout:\${${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}:-} ` +
     `lanecap:\${${LANE_JOBS_CAP_ENV}:-} base:\${${PLACEMENT_FORWARDED_ENV.CHECK_BASE}:-}"`,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
-  ...placementRunnerLaunchLines('node scripts/run-classified-test-files.js --stdin < "$list" 8>&- 9>&- &'),
-  'pid=$!',
+];
+const PLACEMENT_SCRIPT_TAIL = [
   'echo "placement-pid=$pid"',
-  'wait "$pid"; status=$?',
+  'wait "$pid"; status=$?; pid=""',
   'if [ -n "$results" ] && [ -f "$wt/$results" ]; then ' +
     `sed 's/^/${PLACEMENT_RESULTS_PREFIX}/' "$wt/$results"; fi`,
   PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   'exit "$status"',
 ];
 
-export function placementScript(files) {
-  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_TAIL]
-    .join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
+export function placementScript(files, remote = true) {
+  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT,
+    ...placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP),
+    ...PLACEMENT_SCRIPT_ENV, ...classifiedWorkerLaunchLines(remote),
+    ...PLACEMENT_SCRIPT_TAIL].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
 }
 
 // The command that runs a POSIX script on a machine: over ssh for a lab
@@ -2190,7 +2188,7 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   }
   const remoteBundle = bundleFile ?
     `${machine.repoPath}/${PLACEMENT_PARENT}/${runId}.bundle` : EMPTY;
-  fs.writeFileSync(scriptFile, placementScript(shard.files));
+  fs.writeFileSync(scriptFile, placementScript(shard.files, Boolean(machine.sshTarget)));
   const wrapper = shardWrapper({
     upload: bundleFile ?
       commandLine(remoteCommand(machine, PLACEMENT_UPLOAD_SCRIPT, [remoteBundle])) : null,

@@ -14,7 +14,7 @@
  * Every temperature comes from one ordered table of named sources: lm-sensors
  * (`sensors -j`) and Linux sysfs (`/sys/class/hwmon` + `/sys/class/thermal`).
  * Pass `preferSysfs: true` for zero-fork fast polling in continuous watchdogs.
- * A host with no answering sensors returns typed `unmeasurable` and proceeds
+ * A nonworker with no answering sensors returns typed `unmeasurable` and proceeds
  * (CI runners and WSL2 are never blocked). Skip explicitly with
  * LAGRANGE_SKIP_THERMAL_GATE=1.
  */
@@ -28,6 +28,7 @@ import {fileURLToPath} from 'node:url';
 // Module-load intrinsic captures (adversarial-js-intrinsics guideline).
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
 const stringTrim = Function.call.bind(String.prototype.trim);
+const arrayIncludes = Function.call.bind(Array.prototype.includes);
 const regExpExec = Function.call.bind(RegExp.prototype.exec);
 const objectCreate = Object.create;
 const objectFreeze = Object.freeze;
@@ -63,7 +64,15 @@ const SYSFS_ZONE_TYPE = 'type';
 const SYSFS_ZONE_TEMP = 'temp';
 const SYSFS_HWMON = 'class/hwmon';
 const SYSFS_HWMON_NAME = 'name';
+const BLOCK_DIRECTORY = 'block';
+const DEVICE_LINK = 'device';
+const NVME_BLOCK = /^(nvme\d+)n\d+$/u;
+const INTEGER_TEMPERATURE = /^\d+$/u;
+const MISSING_NATIVE = 'required native CPU or NVMe telemetry unavailable';
+const INVALID_NATIVE = new Error(MISSING_NATIVE);
 const SYSFS_TEMP_INPUT = /^temp(\d+)_input$/u;
+const SYSFS_TEMP_LABEL = /^(temp\d+)_label$/u;
+const INPUT_SUFFIX = '_input';
 const SYSFS_TEMP_PREFIX = 'temp';
 const SYSFS_LABEL_SUFFIX = '_label';
 const SYSFS_MILLIDEGREES = 1000;
@@ -277,15 +286,26 @@ function millidegrees(text) {
 }
 
 // Every thermal zone, labelled by its type.
-function thermalZoneReadings(sysRoot) {
+function nativeTemperature(file, required) {
+  const raw = readSysText(file);
+  const celsius = millidegrees(raw);
+  if (required && (!regExpExec(INTEGER_TEMPERATURE, raw) || !(celsius > 0))) {
+    throw INVALID_NATIVE;
+  }
+  return celsius;
+}
+
+function thermalZoneReadings(sysRoot, native) {
   const readings = [];
   const base = path.join(sysRoot, SYSFS_THERMAL);
   const zones = sysEntries(base);
   for (let index = 0; index < zones.length; index += 1) {
     const device = zones[index];
     if (!stringStartsWith(device, SYSFS_ZONE_PREFIX)) continue;
-    const celsius = millidegrees(readSysText(path.join(base, device, SYSFS_ZONE_TEMP)));
     const label = readSysText(path.join(base, device, SYSFS_ZONE_TYPE));
+    const cpu = native && regExpExec(CPU_ZONE_TYPE, label);
+    const celsius = nativeTemperature(path.join(base, device, SYSFS_ZONE_TEMP), cpu);
+    if (cpu) native.channels.add(device);
     if (celsius !== null && label !== null) {
       appendReading(readings, {device, driver: DRIVER.THERMAL_ZONE, label, celsius});
     }
@@ -295,35 +315,48 @@ function thermalZoneReadings(sysRoot) {
 
 // Every hwmon temperature input, labelled as lm-sensors labels it, or by its
 // own name where the driver gives no label.
-function hwmonReadings(sysRoot) {
+function hwmonReadings(sysRoot, native) {
   const readings = [];
   const base = path.join(sysRoot, SYSFS_HWMON);
-  const devices = sysEntries(base);
-  for (let deviceIndex = 0; deviceIndex < devices.length; deviceIndex += 1) {
-    const device = devices[deviceIndex];
+  const devices = native ? fs.readdirSync(base) : sysEntries(base);
+  for (const device of devices) {
     const directory = path.join(base, device);
     const driver = readSysText(path.join(directory, SYSFS_HWMON_NAME));
-    const entries = sysEntries(directory);
-    for (let index = 0; index < entries.length; index += 1) {
-      const input = regExpExec(SYSFS_TEMP_INPUT, entries[index]);
-      const celsius = input ? millidegrees(readSysText(path.join(directory, entries[index]))) :
-        null;
-      if (driver === null || celsius === null) continue;
-      const name = `${SYSFS_TEMP_PREFIX}${input[1]}`;
-      const label = readSysText(path.join(directory, `${name}${SYSFS_LABEL_SUFFIX}`)) ?? name;
+    if (native && !driver) throw INVALID_NATIVE;
+    const required = native && (driver === DRIVER.NVME ||
+      driver === DRIVER.CORETEMP || driver === DRIVER.K10TEMP);
+    let composite = false;
+    const entries = required ? fs.readdirSync(directory) : sysEntries(directory);
+    for (const entry of entries) {
+      const advertised = required && regExpExec(SYSFS_TEMP_LABEL, entry);
+      if (advertised && !arrayIncludes(entries, advertised[1] + INPUT_SUFFIX)) throw INVALID_NATIVE;
+      const input = regExpExec(SYSFS_TEMP_INPUT, entry);
+      if (!input || !driver) continue;
+      const celsius = nativeTemperature(path.join(directory, entry), required);
+      if (celsius === null) continue;
+      const name = SYSFS_TEMP_PREFIX + input[1];
+      const label = readSysText(path.join(directory, name + SYSFS_LABEL_SUFFIX)) ?? name;
+      if (required) native.channels.add(path.join(driver, device, name, label));
+      if (regExpExec(NVME_COMPOSITE_LABEL, label)) composite = true;
       appendReading(readings, {device, driver, label, celsius});
+    }
+    if (native && driver === DRIVER.NVME) {
+      if (!composite) throw INVALID_NATIVE;
+      const controller = fs.realpathSync(path.join(directory, DEVICE_LINK));
+      native.disks.add(controller);
+      native.channels.add(path.join(controller, device));
     }
   }
   return readings;
 }
 
 // Each origin's readings, collected once per reading and only when asked.
-function readingCollector(sensors, sysRoot) {
+function readingCollector(sensors, sysRoot, native) {
   const collected = objectCreate(null);
   const collectors = {
     [ORIGIN.SENSORS]: () => sensorsReadings(sensors()),
-    [ORIGIN.THERMAL_ZONE]: () => thermalZoneReadings(sysRoot),
-    [ORIGIN.HWMON]: () => hwmonReadings(sysRoot),
+    [ORIGIN.THERMAL_ZONE]: () => thermalZoneReadings(sysRoot, native),
+    [ORIGIN.HWMON]: () => hwmonReadings(sysRoot, native),
   };
   return (origin) => {
     if (!objectHasOwn(collected, origin)) collected[origin] = collectors[origin]();
@@ -478,6 +511,43 @@ function cooldownReason(reading) {
   return reading.reason;
 }
 
+// Remote workers require a complete, stable native sensor set. Read the
+// block inventory independently so a missing hwmon driver cannot turn an
+// NVMe machine into an apparently diskless one. Sensor 2 is optional on
+// disks which expose only Composite. Never shell out to sensors here.
+function createWorkerThermalReader({sysRoot = SYS_ROOT} = {}) {
+  let required = new Set();
+  return () => {
+    try {
+      const disks = new Set();
+      for (const name of fs.readdirSync(path.join(sysRoot, BLOCK_DIRECTORY))) {
+        const match = regExpExec(NVME_BLOCK, name);
+        if (!match) continue;
+        const block = fs.realpathSync(path.join(sysRoot, BLOCK_DIRECTORY, name));
+        const controller = path.dirname(block);
+        if (path.basename(block) !== name || path.basename(controller) !== match[1]) {
+          throw INVALID_NATIVE;
+        }
+        disks.add(controller);
+      }
+      const native = {channels: new Set(), disks: new Set()};
+      const reading = readThermalHeadroom({sysRoot, native, sensors: () => null});
+      if (reading.cpuCelsius === null) throw INVALID_NATIVE;
+      for (const controller of disks) {
+        if (!native.disks.has(controller)) throw INVALID_NATIVE;
+      }
+      for (const channel of required) {
+        if (!native.channels.has(channel)) throw INVALID_NATIVE;
+      }
+      required = native.channels;
+      return reading;
+    } catch (error) {
+      if (error !== INVALID_NATIVE && !error?.code) throw error;
+      return {state: THERMAL_STATE.UNMEASURABLE, reason: MISSING_NATIVE};
+    }
+  };
+}
+
 /**
  * One reading of this host's thermal headroom, each temperature from the
  * first source in its table that answers, and named by it.
@@ -490,10 +560,16 @@ function readThermalHeadroom({
   sensors = readSensorsJson,
   sysRoot = SYS_ROOT,
   preferSysfs = false,
+  native,
 } = {}) {
-  const readingsOf = readingCollector(sensors, sysRoot);
+  const readingsOf = readingCollector(sensors, sysRoot, native);
   const sysfsFirst = preferSysfs === true && (sensors === readSensorsJson || sysRoot !== SYS_ROOT);
-  const cpu = firstAnswer(sysfsFirst ? CPU_SYSFS_FIRST_SOURCES : CPU_SOURCES, readingsOf);
+  let cpu = firstAnswer(sysfsFirst ? CPU_SYSFS_FIRST_SOURCES : CPU_SOURCES, readingsOf);
+  if (native) {
+    for (const source of [CPU_SYSFS_ZONE, CPU_SYSFS_K10TEMP, CPU_SYSFS_CORETEMP]) {
+      cpu = hotter(cpu, sourceAnswer(source, readingsOf(source.origin)));
+    }
+  }
   const nvmeComposite = firstAnswer(
     sysfsFirst ? NVME_COMPOSITE_SYSFS_FIRST_SOURCES : NVME_COMPOSITE_SOURCES,
     readingsOf,
@@ -630,6 +706,7 @@ export {
   THERMAL_SOURCE,
   THERMAL_STATE,
   THERMAL_THRESHOLDS,
+  createWorkerThermalReader,
   criticalAbortReason,
   formatThermalOutcome,
   isThermalCooled,

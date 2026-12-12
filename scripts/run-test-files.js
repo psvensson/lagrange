@@ -21,7 +21,8 @@ import {executionSections} from './test-execution-sections.js';
 import {flushCoverageBeforeKill} from './checks/census-pre-kill-flush.js';
 import {
   DISPATCH_GATE_INTERVAL_MS_ENV, DISPATCH_GATE_REFUSAL_FILE_ENV, DISPATCH_GATE_THERMAL_ENV,
-  dispatchGateFromEnv, formatNotRunLine, runContinuousQueue, writeDispatchRefusal,
+  WORKER_STOP_PIPE_ENV, dispatchGateFromEnv, formatNotRunLine, runContinuousQueue,
+  writeDispatchRefusal,
 } from './test-dispatch-gate.js';
 
 const DEFAULT_JOBS = 4;
@@ -324,14 +325,12 @@ function prepareTestRun(file, options) {
   // selected. Each file belongs to this runner's TAP capture, not its caller's
   // internal test stream; establish that boundary for both launch methods.
   delete env.NODE_TEST_CONTEXT;
-  // A test file is never part of the run that reports it: a runner it spawns
-  // drives the test's own fixtures (deliberately failing files, throwaway
-  // repositories), and its sections would be read as this proof's
-  // (proof-receipt-bound-to-validated-execution).
+  // Nested fixtures own their own reports and have no worker control channel.
   delete env[EXECUTION_SECTIONS_ENV];
   delete env[DISPATCH_GATE_INTERVAL_MS_ENV];
   delete env[DISPATCH_GATE_REFUSAL_FILE_ENV];
   delete env[DISPATCH_GATE_THERMAL_ENV];
+  delete env[WORKER_STOP_PIPE_ENV];
   // Honor per-test {timeout: N} options written in the file: this tap
   // version silently CAPS every test at the 30s default - neither the
   // test option nor t.setTimeout() can extend past it (verified
@@ -685,6 +684,7 @@ function recordAttempt(result, options) {
 }
 
 function settleResult(result, options) {
+  if (options.dispatchGate?.workerSignal?.aborted) return result;
   recordAttempt(result, options);
   if (options.print !== false) printTestResult(result);
   return result;
@@ -921,9 +921,7 @@ function shouldRetryFailedOnce(summary, env) {
     summary.results.length > 0;
 }
 
-// The policy above, as one exported unit so a witness can hold it: the
-// rerun happens only under the declared environment and the cap, every
-// rerun is written to `write`, and a standalone failure stays red.
+// Recheck before touching the first failure's evidence or launching a retry.
 async function retryFailedOnce(summary, options = {}, {
   env = process.env,
   runFile = runTestFile,
@@ -932,14 +930,16 @@ async function retryFailedOnce(summary, options = {}, {
   if (summary.refusal) return summary.refusal.status;
   if (!shouldRetryFailedOnce(summary, env)) return FAILURE_EXIT_CODE;
   const failedResults = summary.results.filter((result) => !result.ok);
-  write(
-    `# retry-failed-once: rerunning ${failedResults.length}` +
-    RETRY_FAILED_ONCE_BANNER_SUFFIX,
-  );
+  write(`# retry-failed-once: rerunning ${failedResults.length}` + RETRY_FAILED_ONCE_BANNER_SUFFIX);
   let retriedAllGreen = true;
   const findings = [];
   for (const failed of failedResults) {
     const {file} = failed;
+    const admission = options.dispatchGate?.admitFile?.();
+    if (admission?.refusal) {
+      writeDispatchRefusal(admission, env);
+      return admission.status;
+    }
     retainFirstAttempt(failed);
     const retried = await runFile(file, {...options, attempt: RETRY_ATTEMPT});
     const retriedOutcome = retried.ok ?

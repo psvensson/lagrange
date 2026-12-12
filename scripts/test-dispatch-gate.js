@@ -6,7 +6,7 @@
 // before dispatching new files, never blocking active child processes.
 
 import {randomUUID} from 'node:crypto';
-import {readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {readFileSync, rmSync, writeFileSync, writeSync} from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
@@ -17,6 +17,8 @@ import {
   THERMAL_REFUSAL,
   THERMAL_REFUSAL_EXIT,
   THERMAL_SKIP_ENV,
+  THERMAL_STATE,
+  createWorkerThermalReader,
   formatThermalOutcome,
   readThermalHeadroom,
   waitForThermalHeadroomAsync,
@@ -35,6 +37,13 @@ const DISPATCH_GATE_INTERVAL_MS_ENV = 'LAGRANGE_DISPATCH_GATE_INTERVAL_MS';
 const DISPATCH_GATE_THERMAL_ENV = 'LAGRANGE_DISPATCH_GATE_THERMAL';
 const DISPATCH_GATE_REFUSAL_FILE_ENV = 'LAGRANGE_DISPATCH_REFUSAL_FILE';
 const DISPATCH_GATE_THERMAL_ENABLED = '1';
+const DISPATCH_GATE_WORKER = 'worker-native';
+const WORKER_STOP_PIPE_ENV = 'LAGRANGE_WORKER_REFUSAL_PIPE';
+const WORKER_STOP_PIPE = 3;
+const INHERIT = 'inherit';
+const STOP_EVENT = 'abort';
+const NO_WORKER_GATE = null;
+const WORKER_REFUSAL = `thermal: ${THERMAL_REFUSAL} - `;
 const DEFAULT_DISPATCH_GATE_INTERVAL_MS = 60000;
 const POSITIVE_INTEGER_PATTERN = /^[1-9]\d*$/u;
 const DECIMAL_RADIX = 10;
@@ -129,6 +138,32 @@ function thermalRefusal() {
   };
 }
 
+function supervisedWorker(env) {
+  return env[DISPATCH_GATE_THERMAL_ENV] === DISPATCH_GATE_WORKER &&
+    env[WORKER_STOP_PIPE_ENV] === String(WORKER_STOP_PIPE);
+}
+
+// The classified runner blocks in spawnSync. Its lane must be able to
+// notify namespace init directly, even while other files are still active.
+function workerLaneStdio(env) {
+  return supervisedWorker(env) ? [INHERIT, INHERIT, INHERIT, WORKER_STOP_PIPE] : INHERIT;
+}
+
+function workerAdmission(env, write, sources, stop) {
+  if (env[DISPATCH_GATE_THERMAL_ENV] !== DISPATCH_GATE_WORKER) return NO_WORKER_GATE;
+  const read = createWorkerThermalReader(sources);
+  return () => {
+    if (stop?.signal.aborted) return stop.signal.reason;
+    const reading = read();
+    if (reading.state === THERMAL_STATE.OK) return PROCEED_GATE;
+    if (supervisedWorker(env)) writeSync(WORKER_STOP_PIPE, reading.reason);
+    else write(WORKER_REFUSAL + reading.reason + NEWLINE);
+    const refusal = thermalRefusal();
+    stop?.abort(refusal);
+    return refusal;
+  };
+}
+
 function unskippedThermalEnv(env) {
   const next = {...env};
   delete next[THERMAL_SKIP_ENV];
@@ -160,6 +195,8 @@ function createPeriodicDispatchGate({
   let announcedOnce = false;
   const log = (line) => write(`${line}${NEWLINE}`);
   const thermalEnv = unskippedThermalEnv(env);
+  const stop = new AbortController();
+  const admitFile = workerAdmission(env, write, thermalSources, stop);
 
   async function admit() {
     const window = await waitForControllerReservationClearAsync({
@@ -171,7 +208,7 @@ function createPeriodicDispatchGate({
       lastGateAt = now();
       return reservationRefusal();
     }
-    if (!checkThermal) {
+    if (admitFile || !checkThermal) {
       lastGateAt = now();
       return PROCEED_GATE;
     }
@@ -189,6 +226,8 @@ function createPeriodicDispatchGate({
   }
 
   return {
+    admitFile,
+    workerSignal: admitFile ? stop.signal : null,
     isDue: () => now() - lastGateAt >= intervalMs,
     admit,
   };
@@ -241,6 +280,13 @@ function createIndexClaimer(fileCount, dispatchGate) {
         await runSingleFlightGate();
         continue;
       }
+      // Each actual worker claim requires a fresh native sample even
+      // between reservation checks. A refusal stops the shared queue.
+      const admission = dispatchGate.admitFile?.();
+      if (admission?.decision === GATE_DECISION.REFUSE) {
+        refusal = admission;
+        return NO_INDEX;
+      }
       return nextFileIndex++;
     }
     return NO_INDEX;
@@ -255,8 +301,8 @@ function createIndexClaimer(fileCount, dispatchGate) {
 /**
  * Execute `files` through a continuous `jobs`-wide worker pool in exact input
  * order, consulting `dispatchGate` single-flight whenever its interval elapses
- * before starting new files. On refusal, in-flight workers settle cleanly and
- * unstarted files are returned in `notRun`.
+ * before starting new files. An SSH worker thermal stop invalidates active
+ * files immediately. Other gates allow in-flight files to settle.
  * @param {string[]} files
  * @param {{jobs: number, runFile: Function, onSettled?: Function,
  *   dispatchGate?: {isDue: Function, admit: Function}|null}} options
@@ -267,28 +313,36 @@ async function runContinuousQueue(files, {jobs, runFile, onSettled = null,
   const workerCount = Math.min(jobs, files.length);
   const settledByIndex = new Array(files.length);
   const claimer = createIndexClaimer(files.length, dispatchGate);
+  const signal = dispatchGate?.workerSignal;
 
   const worker = async () => {
     for (;;) {
       const index = await claimer.claim();
-      if (index === NO_INDEX) return;
-      const result = await runFile(files[index]);
+      if (index === NO_INDEX || signal?.aborted) return;
+      const result = signal ? await runFile(files[index], signal) : await runFile(files[index]);
+      if (signal?.aborted) return;
       settledByIndex[index] = result;
       if (onSettled) onSettled(result);
     }
   };
 
-  await Promise.all(Array.from({length: workerCount}, worker));
-  const {nextFileIndex, refusal} = claimer.state();
+  const running = Promise.all(Array.from({length: workerCount}, worker));
+  if (signal) {
+    const stopped = new Promise((resolve) => {
+      if (signal.aborted) resolve();
+      else signal.addEventListener(STOP_EVENT, resolve, {once: true});
+    });
+    await Promise.race([running, stopped]);
+  } else await running;
   const results = [];
+  const notRun = [];
   for (let index = 0; index < settledByIndex.length; index += 1) {
-    if (settledByIndex[index] !== undefined) results.push(settledByIndex[index]);
+    if (settledByIndex[index] === undefined) notRun.push(files[index]);
+    else results.push(settledByIndex[index]);
   }
-  return {
-    results,
-    notRun: files.slice(nextFileIndex),
-    refusal,
-  };
+  const {nextFileIndex, refusal} = claimer.state();
+  return {results, notRun: signal?.aborted ? notRun : files.slice(nextFileIndex),
+    refusal: signal?.reason ?? refusal};
 }
 
 export {
@@ -297,6 +351,7 @@ export {
   DISPATCH_GATE_REFUSAL_FILE_ENV,
   DISPATCH_GATE_THERMAL_ENABLED,
   DISPATCH_GATE_THERMAL_ENV,
+  DISPATCH_GATE_WORKER,
   GATE_DECISION,
   THERMAL_ONCE_OUTCOMES,
   UNKNOWN_ADMISSION_REFUSAL,
@@ -307,5 +362,7 @@ export {
   formatNotRunLine,
   parseDispatchGateIntervalMs,
   runContinuousQueue,
+  WORKER_STOP_PIPE, WORKER_STOP_PIPE_ENV,
+  workerAdmission, workerLaneStdio,
   writeDispatchRefusal,
 };
