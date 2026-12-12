@@ -245,25 +245,35 @@ function currentTermApplied(status, appliedTerm) {
     BigInt(appliedTerm) === BigInt(status.term);
 }
 
-function validateProgressIdentities(group, progress) {
+// A leader can also be a voter and progress can name those same peers.
+// Validate the first occurrence immediately so a lookup failure still
+// precedes any later peer. Nothing survives this synchronous observation.
+function validateIdentityOnce(group, checked, id) {
+  if (checked.has(id)) return;
+  group.resolvePeerIdentity(id);
+  checked.add(id);
+}
+
+function validateProgressIdentities(group, checked, progress) {
   if (!Array.isArray(progress)) return;
   for (const item of progress) {
-    if (String(item?.id) !== String(group.peerId)) group.resolvePeerIdentity(item?.id);
+    if (String(item?.id) !== String(group.peerId)) validateIdentityOnce(group, checked, item?.id);
   }
 }
 
-function validatePeerListIdentities(group, ids) {
+function validatePeerListIdentities(group, checked, ids) {
   for (const id of ids) {
-    if (id !== group.peerId) group.resolvePeerIdentity(id);
+    if (id !== group.peerId) validateIdentityOnce(group, checked, id);
   }
 }
 
 function validateObservationIdentities(group, status, confState, onError) {
   try {
-    if (status.lead !== NO_LEADER) group.resolvePeerIdentity(status.lead);
-    validatePeerListIdentities(group, confState.voters);
-    validatePeerListIdentities(group, confState.learners);
-    validateProgressIdentities(group, status?.progress);
+    const checked = new Set();
+    if (status.lead !== NO_LEADER) validateIdentityOnce(group, checked, status.lead);
+    validatePeerListIdentities(group, checked, confState.voters);
+    validatePeerListIdentities(group, checked, confState.learners);
+    validateProgressIdentities(group, checked, status?.progress);
     return null;
   } catch (error) {
     return onError(error);
