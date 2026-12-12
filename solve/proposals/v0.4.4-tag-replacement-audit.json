@@ -1,0 +1,44 @@
+{
+  "checkedAtUtc": "2026-12-12T22:57:22.792Z",
+  "version": "0.4.4",
+  "authorizedByUser": true,
+  "authorizationDirective": "Option 1: fix release.yml on main, re-prove under predecessor-authorized policy, delete/re-tag unpublished v0.4.4 after verifying zero registry mutations",
+  "originalTag": {
+    "ref": "refs/tags/v0.4.4",
+    "lsRemote": "e51abca46932eb9f835fd30a7d4954c5c45449ed\trefs/tags/v0.4.4",
+    "tagObjectSha": "e51abca46932eb9f835fd30a7d4954c5c45449ed",
+    "targetCommitSha": "8a45f551df9518422959b4d3c7c38432b026c2b3",
+    "preservedReceipts": {
+      "corpusFullV1": "6cb4e7b7129e567b330a98bae8f639408cce3b2c",
+      "releaseFullV1": "45c6b1c5f4561e8ef664b7db4850c8c1ba4b4aa7"
+    },
+    "tagObjectContents": "object 8a45f551df9518422959b4d3c7c38432b026c2b3\ntype commit\ntag v0.4.4\ntagger Peter Svensson <psvensson@gmail.com> 1797110547 +0100\n\nlagrange-server 0.4.4"
+  },
+  "failedWorkflow": {
+    "runId": 49027912705,
+    "url": "https://github.com/psvensson/lagrange/actions/runs/49027912705",
+    "conclusion": "failure",
+    "publishabilityJob": "passed",
+    "publishJobFailure": "ERR_MODULE_NOT_FOUND: Cannot find package 'espree' imported from scripts/checks/proof-machinery-execution-closure.js before npm ci in .github/workflows/release.yml:196"
+  },
+  "replacementCandidate": {
+    "commitSha": "dee0bcb700d79db489044571a6c3a0cd1120ff71",
+    "treeSha": "d133bdf9a96e71751dbe21d6232616b4e49d55af",
+    "corpusFullV1": "9abd7870231526f15f6929abf5e523f2ea314675"
+  },
+  "liveRegistryZeroMutationCheck": {
+    "npmVersion044Exists": false,
+    "npmLatest": "0.4.3",
+    "dockerHubTag044Status": 404,
+    "dockerHubTag044Exists": false,
+    "githubReleaseV044": "absent (release not found)",
+    "zeroExternalMutationsVerified": true
+  },
+  "replacementTag": {
+    "ref": "refs/tags/v0.4.4",
+    "lsRemote": "c3ab8d0f4d007ff8a951b3c29e4de095f5d25e1c\trefs/tags/v0.4.4",
+    "tagObjectSha": "c3ab8d0f4d007ff8a951b3c29e4de095f5d25e1c",
+    "targetCommitSha": "dee0bcb700d79db489044571a6c3a0cd1120ff71",
+    "replacedAtUtc": "2026-12-12T23:05:39.666Z"
+  }
+}
