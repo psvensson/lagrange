@@ -4,7 +4,7 @@
  * Usage:
  *   node test/distributed/run.js --config local.json
  *   node test/distributed/run.js --config local.json --scenario node-failure
- *   node test/distributed/run.js --config gcp-small.json --output results.json
+ *   node test/distributed/run.js --config gcp-default.json --output results.json
  *   node test/distributed/run.js --config local.json --fast-local --verbose
  *   node test/distributed/run.js --config local.json --no-fast-local
  *
@@ -1137,7 +1137,7 @@ async function main() {
     } else {
       runConfig = await applySourceFingerprintConfig(runConfig, buildContext);
     }
-    const gcpResult = await provisionGcpDockerHosts(runConfig, args.verbose);
+    const gcpResult = await provisionGcpDockerHosts(runConfig, args.verbose, {formation: true});
     runConfig = gcpResult.runConfig;
     gcpProvisioner = gcpResult.provisioner;
     const deterministicDebug = resolveDeterministicDebugConfig(args, runConfig);

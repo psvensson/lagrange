@@ -256,6 +256,11 @@ Common configs:
 11. `test/distributed/config/gcp-small.json`
 12. `test/distributed/config/gcp-large.json`
 
+The two-VM plan in `gcp-small.json` cannot form a majority after losing
+one host. Direct runs refuse this topology before provisioning. A matrix
+run can still use the file as a template because its plan sets one VM per
+node. Explicit Docker hosts skip provisioning and use their actual placement.
+
 ## Scenario Names
 
 Only modules exporting `run(cluster)` are runnable scenarios. Helper files under
