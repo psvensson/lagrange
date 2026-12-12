@@ -28,12 +28,12 @@ import {
   REFUSED_UNCLASSIFIED_TEST_PROBLEM, REFUSED_UNKNOWN_OWNER_PROBLEM,
   SAFETY_SPINE_PATH, SAFETY_SPINE_TESTS_FIELD,
   SELECTION_PRECISE, SELECTION_REFUSED, SELECTION_WIDENED,
+  proofMachineryChanges,
 } from './checks/change-selection-constants.js';
 import {
   parseNameStatusStdout, semanticPaths, vanishedPaths,
 } from './checks/changed-paths.js';
 import {isTestSupportPath} from './checks/helper-import-closure.js';
-import {proofMachineryChanges} from './checks/proof-machinery.js';
 import {isTestCensusPath} from './checks/test-primary-classification.js';
 import {
   CONVERGENCE_PROBES_SHARD_PATH,

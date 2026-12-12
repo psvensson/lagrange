@@ -1,4 +1,8 @@
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import process from 'node:process';
 
 import {test} from '../../src/test-helpers/tap.js';
 
@@ -93,5 +97,48 @@ test('release proof is single-pass and hardening tail contains only unique work'
   t.notMatch(serialized, /test:static/u);
   t.notMatch(serialized, /model:contracts/u);
   t.notMatch(serialized, /test:fast/u);
+  t.end();
+});
+
+test('release.yml installs dependencies before proof resolution and bare CI proof entrypoints need no node_modules', (t) => {
+  const release = read(RELEASE_WORKFLOW);
+  const jobStart = release.indexOf('\n  release:\n');
+  t.ok(jobStart > 0, 'release.yml defines the publish job under jobs.release');
+  const releaseJob = release.slice(jobStart);
+  const installAt = releaseJob.indexOf('npm ci');
+  const resolveAt = releaseJob.indexOf('proof-authority.js check release-full-v1');
+  t.ok(installAt > 0 && resolveAt > installAt,
+    'release.yml publish job must install dependencies before resolving the release proof');
+
+  // Prove that proof-authority.js and canary-corpus-needed.js load and run in a
+  // bare checkout with zero node_modules (required by release.yml, full-gate.yml,
+  // and full-corpus-canary.yml).
+  const bare = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-bare-proof-check-'));
+  try {
+    fs.writeFileSync(path.join(bare, 'package.json'), JSON.stringify({type: 'module'}));
+    fs.cpSync('scripts', path.join(bare, 'scripts'), {recursive: true});
+    fs.cpSync('src/diagnostics/source-fingerprint.js',
+      path.join(bare, 'src/diagnostics/source-fingerprint.js'), {recursive: true});
+    t.equal(fs.existsSync(path.join(bare, 'node_modules')), false,
+      'bare directory has no node_modules');
+
+    const proofCheck = execFileSync(
+      process.execPath,
+      [path.join(bare, 'scripts/proof-authority.js'), 'ref', 'release-full-v1', '0'.repeat(40)],
+      {cwd: bare, encoding: 'utf8'},
+    );
+    t.match(proofCheck, /^refs\/lagrange-proofs\/release-full-v1\/0{40}/u,
+      'proof-authority.js runs without node_modules');
+
+    const canaryCheck = execFileSync(
+      process.execPath,
+      ['--input-type=module', '-e', `await import(${JSON.stringify(path.join(bare, 'scripts/checks/canary-corpus-needed.js'))});`],
+      {cwd: bare, encoding: 'utf8'},
+    );
+    t.equal(canaryCheck, '',
+      'canary-corpus-needed.js imports cleanly without node_modules');
+  } finally {
+    fs.rmSync(bare, {recursive: true, force: true});
+  }
   t.end();
 });

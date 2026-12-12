@@ -33,6 +33,8 @@ import {pathToFileURL} from 'node:url';
 
 import {
   PROOF_MACHINERY_RULES,
+  proofMachineryChanges,
+  proofMachineryRuleNames as ruleNames,
 } from './change-selection-constants.js';
 import {spawnGit} from './git-invocation.js';
 import {gitProcessEnvironment} from './git-process-environment.js';
@@ -41,7 +43,6 @@ import {
 } from './proof-machinery-execution-closure.js';
 
 const regExpTest = Function.call.bind(RegExp.prototype.test);
-const objectHasOwn = Object.hasOwn;
 const objectValues = Object.values;
 const arrayFilter = Function.call.bind(Array.prototype.filter);
 const arrayFind = Function.call.bind(Array.prototype.find);
@@ -129,27 +130,7 @@ const TEXT = Object.freeze({
   PLACED_LOCAL_CHECKOUT: 'predecessor placement refused; staying local',
 });
 
-// A rule names a path unless it exempts that path by name.
-function ruleNames(rule, changedPath) {
-  return regExpTest(rule.pattern, changedPath) &&
-    !(rule.exempt !== undefined && objectHasOwn(rule.exempt, changedPath));
-}
-
-/**
- * The proof-machinery paths among the changed paths, one line per hit
- * (`changed <rule>: <path>`). The one definition of what proves the proof.
- * @param {string[]} changedPaths
- * @return {string[]}
- */
-export function proofMachineryChanges(changedPaths) {
-  const hits = [];
-  for (const rule of PROOF_MACHINERY_RULES) {
-    for (const changedPath of changedPaths) {
-      if (ruleNames(rule, changedPath)) hits.push(`changed ${rule.id}: ${changedPath}`);
-    }
-  }
-  return hits;
-}
+export {proofMachineryChanges};
 
 function predecessorDirectory(root) {
   const parent = path.join(root, ...PREDECESSOR_PARENT);

@@ -28,7 +28,7 @@
   "censusSize": 3093,
   "digest": "fnv1a32-eecb9d28",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-3504ad01",
+  "observationDigest": "fnv1a32-e79cffa9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -31424,8 +31424,15 @@
       "files": [
         ".github/workflows/full-gate.yml",
         ".github/workflows/release.yml",
+        "package.json",
+        "scripts/checks/canary-corpus-needed.js",
+        "scripts/proof-authority.js",
         "scripts/run-release-proof.js",
+        "src/diagnostics/source-fingerprint.js",
         "test/manifests/project-hardening-proof-release-tail-manifest.json"
+      ],
+      "directories": [
+        "scripts"
       ]
     },
     "test/release/runtime-entry-link.test.js": {
@@ -32631,21 +32638,11 @@
     },
     "test/scripts/canary-corpus-needed.test.js": {
       "files": [
-        ".taprc",
         "CHANGELOG.md",
-        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
-        "scripts/checks/daily-change-selection.js",
-        "scripts/checks/proof-checkout-preparation.js",
-        "scripts/checks/test-resource-classification-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/placement-execution-report-relay.js",
-        "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
-        "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -32653,12 +32650,7 @@
       "directories": [
         "data",
         "data/releases",
-        "examples/service-data-affinity",
-        "scripts",
-        "scripts/checks",
-        "scripts/lab",
         "solve/quests",
-        "src",
         "src/test-helpers"
       ]
     },
@@ -35081,26 +35073,16 @@
     },
     "test/scripts/proof-authority.test.js": {
       "files": [
-        ".taprc",
         "CHANGELOG.md",
         "architecture/contracts/invariants.json",
-        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
-        "scripts/checks/daily-change-selection.js",
         "scripts/checks/nightly-verifier-modules.js",
-        "scripts/checks/proof-checkout-preparation.js",
         "scripts/checks/run-static-audits.js",
-        "scripts/checks/test-resource-classification-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/placement-execution-report-relay.js",
-        "scripts/lab/probe.js",
         "scripts/nightly-lab-admission.js",
         "scripts/nightly-lab-observation.js",
         "scripts/run-classified-test-files.js",
-        "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/distributed/config/local.json",
@@ -35111,14 +35093,10 @@
         "architecture/models/alloy",
         "data",
         "data/releases",
-        "examples/service-data-affinity",
-        "scripts",
         "scripts/checks",
-        "scripts/lab",
         "solve/changes/evidence-relocation",
         "solve/epics",
         "solve/quests",
-        "src",
         "src/test-helpers"
       ],
       "env": [
@@ -35219,22 +35197,13 @@
     },
     "test/scripts/proof-receipt-execution-report.test.js": {
       "files": [
-        ".taprc",
         "CHANGELOG.md",
-        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
-        "scripts/checks/daily-change-selection.js",
-        "scripts/checks/proof-checkout-preparation.js",
-        "scripts/checks/test-resource-classification-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/placement-execution-report-relay.js",
-        "scripts/lab/probe.js",
         "scripts/proof-authority.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -35242,12 +35211,7 @@
       "directories": [
         "data",
         "data/releases",
-        "examples/service-data-affinity",
-        "scripts",
-        "scripts/checks",
-        "scripts/lab",
         "solve/quests",
-        "src",
         "src/test-helpers",
         "test"
       ]
@@ -35570,22 +35534,12 @@
     "test/scripts/release-preflight.test.js": {
       "files": [
         ".github/workflows/full-gate.yml",
-        ".taprc",
         "CHANGELOG.md",
-        "dependency-cruiser.config.cjs",
         "docs/dockerhub-overview.md",
         "package-lock.json",
         "package.json",
-        "scripts/checks/daily-change-selection.js",
-        "scripts/checks/proof-checkout-preparation.js",
-        "scripts/checks/test-resource-classification-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/placement-execution-report-relay.js",
-        "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
-        "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -35593,32 +35547,17 @@
       "directories": [
         "data",
         "data/releases",
-        "examples/service-data-affinity",
-        "scripts",
-        "scripts/checks",
-        "scripts/lab",
         "solve/quests",
-        "src",
         "src/test-helpers"
       ]
     },
     "test/scripts/release-proof-identity.test.js": {
       "files": [
-        ".taprc",
         "CHANGELOG.md",
-        "dependency-cruiser.config.cjs",
         "package-lock.json",
         "package.json",
-        "scripts/checks/daily-change-selection.js",
-        "scripts/checks/proof-checkout-preparation.js",
-        "scripts/checks/test-resource-classification-constants.js",
         "scripts/generate-test-subsystem-classes.js",
-        "scripts/lab/placement-execution-report-relay.js",
-        "scripts/lab/probe.js",
         "scripts/run-classified-test-files.js",
-        "scripts/run-test-files.js",
-        "scripts/select-change-tests.js",
-        "scripts/test-execution-report.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
         "test/shards/primary-classes.json"
@@ -35626,12 +35565,7 @@
       "directories": [
         "data",
         "data/releases",
-        "examples/service-data-affinity",
-        "scripts",
-        "scripts/checks",
-        "scripts/lab",
         "solve/quests",
-        "src",
         "src/test-helpers"
       ]
     },

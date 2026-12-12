@@ -181,6 +181,11 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
+      - name: Install dependencies
+        run: |
+          npm install --global npm@11.7.0
+          npm ci
+
       - name: Resolve release identity and consume durable exact-SHA proof
         id: release
         run: |
@@ -225,11 +230,6 @@ jobs:
           echo "notes_dir=$NOTES_DIR" >> "$GITHUB_OUTPUT"
           echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "Consuming durable proof receipt $PROOF_OBJECT for $TAGGED_COMMIT"
-
-      - name: Install dependencies
-        run: |
-          npm install --global npm@11.7.0
-          npm ci
 
       # Verify EVERY candidate artifact (npm tarball, SEA bundle/binaries, Helm
       # chart, SHA256SUMS, and linux/amd64 non-root Docker image SQL+restart

@@ -367,3 +367,29 @@ export const INERT_PATH_RULES = Object.freeze([
   /^architecture\/(?!models\/|contracts\/invariants\.json$)/,
   /\.md$/,
 ]);
+
+const regExpTest = Function.call.bind(RegExp.prototype.test);
+const objectHasOwn = Object.hasOwn;
+
+export function proofMachineryRuleNames(rule, changedPath) {
+  return regExpTest(rule.pattern, changedPath) &&
+    !(rule.exempt !== undefined && objectHasOwn(rule.exempt, changedPath));
+}
+
+/**
+ * The proof-machinery paths among the changed paths, one line per hit
+ * (`changed <rule>: <path>`). Kept in this zero-external-dependency leaf so
+ * bare-CI proof checks (`release.yml`, `full-gate.yml`, `full-corpus-canary.yml`)
+ * never pull in parser packages before `npm ci`.
+ * @param {string[]} changedPaths
+ * @return {string[]}
+ */
+export function proofMachineryChanges(changedPaths) {
+  const hits = [];
+  for (const rule of PROOF_MACHINERY_RULES) {
+    for (const changedPath of changedPaths) {
+      if (proofMachineryRuleNames(rule, changedPath)) hits.push(`changed ${rule.id}: ${changedPath}`);
+    }
+  }
+  return hits;
+}
