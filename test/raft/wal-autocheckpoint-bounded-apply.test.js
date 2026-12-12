@@ -630,7 +630,7 @@ test('a bulk committed apply slice yields through its elapsed-time clock', async
   });
   t.equal(turn.settled, false);
   t.same(applied, ['1']);
-  t.equal(clock.pendingTimerCount(), 1, 'the second durable slice waits on the group clock');
+  t.equal(clock.pendingTimerCount(), 1, 'the second committed apply chunk waits on the group clock');
   clock.advance(0);
   t.equal(await turnChainValue(turn), 2);
   t.same(applied, ['1', '2']);
