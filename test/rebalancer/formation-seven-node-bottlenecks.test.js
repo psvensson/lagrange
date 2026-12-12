@@ -776,7 +776,7 @@ test('Seed registration yields macrotask turns across 46-partition service, tabl
     });
   }
 
-  const bootstrap = new BootstrapService({nodeId: 'n01', bootIncarnation: 1});
+  const bootstrap = new BootstrapService({nodeId: 'n01', hostId: 'host-1', bootIncarnation: 1});
   const {yieldEventLoopTurn} = bootstrap.seedRegistrationPhase.delegates;
   const order = [];
   await Promise.all([

@@ -1,0 +1,19 @@
+{
+  "schema": "solve-quest/2",
+  "id": "release-044-scheduling-fixture-hosts",
+  "class": "fix",
+  "statement": "The seed registration scheduling fixtures declare the simulated host of each new BootstrapService instance. The existing host start-site census, scheduling tests, strict charged-seed formation and related boot/formation censuses pass. Restoring the original fixture constructors reproduces both census failures.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/release-044-scheduling-fixture-hosts/evidence/receipt.json",
+      "requiredReceipts": [
+        "host-start-site-census",
+        "scheduling-and-strict-formation",
+        "boot-and-removed-barrier-censuses",
+        "unmodified-census-red-on-revert"
+      ]
+    }
+  },
+  "sealedAt": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38"
+}

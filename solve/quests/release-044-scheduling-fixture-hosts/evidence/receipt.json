@@ -1,0 +1,66 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "sourceCommit": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+  "generatedAt": "2026-12-12T09:33:21.343614+00:00",
+  "host": "peter-System-Product-Name",
+  "testFileDigests": {
+    "test/topology/node-host-identity-start-site-census.test.js": "8335f5d0c10873965c238efba0d515ed104ad5e7b23d8e2b27978d7847ea6245",
+    "test/bootstrap/boot-incarnation-reservation-census.test.js": "3988cc32e10787af21a098b6cc2a2305f860d24241c57630d85b01edebadec62",
+    "test/bootstrap/removed-formation-barrier-and-handoff-census.test.js": "d60007938978552e983afe2f094cc9b7007646bb846702cfe0a60576653ba12f",
+    "test/bootstrap/seed-registration-election-scheduling.test.js": "7df6558e5110c19d697013f343046919fd078df8be5d82ca375975eaba49f214",
+    "test/rebalancer/formation-seven-node-bottlenecks.test.js": "29eead8b39e12a12ec05d255bf2c4c4f23080621414f0b403e7f4ee40c096d8b",
+    "test/simulation/formation-sim-charged-seed-host.test.js": "02111b05da231e60bbe3d5a207280980201a5f20a43d12e3ebee7260f1fc0e3a"
+  },
+  "predecessor": {
+    "commit": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+    "missing": [
+      "test/bootstrap/seed-registration-election-scheduling.test.js:248 BootstrapService",
+      "test/rebalancer/formation-seven-node-bottlenecks.test.js:779 BootstrapService"
+    ],
+    "passed": 6,
+    "failed": 1,
+    "transcript": "test-output/release-044-timer/host-fixture-census/predecessor-host-census.tap",
+    "sha256": "88168080b77e905aac5c5129fe485a981334d72cfa651256ea84fdd46f25953c"
+  },
+  "receipts": [
+    {
+      "id": "host-start-site-census",
+      "passed": true,
+      "command": "node --test test/topology/node-host-identity-start-site-census.test.js",
+      "detail": "Every scanned in-process start declares its host. The restored candidate passed all seven tests.",
+      "transcript": "test-output/release-044-timer/host-fixture-census/restored-host-census.tap",
+      "sha256": "885119be80a1ba6b6ee25fe2edec1c7cfa530c84301403c1f65455b55fe43567"
+    },
+    {
+      "id": "scheduling-and-strict-formation",
+      "passed": true,
+      "command": "node --test --test-concurrency=1 test/bootstrap/seed-registration-election-scheduling.test.js test/rebalancer/formation-seven-node-bottlenecks.test.js",
+      "detail": "Both scheduling files passed. The separate charged-seed strict test passed one of one.",
+      "transcript": "test-output/release-044-timer/host-fixture-census/scheduling.tap",
+      "sha256": "bdc7f9383f5cf73a3a8501e5fe7f725d8fd492c2bf53ccb8723c9a580d18cd66",
+      "strict": {
+        "command": "node --test --test-name-pattern='the charged seed host reaches formation and then rest, strictly' test/simulation/formation-sim-charged-seed-host.test.js",
+        "passed": true,
+        "transcript": "test-output/release-044-timer/host-fixture-census/strict-charged-seed.tap",
+        "sha256": "39a0a6277e52a620a6af90eb28af1f0914eb510d80fef26f544ad0b1cece9602"
+      }
+    },
+    {
+      "id": "boot-and-removed-barrier-censuses",
+      "passed": true,
+      "command": "node --test --test-concurrency=1 test/topology/node-host-identity-start-site-census.test.js test/bootstrap/boot-incarnation-reservation-census.test.js test/bootstrap/removed-formation-barrier-and-handoff-census.test.js",
+      "detail": "The three unchanged repository censuses passed all 51 tests.",
+      "transcript": "test-output/release-044-timer/host-fixture-census/three-censuses.tap",
+      "sha256": "c19e006893d33e7c99a61d8d679f30d9dc29484cb41ffa9120cd8946dcb318eb"
+    },
+    {
+      "id": "unmodified-census-red-on-revert",
+      "passed": true,
+      "command": "Restore the two f1a925b1f fixture blobs, run node --test test/topology/node-host-identity-start-site-census.test.js, then restore candidate bytes.",
+      "detail": "The original failure and the deliberate revert named the same two constructors. The candidate passed the same census after restoration.",
+      "transcript": "test-output/release-044-timer/host-fixture-census/reverted-host-census.tap",
+      "sha256": "91a81d21c477512060fdd6af5e58a74bfa6e0d433f5f59c94b6a9f67898e5890"
+    }
+  ]
+}

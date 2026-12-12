@@ -248,6 +248,7 @@ test('seed registration holds the next size batch until the node clock advances'
     const bootstrap = new BootstrapService({
       bootIncarnation: 1,
       nodeId: 'seed-a',
+      hostId: 'host-seed-a',
       nodeService: new NodeService({timeSource}),
     });
     const continuation = createSeedPhaseContinuationFixture();
