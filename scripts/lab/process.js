@@ -1,6 +1,7 @@
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import os from 'node:os';
+import {THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT} from '../checks/wait-for-thermal-headroom.js';
 
 const CHILD_EVENT = Object.freeze({CLOSE: 'close', ERROR: 'error', EXIT: 'exit', DATA: 'data'});
 const BROKEN_PIPE_ERRORS = Object.freeze(['EPIPE', 'ERR_STREAM_DESTROYED']);
@@ -235,8 +236,45 @@ export function applyPlacementNiceLevel(child) {
   }
 }
 
-export function placementNicePrefix() {
-  return PLACEMENT_NICE_PREFIX;
+const PID_NAMESPACE = '/usr/bin/unshare --user --map-current-user --pid --fork ' +
+  '--mount-proc --kill-child=KILL';
+const SUPERVISOR = 'scripts/lab/placement-worker.js';
+const REMOTE_NODE = `${PID_NAMESPACE} node ${SUPERVISOR}`;
+const LOCAL_NODE = 'node';
+const CONTAINED = 'contained=1';
+const METADATA = ' --metadata';
+const DISCARD_OUTPUT = ' >/dev/null';
+const REDIRECT = ' 8>&- 9>&- &';
+const RUNNER = ' scripts/run-classified-test-files.js --stdin < "$list"';
+const WAIT_FOR_PREPARATION = '  wait "$pid"; status=$?; pid=""';
+const HOLD_INTERRUPT = 'cancelled=""; trap "cancelled=1" HUP INT TERM';
+const OWN_PID = 'pid=$!; trap stop HUP INT TERM; if [ -n "$cancelled" ]; then stop; fi';
+const CHECK_PREPARATION = '  if [ "$status" != 0 ]; then ' +
+  'echo "placement: the import graph could not be generated" >&2; ';
+
+// SSH placement requires an explicit, usable PID namespace at the exact
+// checkout. Local loopback fixtures use the ordinary controller contract.
+export function placementPreparationLines(remote, graph, setupExit) {
+  const preflight = remote ? [
+    `if [ ! -r ${SUPERVISOR} ] || ! ${PID_NAMESPACE} /usr/bin/true; then`,
+    `  echo "thermal: ${THERMAL_REFUSAL} - worker containment unavailable"`,
+    `  exit ${THERMAL_REFUSAL_EXIT}`,
+    PLACEMENT_SHELL_FI, CONTAINED,
+  ] : [];
+  const node = remote ? REMOTE_NODE + METADATA : LOCAL_NODE;
+  const quiet = remote ? '' : DISCARD_OUTPUT;
+  return [
+    ...preflight,
+    `if [ -f ${graph.PRODUCER} ]; then`,
+    ...placementRunnerLaunchLines(`${node} ${graph.PRODUCER} ${graph.FLAG}${quiet}${REDIRECT}`),
+    WAIT_FOR_PREPARATION,
+    `  if [ "$status" = ${THERMAL_REFUSAL_EXIT} ]; then exit "$status"; fi`,
+    CHECK_PREPARATION + `exit ${setupExit}; fi`,
+  ];
+}
+
+export function classifiedWorkerLaunchLines(remote) {
+  return placementRunnerLaunchLines((remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT);
 }
 
 export function placementLaneCapScriptLines(laneJobsCapEnv) {
@@ -252,11 +290,14 @@ export function sshControlIsolationArgs() {
 }
 
 export function placementRunnerLaunchLines(runnerCommand) {
+  // Defer a cancellation between fork and the assignment of $!.
   return [
+    HOLD_INTERRUPT,
     PLACEMENT_IONICE_PROBE,
     `${PLACEMENT_IONICE_LAUNCH_PREFIX}${runnerCommand}`,
     PLACEMENT_SHELL_ELSE,
     `${PLACEMENT_NICE_LAUNCH_PREFIX}${runnerCommand}`,
     PLACEMENT_SHELL_FI,
+    OWN_PID,
   ];
 }

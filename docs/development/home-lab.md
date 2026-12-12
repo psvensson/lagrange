@@ -314,6 +314,26 @@ In this repository the lab CLI follows the same convention:
    [authorized-substrate policy](#workload-capability-and-continuation). A held
    host is not tried again in the same run. A host too hot to run (`host-thermal-unfit`) is
    re-placed the same way.
+
+   SSH placement requires Linux, readable native sysfs CPU and disk inventory,
+   NVMe Composite and exposed auxiliary temperature inputs, and util-linux
+   `unshare` with working user and PID namespaces. A machine without NVMe
+   needs only CPU temperature readings. An unreadable inventory, missing
+   supervisor on the placed commit or unavailable namespace refuses the host.
+   Each NVMe block device needs a sensor on its own controller. The
+   worker checks before preparing the graph, before every lane, file and
+   retry, and every five seconds during work. A hot or missing reading at
+   dispatch immediately notifies the supervisor through a private pipe.
+   The first hold or lost input stops the worker including detached descendants.
+   The wrapper keeps its locks until the namespace exits. A private worker
+   treats host controller reservations as read-only. Only a host-side owner
+   can establish that a host PID is stale and prune its lease. Reported file
+   verdicts keep their ordinary treatment. An interrupted file without a
+   verdict remains unproved. Tests require namespace-compatible execution,
+   with the caller's mapped user and a private process table. This boundary
+   covers descendant processes only. It cannot stop workloads launched
+   outside the namespace through an external service. Files declaring a
+   Docker prerequisite cannot run on this SSH worker.
 2. `lab harness run` holds every node of a formation before any node starts,
    one at a time in name order within one 30-minute budget, with purpose
    `formation:SCENARIO`. A held node refuses the whole formation, releasing

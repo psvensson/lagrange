@@ -29,6 +29,8 @@ const numberIsInteger = Number.isInteger;
 const numberParseInt = Number.parseInt;
 
 const LAB_LOCK_DIR_ENV = 'LAB_LOCK_DIR';
+const WORKER_HOST_RESERVATIONS = 'LAGRANGE_WORKER_HOST_RESERVATIONS';
+const HOST_LEASE_READ_ONLY = 'controller reservation outside worker PID namespace';
 const HOME_ENV = 'HOME';
 const DEFAULT_LAB_DIR = '.lab';
 const RESERVATION_SUBDIR = 'controller-reservations';
@@ -242,10 +244,47 @@ function isForeignRecord(record, callerToken) {
   return Boolean(record) && !(nonEmptyString(callerToken) && record.token === callerToken);
 }
 
+// Private worker PIDs say nothing about host liveness. Protect only
+// the actual host directory, including in descendants. Tests in their
+// own reservation directories still own their own PID checks.
+function workerReservationEnvironment(env) {
+  return {...env, [WORKER_HOST_RESERVATIONS]: path.resolve(resolveReservationDir({env}))};
+}
+
+function sameDirectory(left, right) {
+  const options = {bigint: true, throwIfNoEntry: false};
+  const a = fs.statSync(left, options);
+  const b = fs.statSync(right, options);
+  return Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
+}
+
+function namesHostDirectory(current, host) {
+  if (!host) return false;
+  if (current === host || sameDirectory(current, host)) return true;
+  // The host may first acquire a lease after worker launch. Also
+  // recognize aliases of its parent before that directory exists.
+  return path.basename(current) === path.basename(host) &&
+    sameDirectory(path.dirname(current), path.dirname(host));
+}
+
+function hostReservationsReadOnly(opts) {
+  const current = path.resolve(resolveReservationDir(opts));
+  return namesHostDirectory(current, process.env[WORKER_HOST_RESERVATIONS]) ||
+    namesHostDirectory(current, opts.env[WORKER_HOST_RESERVATIONS]);
+}
+
+const HOST_BLOCKER = objectFreeze({kind: 'host', purpose: HOST_LEASE_READ_ONLY});
+
 function activeForeignReservation(options = {}) {
   const opts = {...DEFAULT_QUERY, env: process.env, ...options};
   const leaseDir = resolveReservationDir(opts);
   const entries = readReservationEntries(leaseDir);
+  if (hostReservationsReadOnly(opts)) {
+    for (const name of entries) {
+      if (isLeaseFilename(name) || name === EXCLUSIVE_LOCK_FILENAME) return HOST_BLOCKER;
+    }
+    return null;
+  }
   const callerToken = opts.env[CONTROLLER_WINDOW_TOKEN_ENV];
   const nowMs = opts.now();
   let foreign = null;
@@ -421,6 +460,7 @@ function registerManagedRelease(opts, cleanup) {
 function acquireControllerReservation(options = {}) {
   const opts = {...DEFAULT_ACQUIRE, env: process.env, ...options};
   validateLeaseInputs(opts);
+  if (hostReservationsReadOnly(opts)) throw new Error(HOST_LEASE_READ_ONLY);
   const token = randomBytes(TOKEN_BYTES).toString(HEX_ENCODING);
   const record = buildLeaseRecord(opts, opts.now(), token);
   const leasePath = writeLeaseAtomically(resolveReservationDir(opts), record);
@@ -537,6 +577,9 @@ function nextExclusiveStepMs(blocker, pollMs, remainingMs) {
 
 function prepareExclusiveAcquisition(opts) {
   validateLeaseInputs(opts);
+  if (hostReservationsReadOnly(opts)) {
+    return {done: true, result: buildRefusedLeaseResult(HOST_BLOCKER, 0, opts.log)};
+  }
   const leaseDir = resolveReservationDir(opts);
   const maxWaitMs = resolveMaxWaitMs(opts);
   const callerToken = opts.env[CONTROLLER_WINDOW_TOKEN_ENV];
@@ -637,4 +680,5 @@ export {
   acquireExclusiveControllerLeaseAsync, activeForeignReservation,
   formatReservationOutcome, formatReservationReason, resolveReservationDir,
   waitForControllerReservationClear, waitForControllerReservationClearAsync,
+  workerReservationEnvironment,
 };
