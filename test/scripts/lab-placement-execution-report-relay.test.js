@@ -72,12 +72,18 @@ function createRelayFixture(t) {
   // commit so the test exercises the exact candidate before it is committed.
   const candidateFiles = [
     'scripts/lab/probe.js',
+    'scripts/lab/process.js',
+    'scripts/lab/placement-script.js',
+    'scripts/lab/fleet-host-policy.js',
+    'scripts/lab/fleet-scheduler.js',
     'scripts/lab/placement-execution-report-relay.js',
     'scripts/lab/controller-reservation.js',
     'scripts/solve/landing-lock.js',
     'scripts/checks/wait-for-load-headroom.js',
     'scripts/checks/wait-for-thermal-headroom.js',
+    'scripts/checks/wsl-windows-thermal.js',
     'scripts/test-dispatch-gate.js',
+    'scripts/test-execution-report.js',
     'scripts/run-test-files.js',
     'scripts/run-classified-test-files.js',
   ];

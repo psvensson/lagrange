@@ -10,6 +10,7 @@ import {
   statePath,
 } from './state.js';
 import {commandExists, run} from './process.js';
+import {mergeHostPolicyFlags} from './fleet-host-policy.js';
 import {doctorHarnessNodes, runHarness} from './harness.js';
 import {keepCertificationEvidence} from './certification-preflight.js';
 import {initK3sServer, joinK3sNode, k3sKubectl, syncK3sLabels} from './k3s.js';
@@ -51,6 +52,9 @@ const USAGE = [
   '--arch x64|arm64 --roles runner,harness,k3s ',
   '[--labels storage=nvme,gpu=nvidia]\n',
   '  lab node probe NAME\n',
+  '  lab node policy NAME [--max-lane-jobs N] [--cpu-quota PCT] [--cpu-affinity LIST] ',
+  '[--thermal-hold-c C] [--thermal-resume-c C] [--cooldown-ms MS] ',
+  '[--allow-unmeasured-thermal true|false] [--clear]\n',
   '  lab node remove NAME\n',
   '  lab doctor\n',
   '  lab runner labels NAME\n',
@@ -101,6 +105,7 @@ const FLEET_LINE_BREAK = '\n';
 const ACTION = Object.freeze({
   ADD: 'add',
   PROBE: 'probe',
+  POLICY: 'policy',
   REMOVE: 'remove',
   LABELS: 'labels',
   CONFIGURE: 'configure',
@@ -302,12 +307,22 @@ async function commandNodeAdd(state, name, flags) {
   process.stdout.write(`${JSON.stringify(nodeSummary(node), null, JSON_INDENT)}\n`);
 }
 
+async function commandNodePolicy(state, name, flags) {
+  const node = requireNode(state, name);
+  const policy = mergeHostPolicyFlags(node.policy, flags);
+  if (Object.keys(policy).length === 0) delete node.policy;
+  else node.policy = policy;
+  await saveState(state);
+  process.stdout.write(`${JSON.stringify(nodeSummary(node), null, JSON_INDENT)}\n`);
+}
+
 async function commandNode(action, args) {
   const name = args.positional[POSITIONAL.NAME];
   if (!name) throw new Error(`node ${action} requires NAME`);
   const state = await loadState();
   if (action === ACTION.REMOVE) return commandNodeRemove(state, name);
   if (action === ACTION.PROBE) return commandNodeProbe(state, name);
+  if (action === ACTION.POLICY) return commandNodePolicy(state, name, args.flags);
   if (action === ACTION.ADD) return commandNodeAdd(state, name, args.flags);
   throw new Error(`Unknown node action: ${action}`);
 }

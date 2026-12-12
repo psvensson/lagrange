@@ -10,7 +10,6 @@ import {resolvedCheckBaseCommit} from '../checks/changed-paths.js';
 import {GIT_OUTPUT_BOUND, isGitOutputTooLarge, spawnGit} from '../checks/git-invocation.js';
 import {gitProcessEnvironment} from '../checks/git-process-environment.js';
 import {IMPORT_GRAPH_PATH, IMPORT_GRAPH_SEAL_PATH} from '../checks/impact-proof-cone-constants.js';
-import {PROOF_CHECKOUT_GENERATORS} from '../checks/proof-checkout-preparation.js';
 import {
   LANE_JOBS_CAP_ENV, MOVIELENS_DATASET, REQUIRED_EXECUTABLES, REQUIRES_DOCKER,
 } from '../checks/test-resource-classification-constants.js';
@@ -22,14 +21,17 @@ import {defaultLoadThreshold} from '../checks/wait-for-load-headroom.js';
 import {HEADROOM, THERMAL_REFUSAL_LINE, THERMAL_SOURCE, waitForThermalHeadroom}
   from '../checks/wait-for-thermal-headroom.js';
 import {TEST_FILE_LINE, formatTestFilesSummary, relayedLine} from '../run-test-files.js';
-import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
-  PLACEMENT_EXECUTION_REPORT_SETUP_LINE, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
+import {PLACEMENT_EXECUTION_REPORT_PREFIX, PLACEMENT_RESULTS_PREFIX, executionReportFileOf,
   executionReportOption, isRelayedMetadataLine, relayExecutionReportLines,
   relayOutcomeExecutionReport, relayRemoteShareExecutionReport, relayShardLines}
   from './placement-execution-report-relay.js';
-import {applyPlacementNiceLevel, capture, killGroup, placementLaneCapScriptLines,
-  classifiedWorkerLaunchLines, placementPreparationLines, remoteLaneJobsCap, run,
+import {applyPlacementNiceLevel, capture, killGroup, remoteLaneJobsCap, run,
   sshControlIsolationArgs} from './process.js';
+import {PLACEMENT_IMPORT_GRAPH, buildPlacementScript, buildRemoteSessionCleanupScript,
+  isValidSessionId} from './placement-script.js';
+import {effectiveHostSpeed, estimateHostFileMs, normalizeHostPolicy,
+  recordHostTimingSamples} from './fleet-host-policy.js';
+import {runDynamicFleet, shouldUseDynamicFleetScheduling} from './fleet-scheduler.js';
 import {activeForeignReservation, formatReservationReason} from './controller-reservation.js';
 import {loadState, saveState} from './state.js';
 
@@ -455,11 +457,23 @@ const CAPABILITY_SCRIPT = [
   'say cores "$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
   'say mem_kib "$(awk \'/^MemTotal:/{print $2}\' /proc/meminfo 2>/dev/null)"',
   // Whether the thermal gate (scripts/checks/wait-for-thermal-headroom.js) has
-  // a source here: lm-sensors, a sysfs thermal zone or an hwmon input. A host
-  // with none (a WSL2 VM) is `unmeasurable`, a fact placement can decide on.
+  // a source here: lm-sensors, a sysfs thermal zone, hwmon input, or WSL2
+  // Windows ACPI thermal zone. A host with none is `unmeasurable`.
   'if { command -v sensors >/dev/null 2>&1 && sensors -j >/dev/null 2>&1; } || ls /sys/class/' +
-    'thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input >/dev/null 2>&1; then say ' +
-    `thermal ${THERMAL_SOURCE.MEASURED}; else say thermal ${THERMAL_SOURCE.UNMEASURABLE}; fi`,
+    'thermal/thermal_zone*/temp /sys/class/hwmon/hwmon*/temp*_input >/dev/null 2>&1; then ' +
+    `say thermal ${THERMAL_SOURCE.MEASURED}; say thermal_origin linux; ` +
+    'elif [ -x /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe ] && ' +
+    'timeout 4 /mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile ' +
+    '-NonInteractive -Command \'Get-CimInstance -Namespace root/cimv2 ' +
+    '-ClassName Win32_PerfFormattedData_Counters_ThermalZoneInformation | ForEach-Object { ' +
+    'if (($_.HighPrecisionTemperature -gt 2740 -and $_.HighPrecisionTemperature -lt 3980) -or ' +
+    '($_.Temperature -gt 274 -and $_.Temperature -lt 398)) { "OK" } } | ' +
+    'Select-Object -First 1\' 2>/dev/null | tr -d \'\\r\' | grep -qx OK; then ' +
+    `say thermal ${THERMAL_SOURCE.MEASURED}; say thermal_origin wsl-windows; ` +
+    `else say thermal ${THERMAL_SOURCE.UNMEASURABLE}; say thermal_origin none; fi`,
+  'if command -v systemd-run >/dev/null 2>&1 && ' +
+    'systemd-run --user --scope -p CPUQuota=50% /usr/bin/true >/dev/null 2>&1; ' +
+    'then say cgroup_cpu_quota yes; else say cgroup_cpu_quota no; fi',
   'NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
   '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 && ' +
     '[ -n "$node_major" ] && nvm use "$node_major" >/dev/null 2>&1',
@@ -569,6 +583,8 @@ export function parseCapability(text, probedAt = Date.now()) {
     movielensSha256: repoPresent ? capabilityText(values.movielens_sha256) : null,
     cpuSampleMs: capabilityNumber(values.cpu_sample_ms),
     thermal: capabilityText(values.thermal),
+    thermalOrigin: capabilityText(values.thermal_origin),
+    cgroupCpuQuota: capabilityFlag(values.cgroup_cpu_quota),
     dockerRootFreeBytes: capabilityNumber(values.docker_root_free_bytes),
     repoFreeBytes: repoPresent ? capabilityNumber(values.repo_free_bytes) : null,
     machineLock: parseMachineLock(values),
@@ -1348,7 +1364,8 @@ function pickBestShard(shards, cost) {
   let bestFinish = Infinity;
   for (const shard of shards) {
     if (!fits(shard.machine, cost)) continue;
-    const finish = shard.loadMs + (cost.ms / jobsOn(shard.machine, cost)) * shard.machine.speed;
+    const finish = shard.loadMs + (estimateHostFileMs(shard.machine, cost) /
+      jobsOn(shard.machine, cost));
     const tier = shard.machine.tier || 0;
     const bestTier = best?.machine.tier || 0;
     if (!best || tier < bestTier || (tier === bestTier && finish < bestFinish)) {
@@ -1382,7 +1399,8 @@ function assignByCost(costs, machines, setupMs) {
 }
 
 function jobsOn(machine, cost) {
-  const cap = machine.controller ? null : remoteLaneJobsCap(machine.cores, machine.memKiB);
+  const cap = machine.controller ? null :
+    remoteLaneJobsCap(machine.cores, machine.memKiB, machine.policy);
   return cap === null ? cost.jobs : Math.min(cost.jobs, cap);
 }
 
@@ -1426,8 +1444,11 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
     const cap = entry.capability;
     const node = state.nodes?.[entry.name];
     if (!(reference > 0) || !isPlaceable(entry, node, held)) continue;
-    const speed = cap.cpuSampleMs / reference;
+    const rawSpeed = cap.cpuSampleMs / reference;
     const gapsKey = placementGapsKey(entry);
+    const timing = node.placement?.timing?.gapsKey === gapsKey ? node.placement.timing : null;
+    const speed = effectiveHostSpeed(rawSpeed, timing);
+    const policy = normalizeHostPolicy(node.policy);
     machines.push({
       name: entry.name,
       controller: false,
@@ -1435,6 +1456,8 @@ export function placementMachines(fleet, state, {controllerFactor = 1, held = fa
       // The measured capacity a hand run's decision is printed with.
       cores: cap.cores,
       memKiB: cap.memKiB,
+      policy,
+      ...(timing ? {timing} : {}),
       factor: Math.max(1, Math.ceil(speed * controllerFactor * PLACEMENT_FACTOR_STEPS) /
         PLACEMENT_FACTOR_STEPS),
       sshTarget: node.ssh,
@@ -1485,7 +1508,12 @@ export function recordPlacementMisses(state, name, gapsKey, files) {
   const node = state.nodes?.[name];
   if (!node || files.length === 0) return state;
   const kept = node.placement?.gapsKey === gapsKey ? node.placement.avoid : [];
-  node.placement = {gapsKey, avoid: [...new Set([...kept, ...files])].sort()};
+  const timing = node.placement?.timing?.gapsKey === gapsKey ? node.placement.timing : null;
+  node.placement = {
+    gapsKey,
+    avoid: [...new Set([...kept, ...files])].sort(),
+    ...(timing ? {timing} : {}),
+  };
   return state;
 }
 
@@ -1683,6 +1711,61 @@ export async function runPlacedTestFiles(files, deps) {
   } catch (error) {
     return local(`${PLACEMENT_TEXT.NO_CHECK_BASE}${error.message}`);
   }
+  if (shouldUseDynamicFleetScheduling(env, fleet.machines)) {
+    const controllerMachine = {
+      ...CONTROLLER_MACHINE,
+      tier: headroom.fit ? 0 : TIER.HOT,
+      capability: deps.controllerCapability,
+    };
+    const executionReportFile = executionReportFileOf(env);
+    const activeRuns = [];
+    const touchedSessions = new Map();
+    let here = null;
+    const runHere = (planned) => {
+      here = deps.runLocalChild ? deps.runLocalChild(planned) :
+        {done: Promise.resolve(deps.runLocal(planned, {}))};
+      return here.done;
+    };
+    const cleanupSync = deps.cleanupSessionSync || cleanupRemoteSessionSync;
+    const release = abortOnSignals(deps, () => {
+      here?.abort?.();
+      abortTogether(activeRuns);
+      for (const {machine, sessionId} of touchedSessions.values()) {
+        cleanupSync(machine, sessionId);
+      }
+    });
+    try {
+      const dynamic = await runDynamicFleet({
+        files,
+        costs,
+        machines: fleet.machines,
+        controllerMachine,
+        controllerHeadroom: headroom,
+        deps,
+        fleet,
+        sha,
+        forward: forwardedPolicy(env, checkBase),
+        env,
+        write,
+        executionReportFile,
+        fits,
+        jobsOn,
+        logVerdicts,
+        hostRefusal,
+        deadlineFor,
+        labTestPurpose,
+        runHere,
+        activeRuns,
+        touchedSessions,
+        cleanupSession: deps.cleanupSession || cleanupRemoteSession,
+        thermalRefusalLabel: PLACEMENT_TEXT.REFUSED_HOT,
+        rerunCap: PLACEMENT_RERUN_CAP,
+      });
+      return dynamic.status;
+    } finally {
+      release();
+    }
+  }
   reportPlacement({files, shards, headroom, aloneMs, write});
   // Every lab shard is on its way before the controller's own files start.
   const executionReportFile = executionReportFileOf(env);
@@ -1827,149 +1910,29 @@ async function settleRemoteShards(settled, {deps, fleet, statuses, write, runHer
 // (scripts/checks/proof-checkout-preparation.js), which the push-gate
 // materializer prepares locally from the same list.
 const PLACEMENT_SHELL_WORD = ' ';
-const [PLACEMENT_IMPORT_GRAPH] = PROOF_CHECKOUT_GENERATORS.map((generator) =>
-  Object.freeze({NAME: generator.name, PRODUCER: generator.producer,
-    FLAG: generator.args.join(PLACEMENT_SHELL_WORD)}));
-const PLACEMENT_SCRIPT_HEAD = [
-  'set -u',
-  'repo="$1"; sha="$2"; node_major="$3"; factor="$4"; run="$5"; bundle="$6"',
-  'retry="$7"; tap_timeout="$8"; check_base="$9"; results="${10}"; lock_wait="${11}"',
-  'holder_head="${12}"; expected_minutes="${13}"; exec_report="${14:-}"',
-  // Before nvm, which reads its arguments (see the capability script).
-  'set --',
-  'pid=""; holding=""; contained=""',
-  ...LAB_LOCK_PATHS,
-  // The controller stops a shard by signalling this shell, whose trap stops
-  // the runner's group and whose exit removes everything below.
-  'echo "placement-shell=$$"',
-  `cd "$repo" || exit ${PLACEMENT_EXIT.SETUP}`,
-  `parent="$repo/${PLACEMENT_PARENT}"`,
-  'wt="$parent/$run"; list="$parent/$run.files"; ref="refs/lagrange-placement/$run"',
-  // Installed before anything that can fail or be interrupted, so every exit
-  // - busy, a failed fetch, a signal - removes what this run was given, and
-  // last the holder record, if this shell wrote one.
-  'cleanup() { if cd "$repo"; then git worktree remove --force "$wt" >/dev/null 2>&1; ' +
-    'rm -rf "$wt"; git worktree prune >/dev/null 2>&1; git update-ref -d "$ref" >/dev/null 2>&1; ' +
-    'rm -f "$list"; if [ -n "$bundle" ]; then rm -f "$bundle"; fi; fi; ' +
-    'if [ -n "$holding" ]; then rm -f "$lab_holder"; fi; }',
-  'trap cleanup EXIT',
-  // A new namespace init ignores TERM before it installs handlers.
-  'stop() {',
-  '  trap "" HUP INT TERM',
-  '  if [ -n "$pid" ]; then',
-  '    if [ -n "$contained" ]; then',
-  '      kill -s KILL -- "-$pid" 2>/dev/null || kill -s KILL -- "$pid" 2>/dev/null',
-  '    else kill -s TERM -- "-$pid" 2>/dev/null || kill -s TERM -- "$pid" 2>/dev/null; fi',
-  '    wait "$pid"',
-  '  fi',
-  `  exit ${PLACEMENT_EXIT.TERMINATED}`,
-  '}',
-  'trap stop HUP INT TERM',
-  // A machine without flock or setsid runs nothing placed.
-  'if ! command -v flock >/dev/null 2>&1 || ! command -v setsid >/dev/null 2>&1; then',
-  '  echo "placement needs flock and setsid on this machine" >&2',
-  `  exit ${PLACEMENT_EXIT.SETUP}`,
-  'fi',
-  'NVM_DIR="${NVM_DIR:-$HOME/.nvm}"',
-  '[ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1 && ' +
-    '[ -n "$node_major" ] && nvm use "$node_major" >/dev/null 2>&1',
-  `common="$(git rev-parse --git-common-dir 2>/dev/null)" || exit ${PLACEMENT_EXIT.SETUP}`,
-  'case "$common" in /*) ;; *) common="$repo/$common";; esac',
-  ...LAB_LOCK_TAKE,
-  'exec 8>"$common/lagrange-placement.lock"',
-  `flock -n 8 || { echo "${LAB_LOCK_LINE.BUSY}"; exit ${PLACEMENT_EXIT.BUSY}; }`,
-  ...LAB_LOCK_RECORD,
-  `mkdir -p "$parent" || exit ${PLACEMENT_EXIT.SETUP}`,
-  // Under the lock nothing else is placed here, so anything left by an
-  // earlier run - a connection lost after its upload, an interrupted one -
-  // is stale and goes (verifier round 1).
-  'for stale in "$parent"/* "$parent"/.[!.]*; do',
-  '  [ -e "$stale" ] || continue',
-  '  [ "$stale" = "$bundle" ] || rm -rf "$stale"',
-  'done',
-  'git worktree prune >/dev/null 2>&1',
-  'for stale in $(git for-each-ref --format="%(refname)" refs/lagrange-placement/); do',
-  '  [ "$stale" = "$ref" ] || git update-ref -d "$stale" >/dev/null 2>&1',
-  'done',
-  'if [ -n "$bundle" ]; then ' +
-    'bundle_ref=$(git bundle list-heads "$bundle" 2>/dev/null | awk \'NR==1 {print $2}\'); ' +
-    `[ -n "$bundle_ref" ] && git fetch --quiet "$bundle" "$bundle_ref:$ref" >/dev/null 2>&1 || exit ${PLACEMENT_EXIT.SETUP}; fi`,
-  `git worktree add --detach --quiet "$wt" "$sha" >/dev/null 2>&1 || exit ${PLACEMENT_EXIT.SETUP}`,
-  `[ "$(git -C "$wt" rev-parse HEAD)" = "$sha" ] || exit ${PLACEMENT_EXIT.SETUP}`,
-  // What the worktree actually is, for the controller's log.
-  'echo "placement-head=$(git -C "$wt" rev-parse HEAD)"',
-  // The workspace links the publisher's gate checkout gets - but only for
-  // what this checkout ignores: an older checkout's copy of a tracked path
-  // the placed commit deleted must not reappear in it (verifier round 1).
-  // tools/ holds only fetched model checkers (tla2tools.jar, alloy), each
-  // ignored on its own: linked entry by entry, as data/ is. Every link made is
-  // declared a workspace injection, the publisher's own contract, so none is
-  // ever repository content to the change taxonomy: an ignore rule written
-  // for a directory (tools/alloy-*/) does not match a link to one.
-  'injected=""',
-  'for dir in node_modules data tools; do',
-  '  [ -e "$repo/$dir" ] || continue',
-  '  if [ ! -e "$wt/$dir" ] && git -C "$repo" check-ignore -q "$dir"; then',
-  '    ln -s "$repo/$dir" "$wt/$dir" && echo "placement-link=$dir" && ' +
-    `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$dir"`,
-  '    continue',
-  '  fi',
-  '  mkdir -p "$wt/$dir"',
-  '  for entry in "$repo/$dir"/* "$repo/$dir"/.[!.]*; do',
-  '    [ -e "$entry" ] || continue',
-  '    name="$dir/${entry##*/}"',
-  '    [ -e "$wt/$name" ] && continue',
-  '    git -C "$repo" check-ignore -q "$name" || continue',
-  '    ln -s "$entry" "$wt/$name" && echo "placement-link=$name" && ' +
-    `injected="\${injected:+$injected${PLACEMENT_INJECTION_SEPARATOR}}$name"`,
-  '  done',
-  'done',
-  `cat > "$list" <<'${PLACEMENT_FILES_MARK}'`,
-];
-const PLACEMENT_SCRIPT_INPUT = [
-  PLACEMENT_FILES_MARK,
-  `cd "$wt" || exit ${PLACEMENT_EXIT.SETUP}`,
-];
-const PLACEMENT_SCRIPT_ENV = [
-  // A producer that rewrote tracked metadata means the commit's generated
-  // metadata is stale: refused, as the local materializer refuses it.
-  '  stale="$(git status --porcelain --untracked-files=no | cut -c4- | tr \'\\n\' \' \')"',
-  '  if [ -n "$stale" ]; then',
-  '    echo "placement: the commit\'s generated metadata is stale; regenerate and commit $stale" >&2; ' +
-    `exit ${PLACEMENT_EXIT.SETUP}`,
-  '  fi',
-  `  echo "placement-prepared=${PLACEMENT_IMPORT_GRAPH.NAME}"`,
-  'fi',
-  // Its own budgets scaled by its measured speed, the controller's retry and
-  // timeout policy, and never placed again.
-  `export ${PLACEMENT_MACHINE_FACTOR_ENV}="$factor" ${PLACEMENT_ENV}=${PLACEMENT_LOCAL} ` +
-    `${WORKSPACE_INJECTION_ENV}="$injected"`,
-  `if [ -n "$retry" ]; then export ${PLACEMENT_FORWARDED_ENV.RETRY}="$retry"; fi`,
-  `if [ -n "$tap_timeout" ]; then export ${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}="$tap_timeout"; fi`,
-  // The controller's check base, or none: never this checkout's own.
-  `if [ -n "$check_base" ]; then export ${PLACEMENT_FORWARDED_ENV.CHECK_BASE}="$check_base"; ` +
-    `else unset ${PLACEMENT_FORWARDED_ENV.CHECK_BASE}; fi`,
-  // Every lane capped by this host's interactive CPU/RAM budget at run time.
-  ...placementLaneCapScriptLines(LANE_JOBS_CAP_ENV),
-  `echo "placement-env=factor:$${PLACEMENT_MACHINE_FACTOR_ENV} mode:$${PLACEMENT_ENV} ` +
-    `retry:\${${PLACEMENT_FORWARDED_ENV.RETRY}:-} timeout:\${${PLACEMENT_FORWARDED_ENV.TAP_TIMEOUT}:-} ` +
-    `lanecap:\${${LANE_JOBS_CAP_ENV}:-} base:\${${PLACEMENT_FORWARDED_ENV.CHECK_BASE}:-}"`,
-  PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
-];
-const PLACEMENT_SCRIPT_TAIL = [
-  'echo "placement-pid=$pid"',
-  'wait "$pid"; status=$?; pid=""',
-  'if [ -n "$results" ] && [ -f "$wt/$results" ]; then ' +
-    `sed 's/^/${PLACEMENT_RESULTS_PREFIX}/' "$wt/$results"; fi`,
-  PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
-  'exit "$status"',
-];
 
-export function placementScript(files, remote = true) {
-  return [...PLACEMENT_SCRIPT_HEAD, ...files, ...PLACEMENT_SCRIPT_INPUT,
-    ...placementPreparationLines(remote, PLACEMENT_IMPORT_GRAPH, PLACEMENT_EXIT.SETUP),
-    ...PLACEMENT_SCRIPT_ENV, ...classifiedWorkerLaunchLines(remote),
-    ...PLACEMENT_SCRIPT_TAIL].join(PLACEMENT_NEWLINE) + PLACEMENT_NEWLINE;
+export function placementScript(files, remote = true, hostPolicy = null) {
+  return buildPlacementScript({
+    files,
+    remote,
+    hostPolicy,
+    config: {
+      LAB_LOCK_LINE,
+      LAB_LOCK_PATHS,
+      LAB_LOCK_RECORD,
+      LAB_LOCK_TAKE,
+      LANE_JOBS_CAP_ENV,
+      PLACEMENT_ENV,
+      PLACEMENT_EXIT,
+      PLACEMENT_FILES_MARK,
+      PLACEMENT_FORWARDED_ENV,
+      PLACEMENT_INJECTION_SEPARATOR,
+      PLACEMENT_LOCAL,
+      PLACEMENT_MACHINE_FACTOR_ENV,
+      PLACEMENT_PARENT,
+      WORKSPACE_INJECTION_ENV,
+    },
+  });
 }
 
 // The command that runs a POSIX script on a machine: over ssh for a lab
@@ -2167,9 +2130,12 @@ function tailLines(file, stream, onLine) {
  *   onLine?: Function, results?: string, gitRoot?: string}} options
  * @return {{done: Promise<Object>, stop: Function}}
  */
+const PLACEMENT_KEEP_SESSION_FLAG = '1';
+
 export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   env = gitProcessEnvironment(), forward = {}, onLine = null, results = EMPTY,
   executionReport = EMPTY, gitRoot = root,
+  keepSession = false, sessionId = EMPTY, reuseCheckout = false,
   runId = `${sha.slice(0, PLACEMENT_RUN_SHA_CHARACTERS)}-` +
     `${Date.now().toString(PLACEMENT_RUN_RADIX)}-${process.pid}`}) {
   const {machine} = shard;
@@ -2179,16 +2145,19 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
   const logFile = `${local}.log`;
   const errorFile = `${local}.err`;
   const scriptFile = `${local}.sh`;
-  let bundleFile;
-  try {
-    bundleFile = bundleFor(machine, {root: gitRoot, sha, local});
-  } catch (error) {
-    return {done: Promise.resolve({status: PLACEMENT_EXIT.SETUP, log: EMPTY,
-      reason: error.message}), stop: () => {}, interrupt: () => null, abort: () => {}};
+  let bundleFile = null;
+  if (!reuseCheckout) {
+    try {
+      bundleFile = bundleFor(machine, {root: gitRoot, sha, local});
+    } catch (error) {
+      return {done: Promise.resolve({status: PLACEMENT_EXIT.SETUP, log: EMPTY,
+        reason: error.message}), stop: () => {}, interrupt: () => null, abort: () => {}};
+    }
   }
   const remoteBundle = bundleFile ?
     `${machine.repoPath}/${PLACEMENT_PARENT}/${runId}.bundle` : EMPTY;
-  fs.writeFileSync(scriptFile, placementScript(shard.files, Boolean(machine.sshTarget)));
+  fs.writeFileSync(scriptFile,
+    placementScript(shard.files, Boolean(machine.sshTarget), machine.policy));
   const wrapper = shardWrapper({
     upload: bundleFile ?
       commandLine(remoteCommand(machine, PLACEMENT_UPLOAD_SCRIPT, [remoteBundle])) : null,
@@ -2198,7 +2167,10 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
       ...forwardedArgs(forward), results,
       ...labLockArgs({waitMs: holder.expectedMs, purpose: holder.purpose,
         expectedMs: holder.expectedMs, sha, env}),
-      executionReport], {fromStdin: true})),
+      executionReport,
+      keepSession ? PLACEMENT_KEEP_SESSION_FLAG : EMPTY,
+      sessionId || EMPTY,
+    ], {fromStdin: true})),
     scriptFile,
   });
   const output = fs.openSync(logFile, PLACEMENT_WRITE_FLAG);
@@ -2250,6 +2222,24 @@ export function startRemoteShard(shard, {sha, deadlineMs, root, holder,
 // and bundle; a wrapper cut at once killed a local-mode shell before its trap
 // ran (verifier, test-placement round 3) - then whatever is left is cut. Any
 // number of shards costs one grace, not one each.
+const REMOTE_SESSION_CLEANUP_SCRIPT = buildRemoteSessionCleanupScript(PLACEMENT_PARENT);
+
+export function cleanupRemoteSessionSync(machine, sessionId) {
+  if (!machine?.repoPath || !isValidSessionId(sessionId)) return;
+  const [command, args] = remoteCommand(
+    machine, REMOTE_SESSION_CLEANUP_SCRIPT, [machine.repoPath, sessionId],
+  );
+  spawnSync(command, args, {stdio: PLACEMENT_STDIO_IGNORE, timeout: PLACEMENT_STOP_GRACE_MS});
+}
+
+export async function cleanupRemoteSession(machine, sessionId) {
+  if (!machine?.repoPath || !isValidSessionId(sessionId)) return;
+  const [command, args] = remoteCommand(
+    machine, REMOTE_SESSION_CLEANUP_SCRIPT, [machine.repoPath, sessionId],
+  );
+  await capture(command, args, {timeoutMs: PLACEMENT_STOP_GRACE_MS}).catch(() => null);
+}
+
 function abortTogether(runs) {
   const pending = runs.map((run) => (run.interrupt ? run.interrupt() : run.abort?.()))
     .filter((one) => one?.cut);
@@ -2424,13 +2414,22 @@ async function discoverPlacement(root, env, sha) {
   await saveState(recordFleet(state, fleet));
   const factor = Number(env[PLACEMENT_MACHINE_FACTOR_ENV]);
   const controllerFactor = factor >= 1 ? factor : 1;
+  let stateWriteChain = Promise.resolve();
+  const serializeStateMutation = (mutate) => {
+    const next = stateWriteChain.then(async () => {
+      await saveState(mutate(await loadState()));
+    });
+    stateWriteChain = next.catch(() => {});
+    return next;
+  };
   return {
     fleet,
     machines: placementMachines(fleet, state, {controllerFactor}),
     held: placementMachines(fleet, state, {controllerFactor, held: true}),
-    record: async (name, gapsKey, files) => {
-      await saveState(recordPlacementMisses(await loadState(), name, gapsKey, files));
-    },
+    record: (name, gapsKey, files) =>
+      serializeStateMutation((current) => recordPlacementMisses(current, name, gapsKey, files)),
+    recordTiming: (name, gapsKey, samples) =>
+      serializeStateMutation((current) => recordHostTimingSamples(current, name, gapsKey, samples)),
   };
 }
 

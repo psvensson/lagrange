@@ -1,0 +1,29 @@
+{
+  "schema": "solve-quest/2",
+  "id": "fleet-paced-execution-and-retention-045",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Extend the existing lab inventory, thermal supervision, execution-retention, and test-placement owners so multi-host verification maximizes sustained retained verification work per hour under the 80C CPU and native NVMe ceilings: per-host concurrency and CPU quota/affinity ceilings, proactive thermal pacing with cooldown and automatic re-admission, continuous streaming and crash-safe durable retention of completed evidence, bounded dynamic batches with checkout reuse and empirical per-host timing, worker-local interruption, native WSL2 Windows thermal observation, and measured fleet efficiency reporting.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/fleet-paced-execution-and-retention-045/evidence/receipt.json",
+      "requiredReceipts": [
+        "host-policy-and-pacing",
+        "windows-wsl-thermal",
+        "continuous-durable-retention",
+        "bounded-dynamic-fleet-and-readmission",
+        "real-lab-paced-proof"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "existing-owners",
+      "statement": "Extend the existing lab inventory, thermal headroom/watchdog, placement worker/relay, execution retention, and placement owners. Do not build a separate scheduler or proof system."
+    },
+    {
+      "id": "truthful-telemetry-and-safety",
+      "statement": "Keep the 80C CPU ceiling and native NVMe ceilings, reduce load proactively before reaching them, never fabricate thermal health on unmeasurable hosts, preserve machine locks, exact source identity, first-failure evidence, exclusive-test requirements, and all release gates. No additional GCP expenditure."
+    }
+  ]
+}

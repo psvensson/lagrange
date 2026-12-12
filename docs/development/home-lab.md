@@ -315,11 +315,19 @@ In this repository the lab CLI follows the same convention:
    host is not tried again in the same run. A host too hot to run (`host-thermal-unfit`) is
    re-placed the same way.
 
-   SSH placement requires Linux, readable native sysfs CPU and disk inventory,
-   NVMe Composite and exposed auxiliary temperature inputs, and util-linux
-   `unshare` with working user and PID namespaces. A machine without NVMe
-   needs only CPU temperature readings. An unreadable inventory, missing
-   supervisor on the placed commit or unavailable namespace refuses the host.
+   SSH placement requires Linux, readable native sysfs CPU and disk inventory
+   (or native Windows `Win32_PerfFormattedData_Counters_ThermalZoneInformation`
+   telemetry on WSL2 hosts), NVMe Composite and exposed auxiliary temperature
+   inputs where present, and util-linux `unshare` with working user and PID
+   namespaces. Per-host pacing policies are configured in the lab inventory via
+   `node scripts/lab.js node policy NAME --max-lane-jobs N --cpu-quota PCT
+   --cpu-affinity LIST --thermal-hold-c C --thermal-resume-c C --cooldown-ms MS`
+   (honored remotely alongside CPU/RAM discovery and strictly bounded below the
+   80°C ceiling). Dynamic bounded batches keep remote worktrees reusable across
+   batches for the same exact SHA while releasing machine locks cleanly between
+   batches, stream completed execution-report sections live with pre-cleanup
+   flushing, isolate worker interruptions locally without stopping healthy
+   workers, and automatically re-admit cooled hosts once cooldown elapses.
    Each NVMe block device needs a sensor on its own controller. The
    worker checks before preparing the graph, before every lane, file and
    retry, and every five seconds during work. A hot or missing reading at

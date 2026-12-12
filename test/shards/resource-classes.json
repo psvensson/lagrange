@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3063,
+    "ordinary": 3064,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3090,
-  "digest": "fnv1a32-5fb34c2b",
+  "censusSize": 3091,
+  "digest": "fnv1a32-379cf4a9",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -2682,6 +2682,7 @@
     "test/scripts/execution-obligation-continuation.test.js": "ordinary",
     "test/scripts/fallback-branch-census-launch-coordinators.test.js": "ordinary",
     "test/scripts/fallback-branch-census.test.js": "ordinary",
+    "test/scripts/fleet-paced-execution.test.js": "ordinary",
     "test/scripts/formation-health.test.js": "ordinary",
     "test/scripts/gen-solve-commands-index.test.js": "ordinary",
     "test/scripts/generate-source-owner-index.test.js": "ordinary",

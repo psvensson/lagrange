@@ -29,6 +29,7 @@ import {
   CONTROLLER_RESERVATION_REFUSAL_EXIT,
   waitForControllerReservationClearAsync,
 } from './lab/controller-reservation.js';
+import {readHostThermalPolicyFromEnv} from './lab/fleet-host-policy.js';
 
 const numberParseInt = Number.parseInt;
 const regExpExec = Function.call.bind(RegExp.prototype.exec);
@@ -151,11 +152,15 @@ function workerLaneStdio(env) {
 
 function workerAdmission(env, write, sources, stop) {
   if (env[DISPATCH_GATE_THERMAL_ENV] !== DISPATCH_GATE_WORKER) return NO_WORKER_GATE;
-  const read = createWorkerThermalReader(sources);
+  const hostPolicy = readHostThermalPolicyFromEnv(env);
+  const read = createWorkerThermalReader({...sources, env});
   return () => {
     if (stop?.signal.aborted) return stop.signal.reason;
     const reading = read();
     if (reading.state === THERMAL_STATE.OK) return PROCEED_GATE;
+    if (reading.state === THERMAL_STATE.UNMEASURABLE && hostPolicy.allowUnmeasuredThermal) {
+      return PROCEED_GATE;
+    }
     if (supervisedWorker(env)) writeSync(WORKER_STOP_PIPE, reading.reason);
     else write(WORKER_REFUSAL + reading.reason + NEWLINE);
     const refusal = thermalRefusal();

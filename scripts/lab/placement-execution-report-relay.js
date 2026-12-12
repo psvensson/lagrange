@@ -25,11 +25,13 @@ const PLACEMENT_LINE = /\r?\n/u;
 const PLACEMENT_RESULTS_PREFIX = 'placement-results=';
 const PLACEMENT_EXECUTION_REPORT_PREFIX = '__lagrange_exec_report__:';
 
+const EXECUTION_REPORT_STREAM_ENV = 'LAGRANGE_EXECUTION_REPORT_STREAM';
+
 const PLACEMENT_EXECUTION_REPORT_SETUP_LINE =
   'if [ -n "$exec_report" ]; then ' +
-  'mkdir -p "$(dirname "$wt/$exec_report")" && ' +
-  `export ${EXECUTION_SECTIONS_ENV}="$wt/$exec_report"; ` +
-  `else unset ${EXECUTION_SECTIONS_ENV}; fi`;
+  'mkdir -p "$(dirname "$wt/$exec_report")" && rm -f "$wt/$exec_report" && ' +
+  `export ${EXECUTION_SECTIONS_ENV}="$wt/$exec_report" ${EXECUTION_REPORT_STREAM_ENV}=1; ` +
+  `else unset ${EXECUTION_SECTIONS_ENV} ${EXECUTION_REPORT_STREAM_ENV}; fi`;
 
 const PLACEMENT_EXECUTION_REPORT_RELAY_LINE =
   'if [ -n "$exec_report" ] && [ -f "$wt/$exec_report" ]; then ' +
@@ -99,22 +101,69 @@ function parseRelayedExecutionSection(line) {
  * @param {string} destinationFile
  * @return {number} Number of valid sections appended.
  */
-function relayExecutionReportLines(lines, destinationFile) {
-  if (!destinationFile) return 0;
+function sectionDedupKey(section) {
+  if (section.kind === SECTION_KIND.FILE) {
+    return `${section.runId}\0${section.kind}\0${section.result.file}\0` +
+      `${section.result.attempts.length}\0${section.result.ok}`;
+  }
+  return `${section.runId}\0${section.kind}`;
+}
+
+/**
+ * Create a live, deduplicating execution-report relay that appends each valid
+ * relayed section to `destinationFile` immediately as lines stream in, and
+ * ignores duplicates when the remote exit trap flushes the full sections file.
+ * @param {string} destinationFile
+ * @return {{onLine: Function, flushLines: Function, count: Function}}
+ */
+function createLiveExecutionReportRelay(destinationFile) {
+  const seen = new Set();
   let appended = 0;
+  const acceptLine = (line) => {
+    if (!destinationFile) return false;
+    const section = parseRelayedExecutionSection(String(line || EMPTY));
+    if (section === null) return false;
+    const key = sectionDedupKey(section);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    appendExecutionSection(destinationFile, section);
+    appended += 1;
+    return true;
+  };
+  return {
+    onLine: (line) => acceptLine(line),
+    flushLines: (lines) => {
+      let added = 0;
+      for (const line of lines) {
+        if (acceptLine(line)) added += 1;
+      }
+      return added;
+    },
+    count: () => appended,
+  };
+}
+
+function relayExecutionReportLines(lines, destinationFile, relay = null) {
+  if (!destinationFile) return 0;
+  if (relay) return relay.flushLines(lines);
+  let appended = 0;
+  const seen = new Set();
   for (const line of lines) {
     const section = parseRelayedExecutionSection(line);
     if (section === null) continue;
+    const key = sectionDedupKey(section);
+    if (seen.has(key)) continue;
+    seen.add(key);
     appendExecutionSection(destinationFile, section);
     appended += 1;
   }
   return appended;
 }
 
-function relayOutcomeExecutionReport(outcome, executionReportFile) {
+function relayOutcomeExecutionReport(outcome, executionReportFile, relay = null) {
   if (executionReportFile) {
     relayExecutionReportLines(String(outcome.log || EMPTY).split(PLACEMENT_LINE),
-      executionReportFile);
+      executionReportFile, relay);
   }
 }
 
@@ -126,10 +175,12 @@ function relayRemoteShareExecutionReport(share, executionReportFile, root = EMPT
 }
 
 export {
+  EXECUTION_REPORT_STREAM_ENV,
   PLACEMENT_EXECUTION_REPORT_PREFIX,
   PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
   PLACEMENT_RESULTS_PREFIX,
+  createLiveExecutionReportRelay,
   executionReportFileOf,
   executionReportOption,
   isRelayedMetadataLine,

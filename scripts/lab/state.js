@@ -127,5 +127,6 @@ export function nodeSummary(node) {
     arch: node.arch || UNKNOWN,
     roles: node.roles || [],
     labels: node.labels || {},
+    ...(node.policy && Object.keys(node.policy).length > 0 ? {policy: node.policy} : {}),
   };
 }

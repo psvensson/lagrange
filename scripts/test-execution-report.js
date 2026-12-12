@@ -48,6 +48,9 @@ import {
 
 const EXECUTION_REPORT_SCHEMA = 'lagrange-test-execution-report/v1';
 const EXECUTION_SECTIONS_ENV = 'LAGRANGE_EXECUTION_REPORT';
+const EXECUTION_REPORT_STREAM_ENV = 'LAGRANGE_EXECUTION_REPORT_STREAM';
+const EXECUTION_REPORT_STREAM_ENABLED = '1';
+const EXECUTION_REPORT_STREAM_PREFIX = '__lagrange_exec_report__:';
 const EXECUTION_SECTIONS_PATH = 'test-output/reports/execution-sections.ndjson';
 const EXECUTION_REPORT_PATH = 'test-output/reports/execution-report.json';
 const UTF8 = 'utf8';
@@ -180,7 +183,11 @@ function openExecutionSections(file) {
  */
 function appendExecutionSection(file, section) {
   fs.mkdirSync(path.dirname(file), {recursive: true});
-  fs.appendFileSync(file, `${JSON.stringify(section)}${NEWLINE}`, UTF8);
+  const line = `${JSON.stringify(section)}${NEWLINE}`;
+  fs.appendFileSync(file, line, UTF8);
+  if (process.env[EXECUTION_REPORT_STREAM_ENV] === EXECUTION_REPORT_STREAM_ENABLED) {
+    process.stdout.write(`${NEWLINE}${EXECUTION_REPORT_STREAM_PREFIX}${line}`);
+  }
 }
 
 function attemptRecord(result, attempt) {

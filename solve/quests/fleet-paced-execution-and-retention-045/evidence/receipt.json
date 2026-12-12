@@ -1,0 +1,32 @@
+{
+  "schema": "test-receipt/1",
+  "status": "fail",
+  "baseCommit": "732380783f8b815b8c383f5de5f5b0d99f180946",
+  "receipts": [
+    {
+      "id": "host-policy-and-pacing",
+      "passed": false,
+      "summary": "Baseline red: placementLaneCapScriptLines ignores per-host maxLaneJobs and lacks CPUQuota/affinity and proactive thermal hold pacing."
+    },
+    {
+      "id": "windows-wsl-thermal",
+      "passed": false,
+      "summary": "Baseline red: readThermalHeadroom returns unmeasurable on WSL2 even when Windows ThermalZoneInformation reports live temperatures."
+    },
+    {
+      "id": "continuous-durable-retention",
+      "passed": false,
+      "summary": "Baseline red: consecutive interrupted continuation rounds lose Round 1 passed files when Round 2 truncates sections.ndjson before settling."
+    },
+    {
+      "id": "bounded-dynamic-fleet-and-readmission",
+      "passed": false,
+      "summary": "Baseline red: runPlacedTestFiles banishes thermally refused hosts permanently instead of bounded batches, cooldown, checkout reuse, and automatic re-admission."
+    },
+    {
+      "id": "real-lab-paced-proof",
+      "passed": false,
+      "summary": "Pending actual remote lab execution proof with deliberate worker interruption, retained results, continued progress, re-admission, and efficiency metrics."
+    }
+  ]
+}

@@ -24,6 +24,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import {fileURLToPath} from 'node:url';
+import {readWslWindowsThermal} from './wsl-windows-thermal.js';
+import {readHostThermalPolicyFromEnv} from '../lab/fleet-host-policy.js';
 
 // Module-load intrinsic captures (adversarial-js-intrinsics guideline).
 const stringStartsWith = Function.call.bind(String.prototype.startsWith);
@@ -418,10 +420,13 @@ function degrees(celsius) {
   return `${mathRound(celsius)}${DEGREE_UNIT}`;
 }
 
-function holdReason({cpuCelsius, nvmeCompositeCelsius, nvmeCelsius}) {
-  if (cpuCelsius !== null && cpuCelsius >= THERMAL_THRESHOLDS.CPU_HOLD_C) {
+function holdReason(
+  {cpuCelsius, nvmeCompositeCelsius, nvmeCelsius},
+  cpuHoldC = THERMAL_THRESHOLDS.CPU_HOLD_C,
+) {
+  if (cpuCelsius !== null && cpuCelsius >= cpuHoldC) {
     return `${CPU_LABEL_PREFIX}${degrees(cpuCelsius)}${GTE_INFIX}` +
-      `${THERMAL_THRESHOLDS.CPU_HOLD_C}${DEGREE_UNIT}`;
+      `${cpuHoldC}${DEGREE_UNIT}`;
   }
   if (nvmeCompositeCelsius !== null &&
       nvmeCompositeCelsius >= THERMAL_THRESHOLDS.NVME_COMPOSITE_HOLD_C) {
@@ -449,13 +454,13 @@ function atOrAboveLimit(celsius, limit) {
  * @param {Object|null} reading
  * @return {boolean}
  */
-function isThermalCooled(reading) {
+function isThermalCooled(reading, cpuResumeC = THERMAL_THRESHOLDS.CPU_RESUME_C) {
   if (!reading || reading.state === THERMAL_STATE.UNMEASURABLE ||
       reading.state === THERMAL_STATE.SKIPPED) {
     return true;
   }
   if (reading.state === THERMAL_STATE.HOLD) return false;
-  return withinLimit(reading.cpuCelsius, THERMAL_THRESHOLDS.CPU_RESUME_C) &&
+  return withinLimit(reading.cpuCelsius, cpuResumeC) &&
     withinLimit(reading.nvmeCompositeCelsius, THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) &&
     withinLimit(reading.nvmeCelsius, THERMAL_THRESHOLDS.NVME_AUX_RESUME_C);
 }
@@ -493,11 +498,11 @@ function criticalAbortReason(reading) {
   return REASON.OK;
 }
 
-function cooldownReason(reading) {
+function cooldownReason(reading, cpuResumeC = THERMAL_THRESHOLDS.CPU_RESUME_C) {
   if (reading.state === THERMAL_STATE.HOLD) return reading.reason;
-  if (reading.cpuCelsius !== null && reading.cpuCelsius > THERMAL_THRESHOLDS.CPU_RESUME_C) {
+  if (reading.cpuCelsius !== null && reading.cpuCelsius > cpuResumeC) {
     return `${CPU_LABEL_PREFIX}${degrees(reading.cpuCelsius)}${GT_INFIX}` +
-      `${THERMAL_THRESHOLDS.CPU_RESUME_C}${RESUME_SUFFIX}`;
+      `${cpuResumeC}${RESUME_SUFFIX}`;
   }
   if (reading.nvmeCompositeCelsius !== null &&
       reading.nvmeCompositeCelsius > THERMAL_THRESHOLDS.NVME_COMPOSITE_RESUME_C) {
@@ -515,8 +520,10 @@ function cooldownReason(reading) {
 // block inventory independently so a missing hwmon driver cannot turn an
 // NVMe machine into an apparently diskless one. Sensor 2 is optional on
 // disks which expose only Composite. Never shell out to sensors here.
-function createWorkerThermalReader({sysRoot = SYS_ROOT} = {}) {
+function createWorkerThermalReader({sysRoot = SYS_ROOT, env = process.env,
+  windowsThermal = sysRoot === SYS_ROOT ? readWslWindowsThermal : null} = {}) {
   let required = new Set();
+  const policy = readHostThermalPolicyFromEnv(env);
   return () => {
     try {
       const disks = new Set();
@@ -531,7 +538,14 @@ function createWorkerThermalReader({sysRoot = SYS_ROOT} = {}) {
         disks.add(controller);
       }
       const native = {channels: new Set(), disks: new Set()};
-      const reading = readThermalHeadroom({sysRoot, native, sensors: () => null});
+      const allowWindowsFallback = disks.size === 0 && required.size === 0;
+      const reading = readThermalHeadroom({
+        sysRoot,
+        native,
+        sensors: () => null,
+        windowsThermal: allowWindowsFallback ? windowsThermal : null,
+        cpuHoldC: policy.cpuHoldC,
+      });
       if (reading.cpuCelsius === null) throw INVALID_NATIVE;
       for (const controller of disks) {
         if (!native.disks.has(controller)) throw INVALID_NATIVE;
@@ -551,7 +565,8 @@ function createWorkerThermalReader({sysRoot = SYS_ROOT} = {}) {
 /**
  * One reading of this host's thermal headroom, each temperature from the
  * first source in its table that answers, and named by it.
- * @param {{sensors?: Function, sysRoot?: string, preferSysfs?: boolean}} [sources]
+ * @param {{sensors?: Function, sysRoot?: string, preferSysfs?: boolean,
+ *   windowsThermal?: Function|null, cpuHoldC?: number}} [sources]
  * @return {{state: string, cpuCelsius: number|null, cpuSource: string,
  *   nvmeCompositeCelsius: number|null, nvmeCompositeSource: string,
  *   nvmeCelsius: number|null, nvmeSource: string, reason: string}}
@@ -561,6 +576,8 @@ function readThermalHeadroom({
   sysRoot = SYS_ROOT,
   preferSysfs = false,
   native,
+  windowsThermal = sysRoot === SYS_ROOT ? readWslWindowsThermal : null,
+  cpuHoldC = THERMAL_THRESHOLDS.CPU_HOLD_C,
 } = {}) {
   const readingsOf = readingCollector(sensors, sysRoot, native);
   const sysfsFirst = preferSysfs === true && (sensors === readSensorsJson || sysRoot !== SYS_ROOT);
@@ -568,6 +585,12 @@ function readThermalHeadroom({
   if (native) {
     for (const source of [CPU_SYSFS_ZONE, CPU_SYSFS_K10TEMP, CPU_SYSFS_CORETEMP]) {
       cpu = hotter(cpu, sourceAnswer(source, readingsOf(source.origin)));
+    }
+  }
+  if (cpu.celsius === null && typeof windowsThermal === 'function') {
+    const win = windowsThermal();
+    if (win && typeof win.celsius === 'number' && numberIsFinite(win.celsius)) {
+      cpu = {celsius: win.celsius, source: win.source};
     }
   }
   const nvmeComposite = firstAnswer(
@@ -587,7 +610,7 @@ function readThermalHeadroom({
   if (cpu.celsius === null && nvmeComposite.celsius === null && nvme.celsius === null) {
     return {state: THERMAL_STATE.UNMEASURABLE, ...temperatures, reason: REASON.UNMEASURABLE};
   }
-  const reason = holdReason(temperatures);
+  const reason = holdReason(temperatures, cpuHoldC);
   return {state: reason === REASON.OK ? THERMAL_STATE.OK : THERMAL_STATE.HOLD,
     ...temperatures, reason};
 }
@@ -618,53 +641,62 @@ function formatHoldLine(reading, poll, polls, attempts) {
     `waiting ${poll / MS_PER_SECOND}s (poll ${polls}/${attempts})`;
 }
 
-function needsCooldown(reading, enteredHold) {
+function needsCooldown(reading, enteredHold, cpuResumeC = THERMAL_THRESHOLDS.CPU_RESUME_C) {
   if (reading.state === THERMAL_STATE.HOLD) return true;
-  return enteredHold && reading.state === THERMAL_STATE.OK && !isThermalCooled(reading);
+  return enteredHold && reading.state === THERMAL_STATE.OK &&
+    !isThermalCooled(reading, cpuResumeC);
 }
 
-function asHoldReading(reading) {
+function asHoldReading(reading, cpuResumeC = THERMAL_THRESHOLDS.CPU_RESUME_C) {
   if (reading.state === THERMAL_STATE.HOLD) return reading;
-  return {...reading, state: THERMAL_STATE.HOLD, reason: cooldownReason(reading)};
+  return {...reading, state: THERMAL_STATE.HOLD, reason: cooldownReason(reading, cpuResumeC)};
 }
 
-function pollWhileHeld({poll, attempts, log, read, sleep, initialReading}) {
+function pollWhileHeld({poll, attempts, log, read, sleep, initialReading, cpuResumeC}) {
   let reading = initialReading;
   const enteredHold = reading.state === THERMAL_STATE.HOLD;
   let polls = 0;
-  while (needsCooldown(reading, enteredHold) && polls < attempts) {
+  while (needsCooldown(reading, enteredHold, cpuResumeC) && polls < attempts) {
     polls += 1;
-    log(formatHoldLine(asHoldReading(reading), poll, polls, attempts));
+    log(formatHoldLine(asHoldReading(reading, cpuResumeC), poll, polls, attempts));
     sleep(poll);
     if (polls < attempts) reading = read();
   }
-  return needsCooldown(reading, enteredHold) ? asHoldReading(reading) : reading;
+  return needsCooldown(reading, enteredHold, cpuResumeC) ?
+    asHoldReading(reading, cpuResumeC) : reading;
 }
 
-async function pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading}) {
+async function pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading, cpuResumeC}) {
   let reading = initialReading;
   const enteredHold = reading.state === THERMAL_STATE.HOLD;
   let polls = 0;
-  while (needsCooldown(reading, enteredHold) && polls < attempts) {
+  while (needsCooldown(reading, enteredHold, cpuResumeC) && polls < attempts) {
     polls += 1;
-    log(formatHoldLine(asHoldReading(reading), poll, polls, attempts));
+    log(formatHoldLine(asHoldReading(reading, cpuResumeC), poll, polls, attempts));
     await sleep(poll);
     if (polls < attempts) reading = read();
   }
-  return needsCooldown(reading, enteredHold) ? asHoldReading(reading) : reading;
+  return needsCooldown(reading, enteredHold, cpuResumeC) ?
+    asHoldReading(reading, cpuResumeC) : reading;
 }
 
 /**
  * Wait, bounded, for thermal headroom with hysteresis cooldown. A hold is
  * logged and waited out with the poll; the result is a named outcome.
  * @param {{poll?: number, attempts?: number, log?: Function, read?: Function,
- *   sleep?: Function, env?: Object}} [options]
+ *   sleep?: Function, env?: Object, cpuResumeC?: number}} [options]
  * @return {{outcome: string, reading: Object, attempts: number, poll: number}}
  */
 function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_POLL_ATTEMPTS,
-  log = () => {}, read = readThermalHeadroom, sleep = sleepSync, env = process.env} = {}) {
-  const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
-  const reading = pollWhileHeld({poll, attempts, log, read, sleep, initialReading});
+  log = () => {}, read, sleep = sleepSync, env = process.env,
+  cpuResumeC} = {}) {
+  const policy = readHostThermalPolicyFromEnv(env);
+  const resumeC = cpuResumeC ?? policy.cpuResumeC;
+  const reader = read ?? (() => readThermalHeadroom({cpuHoldC: policy.cpuHoldC}));
+  const initialReading = env[SKIP_ENV] ? SKIPPED_READING : reader();
+  const reading = pollWhileHeld({
+    poll, attempts, log, read: reader, sleep, initialReading, cpuResumeC: resumeC,
+  });
   return {outcome: HEADROOM_OF_STATE[reading.state], reading, attempts, poll};
 }
 
@@ -672,14 +704,19 @@ function waitForThermalHeadroom({poll = POLL_INTERVAL_MS, attempts = MAX_POLL_AT
  * Asynchronous counterpart of `waitForThermalHeadroom` for continuous worker
  * dispatch so waiting on thermal headroom never blocks in-flight child work.
  * @param {{poll?: number, attempts?: number, log?: Function, read?: Function,
- *   sleep?: Function, env?: Object}} [options]
+ *   sleep?: Function, env?: Object, cpuResumeC?: number}} [options]
  * @return {Promise<{outcome: string, reading: Object, attempts: number, poll: number}>}
  */
 async function waitForThermalHeadroomAsync({poll = POLL_INTERVAL_MS,
-  attempts = MAX_POLL_ATTEMPTS, log = () => {}, read = readThermalHeadroom,
-  sleep = sleepAsync, env = process.env} = {}) {
-  const initialReading = env[SKIP_ENV] ? SKIPPED_READING : read();
-  const reading = await pollWhileHeldAsync({poll, attempts, log, read, sleep, initialReading});
+  attempts = MAX_POLL_ATTEMPTS, log = () => {}, read,
+  sleep = sleepAsync, env = process.env, cpuResumeC} = {}) {
+  const policy = readHostThermalPolicyFromEnv(env);
+  const resumeC = cpuResumeC ?? policy.cpuResumeC;
+  const reader = read ?? (() => readThermalHeadroom({cpuHoldC: policy.cpuHoldC}));
+  const initialReading = env[SKIP_ENV] ? SKIPPED_READING : reader();
+  const reading = await pollWhileHeldAsync({
+    poll, attempts, log, read: reader, sleep, initialReading, cpuResumeC: resumeC,
+  });
   return {outcome: HEADROOM_OF_STATE[reading.state], reading, attempts, poll};
 }
 

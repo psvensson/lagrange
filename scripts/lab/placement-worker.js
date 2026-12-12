@@ -15,11 +15,14 @@ import {
 import {
   DISPATCH_GATE_THERMAL_ENV, DISPATCH_GATE_WORKER, WORKER_STOP_PIPE, WORKER_STOP_PIPE_ENV,
 } from '../test-dispatch-gate.js';
+import {readHostThermalPolicyFromEnv} from './fleet-host-policy.js';
 
 const INIT_PID = 1;
 const SIGNAL_EXIT_BASE = 128;
 const SIGNALS = Object.freeze(['SIGINT', 'SIGTERM', 'SIGHUP']);
 const REFUSED = `thermal: ${THERMAL_REFUSAL} - `;
+const UNMEASURABLE_AUTHORIZED =
+  'thermal: unmeasurable (authorized by host policy; no native thermal sensor)';
 const UNCONTAINED = 'worker PID namespace unavailable';
 const CHILD_ERROR = 'error';
 const CHILD_CLOSE = 'close';
@@ -49,13 +52,22 @@ export function supervisePlacement(args, {read = createWorkerThermalReader(), in
   if (process.pid !== INIT_PID) refuse({reason: UNCONTAINED});
   for (const signal of SIGNALS) process.on(signal, () => interrupted(signal));
   const env = workerReservationEnvironment(process.env);
+  const hostThermalPolicy = readHostThermalPolicyFromEnv(env);
   const window = waitForControllerReservationClear({env, maxWaitMs: 0,
     log: (line) => fs.writeSync(STDOUT, line + NEWLINE)});
   if (window.outcome === CONTROLLER_RESERVATION_OUTCOME.REFUSED) {
     process.exit(CONTROLLER_RESERVATION_REFUSAL_EXIT);
   }
+  let announcedUnmeasurable = false;
+  const onUnavailable = (reading) => {
+    if (!hostThermalPolicy.allowUnmeasuredThermal) return refuse(reading);
+    if (!announcedUnmeasurable) {
+      announcedUnmeasurable = true;
+      fs.writeSync(STDOUT, NEWLINE + UNMEASURABLE_AUTHORIZED + NEWLINE);
+    }
+  };
   const watchdog = startThermalWatchdog({
-    env: {}, read, intervalMs, onUnavailable: refuse, onHold: refuse, onAbort: refuse,
+    env: {}, read, intervalMs, onUnavailable, onHold: refuse, onAbort: refuse,
   });
   watchdog.pollOnce();
   env[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_WORKER;

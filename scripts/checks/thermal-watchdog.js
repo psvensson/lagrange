@@ -10,6 +10,7 @@ import {
   THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT, THERMAL_SKIP_ENV, THERMAL_STATE,
   criticalAbortReason, isThermalCooled, isThermalCriticalAbort, readThermalHeadroom,
 } from './wait-for-thermal-headroom.js';
+import {readHostThermalPolicyFromEnv} from '../lab/fleet-host-policy.js';
 
 const objectFreeze = Object.freeze;
 const mathMin = Math.min;
@@ -86,9 +87,15 @@ function terminateChildProcessGroup(child, {graceMs = DEFAULT_TERMINATE_GRACE_MS
 }
 function startThermalWatchdog({
   intervalMs = DEFAULT_WATCHDOG_INTERVAL_MS, maxHoldMs = DEFAULT_WATCHDOG_MAX_HOLD_MS,
-  read = () => readThermalHeadroom({preferSysfs: true}), env = process.env, now = Date.now,
+  read, env = process.env, now = Date.now,
   log = NOOP, onHold = NOOP, onCool = NOOP, onAbort = NOOP, onUnavailable = NOOP,
+  cpuResumeC,
 } = {}) {
+  const policy = readHostThermalPolicyFromEnv(env);
+  const resumeC = cpuResumeC ?? policy.cpuResumeC;
+  const reader = read ?? (() => readThermalHeadroom({
+    preferSysfs: true, cpuHoldC: policy.cpuHoldC,
+  }));
   const st = {current: WATCHDOG_STATE.READY, holdAt: null, sample: null, timer: null, waiters: 0};
   const waiters = [];
   const syncRef = () => (st.waiters > 0 ? st.timer?.ref?.() : st.timer?.unref?.());
@@ -119,7 +126,7 @@ function startThermalWatchdog({
   const pollOnce = () => {
     if (st.current === WATCHDOG_STATE.ABORTED || st.current === WATCHDOG_STATE.STOPPED ||
         env[THERMAL_SKIP_ENV]) return;
-    const s = read();
+    const s = reader();
     st.sample = s;
     const abortHold = () => abort(s, WATCHDOG_ABORT_REASON.MAX_HOLD_EXCEEDED);
     if (isUnmeasured(s)) {
@@ -134,7 +141,7 @@ function startThermalWatchdog({
       onHold(s);
       if (maxHoldMs <= 0) abortHold();
     } else if (st.current === WATCHDOG_STATE.HOLD) {
-      if (s.state === THERMAL_STATE.OK && isThermalCooled(s)) resume(s);
+      if (s.state === THERMAL_STATE.OK && isThermalCooled(s, resumeC)) resume(s);
       else if (now() - st.holdAt >= maxHoldMs) abortHold();
     }
   };

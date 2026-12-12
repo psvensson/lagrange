@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {createServer} from 'node:net';
 import os from 'node:os';
 import {THERMAL_REFUSAL, THERMAL_REFUSAL_EXIT} from '../checks/wait-for-thermal-headroom.js';
+import {hostExecutionPaceLines, normalizeHostPolicy} from './fleet-host-policy.js';
 
 const CHILD_EVENT = Object.freeze({CLOSE: 'close', ERROR: 'error', EXIT: 'exit', DATA: 'data'});
 const BROKEN_PIPE_ERRORS = Object.freeze(['EPIPE', 'ERR_STREAM_DESTROYED']);
@@ -33,6 +34,10 @@ const PLACEMENT_MEM_RESERVE_KIB = 4 * 1024 * 1024;
 const PLACEMENT_MEM_PER_JOB_KIB = 4 * 1024 * 1024;
 const PLACEMENT_PRIORITY_IGNORED_ERRORS = Object.freeze(['ESRCH', 'EPERM', 'EACCES']);
 const PLACEMENT_NICE_PREFIX = `nice -n ${PLACEMENT_NICE_LEVEL}`;
+const MAX_QUOTA_PERCENT = 100;
+const PACE_PREFIX_TOKEN = '$pace_prefix ';
+const HOST_CAP_CLAMP_LINE =
+  'if [ -z "$cap" ] || [ "$host_cap" -lt "$cap" ]; then cap="$host_cap"; fi';
 const PLACEMENT_LANE_CAP_BODY = Object.freeze([
   'cores="$(getconf _NPROCESSORS_ONLN 2>/dev/null || nproc 2>/dev/null)"',
   'mem_kib="$(awk \'/^MemTotal:/{print $2}\' /proc/meminfo 2>/dev/null)"',
@@ -205,7 +210,7 @@ export async function waitForDockerPing(port, timeoutMs = DOCKER_PING_TIMEOUT_MS
  * @param {number|null|undefined} memKiB
  * @return {number|null}
  */
-export function remoteLaneJobsCap(cores, memKiB) {
+export function remoteLaneJobsCap(cores, memKiB, hostPolicy = null) {
   const cpuCap = cores > 0 ?
     Math.max(PLACEMENT_MIN_LANE_JOBS, Math.floor(cores / PLACEMENT_CPU_DIVISOR)) :
     null;
@@ -215,8 +220,10 @@ export function remoteLaneJobsCap(cores, memKiB) {
       Math.floor((memKiB - PLACEMENT_MEM_RESERVE_KIB) / PLACEMENT_MEM_PER_JOB_KIB),
     ) :
     null;
-  if (cpuCap === null) return memCap;
-  return memCap === null ? cpuCap : Math.min(cpuCap, memCap);
+  let cap = cpuCap === null ? memCap : (memCap === null ? cpuCap : Math.min(cpuCap, memCap));
+  const policyCap = normalizeHostPolicy(hostPolicy).maxLaneJobs;
+  if (policyCap !== undefined) cap = cap === null ? policyCap : Math.min(cap, policyCap);
+  return cap;
 }
 
 /**
@@ -265,7 +272,7 @@ export function placementPreparationLines(remote, graph, setupExit) {
   const quiet = remote ? '' : DISCARD_OUTPUT;
   return [
     ...preflight,
-    `if [ -f ${graph.PRODUCER} ]; then`,
+    `if [ -z "\${reused_checkout:-}" ] && [ -f ${graph.PRODUCER} ]; then`,
     ...placementRunnerLaunchLines(`${node} ${graph.PRODUCER} ${graph.FLAG}${quiet}${REDIRECT}`),
     WAIT_FOR_PREPARATION,
     `  if [ "$status" = ${THERMAL_REFUSAL_EXIT} ]; then exit "$status"; fi`,
@@ -273,15 +280,27 @@ export function placementPreparationLines(remote, graph, setupExit) {
   ];
 }
 
-export function classifiedWorkerLaunchLines(remote) {
-  return placementRunnerLaunchLines((remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT);
+export function classifiedWorkerLaunchLines(remote, hostPolicy = null) {
+  const paced = normalizeHostPolicy(hostPolicy);
+  const usePrefix = Boolean(paced.cpuAffinity || paced.cpuQuotaPercent < MAX_QUOTA_PERCENT);
+  const prefix = usePrefix ? PACE_PREFIX_TOKEN : EMPTY;
+  return placementRunnerLaunchLines(
+    prefix + (remote ? REMOTE_NODE : LOCAL_NODE) + RUNNER + REDIRECT,
+  );
 }
 
-export function placementLaneCapScriptLines(laneJobsCapEnv) {
+export function placementLaneCapScriptLines(laneJobsCapEnv, hostPolicy = null) {
+  const normalized = normalizeHostPolicy(hostPolicy);
+  const hostCapLines = normalized.maxLaneJobs !== undefined ? [
+    `host_cap=${normalized.maxLaneJobs}`,
+    HOST_CAP_CLAMP_LINE,
+  ] : [];
   return [
     `unset ${laneJobsCapEnv}`,
     ...PLACEMENT_LANE_CAP_BODY,
+    ...hostCapLines,
     `if [ -n "$cap" ]; then export ${laneJobsCapEnv}="$cap"; fi`,
+    ...hostExecutionPaceLines(normalized),
   ];
 }
 
