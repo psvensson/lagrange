@@ -33,6 +33,7 @@ import {
 } from '../../../src/raft/raft-committed-membership-constants.js';
 import {
   HEALTHY,
+  NO_LEADER,
   RECOVERY_REQUIRED,
   RUNTIME_PHASE,
   UNHEALTHY,
@@ -47,11 +48,13 @@ import {
   setActualCoreEntryObserver,
   setCoreFaultInjector,
 } from '../../../src/raft/raft-rs-runtime-owner.js';
+import {validateObservationIdentities} from '../../../src/raft/raft-rs-status-observation.js';
 import {turnChainValue} from '../../../src/raft/raft-rs-turn-answer.js';
 import {VirtualTimeSource} from '../../../src/time/time-source.js';
 import {
   DELIVERED_TO_PEER,
   PartitionNodeCluster,
+  QueuedPartitionScenario,
 } from './partition-node-cluster.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from
   '../../../src/partition/partition-mirror-effect-retention.js';
@@ -809,4 +812,85 @@ test('Directive 5: exceptional identity-registry failure during lazy status ' +
     setActualCoreEntryObserver(null);
     cluster.dispose();
   }
+});
+
+test('a quiet native tick validates every distinct peer identity once per replica', async () => {
+  const replicaIds = ['distinct-a', 'distinct-b', 'distinct-c'];
+  const [leader] = replicaIds;
+  // Campaign without ticking so the measured turn is the first tick of
+  // the term regardless of raft-rs's randomized election timeout.
+  const scenario = new QueuedPartitionScenario({leaderId: leader, settleLimit: 200});
+  const cluster = new PartitionNodeCluster({
+    partitionId: 'distinct-identities',
+    replicaIds,
+    substrateFor: () => ({timeSource: scenario.clock}),
+    sendFor: (...args) => scenario.enqueue(...args),
+  });
+  scenario.cluster = cluster;
+  const registry = RaftRsPeerIdentityRegistry.prototype;
+  const resolve = registry.resolveReplicaIdentity;
+  const seen = [];
+  try {
+    const campaign = await turnChainValue(cluster.node(leader).campaign());
+    assert.equal(campaign.outcome, CORE_OK);
+    scenario.settle();
+    assert.equal(cluster.leaderReplicaId(), leader);
+    const peerIds = replicaIds.map((id) => cluster.raftPeerIdOf(id));
+    for (const id of replicaIds) {
+      const replica = cluster.replica(id);
+      const mark = cluster.coreEntries.length;
+      seen.length = 0;
+      registry.resolveReplicaIdentity = function(peerId) {
+        if (this.db === replica.db) seen.push(peerId);
+        return resolve.call(this, peerId);
+      };
+      const ticked = await turnChainValue(replica.node.tick());
+      registry.resolveReplicaIdentity = resolve;
+      assert.equal(ticked.outcome, CORE_OK);
+      assert.deepEqual(cluster.coreEntries.slice(mark).map((entry) => entry.operation),
+        ['tick', 'has_ready'], 'exercise a quiet tick with no Ready');
+      const expected = peerIds.filter((_, index) =>
+        id === leader || replicaIds[index] !== id);
+      assert.deepEqual([...seen].sort(), expected.sort(), id);
+    }
+  } finally {
+    registry.resolveReplicaIdentity = resolve;
+    setActualCoreEntryObserver(null);
+    cluster.dispose();
+  }
+});
+
+test('one observation validates the first occurrence in order and each new observation ' +
+  'checks again, including progress-only peers and lookup errors', () => {
+  const calls = [];
+  const failure = new Error('registry unavailable');
+  let failAt = null;
+  const group = {
+    peerId: '1',
+    resolvePeerIdentity(id) {
+      calls.push(id);
+      if (id === failAt) throw failure;
+    },
+  };
+  const status = {lead: '3', progress: ['1', '2', '4', '5'].map((id) => ({id}))};
+  const conf = {voters: ['1', '2', '3'], learners: ['4']};
+  const validate = () => validateObservationIdentities(group, status, conf, (error) => error);
+  const expected = ['3', '2', '4', '5'];
+  assert.equal(validate(), null);
+  assert.deepEqual(calls, expected);
+  for (const id of expected) {
+    calls.length = 0;
+    failAt = id;
+    assert.equal(validate(), failure);
+    assert.deepEqual(calls, expected.slice(0, expected.indexOf(id) + 1));
+  }
+  failAt = null;
+  calls.length = 0;
+  assert.equal(validate(), null);
+  assert.deepEqual(calls, expected);
+
+  calls.length = 0;
+  status.lead = NO_LEADER;
+  assert.equal(validate(), null);
+  assert.deepEqual(calls, ['2', '3', '4', '5']);
 });
