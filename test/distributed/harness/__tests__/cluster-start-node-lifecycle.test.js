@@ -81,13 +81,14 @@ test('Unit: host-network mode allocates per-node ports and host IPs', async () =
   const hostInfo = [
     {externalIp: '34.1.1.1', internalIp: '10.128.0.1', hostName: 'ddb-test-vm-0-a1'},
     {externalIp: '34.2.2.2', internalIp: '10.128.0.2', hostName: 'ddb-test-vm-1-b2'},
+    {externalIp: '34.3.3.3', internalIp: '10.128.0.3', hostName: 'ddb-test-vm-2-c3'},
   ];
   const cluster = createCluster({
-    size: 2,
+    size: 3,
     nodesPerHost: 1,
     image: 'distributed-db:test',
     docker: {
-      hosts: ['tcp://34.1.1.1:2376', 'tcp://34.2.2.2:2376'],
+      hosts: ['tcp://34.1.1.1:2376', 'tcp://34.2.2.2:2376', 'tcp://34.3.3.3:2376'],
       hostInfo,
     },
   });
@@ -97,6 +98,9 @@ test('Unit: host-network mode allocates per-node ports and host IPs', async () =
   // Node 0 on host 0, node 1 on host 1 (nodesPerHost=1).
   const env0 = cluster._buildNodeEnv('n0', 'c0', null, 0);
   const env1 = cluster._buildNodeEnv('n1', 'c1', '10.128.0.1', 1);
+
+  assert.strictEqual(env0.FORMATION_DECLARED_HOST_COUNT, '3');
+  assert.strictEqual(env1.FORMATION_DECLARED_HOST_COUNT, undefined);
 
   // Per-node port block: node i uses base + i*PORT_BLOCK.
   assert.strictEqual(env0.REST_API_PORT, String(PORTS.REST));
@@ -126,7 +130,7 @@ test('Unit: host-network mode allocates per-node ports and host IPs', async () =
 });
 
 test('Unit: a remote provider without a declared hostName never starts a node', async () => {
-  const cluster = createCluster({
+  assert.throws(() => createCluster({
     size: 2,
     nodesPerHost: 1,
     image: 'distributed-db:test',
@@ -137,12 +141,9 @@ test('Unit: a remote provider without a declared hostName never starts a node', 
         {externalIp: '34.2.2.2', internalIp: '10.128.0.2'},
       ],
     },
-  });
-  assert.strictEqual(cluster._buildNodeEnv('n0', 'c0', null, 0)[
-    CONTAINER_ENV_KEYS.NODE_HOST_ID], 'vm-0');
-  assert.throws(() => cluster._buildNodeEnv('n1', 'c1', '10.128.0.1', 1),
-    /host_name_undeclared: Docker provider 1/u,
-    'an address is never the host identity');
+  }),
+  /host_name_undeclared: Docker provider 1/u,
+  'an address is never the host identity');
 });
 
 test('Unit: single-host keeps bridge mode (no host-network env)', async () => {
@@ -161,6 +162,7 @@ test('Unit: single-host keeps bridge mode (no host-network env)', async () => {
   );
   assert.strictEqual(env.REST_API_PORT, undefined);
   assert.strictEqual(env.ADMIN_WS_PORT, undefined);
+  assert.strictEqual(env.FORMATION_DECLARED_HOST_COUNT, undefined);
   // The local Docker socket runs every container on this machine.
   assert.strictEqual(env[CONTAINER_ENV_KEYS.NODE_HOST_ID], hostname());
 });

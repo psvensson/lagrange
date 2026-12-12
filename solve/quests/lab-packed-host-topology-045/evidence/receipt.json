@@ -1,0 +1,124 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+  "productionFileDigests": {
+    "scripts/lab/harness.js": "a758c11b7adfce1680913907be720e05a0fc27558f80b6a29cf87e47fad84b4d",
+    "src/bootstrap/seed-original-allocation-declaration.js": "3927740e63704c00b58f58d65964c2b439dcbbe0f7c504c78713f9b122c3c8ae",
+    "src/bootstrap/replication-target-authority.js": "de39b535c2f8d6f14914859fdaca2ce4b60862de4c4c278630d107a3c49b1868",
+    "src/config/configuration-manager.js": "d56b31fc02f6d9c4046d847e29b2bc5a05370d07ee1b9839f15c29860ec4cb96",
+    "test/distributed/config/local-benchmark-7node.json": "35d4bfc92969ed95b67bb933b5f81781d10a8c0ee7c9026d7e25039bdbca8dc0",
+    "test/distributed/config/gcp-small.json": "e0c7375171d886e66857c9d8652a284e74a44435eea33a0f68f08df24486654a",
+    "test/distributed/config/gcp-tidb-oltp-loadgen.json": "dcdb62f8af4006844f0a4bbb1006eb97c90c5166e889326fe2a6188fd59b4d20",
+    "test/distributed/run.js": "21c1ca0f63b9aa28c4dff70c510fabb6190e660e3d01981369b535b10131233e",
+    "test/distributed/run-args-helpers.js": "ca2ab4cce2dd93c09196ce0f875e6d2d0af2f2cbd678f2a42c6b559cda3d27af",
+    "test/distributed/gcp-run-orchestration.js": "8e3bc04ce84e8da5886784383bc7e47253be9235d69c98bc95cb4aa76281e4b9",
+    "test/distributed/harness/distributed-matrix-plan.js": "4d65896629a77ea5259c78090554a15c3bff50e3b37bd8d784871533a0e69d97",
+    "test/distributed/harness/gcp-provisioner.js": "6b53a06321f0cd29727b9e4f79c8e2d9bce14c901028cf707979df6ee6b4bcb1",
+    "test/distributed/harness/scenario-host-topology.js": "d5c65ab2fcea7261e6a4222712f0ee2947b860bfa377aad562b16eb0fa6d346b",
+    "test/distributed/harness/cluster-class-lifecycle-base.js": "53dcb91908ec313db8de3e4d011baf434476c21d7fc908014c5aae31873eaa49",
+    "test/distributed/harness/cluster-class-quiescence.js": "b0a90d6f45da2506fff3c931fd1569d7558321ce7c95202b4d0b1224aff0dd3b",
+    "test/distributed/harness/cluster-factory-layer.js": "ae47edb3f99b8b6d823c86fafb865de2c26090ab8d6c119005795c6c8d5d4e6f",
+    "test/distributed/harness/cluster-startup-gate-layer.js": "c47f1a51af1251a2d1344b5bc556c42ff8b259484659189f6772bfd0f477be7c",
+    "test/distributed/harness/docker-provider.js": "ef20927843600ae389e63b1ea9b2ed937ceba079de90fe50311806fdae7b4782",
+    "test/distributed/harness/cluster-node-handle-layer.js": "0dd2eae5714912467f7abe6bcd2f7f030b20a2e51bed37e94a8abf4a9fbd8649",
+    "test/distributed/harness/config-parser.js": "f8d05462d70103de2dc42528deea7db159a0587da9fa2df56abddb2fbb0ae426"
+  },
+  "testFileDigests": {
+    "test/scripts/action-authority.test.js": "7a1f6d3c3d79052c44a129142adb5402aab6b810e59d6c41b9e1d15f60825822",
+    "test/distributed/harness/__tests__/scenario-ab-live-campaign-spend-custody.test.js": "3905392495a00591900ccb5d84acfe3210b62e2521691d6ced777995b41dffa6",
+    "test/distributed/harness/__tests__/cluster-start-node-lifecycle.test.js": "b092a7d2a5914b5b313fcc77090fed6625dd53aff71dd0fb73a715d78a1fe2b7",
+    "test/distributed/harness/__tests__/scenario-host-topology.test.js": "ae257be402d1341ad496929c95fc9a41603f2de00a856492679f0957db67aadc",
+    "test/distributed/harness/__tests__/config-parser.test.js": "e09a1843096c053702cffeef739ac713d426fef0b1200f25b65391acfa881cc5",
+    "test/distributed/harness/__tests__/cluster.test.js": "1d53a72331255457f6fd4be2f4df79eff545ef09fbad97751a944257d429f7df",
+    "test/distributed/harness/__tests__/docker-provider.test.js": "61324bd1d727a51eb35b4d30edb3efd649046b655bcc12e6479a79751b05ba04",
+    "test/scripts/home-lab-cli-guidelines.test.js": "023c003277ab5b0c6fe827366edab192e70fedc36b7f0c2fb13f151b8a880047",
+    "test/scripts/scenario-refused-outcome-consumers.test.js": "5d903745bc564d8ed8bdafbc2fbe21bd881855033814f7f28dcebe4b58cfac47",
+    "test/scripts/scenario-certification-consumers.test.js": "209aa50862877d14d2ab0c814ab2428d6770616970a1f5ae3223f26a2614b5dc",
+    "test/scripts/lab-fleet-discovery.test.js": "eef52c4cc88d1160cacc7a8fa796d8f1759d1bfb6e79fa65d172de0ecc11364e"
+  },
+  "receipts": [
+    {
+      "id": "lab-seven-on-three-seed",
+      "passed": true,
+      "summary": "Parsed lab config and seven captured createContainer requests give 3+2+2, declared count 3 on the seed only, 21 independent REST, admin and transport sockets, and RF3 draft target 3. Original and reverted draft target 1."
+    },
+    {
+      "id": "complete-assignment",
+      "passed": true,
+      "summary": "A seven-node plan of capacity six, a short preview and invalid limits refuse before container start. The original factory silently overbooked the missing seventh entry."
+    },
+    {
+      "id": "unambiguous-hosts",
+      "passed": true,
+      "summary": "Missing, mixed, duplicate and null identities, duplicate Docker endpoints and missing provider addresses refuse. Host-network Docker returns no container IP. Shared runner gateways with distinct port blocks pass through the real provider with a simulated Docker client. The injected busy hold releases earlier sessions. With child processes forbidden, injected duplicate boot IDs release all three holds before any tunnel."
+    },
+    {
+      "id": "seed-count-domain",
+      "passed": true,
+      "summary": "Local and single remote bridge defaults stay implicit. Two placed hosts refuse with TWO_HOSTS_HAVE_NO_MAJORITY. Three placed among four declare three. Five nodes on four declare four. Address-only GCP providers retain their declared names. The Lagrange runner invokes the pre-spend placement check while standalone TiDB load generation retains its spend gate. Real gcp-small and matrix overlay with a forbidden provisioning stub record zero provisioning calls. Both lab entries reject config overrides and incomplete options before locks. Positive normal and certification vectors retain generated config, scenario and physical mode through the actual runner parser."
+    }
+  ],
+  "scope": "Diagnostic configuration only. Offline cached machine observations and injected boundaries do not qualify physical placement, readiness, listener availability, durability or service. No comparative deployment or live cluster.",
+  "run": {
+    "node": "v22.23.2",
+    "invocation": "node <file> per test file. For action-authority and scenario-ab-live-campaign-spend-custody filter to cloud provisioning consumes and GCPProvisioner and gcp-run-orchestration respectively. For lab-fleet-discovery only use node --test --test-name-pattern=\"a formation refuses, typed\" <file>.",
+    "reversion": "Exact base implementation with unchanged final witnesses failed 7 topology and 2 lifecycle checks. Restored source hashes and reran both files.",
+    "checks": {
+      "final-scenario-host-topology": 19,
+      "green-action": 1,
+      "green-spend": 1,
+      "final-cluster-start-node-lifecycle": 24,
+      "green-config-parser": 18,
+      "green-cluster": 26,
+      "green-home-lab-cli-guidelines": 6,
+      "green-held": 1,
+      "green-scenario-refused-outcome-consumers": 9,
+      "green-scenario-certification-consumers": 14
+    },
+    "dockerProvider": "Direct DockerProvider suite passed including the explicit empty host-network result address control.",
+    "additionalFinding": "node-host-identity-start-site-census.test.js passed 6 controls and failed the in-process constructor census identically on the clean base and candidate. Missing hostId in seed-registration-election-scheduling.test.js:248 and formation-seven-node-bottlenecks.test.js:779 belongs to separate fixture work.",
+    "generatedImpactGraph": {
+      "snapshotDigest": "5c65ea711582de0ad96a9b38702c9c84e2e48d3bc5b2c3528af70e6cba5c7bdf",
+      "graphByteDigest": "e5a1b3a7b58e237edd05c95319fef72405edb260ea5128548e0f6b00a7aa505d",
+      "sealByteDigest": "49e93d61d8ff1a222e66bfcb825ed192fcb2efb92984550cfe8772e2d3336433"
+    },
+    "diagnosticPath": "test-output/core-045/seven-on-three/final",
+    "diagnosticDigests": {
+      "boundary-red.tap": "fb96812e69991c619f75d3e1738f91fceb3fbead5ff4687871c6c8cf1101081f",
+      "lint-final.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "guard-literals.log": "a453994e7a95b1349a2c378e91c596cb3cc63c28ca31c917250dcc37f39d2ea4",
+      "guard-decision-boundaries.log": "003c0cc8cccd85679402aa2c94bdc6ea534dd714e4c35b03e836da08195d3b6b",
+      "guard-ambient-intrinsics.log": "9886e3b01cda4f8c03a24273812e7173abf46294013f01ed5417b454d1dc5c26",
+      "guard-silent-catch.log": "417d12dfe287803740c4204fdab3557ceffbcfeffe20d8ebcc2eae9131446bec",
+      "guard-navigability.log": "863952dbc58dc93a41c7226ca63dc05e5349329df0c7951381ad413fac287944",
+      "gateway-red.tap": "cf958ac4277ae4ee18a5ac2beb0d22ea0aefd40367e41269ef5174f87c89cc96",
+      "gateway-green.tap": "0ec29f1e30a0a47ba6c89c2eb640b9b4514f6ab2b1872592b555a426879b8f16",
+      "metadata.log": "337371904cf29caa9bc471892bc54e51f73f92c42f30d691c03787b5b0115e2a",
+      "dry-run.mjs": "438b535b7b360844ad006e7009e12d8208bc0b0759618ce17ec3d4f34de66f7a",
+      "duplicate.mjs": "7450c5f568a5e81974baa882db466b15256f0d8a51ed7e6286e237e278057b70",
+      "baseline-result.json": "fb42a79330d0fc599fb37fc970f302ec577cc18825a6ddf07593444e1ee0f04b",
+      "candidate-result.json": "6c56e64c32e082d0fbb19d488e1b7ad17a219de84f593fb1a0ca7643c102667c",
+      "revert-result.json": "fb42a79330d0fc599fb37fc970f302ec577cc18825a6ddf07593444e1ee0f04b",
+      "duplicate-result.json": "1982f44eb4fcb77d96cf1bcf1bb576480ce50ec54ed192f7811f33b43f357f05",
+      "cli-preview.log": "5576194d2b07ff0b4c02e1a82f893b7e90093573d9f499da63ec48139b6792dc",
+      "cli-short.log": "02558d445dca5c458a06882bb3c2ce783e6efa138b99a96481caa2fbe82786bb",
+      "baseline-host-census.tap": "ffc074f324801360721b3068d301e0c8e660bfece88a2e82716905ec7c1c1ba5",
+      "green-host-census.tap": "1a2f2ec42b1c16c5d166c7539391385b1b4bb3e408e76a2810cda532da67a63c",
+      "thermal-checks.log": "404802528c21b14208e5f15e1b7988f2ef389cddebf06eb8d8b49875082fc97c",
+      "final-scenario-host-topology.tap": "3771364b2cde47e2f92f002c245991ea61900d636f9509004bf0e27316b5c845",
+      "green-action.tap": "747b1f3296e68b9fe889df882afa5622fe9e022443584e18a4e5c21ed430273e",
+      "green-spend.tap": "a23a4318e30bf01234b40ef27cccb28104e0a0599c44ffcc81629e8c45763d54",
+      "final-cluster-start-node-lifecycle.tap": "ab28948394960055b1606d2b549eb6e55546271f5b525f3f32120034a04749b4",
+      "green-config-parser.tap": "5c3c27abaebe4c1cf1af2d1e618d77be057f2686c8084605e63859581b849fc5",
+      "green-cluster.tap": "2eb330eeea87e31ac3ef7c874f397d1821860fda1d81aebbf32fafe43f66bce4",
+      "green-home-lab-cli-guidelines.tap": "ec3c4fb12d948fa720d5779b8a7c208d4aa47c5a5f09e7bdcbeacf1d84c7d13e",
+      "green-held.tap": "e7c78f010b5e181c62095778e9907556f424e0cf0b3e827947a981ecba5e813c",
+      "green-scenario-refused-outcome-consumers.tap": "8e9b910ba54467583349761b6e51ed04eab813e6aa1cb30a3ab55c9121c0a3cb",
+      "green-scenario-certification-consumers.tap": "7151c384fc6c9874adbf751b12ed3ae05288b6389b720397dd82347540765bc5",
+      "revert-scenario-host-topology.tap": "31732c58b05450abdbb68d81da8ca7e9f240d21f5a1314bfcbdbf3dfcce4b48d",
+      "revert-cluster-start-node-lifecycle.tap": "bbdb95bd8b17b5d4a4207f17154a7ecf571e0066af101c0239d45168e87065db",
+      "green-docker-provider.tap": "1d0f8ab4ed04129c7094d3c9b88399cad23b2abc006a5cf716ee22c1a5becbba"
+    }
+  }
+}

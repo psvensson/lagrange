@@ -1,6 +1,22 @@
 import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, mkdtempSync, rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createCluster} from '../cluster.js';
+import {CLI, NODE_ROLES} from '../constants.js';
+import {createDistributedRunArgHelpers} from '../../run-args-helpers.js';
+import {buildGcpTargetConfig} from '../distributed-matrix-plan.js';
+import {provisionGcpDockerHosts} from '../../gcp-run-orchestration.js';
+import {GCPProvisioner} from '../gcp-provisioner.js';
+import {mergeWithDefaults, parseConfig} from '../config-parser.js';
+import {buildHarnessRunnerArgs, buildRemoteConfig, observeMachineIdentities, runHarness} from
+  '../../../../scripts/lab/harness.js';
+import {ConfigurationManager} from '../../../../src/config/configuration-manager.js';
+import {createSeedOriginalAllocation} from
+  '../../../../src/bootstrap/seed-original-allocation-declaration.js';
+import {resolveVoterTarget} from
+  '../../../../src/bootstrap/replication-target-authority.js';
 import {fileURLToPath} from 'node:url';
 import {
   SCENARIO_REFUSAL,
@@ -358,5 +374,219 @@ describe('public-path host-spread gate over a synthetic 5-node/4-host ' +
     assert.deepEqual(arrayMap(events, (event) => event.details.status),
       ['started', 'failed']);
     assert.equal(events[1].details.error, 'gate refused');
+  });
+});
+
+describe('founding seed counts placed machines before any Docker start', () => {
+  function fourHosts() {
+    const config = structuredClone(LAB_FIVE_NODES_FOUR_HOSTS);
+    for (const [i, info] of config.docker.hostInfo.entries()) {
+      info.hostName = 'lab-' + i;
+      info.externalIp = info.internalIp;
+    }
+    return config;
+  }
+
+  it('carries 7 on 3 through lab config, container env and RF3 allocation', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'lab-placement-'));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    const nodes = [
+      {name: 'atlas', ip: '192.168.86.32'},
+      {name: 'delta', ip: '192.168.86.27'},
+      {name: 'gamma', ip: '192.168.86.34'},
+    ];
+    const machineIds = await observeMachineIdentities(nodes, async (node) =>
+      '1f0e2d3c-0000-4000-8000-0000000000' + node.ip.slice(-2));
+    const file = join(dir, 'config.json');
+    const base = fileURLToPath(new URL('../../config/local-benchmark-7node.json',
+      import.meta.url));
+    await buildRemoteConfig(base, nodes, [21001, 21002, 21003], file, undefined, machineIds);
+    const config = await parseConfig(file);
+    const cluster = createCluster(config);
+    assert.deepEqual(cluster._hostAssignment, [0, 1, 2, 0, 1, 2, 0]);
+    const sockets = new Set();
+    const counts = [];
+    for (const [i, provider] of cluster._providers.entries()) {
+      provider.createContainer = async ({env, hostNetwork}) => {
+        assert.equal(hostNetwork, true);
+        assert.equal(env.NODE_HOST_ID, nodes[i].name);
+        assert.equal(env.NODE_ADDRESS, nodes[i].ip + ':' + env.REST_API_PORT);
+        assert.equal(env.SEED_NODE_ADDRESS, counts.length ? nodes[0].ip + ':8080' : undefined);
+        for (const port of [env.REST_API_PORT, env.ADMIN_WS_PORT, env.TRANSPORT_WS_PORT]) {
+          assert.ok(Number(port) > 0);
+          sockets.add(nodes[i].ip + ':' + port);
+        }
+        const manager = new ConfigurationManager();
+        manager.initialize({}, {environment: env});
+        counts.push(manager.get('formation.declaredHostCount'));
+        return {containerId: 'offline-' + counts.length};
+      };
+    }
+    for (let i = 0; i < config.size; i++) {
+      const role = i === 0 ? NODE_ROLES.SEED : NODE_ROLES.JOINER;
+      await cluster._startNode(cluster._buildNodeId(i), role, i ? nodes[0].ip : null, i);
+    }
+    assert.equal(sockets.size, 21);
+    assert.deepEqual(counts, [3, null, null, null, null, null, null]);
+    const draft = createSeedOriginalAllocation({dataDir: dir, nodeId: 'atlas-seed',
+      buildDigest: 'offline', now: 1, declaredHostCount: counts[0]});
+    assert.equal(draft.declaredHostCount, 3);
+    assert.equal(resolveVoterTarget(config.benchmark.replicationFactor,
+      draft.declaredHostCount), 3);
+  });
+
+  it('refuses short or invalid provider capacity instead of overbooking', () => {
+    for (const limit of [1, 0, -1, 1.5]) {
+      const config = mergeWithDefaults({...fourHosts(), nodesPerHost: limit});
+      assert.throws(() => createCluster(config), /nodesPerHost/u);
+    }
+  });
+
+  it('refuses an impossible lab preview without locks or tunnels', async () => {
+    const nodes = arrayMap(fourHosts().docker.hostInfo,
+      ({hostName, internalIp}) => ({name: hostName, ip: internalIp, ssh: 'unused'}));
+    for (const nodesPerHost of [0, 1]) {
+      await assert.rejects(runHarness({nodes, nodesPerHost, dryRun: true,
+        baseConfig: 'test/distributed/config/local-benchmark-7node.json',
+        hold() {
+          throw new Error('preview acquired a lock');
+        }}), /nodesPerHost/u);
+    }
+  });
+
+  it('refuses partial, mixed, duplicate and conflicting providers', () => {
+    for (const key of ['machineId', 'hostName', 'internalIp', 'externalIp']) {
+      const config = fourHosts();
+      const info = config.docker.hostInfo;
+      delete info[2][key];
+      assert.throws(() => createCluster(config), /host_|provider/iu, key);
+      if (key !== 'externalIp') {
+        info[2][key] = info[0][key];
+        assert.throws(() => createCluster(config), /duplicate/iu, key);
+      }
+    }
+    const config = fourHosts();
+    for (const entry of config.docker.hostInfo) entry.machineId = null;
+    assert.throws(() => createCluster(config), /machineId/u);
+    for (const entry of config.docker.hostInfo) delete entry.machineId;
+    config.docker.hosts[1] = config.docker.hosts[0];
+    assert.throws(() => createCluster(config), /duplicate/iu);
+  });
+
+  it('shares a runner gateway without sharing machine identity or listener ports', async () => {
+    const config = fourHosts();
+    const gateway = '203.0.113.42';
+    for (const info of config.docker.hostInfo) info.externalIp = gateway;
+    const cluster = createCluster(mergeWithDefaults(config));
+    const ports = new Set();
+    for (const provider of cluster._providers) {
+      // Exercise DockerProvider: inspecting a host-network container
+      // produces no bridge IP. Only the Docker client is simulated.
+      provider._docker = {
+        createContainer: async (options) => {
+          assert.equal(options.HostConfig.NetworkMode, 'host');
+          return {id: options.name, start: async () => {}};
+        },
+        getContainer: () => ({inspect: async () => ({State: {Status: 'running'}})}),
+      };
+    }
+    const seedIp = config.docker.hostInfo[0].internalIp;
+    for (let i = 0; i < config.size; i++) {
+      const role = i === 0 ? NODE_ROLES.SEED : NODE_ROLES.JOINER;
+      const node = await cluster._startNode(cluster._buildNodeId(i), role, i ? seedIp : null, i);
+      assert.equal(node.ip, gateway);
+      ports.add(node._restPort);
+      ports.add(node._adminApiPort);
+    }
+    assert.equal(ports.size, 10);
+  });
+
+  it('counts only placed providers and honors the product two-host refusal', () => {
+    const config = fourHosts();
+    const four = createCluster(config);
+    assert.equal(four._buildNodeEnv('seed', 'c0', null).FORMATION_DECLARED_HOST_COUNT, '4');
+    config.size = 3;
+    const cluster = createCluster(config);
+    assert.equal(cluster._buildNodeEnv('seed', 'c0', null).FORMATION_DECLARED_HOST_COUNT, '3');
+    config.size = 2;
+    assert.throws(() => createCluster(config), {reason: 'TWO_HOSTS_HAVE_NO_MAJORITY'});
+    config.docker.hosts.length = 1;
+    config.docker.hostInfo.length = 1;
+    const one = createCluster(config);
+    const env = one._buildNodeEnv('seed', 'c0', null);
+    assert.equal(env.NODE_HOST_ID, 'lab-0');
+    assert.equal(env.FORMATION_DECLARED_HOST_COUNT, undefined);
+  });
+});
+
+describe('physical provider plan boundaries', () => {
+  it('refuses the two-VM plan before any spend or provision call', async (t) => {
+    const provisionFormation = (plan) =>
+      provisionGcpDockerHosts(plan, false, {formation: true});
+    const config = readConfig('gcp-small.json');
+    assert.equal(config.gcp.vmCount, 2);
+    const project = 'stub-project';
+    config.gcp.project = project;
+    const provision = t.mock.method(GCPProvisioner.prototype, 'provision', () => {
+      throw new Error('provision must never be reached');
+    });
+    let spendReads = 0;
+    Object.defineProperty(config.gcp, 'spendCustody', {get() {
+      spendReads += 1;
+      return null;
+    }});
+    const old = process.env.LAGRANGE_AUTHORIZE_CLOUD_PROJECT;
+    t.after(() => {
+      if (old === undefined) delete process.env.LAGRANGE_AUTHORIZE_CLOUD_PROJECT;
+      else process.env.LAGRANGE_AUTHORIZE_CLOUD_PROJECT = old;
+    });
+    process.env.LAGRANGE_AUTHORIZE_CLOUD_PROJECT = project;
+    await assert.rejects(provisionFormation(config),
+      {reason: 'TWO_HOSTS_HAVE_NO_MAJORITY'});
+    await assert.rejects(provisionFormation({...config, nodesPerHost: 1}),
+      /nodesPerHost/u);
+    assert.equal(spendReads, 0);
+    const existing = {...config, docker: {hosts: ['tcp://example.invalid:2376']}};
+    assert.equal((await provisionFormation(existing)).provisioner, null);
+    const overlay = buildGcpTargetConfig({size: 7}, config);
+    assert.equal(overlay.gcp.vmCount, 7);
+    assert.equal(overlay.nodesPerHost, 1);
+    assert.equal(config.gcp.vmCount, 2);
+    await assert.rejects(provisionFormation(overlay),
+      {code: 'refused_missing_operator_approval'});
+    const loadgen = readConfig('gcp-tidb-oltp-loadgen.json');
+    loadgen.gcp.project = project;
+    await assert.rejects(provisionGcpDockerHosts(loadgen, false),
+      {code: 'refused_missing_operator_approval'});
+    assert.equal(provision.mock.callCount(), 0);
+  });
+
+  it('binds the generated config under normal and certification runner parsing', async () => {
+    const {parseArgs} = createDistributedRunArgHelpers({CLI});
+    const configPath = 'generated.json';
+    const scenario = 'rolling-restart';
+    const nodes = arrayMap(LAB_FIVE_NODES_FOUR_HOSTS.docker.hostInfo,
+      ({internalIp}, i) => ({name: 'lab-' + i, ip: internalIp, ssh: 'unused'}));
+    const forbidden = () => assert.fail('must refuse before preparation or locks');
+    for (const certify of [null, 'a'.repeat(40)]) {
+      await assert.rejects(runHarness({nodes, certify, scenario,
+        extraArgs: [CLI.ARG_CONFIG, 'replacement.json', CLI.ARG_OUTPUT],
+        hold: forbidden, observeMachine: forbidden, readCommitIdentity: forbidden,
+        observeHost: forbidden}), /--config/u);
+      await assert.rejects(runHarness({nodes, certify, scenario,
+        extraArgs: [CLI.ARG_FAST_LOCAL, CLI.ARG_OUTPUT],
+        hold: forbidden, observeMachine: forbidden, readCommitIdentity: forbidden,
+        observeHost: forbidden}), /--no-fast-local/u);
+      const flags = certify ? [CLI.ARG_CERTIFY, certify, CLI.ARG_CERTIFY_RUN_DIR, 'run'] : [];
+      const args = buildHarnessRunnerArgs({configPath,
+        extraArgs: [CLI.ARG_SCENARIO, scenario, CLI.ARG_FAST_LOCAL, ...flags]});
+      const parsed = parseArgs(args.slice(1));
+      assert.equal(parsed.config, configPath);
+      assert.equal(parsed.scenario, scenario);
+      assert.equal(parsed.fastLocal, false);
+      assert.equal(parsed.certify, certify);
+      assert.throws(() => buildHarnessRunnerArgs({configPath,
+        extraArgs: [CLI.ARG_CONFIG, 'replacement.json', ...flags]}), /--config/u);
+    }
   });
 });

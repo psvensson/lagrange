@@ -120,7 +120,7 @@ function mergeWithDefaults(partial = {}) {
   return {
     size: partial.size || DEFAULT_CLUSTER_SIZE,
     docker: mergedDocker,
-    nodesPerHost: partial.nodesPerHost || undefined,
+    nodesPerHost: partial.nodesPerHost ?? undefined,
     image: partial.image || DOCKER_DEFAULTS.imageTag,
     timeouts: {
       nodeStartup: TIMEOUTS.NODE_STARTUP,

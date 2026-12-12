@@ -3,6 +3,7 @@ import {mkdir, readFile, writeFile} from 'node:fs/promises';
 import {dirname, resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {pathToFileURL} from 'node:url';
+import {createDistributedRunArgHelpers} from '../../test/distributed/run-args-helpers.js';
 import {LAB_HOLD, holdLabMachine, labHolderText} from './probe.js';
 import {
   capture,
@@ -27,6 +28,8 @@ import {
 } from '../../test/distributed/harness/certification-image-identity.js';
 import {
   evaluateScenarioCertificationTopology,
+  requireRemoteFormationCount,
+  resolveConfigHostTopology,
 } from '../../test/distributed/harness/scenario-host-topology.js';
 import {
   printCertificationRecord,
@@ -132,10 +135,12 @@ const CERTIFICATION_TEXT = Object.freeze({
 });
 
 const ERROR_TEXT = Object.freeze({
+  INCOMPLETE_OPTION: 'Incomplete distributed runner option before --no-fast-local',
+  RESERVED_CONFIG: 'The lab harness owns --config. Select the template with --base.',
   MACHINE_ID: 'harness: no machine identity for node ',
   NO_HARNESS_NODES: 'No nodes with the harness role were selected',
-  TOO_FEW_HOSTS: 'Physical harness runs require at least two Linux Docker hosts; ' +
-    'use the existing local Docker config for single-host runs',
+  TOO_FEW_HOSTS: 'Use local Docker for a single host. Multi-host formation ' +
+    'requires at least three distinct Linux Docker hosts.',
 });
 
 function sanitizeName(value) {
@@ -311,7 +316,7 @@ export async function buildRemoteConfig(baseConfigPath, nodes, ports, outputPath
   if (!Number.isSafeInteger(size) || size < MIN_CONFIG_SIZE) {
     throw new Error(`Base config ${baseConfigPath} has no valid size`);
   }
-  const perHost = nodesPerHost || Math.ceil(size / nodes.length);
+  const perHost = nodesPerHost ?? Math.ceil(size / nodes.length);
   const config = {
     ...base,
     nodesPerHost: perHost,
@@ -348,12 +353,27 @@ function validateHarnessNodes(nodes) {
   }
 }
 
+const {parseArgs: parseRunnerArgs} = createDistributedRunArgHelpers({CLI});
+
+function requireHarnessPassthrough(extraArgs) {
+  // The runner accepts repeated flags and consumes the next token as a
+  // value. Neither the generated config nor the closing mode flag may
+  // become a value or be replaced by an option supplied after --.
+  if (extraArgs.includes(HARNESS_ARG.CONFIG)) {
+    throw new Error(ERROR_TEXT.RESERVED_CONFIG);
+  }
+  if (parseRunnerArgs([...extraArgs, HARNESS_ARG.NO_FAST_LOCAL]).fastLocal !== false) {
+    throw new Error(ERROR_TEXT.INCOMPLETE_OPTION);
+  }
+}
+
 export function buildHarnessRunnerArgs({
   configPath,
   scenario,
   verbose = true,
   extraArgs = [],
 }) {
+  requireHarnessPassthrough(extraArgs);
   const args = [HARNESS_RUNNER, HARNESS_ARG.CONFIG, configPath];
   if (scenario) args.push(HARNESS_ARG.SCENARIO, scenario);
   if (verbose) args.push(HARNESS_ARG.VERBOSE);
@@ -439,6 +459,7 @@ export async function runHarness({
   if (nodes.length < MIN_PHYSICAL_HOSTS) {
     throw new Error(ERROR_TEXT.TOO_FEW_HOSTS);
   }
+  requireHarnessPassthrough(extraArgs);
   if (certify === null && extraArgs.includes(CLI.ARG_CERTIFY)) {
     refuseCertification(CERTIFICATION_TEXT.PASSTHROUGH);
   }
@@ -455,8 +476,14 @@ export async function runHarness({
   for (let index = 0; index < nodes.length; index += 1) {
     ports.push(await reserveLocalPort());
   }
+  const prepareConfig = async (machineIds) => {
+    const config = await buildRemoteConfig(absoluteBase, nodes, ports, configPath,
+      nodesPerHost, machineIds);
+    const placement = resolveConfigHostTopology(config);
+    requireRemoteFormationCount(config, placement.nodes.map((node) => node.providerIndex));
+  };
   if (dryRun) {
-    await buildRemoteConfig(absoluteBase, nodes, ports, configPath, nodesPerHost);
+    await prepareConfig(null);
     process.stdout.write(`Would write config: ${configPath}\n`);
     nodes.forEach((node, index) => {
       const socket = node.dockerSocket || DEFAULT_DOCKER_SOCKET;
@@ -471,9 +498,8 @@ export async function runHarness({
   const tunnels = [];
   try {
     const machineIds = await observeMachineIdentities(nodes, observeMachine);
+    await prepareConfig(machineIds);
     await openTunnels(nodes, ports, tunnels);
-    await buildRemoteConfig(absoluteBase, nodes, ports, configPath, nodesPerHost,
-      machineIds);
     const args = buildHarnessRunnerArgs({
       configPath,
       scenario,

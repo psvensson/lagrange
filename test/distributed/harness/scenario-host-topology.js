@@ -27,6 +27,8 @@
  */
 
 import {hostname} from 'node:os';
+import {requireDeclaredHostCount} from
+  '../../../src/bootstrap/seed-original-allocation-declaration.js';
 import {CLUSTER_STARTUP_GATE_LAYER} from './cluster-startup-gate-layer.js';
 import {requireDeclaredNodeHostId} from
   '../../../src/topology/node-host-identity.js';
@@ -39,6 +41,7 @@ const arrayMap = Function.call.bind(Array.prototype.map);
 const arraySome = Function.call.bind(Array.prototype.some);
 const arraySort = Function.call.bind(Array.prototype.sort);
 const arrayFilter = Function.call.bind(Array.prototype.filter);
+const stringTrim = Function.call.bind(String.prototype.trim);
 
 const ZERO = 0;
 const ONE = 1;
@@ -208,6 +211,68 @@ function resolveConfigHostTopology(config) {
       (node) => node.missingReason))]),
     nodes,
   };
+}
+
+// The startup allocator fills providers round-robin. Before paying to
+// create them we can already reject an impossible initial placement.
+function requirePlannedHostCount({size, nodesPerHost}, providerCount) {
+  const capacity = nodesPerHost ?? size;
+  if (!isPositiveInteger(capacity) || !isPositiveInteger(size) ||
+      !isPositiveInteger(providerCount) || Math.ceil(size / capacity) > providerCount) {
+    throw new Error('Invalid or insufficient nodesPerHost for the requested formation');
+  }
+  return requireDeclaredHostCount(Math.min(size, providerCount));
+}
+
+// A report can describe two providers on one machine. Starting both would
+// let one machine claim two NODE_HOST_IDs or exceed its placement limit.
+// Validate the actual initial assignment before starting even the seed.
+function requireRemoteFormationCount(config, assignment) {
+  if (assignment.length !== config.size) {
+    throw new Error('Invalid or insufficient nodesPerHost for the requested formation');
+  }
+  if (providerCountOf(config) === ONE) {
+    requirePlannedHostCount(config, ONE);
+    resolveProviderHostName(config, ZERO);
+    return null; // One bridge, no multi-host declaration.
+  }
+  const machines = new Set();
+  const names = new Set();
+  const endpoints = new Set();
+  const internal = new Set();
+  for (const index of new Set(assignment)) {
+    const name = resolveProviderHostName(config, index);
+    const machine = describeProviderMachine(config, index);
+    const info = hostInfoList(config)[index];
+    if (machine.hostId === null) {
+      throw new Error(machine.missingReason + ': Docker provider ' + index);
+    }
+    if (Object.hasOwn(info, 'machineId')) {
+      requireProviderField(info.machineId, 'machineId', index);
+    }
+    requireUniqueProviderField(machines, machine.hostId, 'machine', index);
+    requireUniqueProviderField(names, name, 'hostName', index);
+    requireUniqueProviderField(endpoints, config.docker.hosts[index], 'endpoint', index);
+    requireUniqueProviderField(internal, info.internalIp, 'internalIp', index);
+    // A host-network container has no bridge IP. The runner needs an
+    // address, but several port blocks can share one external gateway.
+    requireProviderField(info.externalIp, 'externalIp', index);
+  }
+  return requirePlannedHostCount(config, machines.size);
+}
+
+function requireProviderField(value, field, index) {
+  if (nonEmptyString(value) === null || stringTrim(value) !== value) {
+    throw new Error(`Docker provider ${index} has no valid ${field}`);
+  }
+}
+
+function requireUniqueProviderField(seen, value, field, index) {
+  requireProviderField(value, field, index);
+  if (seen.has(value)) {
+    throw new Error(`Docker provider ${index} has duplicate ${field}`);
+  }
+  seen.add(value);
 }
 
 function isSpreadUnit(value) {
@@ -399,6 +464,8 @@ export {
   evaluateScenarioTopologyRequirement,
   isSpreadUnit,
   requireSpreadUnit,
+  requirePlannedHostCount,
+  requireRemoteFormationCount,
   resolveConfigHostTopology,
   resolveProviderHostName,
 };

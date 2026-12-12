@@ -21,7 +21,7 @@ import {
   NODE_LOG_DIR_CONTAINER,
 } from './full-node-log-capture.js';
 import {createReadStream, mkdirSync} from 'node:fs';
-import {resolveProviderHostName} from './scenario-host-topology.js';
+import {requireRemoteFormationCount, resolveProviderHostName} from './scenario-host-topology.js';
 import {appendFile} from 'node:fs/promises';
 import {createGunzip} from 'node:zlib';
 import {createInterface} from 'node:readline';
@@ -304,6 +304,8 @@ class ClusterLifecycleBase {
     this._config = config;
     this._providers = providers;
     this._hostAssignment = hostAssignment;
+    this._declaredHostCount = config.docker?.hosts?.length ?
+      requireRemoteFormationCount(config, hostAssignment) : null;
     this._clusterId = uuidv4();
     this._scenarioName = config.scenarioName || 'unknown-scenario';
     this._networkId = null;
@@ -335,9 +337,6 @@ class ClusterLifecycleBase {
     this._httpGet = httpGet;
     this._httpRequest = httpRequest;
     this._activeLoadRuns = new Set();
-    // Host-network mode is implied by topology: more than one Docker host
-    // means containers cannot share a single bridge, so each container binds
-    // its host's NIC directly. Single-host and local runs keep bridge mode.
     this._hostNetworkMode = this._computeHostNetworkMode();
   }
 
@@ -345,9 +344,7 @@ class ClusterLifecycleBase {
     return Array.isArray(this._providers) && this._providers.length > 1;
   }
 
-  // Per-node port block so multiple containers on one host NIC do not
-  // collide. Node i gets REST=i*PORT_BLOCK, transport=+1, admin=+2 above the
-  // standard base ports; the GCP firewall already permits 8080-9090 internal.
+  // Each node on a shared host NIC needs a separate port block.
   _nodeRestPort(nodeIndex) {
     return PORTS.REST + (nodeIndex * HOST_NETWORK_PORT_BLOCK);
   }
@@ -615,6 +612,9 @@ class ClusterLifecycleBase {
       }
     }
     if (nodeIndex === SEED_NODE_INDEX) {
+      if (this._declaredHostCount !== null) {
+        env.FORMATION_DECLARED_HOST_COUNT = String(this._declaredHostCount);
+      }
       for (const key of FORWARDED_SEED_HOST_ENV_KEYS) {
         const value = process.env[key];
         if (typeof value === 'string' && value.length > ZERO) {
