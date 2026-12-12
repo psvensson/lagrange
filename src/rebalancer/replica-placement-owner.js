@@ -341,16 +341,16 @@ class ReplicaPlacementOwner {
     return {triggers, repeatOnly};
   }
   async awaitBurstyCoalesceReady(custody) {
-    if (!isBurstyCoalesceOnly(custody.retainedTriggers, this.pendingTriggers)) return true;
     await Promise.resolve();
-    return this.isCustodyCurrent(custody) &&
-      (custody.retainedTriggers.size > 0 || this.pendingTriggers.size > 0);
+    return this.isCustodyCurrent(custody) && (custody.retainedTriggers.size > 0 ||
+      this.pendingTriggers.size > 0);
   }
   async drainCustody(custody) {
     this.activeCustodies.add(custody);
     try {
       do {
-        if (!await this.awaitBurstyCoalesceReady(custody)) break;
+        if (isBurstyCoalesceOnly(custody.retainedTriggers, this.pendingTriggers) &&
+            !await this.awaitBurstyCoalesceReady(custody)) break;
         const {triggers, repeatOnly} = this.takePendingPassInput(custody);
         try {
           await this.runPass(triggers, repeatOnly);

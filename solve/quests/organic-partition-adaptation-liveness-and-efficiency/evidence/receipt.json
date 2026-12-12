@@ -133,7 +133,7 @@
     "src/raft/raft-rs-snapshot-witness.js": "4279dea6d01f2aabc04ebdaacaad21046c6e5f72d2a11b48679fc8461ec2899a",
     "src/raft/snapshot-io-worker.js": "52a7682d3ba93597dcce1d3c0969009a2d9965a82e701355f9dd29b935f1dfbe",
     "src/rebalancer/replica-placement-owner-capacity.js": "613e82a2d373f0630236991126e42ea2026a2ab1642a0874eea6cc07f759b15b",
-    "src/rebalancer/replica-placement-owner.js": "b4614cc3c59003abe556b088e2bba6077b9e16516b8410426fdf9425bee0170b",
+    "src/rebalancer/replica-placement-owner.js": "5336526276b2b2f3f421b9eab71f34030c1f3c855d58f5de20ea56f9158adae5",
     "src/storage/sqlite-store-constants.js": "eeec48dfd0bc852572dba6c7820e522691d60cbffa8c3e8985ec632d4f59bbfd",
     "src/storage/sqlite-store.js": "e75a2f9b2a62ab41f95e6702de4a32063492a513ba4462df631389e306644296",
     "src/storage/storage-constants.js": "100aede61ebcd0b9a6f8ce16139ca401c525325731dc99cb3e8b61910f483906",
