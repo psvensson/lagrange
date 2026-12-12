@@ -1,0 +1,86 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "replica-maintenance-clock-boundary-044",
+  "status": "pass",
+  "baseCommit": "08b78f625dab867d71733c6eafdf3bb6d2283cfe",
+  "originalGcpCommit": "6378c4fa6cbac5e1058fbef2a81e6093cb045106",
+  "productionFileDigests": {
+    "src/bootstrap/bootstrap-service-seed-delegates.js": "ec3a9422719bd7de8bf42c80b711be162cf311baaf007d810167d6c63a501f57",
+    "src/bootstrap/phases/seed-registration-phase.js": "06a30be36cdb3bba006ba63ec713d201c06ff1cbf5b36d5b5442e658e526308b",
+    "src/bootstrap/shared/control-plane-setup.js": "cac8d97017405e2281602d6a381197c65f59d93e47cf9ca65f3704e985090df7",
+    "src/diagnostics/resource-diagnostics-sampler.js": "bc310397948384b29130cd003fd02856b24bc1d0ffd7d96d709948b695176ef5",
+    "src/message-group/message-group-consensus-port.js": "b4e74f7868100fdd7ab28d177bcbf5e4687a66903aa65d5b0eafd91e23325802",
+    "src/message-group/message-group-service-raft-lifecycle.js": "1f881edde978c8a57c89e0a09574ed2cf55d497802519364731fd13350f4c91c",
+    "src/partition/managed-split-workflow-execution-gate-methods.js": "939f094efae5499ca70c6a0531d4beb7edbad5a0fb5e00d6933f8ff803250c98",
+    "src/partition/managed-split-workflow.js": "51e9cd70c1c369599c19010c4eeec1779772076aad1ed7b69c642191c629e574",
+    "src/partition/partition-service-merge-replication-methods.js": "ccb876a9c05ca417484090840a021c593a0d5420c1b627f5cfbce5f1e719c4d4",
+    "src/partition/partition-service-split-accessor-base.js": "6f77b4be1a332162271a9c10091f0b89e1f202ba636e122c5427d7d16b9010c6",
+    "src/partition/partition-snapshot-backfill-retry.js": "29c3d6be2c22e19afc12bab25659e9b3c9e90bc93346dc0f8a97c94c2402f136",
+    "src/partition/partition-snapshot-cadence.js": "ebc5ea5518ba70de8688073e79c7153d4f08fdba9ae6fc21550f4df0997f5455",
+    "src/partition/partition-split-snapshot-reader.js": "8960eb42acc1ea918a547db8ba2d923088a1e755bee094c8872d816215a14c4e",
+    "src/query/sql-query-engine-instance-initializer.js": "4a83e196e2a086d8e3763d0edec949e9c7763b68528d570f120b2689d7ea718c",
+    "src/raft/authoritative-row-mutation-helper.js": "5ce255486b5789eb713e8a5e604c195e6a6023fde7e38184a926c5d61c8511cd",
+    "src/raft/raft-rs-application-transaction-owner.js": "11ed2e174c1f7d0920aaa2e8e094e0050fce9c11ce93cdaca6df6eb74b252bd7",
+    "src/raft/raft-rs-operation-port.js": "8daff16773514f9f81375f3e416ac21e36a9eda68b12343c34d893b173f1010a",
+    "src/raft/raft-rs-runtime-owner.js": "ffc6e37a84f53166c3d033e85640ce13ea050a947f302d44ec6133fb091af0d8",
+    "src/raft/raft-rs-snapshot-witness.js": "9c3162e1b6bb52e7551c417fb8508d38b9e4f6f039f9e16ae0fa1b89737324c1",
+    "src/raft/snapshot-compaction.js": "63c33e3b35080f95afdc13450b66c6eed7b98c03baff3d348aaf42b12a86e22c",
+    "src/raft/snapshot-io-worker.js": "974382ab5036feacb89909a7ac6797f54f015d2189beebeaf2548b0d0be38140",
+    "src/time/time-source.js": "db191072518e838e8f29e24a640b0fdb86ceb7abbc31af6a627743200a3054e1"
+  },
+  "testFileDigests": {
+    "test/bootstrap/replication-target-authority.test.js": "1e91c9e6e7a526a6ab3aac57fe4df5e6e86e16011bd8e11f9f47bef53fee6bd7",
+    "test/bootstrap/seed-registration-election-scheduling.test.js": "c57f3d38288825d4192ce75d56afa598ad69e2f70e1aa7a34e335b00d48c32be",
+    "test/bootstrap/seed-registration-phase.test.js": "277e4546e74a01de873acf5c55bc7ad05049aeb2bc179b6dccdaef05530a566b",
+    "test/bootstrap/seed-retained-effects.test.js": "4866cbe27618aa7b02fedbe8fd203f4ab6f284009952ebe3d77fa92bb636ffe9",
+    "test/bootstrap/shared/control-plane-setup.test.js": "06b6363df84ab3ef31a9caa90527bf4825f66bf5885b26ce378d44f976e58532",
+    "test/diagnostics/resource-diagnostics-sampler.test.js": "cdec65af10ecee361f41c92600bb28c76097c9b06237e63b5102d4d894134108",
+    "test/message-group/message-group-service-lifecycle-and-ledger.test.js": "c972981148984620c80d2f2177659a7504de1c1ea79b40583f4c3a05110611d9",
+    "test/partition/partition-snapshot-cadence.test.js": "6d42e1b6208e5d5e48fb2945db99570498eaf1bfd28a7e5c9adbdedfd7b37f5a",
+    "test/partition/split-catchup-foreign-owner-and-route-retry.test.js": "dbbf55a14040e2a3c2d59fafcf39022541e683bd9321638f5a3dc40c068eaa5a",
+    "test/partition/split-merge-cross-node-cutover-handoff.test.js": "2e811ea15d38b31c5e723022c4b6650df95002cf092990742697be367975f6e6",
+    "test/partition/split-replication-typed-errors-and-wal-unpin.test.js": "f64ca5f8b639adb9cf71d35497ca19ccdb73a4ea05a342ae8248e3acdc547a96",
+    "test/partition/split-transfer-pipelining-and-compaction.test.js": "dc5d8e91248fba0d6332fe649303eec6d17ab5b9b60c9b2e3527b217bcc6d1e5",
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "4f6d77294a274977371cc206a38582fc49021f3e6ed96c0a7b6ba1ac725fb28b",
+    "test/raft/wal-autocheckpoint-bounded-apply.test.js": "2e3792f912bb2b05e26586ce6944cf157fe50d56db9412c750e53f5b6a988880",
+    "test/rebalancer/formation-seven-node-bottlenecks.test.js": "c8a0bce9c4204ea1abbb7513f294bea78160a100aac5b88ca6d49a04c18bceb9",
+    "test/rebalancer/message-group-rebalancer-wiring.test.js": "6b671aa41ad42d919b91898feaa165f19174e2500eee49d07fffc0d152e2781d",
+    "test/simulation/formation-sim-charged-seed-host.test.js": "02111b05da231e60bbe3d5a207280980201a5f20a43d12e3ebee7260f1fc0e3a"
+  },
+  "localEvidenceSha256": {
+    "durable-capability-deps.log": "e859fdb00b4c0a903b5de58ddab31cb01064ecab27e74c545f25c5090ab31485",
+    "durable-capability-apply.log": "e8ff3e3a4d21d2465a8679d69cdbdd5e9705a04dd58c9ea05d958de805abb786",
+    "durable-capability-snapshot.log": "6bea3c77b260c51102fec96ed3688d89e4c6400a12d91d05935c078cf3a706ed",
+    "durable-capability-cadence.log": "ef207e8badf6d02e200a545c9ff8607a1162a3abc6bda1378845bc9b3b0701f7",
+    "durable-capability-message-group.log": "b909f537b63254347628199200e05a67bd997bc63d5521a39a166f2ebb0061ba",
+    "durable-capability-message-group-lifecycle.log": "32500854185356823369775797b7075b6e59a7a97b4a5a3d896727d6a9315866",
+    "durable-capability-scoped.log": "f5674ac269a0609070a91d6ae7c6525578d16f63b2675ff670b58b049a6d8aa4",
+    "durable-scheduling-navigability.log": "b080a7d1cffc519eff32a993e9ab022d8e8ad8388628244ddd54e5bad04892d7",
+    "boundary-tighten.log": "9285895b9b9f202434dfdb26623c1b26ad07e8d79bf9db89696a15925383d3e0",
+    "boundary-final-strict.log": "a5944ade297f1a7a3c978b591232a8ac213999d8e174b7e89fb8fc8f538062da"
+  },
+  "receipts": [
+    {
+      "id": "dependency-rule",
+      "passed": true,
+      "summary": "The prepared predecessor failed partition-decision-and-store-no-indirect-nondeterministic-capabilities. The corrected store has no transitive time-source import. Dependency-cruiser passed with zero violations over 6943 modules and 38133 dependencies. The navigability allowance fell by one, with zero new identities."
+    },
+    {
+      "id": "live-maintenance",
+      "passed": true,
+      "summary": "The replica and snapshot facade bind cooperative turn and delay callbacks. Both async store paths require the operations before changing compaction boundaries or deleting log rows. The new missing-callback test retains all 2000 eligible rows on resume. Native and virtual drain, apply and vacuum, partition cadence, message-group timer and close-order regressions passed."
+    },
+    {
+      "id": "combined-formation",
+      "passed": true,
+      "summary": "The complete charged production seed formation file passed 3/3 after the boundary correction. The release-wide proof and artifact workflow have their own acceptance."
+    },
+    {
+      "id": "combined-review",
+      "passed": true,
+      "summary": "Independent review approved the complete scheduling repair over the original GCP candidate and unpublished intermediate. The reviewer verified 22 product, 17 test and 10 local evidence hashes, 46 non-log paths, strict formation, native and supplied turns, pre-mutation compaction checks, shutdown ordering and dependency isolation. The reviewer used source and retained executions. Release-wide and artifact qualification remain separate.",
+      "verifier": "subagent:composed_review",
+      "reviewedDigest": "df81b54357fb99b9d3783a074c3791ecd292de7b64a2c42ebfa2f9a64a3d9589"
+    }
+  ]
+}

@@ -5,6 +5,7 @@
 // index, while the proofless call returns the exact frozen
 // `snapshot_protocol_unavailable` refusal.
 
+import {bindTimeSourceScheduling} from '../time/time-source.js';
 import {
   RAFT_COMPACTION_OUTCOME,
   unsupportedRaftCompactionResult,
@@ -222,10 +223,11 @@ async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
     return unsupportedRaftCompactionResult();
   }
   const store = new RaftRsDurableStore(db);
+  const scheduling = bindTimeSourceScheduling(request.timeSource);
   if (checked.resumeDrainOnly) {
     return store.drainCompactedLogPrefixAsync(groupId, {
       deleteChunkSize: request.deleteChunkSize,
-      timeSource: request.timeSource,
+      scheduling,
     });
   }
   const spec = buildRaftRsCompactionSpec(
@@ -236,7 +238,7 @@ async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
   );
   return store.compactCommittedPrefixAsync(
     groupId,
-    {...spec, timeSource: request.timeSource},
+    {...spec, scheduling},
     pruneCompactedEffectsIn,
   );
 }
@@ -255,7 +257,10 @@ async function drainCompactedRaftRsLogPrefixAsync(db, groupId, options = {}) {
     return unsupportedRaftCompactionResult();
   }
   const store = new RaftRsDurableStore(db);
-  return store.drainCompactedLogPrefixAsync(groupId, options);
+  return store.drainCompactedLogPrefixAsync(groupId, {
+    deleteChunkSize: options?.deleteChunkSize,
+    scheduling: bindTimeSourceScheduling(options?.timeSource),
+  });
 }
 
 export {

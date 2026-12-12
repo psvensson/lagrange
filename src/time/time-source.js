@@ -277,9 +277,20 @@ function yieldTimeSourceTurn(timeSource) {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+// Hand cooperative turns and bounded delays to owners that do not own a clock.
+function bindTimeSourceScheduling(timeSource) {
+  const timers = timeSource ?? new RealTimeSource();
+  const scheduleTimeout = timers.setTimeout.bind(timers);
+  return {
+    yieldTurn: () => yieldTimeSourceTurn(timeSource),
+    wait: (delayMs) => new Promise((resolve) => scheduleTimeout(resolve, delayMs)),
+  };
+}
+
 export {
   RealTimeSource,
   VirtualTimeSource,
+  bindTimeSourceScheduling,
   resolveOwnedTimeSource,
   resolveTimeSource,
   yieldTimeSourceTurn,

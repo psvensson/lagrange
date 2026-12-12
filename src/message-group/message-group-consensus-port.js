@@ -16,6 +16,7 @@ import {ENTITY_TYPE} from '../constants/addresses.js';
 import {COLUMN, SERVICE_TYPE, TABLES} from '../constants/index.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {CONFIG_KEY} from '../config/config-constants.js';
+import {bindTimeSourceScheduling} from '../time/time-source.js';
 import {isPeerRowStatusAdmissible} from '../rebalancer/replica-status.js';
 import {awaitPortBackgroundMaintenanceIdle} from '../raft/raft-rs-operation-port.js';
 import {MESSAGE_GROUP_COMMAND_TYPE} from './constants.js';
@@ -394,7 +395,7 @@ async function drainPendingMessageGroupLogAsync(service, compactedIndex, options
   const store = new RaftRsDurableStore(service.db);
   const compaction = await store.drainCompactedLogPrefixAsync(service.groupId, {
     deleteChunkSize: options.deleteChunkSize,
-    timeSource: service.providedTimeSource,
+    scheduling: bindTimeSourceScheduling(service.providedTimeSource),
   });
   await checkpointMessageGroupCompactedWalAsync(service, compaction, options);
   return Object.freeze({
@@ -509,7 +510,7 @@ async function executeMessageGroupCompactionTick(service, options = {}) {
       toIndex: plan.toIndex,
       retentionFloorIndex: plan.toIndex,
       deleteChunkSize: options.deleteChunkSize,
-      timeSource: service.providedTimeSource,
+      scheduling: bindTimeSourceScheduling(service.providedTimeSource),
     },
     NO_MIRROR_EFFECTS_PRUNE,
   );

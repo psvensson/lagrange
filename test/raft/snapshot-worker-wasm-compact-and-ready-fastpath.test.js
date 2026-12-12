@@ -29,7 +29,7 @@ import {getSharedSyncSectionRegistry} from
 import {RAFT_CHURN_SYNC_SECTION} from
   '../../src/diagnostics/raft-churn-sync-sections.js';
 import {LoggingService} from '../../src/logging/logging-service.js';
-import {VirtualTimeSource} from '../../src/time/time-source.js';
+import {VirtualTimeSource, bindTimeSourceScheduling} from '../../src/time/time-source.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from
   '../../src/partition/partition-mirror-effect-retention.js';
 import {
@@ -833,6 +833,12 @@ test('compactRaftRsCommittedPrefixAsync waits on the replica clock ' +
 
   const clock = new VirtualTimeSource();
   const store = new RaftRsDurableStore(db);
+  const compaction = {toIndex: totalEntries, deleteChunkSize: 500};
+  await assert.rejects(compactRaftRsCommittedPrefixAsync(
+    store, PARTITION_ID, compaction, pruneCompactedStatementOutcomeEffectsIn,
+  ), /requires scheduling callbacks/u);
+  assert.equal(store.readSnapshotIndex(PARTITION_ID), 0n,
+    'a missing scheduler is rejected before recording a compacted boundary');
   let txNumber = 0;
   let userTxInjected = false;
   let userTxCommitted = false;
@@ -858,7 +864,7 @@ test('compactRaftRsCommittedPrefixAsync waits on the replica clock ' +
   const drain = compactRaftRsCommittedPrefixAsync(
     store,
     PARTITION_ID,
-    {toIndex: totalEntries, deleteChunkSize: 500, timeSource: clock},
+    {...compaction, scheduling: bindTimeSourceScheduling(clock)},
     pruneCompactedStatementOutcomeEffectsIn,
   );
   assert.equal(userTxInjected, true);
@@ -1220,14 +1226,19 @@ test('D2 interrupted chunked compaction surfaces logDrainComplete=false and cade
     warnLogs.some((entry) => entry.ctx?.logDeletePendingUpToIndex === totalEntries),
     'emits typed warning diagnostic when compacted log drain exits early',
   );
-  const remainingAfterTick1 = db.prepare(
-    'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
-  ).get(PARTITION_ID).n;
+  const countRows = db.prepare('SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?');
+  const remainingAfterTick1 = countRows.get(PARTITION_ID).n;
   assert.equal(remainingAfterTick1, 2000, '2,000 compacted rows still on disk after interruption');
 
   // Release the user transaction and run a fresh cadence instance with ZERO new writes
   // and full 10,000-entry / 256 MiB thresholds: durable snapshot_index check resumes drain!
   db.exec('COMMIT');
+  const store = new RaftRsDurableStore(db);
+  await assert.rejects(store.drainCompactedLogPrefixAsync(PARTITION_ID, {
+    scheduling: {yieldTurn: () => Promise.resolve()},
+  }), /requires scheduling callbacks/u);
+  assert.equal(countRows.get(PARTITION_ID).n, remainingAfterTick1);
+
   const cadence2 = createPartitionSnapshotCadence({
     service,
     entryThreshold: 10000,
@@ -1238,9 +1249,7 @@ test('D2 interrupted chunked compaction surfaces logDrainComplete=false and cade
   assert.equal(tick2.outcome, RAFT_SNAPSHOT_CADENCE_OUTCOME.COMPACTED);
   assert.equal(tick2.logDrainComplete, true, 'subsequent tick finishes physical prefix drain');
   assert.equal(tick2.compaction.removedEntryCount, 2000);
-  const remainingAfterTick2 = db.prepare(
-    'SELECT COUNT(*) AS n FROM _raft_rs_log WHERE group_id = ?',
-  ).get(PARTITION_ID).n;
+  const remainingAfterTick2 = countRows.get(PARTITION_ID).n;
   assert.equal(remainingAfterTick2, 0, 'all stranded _raft_rs_log rows reclaimed without new writes');
 
   const tick3 = await cadence2.tick(Date.now());

@@ -1,0 +1,19 @@
+{
+  "schema": "solve-quest/2",
+  "id": "replica-maintenance-clock-boundary-044",
+  "class": "fix",
+  "statement": "Keep the transaction store outside the time-source capability boundary while preserving replica-owned cooperative maintenance, native check-phase scheduling, durability and exact formation behavior in the v0.4.4 candidate.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/replica-maintenance-clock-boundary-044/evidence/receipt.json",
+      "requiredReceipts": [
+        "dependency-rule",
+        "live-maintenance",
+        "combined-formation",
+        "combined-review"
+      ]
+    }
+  },
+  "sealedAt": "08b78f625dab867d71733c6eafdf3bb6d2283cfe"
+}
