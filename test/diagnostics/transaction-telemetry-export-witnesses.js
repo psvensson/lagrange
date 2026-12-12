@@ -429,7 +429,11 @@ function createRetryMissScript() {
   const onDeliver = (message, partitionId) => {
     if (message.type !== QUERY_OPERATION.TRANSACTION) return undefined;
     if (message.operation === QUERY_OPERATION.PREPARE && ++seen.prepare === 1) {
-      return typedParticipantFailure(message, partitionId, {error: 'not yet active'});
+      return typedParticipantFailure(message, partitionId, {
+        failureCode: PARTICIPANT_TRANSACTION_FAILURE_CODE.RESERVED,
+        deferRetry: true,
+        error: 'prepare deferred by reservation',
+      });
     }
     if (message.operation === QUERY_OPERATION.COMMIT && ++seen.commit === 1) {
       return typedParticipantFailure(message, partitionId,
