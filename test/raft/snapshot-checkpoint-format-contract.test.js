@@ -82,6 +82,25 @@ test('exact-object validation rejects unknown and missing descriptor fields',
       'a non-object is a typed corrupt descriptor');
   });
 
+test('malformed format identity cannot identify a supported image', async (t) => {
+  for (const [field, values] of [
+    ['envelopeVersion', [null, '1', -1]],
+    ['payloadVersion', [null, '1', -1]],
+    ['payloadKind', [null, '', 1]],
+  ]) {
+    for (const value of values) {
+      const result = validateCheckpointDescriptor(sealedDescriptor({[field]: value}));
+      t.not(result.outcome, RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID,
+        `${field}=${JSON.stringify(value)} is refused`);
+    }
+  }
+  const future = sealedDescriptor({envelopeVersion: RAFT_CHECKPOINT_ENVELOPE_VERSION + 1,
+    newFormatField: true});
+  t.equal(validateCheckpointDescriptor(future).outcome,
+    RAFT_CHECKPOINT_VALIDATION_OUTCOME.UNSUPPORTED_ENVELOPE_VERSION,
+    'an unknown future envelope remains outside this decoder');
+});
+
 test('field-type violations are typed corrupt descriptors with named reasons',
   async (t) => {
     const badDigest = sealedDescriptor({payloadDigest: 'sha256:xyz'});

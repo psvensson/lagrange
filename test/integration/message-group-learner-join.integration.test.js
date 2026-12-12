@@ -354,9 +354,11 @@ test('a native REMOVE while the learner awaits the acknowledgement closes it: ne
       'its installed files stay for exact-generation cleanup');
   });
 
-test('a descriptor for another group, target or cluster is refused before any install', async (t) => {
+test('join refuses a different group, target, cluster or image before install', async (t) => {
   const changes = {
     group: (descriptor) => ({...descriptor, groupId: 'another-group'}),
+    image: (descriptor) => ({...descriptor,
+      checkpointDescriptorDigest: `sha256:${'00'.repeat(32)}`}),
     cluster: (descriptor) => ({...descriptor,
       checkpointIdentity: {...descriptor.checkpointIdentity, clusterId: 'another-cluster'}}),
     target: (descriptor) => ({...descriptor, stamp: {...descriptor.stamp, learners: []}}),

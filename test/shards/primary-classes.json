@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2704,
+    "unit": 2706,
     "integration": 143,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3091,
-  "digest": "fnv1a32-025023c7",
+  "censusSize": 3093,
+  "digest": "fnv1a32-e1e9c0d2",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1982,6 +1982,8 @@
     "test/raft/authoritative-row-mutation-outcome-classifier.test.js": "unit",
     "test/raft/bulk-snapshot-socket-lifecycle-and-timeout.test.js": "unit",
     "test/raft/bulk-transfer-socket-adapter.test.js": "unit",
+    "test/raft/checkpoint-publication-interruption.test.js": "unit",
+    "test/raft/checkpoint-publication-learner-catchup.test.js": "unit",
     "test/raft/effective-static-timing-profile.test.js": "unit",
     "test/raft/leader-activation-gate.test.js": "unit",
     "test/raft/leader-activation-scheduler.test.js": "unit",

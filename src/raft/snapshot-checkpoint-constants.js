@@ -11,6 +11,7 @@ const RAFT_CHECKPOINT_ENVELOPE_VERSION = 1;
 // The descriptor is the publication token: it is written (atomic + durable)
 // only after the payload bytes are durable, so payload-without-descriptor is
 // always a typed PARTIAL, never recovery progress.
+const RAFT_CHECKPOINTS_DIRNAME = 'checkpoints';
 const RAFT_CHECKPOINT_DESCRIPTOR_FILE = 'checkpoint.json';
 const RAFT_CHECKPOINT_PAYLOAD_FILE = 'payload.db';
 
@@ -60,6 +61,8 @@ const RAFT_RS_CHECKPOINT_REASON = Object.freeze({
   CATCHUP_INSTALL_ACTIVE: 'catchup_install_active',
   REPLICA_RETIRING: 'replica_retiring',
   DATABASE_CLOSED: 'database_closed',
+  GENERATION_BUSY: 'checkpoint_generation_busy',
+  GENERATION_CONFLICT: 'checkpoint_generation_conflict',
 });
 
 // Typed creation outcomes. CREATED is the only success; every other outcome
@@ -71,6 +74,7 @@ const RAFT_CHECKPOINT_CREATION_OUTCOME = Object.freeze({
   APPLY_WATERMARK_DIVERGENCE: 'apply_watermark_divergence',
   PREPARED_TRANSACTIONS_PENDING: 'prepared_transactions_pending',
   PUBLISH_FENCED: 'publish_fenced',
+  GENERATION_UNAVAILABLE: 'generation_unavailable',
 });
 
 // Typed validation outcomes (R1: partial, corrupt, unsupported, stale, and
@@ -78,6 +82,7 @@ const RAFT_CHECKPOINT_CREATION_OUTCOME = Object.freeze({
 const RAFT_CHECKPOINT_VALIDATION_OUTCOME = Object.freeze({
   VALID: 'valid',
   PARTIAL: 'partial',
+  PUBLICATION_ACTIVE: 'publication_active',
   CORRUPT_DESCRIPTOR: 'corrupt_descriptor',
   CORRUPT_PAYLOAD: 'corrupt_payload',
   UNSUPPORTED_ENVELOPE_VERSION: 'unsupported_envelope_version',
@@ -113,6 +118,7 @@ const RAFT_RS_CHECKPOINT_ENVELOPE_FIELDS = Object.freeze([
 const RAFT_CHECKPOINT_ENTITY_FIELDS = Object.freeze(['kind', 'id']);
 
 export {
+  RAFT_CHECKPOINTS_DIRNAME,
   RAFT_CHECKPOINT_CREATION_OUTCOME,
   RAFT_CHECKPOINT_DESCRIPTOR_FIELDS,
   RAFT_CHECKPOINT_DESCRIPTOR_FILE,

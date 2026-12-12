@@ -36,6 +36,8 @@ import {learnerCatchUpAcknowledgement, namesExactLearner as namesLearner} from
   '../raft/learner-catch-up-acknowledgement.js';
 import {RAFT_CHECKPOINT_CREATION_OUTCOME, RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME} from '../raft/snapshot-checkpoint-constants.js';
+import {checkpointDescriptorDigest, matchCheckpointIdentity} from
+  '../raft/snapshot-checkpoint-format.js';
 import {createSqliteStateMachineCheckpoint, readCheckpoint} from
   '../raft/snapshot-checkpoint-store.js';
 import {requestSnapshotInstall, resolveReplicaCheckpointsRoot as checkpointsRootOf} from
@@ -91,11 +93,12 @@ async function sealLeaderImage(leader, options, stamp) {
   // is the stamp's configuration generation, and the checkpoint owner holds
   // an image's own generation to its epoch: a configuration that moved
   // between the two reads leaves an invalid image, so the descriptor moved.
-  const sealed = readCheckpoint({checkpointDir: created.checkpointDir, expectedIdentity: identity});
-  if (sealed.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
-    return {refusal: REFUSAL.DESCRIPTOR_MOVED, detail: sealed.outcome};
+  const matched = matchCheckpointIdentity(created.descriptor, identity);
+  if (matched.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
+    return {refusal: REFUSAL.DESCRIPTOR_MOVED, detail: matched.outcome};
   }
-  return {identity, generationIndex: sealed.descriptor.lastIncludedIndex};
+  return {identity, generationIndex: created.descriptor.lastIncludedIndex,
+    checkpointDescriptorDigest: checkpointDescriptorDigest(created.descriptor)};
 }
 
 /**
@@ -122,7 +125,8 @@ async function produceMessageGroupLearnerJoinDescriptor(leader, options, learner
     if (image.refusal) return Object.freeze(image);
     return Object.freeze({descriptor: Object.freeze({kind: DESCRIPTOR.KIND,
       groupId: leader.groupId, stamp, generationIndex: image.generationIndex,
-      checkpointIdentity: image.identity})});
+      checkpointIdentity: image.identity,
+      checkpointDescriptorDigest: image.checkpointDescriptorDigest})});
   } catch (error) {
     return Object.freeze({refusal: REFUSAL.DESCRIPTOR_UNAVAILABLE, detail: error?.message});
   }
@@ -169,7 +173,8 @@ function isExactDescriptor(value) {
   return value !== null && typeof value === 'object' &&
     Object.keys(value).length === DESCRIPTOR.KEYS.length &&
     DESCRIPTOR.KEYS.every((key) => Object.hasOwn(value, key)) &&
-    value.kind === DESCRIPTOR.KIND && Number.isSafeInteger(value.generationIndex);
+    value.kind === DESCRIPTOR.KIND && Number.isSafeInteger(value.generationIndex) &&
+    typeof value.checkpointDescriptorDigest === 'string';
 }
 
 function sameCheckpointIdentity(left, right) {
@@ -214,6 +219,7 @@ function imageRefusal(paths, descriptor, input, expectedIdentity) {
   const reservation = image.descriptor.raftRs.peerReservations.find(
     ({replicaIdentity}) => replicaIdentity === input.identity.targetReplicaId);
   return image.descriptor.lastIncludedIndex === descriptor.generationIndex &&
+    checkpointDescriptorDigest(image.descriptor) === descriptor.checkpointDescriptorDigest &&
     image.descriptor.membershipEpoch === descriptor.checkpointIdentity.membershipEpoch &&
     reservation?.learnerAdmission === input.learnerOrigin ?
     null : refusal(REFUSAL.DESCRIPTOR_MISMATCH);

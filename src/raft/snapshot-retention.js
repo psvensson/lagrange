@@ -19,6 +19,7 @@ import {
   RAFT_CHECKPOINT_DESCRIPTOR_FILE,
   RAFT_CHECKPOINT_PAYLOAD_FILE,
 } from './snapshot-checkpoint-constants.js';
+import {fsyncDirectoryAsync} from './snapshot-io-worker.js';
 import {
   RAFT_SNAPSHOT_INSTALL_DIRNAME,
   RAFT_SNAPSHOT_INSTALL_MARKER_FILE,
@@ -43,10 +44,18 @@ const NO_GENERATION_INDEX = 0;
 const DECIMAL_RADIX = 10;
 const UTF8 = 'utf8';
 const ERRNO_ENOENT = 'ENOENT';
+const STAT_IF_PRESENT = Object.freeze({throwIfNoEntry: false});
 const SWEEPING_DIR_PREFIX = '.sweeping-';
+const SWEEPING_DIR_NAME = /^\.sweeping-\d+-[a-f0-9]{8}$/u;
 const SWEEPING_TOKEN_BYTES = 4;
 const SWEEP_TOKEN_ENCODING = 'hex';
+const LOCAL_STAGING_PREFIX = '.staging-';
+const LOCAL_STAGING_TOKEN_BYTES = 8;
+const LOCAL_STAGING_NAME = /^\.staging-[a-f0-9]{16}$/u;
 const DETACH_NOT_FOUND = Object.freeze({detached: false});
+const READ_PUBLICATION_ACTIVE = Object.freeze({acquired: false});
+const READ_PRIVATE_PATH = Object.freeze({acquired: true, release() {}});
+const PUBLICATION_RESERVATION_UNAVAILABLE = Object.freeze({acquired: false});
 
 // Owner-held in-process retention pins (ref-counted per resolved checkpointsRoot).
 // Protects active catch-up installs and receiver publish transitions across the
@@ -55,6 +64,49 @@ class InProcessRetentionPinRegistry {
   #generationPinCountsByRoot = new Map();
   #activeCatchupCountByRoot = new Map();
   #activeSweepingDirs = new Set();
+  #localStages = new Set();
+  #publications = new Set();
+
+  reserveStage(checkpointsRoot) {
+    const token = randomBytes(LOCAL_STAGING_TOKEN_BYTES).toString(SWEEP_TOKEN_ENCODING);
+    const name = `${LOCAL_STAGING_PREFIX}${token}`;
+    const stagingDir = path.resolve(checkpointsRoot, name);
+    this.#localStages.add(stagingDir);
+    return {stagingDir, release: () => this.#localStages.delete(stagingDir)};
+  }
+
+  hasActiveStage(checkpointsRoot) {
+    const root = this.#normalizeRoot(checkpointsRoot);
+    for (const stage of this.#localStages) {
+      if (path.dirname(stage) === root) return true;
+    }
+    return false;
+  }
+
+  ownsStage(stagingDir) {
+    return this.#localStages.has(path.resolve(stagingDir));
+  }
+
+  publishing(checkpointsRoot, index) {
+    return this.#publications.has(path.resolve(checkpointsRoot, String(index)));
+  }
+
+  // Publication is exclusive with another writer and with observations of
+  // this generation. The generation stays pinned after becoming readable,
+  // until the publisher's final sweep or consumer handoff is complete.
+  reservePublication(checkpointsRoot, index) {
+    const key = path.resolve(checkpointsRoot, String(index));
+    if (this.listPinnedGenerations(checkpointsRoot).includes(index)) {
+      return PUBLICATION_RESERVATION_UNAVAILABLE;
+    }
+    const unpin = this.pinGeneration(checkpointsRoot, index);
+    this.#publications.add(key);
+    const reveal = () => this.#publications.delete(key);
+    return {acquired: true, reveal, release() {
+      reveal();
+      unpin();
+    }};
+  }
 
   #normalizeRoot(checkpointsRoot) {
     return path.resolve(checkpointsRoot);
@@ -115,15 +167,15 @@ class InProcessRetentionPinRegistry {
   }
 
   trackSweepingDir(dirPath) {
-    this.#activeSweepingDirs.add(dirPath);
+    this.#activeSweepingDirs.add(path.resolve(dirPath));
   }
 
   untrackSweepingDir(dirPath) {
-    this.#activeSweepingDirs.delete(dirPath);
+    this.#activeSweepingDirs.delete(path.resolve(dirPath));
   }
 
   isSweepingDirActive(dirPath) {
-    return this.#activeSweepingDirs.has(dirPath);
+    return this.#activeSweepingDirs.has(path.resolve(dirPath));
   }
 }
 
@@ -142,7 +194,8 @@ function isCatchupInstallActive(checkpointsRoot) {
 }
 
 function hasInProcessCheckpointPins(checkpointsRoot) {
-  return inProcessRetentionPins.isCatchupActive(checkpointsRoot) ||
+  return inProcessRetentionPins.hasActiveStage(checkpointsRoot) ||
+    inProcessRetentionPins.isCatchupActive(checkpointsRoot) ||
     inProcessRetentionPins.listPinnedGenerations(checkpointsRoot).length > 0;
 }
 
@@ -163,9 +216,6 @@ function parseGenerationDirName(name) {
 }
 
 function readRootDirectoryEntries(root) {
-  if (!fs.existsSync(root)) {
-    return [];
-  }
   try {
     return fs.readdirSync(root, {withFileTypes: true});
   } catch (error) {
@@ -187,7 +237,7 @@ function listNumericDirectories(root) {
 function listOrphanedSweepingDirectories(root) {
   return readRootDirectoryEntries(root)
     .filter((entry) => entry.isDirectory() &&
-      entry.name.startsWith(SWEEPING_DIR_PREFIX))
+      SWEEPING_DIR_NAME.test(entry.name))
     .map((entry) => path.join(root, entry.name))
     .filter((dirPath) => !inProcessRetentionPins.isSweepingDirActive(dirPath));
 }
@@ -201,7 +251,64 @@ function listOrphanedSweepingDirectories(root) {
  * @return {number[]} ascending generation indices
  */
 function listCheckpointGenerations(checkpointsRoot) {
-  return listNumericDirectories(checkpointsRoot);
+  return listNumericDirectories(checkpointsRoot).filter((index) =>
+    !inProcessRetentionPins.publishing(checkpointsRoot, index));
+}
+
+// A stage guards root retirement even while the worker has yet to discover
+// the applied index. Only this owner's exact random namespace is reclaimable.
+function reserveCheckpointStage(checkpointsRoot) {
+  return inProcessRetentionPins.reserveStage(checkpointsRoot);
+}
+
+function abandonedStages(checkpointsRoot) {
+  return readRootDirectoryEntries(checkpointsRoot)
+    .filter((entry) => entry.isDirectory() && LOCAL_STAGING_NAME.test(entry.name))
+    .map((entry) => path.join(checkpointsRoot, entry.name))
+    .filter((stage) => !inProcessRetentionPins.ownsStage(stage) &&
+      !inProcessRetentionPins.isSweepingDirActive(stage));
+}
+
+// Closed-handle restart. Incoming resumable transfers and install markers
+// have separate owners, as do unknown non-generation entries.
+function recoverCheckpointStages(checkpointsRoot) {
+  for (const stage of abandonedStages(checkpointsRoot)) {
+    fs.rmSync(stage, {recursive: true, force: true});
+  }
+}
+
+function reserveCheckpointPublication(checkpointsRoot, index, {receiving}) {
+  if (readInstallMarkerPin(checkpointsRoot) === index ||
+      (!receiving && readTransferMarkerPins(checkpointsRoot).includes(index))) {
+    return PUBLICATION_RESERVATION_UNAVAILABLE;
+  }
+  return inProcessRetentionPins.reservePublication(checkpointsRoot, index);
+}
+
+// Acquisition and publication visibility are checked in the same turn.
+// An invalid observation may be discarded only while its read pin still owns
+// these bytes, with no yield between that pin's release and detachment.
+function acquireCheckpointRead(checkpointDir) {
+  const resolvedDir = path.resolve(checkpointDir);
+  const root = path.dirname(resolvedDir);
+  const index = parseGenerationDirName(path.basename(resolvedDir));
+  if (index === null) return READ_PRIVATE_PATH;
+  if (inProcessRetentionPins.publishing(root, index)) return READ_PUBLICATION_ACTIVE;
+  const unpin = pinGenerationInProcess(root, index);
+  let active = true;
+  const release = () => {
+    active = false;
+    unpin();
+  };
+  return {acquired: true, generationIndex: index, release, discardInvalid() {
+    if (!active) return;
+    release();
+    if (isCatchupInstallActive(root) ||
+        gatherRetentionPins({checkpointsRoot: root}).includes(index)) {
+      return;
+    }
+    return detachInvalidCheckpoint(root, index);
+  }};
 }
 
 function generationDirectory(checkpointsRoot, generationIndex) {
@@ -209,9 +316,12 @@ function generationDirectory(checkpointsRoot, generationIndex) {
 }
 
 function hasGenerationDescriptor(checkpointsRoot, generationIndex) {
-  return fs.existsSync(path.join(
-    generationDirectory(checkpointsRoot, generationIndex),
-    RAFT_CHECKPOINT_DESCRIPTOR_FILE));
+  const generationDir = generationDirectory(checkpointsRoot, generationIndex);
+  const descriptor = fs.lstatSync(
+    path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE), STAT_IF_PRESENT);
+  const payload = fs.lstatSync(
+    path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE), STAT_IF_PRESENT);
+  return Boolean(descriptor && payload);
 }
 
 // Descriptor-first deletion: the descriptor IS the publication token, so
@@ -241,11 +351,15 @@ function readInstallMarkerPin(checkpointsRoot) {
     checkpointsRoot,
     RAFT_SNAPSHOT_INSTALL_DIRNAME,
     RAFT_SNAPSHOT_INSTALL_MARKER_FILE);
+  let markerBytes;
   try {
-    if (!fs.existsSync(markerFile)) {
-      return null;
-    }
-    const marker = JSON.parse(fs.readFileSync(markerFile, UTF8));
+    markerBytes = fs.readFileSync(markerFile, UTF8);
+  } catch (error) {
+    if (error?.code === ERRNO_ENOENT) return null;
+    throw error;
+  }
+  try {
+    const marker = JSON.parse(markerBytes);
     const pinning = PINNING_INSTALL_STATES.includes(marker?.state);
     return pinning && Number.isSafeInteger(marker.generationIndex) ?
       marker.generationIndex :
@@ -263,10 +377,10 @@ function readTransferMarkerPins(checkpointsRoot) {
   const transferRoot = path.join(
     checkpointsRoot, RAFT_SNAPSHOT_TRANSFER_DIRNAME);
   return listNumericDirectories(transferRoot).filter((index) =>
-    fs.existsSync(path.join(
+    fs.lstatSync(path.join(
       transferRoot,
       String(index),
-      RAFT_SNAPSHOT_TRANSFER_PROGRESS_MARKER_FILE)));
+      RAFT_SNAPSHOT_TRANSFER_PROGRESS_MARKER_FILE), STAT_IF_PRESENT));
 }
 
 /**
@@ -334,6 +448,20 @@ function detachGenerationForAsyncSweep(checkpointsRoot, index) {
       return DETACH_NOT_FOUND;
     }
     throw error;
+  }
+}
+
+// Only exclusive publication or the read permit's synchronous discharge may
+// detach these bytes. Recursive removal uses only the detached private name.
+async function detachInvalidCheckpoint(checkpointsRoot, index) {
+  const detached = detachGenerationForAsyncSweep(checkpointsRoot, index);
+  if (!detached.detached) return;
+  inProcessRetentionPins.trackSweepingDir(detached.trashDir);
+  try {
+    await fsyncDirectoryAsync(checkpointsRoot);
+    await removeGenerationDirectoryAsync(detached.trashDir);
+  } finally {
+    inProcessRetentionPins.untrackSweepingDir(detached.trashDir);
   }
 }
 
@@ -416,14 +544,13 @@ async function sweepCheckpointGenerations(options) {
   const {checkpointsRoot} = options;
   const retainedCount = resolveRetainedCount(options.retainedGenerationCount);
   const catchupActive = inProcessRetentionPins.isCatchupActive(checkpointsRoot);
-  const pinned = new Set([
-    ...(options.pinnedGenerationIndexes ?? []),
-    ...inProcessRetentionPins.listPinnedGenerations(checkpointsRoot),
-  ]);
+  const pinned = new Set(gatherRetentionPins({
+    checkpointsRoot, inProcessPins: options.pinnedGenerationIndexes,
+  }));
   const transferPins = new Set(readTransferMarkerPins(checkpointsRoot));
   const orphanedSweeping = listOrphanedSweepingDirectories(checkpointsRoot);
   const {complete, partial} = classifyGenerations(checkpointsRoot);
-  const trashDirsToDelete = [...orphanedSweeping];
+  const trashDirsToDelete = [...orphanedSweeping, ...abandonedStages(checkpointsRoot)];
   const garbageCollected = catchupActive ?
     [] :
     detachGarbageGenerations(
@@ -453,6 +580,11 @@ async function sweepCheckpointGenerations(options) {
 }
 
 export {
+  acquireCheckpointRead,
+  detachInvalidCheckpoint,
+  reserveCheckpointPublication,
+  reserveCheckpointStage,
+  recoverCheckpointStages,
   gatherRetentionPins,
   hasInProcessCheckpointPins,
   isCatchupInstallActive,

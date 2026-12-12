@@ -337,9 +337,9 @@ async function resolveServableGeneration(options) {
     options.recordInFlightGeneration(existing.generationIndex);
     return {ok: true, generationIndex: existing.generationIndex};
   }
-  // The create-if-none fallback threads the OTHER dispatches' in-flight
-  // generation pins into creation so its opportunistic retention sweep
-  // cannot remove a generation mid-serve.
+  let generationIndex;
+  // Pin a freshly sealed image while the publisher still owns it, and only
+  // if its applied configuration still names this follower.
   const created = await createSqliteStateMachineCheckpoint({
     db,
     identity,
@@ -347,21 +347,23 @@ async function resolveServableGeneration(options) {
     raftRsGroupId: identity?.raftGroupId,
     inProcessPins: listInFlightGenerationIndexes(options.inflightByFollower),
     isPublishFenced: () => Boolean(options.signal?.aborted),
+    onPublished(descriptor) {
+      if (snapshotImageNamesReceiver(descriptor.raftRs,
+        options.replicaIdentity, FOLLOWER_CATCHUP_RECEIVER)) {
+        generationIndex = descriptor.lastIncludedIndex;
+        options.recordInFlightGeneration(generationIndex);
+      }
+    },
     ...(options.runWorkerTask ? {runWorkerTask: options.runWorkerTask} : {}),
   });
   if (created.outcome !== RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED) {
     return {ok: false, creation: created};
   }
-  // The fresh seal records the leader's applied configuration. One that does
-  // not name the follower (it left the configuration after the decision) is
-  // neither served nor recorded in flight.
-  if (!snapshotImageNamesReceiver(created.descriptor.raftRs,
-    options.replicaIdentity, FOLLOWER_CATCHUP_RECEIVER)) {
+  if (generationIndex === undefined) {
     return {ok: false,
       unnamedGenerationIndex: created.descriptor.lastIncludedIndex};
   }
-  options.recordInFlightGeneration(created.descriptor.lastIncludedIndex);
-  return {ok: true, generationIndex: created.descriptor.lastIncludedIndex};
+  return {ok: true, generationIndex};
 }
 
 // No generation can be served: its creation failed, or the fresh seal does
@@ -525,9 +527,6 @@ async function executePinnedSnapshotDispatch(options, follower, inflightByFollow
     });
     if (!generation.ok) {
       return generationRefusal(follower, generation);
-    }
-    if (!releaseGenerationPin) {
-      pinResolvedGeneration(generation.generationIndex);
     }
     if (options.signal?.aborted) {
       return cancelledDispatchResult(follower, generation.generationIndex);

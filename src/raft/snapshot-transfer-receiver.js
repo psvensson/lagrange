@@ -12,22 +12,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import {
-  canonicalJsonBytes,
   exactKeys,
   readCanonicalJson,
   sha256Digest,
 } from '../runtime/oci-host-agent-durable-files.js';
 
 import {
-  RAFT_CHECKPOINT_DESCRIPTOR_FILE,
-  RAFT_CHECKPOINT_PAYLOAD_FILE,
+  RAFT_CHECKPOINT_CREATION_OUTCOME,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
 import {
+  checkpointDescriptorDigest,
   matchCheckpointIdentity,
   validateCheckpointDescriptor,
 } from './snapshot-checkpoint-format.js';
-import {readCheckpointAsync} from './snapshot-checkpoint-store.js';
+import {publishReceivedCheckpoint} from './snapshot-checkpoint-store.js';
 import {pinGenerationInProcess} from './snapshot-retention.js';
 import {
   ensureDirectoryAsync,
@@ -54,6 +53,7 @@ import {
 
 const KIND = RAFT_SNAPSHOT_TRANSFER_MESSAGE_KIND;
 const ABORT = RAFT_SNAPSHOT_TRANSFER_ABORT_REASON;
+const PUBLICATION_ALLOWED = Object.freeze({fenced: false});
 const OUTCOME = RAFT_SNAPSHOT_TRANSFER_OUTCOME;
 const ACCEPT_OUTCOME = RAFT_SNAPSHOT_TRANSFER_ACCEPT_OUTCOME;
 const CHUNK_OUTCOME = RAFT_SNAPSHOT_TRANSFER_CHUNK_OUTCOME;
@@ -439,43 +439,51 @@ function createSnapshotTransferReceiver(options) {
       reason, {reasons: Object.freeze([...reasons])});
   };
 
+  const checkPublicationFence = () => {
+    if (options.signal?.aborted || !isActiveOwner()) {
+      return {fenced: true, reason: ABORT.TRANSFER_CANCELLED};
+    }
+    const identity = matchCheckpointIdentity(session.descriptor, identityOf());
+    if (identity.outcome === VALIDATION.VALID) return PUBLICATION_ALLOWED;
+    const reason = identity.outcome === VALIDATION.STALE_EPOCH ?
+      ABORT.STALE_EPOCH : ABORT.IDENTITY_MISMATCH;
+    return {fenced: true, reason, reasons: identity.reasons};
+  };
+
   const publishGenerationAsync = async () => {
-    const generationIndex = session.descriptor.lastIncludedIndex;
-    const generationDir = path.join(checkpointsRoot, String(generationIndex));
-    const releasePin = pinGenerationInProcess(checkpointsRoot, generationIndex);
+    const payload = stagingPath();
+    if (await statSizeOrNull(payload) !== session.descriptor.payloadByteLength) {
+      return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
+    }
+    const {digest} = await streamedFileDigestAsync(payload);
+    if (digest !== session.descriptor.payloadDigest) {
+      return completionAbortAsync(ABORT.PAYLOAD_DIGEST_MISMATCH);
+    }
+    let fence = PUBLICATION_ALLOWED;
+    let releasePin;
     try {
-      const staged = stagingPath();
-      const stagedSize = await statSizeOrNull(staged);
-      if (stagedSize !== session.descriptor.payloadByteLength) {
-        return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
-      }
-      const {digest: wholeDigest} = await streamedFileDigestAsync(staged);
-      if (wholeDigest !== session.descriptor.payloadDigest) {
-        return completionAbortAsync(ABORT.PAYLOAD_DIGEST_MISMATCH);
-      }
-      await ensureDirectoryAsync(generationDir);
-      await fs.promises.rename(
-        staged, path.join(generationDir, RAFT_CHECKPOINT_PAYLOAD_FILE));
-      await fsyncDirectoryAsync(generationDir);
-      await writeAtomicDurableAsync(
-        path.join(generationDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
-        session.descriptor);
-      const published = await readCheckpointAsync({
-        checkpointDir: generationDir,
-        expectedIdentity: identityOf(),
-        skipDigest: true,
+      const published = await publishReceivedCheckpoint({
+        checkpointsRoot, payload, descriptor: session.descriptor, identityOf,
+        checkFence() {
+          fence = checkPublicationFence();
+          return fence;
+        },
+        onPublished(descriptor) {
+          releasePin = pinGenerationInProcess(checkpointsRoot, descriptor.lastIncludedIndex);
+        },
       });
-      if (published.outcome !== VALIDATION.VALID) {
-        return completionAbortAsync(ABORT.PUBLICATION_INVALID, published.reasons);
+      if (fence.fenced) return await completionAbortAsync(fence.reason, fence.reasons);
+      if (published.outcome !== RAFT_CHECKPOINT_CREATION_OUTCOME.CREATED) {
+        return await completionAbortAsync(ABORT.PUBLICATION_INVALID, published.reasons);
       }
       session.state = RECEIVER_STATE.COMPLETED;
       await discardStagingAsync();
       return snapshotTransferResult(OUTCOME.COMPLETED, {
-        checkpointDir: generationDir,
+        checkpointDir: published.checkpointDir,
         descriptor: published.descriptor,
       });
     } finally {
-      releasePin();
+      releasePin?.();
     }
   };
 
@@ -494,8 +502,7 @@ function createSnapshotTransferReceiver(options) {
         transferRootCoordinator.setActiveSession(rootKey, session);
         session.transferId = offer.transferId;
         session.descriptor = offer.descriptor;
-        session.descriptorDigest = sha256Digest(
-          canonicalJsonBytes(offer.descriptor));
+        session.descriptorDigest = checkpointDescriptorDigest(offer.descriptor);
         session.chunkCount = offer.chunkCount;
         session.transferDir = path.join(
           checkpointsRoot,
@@ -572,18 +579,19 @@ function createSnapshotTransferReceiver(options) {
             session.verifiedChunkCount !== session.chunkCount) {
           return completionAbortAsync(ABORT.PAYLOAD_LENGTH_MISMATCH);
         }
-        const identity = matchCheckpointIdentity(session.descriptor, identityOf());
-        if (identity.outcome === VALIDATION.STALE_EPOCH) {
-          return completionAbortAsync(ABORT.STALE_EPOCH, identity.reasons);
+        const fence = checkPublicationFence();
+        if (fence.fenced) return completionAbortAsync(fence.reason, fence.reasons);
+        try {
+          if (session.bytesSinceFlush > 0) {
+            await flushDurabilityAsync();
+          }
+          await closeStagingHandle();
+          return await publishGenerationAsync();
+        } catch (error) {
+          session.state = RECEIVER_STATE.ABORTED;
+          await discardStagingAsync();
+          throw error;
         }
-        if (identity.outcome !== VALIDATION.VALID) {
-          return completionAbortAsync(ABORT.IDENTITY_MISMATCH, identity.reasons);
-        }
-        if (session.bytesSinceFlush > 0) {
-          await flushDurabilityAsync();
-        }
-        await closeStagingHandle();
-        return publishGenerationAsync();
       });
     },
     cancel() {

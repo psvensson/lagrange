@@ -6,7 +6,8 @@
 // a checkpoint that fails any check here is never recovery progress.
 
 import {SERVICE_TYPE} from '../constants/service.js';
-import {exactKeys, validHex256} from '../runtime/oci-host-agent-durable-files.js';
+import {canonicalJsonBytes, exactKeys, sha256Digest, validHex256} from
+  '../runtime/oci-host-agent-durable-files.js';
 
 import {
   RAFT_CHECKPOINT_DESCRIPTOR_FIELDS,
@@ -49,6 +50,10 @@ function isPayloadDigest(value) {
   return isNonEmptyString(value) &&
     value.startsWith(DIGEST_PREFIX) &&
     validHex256(value.slice(DIGEST_PREFIX.length));
+}
+
+function checkpointDescriptorDigest(descriptor) {
+  return sha256Digest(canonicalJsonBytes(descriptor));
 }
 
 /**
@@ -214,13 +219,38 @@ const DESCRIPTOR_FIELD_RULES = Object.freeze([
   }),
 ]);
 
+function unsupportedCheckpointFormat({envelopeVersion, payloadKind, payloadVersion}) {
+  if (envelopeVersion !== RAFT_CHECKPOINT_ENVELOPE_VERSION) {
+    return checkpointResult(OUTCOME.UNSUPPORTED_ENVELOPE_VERSION,
+      [`envelopeVersion:${envelopeVersion}`]);
+  }
+  if (!SUPPORTED_PAYLOAD_KINDS.includes(payloadKind)) {
+    return checkpointResult(OUTCOME.UNSUPPORTED_PAYLOAD_KIND, [`payloadKind:${payloadKind}`]);
+  }
+  if (payloadVersion !== RAFT_CHECKPOINT_PAYLOAD_VERSION[payloadKind]) {
+    return checkpointResult(OUTCOME.UNSUPPORTED_PAYLOAD_KIND, [`payloadVersion:${payloadVersion}`]);
+  }
+  return null;
+}
+
+function hasDeclaredCheckpointFormat({envelopeVersion, payloadKind, payloadVersion}) {
+  return isNonNegativeInteger(envelopeVersion) &&
+    (envelopeVersion !== RAFT_CHECKPOINT_ENVELOPE_VERSION ||
+      (isNonEmptyString(payloadKind) && isNonNegativeInteger(payloadVersion)));
+}
+
 /**
- * Structurally validate a parsed descriptor value: exact-object shape, field
- * types, envelope version, payload kind/version support.
+ * Structurally validate a parsed descriptor value and its declared format.
  * @param {*} descriptor parsed descriptor value
  * @return {{outcome: string, reasons: string[]}} typed structural outcome
  */
 function validateCheckpointDescriptor(descriptor) {
+  const declared = descriptor ?? {};
+  const declaredFormat = hasDeclaredCheckpointFormat(declared);
+  if (declaredFormat) {
+    const unsupported = unsupportedCheckpointFormat(declared);
+    if (unsupported) return unsupported;
+  }
   const raftRsImage = descriptor?.payloadKind ===
     RAFT_CHECKPOINT_PAYLOAD_KIND.RAFT_RS_REPLICA_IMAGE;
   const fields = raftRsImage ? RAFT_RS_CHECKPOINT_ENVELOPE_FIELDS :
@@ -234,25 +264,7 @@ function validateCheckpointDescriptor(descriptor) {
   if (fieldReasons.length > 0) {
     return checkpointResult(OUTCOME.CORRUPT_DESCRIPTOR, fieldReasons);
   }
-  if (descriptor.envelopeVersion !== RAFT_CHECKPOINT_ENVELOPE_VERSION) {
-    return checkpointResult(
-      OUTCOME.UNSUPPORTED_ENVELOPE_VERSION,
-      [`envelopeVersion:${descriptor.envelopeVersion}`],
-    );
-  }
-  if (!SUPPORTED_PAYLOAD_KINDS.includes(descriptor.payloadKind)) {
-    return checkpointResult(
-      OUTCOME.UNSUPPORTED_PAYLOAD_KIND,
-      [`payloadKind:${descriptor.payloadKind}`],
-    );
-  }
-  if (descriptor.payloadVersion !==
-      RAFT_CHECKPOINT_PAYLOAD_VERSION[descriptor.payloadKind]) {
-    return checkpointResult(
-      OUTCOME.UNSUPPORTED_PAYLOAD_KIND,
-      [`payloadVersion:${descriptor.payloadVersion}`],
-    );
-  }
+  if (!declaredFormat) return unsupportedCheckpointFormat(descriptor);
   if (raftRsImage && !raftRsDescriptorMatchesEnvelope(descriptor)) {
     return checkpointResult(OUTCOME.CORRUPT_DESCRIPTOR,
       [RAFT_RS_CHECKPOINT_REASON.DESCRIPTOR]);
@@ -306,6 +318,7 @@ function matchCheckpointIdentity(descriptor, expected) {
 
 export {
   buildCheckpointDescriptor,
+  checkpointDescriptorDigest,
   checkpointResult,
   matchCheckpointIdentity,
   validateCheckpointDescriptor,

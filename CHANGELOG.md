@@ -25,6 +25,7 @@ releases without a compatibility guarantee.
   accelerates fresh cluster formation under the 240 s comparative readiness contract by removing duplicate local CDC applies, eliminating main-thread ELU churn during startup, memoizing readiness snapshot inputs per live `clusterIncarnationFence`, and serializing `reconcileReservations()` in single-flight.
 
 ### Fixed
+- A learner can finish installing a Raft checkpoint when periodic retention runs during publication. The writer protects the new generation through durable completion and preserves the previous recovery image on failure.
 - Managed splits and merges wait for prepared transactions and locking reads on each source before taking its first snapshot. An acknowledged transaction is included in the replacement partitions even when its commit was delayed during cutover.
 - Replica maintenance and seed registration use the scheduler supplied by the replica or node. Cooperative maintenance yields preserve the native event-loop check phase and seed election fairness.
 - **Bulk-load Raft snapshot-cadence event-loop starvation and write-key normalization overhead (`src/raft/`, `src/query/`):**

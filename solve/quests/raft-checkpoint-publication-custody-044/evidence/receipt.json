@@ -1,0 +1,62 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "sourceBase": "463892ed3f4c35715a72344883301a0ca558fc89",
+  "testedTree": "152e5772a738257883bc506ea0da0050457a1270",
+  "scope": "Final local checkpoint repair. After a commit-time decision-boundary check refused raw null/empty state, the reservation owner now answers acquired true/false and the cancelled receiver uses its existing abort reasons default. Four classified files passed 60 runner-counted assertions, including the complete before/after learner and eight lifecycle cases. All 24 changed file hashes matched before/after execution; the commit hook and scoped static checks passed. Prior formation and separate message-group checks remain attributed to their own tested tree. Release certification is separate.",
+  "archiveManifestSha256": "53cdd38f22daacb4c2b3882b9a99afdbd58808c344d9bad7e9dbd152c9a90e0b",
+  "archiveFiles": 20,
+  "receipts": [
+    {
+      "id": "organic-learner-publication-versus-periodic-retention",
+      "passed": true,
+      "testFile": "test/raft/checkpoint-publication-learner-catchup.test.js",
+      "observed": "Real service cadence inspected before the descriptor rename and returned below_threshold. The same schedule on the predecessor lost the payload. On the corrected source the receiving learner installed the sealed image. The matched serial cadence compacted.",
+      "evidence": "checkpoint-custody/ownership/focused.log"
+    },
+    {
+      "id": "interrupted-publication-restart-and-reclamation",
+      "passed": true,
+      "testFile": "test/raft/checkpoint-publication-interruption.test.js",
+      "observed": "Three separate native processes died before payload rename, between payload and descriptor, and after descriptor rename. Cold reads and the subsequent normal sweep preserved generation 1, removed abandoned partial/staged work and bounded recovery after generation 3.",
+      "evidence": "checkpoint-custody/ownership/focused.log"
+    },
+    {
+      "id": "competing-same-generation-publishers",
+      "passed": true,
+      "testFile": "test/raft/checkpoint-publication-interruption.test.js",
+      "observed": "A conflicting writer was busy during publication and refused after durable completion. Exact replay reused the same payload inode; both ordered SQLite rows retained the original content.",
+      "evidence": "checkpoint-custody/ownership/focused.log"
+    },
+    {
+      "id": "previous-checkpoint-durability-and-retirement",
+      "passed": true,
+      "testFile": "test/raft/checkpoint-publication-interruption.test.js",
+      "observed": "A real retirement request refused while the generation was protected. Injected rename, validation-worker EIO and directory-fsync failures released custody and preserved the previous recovery image. A retry synced the container into the replica DB directory; failing that sync on an existing seal preserved both files.",
+      "evidence": "checkpoint-custody/ownership/focused.log"
+    },
+    {
+      "id": "installed-learner-row-conservation-replication-and-promotion",
+      "passed": true,
+      "testFile": "test/raft/checkpoint-publication-learner-catchup.test.js",
+      "observed": "Both before/after inspection schedules installed the exact descriptor and all three ordered rows, replicated a fourth write, and committed learner promotion on both leader and learner.",
+      "evidence": "checkpoint-custody/ownership/focused.log"
+    }
+  ],
+  "predecessor": {
+    "originalMatchedFailureAndControl": "transaction-matrix-tv/c8e993fea320caf3fb2304cc6026bedb5de50ad806e5ef630a0fbee75de4edd2",
+    "strengthenedFailureAndControl": "checkpoint-strengthened-predecessor/0ed2a5c7c91d3119e41c64416fa1fa04b6047791c54282d780b2157197af91a7"
+  },
+  "gcpMeasuredCommit": "6378c4fa6cbac5e1058fbef2a81e6093cb045106",
+  "limits": [
+    "Process exits and injected I/O errors do not simulate device power loss.",
+    "The canonical data-directory lock serializes live OS-process ownership.",
+    "Retention recognizes published file pairs. It does not validate every historical payload digest in every sweep."
+  ],
+  "priorFocusedTree": {
+    "testedTree": "d155b33cb43999c5582adbe4a83a06ae62848ed9",
+    "scope": "Bounded local checkpoint custody and lifecycle. Six files passed with 130 runner-counted assertions. Checksums of the 24 changed source/test files matched before and after the run. Release certification is separate.",
+    "archiveManifestSha256": "c972260c10901d00fe1236fc886655d18f7327bfa1397d230b481b75ae525070",
+    "archiveFiles": 118
+  }
+}

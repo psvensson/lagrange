@@ -11,7 +11,7 @@ import {NUM, TIME_MS} from '../constants/index.js';
 const MESSAGE_GROUP_LEARNER_JOIN_DESCRIPTOR = Object.freeze({
   KIND: 'message_group_learner_join_descriptor',
   KEYS: Object.freeze(['kind', 'groupId', 'stamp', 'generationIndex',
-    'checkpointIdentity']),
+    'checkpointIdentity', 'checkpointDescriptorDigest']),
 });
 
 // What a join that opened its learner answers. RUNNING only after the group's

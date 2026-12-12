@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import {ENTITY_TYPE} from '../constants/addresses.js';
 import {ensureDirectory, exactKeys, fsyncDirectory, readCanonicalJson,
   writeAtomicDurable} from '../runtime/oci-host-agent-durable-files.js';
-import {RAFT_CHECKPOINT_PAYLOAD_FILE, RAFT_CHECKPOINT_PAYLOAD_KIND,
+import {RAFT_CHECKPOINTS_DIRNAME, RAFT_CHECKPOINT_PAYLOAD_FILE, RAFT_CHECKPOINT_PAYLOAD_KIND,
   RAFT_CHECKPOINT_PAYLOAD_SIDECAR_SUFFIXES,
   RAFT_CHECKPOINT_VALIDATION_OUTCOME} from './snapshot-checkpoint-constants.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
@@ -30,8 +30,8 @@ import {RAFT_SNAPSHOT_INSTALL_DIRNAME, RAFT_SNAPSHOT_INSTALL_DETAIL,
   RAFT_SNAPSHOT_INSTALL_REJECTION, RAFT_SNAPSHOT_INSTALL_STAGING_FILE,
   RAFT_SNAPSHOT_INSTALL_STATE} from './snapshot-install-constants.js';
 import {assertStorageArtifactsUnlinkSafe} from '../storage/retained-read-view-custody.js';
-import {hasInProcessCheckpointPins, isCatchupInstallActive,
-  listCheckpointGenerations, removeGenerationDirectory} from './snapshot-retention.js';
+import {acquireCheckpointRead, hasInProcessCheckpointPins, isCatchupInstallActive,
+  listCheckpointGenerations, recoverCheckpointStages, removeGenerationDirectory} from './snapshot-retention.js';
 
 const OUTCOME = RAFT_SNAPSHOT_INSTALL_OUTCOME;
 const STATE = RAFT_SNAPSHOT_INSTALL_STATE;
@@ -39,7 +39,6 @@ const REJECTION = RAFT_SNAPSHOT_INSTALL_REJECTION;
 const INSTALL_ID_BYTES = 16;
 const MARKER_ERROR_CODE = 'RAFT_SNAPSHOT_INSTALL_MARKER_CORRUPT';
 const DB_EXTENSION = '.db';
-const RAFT_CHECKPOINTS_DIRNAME = 'checkpoints';
 const CATCHUP_INSTALL_ACTIVE_OUTCOME = 'catchup_install_active';
 const CHECKPOINT_GENERATION_PINNED_OUTCOME = 'checkpoint_generation_pinned';
 const CHECKPOINT_PIN_CLEAR = Object.freeze({pinned: false, entry: null});
@@ -52,7 +51,6 @@ const ABSENT_PREINSTALL_DIGEST = 'absent';
 const INSTALL_MARKER_KINDS = new Set(
   Object.values(RAFT_SNAPSHOT_INSTALL_MARKER_KIND));
 const MEMORY_DB_PATH = ':memory:';
-
 function installResult(outcome, detail = {}) {
   return Object.freeze({outcome, ...detail});
 }
@@ -544,10 +542,7 @@ function swapPreparedInstall(checkpointsRoot, replicaDbPath, marker,
   return true;
 }
 
-// A fresh-create image commits only through the CREATE admission owner: the
-// swap runs on that owner's authoritative operation-row read, which also
-// re-requires the caller's admission basis (options.createAdmissionBasis, the
-// columns a message-group learner's recorded fact and open admission hold).
+// Fresh CREATE swaps through the admission owner's authoritative read and rechecks its basis.
 async function commitPreparedInstall(options, marker, verifiedCheckpoint) {
   const freshCreate =
     marker.kind === RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FRESH_CREATE;
@@ -614,30 +609,39 @@ async function prepareInstallAdmissionAndMarker(
 }
 
 async function requestSnapshotInstall(options) {
-  const {replicaDbPath, checkpointsRoot, generationIndex, expectedIdentity} = options;
+  const {checkpointsRoot, generationIndex, replicaDbPath} = options;
   if (replicaDbPath === MEMORY_DB_PATH) {
-    return installResult(OUTCOME.REJECTED, {
-      reason: REJECTION.WORKER_PATH_UNSUPPORTED});
+    return installResult(OUTCOME.REJECTED, {reason: REJECTION.WORKER_PATH_UNSUPPORTED});
   }
   const checkpointDir = path.join(checkpointsRoot, String(generationIndex));
+  const pin = acquireCheckpointRead(checkpointDir);
+  if (!pin.acquired) {
+    return installResult(OUTCOME.REJECTED, {reason: REJECTION.CHECKPOINT_UNAVAILABLE});
+  }
+  try {
+    return await installPinnedSnapshot(options, checkpointDir);
+  } finally {
+    pin.release();
+  }
+}
+
+async function installPinnedSnapshot(options, checkpointDir) {
+  const {checkpointsRoot, generationIndex, expectedIdentity} = options;
   const validation = await readCheckpointAsync({checkpointDir, expectedIdentity});
   const installId = randomBytes(INSTALL_ID_BYTES).toString('hex');
   const rejectionMarkerKind = options.createAdmissionOwner ?
     RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FRESH_CREATE :
     RAFT_SNAPSHOT_INSTALL_MARKER_KIND.RAFT_RS_FOLLOWER_CATCHUP;
-  if (validation.outcome !== RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID) {
+  const {descriptor} = validation;
+  const valid = validation.outcome === RAFT_CHECKPOINT_VALIDATION_OUTCOME.VALID;
+  if (!valid || descriptor.payloadKind !== RAFT_CHECKPOINT_PAYLOAD_KIND.RAFT_RS_REPLICA_IMAGE) {
     return rejectInvalidCheckpoint(options, installId, generationIndex,
-      validation.outcome, rejectionMarkerKind);
-  }
-  if (validation.descriptor.payloadKind !==
-      RAFT_CHECKPOINT_PAYLOAD_KIND.RAFT_RS_REPLICA_IMAGE) {
-    return rejectInvalidCheckpoint(options, installId, generationIndex,
-      RAFT_CHECKPOINT_VALIDATION_OUTCOME.UNSUPPORTED_PAYLOAD_KIND,
+      valid ? RAFT_CHECKPOINT_VALIDATION_OUTCOME.UNSUPPORTED_PAYLOAD_KIND : validation.outcome,
       rejectionMarkerKind);
   }
-  const followerCatchup = isFollowerCatchupInstall(options, validation.descriptor);
+  const followerCatchup = isFollowerCatchupInstall(options, descriptor);
   const admission = await prepareInstallAdmissionAndMarker(
-    options, validation.descriptor, installId, generationIndex, followerCatchup);
+    options, descriptor, installId, generationIndex, followerCatchup);
   if (!admission.ok) return admission.rejection;
   const {marker, receiverDetail} = admission;
   writeMarker(checkpointsRoot, marker);
@@ -646,14 +650,12 @@ async function requestSnapshotInstall(options) {
   const staged = await runSnapshotWorkerTask(SNAPSHOT_WORKER_TASK.STAGE_INSTALL, {
     sourcePayloadPath: path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE),
     stagingPayloadPath: stagedFile,
-    expectedPayloadDigest: validation.descriptor.payloadDigest,
+    expectedPayloadDigest: descriptor.payloadDigest,
   });
-  if (!staged.ok) {
-    return rejectInstall(checkpointsRoot, marker, REJECTION.STAGING_DIGEST_MISMATCH);
-  }
+  if (!staged.ok) return rejectInstall(checkpointsRoot, marker, REJECTION.STAGING_DIGEST_MISMATCH);
   const stagingDb = new Database(stagedFile);
   try {
-    populateStagedInstallDb({stagingDb, descriptor: validation.descriptor,
+    populateStagedInstallDb({stagingDb, descriptor,
       options, marker, followerCatchup, receiverDetail});
   } finally {
     stagingDb.close();
@@ -732,11 +734,9 @@ function resolveStagedMarker(checkpointsRoot, replicaDbPath, marker,
 
 function resolvePendingSnapshotInstall(options) {
   const {replicaDbPath} = options;
-  const checkpointsRoot = options.checkpointsRoot ||
-    resolveReplicaCheckpointsRoot(replicaDbPath);
-  if (!fs.existsSync(markerPath(checkpointsRoot))) {
-    return installResult(OUTCOME.NO_INSTALL);
-  }
+  const checkpointsRoot = options.checkpointsRoot || resolveReplicaCheckpointsRoot(replicaDbPath);
+  recoverCheckpointStages(checkpointsRoot);
+  if (!fs.existsSync(markerPath(checkpointsRoot))) return installResult(OUTCOME.NO_INSTALL);
   const marker = readMarker(checkpointsRoot);
   if (marker.state === STATE.STAGING) {
     if (!stagingBelongsToMarker(checkpointsRoot, marker)) {

@@ -28,6 +28,7 @@ import {readRaftRsPeerIdentityReservations} from './raft-rs-peer-identity.js';
 import {
   computeRaftRsMaxCommittedHlc,
   hasPendingPreparedParticipantTransactions,
+  isPayloadCorruption,
   scrubRaftRsCheckpointPayload,
   validateRaftRsPayloadTables,
 } from './snapshot-application-content.js';
@@ -58,6 +59,8 @@ const DIGEST_PREFIX = 'sha256:';
 const DIGEST_ENCODING = 'hex';
 const FILE_MODE = 0o600;
 const DIRECTORY_MODE = 0o700;
+const FILE_NOT_FOUND = 'ENOENT';
+const SQLITE_SCHEMA_ERROR = 'SQLITE_ERROR';
 const TEMP_TOKEN_BYTES = 8;
 const NO_COMMITTED_HLC = '0';
 const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
@@ -250,37 +253,28 @@ function sidecarPaths(payloadPath) {
     (suffix) => `${payloadPath}${suffix}`);
 }
 
-function readDescriptorFile(descriptorPath) {
-  try {
-    return Object.freeze({
-      readable: true,
-      value: readCanonicalJson(descriptorPath, VALIDATION.CORRUPT_DESCRIPTOR),
-    });
-  } catch (error) {
-    return unreadableFact(error);
-  }
-}
-
 function readCheckpointDescriptorSync(checkpointDir) {
-  const descriptorPath = path.join(
-    checkpointDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE);
-  if (!fs.existsSync(descriptorPath)) {
-    return checkpointResult(
-      VALIDATION.PARTIAL, [VALIDATION_REASON.DESCRIPTOR_MISSING]);
+  let descriptor;
+  try {
+    descriptor = readCanonicalJson(path.join(checkpointDir, RAFT_CHECKPOINT_DESCRIPTOR_FILE),
+      VALIDATION.CORRUPT_DESCRIPTOR, {preserveIoErrors: true});
+  } catch (error) {
+    if (error?.code === FILE_NOT_FOUND) {
+      return checkpointResult(VALIDATION.PARTIAL, [VALIDATION_REASON.DESCRIPTOR_MISSING]);
+    }
+    if (error?.code === VALIDATION.CORRUPT_DESCRIPTOR) {
+      return checkpointResult(VALIDATION.CORRUPT_DESCRIPTOR, [VALIDATION_REASON.DESCRIPTOR_BYTES]);
+    }
+    throw error;
   }
-  const parsed = readDescriptorFile(descriptorPath);
-  if (!parsed.readable) {
-    return checkpointResult(
-      VALIDATION.CORRUPT_DESCRIPTOR, [VALIDATION_REASON.DESCRIPTOR_BYTES]);
-  }
-  const structural = validateCheckpointDescriptor(parsed.value);
+  const structural = validateCheckpointDescriptor(descriptor);
   if (structural.outcome !== VALIDATION.VALID) {
     return structural;
   }
   return Object.freeze({
     outcome: VALIDATION.VALID,
     reasons: Object.freeze([]),
-    descriptor: parsed.value,
+    descriptor,
   });
 }
 
@@ -300,6 +294,9 @@ function readPayloadPeerReservations(payloadDb) {
       value: readRaftRsPeerIdentityReservations(payloadDb),
     });
   } catch (error) {
+    if (error?.code && error.code !== SQLITE_SCHEMA_ERROR && !isPayloadCorruption(error)) {
+      throw error;
+    }
     return unreadableFact(error);
   }
 }
@@ -335,18 +332,19 @@ function validateCheckpointSync({checkpointDir, expectedIdentity, skipDigest = f
   }
   const descriptor = read.descriptor;
   const payloadPath = path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
-  if (!fs.existsSync(payloadPath)) {
+  const payloadStat = fs.statSync(payloadPath, {throwIfNoEntry: false});
+  if (!payloadStat) {
     return checkpointResult(
       VALIDATION.PARTIAL, [VALIDATION_REASON.PAYLOAD_MISSING]);
   }
   const staleSidecars = sidecarPaths(payloadPath)
-    .filter((sidecar) => fs.existsSync(sidecar));
+    .filter((sidecar) => fs.lstatSync(sidecar, {throwIfNoEntry: false}));
   if (staleSidecars.length > 0) {
     return checkpointResult(
       VALIDATION.CORRUPT_PAYLOAD, [VALIDATION_REASON.STALE_SIDECAR]);
   }
   if (skipDigest) {
-    if (fs.statSync(payloadPath).size !== descriptor.payloadByteLength) {
+    if (payloadStat.size !== descriptor.payloadByteLength) {
       return checkpointResult(
         VALIDATION.CORRUPT_PAYLOAD, [VALIDATION_REASON.BYTE_LENGTH]);
     }

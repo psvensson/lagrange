@@ -25,6 +25,7 @@ import {
 } from './snapshot-checkpoint-constants.js';
 import {LoggingService} from '../logging/logging-service.js';
 import {readCheckpointAsync} from './snapshot-checkpoint-store.js';
+import {acquireCheckpointRead} from './snapshot-retention.js';
 import {describeThrownValue} from './thrown-value-description.js';
 import {
   createSnapshotTransferReceiver,
@@ -299,19 +300,31 @@ async function openSnapshotTransferSender(options) {
   const chunkSizeBytes =
     options.chunkSizeBytes || RAFT_SNAPSHOT_TRANSFER_CHUNK_SIZE_BYTES;
   const checkpointDir = path.join(checkpointsRoot, String(generationIndex));
-  const read = await readCheckpointAsync({checkpointDir});
-  if (read.outcome !== VALIDATION.VALID) {
-    return Object.freeze({
-      opened: false,
-      reason: ABORT.GENERATION_UNAVAILABLE,
-      reasons: read.reasons,
+  const pin = acquireCheckpointRead(checkpointDir);
+  if (!pin.acquired) return unavailableSender();
+  let handle;
+  try {
+    const read = await readCheckpointAsync({checkpointDir});
+    if (read.outcome !== VALIDATION.VALID) {
+      return unavailableSender(read.reasons);
+    }
+    const payloadPath = path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
+    handle = await fs.promises.open(payloadPath, 'r');
+    return createPinnedTransferSender({
+      descriptor: read.descriptor, chunkSizeBytes, transferId, handle, pin,
     });
+  } finally {
+    if (!handle) pin.release();
   }
-  const descriptor = read.descriptor;
+}
+
+function unavailableSender(reasons = []) {
+  return Object.freeze({opened: false, reason: ABORT.GENERATION_UNAVAILABLE, reasons});
+}
+
+function createPinnedTransferSender({descriptor, chunkSizeBytes, transferId, handle, pin}) {
   const chunkCount = snapshotTransferChunkCount(
     descriptor.payloadByteLength, chunkSizeBytes);
-  const payloadPath = path.join(checkpointDir, RAFT_CHECKPOINT_PAYLOAD_FILE);
-  const handle = await fs.promises.open(payloadPath, 'r');
   let open = true;
   const sender = Object.freeze({
     descriptor,
@@ -358,7 +371,11 @@ async function openSnapshotTransferSender(options) {
     async close() {
       if (open) {
         open = false;
-        await handle.close();
+        try {
+          await handle.close();
+        } finally {
+          pin.release();
+        }
       }
     },
   });

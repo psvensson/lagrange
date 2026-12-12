@@ -19,16 +19,16 @@
     "services-runtime": 196,
     "solver-tooling": 8,
     "storage-partition": 303,
-    "storage-raft": 180,
+    "storage-raft": 182,
     "test-infrastructure": 195,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3091,
-  "digest": "fnv1a32-e1271975",
+  "censusSize": 3093,
+  "digest": "fnv1a32-eecb9d28",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0cb5acf1",
+  "observationDigest": "fnv1a32-3504ad01",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -2001,6 +2001,8 @@
     "test/raft/authoritative-row-mutation-outcome-classifier.test.js": "storage-raft",
     "test/raft/bulk-snapshot-socket-lifecycle-and-timeout.test.js": "storage-raft",
     "test/raft/bulk-transfer-socket-adapter.test.js": "storage-raft",
+    "test/raft/checkpoint-publication-interruption.test.js": "storage-raft",
+    "test/raft/checkpoint-publication-learner-catchup.test.js": "storage-raft",
     "test/raft/effective-static-timing-profile.test.js": "storage-raft",
     "test/raft/leader-activation-gate.test.js": "storage-raft",
     "test/raft/leader-activation-scheduler.test.js": "storage-raft",
@@ -16502,6 +16504,7 @@
         "src/bootstrap/shared/partition-service-construction.js",
         "src/bootstrap/system-table-schemas-constants.js",
         "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/constants/index.js",
         "src/node/replica-handler-membership-recovery-decision.js",
         "src/partition/partition-committed-statement-outcome.js",
         "src/partition/partition-coordinator-settlement-constants.js",
@@ -16511,6 +16514,7 @@
         "src/partition/partition-participant-transaction-pause.js",
         "src/partition/partition-participant-transaction-request.js",
         "src/partition/partition-participant-transaction-store.js",
+        "src/partition/partition-service-raft-membership-administration.js",
         "src/partition/partition-snapshot-cadence.js",
         "src/partition/partition-transaction-determinism-constants.js",
         "src/partition/partition-transaction-determinism.js",
@@ -16524,6 +16528,7 @@
         "src/raft/raft-rs-application-transaction-owner.js",
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-operation-constants.js",
         "test/partition/committed-operation-gateway-fixture.js",
         "test/partition/participant-release-tx1-decision-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
@@ -24257,6 +24262,36 @@
         "src/control-plane/control-plane-readiness-constants.js",
         "src/control-plane/projection-readiness-constants.js",
         "test/test-helpers/canonical-system-metadata-seed.js"
+      ]
+    },
+    "test/raft/checkpoint-publication-interruption.test.js": {
+      "files": [
+        "test/raft/checkpoint-publication-crash-child.js",
+        "test/raft/checkpoint-publication-read-fault.js"
+      ]
+    },
+    "test/raft/checkpoint-publication-learner-catchup.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/shared/snapshot-catchup-wiring.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/bootstrap/system-table-workflow-schema-definitions.js",
+        "src/constants/index.js",
+        "src/node/replica-handler-membership-recovery-decision.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-service-raft-membership-administration.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/raft/snapshot-checkpoint-store.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
     "test/raft/effective-static-timing-profile.test.js": {

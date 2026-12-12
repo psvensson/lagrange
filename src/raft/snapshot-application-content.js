@@ -266,6 +266,7 @@ function validateRaftRsPayloadTables(payloadDb, descriptor) {
 }
 
 export {
+  isPayloadCorruption,
   computeRaftRsMaxCommittedHlc,
   hasPendingPreparedParticipantTransactions,
   scrubRaftRsCheckpointPayload,

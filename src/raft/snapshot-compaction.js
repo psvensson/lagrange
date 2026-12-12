@@ -15,6 +15,7 @@ import {
   RAFT_CHECKPOINT_VALIDATION_OUTCOME,
 } from './snapshot-checkpoint-constants.js';
 import {readCheckpoint, readCheckpointAsync} from './snapshot-checkpoint-store.js';
+import {acquireCheckpointRead} from './snapshot-retention.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
 import {requireCompactedEffectsPrune} from './raft-rs-snapshot-witness.js';
 
@@ -214,6 +215,20 @@ async function compactRaftRsCommittedEntriesAsync(db, groupId, request,
   if (checked.refusal !== null) {
     return checked.refusal;
   }
+  const checkpointDir = checked.proof?.checkpointDir;
+  if (typeof checkpointDir !== COMPACTION_TYPEOF.STRING || !checkpointDir.length) {
+    return compactionRefusal(OUTCOME.SNAPSHOT_PROOF_MISSING);
+  }
+  const pin = acquireCheckpointRead(checkpointDir);
+  if (!pin.acquired) return compactionRefusal(OUTCOME.SNAPSHOT_PROOF_MISSING);
+  try {
+    return await compactWithPinnedProof(db, groupId, request, checked, pruneCompactedEffectsIn);
+  } finally {
+    pin.release();
+  }
+}
+
+async function compactWithPinnedProof(db, groupId, request, checked, pruneCompactedEffectsIn) {
   const validated = await validateRaftRsCompactionProofAsync(
     db, groupId, checked.toIndex, checked.proof);
   if (validated.refusal) {

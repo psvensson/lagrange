@@ -92,14 +92,14 @@ function requireDirectoryStorage(directory, errorCode) {
   }
 }
 
-function requireFileStorage(file, errorCode) {
+function requireFileStorage(file, errorCode, preserveIoErrors = false) {
   try {
     const metadata = fs.lstatSync(file);
     if (!metadata.isFile() || (metadata.mode & PERMISSION_MASK) !== FILE_MODE) {
       durableStateError(errorCode);
     }
   } catch (error) {
-    if (error?.code === errorCode) throw error;
+    if (preserveIoErrors || error?.code === errorCode) throw error;
     durableStateError(errorCode);
   }
 }
@@ -145,15 +145,17 @@ function appendDurable(file, bytes) {
   fsyncDirectory(path.dirname(file));
 }
 
-function readCanonicalJson(file, errorCode) {
+function readCanonicalJson(file, errorCode, {preserveIoErrors = false} = {}) {
+  let readingStorage = true;
   try {
-    requireFileStorage(file, errorCode);
+    requireFileStorage(file, errorCode, preserveIoErrors);
     const bytes = fs.readFileSync(file);
+    readingStorage = false;
     const value = parseExactOciHostAgentJson(bytes);
     if (!bytes.equals(canonicalJsonBytes(value))) durableStateError(errorCode);
     return value;
   } catch (error) {
-    if (error?.code === errorCode) throw error;
+    if (error?.code === errorCode || (preserveIoErrors && readingStorage)) throw error;
     durableStateError(errorCode);
   }
 }
