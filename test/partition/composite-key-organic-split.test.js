@@ -33,6 +33,13 @@ import {
   findPersistedTransitionOverlap,
   resolvePartitionRowKeyRange,
 } from '../../src/partition/partition-transition-overlap-guard.js';
+import {
+  openInMemorySplitSnapshotDatabase,
+} from '../../src/partition/partition-split-snapshot-reader.js';
+import {
+  RANGE_ORDER_OUTCOME,
+  orderResolvedPartitionsByKeyRange,
+} from '../../src/query/distributed/range-ordered-limit-scan.js';
 import {PartitionResolver} from '../../src/query/partition-resolver.js';
 import {QUERY_ERROR_MSG} from '../../src/query/query-constants.js';
 import {buildWorkflow} from './managed-split-workflow-test-helpers.js';
@@ -173,9 +180,9 @@ test('encodePartitionBoundaryForStorage round-trips composite tuples and fails c
   t.end();
 });
 
-test('calculateMedianKey computes pure compound-key median tuple without entity snapping for multi-entity and hot single-entity partitions', async (t) => {
+test('calculateMedianKey aligns multi-prefix composite splits on a leading-key prefix boundary and preserves full-arity splits for single-prefix hot partitions', async (t) => {
   const manager = new PartitionSplitMergeManager();
-  // 12 rows across 3 entities (4 events each): medianOffset = 6 -> ['acc-002', 'ev-003']
+  // 12 rows across 3 distinct leading keys (4 rows each): medianOffset = 6 -> ['acc-002']
   const multiEntityRows = [
     ...['ev-001', 'ev-002', 'ev-003', 'ev-004'].map((ev) => ({
       account_id: 'acc-001', event_id: ev, amount_cents: 100, flagged: 0,
@@ -188,6 +195,16 @@ test('calculateMedianKey computes pure compound-key median tuple without entity 
     })),
   ];
   const multiDb = createEventsDb(multiEntityRows);
+  // Skewed partition where the minimum leading key holds > 50% of rows -> splits at next distinct leading key
+  const skewedRows = [
+    ...['ev-001', 'ev-002', 'ev-003', 'ev-004', 'ev-005', 'ev-006'].map((ev) => ({
+      account_id: 'acc-001', event_id: ev, amount_cents: 100, flagged: 0,
+    })),
+    ...['ev-001', 'ev-002'].map((ev) => ({
+      account_id: 'acc-002', event_id: ev, amount_cents: 200, flagged: 0,
+    })),
+  ];
+  const skewedDb = createEventsDb(skewedRows);
   const hotRows = Array.from({length: 10}, (_, index) => ({
     account_id: 'acc-hot',
     event_id: `ev-${String(index + 1).padStart(3, '0')}`,
@@ -205,8 +222,20 @@ test('calculateMedianKey computes pure compound-key median tuple without entity 
     );
     t.same(
       multiMedian,
-      ['acc-002', 'ev-003'],
-      'generic composite split computes pure median tuple at floor(N/2) without leading-key snapping',
+      ['acc-002'],
+      'multi-prefix composite split aligns on leading-key prefix tuple instead of splitting mid-group',
+    );
+
+    const skewedMedian = await manager.calculateMedianKey(
+      'account_events-skewed',
+      createSqlitePartitionService(skewedDb, {start: null, end: null}),
+      TABLE_NAME,
+      COMPOSITE_PK,
+    );
+    t.same(
+      skewedMedian,
+      ['acc-002'],
+      'skewed leading-key partition advances to the next distinct leading key so both halves stay non-empty',
     );
 
     const hotMedian = await manager.calculateMedianKey(
@@ -218,16 +247,17 @@ test('calculateMedianKey computes pure compound-key median tuple without entity 
     t.same(
       hotMedian,
       ['acc-hot', 'ev-006'],
-      'single-entity hot partition splits cleanly at the pure compound median tuple',
+      'single-prefix hot partition splits cleanly at the full compound median tuple',
     );
   } finally {
     multiDb.close();
+    skewedDb.close();
     hotDb.close();
     manager.shutdown();
   }
 });
 
-test('recursive 1 -> 2 -> 4 composite splits preserve exact contiguous range coverage and PartitionResolver prefix pruning and point routing', async (t) => {
+test('recursive 1 -> 2 -> 4 composite splits preserve exact contiguous range coverage and strict single-partition prefix pruning at split boundaries', async (t) => {
   const manager = new PartitionSplitMergeManager();
   const allRows = [];
   for (let accountIdx = 1; accountIdx <= 4; accountIdx += 1) {
@@ -254,7 +284,21 @@ test('recursive 1 -> 2 -> 4 composite splits preserve exact contiguous range cov
       tableId: TABLE_ID,
       primaryKeyColumn: COMPOSITE_PK,
     });
-    t.same(split1.medianKey, ['acc-003', 'ev-001']);
+    t.same(split1.medianKey, ['acc-003']);
+
+    // Snapshot range iterators partition rows disjointly and exhaustively for prefix split keys
+    const snapDb = openInMemorySplitSnapshotDatabase(rootDb, TABLE_NAME);
+    const snapIterators = snapDb.openSplitRangeIterators({
+      primaryKeyColumn: COMPOSITE_PK,
+      splitKey: encodePartitionBoundaryForStorage(split1.medianKey),
+    });
+    t.ok(snapIterators, 'snapshot range iterators accept leading-key prefix composite split keys');
+    const leftSnapRows = [...snapIterators.left];
+    const rightSnapRows = [...snapIterators.right];
+    t.equal(leftSnapRows.length, 8);
+    t.equal(rightSnapRows.length, 8);
+    t.ok(leftSnapRows.every((r) => r.account_id < 'acc-003'));
+    t.ok(rightSnapRows.every((r) => r.account_id >= 'acc-003'));
 
     // Persist bounds via canonical storage encoder (JSON strings) as ManagedSplitWorkflow does
     const persistedLeft1 = {
@@ -354,17 +398,71 @@ test('recursive 1 -> 2 -> 4 composite splits preserve exact contiguous range cov
     );
     t.same([...seenCounts.values()], [4, 4, 4, 4]);
 
-    // Prefix pruning: WHERE account_id = 'acc-001' prunes strictly to 1 partition
-    const acc1Partitions = resolver.resolvePartitions(
+    // Prefix pruning: EVERY leading key — including exact split boundaries acc-002/003/004 — prunes to strictly 1 partition
+    for (let idx = 0; idx < 4; idx += 1) {
+      const accountId = `acc-${String(idx + 1).padStart(3, '0')}`;
+      const matched = resolver.resolvePartitions(
+        TABLE_NAME,
+        buildEqAst('account_id', accountId),
+        persistedLeafPartitions,
+        {tableInfo},
+      );
+      t.same(
+        matched,
+        [persistedLeafPartitions[idx].partition_id],
+        `leading-prefix predicate for ${accountId} prunes strictly to 1 partition`,
+      );
+    }
+
+    // Keyset pagination disjunction over prefix-bounded partitions prunes strictly
+    const keysetAst = {
+      type: 'binary',
+      operator: 'OR',
+      left: {
+        type: 'binary',
+        operator: '>',
+        left: {type: 'column_ref', column: 'account_id'},
+        right: {type: 'literal', value: 'acc-003'},
+      },
+      right: {
+        type: 'binary',
+        operator: 'AND',
+        left: buildEqAst('account_id', 'acc-003'),
+        right: {
+          type: 'binary',
+          operator: '>',
+          left: {type: 'column_ref', column: 'event_id'},
+          right: {type: 'literal', value: 'ev-002'},
+        },
+      },
+    };
+    const keysetMatched = resolver.resolvePartitions(
       TABLE_NAME,
-      buildEqAst('account_id', 'acc-001'),
+      keysetAst,
       persistedLeafPartitions,
       {tableInfo},
     );
     t.same(
-      acc1Partitions,
-      [persistedLeafPartitions[0].partition_id],
-      'leading-prefix predicate prunes to 1 partition for non-boundary entity',
+      keysetMatched,
+      [persistedLeafPartitions[2].partition_id, persistedLeafPartitions[3].partition_id],
+      'composite keyset pagination prunes prefix-bounded partitions strictly before the cursor',
+    );
+
+    // Range-ordered LIMIT scan recognizes prefix-bounded partitions as strictly ordered
+    const scanOrder = orderResolvedPartitionsByKeyRange(
+      persistedLeafPartitions.map((p) => ({partitionId: p.partition_id, meta: p})),
+      tableInfo,
+      tableInfo.schema,
+      'ASC',
+    );
+    t.equal(
+      scanOrder.outcome,
+      RANGE_ORDER_OUTCOME.ORDERED,
+      'range-ordered LIMIT scan accepts prefix-bounded composite partitions',
+    );
+    t.same(
+      scanOrder.partitionIds,
+      persistedLeafPartitions.map((p) => p.partition_id),
     );
 
     // Full composite point query prunes strictly to 1 partition even at split boundaries

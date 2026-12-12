@@ -103,7 +103,8 @@ function coerceKeysetValue(rawValue, colType) {
 }
 
 function compareTupleAgainstPrefix(boundTuple, cursor) {
-  for (let i = ZERO; i < cursor.length; i += ONE) {
+  const sharedLength = Math.min(boundTuple.length, cursor.length);
+  for (let i = ZERO; i < sharedLength; i += ONE) {
     const compared = safeCompareRoutingKeys(boundTuple[i], cursor[i]);
     if (compared.status !== COMPARE_STATUS.COMPARABLE) {
       return compared;
@@ -112,7 +113,10 @@ function compareTupleAgainstPrefix(boundTuple, cursor) {
       return compared;
     }
   }
-  return {status: COMPARE_STATUS.COMPARABLE, cmp: ZERO};
+  return {
+    status: COMPARE_STATUS.COMPARABLE,
+    cmp: boundTuple.length < cursor.length ? -ONE : ZERO,
+  };
 }
 
 function extractBranchKeyComparison(

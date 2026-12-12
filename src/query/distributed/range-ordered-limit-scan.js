@@ -203,7 +203,8 @@ function decodeCompositeBound(rawBound, expectedLength) {
   }
   const valid = parseError === null &&
     Array.isArray(parsed) &&
-    parsed.length === expectedLength;
+    parsed.length >= ONE &&
+    parsed.length <= expectedLength;
   return valid ?
     {status: BOUND_DECODE_OUTCOME.DECODED, value: parsed} :
     {status: BOUND_DECODE_OUTCOME.INVALID, error: parseError};

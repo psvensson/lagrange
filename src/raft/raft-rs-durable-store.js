@@ -73,7 +73,7 @@ function commitDurably(db, work) {
   let committed = false;
   if (raiseLevel) db.pragma(RAFT_RS_SYNCHRONOUS_PRAGMA.SET_FULL);
   try {
-    const result = db.transaction(work)();
+    const result = db.transaction(work).immediate();
     committed = true;
     return result;
   } finally {
@@ -257,7 +257,7 @@ class RaftRsDurableStore {
     const startMs = synced ? this.clock.now() : 0;
     let committed = false;
     try {
-      const result = synced ? commitDurably(this.db, work) : this.db.transaction(work)();
+      const result = synced ? commitDurably(this.db, work) : this.db.transaction(work).immediate();
       committed = true;
       return result;
     } finally {

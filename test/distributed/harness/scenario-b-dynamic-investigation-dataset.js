@@ -86,7 +86,15 @@ function createFrozenV2Profile({
   });
 }
 
-const PARTITION_TARGET_FILL_FACTOR = 0.65;
+// Pigeonhole lower bound for organic streaming-ingestion splits: when fast
+// splits fire mid-ingestion (asymmetric left/right medians), every settled
+// partition can sit just below splitStorageThresholdBytes, so guaranteeing
+// observed >= targetPartitions requires ceil(dbstat / threshold) >= target
+// while keeping settledAvg = dbstat / target < threshold (measured dbstat /
+// expectedLogicalBytes is 1.113-1.161 on event tables, 0.988-1.007 on b1 dims,
+// so 0.82 guarantees minParts === targetPartitions and settledAvg < threshold
+// across every b0-lab-partitioned-v3 and b1-primary-v3 table).
+const PARTITION_TARGET_FILL_FACTOR = 0.82;
 const PARTITION_MERGE_HYSTERESIS_FACTOR = 0.5;
 const ENTITY_ROW_LOGICAL_BYTES = 64;
 // Measured SQLite `dbstat('main', 1)` user-table + autoindex B-tree bytes per
@@ -1115,25 +1123,54 @@ function resolveStreamOptions(options = {}) {
   return {cfg: resolveV2EffectiveConfig(profileOrId, options), chunkRowBound, seed};
 }
 
-function* streamScenarioBProfileTables(options = {}) {
-  const {cfg, chunkRowBound, seed} = resolveStreamOptions(options);
-  let chunkIndex = 0;
+function* streamSingleTableBatches(tableSpec, cfg, seed, chunkRowBound) {
+  let batch = [];
+  let batchLogicalBytes = 0;
+  for (const row of streamSingleTableRowsLexicographically(tableSpec, cfg, seed)) {
+    batch.push(row);
+    batchLogicalBytes += tableSpec.isEventTable ? Number(row.byteSize || 64) : 64;
+    if (batch.length >= chunkRowBound) {
+      yield {batch, batchLogicalBytes, tableSpec};
+      batch = [];
+      batchLogicalBytes = 0;
+    }
+  }
+  if (batch.length > 0) {
+    yield {batch, batchLogicalBytes, tableSpec};
+  }
+}
 
-  for (let tIdx = 0; tIdx < STREAMING_TABLE_READBACK_SPECS.length; tIdx += 1) {
-    const tableSpec = STREAMING_TABLE_READBACK_SPECS[tIdx];
-    let batch = [];
-    let batchLogicalBytes = 0;
-    for (const row of streamSingleTableRowsLexicographically(tableSpec, cfg, seed)) {
-      batch.push(row);
-      batchLogicalBytes += tableSpec.isEventTable ? Number(row.byteSize || 64) : 64;
-      if (batch.length >= chunkRowBound) {
-        chunkIndex += 1;
-        yield createStreamingTableChunk(chunkIndex, tableSpec, cfg, batch, batchLogicalBytes);
-        batch = [];
-        batchLogicalBytes = 0;
+function* interleaveTableBatchStreams(tableSpecs, cfg, seed, chunkRowBound) {
+  const active = arrayMap(tableSpecs, (tableSpec) =>
+    streamSingleTableBatches(tableSpec, cfg, seed, chunkRowBound),
+  );
+  while (active.length > 0) {
+    let idx = 0;
+    while (idx < active.length) {
+      const next = active[idx].next();
+      if (next.done) {
+        active.splice(idx, 1);
+      } else {
+        yield next.value;
+        idx += 1;
       }
     }
-    if (batch.length > 0) {
+  }
+}
+
+function* streamScenarioBProfileTables(options = {}) {
+  const {cfg, chunkRowBound, seed} = resolveStreamOptions(options);
+  const dimensionSpecs = arrayFilter(
+    STREAMING_TABLE_READBACK_SPECS, (spec) => !spec.isEventTable,
+  );
+  const eventSpecs = arrayFilter(
+    STREAMING_TABLE_READBACK_SPECS, (spec) => spec.isEventTable,
+  );
+  let chunkIndex = 0;
+  for (const groupSpecs of [dimensionSpecs, eventSpecs]) {
+    for (const {batch, batchLogicalBytes, tableSpec} of interleaveTableBatchStreams(
+      groupSpecs, cfg, seed, chunkRowBound,
+    )) {
       chunkIndex += 1;
       yield createStreamingTableChunk(chunkIndex, tableSpec, cfg, batch, batchLogicalBytes);
     }

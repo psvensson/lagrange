@@ -79,6 +79,46 @@ function extractCompositeTuple(row, pkCols) {
   return tuple;
 }
 
+function isPresentRoutingValue(value) {
+  return value !== null && value !== undefined;
+}
+
+function hasDistinctLeadingBounds(boundsRow) {
+  const minKey = boundsRow?.min_key;
+  const maxKey = boundsRow?.max_key;
+  return isPresentRoutingValue(minKey) &&
+    isPresentRoutingValue(maxKey) &&
+    compareRoutingKeys(minKey, maxKey) !== 0;
+}
+
+async function resolveLeadingKeyPrefixSplit(
+  partitionService,
+  tableName,
+  leadingCol,
+  medianLeadingValue,
+) {
+  const boundsResult = await partitionService.executeQuery(
+    SPLIT_MERGE_SQL.selectColumnMinMax(leadingCol, tableName),
+    [],
+    {safeIntegers: true},
+  );
+  const boundsRow = boundsResult.rows?.[0];
+  if (!hasDistinctLeadingBounds(boundsRow)) {
+    return null;
+  }
+  const minKey = boundsRow.min_key;
+  if (compareRoutingKeys(medianLeadingValue, minKey) > 0) {
+    return [medianLeadingValue];
+  }
+  const nextResult = await partitionService.executeQuery(
+    SPLIT_MERGE_SQL.selectNextColumnValue(leadingCol, tableName),
+    [minKey],
+    {safeIntegers: true},
+  );
+  const nextKey = nextResult.rows?.[0]?.[leadingCol];
+  return isPresentRoutingValue(nextKey) ? [nextKey] : null;
+}
+
 async function resolveCompositeMedianKey(
   partitionService,
   tableName,
@@ -95,7 +135,13 @@ async function resolveCompositeMedianKey(
   if (!medianTuple) {
     throw new Error(SPLIT_MERGE_LOG_MSG.FAILED_MEDIAN_CALC);
   }
-  return medianTuple;
+  const prefixBoundary = await resolveLeadingKeyPrefixSplit(
+    partitionService,
+    tableName,
+    pkCols[0],
+    medianTuple[0],
+  );
+  return prefixBoundary || medianTuple;
 }
 
 function cloneStringArray(values) {

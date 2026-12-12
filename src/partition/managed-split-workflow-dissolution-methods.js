@@ -8,8 +8,13 @@ import {
 import {SIBLING_DESCRIPTOR_ACTION} from './partition-sibling-descriptor-effect.js';
 import {submitSplitSiblingDescriptor} from './managed-split-sibling-descriptor.js';
 import {isRetryableDescriptorCleanupResult} from './managed-split-retry-policy.js';
-import {RECORD_UNCHANGED, hasPendingSourceGrants, refuseRecordChange} from './managed-workflow-record-store.js';
-import {reportGroupRetirementFailure} from './group-retirement-redrive.js';
+import {
+  RECORD_UNCHANGED, readSourceGrantAuthority, refuseRecordChange,
+} from './managed-workflow-record-store.js';
+import {
+  isAsyncGroupRemovalInProgressError,
+  reportGroupRetirementFailure,
+} from './group-retirement-redrive.js';
 import {terminalMirrorIdentity} from './partition-mirror-custody-codec.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {assertWorkflowRecordHeld} from './managed-workflow-ownership-core.js';
@@ -98,6 +103,9 @@ const SPLIT_SOURCE_RETIRING_STATES = Object.freeze(new Set([
 const ABORTED_RECORD_STATES = Object.freeze(new Set([
   PARTITION_TRANSITION_STATE.FAILED,
 ]));
+const PENDING_SPLIT_DISSOLUTION_RECHECK_DELAYS_MS = Object.freeze([
+  250, 500, 1000, 2000, 5000, 5000, 5000, 5000,
+]);
 
 class ManagedSplitWorkflowDissolutionMethods {
   /**
@@ -231,6 +239,19 @@ class ManagedSplitWorkflowDissolutionMethods {
       {terminal: (result) => Boolean(result)});
   }
 
+  schedulePendingSplitDissolutionRecheck(workflow, attempt) {
+    if (!SPLIT_SOURCE_RETIRING_STATES.has(workflow?.status) ||
+        workflow?.workflowOwnerId !== this.workflowOwnerId) {
+      this.groupRetirementRedrive.clearDeferredCheck(workflow?.workflowId, attempt);
+      return;
+    }
+    this.groupRetirementRedrive.scheduleDeferredCheck(
+      workflow.workflowId,
+      () => this.finalizeSplitDissolutionIfReady(workflow.workflowId),
+      {delaysMs: PENDING_SPLIT_DISSOLUTION_RECHECK_DELAYS_MS, attempt},
+    );
+  }
+
   /**
    * One run of the dissolution step (finalizeSplitDissolutionIfReady).
    * @param {string} workflowId
@@ -239,19 +260,29 @@ class ManagedSplitWorkflowDissolutionMethods {
    */
   async finalizeSplitDissolutionStep(workflowId) {
     const workflow = this.resolveWorkflowState(workflowId);
-    if (this.isSplitWorkflowStateUnavailable(workflow) ||
-        await hasPendingSourceGrants(this, workflow)) {
+    if (this.isSplitWorkflowStateUnavailable(workflow)) {
+      this.groupRetirementRedrive.clearDeferredCheck(workflowId);
       return false;
     }
-    if (!SPLIT_ACK_MIRROR_REMOVED_SATISFIED_STATUSES.has(
-      this.resolveSplitSourceParticipantStatus(workflow),
-    )) {
+    const attempt = workflow.metadata?.workflowAttempt;
+    const grantState = await readSourceGrantAuthority(this, workflow);
+    const refreshed = grantState.workflow || workflow;
+    if (!grantState.available) {
+      this.schedulePendingSplitDissolutionRecheck(refreshed, attempt);
       return false;
     }
-    if (
-      this.resolveSplitSourceParticipantStatus(workflow) !==
-        SPLIT_ACK_STATUS.SOURCE_DISSOLVED
-    ) {
+    if (!grantState.matchesAttempt) {
+      this.groupRetirementRedrive.clearDeferredCheck(workflowId, attempt);
+      return false;
+    }
+    const sourceStatus = this.resolveSplitSourceParticipantStatus(refreshed);
+    if (grantState.pendingGrants ||
+        !SPLIT_ACK_MIRROR_REMOVED_SATISFIED_STATUSES.has(sourceStatus)) {
+      this.schedulePendingSplitDissolutionRecheck(refreshed, attempt);
+      return false;
+    }
+    this.groupRetirementRedrive.clearDeferredCheck(workflowId, attempt);
+    if (sourceStatus !== SPLIT_ACK_STATUS.SOURCE_DISSOLVED) {
       await this.dissolveSplitSourcePartition(workflowId);
     }
     return this.completeSplitTerminalIfDissolved(workflowId);
@@ -398,6 +429,17 @@ class ManagedSplitWorkflowDissolutionMethods {
    */
   async recordSplitDissolutionFailure(workflowId, sourcePartitionId,
     fenceToken, error) {
+    if (isAsyncGroupRemovalInProgressError(error)) {
+      this.logger.info(MANAGED_SPLIT_LOG_MSG.DISSOLUTION_FAILED, {
+        workflowId,
+        sourcePartitionId,
+        asyncRemovalInProgress: true,
+        unacknowledgedReplicaIds: error.unacknowledged.map((m) => m.replicaId),
+      });
+      this.reportIncompleteGroupRetirement(workflowId, sourcePartitionId,
+        error, () => this.finalizeSplitDissolutionIfReady(workflowId));
+      return;
+    }
     this.logger.error(MANAGED_SPLIT_LOG_MSG.DISSOLUTION_FAILED, {
       workflowId,
       sourcePartitionId,
@@ -585,9 +627,14 @@ class ManagedSplitWorkflowDissolutionMethods {
           }
           this.groupRetirementRedrive.settle(workflowId, childPartitionId, attempt);
         } catch (error) {
-          this.logger.warn(MANAGED_SPLIT_LOG_MSG.CHILD_TEARDOWN_FAILED, {
+          const asyncInProgress = isAsyncGroupRemovalInProgressError(error);
+          const logFn = asyncInProgress ?
+            (this.logger.debug || this.logger.info) :
+            this.logger.warn;
+          logFn.call(this.logger, MANAGED_SPLIT_LOG_MSG.CHILD_TEARDOWN_FAILED, {
             workflowId,
             childPartitionId,
+            ...(asyncInProgress ? {asyncRemovalInProgress: true} : {}),
             error: error?.message || error,
           });
           reportGroupRetirementFailure(this.groupRetirementRedrive, {

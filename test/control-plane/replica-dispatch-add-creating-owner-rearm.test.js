@@ -444,20 +444,16 @@ test(
       await drainOperationDispatchQueue(sourceDispatch);
       t.equal(
         dispatchServiceCallCount,
-        2,
-        'the stale dispatch-service payload should produce the observed ' +
-        'duplicate delivery attempt',
+        1,
+        'the stale pre-transition PENDING payload should be suppressed once ' +
+        'the canonical coordinator owner has already advanced the operation ' +
+        'to CREATING',
       );
       t.equal(
         deliveries.length,
-        2,
-        'the deferred dispatch-service pass must traverse the canonical owner ' +
-        'delivery sink instead of simulating a successful duplicate',
-      );
-      t.equal(
-        deliveries[1]?.payload?.type,
-        deliveries[0]?.payload?.type,
-        'the second target delivery must be the same CREATE request class',
+        1,
+        'suppressing the stale PENDING dispatch retry avoids sending a ' +
+        'redundant duplicate CREATE_REPLICA while preserving owner custody',
       );
 
       sourceCoordinator.systemTableCache.upsert('services', activeServiceRow);
@@ -488,10 +484,10 @@ test(
           'dispatch_service_visibility_defer',
           'coordinator_create_delivery',
           'target_active',
-          'deferred_duplicate_delivery',
           'owner_retained_verify',
         ],
-        'the deterministic seam should preserve the immutable live ordering',
+        'the deterministic seam should preserve coordinator-first owner ' +
+        'progress without redundant duplicate delivery',
       );
       t.notOk(
         sourceCoordinator.workflowOwner

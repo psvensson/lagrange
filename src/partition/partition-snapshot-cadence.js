@@ -24,7 +24,7 @@ import {
 } from '../raft/snapshot-checkpoint-constants.js';
 import {createSqliteStateMachineCheckpoint, listCheckpointGenerations, readCheckpointAsync} from '../raft/snapshot-checkpoint-store.js';
 import {compactRaftRsCommittedEntriesAsync as compactRaftRsCommittedEntries, drainCompactedRaftRsLogPrefixAsync} from '../raft/snapshot-compaction.js';
-import {runSnapshotWorkerTask, SNAPSHOT_WORKER_TASK} from '../raft/snapshot-io-worker.js';
+import {runSingleWriterIncrementalVacuumAsync, runSnapshotWorkerTask, SNAPSHOT_WORKER_TASK} from '../raft/snapshot-io-worker.js';
 import {resolveActiveMirrorRetentionBarrierIndex} from './partition-committed-statement-outcome.js';
 import {pruneCompactedStatementOutcomeEffectsIn} from './partition-mirror-effect-retention.js';
 import {resolveReplicaCheckpointsRoot} from '../raft/snapshot-install.js';
@@ -32,7 +32,18 @@ import {gatherRetentionPins, isCatchupInstallActive, sweepCheckpointGenerations}
 import {hasBlockingWalTruncateReaders} from '../storage/retained-read-view-custody.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 
-const {CONTROL_PLANE_PARTITION_IDS, PARTITION_SERVICE_DEFAULT} = PARTITION_SERVICE_SHARED;
+const {
+  CONTROL_PLANE_PARTITION_IDS, INITIAL_PARTITION_IDS,
+  PARTITION_SERVICE_DEFAULT, SYSTEM_TABLE_NAME,
+} = PARTITION_SERVICE_SHARED;
+// High-churn control-plane partitions allowed to run S1-S5 compaction.
+// `nodes-p1` and `partitions-p1` stay excluded per their refusal contracts.
+const COMPACTABLE_CONTROL_PLANE_PARTITION_IDS = Object.freeze(new Set([
+  INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.TABLES],
+  INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.LOGS],
+  INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.REPLICA_OPERATIONS],
+  INITIAL_PARTITION_IDS[SYSTEM_TABLE_NAME.SERVICES],
+]));
 
 // Typed outcomes of one cadence tick.
 const RAFT_SNAPSHOT_CADENCE_OUTCOME = Object.freeze({
@@ -69,7 +80,7 @@ const LOCAL_STR_FUNCTION = 'function';
 const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
 const RAFT_SNAPSHOT_CADENCE_DEFAULT = Object.freeze({
   ENTRY_THRESHOLD: DEFAULT_CONFIG.raft.snapshotThreshold,
-  BYTE_THRESHOLD_BYTES: 64 * CADENCE_MIB,
+  BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB,
 });
 
 function recordWalCheckpointMetrics(durationMs, row) {
@@ -123,14 +134,17 @@ async function checkpointCompactedReplicaWalAsync(
   }
   const runWorkerTask = options.runWorkerTask || runSnapshotWorkerTask;
   const allowTruncate = !hasBlockingWalTruncateReaders(service.dbPath || sourceDbPath);
+  const canRun = () => isWalCheckpointDbReady(service?.db) &&
+    !isWalCheckpointFenced(service, checkpointsRoot);
+  if (allowTruncate) {
+    await runSingleWriterIncrementalVacuumAsync(service.db, {shouldContinue: canRun});
+    if (!canRun()) return;
+  }
   const result = await runWorkerTask(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE, {
-    sourceDbPath: path.resolve(sourceDbPath),
-    allowTruncate,
+    sourceDbPath: path.resolve(sourceDbPath), allowTruncate,
   });
   recordWalCheckpointMetrics(result.passiveDurationMs, result.passive);
-  if (result.truncate) {
-    recordWalCheckpointMetrics(result.truncateDurationMs, result.truncate);
-  }
+  if (result.truncate) recordWalCheckpointMetrics(result.truncateDurationMs, result.truncate);
 }
 
 function isStatPastRacyWindow(stat, nowNs) {
@@ -315,7 +329,8 @@ function computePendingLogBytes(service, checkpointedIndex, committedIndex) {
 
 function isUnsupportedPartition(service) {
   return service.dbPath === PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH ||
-    CONTROL_PLANE_PARTITION_IDS.has(service.partitionId);
+    (CONTROL_PLANE_PARTITION_IDS.has(service.partitionId) &&
+      !COMPACTABLE_CONTROL_PLANE_PARTITION_IDS.has(service.partitionId));
 }
 
 function isCompactionRoleReady(service) {

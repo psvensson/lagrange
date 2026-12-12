@@ -372,7 +372,8 @@ test('handler binds leader settlement before retire and durable deletion',
         // The members the lifecycle row's durable commit uses.
         inTransaction: false,
         pragma: () => 1,
-        transaction: (work) => work,
+        transaction: (work) =>
+          Object.assign(work, {deferred: work, immediate: work, exclusive: work}),
         exec() {},
         prepare(sql) {
           return {

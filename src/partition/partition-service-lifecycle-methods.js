@@ -13,6 +13,8 @@ import {
 } from '../node/replica-transport-handler-identity.js';
 import {endReplicaLeadershipTenure} from '../raft/replica-leadership-state.js';
 import {assertRaftOperationSucceeded} from '../raft/raft-operation-port.js';
+import {awaitPortBackgroundMaintenanceIdle} from
+  '../raft/raft-rs-operation-port.js';
 import {
   abortAndDrainServiceSnapshotCatchup,
 } from '../raft/snapshot-catchup.js';
@@ -53,7 +55,11 @@ async function closePartitionConsensusResources(service) {
   }
   const port = service.raft;
   if (port) {
-    assertRaftOperationSucceeded(await port.close());
+    try {
+      assertRaftOperationSucceeded(await port.close());
+    } finally {
+      await awaitPortBackgroundMaintenanceIdle(port);
+    }
     if (service.raft === port) {
       service.raft = null;
     }

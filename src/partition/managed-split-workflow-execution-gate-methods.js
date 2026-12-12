@@ -1,3 +1,5 @@
+import {TABLES} from '../constants/index.js';
+import {generationOf} from './managed-workflow-record-bytes.js';
 import {issueSplitSiblingPlan, sameIssuedSiblingPlan} from './managed-split-sibling-plan.js';
 import {PRE_CUTOVER_SPLIT_STATES} from './managed-split-descriptor-cleanup.js';
 import {readStateField} from '../utils/state-field-read.js';
@@ -23,6 +25,7 @@ import {
   PARTITION_TRANSITION_STATE,
   SPLIT_OWNER_MANAGED_PHASES,
   endsSourceExecutionAttempt,
+  workflowAttemptOf,
 } from './partition-constants.js';
 import {
   SPLIT_CUTOVER_READINESS_DECISION,
@@ -49,21 +52,144 @@ const LOCAL_STR_CONTROL_PLANE_WRITE = 'control-plane:write';
 
 const LOCAL_STR_CONTROL_PLANE_BACKPRESSURE = 'control_plane_backpressure';
 const LOCAL_STR_OBJECT = 'object';
+// ends-on: foreign workflow owner advances the split to SPLIT_CUTOVER_ACTIVE
+const FOREIGN_OWNER_CUTOVER_WAIT_TIMEOUT_MS = 5000;
+const FOREIGN_OWNER_CUTOVER_WAIT_POLL_MS = 100;
+const SYSTEM_ROW_DELETE_OP = 'DELETE';
+const FOREIGN_CUTOVER_DECISION = Object.freeze({
+  APPLIED: 'applied',
+  FAILED_CLOSED: 'failed_closed',
+  LOCAL_OWNER: 'local_owner',
+  PENDING: 'pending',
+});
+
+function resolveExpectedAttempt(ack, state) {
+  const ackAttempt = ack?.[PARTICIPANT_ACK_FIELD.ATTEMPT];
+  if (Number.isInteger(ackAttempt)) return ackAttempt;
+  return state?.metadata ? workflowAttemptOf(state.metadata) : null;
+}
+
+function isCutoverActiveForAck(state, workflowId, expectedAttempt, ackFence) {
+  if (state?.workflowId !== workflowId ||
+      state.status !== PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) {
+    return false;
+  }
+  if (Number.isInteger(expectedAttempt) &&
+      workflowAttemptOf(state.metadata) !== expectedAttempt) {
+    return false;
+  }
+  return !Number.isInteger(ackFence) ||
+    (Number.isInteger(state.fenceToken) && state.fenceToken >= ackFence);
+}
+
+function readObservedWorkflow(owner, workflowId, context, observedRow = null) {
+  const row = observedRow ??
+    (context.tableId ? owner.getTableInfo?.(context.tableId) : null);
+  const decoded = row && generationOf(row) >= context.initialGeneration ?
+    owner.decodeWorkflowRecord?.(workflowId, row) :
+    undefined;
+  return decoded !== undefined ? decoded : owner.resolveWorkflowState(workflowId);
+}
+
+function classifyForeignCutoverState(owner, workflow, context) {
+  if (!workflow || workflow.workflowId !== context.workflowId ||
+      (Number.isInteger(context.expectedAttempt) &&
+        workflowAttemptOf(workflow.metadata) !== context.expectedAttempt)) {
+    return FOREIGN_CUTOVER_DECISION.FAILED_CLOSED;
+  }
+  if (workflow.status === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) {
+    return isCutoverActiveForAck(
+      workflow, context.workflowId, context.expectedAttempt, context.ackFence) ?
+      FOREIGN_CUTOVER_DECISION.APPLIED :
+      FOREIGN_CUTOVER_DECISION.FAILED_CLOSED;
+  }
+  if (!PRE_CUTOVER_SPLIT_STATES.has(workflow.status) ||
+      workflow.metadata?.splitSourceFailure) {
+    return FOREIGN_CUTOVER_DECISION.FAILED_CLOSED;
+  }
+  return isForeignWorkflowOwner(owner, workflow) ?
+    FOREIGN_CUTOVER_DECISION.PENDING :
+    FOREIGN_CUTOVER_DECISION.LOCAL_OWNER;
+}
+
+function resolveForeignCutoverWaitMs(owner, workflow) {
+  const leaseExpiresAt = Number(workflow?.leaseExpiresAt);
+  const nowMs = owner.now?.();
+  const remainingLeaseMs = Number.isFinite(leaseExpiresAt) &&
+      Number.isFinite(nowMs) ?
+    Math.max(0, leaseExpiresAt - nowMs) :
+    FOREIGN_OWNER_CUTOVER_WAIT_TIMEOUT_MS;
+  return Math.min(FOREIGN_OWNER_CUTOVER_WAIT_TIMEOUT_MS, remainingLeaseMs);
+}
+
+function awaitForeignOwnerCutover(owner, context, waitMs) {
+  if (!(waitMs > 0)) {
+    return Promise.resolve(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe = null;
+    let pollTimer = null;
+    let deadlineTimer = null;
+    const finish = (decision) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadlineTimer);
+      clearInterval(pollTimer);
+      unsubscribe?.();
+      resolve(decision);
+    };
+    const inspect = (observedRow = null) => {
+      const workflow = readObservedWorkflow(
+        owner, context.workflowId, context, observedRow);
+      const decision = classifyForeignCutoverState(owner, workflow, context);
+      if (decision !== FOREIGN_CUTOVER_DECISION.PENDING) finish(decision);
+    };
+    unsubscribe = owner.observeSystemRows?.((tableName, op, row) => {
+      if (tableName === TABLES.TABLES &&
+          (!context.tableId || String(row?.table_id ?? '') === context.tableId)) {
+        inspect(op === SYSTEM_ROW_DELETE_OP ? null : row);
+      }
+    }) || null;
+    deadlineTimer = setTimeout(() => {
+      inspect();
+      finish(FOREIGN_CUTOVER_DECISION.FAILED_CLOSED);
+    }, waitMs);
+    pollTimer = setInterval(() => inspect(), FOREIGN_OWNER_CUTOVER_WAIT_POLL_MS);
+    pollTimer.unref?.();
+    inspect();
+  });
+}
 
 async function reactToSplitCutoverOnAck(owner, workflowId, ack) {
   const current = owner.resolveWorkflowState(workflowId);
   const ackFence = ack?.[PARTICIPANT_ACK_FIELD.FENCE_TOKEN];
-  const matchesFence = (state) =>
-    !Number.isInteger(ackFence) || state?.fenceToken === ackFence;
+  const expectedAttempt = resolveExpectedAttempt(ack, current);
   if (current?.status === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) {
-    return {applied: matchesFence(current), readiness: null};
+    return {
+      applied: isCutoverActiveForAck(current, workflowId, expectedAttempt, ackFence),
+      readiness: null,
+    };
   }
-  if (isForeignWorkflowOwner(owner, current)) {
-    const applied = await delegateForeignWorkflowToResume(owner, workflowId, current);
-    const after = owner.resolveWorkflowState(workflowId);
-    return {applied: applied && matchesFence(after), readiness: null};
+  if (!isForeignWorkflowOwner(owner, current)) {
+    return owner.resolveSplitCutoverOutcome(workflowId);
   }
-  return owner.resolveSplitCutoverOutcome(workflowId);
+  await delegateForeignWorkflowToResume(owner, workflowId, current);
+  const lineage = owner.workflowRecordLineages?.get?.(workflowId) || null;
+  const context = {
+    workflowId, tableId: String(current?.tableId || ''),
+    expectedAttempt, ackFence, initialGeneration: generationOf(lineage),
+  };
+  const after = readObservedWorkflow(owner, workflowId, context);
+  let decision = classifyForeignCutoverState(owner, after, context);
+  if (decision === FOREIGN_CUTOVER_DECISION.PENDING) {
+    decision = await awaitForeignOwnerCutover(
+      owner, context, resolveForeignCutoverWaitMs(owner, after));
+  }
+  if (decision === FOREIGN_CUTOVER_DECISION.LOCAL_OWNER) {
+    return owner.resolveSplitCutoverOutcome(workflowId);
+  }
+  return {applied: decision === FOREIGN_CUTOVER_DECISION.APPLIED, readiness: null};
 }
 
 async function resolveDuplicateSplitCutoverOutcome(owner, workflowId,
@@ -160,13 +286,7 @@ const MANAGED_SPLIT_MUTATION_OPTIONS = Object.freeze({
 const SPLIT_OWNER_STEP_LANE_SUFFIX = ':owner-step';
 
 class ManagedSplitWorkflowExecutionGateMethods {
-  /**
-   * Resolve the source table's identity/info/transition triple for one
-   * split execution, or throw the typed not-found outcome.
-   * @param {Object} partitionInfo - Source partition row.
-   * @return {Object} {tableName, tableId, tableInfo, existingTransition}.
-   * @private
-   */
+  /** @private */
   resolveSplitAdmissionTableContext(partitionInfo) {
     const tableName = partitionInfo.table_name || partitionInfo.tableName;
     const tableId = partitionInfo.table_id || partitionInfo.tableId;
@@ -175,85 +295,45 @@ class ManagedSplitWorkflowExecutionGateMethods {
       throw new Error(QUERY_ERROR_MSG.TABLE_SPLIT_TABLE_NOT_FOUND);
     }
     return {
-      tableName,
-      tableId,
-      tableInfo,
+      tableName, tableId, tableInfo,
       existingTransition: this.parsePartitionTransition(tableInfo),
     };
   }
 
-  /**
-   * Assert no non-retryable in-flight transition blocks this split
-   * (F23 overlap-qualified refusal, owned by the overlap guard module).
-   * @param {Object} partitionInfo - Source partition row.
-   * @param {string} tableId - Source table id.
-   * @param {Object|null} existingTransition - Parsed table transition.
-   * @return {void}
-   * @private
-   */
+  /** @private */
   assertSplitTransitionAdmission(partitionInfo, tableId, existingTransition) {
     assertSplitTransitionAdmissionClear(this, {
-      partitionInfo,
-      tableId,
-      existingTransition,
+      partitionInfo, tableId, existingTransition,
     });
   }
 
-  /**
-   * Durable overlap guard (F23): refuse before registration when the
-   * source key range overlaps an already-persisted in-flight
-   * transition's ranges — consulted through the durable tables
-   * transition rows, surviving restarts and cross-node ownership.
-   * @param {Object} options
-   * @param {Object} options.partitionInfo - Source partition row.
-   * @param {string} options.partitionId - Source partition id.
-   * @param {string} options.tableId - Source table id.
-   * @param {string} options.workflowId - Registering workflow id.
-   * @return {void}
-   * @private
-   */
+  /** @private */
   assertSplitRegistrationOverlapClear(options) {
     assertSplitRegistrationOverlapGuardClear(this, options);
   }
 
-  /**
-   * Resolve the shared pressure governor for this node.
-   * @return {PressureGovernor}
-   * @private
-   */
+  /** @private */
   getPressureGovernor() {
     if (this.pressureGovernor) {
-      this.pressureGovernor.configure?.({
-        messageRouter: this.messageRouter,
-      });
+      this.pressureGovernor.configure?.({messageRouter: this.messageRouter});
       return this.pressureGovernor;
     }
     this.pressureGovernor = PressureGovernor.getShared({
-      nodeId: this.nodeId,
-      messageRouter: this.messageRouter,
+      nodeId: this.nodeId, messageRouter: this.messageRouter,
     });
     return this.pressureGovernor;
   }
 
-  /**
-   * Evaluate node-local pressure for split execution.
-   * @param {Object} [executionContext={}]
-   * @return {Object}
-   * @private
-   */
+  /** @private */
   evaluatePressure(executionContext = {}) {
     const requestedWorkClass = executionContext.workClass || null;
     const workClass = executionContext.isContinuation === true &&
-      (!requestedWorkClass ||
-        requestedWorkClass === PRESSURE_WORK_CLASS.BACKGROUND) ?
+      (!requestedWorkClass || requestedWorkClass === PRESSURE_WORK_CLASS.BACKGROUND) ?
       PRESSURE_WORK_CLASS.READINESS :
       (requestedWorkClass || PRESSURE_WORK_CLASS.BACKGROUND);
     return this.getPressureGovernor().evaluate({
       workClass,
-      resourceKeys: [
-        LOCAL_STR_PARTITION_SPLIT_WORKFLOW,
-        LOCAL_STR_CONTROL_PLANE_WRITE,
-      ],
+      resourceKeys: [LOCAL_STR_PARTITION_SPLIT_WORKFLOW, LOCAL_STR_CONTROL_PLANE_WRITE],
     });
   }
 
@@ -620,128 +700,69 @@ class ManagedSplitWorkflowExecutionGateMethods {
         this.resolveSplitSourceParticipantStatus(workflow));
   }
 
-  /**
-   * Build one canonical scheduled-retry gate result.
-   * @param {Object} input - Scheduled-retry execution context.
-   * @return {Object} Split execution result.
-   * @private
-   */
+  /** @private */
   buildScheduledRetryExecutionResult(input) {
     return {
-      success: false,
-      partitionId: input.partitionId,
-      tableId: input.tableId,
-      tableName: input.tableName,
-      workflowId: input.workflowId,
-      targetVersion: input.targetVersion,
-      state: input.existingTransition.state,
-      retryScheduled: true,
-      nextAttemptAt: input.scheduledRetry.nextAttemptAt,
-      retry: input.scheduledRetry,
+      success: false, partitionId: input.partitionId,
+      tableId: input.tableId, tableName: input.tableName,
+      workflowId: input.workflowId, targetVersion: input.targetVersion,
+      state: input.existingTransition.state, retryScheduled: true,
+      nextAttemptAt: input.scheduledRetry.nextAttemptAt, retry: input.scheduledRetry,
     };
   }
 
-  /**
-   * Build one canonical admission-denied execution result.
-   * @param {Object} input - Admission-denied execution context.
-   * @return {Object} Split execution result.
-   * @private
-   */
+  /** @private */
   buildAdmissionDeniedExecutionResult(input) {
     return {
-      success: false,
-      partitionId: input.partitionId,
-      tableId: input.tableId,
-      tableName: input.tableName,
-      workflowId: input.workflowId,
-      targetVersion: input.targetVersion,
-      state: input.deniedState,
-      admission: input.compactAdmission,
+      success: false, partitionId: input.partitionId,
+      tableId: input.tableId, tableName: input.tableName,
+      workflowId: input.workflowId, targetVersion: input.targetVersion,
+      state: input.deniedState, admission: input.compactAdmission,
       retry: input.deniedRetryMetadata,
     };
   }
 
-  /**
-   * Build an open execution-gate outcome.
-   * @return {{blocked: boolean}} Open gate outcome.
-   * @private
-   */
+  /** @private */
   buildOpenExecutionGateOutcome() {
     return {blocked: false};
   }
 
-  /**
-   * Build a blocked execution-gate outcome.
-   * @param {Object} result - Blocked execution result.
-   * @return {{blocked: boolean, result: Object}} Blocked gate outcome.
-   * @private
-   */
+  /** @private */
   buildBlockedExecutionGateOutcome(result) {
-    return {
-      blocked: true,
-      result,
-    };
+    return {blocked: true, result};
   }
 
-  /**
-   * Resolve one canonical execution-gate outcome.
-   * @param {Object} input - Execution-gate evidence.
-   * @return {Promise<{blocked: boolean, result?: Object}>} Gate outcome.
-   * @private
-   */
+  /** @private */
   async resolveExecutionGateOutcome(input) {
-    if (input.scheduledRetry &&
-        input.scheduledRetry.retryDue === false) {
+    if (input.scheduledRetry && input.scheduledRetry.retryDue === false) {
       return this.buildBlockedExecutionGateOutcome(
-        this.buildScheduledRetryExecutionResult(input),
-      );
+        this.buildScheduledRetryExecutionResult(input));
     }
-
     if (input.pressureDecision &&
         input.pressureDecision.action === PRESSURE_GOVERNOR_ACTION.DEFER) {
-      return this.buildBlockedExecutionGateOutcome(
-        this.buildPressureDeferredResult({
-          partitionId: input.partitionId,
-          tableId: input.tableId,
-          tableName: input.tableName,
-          retryMetadata: input.retryMetadata,
-          pressureDecision: input.pressureDecision,
-        }),
-      );
+      return this.buildBlockedExecutionGateOutcome(this.buildPressureDeferredResult({
+        partitionId: input.partitionId, tableId: input.tableId, tableName: input.tableName,
+        retryMetadata: input.retryMetadata, pressureDecision: input.pressureDecision,
+      }));
     }
-
-    if (input.admissionResult &&
-        input.admissionResult.allowed === false) {
-      const deniedState = this.resolveAdmissionDeniedState(
-        input.admissionResult.decisionType,
-      );
+    if (input.admissionResult && input.admissionResult.allowed === false) {
+      const deniedState = this.resolveAdmissionDeniedState(input.admissionResult.decisionType);
       const deniedRetryMetadata = this.buildScheduledRetryMetadata(
-        input.retryMetadata,
-        deniedState,
-      );
+        input.retryMetadata, deniedState);
       const deniedDelta = {
-        [PARTITION_TRANSITION_METADATA_FIELD.ADMISSION]:
-          input.compactAdmission,
-        [PARTITION_TRANSITION_METADATA_FIELD.RETRY]:
-          deniedRetryMetadata,
+        [PARTITION_TRANSITION_METADATA_FIELD.ADMISSION]: input.compactAdmission,
+        [PARTITION_TRANSITION_METADATA_FIELD.RETRY]: deniedRetryMetadata,
       };
-      await this.workflowCoordinator.recordExecutionOutcome(input.workflowId,
-        {status: deniedState, delta: deniedDelta,
-          incident: {reason: input.admissionResult.decisionType}});
-      return this.buildBlockedExecutionGateOutcome(
-        this.buildAdmissionDeniedExecutionResult({
-          partitionId: input.partitionId,
-          tableId: input.tableId,
-          tableName: input.tableName,
-          workflowId: input.workflowId,
-          targetVersion: input.targetVersion,
-          deniedState,
-          compactAdmission: input.compactAdmission,
-          deniedRetryMetadata,
-        }),
-      );
+      await this.workflowCoordinator.recordExecutionOutcome(input.workflowId, {
+        status: deniedState, delta: deniedDelta,
+        incident: {reason: input.admissionResult.decisionType},
+      });
+      return this.buildBlockedExecutionGateOutcome(this.buildAdmissionDeniedExecutionResult({
+        partitionId: input.partitionId, tableId: input.tableId, tableName: input.tableName,
+        workflowId: input.workflowId, targetVersion: input.targetVersion,
+        deniedState, compactAdmission: input.compactAdmission, deniedRetryMetadata,
+      }));
     }
-
     return this.buildOpenExecutionGateOutcome();
   }
 }

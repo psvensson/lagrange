@@ -507,7 +507,7 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
       // Check if replica exists
       const replica = this.getLocalReplica(replicaId);
       if (!replica) {
-        return (await this.groupMemberDurableAnswer(request)) ??
+        return (await this.answerUntrackedGroupMemberRemoval(request)) ??
           this.answerMissingRemoveReplica(
             replica,
             failedCreateCleanupPrecondition,
@@ -555,15 +555,8 @@ function assignReplicaHandlerRemoveRequestMethods(ReplicaHandler) {
       // Check idempotency - already removing
       if (replica.status === ReplicaStatus.REMOVING &&
           mayUseLocalRemovalShortcut) {
-        this.fenceReplicaServingAdmissionForRemoval(replicaId, replica);
-        if (!this.hasInProgressReplicaRemoval(replicaId)) {
-          this.trackReplicaRemovalOperation(operationId, partitionId, replicaId);
-          this.startRemoveReplicaAsync(request, groupRetirement);
-        }
-        // Its durable retirement already recorded, a group member answers
-        // COMPLETED while its row cleanup finishes (it never serves again).
-        return (await this.groupMemberDurableAnswer(request)) ??
-          this.answerRemoveInProgress(replicaId);
+        return this.answerRemovingReplicaRequest(
+          request, replica, groupRetirement);
       }
       // Check idempotency - already removed. Cleanup reconcile is only safe
       // when the request targets the replica's recorded partition; a

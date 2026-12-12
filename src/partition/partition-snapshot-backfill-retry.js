@@ -27,7 +27,8 @@ import {
   isTransientWriteFailure,
 } from './partition-write-kernel.js';
 
-const SNAPSHOT_BATCH_MAX_BYTES = 512 * 1024;
+const SNAPSHOT_BATCH_MAX_BYTES = 128 * 1024;
+const SNAPSHOT_STREAM_MAX_IN_FLIGHT = 4;
 const SNAPSHOT_BATCH_MAX_ATTEMPTS = 8;
 const SNAPSHOT_BATCH_BASE_DELAY_MS = 250;
 const SNAPSHOT_BATCH_MAX_DELAY_MS = 4000;
@@ -93,16 +94,22 @@ function isSnapshotBatchEntryIdPrefix(entryId) {
   );
 }
 
-function computeSnapshotBatchPayloadDigest(sql, params = []) {
+const VERIFIED_SNAPSHOT_RECEIPT = Symbol('verifiedSnapshotBatchReceipt');
+const PROMISE_SETTLED_REJECTED = 'rejected';
+
+function computeSnapshotBatchDigestFromEncoded(sql, encoded) {
   if (typeof sql !== 'string' || sql.length === 0) {
     throw buildSnapshotBatchIdentityError(
       SNAPSHOT_BATCH_IDENTITY_ERROR_MSG.SQL_REQUIRED,
     );
   }
-  const encoded = encodeTypedParams(params ?? []);
   return createHash(SNAPSHOT_HASH_ALGORITHM)
     .update(JSON.stringify([sql, encoded.classes, encoded.cells]))
     .digest(SNAPSHOT_HASH_ENCODING);
+}
+
+function computeSnapshotBatchPayloadDigest(sql, params = []) {
+  return computeSnapshotBatchDigestFromEncoded(sql, encodeTypedParams(params ?? []));
 }
 
 function assertValidSnapshotIdentityInputs({
@@ -218,25 +225,31 @@ function verifyCommandPayloadDigest(command, parsed) {
     return mismatchResult();
   }
   try {
-    const params = command.typedParams !== undefined && command.typedParams !== null ?
+    const hasTypedParams =
+      command.typedParams !== undefined && command.typedParams !== null;
+    const decodedParams = hasTypedParams ?
       decodeTypedParams(command.typedParams) :
       (command.params ?? []);
-    if (!Array.isArray(params)) {
+    if (!Array.isArray(decodedParams)) {
       return mismatchResult();
     }
-    const actualDigest = computeSnapshotBatchPayloadDigest(command.sql, params);
+    const actualDigest = hasTypedParams ?
+      computeSnapshotBatchDigestFromEncoded(command.sql, command.typedParams) :
+      computeSnapshotBatchPayloadDigest(command.sql, decodedParams);
     return actualDigest === parsed.payloadDigest ?
-      {valid: true, checked: true, ...parsed} :
+      {valid: true, checked: true, decodedParams, ...parsed} :
       mismatchResult();
   } catch (error) {
     return mismatchResult(error?.message || SNAPSHOT_IDENTITY_MISMATCH_MSG);
   }
 }
 
-function verifySnapshotBatchCommandIdentity(command, {partitionId = null} = {}) {
+function verifySnapshotBatchCommandIdentityInternal(
+  command, {partitionId = null} = {},
+) {
   const entryId = command?.entryId;
   if (!isSnapshotBatchEntryIdPrefix(entryId)) {
-    return {valid: true, checked: false};
+    return {valid: true, checked: false, decodedParams: null};
   }
   if (hasConflictingMirrorOrigin(command)) {
     return mismatchResult();
@@ -246,6 +259,39 @@ function verifySnapshotBatchCommandIdentity(command, {partitionId = null} = {}) 
     return mismatchResult();
   }
   return verifyCommandPayloadDigest(command, parsed);
+}
+
+function verifySnapshotBatchCommandIdentity(command, options = {}) {
+  const result = verifySnapshotBatchCommandIdentityInternal(command, options);
+  if (!result.valid || !result.checked) {
+    return result.valid ? {valid: true, checked: false} : result;
+  }
+  const {decodedParams: _decodedParams, ...publicResult} = result;
+  return publicResult;
+}
+
+function buildVerifiedSnapshotReceipt(command, partitionId, decodedParams) {
+  return Object.freeze({
+    [VERIFIED_SNAPSHOT_RECEIPT]: true,
+    partitionId: partitionId === null ? null : partitionId,
+    entryId: command.entryId,
+    sql: command.sql,
+    paramsRef: decodedParams,
+  });
+}
+
+function isMatchingVerifiedSnapshotReceipt(command, partitionId, receipt) {
+  if (!receipt || receipt[VERIFIED_SNAPSHOT_RECEIPT] !== true) {
+    return false;
+  }
+  if (!command || typeof command !== 'object' || hasConflictingMirrorOrigin(command)) {
+    return false;
+  }
+  const expectedPartitionId = partitionId === null ? null : partitionId;
+  return receipt.partitionId === expectedPartitionId &&
+    receipt.entryId === command.entryId &&
+    receipt.sql === command.sql &&
+    receipt.paramsRef === command.params;
 }
 
 function snapshotBatchIdentityRefusal(partitionId, verification) {
@@ -260,8 +306,40 @@ function snapshotBatchIdentityRefusal(partitionId, verification) {
   };
 }
 
-function refuseInvalidSnapshotBatchIdentity(command, partitionId = null) {
-  const verification = verifySnapshotBatchCommandIdentity(command, {partitionId});
+function verifySnapshotBatchOnIngress(payload, partitionId = null) {
+  const verification = verifySnapshotBatchCommandIdentityInternal(
+    payload, {partitionId},
+  );
+  if (!verification.valid) {
+    return {
+      refusal: snapshotBatchIdentityRefusal(partitionId, verification),
+      decodedParams: null,
+      verified: false,
+      verifiedReceipt: null,
+    };
+  }
+  if (verification.checked) {
+    return {
+      refusal: null,
+      decodedParams: verification.decodedParams,
+      verified: true,
+      verifiedReceipt: buildVerifiedSnapshotReceipt(
+        payload, partitionId, verification.decodedParams,
+      ),
+    };
+  }
+  return {refusal: null, decodedParams: null, verified: false, verifiedReceipt: null};
+}
+
+function refuseInvalidSnapshotBatchIdentity(
+  command, partitionId = null, verifiedReceipt = null,
+) {
+  if (isMatchingVerifiedSnapshotReceipt(command, partitionId, verifiedReceipt)) {
+    return null;
+  }
+  const verification = verifySnapshotBatchCommandIdentityInternal(
+    command, {partitionId},
+  );
   return verification.valid ?
     null :
     snapshotBatchIdentityRefusal(partitionId, verification);
@@ -505,13 +583,150 @@ async function dispatchSplitPartitionSnapshotRows(
   );
 }
 
+function resolveStreamConcurrency(maxInFlight) {
+  return Number.isInteger(maxInFlight) && maxInFlight > 0 ?
+    maxInFlight :
+    SNAPSHOT_STREAM_MAX_IN_FLIGHT;
+}
+
+function recordStreamAbort(abortState, error) {
+  if (!abortState.aborted) {
+    abortState.aborted = true;
+    abortState.error = error;
+  }
+}
+
+async function launchPipelinedSnapshotBatch(ctx, batch, batchSequence) {
+  if (ctx.abortState.aborted) {
+    return;
+  }
+  ctx.assertStillActive?.();
+  if (ctx.maxInFlight <= 1) {
+    try {
+      await ctx.dispatchBatch(batch, batchSequence);
+    } catch (error) {
+      recordStreamAbort(ctx.abortState, error);
+      throw error;
+    }
+    return;
+  }
+  const pending = Promise.resolve()
+    .then(() => ctx.dispatchBatch(batch, batchSequence))
+    .catch((error) => {
+      recordStreamAbort(ctx.abortState, error);
+    })
+    .finally(() => {
+      ctx.inFlight.delete(pending);
+    });
+  ctx.inFlight.add(pending);
+  if (ctx.inFlight.size >= ctx.maxInFlight) {
+    await Promise.race(ctx.inFlight);
+    if (ctx.abortState.aborted) {
+      throw ctx.abortState.error;
+    }
+  }
+}
+
+function isSnapshotBatchFull(batch, batchBytes, ctx) {
+  return batch.length === ctx.batchRowLimit || batchBytes >= ctx.maxBatchBytes;
+}
+
+async function dispatchAndYieldSnapshotBatch(ctx, dispatchRows, seq) {
+  await launchPipelinedSnapshotBatch(ctx, dispatchRows, seq);
+  if (!ctx.abortState.aborted && ctx.yieldEveryRows > 0) {
+    await ctx.yieldTurn?.();
+  }
+}
+
+async function drainSingleSnapshotRangeStream(rows, ctx) {
+  let batch = [];
+  let batchBytes = 0;
+  let batchSequence = ctx.startSequence;
+  const iterator = rows[Symbol.iterator]();
+  try {
+    while (!ctx.abortState.aborted) {
+      const next = iterator.next();
+      if (next.done) break;
+      batch.push(next.value);
+      batchBytes += estimateSnapshotRowBytes(next.value, ctx.columns);
+      if (isSnapshotBatchFull(batch, batchBytes, ctx)) {
+        const dispatchRows = batch;
+        const seq = batchSequence;
+        batch = [];
+        batchBytes = 0;
+        batchSequence += ctx.sequenceStep;
+        await dispatchAndYieldSnapshotBatch(ctx, dispatchRows, seq);
+      }
+    }
+    if (!ctx.abortState.aborted && batch.length > 0) {
+      await launchPipelinedSnapshotBatch(ctx, batch, batchSequence);
+    }
+  } catch (error) {
+    recordStreamAbort(ctx.abortState, error);
+  } finally {
+    iterator.return?.();
+    if (ctx.inFlight.size > 0) {
+      await Promise.allSettled(ctx.inFlight);
+    }
+  }
+  if (ctx.abortState.aborted) throw ctx.abortState.error;
+}
+
+/**
+ * Stream one or more disjoint snapshot row iterators concurrently, with a
+ * bounded in-flight batch window per stream, cooperative event-loop yields,
+ * and fail-fast cross-stream abort on failure or leadership loss.
+ * @param {Object} params
+ * @return {Promise<void>}
+ */
+async function backfillSplitSnapshotStreams({
+  ranges,
+  columns,
+  batchRowLimit,
+  maxBatchBytes = SNAPSHOT_BATCH_MAX_BYTES,
+  maxInFlight = SNAPSHOT_STREAM_MAX_IN_FLIGHT,
+  yieldEveryRows = 0,
+  assertStillActive = null,
+  yieldTurn = null,
+  dispatchBatch,
+}) {
+  const abortState = {aborted: false, error: null};
+  const sequenceStep = Math.max(1, ranges.length);
+  const resolvedConcurrency = resolveStreamConcurrency(maxInFlight);
+  const results = await Promise.allSettled(
+    ranges.map((rows, index) => drainSingleSnapshotRangeStream(rows, {
+      abortState,
+      assertStillActive,
+      batchRowLimit,
+      columns,
+      dispatchBatch,
+      inFlight: new Set(),
+      maxBatchBytes,
+      maxInFlight: resolvedConcurrency,
+      sequenceStep,
+      startSequence: index,
+      yieldEveryRows,
+      yieldTurn,
+    })),
+  );
+  if (abortState.aborted) {
+    throw abortState.error;
+  }
+  const rejected = results.find((res) => res.status === PROMISE_SETTLED_REJECTED);
+  if (rejected) {
+    throw rejected.reason;
+  }
+}
+
 export {
   SNAPSHOT_BATCH_IDENTITY_INVALID_CODE,
   SNAPSHOT_BATCH_IDENTITY_MISMATCH_CODE,
   SNAPSHOT_BATCH_MAX_BYTES,
   SNAPSHOT_BATCH_STALE_EPOCH_CODE,
   SNAPSHOT_FAMILY,
+  SNAPSHOT_STREAM_MAX_IN_FLIGHT,
   attachMirroredWriteErrorMetadata,
+  backfillSplitSnapshotStreams,
   buildSnapshotBatchEntryId,
   computeSnapshotBatchPayloadDigest,
   dispatchSplitPartitionSnapshotRows,
@@ -520,4 +735,5 @@ export {
   rejectStaleSnapshotBatchEpochWrite,
   routeSnapshotBatchWithRetry,
   verifySnapshotBatchCommandIdentity,
+  verifySnapshotBatchOnIngress,
 };

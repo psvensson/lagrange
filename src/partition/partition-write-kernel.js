@@ -5,6 +5,7 @@ import {RAFT_OPERATION_OUTCOME} from '../raft/raft-operation-port-constants.js';
 import {isHeldByHostFailure} from '../raft/raft-operation-port.js';
 import {RAFT_RS_PERSISTENCE_ADMISSION} from
   '../raft/raft-rs-durable-store-constants.js';
+import {PARTITION_SPLIT_MIRROR_ORIGIN} from './partition-constants.js';
 import {
   PARTITION_COMMITTED_COMMAND_ERROR_CODE,
   PARTITION_SERVICE_OPERATION,
@@ -150,6 +151,7 @@ function isReroutableWriteFailureCode(code, {carriesEntryId = false} = {}) {
 const SQLITE_ERROR_PREFIX = 'SQLITE_';
 const COMMITTED_STATEMENT_FAILED_OUTCOME = 'statement_failed';
 const DISTRIBUTED_PARTICIPANT_FAILURE_WRAPPER = 'DISTRIBUTED_PARTICIPANT_FAILURE';
+const PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE = 'PARTITION_ROUTE_UNAVAILABLE';
 const TRANSIENT_TRANSPORT_ERROR_CODES = Object.freeze(new Set([
   'ROUTER_MESSAGE_TIMEOUT', 'TIMEOUT', 'NOT_LEADER', 'PARTITION_NOT_LEADER',
   'ROUTER_CONNECTION_CLOSED', 'ROUTER_NO_CONNECTION',
@@ -168,6 +170,7 @@ function isFailClosedWriteFailureRecord(record) {
 
 function isTransientWriteFailureRecord(record, {carriesEntryId = false} = {}) {
   if (isFailClosedWriteFailureRecord(record)) return false;
+  if (record.failureCode === PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE) return true;
   if (isPartitionWriteFailureCode(record.failureCode)) {
     return isReroutableWriteFailureCode(record.failureCode, {carriesEntryId});
   }
@@ -716,16 +719,19 @@ function buildPartitionWriteSideEffectPlan(entry, executionResult) {
   if (!hasWriteSideEffects(entry, executionResult)) {
     return NO_WRITE_SIDE_EFFECT_PLAN;
   }
+  const isSnapshotBackfill =
+    entry?.splitMirrorOrigin === PARTITION_SPLIT_MIRROR_ORIGIN.SNAPSHOT;
   return Object.freeze({
     emitCdcEntry: null,
     splitReplicationEntry: buildExecutedMirrorEntry(entry, executionResult),
-    scheduleSizeUpdate: true,
-    requestManagedSplitEvaluation: true,
+    scheduleSizeUpdate: !isSnapshotBackfill,
+    requestManagedSplitEvaluation: !isSnapshotBackfill,
   });
 }
 
 export {
   DURABLE_COMMIT_WITNESS_ERROR,
+  PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE,
   PARTITION_WRITE_COMMIT_MODE,
   PARTITION_WRITE_RELEASE_CAUSE,
   buildDurableCommitWitness,

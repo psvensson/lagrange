@@ -253,37 +253,34 @@ function buildPublicationRecoveryGateSnapshotUntracked(options = {}) {
   const publicationStatusNormalized = normalizePublicationStatus(
     options.publicationStatus,
   );
-  const fallbackPublicationOwnerStream = buildPublicationOwnerStreamState({
-    publicationRevision: options.publicationRevision ?? options.publicationEpoch,
-    desiredPublicationRevision:
-      options.desiredPublicationRevision ?? options.desiredRevision ??
-      providedPublicationOwnerStream?.revision?.desired?.value ??
-      options.publicationEpoch,
-    committedPublicationRevision:
-      options.committedPublicationRevision ?? options.committedRevision ??
-      providedPublicationOwnerStream?.revision?.committed?.value,
-    publicationStatus: options.publicationStatus,
-    publicationObservationState: options.publicationObservationState,
-    recoveryProtocolState: options.recoveryProtocolState,
-    requiredAckNodeIds,
-    acknowledgedNodeIds,
-    pendingAckNodeIds: effectivePendingAckNodeIds,
-    pendingAckCount,
-    pendingAckEvidenceState: pendingAckEvidence.evidenceState,
-    missingPublishedNodeIds,
-    missingPublishedCount,
-    priorityRecoveryReasonCodes: retainedProvidedReasonCodes,
-    prioritySpreadPending,
-    prioritySpreadEvidenceUnavailable,
-    pressureState: options.pressureState,
-    pressureDeferred: options.pressureDeferred,
-    pressureCoalesced: options.pressureCoalesced,
-    pressureRetryAfterMs: options.pressureRetryAfterMs,
-    pressureReasonCodes: options.pressureReasonCodes,
-    publicationPendingHint: publicationPending,
-  });
-  const publicationOwnerStream =
-    providedPublicationOwnerStream || fallbackPublicationOwnerStream;
+  const publicationOwnerStream = providedPublicationOwnerStream ||
+    buildPublicationOwnerStreamState({
+      publicationRevision: options.publicationRevision ?? options.publicationEpoch,
+      desiredPublicationRevision:
+        options.desiredPublicationRevision ?? options.desiredRevision ??
+        options.publicationEpoch,
+      committedPublicationRevision:
+        options.committedPublicationRevision ?? options.committedRevision,
+      publicationStatus: options.publicationStatus,
+      publicationObservationState: options.publicationObservationState,
+      recoveryProtocolState: options.recoveryProtocolState,
+      requiredAckNodeIds,
+      acknowledgedNodeIds,
+      pendingAckNodeIds: effectivePendingAckNodeIds,
+      pendingAckCount,
+      pendingAckEvidenceState: pendingAckEvidence.evidenceState,
+      missingPublishedNodeIds,
+      missingPublishedCount,
+      priorityRecoveryReasonCodes: retainedProvidedReasonCodes,
+      prioritySpreadPending,
+      prioritySpreadEvidenceUnavailable,
+      pressureState: options.pressureState,
+      pressureDeferred: options.pressureDeferred,
+      pressureCoalesced: options.pressureCoalesced,
+      pressureRetryAfterMs: options.pressureRetryAfterMs,
+      pressureReasonCodes: options.pressureReasonCodes,
+      publicationPendingHint: publicationPending,
+    });
   const streamCompatibilityEvidence =
     providedPublicationOwnerStream ?
       buildPublicationStreamCompatibilityEvidence({

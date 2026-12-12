@@ -24,5 +24,5 @@ documentClass: generated
 - [seed-message-groups-phase.js](seed-message-groups-phase.js) - Seed Message Groups Phase - handles Phase 2 of seed bootstrap: creating initial message group replicas with deferred... (importers: few)
 - [seed-partition-replica-progress.js](seed-partition-replica-progress.js) - Start progress reporting for one partition replica creation. (importers: one)
 - [seed-partitions-phase.js](seed-partitions-phase.js) - Seed Partitions Phase - handles Phase 3 of seed bootstrap: creating system table partitions with deferred elections,... (importers: many)
-- [seed-registration-phase.js](seed-registration-phase.js) - Seed Registration Phase - handles Phase 4 of seed bootstrap: registering all services, tables, partitions, and... (importers: few)
+- [seed-registration-phase.js](seed-registration-phase.js) - Seed Registration Phase - handles Phase 4 of seed bootstrap: registering all services, tables, partitions, and... (importers: many)
 - [wait-for-leadership-phase.js](wait-for-leadership-phase.js) - Wait For Leadership Phase - handles waiting for message group leadership establishment and system service leader... (importers: few)

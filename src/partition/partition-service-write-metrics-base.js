@@ -194,10 +194,12 @@ function resolveQueryPreSettledRefusal(service, sql, operation, options) {
   if (claimedSplitDescriptorOf(service, operation).refused) {
     return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
   }
-  return refuseInvalidSnapshotBatchIdentity(operation, service.partitionId);
+  return refuseInvalidSnapshotBatchIdentity(
+    operation, service.partitionId, options.verifiedSnapshotBatchReceipt,
+  );
 }
 
-function resolveApplyWriteEntryClaim(service, entry) {
+function resolveApplyWriteEntryClaim(service, entry, writeOptions) {
   const schemaRefusal = transactionSchemaWriteRefusal(service.db, service.tableName,
     readPartitionWriteOrigin(service.db) !== null);
   if (schemaRefusal !== null) {
@@ -205,7 +207,9 @@ function resolveApplyWriteEntryClaim(service, entry) {
   }
   const claim = claimedSplitDescriptorOf(service, entry);
   if (claim.refused) return {refusal: descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES)};
-  const snapshotRefusal = refuseInvalidSnapshotBatchIdentity(entry, service.partitionId);
+  const snapshotRefusal = refuseInvalidSnapshotBatchIdentity(
+    entry, service.partitionId, writeOptions?.verifiedSnapshotBatchReceipt,
+  );
   if (snapshotRefusal !== null) return {refusal: snapshotRefusal};
   return {refusal: null, commandDigest: claim.descriptor?.digest};
 }
@@ -213,6 +217,14 @@ function resolveApplyWriteEntryClaim(service, entry) {
 // The error a leader-local propose metric reports: none for an acknowledged write.
 function leaderWriteErrorOf(result) {
   return result?.success === true ? null : result?.error || null;
+}
+
+function proposeAdmittedWriteQuery(service, operation, admission, options) {
+  const writeOperation = typeof admission.mutationKind === 'string' ?
+    {...operation, mutationKind: admission.mutationKind} : operation;
+  return service.proposeWrite(writeOperation, {
+    verifiedSnapshotBatchReceipt: options.verifiedSnapshotBatchReceipt,
+  });
 }
 
 class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
@@ -233,25 +245,20 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
       // admission rule or the ceiling pre-check: state that changed after the
       // write committed never turns its outcome into a refusal.
       if (this.isSettledRedelivery(operation)) {
-        return this.proposeWrite(operation);
+        return this.proposeWrite(operation, {
+          verifiedSnapshotBatchReceipt: options.verifiedSnapshotBatchReceipt,
+        });
       }
       const snapshotEpochRefusal = rejectStaleSnapshotBatchEpochWrite(this, options);
       if (snapshotEpochRefusal !== null) return snapshotEpochRefusal;
-      // The statement-admission owner decides what a statement may prepare,
-      // ordinary statements: a
-      // refused head (a PRAGMA, TEMP DDL) is never prepared on the shared
-      // connection. A participant session statement never reaches here (its
-      // staging owner answers it).
+      // Statement-admission decides what a statement may prepare on the shared
+      // connection; participant session statements are answered by staging.
       const admission = admitPartitionStatement(this, sql, params);
       if (!admission.admitted) {
         return partitionStatementRefusalAnswer(this, sql, admission);
       }
       if (admission.kind !== PARTITION_STATEMENT_KIND.READ) {
-        return this.proposeWrite(
-          typeof admission.mutationKind === 'string' ?
-            {...operation, mutationKind: admission.mutationKind} :
-            operation,
-        );
+        return proposeAdmittedWriteQuery(this, operation, admission, options);
       }
       return (options.appliedPositionRead === true ? executeReadAtAppliedPosition :
         executeAdmittedReadQuery)(this, admission, params, options);
@@ -519,7 +526,7 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
     const isLeader = this.role === RaftRole.LEADER;
     if (isLeader) {
       const phaseTimings = {};
-      const result = await this.applyWrite(entry, phaseTimings, operation.timeoutMs);
+      const result = await this.applyWrite(entry, phaseTimings, operation.timeoutMs, options);
       const durationMs = this.timeSource.now() - proposeStartMs;
       try {
         this.logger.info(METRICS_LOG_TAG.PARTITION_RAFT_PROPOSE, {
@@ -722,12 +729,12 @@ class PartitionServiceWriteMetricsBase extends PartitionServiceEntryApplyBase {
    * @return {Promise<Object>} Operation result.
    * @private
    */
-  async applyWrite(entry, phaseTimings = null, timeoutMs) {
+  async applyWrite(entry, phaseTimings = null, timeoutMs, writeOptions) {
     if (isLocalReplicaExcludedFenced(this)) return excludedMemberFenceRefusalOf(this);
     const applyStartMs = this.timeSource.now();
     entry = buildPartitionWriteEntry({...entry}, {timestamp: entry?.timestamp,
       proposedBy: entry?.proposedBy || this.replicaId, proposedAt: entry?.proposedAt});
-    const entryClaim = resolveApplyWriteEntryClaim(this, entry);
+    const entryClaim = resolveApplyWriteEntryClaim(this, entry, writeOptions);
     if (entryClaim.refusal !== null) return entryClaim.refusal;
     this.logger.debug(PARTITION_SERVICE_LOG_MSG.APPLY_WRITE_CALLED, {
       partitionId: this.partitionId,

@@ -1,4 +1,4 @@
-import {refuseInvalidSnapshotBatchIdentity, rejectStaleSnapshotBatchEpochWrite} from './partition-snapshot-backfill-retry.js';
+import {refuseInvalidSnapshotBatchIdentity, rejectStaleSnapshotBatchEpochWrite, verifySnapshotBatchOnIngress} from './partition-snapshot-backfill-retry.js';
 import {SPLIT_DESCRIPTOR_ERROR, carriesSplitDescriptorIntent, descriptorRefusal, usesSplitDescriptorIdentity} from './partition-split-descriptor-command.js';
 import {splitDescriptorCommitFields, splitDescriptorIntentFields} from '../query/split-descriptor-delivery-fields.js';
 // Remote QUERY routing preserves the partition's ordinary read/write gates and
@@ -307,12 +307,22 @@ function resolveWireSafeResultMaxBytes(requestedMaxBytes) {
   return WIRE_SAFE_RESULT_MAX_BYTES;
 }
 
+function resolveRemoteQueryParams(payload, snapshotIngress) {
+  if (snapshotIngress?.decodedParams !== undefined && snapshotIngress.decodedParams !== null) {
+    return snapshotIngress.decodedParams;
+  }
+  if (payload.typedParams !== undefined && payload.typedParams !== null) {
+    return decodeTypedParams(payload.typedParams);
+  }
+  return payload.params || [];
+}
+
 // appliedPositionRead: an owner fact's read at the store's applied position.
-async function executeRemoteQuery(service, payload, appliedPositionRead) {
+async function executeRemoteQuery(
+  service, payload, appliedPositionRead, snapshotIngress = null,
+) {
   const sql = payload.sql;
-  const params = payload.typedParams !== undefined && payload.typedParams !== null ?
-    decodeTypedParams(payload.typedParams) :
-    (payload.params || []);
+  const params = resolveRemoteQueryParams(payload, snapshotIngress);
   if (payload[QUERY_PAYLOAD_FIELD_MIGRATION_OPERATION] ===
       PARTITION_SERVICE_MIGRATION_OPERATION.ALTER_TABLE) {
     return executeRemoteMigrationAlter(service, payload, sql, params);
@@ -325,6 +335,7 @@ async function executeRemoteQuery(service, payload, appliedPositionRead) {
     idempotencyKey: payload[QUERY_PAYLOAD_FIELD_IDEMPOTENCY_KEY] || null,
     splitMirrorOrigin: payload.splitMirrorOrigin || null,
     snapshotTargetPartitionVersion: payload.snapshotTargetPartitionVersion ?? null,
+    verifiedSnapshotBatchReceipt: snapshotIngress ? snapshotIngress.verifiedReceipt : null,
     sessionId: payload.sessionId || null,
     [STATEMENT_INGRESS_FIELD]: payload[STATEMENT_INGRESS_FIELD] || null,
     resultDeadlineMs: payload[QUERY_RESULT_REQUEST_FIELD.DEADLINE_MS],
@@ -570,20 +581,25 @@ async function answerLeaderQualifiedRead(service, payload, sql) {
     leaderReadRefusal(service, after, witness);
 }
 
+function initialRemoteQueryRefusal(refusal) {
+  return {refusal, decodedParams: null, verifiedReceipt: null};
+}
+
 function resolveInitialRemoteQueryRefusal(service, payload, isWriteOperation) {
   if (isLocalReplicaExcludedFenced(service)) {
-    return excludedMemberFenceRefusalOf(service);
+    return initialRemoteQueryRefusal(excludedMemberFenceRefusalOf(service));
   }
-  const snapshotIdentityRefusal =
-    refuseInvalidSnapshotBatchIdentity(payload, service.partitionId);
-  if (snapshotIdentityRefusal !== null) return snapshotIdentityRefusal;
+  const snapshotIngress = verifySnapshotBatchOnIngress(payload, service.partitionId);
+  if (snapshotIngress.refusal !== null) return initialRemoteQueryRefusal(snapshotIngress.refusal);
   if (isMalformedSplitDescriptorQuery(payload, isWriteOperation)) {
-    return descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES);
+    return initialRemoteQueryRefusal(descriptorRefusal(SPLIT_DESCRIPTOR_ERROR.BYTES));
   }
-  const requiresLeaderRouting = requiresLeaderRoutedQuery(payload, isWriteOperation);
-  return resolveRemoteWriteRoutingOutcome(
-    service, payload, isWriteOperation, requiresLeaderRouting,
-  );
+  const leaderRouted = requiresLeaderRoutedQuery(payload, isWriteOperation);
+  return {
+    refusal: resolveRemoteWriteRoutingOutcome(service, payload, isWriteOperation, leaderRouted),
+    decodedParams: snapshotIngress.decodedParams,
+    verifiedReceipt: snapshotIngress.verifiedReceipt,
+  };
 }
 
 function resolveRemoteQueryPolicyRefusal(service, payload, sql, isWriteOperation) {
@@ -687,8 +703,8 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       return {success: false, error: PARTITION_SERVICE_ERROR_MSG.MISSING_SQL_QUERY};
     }
     const isWriteOperation = this.isWriteQuery(sql);
-    const initialRefusal = resolveInitialRemoteQueryRefusal(this, payload, isWriteOperation);
-    if (initialRefusal !== null) return initialRefusal;
+    const initialCheck = resolveInitialRemoteQueryRefusal(this, payload, isWriteOperation);
+    if (initialCheck.refusal !== null) return initialCheck.refusal;
     const policyRefusal = resolveRemoteQueryPolicyRefusal(this, payload, sql, isWriteOperation);
     if (policyRefusal !== null) return policyRefusal;
     const participantAnswer = await resolveParticipantRemoteQueryAnswer(this, payload);
@@ -703,7 +719,7 @@ const PARTITION_SERVICE_REMOTE_QUERY_METHODS = Object.freeze({
       this.buildRemoteReadAuthorityWitness(isWriteOperation);
     logRemoteQueryHandling(this, sql);
     try {
-      const result = await executeRemoteQuery(this, payload, false);
+      const result = await executeRemoteQuery(this, payload, false, initialCheck);
       return remoteQueryAnswer(this, result, readAuthorityWitness);
     } catch (error) {
       return remoteQueryFailure(this, sql, error);

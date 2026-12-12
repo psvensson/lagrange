@@ -343,7 +343,7 @@ test('PartitionResolver - supports composite key pruning with equality', async (
   t.equal(resolver.getLastResolutionInfo().predicateShape, 'eq');
 });
 
-test('PartitionResolver - scatters when composite key predicate is incomplete', async (t) => {
+test('PartitionResolver - prunes leading-prefix composite bounds and scatters on trailing-only predicates', async (t) => {
   const resolver = createResolver();
   const partitions = [
     {
@@ -359,20 +359,46 @@ test('PartitionResolver - scatters when composite key predicate is incomplete', 
       partition_key_type: 'COMPOSITE',
     },
   ];
-  const where = parseWhere(
+  const leadingWhere = parseWhere(
     'SELECT * FROM users WHERE tenant_id = ?',
   );
-
-  const result = resolver.resolvePartitions(
+  const leadingResult = resolver.resolvePartitions(
     'users',
-    where,
+    leadingWhere,
     partitions,
     {
       params: ['alice'],
       keyColumns: ['tenant_id', 'id'],
     },
   );
+  t.same(leadingResult, ['p1']);
+  t.equal(resolver.getLastResolutionInfo().predicateShape, 'range');
 
-  t.same(result.sort(), ['p1', 'p2']);
+  const boundaryResult = resolver.resolvePartitions(
+    'users',
+    leadingWhere,
+    partitions,
+    {
+      params: ['n'],
+      keyColumns: ['tenant_id', 'id'],
+    },
+  );
+  t.same(boundaryResult, ['p2']);
+  t.equal(resolver.getLastResolutionInfo().predicateShape, 'range');
+
+  const trailingWhere = parseWhere(
+    'SELECT * FROM users WHERE id = ?',
+  );
+  const trailingResult = resolver.resolvePartitions(
+    'users',
+    trailingWhere,
+    partitions,
+    {
+      params: [42],
+      keyColumns: ['tenant_id', 'id'],
+    },
+  );
+
+  t.same(trailingResult.sort(), ['p1', 'p2']);
   t.equal(resolver.getLastResolutionInfo().predicateShape, 'scatter');
 });

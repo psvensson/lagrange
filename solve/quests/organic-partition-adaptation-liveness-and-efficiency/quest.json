@@ -1,0 +1,38 @@
+{
+  "schema": "solve-quest/2",
+  "id": "organic-partition-adaptation-liveness-and-efficiency",
+  "epic": "operation-integrity-and-reliable-formation",
+  "statement": "Eliminate consensus-starving main-loop SQLite checkpoints and unbounded apply/snapshot stalls, fix split-protocol pre-submission retryability and foreign-owner CATCHUP_READY cutover handling, accelerate organic split snapshot transfer with bounded pipelining and Raft log compaction across user, control-plane, and message-group replicas, close the P0 lost durable retirement obligation observed on 7d36d025_left and eliminate 7-node retirement bystander storms, and bring 7-node cold formation under the 240-second readiness target.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/organic-partition-adaptation-liveness-and-efficiency/evidence/receipt.json",
+      "requiredReceipts": [
+        "track-a-wal-autocheckpoint-and-bounded-apply",
+        "track-a-split-catchup-and-route-retry",
+        "track-b-split-transfer-pipelining-and-compaction",
+        "track-b-local-large-adaptation-benchmark",
+        "track-c-retirement-takeover-custody",
+        "track-c-bystander-contention-closure",
+        "track-d-seven-node-formation-bottlenecks",
+        "lab-fleet-regression-and-static-audits",
+        "independent-adversarial-review"
+      ]
+    }
+  },
+  "constraints": [
+    {
+      "id": "zero-fallbacks-and-zero-timeout-inflation",
+      "statement": "Never paper over stalls, aborts, or retirement failures by inflating Raft/readiness/settlement timeouts or introducing fallback paths, silent catch defaults, or forced unsafe deletions."
+    },
+    {
+      "id": "preserve-raft-o4-durability-and-retirement-safety",
+      "statement": "Preserve Raft O4 mustSync durability on every ready persistence and gate COMPLETED group-retirement answers strictly on durable partition_cleanup ownership so zero obsolete replicas leak online or across crash-restart."
+    },
+    {
+      "id": "ratchet-and-clean-composition-discipline",
+      "statement": "Respect all file-size (800-line src / 1500-line test, no growth on grandfathered files), cyclomatic/cognitive complexity, unused-export, and directory-file-cap ratchets; keep Tracks A-D disjoint and defer Track E concurrent same-table splits until stability is locally qualified."
+    }
+  ],
+  "sealedAt": "2894fb99230ad02e597a55172b854cdf60db7c27"
+}

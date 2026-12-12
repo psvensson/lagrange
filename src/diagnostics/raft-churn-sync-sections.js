@@ -39,6 +39,14 @@ const RAFT_CHURN_SYNC_SECTION = Object.freeze({
   RAFT_ADVANCE_APPEND: 'raft_advance_append',
   // Leader snapshot cadence threshold & uncompacted-checkpoint inspection.
   RAFT_SNAPSHOT_CADENCE_EVALUATE: 'raft_snapshot_cadence_evaluate',
+  // Synchronous WASM RawNode::propose() serialization and entry append.
+  RAFT_PROPOSE: 'raft_propose',
+  // Synchronous WASM RawNode::step() inbound protocol message handling.
+  RAFT_STEP: 'raft_step',
+  // Standalone SQLite commit_index persistence outside a Ready batch tx.
+  RAFT_PUT_COMMIT_INDEX: 'raft_put_commit_index',
+  // Post-commit deferred side effects run after an apply slice commits.
+  RAFT_AFTER_COMMIT_EFFECTS: 'raft_after_commit_effects',
 });
 
 function trackControlPlaneRebindSweep(fn) {
@@ -96,6 +104,25 @@ function trackRaftSnapshotCadenceEvaluate(fn) {
   );
 }
 
+function trackRaftPropose(fn) {
+  return trackSyncSection(RAFT_CHURN_SYNC_SECTION.RAFT_PROPOSE, fn);
+}
+
+function trackRaftStep(fn) {
+  return trackSyncSection(RAFT_CHURN_SYNC_SECTION.RAFT_STEP, fn);
+}
+
+function trackRaftPutCommitIndex(fn) {
+  return trackSyncSection(RAFT_CHURN_SYNC_SECTION.RAFT_PUT_COMMIT_INDEX, fn);
+}
+
+function trackRaftAfterCommitEffects(fn) {
+  return trackSyncSection(
+    RAFT_CHURN_SYNC_SECTION.RAFT_AFTER_COMMIT_EFFECTS,
+    fn,
+  );
+}
+
 export {
   RAFT_CHURN_SYNC_SECTION,
   trackControlPlaneRebindSweep,
@@ -108,4 +135,8 @@ export {
   trackRaftTakeReady,
   trackRaftAdvanceAppend,
   trackRaftSnapshotCadenceEvaluate,
+  trackRaftPropose,
+  trackRaftStep,
+  trackRaftPutCommitIndex,
+  trackRaftAfterCommitEffects,
 };

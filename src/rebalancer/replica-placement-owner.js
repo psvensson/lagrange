@@ -54,6 +54,7 @@ import {hasStorageExclusionChanged, readLedgerOperationRowById, rowSignatureOf,
 const PLACEMENT_RESYNC_INTERVAL_MS = 60_000;
 const ENTRY_KIND_RELEASE = 'release'; const ENTRY_KIND_ADMIT = 'admit';
 const CACHE_OP_DELETE = 'DELETE'; const CACHE_OP_UPDATE = 'UPDATE';
+const SERVICE_SIG_SEPARATOR = '\0';
 const DISPOSITION = Object.freeze({
   EXCLUDED_STATUS: 'excluded_status', EVALUATION_UNEXAMINED: 'evaluation_unexamined',
   REFUSED: 'refused', TENURE_ENDED: 'tenure_ended', UNCONFIRMED: 'unconfirmed',
@@ -63,10 +64,47 @@ const DISPOSITION = Object.freeze({
 const LOG_PASS_FAILED = 'Replica placement pass failed; its triggers wait for the next wake';
 const LOG_CANDIDATE_FAILED = 'Replica placement candidate failed; the pass goes on';
 const CACHE_TABLE_TRIGGER = Object.freeze({
-  [TABLES.SERVICES]: PLACEMENT_TRIGGER.SERVICES_CHANGED,
   [TABLES.PARTITIONS]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
   [TABLES.TABLES]: PLACEMENT_TRIGGER.PARTITIONS_CHANGED,
 });
+const SERVICE_PLACEMENT_FIELDS = Object.freeze([
+  COLUMN.SERVICE_TYPE, COLUMN.PARTITION_ID, COLUMN.REPLICA_ID, COLUMN.NODE_ID,
+  COLUMN.STATUS, COLUMN.RAFT_ROLE, 'caught_up', 'caughtUp',
+  'cleanup_token', 'previous_state', COLUMN.CREATED_AT,
+]);
+const BURSTY_COALESCE_TRIGGERS = Object.freeze(new Set([
+  PLACEMENT_TRIGGER.SERVICES_CHANGED, PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED]));
+
+const servicePlacementSignatureOf = (row) =>
+  SERVICE_PLACEMENT_FIELDS.map((f) => String(row[f] ?? '')).join(SERVICE_SIG_SEPARATOR);
+function seedSeenServices(systemTableCache) {
+  const seen = new Map();
+  for (const row of systemTableCache?.getAll?.(TABLES.SERVICES) || []) {
+    const id = row?.[COLUMN.SERVICE_ID];
+    if (typeof id === 'string' && id.length > 0) {
+      seen.set(id, {sig: servicePlacementSignatureOf(row),
+        hasPartition: Boolean(row[COLUMN.PARTITION_ID]), row});
+    }
+  }
+  return seen;
+}
+const isNoOpServiceUpdate = (prev, row, sig, op) => op === CACHE_OP_UPDATE && Boolean(prev) &&
+  prev.sig === sig && !isDeepStrictEqual(prev.row, row);
+function shouldWakeOnServiceChange(seenServices, row, op) {
+  const id = row?.[COLUMN.SERVICE_ID];
+  if (typeof id !== 'string' || id.length === 0) return true;
+  const prev = seenServices.get(id);
+  if (op === CACHE_OP_DELETE) {
+    seenServices.delete(id);
+    return Boolean(prev ? prev.hasPartition : (row[COLUMN.PARTITION_ID] ?? true));
+  }
+  const hasPartition = Boolean(row[COLUMN.PARTITION_ID]);
+  const sig = servicePlacementSignatureOf(row);
+  seenServices.set(id, {sig, hasPartition, row});
+  return (hasPartition || Boolean(prev?.hasPartition)) && !isNoOpServiceUpdate(prev, row, sig, op);
+}
+const isBurstyCoalesceOnly = (retained, pending) => retained.size === 0 && pending.size > 0 &&
+  [...pending].every((trigger) => BURSTY_COALESCE_TRIGGERS.has(trigger));
 
 function shouldStopPlacementPass(candidate, state) {
   return state.ledgerIncomplete ||
@@ -86,17 +124,12 @@ class ReplicaPlacementOwner {
   constructor(options = {}) {
     const resyncIntervalMs = options?.resyncIntervalMs ?? PLACEMENT_RESYNC_INTERVAL_MS;
     validateReplicaPlacementOwnerOptions(options, resyncIntervalMs);
-    this.nodeId = options.nodeId;
-    this.ledgerPartitionService = options.ledgerPartitionService;
-    this.nodeAuthority = options.nodeAuthority;
-    this.systemTableCache = options.systemTableCache;
+    this.nodeId = options.nodeId; this.ledgerPartitionService = options.ledgerPartitionService;
+    this.nodeAuthority = options.nodeAuthority; this.systemTableCache = options.systemTableCache;
     this.workflowOwner = options.workflowOwner;
     this.storageAccountingService = options.storageAccountingService;
-    this.now = options.now;
-    this.logger = options.logger;
-    this.resyncIntervalMs = resyncIntervalMs;
-    this.setIntervalFn = options.setIntervalFn;
-    this.clearIntervalFn = options.clearIntervalFn;
+    this.now = options.now; this.logger = options.logger; this.resyncIntervalMs = resyncIntervalMs;
+    this.setIntervalFn = options.setIntervalFn; this.clearIntervalFn = options.clearIntervalFn;
     const admit = options.admitPlacement ||
       ((payload) => requestPlacementAdmission(this.ledgerPartitionService, payload));
     const release = options.releasePlacementHold ||
@@ -119,21 +152,17 @@ class ReplicaPlacementOwner {
   get isLeader() {
     return this.isCustodyCurrent(this.custody);
   }
-
   // The current custody's drain: its running pass and those queued behind it.
   get runningPromise() {
     return this.custody?.running ?? null;
   }
-
   isCustodyCurrent(custody) {
     return custody !== null && custody === this.custody &&
       custody.tenure === this.ledgerPartitionService.leadershipTenure;
   }
-
   isPassCurrent(pass) {
     return this.isCustodyCurrent(pass.custody);
   }
-
   // A tenure checkpoint: whether the pass's tenure is still the live one; a
   // pass that fails one is stale from there on (counted) and stops.
   checkpoint(pass, at) {
@@ -141,7 +170,6 @@ class ReplicaPlacementOwner {
     markPassStale(pass, at);
     return false;
   }
-
   nextEntryId(kind, targetId) {
     return `placement-owner:${this.nodeId}:${kind}:${targetId}:${resolveEntryId(null)}`;
   }
@@ -168,43 +196,33 @@ class ReplicaPlacementOwner {
     this.endCustody();
     if (tenure !== null) this.beginCustody(tenure);
   }
-
   adoptRenewedTenure() {
     const tenure = this.ledgerPartitionService.leadershipTenure;
     if (this.custody === null || tenure === null || tenure === this.custody.tenure) return;
-    this.endCustody();
-    this.beginCustody(tenure);
+    this.endCustody(); this.beginCustody(tenure);
   }
-
   beginCustody(tenure) {
     this.custody = createTenureCustody(tenure);
+    this.custody.seenServices = seedSeenServices(this.systemTableCache);
     this.custody.serviceWakes = {previousUpdate: null, pendingUpdates: 0, pendingRepeats: 0,
       totals: {adjacentRepeatedUpdates: 0, serviceOnlyPasses: 0, serviceOnlyEvaluations: 0,
         repeatOnlyPasses: 0, repeatOnlyEvaluations: 0, repeatOnlyProposals: 0,
         repeatOnlyAdmissions: 0}};
-    this.adaptiveBudgetController?.resetForNewLeadership?.();
-    this.attachListeners();
+    this.adaptiveBudgetController?.resetForNewLeadership?.(); this.attachListeners();
     if (this.workflowOwner) this.workflowOwner.repository.observeRetainedLedgerLeadershipStart();
     this.notify(PLACEMENT_TRIGGER.LEADERSHIP_START);
   }
-
   endCustody() {
     if (this.custody === null) return;
-    this.custody = null;
-    this.lastPlacementDecision = null;
-    this.ownEntryIds.clear();
-    this.detachListeners();
-    this.pendingTriggers.clear();
+    this.custody = null; this.lastPlacementDecision = null;
+    this.ownEntryIds.clear(); this.detachListeners(); this.pendingTriggers.clear();
   }
-
   shutdown() {
     this.setLeader(false);
   }
-
   blockedPlacementAttempts() {
     return this.blockedAttempts.list();
   }
-
   attachLedgerListeners() {
     const ledger = this.ledgerPartitionService;
     const onCommitted = (event) => {
@@ -225,10 +243,8 @@ class ReplicaPlacementOwner {
       }
     }));
   }
-
   attachListeners() {
-    this.detachListeners();
-    this.attachLedgerListeners();
+    this.detachListeners(); this.attachLedgerListeners();
     if (this.nodeAuthority) {
       this.unsubscribers.push(
         this.nodeAuthority.subscribe(() => this.notify(PLACEMENT_TRIGGER.NODES_OR_FORMATION)));
@@ -244,8 +260,7 @@ class ReplicaPlacementOwner {
           if (hasStorageExclusionChanged(change)) {
             this.notify(PLACEMENT_TRIGGER.TARGET_CAPACITY_CHANGED);
           }
-        },
-      ));
+        }));
     }
     if (isFunction(this.adaptiveBudgetController?.subscribe)) {
       this.unsubscribers.push(this.adaptiveBudgetController.subscribe(() =>
@@ -256,17 +271,12 @@ class ReplicaPlacementOwner {
         this.resyncIntervalMs);
     }
   }
-
   detachListeners() {
     while (this.unsubscribers.length > 0) this.unsubscribers.pop()();
     if (this.resyncHandle !== null && this.clearIntervalFn) this.clearIntervalFn(this.resyncHandle);
     this.resyncHandle = null;
   }
-
-  handleCacheChange(tableName, row, op = null) {
-    if (!this.isLeader) return;
-    const directTrigger = CACHE_TABLE_TRIGGER[tableName];
-    if (directTrigger) return void this.notify(directTrigger, op === CACHE_OP_UPDATE ? row : null);
+  handleNonServiceCacheChange(tableName, row, op) {
     if (tableName === TABLES.NODES && row && op !== CACHE_OP_DELETE) {
       this.adaptiveBudgetController?.observeNodeRow(row[COLUMN.NODE_ID], row, this.now());
     } else if (tableName === TABLES.REPLICA_OPERATIONS &&
@@ -274,24 +284,32 @@ class ReplicaPlacementOwner {
       this.notify(PLACEMENT_TRIGGER.LEDGER_COMMIT);
     }
   }
+  handleCacheChange(tableName, row, op = null) {
+    if (!this.isLeader) return;
+    if (tableName === TABLES.SERVICES) {
+      if (shouldWakeOnServiceChange(this.custody.seenServices, row, op)) {
+        this.notify(PLACEMENT_TRIGGER.SERVICES_CHANGED, op === CACHE_OP_UPDATE ? row : null);
+      }
+      return;
+    }
+    const directTrigger = CACHE_TABLE_TRIGGER[tableName];
+    if (directTrigger) return void this.notify(directTrigger, op === CACHE_OP_UPDATE ? row : null);
+    this.handleNonServiceCacheChange(tableName, row, op);
+  }
   notify(trigger, updatedRow = null) {
     if (!this.isLeader) return;
-    if (Object.hasOwn(PLACEMENT_TRIGGER, trigger)) {
-      this.observation.triggerNotifications[trigger]++;
-    }
+    if (Object.hasOwn(PLACEMENT_TRIGGER, trigger)) this.observation.triggerNotifications[trigger]++;
     if (trigger === PLACEMENT_TRIGGER.SERVICES_CHANGED) {
       const wakes = this.custody.serviceWakes;
       wakes.pendingUpdates++;
       // One previous apply-time image per tenure. Interleaved keys undercount repeats.
       if (updatedRow?.[COLUMN.SERVICE_ID] && wakes.previousUpdate?.[COLUMN.SERVICE_ID] ===
           updatedRow[COLUMN.SERVICE_ID] && isDeepStrictEqual(wakes.previousUpdate, updatedRow)) {
-        wakes.totals.adjacentRepeatedUpdates++;
-        wakes.pendingRepeats++;
+        wakes.totals.adjacentRepeatedUpdates++; wakes.pendingRepeats++;
       }
       wakes.previousUpdate = updatedRow;
     }
-    this.pendingTriggers.add(trigger);
-    this.drainQueue();
+    this.pendingTriggers.add(trigger); this.drainQueue();
   }
 
   // One drain per custody: a new tenure never queues behind an obsolete pass.
@@ -304,8 +322,7 @@ class ReplicaPlacementOwner {
       return custody?.running ?? Promise.resolve();
     }
     if (custody.running === null) {
-      const drain = Promise.withResolvers();
-      custody.running = drain.promise;
+      const drain = Promise.withResolvers(); custody.running = drain.promise;
       this.drainCustody(custody).then(drain.resolve, drain.reject);
     }
     return custody.running;
@@ -314,18 +331,27 @@ class ReplicaPlacementOwner {
   // A pass that throws (abort outside candidate loop, or admitted/unknown candidate
   // whose step failed) keeps its triggers and ends the drain until next wake/resync;
   // a failed CANDIDATE retains nothing (re-derived from census on next wake/resync).
+  takePendingPassInput(custody) {
+    const triggers = new Set([...custody.retainedTriggers, ...this.pendingTriggers]);
+    const wakes = custody.serviceWakes;
+    const repeatOnly = custody.retainedTriggers.size === 0 && wakes.pendingUpdates > 0 &&
+      wakes.pendingRepeats === wakes.pendingUpdates;
+    wakes.pendingUpdates = 0; wakes.pendingRepeats = 0;
+    custody.retainedTriggers.clear(); this.pendingTriggers.clear();
+    return {triggers, repeatOnly};
+  }
+  async awaitBurstyCoalesceReady(custody) {
+    if (!isBurstyCoalesceOnly(custody.retainedTriggers, this.pendingTriggers)) return true;
+    await Promise.resolve();
+    return this.isCustodyCurrent(custody) &&
+      (custody.retainedTriggers.size > 0 || this.pendingTriggers.size > 0);
+  }
   async drainCustody(custody) {
     this.activeCustodies.add(custody);
     try {
       do {
-        const triggers = new Set([...custody.retainedTriggers, ...this.pendingTriggers]);
-        const wakes = custody.serviceWakes;
-        const repeatOnly = custody.retainedTriggers.size === 0 && wakes.pendingUpdates > 0 &&
-          wakes.pendingRepeats === wakes.pendingUpdates;
-        wakes.pendingUpdates = 0;
-        wakes.pendingRepeats = 0;
-        custody.retainedTriggers.clear();
-        this.pendingTriggers.clear();
+        if (!await this.awaitBurstyCoalesceReady(custody)) break;
+        const {triggers, repeatOnly} = this.takePendingPassInput(custody);
         try {
           await this.runPass(triggers, repeatOnly);
         } catch (error) {
@@ -336,34 +362,28 @@ class ReplicaPlacementOwner {
         }
       } while (this.isCustodyCurrent(custody) && this.pendingTriggers.size > 0);
     } finally {
-      custody.running = null;
-      this.activeCustodies.delete(custody);
-      if (this.isCustodyCurrent(custody) && this.pendingTriggers.size > 0) {
-        this.drainQueue();
-      }
+      custody.running = null; this.activeCustodies.delete(custody);
+      if (this.isCustodyCurrent(custody) && this.pendingTriggers.size > 0) this.drainQueue();
     }
   }
 
   // The current drain and every obsolete drain still running.
   awaitCurrentWorkIdle() {
-    return Promise.all([...this.activeCustodies].map((custody) => custody.running));
+    return Promise.all([...this.activeCustodies].map((c) => c.running));
   }
-
   recordSeenOperationSignatures() {
     if (!this.systemTableCache) return;
     const activeIds = new Set();
     for (const row of this.systemTableCache.getAll(TABLES.REPLICA_OPERATIONS)) {
       const opId = row[COLUMN.OPERATION_ID];
       if (typeof opId === 'string') {
-        activeIds.add(opId);
-        this.seenRowSignatures.set(opId, rowSignatureOf(row));
+        activeIds.add(opId); this.seenRowSignatures.set(opId, rowSignatureOf(row));
       }
     }
     for (const opId of this.seenRowSignatures.keys()) {
       if (!activeIds.has(opId)) this.seenRowSignatures.delete(opId);
     }
   }
-
   recordTouchedOperationSignature(operationId) {
     if (typeof operationId !== 'string' || operationId.length === 0) return;
     const cache = this.systemTableCache;
@@ -579,8 +599,8 @@ class ReplicaPlacementOwner {
     return resolveOwnerMoveCopyLimits(this, move, nowMs);
   }
   unsettledCandidateDispositionOf(answer) {
-    if (answer?.failureCode) return DISPOSITION.REFUSED;
-    return answer?.tenureFence ? DISPOSITION.TENURE_ENDED : DISPOSITION.UNCONFIRMED;
+    return answer?.failureCode ? DISPOSITION.REFUSED :
+      (answer?.tenureFence ? DISPOSITION.TENURE_ENDED : DISPOSITION.UNCONFIRMED);
   }
   recordCandidateAnswerDisposition(pass, partitionId, answer, result) {
     const disposition = isWriteOutcomeUnknown(answer) ? DISPOSITION.UNCERTAIN :
@@ -613,8 +633,7 @@ class ReplicaPlacementOwner {
     }
     recordCapacityCheck(pass);
     const resolved = await resolveAdmissibleCandidateUnderPass(
-      this, candidate, context, DISPOSITION,
-    );
+      this, candidate, context, DISPOSITION);
     if (resolved === null) return null;
     const {kSrc, kTgt} = this.copyAdmissionLimitsOf(resolved, budgetSnapshot);
     const answer = await this.submitCandidateAdmission(resolved, () =>
@@ -645,8 +664,7 @@ class ReplicaPlacementOwner {
       return failed;
     }
   }
-  // A5: an admitted ledger move's hold is released while no other copy runs;
-  // false when the pass's tenure ended across it.
+  // A5: an admitted ledger move's hold is released while no other copy runs.
   async releaseAdmittedLedgerHold(operationId, state, pass) {
     state.ledgerIncomplete = true;
     if (state.copyCount > 1) return true;
@@ -666,8 +684,7 @@ class ReplicaPlacementOwner {
       const proposal = await this.proposeCandidateIsolated(rawCandidate, context);
       if (proposal === null || proposal === CANDIDATE_FAILED) continue;
       const {candidate, operationId} = proposal;
-      recordAdmittedOperation(pass, operationId);
-      busyPartitions.add(candidate.partitionId);
+      recordAdmittedOperation(pass, operationId); busyPartitions.add(candidate.partitionId);
       state.incompleteCount += 1;
       state.copyCount += recordAdmittedCopyOccupancy(candidate, occupancy, saturatedTargets,
         context.budgetSnapshot, context.hostedReplicaCountsByNode);
@@ -685,34 +702,26 @@ class ReplicaPlacementOwner {
     const reason = await this.admitUntilStopped(context, diagnostics);
     if (diagnostics && reason !== ADMISSION_STOP.ORDERED_EXHAUSTED) diagnostics.stopReason = reason;
   }
-
-  // The census after the custody's one leadership-start reconciliation and an
-  // idle ledger hold's release; null when the tenure ended across either.
+  // Census after leadership-start reconciliation and idle ledger hold release.
   async readPassCensus(pass) {
     let census = readPlacementCensus(this.ledgerPartitionService.db);
     if (!pass.custody.reconciled) {
       census = this.reconcileUnresolvedAttemptsOnLeadershipStart(census, pass);
     }
-    // Every pass, behind passTermStartBarrier: a release whose hold was lifted retires.
     reconcileReleaseAttempts(this.ledgerPartitionService.db, this.uncertainEntryIds,
       this.blockedAttempts);
     return this.submitReleaseIfCopyIdle(census, pass);
   }
-
-  // The barrier before a custody's first census: its own term start applied
-  // here. Synchronous with the pass-start checkpoint and the census read.
+  // Barrier before custody's first census: its own term start applied here.
   passTermStartBarrier(pass) {
     const custody = pass.custody;
     if (custody.termStart === PLACEMENT_TERM_START.APPLIED) return true;
     if (!isTermStartApplied(this.ledgerPartitionService, custody.tenure)) {
-      markPassWaiting(pass, CHECKPOINT.TERM_START_BARRIER);
-      return false;
+      markPassWaiting(pass, CHECKPOINT.TERM_START_BARRIER); return false;
     }
     custody.termStart = PLACEMENT_TERM_START.APPLIED;
-    // The status read may have run a consensus turn: the custody, re-checked.
     return this.checkpoint(pass, CHECKPOINT.TERM_START_BARRIER);
   }
-
   async planAndAdmit(pass, census, nodeInput, nowMs) {
     const busyPartitions = new Set(census.filter((r) =>
       r.incomplete && r.entityType === UNIFIED_SERVICE_TYPE.PARTITION).map((r) => r.entityId));
@@ -755,7 +764,6 @@ class ReplicaPlacementOwner {
         r.entityType === UNIFIED_SERVICE_TYPE.PARTITION && r.entityId === LEDGER_PARTITION_ID),
     });
   }
-
   async runPassSteps(pass) {
     if (!this.checkpoint(pass, CHECKPOINT.PASS_START) || !this.passTermStartBarrier(pass)) return;
     const census = await this.readPassCensus(pass);
@@ -763,32 +771,26 @@ class ReplicaPlacementOwner {
     const nowMs = this.now();
     const nodeInput = readPlacementNodeInputs(this.nodeAuthority, nowMs);
     if (nodeInput.state !== SERVE_ELIGIBILITY_STATE.READY) {
-      this.nodeAuthority.scheduleRefresh();
-      recordNodeAuthorityWait(pass, nodeInput);
-      return;
+      this.nodeAuthority.scheduleRefresh(); recordNodeAuthorityWait(pass, nodeInput); return;
     }
     await this.planAndAdmit(pass, census, nodeInput, nowMs);
     completePass(pass, SERVE_ELIGIBILITY_STATE.READY);
   }
-
   // One pass under the custody current at its start (the drain's own).
   async runPass(triggers, repeatOnly = false) {
     const pass = beginPlacementPass(this.observation, this.custody, triggers);
     try {
       await this.runPassSteps(pass);
     } catch (error) {
-      recordPassFailure(pass, error);
-      throw error;
+      recordPassFailure(pass, error); throw error;
     } finally {
       if (pass.stoppedAt === CHECKPOINT.RUNNING) pass.stoppedAt = CHECKPOINT.ABORTED;
       this.placementResyncAdmissions += resyncAdmissionsOf(pass, triggers);
       if (pass.custody && triggers.size === 1 && triggers.has(PLACEMENT_TRIGGER.SERVICES_CHANGED)) {
         const totals = pass.custody.serviceWakes.totals;
-        totals.serviceOnlyPasses++;
-        totals.serviceOnlyEvaluations += pass.evaluated;
+        totals.serviceOnlyPasses++; totals.serviceOnlyEvaluations += pass.evaluated;
         if (repeatOnly) {
-          totals.repeatOnlyPasses++;
-          totals.repeatOnlyEvaluations += pass.evaluated;
+          totals.repeatOnlyPasses++; totals.repeatOnlyEvaluations += pass.evaluated;
           totals.repeatOnlyProposals += pass.proposals;
           totals.repeatOnlyAdmissions += pass.operationIds.length;
         }
@@ -798,8 +800,7 @@ class ReplicaPlacementOwner {
           this.lastPlacementDecision = {...pass.decisionDiagnostics.snapshot,
             triggerNotifications: {...this.observation.triggerNotifications},
             passesByTrigger: {...this.observation.passesByTrigger},
-            serviceWakes: {...pass.custody.serviceWakes.totals},
-          };
+            serviceWakes: {...pass.custody.serviceWakes.totals}};
         }
         this.lastPassSnapshot = Object.freeze({...placementPassSnapshot(pass,
           PLACEMENT_CLEARING_TRIGGER), ...this.blockedAttempts.snapshot()});
@@ -809,19 +810,14 @@ class ReplicaPlacementOwner {
   }
 }
 
-function createReplicaPlacementOwner(options) {
-  return new ReplicaPlacementOwner(options);
-}
-
+const createReplicaPlacementOwner = (options) => new ReplicaPlacementOwner(options);
 // The ledger's leadership sink is the owner's slot (no other owner binds
 // replica_operations-p1): an occupied slot is a second scheduler, refused.
 function attachReplicaPlacementOwner(options = {}) {
   const owner = createReplicaPlacementOwner(options);
   const {ledgerPartitionService} = options;
   if (!isFunction(ledgerPartitionService?.setRebalancerLeadershipSink) ||
-      ledgerPartitionService.rebalancerLeadershipSink) {
-    invalidCollaborator(COLLABORATOR.LEDGER);
-  }
+      ledgerPartitionService.rebalancerLeadershipSink) invalidCollaborator(COLLABORATOR.LEDGER);
   ledgerPartitionService.setRebalancerLeadershipSink(owner);
   return Object.freeze({owner, ledgerPartitionService, detach() {
     if (ledgerPartitionService.rebalancerLeadershipSink === owner) {

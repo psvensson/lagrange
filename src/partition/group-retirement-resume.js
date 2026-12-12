@@ -64,6 +64,11 @@ import {
 
 const TABLES_TABLE = 'tables';
 const DELETE_OPERATION = 'DELETE';
+const SETTLED_CLAIM_REFUSALS = Object.freeze(new Set([
+  RECORD_CHANGE_REFUSAL.ATTEMPT_MISMATCH,
+  RECORD_CHANGE_REFUSAL.TERMINAL,
+  RECORD_CHANGE_REFUSAL.RECORD_GONE,
+]));
 function isAwaitedWorkflowWork(work, workflowId, attempt) {
   if (!work.retiring || work.workflowId !== workflowId) return false;
   return attempt === undefined || work.attempt === attempt;
@@ -298,7 +303,7 @@ function attachGroupRetirementResume(owner, spec) {
     }
     const renewed = await spec.renew(workflowId, attempt);
     if (isAcceptedClaim(renewed)) return true;
-    if (isAttemptMismatchClaim(renewed)) return false;
+    if (isSettledClaimRefusal(renewed)) return false;
     const durable = resolveDurableLeaseHolder(workflowId, renewed);
     if (holdsLiveForeignLease(owner, durable)) {
       awaitForeignLease(workflowId, durable, tablesRow, attempt);
@@ -310,7 +315,7 @@ function attachGroupRetirementResume(owner, spec) {
   const attemptFreshClaim = async (workflowId, tablesRow, attempt) => {
     const claim = await claimed(workflowId, attempt);
     if (isAcceptedClaim(claim)) return {accepted: true, waitHandled: true, claim};
-    if (isAttemptMismatchClaim(claim)) return {accepted: false, waitHandled: true, claim};
+    if (isSettledClaimRefusal(claim)) return {accepted: false, waitHandled: true, claim};
     const durable = resolveDurableLeaseHolder(workflowId, claim);
     if (holdsLiveForeignLease(owner, durable)) {
       awaitForeignLease(workflowId, durable, tablesRow, attempt);
@@ -321,20 +326,34 @@ function attachGroupRetirementResume(owner, spec) {
   // Whether this owner holds (or just claimed) the workflow; otherwise the
   // wait it took (a foreign lease's expiry, or the next record change).
   const holdOrClaim = async (workflowId, tablesRow, attempt) => {
+    const observedRow = freshestRowOf(owner, workflowId, tablesRow);
+    const observedTransition = storedTransitionOf(observedRow);
+    if (observedTransition?.metadata?.workflowId !== workflowId) {
+      return false;
+    }
+    const observedClaim = durableOwnershipClaimOf(observedTransition.metadata);
+    if (holdsLiveForeignLease(owner, observedClaim)) {
+      awaitForeignLease(workflowId, observedClaim, observedRow, attempt);
+      return false;
+    }
     const workflow = owner.resolveWorkflowState(workflowId);
     if (!workflow?.workflowId) return false;
     if (ownsLiveAttemptLease(owner, workflow, attempt)) {
-      return syncLiveAttemptLease(workflowId, tablesRow, attempt);
+      return syncLiveAttemptLease(workflowId, observedRow, attempt);
     }
-    let outcome = await attemptFreshClaim(workflowId, tablesRow, attempt);
+    if (holdsLiveForeignLease(owner, workflow)) {
+      awaitForeignLease(workflowId, workflow, observedRow, attempt);
+      return false;
+    }
+    let outcome = await attemptFreshClaim(workflowId, observedRow, attempt);
     if (outcome.waitHandled) return outcome.accepted;
-    const version = recordVersionOf(currentRecord(owner, tablesRow));
+    const version = recordVersionOf(currentRecord(owner, observedRow));
     if (reclaimedVersions.get(workflowId) !== version) {
       reclaimedVersions.set(workflowId, version);
-      outcome = await attemptFreshClaim(workflowId, tablesRow, attempt);
+      outcome = await attemptFreshClaim(workflowId, observedRow, attempt);
       if (outcome.waitHandled) return outcome.accepted;
     }
-    refusedClaim(workflowId, outcome.claim, outcome.durable, currentRecord(owner, tablesRow));
+    refusedClaim(workflowId, outcome.claim, outcome.durable, currentRecord(owner, observedRow));
     return false;
   };
   resume = async (tablesRow, trigger) => {
@@ -417,7 +436,9 @@ function attachGroupRetirementResume(owner, spec) {
     failed(error);
   }
   for (const tableInfo of startRecords) {
-    resume(tableInfo, RESUME_TRIGGER.OWNER_START).catch(failed);
+    Promise.resolve()
+      .then(() => resume(tableInfo, RESUME_TRIGGER.OWNER_START))
+      .catch(failed);
   }
   return resume;
 }
@@ -449,9 +470,10 @@ function isAcceptedClaim(claim) {
   return claim?.accepted === true;
 }
 
-// The claim was refused because the record carries another workflow attempt.
-function isAttemptMismatchClaim(claim) {
-  return claim?.result === RECORD_CHANGE_REFUSAL.ATTEMPT_MISMATCH;
+// The claim was refused because the record is already terminal, gone, or
+// belongs to another workflow attempt.
+function isSettledClaimRefusal(claim) {
+  return SETTLED_CLAIM_REFUSALS.has(claim?.result);
 }
 
 // Another incarnation holds a lease with a finite expiry still ahead.

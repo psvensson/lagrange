@@ -76,7 +76,7 @@ const CALL_CELL_INVOCATION_DEFAULT = Object.freeze({
   // Policy-owned bound for concurrent partition-local shard runs per
   // invocation (brief §2: system policy, never caller-selected).
   MAX_CONCURRENT_SHARD_RUNS: 8,
-  NESTED_CALL_BUDGET: 16,
+  NESTED_CALL_BUDGET: 64,
   PARTIAL_BYTE_LIMIT: 16777216,
   PARTIAL_LIMIT: 1024,
   RECLAIM_RETENTION_MS: 600000,

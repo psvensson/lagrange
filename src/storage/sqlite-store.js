@@ -81,8 +81,10 @@ class SQLiteStore {
     this.db = new Database(this.dbPath);
     this.storageIncarnationId = mintStorageIncarnationId(this.dbPath);
     this.checkpointGeneration = 0;
+    this.db.pragma(SQLITE_STORE_PRAGMA.AUTO_VACUUM_INCREMENTAL);
     this.db.pragma(SQLITE_STORE_PRAGMA.JOURNAL_MODE_WAL);
     this.db.pragma(SQLITE_STORE_PRAGMA.SYNCHRONOUS_NORMAL);
+    this.db.pragma(SQLITE_STORE_PRAGMA.WAL_AUTOCHECKPOINT_DISABLED);
 
     if (this.schema && this.tableName) {
       this.createTableFromSchema();

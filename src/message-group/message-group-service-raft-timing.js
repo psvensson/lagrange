@@ -89,6 +89,18 @@ const COMMITTED_COMMAND_APPLICATION = Object.freeze({
   [MESSAGE_GROUP_COMMAND_TYPE.ACK]: (service, {command}) => {
     service.acknowledgedMessages.add(command.messageId);
   },
+  [MESSAGE_GROUP_COMMAND_TYPE.COMPACT_FLOOR]: (service, committed) => {
+    const floor = Number(committed.command?.safeCompactIndex);
+    if (!Number.isSafeInteger(floor) || floor <= 0) {
+      return;
+    }
+    const bounded = Math.min(floor, Number(committed.index));
+    const current = Number.isSafeInteger(service.certifiedCompactFloorIndex) ?
+      service.certifiedCompactFloorIndex : 0;
+    if (bounded > current) {
+      service.certifiedCompactFloorIndex = bounded;
+    }
+  },
 });
 
 /**

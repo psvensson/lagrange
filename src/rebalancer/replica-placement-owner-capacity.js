@@ -325,18 +325,37 @@ function buildEffectiveTargetObservation(obs, storageConstrained, nowMs) {
     {storageHardConstrained: true, sampledAtMs: nowMs};
 }
 
+// Synchronous local process-sample timestamp capture for the active decision read:
+// a live sample collected mid-pass via getSharedProcessPressureSample() can stamp
+// sampledAtMs slightly ahead of the pass-start nowMs; remote samples stay unaffected.
+let activeLocalSampleRead = null;
+
+function readDecisionObservation(getObservationFor, nodeId, role, nowMs) {
+  const prior = activeLocalSampleRead;
+  activeLocalSampleRead = {nodeId, sampledAtMs: null};
+  try {
+    const sample = getObservationFor(nodeId, role, nowMs);
+    const localSampledAtMs = activeLocalSampleRead.sampledAtMs;
+    const effectiveNowMs = Number.isFinite(localSampledAtMs) &&
+        sample?.sampledAtMs === localSampledAtMs ?
+      Math.max(nowMs, localSampledAtMs) : nowMs;
+    return {sample, effectiveNowMs};
+  } finally {
+    activeLocalSampleRead = prior;
+  }
+}
+
 function evaluateSourceNodeDecision({
   nodeId, sourceStates, getObservationFor, occupancy, waitingBySource,
   nodeBoots, declaredHosts, nodesPerHost, nowMs, sourceConfig, decideWindow, recordWindow,
 }) {
   const sourceOcc = (occupancy?.unrecordedSourceCopies ?? 0) +
     (occupancy?.bySource?.get(nodeId) ?? 0);
-  const sample = getObservationFor(nodeId, ROLE_SOURCE, nowMs);
+  const {sample, effectiveNowMs} =
+    readDecisionObservation(getObservationFor, nodeId, ROLE_SOURCE, nowMs);
   const demand = {
-    occupancy: sourceOcc,
-    waitingDemandCount: waitingBySource.get(nodeId) ?? 0,
-    nowMs,
-    expectedBootIncarnation: nodeBoots.get(nodeId) ?? null,
+    occupancy: sourceOcc, waitingDemandCount: waitingBySource.get(nodeId) ?? 0,
+    nowMs: effectiveNowMs, expectedBootIncarnation: nodeBoots.get(nodeId) ?? null,
     hostLogicalNodeCount: resolveHostLogicalNodeCount(nodeId, declaredHosts, nodesPerHost),
   };
   const decision = decideWindow(sourceStates.get(nodeId) || null, sample, demand, sourceConfig);
@@ -350,16 +369,15 @@ function evaluateTargetNodeDecision({
   storageExcludedTargets, hardExcludedTargets, nodeBoots, declaredHosts,
   nodesPerHost, nowMs, targetConfig, decideWindow, recordWindow,
 }) {
+  const {sample: rawSample, effectiveNowMs} =
+    readDecisionObservation(getObservationFor, nodeId, ROLE_TARGET, nowMs);
   const sample = buildEffectiveTargetObservation(
-    getObservationFor(nodeId, ROLE_TARGET, nowMs),
-    storageExcludedTargets.has(nodeId),
-    nowMs,
+    rawSample, storageExcludedTargets.has(nodeId), effectiveNowMs,
   );
   const demand = {
     occupancy: occupancy?.byTarget?.get(nodeId) ?? 0,
     waitingDemandCount: waitingByTarget.get(nodeId) ?? 0,
-    nowMs,
-    expectedBootIncarnation: nodeBoots.get(nodeId) ?? null,
+    nowMs: effectiveNowMs, expectedBootIncarnation: nodeBoots.get(nodeId) ?? null,
     hostLogicalNodeCount: resolveHostLogicalNodeCount(nodeId, declaredHosts, nodesPerHost),
   };
   const decision = decideWindow(targetStates.get(nodeId) || null, sample, demand, targetConfig);
@@ -518,6 +536,9 @@ function createControlPlanePlacementNodeObservationReader({
       null);
     if (targetNodeId === localNodeId && resourceDiagnosticsSampler) {
       const latest = resourceDiagnosticsSampler.getSharedProcessPressureSample();
+      if (activeLocalSampleRead?.nodeId === targetNodeId && Number.isFinite(latest?.timestamp)) {
+        activeLocalSampleRead.sampledAtMs = latest.timestamp;
+      }
       return buildPlacementObservation(nodeRow, latest.timestamp, latest.sampleId,
         resourceSampleFields(latest.process));
     }
@@ -558,39 +579,23 @@ function summarizeMoveCopyDecisions(
 }
 
 function resolveMoveCopyLimitsForController(state, {
-  copySourceNodeId,
-  targetNodeId,
-  nodeInput = null,
-  occupancy = null,
-  storageExcludedTargets = new Map(),
-  nowMs = 0,
+  copySourceNodeId, targetNodeId, nodeInput = null, occupancy = null,
+  storageExcludedTargets = new Map(), nowMs = 0,
 }) {
   const {nodeBoots, declaredHosts, nodesPerHost} = normalizePassEligibility(nodeInput);
   const hardExcludedTargets = new Map(storageExcludedTargets);
   const waitingBySource = isNonEmptyNodeId(copySourceNodeId) ?
-    new Map([[copySourceNodeId, 1]]) :
-    new Map();
+    new Map([[copySourceNodeId, 1]]) : new Map();
   const waitingByTarget = isNonEmptyNodeId(targetNodeId) ?
-    new Map([[targetNodeId, 1]]) :
-    new Map();
+    new Map([[targetNodeId, 1]]) : new Map();
   const ctx = {
-    ...state,
-    occupancy,
-    waitingBySource,
-    waitingByTarget,
-    storageExcludedTargets,
-    hardExcludedTargets,
-    nodeBoots,
-    declaredHosts,
-    nodesPerHost,
-    nowMs,
+    ...state, occupancy, waitingBySource, waitingByTarget, storageExcludedTargets,
+    hardExcludedTargets, nodeBoots, declaredHosts, nodesPerHost, nowMs,
   };
   const sourceDecision = isNonEmptyNodeId(copySourceNodeId) ?
-    evaluateSourceNodeDecision({...ctx, nodeId: copySourceNodeId}) :
-    null;
+    evaluateSourceNodeDecision({...ctx, nodeId: copySourceNodeId}) : null;
   const targetDecision = isNonEmptyNodeId(targetNodeId) ?
-    evaluateTargetNodeDecision({...ctx, nodeId: targetNodeId}) :
-    null;
+    evaluateTargetNodeDecision({...ctx, nodeId: targetNodeId}) : null;
   return summarizeMoveCopyDecisions(
     state, targetNodeId, hardExcludedTargets, sourceDecision, targetDecision,
   );
@@ -772,23 +777,11 @@ function createPlacementDecisionDiagnostics(pass, evaluatedAtMs) {
 }
 
 export {
-  COPY_MOVE_TYPES,
-  buildPassOrderedCandidates,
-  buildTargetCapacityRanker,
-  classifyNodeStorageExclusion,
-  computeCopyWaitingDemand,
-  createControlPlanePlacementNodeObservationReader,
-  createPlacementDecisionDiagnostics,
-  evaluatePassBudgetsForController,
-  decideCopyCapacity,
-  readOwnerCommittedCopyOccupancy,
-  readRemoteHeartbeatObservation,
-  recordAdmittedCopyOccupancy,
-  reevaluateCopyCandidateTarget,
-  resolveMoveCopyLimitsForController,
-  resolveOwnerMoveCopyLimits,
-  saturatedTargetsOf,
-  sourceLimitOf,
-  summarizeCopyOccupancy,
-  targetLimitOf,
+  COPY_MOVE_TYPES, buildPassOrderedCandidates, buildTargetCapacityRanker,
+  classifyNodeStorageExclusion, computeCopyWaitingDemand,
+  createControlPlanePlacementNodeObservationReader, createPlacementDecisionDiagnostics,
+  evaluatePassBudgetsForController, decideCopyCapacity, readOwnerCommittedCopyOccupancy,
+  readRemoteHeartbeatObservation, recordAdmittedCopyOccupancy, reevaluateCopyCandidateTarget,
+  resolveMoveCopyLimitsForController, resolveOwnerMoveCopyLimits, saturatedTargetsOf,
+  sourceLimitOf, summarizeCopyOccupancy, targetLimitOf,
 };

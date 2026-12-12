@@ -64,6 +64,11 @@ const MAX_SAFE_EXACT = BigInt(Number.MAX_SAFE_INTEGER);
 const WORKER_SQLITE_TIMEOUT_MS = 5000;
 const PRAGMA_SYNCHRONOUS_OFF = 'synchronous = OFF';
 const PRAGMA_BUSY_TIMEOUT_ZERO = 'busy_timeout = 0';
+const PRAGMA_AUTO_VACUUM = 'auto_vacuum';
+const PRAGMA_FREELIST_COUNT = 'freelist_count';
+const AUTO_VACUUM_INCREMENTAL_MODE = 2;
+const SINGLE_WRITER_VACUUM_PAGE_BUDGET = 128;
+const SINGLE_WRITER_VACUUM_MAX_STEPS = 64;
 const VACUUM_INTO_SQL = 'VACUUM INTO ?';
 const WAL_CHECKPOINT_PASSIVE_PRAGMA = 'wal_checkpoint(PASSIVE)';
 const WAL_CHECKPOINT_TRUNCATE_PRAGMA = 'wal_checkpoint(TRUNCATE)';
@@ -569,39 +574,65 @@ function normalizeWalCheckpointRow(rows) {
   };
 }
 
+// Single-writer SQLite WAL invariant: worker threads NEVER commit write
+// transactions (like incremental_vacuum) against a live replica DB because
+// doing so advances the DB write version and triggers SQLITE_BUSY_SNAPSHOT on
+// the owner connection. Off-thread worker runs strictly non-mutating WAL
+// checkpoints, and bounded incremental_vacuum runs solely on the owner's
+// writer connection between macrotask yields.
 function walCheckpointPassiveInWorker({sourceDbPath, allowTruncate = false}) {
-  const conn = new Database(sourceDbPath, {
-    fileMustExist: true,
-    timeout: WORKER_SQLITE_TIMEOUT_MS,
-  });
+  const conn = new Database(sourceDbPath, {fileMustExist: true, timeout: WORKER_SQLITE_TIMEOUT_MS});
   try {
     const passiveStartMs = readRaftDurabilityClockMs();
-    const passive = normalizeWalCheckpointRow(
-      conn.pragma(WAL_CHECKPOINT_PASSIVE_PRAGMA));
+    const passive = normalizeWalCheckpointRow(conn.pragma(WAL_CHECKPOINT_PASSIVE_PRAGMA));
     const passiveDurationMs = readRaftDurabilityClockMs() - passiveStartMs;
     if (!allowTruncate || passive.busy !== 0 || passive.log <= 0 ||
         passive.checkpointed !== passive.log) {
-      return {
-        passive,
-        passiveDurationMs,
-        truncate: null,
-        truncateDurationMs: 0,
-      };
+      return {passive, passiveDurationMs, truncate: null, truncateDurationMs: 0};
     }
     conn.pragma(PRAGMA_BUSY_TIMEOUT_ZERO);
     const truncateStartMs = readRaftDurabilityClockMs();
-    const truncate = normalizeWalCheckpointRow(
-      conn.pragma(WAL_CHECKPOINT_TRUNCATE_PRAGMA));
+    const truncate = normalizeWalCheckpointRow(conn.pragma(WAL_CHECKPOINT_TRUNCATE_PRAGMA));
     const truncateDurationMs = readRaftDurabilityClockMs() - truncateStartMs;
-    return {
-      passive,
-      passiveDurationMs,
-      truncate,
-      truncateDurationMs,
-    };
+    return {passive, passiveDurationMs, truncate, truncateDurationMs};
   } finally {
     conn.close();
   }
+}
+
+function canStepSingleWriterVacuum(db, shouldContinue) {
+  return Boolean(db?.open) && !db.inTransaction && (!shouldContinue || shouldContinue());
+}
+
+function isIncrementalVacuumReady(db, pageBudget, maxSteps, shouldContinue) {
+  return canStepSingleWriterVacuum(db, shouldContinue) &&
+    pageBudget > 0 && maxSteps > 0 &&
+    db.pragma(PRAGMA_AUTO_VACUUM, {simple: true}) === AUTO_VACUUM_INCREMENTAL_MODE;
+}
+
+async function runSingleWriterIncrementalVacuumAsync(db, {
+  pageBudget = SINGLE_WRITER_VACUUM_PAGE_BUDGET,
+  maxSteps = SINGLE_WRITER_VACUUM_MAX_STEPS,
+  shouldContinue = null,
+} = {}) {
+  if (!isIncrementalVacuumReady(db, pageBudget, maxSteps, shouldContinue)) {
+    return null;
+  }
+  let remaining = db.pragma(PRAGMA_FREELIST_COUNT, {simple: true});
+  let reclaimedPages = 0;
+  let steps = 0;
+  while (steps < maxSteps && remaining > 0 && canStepSingleWriterVacuum(db, shouldContinue)) {
+    db.pragma(`incremental_vacuum(${pageBudget})`);
+    steps += 1;
+    const nextRemaining = db.pragma(PRAGMA_FREELIST_COUNT, {simple: true});
+    if (nextRemaining >= remaining) break;
+    reclaimedPages += remaining - nextRemaining;
+    remaining = nextRemaining;
+    if (steps < maxSteps && remaining > 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  }
+  return {reclaimedPages, remainingFreelistPages: remaining, steps};
 }
 
 function executeWorkerTask(task, payload) {
@@ -750,6 +781,7 @@ export {
   fsyncDirectoryAsync,
   fsyncFileAsync,
   readCheckpointDescriptorSync,
+  runSingleWriterIncrementalVacuumAsync,
   runSnapshotWorkerTask,
   SNAPSHOT_WORKER_TASK,
   SnapshotIoWorkerHost,

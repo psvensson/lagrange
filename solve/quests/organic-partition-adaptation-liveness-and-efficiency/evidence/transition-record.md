@@ -1,0 +1,47 @@
+# Transition Record: organic-partition-adaptation-liveness-and-efficiency
+
+- **Base commit:** `2894fb99230ad02e597a55172b854cdf60db7c27`
+- **Triggering evidence:** Dec 11 7-node GCP Scenario B v3 campaign (`gcp-sb3-7n-2894fb992-20261211-r001`, 7 data VMs + 1 client VM `e2-standard-4`, `100GB pd-ssd`, `b1-primary-v3`, 1.0059 GiB / 1,245,184 rows), retained 7 node logs (`52,759` lines) and `storage-breakdown.json`.
+- **Scope boundary:** Tracks A, B, C, and D implemented with disjoint writable file ownership plus generic composite prefix-split alignment and call-cell nested-budget alignment exposed by real 7-node qualification. Track E (concurrent same-table range splits) remains explicitly deferred until Tracks A-D prove resource isolation and consensus liveness. Sibling merge foreign-owner `CATCHUP_READY` parity (`managed-merge-workflow-execution-gate-methods.js`) is explicitly deferred as a follow-up outside this split-adaptation scope.
+
+## Causal Diagnosis and Final Architecture
+
+1. **Track A (P0 - Consensus liveness, WAL autocheckpoint isolation, bounded apply, split protocol correctness):**
+   - Disabled main-thread SQLite WAL autocheckpoint (`PRAGMA wal_autocheckpoint = 0`) and moved `PASSIVE` / `TRUNCATE` WAL checkpoints to the dedicated `snapshot-io-worker.js` thread, while keeping single-writer `BEGIN IMMEDIATE` bounded `PRAGMA incremental_vacuum` on the main writer connection (`runSingleWriterIncrementalVacuumAsync`) so main-thread `COMMIT` never blocks on synchronous `fsync(main.db)` and never incurs `SQLITE_BUSY_SNAPSHOT`.
+   - Tracked in-flight off-thread WAL checkpoint promises in `createReplicaWalCheckpointController.whenIdle()` and wired `awaitPortBackgroundMaintenanceIdle(port)` through `closePartitionConsensusResources`, `closeMessageGroupConsensus`, and `closeWasmServiceConsensus` (plus `dispatcher.stop()`) so zero worker DB handles remain open after `service.shutdown()` resolves (protecting snapshot install replacement and removed-replica artifact deletion).
+   - Bounded `nextCommittedEntrySlice` by byte and time budgets and eliminated double decoding between `extractEntriesMaxHlc` and `applyCommittedEntrySliceTransaction`.
+   - Classified active-partition pre-submission route unavailability in `query-executor-partition-delivery.js` with typed transient `failureCode` (`NOT_LEADER` when routable services exist, `PARTITION_ROUTE_UNAVAILABLE` when candidates are readiness-filtered) while preserving `deferRetry: false` and `dispositionOf(answer) === null` in `sql-query-engine-participant-wire.js` (so undelivered pre-submission failures never impersonate participant `DEFER` on `BEGIN` or participant `REFUSED` on `COMMIT`/`ROLLBACK`). Superseded and absent partitions continue to fail closed without transient retryability.
+   - Added bounded CDC-driven foreign-owner wait and bumped-fence acceptance for same `(workflowId, workflowAttempt)` on `CATCHUP_READY` in `managed-split-workflow-execution-gate-methods.js`, failing closed on abort, cleared transition, attempt mismatch, lower fence, or lease expiry.
+2. **Track B (P1 - Split snapshot transfer efficiency, Raft log compaction, composite prefix splitting, and budget alignment):**
+   - Added bounded concurrent snapshot backfill pipelining (`partition-service-split-accessor-base.js`, `partition-snapshot-backfill-retry.js`, `partition-split-snapshot-reader.js`), lean wire encoding omitting redundant duplicate `params` when `typedParams` is sent (`query-executor-partition-request-builders.js`), single-pass snapshot batch identity hashing, expanded lexed-statement memo threshold (`partition-statement-admission.js`), and snapshot-backfill side-effect plan bypassing redundant size updates and split evaluations.
+   - Enabled `auto_vacuum = INCREMENTAL` and bounded Raft log compaction across user, control-plane (`tables-p1`, `logs-p1`, `replica_operations-p1`, `services-p1`), and `mg-*` message-group replicas (`partition-snapshot-cadence.js`, `message-group-consensus-port.js`, `message-group-service-raft-lifecycle.js`, `message-group-service-raft-timing.js`, `raft-rs-durable-store.js`, `snapshot-io-worker.js`), preserving Raft O4 `mustSync` durability on every ready persistence.
+   - Gated `mg-*` compaction strictly against pre-expansion stranding (`committedMemberCount >= requiredReplicaCount` and zero un-admitted `services` rows) and eliminated blind follower compaction via consensus-replicated `COMPACT_FLOOR` (`safeCompactIndex <= min(followerProgress)` proposed by the leader), so lagging followers never suffer `ErrCompacted` across leadership failover even without `mg-*` snapshot catch-up.
+   - Added generic leading-key prefix composite splitting (`partition-constants.js`, `partition-split-merge-manager-core-methods.js`, `partition-split-snapshot-reader.js`, `partition-resolver-composite.js`, `partition-resolver-keyset.js`, `range-ordered-limit-scan.js`): when `MIN(pk0) !== MAX(pk0)`, composite splits emit a 1-element leading-key prefix tuple `[splitK0]` so equality lookups `WHERE pk0 = ?` prune strictly to 1 partition even at split boundaries, falling through cleanly to full-arity `[k0, k1, ...]` median when `MIN(pk0) === MAX(pk0)` (hot single-prefix partition). Left and right composite range iterators guard with `allNonNullClause` to remain strictly disjoint even on nullable non-leading PK columns.
+   - Aligned stale `CALL_CELL_INVOCATION_DEFAULT.NESTED_CALL_BUDGET` (`16 -> 64`) in `src/bootstrap/shared/call-cell-invocation-setup.js` with `CALL_INVOKER_BUDGET_DEFAULT.NESTED_CALL_BUDGET = 64` and `REQUEST_CALL_BRIDGE_MAX_NESTED_CALLS_DEFAULT = 64`.
+   - Parallelized Scenario B dataset ingestion across table streams with `PARTITION_TARGET_FILL_FACTOR = 0.82` (`test/distributed/harness/scenario-b-dynamic-investigation-dataset.js`) and added a focused 3-host RF=3 large-partition adaptation benchmark (`test/distributed/harness/large-partition-adaptation-benchmark.js`).
+3. **Track C (P0/P1 - Obsolete replica retirement custody & bystander storms):**
+   - Closed the P0 lost durable retirement obligation observed on `7d36d025_left`: gated `COMPLETED` removal responses in `replica-handler-remove-request-methods.js` and `replica-handler-remove-execution-methods.js` strictly on committed durable `partition_cleanup` ownership (`takeoverRemovingRowForCleanupOrThrow`), ensuring zero obsolete replicas leak online or across crash-restart.
+   - Eliminated 7-node retirement bystander storms across `group-retirement-resume.js`, `group-retirement-redrive.js`, `managed-workflow-record-store.js`, `managed-split-workflow-dissolution-methods.js`, and `replica-handler-group-retirement-request-methods.js`.
+4. **Track D (P1 - 7-node formation scalability <= 240s target):**
+   - Fixed local pressure-sample clock-skew self-poisoning in `replica-placement-owner-capacity.js` and `replica-placement-owner.js`.
+   - Eliminated hot ELU sinks in `publication-recovery-gate.js` and `control-plane-readiness-priority-recovery-planning.js`, guarded post-`await` stale-`PENDING` duplicate dispatches in `replica-dispatch-operation-execution.js`, and yielded cooperative seed registration loops in `seed-registration-phase.js`.
+
+## Local & Lab-Fleet Qualification Results
+
+- **3-Physical-Machine RF=3 Large-Partition Adaptation Benchmark (`lab-adapt-organic-rc5`):**
+  - 3-host RF=3 formation: `133.1s`.
+  - 50 MiB split: `7.49s` (`6.68 MiB/s`, `6.4x` faster than Dec 11 `47.7s`), `48,189/48,189` SHA-256 verified, `20/20` foreground writes committed, parent dissolved in `2.9s`.
+  - 100 MiB split: `10.97s` (`9.12 MiB/s`), `96,377/96,377` SHA-256 verified, `31/32` foreground writes committed (1 transient write refused during cutover), parent dissolved in `4.4s`.
+  - `0 SQLITE_BUSY`, `0 HOST_FAILURE`, `0 RECOVERY_REQUIRED`, `0` split aborts, `0` leaked parent replicas (the 6 `status=syncing` service rows and 90.4 MiB `.split-snapshot-*.db` file at teardown census belonged to a subsequent 2->3 split in flight at census time, not leaked parents; `logAudit.totals` recorded `cdcCommittedAcceptanceUnknown: 72`, `maxEventLoopGapMs: 1161`); Raft log ratio `22.68%` (down from `60.3%` on Dec 11); `mg-*` Raft log `11.6-13.1 MiB/host`.
+- **7-Node Cold Formation + `w32@50x256` Qualification (`qual7-organic-adapt-rc8` on `tv-dator`, snapshot `f99335e59a04`):**
+  - 7-node cold formation: `212.7s` (`<= 240s` target, `nodes=7, pg=7`).
+  - Dataset load + SHA-256 verification: `54.6s`; organic 18-partition settlement: `123.7s`; all 10 organic splits emitted clean 1-element leading-key prefix tuples (`1376/1376` call-cell invocations strictly 1-partition pruned).
+  - Measured `w32@50x256`: `256/256` committed, `0` failed, `0` conflicts, `256/256` oracle verified (`status: verified`), `14.39 req/s` (`obs.committedPerSec`, `+23.2%` vs `11.68 req/s` baseline on `c62dd5981`).
+  - `0 SQLITE_BUSY`, `0 HOST_FAILURE`, `0 RECOVERY_REQUIRED`, `0` split aborts, `0` nested-budget errors.
+
+## Ratchet Hygiene
+
+- Tightened `scripts/baselines/complexity-ratchet-baseline.json` (one-way reductions including `91->64`, `41->33`, `51->46`, `28->26`).
+- Tightened `scripts/check-cognitive-complexity.js` (`136 -> 135`).
+- Tightened `scripts/check-duplication.js` (`574/20412 -> 573/20372`).
+- Updated `test/shards/{impact-graph-seal,primary-classes,resource-classes,subsystem-classes}.json`, `src/*/INDEX.md`, and navigability line-number baselines to match the exact final source tree.

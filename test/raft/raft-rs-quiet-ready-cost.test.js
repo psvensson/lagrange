@@ -87,10 +87,15 @@ class QuietFollowerScenario {
       if (property === 'transaction') {
         return (work) => {
           const transaction = base.transaction(work);
-          return (...args) => {
+          const counted = (fn) => (...args) => {
             database.transactions += 1;
-            return transaction(...args);
+            return fn(...args);
           };
+          return Object.assign(counted(transaction), {
+            deferred: counted(transaction.deferred),
+            immediate: counted(transaction.immediate),
+            exclusive: counted(transaction.exclusive),
+          });
         };
       }
       if (property === 'prepare') {

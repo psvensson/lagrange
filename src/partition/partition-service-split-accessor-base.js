@@ -24,7 +24,8 @@ import {
 } from './partition-service-size-cadence.js';
 import {
   SNAPSHOT_BATCH_MAX_BYTES,
-  estimateSnapshotRowBytes,
+  SNAPSHOT_STREAM_MAX_IN_FLIGHT,
+  backfillSplitSnapshotStreams,
 } from './partition-snapshot-backfill-retry.js';
 import {WORKFLOW_FAMILY} from './partition-constants.js';
 import {
@@ -32,7 +33,12 @@ import {
   assertSourceReplicationActive,
   createReplicationError,
 } from './partition-replication-error.js';
-import {openDetachedSplitSnapshotDatabase} from './partition-split-snapshot-reader.js';
+import {
+  closeSplitSnapshotDatabaseAsync,
+  openDetachedSplitSnapshotDatabase,
+  openInMemorySplitSnapshotDatabase,
+  resolveSplitSnapshotStreamPlan,
+} from './partition-split-snapshot-reader.js';
 
 const {
   CONTROL_PLANE_MUTATION_OPERATION, PARTICIPANT_ACK_FIELD,
@@ -142,7 +148,7 @@ async function runSplitBackfillPhase(owner, handle, metadata) {
     });
     await owner.backfillSplitSnapshot(snapshot, metadata);
   } finally {
-    snapshot?.close?.();
+    await closeSplitSnapshotDatabaseAsync(snapshot);
   }
   handle.phase = PARTITION_TRANSITION_STATE.SPLIT_CATCHUP;
 }
@@ -403,7 +409,7 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
    */
   openSplitSnapshotDatabase() {
     if (!this.dbPath || this.dbPath === PARTITION_SERVICE_DEFAULT.MEMORY_DB_PATH) {
-      return {prepare: (...args) => this.db.prepare(...args), close() {}};
+      return openInMemorySplitSnapshotDatabase(this.db, this.tableName);
     }
     this[ACTIVE_SPLIT_SNAPSHOT_PATHS] ||= new Set();
     return openDetachedSplitSnapshotDatabase({
@@ -438,31 +444,24 @@ class PartitionServiceSplitAccessorBase extends PartitionServiceCdcStreamBase {
     const handle = this.splitReplication || null;
     const columns = snapshotDb.prepare(`PRAGMA table_info(${this.tableName})`).all()
       .map((column) => column.name);
-    const rows = this.createSplitSnapshotRowIterator(snapshotDb, metadata);
-    const batchSize = resolvePartitionSplitSnapshotBatchRowLimit(
+    const batchRowLimit = resolvePartitionSplitSnapshotBatchRowLimit(
       columns, this.splitSnapshotBackfillYieldEveryRows,
     );
-    let batch = [];
-    let batchBytes = 0;
-    let batchSequence = 0;
-    for (const row of rows) {
-      batch.push(row);
-      batchBytes += estimateSnapshotRowBytes(row, columns);
-      if (batch.length === batchSize || batchBytes >= SNAPSHOT_BATCH_MAX_BYTES) {
-        this.assertSplitBackfillActive(handle);
-        await this.applySplitSnapshotBatch(batch, columns, metadata, batchSequence);
-        batchSequence += 1;
-        batch = [];
-        batchBytes = 0;
-      }
-      if (batch.length === 0 && this.splitSnapshotBackfillYieldEveryRows > 0) {
-        await this.yieldSplitBackfillTurn();
-      }
-    }
-    if (batch.length > 0) {
-      this.assertSplitBackfillActive(handle);
-      await this.applySplitSnapshotBatch(batch, columns, metadata, batchSequence);
-    }
+    const plan = resolveSplitSnapshotStreamPlan(
+      snapshotDb, metadata, () => this.createSplitSnapshotRowIterator(snapshotDb, metadata),
+    );
+    await backfillSplitSnapshotStreams({
+      ranges: plan.ranges,
+      columns,
+      batchRowLimit,
+      maxBatchBytes: SNAPSHOT_BATCH_MAX_BYTES,
+      maxInFlight: plan.concurrent ? SNAPSHOT_STREAM_MAX_IN_FLIGHT : 1,
+      yieldEveryRows: this.splitSnapshotBackfillYieldEveryRows,
+      assertStillActive: () => this.assertSplitBackfillActive(handle),
+      yieldTurn: () => this.yieldSplitBackfillTurn(),
+      dispatchBatch: (batch, batchSequence) =>
+        this.applySplitSnapshotBatch(batch, columns, metadata, batchSequence),
+    });
   }
   async applySplitSnapshotBatch(rows, columns, metadata, batchSequence = 0) {
     await this.routeSplitSnapshotBatch(rows, columns, metadata, batchSequence);

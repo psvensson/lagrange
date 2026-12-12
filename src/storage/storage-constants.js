@@ -19,10 +19,15 @@ const STORAGE_DEFAULT = Object.freeze({
 // A NORMAL commit survives a process crash, not a power loss. Owner decision
 // O4 (2026-10-05): what Raft promises its peers is committed at FULL by the
 // durable store for that one transaction (raft-rs-durable-store.js,
-// commitDurably); everything else keeps this setting.
+// commitDurably); everything else keeps this setting. Implicit main-loop
+// wal_autocheckpoint is disabled so WAL checkpointing runs off-thread via
+// SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE without stalling consensus, and
+// incremental auto_vacuum allows physical reclamation of compacted log pages.
 const REPLICA_DB_PRAGMA = Object.freeze({
   JOURNAL_MODE: 'journal_mode = WAL',
   SYNCHRONOUS: 'synchronous = NORMAL',
+  WAL_AUTOCHECKPOINT: 'wal_autocheckpoint = 0',
+  AUTO_VACUUM: 'auto_vacuum = INCREMENTAL',
 });
 
 const STORAGE_LOG_MSG = Object.freeze({

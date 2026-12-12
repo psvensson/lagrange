@@ -1,5 +1,7 @@
+import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 import {OPERATION_RECONCILE_OUTCOME} from '../rebalancer/operation-workflow-reconcile-outcome.js';
 import {
+  getWorkflowSteps,
   isTerminalReplicaOperationRecord, OperationType,
 } from '../rebalancer/replica-operation-progress.js';
 import {invalidOperationPersistenceOutcome} from
@@ -46,6 +48,99 @@ const {
 } = REPLICA_DISPATCH_SERVICE_SHARED;
 
 const GROWTH_WAKE_KEY_MISMATCH = 'growth wake operation key differs';
+const LOCAL_LEDGER_OPERATION_STEP_SQL =
+  'SELECT operation_id, type, workflow_step, status, completed_at, created_at ' +
+  'FROM replica_operations WHERE operation_id = ?';
+
+function decodeOperationDomainSnapshot(candidate) {
+  if (!candidate || typeof candidate !== 'object') return null;
+  return {
+    operationId: candidate.operationId,
+    createdAt: candidate.createdAt,
+    workflowStep: candidate.workflowStep,
+    record: candidate,
+  };
+}
+
+function decodeOperationSqlRowSnapshot(sqlRow) {
+  if (!sqlRow || typeof sqlRow !== 'object') return null;
+  return {
+    operationId: sqlRow.operation_id,
+    createdAt: sqlRow.created_at,
+    workflowStep: sqlRow.workflow_step,
+    record: sqlRow,
+  };
+}
+
+function hasSameOperationIdentityAndBirth(row, decoded) {
+  if (decoded.operationId && decoded.operationId !== row.operation_id) return false;
+  const rowCreatedAt = Number(row.created_at);
+  const candidateCreatedAt = Number(decoded.createdAt);
+  return !Number.isFinite(rowCreatedAt) || !Number.isFinite(candidateCreatedAt) ||
+    rowCreatedAt === candidateCreatedAt;
+}
+
+function classifyLiveOperationAdvancement(row, decoded) {
+  if (!decoded || !hasSameOperationIdentityAndBirth(row, decoded)) {
+    return null;
+  }
+  if (isTerminalReplicaOperationRecord(decoded.record)) {
+    return {advanced: true, terminal: true};
+  }
+  const steps = getWorkflowSteps(row.type);
+  const rowRank = steps.indexOf(row.workflow_step);
+  const liveStep = readStateField(decoded.workflowStep);
+  if (liveStep === STATE_ABSENT) return null;
+  const liveRank = steps.indexOf(liveStep);
+  return rowRank >= 0 && liveRank > rowRank ?
+    {advanced: true, terminal: false} : null;
+}
+
+function readLocalLedgerOperationStepRow(coordinator, operationId) {
+  const ledgerService = coordinator?.resolveActiveLocalLedgerLeaderService?.();
+  const db = ledgerService?.db;
+  if (!db || db.open === false || !db.prepare) return null;
+  return decodeOperationSqlRowSnapshot(
+    db.prepare(LOCAL_LEDGER_OPERATION_STEP_SQL).get(operationId) ?? null,
+  );
+}
+
+function readWorkflowOwnerLiveSnapshot(coordinator, operationId) {
+  const snapshotsById =
+    coordinator?.workflowOwner?.operationWorkflowOwnerAdapterOperationSnapshotByOperationId;
+  return decodeOperationDomainSnapshot(snapshotsById?.get?.(operationId) ?? null);
+}
+
+function readRepositoryWitnessSnapshot(repository, operationId) {
+  const witness = repository?.getOwnerPersistedTransitionVisibilityWitness?.(operationId) ??
+    repository?.ownerPersistedTransitionVisibilityWitnesses?.get?.(operationId);
+  return decodeOperationDomainSnapshot(witness?.operation ?? null);
+}
+
+function readRepositoryIncompleteSnapshot(repository, operationId) {
+  const observed = repository?.lastIncompleteOperationObservation;
+  if (!Array.isArray(observed)) return null;
+  const match = observed.find((entry) => entry?.operationId === operationId) ?? null;
+  return decodeOperationDomainSnapshot(match);
+}
+
+function findLiveOperationAdvancement(service, row) {
+  const operationId = row.operation_id;
+  const coordinator = service.rebalanceCoordinator;
+  const repository = coordinator?.repository;
+  const candidates = [
+    readWorkflowOwnerLiveSnapshot(coordinator, operationId),
+    readRepositoryWitnessSnapshot(repository, operationId),
+    readRepositoryIncompleteSnapshot(repository, operationId),
+  ];
+  for (const candidate of candidates) {
+    const verdict = classifyLiveOperationAdvancement(row, candidate);
+    if (verdict) return verdict;
+  }
+  return classifyLiveOperationAdvancement(
+    row, readLocalLedgerOperationStepRow(coordinator, operationId),
+  );
+}
 
 // What a row dispatch hands the coordinator: the wake that caused it and
 // whether it re-arms a routine create, then the dispatch cause.
@@ -224,6 +319,38 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
     }
   }
 
+  isPostReadinessDispatchSuperseded(operationId, row) {
+    return this.dispatchInFlight.has(operationId) ||
+      this.shouldSkipAdvancedPendingDispatchRow(row);
+  }
+
+  canAttemptOperationRowDispatch(row) {
+    return Boolean(
+      row &&
+      row.operation_id &&
+      isCoordinatorOwnedOperationType(row.type) &&
+      !isTerminalReplicaOperationRecord(row) &&
+      !this.isBootstrapTopologyDispatchDeferred(row) &&
+      this.rebalanceCoordinator &&
+      !this.dispatchInFlight.has(row.operation_id),
+    );
+  }
+
+  shouldSkipAdvancedPendingDispatchRow(row) {
+    if (!DISPATCH_PENDING_WORKFLOW_STEPS.has(row?.workflow_step)) return false;
+    const operationId = row.operation_id;
+    const ackedCreates = this.rebalanceCoordinator?.workflowOwner?.acknowledgedCreateByOperationId;
+    if (row.workflow_step === WORKFLOW_STEP.PENDING && ackedCreates?.has?.(operationId)) {
+      this.dispatchFailureSignaturesByOperationId.delete(operationId);
+      return true;
+    }
+    const verdict = findLiveOperationAdvancement(this, row);
+    if (!verdict?.advanced) return false;
+    this.dispatchFailureSignaturesByOperationId.delete(operationId);
+    if (verdict.terminal) this.clearDeferredOperationDispatchRetry(operationId);
+    return true;
+  }
+
   /**
    * Dispatch an operation record to its target node.
    * @param {Object} row - Replica operation row.
@@ -231,27 +358,16 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
    * @private
    */
   async dispatchOperationRow(row, options = {}) {
-    if (!row || !row.operation_id) {
-      return;
-    }
-    if (!isCoordinatorOwnedOperationType(row.type) || isTerminalReplicaOperationRecord(row)) {
-      return;
-    }
-    if (this.isBootstrapTopologyDispatchDeferred(row)) {
-      return;
-    }
-
-    if (!this.rebalanceCoordinator) {
-      return;
-    }
-
-    if (this.dispatchInFlight.has(row.operation_id)) {
+    if (!this.canAttemptOperationRowDispatch(row)) {
       return;
     }
 
     const operationId = row.operation_id;
     if (!this.isReplicaOperationLocallyOwned(row)) {
       await this.sendDirectDispatchWakeupFromRow(row);
+      return;
+    }
+    if (this.shouldSkipAdvancedPendingDispatchRow(row)) {
       return;
     }
 
@@ -305,16 +421,16 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
         error: readinessError.message,
         readinessSnapshot: dispatchReadiness.snapshot,
       });
-      if (
-        this.deferOperationDispatchRetry(
-          operationId,
-          readinessError,
-          row,
-          options,
-        )
-      ) {
-        return;
-      }
+      this.deferOperationDispatchRetry(
+        operationId,
+        readinessError,
+        row,
+        options,
+      );
+      return;
+    }
+
+    if (this.isPostReadinessDispatchSuperseded(operationId, row)) {
       return;
     }
 
@@ -624,91 +740,34 @@ class ReplicaDispatchOperationExecution extends ReplicaDispatchReplayReadiness {
     );
   }
 
-  /**
-   * Build one retryable visibility-lag error for direct dispatch wake-ups.
-   * @param {string} operationId
-   * @param {Object|null} deferredOutcome
-   * @return {Error}
-   * @private
-   */
   buildReplicaOperationVisibilityLagError(operationId, deferredOutcome = null) {
     return buildReplicaOperationVisibilityLagError(
-      operationId,
-      deferredOutcome,
-      this.operationDispatchRetryAfterMs,
-    );
+      operationId, deferredOutcome, this.operationDispatchRetryAfterMs);
   }
-
-  /**
-   * Build one retryable readiness-gate error for dispatch.
-   * @param {string} targetNodeId
-   * @param {string} message
-   * @param {string} code
-   * @param {number|null|undefined} retryAfterMs
-   * @param {Error|null} [cause=null]
-   * @return {Error}
-   * @private
-   */
-  buildDispatchReadinessGateError(
-    targetNodeId,
-    message,
-    code,
-    retryAfterMs,
-    cause = null,
-  ) {
+  buildDispatchReadinessGateError(targetNodeId, message, code, retryAfterMs, cause = null) {
     return buildDispatchReadinessGateError(
-      targetNodeId,
-      message,
-      code,
-      retryAfterMs,
-      this.operationDispatchRetryAfterMs,
-      cause,
-    );
+      targetNodeId, message, code, retryAfterMs, this.operationDispatchRetryAfterMs, cause);
   }
-
-  /**
-   * Build one readiness-refresh failure error.
-   * @param {string} targetNodeId
-   * @param {Object} dispatchReadiness
-   * @return {Error}
-   * @private
-   */
   buildDispatchReadinessRefreshFailureError(targetNodeId, dispatchReadiness) {
     const originalError = dispatchReadiness?.error;
     const originalMessage =
-      typeof originalError?.message === 'string' &&
-      originalError.message.length > 0 ?
+      typeof originalError?.message === 'string' && originalError.message.length > 0 ?
         originalError.message :
         String(originalError || DISPATCH_READINESS_ERROR_REASON.UNKNOWN);
     const code =
-      typeof originalError?.code === 'string' &&
-      originalError.code.length > 0 ?
+      typeof originalError?.code === 'string' && originalError.code.length > 0 ?
         originalError.code :
         DISPATCH_READINESS_ERROR_CODE.TARGET_NODE_READINESS_REFRESH_FAILED;
+    const nodeLabel = targetNodeId || REPLICA_DISPATCH_SERVICE_LITERAL.UNKNOWN;
     return this.buildDispatchReadinessGateError(
-      targetNodeId,
-      `Target node ${targetNodeId || REPLICA_DISPATCH_SERVICE_LITERAL.UNKNOWN} readiness refresh failed: ` +
-        originalMessage,
-      code,
-      dispatchReadiness?.retryAfterMs,
-      originalError,
-    );
+      targetNodeId, `Target node ${nodeLabel} readiness refresh failed: ${originalMessage}`,
+      code, dispatchReadiness?.retryAfterMs, originalError);
   }
-
-  /**
-   * Build one target-not-ready error.
-   * @param {string} targetNodeId
-   * @param {Object} dispatchReadiness
-   * @return {Error}
-   * @private
-   */
   buildDispatchNotReadyError(targetNodeId, dispatchReadiness) {
+    const nodeLabel = targetNodeId || REPLICA_DISPATCH_SERVICE_LITERAL.UNKNOWN;
     return this.buildDispatchReadinessGateError(
-      targetNodeId,
-      `Target node ${targetNodeId || REPLICA_DISPATCH_SERVICE_LITERAL.UNKNOWN} is not ready for dispatch`,
-      DISPATCH_READINESS_ERROR_CODE.TARGET_NODE_NOT_READY,
-      dispatchReadiness?.retryAfterMs,
-    );
+      targetNodeId, `Target node ${nodeLabel} is not ready for dispatch`,
+      DISPATCH_READINESS_ERROR_CODE.TARGET_NODE_NOT_READY, dispatchReadiness?.retryAfterMs);
   }
 }
 
@@ -716,14 +775,7 @@ Object.defineProperties(
   ReplicaDispatchOperationExecution.prototype,
   Object.fromEntries(
     Object.entries(REPLICA_DISPATCH_RECONCILE_CALLBACK_METHODS).map(
-      ([name, value]) => [
-        name,
-        {
-          value,
-          configurable: true,
-          writable: true,
-        },
-      ],
+      ([name, value]) => [name, {value, configurable: true, writable: true}],
     ),
   ),
 );

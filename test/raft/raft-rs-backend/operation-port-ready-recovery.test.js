@@ -43,13 +43,18 @@ function faultableDatabase(database, fault) {
       if (property === 'transaction') {
         return (work) => {
           const transaction = target.transaction(work);
-          return (...args) => {
+          const wrap = (runner) => (...args) => {
             if (fault.failNextTransaction) {
               fault.failNextTransaction = false;
               throw new Error('injected SQLite transaction failure');
             }
-            return transaction(...args);
+            return runner(...args);
           };
+          return Object.assign(wrap(transaction), {
+            deferred: wrap(transaction.deferred),
+            immediate: wrap(transaction.immediate),
+            exclusive: wrap(transaction.exclusive),
+          });
         };
       }
       const value = Reflect.get(target, property, target);

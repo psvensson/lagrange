@@ -275,13 +275,12 @@ function extractLogRowHlc(row) {
   }
 }
 
-function extractEntriesMaxHlc(entries) {
+function foldDecodedCommandsMaxHlc(decodedEntries) {
   let max = null;
-  for (const entry of entries) {
-    max = foldCandidateHlc(max, extractLogRowHlc({
-      entry_type: entry.entryType,
-      data: entry.data,
-    }));
+  for (const decoded of decodedEntries) {
+    if (decoded !== null && decoded.decodeError === null) {
+      max = foldCandidateHlc(max, decoded.command?.timestamp ?? null);
+    }
   }
   return max === null ? null : max.text;
 }
@@ -751,7 +750,7 @@ export {
   drainCompactedLogPrefix,
   drainCompactedLogPrefixAsync,
   encodeSnapshotWitnessData,
-  extractEntriesMaxHlc,
+  foldDecodedCommandsMaxHlc,
   forgetAppliedMaxHlcIn,
   forgetSnapshotIndexIn,
   hasCompactedLogRowsIn,

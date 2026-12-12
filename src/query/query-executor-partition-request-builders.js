@@ -14,7 +14,6 @@ import {
   SqlValueCodecError,
   decodeTypedRowSet,
   encodeTypedParams,
-  hasTypedWireSqlValue,
   typedRowSetByteLength,
 } from './sql-value-codec.js';
 import {
@@ -55,8 +54,25 @@ const {
   QUERY_MESSAGE_TYPE,
 } = QUERY_EXECUTOR_SHARED;
 
-function hasTypedWireParameter(params) {
-  return hasTypedWireSqlValue(params);
+function isPlainJsonSafeSqlParam(value) {
+  if (value === null) return true;
+  if (typeof value === 'string') return value.isWellFormed();
+  return typeof value === 'number' && Number.isFinite(value) && !Object.is(value, -0);
+}
+
+function requiresTypedParamsPayload(params, executionOptions) {
+  if (executionOptions?.transactionIdentity || !Array.isArray(params)) {
+    return false;
+  }
+  if (executionOptions?.splitMirrorOrigin) {
+    return true;
+  }
+  for (let index = 0; index < params.length; index += 1) {
+    if (!isPlainJsonSafeSqlParam(params[index])) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function copySafeResultLimit(request, field, value) {
@@ -139,24 +155,21 @@ function createDefaultPartitionRequestBuilder({
   sql,
 }) {
   const leaderReadField = leaderReadFieldOf(executionOptions, forRead);
-  const shouldEncodeTypedParams =
-    !executionOptions?.transactionIdentity &&
-    Array.isArray(params);
-  const preEncodedTypedParams = shouldEncodeTypedParams ?
+  const preEncodedTypedParams = requiresTypedParamsPayload(params, executionOptions) ?
     encodeTypedParams(params) :
     null;
-  const wireParams =
-    preEncodedTypedParams && hasTypedWireParameter(params) ?
-      preEncodedTypedParams.cells :
-      params;
+  const paramPayload = preEncodedTypedParams ?
+    (forRead === true ?
+      {params: preEncodedTypedParams.cells, typedParams: preEncodedTypedParams} :
+      {typedParams: preEncodedTypedParams}) :
+    {params};
 
   return () => {
     const request = {
       ...splitDescriptorIntentFields(executionOptions),
       type: QUERY_MESSAGE_TYPE.QUERY,
       sql,
-      params: wireParams,
-      ...(preEncodedTypedParams ? {typedParams: preEncodedTypedParams} : {}),
+      ...paramPayload,
       ...leaderReadField,
     };
     stampOptionalStringField(

@@ -82,10 +82,15 @@ function wrapTransactionCounter(database, counter) {
       if (property === 'transaction') {
         return (work) => {
           const wrapped = target.transaction(work);
-          return (...args) => {
+          const count = (fn) => (...args) => {
             counter.transactions += 1;
-            return wrapped(...args);
+            return fn(...args);
           };
+          return Object.assign(count(wrapped), {
+            deferred: count(wrapped.deferred),
+            immediate: count(wrapped.immediate),
+            exclusive: count(wrapped.exclusive),
+          });
         };
       }
       const value = Reflect.get(target, property, target);

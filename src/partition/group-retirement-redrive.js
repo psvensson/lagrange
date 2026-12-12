@@ -71,6 +71,9 @@
  * refused) stops re-driving.
  */
 
+import {SERVICE_TYPE} from '../constants/index.js';
+import {ReplicaStatus} from '../rebalancer/replica-operation-progress.js';
+import {readLowerStateField} from '../utils/state-field-read.js';
 import {wasNodeRecordReadyWhenWritten} from '../node/node-readiness-policy.js';
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
 import {claimWorkflowOwnershipCore} from './managed-workflow-ownership-core.js';
@@ -137,6 +140,19 @@ function allUnacknowledgedRemovalsInProgress(unacknowledged) {
     unacknowledged.every((member) => member?.refusal === REMOVAL_IN_PROGRESS_REFUSAL);
 }
 
+function isAsyncGroupRemovalInProgressError(error) {
+  return error?.superseded !== true &&
+    error?.membershipUnavailable !== true &&
+    !error?.acknowledgementRefused &&
+    allUnacknowledgedRemovalsInProgress(error?.unacknowledged);
+}
+
+function isInProgressRemovingServiceRow(operation, row) {
+  return operation !== DELETE_OPERATION &&
+    row?.service_type === SERVICE_TYPE.PARTITION &&
+    readLowerStateField(row?.status) === ReplicaStatus.REMOVING;
+}
+
 // An asynchronous completion belongs to the decision that started it. Lease
 // reads and durable writes always receive the actual workflow ID separately.
 function retirementKey(key, attempt) {
@@ -184,6 +200,7 @@ class GroupRetirementRedrive {
       Math.floor(leaseMs / LEASE_RENEWALS_PER_TERM) : null;
     this.entries = new Map();
     this.renewals = new Map();
+    this.deferredChecks = new Map();
     this.unsubscribe = null;
     this.inFlight = new Map();
   }
@@ -289,12 +306,14 @@ class GroupRetirementRedrive {
    * @param {string} workflowId
    */
   abandon(workflowId) {
+    this.clearDeferredCheck(workflowId);
     const attempts = new Set([...this.entries.values()].filter(
       (entry) => entry.workflowId === workflowId).map((entry) => entry.attempt));
     for (const attempt of attempts) this.abandonAttempt(workflowId, attempt);
   }
 
   abandonAttempt(workflowId, attempt) {
+    this.clearDeferredCheck(workflowId, attempt);
     for (const entry of [...this.entries.values()]) {
       if (entry.workflowId === workflowId && entry.attempt === attempt) {
         this.scheduler.clearTimeout(entry.timer);
@@ -304,11 +323,47 @@ class GroupRetirementRedrive {
     this.releaseIfIdle(workflowId, attempt);
   }
 
+  scheduleDeferredCheck(workflowId, check, {delaysMs, attempt} = {}) {
+    if (!workflowId || !Array.isArray(delaysMs) || delaysMs.length === 0) return;
+    const key = retirementKey(workflowId, attempt);
+    const existing = this.deferredChecks.get(key);
+    if (existing?.timer) return;
+    const step = existing ? existing.step : 0;
+    if (step >= delaysMs.length) {
+      this.deferredChecks.delete(key);
+      return;
+    }
+    const record = existing || {workflowId, attempt, step: 0, timer: null};
+    record.step = step + 1;
+    record.timer = this.scheduler.setTimeout(() => {
+      record.timer = null;
+      if (this.deferredChecks.get(key) !== record) return;
+      Promise.resolve().then(() => check()).catch(() => {});
+    }, delaysMs[step]);
+    record.timer?.unref?.();
+    this.deferredChecks.set(key, record);
+  }
+
+  clearDeferredCheck(workflowId, attempt) {
+    if (!workflowId) return;
+    for (const [key, record] of [...this.deferredChecks.entries()]) {
+      if (record.workflowId === workflowId &&
+          (attempt === undefined || record.attempt === attempt)) {
+        this.scheduler.clearTimeout(record.timer);
+        this.deferredChecks.delete(key);
+      }
+    }
+  }
+
   shutdown() {
     for (const entry of this.entries.values()) {
       this.scheduler.clearTimeout(entry.timer);
     }
     this.entries.clear();
+    for (const record of this.deferredChecks.values()) {
+      this.scheduler.clearTimeout(record.timer);
+    }
+    this.deferredChecks.clear();
     for (const record of this.renewals.values()) {
       this.leaseScheduler.clearTimeout(record.timer);
     }
@@ -518,7 +573,7 @@ class GroupRetirementRedrive {
       return;
     }
     for (const entry of [...this.entries.values()]) {
-      if (entryMatchesRow(entry, tableName, row, trigger)) {
+      if (entryMatchesRow(entry, tableName, operation, row, trigger)) {
         this.run(entry, trigger);
       }
     }
@@ -554,7 +609,7 @@ function announcesLeader(tableName, row) {
 // Whether one system-row change concerns an entry: the node or services row
 // of one of its unacknowledged members, or - its membership unavailable - a
 // services or partitions row of its group.
-function entryMatchesRow(entry, tableName, row, trigger = null) {
+function entryMatchesRow(entry, tableName, operation, row, trigger = null) {
   if (isDescriptorObligationOnly(entry)) {
     return tableName === NODES_TABLE || tableName === PARTITIONS_TABLE ||
       tableName === SERVICES_TABLE;
@@ -570,8 +625,10 @@ function entryMatchesRow(entry, tableName, row, trigger = null) {
     return entry.membershipUnavailable && groupRow;
   }
   return (entry.membershipUnavailable && groupRow) ||
-    entry.unacknowledged.some((member) => member.replicaId ===
-      String(row?.replica_id ?? row?.service_id ?? ''));
+    entry.unacknowledged.some((member) =>
+      member.replicaId === String(row?.replica_id ?? row?.service_id ?? '') &&
+      !(member.refusal === REMOVAL_IN_PROGRESS_REFUSAL &&
+        isInProgressRemovingServiceRow(operation, row)));
 }
 
 const OBSERVED_TABLES = Object.freeze(new Set([NODES_TABLE, SERVICES_TABLE,
@@ -720,6 +777,7 @@ function reportGroupRetirementFailure(groupRetirementRedrive, options) {
 
 export {
   createGroupRetirementRedrive,
+  isAsyncGroupRemovalInProgressError,
   observeSystemRows,
   reportGroupRetirementFailure,
 };

@@ -319,28 +319,30 @@ function projectWorkflow(owner, workflowId, row, runtime) {
   return live;
 }
 
-/**
- * This owner lost the workflow: stop driving it, log once (per workflow and
- * fence), discard the in-memory copy and its lineage.
- * @param {Object} owner
- * @param {string} workflowId
- * @param {Object|null} row - The authoritative record.
- * @return {void}
- */
-function relinquishWorkflow(owner, workflowId, row) {
+function shouldWarnRelinquish(owner, workflowId, live, row, refusal) {
+  if (lineagesOf(owner).has(workflowId) || live?.workflowOwnerId === owner.workflowOwnerId) {
+    return true;
+  }
+  const holder = storedRecordOf(row).claim.workflowOwnerId;
+  return refusal?.reason === RECORD_CHANGE_REFUSAL.RECORD_MOVED_SINCE_READ &&
+    Boolean(holder) && holder !== owner.workflowOwnerId;
+}
+
+// This owner lost the workflow: stop driving it, log once (per workflow and
+// fence) when it held ownership or lost a racing registration, and discard it.
+function relinquishWorkflow(owner, workflowId, row, refusal = null) {
   const live = owner.workflowCoordinator.getWorkflowById(workflowId);
   owner.relinquishedWorkflowFences ??= new Set();
   const logKey = `${workflowId}\u0000${live?.fenceToken ?? ''}`;
-  if (!owner.relinquishedWorkflowFences.has(logKey)) {
+  if (shouldWarnRelinquish(owner, workflowId, live, row, refusal) &&
+      !owner.relinquishedWorkflowFences.has(logKey)) {
     owner.relinquishedWorkflowFences.add(logKey);
     owner.logger?.warn?.(RECORD_CHANGE_LOG_MSG.SUPERSEDED,
       relinquishFieldsOf(owner, workflowId, live, row));
   }
   owner.groupRetirementRedrive?.abandon?.(workflowId);
   forgetWorkflowRecord(owner, workflowId);
-  if (live) {
-    owner.workflowCoordinator.removeWorkflow(workflowId);
-  }
+  if (live) owner.workflowCoordinator.removeWorkflow(workflowId);
 }
 
 // The lost workflow's WARN: this owner's fence and the record's owner/fence.
@@ -465,24 +467,41 @@ async function commitReleaseReceipt(owner, row, receipt) {
   }
 }
 
-export async function hasPendingSourceGrants(owner, workflow) {
+function refreshOwnedProjectionFromRead(owner, workflow, record, row) {
+  if (record.claim.workflowOwnerId !== owner.workflowOwnerId ||
+      !owner.decodeWorkflowRecord ||
+      !owner.workflowCoordinator?.getWorkflowById) return workflow;
+  const current = lineagesOf(owner).get(workflow.workflowId) ?? null;
+  if (!current || !rereadLagsBase(row, current)) {
+    adoptAuthoritative(owner, workflow.workflowId, row);
+    return owner.workflowCoordinator.getWorkflowById(workflow.workflowId) || workflow;
+  }
+  return workflow;
+}
+
+export async function readSourceGrantAuthority(owner, workflow) {
   const row = await authoritativeRecordOf(owner, workflow.tableId);
+  if (row === undefined) {
+    return {available: false, matchesAttempt: false, pendingGrants: true, row: null, workflow};
+  }
   const record = storedRecordOf(row);
-  return record.workflowId !== workflow.workflowId ||
-    record.metadata.workflowAttempt !== workflow.metadata.workflowAttempt ||
-    Boolean(record.metadata.mirrorCustodyGrants?.length);
+  const matchesAttempt = record.workflowId === workflow.workflowId &&
+    record.metadata.workflowAttempt === workflow.metadata.workflowAttempt;
+  const refreshed = matchesAttempt ?
+    refreshOwnedProjectionFromRead(owner, workflow, record, row) : workflow;
+  return {available: true, matchesAttempt, workflow: refreshed,
+    pendingGrants: !matchesAttempt || Boolean(record.metadata.mirrorCustodyGrants?.length), row};
+}
+
+export async function hasPendingSourceGrants(owner, workflow) {
+  return (await readSourceGrantAuthority(owner, workflow)).pendingGrants;
 }
 
 // Apply the change to one base: the change's own answer, decoded.
 function applyChangeTo(owner, workflowId, change, base) {
-  const answer = change(decodedWorkflowOf(owner, workflowId, base),
-    storedRecordOf(base));
-  if (isRefusal(answer)) {
-    return {refusal: answer};
-  }
-  if (answer === RECORD_UNCHANGED) {
-    return {unchanged: true};
-  }
+  const answer = change(decodedWorkflowOf(owner, workflowId, base), storedRecordOf(base));
+  if (isRefusal(answer)) return {refusal: answer};
+  if (answer === RECORD_UNCHANGED) return {unchanged: true};
   if (answer !== RECORD_CLEARED &&
       (!answer || typeof answer !== 'object')) {
     throw new TypeError(RECORD_CHANGE_ERROR_MSG.NOT_A_CHANGE + workflowId);
@@ -531,7 +550,7 @@ function settleRefusal(owner, workflowId, refusal, base) {
       observed.claim.workflowOwnerId === owner.workflowOwnerId &&
       live.fenceToken === observed.claim.fenceToken &&
       live.metadata?.workflowAttempt === observed.metadata?.workflowAttempt;
-    if (!ownsObserved) relinquishWorkflow(owner, workflowId, base);
+    if (!ownsObserved) relinquishWorkflow(owner, workflowId, base, refusal);
     return settled(RECORD_CHANGE_OUTCOME.SUPERSEDED, {refusal});
   }
   return settled(RECORD_CHANGE_OUTCOME.REFUSED, {refusal});

@@ -85,14 +85,15 @@ function decodeCompositeBoundaryTuple(rawBound, expectedLength) {
       return null;
     }
   }
-  if (!Array.isArray(parsed) || parsed.length !== expectedLength) {
+  if (!Array.isArray(parsed) || parsed.length === ZERO || parsed.length > expectedLength) {
     return null;
   }
   return {isUnbounded: false, tuple: parsed};
 }
 
 function compareTuplePrefix(prefixValues, boundaryTuple) {
-  for (let i = ZERO; i < prefixValues.length; i += ONE) {
+  const sharedLength = Math.min(prefixValues.length, boundaryTuple.length);
+  for (let i = ZERO; i < sharedLength; i += ONE) {
     const cmp = compareRoutingKeys(prefixValues[i], boundaryTuple[i]);
     if (cmp !== ZERO) {
       return cmp;
@@ -173,7 +174,7 @@ function matchesCompositeStartBound(prefixValues, nextRange, startTuple, rangeCo
   if (!startTuple) return true;
   const cmpPrefix = compareTuplePrefix(prefixValues, startTuple);
   if (cmpPrefix < ZERO) return false;
-  if (cmpPrefix > ZERO) return true;
+  if (cmpPrefix > ZERO || startTuple.length <= prefixValues.length) return true;
   if (nextRange && !isNil(nextRange.high) && rangeColIdx < startTuple.length) {
     const cmpHigh = compareRoutingKeys(nextRange.high, startTuple[rangeColIdx]);
     if (cmpHigh < ZERO || (cmpHigh === ZERO && !nextRange.highInclusive)) {
@@ -194,6 +195,7 @@ function matchesCompositeEndBound(
   const cmpPrefix = compareTuplePrefix(prefixValues, endTuple);
   if (cmpPrefix > ZERO) return false;
   if (cmpPrefix < ZERO) return true;
+  if (endTuple.length <= prefixValues.length) return false;
   if (nextRange && !isNil(nextRange.low) && rangeColIdx < endTuple.length) {
     const cmpLow = compareRoutingKeys(nextRange.low, endTuple[rangeColIdx]);
     if (cmpLow > ZERO) return false;

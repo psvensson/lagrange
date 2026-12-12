@@ -26,7 +26,10 @@ import {
   RAFT_OPERATION_PORT_REQUEST,
   hostedConsensusSubstrate,
 } from '../raft/raft-operation-port-request.js';
-import {createRaftRsOperationPort} from '../raft/raft-rs-operation-port.js';
+import {
+  awaitPortBackgroundMaintenanceIdle,
+  createRaftRsOperationPort,
+} from '../raft/raft-rs-operation-port.js';
 import {resolveReplicaRaftTiming} from '../raft/replica-raft-timing.js';
 import {REPLICA_DB_PRAGMA} from '../storage/storage-constants.js';
 import {
@@ -200,8 +203,10 @@ function openWasmServiceDatabase(replica) {
   replica.db = new Database(replica.dbPath, {
     fileMustExist: replica.creationOpening?.outcome === OPENING.RETAINED,
   });
+  replica.db.pragma(REPLICA_DB_PRAGMA.AUTO_VACUUM);
   replica.db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
   replica.db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+  replica.db.pragma(REPLICA_DB_PRAGMA.WAL_AUTOCHECKPOINT);
   return replica.db;
 }
 
@@ -242,7 +247,11 @@ function closeWasmServiceConsensus(replica) {
   const kvStore = replica.kvStore;
   const release = async () => {
     if (port) {
-      assertRaftOperationSucceeded(await port.close());
+      try {
+        assertRaftOperationSucceeded(await port.close());
+      } finally {
+        await awaitPortBackgroundMaintenanceIdle(port);
+      }
     }
     if (replica.raft === port) {
       replica.raft = null;

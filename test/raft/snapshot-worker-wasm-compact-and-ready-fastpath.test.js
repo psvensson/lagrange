@@ -549,10 +549,15 @@ test('raft_ready_persist commit-only fast path avoids FULL flips and LightReady 
       const origTx = replicaDb.transaction.bind(replicaDb);
       replicaDb.transaction = (fn) => {
         const wrapped = origTx(fn);
-        return (...args) => {
+        const countRun = (runner) => (...args) => {
           if (counting) txCount += 1;
-          return wrapped(...args);
+          return runner(...args);
         };
+        return Object.assign(countRun(wrapped), {
+          deferred: countRun(wrapped.deferred),
+          immediate: countRun(wrapped.immediate),
+          exclusive: countRun(wrapped.exclusive),
+        });
       };
       return replicaDb;
     },
@@ -1148,14 +1153,19 @@ test('D2 interrupted chunked compaction surfaces logDrainComplete=false and cade
   let holdUserTxOnFirstCompact = true;
   db.transaction = (fn) => {
     const wrapped = origTx(fn);
-    return (...args) => {
-      const res = wrapped(...args);
+    const holdRun = (runner) => (...args) => {
+      const res = runner(...args);
       if (holdUserTxOnFirstCompact && res && res.removedInFirstChunk !== undefined) {
         holdUserTxOnFirstCompact = false;
         db.exec('BEGIN');
       }
       return res;
     };
+    return Object.assign(holdRun(wrapped), {
+      deferred: holdRun(wrapped.deferred),
+      immediate: holdRun(wrapped.immediate),
+      exclusive: holdRun(wrapped.exclusive),
+    });
   };
 
   LoggingService.resetInstance();

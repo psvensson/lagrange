@@ -322,8 +322,10 @@ const RATCHET_TARGETS = [
     // on the checker hint.
     // 2026-12-10 (Wave 1 pre-push change-proof fixes): tightened 575/20447 ->
     // 574/20412 on the checker hint.
-    baselineCloneGroupCount: 574,
-    baselineDuplicatedLineCount: 20412,
+    // 2026-12-12 (organic-partition-adaptation-liveness-and-efficiency):
+    // tightened 574/20412 -> 573/20372 on the checker hint.
+    baselineCloneGroupCount: 573,
+    baselineDuplicatedLineCount: 20372,
     reportOutputDirectory: 'test-output/analysis/jscpd-test',
     strictEligible: false,
   },

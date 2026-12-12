@@ -94,6 +94,7 @@ quests:
   - provisioning-founding-answer-consumption
   - runtime-service-failed-add-target-reclaimed
   - runtime-service-remote-owner-deferral-custody
+  - organic-partition-adaptation-liveness-and-efficiency
 authorizes:
   - src
   - test

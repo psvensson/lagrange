@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 21,
-    "bootstrap-membership": 376,
+    "bootstrap-membership": 377,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 250,
@@ -12,23 +12,23 @@
     "distributed-harness": 253,
     "examples-e2e": 9,
     "pgwire-compat": 29,
-    "placement-rebalance": 329,
+    "placement-rebalance": 330,
     "query-sql": 262,
     "release-packaging": 15,
     "runtime-primitives": 25,
     "services-runtime": 196,
     "solver-tooling": 8,
-    "storage-partition": 298,
-    "storage-raft": 179,
+    "storage-partition": 301,
+    "storage-raft": 180,
     "test-infrastructure": 195,
     "transactions": 19,
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3083,
-  "digest": "fnv1a32-b3f58f56",
+  "censusSize": 3089,
+  "digest": "fnv1a32-d3ac05aa",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-8548f442",
+  "observationDigest": "fnv1a32-d4909386",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -1468,6 +1468,7 @@
     "test/node/replica-removal-deferred-row-write.test.js": "bootstrap-membership",
     "test/node/replica-removal-leader-source.test.js": "bootstrap-membership",
     "test/node/replica-remove-concurrent-cleanup-guard.test.js": "bootstrap-membership",
+    "test/node/replica-retirement-takeover-custody.test.js": "bootstrap-membership",
     "test/node/replica-runtime-cleanup-custody.integration.test.js": "bootstrap-membership",
     "test/node/replica-state-delegation.test.js": "bootstrap-membership",
     "test/node/replica-state-machine-authoritative-transition.test.js": "bootstrap-membership",
@@ -1527,6 +1528,7 @@
     "test/partition/exact-shape-system-table-replacement.test.js": "storage-partition",
     "test/partition/extracted-module-api-equivalence.property.test.js": "storage-partition",
     "test/partition/fresh-create-release-authority-cross-node.integration.test.js": "storage-partition",
+    "test/partition/group-retirement-bystander-contention.test.js": "storage-partition",
     "test/partition/group-retirement-cleanup-redrive-contracts.test.js": "storage-partition",
     "test/partition/group-retirement-committed-node-and-lease-liveness.test.js": "storage-partition",
     "test/partition/group-retirement-epoch-decode.test.js": "storage-partition",
@@ -1715,6 +1717,7 @@
     "test/partition/split-ack-constants.test.js": "storage-partition",
     "test/partition/split-backfill-internal-pacing.test.js": "storage-partition",
     "test/partition/split-backfill-retry-and-retirement-spin.test.js": "storage-partition",
+    "test/partition/split-catchup-foreign-owner-and-route-retry.test.js": "storage-partition",
     "test/partition/split-child-descriptor-write-answer.test.js": "storage-partition",
     "test/partition/split-cutover-owner-delegation.test.js": "storage-partition",
     "test/partition/split-descriptor-checkpoint.test.js": "storage-partition",
@@ -1742,6 +1745,7 @@
     "test/partition/split-sibling-descriptor-finalization.test.js": "storage-partition",
     "test/partition/split-sibling-workflow-recovery.test.js": "storage-partition",
     "test/partition/split-source-participant-ack.test.js": "storage-partition",
+    "test/partition/split-transfer-pipelining-and-compaction.test.js": "storage-partition",
     "test/partition/sql-statement-parser-coverage-matrix.test.js": "storage-partition",
     "test/partition/table-partition-structure.property.test.js": "storage-partition",
     "test/partition/timeout-cleanup.property.test.js": "storage-partition",
@@ -2165,6 +2169,7 @@
     "test/raft/snapshot-transfer-receiver-failure.test.js": "storage-raft",
     "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "storage-raft",
     "test/raft/thrown-value-description.test.js": "storage-raft",
+    "test/raft/wal-autocheckpoint-bounded-apply.test.js": "storage-raft",
     "test/random/dt5-jitter-seam.test.js": "runtime-primitives",
     "test/random/random-source.test.js": "runtime-primitives",
     "test/rebalancer/active-handoff-operation-visibility.integration.test.js": "placement-rebalance",
@@ -2228,6 +2233,7 @@
     "test/rebalancer/formation-liveness-dependency-serial-planner.test.js": "placement-rebalance",
     "test/rebalancer/formation-placement-target-evidence-absent.test.js": "placement-rebalance",
     "test/rebalancer/formation-runtime-service-create-lane-budget-starvation.test.js": "placement-rebalance",
+    "test/rebalancer/formation-seven-node-bottlenecks.test.js": "placement-rebalance",
     "test/rebalancer/growth-promote-authoritative-completion-and-progress.test.js": "placement-rebalance",
     "test/rebalancer/in-flight-aware-drain-phase-replace-credit.test.js": "placement-rebalance",
     "test/rebalancer/interlock-skip-label-fidelity.test.js": "placement-rebalance",
@@ -17011,6 +17017,42 @@
         "test/raft/raft-rs-backend/committed-membership-oracles.js"
       ]
     },
+    "test/node/replica-retirement-takeover-custody.test.js": {
+      "files": [
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-constants.js",
+        "src/control-plane/control-plane-system-table-gateway-shared.js",
+        "src/control-plane/control-plane-system-table-gateway.js",
+        "src/logging/wait-bound-spent.js",
+        "src/node/replica-handler-constants.js",
+        "src/partition/managed-merge-workflow-state-methods.js",
+        "src/partition/managed-merge-workflow.js",
+        "src/partition/managed-split-workflow-execution-gate-methods.js",
+        "src/partition/managed-split-workflow-state-methods.js",
+        "src/partition/managed-split-workflow.js",
+        "src/partition/managed-workflow-ownership-core.js",
+        "src/partition/managed-workflow-record-coordinator.js",
+        "src/partition/partition-constants.js",
+        "src/partition/partition-replica-membership-constants.js",
+        "src/partition/partition-service-raft-peer-cache-reconciliation.js",
+        "src/partition/split-ack-constants.js",
+        "src/query/distributed/distributed-transaction-coordinator.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-rs-conf-state-key.js",
+        "src/raft/raft-rs-durable-store-constants.js",
+        "src/raft/raft-rs-lifecycle-administration.js",
+        "src/raft/raft-rs-peer-identity.js",
+        "src/raft/raft-rs-replica-lifecycle-owner.js",
+        "src/raft/raft-rs-runtime-owner.js",
+        "src/rebalancer/executor-outcome-constants.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "src/transport/transport-semantic-outcome.js",
+        "test/raft/raft-rs-backend/committed-membership-oracles.js",
+        "test/raft/raft-rs-backend/partition-node-cluster.js"
+      ]
+    },
     "test/node/replica-runtime-cleanup-custody.integration.test.js": {
       "files": [
         "src/bootstrap/shared/partition-service-construction.js",
@@ -17611,6 +17653,30 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/partition/fresh-create-release-authority-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/group-retirement-bystander-contention.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "src/rebalancer/replica-operation-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
@@ -20880,6 +20946,32 @@
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
     },
+    "test/partition/split-catchup-foreign-owner-and-route-retry.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/bootstrap/system-table-schemas-constants.js",
+        "src/control-plane/control-plane-readiness-constants.js",
+        "src/control-plane/projection-readiness-constants.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/query/sql-query-engine-participant-wire.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
+        "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
     "test/partition/split-child-descriptor-write-answer.test.js": {
       "files": [
         "src/control-plane/control-plane-system-table-gateway-constants.js",
@@ -21167,6 +21259,26 @@
         "src/raft/raft-rs-membership-transition.js",
         "src/raft/raft-rs-ready-loop-constants.js",
         "test/partition/committed-operation-gateway-fixture.js",
+        "test/test-helpers/controllable-consensus-port.js",
+        "test/test-helpers/replica-handler-identity-fixture.js"
+      ]
+    },
+    "test/partition/split-transfer-pipelining-and-compaction.test.js": {
+      "files": [
+        "src/bootstrap/shared/partition-service-construction.js",
+        "src/partition/partition-committed-statement-outcome.js",
+        "src/partition/partition-participant-release-contract.js",
+        "src/partition/partition-participant-transaction-cutover-constants.js",
+        "src/partition/partition-participant-transaction-pause.js",
+        "src/partition/partition-participant-transaction-request.js",
+        "src/partition/partition-transaction-determinism-constants.js",
+        "src/partition/partition-transaction-determinism.js",
+        "src/raft/raft-committed-membership-constants.js",
+        "src/raft/raft-operation-port-constants.js",
+        "src/raft/raft-operation-port-request.js",
+        "src/raft/raft-rs-application-transaction-owner.js",
+        "src/raft/raft-rs-membership-transition.js",
+        "src/raft/raft-rs-ready-loop-constants.js",
         "test/test-helpers/controllable-consensus-port.js",
         "test/test-helpers/replica-handler-identity-fixture.js"
       ]
@@ -26006,6 +26118,12 @@
         "src/transport/transport-semantic-outcome.js"
       ]
     },
+    "test/raft/wal-autocheckpoint-bounded-apply.test.js": {
+      "files": [
+        "src/raft/raft-committed-membership-stamp.js",
+        "src/wasm-service/wasm-service-consensus-port.js"
+      ]
+    },
     "test/rebalancer/active-handoff-operation-visibility.integration.test.js": {
       "files": [
         "src/bootstrap/system-table-schemas-constants.js",
@@ -26934,6 +27052,11 @@
       ],
       "directories": [
         "scripts/checks"
+      ]
+    },
+    "test/rebalancer/formation-seven-node-bottlenecks.test.js": {
+      "files": [
+        "src/control-plane/control-plane-system-table-gateway-constants.js"
       ]
     },
     "test/rebalancer/growth-promote-authoritative-completion-and-progress.test.js": {

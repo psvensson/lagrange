@@ -136,11 +136,16 @@ test('throw after actual COMMIT is resolved by exact readback, not resubmission'
   const transaction = db.transaction.bind(db);
   const lostAcknowledgement = new Error('after-commit acknowledgement lost');
   let commits = 0;
-  db.transaction = (work) => () => {
-    transaction(work)();
-    commits++;
-    assert.equal(db.inTransaction, false);
-    throw lostAcknowledgement;
+  db.transaction = (work) => {
+    const failAfter = () => {
+      transaction(work).immediate();
+      commits++;
+      assert.equal(db.inTransaction, false);
+      throw lostAcknowledgement;
+    };
+    return Object.assign(failAfter, {
+      deferred: failAfter, immediate: failAfter, exclusive: failAfter,
+    });
   };
   move(db, member, COLUMN.SERVICE_RIGHT, STATE.UNUSED, STATE.SUBMITTED);
   assert.equal(row()[COLUMN.SERVICE_RIGHT], STATE.SUBMITTED);
@@ -172,10 +177,15 @@ test('unreadable post-COMMIT observation does not restore UNUSED', (t) => {
   const primary = new Error('lost-commit-answer');
   const unavailable = new Error('readback-unavailable');
   let committed = false;
-  db.transaction = (work) => () => {
-    transaction(work)();
-    committed = true;
-    throw primary;
+  db.transaction = (work) => {
+    const failAfter = () => {
+      transaction(work).immediate();
+      committed = true;
+      throw primary;
+    };
+    return Object.assign(failAfter, {
+      deferred: failAfter, immediate: failAfter, exclusive: failAfter,
+    });
   };
   db.prepare = (sql) => {
     // The owner's named-column row read, never the PRAGMA or the write.

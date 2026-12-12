@@ -56,6 +56,7 @@ const MESSAGE_GROUP_COMMAND_TYPE = Object.freeze({
   CDC: 'CDC',
   CDC_BATCH: 'CDC_BATCH',
   ACK: 'ACK',
+  COMPACT_FLOOR: 'COMPACT_FLOOR',
 });
 
 // Why the committed-command admission owner refused a command before it was

@@ -65,7 +65,8 @@ const TARGET_THRESHOLD = 20;
 // on the checker hint across Tracks W2 and W4.
 // 2026-12-10 (Wave 1 + Wave 1.5 composition): tightened 138 -> 137 on the checker hint.
 // 2026-12-11 (testing-efficiency-and-proof-deduplication): tightened 137 -> 136 on checker hint.
-const BASELINE_COUNT = 136;
+// 2026-12-11 (organic-partition-adaptation-liveness-and-efficiency): tightened 136 -> 135 on checker hint.
+const BASELINE_COUNT = 135;
 const STRICT_FLAG = '--strict';
 const SCOPED_FLAG = '--scoped';
 const METRIC_ID_COGNITIVE = 'cognitive';

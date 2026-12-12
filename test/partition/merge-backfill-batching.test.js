@@ -227,7 +227,9 @@ test('merge backfill batching stays within SQLite bind limits for wide ' +
       63,
       'bind-limited row limit for 512 columns is floor(32766/512) = 63',
     );
-    t.same(parameterCounts, [32_256, 512]);
+    // At the 128 KiB snapshot byte budget, 512-column wide rows flush every
+    // 16 rows (8,192 binds) before reaching the 32,766 SQLite bind cap.
+    t.same(parameterCounts, [8_192, 8_192, 8_192, 8_192]);
     t.ok(
       parameterCounts.every((count) => count <= 32_766),
       'no batch exceeds the SQLite bind-variable cap',

@@ -309,13 +309,6 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
           evidence: request.groupRetirement?.retire === true ?
             request.groupRetirementEvidence : null},
       );
-      // A group retired as a unit: its member-owned tombstone is durable
-      // before the replica database (and the lifecycle row in it) is
-      // deleted; a failed write keeps the database.
-      if (request.groupRetirement?.retire === true) {
-        handler.recordGroupRetiredTombstone({partitionId, replicaId,
-          evidence: request.groupRetirementEvidence});
-      }
       const cleanupAuthority = await takeoverRemovingRowForCleanupOrThrow(
         handler,
         replicaId,
@@ -324,6 +317,13 @@ async function performReplicaRemoval(handler, request, service, lifecycle,
         reason,
       );
       try {
+        // A group retired as a unit: its member-owned tombstone is durable
+        // after cleanup ownership commits and before the replica database is
+        // deleted; a failed write keeps the database under cleanup debt.
+        if (request.groupRetirement?.retire === true) {
+          handler.recordGroupRetiredTombstone({partitionId, replicaId,
+            evidence: request.groupRetirementEvidence});
+        }
         await completeCleanupTombstoneOrThrow(
           handler,
           replicaId,

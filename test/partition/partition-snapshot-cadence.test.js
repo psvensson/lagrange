@@ -465,8 +465,8 @@ describe('partition snapshot cadence', () => {
   });
 
   describe('bounded default cadence thresholds and post-compaction WAL hygiene', () => {
-    it('exports bounded default thresholds (64 MiB byte ceiling, 2,500 entry ceiling)', () => {
-      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 64 * 1024 * 1024);
+    it('exports bounded default thresholds (16 MiB byte ceiling, 2,500 entry ceiling)', () => {
+      assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.BYTE_THRESHOLD_BYTES, 16 * 1024 * 1024);
       assert.equal(RAFT_SNAPSHOT_CADENCE_DEFAULT.ENTRY_THRESHOLD, 2500);
     });
 

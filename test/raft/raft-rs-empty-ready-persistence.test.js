@@ -95,10 +95,15 @@ class EmptyReadyPersistenceScenario extends QueuedPartitionScenario {
       if (property === 'transaction') {
         return (work) => {
           const transaction = base.transaction(work);
-          return (...args) => {
+          const tracked = (fn) => (...args) => {
             database.transactions += 1;
-            return transaction(...args);
+            return fn(...args);
           };
+          return Object.assign(tracked(transaction), {
+            deferred: tracked(transaction.deferred),
+            immediate: tracked(transaction.immediate),
+            exclusive: tracked(transaction.exclusive),
+          });
         };
       }
       if (property === 'prepare') {

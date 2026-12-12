@@ -13,6 +13,12 @@ import {
   consensusOpeningFailure,
 } from '../raft/raft-operation-port.js';
 import {ENTITY_TYPE} from '../constants/addresses.js';
+import {COLUMN, SERVICE_TYPE, TABLES} from '../constants/index.js';
+import {ConfigurationManager} from '../config/configuration-manager.js';
+import {CONFIG_KEY} from '../config/config-constants.js';
+import {isPeerRowStatusAdmissible} from '../rebalancer/replica-status.js';
+import {awaitPortBackgroundMaintenanceIdle} from '../raft/raft-rs-operation-port.js';
+import {MESSAGE_GROUP_COMMAND_TYPE} from './constants.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
@@ -35,9 +41,34 @@ import {
 import {committedMembershipRefusal} from
   '../raft/raft-rs-committed-membership-read.js';
 import {committedPeerAddress} from '../raft/raft-rs-committed-peer-address.js';
+import {RAFT_COMPACTION_OUTCOME} from '../raft/compaction-policy.js';
+import {RAFT_ROLE} from '../raft/constants.js';
+import {RaftRsDurableStore} from '../raft/raft-rs-durable-store.js';
+import {
+  SNAPSHOT_WORKER_TASK,
+  runSingleWriterIncrementalVacuumAsync,
+  runSnapshotWorkerTask,
+} from '../raft/snapshot-io-worker.js';
 import {REPLICA_DB_PRAGMA} from '../storage/storage-constants.js';
 import {retireCdcCommitWaiters} from './message-group-cdc-committed-acceptance.js';
 import {turnChainValue} from '../raft/raft-rs-turn-answer.js';
+
+const MESSAGE_GROUP_COMPACTION_MIB = 1024 * 1024;
+const MESSAGE_GROUP_COMPACTION_DEFAULT = Object.freeze({
+  ENTRY_THRESHOLD: 500,
+  BYTE_THRESHOLD_BYTES: 4 * MESSAGE_GROUP_COMPACTION_MIB,
+  INTERVAL_MS: 5000,
+  REQUIRED_REPLICA_COUNT: 3,
+});
+const MESSAGE_GROUP_COMPACTION_OUTCOME = Object.freeze({
+  COMPACTED: 'compacted',
+  BELOW_THRESHOLD: 'below_threshold',
+  ALREADY_IN_FLIGHT: 'already_in_flight',
+  NOT_READY: 'not_ready',
+  PEER_LAGGING: 'peer_lagging',
+  TICK_FAILED: 'tick_failed',
+});
+const NO_MIRROR_EFFECTS_PRUNE = () => {};
 
 // The replica's opening: the message-group domain, for its group. Its typed
 // startup refusal is the port's one refusal - the runtime owner refused to
@@ -147,8 +178,10 @@ function openMessageGroupConsensusPort(service) {
   retireCdcCommitWaiters(service);
   fs.mkdirSync(path.dirname(service.dbPath), {recursive: true});
   service.db = new Database(service.dbPath);
+  service.db.pragma(REPLICA_DB_PRAGMA.AUTO_VACUUM);
   service.db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
   service.db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+  service.db.pragma(REPLICA_DB_PRAGMA.WAL_AUTOCHECKPOINT);
   service.cdcCommitLifetime = Object.freeze({});
   try {
     service.raft = service.createOperationPort(
@@ -201,12 +234,360 @@ function readMessageGroupCommittedMembership(service,
   return read({purpose});
 }
 
+function isPositiveSafeInt(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function resolvePositiveIntOption(value, defaultValue) {
+  return isPositiveSafeInt(value) ? value : defaultValue;
+}
+
+function readConfiguredMessageGroupReplicaCount() {
+  const config = ConfigurationManager.getInstance();
+  const configured = config.isInitialized?.() === true ?
+    config.get(CONFIG_KEY.MESSAGE_GROUP_REPLICA_COUNT) :
+    null;
+  return isPositiveSafeInt(configured) ?
+    configured :
+    MESSAGE_GROUP_COMPACTION_DEFAULT.REQUIRED_REPLICA_COUNT;
+}
+
+function resolveRequiredReplicaCount(service, options) {
+  if (isPositiveSafeInt(options.requiredReplicaCount)) {
+    return options.requiredReplicaCount;
+  }
+  const groupRow = service.systemTableCache?.get?.(
+    TABLES.MESSAGE_GROUPS,
+    service.groupId,
+  );
+  if (isPositiveSafeInt(groupRow?.replica_count)) {
+    return groupRow.replica_count;
+  }
+  return readConfiguredMessageGroupReplicaCount();
+}
+
+function hasUnadmittedGroupServiceRows(service, status) {
+  const rows = service.systemTableCache?.filter?.(
+    TABLES.SERVICES,
+    (row) => row?.[COLUMN.GROUP_ID] === service.groupId &&
+      row?.[COLUMN.SERVICE_TYPE] === SERVICE_TYPE.MESSAGE_GROUP,
+  );
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return false;
+  }
+  const committed = new Set([service.replicaId]);
+  for (const peer of Array.isArray(status.peers) ? status.peers : []) {
+    if (peer?.replicaIdentity) {
+      committed.add(peer.replicaIdentity);
+    }
+  }
+  return rows.some((row) => {
+    const replicaId = row?.[COLUMN.SERVICE_ID];
+    return Boolean(replicaId) &&
+      isPeerRowStatusAdmissible(row?.[COLUMN.STATUS]) &&
+      !committed.has(replicaId);
+  });
+}
+
+function evaluateMembershipGate(service, status, options) {
+  const peers = Array.isArray(status.peers) ? status.peers : [];
+  const committedMemberCount = peers.length + 1;
+  const requiredReplicaCount = resolveRequiredReplicaCount(service, options);
+  if (committedMemberCount < requiredReplicaCount) {
+    return {admitted: false, outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY};
+  } else if (hasUnadmittedGroupServiceRows(service, status)) {
+    return {admitted: false, outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.PEER_LAGGING};
+  }
+  return {admitted: true};
+}
+
+function compactTargetReady(toIndex) {
+  return {ready: true, toIndex};
+}
+
+function compactTargetUnavailable(outcome) {
+  return {ready: false, outcome};
+}
+
+function resolveLeaderSafeCompactIndex(status, upperBound) {
+  const peers = Array.isArray(status.peers) ? status.peers : [];
+  const progress = status.followerProgress || {};
+  let minMatched = upperBound;
+  let lagging = false;
+  for (const peer of peers) {
+    const id = peer?.replicaIdentity;
+    const matched = id && Object.hasOwn(progress, id) ? Number(progress[id]) : NaN;
+    if (!isPositiveSafeInt(matched)) {
+      lagging = true;
+      break;
+    }
+    if (matched < minMatched) {
+      minMatched = matched;
+    }
+  }
+  return lagging ?
+    compactTargetUnavailable(MESSAGE_GROUP_COMPACTION_OUTCOME.PEER_LAGGING) :
+    compactTargetReady(minMatched);
+}
+
+function resolveFollowerSafeCompactIndex(service, upperBound) {
+  const floor = service.certifiedCompactFloorIndex;
+  if (!isPositiveSafeInt(floor)) {
+    return compactTargetUnavailable(MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY);
+  }
+  return compactTargetReady(Math.min(upperBound, floor));
+}
+
+function resolveMessageGroupCompactTarget(service, status, appliedIndex, commitIndex, options) {
+  const upperBound = Math.min(appliedIndex, commitIndex);
+  if (!(upperBound > 0) || status.confChangePending === true) {
+    return compactTargetUnavailable(MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY);
+  }
+  const membershipGate = evaluateMembershipGate(service, status, options);
+  if (!membershipGate.admitted) {
+    return compactTargetUnavailable(membershipGate.outcome);
+  }
+  if (status.role === RAFT_ROLE.LEADER) {
+    return resolveLeaderSafeCompactIndex(status, upperBound);
+  }
+  if (status.role === RAFT_ROLE.FOLLOWER) {
+    return resolveFollowerSafeCompactIndex(service, upperBound);
+  }
+  return compactTargetUnavailable(MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY);
+}
+
+function isMessageGroupCompactionOpen(service) {
+  return Boolean(
+    service &&
+    !service.isShutdown &&
+    !service.shutdownSettlement &&
+    !service.consensusCloseSettlement &&
+    service.db?.open &&
+    service.raft,
+  );
+}
+
+async function checkpointMessageGroupCompactedWalAsync(service, compaction, options = {}) {
+  if (compaction?.outcome !== RAFT_COMPACTION_OUTCOME.COMPACTED ||
+      compaction.logDrainComplete === false ||
+      !(compaction.removedEntryCount > 0) ||
+      !isMessageGroupCompactionOpen(service) ||
+      typeof service.dbPath !== 'string' || service.dbPath.length === 0) {
+    return null;
+  }
+  const runWorkerTask = options.runWorkerTask ?? runSnapshotWorkerTask;
+  await runSingleWriterIncrementalVacuumAsync(service.db, {
+    shouldContinue: () => isMessageGroupCompactionOpen(service),
+  });
+  if (!isMessageGroupCompactionOpen(service)) {
+    return null;
+  }
+  return runWorkerTask(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE, {
+    sourceDbPath: path.resolve(service.dbPath),
+    allowTruncate: true,
+  });
+}
+
+async function drainPendingMessageGroupLogAsync(service, compactedIndex, options) {
+  const store = new RaftRsDurableStore(service.db);
+  const drainOpts = options.deleteChunkSize !== undefined ?
+    {deleteChunkSize: options.deleteChunkSize} : {};
+  const compaction = await store.drainCompactedLogPrefixAsync(service.groupId, drainOpts);
+  await checkpointMessageGroupCompactedWalAsync(service, compaction, options);
+  return Object.freeze({
+    outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED,
+    compactedIndex,
+    compaction,
+  });
+}
+
+const COMPACTION_PLAN_ACTION = Object.freeze({
+  COMPACT: 'compact',
+  DRAIN: 'drain',
+  SKIP: 'skip',
+});
+
+function buildCompactionDrainOrSkipPlan(hasPendingDrain, compactedIndex, outcome, details) {
+  const plan = {
+    action: hasPendingDrain ? COMPACTION_PLAN_ACTION.DRAIN : COMPACTION_PLAN_ACTION.SKIP,
+    compactedIndex,
+    outcome,
+  };
+  return details ? {...plan, details} : plan;
+}
+
+function evaluateMessageGroupCompactionPlan(service, status, options) {
+  const entryThreshold = resolvePositiveIntOption(
+    options.entryThreshold,
+    MESSAGE_GROUP_COMPACTION_DEFAULT.ENTRY_THRESHOLD,
+  );
+  const byteThresholdBytes = resolvePositiveIntOption(
+    options.byteThresholdBytes,
+    MESSAGE_GROUP_COMPACTION_DEFAULT.BYTE_THRESHOLD_BYTES,
+  );
+  const compactedIndex = Number(
+    RaftRsDurableStore.readSnapshotIndexIn(service.db, service.groupId),
+  );
+  const metadata = RaftRsDurableStore.readDurableMetadataIn(service.db, service.groupId);
+  const hasPendingDrain = compactedIndex > 0 &&
+    RaftRsDurableStore.hasCompactedLogRowsIn(service.db, service.groupId, compactedIndex);
+  const target = resolveMessageGroupCompactTarget(
+    service, status, Number(metadata.appliedIndex), Number(metadata.hardState?.commit ?? 0),
+    options,
+  );
+  if (!target.ready || target.toIndex <= compactedIndex) {
+    return buildCompactionDrainOrSkipPlan(
+      hasPendingDrain,
+      compactedIndex,
+      target.ready ? MESSAGE_GROUP_COMPACTION_OUTCOME.BELOW_THRESHOLD : target.outcome,
+    );
+  }
+  const pendingEntries = target.toIndex - compactedIndex;
+  const pendingBytes = RaftRsDurableStore.readLogDataBytesInRangeIn(
+    service.db, service.groupId, compactedIndex, target.toIndex,
+  );
+  if (pendingEntries < entryThreshold && pendingBytes < byteThresholdBytes) {
+    return buildCompactionDrainOrSkipPlan(
+      hasPendingDrain,
+      compactedIndex,
+      MESSAGE_GROUP_COMPACTION_OUTCOME.BELOW_THRESHOLD,
+      {pendingEntries, pendingBytes, entryThreshold, byteThresholdBytes},
+    );
+  }
+  return {
+    action: COMPACTION_PLAN_ACTION.COMPACT,
+    toIndex: target.toIndex,
+    pendingEntries,
+    pendingBytes,
+  };
+}
+
+async function proposeLeaderCompactFloorIfNeeded(service, status, compactedIndex) {
+  if (status.role !== RAFT_ROLE.LEADER ||
+      !(Array.isArray(status.peers) && status.peers.length > 0) ||
+      !isMessageGroupCompactionOpen(service)) {
+    return;
+  }
+  const currentFloor = isPositiveSafeInt(service.certifiedCompactFloorIndex) ?
+    service.certifiedCompactFloorIndex : 0;
+  if (compactedIndex <= currentFloor) {
+    return;
+  }
+  await turnChainValue(service.raft.propose({
+    type: MESSAGE_GROUP_COMMAND_TYPE.COMPACT_FLOOR,
+    safeCompactIndex: compactedIndex,
+  }));
+}
+
+async function executeMessageGroupCompactionTick(service, options = {}) {
+  if (!isMessageGroupCompactionOpen(service) ||
+      !RaftRsDurableStore.hasDurableRecordIn(service.db, service.groupId)) {
+    return Object.freeze({outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY});
+  }
+  const status = service.raft.readStatus();
+  if (status?.outcome !== RAFT_OPERATION_OUTCOME.CORE_OK) {
+    return Object.freeze({outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.NOT_READY});
+  }
+  const plan = evaluateMessageGroupCompactionPlan(service, status, options);
+  if (plan.action === COMPACTION_PLAN_ACTION.DRAIN) {
+    return drainPendingMessageGroupLogAsync(service, plan.compactedIndex, options);
+  }
+  if (plan.action === COMPACTION_PLAN_ACTION.SKIP) {
+    return Object.freeze({
+      outcome: plan.outcome,
+      compactedIndex: plan.compactedIndex,
+      ...(plan.details || {}),
+    });
+  }
+  const store = new RaftRsDurableStore(service.db);
+  const compaction = await store.compactCommittedPrefixAsync(
+    service.groupId,
+    {
+      toIndex: plan.toIndex,
+      retentionFloorIndex: plan.toIndex,
+      ...(options.deleteChunkSize !== undefined ?
+        {deleteChunkSize: options.deleteChunkSize} : {}),
+    },
+    NO_MIRROR_EFFECTS_PRUNE,
+  );
+  await checkpointMessageGroupCompactedWalAsync(service, compaction, options);
+  if (compaction.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED) {
+    await proposeLeaderCompactFloorIfNeeded(service, status, plan.toIndex);
+  }
+  return Object.freeze({
+    outcome: compaction.outcome === RAFT_COMPACTION_OUTCOME.COMPACTED ?
+      MESSAGE_GROUP_COMPACTION_OUTCOME.COMPACTED :
+      MESSAGE_GROUP_COMPACTION_OUTCOME.BELOW_THRESHOLD,
+    compactedIndex: plan.toIndex,
+    pendingEntries: plan.pendingEntries,
+    pendingBytes: plan.pendingBytes,
+    compaction,
+  });
+}
+
+/**
+ * Evaluate and compact the message-group replica's durable `_raft_rs_log`
+ * prefix once its applied log exceeds the entry or byte ceiling (respecting
+ * every peer's `followerProgress` matchIndex on leaders), then drain WAL and
+ * reclaim freelist pages off-thread.
+ * @param {Object} service - MessageGroupService instance.
+ * @param {Object} [options] - Threshold/worker overrides.
+ * @return {Promise<Object>} Frozen typed compaction tick result.
+ */
+function compactMessageGroupRaftLogOnce(service, options = {}) {
+  if (service.raftLogCompactionInFlight) {
+    return Promise.resolve(
+      Object.freeze({outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.ALREADY_IN_FLIGHT}),
+    );
+  }
+  const run = (async () => {
+    try {
+      return await executeMessageGroupCompactionTick(service, options);
+    } catch (error) {
+      return Object.freeze({
+        outcome: MESSAGE_GROUP_COMPACTION_OUTCOME.TICK_FAILED,
+        error: error?.message || String(error),
+      });
+    }
+  })();
+  const tracked = run.finally(() => {
+    if (service.raftLogCompactionInFlight === tracked) {
+      service.raftLogCompactionInFlight = null;
+    }
+  });
+  service.raftLogCompactionInFlight = tracked;
+  return tracked;
+}
+
+function startMessageGroupLogCompaction(service) {
+  if (service.raftLogCompactionTimer) {
+    return;
+  }
+  const intervalMs = resolvePositiveIntOption(
+    service.raftLogCompactionIntervalMs,
+    MESSAGE_GROUP_COMPACTION_DEFAULT.INTERVAL_MS,
+  );
+  const timer = setInterval(() => {
+    compactMessageGroupRaftLogOnce(service);
+  }, intervalMs);
+  timer.unref?.();
+  service.raftLogCompactionTimer = timer;
+}
+
+function clearMessageGroupLogCompactionTimer(service) {
+  if (service.raftLogCompactionTimer) {
+    clearInterval(service.raftLogCompactionTimer);
+    service.raftLogCompactionTimer = null;
+  }
+}
+
 /**
  * Release the port, then the database it ran over.
  * @param {Object} service - The message-group replica.
  * @return {Promise<void>}
  */
 function closeMessageGroupConsensus(service) {
+  clearMessageGroupLogCompactionTimer(service);
   retireCdcCommitWaiters(service);
   service.cdcCommitLifetime = null;
   if (service.consensusCloseSettlement) {
@@ -218,8 +599,15 @@ function closeMessageGroupConsensus(service) {
   const port = service.raft;
   const db = service.db;
   const release = async () => {
+    if (service.raftLogCompactionInFlight) {
+      await Promise.allSettled([service.raftLogCompactionInFlight]);
+    }
     if (port) {
-      assertRaftOperationSucceeded(await port.close());
+      try {
+        assertRaftOperationSucceeded(await port.close());
+      } finally {
+        await awaitPortBackgroundMaintenanceIdle(port);
+      }
     }
     if (service.raft === port) {
       service.raft = null;
@@ -242,8 +630,12 @@ function closeMessageGroupConsensus(service) {
 }
 
 export {
+  MESSAGE_GROUP_COMPACTION_DEFAULT,
+  MESSAGE_GROUP_COMPACTION_OUTCOME,
   closeMessageGroupConsensus,
+  compactMessageGroupRaftLogOnce,
   leadLoneMessageGroup,
   openMessageGroupConsensusPort,
   readMessageGroupCommittedMembership,
+  startMessageGroupLogCompaction,
 };

@@ -327,8 +327,10 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
       this.db = new Database(this.dbPath);
       this.storageIncarnationId = mintStorageIncarnationId(this.dbPath);
       this.checkpointGeneration = this.checkpointGeneration ?? 0;
+      this.db.pragma(REPLICA_DB_PRAGMA.AUTO_VACUUM);
       this.db.pragma(REPLICA_DB_PRAGMA.JOURNAL_MODE);
       this.db.pragma(REPLICA_DB_PRAGMA.SYNCHRONOUS);
+      this.db.pragma(REPLICA_DB_PRAGMA.WAL_AUTOCHECKPOINT);
       // Before any DDL and before the port: a database holding the retired
       // backend's consensus state and no rs-raft record is never reused.
       const legacyConsensusState = detectLegacyPartitionConsensusState({

@@ -1,3 +1,4 @@
+import {SERVICE_TYPE} from '../constants/index.js';
 import {SYSTEM_TABLE_NAME} from '../bootstrap/system-table-schemas-constants.js';
 import {
   GROUP_RETIREMENT_REASON,
@@ -21,6 +22,26 @@ import {
 } from './replica-handler-constants.js';
 
 const LOCAL_STR_CONSTRUCTOR = 'constructor';
+const UNAVAILABLE_CLEANUP_CUSTODY = Object.freeze({
+  available: false,
+  row: null,
+  authority: null,
+  ownPartitionRow: false,
+  ownRemovingRow: false,
+});
+
+function isOwnPartitionServiceRow(row, {replicaId, partitionId, nodeId}) {
+  return Boolean(row) &&
+    row.service_id === replicaId &&
+    row.service_type === SERVICE_TYPE.PARTITION &&
+    row.partition_id === partitionId &&
+    row.node_id === nodeId;
+}
+
+function isOwnRemovingPartitionRow(row, identity) {
+  return isOwnPartitionServiceRow(row, identity) &&
+    row.status === ReplicaStatus.REMOVING;
+}
 
 function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
   class ReplicaHandlerGroupRetirementRequestMethods {
@@ -186,25 +207,47 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
         },
       );
     }
+    async observeGroupRetirementCleanupCustody(replicaId, partitionId) {
+      const owner = this.getReplicaCleanupTombstoneOwner?.();
+      if (!owner?.observeAuthority) {
+        return UNAVAILABLE_CLEANUP_CUSTODY;
+      }
+      const observation = await owner.observeAuthority(replicaId);
+      if (observation?.available !== true) {
+        return UNAVAILABLE_CLEANUP_CUSTODY;
+      }
+      const identity = {replicaId, partitionId, nodeId: this.nodeId};
+      return Object.freeze({
+        available: true,
+        row: observation.row,
+        authority: observation.authority ?? null,
+        ownPartitionRow: isOwnPartitionServiceRow(observation.row, identity),
+        ownRemovingRow: isOwnRemovingPartitionRow(observation.row, identity),
+      });
+    }
     /**
      * A group-retirement REMOVE of a replica this node already removed (its
      * own verified REMOVE, or the open-time safety net, retired it): the
      * member's own positive answer to its workflow owner, which completes
-     * only on such answers. Its cleanup reconcile (e.g. the row already
-     * released) stays the ordinary path's deferred debt; an ordinary REMOVE
-     * keeps answering that ERROR, except the re-delivery of a removal this
-     * node completed (replica-removal-completion-record.js), which is done.
+     * only on such answers once durable cleanup ownership has committed (or
+     * the partition/removing row is already gone).
      * @param {Object} request - REMOVE_REPLICA request.
      * @param {Error} error - The cleanup reconcile's failure.
-     * @return {Object} COMPLETED response.
+     * @return {Promise<Object>} COMPLETED or IN_PROGRESS response.
      * @private
      */
-    answerRemovedGroupMember(request, error) {
+    async answerRemovedGroupMember(request, error) {
+      const partitionId = request?.[ReplicaOperationField.PARTITION_ID];
       const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+      const custody = await this.observeGroupRetirementCleanupCustody(
+        replicaId, partitionId);
+      if (!custody.available || custody.ownRemovingRow) {
+        return this.answerRemoveInProgress(replicaId);
+      }
       this.logger.warn(
         REPLICA_HANDLER_LOG_MSG.REMOVE_GROUP_RETIRED_CLEANUP_DEFERRED, {
           operationId: request?.[ReplicaOperationField.OPERATION_ID],
-          partitionId: request?.[ReplicaOperationField.PARTITION_ID],
+          partitionId,
           replicaId, nodeId: this.nodeId, error: error?.message});
       return this.buildReplicaOperationResponse(
         ReplicaOperationResponseStatus.COMPLETED,
@@ -212,24 +255,131 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
       );
     }
     /**
-     * A group-retirement REMOVE of a replica this node no longer tracks (it
-     * restarted after retiring it, before its answer was recorded) or is
-     * still removing (its row cleanup running after the retirement): the
-     * member's own durable fact - its raft-rs lifecycle row for EXACTLY this
-     * replica identity and group, retired with the group-retired reason;
-     * retired for another reason (a reseed hold) once the REMOVE's evidence
-     * verifies; or its group-retired tombstone for exactly this table,
-     * group, identity, workflow and incarnation - answers COMPLETED
-     * (provesGroupRetirement). Never from absence: no database, no row, a
-     * live row, an unverified hold, no matching tombstone answers nothing
-     * here.
+     * Crash-restart recovery when the replica is untracked locally (!replica)
+     * yet authoritative SERVICES still holds service_type='partition',
+     * status='removing' on this node: verify evidence, bind the authoritative
+     * REMOVING generation, drive takeover + cleanup, and answer IN_PROGRESS.
      * @param {Object} request - REMOVE_REPLICA request.
+     * @return {Promise<Object>} IN_PROGRESS or refusal response.
+     * @private
+     */
+    async resumeUntrackedGroupMemberTakeover(request) {
+      const operationId = request?.[ReplicaOperationField.OPERATION_ID];
+      const partitionId = request?.[ReplicaOperationField.PARTITION_ID];
+      const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+      const evidence = request?.[ReplicaOperationField.GROUP_RETIREMENT];
+      const decision = await this.verifyGroupRetirementForReplica(
+        {replicaId, partitionId, service: null}, evidence, partitionId);
+      if (decision.retire !== true) {
+        return this.refuseRemoveGroupRetirement(request, decision);
+      }
+      if (this.replicaStateMachine?.bindAuthoritativeRemovalAuthority) {
+        const authority = await this.replicaStateMachine
+          .bindAuthoritativeRemovalAuthority(
+            replicaId, {partitionId, nodeId: this.nodeId});
+        if (authority?.kind !== ReplicaStatus.REMOVING) {
+          return this.answerRemoveInProgress(replicaId);
+        }
+      }
+      if (!this.localReplicas.has(replicaId)) {
+        this.setLocalReplica(replicaId, {
+          replicaId,
+          partitionId,
+          status: ReplicaStatus.REMOVING,
+          service: null,
+        });
+      }
+      if (!this.hasInProgressReplicaRemoval(replicaId)) {
+        this.trackReplicaRemovalOperation(operationId, partitionId, replicaId);
+        this.startRemoveReplicaAsync(request, decision);
+      }
+      return this.answerRemoveInProgress(replicaId);
+    }
+    /**
+     * Handle a group-retirement REMOVE when !replica: never answer COMPLETED
+     * while authoritative SERVICES still holds an un-taken-over partition
+     * removing row (crash-restart between retireReplica and takeover).
+     * @param {Object} request - REMOVE_REPLICA request.
+     * @return {Promise<Object|null>} Response, or null to fall through.
+     * @private
+     */
+    async answerUntrackedGroupMemberRemoval(request) {
+      if (!request?.[ReplicaOperationField.GROUP_RETIREMENT]) {
+        return null;
+      }
+      const partitionId = request?.[ReplicaOperationField.PARTITION_ID];
+      const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+      const custody = await this.observeGroupRetirementCleanupCustody(
+        replicaId, partitionId);
+      if (!custody.available) {
+        return this.durableLifecycleOf(partitionId, replicaId).holdsRow ?
+          this.answerRemoveInProgress(replicaId) : null;
+      }
+      if (custody.ownRemovingRow) {
+        return this.resumeUntrackedGroupMemberTakeover(request);
+      }
+      return this.groupMemberDurableAnswer(request, {custody});
+    }
+    /**
+     * Handle a REMOVE_REPLICA for a replica already in REMOVING state.
+     * Gates COMPLETED on durable partition_cleanup ownership (or row absence),
+     * re-driving takeover + cleanup whenever no task is active.
+     * @param {Object} request - REMOVE_REPLICA request.
+     * @param {Object} replica - Local replica metadata.
+     * @param {Object|null} groupRetirement - Verified group-retirement decision.
+     * @return {Promise<Object>} Response.
+     * @private
+     */
+    async answerRemovingReplicaRequest(request, replica, groupRetirement) {
+      const operationId = request?.[ReplicaOperationField.OPERATION_ID];
+      const partitionId = request?.[ReplicaOperationField.PARTITION_ID];
+      const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+      this.fenceReplicaServingAdmissionForRemoval(replicaId, replica);
+      const durableAnswer = await this.groupMemberDurableAnswer(
+        request, {tracked: true});
+      if (durableAnswer) {
+        return durableAnswer;
+      }
+      if (!this.hasInProgressReplicaRemoval(replicaId)) {
+        const evidence = request?.[ReplicaOperationField.GROUP_RETIREMENT];
+        let resolvedGroupRetirement = groupRetirement;
+        if (evidence && resolvedGroupRetirement === null) {
+          resolvedGroupRetirement = await this.verifyGroupRetirementForReplica(
+            replica, evidence, partitionId);
+          if (resolvedGroupRetirement.retire !== true) {
+            return this.refuseRemoveGroupRetirement(
+              request, resolvedGroupRetirement);
+          }
+        }
+        if (!this.hasInProgressReplicaRemoval(replicaId)) {
+          this.trackReplicaRemovalOperation(operationId, partitionId, replicaId);
+          this.startRemoveReplicaAsync(request, resolvedGroupRetirement);
+        }
+      }
+      return this.answerRemoveInProgress(replicaId);
+    }
+    /**
+     * A group-retirement REMOVE of a replica this node no longer tracks or is
+     * still removing: answers COMPLETED only once durable partition_cleanup
+     * ownership has committed (or the partition row is gone) AND the member's
+     * durable retirement proof holds (provesGroupRetirement).
+     * @param {Object} request - REMOVE_REPLICA request.
+     * @param {Object} [options] - {tracked}.
      * @return {Promise<Object|null>} COMPLETED response, or null.
      * @private
      */
-    async answerDurablyRetiredGroupMember(request) {
+    async answerDurablyRetiredGroupMember(
+      request,
+      {tracked = false, custody: preobservedCustody = null} = {},
+    ) {
       const partitionId = request?.[ReplicaOperationField.PARTITION_ID];
       const replicaId = request?.[ReplicaOperationField.REPLICA_ID];
+      const custody = preobservedCustody ??
+        await this.observeGroupRetirementCleanupCustody(replicaId, partitionId);
+      if (!custody.available || custody.ownRemovingRow ||
+          (tracked && custody.ownPartitionRow)) {
+        return null;
+      }
       // No file, no row, an unreadable database, no tombstone (or one of
       // another table, group, identity or workflow) is no fact: the member
       // stays listed.
@@ -249,12 +399,13 @@ function assignReplicaHandlerGroupRetirementRequestMethods(ReplicaHandler) {
      * lifecycle row (answerDurablyRetiredGroupMember), or null - always null
      * for an ordinary REMOVE.
      * @param {Object} request - REMOVE_REPLICA request.
+     * @param {Object} [options] - {tracked}.
      * @return {Promise<Object|null>}
      * @private
      */
-    async groupMemberDurableAnswer(request) {
+    async groupMemberDurableAnswer(request, options = {}) {
       return request?.[ReplicaOperationField.GROUP_RETIREMENT] ?
-        this.answerDurablyRetiredGroupMember(request) : null;
+        this.answerDurablyRetiredGroupMember(request, options) : null;
     }
     /**
      * @param {string} replicaId

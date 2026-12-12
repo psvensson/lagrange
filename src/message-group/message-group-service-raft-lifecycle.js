@@ -27,9 +27,11 @@ import {
 } from './constants.js';
 import {
   closeMessageGroupConsensus,
+  compactMessageGroupRaftLogOnce,
   leadLoneMessageGroup,
   openMessageGroupConsensusPort,
   readMessageGroupCommittedMembership,
+  startMessageGroupLogCompaction,
 } from './message-group-consensus-port.js';
 import {MESSAGE_GROUP_SERVICE_LITERAL} from
   './message-group-service-runtime-support.js';
@@ -181,6 +183,15 @@ function assignRaftLifecycle(serviceClass) {
       return readMessageGroupCommittedMembership(this);
     },
     /**
+     * Evaluate and run one Raft log compaction pass for this message-group
+     * replica (safe against lagging peers on leaders).
+     * @param {Object} [options] - Optional threshold or worker overrides.
+     * @return {Promise<Object>} Frozen typed compaction outcome.
+     */
+    runRaftLogCompactionTick(options = {}) {
+      return compactMessageGroupRaftLogOnce(this, options);
+    },
+    /**
      * Initialize the message group service: open the replica's durable
      * consensus database and its raft-rs operation port, publish role,
      * leader and term from the port's announcements, admit the peers the
@@ -296,6 +307,7 @@ function assignRaftLifecycle(serviceClass) {
         },
       );
       this.reconcileRaftPeersFromCache();
+      startMessageGroupLogCompaction(this);
       if (this.replicaIds.length === 1) {
         await leadLoneMessageGroup(this);
         if (!this.deferElection && !this.shouldSuppressJoinPhaseRaftParticipation()) {

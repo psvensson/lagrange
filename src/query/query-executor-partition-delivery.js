@@ -4,9 +4,7 @@ import {
   QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
   buildPartitionExecutionFailureResult,
 } from './query-execution-budget.js';
-import {
-  createPartitionAttemptBudget,
-} from './query-executor-partition-attempt-budget.js';
+import {createPartitionAttemptBudget} from './query-executor-partition-attempt-budget.js';
 import {
   createPartitionCandidateDeliveryState,
   createPartitionCandidateEligibility,
@@ -64,6 +62,8 @@ import {
   createInvocationTermFloorTracker,
   shouldRetainTermFloorFailure,
 } from './query-executor-self-leader-term-floor.js';
+import {PARTITION_WRITE_LEADERSHIP_REFUSAL} from '../partition/partition-service-constants.js';
+import {PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE} from '../partition/partition-write-kernel.js';
 import * as deliveryTelemetry from './query-executor-delivery-telemetry.js';
 
 const {
@@ -129,6 +129,19 @@ function canAwaitDeniedRoutingRepair(
 ) {
   return serviceCandidates.length === 0 && !ownerHadCandidates &&
     (!awaitedRoutingRepair || hasPlanningRefreshPendingDenial(routingSnapshot));
+}
+
+function buildPreSubmissionRoutingFailureDetails(
+  routingSnapshot, forRead, hasPartitionRecord, isSuperseded, hasRoutableService,
+) {
+  const details = buildQueryPartitionRoutingDenialFailureDetails(routingSnapshot);
+  if (forRead || !hasPartitionRecord || isSuperseded) return details;
+  return {
+    ...details,
+    failureCode: hasRoutableService ?
+      PARTITION_WRITE_LEADERSHIP_REFUSAL.NOT_LEADER :
+      PARTITION_ROUTE_UNAVAILABLE_FAILURE_CODE,
+  };
 }
 
 function logQueryRoutingFailure(logger, partitionId, address, error) {
@@ -326,12 +339,13 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
             {candidates: serviceCandidates, routingSnapshot}, requireCanonicalLeader));
         }
         if (serviceCandidates.length === 0) {
-          lastFailureDetails =
-            buildQueryPartitionRoutingDenialFailureDetails(routingSnapshot);
           const hasRoutableService = routingSnapshot.routableServiceCount > 0;
           const hasPartitionRecord = this.hasPartitionRecord(partitionId);
           const isSuperseded =
             this.isPartitionExplicitlySupersededInCache(partitionId);
+          lastFailureDetails = buildPreSubmissionRoutingFailureDetails(
+            routingSnapshot, forRead, hasPartitionRecord, isSuperseded, hasRoutableService,
+          );
           if (!forRead) {
             const canRetryWrite = canRetryEmptyWriteCandidates({
               attempt, maxAttempts, hasRoutableService, hasPartitionRecord, isSuperseded,
@@ -339,9 +353,7 @@ class QueryExecutorPartitionDelivery extends QueryExecutorBase {
               readRetryLimit: this.getReadRetryAttemptLimit(), partitionId, executionOptions,
             });
             lastError = resolveNoCandidateErrorMessage({
-              forRead: false,
-              hasRoutableService,
-              hasPartitionRecord,
+              forRead: false, hasRoutableService, hasPartitionRecord,
               isFinalWriteAttempt: !canRetryWrite,
             });
             if (canRetryWrite) {

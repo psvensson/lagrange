@@ -96,6 +96,8 @@ test('the attachment composes a live invoker onto the command owner',
     t.ok(invoker, 'an invoker is attached');
     t.equal(owner.callCellInvoker, invoker,
       'the owner dependency is satisfied in place');
+    t.equal(invoker._callCellBudgets.nestedCallBudget, 64,
+      'default nestedCallBudget aligns with CallCellInvoker and RequestCellCallBridge (64)');
     t.equal(typeof invoker.invoke, 'function');
     // Drive one coordinator write through the composed executeInternal to
     // prove the engine internal path and the registered system tables are

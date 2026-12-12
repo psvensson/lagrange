@@ -59,6 +59,9 @@ import {
   QUERY_OPERATION,
 } from './query-constants.js';
 import {
+  QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE,
+} from './query-execution-budget.js';
+import {
   PARTICIPANT_ANSWER_DISPOSITION,
   PARTICIPANT_ANSWER_DISPOSITION_FIELD,
 } from './distributed/distributed-transaction-coordinator-constants.js';
@@ -237,6 +240,10 @@ function dispositionOf(answer) {
   if (isIrrecoverableActiveParticipantSessionFailure(answer) ||
       isNonRetryableTopologyParticipantFailure(answer)) {
     return PARTICIPANT_ANSWER_DISPOSITION.REFUSED;
+  }
+  if (answer?.deliveryDisposition ===
+      QUERY_PARTITION_DELIVERY_PRE_SUBMISSION_ROUTE_UNAVAILABLE) {
+    return null;
   }
   if (answer?.deferRetry === true ||
       isRetryableWriteFailureCode(answer?.failureCode)) {

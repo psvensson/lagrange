@@ -3,8 +3,11 @@ import {
   runRaftApplySlice,
   runRaftProtocolActivity,
 } from '../diagnostics/raft-formation-attribution.js';
-import {trackRaftAdvanceAppend, trackRaftReadyPersist, trackRaftTakeReady} from
-  '../diagnostics/raft-churn-sync-sections.js';
+import {
+  trackRaftAdvanceAppend, trackRaftAfterCommitEffects, trackRaftPropose,
+  trackRaftPutCommitIndex, trackRaftReadyPersist, trackRaftStep, trackRaftTakeReady,
+} from '../diagnostics/raft-churn-sync-sections.js';
+import {SNAPSHOT_WORKER_TASK, runSnapshotWorkerTask} from './snapshot-io-worker.js';
 import {createRaftOperationPort, deepFreeze} from './raft-operation-port.js';
 import {
   continueTurn,
@@ -115,7 +118,14 @@ const HOST_TIME_SOURCE = new RealTimeSource();
 const RUN_CORE_OPERATION = Object.freeze({
   [CORE_OPERATION.TAKE_READY]: trackRaftTakeReady,
   [CORE_OPERATION.ADVANCE_APPEND]: trackRaftAdvanceAppend,
+  propose: trackRaftPropose,
+  step: trackRaftStep,
 });
+const RUN_WAL_CHECKPOINT_PASSIVE = (payload) =>
+  runSnapshotWorkerTask(SNAPSHOT_WORKER_TASK.WAL_CHECKPOINT_PASSIVE, payload);
+const AWAIT_BACKGROUND_MAINTENANCE_TOKEN = Symbol('await-background-maintenance-idle');
+const awaitPortBackgroundMaintenanceIdle = (port) =>
+  port?.configureTick?.(AWAIT_BACKGROUND_MAINTENANCE_TOKEN)?.result ?? Promise.resolve();
 
 function isRecordObject(value) {
   return value !== null && typeof value === 'object';
@@ -275,16 +285,14 @@ function coreOk(reason, fields = {}) {
   return deepFreeze({outcome: CORE_OK, reason, ...fields});
 }
 
-// The partition's application receives one frozen committed record: the
-// command the port encoded, decoded by the same codec, and the entry's
-// position and deferred-effect bag the runtime hands the application.
 function committedEntryApplication(applyCommittedEntry) {
-  return (bytes, {index, term, effects}) => applyCommittedEntry(Object.freeze({
-    command: decodeCommittedProposal(bytes),
-    index: Number(index),
-    term: Number(term),
-    effects,
-  }));
+  return (bytes, {index, term, effects, decodedCommand, decodeError}) => {
+    if (decodeError) throw decodeError;
+    return applyCommittedEntry(Object.freeze({
+      command: decodedCommand !== undefined ? decodedCommand : decodeCommittedProposal(bytes),
+      index: Number(index), term: Number(term), effects,
+    }));
+  };
 }
 
 // The group's committed-entry application runs inside the SQLite
@@ -570,12 +578,10 @@ function createRaftRsOperationPort(request) {
       request[RAFT_OPERATION_PORT_REQUEST.APPLY_TRANSACTION_ROLLED_BACK],
     snapshotCatchupNeeded:
       request[RAFT_OPERATION_PORT_REQUEST.SNAPSHOT_CATCHUP_NEEDED],
-    // Each committed entry's whole SQLite commit+apply transaction is the
-    // formation-attribution apply slice; injected, so the runtime owner's
-    // import closure stays free of diagnostics (restore-path fence).
-    runApplySlice: runRaftApplySlice,
-    runPersistReady: trackRaftReadyPersist,
-    runCoreOperation: RUN_CORE_OPERATION,
+    // Injected diagnostics & off-thread WAL checkpoint hooks (restore-path fence).
+    runApplySlice: runRaftApplySlice, runAfterCommitEffects: trackRaftAfterCommitEffects,
+    runPutCommitIndex: trackRaftPutCommitIndex, runPersistReady: trackRaftReadyPersist,
+    runCoreOperation: RUN_CORE_OPERATION, runWalCheckpointPassive: RUN_WAL_CHECKPOINT_PASSIVE,
     // A core entry the runtime schedules itself (the drain of delivered
     // inbound) is admitted by this replica's lifecycle owner like every
     // operation the port is asked for, inside the same containment.
@@ -740,8 +746,10 @@ function createRaftRsOperationPort(request) {
     configureTick: (nextTiming) =>
       nextTiming === READ_CLOCK_OBLIGATION_TOKEN ?
         settledTurn(clockController.readSnapshot()) :
-        dispatch(() =>
-          applyConfigureTickToClock(clockController, dispatcher, tickIntervalMs, nextTiming)),
+        nextTiming === AWAIT_BACKGROUND_MAINTENANCE_TOKEN ?
+          settledTurn(dispatcher?.whenWalCheckpointIdle?.() ?? Promise.resolve()) :
+          dispatch(() =>
+            applyConfigureTickToClock(clockController, dispatcher, tickIntervalMs, nextTiming)),
     startScheduling,
     stopScheduling,
     close,
@@ -769,15 +777,8 @@ function createRaftRsOperationPort(request) {
     return result;
   }
   return finalizePortOpen({
-    port,
-    lifecycle,
-    dispatcher,
-    clockController,
-    identityRecordPending,
-    identityRecorded,
-    dispatch,
-    deferElection: request[RAFT_OPERATION_PORT_REQUEST.DEFER_ELECTION],
-    startScheduling,
+    port, lifecycle, dispatcher, clockController, identityRecordPending, identityRecorded,
+    dispatch, deferElection: request[RAFT_OPERATION_PORT_REQUEST.DEFER_ELECTION], startScheduling,
   });
 }
 
@@ -787,6 +788,7 @@ function createRaftRsOperationPort(request) {
 export {
   RAFT_AUTHORITY_CLOCK_UNSETTLED_REASON,
   applyPortRaftTimingConfig,
+  awaitPortBackgroundMaintenanceIdle,
   createRaftRsOperationPort,
   isPortScheduling,
   readPortClockObligation,

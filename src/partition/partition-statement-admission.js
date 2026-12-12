@@ -83,7 +83,9 @@ const RETURNING_ALL_SUFFIX = '\nRETURNING *';
 const LAST_INSERT_ROWID_SQL = 'SELECT last_insert_rowid() AS lastInsertRowid';
 const LEXED_STATEMENT_MEMO_FACT = 'partition-statement-admission-lex';
 const LEXED_STATEMENT_MEMO_MAX_ENTRIES = 256;
-const LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH = 8192;
+const LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH = 65536;
+const LEXED_STATEMENT_MEMO_MAX_TOTAL_CHARS = 512 * 1024;
+const LEXED_MEMO_TOTAL_CHARS = Symbol('lexedMemoTotalChars');
 
 function freezeLexedStatement(lexed) {
   if (Array.isArray(lexed?.tokens)) {
@@ -95,27 +97,28 @@ function freezeLexedStatement(lexed) {
   return Object.freeze(lexed);
 }
 
-function lexResolvedPartitionStatement(statementText, database = null) {
-  const memo = database?.open === true &&
-      typeof statementText === 'string' &&
-      statementText.length <= LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH ?
-    sqliteConnectionState(database).retainedRowMemo(LEXED_STATEMENT_MEMO_FACT) :
-    null;
-  if (memo === null) {
-    return resolveNamePositions(lexPartitionStatement(statementText));
-  }
-  const existing = memo.get(statementText);
-  if (existing !== undefined) {
-    return existing;
-  }
-  const lexed = freezeLexedStatement(
-    resolveNamePositions(lexPartitionStatement(statementText)),
-  );
-  if (memo.size >= LEXED_STATEMENT_MEMO_MAX_ENTRIES) {
+function storeLexedStatementInMemo(memo, statementText, lexed) {
+  let totalChars = memo[LEXED_MEMO_TOTAL_CHARS] ?? 0;
+  while (memo.size > 0 && (memo.size >= LEXED_STATEMENT_MEMO_MAX_ENTRIES ||
+      totalChars + statementText.length > LEXED_STATEMENT_MEMO_MAX_TOTAL_CHARS)) {
     const oldest = memo.keys().next().value;
-    if (oldest !== undefined) memo.delete(oldest);
+    if (oldest === undefined) break;
+    memo.delete(oldest);
+    totalChars = Math.max(0, totalChars - oldest.length);
   }
   memo.set(statementText, lexed);
+  memo[LEXED_MEMO_TOTAL_CHARS] = totalChars + statementText.length;
+}
+
+function lexResolvedPartitionStatement(statementText, database = null) {
+  const memo = database?.open === true && typeof statementText === 'string' &&
+      statementText.length <= LEXED_STATEMENT_MEMO_MAX_TEXT_LENGTH ?
+    sqliteConnectionState(database).retainedRowMemo(LEXED_STATEMENT_MEMO_FACT) : null;
+  if (memo === null) return resolveNamePositions(lexPartitionStatement(statementText));
+  const existing = memo.get(statementText);
+  if (existing !== undefined) return existing;
+  const lexed = freezeLexedStatement(resolveNamePositions(lexPartitionStatement(statementText)));
+  storeLexedStatementInMemo(memo, statementText, lexed);
   return lexed;
 }
 

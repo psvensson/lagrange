@@ -4,7 +4,7 @@ import {readStateField} from '../utils/state-field-read.js';
 import {COMMITTED_MEMBERSHIP_ANSWER_KIND, COMMITTED_MEMBERSHIP_READ_PURPOSE, PARTICIPATION_GATE} from './raft-committed-membership-constants.js';
 import {instantiateRaftRsCore, verifyRaftRsBinding} from './raft-rs-binding-owner.js';
 import {RaftRsDurableStore} from './raft-rs-durable-store.js';
-import {extractEntriesMaxHlc} from './raft-rs-snapshot-witness.js';
+import {foldDecodedCommandsMaxHlc} from './raft-rs-snapshot-witness.js';
 import {armOwnedInboundDrainTimer, cancelOwnedInboundDrainTimer, cancelOwnedRecoveryTimer, cancelOwnedResumptionTimer, createGroupInboundDrainBudget, rearmRuntimeRecoveryTimerIfIdle, scheduleHeldGroupRecoveries, scheduleOwnedRecoveryTimer, scheduleOwnedResumptionTimer, yieldInboundMacrotask} from './raft-rs-inbound-timer-custody.js';
 import {RAFT_RS_RECORD_COMPATIBILITY, RAFT_RS_COMMIT_DURABILITY} from './raft-rs-durable-store-constants.js';
 import {admitRaftRsMessage} from './raft-rs-ingress.js';
@@ -44,7 +44,11 @@ import {raftRsConfStateKey} from './raft-rs-conf-state-key.js';
 import {admitsReplica, createdParticipationGate, recordAppliedEntry, durableRecordIncompatible, identityUnrecorded, participationGateClosed, participationGateColumns, participationObservation, openingWithoutRecordRefusal, restoreAppliedTerm, restoredParticipationGate, recordIdentity, settleParticipationGate, snapshotAdmitsReplica, withIdentityRecord} from './raft-rs-participation-gate.js';
 import {answerCommittedMembership, answerCommittedLearnerAction, projectPeerRole, readCommittedMembershipView} from './raft-rs-committed-membership-read.js';
 import {committedMembershipContext} from './raft-rs-committed-membership-context.js';
-import {MAX_NORMAL_APPLY_SLICE, applyCommittedEntrySliceTransaction, nextCommittedEntrySlice} from './raft-rs-application-transaction-owner.js';
+import {
+  APPLY_SLICE_YIELD_BUDGET_MS, MAX_NORMAL_APPLY_SLICE, MAX_NORMAL_APPLY_SLICE_BYTES,
+  WAL_CHECKPOINT_THRESHOLD_BYTES, applyCommittedEntrySliceTransaction, applyCommittedEntrySlices,
+  createReplicaWalCheckpointController, decodeCommittedEntrySlice,
+} from './raft-rs-application-transaction-owner.js';
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
 import {continueTurn, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
@@ -1074,18 +1078,20 @@ function applyEntrySliceDurablyOrFailure({group, entries, resolvedConfState,
   nextMembershipGeneration, admitted}) {
   const startMs = readRaftDurabilityClockMs();
   const tailIndex = BigInt(entries[entries.length - 1].index);
-  const sliceMaxHlc = extractEntriesMaxHlc(entries);
+  const decodedEntries = decodeCommittedEntrySlice(entries);
+  const sliceMaxHlc = foldDecodedCommandsMaxHlc(decodedEntries);
   try {
     group.store.withAppliedSliceMaxHlc(
       group.groupId, group.appliedIndex, tailIndex, sliceMaxHlc,
       () => applyCommittedEntrySliceTransaction({
-        store: group.store, groupId: group.groupId, entries,
+        store: group.store, groupId: group.groupId, entries, decodedEntries,
         confState: resolvedConfState.value,
         membershipGenerationIndex: String(nextMembershipGeneration),
         applyCommittedEntry: group.applyCommittedEntry, admitted,
         committedMembershipContext: resolvedConfState.membershipContext || null,
         applyCommittedMembershipContext: group.applyCommittedMembershipContext,
         runApplySlice: group.runApplySlice,
+        runAfterCommitEffects: group.runAfterCommitEffects,
       }));
     recordRaftApplySlice(entries.length, readRaftDurabilityClockMs() - startMs);
     return ENTRY_APPLY_DURABLE_OK;
@@ -1130,15 +1136,20 @@ const DRAINED_OK = outcome(CORE_OK, {reason: RUNTIME_REASON.DRAINED});
 
 // Contiguous NORMAL slices apply inside one SQLite tx; conf changes stay 1-by-1.
 function applyEntries(group, expectedGeneration, entries) {
-  if (!Array.isArray(entries) || entries.length === 0) return ENTRIES_APPLIED_OK;
-  for (let offset = 0; offset < entries.length;) {
-    const slice = nextCommittedEntrySlice(
-      entries, offset, MAX_NORMAL_APPLY_SLICE);
-    offset += slice.length;
-    const applied = applyCommittedSlice(group, expectedGeneration, slice);
-    if (!applied.ok) return applied.result;
-  }
-  return ENTRIES_APPLIED_OK;
+  return applyCommittedEntrySlices({
+    entries, maxNormalSlice: MAX_NORMAL_APPLY_SLICE, maxSliceBytes: MAX_NORMAL_APPLY_SLICE_BYTES,
+    maxTurnMs: APPLY_SLICE_YIELD_BUDGET_MS, clockSource: group.timers,
+    applySlice: (slice) => applyCommittedSlice(group, expectedGeneration, slice),
+    beforeResumedSlice: (resume) => {
+      const refused = refusedExecution(group, expectedGeneration);
+      if (refused !== null) return settledTurn(refused);
+      return whenPersistenceAdmitted(group, () => {
+        const stillRefused = refusedExecution(group, expectedGeneration);
+        return stillRefused !== null ? settledTurn(stillRefused) : resume();
+      }, admissionWaitOutcomes(group));
+    },
+    onComplete: () => ENTRIES_APPLIED_OK,
+  });
 }
 
 function persistMemCommitIndex(group, expectedGeneration, lightValue) {
@@ -1163,7 +1174,8 @@ const LIGHT_READY_PERSISTENCE_PHASE = 'light-ready-persistence';
 
 function persistLightCommitOrFail(group, pendingCommit) {
   try {
-    group.store.putCommitIndex(group.groupId, pendingCommit);
+    const write = () => group.store.putCommitIndex(group.groupId, pendingCommit);
+    if (group.runPutCommitIndex) group.runPutCommitIndex(write); else write();
     return null;
   } catch (error) {
     return groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error);
@@ -1176,7 +1188,7 @@ function applyLightEntries(group, expectedGeneration, entries, pendingCommit, co
     return coalesce ?
       group.store.withCoalescedCommitIndex(group.groupId, pendingCommit, apply) : apply();
   } catch (error) {
-    return groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error);
+    return settledTurn(groupHostFailure(group, LIGHT_READY_PERSISTENCE_PHASE, error));
   }
 }
 
@@ -1192,13 +1204,15 @@ function finishLightReady(group, expectedGeneration, lightValue) {
     return settledTurn(memCommitted.result);
   }
   const lightSent = sendMessages(group, lightValue.messages);
-  return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => {
-    const lightApplied = applyLightEntries(
-      group, expectedGeneration, lightValue.committedEntries, pendingCommit, coalesce);
-    if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
-    const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
-    return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
-  }, admissionWaitOutcomes(group)));
+  return continueTurn(lightSent, () => whenPersistenceAdmitted(group, () => continueTurn(
+    applyLightEntries(group, expectedGeneration, lightValue.committedEntries,
+      pendingCommit, coalesce),
+    (lightApplied) => {
+      if (lightApplied.outcome !== CORE_OK) return settledTurn(lightApplied);
+      const advanced = invokeCoreAt(group, expectedGeneration, 'advance_apply');
+      return settledTurn(advanced.ok ? READY_ADVANCED_OK : advanced.result);
+    },
+  ), admissionWaitOutcomes(group)));
 }
 
 function finishReady(group, expectedGeneration, ready, drainState) {
@@ -1207,14 +1221,16 @@ function finishReady(group, expectedGeneration, ready, drainState) {
     if (!persisted.ok) return settledTurn(persisted.result);
   }
   const sent = sendMessages(group, readyOutboundMessages(ready));
-  const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => {
-    const applied = applyEntries(group, expectedGeneration, ready.committedEntries);
-    if (applied.outcome !== CORE_OK) return settledTurn(applied);
-    const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
-    if (!light.ok) return settledTurn(light.result);
-    if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
-    return finishLightReady(group, expectedGeneration, light.value);
-  }, admissionWaitOutcomes(group)));
+  const continuation = continueTurn(sent, () => whenPersistenceAdmitted(group, () => continueTurn(
+    applyEntries(group, expectedGeneration, ready.committedEntries),
+    (applied) => {
+      if (applied.outcome !== CORE_OK) return settledTurn(applied);
+      const light = invokeCoreAt(group, expectedGeneration, 'advance_append');
+      if (!light.ok) return settledTurn(light.result);
+      if (drainState && lightReadyChangesStatus(light.value)) drainState.readyChanged = true;
+      return finishLightReady(group, expectedGeneration, light.value);
+    },
+  ), admissionWaitOutcomes(group)));
   return continuation.settled ? continuation : pendingTurn(continuation.pending.catch(
     (error) => groupHostFailure(group, RUNTIME_PHASE.READY_DRAIN, error)));
 }
@@ -1254,6 +1270,7 @@ function processReadyCycle(group, expectedGeneration, drainState) {
   if (drainState && readyChangesStatus(taken.value)) drainState.readyChanged = true;
   try {
     group.store.persistReady(group.groupId, taken.value);
+    group.walCheckpoint.observePersistedReady(taken.value);
     const snapSynced = syncTakenSnapshot(
       group, expectedGeneration, taken.value.snapshot?.metadata);
     if (!snapSynced.ok) return {done: true, result: snapSynced.result};
@@ -2046,6 +2063,7 @@ function executeCommand(group, command) {
 
 function releaseGroupDispatcher(group, enterCore) {
   group.closed = true;
+  group.walCheckpoint?.close();
   clearInboundQueue(group);
   group.draining = false;
   group.inboundWakeDebt = INBOUND_WAKE_DEBT.NONE;
@@ -2126,17 +2144,10 @@ function createRuntimeDispatcher(request) {
     // an opening whose host writes that fact after the port opened (a
     // CREATE_REPLICA target), until recordIdentity is asked.
     identityRecorded: request.identityRecordPending !== true,
-    gate: null,
-    appliedIndex: null,
-    appliedTerm: 0n,
-    tenure: null,
-    pendingSnapshotGateOpen: false,
-    membershipGenerationIndex: 0n,
-    membershipGenerationKnown: true,
-    gateOpen: false,
-    timing: request.timing,
-    timers: request.timers,
-    store: null,
+    gate: null, appliedIndex: null, appliedTerm: 0n, tenure: null,
+    pendingSnapshotGateOpen: false, membershipGenerationIndex: 0n,
+    membershipGenerationKnown: true, gateOpen: false,
+    timing: request.timing, timers: request.timers, store: null,
     sendToPeer: request.sendToPeer,
     resolvePeerAddress: request.resolvePeerAddress,
     resolvePeerIdentity: request.resolvePeerIdentity,
@@ -2146,50 +2157,32 @@ function createRuntimeDispatcher(request) {
     readLearnerOriginEvidence: request.readLearnerOriginEvidence,
     applyTransactionRolledBack: request.applyTransactionRolledBack,
     snapshotCatchupNeeded: request.snapshotCatchupNeeded,
-    runApplySlice: request.runApplySlice,
-    runCoreOperation: request.runCoreOperation,
+    runApplySlice: request.runApplySlice, runAfterCommitEffects: request.runAfterCommitEffects,
+    runPutCommitIndex: request.runPutCommitIndex, runCoreOperation: request.runCoreOperation,
+    walCheckpoint: createReplicaWalCheckpointController({
+      db: request.database, runWalCheckpoint: request.runWalCheckpointPassive,
+      thresholdBytes: WAL_CHECKPOINT_THRESHOLD_BYTES,
+    }),
     admitScheduledEntry: request.admitScheduledEntry,
-    holdForReseed: request.holdForReseed,
-    reportFault: request.reportFault,
-    emit: request.emit,
-    hasListeners: request.hasListeners,
-    handle: null,
-    persistedLastIndex: 0n,
-    compactedSnapshotIndex: 0n,
+    holdForReseed: request.holdForReseed, reportFault: request.reportFault,
+    emit: request.emit, hasListeners: request.hasListeners,
+    handle: null, persistedLastIndex: 0n, compactedSnapshotIndex: 0n,
     pendingSnapshotPeers: new Map(),
-    reseedHold: null,
-    reseedHoldRecorded: false,
-    reseedHoldWriteFailures: 0,
-    lastStatus: null,
-    statusObservation: NO_STATUS_OBSERVATION,
-    shapedStatus: UNSHAPED_STATUS,
+    reseedHold: null, reseedHoldRecorded: false, reseedHoldWriteFailures: 0,
+    lastStatus: null, statusObservation: NO_STATUS_OBSERVATION, shapedStatus: UNSHAPED_STATUS,
     announcedConfStateKey: CONF_STATE_NOT_ANNOUNCED,
-    announcedAppliedRuntimeGeneration: null,
-    announcedAppliedIndex: null,
-    health: USABLE,
-    pendingRuntimeResume: null,
-    resumingRuntime: false,
-    runtimeResumeTimer: null,
-    recovery: null,
-    recoveryTimer: null,
-    reconstructing: false,
-    tail: null,
-    queuedProposals: [], queuedTicks: 0,
-    ...createInboundQueueState(),
-    draining: false,
-    inboundDrainScheduled: false,
-    inboundDrainTimer: null,
-    inboundWakeDebt: INBOUND_WAKE_DEBT.NONE,
-    inboundDrainDeadline: null,
-    peerDelivery: new Map(),
-    peerDeliveryEpoch: 0,
+    announcedAppliedRuntimeGeneration: null, announcedAppliedIndex: null,
+    health: USABLE, pendingRuntimeResume: null, resumingRuntime: false, runtimeResumeTimer: null,
+    recovery: null, recoveryTimer: null, reconstructing: false, tail: null,
+    queuedProposals: [], queuedTicks: 0, ...createInboundQueueState(),
+    draining: false, inboundDrainScheduled: false, inboundDrainTimer: null,
+    inboundWakeDebt: INBOUND_WAKE_DEBT.NONE, inboundDrainDeadline: null,
+    peerDelivery: new Map(), peerDeliveryEpoch: 0,
     // One group-wide membership lane means one transient stage fence is
     // sufficient. A committed ConfChange advances membershipGenerationIndex,
     // making the retained fence stale without accumulating terminal keys.
     membershipTransitionFence: null,
-    inboundStepRefusals: new Map(),
-    inboundRefusalEpoch: 0,
-    inboundRefusalReports: new Map(),
+    inboundStepRefusals: new Map(), inboundRefusalEpoch: 0, inboundRefusalReports: new Map(),
     closed: false,
   };
   group.store = new RaftRsDurableStore(request.database, {
@@ -2242,6 +2235,7 @@ function createRuntimeDispatcher(request) {
     }),
     stop: Object.freeze(() => {
       group.closed = true;
+      group.walCheckpoint?.close();
       clearInboundQueue(group);
       group.draining = false;
     }),
@@ -2266,6 +2260,8 @@ function createRuntimeDispatcher(request) {
     effectiveRaftTiming: Object.freeze(() => groupCoreTiming.snapshot(group)),
     containUnexpectedThrow: Object.freeze((error) =>
       containUnexpectedThrow(group, error)),
+    whenWalCheckpointIdle: Object.freeze(() =>
+      group.walCheckpoint?.whenIdle?.() ?? Promise.resolve()),
     close: Object.freeze(({enterCore}) =>
       releaseGroupDispatcher(group, enterCore)),
   });

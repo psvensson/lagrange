@@ -1,0 +1,214 @@
+{
+  "schema": "test-receipt/1",
+  "quest": "organic-partition-adaptation-liveness-and-efficiency",
+  "status": "pass",
+  "baseCommit": "2894fb99230ad02e597a55172b854cdf60db7c27",
+  "labVerification": {
+    "tvDatorStatic": {
+      "host": "tv-dator",
+      "snapshot": "acf29fb2fad0",
+      "staticAuditsPassed": 39,
+      "staticAuditsTotal": 39,
+      "durationSeconds": 472,
+      "finishCpuCelsius": 66,
+      "finishNvmeSensor1Celsius": 46.9
+    },
+    "adamLaptopFinal": {
+      "host": "adam-laptop",
+      "snapshot": "3914443d7ba3",
+      "assertionsPassed": 3690,
+      "assertionsFailed": 0,
+      "assertionsSkipped": 31,
+      "durationSeconds": 251,
+      "finishCpuCelsius": 74,
+      "finishNvmeCompositeCelsius": 28.9
+    },
+    "adamsGamlaFinal": {
+      "host": "adams-gamla",
+      "snapshot": "78e57cbd393c",
+      "modelContractsPassed": true,
+      "assertionsPassed": 3269,
+      "assertionsFailed": 0,
+      "assertionsSkipped": 1,
+      "durationSeconds": 164,
+      "finishCpuCelsius": 47
+    },
+    "unchangedSurfaceBatches": {
+      "adamLaptopTxAndWitnesses": {
+        "host": "adam-laptop",
+        "snapshot": "cd38d8b72eb3",
+        "assertionsPassed": 1555,
+        "assertionsFailed": 0
+      },
+      "adamLaptopScenarioBWasiAndQueryExecutor": {
+        "host": "adam-laptop",
+        "snapshot": "ca51d78e9051",
+        "assertionsPassed": 937,
+        "assertionsFailed": 0
+      },
+      "tvDatorCompositeAndDispatch": {
+        "host": "tv-dator",
+        "snapshot": "b38c83176098",
+        "assertionsPassed": 884,
+        "assertionsFailed": 0
+      }
+    },
+    "threeHostRf3AdaptationBenchmark": {
+      "label": "lab-adapt-organic-rc5",
+      "formationSeconds": 133.1,
+      "split50MiBSeconds": 7.49,
+      "split50MiBRateMiBPerSec": 6.68,
+      "split50MiBRowsVerified": 48189,
+      "split50MiBParentDissolveSeconds": 2.9,
+      "split100MiBSeconds": 10.97,
+      "split100MiBRateMiBPerSec": 9.12,
+      "split100MiBRowsVerified": 96377,
+      "split100MiBParentDissolveSeconds": 4.4,
+      "raftLogRatioPercent": 22.68,
+      "sqliteBusyCount": 0,
+      "hostFailureCount": 0,
+      "recoveryRequiredCount": 0,
+      "splitAbortCount": 0
+    },
+    "sevenNodeQualification": {
+      "label": "qual7-organic-adapt-rc8",
+      "host": "tv-dator",
+      "snapshot": "f99335e59a04",
+      "formationSeconds": 212.7,
+      "formationTargetSeconds": 240,
+      "datasetLoadSeconds": 54.6,
+      "organicSettlementSeconds": 123.7,
+      "organicPrefixSplits": 10,
+      "sweepPoint": "w32@50x256",
+      "committed": 256,
+      "failed": 0,
+      "conflicts": 0,
+      "oracleVerified": 256,
+      "committedPerSec": 14.39,
+      "singlePartitionPrunedInvocations": 1376,
+      "totalInvocations": 1376
+    }
+  },
+  "productionFileDigests": {
+    "src/bootstrap/phases/seed-registration-phase.js": "6fc9e1b22563a95c70988561bdeef7037c5f15a4c4021000b961a4eb3e46d25a",
+    "src/bootstrap/shared/call-cell-invocation-setup.js": "f4522814fc4de81a92e57368165d8a52740d384b9dacbe57db0d20c4bb19dcc3",
+    "src/control-plane/control-plane-readiness-priority-recovery-planning.js": "622fa1b59bbc0358ae99b072ab22050737176a1ccdf5f7103e5c51f5c0ab559f",
+    "src/control-plane/publication-recovery-gate.js": "b1f7f0c7c556f42ab95460563031b4941ae318146cc694245cde5231a34e314c",
+    "src/control-plane/replica-dispatch-operation-execution.js": "a635c4eb386c21b0ed8290e638d1ce90cdfd4c1a7d4134e20d609e6af3802de1",
+    "src/diagnostics/raft-churn-sync-sections.js": "19a91e291cbe54e56f8b3004babd5e6084ed1b2e600c397b854b3521e14f8f7c",
+    "src/message-group/constants.js": "5ea4164f8a5fc18cc4ba846352405b22bed6aede821194be17b2530c71c6cd8d",
+    "src/message-group/message-group-consensus-port.js": "ee5465d76beadea18bd91d66a89d657107b8c8f650aac94db19d2f41a6e8ac66",
+    "src/message-group/message-group-service-raft-lifecycle.js": "30887de06b9bcd6806b274415eae5ff6ac2547eddba952aea68278e5d7a14933",
+    "src/message-group/message-group-service-raft-timing.js": "2785dbf5c89cd2c31593ca7d0a63b7c0ee228224c7b83eca35e53de146af6428",
+    "src/node/replica-handler-group-retirement-request-methods.js": "2fd236edb583d8bdd327284c02b9afb45cc3b8437fd27a09974c0feae28ca2c7",
+    "src/node/replica-handler-remove-execution-methods.js": "666cbce490ef03d46eca6dbeb9b28e64e1bffee855ab2f1f68a574b8482f124b",
+    "src/node/replica-handler-remove-request-methods.js": "98f5ad3282bcda86c5b6ec6d2bc418c34ce31ad62458b0ade15c5b1bce4ffd69",
+    "src/partition/group-retirement-redrive.js": "e7a3563ddab14deb286db17a4084350ec4178e960faaf8f088a85e4064940719",
+    "src/partition/group-retirement-resume.js": "0ef6734cc51a7516cdb174b69356796ef309ea52bc5d02913420fd0890c3280e",
+    "src/partition/managed-split-workflow-dissolution-methods.js": "023e05d8c96d86fb5ee4044204e9dd714896d29e2a57364672c1721257aa3b6a",
+    "src/partition/managed-split-workflow-execution-gate-methods.js": "f8a3a82b72e9af37acf022573e81cac5b09936ce1c7196e27be7713853f0a096",
+    "src/partition/managed-workflow-record-store.js": "8db2136018930d8bf346dc2c509910817e3b1daf1071fe012e04b6ac1a8e17c3",
+    "src/partition/partition-constants.js": "829327492f8e173148bf3dc6c4318030055571f113fa2fb13535a97af857a6d9",
+    "src/partition/partition-service-lifecycle-methods.js": "ab2e341969caf4147d2a2416c04477fd094237a6825f022f6c18ee6984b743ca",
+    "src/partition/partition-service-raft-init-base.js": "81cf9017de2e208bcf939a8cf14c3bce34cac747498be4c04efdd56908d16e3d",
+    "src/partition/partition-service-remote-query-methods.js": "d1ea112ad6822a167587a6569df28c2c35c71889a01ffde39fe816371fb92d46",
+    "src/partition/partition-service-split-accessor-base.js": "9179d9768f1944485b4a3cf232966ca2396fbf21898a834082725efc373d9193",
+    "src/partition/partition-service-write-metrics-base.js": "a87ac858b567c2eb3d2365cca2999168e00d3659573fe17111dfb30c11a62556",
+    "src/partition/partition-snapshot-backfill-retry.js": "f24015e579706484281ed5a8c701f8b532591a3608b39cd6a9d370037105f237",
+    "src/partition/partition-snapshot-cadence.js": "aaf69ee852c2f929a201f664bbe95cbe0df463bcb99af275818b72f687806ab7",
+    "src/partition/partition-split-merge-manager-core-methods.js": "3dc7e536d7c3186edd87b1616a0278f3871cc593f5df30829a81220f82c4b198",
+    "src/partition/partition-split-snapshot-reader.js": "bf2c0e419c9bf57264ac76a4d1a4ea530a6ae377d7b0e9dde0414cb1e653cff2",
+    "src/partition/partition-statement-admission.js": "e12dd8e5d61957a697ddbd1ceac13c060be6245b1c47529cf0eefc6441cd4c06",
+    "src/partition/partition-write-kernel.js": "6ce9748578a6f2434b6d69c55bf646038bf68b93ee41e0989805a19eccb2837a",
+    "src/query/distributed/range-ordered-limit-scan.js": "3844215175cac7010abede5ae0a75a9d7cf312029ae02605b3e76f8ac6892211",
+    "src/query/partition-resolver-composite.js": "513f96a2cfb40a7dbf2d823414fb7d689fe93f3de193c9797dba9637da4bd520",
+    "src/query/partition-resolver-keyset.js": "25aa003ea8468c0fcb11283d0ac7880d5047756b80dc210d6231f41e41fb48aa",
+    "src/query/query-executor-partition-delivery.js": "8d395746b8173712f4afba06cfe7e6032fd30a0240de41e8beaaaf02cb252092",
+    "src/query/query-executor-partition-request-builders.js": "d1af94e56478a18fbc37b44b484dbbc48512c66f4b44a52424c9b68465a80cb1",
+    "src/query/sql-query-engine-participant-wire.js": "a2f7a2c73a7d45f11285a7462de6ab9dabbdc6a35bc1880473b43ccf1a930925",
+    "src/raft/raft-rs-application-transaction-owner.js": "0f3c1a0c1f4bce692a5cebc38139d4668a69e60e482247362500a35436e93742",
+    "src/raft/raft-rs-durable-store.js": "5b1baa7693b1d5165d2efb6b6e239ee6e96eaffa4523a380c52e6503cfd30e8e",
+    "src/raft/raft-rs-operation-port.js": "d4f3b4687278dd5e2016a627419e1bb8233a6d3cf4a16994d2b6987102ae5570",
+    "src/raft/raft-rs-runtime-owner.js": "14c6ff55af0a8d07c2d0a1a3df4271a2acf0fd4ac9245b5515a10b736d950a85",
+    "src/raft/raft-rs-snapshot-witness.js": "4279dea6d01f2aabc04ebdaacaad21046c6e5f72d2a11b48679fc8461ec2899a",
+    "src/raft/snapshot-io-worker.js": "52a7682d3ba93597dcce1d3c0969009a2d9965a82e701355f9dd29b935f1dfbe",
+    "src/rebalancer/replica-placement-owner-capacity.js": "613e82a2d373f0630236991126e42ea2026a2ab1642a0874eea6cc07f759b15b",
+    "src/rebalancer/replica-placement-owner.js": "b4614cc3c59003abe556b088e2bba6077b9e16516b8410426fdf9425bee0170b",
+    "src/storage/sqlite-store-constants.js": "eeec48dfd0bc852572dba6c7820e522691d60cbffa8c3e8985ec632d4f59bbfd",
+    "src/storage/sqlite-store.js": "e75a2f9b2a62ab41f95e6702de4a32063492a513ba4462df631389e306644296",
+    "src/storage/storage-constants.js": "100aede61ebcd0b9a6f8ce16139ca401c525325731dc99cb3e8b61910f483906",
+    "src/wasm-service/wasm-service-consensus-port.js": "738e4272029f53437b5a10908890d69ccc2ce18c88ea67dc085ab6db3dc1b69b"
+  },
+  "testFileDigests": {
+    "test/bootstrap/call-cell-invocation-setup.test.js": "2f2fcb316659922c607f37c5eaebdd66495bad1367111f6f2a68d1eb84b5bf41",
+    "test/control-plane/replica-dispatch-add-creating-owner-rearm.test.js": "fcb32ad6e32b7a7393d6b1b9fab9e21cbcd59846d3bd7a16fa17eb46f225d96e",
+    "test/distributed/harness/large-partition-adaptation-benchmark.js": "e74d4ec1dfe1d6e5921dcadd7512df50d58929a23af0eee22dcd8822b2bf5dd6",
+    "test/distributed/harness/scenario-b-dynamic-investigation-dataset.js": "bea59e504e0dac29272eda452baec9dad6f358760d49a28e42ae331a1e53b399",
+    "test/node/replica-lifecycle-durable-generation.test.js": "954179745aa54a6453f721d520f4377075802036dcced24b9678782d460cb8e6",
+    "test/node/replica-retirement-takeover-custody.test.js": "22d8c2ca6d8909cb13141e91b1a45e415e36f4430aa401d7a258c34fd01a8fcf",
+    "test/partition/composite-key-organic-split.test.js": "27197c7756a86a04e9234c5f71f3bceca0e4dc12204cd0eedbdcb50cbf3063a3",
+    "test/partition/group-retirement-bystander-contention.test.js": "ca925f10341ebb1da09c1beacd092f0ed10a2bfb0a95877e1f05018f8eb221e6",
+    "test/partition/merge-backfill-batching.test.js": "be8b28eb9243e81eef839047c3600d64173da3d53685c9482da40ecc7b5e4f99",
+    "test/partition/partition-snapshot-cadence.test.js": "b0ac55ad67a4dac06638eef96d13bd425c6abbbc46acd8810c83f539976c6029",
+    "test/partition/split-catchup-foreign-owner-and-route-retry.test.js": "5a7993e462ff776e3542253f83118a9a3d6276c2bd818f73b4884c176cdf1615",
+    "test/partition/split-transfer-pipelining-and-compaction.test.js": "cb85c1e54dbcf5c0892e5cad6519ba3367e9270c5262c03c92b424df29a90632",
+    "test/query/partition-resolver.test.js": "26fdeed45bc42c38b5e35aea830c3284bccea45f94bccddea5f648a40146ef66",
+    "test/raft/raft-rs-backend/durable-commit-observer.js": "6a771cd911d445a468bedc98e5af3cc22565d918210d226a73ef23d93c13795d",
+    "test/raft/raft-rs-backend/lifecycle-registry-runtime-generation.test.js": "6b5bc7dddf88ab2c15f7db7a349692fe810d638e2ef8aa6e1636288e5c60af3b",
+    "test/raft/raft-rs-backend/operation-port-ready-recovery.test.js": "7e9cd172c0c75befe6b6dc550368cbdf7e3609d54c673b011a94004b8a7e07d9",
+    "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "d1cfc552c5e4ee8a4b9bfcc45a264edc9a7e004d79e8b480a4f5db7e7404e531",
+    "test/raft/raft-rs-empty-ready-persistence.test.js": "2e184e751103d2508fe6b58aeba312be951e0a01defce4896b58c1718ebf1885",
+    "test/raft/raft-rs-original-allocation-store.test.js": "c21b4a254b8647f5444c60f5fd8cd5dbc2298841c2d8fd32a59a03c1564205c4",
+    "test/raft/raft-rs-quiet-ready-cost.test.js": "6b20a9ec1759e7e670307d02f93b74b32dfd9d2e6f4a6330ccc726834c906e65",
+    "test/raft/snapshot-worker-wasm-compact-and-ready-fastpath.test.js": "775550c4493c2cb565f9b575521a8fafa789d9c59ab8c4efce5a8c0aa7e74a9a",
+    "test/raft/wal-autocheckpoint-bounded-apply.test.js": "170a7c3536fe36351b7e3b26512acd165f616b379e8e9e7c402c8a55120cacbd",
+    "test/rebalancer/formation-seven-node-bottlenecks.test.js": "b9505c760af75ae8c0adc4a10f2e08acf3f01d8cc8d46e612528f8e82e77daab"
+  },
+  "receipts": [
+    {
+      "id": "track-a-wal-autocheckpoint-and-bounded-apply",
+      "passed": true,
+      "summary": "Verified PRAGMA wal_autocheckpoint=0, off-thread single-flight WAL_CHECKPOINT_PASSIVE with shutdown whenIdle() drain across partition/message-group/WASM consensus ports (B2), single-writer BEGIN IMMEDIATE incremental_vacuum, bounded 256 KiB / 16ms apply slicing, single-pass entry decoding, and Raft O4 mustSync durability in test/raft/wal-autocheckpoint-bounded-apply.test.js and startup-cleanup.integration.test.js on adam-laptop (snap 3914443d7ba3, 3,690/3,690 PASS)."
+    },
+    {
+      "id": "track-a-split-catchup-and-route-retry",
+      "passed": true,
+      "summary": "Verified foreign-owner CATCHUP_READY bounded wait and bumped-fence acceptance, typed pre-submission transient route failureCodes without deferRetry or participant DEFER/REFUSED impersonation, fail-closed superseded/absent controls, and explicit-tx stale-epoch replanning in test/partition/split-catchup-foreign-owner-and-route-retry.test.js and test/query/select-split-retirement-*.test.js (adam-laptop snaps 3914443d7ba3 & cd38d8b72eb3, 0 failures)."
+    },
+    {
+      "id": "track-b-split-transfer-pipelining-and-compaction",
+      "passed": true,
+      "summary": "Verified concurrent left/right split backfill pipelining, bounded snapshot materialize chunks, lean typedParams write wire encoding, user/control-plane/mg-* Raft log compaction with pre-expansion membership gates and consensus-replicated COMPACT_FLOOR (B1), generic leading-key prefix composite splitting with nullable-PK disjointness (NB1), and CALL_CELL_INVOCATION_DEFAULT.NESTED_CALL_BUDGET=64 alignment in test/partition/split-transfer-pipelining-and-compaction.test.js, test/partition/composite-key-organic-split.test.js, test/query/partition-resolver.test.js, and test/bootstrap/call-cell-invocation-setup.test.js."
+    },
+    {
+      "id": "track-b-local-large-adaptation-benchmark",
+      "passed": true,
+      "summary": "Verified focused 3-physical-machine RF=3 adaptation benchmark (lab-adapt-organic-rc5): 133.1s formation, 50 MiB split in 7.49s (6.68 MiB/s, 48,189/48,189 SHA-256 verified, parent dissolved 2.9s), 100 MiB split in 10.97s (9.12 MiB/s, 96,377/96,377 SHA-256 verified, parent dissolved 4.4s), 22.68% Raft log ratio (down from 60.3%), 0 SQLITE_BUSY/HOST_FAILURE/RECOVERY_REQUIRED/split-aborts; plus 7-node formation + w32@50x256 qualification (qual7-organic-adapt-rc8 on tv-dator): 212.7s formation (<=240s), 256/256 committed, 0 failed, 256/256 oracle verified, 14.39 req/s, 1376/1376 single-partition pruned."
+    },
+    {
+      "id": "track-c-retirement-takeover-custody",
+      "passed": true,
+      "summary": "Verified P0 lost retirement obligation closed: COMPLETED removal answers gated strictly on committed durable partition_cleanup ownership via takeoverRemovingRowForCleanupOrThrow online and across crash-restart in test/node/replica-retirement-takeover-custody.test.js and test/node/replica-*.test.js (adam-laptop snap 3914443d7ba3 & adams-gamla snap 78e57cbd393c, 0 failures)."
+    },
+    {
+      "id": "track-c-bystander-contention-closure",
+      "passed": true,
+      "summary": "Verified 7-node retirement bystander storm elimination across group-retirement-resume, group-retirement-redrive, managed-workflow-record-store, and managed-split-workflow-dissolution-methods in test/partition/group-retirement-bystander-contention.test.js, test/partition/group-retirement*.test.js, and test/partition/managed-split*.test.js (adams-gamla snap 78e57cbd393c, 3,269/3,269 PASS)."
+    },
+    {
+      "id": "track-d-seven-node-formation-bottlenecks",
+      "passed": true,
+      "summary": "Verified local pressure-sample clock-skew fix, publication-recovery-gate and priority-recovery-planning projection ELU elimination, bursty placement wake coalescing, post-await stale-PENDING dispatch guard, and cooperative seed-registration yields in test/rebalancer/formation-seven-node-bottlenecks.test.js, test/control-plane/replica-dispatch*.test.js, and 7-node cold formation in 212.7s (<=240s target) on qual7-organic-adapt-rc8."
+    },
+    {
+      "id": "lab-fleet-regression-and-static-audits",
+      "passed": true,
+      "summary": "Verified exact final tree across home-lab fleet: tv-dator (snap acf29fb2fad0) npm run test:static 39/39 PASS; adam-laptop (snap 3914443d7ba3) 3,690/3,690 PASS; adams-gamla (snap 78e57cbd393c) npm run model:contracts 100% PASS + 3,269/3,269 PASS; plus unchanged-surface batches (1,555 + 937 + 884 = 3,376/3,376 PASS including all 3 Scenario B WASI suites)."
+    },
+    {
+      "id": "independent-adversarial-review",
+      "passed": true,
+      "summary": "Independent read-only adversarial subagent (subagent:9439f85c-5e20-4036-9080-df652f9a90e2) audited the full candidate diff, uncovered B1 (mg-* follower/pre-expansion compaction stranding) and B2 (off-thread WAL checkpoint shutdown drain race), re-audited both repairs plus NB1/NB2/NB3/NB5/NB6 and final 2 regression fixes on disk, and issued terminal APPROVE verdict."
+    }
+  ]
+}

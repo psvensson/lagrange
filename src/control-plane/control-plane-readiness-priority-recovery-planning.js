@@ -805,111 +805,73 @@ function isNonEmptyString(value) {
   return typeof value === 'string' && value.length > 0;
 }
 
+function pickArrayField(primary, secondary, defaultValue = []) {
+  return Array.isArray(primary) ? primary : (secondary ?? defaultValue);
+}
+
+function pickNonEmptyStringNullish(primary, secondary) {
+  return isNonEmptyString(primary) ? primary : (secondary ?? null);
+}
+
+function pickNonEmptyStringOrNull(primary, secondary) {
+  return isNonEmptyString(primary) ? primary : (secondary || null);
+}
+
+function pickObjectField(primary, secondary) {
+  return primary && typeof primary === 'object' ? primary : (secondary ?? null);
+}
+
 function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnapshot = null) {
   if (!planningSnapshot || typeof planningSnapshot !== 'object') {
     return null;
   }
   const localPlanningAdmission =
     service.resolveLocalPlanningAdmissionEvidence(planningSnapshot);
-  // The gate is a pure derivation of the planning snapshot (the provided
-  // gate is read off the snapshot itself), and the shipped
-  // planning-derivation memo returns the same frozen snapshot until a
-  // source-table write rotates the version key — snapshot identity is an
-  // exact memo key. Live profiling counted thousands of these rebuilds
-  // per freeze burst, each minting fresh spread-copied records that
-  // defeated the projection-evidence identity retention downstream.
-  // Inline (not extracted) so the sealed complexity ratchet keeps one
-  // over-threshold function here instead of two.
   if (!service.planningPublicationRecoveryGateMemo) {
     service.planningPublicationRecoveryGateMemo = new WeakMap();
   }
   let publicationRecoveryGate =
     service.planningPublicationRecoveryGateMemo.get(planningSnapshot);
   if (!publicationRecoveryGate) {
-    const providedPublicationRecoveryGate =
-      service.getMembershipPublicationRecoveryGate(planningSnapshot);
-    const snapshotPublicationStatus = readStateField(
-      planningSnapshot.publicationStatus,
-      planningSnapshot.status,
-    );
+    const providedGate = service.getMembershipPublicationRecoveryGate(planningSnapshot);
+    const snapStatus = readStateField(planningSnapshot.publicationStatus, planningSnapshot.status);
     publicationRecoveryGate = buildPublicationRecoveryGateSnapshot({
-      ...(providedPublicationRecoveryGate || {}),
-      publicationEpoch:
-        Number.isFinite(planningSnapshot.publicationEpoch) ?
-          Math.floor(planningSnapshot.publicationEpoch) :
-          providedPublicationRecoveryGate?.publicationEpoch ??
-          null,
-      publicationStatus: snapshotPublicationStatus === STATE_ABSENT ?
-        providedPublicationRecoveryGate?.publicationStatus ?? null :
-        snapshotPublicationStatus,
-      publicationObservationState:
-        isNonEmptyString(planningSnapshot.publicationObservationState) ?
-          planningSnapshot.publicationObservationState :
-          providedPublicationRecoveryGate?.publicationObservationState ??
-          null,
-      recoveryProtocolState:
-        isNonEmptyString(planningSnapshot.recoveryProtocolState) ?
-          planningSnapshot.recoveryProtocolState :
-          providedPublicationRecoveryGate?.recoveryProtocolState ??
-          null,
-      priorityRecoveryReasonCodes:
-        Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
-          planningSnapshot.priorityRecoveryReasonCodes :
-          providedPublicationRecoveryGate?.reasonCodes,
-      priorityPartitionSummary:
-        planningSnapshot.priorityPartitionSummary &&
-          typeof planningSnapshot.priorityPartitionSummary === 'object' ?
-          planningSnapshot.priorityPartitionSummary :
-          providedPublicationRecoveryGate?.priorityPartitionSummary ??
-          null,
-      priorityRecoveryClosureWitness:
-        planningSnapshot.priorityRecoveryClosureWitness &&
-          typeof planningSnapshot.priorityRecoveryClosureWitness ===
-            'object' ?
-          planningSnapshot.priorityRecoveryClosureWitness :
-          providedPublicationRecoveryGate?.priorityRecoveryClosureWitness ??
-          null,
-      requiredAckNodeIds:
-        Array.isArray(planningSnapshot.requiredAckNodeIds) ?
-          planningSnapshot.requiredAckNodeIds :
-          providedPublicationRecoveryGate?.requiredAckNodeIds ??
-          [],
-      acknowledgedNodeIds:
-        Array.isArray(planningSnapshot.acknowledgedNodeIds) ?
-          planningSnapshot.acknowledgedNodeIds :
-          providedPublicationRecoveryGate?.acknowledgedNodeIds ??
-          [],
-      pendingAckNodeIds:
-        Array.isArray(planningSnapshot.pendingAckNodeIds) ?
-          planningSnapshot.pendingAckNodeIds :
-          providedPublicationRecoveryGate?.pendingAckNodeIds ??
-          [],
-      pendingAckCount:
-        planningSnapshot.pendingAckCount ??
-        providedPublicationRecoveryGate?.pendingAckCount ??
-        0,
+      ...(providedGate || {}),
+      publicationEpoch: Number.isFinite(planningSnapshot.publicationEpoch) ?
+        Math.floor(planningSnapshot.publicationEpoch) : (providedGate?.publicationEpoch ?? null),
+      publicationStatus: snapStatus === STATE_ABSENT ?
+        (providedGate?.publicationStatus ?? null) : snapStatus,
+      publicationObservationState: pickNonEmptyStringNullish(
+        planningSnapshot.publicationObservationState, providedGate?.publicationObservationState),
+      recoveryProtocolState: pickNonEmptyStringNullish(
+        planningSnapshot.recoveryProtocolState, providedGate?.recoveryProtocolState),
+      priorityRecoveryReasonCodes: Array.isArray(planningSnapshot.priorityRecoveryReasonCodes) ?
+        planningSnapshot.priorityRecoveryReasonCodes : providedGate?.reasonCodes,
+      priorityPartitionSummary: pickObjectField(
+        planningSnapshot.priorityPartitionSummary, providedGate?.priorityPartitionSummary),
+      priorityRecoveryClosureWitness: pickObjectField(
+        planningSnapshot.priorityRecoveryClosureWitness,
+        providedGate?.priorityRecoveryClosureWitness),
+      requiredAckNodeIds: pickArrayField(
+        planningSnapshot.requiredAckNodeIds, providedGate?.requiredAckNodeIds),
+      acknowledgedNodeIds: pickArrayField(
+        planningSnapshot.acknowledgedNodeIds, providedGate?.acknowledgedNodeIds),
+      pendingAckNodeIds: pickArrayField(
+        planningSnapshot.pendingAckNodeIds, providedGate?.pendingAckNodeIds),
+      pendingAckCount: planningSnapshot.pendingAckCount ?? providedGate?.pendingAckCount ?? 0,
       pendingAckEvidenceState: service.resolvePlanningPendingAckEvidenceState(
-        planningSnapshot,
-        providedPublicationRecoveryGate,
-      ),
-      missingPublishedNodeIds:
-        Array.isArray(planningSnapshot.missingPublishedNodeIds) ?
-          planningSnapshot.missingPublishedNodeIds :
-          Array.isArray(
-            planningSnapshot.missingPublishedRecoveryActiveNodeIds,
-          ) ?
-            planningSnapshot.missingPublishedRecoveryActiveNodeIds :
-            providedPublicationRecoveryGate?.missingPublishedNodeIds ??
-            [],
+        planningSnapshot, providedGate),
+      missingPublishedNodeIds: pickArrayField(
+        planningSnapshot.missingPublishedNodeIds,
+        Array.isArray(planningSnapshot.missingPublishedRecoveryActiveNodeIds) ?
+          planningSnapshot.missingPublishedRecoveryActiveNodeIds :
+          providedGate?.missingPublishedNodeIds),
       publicationExcludesTargetNode:
         typeof planningSnapshot.publicationExcludesTargetNode === 'boolean' ?
           planningSnapshot.publicationExcludesTargetNode :
-          providedPublicationRecoveryGate?.publicationExcludesTargetNode === true,
+          providedGate?.publicationExcludesTargetNode === true,
     });
-    service.planningPublicationRecoveryGateMemo.set(
-      planningSnapshot,
-      publicationRecoveryGate,
-    );
+    service.planningPublicationRecoveryGateMemo.set(planningSnapshot, publicationRecoveryGate);
   }
   const priorityRecoveryReasonCodes = Object.freeze(
     service.filterPriorityRecoveryReasonCodesForPublicationGate([
@@ -919,37 +881,26 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
         planningSnapshot.priorityRecoveryReasonCodes : []),
     ], publicationRecoveryGate),
   );
-  const priorityPartitionSummary =
-    planningSnapshot.priorityPartitionSummary &&
-    typeof planningSnapshot.priorityPartitionSummary === 'object' ?
-      planningSnapshot.priorityPartitionSummary :
-      publicationRecoveryGate?.priorityPartitionSummary || null;
-  const publicationObservationState =
-    isNonEmptyString(planningSnapshot.publicationObservationState) ?
-      planningSnapshot.publicationObservationState :
-      publicationRecoveryGate?.publicationObservationState || null;
+  const priorityPartitionSummary = pickObjectField(
+    planningSnapshot.priorityPartitionSummary,
+    publicationRecoveryGate?.priorityPartitionSummary || null);
+  const publicationObservationState = pickNonEmptyStringOrNull(
+    planningSnapshot.publicationObservationState,
+    publicationRecoveryGate?.publicationObservationState);
   const snapshotPublicationStatus = readStateField(
-    planningSnapshot.publicationStatus,
-    planningSnapshot.status,
-  );
+    planningSnapshot.publicationStatus, planningSnapshot.status);
   const publicationStatus = snapshotPublicationStatus === STATE_ABSENT ?
-    publicationRecoveryGate?.publicationStatus || null :
-    snapshotPublicationStatus;
-  const recoveryProtocolState =
-    isNonEmptyString(planningSnapshot.recoveryProtocolState) ?
-      planningSnapshot.recoveryProtocolState :
-      publicationRecoveryGate?.recoveryProtocolState || null;
+    publicationRecoveryGate?.publicationStatus || null : snapshotPublicationStatus;
+  const recoveryProtocolState = pickNonEmptyStringOrNull(
+    planningSnapshot.recoveryProtocolState, publicationRecoveryGate?.recoveryProtocolState);
   const publicationEpoch = Number.isFinite(planningSnapshot.publicationEpoch) ?
     Math.floor(planningSnapshot.publicationEpoch) :
     Number.isFinite(publicationRecoveryGate?.publicationEpoch) ?
-      Math.floor(publicationRecoveryGate.publicationEpoch) :
-      null;
-  const admissionState =
-    isNonEmptyString(planningSnapshot.admissionState) ?
-      planningSnapshot.admissionState :
-      typeof localPlanningAdmission?.admissionState === 'string' ?
-        localPlanningAdmission.admissionState :
-        null;
+      Math.floor(publicationRecoveryGate.publicationEpoch) : null;
+  const admissionState = isNonEmptyString(planningSnapshot.admissionState) ?
+    planningSnapshot.admissionState :
+    (typeof localPlanningAdmission?.admissionState === 'string' ?
+      localPlanningAdmission.admissionState : null);
   const admissionReasonCodes = Array.isArray(planningSnapshot.admissionReasonCodes) ?
     planningSnapshot.admissionReasonCodes :
     (Array.isArray(localPlanningAdmission?.admissionReasonCodes) ?
@@ -962,41 +913,25 @@ function buildPriorityRecoveryPlanningProjectionUntracked(service, planningSnaps
       (localFence ? freezeImmutableOwnData(localFence) : null);
   const projection = {
     ...planningSnapshot,
-    publicationEpoch,
-    publicationRecoveryGate,
-    publicationObservationState,
-    publicationStatus,
-    requiredAckNodeIds:
-      Array.isArray(publicationRecoveryGate?.requiredAckNodeIds) ?
-        publicationRecoveryGate.requiredAckNodeIds :
-        planningSnapshot.requiredAckNodeIds,
-    acknowledgedNodeIds:
-      Array.isArray(publicationRecoveryGate?.acknowledgedNodeIds) ?
-        publicationRecoveryGate.acknowledgedNodeIds :
-        planningSnapshot.acknowledgedNodeIds,
-    pendingAckNodeIds:
-      Array.isArray(publicationRecoveryGate?.pendingAckNodeIds) ?
-        publicationRecoveryGate.pendingAckNodeIds :
-        planningSnapshot.pendingAckNodeIds,
-    pendingAckCount:
-      publicationRecoveryGate?.pendingAckCount ??
-      planningSnapshot.pendingAckCount,
+    publicationEpoch, publicationRecoveryGate, publicationObservationState, publicationStatus,
+    requiredAckNodeIds: pickArrayField(
+      publicationRecoveryGate?.requiredAckNodeIds, planningSnapshot.requiredAckNodeIds, undefined),
+    acknowledgedNodeIds: pickArrayField(
+      publicationRecoveryGate?.acknowledgedNodeIds, planningSnapshot.acknowledgedNodeIds,
+      undefined),
+    pendingAckNodeIds: pickArrayField(
+      publicationRecoveryGate?.pendingAckNodeIds, planningSnapshot.pendingAckNodeIds, undefined),
+    pendingAckCount: publicationRecoveryGate?.pendingAckCount ?? planningSnapshot.pendingAckCount,
     pendingAckEvidenceState:
-      publicationRecoveryGate?.pendingAckEvidenceState ??
-      planningSnapshot.pendingAckEvidenceState,
-    priorityRecoveryReasonCodes,
-    priorityPartitionSummary,
+      publicationRecoveryGate?.pendingAckEvidenceState ?? planningSnapshot.pendingAckEvidenceState,
+    priorityRecoveryReasonCodes, priorityPartitionSummary,
     priorityRecoveryActive: publicationRecoveryGate?.active === true,
     recoveryProtocolState,
     ...(admissionState !== null ? {admissionState} : {}),
     ...(admissionReasonCodes !== null ? {admissionReasonCodes} : {}),
     ...(clusterIncarnationFence ? {clusterIncarnationFence} : {}),
   };
-  Object.defineProperty(
-    projection,
-    PRIORITY_RECOVERY_PLANNING_PROJECTION,
-    {value: true},
-  );
+  Object.defineProperty(projection, PRIORITY_RECOVERY_PLANNING_PROJECTION, {value: true});
   return Object.freeze(projection);
 }
 

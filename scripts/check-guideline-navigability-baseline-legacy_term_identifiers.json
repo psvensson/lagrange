@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-11T13:57:53.291Z",
-  "rawViolationCount": 2484,
+  "generatedAt": "2026-12-11T22:45:11.129Z",
+  "rawViolationCount": 2482,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-local-diagnostics-methods.js",
@@ -1103,17 +1103,8 @@
     },
     {
       "filePath": "src/bootstrap/bootstrap-api.js",
-      "line": 287,
-      "column": 57,
-      "functionName": "buildBootstrapControlPlaneQueryError",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/bootstrap/bootstrap-api.js",
       "line": 288,
-      "column": 62,
+      "column": 57,
       "functionName": "buildBootstrapControlPlaneQueryError",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
@@ -1121,8 +1112,8 @@
     },
     {
       "filePath": "src/bootstrap/bootstrap-api.js",
-      "line": 323,
-      "column": 57,
+      "line": 289,
+      "column": 62,
       "functionName": "buildBootstrapControlPlaneQueryError",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
@@ -1131,7 +1122,7 @@
     {
       "filePath": "src/bootstrap/bootstrap-api.js",
       "line": 324,
-      "column": 62,
+      "column": 57,
       "functionName": "buildBootstrapControlPlaneQueryError",
       "kind": "legacy_term_identifiers",
       "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
@@ -1140,6 +1131,15 @@
     {
       "filePath": "src/bootstrap/bootstrap-api.js",
       "line": 325,
+      "column": 62,
+      "functionName": "buildBootstrapControlPlaneQueryError",
+      "kind": "legacy_term_identifiers",
+      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/bootstrap/bootstrap-api.js",
+      "line": 326,
       "column": 70,
       "functionName": "buildBootstrapControlPlaneMutationError",
       "kind": "legacy_term_identifiers",
@@ -1148,7 +1148,7 @@
     },
     {
       "filePath": "src/bootstrap/bootstrap-api.js",
-      "line": 329,
+      "line": 330,
       "column": 14,
       "functionName": "buildBootstrapControlPlaneMutationError",
       "kind": "legacy_term_identifiers",
@@ -7295,7 +7295,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 24,
+      "line": 26,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -7304,7 +7304,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 256,
+      "line": 474,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7313,25 +7313,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 286,
-      "column": 38,
-      "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 287,
-      "column": 8,
-      "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
-      "kind": "legacy_term_identifiers",
-      "reason": "legacy vocabulary in an identifier; retire the legacy path and its name",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 289,
+      "line": 476,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7340,7 +7322,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 354,
+      "line": 541,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7349,7 +7331,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 356,
+      "line": 543,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7358,7 +7340,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 359,
+      "line": 546,
       "column": 4,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7367,7 +7349,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 360,
+      "line": 547,
       "column": 4,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7376,7 +7358,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 361,
+      "line": 548,
       "column": 4,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7385,7 +7367,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 367,
+      "line": 554,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7394,7 +7376,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 375,
+      "line": 562,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7403,7 +7385,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 383,
+      "line": 570,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7412,7 +7394,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 390,
+      "line": 577,
       "column": 27,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7421,7 +7403,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 392,
+      "line": 579,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7430,7 +7412,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 399,
+      "line": 586,
       "column": 22,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7439,7 +7421,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 400,
+      "line": 587,
       "column": 23,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7448,7 +7430,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 403,
+      "line": 590,
       "column": 35,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7457,7 +7439,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 406,
+      "line": 593,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7466,7 +7448,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 407,
+      "line": 594,
       "column": 27,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7475,7 +7457,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 428,
+      "line": 615,
       "column": 19,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7484,7 +7466,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 429,
+      "line": 616,
       "column": 22,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7493,7 +7475,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 430,
+      "line": 617,
       "column": 23,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7502,7 +7484,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 431,
+      "line": 618,
       "column": 26,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7511,7 +7493,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 432,
+      "line": 619,
       "column": 25,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7520,7 +7502,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 439,
+      "line": 626,
       "column": 6,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7529,7 +7511,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 440,
+      "line": 627,
       "column": 24,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7538,7 +7520,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 443,
+      "line": 630,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7547,7 +7529,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 445,
+      "line": 632,
       "column": 25,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7556,7 +7538,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 448,
+      "line": 635,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7565,7 +7547,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 450,
+      "line": 637,
       "column": 23,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7574,7 +7556,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 452,
+      "line": 639,
       "column": 34,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7583,7 +7565,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 453,
+      "line": 640,
       "column": 29,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7592,7 +7574,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 454,
+      "line": 641,
       "column": 29,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7601,7 +7583,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 457,
+      "line": 644,
       "column": 8,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7610,7 +7592,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 459,
+      "line": 646,
       "column": 24,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7619,7 +7601,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 460,
+      "line": 647,
       "column": 16,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -7628,7 +7610,7 @@
     },
     {
       "filePath": "src/control-plane/publication-recovery-gate.js",
-      "line": 461,
+      "line": 648,
       "column": 27,
       "functionName": "buildPublicationRecoveryGateSnapshotUntracked",
       "kind": "legacy_term_identifiers",
@@ -10679,7 +10661,7 @@
     },
     {
       "filePath": "src/node/replica-handler-group-retirement-request-methods.js",
-      "line": 106,
+      "line": 127,
       "column": 10,
       "functionName": "assignReplicaHandlerGroupRetirementRequestMethods",
       "kind": "legacy_term_identifiers",
@@ -10688,7 +10670,7 @@
     },
     {
       "filePath": "src/node/replica-handler-group-retirement-request-methods.js",
-      "line": 230,
+      "line": 371,
       "column": 10,
       "functionName": "assignReplicaHandlerGroupRetirementRequestMethods",
       "kind": "legacy_term_identifiers",
@@ -10697,7 +10679,7 @@
     },
     {
       "filePath": "src/node/replica-handler-group-retirement-request-methods.js",
-      "line": 244,
+      "line": 394,
       "column": 41,
       "functionName": "answerDurablyRetiredGroupMember",
       "kind": "legacy_term_identifiers",
@@ -10706,7 +10688,7 @@
     },
     {
       "filePath": "src/node/replica-handler-group-retirement-request-methods.js",
-      "line": 257,
+      "line": 408,
       "column": 13,
       "functionName": "groupMemberDurableAnswer",
       "kind": "legacy_term_identifiers",
@@ -11048,7 +11030,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 480,
+      "line": 481,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11057,7 +11039,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 481,
+      "line": 482,
       "column": 4,
       "functionName": "retryRetiredPlans",
       "kind": "legacy_term_identifiers",
@@ -11066,7 +11048,7 @@
     },
     {
       "filePath": "src/node/runtime-service-handler.js",
-      "line": 621,
+      "line": 622,
       "column": 35,
       "functionName": "handleRemoveReplica",
       "kind": "legacy_term_identifiers",
@@ -11075,7 +11057,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 82,
+      "line": 87,
       "column": 9,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11084,7 +11066,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 82,
+      "line": 87,
       "column": 32,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11093,7 +11075,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 83,
+      "line": 88,
       "column": 31,
       "functionName": "valueOrFallback",
       "kind": "legacy_term_identifiers",
@@ -11102,7 +11084,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 120,
+      "line": 140,
       "column": 22,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11111,7 +11093,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 122,
+      "line": 142,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11120,7 +11102,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 128,
+      "line": 148,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11129,7 +11111,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 130,
+      "line": 150,
       "column": 8,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11138,7 +11120,7 @@
     },
     {
       "filePath": "src/node/runtime-service-request-cell-handler.js",
-      "line": 132,
+      "line": 152,
       "column": 15,
       "functionName": "buildInvocationFailure",
       "kind": "legacy_term_identifiers",
@@ -11192,7 +11174,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 92,
+      "line": 95,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11201,7 +11183,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 98,
+      "line": 101,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11210,7 +11192,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 117,
+      "line": 120,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11219,7 +11201,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 121,
+      "line": 124,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11228,7 +11210,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 248,
+      "line": 265,
       "column": 59,
       "functionName": "report",
       "kind": "legacy_term_identifiers",
@@ -11237,7 +11219,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 263,
+      "line": 280,
       "column": 9,
       "functionName": "report",
       "kind": "legacy_term_identifiers",
@@ -11246,7 +11228,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 453,
+      "line": 508,
       "column": 9,
       "functionName": "armIfStalled",
       "kind": "legacy_term_identifiers",
@@ -11255,7 +11237,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 457,
+      "line": 512,
       "column": 2,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -11264,7 +11246,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 461,
+      "line": 516,
       "column": 10,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11273,7 +11255,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 462,
+      "line": 517,
       "column": 8,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11282,7 +11264,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 467,
+      "line": 522,
       "column": 13,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11291,7 +11273,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 470,
+      "line": 525,
       "column": 52,
       "functionName": "lastObserved",
       "kind": "legacy_term_identifiers",
@@ -11300,7 +11282,7 @@
     },
     {
       "filePath": "src/partition/group-retirement-redrive.js",
-      "line": 481,
+      "line": 536,
       "column": 46,
       "functionName": "armFallback",
       "kind": "legacy_term_identifiers",
@@ -11399,7 +11381,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 76,
+      "line": 201,
       "column": 4,
       "functionName": "resolveDuplicateSplitCutoverOutcome",
       "kind": "legacy_term_identifiers",
@@ -11408,7 +11390,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow-execution-gate-methods.js",
-      "line": 142,
+      "line": 267,
       "column": 45,
       "functionName": "buildAcceptedSplitAckOutcome",
       "kind": "legacy_term_identifiers",
@@ -12173,7 +12155,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 334,
+      "line": 336,
       "column": 12,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12182,7 +12164,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 334,
+      "line": 336,
       "column": 35,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12191,7 +12173,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 336,
+      "line": 338,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12200,7 +12182,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 337,
+      "line": 339,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12209,7 +12191,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 340,
+      "line": 342,
       "column": 14,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12218,7 +12200,7 @@
     },
     {
       "filePath": "src/partition/partition-service-raft-init-base.js",
-      "line": 341,
+      "line": 343,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -12398,7 +12380,7 @@
     },
     {
       "filePath": "src/partition/partition-write-kernel.js",
-      "line": 331,
+      "line": 334,
       "column": 33,
       "functionName": "normalizeInteger",
       "kind": "legacy_term_identifiers",
@@ -12407,7 +12389,7 @@
     },
     {
       "filePath": "src/partition/partition-write-kernel.js",
-      "line": 332,
+      "line": 335,
       "column": 54,
       "functionName": "normalizeInteger",
       "kind": "legacy_term_identifiers",
@@ -16403,7 +16385,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 174,
+      "line": 178,
       "column": 8,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -16412,7 +16394,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-runtime-owner.js",
-      "line": 175,
+      "line": 179,
       "column": 33,
       "functionName": "readOpeningRecord",
       "kind": "legacy_term_identifiers",
@@ -18590,7 +18572,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
-      "line": 160,
+      "line": 203,
       "column": 30,
       "functionName": "resolveNonNegativeMs",
       "kind": "legacy_term_identifiers",
@@ -18599,7 +18581,7 @@
     },
     {
       "filePath": "src/rebalancer/unified-rebalancer-policy-scheduler-methods.js",
-      "line": 168,
+      "line": 211,
       "column": 11,
       "functionName": "resolveNonNegativeMs",
       "kind": "legacy_term_identifiers",
@@ -19409,7 +19391,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 204,
+      "line": 212,
       "column": 36,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19418,7 +19400,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 205,
+      "line": 213,
       "column": 64,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19427,7 +19409,7 @@
     },
     {
       "filePath": "src/runtime/request-cell-invocation-owner.js",
-      "line": 209,
+      "line": 217,
       "column": 13,
       "functionName": "parseJournalValue",
       "kind": "legacy_term_identifiers",
@@ -19508,7 +19490,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 28,
+      "line": 29,
       "column": 47,
       "functionName": "resolvePositiveSafeInteger",
       "kind": "legacy_term_identifiers",
@@ -19517,7 +19499,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-pressure-tracker.js",
-      "line": 31,
+      "line": 32,
       "column": 4,
       "functionName": "resolvePositiveSafeInteger",
       "kind": "legacy_term_identifiers",
@@ -19526,7 +19508,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 146,
+      "line": 158,
       "column": 6,
       "functionName": "<anonymous>",
       "kind": "legacy_term_identifiers",
@@ -19535,7 +19517,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 155,
+      "line": 167,
       "column": 28,
       "functionName": "releaseInvocationHostCall",
       "kind": "legacy_term_identifiers",
@@ -19544,7 +19526,7 @@
     },
     {
       "filePath": "src/runtime/wasi-component-cell-runtime.js",
-      "line": 301,
+      "line": 318,
       "column": 25,
       "functionName": "spawnCellWorker",
       "kind": "legacy_term_identifiers",
@@ -19571,7 +19553,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 141,
+      "line": 152,
       "column": 38,
       "functionName": "positiveIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19580,7 +19562,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 142,
+      "line": 153,
       "column": 60,
       "functionName": "positiveIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19589,7 +19571,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 145,
+      "line": 156,
       "column": 41,
       "functionName": "nonNegativeIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19598,7 +19580,7 @@
     },
     {
       "filePath": "src/service/call-cell-invoker.js",
-      "line": 146,
+      "line": 157,
       "column": 61,
       "functionName": "nonNegativeIntegerOption",
       "kind": "legacy_term_identifiers",
@@ -19706,7 +19688,7 @@
     },
     {
       "filePath": "src/service/cell-ingress-transport.js",
-      "line": 350,
+      "line": 409,
       "column": 41,
       "functionName": "positiveIntegerOrDefault",
       "kind": "legacy_term_identifiers",
@@ -19715,7 +19697,7 @@
     },
     {
       "filePath": "src/service/cell-ingress-transport.js",
-      "line": 351,
+      "line": 410,
       "column": 60,
       "functionName": "positiveIntegerOrDefault",
       "kind": "legacy_term_identifiers",
@@ -19868,7 +19850,7 @@
     },
     {
       "filePath": "src/service/request-cell-http-adapter.js",
-      "line": 424,
+      "line": 199,
       "column": 38,
       "functionName": "resolvePositiveNumber",
       "kind": "legacy_term_identifiers",
@@ -19877,7 +19859,7 @@
     },
     {
       "filePath": "src/service/request-cell-http-adapter.js",
-      "line": 425,
+      "line": 200,
       "column": 55,
       "functionName": "resolvePositiveNumber",
       "kind": "legacy_term_identifiers",

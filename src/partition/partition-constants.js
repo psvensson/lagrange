@@ -442,9 +442,13 @@ const SPLIT_MERGE_ID = Object.freeze({
 
 const SPLIT_MERGE_SQL = Object.freeze({
   countRows: (tableName) => `SELECT COUNT(*) as total FROM ${tableName}`,
+  selectColumnMinMax: (column, tableName) =>
+    `SELECT MIN(${column}) as min_key, MAX(${column}) as max_key FROM ${tableName}`,
   selectMedian: (primaryKeyColumn, tableName) =>
     `SELECT ${primaryKeyColumn} FROM ${tableName} ` +
     `ORDER BY ${primaryKeyColumn} LIMIT 1 OFFSET ?`,
+  selectNextColumnValue: (column, tableName) =>
+    `SELECT ${column} FROM ${tableName} WHERE ${column} > ? ORDER BY ${column} ASC LIMIT 1`,
 });
 
 const SPLIT_MERGE_LOG_MSG = Object.freeze({

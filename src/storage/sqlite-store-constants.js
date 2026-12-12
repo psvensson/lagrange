@@ -11,8 +11,10 @@
  * NORMAL synchronous balances durability and performance.
  */
 const SQLITE_STORE_PRAGMA = Object.freeze({
+  AUTO_VACUUM_INCREMENTAL: 'auto_vacuum = INCREMENTAL',
   JOURNAL_MODE_WAL: 'journal_mode = WAL',
   SYNCHRONOUS_NORMAL: 'synchronous = NORMAL',
+  WAL_AUTOCHECKPOINT_DISABLED: 'wal_autocheckpoint = 0',
 });
 
 /**

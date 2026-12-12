@@ -71,11 +71,11 @@ function installDurableCommitObserver({onDurableCommit = null} = {}) {
       return result;
     };
     const run = originalTransaction.call(db, observedWork);
-    const wrapped = function observedRun(...args) {
+    const observeVariant = (runner) => function observedRun(...args) {
       depth.set(db, (depth.get(db) ?? 0) + 1);
       let committedLevel = null;
       try {
-        const result = run.apply(this, args);
+        const result = runner.apply(this, args);
         if (depth.get(db) === 1) {
           committedLevel = events.findLast((event) =>
             event.type === DURABLE_EVENT.COMMIT && event.file === db.name)
@@ -93,8 +93,9 @@ function installDurableCommitObserver({onDurableCommit = null} = {}) {
         }
       }
     };
+    const wrapped = observeVariant(run);
     for (const variant of ['deferred', 'immediate', 'exclusive']) {
-      wrapped[variant] = run[variant];
+      wrapped[variant] = observeVariant(run[variant]);
     }
     return wrapped;
   };
