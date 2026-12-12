@@ -20,7 +20,9 @@ import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
 } from '../../src/partition/partition-constants.js';
-import {PartitionService} from '../../src/partition/partition-service.js';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {TABLES} from '../../src/constants/index.js';
+import {CDCOperation, PartitionService} from '../../src/partition/partition-service.js';
 import {
   MERGE_ACK_STATUS,
   buildMergeSourceParticipantKey,
@@ -30,11 +32,16 @@ import {
   SPLIT_ACK_STATUS,
   SPLIT_PARTICIPANT_PREFIX,
 } from '../../src/partition/split-ack-constants.js';
+import {turnChainValue} from '../../src/raft/raft-rs-turn-answer.js';
 import {RAFT_ROLE} from '../../src/raft/constants.js';
 import {restartOverCommittedCommands} from
   './partition-rs-raft-restart-fixture.js';
 import {sourceMirrorReservationFixture} from
   './source-mirror-reservation-fixture.js';
+import {resumeFixtureParticipantAdmission} from
+  '../test-helpers/participant-transaction-fixture.js';
+import {SOURCE_PIN_REFUSAL} from
+  '../../src/partition/partition-committed-statement-outcome-constants.js';
 import {replicateSourceMirrorRetentionCustody} from
   '../../src/partition/partition-mirror-effect-retention.js';
 
@@ -127,29 +134,37 @@ for (const [status, redelivers] of [
 test('control: a split source still mirroring at the cutover resumes',
   async () => {
     const source = await restartOverCommittedCommands({
-      partitionId: PARTITION_ID, tableId: 'users', tableName: 'users',
+      partitionId: PARTITION_ID, nodeId: 'n1', tableId: 'users', tableName: 'users',
+      systemTableCache: new SystemTableCache(),
       schema: {columns: [{name: 'id', type: 'TEXT', primaryKey: true}]},
     }, [{entryId: 'cutover-barrier', type: 'INSERT',
       sql: 'INSERT INTO users (id) VALUES (?)', params: ['a']}]);
     try {
+      const service = source.restarted;
+      service.startElection();
+      await turnChainValue(service.raft.campaign());
+      assert.equal(service.raft.readStatus().role, RAFT_ROLE.LEADER);
+      const metadata = JSON.parse(splitRow(SPLIT_ACK_STATUS.CUTOVER_APPLIED)
+        .partition_transition_metadata);
+      const pin = () => replicateSourceMirrorRetentionCustody(service, metadata, {
+        family: 'split', barrierIndex: source.committed[0].index,
+      });
+      await assert.rejects(pin(), {sourcePinRefusal: SOURCE_PIN_REFUSAL.BUILD});
+      await resumeFixtureParticipantAdmission(service);
+      const {pinIndex} = await pin();
       const row = splitRow(SPLIT_ACK_STATUS.CUTOVER_APPLIED, {
         [FIELD.SOURCE_CHECKPOINT]: {
-          [SPLIT_ACK_CHECKPOINT_FIELD.SNAPSHOT_BARRIER_INDEX]:
-            source.committed[0].index,
-          [SPLIT_ACK_CHECKPOINT_FIELD.REPLAY_WATERMARK_INDEX]:
-            source.committed[0].index,
+          [SPLIT_ACK_CHECKPOINT_FIELD.SNAPSHOT_BARRIER_INDEX]: pinIndex,
+          [SPLIT_ACK_CHECKPOINT_FIELD.REPLAY_WATERMARK_INDEX]: pinIndex,
         },
       });
-      await replicateSourceMirrorRetentionCustody(
-        source.restarted,
-        JSON.parse(row.partition_transition_metadata),
-        {family: 'split', barrierIndex: source.committed[0].index},
-      );
-      const {context, workerRuns} = resumeContext(
-        row,
-        Object.create(source.restarted));
-      const resumed = await PartitionService.prototype
-        .startOrResumeSplitReplicationFromDurable.call(context);
+      const {context, workerRuns} = resumeContext(row);
+      service.sqlQueryEngine = context.sqlQueryEngine;
+      service.systemTableCache.applySystemTableChange(TABLES.TABLES, CDCOperation.INSERT,
+        {table_id: 'users', ...row});
+      service.runSplitReplicationWorkflow = context.runSplitReplicationWorkflow;
+      service.emitSplitSourceAck = context.emitSplitSourceAck;
+      const resumed = await service.startOrResumeSplitReplicationFromDurable();
       assert.equal(resumed, true, 'the worker resumes');
       assert.deepEqual(workerRuns, ['split']);
     } finally {

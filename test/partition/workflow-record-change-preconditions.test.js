@@ -11,6 +11,7 @@
  * Real ManagedSplitWorkflow, production CDC and gateway, real SQLite store
  * (workflow-record-sqlite-world.js).
  */
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {markTargetProvisioningDispatched} from
   '../../src/partition/target-provisioning-mark.js';
@@ -354,6 +355,7 @@ test('the cutover re-checks its precondition on the record: a source ' +
   const {workflowAttempt: attempt, workflowFenceToken: fence} = store.metadata();
   const ack = (status) => workflow.acknowledgeSourceParticipant(workflowId, {
     participantKey: 'source-partition', status, attempt, fenceToken: fence,
+    ...(status === 'catchup_ready' ? {checkpoint: fixtureSplitReadyCheckpoint(store.metadata())} : {}),
     acknowledgedAt: 1000});
   // Between the step's own (projection) check and its CUTOVER change - the
   // sibling carry-forward - the source's failure lands on the record.

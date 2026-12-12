@@ -5,6 +5,8 @@
  * @module partition/partition-locking-read-service
  */
 
+import {readSourceTransactionExclusion} from './partition-source-transaction-exclusion.js';
+import {PARTICIPANT_TRANSACTION_FAILURE_CODE} from './partition-participant-transaction-constants.js';
 import {PARTITION_COMMITTED_COMMAND_OUTCOME as APPLY} from './partition-service-constants.js';
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {
@@ -226,8 +228,22 @@ function formatDbAcquisitionAnswer(service, payload, dbOutcome, {deterministic})
   };
 }
 
+function sourceAcquireRefusal(service) {
+  if (readSourceTransactionExclusion(service) === null) return null;
+  return {
+    ...createReservationUnavailableResult({
+      partitionId: service.partitionId,
+      message: PARTICIPANT_TRANSACTION_FAILURE_CODE.TOPOLOGY_TRANSITION_ACTIVE,
+    }),
+    deferRetry: true,
+    authoritativeReservationAnswer: true,
+  };
+}
+
 function executeDirectLockingReadOp(service, payload) {
   if (payload.op === LOCKING_READ_PARTITION_OP.ACQUIRE) {
+    const refused = sourceAcquireRefusal(service);
+    if (refused) return refused;
     const pre = precheckAcquire(service, payload);
     if (pre.settled) {
       return pre.settled;
@@ -340,7 +356,7 @@ function proposeLockingReadCommand(service, command) {
  * @return {Promise<Object>} Reservation answer.
  */
 export async function requestLockingReadReservation(service, payload) {
-  if (!service?.db || service.db.open === false) {
+  if (service?.isShutdown === true || !service?.db || service.db.open === false) {
     return {
       ...createReservationUnavailableResult({partitionId: service?.partitionId}),
       authoritativeReservationAnswer: true,
@@ -410,6 +426,8 @@ function checkCommittedAcquirePreconditions(service, reservation, rowKey) {
 }
 
 function applyCommittedAcquire(service, reservation, proposedAt, afterCommit) {
+  const refused = sourceAcquireRefusal(service);
+  if (refused) return refused;
   const rowKey = deriveRowLockKey(
     reservation.tableName,
     service.partitionId,

@@ -1,5 +1,10 @@
-import {sourceMirrorReservationFixture} from './source-mirror-reservation-fixture.js';
-import {replicateSourceMirrorRetentionCustody} from '../../src/partition/partition-mirror-effect-retention.js';
+import Database from 'better-sqlite3';
+import {
+  certifyMirrorFixtureSource,
+  sourceMirrorReservationFixture,
+  sourceReadyCheckpoint,
+} from './source-mirror-reservation-fixture.js';
+import {resumeFixtureParticipantAdmission} from '../test-helpers/participant-transaction-fixture.js';
 // Regression tests for the durable-replay-cursor quest: a durable
 // snapshot barrier index and replay watermark are persisted with the
 // transition, queued deltas replay from the source partition's Raft log
@@ -17,10 +22,13 @@ import {replicateSourceMirrorRetentionCustody} from '../../src/partition/partiti
 
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {SystemTableCache} from '../../src/cache/system-table-cache.js';
+import {TABLES} from '../../src/constants/tables.js';
 
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
 } from '../../src/partition/partition-constants.js';
 import {
   PARTITION_SERVICE_DEFAULT,
@@ -117,12 +125,13 @@ function insertCommand(id) {
   };
 }
 
-function pinCustodyCommand(barrierIndex = 0, entryId = 'mirror-pin-1') {
+function pinCustodyCommand(barrierIndex = 0,
+  action = MIRROR_RETENTION_CUSTODY_ACTION.PIN) {
   return {
     type: PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY,
-    entryId,
+    entryId: 'mirror-pin-1',
     partitionId: FIXTURE_PARTITION_ID,
-    action: MIRROR_RETENTION_CUSTODY_ACTION.PIN,
+    action,
     custody: {
       format: MIRROR_CUSTODY_FORMAT,
       barrierIndex,
@@ -145,6 +154,7 @@ function restartedSource(commands) {
     tableId: SOURCE_TABLE,
     tableName: SOURCE_TABLE,
     schema: SOURCE_SCHEMA,
+    systemTableCache: new SystemTableCache(),
   }, commands);
 }
 
@@ -191,26 +201,25 @@ async () => {
   try {
     const proto = PartitionService.prototype;
     const acks = [];
-    // The restarted source itself, with the snapshot/backfill/transport
-    // collaborators replaced: the barrier is read from its own durable log.
+    source.restarted.startElection();
+    await turnChainValue(source.restarted.raft.campaign());
+    await resumeFixtureParticipantAdmission(source.restarted);
+    const metadata = {...buildSplitRawMetadata(), workflowAttempt: 1, workflowFenceToken: 1};
+    await certifyMirrorFixtureSource(source.restarted, metadata, WORKFLOW_FAMILY.SPLIT);
+    // The worker reads the source's actual SQLite view. Row transport is
+    // replaced so only the certified applied cursor reaches the assertions.
     const context = Object.assign(Object.create(source.restarted), {
       sqlQueryEngine: {
         managedSplitWorkflow: {reserveSourceMirrorCustody: sourceMirrorReservationFixture()}},
       logger: buildLogger(),
       splitReplication: {
-        metadata: {
-          sourcePartitionId: FIXTURE_PARTITION_ID,
-          targetPartitionIds: [...FIXTURE_TARGET_IDS],
-          targetPartitionVersion: 2,
-          workflowId: FIXTURE_WORKFLOW_ID,
-          primaryKeyColumn: 'id',
-        },
+        metadata,
         phase: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
         pendingEntries: [],
         flushPromise: null,
         lastError: null,
       },
-      openSplitSnapshotDatabase: () => ({close() {}}),
+      openSplitSnapshotDatabase: () => new Database(source.dbPath, {readonly: true}),
       backfillSplitSnapshot: async () => {},
       flushSplitReplicationQueue: async () => {},
       emitSplitSourceAck: async (metadata, status, checkpoint) => {
@@ -396,9 +405,10 @@ test('accepted recovery refreshes writes committed while START waits and ' +
   ]) {
     const source = await restartedSource([insertCommand('barrier')]);
     try {
+      source.restarted.startElection();
       await turnChainValue(source.restarted.raft.campaign());
       source.restarted.role = RAFT_ROLE.LEADER;
-      const watermark = source.committed[0].index;
+      await resumeFixtureParticipantAdmission(source.restarted);
       const authorizationEntered = deferred();
       const authorizationGate = deferred();
       const replayed = [];
@@ -426,12 +436,11 @@ test('accepted recovery refreshes writes committed while START waits and ' +
         phase: scenario.phase,
         pendingEntries: [],
         flushPromise: null,
-        snapshotBarrierIndex: watermark,
-        replayWatermarkIndex: watermark,
       };
-      await replicateSourceMirrorRetentionCustody(source.restarted, handle.metadata, {
-        family: scenario.family, barrierIndex: watermark,
-      });
+      const {pinIndex} = await certifyMirrorFixtureSource(
+        source.restarted, handle.metadata, scenario.family);
+      handle.snapshotBarrierIndex = pinIndex;
+      handle.replayWatermarkIndex = pinIndex;
       Object.assign(source.restarted, {
         sqlQueryEngine: {
           managedSplitWorkflow: {reserveSourceMirrorCustody: sourceMirrorReservationFixture()},
@@ -559,40 +568,28 @@ test('the merge mirror delta queue is bounded by the same capacity ' +
 test('leader activation on a restarted source resumes the split ' +
   'replication worker against the durable cursor', async () => {
   const source = await restartedSource(
-    [insertCommand('a'), pinCustodyCommand(0), insertCommand('b')]);
+    [insertCommand('a'), pinCustodyCommand(0, MIRROR_RETENTION_CUSTODY_ACTION.CERTIFY),
+      insertCommand('b')]);
   try {
-    const [first, , second] = source.committed;
+    const [, pin, second] = source.committed;
     const proto = PartitionService.prototype;
+    const identity = {...buildSplitRawMetadata(), workflowAttempt: 1, workflowFenceToken: 1};
     const rawMetadata = buildSplitRawMetadata({
+      ...identity,
       [PARTITION_TRANSITION_METADATA_FIELD.SOURCE_CHECKPOINT]:
-        buildReplayCursorCheckpoint(
-          SPLIT_ACK_CHECKPOINT_FIELD, first.index, first.index),
+        sourceReadyCheckpoint(source.restarted, identity, WORKFLOW_FAMILY.SPLIT, pin.index),
     });
-    rawMetadata.workflowAttempt = 1;
-    rawMetadata.workflowFenceToken = 1;
+    source.restarted.startElection();
     await turnChainValue(source.restarted.raft.campaign());
-    await replicateSourceMirrorRetentionCustody(source.restarted, rawMetadata, {
-      family: 'split', barrierIndex: first.index,
-    });
+    await resumeFixtureParticipantAdmission(source.restarted);
     const workerCalls = [];
-    const context = Object.assign(Object.create(source.restarted), {
+    const context = Object.assign(source.restarted, {
       sqlQueryEngine: {
         managedSplitWorkflow: {reserveSourceMirrorCustody: sourceMirrorReservationFixture()}},
       role: RAFT_ROLE.LEADER,
       splitReplication: null,
       mergeReplication: null,
       logger: buildLogger(),
-      systemTableCache: {
-        getAll(tableName) {
-          return tableName === 'tables' ?
-            [{
-              partition_transition_state:
-                PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
-              partition_transition_metadata: rawMetadata,
-            }] :
-            [];
-        },
-      },
       runSplitReplicationWorkflow() {
         workerCalls.push(this.splitReplication?.phase || null);
         return Promise.resolve();
@@ -600,6 +597,11 @@ test('leader activation on a restarted source resumes the split ' +
       emitSplitSourceAck() {
         return Promise.resolve({result: 'accepted'});
       },
+    });
+    context.systemTableCache.applySystemTableChange(TABLES.TABLES, 'INSERT', {
+      table_id: SOURCE_TABLE,
+      partition_transition_state: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP,
+      partition_transition_metadata: rawMetadata,
     });
 
     const resumed = await proto.startOrResumeSplitReplicationFromDurable
@@ -614,7 +616,7 @@ test('leader activation on a restarted source resumes the split ' +
       'the resumed worker replays from the durable log behind the ' +
         'persisted watermark',
     );
-    assert.equal(context.splitReplication.replayWatermarkIndex, first.index);
+    assert.equal(context.splitReplication.replayWatermarkIndex, pin.index);
   } finally {
     await source.dispose();
   }

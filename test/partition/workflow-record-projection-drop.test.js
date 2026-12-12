@@ -12,6 +12,7 @@
  * transition left on its row).
  */
 import {test} from '../../src/test-helpers/tap.js';
+import {fixtureSourceReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {PARTICIPANT_ACK_FIELD} from
   '../../src/workflow/workflow-constants.js';
 import {
@@ -72,7 +73,7 @@ const FAMILY = {
     start: (workflow) => workflow.execute(SOURCE),
     acks: [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY,
       SPLIT_ACK_STATUS.CUTOVER_APPLIED, SPLIT_ACK_STATUS.CLEANUP_COMPLETED]
-      .map((status) => ({status,
+      .map((status) => ({status, partitionId: SOURCE,
         key: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION})),
     acknowledge: (workflow, workflowId, ack) =>
       workflow.acknowledgeSourceParticipant(workflowId, ack),
@@ -88,7 +89,7 @@ const FAMILY = {
     acks: [MERGE_ACK_STATUS.SNAPSHOT_STARTED, MERGE_ACK_STATUS.CATCHUP_READY,
       MERGE_ACK_STATUS.CUTOVER_APPLIED, MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED]
       .flatMap((status) => [FIXTURE_LEFT_PARTITION_ID,
-        FIXTURE_RIGHT_PARTITION_ID].map((id) => ({status,
+        FIXTURE_RIGHT_PARTITION_ID].map((id) => ({status, partitionId: id,
         key: buildMergeSourceParticipantKey(id)}))),
     acknowledge: (workflow, workflowId, ack) =>
       workflow.acknowledgeMergeSourceParticipant(workflowId, ack),
@@ -112,7 +113,7 @@ async function lifecycle(t, family, drop) {
   const minted = family === 'merge' ? store.metadata().targetPartitionIds :
     [];
   let dropped = 0;
-  for (const {status, key} of spec.acks) {
+  for (const {status, key, partitionId} of spec.acks) {
     if (drop && workflow.workflowCoordinator.removeWorkflow(workflowId)) {
       dropped += 1;
     }
@@ -120,7 +121,9 @@ async function lifecycle(t, family, drop) {
       [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: key,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
-      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now});
+      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
+      ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+        fixtureSourceReadyCheckpoint(partitionId, store.metadata(), family)} : {})});
     await turns(50);
   }
   return {

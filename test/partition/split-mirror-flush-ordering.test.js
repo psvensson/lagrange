@@ -1,11 +1,14 @@
+import Database from 'better-sqlite3';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
 } from '../../src/partition/partition-constants.js';
 import {
   SPLIT_ACK_STATUS,
 } from '../../src/partition/split-ack-constants.js';
+import {admittedMirrorSource, certifyMirrorFixtureSource} from './source-mirror-reservation-fixture.js';
 
 const FIXTURE_PARTITION_ID = 'users-p1';
 const FIXTURE_WORKFLOW_ID = 'split-tbl-users-users-p1-v2';
@@ -104,18 +107,19 @@ test('runSplitReplicationWorkflow drains queued deltas BEFORE emitting ' +
   'writes', async (t) => {
   const proto = await loadPartitionServicePrototype();
   const callOrder = [];
-  const metadata = buildMetadata();
+  const metadata = {...buildMetadata(), workflowAttempt: 1, workflowFenceToken: 1};
+  const source = await admittedMirrorSource(t, FIXTURE_PARTITION_ID,
+    [{name: 'id', type: 'TEXT', primaryKey: true}]);
+  await certifyMirrorFixtureSource(source, metadata, WORKFLOW_FAMILY.SPLIT);
   const context = {
     partitionId: FIXTURE_PARTITION_ID,
+    db: source.db,
     splitReplication: buildSplitReplicationHandle(metadata),
     logger: {info() {}},
     openSplitSnapshotDatabase() {
-      return {prepare: () => ({all: () => []}), close() {}};
+      return new Database(source.dbPath, {readonly: true});
     },
-    seedSplitReplayCursorFromDurableLog(splitReplication) {
-      splitReplication.snapshotBarrierIndex = null;
-      splitReplication.replayWatermarkIndex = null;
-    },
+    seedSplitReplayCursorFromDurableLog: proto.seedSplitReplayCursorFromDurableLog,
     async backfillSplitSnapshot() {
       callOrder.push('backfill');
     },

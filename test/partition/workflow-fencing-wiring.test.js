@@ -1,3 +1,4 @@
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {registerFromRecordAsRead} from './workflow-record-test-support.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {TABLES} from '../../src/constants/index.js';
@@ -138,6 +139,9 @@ test('split stale-fenced source ack is rejected with a typed outcome ' +
       [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]:
         SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
+      ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ?
+        {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+          fixtureSplitReadyCheckpoint(claim.workflow.metadata)} : {}),
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fenceToken,
       [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000,
     });

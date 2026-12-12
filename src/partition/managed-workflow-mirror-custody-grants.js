@@ -13,7 +13,7 @@ import {
   endsSourceExecutionAttempt,
 } from './partition-constants.js';
 import {
-  MERGE_PARTICIPANT_KEY_SEPARATOR,
+  buildMergeSourceParticipantKey, MERGE_PARTICIPANT_KEY_SEPARATOR,
   MERGE_PARTICIPANT_PREFIX,
 } from './merge-ack-constants.js';
 import {SPLIT_PARTICIPANT_PREFIX} from './split-ack-constants.js';
@@ -50,6 +50,46 @@ function isReleaseAuthorized(grant, metadata, state) {
   return grant.release || (metadata.mirrorExecutionEnded && endsSourceExecutionAttempt(state));
 }
 
+// A reservation can reach the source before its STARTED acknowledgement. An
+// ended pre-start attempt cannot send a first batch, even if its PIN reply
+// arrives later. Prove the full source cohort from the retained TABLES record.
+function endedBeforeSourceStart(metadata, family, state) {
+  const canceled = state === PARTITION_TRANSITION_STATE.DEFERRED ||
+    state === PARTITION_TRANSITION_STATE.BLOCKED;
+  if (!canceled ||
+      metadata.mirrorExecutionEnded !== true || !metadata.mirrorCustodyGrants?.length) return false;
+  const split = family === WORKFLOW_FAMILY.SPLIT;
+  const sources = split ? [metadata.sourcePartitionId] : metadata.sourcePartitionIds;
+  if (!Array.isArray(sources) || (!split && sources.length !== 2) ||
+      new Set(sources).size !== sources.length) return false;
+  return metadata.mirrorCustodyGrants.every((grant) => grant.acquired === false &&
+    sources.includes(grant.partitionId)) && sources.every((id) => {
+    if (typeof id !== 'string' || id.length === 0) return false;
+    const key = split ? SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION :
+      buildMergeSourceParticipantKey(id);
+    const row = metadata.participants?.[key];
+    return row?.workflowId === metadata.workflowId && row.partitionId === id &&
+      row.participantKey === key && row.status === PARTICIPANT_STATUS_NOT_YET_ACKNOWLEDGED;
+  });
+}
+
+function mayReopenSourceOnRelease(row, metadata, family, state) {
+  const active = row.active_partition_version;
+  if (!Number.isSafeInteger(active) || active < 1 ||
+      active + 1 !== metadata.targetPartitionVersion) return false;
+  if (state === PARTITION_TRANSITION_STATE.FAILED) return row.pending_partition_version === null;
+  return (row.pending_partition_version === null ||
+      row.pending_partition_version === metadata.targetPartitionVersion) &&
+    endedBeforeSourceStart(metadata, family, state);
+}
+
+function isReleaseActionForState(action, custody, metadata, state) {
+  return action === MIRROR_RETENTION_CUSTODY_ACTION.RELEASE ||
+    (action === MIRROR_RETENTION_CUSTODY_ACTION.ABORT_RELEASE &&
+      (state === PARTITION_TRANSITION_STATE.FAILED ||
+        endedBeforeSourceStart(metadata, custody?.family, state)));
+}
+
 /**
  * Whether a committed release receipt does not match the terminal workflow
  * record it is acknowledged on.
@@ -60,7 +100,8 @@ function isReleaseAuthorized(grant, metadata, state) {
  */
 function releaseReceiptMismatches(receipt, metadata, state) {
   const {partitionId, custody, action, logIndex} = receipt;
-  return action !== MIRROR_RETENTION_CUSTODY_ACTION.RELEASE || !validMirrorCustody(custody) ||
+  return !isReleaseActionForState(action, custody, metadata, state) ||
+      !validMirrorCustody(custody) ||
       !(BigInt(logIndex) > 0n) ||
       custody.workflowId !== metadata.workflowId ||
       custody.workflowAttempt !== metadata.workflowAttempt ||
@@ -197,7 +238,7 @@ export {
   MIRROR_RELEASE_UNRESOLVED,
   dropsOwedGrant,
   endsAttemptOwingGrants,
-  mirrorReleaseUnresolvedError,
+  mirrorReleaseUnresolvedError, mayReopenSourceOnRelease,
   promoteStartedExecutionDeferral,
   releaseAttemptOf,
   releaseReceiptMismatches,

@@ -1,3 +1,4 @@
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {registerFromRecordAsRead} from './workflow-record-test-support.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -439,6 +440,8 @@ async function driveCutoverWithDeniedRightLeader(options) {
     [PARTICIPANT_ACK_FIELD.STATUS]: status,
     [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fenceToken,
     [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: now(),
+    ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+      fixtureSplitReadyCheckpoint(claim.workflow.metadata)} : {}),
   });
   await workflow.acknowledgeSourceParticipant(
     workflowId,
@@ -615,6 +618,8 @@ async function driveHealthySplit() {
     [PARTICIPANT_ACK_FIELD.STATUS]: status,
     [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: claim.workflow.fenceToken,
     [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: now(),
+    ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+      fixtureSplitReadyCheckpoint(claim.workflow.metadata)} : {}),
     ...(checkpoint ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]: checkpoint} : {}),
   });
   for (const status of [

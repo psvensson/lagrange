@@ -1,3 +1,5 @@
+import {committedCaptureAbort, uncertifiedCaptureAbortStep} from
+  './managed-workflow-source-capture.js';
 import {addAbortListener} from 'node:events';
 import {TABLES} from '../constants/index.js';
 import {generationOf} from './managed-workflow-record-bytes.js';
@@ -8,9 +10,7 @@ import {
   phaseChange,
   refusedStepAs,
 } from './managed-workflow-record-changes.js';
-import {
-  QUERY_ERROR_MSG,
-} from '../query/query-constants.js';
+import {QUERY_ERROR_MSG} from '../query/query-constants.js';
 import {
   PRESSURE_GOVERNOR_ACTION,
   PRESSURE_WORK_CLASS,
@@ -21,6 +21,7 @@ import {
   PARTICIPANT_ACK_RESULT,
 } from '../workflow/workflow-constants.js';
 import {
+  WORKFLOW_FAMILY,
   MANAGED_SPLIT_LOG_MSG,
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
@@ -447,6 +448,10 @@ class ManagedSplitWorkflowExecutionGateMethods {
       );
     }
 
+    if (nextPhase === PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE) {
+      return this.applySplitCutoverIfReady(workflowId);
+    }
+
     return this.runSerializedOwnerStep(workflow.ownerKey, () =>
       this.workflowStepRunner.runStep({
         workflowId,
@@ -649,7 +654,7 @@ class ManagedSplitWorkflowExecutionGateMethods {
    * @private
    */
   async applySplitCutoverStep(workflowId, ownerKey) {
-    return this.runSerializedOwnerStep(ownerKey, () =>
+    const result = await this.runSerializedOwnerStep(ownerKey, () =>
       this.workflowStepRunner.runStep({
         workflowId,
         ownerKey: ownerKey + SPLIT_OWNER_STEP_LANE_SUFFIX,
@@ -662,6 +667,9 @@ class ManagedSplitWorkflowExecutionGateMethods {
           const ownership = await this.renewSplitWorkflowOwnership(
             workflowId,
           );
+          const abort = uncertifiedCaptureAbortStep(currentWorkflow, WORKFLOW_FAMILY.SPLIT,
+            PRE_CUTOVER_SPLIT_STATES, ownership);
+          if (abort) return abort;
           if (!this.isSplitCutoverAdmissible(currentWorkflow)) {
             this.logger.warn(MANAGED_SPLIT_LOG_MSG.PHASE_ADVANCE_REFUSED, {
               workflowId,
@@ -708,19 +716,12 @@ class ManagedSplitWorkflowExecutionGateMethods {
         },
       }).catch(refusedStepAs(false)),
     );
-  }
-
-  /**
-   * Whether a workflow (the projection, or the record a change is applied
-   * to) admits the cutover: pre-cutover and the source caught up.
-   * @param {Object} workflow
-   * @return {boolean}
-   * @private
-   */
-  isSplitCutoverAdmissible(workflow) {
-    return PRE_CUTOVER_SPLIT_STATES.has(workflow.status) &&
-      SPLIT_ACK_CATCHUP_SATISFIED_STATUSES.has(
-        this.resolveSplitSourceParticipantStatus(workflow));
+    if (result === true || result === false) return result;
+    const workflow = this.resolveWorkflowState(workflowId);
+    if (committedCaptureAbort(workflow, result)) {
+      await this.resumeAbortedSplitCleanup(workflowId, workflow);
+    }
+    return false;
   }
 
   /** @private */

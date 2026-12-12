@@ -26,7 +26,7 @@ import {
 } from './partition-service-constants.js';
 import {PARTITION_TRANSITION_STATE, WORKFLOW_FAMILY} from './partition-constants.js';
 import {MERGE_ACK_STATUS} from './merge-ack-constants.js';
-import {loadDurableDeltasBehindWatermark, resolveSnapshotBarrierIndex} from
+import {assertCertifiedSnapshotWatermark, loadDurableDeltasBehindWatermark, resolveSnapshotBarrierIndex} from
   './partition-mirror-replay-cursor.js';
 import {
   REPLICATION_FAILURE_REASON,
@@ -166,6 +166,10 @@ function rejected(error, details = null) {
 }
 
 function unconfirmedStartRecordRejection(error, custodyAcquired) {
+  if (error?.sourcePinRefusal) {
+    return rejected(error.message, {retryable: true, deferRetry: true,
+      reasonCode: error.sourcePinRefusal});
+  }
   if (error?.recordChangeOutcome !== RECORD_CHANGE_OUTCOME.UNCONFIRMED ||
       !isRetryableManagedSplitExecutionFailure(error)) {
     return null;
@@ -207,7 +211,8 @@ async function acquireSourceCustody(service, handle, family, recoveredPhases) {
         custody.barrierIndex > handle.replayWatermarkIndex) {
       throw new Error(PARTITION_SERVICE_ERROR_MSG.RECOVERED_MIRROR_CUSTODY_MISMATCH);
     }
-    if (custody.workflowFenceToken === handle.metadata.workflowFenceToken) return;
+    assertCertifiedSnapshotWatermark(service, handle.metadata, family, handle.snapshotBarrierIndex);
+    // Re-propose on the new live cohort even when the workflow fence is unchanged.
   } else {
     handle.snapshotBarrierIndex = resolveSnapshotBarrierIndex(service);
   }

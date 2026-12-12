@@ -1,6 +1,7 @@
 import {test} from '../../src/test-helpers/tap.js';
 import {SPLIT_ACK_STATUS, SPLIT_PARTICIPANT_PREFIX} from '../../src/partition/split-ack-constants.js';
 import {PARTITION_TRANSITION_STATE} from '../../src/partition/partition-constants.js';
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {buildWorkflow} from './managed-split-workflow-test-helpers.js';
 import {buildMergeWorkflow} from './managed-merge-workflow-test-helpers.js';
 import {openDescriptorRecordStore, parsePartitionTransition, readAuthoritativelyFrom} from './workflow-record-sqlite-world.js';
@@ -40,7 +41,9 @@ test('a lost sibling restore reply is owned through restart with no child descri
   const {workflowAttempt, workflowFenceToken, targetPartitionIds} = store.metadata();
   const send = (status) => original.acknowledgeSourceParticipant(workflowId, {
     participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, status, attempt: workflowAttempt,
-    fenceToken: workflowFenceToken, acknowledgedAt: now});
+    fenceToken: workflowFenceToken, acknowledgedAt: now,
+    ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ?
+      {checkpoint: fixtureSplitReadyCheckpoint(store.metadata())} : {})});
   const promote = original.promoteSiblingPartitionVersion.bind(original);
   original.promoteSiblingPartitionVersion = async (workflow, subject) => {
     t.same(store.metadata().splitIssuedSiblings, [subject], 'TABLES contains the preimage before the first promotion');

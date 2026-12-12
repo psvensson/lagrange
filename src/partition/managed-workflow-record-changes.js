@@ -107,7 +107,8 @@ function phaseMonotonicChange(change) {
       return refuseRecordChange(SPLIT_FAILURE_PENDING);
     }
     if (!isCutoverRegression(stored?.state ?? null, next.status)) {
-      return withMergeTargetCleanupDecision(workflow, withSplitCleanupDecision(workflow, next));
+      return withMergeTargetCleanupDecision(workflow, withSplitCleanupDecision(workflow, next),
+        stored?.row);
     }
     return refuseRecordChange(RECORD_CHANGE_REFUSAL.STATE_NOT_EXPECTED,
       {from: stored.state, to: next.status});

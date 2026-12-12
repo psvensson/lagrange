@@ -8,9 +8,11 @@
  * the partition state machine, including across snapshot installation.
  */
 
+import {SOURCE_PIN_REFUSAL} from './partition-committed-statement-outcome-constants.js';
+import {readSourceTransactionExclusion} from './partition-source-transaction-exclusion.js';
 import {readMirrorReplayCommandsIn} from './partition-mirror-effect-retention.js';
 import {TABLES} from '../constants/tables.js';
-import {assertAppliedMirrorEffect} from './partition-mirror-custody-codec.js';
+import {assertAppliedMirrorEffect, canAssumeMirrorCustody} from './partition-mirror-custody-codec.js';
 import {
   committedStatementEntryKey,
   readCommittedStatementOutcome,
@@ -38,6 +40,33 @@ function resolveSnapshotBarrierIndex(service) {
   return Number.isSafeInteger(appliedIndex) && appliedIndex > 0 ?
     appliedIndex :
     null;
+}
+
+// A fresh or recovered image must cover the original transaction-excluding
+// apply. The actual SQLite view watermark still determines mirror replay.
+function assertCertifiedSnapshotWatermark(service, metadata, family, watermark) {
+  const certificate = readSourceTransactionExclusion(service);
+  if (!certificate || !canAssumeMirrorCustody(certificate.custody, {...metadata, family}) ||
+      !Number.isSafeInteger(watermark) || watermark < certificate.pinIndex) {
+    throw Object.assign(new Error(SOURCE_PIN_REFUSAL.UNCERTIFIED),
+      {sourcePinRefusal: SOURCE_PIN_REFUSAL.UNCERTIFIED});
+  }
+  return watermark;
+}
+
+function certifiedSnapshotWatermarkIn(snapshot, partitionId, metadata, family) {
+  const view = {db: snapshot, partitionId};
+  const applied = Number(readPartitionAppliedIndex(view));
+  return assertCertifiedSnapshotWatermark(view, metadata, family, applied);
+}
+
+function certifiedCatchupCheckpoint(service, handle, family, checkpointField) {
+  const {metadata, snapshotBarrierIndex, replayWatermarkIndex} = handle;
+  assertCertifiedSnapshotWatermark(service, metadata, family, snapshotBarrierIndex);
+  const proof = readSourceTransactionExclusion(service);
+  const cursor = buildReplayCursorCheckpoint(
+    checkpointField, snapshotBarrierIndex, replayWatermarkIndex);
+  return {...cursor, sourceTransactionExclusion: {partitionId: service.partitionId, ...proof}};
 }
 
 /**
@@ -164,5 +193,6 @@ export {
   findDurableMirrorTransitionForService,
   loadDurableDeltasBehindWatermark,
   normalizeReplayCursor,
-  resolveSnapshotBarrierIndex,
+  resolveSnapshotBarrierIndex, assertCertifiedSnapshotWatermark, certifiedSnapshotWatermarkIn,
+  certifiedCatchupCheckpoint,
 };

@@ -27,6 +27,7 @@
 //   test/partition/partition-transaction-replicated-apply-v3.test.js,
 //   test/query/scenario-a-transaction-coordination-fast-path.test.js.
 
+import {readSourceTransactionExclusion} from './partition-source-transaction-exclusion.js';
 import {PARTITION_CDC_ADMISSION_STATE, admitCdcOwedWork, settleCdcOwedRefusal} from
   './partition-cdc-owed-admission.js';
 import {ERRORS} from '../constants/errors.js';
@@ -319,6 +320,15 @@ function applyParticipantPrepare(service, committed) {
   const row = readParticipantTransactionRow(service.db, command);
   if (row !== null) {
     return prepareOverRow(service, committed, row);
+  }
+  return prepareNewParticipant(service, committed);
+}
+
+function prepareNewParticipant(service, committed) {
+  const {command} = committed;
+  if (readSourceTransactionExclusion(service) !== null) {
+    return consumedRefusal(service, committed, CODE.TOPOLOGY_TRANSITION_ACTIVE,
+      {deferRetry: true, ...participantOutcomeOf(null)});
   }
   if (preparedDigestOf(command.operationsText, command.validationText) !==
       command.preparedDigest) {

@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {INITIAL_PARTITION_IDS, PARTITIONS_SCHEMA, SYSTEM_TABLE_NAME} from '../../src/bootstrap/system-table-schemas-constants.js';
 import {PARTITION_TRANSITION_STATE} from '../../src/partition/partition-constants.js';
-import {ManagedMergeWorkflowExecutionGateMethods} from '../../src/partition/managed-merge-workflow-execution-gate-methods.js';
-import {ManagedMergeWorkflowPersistenceMethods} from '../../src/partition/managed-merge-workflow-persistence-methods.js';
 import {ManagedSplitWorkflowExecutionGateMethods} from '../../src/partition/managed-split-workflow-execution-gate-methods.js';
 import {submitSplitSiblingDescriptor} from '../../src/partition/managed-split-sibling-descriptor.js';
 import {countCdcObligations} from '../../src/partition/partition-cdc-obligation-ledger.js';
@@ -13,6 +11,7 @@ import {SIBLING_DESCRIPTOR_ACTION as ACTION, siblingDescriptorStatement} from '.
 import {deriveParticipantEntryId, SPLIT_DESCRIPTOR_ERROR, splitDescriptorWriteKey} from '../../src/partition/partition-split-descriptor-command.js';
 import {buildPartitionWriteEntry} from '../../src/partition/partition-write-kernel.js';
 import {selectRows, withSurface} from '../query/unknown-outcome-surface-fixture.js';
+import {buildMergeWorkflow} from './managed-merge-workflow-test-helpers.js';
 import {applyCommitted, clearFixtureSingletons, resetFixtureSingletons,
   shutdownAll, startLeader} from '../test-helpers/participant-transaction-fixture.js';
 
@@ -32,10 +31,34 @@ const workflow = (status) => ({tableId, workflowId, status, metadata: {
 }});
 const intent = (action) => ({action, tableId, workflowId, workflowAttempt, ...sibling});
 
+async function promoteAndReproveMergeSibling(cdcIntegrationService, row) {
+  const restored = row(sibling.partitionId);
+  let now = 1234;
+  const {workflow: merge} = buildMergeWorkflow({
+    cdcIntegrationService, getPartitionInfo: row, now: () => now,
+  });
+  const plan = {tableId, workflowId: 'merge-invoices', workflowAttempt: workflowAttempt + 1,
+    activeVersion: sibling.priorVersion, targetVersion: sibling.targetVersion};
+  try {
+    await merge.promoteSiblingPartitionVersion(sibling.partitionId, plan);
+    const promoted = row(sibling.partitionId);
+    assert.deepEqual(promoted, {...restored, partition_version: plan.targetVersion,
+      split_descriptor_attempt: plan.workflowAttempt, updated_at: now});
+    now += 1;
+    await merge.promoteSiblingPartitionVersion(sibling.partitionId, plan);
+    assert.deepEqual(row(sibling.partitionId), promoted);
+    return promoted;
+  } finally {
+    merge.shutdown();
+  }
+}
+
 test('a restored sibling keeps a later MERGE epoch on redelivery of the old committed restore',
-  {timeout: 120000}, async () => withSurface([TABLE], async ({of, gateway, deliveries}) => {
+  {timeout: 120000}, async () => withSurface([TABLE], async (surface) => {
+    const {of, gateway, deliveries, cdcIntegrationService} = surface;
     const {dbPath} = of(TABLE);
-    const row = () => selectRows(dbPath, 'SELECT * FROM partitions WHERE partition_id = ?', [sibling.partitionId])[0];
+    const row = (id = sibling.partitionId) =>
+      selectRows(dbPath, 'SELECT * FROM partitions WHERE partition_id = ?', [id])[0];
     assert.equal((await gateway.insertSystemTableRow(TABLE, seed)).success, true);
     const owner = {getControlPlaneSystemTableGateway: () => gateway,
       buildManagedSplitMutationOptions:
@@ -63,17 +86,7 @@ test('a restored sibling keeps a later MERGE epoch on redelivery of the old comm
     assert.deepEqual(restore.splitDescriptorReceipt, {...intent(ACTION.FINALIZE), disposition: 'restored'});
     assert.equal(row().partition_version, sibling.priorVersion);
     assert.equal(row().split_descriptor_attempt, workflowAttempt);
-    // Use the actual MERGE carry-forward writer. Its update recreates the
-    // complete SQL predicate of the delayed restore, including A's tag.
-    await ManagedMergeWorkflowPersistenceMethods.prototype.promoteSiblingPartitionVersion.call({
-      getControlPlaneSystemTableGateway: () => gateway, now: () => 1234, logger: {info() {}},
-      buildManagedMergeMutationOptions:
-        ManagedMergeWorkflowExecutionGateMethods.prototype.buildManagedMergeMutationOptions,
-    }, sibling.partitionId, sibling.targetVersion);
-    const newer = row();
-    assert.equal(newer.partition_version, sibling.targetVersion);
-    assert.equal(newer.split_descriptor_attempt, workflowAttempt);
-    assert.equal(newer.updated_at, 1234);
+    const newer = await promoteAndReproveMergeSibling(cdcIntegrationService, row);
     const replay = await submitSplitSiblingDescriptor(owner, failed, sibling, ACTION.FINALIZE);
     assert.deepEqual(replay.splitDescriptorReceipt, restore.splitDescriptorReceipt);
     assert.equal(replay.logIndex, restore.logIndex);

@@ -10,7 +10,7 @@ releases without a compatibility guarantee.
 
 ## [Unreleased]
 
-## [0.4.4] — 2026-12-08
+## [0.4.4] — 2026-12-12
 
 ### Added
 - **Scenario B v3 7-node matched-budget crossover benchmark harness and GCP spend custody (`test/distributed/harness/`, `docs/benchmarks/`):**
@@ -25,6 +25,8 @@ releases without a compatibility guarantee.
   accelerates fresh cluster formation under the 240 s comparative readiness contract by removing duplicate local CDC applies, eliminating main-thread ELU churn during startup, memoizing readiness snapshot inputs per live `clusterIncarnationFence`, and serializing `reconcileReservations()` in single-flight.
 
 ### Fixed
+- Managed splits and merges wait for prepared transactions and locking reads on each source before taking its first snapshot. An acknowledged transaction is included in the replacement partitions even when its commit was delayed during cutover.
+- Replica maintenance and seed registration use the scheduler supplied by the replica or node. Cooperative maintenance yields preserve the native event-loop check phase and seed election fairness.
 - **Bulk-load Raft snapshot-cadence event-loop starvation and write-key normalization overhead (`src/raft/`, `src/query/`):**
   replaces full `_raft_rs_log` payload materialization in `RaftRsDurableStore` metadata checks (`hasDurableRecordIn`, `readDurableMetadataIn`, `OCTET_LENGTH(data)`) with O(1)-heap readers; prevents 1 s SHA-256 re-hashing of mirror-barrier-pinned checkpoints with a 25 ms racy-stat guard and bounded descriptor tracking while re-establishing authoritative checkpoint integrity at compaction; eliminates per-cell `:memory:` SQLite database churn during write-key extraction via the exact SQLite §3.1 affinity fast path; and eliminates control-plane readiness-lease renewal starvation under sustained bulk ingestion and organic splitting.
 - **Split-replica promotion integrity, retired worker claim release, and post-abort fresh child IDs (`src/rebalancer/`, `src/control-plane/`, `src/node/`, `src/partition/`):**

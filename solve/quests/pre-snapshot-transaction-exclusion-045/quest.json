@@ -1,0 +1,19 @@
+{
+  "schema": "solve-quest/2",
+  "id": "pre-snapshot-transaction-exclusion-045",
+  "class": "fix",
+  "statement": "An explicit transaction which the original source prepared and later acknowledges as committed remains visible following a managed split or merge. Source snapshot custody orders PREPARE and reservation admission with the actual applied source fence, so an uncovered acknowledged transaction cannot sit beyond the captured and replayable source image. Preserve aborted-source service and source recovery across restart.",
+  "doneWhen": {
+    "probe": "test-receipt",
+    "args": {
+      "file": "solve/quests/pre-snapshot-transaction-exclusion-045/evidence/receipt.json",
+      "requiredReceipts": [
+        "acknowledged-transaction-survives-split",
+        "live-source-control-unchanged",
+        "committed-pin-orders-admission",
+        "source-lifecycle-and-merge"
+      ]
+    }
+  },
+  "sealedAt": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38"
+}

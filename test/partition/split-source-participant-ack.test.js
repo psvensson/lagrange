@@ -1,5 +1,11 @@
-import {sourceMirrorReservationFixture} from './source-mirror-reservation-fixture.js';
+import Database from 'better-sqlite3';
+import {
+  admittedMirrorSource,
+  certifyMirrorFixtureSource,
+  sourceMirrorReservationFixture,
+} from './source-mirror-reservation-fixture.js';
 import {formAdmittedGroup} from './partition-admitted-group-fixture.js';
+import {resumeFixtureParticipantAdmission} from '../test-helpers/participant-transaction-fixture.js';
 /**
  * Tests proving PartitionService acts as a source-execution participant
  * that reports typed acknowledgements instead of owning split phase
@@ -17,6 +23,7 @@ import {test} from '../../src/test-helpers/tap.js';
 import {
   PARTITION_TRANSITION_STATE,
   PARTITION_TRANSITION_METADATA_FIELD,
+  WORKFLOW_FAMILY,
 } from '../../src/partition/partition-constants.js';
 import {
   PARTITION_SERVICE_ERROR_MSG,
@@ -259,7 +266,10 @@ test('runSplitReplicationWorkflow emits ' +
   const ackStatuses = [];
   const advanceCalls = [];
 
-  const metadata = buildMetadata();
+  const metadata = {...buildMetadata(), workflowAttempt: 1, workflowFenceToken: 1};
+  const source = await admittedMirrorSource(t, FIXTURE_PARTITION_ID,
+    [{name: 'id', type: 'TEXT', primaryKey: true}]);
+  await certifyMirrorFixtureSource(source, metadata, WORKFLOW_FAMILY.SPLIT);
 
   const context = {
     partitionId: FIXTURE_PARTITION_ID,
@@ -299,22 +309,15 @@ test('runSplitReplicationWorkflow emits ' +
       },
     },
     logger: {info() {}},
-    dbPath: ':memory:',
-    db: {prepare: () => ({all: () => []})},
-    tableName: 'test_table',
-    // Stub methods used by the workflow
+    db: source.db,
+    tableName: source.tableName,
+    // Keep the worker's certificate and cursor reads, with no row transport.
     openSplitSnapshotDatabase() {
-      return {
-        prepare: () => ({all: () => []}),
-        close() {},
-      };
+      return new Database(source.dbPath, {readonly: true});
     },
     async backfillSplitSnapshot() {},
     async flushSplitReplicationQueue() {},
-    seedSplitReplayCursorFromDurableLog(splitReplication) {
-      splitReplication.snapshotBarrierIndex = null;
-      splitReplication.replayWatermarkIndex = null;
-    },
+    seedSplitReplayCursorFromDurableLog: source.seedSplitReplayCursorFromDurableLog,
     async markSplitCutoverActive(meta) {
       const splitWorkflow =
         this.sqlQueryEngine?.managedSplitWorkflow;
@@ -378,6 +381,7 @@ async (t) => {
   });
   try {
     const [service] = group.services;
+    await resumeFixtureParticipantAdmission(service);
     service.sqlQueryEngine = {managedSplitWorkflow: {
       reserveSourceMirrorCustody: sourceMirrorReservationFixture(),
       async acknowledgeSourceParticipant() {

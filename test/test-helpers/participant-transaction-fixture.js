@@ -510,7 +510,7 @@ async function startLeader(extra, partitionId = PARTITION_ID) {
 }
 
 function setFixtureParticipantMembership(leader, memberIds,
-  membershipGenerationIndex) {
+  membershipGenerationIndex, learnerReplicaIds = []) {
   const port = leader.controllablePort;
   if (!port || !Array.isArray(memberIds) || memberIds.length === 0 ||
       !Number.isSafeInteger(membershipGenerationIndex) ||
@@ -518,12 +518,13 @@ function setFixtureParticipantMembership(leader, memberIds,
     throw new Error('fixture participant membership requires current members and generation');
   }
   const identities = {};
-  const voters = memberIds.map((replicaId) => {
+  const peerIdentity = (replicaId) => {
     const peerId = deriveRaftRsPeerId(replicaId);
     identities[peerId] = replicaId;
     return peerId;
-  });
-  const confState = deepFreeze({voters, votersOutgoing: [], learners: [],
+  };
+  const confState = deepFreeze({voters: memberIds.map(peerIdentity), votersOutgoing: [],
+    learners: learnerReplicaIds.map(peerIdentity),
     learnersNext: []});
   port.fixtureParticipantMembership = deepFreeze({confState, identities});
   port.configurationKey = raftRsConfStateKey(confState);
@@ -543,11 +544,11 @@ function changeFixtureParticipantMembership(leader, replicaId = REPLICAS[1]) {
     memberIds: [...memberIds]});
 }
 
-async function resumeFixtureParticipantAdmission(leader) {
+async function resumeFixtureParticipantAdmission(leader, {learnerReplicaIds = []} = {}) {
   const port = leader.controllablePort;
   if (port) {
     setFixtureParticipantMembership(leader, [leader.replicaId],
-      port.committedIndex);
+      port.committedIndex, learnerReplicaIds);
     port.committedMembershipHandler = () => deepFreeze({
       kind: COMMITTED_MEMBERSHIP_ANSWER_KIND.COMMITTED,
       ...port.fixtureParticipantMembership.confState,

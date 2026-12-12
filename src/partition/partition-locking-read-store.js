@@ -47,6 +47,8 @@ const RESERVATION_SQL = Object.freeze({
   SELECT_TABLE_ALL:
     'SELECT row_key, transaction_id, expires_at FROM _lagrange_locking_read_reservations ' +
     'WHERE partition_id = ? AND table_name = ?',
+  SELECT_PARTITION_EXISTS:
+    'SELECT 1 FROM _lagrange_locking_read_reservations WHERE partition_id = ? LIMIT 1',
   SELECT_TX_EXISTS:
     'SELECT 1 AS held FROM _lagrange_locking_read_reservations WHERE transaction_id = ? LIMIT 1',
   SELECT_PARTITION_TX_EXISTS:
@@ -92,6 +94,13 @@ function dbFailure(error, extra = {}) {
 
 function dbCheckFailure(error) {
   return {error: true, conflict: false, message: dbErrorMessage(error), cause: error};
+}
+
+// The store is opened with the participant transaction store on this replica.
+// A missing table or failed read cannot certify an empty source census.
+export function hasSourceLockingReadReservations(db, partitionId) {
+  return Boolean(sqliteConnectionState(db).statement(RESERVATION_SQL.SELECT_PARTITION_EXISTS)
+    .get(partitionId));
 }
 
 /**

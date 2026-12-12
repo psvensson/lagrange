@@ -482,7 +482,7 @@ test(
       let terminalMetadata = {...abortedMeta, mirrorExecutionEnded: true, mirrorCustodyGrants: [
         {partitionId, fence: abortedMeta.workflowFenceToken + 1},
       ]};
-      const terminalRow = () => ({table_id: userTableName, partition_transition_state: 'failed',
+      const terminalRow = () => ({table_id: userTableName, active_partition_version: 1, partition_transition_state: 'failed',
         pending_partition_version: null, partition_transition_generation: 7,
         partition_transition_metadata: JSON.stringify(terminalMetadata)});
       const releaseOwner = initialLeader.sqlQueryEngine.managedSplitWorkflow;
@@ -515,6 +515,7 @@ test(
       thirdReplica = await group.reopen(2);
       await transferGroupLeadership(group, initialLeader, thirdReplica);
       await settleGroupLeader(group, thirdReplica);
+      await resumeFixtureParticipantGroupAdmission(group.services, group.waitFor);
       thirdReplica.sqlQueryEngine = {managedSplitWorkflow: releaseOwner};
       assert.equal(readDurableMirrorRetentionCustodyIn(thirdReplica.db), null);
       await assert.rejects(replicateSourceMirrorRetentionCustody(thirdReplica, abortedMeta,
@@ -691,7 +692,7 @@ test(
         managedSplitWorkflow: {
           reserveSourceMirrorCustody: sourceMirrorReservationFixture(),
           readAuthoritativeWorkflowRecord: async () => ({...terminalRow(),
-            partition_transition_state: 'split_cutover_active',
+            active_partition_version: 2, partition_transition_state: 'split_cutover_active',
             partition_transition_metadata: JSON.stringify(terminalMetadata)}),
           getControlPlaneSystemTableGateway: releaseOwner.getControlPlaneSystemTableGateway,
           async acknowledgeSourceParticipant(_workflowId, ack) {

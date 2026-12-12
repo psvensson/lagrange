@@ -14,7 +14,7 @@ import {deepFreeze} from '../raft/raft-operation-port.js';
 import {PARTITION_SERVICE_EVENT, PARTITION_WRITE_LEADERSHIP_REFUSAL} from
   './partition-service-constants.js';
 import {participantConnectionStampOf} from './partition-participant-transaction-connection.js';
-import {participantReleaseGenerationValid, releaseCensusDefect,
+import {participantReleaseGenerationValid, releaseCensusDefect, releaseIdentityOf,
   sameReplicaGeneration} from './partition-participant-release-contract.js';
 import {hasParticipantSession} from './partition-participant-transaction-session.js';
 import {readPreparedParticipantIds, readPartitionWriteOrigin} from
@@ -290,7 +290,10 @@ async function resumeParticipantCutoverAdmission(handler, service, request) {
       !authorityMatchesSettledStatus(status, authority) ||
       !finalResumeFactsMatch(handler, service, facts, request, status)) return OUTCOME.STALE;
   ADMISSIONS.set(service, Object.freeze({...current, state: ADMISSION.OPEN,
-    releaseId: request.release.releaseId, proof: Object.freeze({term: status.term,
+    releaseId: request.release.releaseId, buildDigest: facts.buildDigest,
+    sourceCohortComplete: request.census.length ===
+      facts.membership.voters.length + facts.membership.learners.length,
+    proof: Object.freeze({term: status.term,
       leaderId: status.leaderId, configurationKey: status.configurationKey,
       membershipGenerationIndex: status.membershipGenerationIndex,
       runtimeGeneration: status.runtimeGeneration,
@@ -302,6 +305,24 @@ async function resumeParticipantCutoverAdmission(handler, service, request) {
   return OUTCOME.RESUMED;
 }
 
+// A source capture needs the grant to cover every voter and learner.
+// Recheck its owner and membership in the turn that issues the proposal.
+function sourceSnapshotBuildGrantIsCurrent(service) {
+  const current = participantReleaseAdmissionOf(service);
+  if (current.state !== ADMISSION.OPEN || current.sourceCohortComplete !== true) return false;
+  const status = service.raft.readStatus();
+  const authority = service.raft.observeCurrentAuthority();
+  if (!authorityMatchesSettledStatus(status, authority) || status.confChangePending !== false ||
+      status.leaderId !== service.replicaId ||
+      !admissionProofMatchesStatus(current.proof, status)) {
+    return false;
+  }
+  const release = releaseIdentityOf({partitionId: service.partitionId,
+    targetBuildDigest: current.buildDigest, configurationKey: status.configurationKey,
+    membershipGenerationIndex: status.membershipGenerationIndex});
+  return release !== null && release.releaseId === current.releaseId;
+}
+
 function pausedWriteAnswerOf(service) {
   if (participantCutoverPauseOf(service) === null) return null;
   return {success: false, error: ERRORS.WRITE_CUTOVER_PAUSED,
@@ -311,7 +332,7 @@ function pausedWriteAnswerOf(service) {
 }
 
 export {
-  authorityMatchesSettledStatus,
+  authorityMatchesSettledStatus, sourceSnapshotBuildGrantIsCurrent,
   invalidateParticipantReleaseAdmission, participantCutoverPauseOf,
   participantReleaseAdmissionOf, pausedWriteAnswerOf, raiseParticipantCutoverPause,
   readParticipantReleaseFacts, readParticipantReleaseObservationAssessment,

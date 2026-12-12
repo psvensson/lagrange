@@ -1,3 +1,4 @@
+import {hasUncertifiedCatchup} from './partition-source-snapshot-checkpoint.js';
 import {readParticipantCurrentStatus} from '../workflow/workflow-constants.js';
 import {RECORD_CHANGE_REFUSAL} from './managed-workflow-record-store.js';
 import {generationOf, storedTransitionOf} from './managed-workflow-record-bytes.js';
@@ -152,7 +153,9 @@ function preCutoverMergeWork(metadata) {
   }
   const allCaughtUp = metadata.sourcePartitionIds.length > 0 &&
     sourceStatuses.every((status) => MERGE_ACK_CATCHUP_SATISFIED_STATUSES.has(status));
-  return allCaughtUp ?
+  const uncertified = hasUncertifiedCatchup(metadata, WORKFLOW_FAMILY.MERGE,
+    (key) => metadata.participants?.[key]);
+  return allCaughtUp || uncertified ?
     {retiring: true, family: WORKFLOW_FAMILY.MERGE, workflowId: metadata.workflowId,
       retiringPartitionIds: [], attempt: metadata.workflowAttempt, cutover: true} :
     null;
@@ -163,10 +166,12 @@ function mergeWorkIn(row) {
   const metadata = record?.metadata;
   if (!Array.isArray(metadata?.sourcePartitionIds)) return null;
   if (record.state === PARTITION_TRANSITION_STATE.FAILED) {
-    const {pendingTargets, decisionFence} = mergeTargetCleanupRecord(metadata, row.table_id);
-    return {retiring: pendingTargets.length > 0, family: WORKFLOW_FAMILY.MERGE, aborted: true,
+    const {pendingTargets, pendingSiblings = [], decisionFence} =
+      mergeTargetCleanupRecord(metadata, row.table_id);
+    return {retiring: pendingTargets.length + pendingSiblings.length > 0,
+      family: WORKFLOW_FAMILY.MERGE, aborted: true,
       workflowId: metadata.workflowId, attempt: metadata.workflowAttempt, decisionFence,
-      retiringPartitionIds: [...pendingTargets], manifest: true};
+      retiringPartitionIds: [...pendingSiblings, ...pendingTargets], manifest: true};
   } else if (PRE_CUTOVER_MERGE_STATES.has(record.state)) {
     return preCutoverMergeWork(metadata);
   }

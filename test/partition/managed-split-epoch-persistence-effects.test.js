@@ -1,6 +1,7 @@
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {issueSplitSiblingPlan} from '../../src/partition/managed-split-sibling-plan.js';
 import {openDescriptorRecordStore, parsePartitionTransition, readAuthoritativelyFrom} from './workflow-record-sqlite-world.js';
-import {registerFromRecordAsRead} from './workflow-record-test-support.js';
+import {recordParticipant, registerFromRecordAsRead} from './workflow-record-test-support.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {TABLES} from '../../src/constants/index.js';
 import {
@@ -138,7 +139,7 @@ test('split cutover: routine transitions and the epoch flip both answer at ' +
   await registerFromRecordAsRead(workflow, record);
   // Claim durable ownership so the fenced advance path holds a live
   // lease (the claim lands its own durable write through the same row).
-  await workflow.claimSplitWorkflowOwnership(record.workflowId);
+  const {workflow: claimed} = await workflow.claimSplitWorkflowOwnership(record.workflowId);
 
   await workflow.advanceSplitPhase(
     record.workflowId,
@@ -155,6 +156,12 @@ test('split cutover: routine transitions and the epoch flip both answer at ' +
     'a routine transition carries no visibility opt-out',
   );
 
+  await recordParticipant(workflow, record.workflowId, {
+    participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
+    status: SPLIT_ACK_STATUS.CATCHUP_READY,
+    fenceToken: claimed.fenceToken,
+    checkpoint: fixtureSplitReadyCheckpoint(claimed.metadata),
+  });
   await workflow.advanceSplitPhase(
     record.workflowId,
     PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
@@ -215,7 +222,9 @@ async function openCutoverWorld(t) {
   const live = await registerFromRecordAsRead(workflow, record);
   for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED, SPLIT_ACK_STATUS.CATCHUP_READY]) {
     const ack = await workflow.workflowCoordinator.acknowledgeParticipant(record.workflowId, {
-      participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, status, fenceToken: live.fenceToken});
+      participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, status, fenceToken: live.fenceToken,
+      ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ?
+        {checkpoint: fixtureSplitReadyCheckpoint(store.metadata())} : {})});
     if (ack.result !== 'accepted') throw new Error(JSON.stringify(ack));
   }
   return {workflow, store, workflowId: record.workflowId};

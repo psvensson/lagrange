@@ -1,9 +1,14 @@
+import {committedCaptureAbort, uncertifiedCaptureAbortStep} from
+  './managed-workflow-source-capture.js';
+import {sameMergeSiblings} from './managed-merge-target-cleanup.js';
+import {workflowHasUncertifiedCatchup} from './partition-source-snapshot-checkpoint.js';
 import {PRESSURE_GOVERNOR_ACTION, PRESSURE_WORK_CLASS, PressureGovernor} from
   '../control-plane/pressure-governor.js';
 import {PARTICIPANT_ACK_FIELD, PARTICIPANT_ACK_RESULT} from
   '../workflow/workflow-constants.js';
-import {phaseChange, refusedStepAs} from
-  './managed-workflow-record-changes.js';
+import {
+  phaseChange, refusedStepAs,
+} from './managed-workflow-record-changes.js';
 import {
   claimWorkflowOwnershipCore,
   delegateForeignWorkflowToResume,
@@ -12,6 +17,7 @@ import {
 } from './managed-workflow-ownership-core.js';
 import {
   MANAGED_MERGE_ERROR_MSG,
+  WORKFLOW_FAMILY,
   MANAGED_MERGE_LOG_MSG,
   MERGE_OWNER_MANAGED_PHASES,
   PARTITION_TRANSITION_METADATA_FIELD,
@@ -301,6 +307,10 @@ class ManagedMergeWorkflowExecutionGateMethods {
       throw new Error(MANAGED_MERGE_ERROR_MSG.WORKFLOW_NOT_FOUND);
     }
 
+    if (nextPhase === PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE) {
+      return this.applyMergeCutoverIfReady(workflowId);
+    }
+
     return this.runSerializedOwnerStep(workflow.ownerKey, () =>
       this.workflowStepRunner.runStep({
         workflowId,
@@ -552,6 +562,9 @@ class ManagedMergeWorkflowExecutionGateMethods {
       );
       return false;
     }
+    if (workflowHasUncertifiedCatchup(workflow, WORKFLOW_FAMILY.MERGE)) {
+      return this.applyMergeCutoverStep(workflowId, workflow.ownerKey);
+    }
     if (!this.areAllMergeSourcesAtStatus(
       workflow,
       MERGE_ACK_CATCHUP_SATISFIED_STATUSES,
@@ -601,7 +614,7 @@ class ManagedMergeWorkflowExecutionGateMethods {
    * @private
    */
   async applyMergeCutoverStep(workflowId, ownerKey) {
-    return this.runSerializedOwnerStep(ownerKey, () =>
+    const result = await this.runSerializedOwnerStep(ownerKey, () =>
       this.workflowStepRunner.runStep({
         workflowId,
         ownerKey: ownerKey + MERGE_OWNER_STEP_LANE_SUFFIX,
@@ -612,6 +625,9 @@ class ManagedMergeWorkflowExecutionGateMethods {
           const ownership = await this.renewMergeWorkflowOwnership(
             workflowId,
           );
+          const abort = uncertifiedCaptureAbortStep(currentWorkflow, WORKFLOW_FAMILY.MERGE,
+            PRE_CUTOVER_MERGE_STATES, ownership);
+          if (abort) return abort;
           if (!this.isMergeCutoverAdmissible(currentWorkflow)) {
             this.logger.warn(MANAGED_MERGE_LOG_MSG.PHASE_ADVANCE_REFUSED, {
               workflowId,
@@ -620,19 +636,8 @@ class ManagedMergeWorkflowExecutionGateMethods {
             });
             return {result: false};
           }
-          const siblingPartitionIds =
-            this.resolveCutoverSiblingPartitionIds(currentWorkflow);
-          const targetVersion = Number(
-            currentWorkflow.metadata?.[
-              PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION
-            ],
-          );
-          for (const siblingPartitionId of siblingPartitionIds) {
-            await this.promoteSiblingPartitionVersion(
-              siblingPartitionId,
-              targetVersion,
-            );
-          }
+          const attempt = currentWorkflow.metadata.workflowAttempt;
+          const siblingPartitionIds = await this.promoteMergeSiblings(currentWorkflow);
           return {
             nextStep: PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
             reason: PARTITION_TRANSITION_STATE.MERGE_CUTOVER_ACTIVE,
@@ -646,24 +651,20 @@ class ManagedMergeWorkflowExecutionGateMethods {
                   this.now(),
                 [PARTITION_TRANSITION_METADATA_FIELD.SIBLING_PARTITION_IDS]:
                   siblingPartitionIds,
-              }, (record) => this.isMergeCutoverAdmissible(record)),
+              }, (record) => record.metadata.workflowAttempt === attempt &&
+                sameMergeSiblings(record.metadata, siblingPartitionIds) &&
+                this.isMergeCutoverAdmissible(record)),
             result: true,
           };
         },
       }).catch(refusedStepAs(false)),
     );
-  }
-
-  /**
-   * Pre-cutover with every source caught up (the projection or a record).
-   * @param {Object} workflow
-   * @return {boolean}
-   * @private
-   */
-  isMergeCutoverAdmissible(workflow) {
-    return PRE_CUTOVER_MERGE_STATES.has(workflow.status) &&
-      this.areAllMergeSourcesAtStatus(workflow,
-        MERGE_ACK_CATCHUP_SATISFIED_STATUSES);
+    if (result === true || result === false) return result;
+    const workflow = this.resolveWorkflowState(workflowId);
+    if (committedCaptureAbort(workflow, result)) {
+      await this.resumeAbortedMergeCleanup(workflowId, workflow);
+    }
+    return false;
   }
 
   /**

@@ -1,6 +1,8 @@
 import {
   MERGE_TARGET_CLEANUP_DECISION_MOVED,
   markMergeTargetCleaned,
+  markMergeSiblingRestored,
+  mergeSiblingPlan,
   mergeTargetCleanupRecord,
 } from './managed-merge-target-cleanup.js';
 import {
@@ -393,8 +395,7 @@ class ManagedMergeWorkflowDissolutionMethods {
     }
     const abortedWorkflow = this.resolveWorkflowState(workflowId);
     if (!this.isMergeWorkflowStateUnavailable(abortedWorkflow)) {
-      await this.teardownAbortedMergeTarget(workflowId, abortedWorkflow);
-      await this.restoreAbortedMergeSiblings(abortedWorkflow);
+      await this.resumeAbortedMergeCleanup(workflowId, abortedWorkflow);
     }
     this.logger.error(MANAGED_MERGE_LOG_MSG.MERGE_ABORTED_ON_SOURCE_FAILURE, {
       workflowId,
@@ -436,17 +437,18 @@ class ManagedMergeWorkflowDissolutionMethods {
     };
   }
 
-  /**
-   * Tear down the provisioned merged target of an aborted merge: dispatch
-   * replica removal for its raft group and delete its descriptor row. The
-   * abort transition has already withdrawn the pending epoch, so even a
-   * failed teardown leaves the target non-authoritative.
-   * @param {string} workflowId
-   * @param {Object} workflow - Workflow snapshot at abort time.
-   * @return {Promise<void>}
-   * @private
-   */
-  async acknowledgeAbortedMergeTargetCleaned(workflow, targetPartitionId) {
+  async resumeAbortedMergeCleanup(workflowId, live) {
+    const workflow = {...live};
+    if (workflow.workflowId !== workflowId ||
+        workflow.status !== PARTITION_TRANSITION_STATE.FAILED) return;
+    const decision = mergeTargetCleanupRecord(workflow.metadata, workflow.tableId);
+    for (const partitionId of decision.pendingSiblings || []) {
+      await this.restoreAbortedMergeSibling(workflow, decision, partitionId);
+    }
+    await this.teardownAbortedMergeTarget(workflowId, workflow);
+  }
+
+  async acknowledgeAbortedMergeCleanup(workflow, partitionId, markCleaned) {
     const decision = mergeTargetCleanupRecord(workflow.metadata, workflow.tableId);
     return this.workflowCoordinator.updateWorkflow(workflow.workflowId, (record) => {
       if (record.status !== PARTITION_TRANSITION_STATE.FAILED ||
@@ -454,7 +456,7 @@ class ManagedMergeWorkflowDissolutionMethods {
           record.metadata.workflowAttempt !== decision.workflowAttempt) {
         return refuseRecordChange(MERGE_TARGET_CLEANUP_DECISION_MOVED, {superseded: true});
       }
-      const next = markMergeTargetCleaned(record, targetPartitionId, decision);
+      const next = markCleaned(record, partitionId, decision);
       if (next === null) {
         return refuseRecordChange(MERGE_TARGET_CLEANUP_DECISION_MOVED, {superseded: true});
       }
@@ -493,7 +495,8 @@ class ManagedMergeWorkflowDissolutionMethods {
                 {retryable: isRetryableDescriptorCleanupResult(deleteResult)},
               );
             }
-            await this.acknowledgeAbortedMergeTargetCleaned(workflow, targetPartitionId);
+            await this.acknowledgeAbortedMergeCleanup(
+              workflow, targetPartitionId, markMergeTargetCleaned);
             this.groupRetirementRedrive.settle(workflowId, targetPartitionId, attempt);
           } catch (error) {
             this.logger.warn(MANAGED_MERGE_LOG_MSG.TARGET_TEARDOWN_FAILED, {
@@ -513,39 +516,30 @@ class ManagedMergeWorkflowDissolutionMethods {
     }
   }
 
-  /**
-   * Restore any carried-forward sibling descriptors back to the active
-   * epoch after an abort. If the cutover step never promoted them this is
-   * a no-op update; if the abort raced a cutover that had already promoted
-   * siblings but was refused, this prevents their key ranges from being
-   * stranded at the withdrawn epoch.
-   * @param {Object} workflow - Workflow snapshot at abort time.
-   * @return {Promise<void>}
-   * @private
-   */
-  async restoreAbortedMergeSiblings(workflow) {
-    const siblingPartitionIds =
-      this.resolveCutoverSiblingPartitionIds(workflow);
-    if (siblingPartitionIds.length === 0) {
-      return;
-    }
-    const activeVersion = this.resolveActivePartitionVersion(
-      this.getTableInfo(workflow.tableName || workflow.tableId),
-    );
-    for (const siblingPartitionId of siblingPartitionIds) {
-      await this.promoteSiblingPartitionVersion(
-        siblingPartitionId,
-        activeVersion,
-      );
-    }
-    this.logger.info(
-      MANAGED_MERGE_LOG_MSG.SIBLINGS_RESTORED_AFTER_ABORT,
-      {
-        workflowId: workflow.workflowId,
-        siblingPartitionIds,
-        activeVersion,
-      },
-    );
+  // Sibling debt is independent of the target group. Neither an unconfirmed
+  // descriptor write nor a lost acknowledgement allows a successor to register.
+  async restoreAbortedMergeSibling(workflow, decision, partitionId) {
+    const {workflowId} = workflow;
+    const {workflowAttempt: attempt, activeVersion} = decision;
+    return this.groupRetirementRedrive.exclusive(`${workflowId}:${partitionId}`, async () => {
+      try {
+        await assertWorkflowRecordHeld(this, workflowId, ABORTED_RECORD_STATES, attempt);
+        const plan = mergeSiblingPlan(workflow, activeVersion);
+        await this.applyMergeSiblingEpoch(partitionId, plan, activeVersion);
+        await this.acknowledgeAbortedMergeCleanup(workflow, partitionId, markMergeSiblingRestored);
+        this.groupRetirementRedrive.settle(workflowId, partitionId, attempt);
+        this.logger.info(MANAGED_MERGE_LOG_MSG.SIBLINGS_RESTORED_AFTER_ABORT, {
+          workflowId, siblingPartitionIds: [partitionId], activeVersion,
+        });
+      } catch (error) {
+        this.logger.warn(MANAGED_MERGE_LOG_MSG.TARGET_TEARDOWN_FAILED,
+          {workflowId, partitionId, error: error?.message || error});
+        reportGroupRetirementFailure(this.groupRetirementRedrive, {
+          workflowId, attempt, partitionId, error,
+          redrive: () => this.restoreAbortedMergeSibling(workflow, decision, partitionId),
+        });
+      }
+    }, {attempt});
   }
 
   /**

@@ -39,6 +39,8 @@ import {replicateSourceMirrorRetentionCustody, readDurableMirrorRetentionCustody
  * handleRetryablePostAdmissionExecutionFailure) after the cutover landed.
  */
 import {formAdmittedGroup} from './partition-admitted-group-fixture.js';
+import {fixtureSourceReadyCheckpoint} from './source-mirror-reservation-fixture.js';
+import {resumeFixtureParticipantAdmission} from '../test-helpers/participant-transaction-fixture.js';
 import {reconcileFailedMirrorCustody} from '../../src/partition/partition-mirror-custody-lifecycle.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {PARTICIPANT_ACK_FIELD} from
@@ -127,7 +129,7 @@ const FAMILY = {
     sources: [SPLIT_SOURCE],
     toCutover: [SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
       SPLIT_ACK_STATUS.CATCHUP_READY].map((status) => ({status,
-      key: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION})),
+      key: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, source: SPLIT_SOURCE})),
     toClear: [SPLIT_ACK_STATUS.CUTOVER_APPLIED,
       SPLIT_ACK_STATUS.CLEANUP_COMPLETED].map((status) => ({status,
       key: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION})),
@@ -167,7 +169,7 @@ const FAMILY = {
     toCutover: [MERGE_ACK_STATUS.SNAPSHOT_STARTED,
       MERGE_ACK_STATUS.CATCHUP_READY].flatMap((status) => [
       FIXTURE_LEFT_PARTITION_ID, FIXTURE_RIGHT_PARTITION_ID].map((id) =>
-      ({status, key: buildMergeSourceParticipantKey(id)}))),
+      ({status, key: buildMergeSourceParticipantKey(id), source: id}))),
     toClear: [MERGE_ACK_STATUS.CUTOVER_APPLIED,
       MERGE_ACK_STATUS.SOURCE_MIRROR_REMOVED].flatMap((status) => [
       FIXTURE_LEFT_PARTITION_ID, FIXTURE_RIGHT_PARTITION_ID].map((id) =>
@@ -214,10 +216,13 @@ function owner(spec, store, options) {
 // The source acknowledgements of `acks`, delivered by the sources.
 async function deliver(spec, workflow, store, acks) {
   const {workflowId, workflowFenceToken} = store.metadata();
-  for (const {status, key} of acks) {
+  for (const {status, key, source} of acks) {
+    const checkpoint = status === SPLIT_ACK_STATUS.CATCHUP_READY ?
+      fixtureSourceReadyCheckpoint(source, store.metadata(), spec === FAMILY.split ? 'split' : 'merge') : null;
     await spec.acknowledge(workflow, workflowId, {
       [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: key,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
+      ...(checkpoint ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]: checkpoint} : {}),
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: workflowFenceToken,
       [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000});
     await turns(50);
@@ -277,6 +282,7 @@ for (const family of Object.keys(FAMILY)) {
       const [source] = group.services;
       source.sqlQueryEngine = isSplit ? {managedSplitWorkflow: workflow} :
         {managedMergeWorkflow: workflow};
+      await resumeFixtureParticipantAdmission(source);
       await replicateSourceMirrorRetentionCustody(source, metadata, {family, barrierIndex: 0});
       sources.push(source);
       const result = isSplit ?
@@ -468,6 +474,7 @@ for (const family of Object.keys(FAMILY)) {
           schema: {columns: [{name: 'id', type: 'TEXT', primaryKey: true}]}}});
       try {
         const [source] = group.services;
+        await resumeFixtureParticipantAdmission(source);
         source.sqlQueryEngine = family === 'split' ? {managedSplitWorkflow: restarted} :
           {managedMergeWorkflow: restarted};
         // The first ACK reaches SQLite, but its reply is lost. The exact

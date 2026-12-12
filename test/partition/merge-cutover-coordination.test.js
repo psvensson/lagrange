@@ -14,6 +14,7 @@ import {
   MANAGED_MERGE_ERROR_MSG,
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
+  WORKFLOW_FAMILY,
 } from '../../src/partition/partition-constants.js';
 import {
   MERGE_ACK_STATUS,
@@ -43,6 +44,7 @@ import {
   createRecordingCdcIntegrationService,
   createThreePartitionInfos,
 } from './managed-merge-workflow-test-helpers.js';
+import {fixtureSourceReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 
 // The factory returns property descriptors (mixin form).
 const routingMethods = Object.defineProperties(
@@ -114,10 +116,14 @@ async function ackSourceThroughGraph(
       ),
     );
   }
-  return workflow.acknowledgeMergeSourceParticipant(
-    workflowId,
-    buildSourceAck(partitionId, status, fenceToken),
-  );
+  const ack = buildSourceAck(partitionId, status, fenceToken);
+  if (status === MERGE_ACK_STATUS.CATCHUP_READY) {
+    const row = await workflow.readAuthoritativeWorkflowRecord('tbl-users');
+    const metadata = JSON.parse(row.partition_transition_metadata);
+    ack[PARTICIPANT_ACK_FIELD.CHECKPOINT] =
+      fixtureSourceReadyCheckpoint(partitionId, metadata, WORKFLOW_FAMILY.MERGE);
+  }
+  return workflow.acknowledgeMergeSourceParticipant(workflowId, ack);
 }
 
 // Read the row on which the recording CDC applies its generation-fenced CAS.

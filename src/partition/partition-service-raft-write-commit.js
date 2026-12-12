@@ -26,7 +26,10 @@ import {PARTICIPANT_TRANSACTION_LOG_MSG} from
   './partition-participant-transaction-constants.js';
 import {PARTITION_CDC_ADMISSION_STATE, admitCdcOwedWork, cdcDrainAdmissionClass} from
   './partition-cdc-owed-admission.js';
-import {pausedWriteAnswerOf} from './partition-participant-transaction-pause.js';
+import {isVersionedSourceCustodyAction} from './partition-mirror-effect-retention.js';
+import {SOURCE_PIN_REFUSAL} from './partition-committed-statement-outcome-constants.js';
+import {PARTITION_SERVICE_OPERATION} from './partition-service-constants.js';
+import {pausedWriteAnswerOf, sourceSnapshotBuildGrantIsCurrent} from './partition-participant-transaction-pause.js';
 import {
   excludedMemberFenceRefusalOf,
   isLocalReplicaExcludedFenced,
@@ -126,6 +129,12 @@ async function proposeUnlessDeferred(service, handoff) {
   if (!ownsPendingWrite(service, handoff) || releasedOnEndedTenure(service, handoff) ||
       !service.markCommittedWriteProposal(entry.entryId,
         PROPOSAL_QUEUE_PROPOSAL_STATE.PROPOSED)) {
+    return PROPOSAL_NOT_MADE;
+  }
+  if (entry.type === PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY &&
+      isVersionedSourceCustodyAction(entry.action) && !sourceSnapshotBuildGrantIsCurrent(service)) {
+    service.resolveCommittedWrite(entry.entryId, {success: false,
+      reason: SOURCE_PIN_REFUSAL.BUILD});
     return PROPOSAL_NOT_MADE;
   }
   const proposed = await turnChainValue(service.raft.propose(entry));

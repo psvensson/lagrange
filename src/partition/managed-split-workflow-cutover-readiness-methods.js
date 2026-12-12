@@ -1,3 +1,5 @@
+import {WORKFLOW_FAMILY} from './partition-constants.js';
+import {workflowHasUncertifiedCatchup} from './partition-source-snapshot-checkpoint.js';
 import {
   QUERY_DEFAULTS,
 } from '../query/query-constants.js';
@@ -11,7 +13,7 @@ import {
   PARTITION_TRANSITION_STATE,
 } from './partition-constants.js';
 import {
-  SPLIT_CUTOVER_READINESS_DECISION,
+  SPLIT_CUTOVER_READINESS_DECISION, SPLIT_ACK_CATCHUP_SATISFIED_STATUSES,
   SPLIT_CUTOVER_REFUSAL_REASON,
 } from './split-ack-constants.js';
 import {
@@ -74,6 +76,20 @@ function buildCutoverRefusal(reason, evidence) {
  * budget that expires is a typed refusal, never a promoted epoch.
  */
 class ManagedSplitWorkflowCutoverReadinessMethods {
+  /**
+   * Whether a workflow (the projection, or the record a change is applied
+   * to) admits the cutover: pre-cutover and the source caught up.
+   * @param {Object} workflow
+   * @return {boolean}
+   * @private
+   */
+  isSplitCutoverAdmissible(workflow) {
+    return PRE_CUTOVER_SPLIT_STATES.has(workflow.status) &&
+      !workflowHasUncertifiedCatchup(workflow, WORKFLOW_FAMILY.SPLIT) &&
+      SPLIT_ACK_CATCHUP_SATISFIED_STATUSES.has(
+        this.resolveSplitSourceParticipantStatus(workflow));
+  }
+
   /**
    * Evaluate, from routing evidence, whether every child partition's
    * canonical leader service is routable for serving writes. Single
@@ -212,6 +228,10 @@ class ManagedSplitWorkflowCutoverReadinessMethods {
         applied: await this.applySplitCutoverIfReady(workflowId),
         readiness: null,
       };
+    }
+    if (workflowHasUncertifiedCatchup(workflow, WORKFLOW_FAMILY.SPLIT)) {
+      const applied = await this.applySplitCutoverStep(workflowId, workflow.ownerKey);
+      return {applied, readiness: null};
     }
     const readiness = await this.awaitSplitChildLeadersRoutable(workflow);
     if (readiness.decision !== SPLIT_CUTOVER_READINESS_DECISION.ROUTABLE) {

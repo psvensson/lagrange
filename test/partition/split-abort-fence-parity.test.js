@@ -1,3 +1,4 @@
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {openDescriptorRecordStore, openRecordStore, parsePartitionTransition, readAuthoritativelyFrom, turns} from
   './workflow-record-sqlite-world.js';
 import {registerFromRecordAsRead} from './workflow-record-test-support.js';
@@ -385,7 +386,10 @@ test('lost CATCHUP_READY reply cannot authorize an earlier backfill failure', as
   const fenceToken = await registerClaimedWorkflow(workflow);
   const coordinator = workflow.workflowCoordinator;
   const send = (status) => workflow.acknowledgeSourceParticipant(WORKFLOW_ID, {
-    participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, status, fenceToken});
+    participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION, status, fenceToken,
+    ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ?
+      {checkpoint: fixtureSplitReadyCheckpoint(
+        JSON.parse(durableRow.partition_transition_metadata))} : {})});
   t.equal((await send(SPLIT_ACK_STATUS.SNAPSHOT_STARTED)).result, 'accepted');
   const acknowledge = coordinator.acknowledgeParticipant.bind(coordinator);
   coordinator.acknowledgeParticipant = async (...args) => {

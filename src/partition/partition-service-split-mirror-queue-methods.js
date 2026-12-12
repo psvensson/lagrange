@@ -16,7 +16,7 @@ import {
 import {SPLIT_ACK_STATUS, SPLIT_PARTICIPANT_PREFIX} from './split-ack-constants.js';
 import {
   findDurableMirrorTransitionForService,
-  resolveSnapshotBarrierIndex,
+  certifiedSnapshotWatermarkIn,
 } from './partition-mirror-replay-cursor.js';
 import {
   acceptsSourceWork,
@@ -259,9 +259,10 @@ class PartitionServiceSplitMirrorQueueMethods {
    * @return {void}
    * @private
    */
-  seedSplitReplayCursorFromDurableLog(splitReplication) {
+  seedSplitReplayCursorFromDurableLog(splitReplication, snapshot) {
     splitReplication.snapshotBarrierIndex =
-      resolveSnapshotBarrierIndex(this);
+      certifiedSnapshotWatermarkIn(snapshot, this.partitionId, splitReplication.metadata,
+        WORKFLOW_FAMILY.SPLIT);
     splitReplication.replayWatermarkIndex =
       splitReplication.snapshotBarrierIndex;
   }

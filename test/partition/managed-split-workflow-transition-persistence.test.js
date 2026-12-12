@@ -33,6 +33,7 @@ import {
   createAdmissionResult,
   createTransactionCoordinator,
 } from './managed-split-workflow-test-helpers.js';
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 
 const DESCRIPTOR_EPOCH_REJECTED_MESSAGE =
   'Managed split partition descriptor epoch rejected stale evidence';
@@ -395,23 +396,23 @@ test('advanceSplitPhase rejects unknown workflow IDs ' +
   }
 });
 
-test('advanceSplitPhase persists the phase transition through the ' +
+test('advanceSplitPhase persists certified cutover through the ' +
   'workflow coordinator (uses ManagedSplitWorkflow as canonical ' +
   'split owner)', async (t) => {
-  const updateCalls = [];
-  const {workflow} = buildWorkflow({updateCalls});
+  const workflowId = 'split-test-advance';
+  const ownerCutoverTime = 3000;
+  const {workflow, updateCalls, durableRow} = buildWorkflow({
+    now: () => ownerCutoverTime,
+  });
 
-  // Register a workflow to test advanceSplitPhase in isolation.
   await registerFromRecordAsRead(workflow, {
-    workflowId: 'split-test-advance',
+    workflowId,
     ownerKey: 'users-p1',
     tableId: 'tbl-users',
     tableName: 'users',
     partitionId: 'users-p1',
     status: PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING,
     metadata: {
-      [PARTITION_TRANSITION_METADATA_FIELD.WORKFLOW_ID]:
-        'split-test-advance',
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_VERSION]: 2,
       [PARTITION_TRANSITION_METADATA_FIELD.TARGET_PARTITION_IDS]: [
         'users-p-left',
@@ -421,14 +422,26 @@ test('advanceSplitPhase persists the phase transition through the ' +
     createdAt: 1000,
     updatedAt: 1000,
   });
-
-  await workflow.advanceSplitPhase(
-    'split-test-advance',
+  const {workflow: claimed} = await workflow.claimSplitWorkflowOwnership(workflowId);
+  const requestCutover = () => workflow.advanceSplitPhase(
+    workflowId,
     PARTITION_TRANSITION_STATE.SPLIT_CUTOVER_ACTIVE,
     {
       [PARTITION_TRANSITION_METADATA_FIELD.CUTOVER_APPLIED_AT]: 2000,
     },
   );
+
+  const before = {...durableRow};
+  t.equal(await requestCutover(), false, 'cutover requires source readiness');
+  t.same(durableRow, before, 'refusal leaves the durable transition and epochs intact');
+
+  await recordParticipant(workflow, workflowId, {
+    participantKey: SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
+    status: SPLIT_ACK_STATUS.CATCHUP_READY,
+    fenceToken: claimed.fenceToken,
+    checkpoint: fixtureSplitReadyCheckpoint(claimed.metadata),
+  });
+  t.equal(await requestCutover(), true, 'certified source readiness admits cutover');
 
   const cutoverUpdate = updateCalls.find((entry) =>
     entry.tableName === TABLES.TABLES &&
@@ -441,29 +454,29 @@ test('advanceSplitPhase persists the phase transition through the ' +
     'through the workflow coordinator',
   );
   t.equal(
-    cutoverUpdate.data.active_partition_version,
+    cutoverUpdate?.data.active_partition_version,
     2,
     'cutover transition must promote target version to active',
   );
   t.equal(
-    cutoverUpdate.data.pending_partition_version,
+    cutoverUpdate?.data.pending_partition_version,
     null,
     'cutover transition must clear pending version',
   );
   t.equal(
-    cutoverUpdate.data.partition_count,
+    cutoverUpdate?.data.partition_count,
     2,
     'cutover transition must set partition count from target IDs',
   );
   const persistedMetadata = JSON.parse(
-    cutoverUpdate.data.partition_transition_metadata,
+    durableRow.partition_transition_metadata,
   );
   t.equal(
     persistedMetadata[
       PARTITION_TRANSITION_METADATA_FIELD.CUTOVER_APPLIED_AT
     ],
-    2000,
-    'phase metadata must be merged into persisted transition metadata',
+    ownerCutoverTime,
+    'the durable cutover timestamp comes from the workflow owner clock',
   );
 });
 

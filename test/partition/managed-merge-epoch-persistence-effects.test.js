@@ -79,7 +79,10 @@ test('merge sibling promotion refuses a zero-row partition epoch ' +
   });
 
   await t.rejects(
-    workflow.promoteSiblingPartitionVersion(FIXTURE_SIBLING_PARTITION_ID, 2),
+    workflow.promoteSiblingPartitionVersion(FIXTURE_SIBLING_PARTITION_ID, {
+      tableId: 'tbl-users', workflowId: 'merge-test', workflowAttempt: 1,
+      activeVersion: 1, targetVersion: 2,
+    }),
     /did not take effect/,
     'a sibling promotion that lands zero rows must throw — carrying a ' +
     'sibling forward on a phantom write strands its key range',

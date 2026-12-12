@@ -1,0 +1,1048 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "sourceBase": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+  "sealedAt": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+  "scope": "R4 bounded source-snapshot repair. Two complete 96-file attempts each passed 95 files on their own trees. The temperature stop, the five-file observer verification and the final one-file formatting retest each retain their own execution and input attribution. Complete exact-commit publication qualification remains pending. The matched live-source control belongs to the release predecessor.",
+  "receipts": [
+    {
+      "id": "acknowledged-transaction-survives-split",
+      "passed": true,
+      "testFile": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+      "observed": "The public transaction and physical readback regression passed as the exclusive file on the final focused tree.",
+      "evidence": "test-output/release-owner-checks/r4/observer/focused.log",
+      "executedTree": "d9e29dfb070958eff87d780704fcb45b7fdaeee6",
+      "ledgerResult": {
+        "file": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 1,
+        "durationMs": 24373,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      }
+    },
+    {
+      "id": "live-source-control-unchanged",
+      "passed": true,
+      "evidence": "acknowledged-cutover/public-live-checksum-result.json",
+      "observed": "Matched exact release predecessor control with the original source active.",
+      "heldMs": 3474,
+      "callbackCalls": 1,
+      "transaction": {
+        "fulfilled": true,
+        "value": "transaction-finished"
+      },
+      "parentStillHosted": true,
+      "oldSource": {
+        "count": 5,
+        "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+      },
+      "afterPublic": {
+        "count": 5,
+        "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+      },
+      "afterPhysical": {
+        "count": 5,
+        "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+      },
+      "observedOn": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+      "applicability": "Historical matched live-source control for the original failure."
+    },
+    {
+      "id": "committed-pin-orders-admission",
+      "passed": true,
+      "testFile": "test/partition/source-snapshot-transaction-exclusion.test.js",
+      "observed": "Six source-exclusion cases passed on the one-worker R4 breadth tree, including durable PREPARE and locking ordering, abort reopen, historical PIN and learner checks. This file and all product sources have identical bytes on the final five-file tree.",
+      "evidence": "test-output/release-owner-checks/r4/final/focused.log",
+      "executedTree": "a4b38e445c94e6c9bd5e837cc8a844e50a2679a8",
+      "ledgerResult": {
+        "file": "test/partition/source-snapshot-transaction-exclusion.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 6,
+        "durationMs": 5166,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      }
+    },
+    {
+      "id": "source-lifecycle-and-merge",
+      "passed": true,
+      "testFile": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+      "observed": "The final formatted cross-node handoff fixture passed 116 runner-counted assertions. The previous five-file tree exercised the same observer. The sibling descriptor finalization case passed separately on the one-worker breadth tree.",
+      "evidence": "test-output/release-owner-checks/r4/wrapped/focused.log",
+      "executedTree": "cf6d56e8b2eef09d36021264882c2bbee5bff578",
+      "ledgerResult": {
+        "file": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 116,
+        "durationMs": 10604,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      }
+    }
+  ],
+  "predecessor": {
+    "sourceCommit": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+    "archivedDirectory": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/acknowledged-cutover",
+    "archiveManifestSha256": "c288d6b00ba416a0bcb714a39245331876d2f8ce9004937a04b6d7508391eb5d",
+    "archiveFilesVerified": 13,
+    "publicResult": {
+      "heldMs": 3366,
+      "callbackCalls": 1,
+      "transaction": {
+        "fulfilled": true,
+        "value": "transaction-finished"
+      },
+      "parentStillHosted": false,
+      "oldSource": {
+        "count": 5,
+        "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+      },
+      "afterPublic": {
+        "count": 4,
+        "sha256": "52640856a14d516f82090ffbcea341ea2241254a1c9e08a4286ae1cfcf5a748a"
+      },
+      "afterPhysical": {
+        "count": 4,
+        "sha256": "52640856a14d516f82090ffbcea341ea2241254a1c9e08a4286ae1cfcf5a748a"
+      }
+    },
+    "publicResultSha256": "f0eb9f1b5891e8a68d03fcf4030f127c8fe44043863e9bce2767d3d3a9656c88",
+    "liveControlSha256": "c4f23c0d46df09b807e80af551f797e07956ff9e622d3c4d04fc7f3cc4083cd8",
+    "rawRevertedToPredecessor": [
+      "test-output/core-045/track-c/669-public-final-red.tap",
+      "test-output/core-045/track-c/669-public-red.tap"
+    ],
+    "observation": "Public reads after retirement and the physical child union omit (73, 777). Both TAPs failed on the ordered rows. The 669-clean-predecessor helper embeds the original Quest seal SHA and does not establish source identity."
+  },
+  "r1": {
+    "unpublishedPreparedCommit": "e6a8e4943db3be6e0bc72df2da2a05c4e48731e7",
+    "preparedTree": "bb71b91a1a0535b2b5e6d2132f0308b2be079265",
+    "receiptAtCommit": "solve/quests/pre-snapshot-transaction-exclusion-045/evidence/receipt.json",
+    "receiptSha256": "52755976c4f9c9cd3cdad4889fa44677ff426ffb81d4b4859af79b0bea1b9140",
+    "evidenceApplicability": "These focused observations were retained before the R1 preparation. Each original source, run and staged tree retains its own attribution. They provide historical controls for R2.",
+    "rawEvidence": {
+      "manifest": "SHA256SUMS",
+      "sha256": "2c56b151743fe6da6d89f9dcfb933708d04e6b821f29de8718ede81cbc7d03e6",
+      "files": 132,
+      "localArchive": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/2c56b151743fe6da6d89f9dcfb933708d04e6b821f29de8718ede81cbc7d03e6",
+      "pathsRelativeTo": "this frozen archive; the controller thermal log is a captured prefix"
+    },
+    "classifiedBatch": {
+      "stagedTree": "4c4412ca89e2aae5f1289ca024f313e1d1f4489c",
+      "log": "test-output/release-owner-checks/composed-focused.xpCtHc/classified.log",
+      "passed": 4,
+      "assertions": 125,
+      "exit": 0,
+      "scope": "The four witnesses passed 125 assertions. Their test files match the staged candidate byte for byte. Of 58 captured paths, four differ from the final collection. The only runtime difference was a line wrap in the SQLite certificate write. The generator refreshed src/partition/INDEX.md, test/shards/impact-graph-seal.json and test/shards/subsystem-classes.json. Five independent product controls ran on the final runtime bytes."
+    },
+    "independentProductControls": {
+      "manifest": "test-output/transaction-release-review/product/review-source.sha256",
+      "combinedManifestSha256": "6b663ddcfd65fa5aae10e95fd7d1ce3bf131ca761f66042de4dc8ebf12bd6b56",
+      "productSubsetManifestSha256": "e572f5a5a39e1a68944b6c6be5cbf5f03ab47287667152e3f200f8192d75155d",
+      "filesVerified": 30,
+      "logs": [
+        "test-output/transaction-release-review/product/branches-review.log",
+        "test-output/transaction-release-review/product/checkpoint-persisted-review.log",
+        "test-output/transaction-release-review/product/direct-shutdown-review.log",
+        "test-output/transaction-release-review/product/late-ack-review.log",
+        "test-output/transaction-release-review/product/rollback-review.log"
+      ]
+    },
+    "finalPublicReplay": {
+      "tree": "4bed334135d5d8a74d398cb3bba289ae064c48f6",
+      "archive": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/final-public-evidence.tar.gz",
+      "sha256": "811de01d111e8ab144dea29baad3370477bb72e69fb2c78a536bf6d9155d6521",
+      "observed": "One serial exclusive run passed in 15.1 seconds. Product, scripts, generated inputs and witness files were byte-identical to the collected candidate."
+    },
+    "receipts": [
+      {
+        "id": "acknowledged-transaction-survives-split",
+        "passed": true,
+        "testFile": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+        "evidence": [
+          "test-output/release-owner-checks/composed-focused.xpCtHc/classified.log",
+          "test-output/release-owner-checks/public-on-owner-proof.tap"
+        ],
+        "observed": "One acknowledged callback, typed source deferral, retired original, original/public/physical replacement rows each matched five ordered rows including (73, 777)."
+      },
+      {
+        "id": "live-source-control-unchanged",
+        "passed": true,
+        "evidence": "acknowledged-cutover/public-live-checksum-result.json",
+        "observed": "Matched exact release predecessor control with the original source active.",
+        "heldMs": 3474,
+        "callbackCalls": 1,
+        "transaction": {
+          "fulfilled": true,
+          "value": "transaction-finished"
+        },
+        "parentStillHosted": true,
+        "oldSource": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPublic": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPhysical": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        }
+      },
+      {
+        "id": "committed-pin-orders-admission",
+        "passed": true,
+        "testFile": "test/partition/source-snapshot-transaction-exclusion.test.js",
+        "evidence": [
+          "test-output/transaction-release-review/cutover-fixtures-final.log",
+          "test-output/transaction-release-review/product/rollback-review.log",
+          "test-output/transaction-release-review/product/direct-shutdown-review.log",
+          "test-output/transaction-release-review/product/branches-review.log"
+        ],
+        "observed": "The source fixture passed six cases, including PREPARE and lock ordering, replay on restart, exact first coordinate, authorized abort reopen, historical PIN refusal, and uncensused learner refusal. Independent applied-state fault and direct provider shutdown controls passed."
+      },
+      {
+        "id": "source-lifecycle-and-merge",
+        "passed": true,
+        "testFile": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "evidence": [
+          "test-output/transaction-release-review/cutover-fixtures-final.log",
+          "test-output/transaction-release-review/product/checkpoint-persisted-review.log",
+          "test-output/transaction-release-review/product/late-ack-review.log",
+          "test-output/transaction-release-review/product/review-source.sha256",
+          "test-output/core-045/track-c/candidate-merge-result.json"
+        ],
+        "observed": "The final batch passed all 321 assertions across source admission (6), workflow incarnation (200) and cross-node handoff (115). Persisted TABLES and map promotion checks covered 35 invalid split/merge proofs including partial merge. Late FAILED acknowledgements preserved cleanup, and a target-only merge cleanup ACK could not clear pending siblings. An earlier two-source public merge retained (901, 777) through abort and retry."
+      }
+    ],
+    "mutation": {
+      "baseHead": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+      "candidatePatchSha256": "59455edd65bdb34c8672d75e0555873cb313bd77bf7a5e58576c19f224f74988",
+      "untrackedTarSha256": "cdc255426e3a985e1aa0c397a2e2ae3107860d7287a2327dab1cd6fe6ca1b7d3",
+      "mutationPatchSha256": "4afaa0ba4e3711e347f49176d299d205ec68d766ffd4d2009de0319858fea02b",
+      "witnessSha256": "2133e299e51a03cce50e6e73655a94034a71d9b2a6753b3d7474d4b68b03e008",
+      "unmutatedExit": 0,
+      "mutatedExit": 1,
+      "mutatedAssertion": "public read of the replacements after the original committed and retired",
+      "expectedRows": [
+        [
+          -5,
+          1
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          73,
+          777
+        ],
+        [
+          500,
+          1
+        ],
+        [
+          900,
+          1
+        ]
+      ],
+      "actualRows": [
+        [
+          -5,
+          1
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          500,
+          1
+        ],
+        [
+          900,
+          1
+        ]
+      ],
+      "expectedRowSha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d",
+      "actualRowSha256": "52640856a14d516f82090ffbcea341ea2241254a1c9e08a4286ae1cfcf5a748a",
+      "archivedDirectory": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/mutation",
+      "verifiedManifestSha256": "9f245b54c9940384aa3d925169a984b1c0b0b9fe2ca0d0e0e54768c9799756c4"
+    },
+    "sealAndIntermediateFailures": {
+      "seal": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+      "splitHoldMs": 2560,
+      "liveHoldMs": 2561,
+      "firstCandidateFocused": "232/232 tests passed before the durable READY extension.",
+      "firstHistorical": "198/228 tests passed. Retained READY fixtures exposed the missing durable proof.",
+      "compatibility": "record-compat and record-compat-r2 retain earlier failures. cutover-fixtures-first through fifth retain intermediate failures, including the third batch with a missing export during assembly. Later case-specific results bind only their executed scope."
+    },
+    "publication": {
+      "status": "failed-before-push",
+      "staticAuditsFailed": 1,
+      "staticAuditsTotal": 28,
+      "ratchet": "1549/1540; 9 new, 0 worsened, 0 removed",
+      "newViolations": [
+        "src/partition/managed-merge-workflow-persistence-methods.js::Async method 'applyMergeSiblingEpoch'#1 (src/partition/managed-merge-workflow-persistence-methods.js:419:3, complexity 16)",
+        "src/partition/managed-workflow-mirror-custody-grants.js::Function 'releaseReceiptMismatches'#1 (src/partition/managed-workflow-mirror-custody-grants.js:94:1, complexity 15)",
+        "src/partition/partition-mirror-custody-lifecycle.js::Async function 'releaseTerminalGrant'#1 (src/partition/partition-mirror-custody-lifecycle.js:51:1, complexity 13)",
+        "src/partition/partition-mirror-effect-retention.js::Function 'applyMirrorRetentionCustodyCommand'#1 (src/partition/partition-mirror-effect-retention.js:305:1, complexity 15)",
+        "src/partition/partition-mirror-effect-retention.js::Async function 'proposeMirrorCustody'#1 (src/partition/partition-mirror-effect-retention.js:411:1, complexity 15)",
+        "src/partition/partition-participant-transaction-apply.js::Function 'applyParticipantPrepare'#1 (src/partition/partition-participant-transaction-apply.js:314:1, complexity 13)",
+        "src/partition/partition-source-snapshot-checkpoint.js::Function 'certifiedCapture'#1 (src/partition/partition-source-snapshot-checkpoint.js:12:1, complexity 17)",
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js::Async arrow function#1 (test/partition/split-merge-cross-node-cutover-handoff.test.js:863:15, complexity 27)",
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js::Arrow function#1 (test/partition/split-merge-cross-node-cutover-handoff.test.js:940:42, complexity 13)"
+      ],
+      "hardeningManifest": {
+        "passed": 0,
+        "failed": 1,
+        "notRun": 4
+      },
+      "failureReportsSha256": {
+        "lagrange-release-evidence/e6a8e4943db3be6e0bc72df2da2a05c4e48731e7/publication-failure/project-hardening-proof-postpush-2026-12-12T10-53-02-171Z.report.json": "b773fca02deef3e774479936083c36d3df0da03ea76f4d08470241b9207813ac",
+        "lagrange-release-evidence/e6a8e4943db3be6e0bc72df2da2a05c4e48731e7/publication-failure/static-analysis-postpush.json": "03db65a50ab60d7f148bc1284f7ecc8b2ff6b6358a3981ed2118adfcbe1cabf6",
+        "lagrange-release-evidence/e6a8e4943db3be6e0bc72df2da2a05c4e48731e7/publication-failure/static-analysis-postpush.json.stdout.txt": "b7c06e6ed1fb278115a35b062dbd11884a01bcd1ed485631b23df7608f3b38e6"
+      },
+      "publishLog": "lagrange-release-evidence/e6a8e4943db3be6e0bc72df2da2a05c4e48731e7/publish.log",
+      "publishLogSha256": "a692d5d1ee26d6f9f90010a4600886dd1e6662067fb80e5875d904d1b9939eee"
+    }
+  },
+  "r2": {
+    "comparedWith": "e6a8e4943db3be6e0bc72df2da2a05c4e48731e7",
+    "successorOf": "withdrawn unpublished R1 preparation",
+    "changedFromR1": [
+      "src/partition/managed-merge-workflow-persistence-methods.js",
+      "src/partition/managed-workflow-mirror-custody-grants.js",
+      "src/partition/partition-mirror-custody-lifecycle.js",
+      "src/partition/partition-mirror-effect-retention.js",
+      "src/partition/partition-participant-transaction-apply.js",
+      "src/partition/partition-source-snapshot-checkpoint.js",
+      "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+      "test/shards/impact-graph-seal.json"
+    ],
+    "delta": "Restructured the existing decisions and cross-node witness to meet the unchanged cyclomatic threshold; refreshed derived inputs.",
+    "scopedComplexity": {
+      "log": "test-output/release-owner-checks/r2/complexity.log",
+      "json": "test-output/analysis/complexity-scoped.json",
+      "sha256": "bc1e5540d012d324b85091376a4fd1f763f062f0e2407bc7ec9a16df04bcf111",
+      "threshold": 12,
+      "files": 7,
+      "violations": 0
+    },
+    "runtimeAndTestPatchSha256": "26c5533842922f9205351d0bfb8300b9961dca75fef356cc9dbcba28b7d3bec9",
+    "collectedInputManifest": {
+      "path": "r2/changed-inputs.sha256",
+      "sha256": "06b4a0d762c6cc33b320c24d485275bdb8b2524309672106e3bd8b332ea98559"
+    },
+    "executedClassified": {
+      "testedTree": "76bfc5b581e7be6da7f9ff55e1972bb6bca03ea9",
+      "log": "test-output/release-owner-checks/r2/focused.log",
+      "sha256": "b1516489d8410f111833cba8b5ac4b4a23c3ec86e3a5ac6bd60d91b7711e0bef",
+      "cases": {
+        "test/partition/mirror-effect-retention-lifecycle.test.js": 12,
+        "test/simulation/formation-sim-charged-seed-host.test.js": 3,
+        "test/partition/partition-transaction-replicated-apply-v3.test.js": 37,
+        "test/partition/source-snapshot-transaction-exclusion.test.js": 6,
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js": 115,
+        "test/partition/workflow-record-incarnation.test.js": 200,
+        "test/partition/managed-merge-epoch-persistence-effects.test.js": 7,
+        "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js": 1
+      },
+      "assertions": 381
+    },
+    "focusedManifest": {
+      "path": "r2/focused.SHA256SUMS",
+      "sha256": "fce9638123a7bcee52b9fe2f0449dc3d7b3c0c920529ef1d40d1e6235f625fd3"
+    },
+    "metadata": {
+      "log": "test-output/release-owner-checks/r2/metadata.log",
+      "sha256": "897884ffc762c73f697aedda1aa0bbd3704d1ff8a47dd5ac4518ca2e68dc7927"
+    },
+    "independentControls": {
+      "directory": "test-output/transaction-release-review/r2",
+      "manifest": "SHA256SUMS",
+      "sha256": "0837478d235b48dcf28c551bed6908493f18a2fd03c8437c2e0e0bf9f168d126",
+      "files": 11,
+      "sourceAndFixtureManifestSha256": "57afaf41ceff770dae21b6ba5cdea72d1d706b23bbdb5b36763862145cebf64a",
+      "productSubsetManifestSha256": "53edaaf3dea7f15800130b57aefdabfde64ea62ba1ce12754b160621e2813d55"
+    },
+    "delayedSiblingSQL": {
+      "directory": "test-output/transaction-release-review/r2-sibling",
+      "manifest": "SHA256SUMS",
+      "sha256": "1341624fb92760f95e613ce25742afd9fdb82d9698340c4cde3f3eb1301850e8",
+      "files": 3
+    },
+    "archive": {
+      "localPath": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/r2/22809b7c2e5a7f276b8b3be0f3291f13aa4dd6be26fc1db7806c1f53ca890b0d",
+      "manifest": "SHA256SUMS",
+      "sha256": "22809b7c2e5a7f276b8b3be0f3291f13aa4dd6be26fc1db7806c1f53ca890b0d",
+      "files": 32
+    },
+    "unpublishedPreparedCommit": "95bdde6bef564f358e57e71a575546e46409a573",
+    "preparedTree": "dea26bbe45a07ad08e335685464e5375bb7ad333",
+    "receiptAtCommit": "solve/quests/pre-snapshot-transaction-exclusion-045/evidence/receipt.json",
+    "receiptSha256": "67fda7e4cb27bc1fbb62a6c2725bcca60334fae0c4c54f813caee1c7a1273b56",
+    "receipts": [
+      {
+        "id": "acknowledged-transaction-survives-split",
+        "passed": true,
+        "testFile": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+        "evidence": "test-output/release-owner-checks/r2/focused.log",
+        "observed": "R2 classified public regression passed. The witness verifies the typed PREPARED hold, one callback, acknowledged five-row source, retired source and identical public and physical replacement reads."
+      },
+      {
+        "id": "live-source-control-unchanged",
+        "passed": true,
+        "evidence": "acknowledged-cutover/public-live-checksum-result.json",
+        "observed": "Matched exact release predecessor control with the original source active.",
+        "heldMs": 3474,
+        "callbackCalls": 1,
+        "transaction": {
+          "fulfilled": true,
+          "value": "transaction-finished"
+        },
+        "parentStillHosted": true,
+        "oldSource": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPublic": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPhysical": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "observedOn": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+        "applicability": "Historical matched live-source control for the original failure."
+      },
+      {
+        "id": "committed-pin-orders-admission",
+        "passed": true,
+        "testFile": "test/partition/source-snapshot-transaction-exclusion.test.js",
+        "evidence": [
+          "test-output/release-owner-checks/r2/focused.log",
+          "test-output/transaction-release-review/r2/branches-review.log",
+          "test-output/transaction-release-review/r2/rollback-review.log",
+          "test-output/transaction-release-review/r2/direct-shutdown-review.log"
+        ],
+        "observed": "R2 source admission tests and independent initial-versus-existing PIN, transactional rollback, abort reopen and direct locking-read shutdown controls passed."
+      },
+      {
+        "id": "source-lifecycle-and-merge",
+        "passed": true,
+        "testFile": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "evidence": [
+          "test-output/release-owner-checks/r2/focused.log",
+          "test-output/transaction-release-review/r2/checkpoint-persisted-review.log",
+          "test-output/transaction-release-review/r2/late-ack-review.log",
+          "test-output/transaction-release-review/r2-sibling/stale-sibling.log"
+        ],
+        "observed": "R2 split/merge handoff tests, both persisted and map proof readers, late-ack cleanup and held sibling SQL controls passed. Delayed promotion after cancellation and delayed restoration after successor epoch reuse affected zero rows."
+      }
+    ],
+    "publicationAttempts": [
+      {
+        "attempt": 1,
+        "outcome": "thermal stop during test stage; publication incomplete",
+        "staticAuditsPassed": 28,
+        "cyclomatic": "1540/1540 at threshold 12",
+        "cognitive": "135/135 at threshold 20",
+        "cpuPackageC": 76,
+        "holdC": 75,
+        "observedUTC": "2026-12-12T11:09:04.439Z",
+        "recordsSha256": {
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-1/completed-gate-diagnostics/static-analysis-postpush.json.stdout.txt": "cb21cdafc572aad0b007ce1a595b22e03c5b17bb93af48d74d12ee0fd74320e4",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-1/publish.log": "1f107e85c0b3cbea190e40447bd0f87cd91d784a18c1d43b7a12799a7d086538",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-1/thermal.ndjson": "67b19a415c6e011924434bbfea8608da1dac35099af6ad568f049b26cd4567e8"
+        }
+      },
+      {
+        "attempt": 2,
+        "outcome": "stopped after confirmed test failures; unpublished",
+        "staticAuditsPassed": 28,
+        "observedPrefix": {
+          "total": 73,
+          "passed": 71,
+          "failed": 2
+        },
+        "failedCases": [
+          {
+            "file": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+            "attempt": 1,
+            "ok": false,
+            "assertions": 84,
+            "durationMs": 6792,
+            "retriedOnce": false,
+            "firstFailureLine": "not ok 3 - the owner scheduler holds the cutover deadline"
+          },
+          {
+            "file": "test/partition/split-sibling-descriptor-finalization.test.js",
+            "attempt": 1,
+            "ok": false,
+            "assertions": 4,
+            "durationMs": 5232,
+            "retriedOnce": false,
+            "firstFailureLine": "not ok 1 - a restored sibling keeps a later MERGE epoch on redelivery of the old committed restore"
+          }
+        ],
+        "recordsSha256": {
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-2/before-stop-test-results.ndjson": "d6c05fcc2bd0720df8ec11005b958c5be22579bc4105b1756e1f4ec4165a472c",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-2/completed-gate-diagnostics/static-analysis-postpush.json.stdout.txt": "cb21cdafc572aad0b007ce1a595b22e03c5b17bb93af48d74d12ee0fd74320e4",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-2/split-merge-cross-node-cutover-handoff.test.js.tap": "8c955cc8c0758144f3afddb32b91d6b09b06106d8a951be8780fe7b4e8245c77",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-2/split-sibling-descriptor-finalization.test.js.tap": "5e89a5b7d2fd35d293f955dcb07c783fb210bf3b3ddb931e3f43cc0480c6b895",
+          "lagrange-release-evidence/95bdde6bef564f358e57e71a575546e46409a573/publication-attempt-2/stopped-result.json": "235f2871c5258b7a26c1b2f3f114faf6390d6260b38c55672aec479142bb20bf"
+        }
+      }
+    ]
+  },
+  "productionFileDigests": {
+    "src/partition/group-retirement-resume.js": "af8c9084bc125b79411c90cfb3234793c4b38efe65f49cf93ecec2afa7ca3052",
+    "src/partition/managed-merge-target-cleanup.js": "8403f8290ff4e4b9b5308a28cf1ef8e94a23367c0faabc983afafa63f99b5a35",
+    "src/partition/managed-merge-workflow-dissolution-methods.js": "cdff904a706586a090f4e81e27aebb71235239fd47fb27a548e73e88fdc22e07",
+    "src/partition/managed-merge-workflow-execution-gate-methods.js": "c30eb41a965f96764e83f5594e5238d4145614c9821b6d0889cc7ebd5a7187af",
+    "src/partition/managed-merge-workflow-persistence-methods.js": "022f9158ddcde8e5a552445c4439dd450732bf569eb77efea9d082ac22edf42b",
+    "src/partition/managed-merge-workflow-plan-methods.js": "5a253ec92c8ac3b93f31944b1f7fefc177034c33305bda364d9bfcfe658ffc14",
+    "src/partition/managed-merge-workflow.js": "ddb88cfab74ee72513b0070656760f2fbe29ef20cd4048f6fe81f3948a184072",
+    "src/partition/managed-split-workflow-cutover-readiness-methods.js": "ad90e0d9b29f9c734890e9a030721be52faf8b6fb376f882af4366147298115a",
+    "src/partition/managed-split-workflow-execution-gate-methods.js": "084122f2a80c46788b3564d3d89d653f2d2f09765906ebb011b2f871096584e0",
+    "src/partition/managed-workflow-mirror-custody-grants.js": "c034fd4ea4403785d025737ccaa49eed65ce1f00c44c0c4c2a467b94212dd2e2",
+    "src/partition/managed-workflow-record-changes.js": "2970b91e42312c305ee8a372886295c46ff58ba14c8c4a7375daa014b1fd90b3",
+    "src/partition/managed-workflow-source-capture.js": "4b3b861b4712e98ffef4a9c729c7a033f419492c00bb145e1ece0ecc4082168d",
+    "src/partition/partition-committed-statement-outcome-constants.js": "3728d3c43458a08aa708d4898285c4d37e8210dc84da06181f38cec9a570c725",
+    "src/partition/partition-locking-read-service.js": "9ab7757a7e16eff9a155e7bab4b5a4835f9f33ff4696f0f3b489242b2ff36683",
+    "src/partition/partition-locking-read-store.js": "16ed7afa0e052ae7646f25e5dd694116280328942009397be1f62c71fc09495d",
+    "src/partition/partition-mirror-custody-lifecycle.js": "84d57440aae6bc73f7ecc2ac567eca0bd6568d7c73c16b4112fdc69cfeb79ff1",
+    "src/partition/partition-mirror-effect-retention.js": "db524295076a8499a7461aef74dc24d18a73227b7d6a831c5812c6c6c25cb281",
+    "src/partition/partition-mirror-replay-cursor.js": "e16ceddd08fc26d071c3e8b725fe34131abc6f356da45b98ea62b04713ec0ef3",
+    "src/partition/partition-participant-transaction-apply.js": "3a13357bb25ef29dbeb556aeef4a5597d3f8ed4cdf0f3ac87f209a309c93582d",
+    "src/partition/partition-participant-transaction-pause.js": "e51d03a72c835c8b7007fa2708072f443756f106dc34e0fa2bd83fc51e594151",
+    "src/partition/partition-service-entry-apply-base.js": "1999f8ac21fbd2dffff2f694b616a4c6663f4e2e828fdbf444e4d61b7f818d79",
+    "src/partition/partition-service-merge-replication-methods.js": "58a8c81561b1f625f43971d83fea003044105fb5db164ede18546a26dae6636e",
+    "src/partition/partition-service-raft-write-commit.js": "6b27430d45cea56afcbb4386b3eefe712d3380e062952493d0182ce5961dc4a2",
+    "src/partition/partition-service-source-replication-start-methods.js": "273e7a4a7ac34e68439af62e27ad7ab79b3f27e361c2d2f5ac941b3f6c7ad7df",
+    "src/partition/partition-service-split-accessor-base.js": "4cd0ce6aba0356722e7abcdd1545c1e070d93b88e90264c510172893e2ba68cb",
+    "src/partition/partition-service-split-mirror-queue-methods.js": "4046d07c9eb3ff5d375d3ffb0ae6ffcd6da0a6292412172dbfd23ee361da98f2",
+    "src/partition/partition-source-snapshot-checkpoint.js": "a2dec598e104ee137ac47bae2b8b225f1c6918068c70a8f50bc9e44bf68d3dcc",
+    "src/partition/partition-source-transaction-exclusion.js": "413dc65d8950a288f7743401e8892d0baa7e2f89a26cd385fd55354ed6834830"
+  },
+  "testFileDigests": {
+    "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js": "e6514aab8c0fe3c9bec29ea642abc0d148d78d7b4d5fd05644cca184f77a69f2",
+    "test/partition/durable-replay-cursor.test.js": "1686ca4c94cc1d8fc9ca1d6153d1d881743c5449205a5f358f8e979087481f04",
+    "test/partition/group-retirement-resume-claim.test.js": "716e03a5f9d90fd2d0628ec4a8b58cb477de395b5d7a45cb16964651171b2530",
+    "test/partition/managed-merge-epoch-persistence-effects.test.js": "4b4e4eba5e6cb30f92f2a8758f35fec5631cf85d0a0923de5dd77a6c9e7f2b9e",
+    "test/partition/managed-merge-workflow-test-helpers.js": "bb1155300ac62d1915022b91177ea805bd67573eb1bf1fb273292afbe3fed06d",
+    "test/partition/managed-split-epoch-persistence-effects.test.js": "7ff3dc50cf03d59fa362f211494ef67f56eb6b483a8e47a1e3f2946b34806704",
+    "test/partition/managed-split-resume-under-write-load.test.js": "83e9147af1adda46eb6b6c7c864b5123ca050666577f42b036bf4291b069a23d",
+    "test/partition/managed-split-workflow-terminal-lifecycle.test.js": "835d9d8ed54a4d289dbbf30942f13c7027a99e94c9a42b7b0ac699a89455d3f4",
+    "test/partition/managed-split-workflow-transition-persistence.test.js": "a9f2bb950150367671656858a1b465dd3465e7bbccdc718b29f33023a4b66069",
+    "test/partition/merge-backfill-batching.test.js": "78bf0d7051c084d44065fae78076d1dcb56c2f4b6e2c6dd80e805a2dfb574371",
+    "test/partition/merge-cutover-coordination.test.js": "3036b36d7e178dcbc2b3114ef26038433b0b8ac58e316656a8821a174324a441",
+    "test/partition/mirror-effect-retention-lifecycle.test.js": "7c63bd9f1ba5053073ac6b0f1bb0b101a7925fce58f87d64a94de96065fcb5b7",
+    "test/partition/partition-replication-restart-attempt-handoff.test.js": "1f230db405eb04b98b0bbcc1b46ab1390d9f0805d36f92811b3673970d6521c5",
+    "test/partition/retiring-source-resume-refusal.test.js": "cfc75f6b2e65980cca4654924f590e373eabd91ef739d4bd007a1d0787976863",
+    "test/partition/source-mirror-reservation-fixture.js": "3a2fd864a53bb2a2ab5049b1a3155fe2281485ea434520fdf73266f8d9287ddb",
+    "test/partition/source-snapshot-transaction-exclusion.test.js": "216677595497a8883a97926ead5743d1653e47b4446928727f199428a61c7144",
+    "test/partition/split-abort-fence-parity.test.js": "eb6bdcd747aff7c65652c8078d3fd4b1ac592c926c504439662d5fe50b599ef7",
+    "test/partition/split-backfill-retry-and-retirement-spin.test.js": "7acff27397bb87700b509ed14d7f25cb3526831b159d19a8c54b1ff17ca9ffcf",
+    "test/partition/split-catchup-foreign-owner-and-route-retry.test.js": "b1f23bb4c83b30a7f8903f6e31d2bd9e2b16de68de911ccf7c0370816e7b768a",
+    "test/partition/split-merge-cross-node-cutover-handoff.test.js": "4e1da247ff1683449020801f8a66253d79e7d02ffb79a9597fe1e9d862786175",
+    "test/partition/split-mirror-flush-ordering.test.js": "81bdaf5ab0f03b634dabccf388e7fcd31133f0759a81924ef6a07e72fa039ef6",
+    "test/partition/split-sibling-descriptor-finalization.test.js": "3a1a817b70ef65f06eff137eb6aa2d92facd397f6133bf3b6c694fb9e4ac9ae9",
+    "test/partition/split-sibling-workflow-recovery.test.js": "8f1e18e10df90051c002df0c16644d8365893f786ea619834964cd52c97be5c5",
+    "test/partition/split-source-participant-ack.test.js": "30cecc239a990b492554fbf8dfcb366b2502b4e96c00e9fa42b3fa5a4ada3a59",
+    "test/partition/workflow-fencing-wiring.test.js": "993a6b854be74e1c71244d14fa61a44e6e05caec6ae1e4086bbeb32ae3a781e0",
+    "test/partition/workflow-record-change-preconditions.test.js": "a5741bd5622b6748dbff47e4b2b14603abc1177259310c4183fda8377c0c44df",
+    "test/partition/workflow-record-incarnation.test.js": "6bfaaad003a077e233a0cd64161a1e088c2de9d149a88955e8f82117b12074a2",
+    "test/partition/workflow-record-projection-drop.test.js": "68bc9ad9443b80861df1d4046e5b3ebd1397b0f6fc836c4989d3be36aa405ed8",
+    "test/simulation/formation-sim-charged-seed-host.test.js": "02111b05da231e60bbe3d5a207280980201a5f20a43d12e3ebee7260f1fc0e3a",
+    "test/test-helpers/participant-transaction-fixture.js": "a9e4e3cff58f428b3f720a49acfa560c2c692e01f3ef5768fe875f56a16d9bf3"
+  },
+  "r3": {
+    "comparedWith": "95bdde6bef564f358e57e71a575546e46409a573",
+    "changedFromR2": [
+      "src/partition/INDEX.md",
+      "src/partition/managed-merge-workflow-persistence-methods.js",
+      "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+      "test/partition/split-sibling-descriptor-finalization.test.js",
+      "test/shards/impact-graph-seal.json"
+    ],
+    "assignmentAddition": [
+      "test/partition/split-sibling-descriptor-finalization.test.js"
+    ],
+    "collectedInputs": {
+      "file": "r3/collected-inputs.sha256",
+      "sha256": "ea0f97cc5da025aec6f6a4a3c0014a15ae47189b364ca664ea4e76991ffb1fc2"
+    },
+    "focused": {
+      "testedTree": "c317c16721abc3e1a349648069f4247c276fbf41",
+      "log": "test-output/release-owner-checks/r3/focused.log",
+      "logSha256": "955af7d6fecb51ef901e2b86c3da3a37f595b7185e3cacd2f00b4a706d03bf7f",
+      "tests": {
+        "test/partition/split-sibling-descriptor-finalization.test.js": 4,
+        "test/simulation/formation-sim-charged-seed-host.test.js": 3,
+        "test/partition/source-snapshot-transaction-exclusion.test.js": 6,
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js": 115,
+        "test/partition/group-retirement-resume-claim.test.js": 178,
+        "test/partition/managed-merge-epoch-persistence-effects.test.js": 7,
+        "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js": 1
+      },
+      "assertions": 314,
+      "manifest": "r3/focused.SHA256SUMS",
+      "manifestSha256": "3ab9fc3258eb168990f8502708961dab717fcd218b56ae122b4303c256c2d258",
+      "metadataLogSha256": "72e44213a02f40096e5e66888b2978c4b63c90817e3ddf6785b4a4cdf2785b10"
+    },
+    "splitDeadline": {
+      "publicationFailure": "not ok 3 - the owner scheduler holds the cutover deadline",
+      "controlledBundle": "r3/cross-node-controlled-observation.tar.gz",
+      "sha256": "48e051ea1af3c5ebcde8ca247f7d1c5dd9c775ea0ef49e915e404cb22cf8a8b1",
+      "verifiedMembers": 11,
+      "oldExit": 1,
+      "correctedExit": 0,
+      "observed": "Both real-source cases exhausted 400 immediate turns while the snapshot worker was in split_backfilling awaiting closeAsync. The receiver could register its cutover timer only after source CATCHUP_READY. The corrected fixture waits for scheduler registration and explicitly drives the existing 5000 ms deadline. The isolated file then passed 115 assertions."
+    },
+    "siblingDescriptor": {
+      "publicationFailure": "not ok 1 - a restored sibling keeps a later MERGE epoch on redelivery of the old committed restore",
+      "failure": "A planless prototype call used an incomplete merge receiver. The independent composed-gateway control exposed a distinct lost timestamp update.",
+      "independentManifestSha256": "86130f1efc8ca03aa44afa05e7f7e331ff47949f3ff2b69ab6c323a77a54761e",
+      "red": "test-output/transaction-release-review/r3/red.log",
+      "redSha256": "2678694832b6108a2fc2f6335aa9c5d96d8be37fda3a7b89c804fb35cbe12253",
+      "green": "test-output/transaction-release-review/r3/green.log",
+      "greenSha256": "33d28712ac832e06fb5a07f3552bd7be3432e6874b462546ff8c12be6815e850",
+      "manifest": "r3/gateway.SHA256SUMS",
+      "manifestSha256": "c23704324c86a30e185dc691dbea1a0bff0ba427b94687ce1660dd5ce250e9ff",
+      "observed": "The exact R2 writer produced epoch 2 and attempt 8, but retained timestamp 11 on promotion at 1234. R3 wrote 1234 and preserved it on reproof at 1235. Compensation changed the clock on a real transition; stale conditional deliveries preserved the successor. The normal regression additionally checks all row fields, the original committed receipt and position on replay."
+    },
+    "archive": {
+      "localPath": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/r3/2eb688fa78f955f4b23bdafdc182e3480a48ec40558a8b0130c410dce37babf4",
+      "manifest": "SHA256SUMS",
+      "sha256": "2eb688fa78f955f4b23bdafdc182e3480a48ec40558a8b0130c410dce37babf4",
+      "files": 48
+    },
+    "unpublishedPreparedCommit": "a0574027ab96545870ed93bb6cf5f672bf741efc",
+    "preparedTree": "31f5d23655330dda37bdaa3fa9e8a2d15c6d5ee2",
+    "receiptAtCommit": "solve/quests/pre-snapshot-transaction-exclusion-045/evidence/receipt.json",
+    "receiptSha256": "ab8955a926fa887e440e6db132d8bec2a3f0f1bb153c9dd1115a46cf77b0437f",
+    "receipts": [
+      {
+        "id": "acknowledged-transaction-survives-split",
+        "passed": true,
+        "testFile": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+        "observed": "Actual public transaction and post-retirement physical/readback comparisons passed on the R3 tree.",
+        "evidence": "test-output/release-owner-checks/r3/focused.log",
+        "executedTree": "c317c16721abc3e1a349648069f4247c276fbf41"
+      },
+      {
+        "id": "live-source-control-unchanged",
+        "passed": true,
+        "evidence": "acknowledged-cutover/public-live-checksum-result.json",
+        "observed": "Matched exact release predecessor control with the original source active.",
+        "heldMs": 3474,
+        "callbackCalls": 1,
+        "transaction": {
+          "fulfilled": true,
+          "value": "transaction-finished"
+        },
+        "parentStillHosted": true,
+        "oldSource": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPublic": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "afterPhysical": {
+          "count": 5,
+          "sha256": "c6f3a891f4265c769e2660511549c1f07d4b0725e2174298ac15215354bb6d9d"
+        },
+        "observedOn": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+        "applicability": "Historical matched live-source control for the original failure."
+      },
+      {
+        "id": "committed-pin-orders-admission",
+        "passed": true,
+        "testFile": "test/partition/source-snapshot-transaction-exclusion.test.js",
+        "observed": "R3 ran the focused six-case source exclusion fixture, including durable PREPARE and locking ordering, abort reopen, historical PIN and learner checks.",
+        "evidence": "test-output/release-owner-checks/r3/focused.log",
+        "executedTree": "c317c16721abc3e1a349648069f4247c276fbf41"
+      },
+      {
+        "id": "source-lifecycle-and-merge",
+        "passed": true,
+        "testFile": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "observed": "R3 ran the native split/merge handoff and descriptor-finalization witnesses. The latter uses a composed merge owner to promote and reprove the newer attempt, then redeliver the committed original split restore.",
+        "evidence": "test-output/release-owner-checks/r3/focused.log",
+        "executedTree": "c317c16721abc3e1a349648069f4247c276fbf41"
+      }
+    ],
+    "publication": {
+      "outcome": "Withdrawn before publication. The static audit log records 28 passing audits. The test stage encountered a CPU package watchdog hold at 76 C. The separate exact-commit targeted fixture failed on an uncertified cutover request.",
+      "provenance": {
+        "file": "r3-publication/provenance.json",
+        "sha256": "fe0f3b5ac4615f6fa27c2cf3019be0e58c435b8293d80125ac6dba3a20ac4b0f"
+      },
+      "log": {
+        "file": "r3-publication/publish.log",
+        "sha256": "eedf65ae6c80ed2c0afcac14fe5457d7b7db028086067a16ab96e65da4e8654e"
+      },
+      "isolatedFailure": {
+        "file": "r3-publication/wider-fixtures/transition-persistence.log",
+        "sha256": "a3e6733649b38cdeceb72043847a80a944ac2e6dd478c2235e02cfe45bf03ea9"
+      },
+      "isolatedResult": {
+        "file": "test/partition/managed-split-workflow-transition-persistence.test.js",
+        "ok": false,
+        "runnerAssertions": 104,
+        "durationMs": 1809,
+        "failedSubtest": "advanceSplitPhase persists the phase transition through the workflow coordinator",
+        "failedPoints": [
+          "advanceSplitPhase must persist the cutover transition through the workflow coordinator",
+          "Cannot read properties of undefined (reading 'data')"
+        ]
+      },
+      "earlyPublicationLedger": {
+        "file": "r3-publication/wider-fixtures/ledger-before-hold.ndjson",
+        "sha256": "19f915a87ed194b7e4b6381591093d797084b6a5866df6a0a40fff92583aa40c"
+      },
+      "completedStages": [
+        "golden-capability-guard-scenarios",
+        "model-contracts",
+        "owner-debt-report-inputs",
+        "static-analysis-postpush"
+      ]
+    }
+  },
+  "r4": {
+    "comparedWith": "a0574027ab96545870ed93bb6cf5f672bf741efc",
+    "changedFromR3": [
+      "docs/execution-semantics.md",
+      "test/partition/managed-split-workflow-transition-persistence.test.js",
+      "test/partition/retiring-source-resume-refusal.test.js",
+      "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+      "test/shards/impact-graph-seal.json",
+      "test/shards/subsystem-classes.json"
+    ],
+    "assignmentAdditions": [
+      "test/partition/managed-split-workflow-transition-persistence.test.js",
+      "test/partition/retiring-source-resume-refusal.test.js"
+    ],
+    "collectedInputs": {
+      "file": "r4-observer/collected-inputs.sha256",
+      "sha256": "94ebaadef3e4f8422c423cab912602c20864d84a653833811caf23f3ec4af7aa"
+    },
+    "delta": {
+      "file": "r4-observer/delta.patch",
+      "sha256": "72d8ea2d4ffceae2b00972a75409cf4b193e6ee5e5394be7149eab2b45fc907a"
+    },
+    "changedFileDigests": {
+      "file": "r4-observer/delta-files.sha256",
+      "sha256": "0bdf89c7fd299cb13242ebb61cfe7322d4b0d2c15d338124f4f381f7357e7525"
+    },
+    "metadata": {
+      "file": "r4-observer/metadata.log",
+      "sha256": "11746b973faf9a6a1fde39fe614fbc6c60660e0c4f86c1cc4cc9912099cbd7cc"
+    },
+    "initialBreadth": {
+      "planned": 96,
+      "passed": 95,
+      "failed": [
+        "test/partition/retiring-source-resume-refusal.test.js"
+      ],
+      "assertions": 5132,
+      "runnerMsSum": 347750,
+      "ledgerLineRange": [
+        76,
+        171
+      ],
+      "ledgerSha256": "0196ba0a0e0216ca16ba23d5d4f7fa5e03c64e6d94bb590b423c18f9dcb4b7be",
+      "focusedLogSha256": "9861a5c3366818e577b8158bbe672a2681f482d12057486b9746d9ce137076ba",
+      "ledger": {
+        "file": "r4-first/matched-ledger.ndjson",
+        "sha256": "0196ba0a0e0216ca16ba23d5d4f7fa5e03c64e6d94bb590b423c18f9dcb4b7be"
+      },
+      "focused": {
+        "file": "r4-first/focused.log",
+        "sha256": "9861a5c3366818e577b8158bbe672a2681f482d12057486b9746d9ce137076ba"
+      },
+      "ledgerLines": {
+        "file": "r4-first/ledger-lines.json",
+        "sha256": "f37d9fc9dc9565151d5599d1f9aee69cad681156eaaf8e426474e2c1822cff7b"
+      },
+      "tree": "7b109d845b83f9681fd0910a8266683a3f3aeaab",
+      "retiringSourceFailure": {
+        "file": "test/partition/retiring-source-resume-refusal.test.js",
+        "attempt": 1,
+        "ok": false,
+        "assertions": 6,
+        "durationMs": 1951,
+        "retriedOnce": false,
+        "firstFailureLine": "not ok 4 - control: a split source still mirroring at the cutover resumes"
+      },
+      "transitionControl": {
+        "file": "test/partition/managed-split-workflow-transition-persistence.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 110,
+        "durationMs": 1958,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      },
+      "mutationScope": [
+        "test/partition/managed-split-workflow-transition-persistence.test.js"
+      ]
+    },
+    "intermediateResumeControls": [
+      {
+        "observation": "Fixture admission refused with release_topology_pending.",
+        "result": {
+          "file": "test/partition/retiring-source-resume-refusal.test.js",
+          "attempt": 1,
+          "ok": false,
+          "assertions": 6,
+          "durationMs": 3248,
+          "retriedOnce": false,
+          "firstFailureLine": "not ok 4 - control: a split source still mirroring at the cutover resumes"
+        },
+        "focused": {
+          "file": "r4-resume-first/focused.log",
+          "sha256": "960fe895ab8cff0ffbbea3909c7fc7e809ce2a2eed2d0165d19d222e07362cfd"
+        },
+        "ledger": {
+          "file": "r4-resume-first/matched-ledger.ndjson",
+          "sha256": "662b3f4907d66defa3e1dd9fd82ebb8a6f5260661fd41b25fef5861f5b7d9c0d"
+        }
+      },
+      {
+        "observation": "Fixture admission refused with release_generation_changed.",
+        "result": {
+          "file": "test/partition/retiring-source-resume-refusal.test.js",
+          "attempt": 1,
+          "ok": false,
+          "assertions": 6,
+          "durationMs": 3279,
+          "retriedOnce": false,
+          "firstFailureLine": "not ok 4 - control: a split source still mirroring at the cutover resumes"
+        },
+        "focused": {
+          "file": "r4-resume-second/focused.log",
+          "sha256": "e5d9fabee8af212a6f1c99f06c2459e3f6c44108e8babbe2074570ac5421a2f3"
+        },
+        "ledger": {
+          "file": "r4-resume-second/matched-ledger.ndjson",
+          "sha256": "feba4aafd5a9d2b6ac2ea1dd0e61ac01175dc299244cec53af985fe6cce920df"
+        }
+      },
+      {
+        "observation": "The positive native resume control passed before the explicit pre-release PIN refusal assertion was added.",
+        "result": {
+          "file": "test/partition/retiring-source-resume-refusal.test.js",
+          "attempt": 1,
+          "ok": true,
+          "assertions": 6,
+          "durationMs": 3346,
+          "retriedOnce": false,
+          "firstFailureLine": null
+        },
+        "focused": {
+          "file": "r4-resume-third/focused.log",
+          "sha256": "41259cc99d5c6fbe707f335f6fdab3de265e48a424db02bc63534148f6170bee"
+        },
+        "ledger": {
+          "file": "r4-resume-third/matched-ledger.ndjson",
+          "sha256": "b94c7c9a980bceccb1e4a6730f5055c959cda45f17258b5158ca710f6d7c1952"
+        }
+      }
+    ],
+    "oneWorkerBreadth": {
+      "planned": 96,
+      "passed": 95,
+      "failed": [
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js"
+      ],
+      "assertions": 5132,
+      "runnerMsSum": 459260,
+      "ledgerLineRange": [
+        200,
+        295
+      ],
+      "ledgerSha256": "a2fba2ac963ced8a02cf27915f1a5ce1376194eb5ed50127c5541260df965710",
+      "focusedLogSha256": "b7447547dcecf5e1d94cc79b7247ef857a3e59d2fced9263e702120127b45f71",
+      "ledger": {
+        "file": "r4-one-worker-split-retry/matched-ledger.ndjson",
+        "sha256": "a2fba2ac963ced8a02cf27915f1a5ce1376194eb5ed50127c5541260df965710"
+      },
+      "focused": {
+        "file": "r4-one-worker-split-retry/focused.log",
+        "sha256": "b7447547dcecf5e1d94cc79b7247ef857a3e59d2fced9263e702120127b45f71"
+      },
+      "ledgerLines": {
+        "file": "r4-one-worker-split-retry/ledger-lines.json",
+        "sha256": "6ee02ed25fd6e9943741d1b35779c01d64de067b09e1224118e02471e708deaf"
+      },
+      "tree": "a4b38e445c94e6c9bd5e837cc8a844e50a2679a8",
+      "failedObservation": {
+        "file": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "attempt": 1,
+        "ok": false,
+        "assertions": 115,
+        "durationMs": 6864,
+        "retriedOnce": false,
+        "firstFailureLine": "not ok 14 - only the retry with certified images promotes the target epoch"
+      },
+      "reason": "After the fresh split retry acknowledged START with its certified PIN, the fixed 400-immediate observer did not observe promotion to epoch 2. TAP line 974 failed. Cross-node fixture execution on this tree is red."
+    },
+    "finalFocused": {
+      "planned": 5,
+      "passed": 5,
+      "failed": [],
+      "assertions": 236,
+      "runnerMsSum": 71077,
+      "ledgerLineRange": [
+        296,
+        300
+      ],
+      "ledgerSha256": "17edf0c0e21b73f598324665ecc1ec2d345316a2bcda58f4e0728da431a6efb0",
+      "focusedLogSha256": "614c2a583362deb2e8ec6b617d3d5b92e9781a8a2c0f42e163419572fc82f273",
+      "ledger": {
+        "file": "r4-observer/matched-ledger.ndjson",
+        "sha256": "17edf0c0e21b73f598324665ecc1ec2d345316a2bcda58f4e0728da431a6efb0"
+      },
+      "focused": {
+        "file": "r4-observer/focused.log",
+        "sha256": "614c2a583362deb2e8ec6b617d3d5b92e9781a8a2c0f42e163419572fc82f273"
+      },
+      "ledgerLines": {
+        "file": "r4-observer/ledger-lines.json",
+        "sha256": "836cfc36e0673545f5a988ca01ac824e3f781457b8d852dd448c22ce954a2938"
+      },
+      "tree": "d9e29dfb070958eff87d780704fcb45b7fdaeee6",
+      "transitionControl": {
+        "file": "test/partition/managed-split-workflow-transition-persistence.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 110,
+        "durationMs": 2621,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      },
+      "retiringSourceControl": {
+        "file": "test/partition/retiring-source-resume-refusal.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 6,
+        "durationMs": 4690,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      },
+      "publicControl": {
+        "file": "test/integration/managed-split-source-snapshot-transaction-visibility.integration.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 1,
+        "durationMs": 24373,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      },
+      "resources": "One ordinary worker pinned to CPU 12; the exclusive public file ran separately.",
+      "thermal": {
+        "file": "r4-observer/thermal.ndjson",
+        "sha256": "9d60fc223cecf109d061634f2bd82816188365416b2f73d5d74db0d955ebd8f4"
+      }
+    },
+    "observerCorrection": {
+      "file": "r4-observer/delta-from-breadth.patch",
+      "sha256": "a85ea058a08e1217fdfc1dafa86d01408644dd53b9886df452c9ae30968b9d86"
+    },
+    "independentSourceReview": {
+      "file": "independent-census.txt",
+      "sha256": "56b928452876786acf690d9e2e2a1cba13bed826c98d2bfa9e2cf714295ff75b"
+    },
+    "interpretation": "Both successful cutover fixtures require source evidence. The transition fixture models the coordinate in a real SQLite certificate and asserts the conditional TABLES owner write and owner clock. The still-mirroring resume fixture elects an actual restarted native Raft voter, demonstrates PIN refusal before release, acquires the PIN after current-cohort admission, resumes at the certified index, and observes one worker dispatch. The older terminal source refusal controls remain. The upgrade text requires an already-promoted historical workflow to finish mirroring and retirement on its originating build when its old snapshot lacks certification.",
+    "breadthTreeThermalStop": {
+      "planned": 96,
+      "completed": 25,
+      "passed": 25,
+      "observedAssertions": 1408,
+      "ledgerLineRange": [
+        175,
+        199
+      ],
+      "tree": "a4b38e445c94e6c9bd5e837cc8a844e50a2679a8",
+      "stopCpuPackageC": 80,
+      "exit": 75,
+      "focused": {
+        "file": "r4-two-worker-thermal-stop/focused.log",
+        "sha256": "d491cfb0e9fcde7ebd39baa48d1de0b7d498306504c6c1391f6bae3ccaa9993f"
+      },
+      "ledger": {
+        "file": "r4-two-worker-thermal-stop/ledger.ndjson",
+        "sha256": "80c9e465decbe9552f5c71563d38f36d1a9fb7e8fed736b29b9ced16774708cf"
+      },
+      "thermal": {
+        "file": "r4-two-worker-thermal-stop/thermal.ndjson",
+        "sha256": "df8e8b12aa8b25f2f3c426dcee1358eaa4932ab80d9d1bd37e9751db633d0fef"
+      },
+      "guard": {
+        "file": "r4-two-worker-thermal-stop/run.log",
+        "sha256": "813576b7d141d000265ed98844ae93f63aae0eadd37052e6d8da01674dec3c1b"
+      },
+      "observedUTC": "2026-12-12T11:52:16.381Z",
+      "scope": "Two ordinary workers. Guard stopped the isolated systemd scope at the CPU ceiling; the release owner confirmed exit 75 and inactive scope. The restarted full run has a distinct ledger segment."
+    },
+    "archive": {
+      "localPath": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/r4/7a60ea9f4e3e93eaffd7df9dbdc31987e59bd0682f1e82d6e852980b366895cf",
+      "manifest": "SHA256SUMS",
+      "sha256": "7a60ea9f4e3e93eaffd7df9dbdc31987e59bd0682f1e82d6e852980b366895cf",
+      "files": 78
+    },
+    "finalFormattingAddendum": {
+      "previousFocusedTree": "d9e29dfb070958eff87d780704fcb45b7fdaeee6",
+      "currentReviewedTree": "cf6d56e8b2eef09d36021264882c2bbee5bff578",
+      "kind": "Test assertion wrapping, trailing argument comma and generated impact seal. Product sources match the five-file tree.",
+      "finalDelta": {
+        "test/partition/split-merge-cross-node-cutover-handoff.test.js": "4e1da247ff1683449020801f8a66253d79e7d02ffb79a9597fe1e9d862786175",
+        "test/shards/impact-graph-seal.json": "1fd5b32b019a7fcf1d7be6de0986aecb79cfb1e47ca8b5559fd62c206f7063b8"
+      },
+      "lint": {
+        "priorMaxLen": 103,
+        "priorIndentDiagnostic": "expected 2 spaces, found 4",
+        "finalLogSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      "currentCollectedInputs": {
+        "file": "current-collected-inputs.sha256",
+        "sha256": "398e13704ffb618c09b3167fa1cc05002ed3f752902600e40ed188493242fe14"
+      },
+      "currentChangedFiles": {
+        "file": "current-delta-files.sha256",
+        "sha256": "5b62c38366cf1f0d321c1c328e520b4ac1a166b76be819b67f95e9f6df1b6ae5"
+      },
+      "focusedLog": "test-output/release-owner-checks/r4/wrapped/focused.log",
+      "focusedSha256": "6e4d43f095f7fced614db79b1870da7f094d1f9e2de238bbdcaf006bb31317d9",
+      "executed": {
+        "file": "test/partition/split-merge-cross-node-cutover-handoff.test.js",
+        "attempt": 1,
+        "ok": true,
+        "assertions": 116,
+        "durationMs": 10604,
+        "retriedOnce": false,
+        "firstFailureLine": null
+      },
+      "ledgerLine": 301,
+      "matchedLedgerSha256": "fb12236a3d533bab0d46d96847770233872f7d112f2895eddaafaa17036977ad",
+      "currentMetadataLogSha256": "b27ec7bc8dcf38f650fae9032b3182bbe221729bc5fe5e05ec01d94a5f637d81",
+      "archive": {
+        "localPath": "lagrange-release-evidence/66935546776aa76dd4bd2f3fb71c68b6c5791ceb/transaction-correction/r4/addendum/dd1b36238240e6d64e63deaf247592dae69ae409d4310e8d63a815177183cc07",
+        "manifest": "SHA256SUMS",
+        "sha256": "dd1b36238240e6d64e63deaf247592dae69ae409d4310e8d63a815177183cc07",
+        "files": 16
+      }
+    }
+  }
+}

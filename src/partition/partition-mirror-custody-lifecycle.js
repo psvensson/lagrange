@@ -1,3 +1,5 @@
+import {mayReopenSourceOnRelease} from './managed-workflow-mirror-custody-grants.js';
+import {readSourceTransactionExclusion} from './partition-source-transaction-exclusion.js';
 import {authoritativeRecordOf, acknowledgeMirrorCustodyRelease} from './managed-workflow-record-store.js';
 import {parseTablePartitionTransition} from './partition-transition-row.js';
 import {TABLES} from '../constants/tables.js';
@@ -46,6 +48,11 @@ function isGrantOutsideCustody(grant, fence, pin, metadata) {
     (pin && !sameMirrorCustody(pin, metadata));
 }
 
+function isSourceCustodyReleaseBlocked(service, row, metadata, abortedSource) {
+  const promotedSource = row.active_partition_version === metadata.targetPartitionVersion;
+  return readSourceTransactionExclusion(service) && !abortedSource && !promotedSource;
+}
+
 async function releaseTerminalGrant(service, pin, family) {
   const owner = mirrorWorkflowOwnerOf(service, family);
   if (!owner) return;
@@ -55,8 +62,11 @@ async function releaseTerminalGrant(service, pin, family) {
   const fence = pin ? pin.workflowFenceToken : grant.grants[0].fence;
   const metadata = {...grant.metadata, workflowFenceToken: fence, family};
   if (isGrantOutsideCustody(grant, fence, pin, metadata)) return;
+  const transition = parseTablePartitionTransition(row);
+  const abortedSource = mayReopenSourceOnRelease(row, metadata, family, transition.state);
+  if (isSourceCustodyReleaseBlocked(service, row, metadata, abortedSource)) return;
   const receipt = await releaseSourceMirrorRetentionCustody(service, metadata, {
-    family, barrierIndex: pin?.barrierIndex ?? 0,
+    family, barrierIndex: pin?.barrierIndex ?? 0, reopenSource: abortedSource,
   });
   await acknowledgeMirrorCustodyRelease(owner, row, receipt);
   return true;

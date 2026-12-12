@@ -9,7 +9,7 @@ import {
   isPartitionLocalServiceStatusRecord,
 } from './partition-local-service-status-contract.js';
 import {partitionSizeRetryOptions} from './partition-service-write-path-helpers.js';
-import {buildReplayCursorCheckpoint} from './partition-mirror-replay-cursor.js';
+import {buildReplayCursorCheckpoint, certifiedCatchupCheckpoint} from './partition-mirror-replay-cursor.js';
 import {
   assertSplitRoutingDescriptorEpochForService,
   normalizeSplitTransitionMetadataForService,
@@ -140,9 +140,9 @@ function resolveConsensusLeadership(service, fields, statusLeaderId) {
 
 async function runSplitBackfillPhase(owner, handle, metadata) {
   if (handle.phase !== PARTITION_TRANSITION_STATE.SPLIT_BACKFILLING) return;
-  owner.seedSplitReplayCursorFromDurableLog(handle);
   const snapshot = owner.openSplitSnapshotDatabase();
   try {
+    owner.seedSplitReplayCursorFromDurableLog(handle, snapshot);
     await snapshot?.materialize?.({
       assertStillActive: () => owner.assertSplitBackfillActive(handle),
       yieldTurn: () => owner.yieldSplitBackfillTurn(),
@@ -157,11 +157,8 @@ async function runSplitBackfillPhase(owner, handle, metadata) {
 async function runSplitCatchupPhase(owner, handle, metadata) {
   if (handle.phase !== PARTITION_TRANSITION_STATE.SPLIT_CATCHUP) return;
   await owner.flushSplitReplicationQueue();
-  const settledWatermark = handle.replayWatermarkIndex;
-
-  const cp = buildReplayCursorCheckpoint(
-    SPLIT_ACK_CHECKPOINT_FIELD, handle.snapshotBarrierIndex, settledWatermark,
-  );
+  const cp = certifiedCatchupCheckpoint(owner, handle, WORKFLOW_FAMILY.SPLIT,
+    SPLIT_ACK_CHECKPOINT_FIELD);
   const ack = await owner.emitSplitSourceAck(metadata, SPLIT_ACK_STATUS.CATCHUP_READY, cp);
   if (ack?.splitCutoverApplied !== true) {
     throw createReplicationError(WORKFLOW_FAMILY.SPLIT,

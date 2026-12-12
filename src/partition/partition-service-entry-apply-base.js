@@ -68,7 +68,7 @@ import {PARTITION_CDC_ADMISSION_STATE, admitCdcOwedWork, settleCdcOwedRefusal} f
   './partition-cdc-owed-admission.js';
 import {partitionWriteLeadershipRefusalOf, startPartitionRaftWriteCommit} from
   './partition-service-raft-write-commit.js';
-import {pausedWriteAnswerOf} from './partition-participant-transaction-pause.js';
+import {pausedWriteAnswerOf, sourceSnapshotBuildGrantIsCurrent} from './partition-participant-transaction-pause.js';
 import {recordCommittedWriteTraffic} from './partition-write-traffic.js';
 import {applyLockingReadReservationCommand, requestLockingReadReservation} from
   './partition-locking-read-service.js';
@@ -89,7 +89,7 @@ registerFormationPartitionApplyHooks({
   settleReservedCommittedStatement, startPartitionRaftWriteCommit,
 });
 registerMirrorRetentionRaftHooks({
-  partitionWriteLeadershipRefusalOf,
+  sourceSnapshotBuildGrantIsCurrent, partitionWriteLeadershipRefusalOf,
   startPartitionRaftWriteCommit,
 });
 const COMMIT_APPLY_EFFECT_PHASE = Object.freeze({

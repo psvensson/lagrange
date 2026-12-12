@@ -1,10 +1,13 @@
 // Committed retention custody and retirement of
 // committed statement mirror effects (_partition_statement_outcome_effects).
 
+import {certifySourceTransactionExclusion, reopenAbortedSource} from
+  './partition-source-transaction-exclusion.js';
 import {isKnownSystemTable} from '../cache/cdc-table-policy.js';
 import {materializeTypedRowSetObjects} from '../query/sql-value-codec.js';
 import {sqliteConnectionState} from '../storage/sqlite-connection-state.js';
 import {
+  SOURCE_PIN_REFUSAL,
   PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL,
   MIRROR_CUSTODY_FORMAT,
   MIRROR_RELEASE_SQL,
@@ -28,6 +31,7 @@ import {decodeMirrorCustodyRow, decodeMirrorReplayRecord,
 const mirrorRetentionRaftHooks = {
   partitionWriteLeadershipRefusalOf: null,
   startPartitionRaftWriteCommit: null,
+  sourceSnapshotBuildGrantIsCurrent: null,
 };
 
 function registerMirrorRetentionRaftHooks(hooks = {}) {
@@ -245,14 +249,18 @@ function reconcileCommittedStatementMirrorEffects(
   );
 }
 
+export function isVersionedSourceCustodyAction(action) {
+  return action === MIRROR_RETENTION_CUSTODY_ACTION.CERTIFY ||
+    action === MIRROR_RETENTION_CUSTODY_ACTION.ABORT_RELEASE;
+}
+
 function isPinnedMirrorRetentionCustodyCommand(command) {
   if (!command || command.type !== PARTITION_SERVICE_OPERATION.MIRROR_RETENTION_CUSTODY) {
     return false;
   }
   if (typeof command.entryId !== 'string' || command.entryId.length === 0) return false;
   if (typeof command.partitionId !== 'string' || command.partitionId.length === 0) return false;
-  if (command.action !== MIRROR_RETENTION_CUSTODY_ACTION.PIN &&
-      command.action !== MIRROR_RETENTION_CUSTODY_ACTION.RELEASE) {
+  if (!Object.values(MIRROR_RETENTION_CUSTODY_ACTION).includes(command.action)) {
     return false;
   }
   return hasCustodyCommandFields(command) && validMirrorCustody(command.custody);
@@ -294,6 +302,20 @@ function custodyCommandMatches(acquiring, custody, existing, released) {
     !existing || sameMirrorCustody(existing, custody) || custody.workflowAttempt <= released;
 }
 
+function applyMirrorCustodyReleaseIn(
+  service, state, command, {custody, existing, index, released},
+) {
+  if (!(custody.workflowAttempt > released)) return;
+  if (command.action === MIRROR_RETENTION_CUSTODY_ACTION.ABORT_RELEASE) {
+    reopenAbortedSource(service, custody);
+  }
+  recordMirrorReleaseIn(service.db, state, custody.workflowAttempt);
+  if (existing) {
+    deleteDurableMirrorRetentionCustodyIn(service, state);
+    pruneEffectsThroughFloorIn(state, index);
+  }
+}
+
 function applyMirrorRetentionCustodyCommand(service, committed) {
   const {command, index} = committed;
   committed.afterCommit(() =>
@@ -317,21 +339,21 @@ function applyMirrorRetentionCustodyCommand(service, committed) {
   const state = sqliteConnectionState(service.db);
   const custody = command.custody;
   const existing = readDurableMirrorRetentionCustodyIn(service.db);
-  const acquiring = command.action === MIRROR_RETENTION_CUSTODY_ACTION.PIN;
+  const certifying = command.action === MIRROR_RETENTION_CUSTODY_ACTION.CERTIFY;
+  const acquiring = certifying || command.action === MIRROR_RETENTION_CUSTODY_ACTION.PIN;
   const released = releasedMirrorAttemptIn(service.db, state);
-  const matches = custodyCommandMatches(acquiring, custody, existing, released);
+  const authorized = custodyCommandMatches(acquiring, custody, existing, released);
+  const certificate = authorized && certifying ?
+    certifySourceTransactionExclusion(service, committed, existing) : null;
+  const matches = authorized && !certificate?.reason;
   if (matches && acquiring) {
     // The first committed acquisition protects every subsequently owed effect:
     // with no durable custody yet the command's barrier, else the holder's.
     const barrierIndex = existing === null ? custody.barrierIndex : existing.barrierIndex;
     writeDurableMirrorRetentionCustodyIn(service, state, {...custody, barrierIndex});
     pruneEffectsThroughFloorIn(state, barrierIndex);
-  } else if (matches && !acquiring && custody.workflowAttempt > released) {
-    recordMirrorReleaseIn(service.db, state, custody.workflowAttempt);
-    if (existing) {
-      deleteDurableMirrorRetentionCustodyIn(service, state);
-      pruneEffectsThroughFloorIn(state, index);
-    }
+  } else if (matches && !acquiring) {
+    applyMirrorCustodyReleaseIn(service, state, command, {custody, existing, index, released});
   }
   committed.afterCommit(() => {
     if (matches && service.db?.open) {
@@ -348,6 +370,7 @@ function applyMirrorRetentionCustodyCommand(service, committed) {
     if (command.proposedBy === service.replicaId) {
       service.resolveCommittedWrite(command.entryId, {
         success: matches,
+        ...(certificate ?? {}),
         partitionId: service.partitionId,
         logIndex: index,
       });
@@ -392,6 +415,15 @@ function buildMirrorRetentionCustodyCommand(service, action, custody, nowMs) {
   });
 }
 
+function requireMirrorCustodyCommit(result) {
+  if (result?.success !== true) {
+    if (result?.reason && Object.values(SOURCE_PIN_REFUSAL).includes(result.reason)) {
+      throw Object.assign(new Error(result.reason), {sourcePinRefusal: result.reason});
+    }
+    throw new Error(MIRROR_RETENTION_MESSAGE.COMMITMENT_UNCONFIRMED, {cause: result});
+  }
+}
+
 async function proposeMirrorCustody(service, metadata, {family, barrierIndex}, action) {
   const custody = buildCustodyFromMetadata(metadata, barrierIndex, family);
   if (!validMirrorCustody(custody)) {
@@ -401,25 +433,30 @@ async function proposeMirrorCustody(service, metadata, {family, barrierIndex}, a
   if (!canProposeReplicatedCustody(service)) {
     throw new Error(MIRROR_RETENTION_MESSAGE.PROPOSAL_UNAVAILABLE);
   }
+  if (isVersionedSourceCustodyAction(action) &&
+      !mirrorRetentionRaftHooks.sourceSnapshotBuildGrantIsCurrent?.(service)) {
+    throw Object.assign(new Error(SOURCE_PIN_REFUSAL.BUILD),
+      {sourcePinRefusal: SOURCE_PIN_REFUSAL.BUILD});
+  }
   const nowMs = service.timeSource?.now?.() ?? Date.now();
   const command = buildMirrorRetentionCustodyCommand(service, action, custody, nowMs);
   const result = await mirrorRetentionRaftHooks.startPartitionRaftWriteCommit(
     service,
     {entry: command, phaseTimings: null, applyStartMs: nowMs},
   );
-  if (result?.success !== true) {
-    throw new Error(MIRROR_RETENTION_MESSAGE.COMMITMENT_UNCONFIRMED, {cause: result});
-  }
+  requireMirrorCustodyCommit(result);
   return Object.freeze({partitionId: service.partitionId, action, custody,
-    logIndex: result.logIndex});
+    logIndex: result.logIndex,
+    ...(result.pinIndex ? {pinIndex: result.pinIndex, pinTerm: result.pinTerm} : {})});
 }
 
 function replicateSourceMirrorRetentionCustody(service, metadata, options) {
-  return proposeMirrorCustody(service, metadata, options, MIRROR_RETENTION_CUSTODY_ACTION.PIN);
+  return proposeMirrorCustody(service, metadata, options, MIRROR_RETENTION_CUSTODY_ACTION.CERTIFY);
 }
 
 function releaseSourceMirrorRetentionCustody(service, metadata, options) {
-  return proposeMirrorCustody(service, metadata, options, MIRROR_RETENTION_CUSTODY_ACTION.RELEASE);
+  return proposeMirrorCustody(service, metadata, options, options.reopenSource === true ?
+    MIRROR_RETENTION_CUSTODY_ACTION.ABORT_RELEASE : MIRROR_RETENTION_CUSTODY_ACTION.RELEASE);
 }
 
 export {

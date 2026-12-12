@@ -65,6 +65,7 @@ function createThreePartitionInfos() {
     partition_key_end: null,
     partition_key_type: 'TEXT',
     partition_version: 1,
+    split_descriptor_attempt: 0,
     replica_count: 2,
     leader_node_id: 'node-a',
     size_bytes: 4096,
@@ -155,9 +156,12 @@ function createRecordingCdcIntegrationService(recorders) {
       }
       // Apply PARTITIONS mutations to the fixture rows so routing/epoch
       // assertions observe the same durable state production would.
-      if (tableName === TABLES.PARTITIONS &&
-          partitionInfos?.[whereClause?.partition_id]) {
-        Object.assign(partitionInfos[whereClause.partition_id], data);
+      if (tableName === TABLES.PARTITIONS) {
+        const row = partitionInfos?.[whereClause?.partition_id];
+        const matchesWhere = row && Object.entries(whereClause).every(([column, expected]) =>
+          expected == null ? row[column] == null : String(row[column]) === String(expected));
+        if (!matchesWhere) return {success: true, affectedRows: 0};
+        Object.assign(row, data);
       }
       return {success: true, affectedRows: 1};
     },

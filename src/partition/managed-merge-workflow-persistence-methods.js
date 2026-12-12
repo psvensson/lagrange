@@ -1,4 +1,6 @@
 import {TABLES} from '../constants/index.js';
+import {classifyControlPlaneMutationResult} from
+  '../control-plane/control-plane-mutation-outcome-classifier.js';
 import {
   CONTROL_PLANE_MUTATION_OPERATION,
 } from '../control-plane/control-plane-system-table-gateway.js';
@@ -13,11 +15,15 @@ import {
 import {
   stampOwnershipClaimMetadata,
 } from './managed-workflow-ownership-core.js';
-import {RECORD_CHANGE_KIND} from './managed-workflow-record-store.js';
+import {
+  RECORD_CHANGE_KIND, RECORD_CHANGE_REFUSAL, RECORD_UNCHANGED, refuseRecordChange,
+} from './managed-workflow-record-store.js';
+import {mergeSiblingPlan, sameMergeSiblings} from './managed-merge-target-cleanup.js';
 import {
   extractTypedFailureDiagnosticFields,
   isAbsoluteDeadlineExhaustedTimeout,
   isRetryableManagedSplitExecutionFailure,
+  isRetryableDescriptorCleanupResult,
   resolvePersistedFailureRetryableField,
   resolveRetryableManagedSplitExecutionDecisionType,
 } from './managed-split-retry-policy.js';
@@ -43,22 +49,36 @@ const POST_ADMISSION_EXECUTION_FAILURE_OUTCOME = Object.freeze({
  * @return {void}
  */
 function assertManagedMergeEpochMutationEffect(mutationResult, workflow) {
-  if (mutationResult?.success === false) {
-    throw new Error(
-      mutationResult.error || MANAGED_MERGE_ERROR_MSG.EPOCH_PERSIST_EFFECT_FAILED,
-    );
+  const {applied, deferred, affectedRows} = classifyControlPlaneMutationResult(mutationResult);
+  if (mutationResult?.success !== true || mutationResult.partitionResult?.success === false ||
+      !applied || deferred || affectedRows !== 1) {
+    throw Object.assign(new Error(mutationResult?.error ||
+      MANAGED_MERGE_ERROR_MSG.EPOCH_PERSIST_EFFECT_FAILED + LOCAL_STR_EPOCH_EFFECT_DETAIL +
+      `${workflow.workflowId}, observed ${affectedRows}`, {cause: mutationResult}), {
+      retryable: isRetryableDescriptorCleanupResult(mutationResult),
+    });
   }
-  const affectedRows = Number(
-    mutationResult?.partitionResult?.affectedRows ??
-      mutationResult?.affectedRows,
-  );
-  if (!Number.isFinite(affectedRows) || affectedRows !== 1) {
-    throw new Error(
-      MANAGED_MERGE_ERROR_MSG.EPOCH_PERSIST_EFFECT_FAILED +
-      LOCAL_STR_EPOCH_EFFECT_DETAIL +
-      `${workflow?.workflowId}, observed ${affectedRows}`,
-    );
+}
+
+function siblingEpochMayChange({split_descriptor_attempt: attempt, partition_version: epoch},
+  {workflowAttempt, activeVersion, targetVersion}, version) {
+  if (!Number.isSafeInteger(attempt) || attempt < 0 || attempt > workflowAttempt) return false;
+  if (epoch !== activeVersion && epoch !== targetVersion) return false;
+  return !(version === targetVersion && attempt === workflowAttempt && epoch === activeVersion);
+}
+
+// Only the registered sibling at this attempt's active or target epoch can
+// participate in the conditional write. A completed restore fences promotion.
+function mergeSiblingEpochCondition(row, partitionId, plan, version) {
+  const {tableId} = plan;
+  if (row?.table_id !== tableId || row.partition_id !== partitionId ||
+      !siblingEpochMayChange(row, plan, version)) {
+    throw Object.assign(new Error(MANAGED_MERGE_ERROR_MSG.DESCRIPTOR_EPOCH_REJECTED),
+      {retryable: true});
   }
+  return {table_id: tableId, partition_id: partitionId,
+    partition_version: row.partition_version,
+    split_descriptor_attempt: row.split_descriptor_attempt};
 }
 
 /**
@@ -385,35 +405,60 @@ class ManagedMergeWorkflowPersistenceMethods {
     }, this.buildManagedMergeMutationOptions());
   }
 
-  /**
-   * Carry one non-participating sibling partition descriptor forward into
-   * the merge target epoch. Without this, the routing predicate
-   * (partition_version must equal active_partition_version exactly) would
-   * blackhole the sibling's key range the moment the cutover promotes the
-   * epoch.
-   * @param {string} partitionId - Sibling partition ID.
-   * @param {number} targetVersion - Merge target epoch.
-   * @return {Promise<void>}
-   * @private
-   */
-  async promoteSiblingPartitionVersion(partitionId, targetVersion) {
-    const mutationResult = await this.getControlPlaneSystemTableGateway()
-      .submitMutation({
-        operation: CONTROL_PLANE_MUTATION_OPERATION.UPDATE,
-        tableName: TABLES.PARTITIONS,
-        whereClause: {[LOCAL_STR_PARTITION_ID]: partitionId},
-        data: {
-          partition_version: targetVersion,
-          updated_at: this.now(),
-        },
-      }, this.buildManagedMergeMutationOptions());
-    assertManagedMergeEpochMutationEffect(mutationResult, {
-      workflowId: `sibling:${partitionId}`,
+  // Registration already proved the complete sibling set. Bind it to the
+  // held record's epoch before publishing anything, including after a restart
+  // where only some of these descriptors remain at the active epoch.
+  async promoteMergeSiblings(workflow) {
+    const {workflowId, metadata, fenceToken} = workflow;
+    const ids = [...metadata.siblingPartitionIds];
+    let plan;
+    await this.workflowCoordinator.updateWorkflow(workflowId, (current, stored) => {
+      if (current.status !== PARTITION_TRANSITION_STATE.MERGE_CATCHUP ||
+          current.fenceToken !== fenceToken ||
+          current.metadata.workflowAttempt !== metadata.workflowAttempt ||
+          !sameMergeSiblings(current.metadata, ids) || !this.isMergeCutoverAdmissible(current)) {
+        return refuseRecordChange(RECORD_CHANGE_REFUSAL.STATE_NOT_EXPECTED);
+      }
+      plan = mergeSiblingPlan(current, stored.row.active_partition_version);
+      return RECORD_UNCHANGED;
     });
+    for (const partitionId of ids) await this.promoteSiblingPartitionVersion(partitionId, plan);
+    return ids;
+  }
+
+  async promoteSiblingPartitionVersion(partitionId, plan) {
+    await this.applyMergeSiblingEpoch(partitionId, plan, plan.targetVersion);
     this.logger.info(MANAGED_MERGE_LOG_MSG.SIBLING_CARRIED_FORWARD, {
-      partitionId,
-      targetVersion,
+      partitionId, targetVersion: plan.targetVersion,
     });
+  }
+
+  // The projection proposes a preimage only. PARTITIONS must compare it and
+  // stamp this TABLES generation even when cancelling an unexecuted promotion.
+  // A promotion cannot reopen a cancelled generation, and a delayed restore
+  // cannot match a successor's stamp even when it reuses the same epoch.
+  async applyMergeSiblingEpoch(partitionId, plan, version) {
+    const {workflowAttempt} = plan;
+    const whereClause = mergeSiblingEpochCondition(this.getPartitionInfo(partitionId),
+      partitionId, plan, version);
+    const data = {partition_version: version, split_descriptor_attempt: workflowAttempt};
+    // An already stamped row needs a fresh proof of its exact current state.
+    // Replaying an old proof could return a settled write with no retained count.
+    const stamped = whereClause.split_descriptor_attempt === workflowAttempt &&
+      whereClause.partition_version === version;
+    // A real descriptor change publishes its timestamp with the version. An
+    // exact reproof must leave the time of the last change intact. Retried
+    // deliveries keep the same timestamp and key for this conditional write.
+    if (!stamped) data.updated_at = this.now();
+    const options = stamped ? {} :
+      {idempotencyKey: JSON.stringify([plan.workflowId, whereClause, data])};
+    const result = await this.getControlPlaneSystemTableGateway().submitMutation({
+      operation: CONTROL_PLANE_MUTATION_OPERATION.UPDATE,
+      tableName: TABLES.PARTITIONS,
+      whereClause,
+      data,
+    }, this.buildManagedMergeMutationOptions(options));
+    assertManagedMergeEpochMutationEffect(result, plan);
   }
 
   /**

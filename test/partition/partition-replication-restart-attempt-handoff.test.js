@@ -1,4 +1,6 @@
-import {admittedMirrorSource, sourceMirrorReservationFixture} from './source-mirror-reservation-fixture.js';
+import {
+  admittedMirrorSource, sourceMirrorReservationFixture, sourceReadyCheckpoint,
+} from './source-mirror-reservation-fixture.js';
 import {reconcileFailedMirrorCustody, redriveFailedMirrorRelease} from '../../src/partition/partition-mirror-custody-lifecycle.js';
 import {readDurableMirrorRetentionCustodyIn, replicateSourceMirrorRetentionCustody} from '../../src/partition/partition-mirror-effect-retention.js';
 import {test} from '../../src/test-helpers/tap.js';
@@ -97,15 +99,12 @@ function mergeMetadata(overrides = {}) {
 }
 
 function installSnapshotStorage(source, events, snapshotGate = null) {
-  source.seedSplitReplayCursorFromDurableLog = (handle) => {
-    handle.snapshotBarrierIndex = null;
-    handle.replayWatermarkIndex = null;
-  };
   source.openSplitSnapshotDatabase = () => ({
     prepare(sql) {
       if (sql.startsWith('PRAGMA table_info')) {
         return {all: () => [{name: 'id'}, {name: 'name'}]};
       }
+      if (!sql.includes('users')) return source.db.prepare(sql);
       return {iterate: () => [{id: 'a', name: 'Alice'}][Symbol.iterator]()};
     },
     close() {},
@@ -377,12 +376,13 @@ test('duplicate catch-up readiness re-enters the canonical split and merge ' +
     const participantKey = family === 'split' ?
       SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION :
       buildMergeSourceParticipantKey(SOURCE);
-    const ack = (status) => ({
+    const ack = (status, checkpoint) => ({
       [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: participantKey,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: metadata.workflowFenceToken,
       [PARTICIPANT_ACK_FIELD.ATTEMPT]: metadata.workflowAttempt,
       [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: clock.now,
+      ...(checkpoint ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]: checkpoint} : {}),
     });
     const startMetadata = family === 'split' ? metadata :
       source.normalizeMergeTransitionMetadata(metadata);
@@ -394,7 +394,8 @@ test('duplicate catch-up readiness re-enters the canonical split and merge ' +
       SPLIT_ACK_STATUS.CATCHUP_READY : MERGE_ACK_STATUS.CATCHUP_READY;
     t.ok(await workflow.reserveSourceMirrorCustody(family, SOURCE, startMetadata,
       source.tableId, source.tableName));
-    await replicateSourceMirrorRetentionCustody(source, metadata, {family, barrierIndex: 0});
+    const {pinIndex} = await replicateSourceMirrorRetentionCustody(
+      source, metadata, {family, barrierIndex: 0});
     const start = family === 'split' ?
       await workflow.acknowledgeSourceParticipant(
         metadata.workflowId, ack(startStatus), startContext) :
@@ -402,8 +403,10 @@ test('duplicate catch-up readiness re-enters the canonical split and merge ' +
         metadata.workflowId, ack(startStatus), startContext);
     t.equal(start.result, PARTICIPANT_ACK_RESULT.ACCEPTED,
       `${family}: durable START is accepted first`);
+    const checkpoint = sourceReadyCheckpoint(source, metadata, family, pinIndex);
+    const catchupAck = ack(catchupStatus, checkpoint);
     const persisted = await workflow.workflowCoordinator
-      .acknowledgeParticipant(metadata.workflowId, ack(catchupStatus));
+      .acknowledgeParticipant(metadata.workflowId, catchupAck);
     t.equal(persisted.result, PARTICIPANT_ACK_RESULT.ACCEPTED,
       `${family}: crash window leaves readiness durably persisted`);
 
@@ -421,9 +424,9 @@ test('duplicate catch-up readiness re-enters the canonical split and merge ' +
     }
     const duplicate = family === 'split' ?
       await workflow.acknowledgeSourceParticipant(
-        metadata.workflowId, ack(catchupStatus)) :
+        metadata.workflowId, catchupAck) :
       await workflow.acknowledgeMergeSourceParticipant(
-        metadata.workflowId, ack(catchupStatus));
+        metadata.workflowId, catchupAck);
     t.equal(duplicate.result, PARTICIPANT_ACK_RESULT.DUPLICATE,
       `${family}: readiness redelivery is a durable duplicate`);
     t.equal(family === 'split' ? duplicate.splitCutoverApplied :

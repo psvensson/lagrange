@@ -202,7 +202,7 @@ class ManagedMergeWorkflow {
       finalize: (workflowId) =>
         this.finalizeMergeDissolutionIfReady(workflowId),
       teardown: (workflowId, workflow) =>
-        this.teardownAbortedMergeTarget(workflowId, workflow),
+        this.resumeAbortedMergeCleanup(workflowId, workflow),
       scheduler: options.groupRetirementScheduler,
     });
   }

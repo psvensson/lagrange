@@ -240,7 +240,9 @@ const MIRROR_RETENTION_BARRIER_ENTRY_KEY = '__mirror_retention_barrier__';
 const MIRROR_RETENTION_BARRIER_KIND = 'PINNED';
 const MIRROR_RETENTION_CUSTODY_ACTION = Object.freeze({
   PIN: 'PIN',
+  CERTIFY: 'PIN_WITH_TRANSACTION_EXCLUSION_V1',
   RELEASE: 'RELEASE',
+  ABORT_RELEASE: 'RELEASE_ABORTED_SOURCE_V1',
 });
 const MIRROR_RETENTION_CUSTODY_COMMAND_ERROR = Object.freeze({
   ORIGIN: 'mirror_retention_custody_origin_refused',
@@ -289,6 +291,13 @@ const PARTITION_STATEMENT_OUTCOME_EFFECTS_SQL = Object.freeze({
     'WHERE o.mirror_effect_required = 1 AND o.log_index > ? ' +
     'AND NOT EXISTS (SELECT 1 FROM _partition_statement_outcome_effects e ' +
     'WHERE e.entry_key = o.entry_key AND e.log_index = o.log_index) LIMIT 1',
+});
+
+export const SOURCE_PIN_REFUSAL = Object.freeze({
+  PREPARED: 'source_snapshot_participant_prepared',
+  LOCKED: 'source_snapshot_locking_reservation_held',
+  UNCERTIFIED: 'source_snapshot_transaction_exclusion_unproven',
+  BUILD: 'source_snapshot_build_grant_unavailable',
 });
 
 // Persisted mirror-custody formats: the custody record (written by

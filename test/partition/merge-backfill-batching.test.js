@@ -28,8 +28,10 @@ import {
   buildMergeSourceParticipantKey,
 } from '../../src/partition/merge-ack-constants.js';
 import {
-  replicateSourceMirrorRetentionCustody,
-} from '../../src/partition/partition-mirror-effect-retention.js';
+  certifyMirrorFixtureSource,
+  sourceReadyCheckpoint,
+} from './source-mirror-reservation-fixture.js';
+import {resolveSnapshotBarrierIndex} from '../../src/partition/partition-mirror-replay-cursor.js';
 import {
   outcomeRows,
   withPartition,
@@ -529,10 +531,12 @@ test('2-source MERGE_BACKFILLING custody owner: resumes CATCHUP_READY source in 
         targetPartitionVersion: 2,
         family: WORKFLOW_FAMILY.MERGE,
       };
-      await replicateSourceMirrorRetentionCustody(source, custody, {
-        family: WORKFLOW_FAMILY.MERGE,
-        barrierIndex: 1,
-      });
+      const {pinIndex} = await certifyMirrorFixtureSource(source, custody, WORKFLOW_FAMILY.MERGE);
+      const applied = await source.executeQuery('INSERT INTO users (id, v) VALUES (?, ?)', ['a', 1],
+        {entryId: 'merge-resumed-watermark'});
+      t.ok(applied.success, 'the source committed a delta after its snapshot');
+      const replayWatermark = resolveSnapshotBarrierIndex(source);
+      t.ok(replayWatermark > pinIndex, 'replay cursor differs from the original capture watermark');
 
       const emittedAcks = [];
       const launchedPhases = [];
@@ -580,7 +584,8 @@ test('2-source MERGE_BACKFILLING custody owner: resumes CATCHUP_READY source in 
         [sourceKey]: {
           status: MERGE_ACK_STATUS.CATCHUP_READY,
           fenceToken: custody.workflowFenceToken,
-          checkpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 2},
+          checkpoint: sourceReadyCheckpoint(source, custody, WORKFLOW_FAMILY.MERGE, pinIndex,
+            replayWatermark),
         },
         [peerKey]: {
           status: MERGE_ACK_STATUS.SNAPSHOT_STARTED,
@@ -623,12 +628,14 @@ test('2-source MERGE_BACKFILLING custody owner: resumes CATCHUP_READY source in 
       };
 
       // 2. 2-source MERGE_BACKFILLING where merge-s1 already acked CATCHUP_READY:
-      //    durable resume upgrades merge-s1 to MERGE_CATCHUP at watermark 2!
+      //    durable resume upgrades merge-s1 to MERGE_CATCHUP past the applied PIN.
       source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', s1CatchupReadyRow);
       t.equal(await source.startOrResumeMergeReplicationFromDurable(), true,
         'merge-s1 already CATCHUP_READY during MERGE_BACKFILLING resumes cleanly');
-      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: 2}],
-        'merge-s1 resumes in MERGE_CATCHUP from its participant checkpoint watermark');
+      t.same(launchedPhases, [
+        {phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: replayWatermark},
+      ],
+      'merge-s1 resumes in MERGE_CATCHUP from its participant checkpoint watermark');
       t.equal(
         emittedAcks.some((ack) => ack.status === MERGE_ACK_STATUS.BACKFILL_FAILED),
         false,
@@ -647,8 +654,10 @@ test('2-source MERGE_BACKFILLING custody owner: resumes CATCHUP_READY source in 
       });
       t.equal(catchupRpc.success, true,
         'inbound handleStartMergeReplication upgrades CATCHUP_READY source to MERGE_CATCHUP');
-      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: 2}],
-        'inbound RPC resumes MERGE_CATCHUP at watermark 2 instead of dirty MERGE_BACKFILLING');
+      t.same(launchedPhases, [
+        {phase: PARTITION_TRANSITION_STATE.MERGE_CATCHUP, watermark: replayWatermark},
+      ],
+      'inbound RPC resumes MERGE_CATCHUP at the certified watermark');
       await source.mergeReplicationRun;
       source.mergeReplication = null;
 

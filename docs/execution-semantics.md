@@ -324,9 +324,24 @@ immutable `provenance`, `transactionOutcome`, `transactionSettlement`, and
   semantics: PostgreSQL wire maps to SQLSTATE `40001` only when
   storage-retry-safe and preserves `08007` whenever transaction resolution is
   uncertain.
-- **Explicit scope ceiling:** Architectural Limit L1 (the TX1 v10 section 8.1
-  Leg B split-cutover barrier for pre-split `PREPARED` rows) remains tracked
-  separately; no guarantee depending on Leg B is claimed here.
+- Before a managed split or merge captures a source, its Raft group checks
+  for prepared transactions and locking-read reservations in the same SQLite
+  transaction that fences new admissions. A prepared COMMIT applied before
+  that fence is part of the source image inherited by the replacement. Each
+  merge source must provide its own evidence. A canceled pre-cutover attempt
+  reopens the original source only after the workflow owner confirms that
+  the old routing epoch still owns it.
+- A recovered pre-cutover workflow also needs the original source's
+  certified capture and replay coordinates in each durable source-ready
+  acknowledgment. A source-ready record written before this check cannot
+  authorize promotion. The source remains authoritative during pre-cutover
+  recovery. An upgrade cannot reconstruct a row already lost after a
+  previous version promoted and retired its original source.
+- Original decision receipts still belong to their original participant.
+  When a receipt was lost before source retirement, coordinator recovery or
+  release can remain unresolved even when the replacement contains every
+  committed row. An application receiving an unknown transaction outcome
+  must reconcile it before replaying the transaction.
 
 ## Movement
 
@@ -368,7 +383,15 @@ component versions.
 
 `0.x` product releases do not promise backward compatibility. Wire-level
 version fencing protects one invocation; it does not constitute a supported
-rolling-upgrade contract.
+rolling-upgrade contract. Managed source snapshots require the current source
+membership to have passed the same-build participant release census. A source
+snapshot recorded by an older build without the transaction fence cannot
+resume as a certified snapshot. Before upgrading a cluster with a split or
+merge that already promoted its target epoch, let source mirroring and
+retirement finish on the originating build. A still-mirroring source with an
+uncertified snapshot cannot resume on this build. Running mixed binaries, downgrading an
+existing member in place, or replacing a member under its prior live identity
+falls outside this contract.
 
 ## Default limits
 

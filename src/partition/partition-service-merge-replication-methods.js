@@ -50,7 +50,7 @@ import {
 } from './merge-ack-constants.js';
 import {
   buildReplayCursorCheckpoint,
-  resolveSnapshotBarrierIndex,
+  certifiedSnapshotWatermarkIn, certifiedCatchupCheckpoint,
 } from './partition-mirror-replay-cursor.js';
 import {reportMergeCutoverWaitSpent} from './merge-cutover-wait-report.js';
 import {
@@ -91,10 +91,11 @@ function mergeHandleAcceptsAfterWrite(owner, mergeReplication) {
 
 async function runMergeBackfillPhase(owner, handle, metadata) {
   if (handle.phase !== PARTITION_TRANSITION_STATE.MERGE_BACKFILLING) return;
-  handle.snapshotBarrierIndex = resolveSnapshotBarrierIndex(owner);
-  handle.replayWatermarkIndex = handle.snapshotBarrierIndex;
   const snapshot = owner.openSplitSnapshotDatabase();
   try {
+    handle.snapshotBarrierIndex = certifiedSnapshotWatermarkIn(snapshot, owner.partitionId,
+      metadata, WORKFLOW_FAMILY.MERGE);
+    handle.replayWatermarkIndex = handle.snapshotBarrierIndex;
     await snapshot?.materialize?.({
       assertStillActive: () => assertSourceReplicationActive(
         owner, handle, WORKFLOW_FAMILY.MERGE, PARTITION_RAFT_ROLE.LEADER,
@@ -111,17 +112,8 @@ async function runMergeBackfillPhase(owner, handle, metadata) {
 async function runMergeCatchupPhase(owner, handle, metadata) {
   if (handle.phase !== PARTITION_TRANSITION_STATE.MERGE_CATCHUP) return;
   await owner.flushMergeReplicationQueue();
-  const settledWatermark = handle.replayWatermarkIndex;
-
-  const catchupAck = await owner.emitMergeSourceAck(
-    metadata,
-    MERGE_ACK_STATUS.CATCHUP_READY,
-    buildReplayCursorCheckpoint(
-      MERGE_ACK_CHECKPOINT_FIELD,
-      handle.snapshotBarrierIndex,
-      settledWatermark,
-    ),
-  );
+  const catchupAck = await owner.emitMergeSourceAck(metadata, MERGE_ACK_STATUS.CATCHUP_READY,
+    certifiedCatchupCheckpoint(owner, handle, WORKFLOW_FAMILY.MERGE, MERGE_ACK_CHECKPOINT_FIELD));
   if (catchupAck?.mergeCutoverApplied !== true) {
     await owner.waitForMergeCutoverActivation(metadata);
   }

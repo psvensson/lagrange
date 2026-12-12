@@ -9,6 +9,7 @@
  *   strict fail-closed when superseded or missing partition record).
  * - Snapshot backfill side-effect plan skips size update & split evaluation.
  */
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {TABLES} from '../../src/constants/index.js';
 import {
@@ -185,13 +186,17 @@ function createSplitOwner({store, bus, name, clock, scheduler, onStartSplit}) {
   return {workflow, log, state, view};
 }
 
-function makeSourceAck(status, fence, attempt, now) {
+function makeSourceAck(status, fence, attempt, now, metadata) {
   return {
     [PARTICIPANT_ACK_FIELD.PARTICIPANT_KEY]: 'source-partition',
     [PARTICIPANT_ACK_FIELD.STATUS]: status,
     [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fence,
     [PARTICIPANT_ACK_FIELD.ATTEMPT]: attempt,
     [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: now,
+    ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+      fixtureSplitReadyCheckpoint({
+        ...metadata, workflowFenceToken: fence, workflowAttempt: attempt,
+      })} : {}),
   };
 }
 
@@ -250,7 +255,8 @@ async (t) => {
   });
 
   const catchupAck = await nodeB.workflow.acknowledgeSourceParticipant(
-    workflowId, makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now),
+    workflowId,
+    makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()),
   );
   t.equal(catchupAck.result, PARTICIPANT_ACK_RESULT.ACCEPTED);
   t.equal(catchupAck.splitCutoverApplied, true,
@@ -267,7 +273,8 @@ async (t) => {
   nodeB.workflow.workflowRecordLineages?.delete(workflowId);
 
   const dupBumped = await nodeB.workflow.acknowledgeSourceParticipant(
-    workflowId, makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now),
+    workflowId,
+    makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()),
   );
   // Duplicate eventId replays against the bumped-fence SPLIT_CUTOVER_ACTIVE row
   // for the same (workflowId, attempt) and confirms splitCutoverApplied=true.
@@ -299,7 +306,7 @@ async (t) => {
     fenceToken: fence + 1,
     workflowOwnerId: 'owner-A',
     metadata: {workflowId, workflowAttempt: attempt},
-  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now));
+  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()));
   t.equal(bumpedSameAttempt.splitCutoverApplied, true,
     'bumped fenceToken >= ackFence for same (workflowId, attempt) returns splitCutoverApplied=true');
 
@@ -309,7 +316,7 @@ async (t) => {
     fenceToken: fence + 1,
     workflowOwnerId: 'owner-A',
     metadata: {workflowId, workflowAttempt: attempt + 1},
-  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now));
+  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()));
   t.equal(wrongAttempt.splitCutoverApplied, false,
     'negative control: different workflowAttempt fails closed even at higher fence');
 
@@ -319,7 +326,7 @@ async (t) => {
     fenceToken: fence - 1,
     workflowOwnerId: 'owner-A',
     metadata: {workflowId, workflowAttempt: attempt},
-  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now));
+  }), makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()));
   t.equal(lowerFence.splitCutoverApplied, false,
     'negative control: lower fenceToken < ackFence fails closed');
 });
@@ -371,7 +378,8 @@ async (t) => {
 
     const startMs = Date.now();
     const waiting = nodeB.workflow.acknowledgeSourceParticipant(
-      workflowId, makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now),
+      workflowId,
+      makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()),
     );
     if (scenario === 'expired') {
       await turns();
@@ -440,7 +448,7 @@ test('shutting down the receiving workflow settles its pending foreign cutover w
   nodeA.state.dead = true;
   const {workflowFenceToken: fence, workflowAttempt: attempt} = store.metadata();
   const ack = (status) => nodeB.workflow.acknowledgeSourceParticipant(prepared.workflowId,
-    makeSourceAck(status, fence, attempt, clock.now));
+    makeSourceAck(status, fence, attempt, clock.now, store.metadata()));
   await ack(SPLIT_ACK_STATUS.SNAPSHOT_STARTED);
   const initialListeners = new Set(bus.listeners);
   const waiting = ack(SPLIT_ACK_STATUS.CATCHUP_READY);
@@ -484,7 +492,7 @@ test('synchronous observation and a failed subscription retain no foreign cutove
       };
     };
     const pending = nodeB.workflow.acknowledgeSourceParticipant(prepared.workflowId,
-      makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now));
+      makeSourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, fence, attempt, clock.now, store.metadata()));
     if (throws) {
       await t.rejects(pending, error);
     } else {

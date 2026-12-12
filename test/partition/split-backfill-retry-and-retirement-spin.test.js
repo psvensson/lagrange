@@ -15,6 +15,7 @@
  *  5. canReuseDirectGlobalProjection reuses global projection on non-priority
  *     partitions.size_bytes updates while invalidating on priority system rows.
  */
+import {sourceReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {
   CDC_OPERATION,
@@ -979,7 +980,7 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING e
         targetPartitionVersion: 2,
         family: WORKFLOW_FAMILY.SPLIT,
       };
-      await replicateSourceMirrorRetentionCustody(source, splitCustody, {
+      const {pinIndex} = await replicateSourceMirrorRetentionCustody(source, splitCustody, {
         family: WORKFLOW_FAMILY.SPLIT,
         barrierIndex: 1,
       });
@@ -1030,13 +1031,15 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING e
           },
         },
       });
+      const checkpoint = sourceReadyCheckpoint(
+        source, baseSplitMeta, WORKFLOW_FAMILY.SPLIT, pinIndex);
       const catchupReadyRow = makeSplitRow(PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, {
-        sourceCheckpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 1},
+        sourceCheckpoint: checkpoint,
         participants: {
           [SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION]: {
             status: SPLIT_ACK_STATUS.CATCHUP_READY,
             fenceToken: splitCustody.workflowFenceToken,
-            checkpoint: {snapshotBarrierIndex: 1, replayWatermarkIndex: 1},
+            checkpoint,
           },
         },
       });
@@ -1096,8 +1099,10 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING e
       source.systemTableCache.applySystemTableChange(TABLES.TABLES, 'UPDATE', startedRow);
       t.equal(await source.startOrResumeSplitReplicationFromDurable(), true,
         'stale cache snapshot_started never falsely aborts authoritative SPLIT_CATCHUP');
-      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: 1}],
-        'stale cache upgrades from authoritative record into SPLIT_CATCHUP with watermark 1');
+      t.same(launchedPhases, [
+        {phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: pinIndex},
+      ],
+      'stale cache upgrades from the authoritative record at the certified watermark');
       t.equal(
         emittedSplitAcks.some((ack) => ack.status === SPLIT_ACK_STATUS.BACKFILL_FAILED),
         false,
@@ -1115,8 +1120,10 @@ test('leader failover or restart mid-SPLIT_BACKFILLING / mid-MERGE_BACKFILLING e
       );
       t.equal(await source.startOrResumeSplitReplicationFromDurable(), true,
         'lagging cache without participants resumes from authoritative SPLIT_CATCHUP');
-      t.same(launchedPhases, [{phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: 1}],
-        'lagging cache resumes authoritative SPLIT_CATCHUP instead of stale SPLIT_BACKFILLING');
+      t.same(launchedPhases, [
+        {phase: PARTITION_TRANSITION_STATE.SPLIT_CATCHUP, watermark: pinIndex},
+      ],
+      'lagging cache resumes authoritative SPLIT_CATCHUP instead of stale SPLIT_BACKFILLING');
       await source.splitReplicationRun;
     }, {
       tableId: 'tbl-failover-items',

@@ -1,3 +1,4 @@
+import {fixtureSplitReadyCheckpoint} from './source-mirror-reservation-fixture.js';
 import {registerFromRecordAsRead} from './workflow-record-test-support.js';
 import {test} from '../../src/test-helpers/tap.js';
 import {
@@ -129,6 +130,8 @@ async (t) => {
     workflowId,
     sourceAck(SPLIT_ACK_STATUS.CATCHUP_READY, {
       [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000,
+      [PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+        fixtureSplitReadyCheckpoint(ownershipClaim.workflow.metadata),
     }),
   );
   t.equal(
@@ -278,7 +281,9 @@ test('split terminal lifecycle recovered from the durable row between ' +
         SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fenceToken,
-      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000});
+      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000,
+      ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+        fixtureSplitReadyCheckpoint(store.metadata())} : {})});
     t.equal(ack.result, 'accepted', `${status} accepted after recovery`);
   }
   t.equal(store.tablesRow().partition_transition_state, null,
@@ -327,7 +332,9 @@ test('split dissolution: a refused SOURCE_DISSOLVED acknowledgement fails ' +
         SPLIT_PARTICIPANT_PREFIX.SOURCE_PARTITION,
       [PARTICIPANT_ACK_FIELD.STATUS]: status,
       [PARTICIPANT_ACK_FIELD.FENCE_TOKEN]: fenceToken,
-      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000});
+      [PARTICIPANT_ACK_FIELD.ACKNOWLEDGED_AT]: 1000,
+      ...(status === SPLIT_ACK_STATUS.CATCHUP_READY ? {[PARTICIPANT_ACK_FIELD.CHECKPOINT]:
+        fixtureSplitReadyCheckpoint(store.metadata())} : {})});
   for (const status of [SPLIT_ACK_STATUS.SNAPSHOT_STARTED,
     SPLIT_ACK_STATUS.CATCHUP_READY, SPLIT_ACK_STATUS.CUTOVER_APPLIED]) {
     await ack(status, fence);

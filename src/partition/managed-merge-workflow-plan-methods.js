@@ -1,9 +1,11 @@
+import {workflowHasUncertifiedCatchup} from './partition-source-snapshot-checkpoint.js';
+import {MERGE_ACK_CATCHUP_SATISFIED_STATUSES} from './merge-ack-constants.js';
 import {v4 as uuidv4} from 'uuid';
 import {NUM} from '../constants/index.js';
 import {ConfigurationManager} from '../config/configuration-manager.js';
 import {CONFIG_KEY} from '../config/config-constants.js';
 import {
-  MANAGED_MERGE_ERROR_MSG,
+  MANAGED_MERGE_ERROR_MSG, PRE_CUTOVER_MERGE_STATES, WORKFLOW_FAMILY,
   PARTITION_TRANSITION_METADATA_FIELD,
   PARTITION_TRANSITION_STATE,
   SPLIT_MERGE_DEFAULT,
@@ -77,6 +79,19 @@ function isActivePartitionRowState(partitionRow) {
  * contract.
  */
 class ManagedMergeWorkflowPlanMethods {
+  /**
+   * Pre-cutover with every source caught up (the projection or a record).
+   * @param {Object} workflow
+   * @return {boolean}
+   * @private
+   */
+  isMergeCutoverAdmissible(workflow) {
+    return PRE_CUTOVER_MERGE_STATES.has(workflow.status) &&
+      !workflowHasUncertifiedCatchup(workflow, WORKFLOW_FAMILY.MERGE) &&
+      this.areAllMergeSourcesAtStatus(workflow,
+        MERGE_ACK_CATCHUP_SATISFIED_STATUSES);
+  }
+
   /**
    * Resolve the configured merge storage threshold.
    * @return {number}
@@ -326,38 +341,6 @@ class ManagedMergeWorkflowPlanMethods {
       siblingPartitionIds.push(partitionId);
     }
     return siblingPartitionIds;
-  }
-
-  /**
-   * Resolve the sibling set to carry forward at cutover: the union of the
-   * plan-time sibling set persisted in the workflow metadata and a fresh
-   * recomputation against the authoritative partitions rows (the
-   * transition gate prevents concurrent topology changes, so these should
-   * match; the union is the safe superset — promoting a descriptor that no
-   * longer exists is a no-op update).
-   * @param {Object} workflow - Workflow snapshot.
-   * @return {string[]} Sibling partition ids to promote.
-   * @private
-   */
-  resolveCutoverSiblingPartitionIds(workflow) {
-    const metadata = workflow?.metadata || {};
-    const plannedSiblingIds =
-      metadata[PARTITION_TRANSITION_METADATA_FIELD.SIBLING_PARTITION_IDS];
-    const freshSiblingIds = this.resolveMergeSiblingPartitionIds({
-      tableId: workflow.tableId,
-      tableInfo: this.getTableInfo(workflow.tableName || workflow.tableId),
-      sourcePartitionIds: this.resolveMergeSourcePartitionIds(metadata),
-      mergedPartitionId: this.resolveMergeTargetPartitionId(metadata),
-    });
-    const siblingPartitionIds = new Set(freshSiblingIds);
-    for (const partitionId of Array.isArray(plannedSiblingIds) ?
-      plannedSiblingIds : []) {
-      const normalizedPartitionId = String(partitionId || '');
-      if (normalizedPartitionId) {
-        siblingPartitionIds.add(normalizedPartitionId);
-      }
-    }
-    return [...siblingPartitionIds];
   }
 
   /**
