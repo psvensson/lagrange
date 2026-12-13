@@ -296,7 +296,7 @@
     {
       "id": "raft-rs-recovery-cadence",
       "area": "Replication",
-      "summary": "Automatic partition checkpoint cadence (10,000 entries or 256 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions on raft-rs. Control-plane system partitions and message groups remain excluded from snapshot compaction, and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA."
+      "summary": "Automatic partition checkpoint cadence (2,500 entries or 16 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions and four allowlisted high-churn control-plane partitions (TABLES, LOGS, REPLICA_OPERATIONS, SERVICES) on raft-rs. Control-plane partitions nodes-p1 and partitions-p1 remain excluded; message groups implement peer-progress-gated log compaction without snapshot-install catch-up or release qualification; and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA."
     },
     {
       "id": "postgres-unverified-expression-semantics",

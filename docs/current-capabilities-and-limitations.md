@@ -136,11 +136,13 @@ which the node's registration is refused.
 | Raft votes, appended entries and snapshots | Synced to disk before any dependent message is sent (survives power loss) |
 
 Component presence, automatic execution, and published recovery SLAs are distinct
-claims. File-backed SQLite user partitions run automatic raft-rs checkpoint
-cadence, proof-gated log compaction, and lagging-follower snapshot catch-up;
-control-plane partitions and message groups remain excluded from compaction, and
-snapshot recovery is internal replica repair rather than a user backup or PITR
-product.
+claims. File-backed SQLite user partitions and four allowlisted high-churn
+control-plane partitions (`TABLES`, `LOGS`, `REPLICA_OPERATIONS`, `SERVICES`)
+run automatic raft-rs checkpoint cadence, proof-gated log compaction, and
+lagging-follower snapshot catch-up; `nodes-p1` and `partitions-p1` remain
+excluded, message groups implement peer-progress-gated log compaction without
+snapshot-install catch-up or full release qualification, and snapshot recovery
+is internal replica repair rather than a user backup or PITR product.
 
 ## PostgreSQL wire
 
@@ -218,7 +220,7 @@ turning evidence into a product claim.
 | Operations | Backup/restore/PITR and a supported rolling-upgrade contract are not available on 0.x. docs/support-envelope.json declares the version pair, boundaries, topology and rollback policy. Physical execution evidence for that policy is unavailable. The upgrade and recovery policy described in docs/operations-readiness.md requires actual artifacts and original physical drill outputs before support is qualified. |
 | Operations | A cluster is founded at one cluster format revision, written by the seed into its original allocation. A node joins, and a seed reopens its founding, only at the build's revision: an absent or different revision is refused (OUTSIDE_SUPPORT_ENVELOPE at join admission, on both sides, and for management release transitions and rollbacks; ORIGINAL_ALLOCATION_FOUNDING_LAYOUT_UNSUPPORTED at seed restart). In-place upgrade and downgrade across a revision are unsupported; such a cluster is re-founded on empty data directories. |
 | Operations | In-place upgrade is unsupported from any pre-0.2.6 build that moved a message-group replica to a joining node under its existing replica name: every release through 0.2.5 (npm 0.1.1, 0.2.4-rc.0 to rc.2 and 0.2.5; Docker 0.1.0, 0.1.1, 0.2.4-rc.2 and 0.2.5) and main before the 0.2.6 identity-reuse fix. A node holding a message-group replica whose name it did not create can elect a second leader and lose acknowledged writes after the upgrade; rebuild such clusters or dump and restore them. |
-| Replication | Automatic partition checkpoint cadence (10,000 entries or 256 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions on raft-rs. Control-plane system partitions and message groups remain excluded from snapshot compaction, and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA. |
+| Replication | Automatic partition checkpoint cadence (2,500 entries or 16 MiB pending log bytes), proof-gated _raft_rs_log compaction, and lagging-follower snapshot catch-up are active for file-backed SQLite user partitions and four allowlisted high-churn control-plane partitions (TABLES, LOGS, REPLICA_OPERATIONS, SERVICES) on raft-rs. Control-plane partitions nodes-p1 and partitions-p1 remain excluded; message groups implement peer-progress-gated log compaction without snapshot-install catch-up or release qualification; and partition snapshots are internal replica repair rather than a user backup/PITR product or published RPO/RTO SLA. |
 | PostgreSQL compatibility | SQL INSERT and UPDATE expression evaluation supports safe string literal escaping, dollar-quoted strings, arithmetic, type casts, and functions, while unsupported AST nodes fail closed with SQLSTATE 0A000 before mutation. |
 | Transactions | Public PostgreSQL-wire callers have no general idempotency-key/retry contract. A timeout or lost reply can leave COMMIT outcome unknown; do not infer rollback or retry an ambiguous mutation blindly. |
 | Transactions | Embedded application sessions and PostgreSQL wire share canonical transaction outcome and settlement reporting (distinguishing storage-level retry safety from application callback replay ownership, where Core never auto-replays user callbacks). Architectural Limit L1 (the TX1 v10 section 8.1 Leg B split-cutover barrier for pre-split PREPARED rows) and PostgreSQL wire ErrorResponse DETAIL topology redaction remain tracked separately and are not claimed under this contract. |

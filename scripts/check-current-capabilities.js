@@ -32,6 +32,7 @@ import {
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEXT_ENCODING = 'utf8';
+const EN_US_LOCALE = 'en-US';
 const EXPECTED_SCHEMA_VERSION = 1;
 const DEFAULT_REPLICA_COUNT_MISMATCH =
   'default replica count does not match partition creation configuration';
@@ -112,6 +113,13 @@ const AUDIT_MARKER = Object.freeze({
   CADENCE_COMPACTION: 'compactRaftRsCommittedEntries(',
   CADENCE_CONTROL_PLANE_ALLOWLIST:
     'const COMPACTABLE_CONTROL_PLANE_PARTITION_IDS = Object.freeze(',
+  CADENCE_BYTE_THRESHOLD_SOURCE: 'BYTE_THRESHOLD_BYTES: 16 * CADENCE_MIB',
+  CADENCE_LIMITATION_ID: 'raft-rs-recovery-cadence',
+  CADENCE_BYTE_THRESHOLD_TEXT: '16 MiB',
+  BLANKET_COMPACTION_EXCLUSION:
+    'control-plane partitions and message groups remain excluded from compaction',
+  CADENCE_CONTRADICTION:
+    'raft-rs recovery cadence declaration contradicts source thresholds or scope',
   PARTITION_RAFT_RS_CONSTRUCTOR: 'createRaftRsOperationPort(request)',
   PARTITION_NO_ALTERNATE_BACKEND:
     'there is no selection and no injected provider',
@@ -195,16 +203,7 @@ function serviceContractMatchesSource(capabilities, root) {
     call.directCallCallerIdempotencyKey === true;
 }
 
-function checkCurrentCapabilities(root = REPO_ROOT) {
-  const capabilities = readJson(CAPABILITIES_PATH, root);
-  const problems = [];
-
-  addProblem(
-    problems,
-    capabilities.schemaVersion === EXPECTED_SCHEMA_VERSION,
-    `current capabilities schemaVersion must be ${EXPECTED_SCHEMA_VERSION}`,
-  );
-
+function checkListenerAndProbeContracts(capabilities, root, problems) {
   const listeners = capabilities.listeners;
   addProblem(problems,
     listeners.rest.defaultPort === LISTENER_PORT_DEFAULT.REST_API,
@@ -233,40 +232,14 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
       probes.compatibility === BOOTSTRAP_API_ROUTE.HEALTH,
     'probe endpoints do not match bootstrap API route owner');
 
-  addProblem(problems,
-    capabilities.operations.storageAdmissionDefault ===
-      DEFAULT_CONFIG.rebalancer.storageAdmissionMode,
-    'storage admission default does not match configuration owner');
-  addProblem(problems,
-    capabilities.dataAndQueries.defaultReplicaCount ===
-      DEFAULT_CONFIG.partition.defaultReplicaCount,
-    DEFAULT_REPLICA_COUNT_MISMATCH);
-
-  addProblem(problems,
-    sameValues(
-      capabilities.postgresWire.authenticationModes,
-      ALLOWED_AUTH_MODES,
-    ),
-    'PostgreSQL authentication modes do not match descriptor owner');
-  addProblem(problems,
-    sameValues(capabilities.postgresWire.tlsModes, ALLOWED_TLS_MODES),
-    'PostgreSQL TLS modes do not match descriptor owner');
-
-  for (const statement of capabilities.deployment.lifecycleSql) {
-    const classification = classifyServiceLifecycleSql(statement);
-    addProblem(
-      problems,
-      classification.kind === SERVICE_LIFECYCLE_SQL_CLASSIFICATION.LIFECYCLE,
-      `lifecycle statement is not recognized by the SQL owner: ${statement}`,
-    );
-  }
-
   const chartValues = readText(CHART_VALUES_PATH, root);
   addProblem(problems,
     chartValues.includes(`path: ${probes.liveness}`) &&
       chartValues.includes(`path: ${probes.readiness}`),
     'Helm probe defaults do not match the canonical capability contract');
+}
 
+function checkPartitionRoutingContracts(capabilities, root, problems) {
   const partitioning = readText(PARTITIONING_ARCHITECTURE_PATH, root);
   const partitionBoundary = readText(PARTITION_BOUNDARY_PATH, root);
   addProblem(problems,
@@ -279,9 +252,29 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
       EXPECTED_STATUS.SECONDARY_INDEXES &&
       limitationById(capabilities, AUDIT_MARKER.SECONDARY_INDEX_ID) !== null,
     AUDIT_MARKER.SECONDARY_INDEX_CONTRADICTION);
+}
 
+function snapshotStatusesMatch(capabilities) {
+  const active = EXPECTED_STATUS.SNAPSHOT_ACTIVE;
+  const rep = capabilities.replication;
+  return rep.partitionConsensusBackend === EXPECTED_STATUS.PARTITION_BACKEND &&
+    rep.snapshotCheckpointCreation === active &&
+    rep.snapshotTransferInstall === active &&
+    rep.physicalLogCompaction === active &&
+    rep.automaticSnapshotCadence === active &&
+    rep.integratedReplicaRecovery === active &&
+    capabilities.evidence.sqliteSnapshotLiveRebuild ===
+      EXPECTED_STATUS.SNAPSHOT_PROOF &&
+    rep.messageGroupLogCompaction === EXPECTED_STATUS.MESSAGE_GROUP_COMPACTION &&
+    rep.learnerPromotion === EXPECTED_STATUS.LEARNER_PROMOTION;
+}
+
+function checkReplicationContracts(capabilities, root, problems) {
   const replication = readText(REPLICATION_ARCHITECTURE_PATH, root);
   const messageGroupPort = readText(MESSAGE_GROUP_CONSENSUS_PORT_PATH, root);
+  const cadence = readText(SNAPSHOT_CADENCE_PATH, root);
+  const partitionConstructor = readText(PARTITION_CONSTRUCTOR_PATH, root);
+
   addProblem(problems,
     replication.includes(AUDIT_MARKER.RAFT_RS_SNAPSHOT_ACTIVE) &&
       replication.includes(AUDIT_MARKER.MESSAGE_GROUP_COMPACTION_ARCH) &&
@@ -290,39 +283,39 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
       ) &&
       replication.includes(AUDIT_MARKER.LEARNER_PROGRESS_PROOF),
     'replication limitations lost their current architecture evidence');
-  const cadence = readText(SNAPSHOT_CADENCE_PATH, root);
-  const partitionConstructor = readText(PARTITION_CONSTRUCTOR_PATH, root);
+
   addProblem(problems,
     partitionConstructor.includes(AUDIT_MARKER.PARTITION_RAFT_RS_CONSTRUCTOR) &&
       partitionConstructor.includes(
         AUDIT_MARKER.PARTITION_NO_ALTERNATE_BACKEND,
       ) &&
-      capabilities.replication.partitionConsensusBackend ===
-        EXPECTED_STATUS.PARTITION_BACKEND &&
       cadence.includes(AUDIT_MARKER.CADENCE_COMPACTION) &&
       cadence.includes(AUDIT_MARKER.CADENCE_CONTROL_PLANE_ALLOWLIST) &&
       messageGroupPort.includes(AUDIT_MARKER.MESSAGE_GROUP_COMPACTION_SOURCE) &&
-      capabilities.replication.snapshotCheckpointCreation ===
-        EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
-      capabilities.replication.snapshotTransferInstall ===
-        EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
-      capabilities.replication.physicalLogCompaction ===
-        EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
-      capabilities.replication.automaticSnapshotCadence ===
-        EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
-      capabilities.replication.integratedReplicaRecovery ===
-        EXPECTED_STATUS.SNAPSHOT_ACTIVE &&
-      capabilities.evidence.sqliteSnapshotLiveRebuild ===
-        EXPECTED_STATUS.SNAPSHOT_PROOF &&
-      capabilities.replication.messageGroupLogCompaction ===
-        EXPECTED_STATUS.MESSAGE_GROUP_COMPACTION &&
-      capabilities.replication.learnerPromotion ===
-        EXPECTED_STATUS.LEARNER_PROMOTION,
+      snapshotStatusesMatch(capabilities),
     AUDIT_MARKER.REPLICATION_CONTRADICTION);
+
+  const cadenceLimitation = limitationById(
+    capabilities, AUDIT_MARKER.CADENCE_LIMITATION_ID,
+  );
+  const expectedEntries =
+    DEFAULT_CONFIG.raft.snapshotThreshold.toLocaleString(EN_US_LOCALE);
+  addProblem(problems,
+    cadence.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_SOURCE) &&
+      cadenceLimitation !== null &&
+      cadenceLimitation.summary.includes(expectedEntries) &&
+      cadenceLimitation.summary.includes(AUDIT_MARKER.CADENCE_BYTE_THRESHOLD_TEXT) &&
+      !cadenceLimitation.summary.toLowerCase().includes(
+        AUDIT_MARKER.BLANKET_COMPACTION_EXCLUSION,
+      ),
+    AUDIT_MARKER.CADENCE_CONTRADICTION);
+
   addProblem(problems,
     raftDurabilityMatchesStore(capabilities, replication, root),
     AUDIT_MARKER.RAFT_DURABILITY_CONTRADICTION);
+}
 
+function checkSecurityAndOperationContracts(capabilities, root, problems) {
   const transportServer = readText(TRANSPORT_SERVER_PATH, root);
   addProblem(problems,
     transportServer.includes(AUDIT_MARKER.WEBSOCKET_SERVER) &&
@@ -353,6 +346,49 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
   addProblem(problems,
     serviceContractMatchesSource(capabilities, root),
     AUDIT_MARKER.SERVICE_CONTRACT_MISMATCH);
+}
+
+function checkCurrentCapabilities(root = REPO_ROOT) {
+  const capabilities = readJson(CAPABILITIES_PATH, root);
+  const problems = [];
+
+  addProblem(
+    problems,
+    capabilities.schemaVersion === EXPECTED_SCHEMA_VERSION,
+    `current capabilities schemaVersion must be ${EXPECTED_SCHEMA_VERSION}`,
+  );
+  checkListenerAndProbeContracts(capabilities, root, problems);
+
+  addProblem(problems,
+    capabilities.operations.storageAdmissionDefault ===
+      DEFAULT_CONFIG.rebalancer.storageAdmissionMode,
+    'storage admission default does not match configuration owner');
+  addProblem(problems,
+    capabilities.dataAndQueries.defaultReplicaCount ===
+      DEFAULT_CONFIG.partition.defaultReplicaCount,
+    DEFAULT_REPLICA_COUNT_MISMATCH);
+  addProblem(problems,
+    sameValues(
+      capabilities.postgresWire.authenticationModes,
+      ALLOWED_AUTH_MODES,
+    ),
+    'PostgreSQL authentication modes do not match descriptor owner');
+  addProblem(problems,
+    sameValues(capabilities.postgresWire.tlsModes, ALLOWED_TLS_MODES),
+    'PostgreSQL TLS modes do not match descriptor owner');
+
+  for (const statement of capabilities.deployment.lifecycleSql) {
+    const classification = classifyServiceLifecycleSql(statement);
+    addProblem(
+      problems,
+      classification.kind === SERVICE_LIFECYCLE_SQL_CLASSIFICATION.LIFECYCLE,
+      `lifecycle statement is not recognized by the SQL owner: ${statement}`,
+    );
+  }
+
+  checkPartitionRoutingContracts(capabilities, root, problems);
+  checkReplicationContracts(capabilities, root, problems);
+  checkSecurityAndOperationContracts(capabilities, root, problems);
 
   const supportEnvelope = readJson(SUPPORT_ENVELOPE_PATH, root);
   const envelopeValidation = validateSupportEnvelopePolicy(supportEnvelope);
@@ -363,6 +399,11 @@ function checkCurrentCapabilities(root = REPO_ROOT) {
   );
 
   const expectedDocument = generate(root);
+  addProblem(problems,
+    !expectedDocument.toLowerCase().includes(
+      AUDIT_MARKER.BLANKET_COMPACTION_EXCLUSION,
+    ),
+    AUDIT_MARKER.CADENCE_CONTRADICTION);
   const currentDocument = readText(OUTPUT_PATH, root);
   addProblem(problems, currentDocument === expectedDocument,
     `${OUTPUT_PATH} is stale`);

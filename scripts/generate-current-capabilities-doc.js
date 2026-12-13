@@ -251,11 +251,13 @@ which the node's registration is refused.
 | Raft votes, appended entries and snapshots | ${displayCapability(capabilities.replication.raftPersistDurability)} |
 
 Component presence, automatic execution, and published recovery SLAs are distinct
-claims. File-backed SQLite user partitions run automatic raft-rs checkpoint
-cadence, proof-gated log compaction, and lagging-follower snapshot catch-up;
-control-plane partitions and message groups remain excluded from compaction, and
-snapshot recovery is internal replica repair rather than a user backup or PITR
-product.
+claims. File-backed SQLite user partitions and four allowlisted high-churn
+control-plane partitions (\`TABLES\`, \`LOGS\`, \`REPLICA_OPERATIONS\`, \`SERVICES\`)
+run automatic raft-rs checkpoint cadence, proof-gated log compaction, and
+lagging-follower snapshot catch-up; \`nodes-p1\` and \`partitions-p1\` remain
+excluded, message groups implement peer-progress-gated log compaction without
+snapshot-install catch-up or full release qualification, and snapshot recovery
+is internal replica repair rather than a user backup or PITR product.
 
 ## PostgreSQL wire
 
