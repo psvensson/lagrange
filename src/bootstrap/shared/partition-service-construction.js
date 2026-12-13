@@ -82,5 +82,12 @@ function exposePartitionConstruction(options, service, registry, onPublished) {
   }
 }
 
-export {createPartitionConstructionHandoff, exposePartitionConstruction,
-  supersededPartitionConstruction};
+async function cleanupFailedPartitionConstruction(registry, service) {
+  if (registry?.get(service.replicaId) === service) {
+    registry.delete(service.replicaId);
+  }
+  await service.shutdown();
+}
+
+export {cleanupFailedPartitionConstruction, createPartitionConstructionHandoff,
+  exposePartitionConstruction, supersededPartitionConstruction};

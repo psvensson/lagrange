@@ -16,7 +16,8 @@ import {
   PARTITION_MEMBERSHIP_RECOVERY_ERROR as ERROR,
 } from '../partition/partition-membership-recovery-constants.js';
 import {
-  deriveCanonicalPeerIdString, readCommittedMembershipRecoveriesIn, readPartitionMemberBinding,
+  deriveCanonicalPeerIdString, isPreviouslyReservedOrRecoveredReplica,
+  readCommittedMembershipRecoveriesIn, readPartitionMemberBinding,
   recordPartitionMemberBinding, resolveAuthoritativeMemberBinding,
 } from '../partition/partition-membership-recovery.js';
 import {readPartitionCommittedMembership} from '../partition/partition-service-raft-membership-administration.js';
@@ -368,14 +369,15 @@ function recoveryDecisionIds(leaderService, membership, sourceReplicaId, targetS
   return {digest, decisionId};
 }
 
-function recoveryTargetReplicaIdOf(digest, existingLearnerReplicaId, targetSelection,
-  unfinished) {
+function recoveryTargetReplicaIdOf(leaderService, digest, existingLearnerReplicaId,
+  targetSelection, unfinished) {
   let targetReplicaId = `replace-replica-${digest}`;
   if (isNonEmptyString(existingLearnerReplicaId) &&
       existingLearnerReplicaId !== unfinished?.targetReplicaId) {
     targetReplicaId = existingLearnerReplicaId;
   } else if (isNonEmptyString(targetSelection.targetReplicaId) &&
-      targetSelection.targetReplicaId !== unfinished?.targetReplicaId) {
+      targetSelection.targetReplicaId !== unfinished?.targetReplicaId &&
+      !isPreviouslyReservedOrRecoveredReplica(leaderService, targetSelection.targetReplicaId)) {
     targetReplicaId = targetSelection.targetReplicaId;
   }
   return targetReplicaId;
@@ -388,7 +390,7 @@ function recoveryPlanFor(handler, leaderService, membership, unfinished, source,
   const {digest, decisionId} = recoveryDecisionIds(
     leaderService, membership, sourceReplicaId, targetSelection, unfinished);
   const targetReplicaId = recoveryTargetReplicaIdOf(
-    digest, existingLearnerReplicaId, targetSelection, unfinished);
+    leaderService, digest, existingLearnerReplicaId, targetSelection, unfinished);
   const defaultCreatedAt = Math.max(
     sourceBinding.replicaCreatedAt + 1 + Number(membership.membershipGenerationIndex),
     Number(unfinished?.targetReplicaCreatedAt ?? 0) + 1);

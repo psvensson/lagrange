@@ -467,7 +467,10 @@ async function readPartitionReplicaMembership(service, sourceReplicaIdentity) {
     // id this replica has not reserved), so a reader can ask each voter to
     // corroborate the answer's term and leader (fix-f7, V1).
     voterReplicaIds: replicaIdentitiesOf(answer, answer.voters),
-    learnerReplicaIds: replicaIdentitiesOf(answer, answer.learners || []),
+    learnerReplicaIds: replicaIdentitiesOf(
+      answer,
+      [...new Set([...(answer.learners || []), ...(answer.learnersNext || [])])],
+    ),
     votersOutgoingReplicaIds: replicaIdentitiesOf(answer, answer.votersOutgoing),
     role: projectReplicaRole(answer, sourceReplicaIdentity),
     transferWindowMaxMs: leadershipTransferWindowMaxMsOf(service),

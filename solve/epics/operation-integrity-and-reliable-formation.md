@@ -397,7 +397,42 @@ separate and gated on remaining product blockers and explicit authorization.
      non-leader over-target rows without an active operation owner.
      Proved RED -> GREEN in
      `test/rebalancer/post-restart-convergence-progress.test.js` and
-     `test/bootstrap/durable-rejoin-partition-restore-planner.test.js`.
+     `test/bootstrap/durable-rejoin-partition-restore-planner.test.js`
+     (with `2c71ee2a3` also preventing committed Raft learners from
+     self-promoting in `runLearnerPromotionCheck` and `becomeFollower`).
+     Live 7-on-3 physical-host `rolling-restart` on `2c71ee2a3` confirmed all
+     three prior convergence bugs gone (`6/6` restarts closed, `Max over-target:
+     0ms`, `0` unclaimed split children, `0` failed `GROWTH_PROMOTE` ops) and
+     isolated one remaining blocker (`pl-replica_operations-p1-435-0` /
+     `replace-replica-db3f56ca` on `a876f944`), repaired across three owners:
+     (1) `src/rebalancer/operation-workflow-recovery-status-reconcile.js`,
+     `src/rebalancer/operation-workflow-replace-owner.js`,
+     `src/rebalancer/operation-workflow-replace-surviving-membership.js`, and
+     `src/partition/partition-service-raft-membership-administration.js`
+     reconcile `ACTIVE`/`STOPPING` `REPLACE` operations with absent cached
+     target rows through corroborated surviving Raft leader committed membership
+     (including `learnersNext`), completing on proven `SOURCE_RETIRED` and
+     terminally failing via `TARGET_DEAD_SOURCE_RETAINED` when committed
+     membership plus authoritative `SERVICES` observation prove the target
+     retired while the source remains a voter (still deferring if the target
+     remains a committed voter/learner);
+     (2) `src/node/replica-handler-membership-recovery-decision.js`,
+     `src/partition/partition-membership-recovery.js`, and
+     `src/partition/partition-membership-recovery-store.js` enforce monotonic
+     peer-ID non-reuse in both recovery planning (minting a fresh
+     `replace-replica-<digest>` instead of adopting previously reserved or
+     recovered non-learner IDs) and Raft log admission (refusing reserved
+     non-learner `targetPeerId` with `TARGET_INVALID` while allowing active
+     learner adoption);
+     (3) `src/partition/partition-service-raft-init-base.js`,
+     `src/bootstrap/shared/partition-service-construction.js`,
+     `src/bootstrap/node-joining-publication-activation.js`, and
+     `src/bootstrap/bootstrap-service-replica-registration-methods.js` prevent
+     locally excluded-fenced DBs from entering `LEARNER` or scheduling
+     `learnerPromotionTimer` and clean up `partitionServices` plus
+     `partition.shutdown()` on post-`initialize()` refusal.
+     Proved RED -> GREEN in
+     `test/rebalancer/replace-target-retired-and-peer-id-non-reuse.test.js`.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

@@ -11,6 +11,7 @@
 //   in-progress permanent member loss transitions across elections.
 
 import {createHash} from 'node:crypto';
+import {readRaftRsPeerIdentityReservations} from '../raft/raft-rs-peer-identity.js';
 import {copyStrictOwnDataRecord} from '../utils/strict-own-data.js';
 import {
   PARTITION_COMMITTED_COMMAND_ORIGIN,
@@ -490,6 +491,20 @@ async function handleMembershipRecoveryFenceNotice(service, payload) {
   });
 }
 
+function isPreviouslyReservedOrRecoveredReplica(leaderService, replicaId) {
+  if (typeof replicaId !== 'string' || replicaId.length === 0 || !leaderService?.db) {
+    return false;
+  }
+  const peerId = deriveCanonicalPeerIdString(replicaId);
+  const reservations = readRaftRsPeerIdentityReservations(leaderService.db);
+  if (reservations.some((item) =>
+    item.replicaIdentity === replicaId || String(item.peerId) === peerId)) {
+    return true;
+  }
+  return readCommittedMembershipRecoveriesIn(leaderService).some((record) =>
+    record.sourceReplicaId === replicaId || record.targetReplicaId === replicaId);
+}
+
 export {
   applyPartitionMembershipRecoveryCommand,
   checkExcludedMemberEnvelopeFence,
@@ -499,6 +514,7 @@ export {
   isExcludedRecoveryServiceReplica,
   isLocalReplicaExcludedFenced,
   isPeerExcludedInGroup,
+  isPreviouslyReservedOrRecoveredReplica,
   markLocalReplicaExcludedFence,
   noteExcludedRecoveryServiceReplica,
   readCommittedMembershipRecoveriesIn,

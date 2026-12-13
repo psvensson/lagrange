@@ -1,5 +1,6 @@
 import {attachSnapshotCatchupDispatcher} from './shared/snapshot-catchup-wiring.js';
-import {exposePartitionConstruction} from './shared/partition-service-construction.js';
+import {cleanupFailedPartitionConstruction, exposePartitionConstruction} from
+  './shared/partition-service-construction.js';
 import {PartitionService} from '../partition/partition-service.js';
 import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
 import {PARTICIPANT_CONCURRENCY_GRANULARITY} from
@@ -200,16 +201,21 @@ function createBootstrapServiceReplicaHandlerRuntimeMethods() {
         exposePartitionConstruction(options, partition, this.partitionServices, () => {
           this.servicesCreated++;
         });
-        await partition.initialize();
-        if (isLocalReplicaExcludedFenced(partition)) {
-          const error = new Error(
-            `Replica excluded by local membership-recovery fence: ${options.replicaId}`,
-          );
-          error.code = EXCLUDED_FENCED_REPLICA_ERROR_CODE;
+        try {
+          await partition.initialize();
+          if (isLocalReplicaExcludedFenced(partition)) {
+            const error = new Error(
+              `Replica excluded by local membership-recovery fence: ${options.replicaId}`,
+            );
+            error.code = EXCLUDED_FENCED_REPLICA_ERROR_CODE;
+            throw error;
+          }
+          attachSnapshotCatchupDispatcher({service: partition, systemTableCache,
+            messageRouter: this.messageRouter});
+        } catch (error) {
+          await cleanupFailedPartitionConstruction(this.partitionServices, partition);
           throw error;
         }
-        attachSnapshotCatchupDispatcher({service: partition, systemTableCache,
-          messageRouter: this.messageRouter});
 
         const tableName = options.tableName;
         if (tableName &&

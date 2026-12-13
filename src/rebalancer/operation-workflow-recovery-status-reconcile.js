@@ -12,7 +12,8 @@ import {assertCanonicalRebalancerEntityIdentity} from './rebalancer-entity-ident
 import {
   REPLACE_TARGET_DEAD_BEFORE_INTENT, REPLACE_TARGET_REMOVED_BEFORE_ACTIVE,
   isPartitionReplace, isReplaceExemptFromTimeBudget, isReplacePromotionInLog,
-  isReplaceRemovalIntentDurable, recordReplaceBudgetDiagnostic,
+  isReplaceRemovalIntentDurable, reconcileAbsentReplaceTargetViaCommittedMembership,
+  recordReplaceBudgetDiagnostic,
 } from './operation-workflow-replace-owner.js';
 import {buildElapsedOperationFailureGuard} from
   './operation-workflow-replace-terminal-admission.js';
@@ -41,8 +42,14 @@ const {
 } = SHARED;
 
 async function reconcilePartitionReplaceTargetStatus(owner, operation, status) {
+  if (!isPartitionReplace(operation)) {
+    return false;
+  }
+  if (status === null) {
+    return reconcileAbsentReplaceTargetViaCommittedMembership(owner, operation);
+  }
   const targetGone = status === ReplicaStatus.REMOVED;
-  if (!isPartitionReplace(operation) || (!targetGone && status !== ReplicaStatus.FAILED)) {
+  if (!targetGone && status !== ReplicaStatus.FAILED) {
     return false;
   }
   if (isReplaceRemovalIntentDurable(operation) || isReplacePromotionInLog(operation)) {

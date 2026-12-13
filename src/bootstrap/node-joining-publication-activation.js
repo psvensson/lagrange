@@ -1,7 +1,8 @@
 import {NODE_JOINING_SERVICE_SHARED} from './node-joining-service-shared.js';
 import {preflightPartitionServiceActivationEntries} from
   './shared/partition-service-activation.js';
-import {exposePartitionConstruction} from './shared/partition-service-construction.js';
+import {cleanupFailedPartitionConstruction, exposePartitionConstruction} from
+  './shared/partition-service-construction.js';
 import {copyCdcEvent} from '../cdc/cdc-event-envelope.js';
 import {replicaConsensusEventsOf} from '../node/replica-handler-membership-relay.js';
 import {NodeJoiningCdcSubscriptionAndBackfill} from './node-joining-cdc-subscription-and-backfill.js';
@@ -326,14 +327,19 @@ class NodeJoiningPublicationActivation extends NodeJoiningCdcSubscriptionAndBack
       bootstrapReadinessState: this.bootstrapReadinessState,
     });
     exposePartitionConstruction(options, partition, this.partitionServices);
-    await partition.initialize();
-    if (isLocalReplicaExcludedFenced(partition)) {
-      throw buildExcludedFencedRejoinError(options.replicaId);
+    try {
+      await partition.initialize();
+      if (isLocalReplicaExcludedFenced(partition)) {
+        throw buildExcludedFencedRejoinError(options.replicaId);
+      }
+      // Dynamic CREATE, snapshot recreation, and direct restore all use
+      // this factory, which wires only its exact initialized partition.
+      attachSnapshotCatchupDispatcher({service: partition,
+        systemTableCache, messageRouter: this.messageRouter});
+    } catch (error) {
+      await cleanupFailedPartitionConstruction(this.partitionServices, partition);
+      throw error;
     }
-    // Dynamic CREATE, snapshot recreation, and direct restore all use
-    // this factory, which wires only its exact initialized partition.
-    attachSnapshotCatchupDispatcher({service: partition,
-      systemTableCache, messageRouter: this.messageRouter});
     const tableName = options.tableName;
     if (tableName && shouldAttachPartitionCdcPropagation(tableName)) {
       const attachCdcPropagation = async () => {

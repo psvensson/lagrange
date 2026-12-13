@@ -520,7 +520,7 @@ class PartitionServiceRaftInitBase extends PartitionServiceCoreBase {
         eventName === PARTITION_SERVICE_ROLE.FOLLOWER ||
         eventName === PARTITION_SERVICE_ROLE.CANDIDATE);
     };
-    if (this.isJoiningExistingGroup) {
+    if (this.isJoiningExistingGroup && !locallyExcludedFenced) {
       this.role = RaftRole.LEARNER;
       this.seedLearnerPromotionWakeObservation();
       this.logger.info(PARTITION_SERVICE_LOG_MSG.STARTING_AS_LEARNER, {

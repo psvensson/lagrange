@@ -495,6 +495,12 @@ function recoverySourceBindingRefusalOf(service, command, options) {
   return null;
 }
 
+function isTargetPeerInLearners(confState, targetPeerId) {
+  const learners = (confState?.learners || []).map(String);
+  const learnersNext = (confState?.learnersNext || []).map(String);
+  return learners.includes(targetPeerId) || learnersNext.includes(targetPeerId);
+}
+
 function recoveryTargetRefusalOf(command, confState, voters, reservations) {
   if (voters.includes(command.targetPeerId) ||
       (confState.votersOutgoing || []).map(String).includes(command.targetPeerId)) {
@@ -503,12 +509,14 @@ function recoveryTargetRefusalOf(command, confState, voters, reservations) {
   const targetReservation = reservations.find((item) =>
     String(item.peerId) === command.targetPeerId ||
     item.replicaIdentity === command.targetReplicaId) ?? null;
-  if (targetReservation !== null &&
-      (String(targetReservation.peerId) !== command.targetPeerId ||
-        targetReservation.replicaIdentity !== command.targetReplicaId ||
-        (isNonEmptyString(targetReservation.nodeId) &&
-          targetReservation.nodeId !== command.targetNodeId))) {
-    return Object.freeze({valid: false, failureCode: ERROR.TARGET_INVALID});
+  if (targetReservation !== null) {
+    const mismatch = String(targetReservation.peerId) !== command.targetPeerId ||
+      targetReservation.replicaIdentity !== command.targetReplicaId ||
+      (isNonEmptyString(targetReservation.nodeId) &&
+        targetReservation.nodeId !== command.targetNodeId);
+    if (mismatch || !isTargetPeerInLearners(confState, command.targetPeerId)) {
+      return Object.freeze({valid: false, failureCode: ERROR.TARGET_INVALID});
+    }
   }
   return null;
 }

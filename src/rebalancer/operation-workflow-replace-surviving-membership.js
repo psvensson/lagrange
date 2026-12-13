@@ -96,8 +96,58 @@ function observedReplaceTargetStatus(owner, operation) {
  * @param {Object} operation
  * @return {boolean}
  */
+const AUTHORITATIVE_OBSERVATION_STATE = Object.freeze({
+  OBSERVED: 'observed',
+  ABSENT: 'absent',
+});
+
 function isReplaceTargetGone(owner, operation) {
   return TARGET_GONE_STATUSES.has(observedReplaceTargetStatus(owner, operation));
+}
+
+function isReplaceTargetAbsentFromCache(owner, operation) {
+  return observedReplaceTargetStatus(owner, operation) === null;
+}
+
+function hasResolvedReplicaIds(ids) {
+  return Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id.length > 0);
+}
+
+function isReplaceTargetAbsentInCommittedMembership(owner, operation, observation) {
+  const {targetReplicaId} = replaceReplicaIdsOf(owner, operation);
+  if (!targetReplicaId || !observation || !isAnswered(observation) ||
+      observation.gateOpen !== true) {
+    return false;
+  }
+  const voters = observation.voterReplicaIds;
+  const outgoing = observation.votersOutgoingReplicaIds;
+  const learners = observation.learnerReplicaIds;
+  if (!hasResolvedReplicaIds(voters) || !hasResolvedReplicaIds(outgoing) ||
+      !hasResolvedReplicaIds(learners)) {
+    return false;
+  }
+  return !voters.includes(targetReplicaId) &&
+    !outgoing.includes(targetReplicaId) &&
+    !learners.includes(targetReplicaId);
+}
+
+async function isReplaceTargetAuthoritativelyAbsent(owner, operation) {
+  const {targetReplicaId} = replaceReplicaIdsOf(owner, operation);
+  const readObservation = owner?.repository?.getActualReplicaObservation;
+  if (!targetReplicaId || typeof readObservation !== OPERATION_WORKFLOW_OWNER_LITERAL.FUNCTION) {
+    return false;
+  }
+  const observation = await readObservation.call(
+    owner.repository,
+    targetReplicaId,
+    operation.partitionId,
+    operation.targetNodeId,
+  );
+  if (observation?.state === AUTHORITATIVE_OBSERVATION_STATE.ABSENT) {
+    return true;
+  }
+  return observation?.state === AUTHORITATIVE_OBSERVATION_STATE.OBSERVED &&
+    TARGET_GONE_STATUSES.has(observation.lifecycleStatus);
 }
 
 function survivingMembersOf(owner, operation) {
@@ -182,7 +232,9 @@ function memberRouteOf(owner, operation, replicaId) {
 // members, source first.
 async function readFirstAnswer(owner, operation) {
   const first = await readReplaceWitnessMembership(owner, operation);
-  if (isAnswered(first) || !isReplaceTargetGone(owner, operation)) {
+  const shouldRouteViaSurvivors =
+    isReplaceTargetGone(owner, operation) || isReplaceTargetAbsentFromCache(owner, operation);
+  if (isAnswered(first) || !shouldRouteViaSurvivors) {
     return first;
   }
   for (const member of survivingMembersOf(owner, operation)) {
@@ -323,6 +375,8 @@ function replaceRetirementRouteOf(owner, operation, observation) {
 }
 
 export {
+  isReplaceTargetAbsentInCommittedMembership,
+  isReplaceTargetAuthoritativelyAbsent,
   isReplaceTargetGone,
   observedReplaceTargetStatus,
   readReplaceCompletionAuthority,

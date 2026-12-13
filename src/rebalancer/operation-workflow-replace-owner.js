@@ -49,6 +49,8 @@ import {
   resolveIntentCommitIndex,
 } from './operation-workflow-replace-intent.js';
 import {
+  isReplaceTargetAbsentInCommittedMembership,
+  isReplaceTargetAuthoritativelyAbsent,
   isReplaceTargetGone,
   readReplaceCompletionAuthority,
   replaceRetirementRouteOf,
@@ -492,6 +494,23 @@ function recordReplaceOwnerWait(owner, operation, reason, context = {}) {
   return true;
 }
 
+async function isConfirmedAbsentReplaceTarget(owner, operation, decision) {
+  return decision.verdict === REPLACE_COMPLETION_VERDICT.STILL_VOTER &&
+    isReplaceTargetAbsentInCommittedMembership(owner, operation, decision.observation) &&
+    await isReplaceTargetAuthoritativelyAbsent(owner, operation);
+}
+
+async function reconcileAbsentReplaceTargetViaCommittedMembership(owner, operation) {
+  const decision = await decideReplaceCompletion(owner, operation);
+  if (decision.verdict === REPLACE_COMPLETION_VERDICT.SOURCE_RETIRED) {
+    return isReplaceTerminalPersistSettled(await owner.completeOperation(operation));
+  }
+  if (await isConfirmedAbsentReplaceTarget(owner, operation, decision)) {
+    return handleReplaceTargetDeath(owner, operation, decision, {});
+  }
+  return false;
+}
+
 async function handleReplaceTargetDeath(owner, operation, decision, context) {
   if (decision.verdict === REPLACE_COMPLETION_VERDICT.STILL_VOTER) {
     // D2: a real premise change - fail safely and retain the source.
@@ -551,7 +570,8 @@ async function reconcileReplaceStoppingOwner(owner, operation, context = {}) {
   if (decision.verdict === REPLACE_COMPLETION_VERDICT.SOURCE_RETIRED) {
     return isReplaceTerminalPersistSettled(await owner.completeOperation(operation));
   }
-  if (isReplaceTargetGone(owner, operation)) {
+  if (isReplaceTargetGone(owner, operation) ||
+      await isConfirmedAbsentReplaceTarget(owner, operation, decision)) {
     return handleReplaceTargetDeath(owner, operation, decision, context);
   }
   if (Object.hasOwn(VERDICT_WAIT_REASON, decision.verdict)) {
@@ -768,5 +788,6 @@ export {
   readReplaceOwnerPhase,
   recordReplaceBudgetDiagnostic,
   recordReplaceOwnerWait,
+  reconcileAbsentReplaceTargetViaCommittedMembership,
   reconcileReplaceStoppingOwner,
 };

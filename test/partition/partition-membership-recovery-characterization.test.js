@@ -441,12 +441,26 @@ test('log-entry validation: every exit, with and without the pending ' +
   'target peer reserved by another replica');
   const reservedSame = bound(world(t, {reservations: [[SELF, null],
     [SOURCE, SOURCE_NODE], [OTHER, null], [TARGET, TARGET_NODE]]}));
-  both(reservedSame, command(reservedSame.key), {valid: true, replayed: false},
-    'target reserved on its own node');
+  both(reservedSame, command(reservedSame.key), refusalOf(ERROR.TARGET_INVALID),
+    'non-learner target previously reserved on its own node is refused');
   const reservedUnplaced = bound(world(t, {reservations: [[SELF, null],
     [SOURCE, SOURCE_NODE], [OTHER, null], [TARGET, null]]}));
-  both(reservedUnplaced, command(reservedUnplaced.key), {valid: true, replayed: false},
-    'target reserved with no committed node');
+  both(reservedUnplaced, command(reservedUnplaced.key), refusalOf(ERROR.TARGET_INVALID),
+    'non-learner target previously reserved with no committed node is refused');
+  const reservedLearnerSame = bound(world(t, {
+    confState: {voters: [...VOTERS], learners: [peer(TARGET)]},
+    reservations: [[SELF, null], [SOURCE, SOURCE_NODE], [OTHER, null],
+      [TARGET, TARGET_NODE]],
+  }));
+  both(reservedLearnerSame, command(reservedLearnerSame.key),
+    {valid: true, replayed: false}, 'active learner reserved on its own node');
+  const reservedLearnerUnplaced = bound(world(t, {
+    confState: {voters: [...VOTERS], learners: [peer(TARGET)]},
+    reservations: [[SELF, null], [SOURCE, SOURCE_NODE], [OTHER, null],
+      [TARGET, null]],
+  }));
+  both(reservedLearnerUnplaced, command(reservedLearnerUnplaced.key),
+    {valid: true, replayed: false}, 'active learner reserved with no committed node');
 
   const replay = world(t);
   const recorded = command(replay.key);
