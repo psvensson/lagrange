@@ -294,7 +294,7 @@ test('(h) a quiet follower tick reads no status', async () => {
         scenario.port(FOLLOWER).tick()));
     }
     const report = `measured over ${QUIET_ROUNDS} ticks ${JSON.stringify(total)}`;
-    assert.equal(total.entries.tick, QUIET_ROUNDS,
+    assert.equal(total.entries[CORE_OPERATION.TICK_AND_POLL_READY], QUIET_ROUNDS,
       `the follower ticked its core every time: ${report}`);
     assert.deepEqual(scenario.followerFacts(), factsBefore,
       `the ticks changed nothing: ${report}`);

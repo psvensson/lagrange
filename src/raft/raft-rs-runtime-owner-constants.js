@@ -56,6 +56,8 @@ const CORE_OPERATION = Object.freeze({
   PERSIST_COMMIT_INDEX: 'persist_commit_index',
   STATUS: 'status',
   TAKE_READY: 'take_ready',
+  POLL_READY: 'poll_ready',
+  TICK_AND_POLL_READY: 'tick_and_poll_ready',
   ADVANCE_APPEND: 'advance_append',
 });
 const RUNTIME_COMMAND = Object.freeze({

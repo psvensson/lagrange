@@ -33,7 +33,7 @@ import {groupCoreTiming, recoveryRetryWindowMsOf, tuningOf} from './raft-rs-runt
 import {
   UNSHAPED_STATUS, cachedShapedGroupStatus, collectDistinctObservationPeers,
   isStorageBearingReady, lightReadyChangesStatus, messageMayChangeLeaderProgress,
-  noteLeaderTickSinceStatus, readyChangesStatus, readyOutboundMessages,
+  readyChangesStatus, readyOutboundMessages,
   reseedHoldStatus, shouldAnnounceOnDrain, validateDistinctPeers,
 } from './raft-rs-status-observation.js';
 import {countedTick, observeCurrentAuthority} from './raft-rs-current-authority.js';
@@ -52,6 +52,7 @@ import {
 import {persistenceAdmitted, whenPersistenceAdmitted} from './raft-rs-persistence-admission.js';
 import {deepFreeze} from './raft-operation-port.js';
 import {continueTurn, createLazyTurnTail, pendingTurn, readHostAdmission, settleBatchTurn, settledTurn, turnChainValue} from './raft-rs-turn-answer.js';
+import {continuePolledReadyCycle, isFailedReadyCycleResult, pollReadyCycle, runFusedTick} from './raft-rs-fused-ready.js';
 import {RAFT_OPERATION_OUTCOME} from './raft-operation-port-constants.js';
 import {proposeMembershipTransition} from './raft-rs-membership-transition-runtime.js';
 
@@ -1252,31 +1253,31 @@ function syncTakenSnapshot(group, expectedGeneration, snapshot) {
   return ENTRY_APPLY_DURABLE_OK;
 }
 
-function processReadyCycle(group, expectedGeneration, drainState) {
-  // Before take_ready: a refused Ready stays whole in the core.
-  if (!persistenceAdmitted(group)) {
-    return {done: true, result: outcome(CORE_OK, {reason: RUNTIME_REASON.READY_DEFERRED})};
-  }
-  const taken = invokeCoreAt(group, expectedGeneration, 'take_ready');
-  if (!taken.ok) return {done: true, result: taken.result};
+function finishDrained(group, expectedGeneration, announceOnDrain, state) {
+  const refused = refusedExecution(group, expectedGeneration);
+  if (refused !== null) return settledTurn(refused);
+  if (!announceOnDrain) return settledTurn(DRAINED_OK);
+  const failed = finishAnnounceOnDrain(group, expectedGeneration, state);
+  return settledTurn(failed !== null ? failed : DRAINED_OK);
+}
+function processReadyCycle(group, expectedGeneration, ready, drainState) {
   if (drainState?.inbound === true) recordRaftInboundReady();
-  if (drainState && readyChangesStatus(taken.value)) drainState.readyChanged = true;
+  if (drainState && readyChangesStatus(ready)) drainState.readyChanged = true;
   let coalesceCommitIndex = null;
   try {
     const persisted = group.store.persistOrDeferReady(
-      group.groupId, taken.value, persistenceAdmitted(group));
+      group.groupId, ready, persistenceAdmitted(group));
     if (persisted.coalesced) coalesceCommitIndex = persisted.commitIndex;
-    group.walCheckpoint.observePersistedReady(taken.value);
-    const snapSynced = syncTakenSnapshot(group, expectedGeneration, taken.value.snapshot?.metadata);
+    group.walCheckpoint.observePersistedReady(ready);
+    const snapSynced = syncTakenSnapshot(group, expectedGeneration, ready.snapshot?.metadata);
     if (!snapSynced.ok) return {done: true, result: snapSynced.result};
-    group.persistedLastIndex = persistedLastIndexAfter(group.persistedLastIndex, taken.value);
+    group.persistedLastIndex = persistedLastIndexAfter(group.persistedLastIndex, ready);
   } catch (error) {
     return {done: true, result: groupHostFailure(group, RUNTIME_PHASE.READY_PERSISTENCE, error)};
   }
-  return {done: false, finished: finishReady(
-    group, expectedGeneration, taken.value, drainState, coalesceCommitIndex)};
+  return {done: false, hasMoreReady: true, finished: finishReady(
+    group, expectedGeneration, ready, drainState, coalesceCommitIndex)};
 }
-
 function finishAnnounceOnDrain(group, expectedGeneration, state) {
   const mustAnnounce = shouldAnnounceOnDrain(group, {
     expectedGeneration, runtimeHealth, runtimeGeneration,
@@ -1292,33 +1293,25 @@ function finishAnnounceOnDrain(group, expectedGeneration, state) {
   return validateDistinctPeers(group, observation.distinctPeers,
     (error) => groupHostFailure(group, RUNTIME_PHASE.ADDRESS_RESOLUTION, error));
 }
-
 function drainReady(group, expectedGeneration, startCycles = 0,
   announceOnDrain = true, drainState = null) {
   const state = drainState ?? {readyChanged: true, steppedLeaderProgress: false};
   for (let cycles = startCycles; cycles < RAFT_RS_READY_DRAIN_MAX_CYCLES; cycles += 1) {
-    const hasReady = invokeCoreAt(group, expectedGeneration, 'has_ready');
-    if (!hasReady.ok) return settledTurn(hasReady.result);
-    if (!hasReady.value) {
-      if (announceOnDrain) {
-        const failed = finishAnnounceOnDrain(group, expectedGeneration, state);
-        if (failed !== null) return settledTurn(failed);
-      }
-      return settledTurn(DRAINED_OK);
-    }
-    const cycle = processReadyCycle(group, expectedGeneration, state);
+    const cycle = pollReadyCycle({
+      group, expectedGeneration, state, persistenceAdmitted, invokeCoreAt, processReadyCycle,
+    });
+    if (cycle.drained) return finishDrained(group, expectedGeneration, announceOnDrain, state);
     if (cycle.done) return settledTurn(cycle.result);
-    const nextCycles = cycles + 1;
     if (!cycle.finished.settled) {
-      return pendingTurn(cycle.finished.pending.then((result) => (
-        result.outcome !== CORE_OK ?
-          result :
-          turnChainValue(drainReady(
-            group, expectedGeneration, nextCycles, announceOnDrain, state,
-          ))
-      )));
+      return continuePolledReadyCycle(cycle, {
+        onContinue: () => drainReady(group, expectedGeneration, cycles + 1, announceOnDrain, state),
+        onDrained: () => finishDrained(group, expectedGeneration, announceOnDrain, state),
+      });
     }
-    if (cycle.finished.result.outcome !== CORE_OK) return cycle.finished;
+    if (isFailedReadyCycleResult(cycle.finished.result)) return cycle.finished;
+    if (!cycle.hasMoreReady) {
+      return finishDrained(group, expectedGeneration, announceOnDrain, state);
+    }
   }
   reportWaitBoundExceeded(group, RUNTIME_FAULT_REPORT.READY_DRAIN_BOUND_EXCEEDED,
     {cycles: RAFT_RS_READY_DRAIN_MAX_CYCLES, maxCycles: RAFT_RS_READY_DRAIN_MAX_CYCLES});
@@ -1712,8 +1705,7 @@ function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) 
     recordRaftProposalBatch(extra ? 1 + extra.length : 1);
     if (extra && extra.length > 0) {
       return finishBatchedPropose({
-        firstInvoked: invoked,
-        extraBatch: extra,
+        firstInvoked: invoked, extraBatch: extra,
         invokeProposal: (item) => invokePrimitive(
           group, expectedGeneration, item, [PROPOSE_COMMAND, [item.bytes]]),
         answerRefused: (refused) => answerRefusedProposal(group, expectedGeneration, refused),
@@ -1721,32 +1713,33 @@ function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) 
       });
     }
   }
-  if (invoked.ok) {
-    const isTick = command.type === TICK_COMMAND;
-    if (isTick) noteLeaderTickSinceStatus(group);
-    const drainState = isTick ? {readyChanged: false, steppedLeaderProgress: false} : null;
-    return drainReady(group, expectedGeneration, 0, true, drainState);
-  }
+  if (invoked.ok) return drainReady(group, expectedGeneration);
   return settledTurn(PROPOSAL_COMMANDS.has(command.type) ?
-    answerRefusedProposal(group, expectedGeneration, invoked.result) :
-    invoked.result);
+    answerRefusedProposal(group, expectedGeneration, invoked.result) : invoked.result);
 }
-
+function executePrimitiveCommand(group, command, expectedGeneration, primitive) {
+  if (command.type === TICK_COMMAND) {
+    return runFusedTick({
+      group, expectedGeneration, persistenceAdmitted, invokeCoreAt,
+      processReadyCycle, finishDrained, drainReady,
+    });
+  }
+  return settlePrimitiveInvocation(group, command, expectedGeneration,
+    invokePrimitive(group, expectedGeneration, command, primitive));
+}
 // A proposal enters the core only under its submitted term (raft-rs-proposal-term.js).
 function invokePrimitive(group, expectedGeneration, command, [operation, args]) {
   const core = (name, ...values) => invokeCoreAt(group, expectedGeneration, name, ...values);
   if (command.type !== PROPOSE_COMMAND) return core(operation, ...args);
   return proposeUnderSubmittedTerm(core, command);
 }
-
 function resolvePrimitiveCommand(command) {
   if (command.type === 'tick') return TICK_PRIMITIVE;
   if (command.type === 'propose') return ['propose', [command.bytes]];
   return command.type === PROPOSE_CONF_CHANGE ? ['propose_conf_change_v2', [command.change]] : null;
 }
 function performCommand(group, command, expectedGeneration) {
-  if (!group.identityRecorded &&
-      !COMMANDS_BEFORE_IDENTITY_RECORD.has(command.type)) {
+  if (!group.identityRecorded && !COMMANDS_BEFORE_IDENTITY_RECORD.has(command.type)) {
     return settledTurn(identityUnrecorded());
   }
   if (Object.hasOwn(COMMAND_OPERATION, command.type)) {
@@ -1760,12 +1753,10 @@ function performCommand(group, command, expectedGeneration) {
   if (!primitive) {
     return settledTurn(outcome(CORE_REFUSED, {
       reason: RUNTIME_REASON.UNKNOWN_OPERATION,
-      phase: RUNTIME_PHASE.DISPATCH, retryable: false,
-      recoveryRequired: false,
+      phase: RUNTIME_PHASE.DISPATCH, retryable: false, recoveryRequired: false,
     }));
   }
-  if (command.type === PROPOSE_CONF_CHANGE &&
-      command.typedOperation !== undefined) {
+  if (command.type === PROPOSE_CONF_CHANGE && command.typedOperation !== undefined) {
     return executeTypedConfChangeOperation({
       group, expectedGeneration, operation: command.typedOperation,
       submittedTerm: command.submittedTerm, invokeCoreAt,
@@ -1777,11 +1768,8 @@ function performCommand(group, command, expectedGeneration) {
     refusedConfChange({group, expectedGeneration, change: command.change,
       submittedTerm: command.submittedTerm, invokeCoreAt,
       leaderReplicaIdOf: semanticLeaderIdentity}) : null;
-  if (refused !== null) {
-    return answerGroupConfChangeRefusal(group, expectedGeneration, refused);
-  }
-  const invoked = invokePrimitive(group, expectedGeneration, command, primitive);
-  return settlePrimitiveInvocation(group, command, expectedGeneration, invoked);
+  if (refused !== null) return answerGroupConfChangeRefusal(group, expectedGeneration, refused);
+  return executePrimitiveCommand(group, command, expectedGeneration, primitive);
 }
 
 function acknowledgePendingSnapshot(group, expectedGeneration, message) {

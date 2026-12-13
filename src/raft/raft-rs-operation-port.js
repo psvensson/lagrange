@@ -115,6 +115,7 @@ const TIMING_TURN_REASON = Object.freeze({
 const HOST_TIME_SOURCE = new RealTimeSource();
 const RUN_CORE_OPERATION = Object.freeze({
   [CORE_OPERATION.TAKE_READY]: trackRaftTakeReady,
+  [CORE_OPERATION.POLL_READY]: trackRaftTakeReady,
   [CORE_OPERATION.ADVANCE_APPEND]: trackRaftAdvanceAppend,
   propose: trackRaftPropose,
   step: trackRaftStep,

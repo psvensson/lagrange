@@ -848,7 +848,7 @@ test('a quiet native tick validates every distinct peer identity once per replic
       registry.resolveReplicaIdentity = resolve;
       assert.equal(ticked.outcome, CORE_OK);
       assert.deepEqual(cluster.coreEntries.slice(mark).map((entry) => entry.operation),
-        ['tick', 'has_ready'], 'exercise a quiet tick with no Ready');
+        ['tick_and_poll_ready'], 'exercise a quiet tick with no Ready');
       const expected = peerIds.filter((_, index) =>
         id === leader || replicaIds[index] !== id);
       assert.deepEqual([...seen].sort(), expected.sort(), id);

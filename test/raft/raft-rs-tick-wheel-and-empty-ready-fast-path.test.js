@@ -359,7 +359,7 @@ test('quiet leader batches HEARTBEAT_RESPONSE with 1 drain and 0 status/conf_sta
     });
     assert.equal(leaderEntries.get('step'), 2, 'both responses stepped');
     assert.equal(
-      leaderEntries.get('has_ready'),
+      leaderEntries.get(CORE_OPERATION.POLL_READY),
       1,
       'two queued HEARTBEAT_RESPONSE envelopes share one drainReady cycle',
     );

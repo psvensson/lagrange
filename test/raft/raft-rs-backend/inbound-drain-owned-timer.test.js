@@ -127,7 +127,7 @@ function observeGroupCoreOperations(partitionId) {
     if (event.groupId !== partitionId) return;
     operations.push(event.operation);
     if (event.operation === 'step') steps += 1;
-    else if (event.operation === 'tick') ticks += 1;
+    else if (event.operation === 'tick' || event.operation === 'tick_and_poll_ready') ticks += 1;
   });
   return {
     operations,
@@ -183,7 +183,7 @@ async function runDirectBoundedTickBurst(options) {
 function assertTickRanAfterAllSteps(obs, expectedSteps, label) {
   assert.equal(obs.stepCount(), expectedSteps, `${label}: all ${expectedSteps} steps drained`);
   assert.equal(obs.tickCount(), 1, `${label}: direct tick ran once`);
-  const tickIdx = obs.operations.indexOf('tick');
+  const tickIdx = obs.operations.findIndex((op) => op === 'tick' || op === 'tick_and_poll_ready');
   const lastStepIdx = obs.operations.lastIndexOf('step');
   assert.ok(lastStepIdx >= 0 && tickIdx > lastStepIdx,
     `${label}: F1/CA1 order holds (tick strictly after all pre-command steps)`);
@@ -611,7 +611,8 @@ test('a replacement-time native drain preserves the admitted follower debt',
         }
       });
       setCoreFaultInjector((groupId, operation) => {
-        if (!injected && groupId === triggerId && operation === 'tick') {
+        if (!injected && groupId === triggerId &&
+            (operation === 'tick' || operation === 'tick_and_poll_ready')) {
           injected = true;
           setCoreFaultInjector(null);
           throw new globalThis.WebAssembly.RuntimeError(
@@ -706,7 +707,7 @@ test('failed shared reconstruction retains the exact admitted wake until a later
       });
       setCoreFaultInjector((id, operation) => {
         if (id !== triggerId) return;
-        if (!trappedTick && operation === 'tick') {
+        if (!trappedTick && (operation === 'tick' || operation === 'tick_and_poll_ready')) {
           trappedTick = true;
           throw new globalThis.WebAssembly.RuntimeError('first shared core trap');
         }
@@ -1117,7 +1118,7 @@ test('direct synchronous turn caps batched HEARTBEAT_RESPONSE drain at 64 steps 
           'batched HEARTBEAT_RESPONSE drain yields after 64 steps instead of stepping 150 inline');
         assert.equal(firstObs.stepCount(), 64,
           'stepBatchableInboundResponses stops at 64 steps in the first synchronous slice');
-        assert.equal(firstObs.operations.indexOf('has_ready'), 64,
+        assert.equal(firstObs.operations.indexOf('poll_ready'), 64,
           'first 64 HEARTBEAT_RESPONSE envelopes step as one batch before drainReady');
       },
     });

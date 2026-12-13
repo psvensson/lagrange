@@ -320,7 +320,8 @@ test('W07 replacement: suspended invocation cannot enter the replacement generat
       substrateFor: () => ({timeSource: triggerClock})});
     trigger.node(triggerId).startScheduling();
     installObservers(f, (groupId, operation) => {
-      if (groupId === triggerId && operation === 'tick' && !trapped) {
+      if (groupId === triggerId &&
+          (operation === 'tick' || operation === 'tick_and_poll_ready') && !trapped) {
         trapped = true;
         f.events.push({kind: 'declared-one-shot-native-trap'});
         throw new globalThis.WebAssembly.RuntimeError('W07 declared shared runtime replacement');

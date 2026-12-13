@@ -219,23 +219,23 @@ async function reconstructedCapture(f, marker) {
 }
 
 async function guardedRemainder(f) {
-  let previousOperation = null;
   let armTrap = false;
   let trapped = false;
   installObservers(f, (operation) => {
-    const preceding = previousOperation;
-    previousOperation = operation;
-    if (armTrap && operation === 'tick') {
+    if (armTrap && (operation === 'tick' || operation === 'tick_and_poll_ready')) {
       armTrap = false;
       trapped = true;
       f.events.push({kind: 'host-injected-final-announcement-trap'});
       throw new globalThis.WebAssembly.RuntimeError('intentional final Ready announcement trap');
     }
-    if (trapped || operation !== 'has_ready' || preceding !== 'advance_apply' ||
-        heartbeatSteps(f).length !== 1 || replies(f).length !== 1) return;
-    armTrap = true;
-    f.cluster.node(A).tick();
   });
+  f.control.hold = () => {
+    if (!trapped && heartbeatSteps(f).length === 1 && replies(f).length === 1) {
+      armTrap = true;
+      f.cluster.node(A).tick();
+    }
+    return false;
+  };
   f.control.capture = true;
   deliverHeartbeat(f, 1);
   deliverHeartbeat(f, 2);
