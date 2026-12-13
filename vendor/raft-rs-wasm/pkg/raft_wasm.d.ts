@@ -4,6 +4,7 @@ export function wasm_start(): void;
 export function status(handle: number): any;
 export function propose_conf_change_v2(handle: number, cc: any): void;
 export function apply_conf_change(handle: number, cc: any): any;
+export function propose_batch(handle: number, entries: Array<any>): void;
 export function decode_conf_change_entry(entry_type: number, data?: string | null): any;
 export function conf_state(handle: number): any;
 export function set_conf_state(handle: number, cs: any): void;

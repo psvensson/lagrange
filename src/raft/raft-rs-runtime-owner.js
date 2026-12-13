@@ -1707,20 +1707,7 @@ function gatedCommandRefusal(group, command, expectedGeneration) {
 const COMMANDS_BEFORE_IDENTITY_RECORD = new Set([RUNTIME_COMMAND.DRAIN_INBOUND]);
 
 function settlePrimitiveInvocation(group, command, expectedGeneration, invoked) {
-  if (command.type === PROPOSE_COMMAND) {
-    const extra = Array.isArray(command.extraBatch) ? command.extraBatch : null;
-    recordRaftProposalBatch(extra ? 1 + extra.length : 1);
-    if (extra && extra.length > 0) {
-      return finishBatchedPropose({
-        firstInvoked: invoked,
-        extraBatch: extra,
-        invokeProposal: (item) => invokePrimitive(
-          group, expectedGeneration, item, [PROPOSE_COMMAND, [item.bytes]]),
-        answerRefused: (refused) => answerRefusedProposal(group, expectedGeneration, refused),
-        drainReady: () => drainReady(group, expectedGeneration),
-      });
-    }
-  }
+  if (command.type === PROPOSE_COMMAND) recordRaftProposalBatch(1);
   if (invoked.ok) {
     const isTick = command.type === TICK_COMMAND;
     if (isTick) noteLeaderTickSinceStatus(group);
@@ -1743,6 +1730,19 @@ function resolvePrimitiveCommand(command) {
   if (command.type === 'tick') return TICK_PRIMITIVE;
   if (command.type === 'propose') return ['propose', [command.bytes]];
   return command.type === PROPOSE_CONF_CHANGE ? ['propose_conf_change_v2', [command.change]] : null;
+}
+function invokeAndSettlePrimitive(group, command, expectedGeneration, primitive) {
+  if (command.type === PROPOSE_COMMAND && command.extraBatch?.length > 0) {
+    return finishBatchedPropose({
+      first: command, extraBatch: command.extraBatch,
+      core: (name, ...values) => invokeCoreAt(group, expectedGeneration, name, ...values),
+      answerRefused: (refused) => answerRefusedProposal(group, expectedGeneration, refused),
+      drainReady: () => drainReady(group, expectedGeneration),
+      recordBatch: recordRaftProposalBatch,
+    });
+  }
+  const invoked = invokePrimitive(group, expectedGeneration, command, primitive);
+  return settlePrimitiveInvocation(group, command, expectedGeneration, invoked);
 }
 function performCommand(group, command, expectedGeneration) {
   if (!group.identityRecorded &&
@@ -1780,8 +1780,7 @@ function performCommand(group, command, expectedGeneration) {
   if (refused !== null) {
     return answerGroupConfChangeRefusal(group, expectedGeneration, refused);
   }
-  const invoked = invokePrimitive(group, expectedGeneration, command, primitive);
-  return settlePrimitiveInvocation(group, command, expectedGeneration, invoked);
+  return invokeAndSettlePrimitive(group, command, expectedGeneration, primitive);
 }
 
 function acknowledgePendingSnapshot(group, expectedGeneration, message) {

@@ -16,6 +16,7 @@ export const has_ready: (a: number, b: number) => void;
 export const persist_commit_index: (a: number, b: number, c: number, d: number) => void;
 export const persist_ready: (a: number, b: number) => void;
 export const propose: (a: number, b: number, c: number) => void;
+export const propose_batch: (a: number, b: number, c: number) => void;
 export const propose_conf_change_v2: (a: number, b: number, c: number) => void;
 export const seed_storage: (a: number, b: number, c: number) => void;
 export const set_conf_state: (a: number, b: number, c: number) => void;

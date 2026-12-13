@@ -61,7 +61,7 @@ const CACHE_SHAPED_NAME = /row|cache|service|table|status|lifecycle|member/iu;
 // The core calls that can change an active configuration. A row store that
 // mentions none of them has no path to one.
 const CONFIGURATION_CALLS = Object.freeze([
-  'step', 'propose', 'propose_conf_change_v2', 'apply_conf_change',
+  'step', 'propose', 'propose_batch', 'propose_conf_change_v2', 'apply_conf_change',
   'set_conf_state', 'create_node', 'advance_append', 'advance_apply']);
 
 // What SQLite holds for a peer right now, read on a connection of this

@@ -52,6 +52,7 @@ const CONF_STATE_NOT_ANNOUNCED = 'conf-state-not-announced';
 const CORE_OPERATION = Object.freeze({
   CONF_STATE: 'conf_state',
   COMPACT_LOG: 'compact_log',
+  PROPOSE_BATCH: 'propose_batch',
   SET_CONF_STATE: 'set_conf_state',
   PERSIST_COMMIT_INDEX: 'persist_commit_index',
   STATUS: 'status',
