@@ -2,6 +2,8 @@ import {STATE_ABSENT, readLowerStateField, readStateField} from '../utils/state-
 import {PARTITION_SERVICE_SHARED} from './partition-service-shared.js';
 import {drivePendingReplicaAdmission} from './partition-replica-admission.js';
 import {isCatchupLearnerRaftRole} from '../raft/replica-voter-readiness.js';
+import {COMMITTED_REPLICA_ROLE} from
+  '../raft/raft-rs-committed-membership-read.js';
 import {
   validateLearnerPromotionProofResponse,
 } from '../raft/learner-promotion-progress.js';
@@ -43,6 +45,24 @@ const UNDECLARED_PROMOTION_TARGET_REPLICA_COUNT = 0;
 const LOCAL_STR_REPLACE = 'REPLACE';
 const LOCAL_STR_GROWTH_PROMOTE_OWNED = 'growth_promote_owned';
 const LOCAL_STR_PENDING = 'pending';
+const ODD_VOTER_PARITY_DIVISOR = 2;
+const ODD_VOTER_PARITY_REMAINDER = 1;
+
+function isCommittedRaftLearner(service) {
+  return service?.raft?.readStatus?.()?.memberRole === COMMITTED_REPLICA_ROLE.LEARNER;
+}
+
+function isPlacementOwnedOddVoterGrowthPromotion(service, observation, decision) {
+  if (service.learnerFirstAdmission === true || isCommittedRaftLearner(service)) {
+    return true;
+  }
+  return service.rebalanceCoordinator?.placementAdmissionEnabled === true &&
+    (decision.allowances?.singleVoterExpansion === true ||
+      (observation.activeVoterCount > 0 &&
+        observation.activeVoterCount % ODD_VOTER_PARITY_DIVISOR === ODD_VOTER_PARITY_REMAINDER &&
+        observation.activeVoterCount < observation.targetReplicaCount &&
+        observation.ownedAddLikeOperationRow?.type !== LOCAL_STR_REPLACE));
+}
 
 // The two identities one in-flight add-like row states, read once per row so
 // the traversal below asks each question a single time.
@@ -379,6 +399,10 @@ class PartitionServiceLearnerPromotionMethods {
     return [...learnerNodeIds, localNodeId];
   }
   becomeFollower() {
+    if (isCommittedRaftLearner(this)) {
+      this.role = RaftRole.LEARNER;
+      return;
+    }
     this.role = RaftRole.FOLLOWER;
     this.isLeader = false;
     this.isJoiningExistingGroup = false;
@@ -456,13 +480,7 @@ class PartitionServiceLearnerPromotionMethods {
         decision.maxAllowedVotersAfterPromotion,
     };
     const isPlacementOwnedOddVoterGrowth =
-      this.learnerFirstAdmission === true ||
-      (this.rebalanceCoordinator?.placementAdmissionEnabled === true &&
-        (decision.allowances?.singleVoterExpansion === true ||
-          (observation.activeVoterCount > 0 &&
-            observation.activeVoterCount % 2 === 1 &&
-            observation.activeVoterCount < observation.targetReplicaCount &&
-            observation.ownedAddLikeOperationRow?.type !== LOCAL_STR_REPLACE)));
+      isPlacementOwnedOddVoterGrowthPromotion(this, observation, decision);
     if (decision.refused || isPlacementOwnedOddVoterGrowth) {
       this.logger.info(PARTITION_SERVICE_LOG_MSG.LEARNER_PROMOTION_DEFERRED, {
         replicaId: this.replicaId,

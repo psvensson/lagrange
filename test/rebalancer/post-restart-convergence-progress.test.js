@@ -331,6 +331,7 @@ test('Bug 1 (producer): durable rejoin of a committed learner preserves ' +
       transport,
       dataDir: nodeDir,
       dbPath: path.join(nodeDir, `${opts.replicaId}.db`),
+      systemTableCache: opts.systemTableCache ?? null,
       replicaId: opts.replicaId,
       nodeId: opts.nodeId,
       replicaIds: opts.replicaIds,
@@ -404,11 +405,24 @@ test('Bug 1 (producer): durable rejoin of a committed learner preserves ' +
     await learner1.shutdown();
     roleUpdatesByReplica.set(learner1Id, []);
 
+    const staleLearnerCache = createSimpleCache(
+      [makePartitionRow(DEBUG_PARTITION_ID, 'n1', 3)],
+      [
+        makeServiceRow(DEBUG_PARTITION_ID, leaderReplicaId, 'n1', {raftRole: RAFT_ROLE.LEADER}),
+        // Stale follower projection (makes activeVoterCount === 2, even)
+        makeServiceRow(DEBUG_PARTITION_ID, learner1Id, 'n2', {raftRole: RAFT_ROLE.FOLLOWER}),
+        makeServiceRow(DEBUG_PARTITION_ID, learner2Id, 'n3', {raftRole: RAFT_ROLE.LEARNER}),
+      ],
+    );
+    staleLearnerCache.filter = (tableName, pred) =>
+      staleLearnerCache.getAll(tableName).filter(pred);
+
     const restoredLearner1 = makePartitionService({
       nodeId: 'n2',
       replicaId: learner1Id,
       replicaIds: [leaderReplicaId, learner1Id, learner2Id],
       bootstrapMembership: durableRecordBootstrap(),
+      systemTableCache: staleLearnerCache,
       isJoiningExistingGroup: false,
       deferElection: true,
       learnerFirstAdmission: false,
@@ -439,6 +453,44 @@ test('Bug 1 (producer): durable rejoin of a committed learner preserves ' +
       updatesForReassert,
       [RAFT_ROLE.LEARNER],
       'reassertDurableRaftRole must publish learner for a committed learner',
+    );
+
+    // Firing the learner promotion check timer or becomeFollower() before
+    // GROWTH_PROMOTE commits must NEVER self-promote a committed Raft learner.
+    await waitFor(
+      () => Boolean(restoredLearner1.readLiveRaftLeaderId()),
+      'restoredLearner1 discovers live Raft leader',
+    );
+    updatesForReassert.length = 0;
+    await restoredLearner1.checkLearnerPromotion();
+    assert.equal(
+      restoredLearner1.role,
+      RAFT_ROLE.LEARNER,
+      'checkLearnerPromotion must never self-promote a committed Raft learner',
+    );
+    assert.equal(
+      restoredLearner1.isJoiningExistingGroup,
+      true,
+      'checkLearnerPromotion must keep joining-learner mode for a committed Raft learner',
+    );
+    assert.ok(
+      !updatesForReassert.includes(RAFT_ROLE.FOLLOWER),
+      'checkLearnerPromotion must never queue FOLLOWER before GROWTH_PROMOTE commits',
+    );
+    restoredLearner1.becomeFollower();
+    assert.equal(
+      restoredLearner1.role,
+      RAFT_ROLE.LEARNER,
+      'becomeFollower must fail closed while committed memberRole is LEARNER',
+    );
+    assert.equal(
+      restoredLearner1.isJoiningExistingGroup,
+      true,
+      'becomeFollower must preserve joining-learner mode while committed memberRole is LEARNER',
+    );
+    assert.ok(
+      !updatesForReassert.includes(RAFT_ROLE.FOLLOWER),
+      'becomeFollower must never queue FOLLOWER while committed memberRole is LEARNER',
     );
 
     // Promote both learners (1 -> 3) through real ReplicaHandler.handleProposeGrowthPromote.
