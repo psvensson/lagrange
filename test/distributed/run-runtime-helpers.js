@@ -407,6 +407,13 @@ function createDistributedRunRuntimeBundle(deps = {}) {
    * @returns {Promise<{report: ReportWriter, hasFailures: boolean,
    *   hasRefusals: boolean}>}
    */
+  async function runScenarioPreStart(mod) {
+    return typeof mod.preStart === 'function' ?
+      {hasPreStart: true, preflight: await mod.preStart()} : {hasPreStart: false};
+  }
+  function invokeScenarioModuleRun(mod, cluster, pre) {
+    return pre.hasPreStart ? mod.run(cluster, pre.preflight) : mod.run(cluster);
+  }
   async function runScenarios(config, scenarios, options) {
     const providedStateMachinePressurePreflight =
       options?.stateMachinePressurePreflight &&
@@ -525,9 +532,7 @@ function createDistributedRunRuntimeBundle(deps = {}) {
       let certificationStage = null;
       try {
         const scenarioModule = await loadScenarioModule(scenario.path);
-        const hasPreStart = typeof scenarioModule.preStart === 'function';
-        const scenarioPreflight = hasPreStart ?
-          await scenarioModule.preStart() : undefined;
+        const scenarioPreflight = await runScenarioPreStart(scenarioModule);
         const clusterConfig = dockerOperationSink ?
           {...config, dockerOperationSink} :
           config;
@@ -555,9 +560,7 @@ function createDistributedRunRuntimeBundle(deps = {}) {
         }
 
         const scenarioPayload = normalizeScenarioPayload(
-          hasPreStart ?
-            await scenarioModule.run(cluster, scenarioPreflight) :
-            await scenarioModule.run(cluster),
+          await invokeScenarioModuleRun(scenarioModule, cluster, scenarioPreflight),
         );
         // Certification observes REAL publication convergence and a strict
         // convergence wait after the scenario, before teardown; it never

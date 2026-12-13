@@ -70,20 +70,7 @@ function requireGcpSpendCustody(gcpConfig, runConfig) {
   return spendCustody;
 }
 
-// When a config carries a `gcp` block but no explicit docker.hosts, provision
-// the VMs now and inject their daemon addresses (plus client TLS material) as
-// docker.hosts/docker.tls so the rest of the run treats them like any other
-// remote Docker target. Explicit docker.hosts win: an operator who named
-// hosts already has infrastructure and must not trigger provisioning.
-// Only the distributed Lagrange runner forms a cluster. Standalone TiDB
-// and load-generator runs also use this provisioning and spend boundary.
-async function provisionGcpDockerHosts(runConfig, verbose, {formation = false} = {}) {
-  const gcpConfig = runConfig?.gcp;
-  const hasExplicitHosts = Array.isArray(runConfig?.docker?.hosts) &&
-    runConfig.docker.hosts.length > 0;
-  if (!gcpConfig || hasExplicitHosts) {
-    return {runConfig, provisioner: null};
-  }
+function authorizeGcpProvisioning(gcpConfig, runConfig, formation) {
   if (!gcpConfig.project) {
     throw new Error(
       'config.gcp.project is required for GCP auto-provisioning ' +
@@ -102,7 +89,24 @@ async function provisionGcpDockerHosts(runConfig, verbose, {formation = false} =
       `${decision.outcome}: ${decision.because}`);
   }
   if (formation) requirePlannedHostCount(runConfig, gcpConfig.vmCount ?? 1);
-  const spendCustody = requireGcpSpendCustody(gcpConfig, runConfig);
+  return requireGcpSpendCustody(gcpConfig, runConfig);
+}
+
+// When a config carries a `gcp` block but no explicit docker.hosts, provision
+// the VMs now and inject their daemon addresses (plus client TLS material) as
+// docker.hosts/docker.tls so the rest of the run treats them like any other
+// remote Docker target. Explicit docker.hosts win: an operator who named
+// hosts already has infrastructure and must not trigger provisioning.
+// Only the distributed Lagrange runner forms a cluster. Standalone TiDB
+// and load-generator runs also use this provisioning and spend boundary.
+async function provisionGcpDockerHosts(runConfig, verbose, {formation = false} = {}) {
+  const gcpConfig = runConfig?.gcp;
+  const hasExplicitHosts = Array.isArray(runConfig?.docker?.hosts) &&
+    runConfig.docker.hosts.length > 0;
+  if (!gcpConfig || hasExplicitHosts) {
+    return {runConfig, provisioner: null};
+  }
+  const spendCustody = authorizeGcpProvisioning(gcpConfig, runConfig, formation);
   if (verbose) {
     process.stdout.write(GCP_PROVISION_LOG_PREFIX);
   }

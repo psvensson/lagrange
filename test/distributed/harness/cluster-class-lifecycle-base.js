@@ -33,6 +33,7 @@ import {parseObservedExitMs, resolveCaptureQuietBound} from './capture-quiet-bou
 // reuse run is bind-mounting live src yet lacks the fingerprint that protects it
 // from the stale-code trap.
 const FAST_LOCAL_SOURCE_BIND_TARGET = '/app/src';
+const stringTrim = Function.prototype.call.bind(String.prototype.trim);
 const ADMIN_WS_HOST_ENV_KEY = 'ADMIN_WS_HOST';
 const REST_API_PORT_ENV_KEY = 'REST_API_PORT';
 const TRANSPORT_WS_PORT_ENV_KEY = 'TRANSPORT_WS_PORT';
@@ -505,6 +506,19 @@ class ClusterLifecycleBase {
     return 'ddb-test-' + this._clusterId.slice(0, 8) + '-' + nodeId;
   }
 
+  _applyMemoryLeakNodeOptions(env) {
+    const leak = this._config?.memoryLeak;
+    if (leak?.captureHeapArtifacts !== true) return;
+    const rawLimit = leak.heapSnapshotNearLimitCount;
+    const nearLimitCount = Number.isInteger(rawLimit) &&
+      rawLimit >= HEAP_SNAPSHOT_NEAR_LIMIT_MIN_COUNT ?
+      rawLimit : HEAP_SNAPSHOT_NEAR_LIMIT_DEFAULT_COUNT;
+    const existing = stringTrim(String(env[NODE_OPTIONS_ENV_KEY] || ''));
+    const added = [NODE_OPTION_HEAP_PROF,
+      NODE_OPTION_HEAP_SNAPSHOT_NEAR_LIMIT_PREFIX + nearLimitCount].join(' ');
+    env[NODE_OPTIONS_ENV_KEY] = existing ? `${existing} ${added}` : added;
+  }
+
   _buildNodeEnv(nodeId, containerName, seedIp, nodeIndex = 0) {
     const env = {};
     const partitionConfig = this._config?.partition;
@@ -554,26 +568,7 @@ class ClusterLifecycleBase {
       // which forces the reuse recreate so the matching bind is picked up.
       env[NODE_LOG_FILE_ENV_VAR] = nodeLogContainerFilePath();
     }
-    if (this._config?.memoryLeak?.captureHeapArtifacts === true) {
-      const nearLimitCount =
-        Number.isInteger(
-          this._config?.memoryLeak?.heapSnapshotNearLimitCount,
-        ) &&
-        this._config.memoryLeak.heapSnapshotNearLimitCount >=
-          HEAP_SNAPSHOT_NEAR_LIMIT_MIN_COUNT ?
-          this._config.memoryLeak.heapSnapshotNearLimitCount :
-          HEAP_SNAPSHOT_NEAR_LIMIT_DEFAULT_COUNT;
-      const existingNodeOptions = String(
-        env[NODE_OPTIONS_ENV_KEY] || '',
-      ).trim();
-      const leakNodeOptions = [
-        NODE_OPTION_HEAP_PROF,
-        NODE_OPTION_HEAP_SNAPSHOT_NEAR_LIMIT_PREFIX + nearLimitCount,
-      ].join(' ');
-      env[NODE_OPTIONS_ENV_KEY] = existingNodeOptions ?
-        existingNodeOptions + ' ' + leakNodeOptions :
-        leakNodeOptions;
-    }
+    this._applyMemoryLeakNodeOptions(env);
 
     if (seedIp) {
       // In host-network mode seedIp is the seed host's VPC-internal IP and the
