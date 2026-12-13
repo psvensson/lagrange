@@ -1,6 +1,10 @@
 // TX1 v10 release-interaction refinement, accepted 2026-10-11. The release
 // sequence owns volatile execution admission; durable origin, membership,
 // applied progress and lifecycle identity remain with their existing owners.
+import {TABLES} from '../constants/tables.js';
+import {INITIAL_PARTITION_IDS} from '../bootstrap/system-table-schemas-constants.js';
+import {classifySystemPartition} from '../bootstrap/system-partition-classification.js';
+
 const PARTICIPANT_RELEASE_TYPE = 'PARTICIPANT_RELEASE';
 const PARTICIPANT_RELEASE_RESULT_FIELD = 'releaseResult';
 // Release answer fields that observers read by name.
@@ -65,6 +69,26 @@ const PARTICIPANT_RELEASE_TRIGGER = Object.freeze({
 const PARTICIPANT_RELEASE_LOG = 'Participant release recovery';
 // The lifecycle receiver's record of a release request answered after REQUEST_TIMEOUT_MS.
 const PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG = 'Slow participant release response';
+const PRIORITY_RELEASE_PARTITION_ORDER = Object.freeze([
+  INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS],
+  INITIAL_PARTITION_IDS[TABLES.NODES],
+  INITIAL_PARTITION_IDS[TABLES.REPLICA_OPERATIONS],
+  INITIAL_PARTITION_IDS[TABLES.SERVICES],
+  INITIAL_PARTITION_IDS[TABLES.PARTITIONS],
+  INITIAL_PARTITION_IDS[TABLES.TABLES],
+  INITIAL_PARTITION_IDS[TABLES.SCHEMA_OPERATIONS],
+  INITIAL_PARTITION_IDS[TABLES.SERVICE_ENDPOINTS],
+  INITIAL_PARTITION_IDS[TABLES.NODE_ENDPOINTS],
+  INITIAL_PARTITION_IDS[TABLES.STORAGE_RESERVATIONS],
+]);
+const PRIORITY_RELEASE_PARTITION_SET = new Set(PRIORITY_RELEASE_PARTITION_ORDER);
+
+function isPriorityReleasePartition(partitionId) {
+  if (typeof partitionId !== 'string' || partitionId.length === 0) return false;
+  if (PRIORITY_RELEASE_PARTITION_SET.has(partitionId)) return true;
+  return classifySystemPartition({partitionId}).priorityControlPlane === true;
+}
+
 export {
   PARTICIPANT_CUTOVER_BOUND, PARTICIPANT_CUTOVER_OUTCOME, PARTICIPANT_CUTOVER_PHASE,
   PARTICIPANT_RELEASE_ACTION, PARTICIPANT_RELEASE_ADMISSION, PARTICIPANT_RELEASE_ANSWER_FIELD,
@@ -73,4 +97,6 @@ export {
   PARTICIPANT_RELEASE_TYPE, PARTICIPANT_RELEASE_VERSION, PARTICIPANT_RELEASE_LOG,
   PARTICIPANT_RELEASE_MISSING_FACT, PARTICIPANT_RELEASE_REASON,
   PARTICIPANT_RELEASE_SLOW_RESPONSE_LOG,
+  PRIORITY_RELEASE_PARTITION_ORDER, PRIORITY_RELEASE_PARTITION_SET,
+  isPriorityReleasePartition,
 };

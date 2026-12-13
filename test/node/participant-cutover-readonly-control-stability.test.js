@@ -266,13 +266,13 @@ async function createControlStabilityHarness(t) {
   };
 }
 
-test('Witness 1 (A2a): OPEN sql_transactions-p1 read-only INSPECT unavailability fails dependent closed without pausing OPEN control',
+test('Witness 1 (A2a): OPEN sql_transactions-p1 read-only INSPECT tolerates 1/3 minority unavailability via live 2/3 quorum and fails closed without pause when quorum is lost',
   {timeout: TEST_TIMEOUT_MS}, async (t) => {
     const h = await createControlStabilityHarness(t);
     const controlActions = [];
 
-    // Subcase 1A: transport timeout (deliveryState=failed, wait_bound_spent / message_timeout)
-    // on follower r1 INSPECT while sql_transactions-p1 leader r3 is OPEN.
+    // Subcase 1-minority: 1/3 follower r1 INSPECT times out while live OPEN quorum {r2, r3}
+    // responds cleanly -> read-only quorum authorizes CUT_OVER without pausing OPEN control.
     h.setReleaseInterceptor((baseDeliver, address, payload, ...rest) => {
       if (payload.partitionId === CONTROL_PARTITION) {
         controlActions.push({action: payload.action, replicaId: payload.replicaId ?? null});
@@ -280,6 +280,32 @@ test('Witness 1 (A2a): OPEN sql_transactions-p1 read-only INSPECT unavailability
       if (payload.partitionId === CONTROL_PARTITION &&
           payload.action === ACTION.INSPECT &&
           payload.replicaId === h.r1.replicaId) {
+        return buildDeliveryEnvelope({
+          deliveryState: TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED,
+          errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
+          error: 'wait_bound_spent',
+        });
+      }
+      return baseDeliver(address, payload, ...rest);
+    });
+    raiseParticipantCutoverPause(h.services);
+    const minorityQuorum = await h.releaseExistingOriginOn(NODE_1, SERVICES_PARTITION);
+    assert.equal(minorityQuorum.outcome, OUTCOME.CUT_OVER, JSON.stringify(minorityQuorum));
+    assert.equal(participantReleaseAdmissionOf(h.services).state, ADMISSION.OPEN);
+    assert.equal(participantCutoverPauseOf(h.r3), null);
+    assert.equal(controlActions.some((entry) => entry.action === ACTION.PAUSE), false);
+
+    // Subcase 1A (quorum lost): transport timeout (deliveryState=failed, wait_bound_spent)
+    // on BOTH followers r1 and r2 INSPECT while sql_transactions-p1 leader r3 is OPEN ->
+    // fails closed non-destructively without pausing OPEN control.
+    controlActions.length = 0;
+    h.setReleaseInterceptor((baseDeliver, address, payload, ...rest) => {
+      if (payload.partitionId === CONTROL_PARTITION) {
+        controlActions.push({action: payload.action, replicaId: payload.replicaId ?? null});
+      }
+      if (payload.partitionId === CONTROL_PARTITION &&
+          payload.action === ACTION.INSPECT &&
+          (payload.replicaId === h.r1.replicaId || payload.replicaId === h.r2.replicaId)) {
         return buildDeliveryEnvelope({
           deliveryState: TRANSPORT_DELIVERY_OUTCOME_STATE.FAILED,
           errorCode: ROUTER_MESSAGE_TIMEOUT_ERROR_CODE,
@@ -330,7 +356,7 @@ test('Witness 1 (A2a): OPEN sql_transactions-p1 read-only INSPECT unavailability
         r1Status.commitIndex === r1Status.lastIndex;
     }, BUDGET_MS, 20), true, 'r1 applies the live write committed while OPEN');
 
-    // Subcase 1B: delivered refusal carrying extra diagnostic fields (waitBoundSpent)
+    // Subcase 1B (quorum lost): delivered refusal carrying extra diagnostic fields (waitBoundSpent)
     // preserves EVERY field from unavailableCensus without pausing OPEN control.
     controlActions.length = 0;
     h.setReleaseInterceptor((baseDeliver, address, payload, ...rest) => {
@@ -339,7 +365,7 @@ test('Witness 1 (A2a): OPEN sql_transactions-p1 read-only INSPECT unavailability
       }
       if (payload.partitionId === CONTROL_PARTITION &&
           payload.action === ACTION.INSPECT &&
-          payload.replicaId === h.r1.replicaId) {
+          (payload.replicaId === h.r1.replicaId || payload.replicaId === h.r2.replicaId)) {
         return buildDeliveryEnvelope({acknowledged: true}, {
           [RESULT_FIELD]: {
             outcome: OUTCOME.UNAVAILABLE,

@@ -14,6 +14,11 @@ import {
 
 const TARGET_SOURCE_PARTITION_PATTERN =
   /^target:[^/]+\/partition\/(.+)-p\d+(?:-r\d+)?$/u;
+const PRIORITY_CONTROL_PLANE_DELIVERY_SOURCE_PREFIXES = Object.freeze([
+  MESSAGE_ROUTER_LITERAL.STRING_PARTICIPANT_RELEASE_PRIORITY_PREFIX,
+  MESSAGE_ROUTER_LITERAL.STRING_MEMBERSHIP_RECOVERY_PRIORITY_PREFIX,
+  MESSAGE_ROUTER_LITERAL.STRING_COMMITTED_MEMBERSHIP_PRIORITY_PREFIX,
+]);
 
 function normalizeQueueMaxPending(queue) {
   const maxPending =
@@ -53,6 +58,19 @@ function isPrioritySystemTargetDeliverySource(deliverySource) {
   return PRIORITY_CONTROL_PLANE_TABLE_IDS.has(partitionMatch[1]);
 }
 
+function isPriorityControlPlaneDeliverySource(deliverySource) {
+  const normalizedDeliverySource = normalizeQueuedDeliverySource(
+    deliverySource,
+  );
+  if (isPrioritySystemTargetDeliverySource(normalizedDeliverySource)) {
+    return true;
+  }
+  return PRIORITY_CONTROL_PLANE_DELIVERY_SOURCE_PREFIXES.some((prefix) =>
+    normalizedDeliverySource.startsWith(prefix) &&
+    normalizedDeliverySource.length > prefix.length,
+  );
+}
+
 function resolveDeliverySourceAdmissionKey(
   deliverySource,
   deliveryPriority,
@@ -73,7 +91,7 @@ function resolveDeliverySourceAdmissionKey(
   }
   if (
     deliveryPriority === OutboundDeliveryPriority.CRITICAL &&
-    isPrioritySystemTargetDeliverySource(normalizedDeliverySource)
+    isPriorityControlPlaneDeliverySource(normalizedDeliverySource)
   ) {
     return MESSAGE_ROUTER_LITERAL.STRING_TARGET_PRIORITY_CONTROL_PLANE;
   }

@@ -30,6 +30,7 @@ documentClass: generated
 - [node-runtime-local-authorities.js](node-runtime-local-authorities.js) - The authorities a node runtime owns rather than shares: its thread manager, its clock, and its node-local... (importers: few)
 - [node-service.js](node-service.js) - Node Service - Administrative component present on every node. (importers: hub)
 - [participant-cutover-control-discovery.js](participant-cutover-control-discovery.js) - Control-owner discovery and redirect target selection for participant cutover. (importers: one)
+- [participant-cutover-open-control.js](participant-cutover-open-control.js) - Read-only quorum verification for an already-OPEN sql_transactions-p1 control leader answering a dependent... (importers: one)
 - [participant-release-applied-position-observation.js](participant-release-applied-position-observation.js) - One bounded passive observation per currently hosted replica. (importers: few)
 - [participant-release-authorization-owner.js](participant-release-authorization-owner.js) - The create identity a fresh CREATE's release carries: plain data, a lookup key for the answering leader, never... (importers: many)
 - [participant-release-client.js](participant-release-client.js) - One client for the release lifecycle route. (importers: many)

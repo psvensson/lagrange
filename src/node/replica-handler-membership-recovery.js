@@ -52,7 +52,9 @@ import {RUNTIME_BUILD_STATE, runtimeBuildProvenance} from
 import {
   PARTICIPANT_CUTOVER_OUTCOME,
   PARTICIPANT_RELEASE_ROUTE_SUFFIX,
+  isPriorityReleasePartition,
 } from '../partition/partition-participant-transaction-cutover-constants.js';
+import {MESSAGE_ROUTER_LITERAL} from '../transport/message-router-shared-vocabulary.js';
 import {
   participantCutoverPauseOf,
 } from '../partition/partition-participant-transaction-pause.js';
@@ -95,11 +97,14 @@ function isRecoveryHandlerShuttingDown(handler, signal = null) {
   return signal?.aborted === true;
 }
 
-function buildRecoveryDeliveryOptions(targetNodeId, timeoutMs, signal) {
-  return {
-    targetNodeId, deliveryPriority: DEFAULT_VALUE.DELIVERY_PRIORITY_CRITICAL,
-    timeoutMs, ...(signal ? {signal} : {}),
-  };
+function buildRecoveryDeliveryOptions(targetNodeId, partitionId, timeoutMs, signal) {
+  const suffix = isNonEmptyString(partitionId) ?
+    partitionId : MESSAGE_ROUTER_LITERAL.STRING_UNKNOWN;
+  const prefix = isPriorityReleasePartition(partitionId) ?
+    MESSAGE_ROUTER_LITERAL.STRING_MEMBERSHIP_RECOVERY_PRIORITY_PREFIX :
+    MESSAGE_ROUTER_LITERAL.STRING_MEMBERSHIP_RECOVERY_TARGET_PREFIX;
+  return {targetNodeId, deliveryPriority: DEFAULT_VALUE.DELIVERY_PRIORITY_CRITICAL,
+    deliverySource: `${prefix}${suffix}`, timeoutMs, ...(signal ? {signal} : {})};
 }
 
 function sleepOf(handler, delayMs) {
@@ -151,7 +156,7 @@ async function deliverRecoveryHandlerMessage(handler, targetNodeId, payload, tim
     delivery = await handler.messageRouter.deliver(
       `${targetNodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
       payload,
-      buildRecoveryDeliveryOptions(targetNodeId, timeoutMs, signal),
+      buildRecoveryDeliveryOptions(targetNodeId, payload?.partitionId, timeoutMs, signal),
     );
   } catch (error) {
     if (isRecoveryHandlerShuttingDown(handler, signal)) return null;

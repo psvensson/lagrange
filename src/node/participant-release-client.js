@@ -8,12 +8,13 @@ import {participantReleaseClockMeasured, participantReleaseSafeClockInteger, rel
   readParticipantReleaseClock, readParticipantReleaseDiagnosticClock, recordReleaseHop} from
   './participant-release-diagnostic-observation.js';
 import {releaseAnswer} from '../partition/partition-participant-release-contract.js';
+import {MESSAGE_ROUTER_LITERAL} from '../transport/message-router-shared-vocabulary.js';
 import {PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
   PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_RELEASE_TRIGGER as TRIGGER,
   PARTICIPANT_RELEASE_ANSWER_FIELD as ANSWER_FIELD, PARTICIPANT_RELEASE_PRIORITY,
   PARTICIPANT_RELEASE_MISSING_FACT as MISSING_FACT,
   PARTICIPANT_RELEASE_RESULT_FIELD, PARTICIPANT_RELEASE_ROUTE_SUFFIX,
-  PARTICIPANT_RELEASE_TYPE} from
+  PARTICIPANT_RELEASE_TYPE, isPriorityReleasePartition} from
   '../partition/partition-participant-transaction-cutover-constants.js';
 
 const mathMax = Math.max;
@@ -151,10 +152,19 @@ function precheckParticipantReleaseRequest(owner, nodeId, request, prepared) {
   return null;
 }
 
-function buildParticipantReleaseDeliveryOptions(owner, nodeId, timeoutMs) {
+function participantReleaseDeliverySourceOf(request) {
+  const partitionId = typeof request?.partitionId === 'string' &&
+    request.partitionId.length > 0 ? request.partitionId : MESSAGE_ROUTER_LITERAL.STRING_UNKNOWN;
+  return isPriorityReleasePartition(partitionId) ?
+    `${MESSAGE_ROUTER_LITERAL.STRING_PARTICIPANT_RELEASE_PRIORITY_PREFIX}${partitionId}` :
+    `${MESSAGE_ROUTER_LITERAL.STRING_PARTICIPANT_RELEASE_TARGET_PREFIX}${partitionId}`;
+}
+
+function buildParticipantReleaseDeliveryOptions(owner, nodeId, request, timeoutMs) {
   const options = {
     targetNodeId: nodeId,
     deliveryPriority: PARTICIPANT_RELEASE_PRIORITY,
+    deliverySource: participantReleaseDeliverySourceOf(request),
     timeoutMs,
   };
   const signal = owner?.shutdownAbortController?.signal || null;
@@ -208,7 +218,7 @@ async function askParticipantRelease(owner, nodeId, request, trace) {
     const delivery = await owner.messageRouter.deliver(
       `${nodeId}${PARTICIPANT_RELEASE_ROUTE_SUFFIX}`,
       {...prepared.request, type: PARTICIPANT_RELEASE_TYPE},
-      buildParticipantReleaseDeliveryOptions(owner, nodeId, prepared.timeoutMs));
+      buildParticipantReleaseDeliveryOptions(owner, nodeId, prepared.request, prepared.timeoutMs));
     if (isReleaseOwnerShuttingDown(owner)) {
       return shutdownUnavailable(prepared.request, nodeId);
     }

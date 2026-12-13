@@ -9,16 +9,17 @@ import {participantCutoverPauseOf, raiseParticipantCutoverPause,
   readParticipantReleaseFacts} from '../partition/partition-participant-transaction-pause.js';
 import {readPartitionWriteOrigin} from '../partition/partition-participant-transaction-store.js';
 import {isCurrentOriginRevalidatableQueryCensus, isReleaseDrained,
-  isTopologyBlockingRelease, originEqual, participantReleaseGenerationValid,
-  releaseAnswer, releaseCensusDefect, releaseIdentityOf, releaseIdentityValid,
-  releaseMemberIds, rowidValid} from
+  releaseAnswer, releaseCensusDefect, releaseIdentityOf,
+  releaseMemberIds} from
   '../partition/partition-participant-release-contract.js';
 import {askParticipantRelease, participantReleaseAbsoluteClockValid, participantReleaseWaitRemainingMs,
-  releaseNodeOfAddress, requestParticipantRelease} from
+  releaseNodeOfAddress} from
   './participant-release-client.js';
 import {acceptsRedirectedControlRelease, alternateControlPeerNodeIds, isNonEmptyString,
   resolveControlOwnerDiscovery, selectLocalPartitionLeader,
   shouldRedirectControlRelease} from './participant-cutover-control-discovery.js';
+import {controlReleaseAnswerValid, tryReadOnlyCurrentControlCutover} from
+  './participant-cutover-open-control.js';
 import {captureParticipantControlRefusal, captureParticipantReleaseDiagnosticTrigger,
   participantReleaseAttemptAgeObservation, participantReleaseClockMeasured,
   readParticipantReleaseClock} from './participant-release-diagnostic-observation.js';
@@ -26,8 +27,6 @@ import {settleTransactionReleaseRows, transactionReleaseProofOf} from
   '../query/distributed/distributed-transaction-release-settlement.js';
 import {TRANSACTION_RELEASE_CENSUS_STATE} from
   '../query/distributed/distributed-transaction-release-census.js';
-import {TRANSACTION_SCHEMA_ENFORCEMENT_STATE} from
-  '../query/distributed/distributed-transaction-schema-enforcement.js';
 import {PARTICIPANT_RELEASE_ACTION as ACTION, PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
   PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_RELEASE_TRIGGER as TRIGGER,
   PARTICIPANT_RELEASE_MISSING_FACT as MISSING_FACT} from
@@ -144,7 +143,7 @@ async function resumeCohort(handler, service, request, release, attempt, trace, 
   fields = {}) {
   // Both first-origin and current-origin releases must re-establish control
   // authority after their own paused census, before any member can reopen.
-  const currentControlOwner = await releaseControlOwnerFirst(handler, service, request);
+  const currentControlOwner = await releaseControlOwnerFirst(handler, service, request, trace);
   if (currentControlOwner !== null) return currentControlOwner;
   const followers = census.filter((facts) =>
     facts.generation.replicaId !== service.replicaId);
@@ -220,21 +219,16 @@ async function settleQueryRelease(handler, service, release, attempt, trace, coh
     {census: refreshed, transactions, queryDrainProof};
 }
 
-function controlReleaseAnswerValid(answer, targetBuildDigest) {
-  return answer?.outcome === OUTCOME.CUT_OVER &&
-    releaseIdentityValid(answer.release) &&
-    answer.release.partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS] &&
-    answer.release.targetBuildDigest === targetBuildDigest &&
-    Array.isArray(answer.census) &&
-    answer.census.length > 0 && answer.census.every((facts) =>
-    facts?.outcome === OUTCOME.OBSERVED && facts.buildDigest === targetBuildDigest &&
-    facts.origin !== null &&
-    facts.queryCensus !== null &&
-    facts.queryCensus.enforcement?.state ===
-      TRANSACTION_SCHEMA_ENFORCEMENT_STATE.ENFORCED);
+async function requestControlParticipantRelease(handler, targetNodeId, request, trace) {
+  const payload = {...request, nodeId: targetNodeId, action: ACTION.RELEASE};
+  const first = await askParticipantRelease(handler, targetNodeId, payload, trace);
+  if (first.outcome !== OUTCOME.NOT_LEADER) return first;
+  const nodeId = releaseNodeOfAddress(first.leaderAddress);
+  return nodeId === null ? first : askParticipantRelease(handler, nodeId,
+    {...payload, replicaId: first.leaderReplicaId}, trace);
 }
 
-async function releaseControlOwnerFirst(handler, service, request) {
+async function releaseControlOwnerFirst(handler, service, request, trace) {
   if (service.tableName === TABLES.SQL_TRANSACTIONS) return null;
   const partitionId = INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS];
   const discovery = await resolveControlOwnerDiscovery(
@@ -249,16 +243,16 @@ async function releaseControlOwnerFirst(handler, service, request) {
       request.targetBuildDigest);
   const trigger = request.trigger === TRIGGER.FRESH_CREATE ?
     TRIGGER.EXISTING_ORIGIN : request.trigger;
-  let answer = await requestParticipantRelease(handler, {partitionId, nodeId,
+  let answer = await requestControlParticipantRelease(handler, nodeId, {partitionId,
     targetBuildDigest: request.targetBuildDigest, trigger,
-    deadlineAtMs: request.deadlineAtMs, authorization});
+    deadlineAtMs: request.deadlineAtMs, authorization}, trace);
   if (shouldRedirectControlRelease(answer)) {
     const alternates = alternateControlPeerNodeIds(handler, partitionId, nodeId,
       discovery.localPeerHints, discovery.excludeLocalNode);
     for (const candidateNodeId of alternates) {
-      const redirected = await requestParticipantRelease(handler, {partitionId,
-        nodeId: candidateNodeId, targetBuildDigest: request.targetBuildDigest, trigger,
-        deadlineAtMs: request.deadlineAtMs, authorization});
+      const redirected = await requestControlParticipantRelease(handler, candidateNodeId,
+        {partitionId, targetBuildDigest: request.targetBuildDigest, trigger,
+          deadlineAtMs: request.deadlineAtMs, authorization}, trace);
       if (acceptsRedirectedControlRelease(redirected, request.targetBuildDigest,
         controlReleaseAnswerValid)) {
         answer = redirected;
@@ -412,138 +406,22 @@ async function freshCreateRequestRefusal(handler, request) {
   return service === null ? null : localReleaseRefusal(handler, service, request);
 }
 
-function isEligibleOpenControlReadOnlyProbe(service, request) {
-  return service.tableName === TABLES.SQL_TRANSACTIONS &&
-    service.partitionId === INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS] &&
-    request.trigger === TRIGGER.EXISTING_ORIGIN &&
-    participantCutoverPauseOf(service) === null;
-}
-
-function isUnchangedOpenControlLeader(service, own) {
-  if (participantCutoverPauseOf(service) !== null) return false;
-  const status = service.raft?.readStatus();
-  return status?.role === RAFT_ROLE.LEADER &&
-    status.term === own.membership.term &&
-    status.leaderId === own.leaderReplicaId;
-}
-
-function cohortMatchesOpenLeaderConsensus(release, census, local) {
-  return census.every((facts) =>
-    facts.membership.configurationKey === release.configurationKey &&
-    facts.membership.membershipGenerationIndex === release.membershipGenerationIndex &&
-    facts.confChangePending === false &&
-    facts.membership.term === local.membership.term &&
-    facts.leaderReplicaId === local.leaderReplicaId);
-}
-
-function hasOpenControlMemberFacts(release, own, facts) {
-  return facts?.outcome === OUTCOME.OBSERVED && facts.partitionId === release.partitionId &&
-    facts.buildDigest === release.targetBuildDigest && Boolean(facts.membership) &&
-    Boolean(facts.connection) && Boolean(facts.work) &&
-    participantReleaseGenerationValid(facts.generation) &&
-    isCurrentOriginRevalidatableQueryCensus(facts, {originRequired: true}) &&
-    originEqual(facts.origin, own.origin);
-}
-
-function hasMatchingOpenControlSchema(own, facts) {
-  const actual = facts.queryCensus;
-  const expected = own.queryCensus;
-  return actual.schemaVersion === expected.schemaVersion &&
-    actual.semanticVersion === expected.semanticVersion &&
-    actual.enforcement?.schemaDigest === expected.enforcement?.schemaDigest &&
-    actual.enforcement?.enforcerDigest === expected.enforcement?.enforcerDigest;
-}
-
-function hasNoNonTransientOpenControlDefect(release, own, facts) {
-  return hasOpenControlMemberFacts(release, own, facts) &&
-    !isTopologyBlockingRelease(facts, {originRequired: true}) &&
-    Number.isSafeInteger(facts.membership.appliedIndex) &&
-    facts.membership.appliedIndex >= facts.origin.originIndex &&
-    rowidValid(facts.rowid) &&
-    hasMatchingOpenControlSchema(own, facts);
-}
-
-function canRefuseUnavailableOpenControl(service, release, own, cohort, census) {
-  if (!isUnchangedOpenControlLeader(service, own) || own.paused !== false ||
-      !hasNoNonTransientOpenControlDefect(release, own, own)) {
-    return false;
-  }
-  return census.every((facts, index) => facts?.outcome === OUTCOME.UNAVAILABLE ||
-    (facts?.paused === false && facts.generation?.replicaId === cohort[index]?.replicaId &&
-      hasNoNonTransientOpenControlDefect(release, own, facts)));
-}
-
-function isNonDestructiveReadOnlyDefect(release, census, local, defect, allUnpaused) {
-  if (!census.every((facts) => hasNoNonTransientOpenControlDefect(release, local, facts))) {
-    return false;
-  }
-  if (defect === OUTCOME.DRAIN_PENDING) return allUnpaused;
-  if (defect !== OUTCOME.STALE && defect !== OUTCOME.CENSUS_REFUSED) return false;
-  return allUnpaused || !cohortMatchesOpenLeaderConsensus(release, census, local);
-}
-
-function readOnlyControlCutoverAnswer(service, request, release, attempt, own, census) {
-  const local = census.find((facts) =>
-    facts?.generation?.replicaId === service.replicaId);
-  if (local === undefined ||
-      !isRevalidatableSqlTransactionsCohort(service, census) ||
-      !isUnchangedOpenControlLeader(service, own)) {
-    return null;
-  }
-  const defect = releaseCensusDefect(release, census, local,
-    {attempt, requirePaused: false});
-  const allUnpaused = census.every((facts) => facts.paused === false);
-  if (allUnpaused && defect === null) {
-    return releaseAnswer(OUTCOME.CUT_OVER, {...request, release}, {release, census});
-  }
-  if (isNonDestructiveReadOnlyDefect(release, census, local, defect, allUnpaused)) {
-    return attemptRefusal({...request, release}, defect,
-      defect === OUTCOME.DRAIN_PENDING ? blockedDrainRefusalFields(census) : {});
-  }
-  return null;
-}
-
-// When sql_transactions-p1 is already OPEN with a valid current proof and a
-// dependent partition asks for an EXISTING_ORIGIN prerequisite verification,
-// verify all committed voters with a fresh read-only INSPECT first. Only when
-// every voter is OBSERVED, drained, schema-enforced and defect-free without
-// pausing do we answer CUT_OVER without interrupting sql_transactions-p1 writes.
-// Transient unavailability (UNAVAILABLE), unpaused drain lag (DRAIN_PENDING), or
-// consensus disagreement (STALE / CENSUS_REFUSED) refuses the dependent check
-// fail-closed without destructively pausing OPEN sql_transactions-p1; any synced
-// paused follower, build/schema mismatch, or leader/state change returns null so
-// runCutoverAttempt enters PAUSE.
-async function tryReadOnlyCurrentControlCutover(handler, service, request, trace) {
-  if (!isEligibleOpenControlReadOnlyProbe(service, request)) return null;
-  const own = await readParticipantReleaseFacts(handler, service,
-    COMMITTED_MEMBERSHIP_READ_PURPOSE.RETIREMENT);
-  if (own.outcome !== OUTCOME.OBSERVED) return null;
-  const release = releaseIdentityOf({partitionId: service.partitionId,
-    targetBuildDigest: request.targetBuildDigest,
-    configurationKey: own.membership.configurationKey,
-    membershipGenerationIndex: own.membership.membershipGenerationIndex});
-  const cohort = release === null ? null : cohortOf(handler, own, null);
-  if (cohort === null) return null;
-  const attempt = buildCutoverAttempt(service, own, request, null);
-  const census = await readCohort(handler, service.partitionId, cohort,
-    request.deadlineAtMs, trace);
-  const unavailable = unavailableCohortRefusal(
-    {...request, release}, census, cohort, (member) => member?.replicaId);
-  if (unavailable !== null) {
-    return unavailable.outcome === OUTCOME.UNAVAILABLE &&
-      canRefuseUnavailableOpenControl(service, release, own, cohort, census) ?
-      unavailable : null;
-  }
-  return readOnlyControlCutoverAnswer(service, request, release, attempt, own, census);
-}
+const OPEN_CONTROL_CUTOVER_HELPERS = Object.freeze({
+  cohortOf,
+  unavailableCohortRefusal,
+  attemptRefusal,
+  blockedDrainRefusalFields,
+});
 
 async function runPrePauseCutoverChecks(handler, service, request, trace) {
   const localRefusal = request.trigger === TRIGGER.FRESH_CREATE ? null :
     await localReleaseRefusal(handler, service, request);
   if (localRefusal !== null) return localRefusal;
-  const controlOwner = await releaseControlOwnerFirst(handler, service, request);
+  const controlOwner = await releaseControlOwnerFirst(handler, service, request, trace);
   if (controlOwner !== null) return controlOwner;
-  return tryReadOnlyCurrentControlCutover(handler, service, request, trace);
+  return tryReadOnlyCurrentControlCutover(
+    handler, service, request, trace, OPEN_CONTROL_CUTOVER_HELPERS,
+  );
 }
 
 async function runCutoverAttempt(handler, request, trace) {

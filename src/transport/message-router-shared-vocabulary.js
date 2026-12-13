@@ -39,6 +39,12 @@ const MESSAGE_ROUTER_LITERAL = Object.freeze({
   STRING_TARGET_PREFIX: 'target:',
   STRING_TARGET_CRITICAL_FALLBACK: 'target:critical-fallback',
   STRING_TARGET_PRIORITY_CONTROL_PLANE: 'target:priority-control-plane',
+  STRING_PARTICIPANT_RELEASE_PRIORITY_PREFIX: 'participant_release:priority:',
+  STRING_PARTICIPANT_RELEASE_TARGET_PREFIX: 'target:participant_release:',
+  STRING_MEMBERSHIP_RECOVERY_PRIORITY_PREFIX: 'membership_recovery:priority:',
+  STRING_MEMBERSHIP_RECOVERY_TARGET_PREFIX: 'target:membership_recovery:',
+  STRING_COMMITTED_MEMBERSHIP_PRIORITY_PREFIX: 'committed_membership:priority:',
+  STRING_COMMITTED_MEMBERSHIP_TARGET_PREFIX: 'target:committed_membership:',
   STRING_FUNCTION: 'function',
   STRING_INVALID_WSPORT_FOR_IN_PROCESS_SERVER:
     'Invalid wsPort for in-process server',

@@ -34,6 +34,9 @@ import {deliveryTransportOf, deliveryAnswerOf,
   classifyThrownDeliveryError,
   isDeliveredTransportDeliveryOutcome,
 } from '../transport/transport-semantic-outcome.js';
+import {MESSAGE_ROUTER_LITERAL} from '../transport/message-router-shared-vocabulary.js';
+import {isPriorityReleasePartition} from
+  '../partition/partition-participant-transaction-cutover-constants.js';
 
 const {
   OPERATION_WORKFLOW_OWNER_LITERAL,
@@ -93,6 +96,9 @@ async function askNode(owner, nodeId, partitionId, options) {
       {
         targetNodeId: nodeId,
         deliveryPriority: OPERATION_WORKFLOW_OWNER_LITERAL.CRITICAL,
+        deliverySource: isPriorityReleasePartition(partitionId) ?
+          `${MESSAGE_ROUTER_LITERAL.STRING_COMMITTED_MEMBERSHIP_PRIORITY_PREFIX}${partitionId}` :
+          `${MESSAGE_ROUTER_LITERAL.STRING_COMMITTED_MEMBERSHIP_TARGET_PREFIX}${partitionId}`,
         timeoutMs: REPLICA_OPERATION_DISPATCH_TIMEOUT_MS,
       },
     );

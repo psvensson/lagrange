@@ -253,6 +253,47 @@ separate and gated on remaining product blockers and explicit authorization.
      `participant-release-current-control-replay` and
      `participant-release-caller-lifetimes`; do not conflate this with the
      closed stranded-`REMOVING` repair.
+   - **Track 1 -- Live 7-on-3 `rolling-restart` participant-release blocker
+     repair (`work/track1-participant-release-20261213`, based on `origin/main`
+     `6ddb30b93`; live 7-on-3 `rolling-restart` verification follows next):**
+     Reconciled `participant-release-current-control-replay` (pre-PAUSE and
+     pre-RESUME `releaseControlOwnerFirst` gates) and
+     `participant-release-caller-lifetimes` (aggregate `ACTION.RELEASE` caller
+     budget, bounded leaf timeout, and detachable `RUNS` joiner waiters), both
+     already implemented on `6ddb30b93`, and repaired the four systematic
+     product defects established from `rolling-restart-7aef0183a` and
+     `rolling-restart-3cf5a1731`:
+     (1) `src/node/participant-cutover-open-control.js` upgrades already-OPEN
+     `sql_transactions-p1` (`sourceCohortComplete === true`) read-only
+     `EXISTING_ORIGIN` checks from `N/N` `Promise.all` to a live quorum-settling
+     collector (`Math.floor(N / 2) + 1` with a bounded `100ms` tail window for
+     live-voter hard vetoes and strict quorum validation in
+     `controlReleaseAnswerValid`, keeping full `N/N` `PAUSE -> census -> RESUME`
+     unchanged for first-origin, `OPERATOR`/`FRESH_SEED`/`FRESH_CREATE`, and
+     closed control partitions);
+     (2) `src/node/participant-release-client.js`,
+     `src/node/replica-handler-membership-recovery.js`,
+     `src/rebalancer/committed-membership-bootstrap-read.js`, and
+     `src/transport/message-router-delivery-source-admission.js` classify
+     priority `/service/replica-handler` critical RPCs into
+     `target:priority-control-plane` (`CRITICAL_RESERVE_PROTECTED`, isolated
+     from `target:critical-fallback` saturation) while keeping non-priority
+     partitions off the priority reserve;
+     (3) `src/node/replica-handler-release-recovery.js` (`reconcileRefusedCutover`)
+     guards `answer.inspectNodeId` on `missingDirectReply` so control-partition
+     voter identity never leaks into a dependent partition's autonomous
+     recovery;
+     (4) `releaseControlOwnerFirst` threads `trace` into
+     `requestParticipantRelease` -> `askParticipantRelease` so slow release
+     logs record control `ACTION.RELEASE` hops.
+     Prospective contract dispositions recorded in
+     `test/partition/participant-release-evicted-control-owner.test.js`
+     (`Witness 3B`) and
+     `test/node/participant-cutover-readonly-control-stability.test.js`
+     (`Witness 1`), proved RED -> GREEN in
+     `test/partition/participant-release-open-control-quorum-and-priority.test.js`.
+     Independent review and live 7-on-3 `rolling-restart` verification follow
+     before publication.
 3. **Track B & Track D -- Multi-Raft Increment 1a-1d & Adversarial Metadata
    Consensus Study (this branch, independently `APPROVE`d by
    `subagent:a3aa22a9`):**

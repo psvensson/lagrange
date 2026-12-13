@@ -262,7 +262,8 @@ test('registered joins retain typed clock diagnostics when caller budget refuses
 });
 
 const TRACED_ACTIONS = Object.freeze([RELEASE_ACTION.ENABLE, RELEASE_ACTION.INSPECT,
-  RELEASE_ACTION.OBSERVE_APPLIED_POSITION, RELEASE_ACTION.PAUSE, RELEASE_ACTION.RESUME]);
+  RELEASE_ACTION.OBSERVE_APPLIED_POSITION, RELEASE_ACTION.PAUSE, RELEASE_ACTION.RELEASE,
+  RELEASE_ACTION.RESUME]);
 
 function hopSummary(hops) {
   return Object.fromEntries(Object.entries(hops).sort(([left], [right]) =>
@@ -328,6 +329,9 @@ test('a slow registered RELEASE logs its trace grouped by cohort action and a jo
         deliveryState: 'delivered', messageId: null}},
       pause: {count: 1, slowestIsFirst: true, last: {nodeId: NODE, elapsedMs: 0,
         outcome: OUTCOME.OBSERVED, missingFact: null, deliveryState: 'delivered',
+        messageId: null}},
+      release: {count: 2, slowestIsFirst: true, last: {nodeId: NODE, elapsedMs: 0,
+        outcome: OUTCOME.CUT_OVER, missingFact: null, deliveryState: 'delivered',
         messageId: null}},
       resume: {count: 1, slowestIsFirst: true, last: {nodeId: NODE, elapsedMs: 0,
         outcome: OUTCOME.RESUMED, missingFact: null, deliveryState: 'delivered',

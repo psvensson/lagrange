@@ -575,13 +575,20 @@ test('Witness 2: dependent services-p1 releases and commits SQL cleanup BEFORE e
     assert.equal(harness.r1.isShutdown, true);
   });
 
-test('Witness 3: genuinely leaderless cohort fails closed AND active-voter lag preserves OPEN control leader without pause',
+test('Witness 3: 2/3 live OPEN quorum authorizes dependent release without pausing control AND genuinely leaderless cohort fails closed',
   {timeout: TEST_TIMEOUT_MS}, async (t) => {
     const harness = await createEvictionHarness(t);
 
     // 3B first (before total isolation): r1 is STILL a committed voter in {r1, r2, r3},
     // isolated from Raft heartbeats so r1 times out into leaderless PreCandidate while
-    // node-3 remains healthy OPEN leader of {r1, r2, r3}.
+    // node-3 remains healthy OPEN leader with live OPEN follower node-2 (2/3 quorum).
+    // Prospective contract refinement (rolling-restart 7aef0183a / 3cf5a1731): an
+    // already-OPEN sql_transactions-p1 with sourceCohortComplete authorizes dependent
+    // EXISTING_ORIGIN release from a live 2/3 OPEN quorum without waiting on 1
+    // partitioned minority voter or destructively pausing OPEN control. Witness 3A
+    // (quorum lost / leaderless), Witness 5 (leadership transfer / control loss
+    // mid-release), and hard veto cases (BUILD_MISMATCH, origin/schema drift, synced
+    // paused follower, blocking topology, newer term/leader) remain strictly fail-closed.
     harness.droppedRaftAddresses.add(addressOf([harness.r1.replicaId, NODE_1]));
     assert.equal(await waitForCondition(() => {
       const status = harness.r1.raft.readStatus();
@@ -593,24 +600,15 @@ test('Witness 3: genuinely leaderless cohort fails closed AND active-voter lag p
 
     const traffic = recordControlReleaseTraffic(harness);
     raiseParticipantCutoverPause(harness.services);
-    const laggedAnswer = await harness.releaseExistingOriginOn(NODE_1, SERVICES_PARTITION);
-    assert.equal(laggedAnswer.outcome, OUTCOME.UNAVAILABLE, JSON.stringify(laggedAnswer));
-    assert.equal(laggedAnswer.missingFact, MISSING_FACT.CURRENT_CONTROL_OWNER);
-    assert.equal(laggedAnswer.controlNodeId, NODE_3,
-      'node-1 discovered remote OPEN leader node-3 and received its non-destructive refusal');
+    const quorumAnswer = await harness.releaseExistingOriginOn(NODE_1, SERVICES_PARTITION);
+    assert.equal(quorumAnswer.outcome, OUTCOME.CUT_OVER, JSON.stringify(quorumAnswer));
     assert.ok(traffic.actions.some((a) => a.action === ACTION.INSPECT),
-      'OPEN control leader ran read-only INSPECT before refusing non-destructively');
-    assert.equal(participantReleaseAdmissionOf(harness.services).state, ADMISSION.CLOSED);
-    const refusedWriteLag = await harness.services.executeQuery(SERVICES_INSERT_SQL, [
-      'refused-lag', 'partition', NODE_1, SERVICES_PARTITION, 'refused-lag',
-      'active', null, 1, 1,
-    ]);
-    assert.equal(refusedWriteLag.success, false);
-    assert.equal(refusedWriteLag.failureCode, PARTITION_WRITE_LEADERSHIP_REFUSAL.CUTOVER_PAUSED);
+      'OPEN control leader ran read-only INSPECT over its live quorum');
+    assert.equal(participantReleaseAdmissionOf(harness.services).state, ADMISSION.OPEN);
     assert.equal(traffic.actions.some((a) => a.action === ACTION.PAUSE), false,
-      `active-voter lag must NOT destructively pause OPEN control leader: ${JSON.stringify(traffic.actions)}`);
+      `partitioned minority voter must NOT destructively pause OPEN control leader: ${JSON.stringify(traffic.actions)}`);
     assert.equal(participantCutoverPauseOf(harness.r3), null,
-      'OPEN control leader stays unpaused when active voter lags');
+      'OPEN control leader stays unpaused when minority voter is partitioned');
     assert.equal(participantReleaseAdmissionOf(harness.r3).state, ADMISSION.OPEN);
 
     // 3A: genuinely leaderless current cohort (isolate all control Raft traffic so node-3 steps down).
@@ -620,6 +618,7 @@ test('Witness 3: genuinely leaderless cohort fails closed AND active-voter lag p
         s.raft.readStatus().role !== RAFT_ROLE.LEADER), BUDGET_MS, 25), true,
     'all three control voters must become leaderless');
 
+    raiseParticipantCutoverPause(harness.services);
     const leaderlessAnswer = await harness.releaseExistingOriginOn(NODE_1, SERVICES_PARTITION);
     assert.equal(leaderlessAnswer.outcome, OUTCOME.UNAVAILABLE, JSON.stringify(leaderlessAnswer));
     assert.equal(leaderlessAnswer.missingFact, MISSING_FACT.CURRENT_CONTROL_OWNER);

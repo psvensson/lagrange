@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3069,
+    "ordinary": 3070,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3096,
-  "digest": "fnv1a32-876f7807",
+  "censusSize": 3097,
+  "digest": "fnv1a32-b07bd2bd",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1559,6 +1559,7 @@
     "test/partition/participant-release-evicted-control-owner.test.js": "ordinary",
     "test/partition/participant-release-first-prepare-native.test.js": "ordinary",
     "test/partition/participant-release-native-application-order.test.js": "ordinary",
+    "test/partition/participant-release-open-control-quorum-and-priority.test.js": "ordinary",
     "test/partition/participant-release-prepare-identity-native.test.js": "ordinary",
     "test/partition/participant-release-prepared-settlement-native.test.js": "ordinary",
     "test/partition/participant-release-protocol.test.js": "ordinary",

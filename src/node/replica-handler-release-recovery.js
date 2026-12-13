@@ -15,7 +15,8 @@ import {invalidateParticipantReleaseAdmission, participantCutoverPauseOf} from
   '../partition/partition-participant-transaction-pause.js';
 import {PARTICIPANT_CUTOVER_BOUND as BOUND, PARTICIPANT_CUTOVER_OUTCOME as OUTCOME,
   PARTICIPANT_RELEASE_LOG, PARTICIPANT_RELEASE_MISSING_FACT as MISSING_FACT,
-  PARTICIPANT_RELEASE_TRIGGER as TRIGGER} from
+  PARTICIPANT_RELEASE_TRIGGER as TRIGGER, PRIORITY_RELEASE_PARTITION_ORDER,
+  PRIORITY_RELEASE_PARTITION_SET} from
   '../partition/partition-participant-transaction-cutover-constants.js';
 import {runParticipantCutover} from './replica-handler-participant-cutover.js';
 import {hasAnyUnreachableOrDeadClusterNode} from './replica-handler-membership-recovery-decision.js';
@@ -45,19 +46,6 @@ const FRESH_CREATE_RELEASE_UNAVAILABLE = 'FRESH_CREATE_RELEASE_UNAVAILABLE';
 
 const PRE_CANDIDATE_RAFT_STATE = 3;
 const PRE_CANDIDATE_ROLE = RAFT_RS_ROLE[PRE_CANDIDATE_RAFT_STATE];
-const PRIORITY_RELEASE_PARTITION_ORDER = Object.freeze([
-  INITIAL_PARTITION_IDS[TABLES.SQL_TRANSACTIONS],
-  INITIAL_PARTITION_IDS[TABLES.NODES],
-  INITIAL_PARTITION_IDS[TABLES.REPLICA_OPERATIONS],
-  INITIAL_PARTITION_IDS[TABLES.SERVICES],
-  INITIAL_PARTITION_IDS[TABLES.PARTITIONS],
-  INITIAL_PARTITION_IDS[TABLES.TABLES],
-  INITIAL_PARTITION_IDS[TABLES.SCHEMA_OPERATIONS],
-  INITIAL_PARTITION_IDS[TABLES.SERVICE_ENDPOINTS],
-  INITIAL_PARTITION_IDS[TABLES.NODE_ENDPOINTS],
-  INITIAL_PARTITION_IDS[TABLES.STORAGE_RESERVATIONS],
-]);
-const PRIORITY_RELEASE_PARTITION_SET = new Set(PRIORITY_RELEASE_PARTITION_ORDER);
 
 function releasePartitionPriorityRank(partitionId) {
   const index = PRIORITY_RELEASE_PARTITION_ORDER.indexOf(partitionId);
@@ -335,7 +323,7 @@ function createParticipantReleaseRecovery(handler) {
       missingDirectReply, missingControlReply)) {
       const recovered = await handler.tryAutonomousPermanentMemberLossRecovery?.(
         leader,
-        answer.inspectNodeId ?? null,
+        missingDirectReply ? answer.inspectNodeId ?? null : null,
         missingDirectReply ? answer.inspectReplicaId ?? null : null,
       );
       if (recovered?.success === true) {
