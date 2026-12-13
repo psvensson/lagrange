@@ -445,7 +445,6 @@ export {
   projectReplicaRole,
   readCommittedMembershipView,
   unavailableLearnerAction,
-  answerCommittedMembership,
   ascendingPeerIdOrder,
   committedMembershipRefusal,
 };
