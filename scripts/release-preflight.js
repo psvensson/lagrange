@@ -6,8 +6,7 @@
  *   node scripts/release-preflight.js publish --authorize-version <v> [--bundle-dir <dir>] [--remote <name>] [--json]
  */
 
-import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -18,10 +17,17 @@ import {refuseUnderProbe} from '../src/test-helpers/probe-guard.js';
 import {execGit} from './checks/git-invocation.js';
 import {OUTCOME as PROOF_OUTCOME, PROOF, resolveProof} from './proof-authority.js';
 import {OVERVIEW_MODE, extractChangelogSection, renderReleaseNotes} from './release-notes.js';
-import {prepareCandidateBundle, verifyAndLoadCandidateBundle} from './release/candidate-bundle.js';
+import {prepareCandidateBundle} from './release/candidate-bundle.js';
+import {RECONCILE_OUTCOME, reconcileReleasePublication} from './release/channel-reconciler.js';
 import {
-  RECONCILE_OUTCOME, ReconcileError, reconcileReleasePublication,
-} from './release/channel-reconciler.js';
+  createLiveArtifactStore,
+  createLiveDockerAdapter,
+  createLiveGitHubAdapter,
+  createLiveNpmAdapter,
+  createLivePublishAdapters,
+  createLiveReceiptStore,
+  runLivePublishabilityChecks,
+} from './release/live-adapters.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CFG = Object.freeze({
@@ -40,8 +46,8 @@ const CFG = Object.freeze({
   NPM_OFFLINE_REASON: 'offline mode requested; npm registry not queried',
   NPM_VIEW_FAIL: 'npm view failed', NPM_PROBE: 'npm version availability check',
   DEFAULT_PKG: 'lagrange-server', DEFAULT_REPO: 'psvensson/lagrange',
-  DOCKER_HOST: 'docker.io', GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base',
-  GIT_HEAD: 'HEAD',
+  DEFAULT_STAGE: 'dist/release-candidate',
+  GIT_REV_PARSE: 'rev-parse', GIT_MERGE_BASE: 'merge-base', GIT_HEAD: 'HEAD',
 });
 const NPM_COMMAND = process.platform === CFG.WIN32 ? CFG.NPM_WIN : CFG.NPM_POSIX;
 const GIT_FETCH_ARGS = Object.freeze(['fetch', '--quiet']);
@@ -53,44 +59,6 @@ const PATTERNS = Object.freeze({
   CHART_VER: /^version:\s*"?([^"\s]+)"?\s*$/mu,
   CHART_APP: /^appVersion:\s*"?([^"\s]+)"?\s*$/mu,
   REPO_URL: /github\.com[/:]([^/]+\/[^/.]+)/u,
-  FULL_SHA: /^[0-9a-f]{40}$/u,
-  GH_NOT_FOUND: /release not found|404|Not Found/iu,
-});
-
-const LIVE = Object.freeze({
-  DOCKER_AUTH: 'https://auth.docker.io/token',
-  DOCKER_REG: 'https://registry-1.docker.io/v2',
-  DOCKERHUB_API: 'https://hub.docker.com/v2',
-  OIDC_AUDIENCE: 'npm:registry.npmjs.org',
-  WORKFLOW_MARKER: '/.github/workflows/release.yml@',
-  GITHUB_HOSTED: 'github-hosted', DOCKER_BIN: 'docker', GH_BIN: 'gh',
-  MAX_BUF: 16 * 1024 * 1024, HTTP_404: 404, RELEASES_DIR: 'data/releases',
-  RECEIPT_ASSET: 'release-receipt.json', SHA256: 'sha256', HEX: 'hex', BASE64: 'base64',
-  BASE64URL: 'base64url', SHA256_PREFIX: 'sha256:', LATEST: 'latest', PRE_MARK: '-',
-  HDR_AUTH: 'authorization', HDR_ACCEPT: 'accept', HDR_CACHE: 'cache-control',
-  HDR_CTYPE: 'content-type', HDR_DIGEST: 'docker-content-digest',
-  MIME_JSON: 'application/json', NO_STORE: 'no-store', NO_CACHE: 'no-cache',
-  MANIFEST_ACCEPT: 'application/vnd.oci.image.manifest.v1+json, ' +
-    'application/vnd.docker.distribution.manifest.v2+json',
-  POST: 'POST', PATCH: 'PATCH', SCOPE_PULL: 'pull', SCOPE_PULL_PUSH: 'pull,push',
-  ACCESS_REPO: 'repository', ACT_PULL: 'pull', ACT_PUSH: 'push',
-  PUBLISH: 'publish', ACCESS: '--access', PUBLIC: 'public', PROVENANCE: '--provenance',
-  TAG_OPT: '--tag', LOGIN: 'login', USERNAME: '--username', PASS_STDIN: '--password-stdin',
-  PUSH: 'push', TAG: 'tag', RELEASE: 'release', VIEW: 'view', CREATE: 'create',
-  UPLOAD: 'upload', EDIT: 'edit', API: 'api', DRAFT: '--draft', DRAFT_FALSE: '--draft=false',
-  VERIFY_TAG: '--verify-tag', TITLE: '--title', NOTES_FILE: '--notes-file',
-  PRERELEASE: '--prerelease', LATEST_OPT: '--latest', LATEST_FALSE: '--latest=false',
-  CLOBBER: '--clobber', JQ: '--jq', JQ_TAG: '.tag_name',
-  GH_FIELDS: 'isDraft,isPrerelease,url,assets,targetCommitish',
-  GIT_C: '-c', GIT_VERSORT: 'versionsort.suffix=-', GIT_SORT: '--sort=-version:refname',
-  GIT_TAG_GLOB: 'v[0-9]*', DEFAULT_STAGE: 'dist/release-candidate',
-  CHECK_NPM: 'live_npm_registry', CHECK_OIDC: 'live_npm_oidc',
-  CHECK_DOCKER: 'live_docker_scope', DOT: '.', SPACE: ' ', TRUE_STR: 'true',
-  ERR_MALFORMED_JWT: 'malformed JWT token',
-  ERR_OIDC_UNAVAILABLE: 'GitHub OIDC token endpoint unavailable',
-  ERR_OIDC_MISMATCH: 'OIDC claims mismatch',
-  ERR_DOCKER_CREDS: 'Docker Hub credentials missing',
-  ERR_DOCKER_SCOPE: 'Docker scope lacks pull+push',
 });
 
 const COMMAND = Object.freeze({STATUS: 'status', PREPARE: 'prepare', PUBLISH: 'publish'});
@@ -405,309 +373,31 @@ function runReleasePreflight({
   return {exitCode: result.ok ? CFG.EXIT_OK : CFG.EXIT_BLOCKED, result};
 }
 
-function runToolChecked(bin, args, {cwd, env, input} = {}) {
-  const res = spawnSync(bin, args, {
-    cwd, env: env || process.env, input, encoding: CFG.ENCODING, maxBuffer: LIVE.MAX_BUF,
-  });
-  if (res.status !== 0) {
-    const err = new Error(
-      `${bin} ${args.join(LIVE.SPACE)} exited ${res.status}: ${res.stderr || res.stdout}`,
-    );
-    err.stdout = res.stdout || CFG.EMPTY;
-    err.stderr = res.stderr || CFG.EMPTY;
-    err.status = res.status;
-    throw err;
-  }
-  return res.stdout || CFG.EMPTY;
-}
-
-async function fetchDockerBearerToken(dockerRepo, scope, auth, fetchImpl = fetch) {
-  const url = `${LIVE.DOCKER_AUTH}?service=registry.docker.io&scope=repository:${dockerRepo}:${scope}`;
-  const headers = {};
-  if (auth.username && auth.token) {
-    const encoded = Buffer.from(`${auth.username}:${auth.token}`, CFG.ENCODING)
-      .toString(LIVE.BASE64);
-    headers[LIVE.HDR_AUTH] = `Basic ${encoded}`;
-  }
-  const res = await fetchImpl(url, {headers, cache: LIVE.NO_STORE});
-  if (!res.ok) throw new Error(`Docker auth HTTP ${res.status}`);
-  return (await res.json()).token;
-}
-
-function decodeJwtPayload(token) {
-  const parts = String(token || CFG.EMPTY).split(LIVE.DOT);
-  if (parts.length < 2) throw new Error(LIVE.ERR_MALFORMED_JWT);
-  return JSON.parse(Buffer.from(parts[1], LIVE.BASE64URL).toString(CFG.ENCODING));
-}
-
-async function checkLiveNpm({packageName, version, allowExisting, fetchImpl}) {
-  const res = await fetchImpl(new URL(encodeURIComponent(packageName), CFG.NPM_REG), {
-    cache: LIVE.NO_STORE, headers: {[LIVE.HDR_ACCEPT]: LIVE.MIME_JSON},
-  });
-  if (!res.ok) return {id: LIVE.CHECK_NPM, ok: false, detail: `npm HTTP ${res.status}`};
-  const meta = await res.json();
-  const exists = Boolean(meta.versions && meta.versions[version]);
-  const ok = meta.name === packageName && (allowExisting || !exists);
-  return {
-    id: LIVE.CHECK_NPM, ok,
-    detail: ok ? `${packageName}@${version} publishable (existing=${exists})` :
-      `${packageName}@${version} rejected (name=${meta.name}, existing=${exists})`,
-  };
-}
-
-async function checkLiveOidc({env, fetchImpl}) {
-  const reqUrl = env.ACTIONS_ID_TOKEN_REQUEST_URL;
-  const reqToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  if (!reqUrl || !reqToken) {
-    return {id: LIVE.CHECK_OIDC, ok: false, detail: LIVE.ERR_OIDC_UNAVAILABLE};
-  }
-  const res = await fetchImpl(`${reqUrl}&audience=${LIVE.OIDC_AUDIENCE}`, {
-    headers: {[LIVE.HDR_AUTH]: `bearer ${reqToken}`}, cache: LIVE.NO_STORE,
-  });
-  if (!res.ok) return {id: LIVE.CHECK_OIDC, ok: false, detail: `OIDC HTTP ${res.status}`};
-  const payload = decodeJwtPayload((await res.json()).value);
-  const valid = payload.repository === env.GITHUB_REPOSITORY &&
-    String(payload.workflow_ref || CFG.EMPTY).includes(LIVE.WORKFLOW_MARKER) &&
-    (!payload.runner_environment || payload.runner_environment === LIVE.GITHUB_HOSTED);
-  return {
-    id: LIVE.CHECK_OIDC, ok: valid,
-    detail: valid ? `OIDC verified for ${payload.repository}` : LIVE.ERR_OIDC_MISMATCH,
-  };
-}
-
-async function checkLiveDocker({dockerRepo, env, fetchImpl}) {
-  const username = env.DOCKERHUB_USERNAME;
-  const token = env.DOCKERHUB_TOKEN;
-  if (!username || !token) {
-    return {id: LIVE.CHECK_DOCKER, ok: false, detail: LIVE.ERR_DOCKER_CREDS};
-  }
-  try {
-    const bearer = await fetchDockerBearerToken(
-      dockerRepo, LIVE.SCOPE_PULL_PUSH, {username, token}, fetchImpl,
-    );
-    const payload = decodeJwtPayload(bearer);
-    const entry = (payload.access || []).find(
-      (a) => a.type === LIVE.ACCESS_REPO && a.name === dockerRepo,
-    );
-    const actions = new Set(entry?.actions || []);
-    const ok = actions.has(LIVE.ACT_PULL) && actions.has(LIVE.ACT_PUSH);
-    return {
-      id: LIVE.CHECK_DOCKER, ok,
-      detail: ok ? `Docker Hub pull+push verified on ${dockerRepo}` : LIVE.ERR_DOCKER_SCOPE,
-    };
-  } catch (error) {
-    return {id: LIVE.CHECK_DOCKER, ok: false, detail: error.message};
-  }
-}
-
-async function runLivePublishabilityChecks({
-  packageName = CFG.DEFAULT_PKG, version, dockerRepo = CFG.DEFAULT_REPO,
-  allowExisting = false, env = process.env, fetchImpl = fetch,
-} = {}) {
-  const checks = [await checkLiveNpm({packageName, version, allowExisting, fetchImpl})];
-  if (env.GITHUB_ACTIONS === LIVE.TRUE_STR) checks.push(await checkLiveOidc({env, fetchImpl}));
-  checks.push(await checkLiveDocker({dockerRepo, env, fetchImpl}));
-  return {ok: checks.every((c) => c.ok), checks};
-}
-
-function parseDockerRemoteConfig(manifestDigest, configDigest, config) {
-  const rootFsDiffIds = Array.isArray(config?.rootfs?.diff_ids) ? config.rootfs.diff_ids : [];
-  const labels = (config?.config && config.config.Labels) ? config.config.Labels : {};
-  return {manifestDigest, configDigest, rootFsDiffIds, labels};
-}
-
-async function inspectDockerRemoteTag(dockerRepo, tag, auth) {
-  const bearer = await fetchDockerBearerToken(dockerRepo, LIVE.SCOPE_PULL, auth);
-  const mRes = await fetch(`${LIVE.DOCKER_REG}/${dockerRepo}/manifests/${tag}`, {
-    headers: {[LIVE.HDR_AUTH]: `Bearer ${bearer}`, [LIVE.HDR_ACCEPT]: LIVE.MANIFEST_ACCEPT},
-    cache: LIVE.NO_STORE,
-  });
-  if (mRes.status === LIVE.HTTP_404) return null;
-  if (!mRes.ok) throw new Error(`manifest HTTP ${mRes.status}`);
-  const manifestDigest = mRes.headers.get(LIVE.HDR_DIGEST) || CFG.EMPTY;
-  const manifest = await mRes.json();
-  const configDigest = (manifest.config && manifest.config.digest) || CFG.EMPTY;
-  const cRes = await fetch(`${LIVE.DOCKER_REG}/${dockerRepo}/blobs/${configDigest}`, {
-    headers: {[LIVE.HDR_AUTH]: `Bearer ${bearer}`}, cache: LIVE.NO_STORE,
-  });
-  if (!cRes.ok) throw new Error(`config blob HTTP ${cRes.status}`);
-  return parseDockerRemoteConfig(manifestDigest, configDigest, await cRes.json());
-}
-
-function createLiveDockerAdapter({root, username, token}) {
-  let loggedIn = false;
-  const ensureLogin = () => {
-    if (loggedIn || !username || !token) return;
-    runToolChecked(LIVE.DOCKER_BIN, [LIVE.LOGIN, LIVE.USERNAME, username, LIVE.PASS_STDIN], {
-      input: token,
-    });
-    loggedIn = true;
-  };
-  return {
-    inspectRemoteTag: (dockerRepo, tag) =>
-      inspectDockerRemoteTag(dockerRepo, tag, {username, token}),
-    async pushTag(dockerRepo, tag) {
-      ensureLogin();
-      runToolChecked(LIVE.DOCKER_BIN, [LIVE.PUSH, `${CFG.DOCKER_HOST}/${dockerRepo}:${tag}`]);
-    },
-    async pushLatest(dockerRepo, version) {
-      ensureLogin();
-      const full = `${CFG.DOCKER_HOST}/${dockerRepo}`;
-      runToolChecked(LIVE.DOCKER_BIN, [LIVE.TAG, `${full}:${version}`, `${full}:${LIVE.LATEST}`]);
-      runToolChecked(LIVE.DOCKER_BIN, [LIVE.PUSH, `${full}:${LIVE.LATEST}`]);
-    },
-    async assertLatestMonotonic(tag) {
-      const raw = execGit([
-        LIVE.GIT_C, LIVE.GIT_VERSORT, LIVE.TAG, ...GIT_TAG_LIST_ARGS.slice(1),
-        LIVE.GIT_TAG_GLOB, LIVE.GIT_SORT,
-      ], {cwd: root}).toString(CFG.ENCODING);
-      const tags = raw.split(CFG.NL).map((l) => l.trim()).filter(Boolean);
-      const latestTag = tags.find((entry) => !entry.includes(LIVE.PRE_MARK));
-      if (latestTag && latestTag !== tag) {
-        throw new ReconcileError(
-          RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
-          `Refusing to move latest backward from ${latestTag} to ${tag}`,
-        );
-      }
-    },
-    async updateDescription({dockerRepo, overviewPath}) {
-      if (!username || !token) return;
-      const loginRes = await fetch(`${LIVE.DOCKERHUB_API}/users/login`, {
-        method: LIVE.POST, headers: {[LIVE.HDR_CTYPE]: LIVE.MIME_JSON},
-        body: JSON.stringify({username, password: token}),
-      });
-      if (!loginRes.ok) throw new Error(`Docker Hub login HTTP ${loginRes.status}`);
-      const jwt = (await loginRes.json()).token;
-      const patchRes = await fetch(`${LIVE.DOCKERHUB_API}/repositories/${dockerRepo}/`, {
-        method: LIVE.PATCH,
-        headers: {[LIVE.HDR_CTYPE]: LIVE.MIME_JSON, [LIVE.HDR_AUTH]: `JWT ${jwt}`},
-        body: JSON.stringify({full_description: fs.readFileSync(overviewPath, CFG.ENCODING)}),
-      });
-      if (!patchRes.ok) throw new Error(`Docker Hub overview PATCH HTTP ${patchRes.status}`);
-    },
-  };
-}
-
-function createLiveGitHubAdapter({repository}) {
-  return {
-    async getRelease(tag) {
-      try {
-        const parsed = JSON.parse(runToolChecked(LIVE.GH_BIN, [
-          LIVE.RELEASE, LIVE.VIEW, tag, ARG.JSON, LIVE.GH_FIELDS,
-        ]));
-        const sha = PATTERNS.FULL_SHA.test(parsed.targetCommitish || CFG.EMPTY) ?
-          parsed.targetCommitish : null;
-        return {
-          isDraft: Boolean(parsed.isDraft), isPrerelease: Boolean(parsed.isPrerelease),
-          url: parsed.url || null, commitSha: sha,
-          assets: (parsed.assets || []).map((a) => ({
-            name: a.name, url: a.url,
-            sha256: typeof a.digest === 'string' && a.digest.startsWith(LIVE.SHA256_PREFIX) ?
-              a.digest : null,
-          })),
-        };
-      } catch (error) {
-        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
-        throw error;
-      }
-    },
-    async getAssetSha256(_release, asset) {
-      const headers = process.env.GH_TOKEN ? {[LIVE.HDR_AUTH]: `Bearer ${process.env.GH_TOKEN}`} : {};
-      const res = await fetch(asset.url, {headers});
-      if (!res.ok) throw new Error(`download asset ${asset.name} HTTP ${res.status}`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      const hex = createHash(LIVE.SHA256).update(buf).digest(LIVE.HEX);
-      return `${LIVE.SHA256_PREFIX}${hex}`;
-    },
-    async createDraftRelease({tag, title, notesPath, prerelease}) {
-      const args = [
-        LIVE.RELEASE, LIVE.CREATE, tag, LIVE.DRAFT, LIVE.VERIFY_TAG,
-        LIVE.TITLE, title, LIVE.NOTES_FILE, notesPath,
-      ];
-      if (prerelease) args.push(LIVE.PRERELEASE);
-      runToolChecked(LIVE.GH_BIN, args);
-    },
-    async uploadAsset({tag, filePath}) {
-      runToolChecked(LIVE.GH_BIN, [LIVE.RELEASE, LIVE.UPLOAD, tag, filePath]);
-    },
-    async finalizeRelease({tag, title, notesPath, prerelease}) {
-      const flags = prerelease ? [LIVE.PRERELEASE, LIVE.LATEST_FALSE] : [LIVE.LATEST_OPT];
-      runToolChecked(LIVE.GH_BIN, [
-        LIVE.RELEASE, LIVE.EDIT, tag, LIVE.DRAFT_FALSE,
-        LIVE.TITLE, title, LIVE.NOTES_FILE, notesPath, ...flags,
-      ]);
-    },
-    async getLatestTag() {
-      try {
-        return runToolChecked(LIVE.GH_BIN, [
-          LIVE.API, `repos/${repository}/releases/latest`, LIVE.JQ, LIVE.JQ_TAG,
-        ]).trim();
-      } catch (error) {
-        if (PATTERNS.GH_NOT_FOUND.test(error.stderr || error.message)) return null;
-        throw error;
-      }
-    },
-  };
-}
-
-function createLivePublishAdapters({root = REPO_ROOT, repository} = {}) {
-  return {
-    npm: {
-      async readMetadata(packageName) {
-        const res = await fetch(new URL(encodeURIComponent(packageName), CFG.NPM_REG), {
-          cache: LIVE.NO_STORE,
-          headers: {[LIVE.HDR_ACCEPT]: LIVE.MIME_JSON, [LIVE.HDR_CACHE]: LIVE.NO_CACHE},
-        });
-        if (res.status === LIVE.HTTP_404) return null;
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      },
-      async publish({tarballPath, distTag}) {
-        runToolChecked(NPM_COMMAND, [
-          LIVE.PUBLISH, tarballPath, LIVE.ACCESS, LIVE.PUBLIC,
-          LIVE.PROVENANCE, CFG.NPM_REG_FLAG, CFG.NPM_REG, LIVE.TAG_OPT, distTag,
-        ]);
-      },
-    },
-    docker: createLiveDockerAdapter({
-      root,
-      username: process.env.DOCKERHUB_USERNAME || CFG.EMPTY,
-      token: process.env.DOCKERHUB_TOKEN || CFG.EMPTY,
-    }),
-    github: createLiveGitHubAdapter({repository}),
-    receiptStore: {
-      async readExisting(tag) {
-        const localPath = path.join(root, LIVE.RELEASES_DIR, `${tag}.json`);
-        if (!fs.existsSync(localPath)) return null;
-        return JSON.parse(fs.readFileSync(localPath, CFG.ENCODING));
-      },
-      async writeReceipt(tag, receipt) {
-        const dir = path.join(root, LIVE.RELEASES_DIR);
-        fs.mkdirSync(dir, {recursive: true});
-        const body = `${JSON.stringify(receipt, null, CFG.INDENT)}${CFG.NL}`;
-        fs.writeFileSync(path.join(dir, `${tag}.json`), body, CFG.ENCODING);
-        const uploadPath = path.join(root, LIVE.RECEIPT_ASSET);
-        fs.writeFileSync(uploadPath, body, CFG.ENCODING);
-        try {
-          runToolChecked(LIVE.GH_BIN, [LIVE.RELEASE, LIVE.UPLOAD, tag, uploadPath, LIVE.CLOBBER]);
-        } finally {
-          fs.rmSync(uploadPath, {force: true});
-        }
-      },
-    },
-    artifactStore: {loadAndVerify: verifyAndLoadCandidateBundle},
-  };
-}
-
 function writeGitHubOutputs(outputPath, values) {
   if (!outputPath) return;
   const lines = Object.entries(values).map(([key, val]) => `${key}=${String(val)}`);
   fs.appendFileSync(outputPath, `${lines.join(CFG.NL)}${CFG.NL}`, CFG.ENCODING);
 }
 
-async function runPrepareCommand(options, {
-  root = REPO_ROOT, log = (line) => process.stdout.write(`${line}${CFG.NL}`),
-} = {}) {
+function buildPrepareBundleOptions(options, deps) {
+  const root = deps.root || REPO_ROOT;
+  const stageDir = options.stageDir ? path.resolve(root, options.stageDir) : undefined;
+  const bundleOpts = {
+    root, stageDir, remote: options.remote,
+    runId: options.runId || undefined,
+    artifactName: options.artifactName || undefined,
+    recordProofAfter: options.recordProof === true,
+    artifactStore: deps.artifactStore || createLiveArtifactStore(),
+  };
+  if (deps.proofAuthority) bundleOpts.proofAuthority = deps.proofAuthority;
+  if (deps.steps) bundleOpts.steps = deps.steps;
+  if (deps.candidate) bundleOpts.candidate = deps.candidate;
+  return bundleOpts;
+}
+
+async function runPrepareCommand(options, deps = {}) {
+  const root = deps.root || REPO_ROOT;
+  const log = deps.log || ((line) => process.stdout.write(`${line}${CFG.NL}`));
   const pkg = readJson(root, CFG.PKG_JSON);
   if (options.live) {
     const live = await runLivePublishabilityChecks({
@@ -718,14 +408,7 @@ async function runPrepareCommand(options, {
       return {exitCode: CFG.EXIT_BLOCKED, result: {ok: false, live}};
     }
   }
-  const result = await prepareCandidateBundle({
-    root,
-    stageDir: options.stageDir ? path.resolve(root, options.stageDir) : undefined,
-    remote: options.remote,
-    runId: options.runId || undefined,
-    artifactName: options.artifactName || undefined,
-    recordProofAfter: options.recordProof === true,
-  });
+  const result = await prepareCandidateBundle(buildPrepareBundleOptions(options, deps));
   writeGitHubOutputs(options.githubOutput, {
     reused: result.reused, artifact_name: result.artifactName,
     bundle_sha256: result.bundleSha256, version: result.version,
@@ -740,7 +423,7 @@ async function runPublishCommand(options, {
   const pkg = readJson(root, CFG.PKG_JSON);
   const repository = resolveRepository(pkg) || CFG.DEFAULT_REPO;
   const sha = options.sha || gitViaChild(root)([CFG.GIT_REV_PARSE, CFG.GIT_HEAD]);
-  const bundleDir = path.resolve(root, options.bundleDir || LIVE.DEFAULT_STAGE);
+  const bundleDir = path.resolve(root, options.bundleDir || CFG.DEFAULT_STAGE);
   try {
     const result = await reconcileReleasePublication({
       authorizedVersion: options.authorizeVersion, sha, bundleDir, remote: options.remote,
@@ -780,7 +463,9 @@ if (isMainModule) {
 
 export {
   CHECK, COMMAND, NPM_AVAILABILITY,
-  createLivePublishAdapters, defaultNpmVersionChecker, evaluateReleasePreflight,
-  gatherReleaseFacts, parseArguments, parseCommand, renderPreflight,
+  createLiveArtifactStore, createLiveDockerAdapter, createLiveGitHubAdapter,
+  createLiveNpmAdapter, createLivePublishAdapters, createLiveReceiptStore,
+  defaultNpmVersionChecker, evaluateReleasePreflight, gatherReleaseFacts,
+  parseArguments, parseCommand, renderPreflight,
   runLivePublishabilityChecks, runPrepareCommand, runPublishCommand, runReleasePreflight,
 };

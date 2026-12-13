@@ -28,7 +28,7 @@
   "censusSize": 3094,
   "digest": "fnv1a32-99d06385",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-0626e3b2",
+  "observationDigest": "fnv1a32-c16556db",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -31390,9 +31390,9 @@
         "scripts/lab/harness.js",
         "scripts/lab/probe.js",
         "scripts/release-notes.js",
-        "scripts/release-preflight.js",
         "scripts/release/candidate-bundle.js",
         "scripts/release/channel-reconciler.js",
+        "scripts/release/live-adapters.js",
         "scripts/run-classified-test-files.js",
         "scripts/run-test-files.js",
         "scripts/test-dispatch-gate.js",
@@ -35568,9 +35568,6 @@
         "src/test-helpers"
       ],
       "env": [
-        "DOCKERHUB_TOKEN",
-        "DOCKERHUB_USERNAME",
-        "GH_TOKEN",
         "GITHUB_RUN_ID"
       ]
     },
@@ -35617,6 +35614,7 @@
         "scripts/release-docker-smoke.js",
         "scripts/release-notes.js",
         "scripts/release-npm-package.js",
+        "scripts/release/candidate-bundle.js",
         "scripts/run-classified-test-files.js",
         "src/cli/cli-constants.js",
         "src/constants/entrypoint.js",
@@ -35630,9 +35628,6 @@
         "src/test-helpers"
       ],
       "env": [
-        "DOCKERHUB_TOKEN",
-        "DOCKERHUB_USERNAME",
-        "GH_TOKEN",
         "GITHUB_RUN_ID"
       ]
     },

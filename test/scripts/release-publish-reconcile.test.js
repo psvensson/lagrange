@@ -51,8 +51,12 @@ import {
 } from '../../scripts/release/channel-reconciler.js';
 import {
   COMMAND,
+  createLiveGitHubAdapter,
+  createLiveNpmAdapter,
+  createLiveReceiptStore,
   parseCommand,
   runLivePublishabilityChecks,
+  runPrepareCommand,
   runPublishCommand,
 } from '../../scripts/release-preflight.js';
 import {checkoutExecutionReport} from './execution-report-fixture.js';
@@ -842,11 +846,13 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
     assert.equal(pub.options.sha, SHA);
   });
 
-  it('prepareCandidateBundle skips rebuild when release-artifact-v1 is proven and bundle is downloadable', async (t) => {
+  it('prepareCandidateBundle verifies downloaded bytes before PREPARED_REUSED and rejects tampered bundles', async (t) => {
     const fixture = await createPreparedFixture(t);
+    const verifiedDest = path.join(fixture.root, 'reused-stage');
     let buildInvoked = false;
     const reused = await prepareCandidateBundle({
       root: fixture.root,
+      stageDir: verifiedDest,
       candidate: {sha: SHA, tree: TREE, clean: true},
       version: VERSION,
       proofAuthority: {
@@ -857,8 +863,9 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
         }),
       },
       artifactStore: {
-        async tryDownloadVerified() {
-          return true;
+        async download({destDir}) {
+          fs.cpSync(fixture.stageDir, destDir, {recursive: true});
+          return {bundleDir: destDir};
         },
       },
       steps: {
@@ -870,6 +877,91 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
     assert.equal(reused.outcome, PREPARE_OUTCOME.PREPARED_REUSED);
     assert.equal(reused.reused, true);
     assert.equal(buildInvoked, false);
+
+    // Tampered downloaded artifact must be refused (never trust a boolean)
+    const tamperedDest = path.join(fixture.root, 'tampered-stage');
+    await assert.rejects(
+      () => prepareCandidateBundle({
+        root: fixture.root,
+        stageDir: tamperedDest,
+        candidate: {sha: SHA, tree: TREE, clean: true},
+        version: VERSION,
+        proofAuthority: {
+          resolve: () => ({
+            outcome: PROOF_OUTCOME.PROVEN,
+            objectSha: ARTIFACT_PROOF_OBJ,
+            receipt: fixture.artifactReceipt,
+          }),
+        },
+        artifactStore: {
+          async download({destDir}) {
+            fs.cpSync(fixture.stageDir, destDir, {recursive: true});
+            fs.appendFileSync(path.join(destDir, 'lagrange'), 'TAMPERED');
+            return {bundleDir: destDir};
+          },
+        },
+      }),
+      (err) => err instanceof CandidateBundleError &&
+        err.code === BUNDLE_ERROR.ARTIFACT_DIGEST_MISMATCH,
+    );
+
+    // Incomplete downloaded bundle (missing file) must also be refused
+    const incompleteDest = path.join(fixture.root, 'incomplete-stage');
+    await assert.rejects(
+      () => prepareCandidateBundle({
+        root: fixture.root,
+        stageDir: incompleteDest,
+        candidate: {sha: SHA, tree: TREE, clean: true},
+        version: VERSION,
+        proofAuthority: {
+          resolve: () => ({
+            outcome: PROOF_OUTCOME.PROVEN,
+            objectSha: ARTIFACT_PROOF_OBJ,
+            receipt: fixture.artifactReceipt,
+          }),
+        },
+        artifactStore: {
+          async download({destDir}) {
+            fs.cpSync(fixture.stageDir, destDir, {recursive: true});
+            fs.rmSync(path.join(destDir, `lagrange-node-${VERSION}.tgz`));
+            return {bundleDir: destDir};
+          },
+        },
+      }),
+      (err) => err instanceof CandidateBundleError &&
+        err.code === BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
+    );
+
+    // runPrepareCommand wires artifactStore into prepareCandidateBundle
+    fs.writeFileSync(
+      path.join(fixture.root, 'package.json'),
+      JSON.stringify({name: PACKAGE_NAME, version: VERSION}),
+    );
+    const cliDest = path.join(fixture.root, 'cli-reused-stage');
+    const cliLogs = [];
+    const cliPrep = await runPrepareCommand(
+      {stageDir: cliDest, remote: 'origin', live: false},
+      {
+        root: fixture.root,
+        candidate: {sha: SHA, tree: TREE, clean: true},
+        proofAuthority: {
+          resolve: () => ({
+            outcome: PROOF_OUTCOME.PROVEN,
+            objectSha: ARTIFACT_PROOF_OBJ,
+            receipt: fixture.artifactReceipt,
+          }),
+        },
+        artifactStore: {
+          async download({destDir}) {
+            fs.cpSync(fixture.stageDir, destDir, {recursive: true});
+            return {bundleDir: destDir};
+          },
+        },
+        log: (line) => cliLogs.push(line),
+      },
+    );
+    assert.equal(cliPrep.exitCode, 0);
+    assert.equal(cliPrep.result.outcome, PREPARE_OUTCOME.PREPARED_REUSED);
   });
 
   it('verifyAndLoadCandidateBundle rejects Docker imageId or rootFs drift after load', async (t) => {
@@ -982,5 +1074,230 @@ describe('prepare / status / publish CLI contracts and pure state classifiers', 
       }).code,
       RECONCILE_OUTCOME.DOCKER_TAG_CONFLICT,
     );
+  });
+});
+
+describe('live adapter hardening (npm polling, receipt custody, draft assets, GH errors, buildx)', () => {
+  it('live npm adapter polls through transient ABSENT/503 until MATCHES_CANDIDATE and fails fast on conflict', async () => {
+    const integrity = `sha512-${'A'.repeat(86)}==`;
+    const candidate = {
+      packageName: PACKAGE_NAME, sha: SHA, version: VERSION, distTag: 'latest',
+      repositoryUrl: REPO_URL,
+      verifiedCandidate: {npmTarballSha512: integrity},
+    };
+    const sleepCalls = [];
+    let attempt = 0;
+    const npm = createLiveNpmAdapter({
+      pollAttempts: 5,
+      pollDelayMs: 25,
+      sleep: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchImpl: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return {
+            ok: true, status: 200,
+            json: async () => ({
+              'repository': {url: `${REPO_URL}.git`},
+              'dist-tags': {latest: '0.4.4'},
+              'versions': {},
+            }),
+          };
+        }
+        if (attempt === 2) return {ok: false, status: 503};
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            'repository': {url: `${REPO_URL}.git`},
+            'dist-tags': {latest: VERSION},
+            'versions': {[VERSION]: {gitHead: SHA, dist: {integrity, attestations: {url: 'https://att'}}}},
+          }),
+        };
+      },
+    });
+
+    const observed = await npm.observePublishedCandidate(candidate);
+    assert.equal(observeNpmState(candidate, observed).state, RECONCILE_STATE.MATCHES_CANDIDATE);
+    assert.equal(attempt, 3, 'retried through ABSENT and transient 503');
+    assert.deepEqual(sleepCalls, [25, 25]);
+
+    // Hard conflict MUST stop immediately on attempt 1 without retrying
+    let conflictAttempts = 0;
+    const conflictSleeps = [];
+    const conflictNpm = createLiveNpmAdapter({
+      pollAttempts: 5,
+      pollDelayMs: 25,
+      sleep: async (ms) => {
+        conflictSleeps.push(ms);
+      },
+      fetchImpl: async () => {
+        conflictAttempts += 1;
+        return {
+          ok: true, status: 200,
+          json: async () => ({
+            'repository': {url: `${REPO_URL}.git`},
+            'dist-tags': {latest: VERSION},
+            'versions': {[VERSION]: {gitHead: SHA, dist: {integrity: 'sha512-wrong', attestations: {}}}},
+          }),
+        };
+      },
+    });
+    const conflictMeta = await conflictNpm.observePublishedCandidate(candidate);
+    assert.equal(
+      observeNpmState(candidate, conflictMeta).code, RECONCILE_OUTCOME.VERSION_CONTENT_CONFLICT,
+    );
+    assert.equal(conflictAttempts, 1, 'hard conflict never retries');
+    assert.deepEqual(conflictSleeps, []);
+  });
+
+  it('live receipt store inspects remote release-receipt.json, forbids --clobber, and materializes local copy on B4b', async (t) => {
+    const fixture = await createPreparedFixture(t);
+    const env = createMemoryRegistries(fixture);
+    const first = await reconcileReleasePublication({...env.baseArgs, adapters: env.adapters});
+    const validReceipt = first.receipt;
+
+    // Fresh runner (no local data/releases/<tag>.json) with matching remote receipt
+    const freshRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-fresh-'));
+    t.after(() => fs.rmSync(freshRoot, {recursive: true, force: true}));
+    const ghCalls = [];
+    const remoteGithub = {
+      async getRelease() {
+        return {
+          tag: TAG, isDraft: false, isPrerelease: false, commitSha: SHA,
+          url: `${REPO_URL}/releases/tag/${TAG}`,
+          assets: [
+            ...env.state.githubRelease.assets,
+            {name: 'release-receipt.json', apiUrl: 'https://api.github.com/assets/99'},
+          ],
+        };
+      },
+      async getAssetSha256(_rel, asset) {
+        return asset.sha256;
+      },
+      async downloadAssetBuffer() {
+        return Buffer.from(JSON.stringify(validReceipt), 'utf8');
+      },
+    };
+    const liveReceiptStore = createLiveReceiptStore({
+      root: freshRoot,
+      github: remoteGithub,
+      runTool: (bin, args) => {
+        ghCalls.push([bin, ...args]);
+        return '';
+      },
+    });
+
+    const rerun = await reconcileReleasePublication({
+      ...env.baseArgs,
+      root: freshRoot,
+      adapters: {...env.adapters, github: remoteGithub, receiptStore: liveReceiptStore},
+    });
+    assert.equal(rerun.outcome, RECONCILE_OUTCOME.ALREADY_PUBLISHED_COMPLETE);
+    assert.equal(ghCalls.length, 0, 'zero remote receipt uploads on remote-only matching rerun');
+    const localPath = path.join(freshRoot, 'data', 'releases', `${TAG}.json`);
+    assert.equal(fs.existsSync(localPath), true, 'materialized local receipt for post-publish check');
+    assert.equal(JSON.parse(fs.readFileSync(localPath, 'utf8')).sha, SHA);
+
+    // Remote-only conflicting receipt fails closed with RECEIPT_CONFLICT
+    const conflictRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-conflict-'));
+    t.after(() => fs.rmSync(conflictRoot, {recursive: true, force: true}));
+    const badRemote = {...validReceipt, sha: '9'.repeat(40)};
+    const conflictGithub = {
+      ...remoteGithub,
+      async downloadAssetBuffer() {
+        return Buffer.from(JSON.stringify(badRemote), 'utf8');
+      },
+    };
+    const conflictStore = createLiveReceiptStore({
+      root: conflictRoot, github: conflictGithub, runTool: () => '',
+    });
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...env.baseArgs,
+        root: conflictRoot,
+        adapters: {...env.adapters, github: conflictGithub, receiptStore: conflictStore},
+      }),
+      (err) => err instanceof ReconcileError && err.code === RECONCILE_OUTCOME.RECEIPT_CONFLICT,
+    );
+
+    // Fresh upload never passes --clobber
+    const uploadRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'receipt-upload-'));
+    t.after(() => fs.rmSync(uploadRoot, {recursive: true, force: true}));
+    const uploadCalls = [];
+    const uploadStore = createLiveReceiptStore({
+      root: uploadRoot,
+      github: {
+        async getRelease() {
+          return {tag: TAG, assets: []};
+        },
+      },
+      runTool: (bin, args) => {
+        uploadCalls.push([bin, ...args]);
+        return '';
+      },
+    });
+    await uploadStore.writeReceipt(TAG, validReceipt);
+    assert.equal(uploadCalls.length, 1);
+    assert.equal(uploadCalls[0].includes('--clobber'), false, 'writeReceipt must never use --clobber');
+  });
+
+  it('draft GitHub asset downloads use apiUrl + application/octet-stream and transient GH errors normalize to CHANNEL_UNAVAILABLE', async (t) => {
+    const fetchCalls = [];
+    const gh = createLiveGitHubAdapter({
+      repository: REPO,
+      env: {GH_TOKEN: 'secret-gh-token'},
+      runTool: () => JSON.stringify({
+        isDraft: true, isPrerelease: false, url: `${REPO_URL}/releases/tag/${TAG}`,
+        targetCommitish: SHA,
+        assets: [{
+          name: 'lagrange',
+          url: 'https://github.com/psvensson/lagrange/releases/download/draft/lagrange',
+          apiUrl: 'https://api.github.com/repos/psvensson/lagrange/releases/assets/12345',
+        }],
+      }),
+      fetchImpl: async (url, opts) => {
+        fetchCalls.push({url: String(url), headers: opts.headers});
+        return {ok: true, status: 200, arrayBuffer: async () => Buffer.from('draft-bytes')};
+      },
+    });
+    const rel = await gh.getRelease(TAG);
+    const digest = await gh.getAssetSha256(rel, rel.assets[0]);
+    assert.equal(digest, sha256('draft-bytes'));
+    assert.equal(
+      fetchCalls[0].url, 'https://api.github.com/repos/psvensson/lagrange/releases/assets/12345',
+      'downloads via apiUrl instead of browser_download_url',
+    );
+    assert.equal(fetchCalls[0].headers.accept, 'application/octet-stream');
+    assert.equal(fetchCalls[0].headers.authorization, 'Bearer secret-gh-token');
+
+    // Transient GitHub lookup failure normalizes to ReconcileError(CHANNEL_UNAVAILABLE)
+    const fixture = await createPreparedFixture(t);
+    const env = createMemoryRegistries(fixture);
+    env.commitNpm();
+    env.commitDockerVersion();
+    env.commitDockerLatest();
+    await assert.rejects(
+      () => reconcileReleasePublication({
+        ...env.baseArgs,
+        adapters: {
+          ...env.adapters,
+          github: {
+            ...env.adapters.github,
+            async getRelease() {
+              throw new Error('GitHub API 502 Bad Gateway');
+            },
+          },
+        },
+      }),
+      (err) => err instanceof ReconcileError && err.code === RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE,
+    );
+
+    // Single-arch Docker buildx --load passes --provenance=false and --sbom=false
+    const bundleSrc = fs.readFileSync(
+      path.resolve('scripts/release/candidate-bundle.js'), 'utf8',
+    );
+    assert.match(bundleSrc, /--provenance=false/u);
+    assert.match(bundleSrc, /--sbom=false/u);
   });
 });

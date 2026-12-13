@@ -613,10 +613,10 @@ describe('project hardening contracts', () => {
     assert.match(releaseText, /docker\/setup-buildx-action@[a-f0-9]{40}/u);
     assert.match(releaseText, /vars\.DOCKERHUB_USERNAME/u);
     assert.match(releaseText, /secrets\.DOCKERHUB_TOKEN/u);
-    const [bundleText, reconcilerText, preflightText, buildExecutablesText] = await Promise.all([
+    const [bundleText, reconcilerText, adaptersText, buildExecutablesText] = await Promise.all([
       readFile('scripts/release/candidate-bundle.js', UTF8),
       readFile('scripts/release/channel-reconciler.js', UTF8),
-      readFile('scripts/release-preflight.js', UTF8),
+      readFile('scripts/release/live-adapters.js', UTF8),
       readFile('scripts/build-executables.sh', UTF8),
     ]);
     assert.match(bundleText, /build:bundle/u);
@@ -633,8 +633,8 @@ describe('project hardening contracts', () => {
     assert.match(bundleText, /charts\/lagrange-node/u);
     assert.match(bundleText, /SHA256SUMS/u);
     assert.match(bundleText, /scripts\/release-docker-smoke\.js/u);
-    assert.match(preflightText, /--draft=false/u);
-    assert.match(preflightText, /--verify-tag/u);
+    assert.match(adaptersText, /--draft=false/u);
+    assert.match(adaptersText, /--verify-tag/u);
     assert.match(reconcilerText, /reconcileDockerLatestTag/u);
 
     for (const retiredPath of RETIRED_RELEASE_PATHS) {
@@ -681,14 +681,14 @@ describe('project hardening contracts', () => {
 // that cannot tell a prerelease from a release has no throwaway run.
 describe('prerelease publication contract', () => {
   const load = async () => {
-    const [releaseText, bundleText, reconcilerText, preflightText] = await Promise.all([
+    const [releaseText, bundleText, reconcilerText, adaptersText] = await Promise.all([
       readFile('.github/workflows/release.yml', UTF8),
       readFile('scripts/release/candidate-bundle.js', UTF8),
       readFile('scripts/release/channel-reconciler.js', UTF8),
-      readFile('scripts/release-preflight.js', UTF8),
+      readFile('scripts/release/live-adapters.js', UTF8),
     ]);
     return {
-      releaseText, bundleText, reconcilerText, preflightText, release: parse(releaseText),
+      releaseText, bundleText, reconcilerText, adaptersText, release: parse(releaseText),
     };
   };
 
@@ -699,20 +699,20 @@ describe('prerelease publication contract', () => {
   });
 
   it('ranks a release candidate below its release when guarding latest', async () => {
-    const {preflightText} = await load();
-    assert.match(preflightText, /versionsort\.suffix=-/u,
+    const {adaptersText} = await load();
+    assert.match(adaptersText, /versionsort\.suffix=-/u,
       'the latest tag is derived with prereleases ranked below releases');
-    assert.match(preflightText, /Refusing to move latest backward/u,
+    assert.match(adaptersText, /Refusing to move latest backward/u,
       'the guard itself stays');
   });
 
   it('publishes a prerelease under next and never moves latest', async () => {
-    const {reconcilerText, preflightText} = await load();
+    const {reconcilerText, adaptersText} = await load();
     assert.match(reconcilerText, /if \(candidate\.prerelease\) return \{mutated: false, latestDigest: null\}/u,
       'latest moves only for a release, never a prerelease');
-    assert.match(preflightText, /--prerelease/u,
+    assert.match(adaptersText, /--prerelease/u,
       'a prerelease is marked as one on GitHub');
-    assert.match(preflightText, /--latest=false/u,
+    assert.match(adaptersText, /--latest=false/u,
       'a prerelease does not claim GitHub latest');
   });
 

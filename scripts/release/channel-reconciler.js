@@ -133,13 +133,10 @@ function npmVersionConflictCode(entry, candidate) {
 
 function observeNpmVersionEntry(entry, distTags, candidate) {
   const conflict = npmVersionConflictCode(entry, candidate);
-  if (conflict) {
-    return {state: RECONCILE_STATE.CONFLICT, code: conflict};
-  } else if (distTags[candidate.distTag] !== candidate.version) {
+  if (conflict) return {state: RECONCILE_STATE.CONFLICT, code: conflict};
+  else if (distTags[candidate.distTag] !== candidate.version) {
     return {
-      state: RECONCILE_STATE.CONFLICT,
-      code: RECONCILE_OUTCOME.PUBLISHED_CHANNEL_PENDING,
-      distTags,
+      state: RECONCILE_STATE.CONFLICT, code: RECONCILE_OUTCOME.PUBLISHED_CHANNEL_PENDING, distTags,
     };
   }
   return {state: RECONCILE_STATE.MATCHES_CANDIDATE, distTags};
@@ -335,8 +332,7 @@ async function reconcileDockerVersionTag({
   }
   throw new ReconcileError(
     RECONCILE_OUTCOME.DOCKER_PUSH_FAILED,
-    `Docker push failed for ${candidate.dockerRepo}:${candidate.version}: ` +
-      `${pushError?.message || RECONCILE_STATE.ABSENT}`,
+    `Docker push failed for ${candidate.dockerRepo}:${candidate.version}: ${pushError?.message || RECONCILE_STATE.ABSENT}`,
   );
 }
 
@@ -396,16 +392,24 @@ async function reconcileDockerChannel({
 
 function expectedGitHubAssets(candidate) {
   const {artifacts} = candidate.summary;
-  const rows = [
+  return [
     [artifacts.seaBinaries.lagrange, candidate.paths.lagrange],
     [artifacts.seaBinaries.lagrangeCli, candidate.paths.lagrangeCli],
     [artifacts.helmChart, candidate.paths.helmChart],
     [artifacts.npmTarball, candidate.paths.npmTarball],
     [artifacts.sha256sums, candidate.paths.sha256sums],
-  ];
-  return rows.map(([meta, filePath]) => ({
-    name: path.basename(meta.file), filePath, sha256: meta.sha256,
-  }));
+  ].map(([meta, filePath]) => ({name: path.basename(meta.file), filePath, sha256: meta.sha256}));
+}
+
+async function readGitHubChecked(fn, label) {
+  try {
+    return await fn();
+  } catch (error) {
+    if (error instanceof ReconcileError) throw error;
+    throw new ReconcileError(
+      RECONCILE_OUTCOME.CHANNEL_UNAVAILABLE, `GitHub ${label} unavailable: ${error.message}`,
+    );
+  }
 }
 
 async function verifyRemoteGitHubAssets(release, expected, github) {
@@ -417,7 +421,8 @@ async function verifyRemoteGitHubAssets(release, expected, github) {
       missingAssets.push(asset);
       continue;
     }
-    const remoteSha = remote.sha256 || await github.getAssetSha256(release, remote);
+    const remoteSha = remote.sha256 ||
+      await readGitHubChecked(() => github.getAssetSha256(release, remote), asset.name);
     if (remoteSha !== asset.sha256) {
       return {
         conflict: {
@@ -432,7 +437,7 @@ async function verifyRemoteGitHubAssets(release, expected, github) {
 }
 
 async function inspectGitHubReleaseState({candidate, github}) {
-  const release = await github.getRelease(candidate.tag);
+  const release = await readGitHubChecked(() => github.getRelease(candidate.tag), candidate.tag);
   const expected = expectedGitHubAssets(candidate);
   if (!release) {
     return {state: RECONCILE_STATE.ABSENT, release: null, missingAssets: expected};
@@ -630,8 +635,9 @@ async function buildObservedReceipt({candidate, proofs, npm, docker, github}) {
   const npmMeta = await readNpmMetadataChecked(npm, candidate.packageName);
   const dockerVer = await inspectDockerTagChecked(docker, candidate.dockerRepo, candidate.version);
   const dockerLatest = await inspectDockerTagChecked(docker, candidate.dockerRepo, CFG.LATEST);
-  const ghRelease = await github.getRelease(candidate.tag);
-  const ghLatestTag = github.getLatestTag ? await github.getLatestTag() : null;
+  const ghRelease = await readGitHubChecked(() => github.getRelease(candidate.tag), candidate.tag);
+  const ghLatestTag = github.getLatestTag ?
+    await readGitHubChecked(() => github.getLatestTag(), CFG.LATEST) : null;
   const {helm, github: ghEntry} = buildGitHubAndHelmEntries(candidate, ghRelease, ghLatestTag);
   return {
     schema: CFG.RECEIPT_SCHEMA, tag: candidate.tag, sha: candidate.sha, version: candidate.version,
@@ -663,6 +669,7 @@ async function reconcileReceiptChannel({
     );
   }
   if (existing && !anyChannelMutated && receiptShowsAllFourPublished(existing)) {
+    if (receiptStore.materializeLocal) await receiptStore.materializeLocal(candidate.tag, existing);
     return {
       state: RECONCILE_STATE.MATCHES_CANDIDATE, mutated: false,
       outcome: RECONCILE_OUTCOME.ALREADY_PUBLISHED_COMPLETE, receipt: existing,
@@ -758,16 +765,16 @@ async function reconcileReleasePublication(options = {}) {
   const candidate = buildCandidateContext(loaded, options);
   const authorizedTag = `${CFG.TAG_PREFIX}${authorizedVersion}`;
   const npmResult = await reconcileNpmChannel({
-    candidate, authorizedVersion, npm: resolved.npm,
-    actionAuthority: resolved.actionAuthority, onBoundary: resolved.onBoundary,
+    candidate, authorizedVersion, npm: resolved.npm, actionAuthority: resolved.actionAuthority,
+    onBoundary: resolved.onBoundary,
   });
   const dockerResult = await reconcileDockerChannel({
-    candidate, authorizedTag, docker: resolved.docker,
-    actionAuthority: resolved.actionAuthority, onBoundary: resolved.onBoundary,
+    candidate, authorizedTag, docker: resolved.docker, actionAuthority: resolved.actionAuthority,
+    onBoundary: resolved.onBoundary,
   });
   const githubResult = await reconcileGitHubChannel({
-    candidate, authorizedTag, github: resolved.github,
-    actionAuthority: resolved.actionAuthority, onBoundary: resolved.onBoundary,
+    candidate, authorizedTag, github: resolved.github, actionAuthority: resolved.actionAuthority,
+    onBoundary: resolved.onBoundary,
   });
   const anyChannelMutated = Boolean(
     npmResult.mutated || dockerResult.mutated || githubResult.mutated,
@@ -778,9 +785,8 @@ async function reconcileReleasePublication(options = {}) {
   });
   return {
     ok: true, outcome: receiptResult.outcome, version: candidate.version,
-    tag: candidate.tag, sha: candidate.sha,
+    tag: candidate.tag, sha: candidate.sha, receipt: receiptResult.receipt,
     channels: {npm: npmResult, docker: dockerResult, github: githubResult, receipt: receiptResult},
-    receipt: receiptResult.receipt,
   };
 }
 

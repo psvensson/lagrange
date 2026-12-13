@@ -64,6 +64,7 @@ const CMD = Object.freeze({
   DOCKER_SAVE: 'save', DOCKER_LOAD: 'load', DOCKER_LOAD_INPUT: '-i',
   DOCKER_IMAGE: 'image', DOCKER_INSPECT: 'inspect',
   DOCKER_BUILDX: 'buildx', DOCKER_BUILD: 'build', DOCKER_FLAG_LOAD: '--load',
+  DOCKER_FLAG_PROVENANCE_FALSE: '--provenance=false', DOCKER_FLAG_SBOM_FALSE: '--sbom=false',
   DOCKER_FLAG_PLATFORM: '--platform', DOCKER_FLAG_TAG: '--tag',
   DOCKER_FLAG_BUILD_ARG: '--build-arg',
   NOTES_MODE: '--mode', NOTES_CHECK: 'check', NOTES_RENDER: 'notes', NOTES_OVERVIEW: 'overview',
@@ -92,6 +93,8 @@ const MSG = Object.freeze({
   ROOTFS_EMPTY: 'Docker image RootFS.Layers must be non-empty',
   CLEAN_CHECKOUT_REQUIRED: 'prepare requires a clean checkout of a valid commit SHA',
   PROOF_SUMMARY_INVALID: 'release-artifact-v1 receipt does not carry a valid artifact summary',
+  ARTIFACT_STORE_UNWIRED:
+    'release-artifact-v1 is proven but no artifactStore.download is wired to verify retained bytes',
 });
 
 const BUNDLE_FILE = Object.freeze({
@@ -302,6 +305,7 @@ function defaultBuildSteps({root, stageDir, version, sha, buildDate, dockerImage
     async buildAndQualifyDocker() {
       runSyncChecked(CFG.DOCKER_BIN, [
         CMD.DOCKER_BUILDX, CMD.DOCKER_BUILD, CMD.DOCKER_FLAG_LOAD,
+        CMD.DOCKER_FLAG_PROVENANCE_FALSE, CMD.DOCKER_FLAG_SBOM_FALSE,
         CMD.DOCKER_FLAG_PLATFORM, CFG.PLATFORM, CMD.DOCKER_FLAG_TAG, imageRef,
         CMD.DOCKER_FLAG_BUILD_ARG, `VERSION=${version}`,
         CMD.DOCKER_FLAG_BUILD_ARG, `VCS_REF=${sha}`,
@@ -385,34 +389,52 @@ function buildArtifactManifest({
   };
 }
 
-async function tryReuseExistingArtifactProof({sha, remote, root, proofAuthority, artifactStore}) {
-  const resolved = proofAuthority.resolve({
-    proofId: PROOF.RELEASE_ARTIFACT, sha, remote, cwd: root,
-  });
+function resolveProvenArtifactSummary(resolved) {
   if (resolved.outcome === PROOF_OUTCOME.UNAVAILABLE) {
     throw new CandidateBundleError(
       BUNDLE_ERROR.PROOF_UNAVAILABLE,
       `artifact proof authority unavailable: ${resolved.because}`,
     );
   }
-  if (resolved.outcome !== PROOF_OUTCOME.PROVEN || !artifactStore?.tryDownloadVerified) {
-    return null;
+  if (resolved.outcome !== PROOF_OUTCOME.PROVEN) return null;
+  const summary = resolved.receipt && resolved.receipt.execution &&
+    resolved.receipt.execution.summary;
+  if (!summary || !summary.bundle || !summary.bundle.bundleSha256 || !summary.artifacts) {
+    throw new CandidateBundleError(BUNDLE_ERROR.PROOF_UNAVAILABLE, MSG.PROOF_SUMMARY_INVALID);
   }
-  const reusable = await artifactStore.tryDownloadVerified({
-    receipt: resolved.receipt, objectSha: resolved.objectSha,
+  return summary;
+}
+
+async function tryReuseExistingArtifactProof({
+  sha, remote, root, stageDir, proofAuthority, artifactStore,
+}) {
+  const resolved = proofAuthority.resolve({
+    proofId: PROOF.RELEASE_ARTIFACT, sha, remote, cwd: root,
   });
-  if (!reusable) return null;
-  const summary = resolved.receipt.execution.summary;
+  const summary = resolveProvenArtifactSummary(resolved);
+  if (!summary) return null;
+  if (!artifactStore || typeof artifactStore.download !== 'function') {
+    throw new CandidateBundleError(
+      BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE, MSG.ARTIFACT_STORE_UNWIRED,
+    );
+  }
+  const downloaded = await artifactStore.download({
+    runId: summary.bundle.runId, artifactName: summary.bundle.artifactName,
+    destDir: stageDir, receipt: resolved.receipt, objectSha: resolved.objectSha,
+  });
+  const bundleDir = (downloaded && downloaded.bundleDir) || stageDir;
+  if (!bundleDir || !fs.existsSync(bundleDir)) {
+    throw new CandidateBundleError(
+      BUNDLE_ERROR.ARTIFACT_BYTES_UNAVAILABLE,
+      `downloaded candidate bundle directory is unavailable: ${String(bundleDir || '')}`,
+    );
+  }
+  readAndVerifyOnDiskManifest(bundleDir, summary);
+  verifyBundleFilesOnDisk(bundleDir, summary);
   return {
-    outcome: PREPARE_OUTCOME.PREPARED_REUSED,
-    reused: true,
-    sha,
-    version: summary.version,
-    bundleSha256: summary.bundle.bundleSha256,
-    artifactName: summary.bundle.artifactName,
-    runId: summary.bundle.runId,
-    proofObjectSha: resolved.objectSha,
-    manifest: summary,
+    outcome: PREPARE_OUTCOME.PREPARED_REUSED, reused: true, sha, version: summary.version,
+    bundleSha256: summary.bundle.bundleSha256, artifactName: summary.bundle.artifactName,
+    runId: summary.bundle.runId, proofObjectSha: resolved.objectSha, manifest: summary,
   };
 }
 
@@ -484,7 +506,8 @@ async function prepareCandidateBundle(options = {}) {
   }
   const reused = await tryReuseExistingArtifactProof({
     sha: config.candidate.sha, remote: config.remote, root: config.root,
-    proofAuthority: config.proofAuthority, artifactStore: config.artifactStore,
+    stageDir: config.stageDir, proofAuthority: config.proofAuthority,
+    artifactStore: config.artifactStore,
   });
   if (reused) return reused;
 
