@@ -117,6 +117,7 @@ const RUN_CORE_OPERATION = Object.freeze({
   [CORE_OPERATION.TAKE_READY]: trackRaftTakeReady,
   [CORE_OPERATION.ADVANCE_APPEND]: trackRaftAdvanceAppend,
   propose: trackRaftPropose,
+  [CORE_OPERATION.PROPOSE_BATCH]: trackRaftPropose,
   step: trackRaftStep,
 });
 const RUN_WAL_CHECKPOINT_PASSIVE = (payload) =>
