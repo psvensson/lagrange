@@ -271,7 +271,7 @@ export const PROOF_MACHINERY_RULES = Object.freeze([
   // distributed harness helpers, duplication tools) prove via their exact
   // subsystem change cone + safety spine; nightly and release runs continue to
   // execute the full corpus.
-  {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-execution))\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
+  {id: 'qualification-authority', pattern: /^(?:src\/diagnostics\/source-fingerprint\.js|scripts\/(?:proof-authority|release\/artifact-proof-validator|release-proof-identity|incremental-release-proof|committed-change-selection|action-authority|publish-head|run-release-proof|checks\/(?:push-gate-corpus-worktree|local-corpus-execution))\.js|\.github\/workflows\/(?:ci|full-gate|release)\.yml)$/u},
   {id: 'duplication-policy', pattern: /^scripts\/metric-report-constants\.js$/u},
   {id: 'consensus-safety', pattern: /^vendor\/raft-rs-wasm\//u},
   {id: 'classification-generator', pattern: /^scripts\/generate-(?:integration-metadata|test-(?:primary|resource|subsystem)-classes)\.js$/u},

@@ -7,7 +7,7 @@
 # registry mutations.
 #
 # Post-tag (`release` on annotated `v*` tags): consumes `release-full-v1` and
-# `release-artifact-v1`, downloads and byte-verifies the exact prepared bundle
+# `release-artifact-v1`, downloads and byte-verifies the exact staged candidate bundle
 # (zero rebuilds), enforces ActionAuthority, reconciles npm -> Docker Hub ->
 # GitHub Releases -> observed receipt idempotently. Never runs check:release or
 # test:ci.
