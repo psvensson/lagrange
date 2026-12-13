@@ -313,6 +313,44 @@ function thermalZoneReadings(sysRoot, native) {
   return readings;
 }
 
+function isRequiredNativeHwmonDriver(driver) {
+  return driver === DRIVER.NVME || driver === DRIVER.CORETEMP || driver === DRIVER.K10TEMP;
+}
+
+function recordHwmonEntry({directory, device, driver, entries, entry, native, required, readings}) {
+  const advertised = required && regExpExec(SYSFS_TEMP_LABEL, entry);
+  if (advertised && !arrayIncludes(entries, advertised[1] + INPUT_SUFFIX)) throw INVALID_NATIVE;
+  const input = regExpExec(SYSFS_TEMP_INPUT, entry);
+  if (!input || !driver) return false;
+  const celsius = nativeTemperature(path.join(directory, entry), required);
+  if (celsius === null) return false;
+  const name = SYSFS_TEMP_PREFIX + input[1];
+  const label = readSysText(path.join(directory, name + SYSFS_LABEL_SUFFIX)) ?? name;
+  if (required) native.channels.add(path.join(driver, device, name, label));
+  appendReading(readings, {device, driver, label, celsius});
+  return Boolean(regExpExec(NVME_COMPOSITE_LABEL, label));
+}
+
+function collectHwmonDeviceReadings(base, device, native, readings) {
+  const directory = path.join(base, device);
+  const driver = readSysText(path.join(directory, SYSFS_HWMON_NAME));
+  if (native && !driver) throw INVALID_NATIVE;
+  const required = Boolean(native && isRequiredNativeHwmonDriver(driver));
+  let composite = false;
+  const entries = required ? fs.readdirSync(directory) : sysEntries(directory);
+  for (const entry of entries) {
+    if (recordHwmonEntry({directory, device, driver, entries, entry, native, required, readings})) {
+      composite = true;
+    }
+  }
+  if (native && driver === DRIVER.NVME) {
+    if (!composite) throw INVALID_NATIVE;
+    const controller = fs.realpathSync(path.join(directory, DEVICE_LINK));
+    native.disks.add(controller);
+    native.channels.add(path.join(controller, device));
+  }
+}
+
 // Every hwmon temperature input, labelled as lm-sensors labels it, or by its
 // own name where the driver gives no label.
 function hwmonReadings(sysRoot, native) {
@@ -320,32 +358,7 @@ function hwmonReadings(sysRoot, native) {
   const base = path.join(sysRoot, SYSFS_HWMON);
   const devices = native ? fs.readdirSync(base) : sysEntries(base);
   for (const device of devices) {
-    const directory = path.join(base, device);
-    const driver = readSysText(path.join(directory, SYSFS_HWMON_NAME));
-    if (native && !driver) throw INVALID_NATIVE;
-    const required = native && (driver === DRIVER.NVME ||
-      driver === DRIVER.CORETEMP || driver === DRIVER.K10TEMP);
-    let composite = false;
-    const entries = required ? fs.readdirSync(directory) : sysEntries(directory);
-    for (const entry of entries) {
-      const advertised = required && regExpExec(SYSFS_TEMP_LABEL, entry);
-      if (advertised && !arrayIncludes(entries, advertised[1] + INPUT_SUFFIX)) throw INVALID_NATIVE;
-      const input = regExpExec(SYSFS_TEMP_INPUT, entry);
-      if (!input || !driver) continue;
-      const celsius = nativeTemperature(path.join(directory, entry), required);
-      if (celsius === null) continue;
-      const name = SYSFS_TEMP_PREFIX + input[1];
-      const label = readSysText(path.join(directory, name + SYSFS_LABEL_SUFFIX)) ?? name;
-      if (required) native.channels.add(path.join(driver, device, name, label));
-      if (regExpExec(NVME_COMPOSITE_LABEL, label)) composite = true;
-      appendReading(readings, {device, driver, label, celsius});
-    }
-    if (native && driver === DRIVER.NVME) {
-      if (!composite) throw INVALID_NATIVE;
-      const controller = fs.realpathSync(path.join(directory, DEVICE_LINK));
-      native.disks.add(controller);
-      native.channels.add(path.join(controller, device));
-    }
+    collectHwmonDeviceReadings(base, device, native, readings);
   }
   return readings;
 }
