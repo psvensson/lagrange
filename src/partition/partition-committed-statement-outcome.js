@@ -659,6 +659,8 @@ function answerSettledRemoteWrite(service, payload, options = {}) {
     sql: payload.sql,
     params: payload.params || [],
     entryId: payload.entryId,
+    operationId: payload.operationId || null,
+    idempotencyKey: payload.idempotencyKey || null,
   };
   const entryKey = service.getCommittedEntryKey(entry);
   const settled = service.answerSettledWrite(entry, entryKey);
