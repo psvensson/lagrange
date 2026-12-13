@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "id": "test-resource-classification",
   "counts": {
-    "ordinary": 3073,
+    "ordinary": 3074,
     "cpu-heavy": 0,
     "external-toolchain": 24,
     "exclusive": 3
   },
-  "censusSize": 3100,
-  "digest": "fnv1a32-64bb4c49",
+  "censusSize": 3101,
+  "digest": "fnv1a32-050124f1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "ordinary",
     "test/address/address-malformed-rejection.property.test.js": "ordinary",
@@ -1366,6 +1366,7 @@
     "test/migration/stale-catalog-routing-generation-fence.test.js": "ordinary",
     "test/model/active-gate/active-gate-convergence.model.test.js": "ordinary",
     "test/model/active-gate/manifest-drift.test.js": "ordinary",
+    "test/model/transaction-custody-barrier-model.test.js": "ordinary",
     "test/node/call-cell-partition-fence.test.js": "ordinary",
     "test/node/call-cell-receiver-phase-telemetry.test.js": "ordinary",
     "test/node/concurrent-operation-limits.property.test.js": "ordinary",

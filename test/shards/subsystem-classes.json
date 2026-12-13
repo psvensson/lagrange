@@ -3,7 +3,7 @@
   "id": "test-subsystem-classification",
   "counts": {
     "admin-diagnostics": 130,
-    "architecture-governance": 21,
+    "architecture-governance": 22,
     "bootstrap-membership": 378,
     "cdc-metadata": 101,
     "cli-tooling": 99,
@@ -25,8 +25,8 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3100,
-  "digest": "fnv1a32-7770c36f",
+  "censusSize": 3101,
+  "digest": "fnv1a32-283a4015",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-4054b46c",
   "classes": {
@@ -1386,6 +1386,7 @@
     "test/migration/stale-catalog-routing-generation-fence.test.js": "cdc-metadata",
     "test/model/active-gate/active-gate-convergence.model.test.js": "architecture-governance",
     "test/model/active-gate/manifest-drift.test.js": "architecture-governance",
+    "test/model/transaction-custody-barrier-model.test.js": "architecture-governance",
     "test/node/call-cell-partition-fence.test.js": "bootstrap-membership",
     "test/node/call-cell-receiver-phase-telemetry.test.js": "bootstrap-membership",
     "test/node/concurrent-operation-limits.property.test.js": "bootstrap-membership",

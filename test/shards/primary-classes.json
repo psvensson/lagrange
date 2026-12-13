@@ -2,14 +2,14 @@
   "schemaVersion": 1,
   "id": "test-primary-classification",
   "counts": {
-    "unit": 2713,
+    "unit": 2714,
     "integration": 143,
     "bootstrap": 237,
     "convergence-probe": 3,
     "packaging": 4
   },
-  "censusSize": 3100,
-  "digest": "fnv1a32-960ddde1",
+  "censusSize": 3101,
+  "digest": "fnv1a32-8a1929f1",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "unit",
     "test/address/address-malformed-rejection.property.test.js": "unit",
@@ -1367,6 +1367,7 @@
     "test/migration/stale-catalog-routing-generation-fence.test.js": "unit",
     "test/model/active-gate/active-gate-convergence.model.test.js": "unit",
     "test/model/active-gate/manifest-drift.test.js": "unit",
+    "test/model/transaction-custody-barrier-model.test.js": "unit",
     "test/node/call-cell-partition-fence.test.js": "unit",
     "test/node/call-cell-receiver-phase-telemetry.test.js": "unit",
     "test/node/concurrent-operation-limits.property.test.js": "unit",
