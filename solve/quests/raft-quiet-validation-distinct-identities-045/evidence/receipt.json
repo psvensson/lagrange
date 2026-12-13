@@ -1,0 +1,84 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "f1a925b1fe87c132d59706a0e60e72ddaf10ec38",
+  "productionFileDigests": {
+    "src/raft/raft-rs-status-observation.js": "cb9af2f56dcbe4fe4dfe14973a18b23d42ff38dfd5f5bbbab5b97dfe2c29f213",
+    "src/raft/raft-rs-peer-identity.js": "d2d32e034bd9d3bd916eab95f342ce858bc4ff0b3262163d8972e4dd1cb3a12f",
+    "src/raft/raft-rs-runtime-owner.js": "ffc6e37a84f53166c3d033e85640ce13ea050a947f302d44ec6133fb091af0d8",
+    "src/raft/raft-rs-operation-port.js": "8daff16773514f9f81375f3e416ac21e36a9eda68b12343c34d893b173f1010a",
+    "src/raft/raft-rs-current-authority.js": "c1abfd606196df29406f0b6d1c8cea6faba8ba150d184f561d5f8417e18b449e",
+    "src/raft/raft-rs-tick-wheel.js": "cfa78ebf98b2f43a6b2dadb705d26e0e8d251754c842c66dd7e7cbf5cfd8b19c",
+    "src/storage/sqlite-connection-state.js": "fdd22c403ce73e4a6604e2a2db8b06cc77f8d38d59cb0d535b2f81d605593042",
+    "vendor/raft-rs-wasm/pkg/raft_wasm_bg.wasm": "eb81c9b91f575a7f248804ddf3a5111c3ffc25d9afdbda7cc0ce85d0fc02ef78"
+  },
+  "testFileDigests": {
+    "test/raft/raft-rs-backend/raft-status-pure-read.test.js": "5b3e1a29630a5901dfd6a9001f91bccce2245be0fbb57a293c47a1f28265ea2a",
+    "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js": "187288ce81e9f283babcc17d24ea06581f529a11351e109405a3f0d3bcbc7b91",
+    "test/raft/raft-rs-backend/partition-node-cluster.js": "4bc1a9be73ecedce1bbd4bb07e9d078cd6eb42c6b7ce9136605d577bc0aa41c1"
+  },
+  "receipts": [
+    {
+      "id": "quiet-native-turn-unique-resolutions",
+      "passed": true,
+      "summary": "Real SQLite WAL and WASM RF3. Each replica entered only tick and has_ready. The leader resolved three distinct identities and both followers resolved two. Reverting the changed file restored duplicate resolution in the leader."
+    },
+    {
+      "id": "all-distinct-ids-and-first-failure",
+      "passed": true,
+      "summary": "First-encounter order preserved across lead, voters, learners and progress-only IDs, including the no-leader case. Each distinct ID fault returns the same exception object and stops later calls."
+    },
+    {
+      "id": "fresh-next-turn-and-recovery",
+      "passed": true,
+      "summary": "Reusing the same status and configuration rechecks after success and after an exception. Existing lazy identity failure test confirms role loss, timer scheduling and recovery on the owner turn."
+    },
+    {
+      "id": "tick-and-lazy-status-interactions",
+      "passed": true,
+      "summary": "All 18 tests passed, including lazy status purity, pending inbound and held turns, check-quorum freshness, empty and storage Ready processing and a real tick election. No skips."
+    }
+  ],
+  "scope": "Quiet identity resolution count and status interactions only. Whole-process performance, sustained service and release remain separate.",
+  "run": {
+    "startedAt": "2026-12-12T09:10:33Z",
+    "worker": "tv-dator",
+    "node": "v22.23.2",
+    "affinity": [
+      2
+    ],
+    "nativeSamplingMs": 400,
+    "cpuMaxC": 73,
+    "nvmeCompositeMaxC": 43.85,
+    "observedCompetingNodeProcesses": 0,
+    "source": "Archive of base commit with changed witness. Candidate adds only src/raft/raft-rs-status-observation.js. Revert restores that exact base file.",
+    "candidate": [
+      "node",
+      "--test",
+      "--test-concurrency=1",
+      "test/raft/raft-rs-backend/raft-status-pure-read.test.js",
+      "test/raft/raft-rs-tick-wheel-and-empty-ready-fast-path.test.js"
+    ],
+    "redAndRevert": [
+      "node",
+      "--test",
+      "--test-concurrency=1",
+      "--test-name-pattern=^a quiet native tick|^one observation validates",
+      "test/raft/raft-rs-backend/raft-status-pure-read.test.js"
+    ],
+    "redAndRevertFailures": 2,
+    "candidatePassed": 18,
+    "focusedEslintExit": 0,
+    "localArtifacts": "test-output/core-045/track-a/focused/comparison",
+    "sha256": {
+      "input.sha256": "0aa708a0b5785715336fc20470fd4f8d36d79701813a7d6b0bd7af6ddbf11870",
+      "console.log": "5a88c90296f1ce31235bcaded05e934f2b47bf1f4b986e9b5afb655f3d127b41",
+      "results/thermal.ndjson": "c9e77663ee329657aa0c62b78c491728d471112e7d9bc80ca624d53c8cfed291",
+      "results/1-1-red.log": "8c4ad29e761bc2b8767390a1b7746433fdf9129de87f2a98bfb7ef81e08b4f73",
+      "results/1-1-green.log": "eed5a33675f253f0ded937bb7c31dd1a4ddb35a06a5bbce3ab62b3ed244b2ec2",
+      "results/1-1-revert.log": "c465cfb0315b5a3c7f0e24819f57e3d1d15564d86060efcfb248b5339a01389e",
+      "results/1-1-cost.log": "eab63dc6dcfd28220ec39c9ac08eb0faafdb52f031358913b5c1e08683fe5c38"
+    }
+  },
+  "diagnostic": "Warm SQLite identity registry with one leader and two followers. Twelve alternating pairs of 25,000 RF3 observation sets after two warmup pairs. Median thread CPU 32.563 ms on base and 27.341 ms with call-local Set. This isolates validator cost only."
+}

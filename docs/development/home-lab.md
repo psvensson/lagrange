@@ -314,6 +314,26 @@ In this repository the lab CLI follows the same convention:
    [authorized-substrate policy](#workload-capability-and-continuation). A held
    host is not tried again in the same run. A host too hot to run (`host-thermal-unfit`) is
    re-placed the same way.
+
+   SSH placement requires Linux, readable native sysfs CPU and disk inventory,
+   NVMe Composite and exposed auxiliary temperature inputs, and util-linux
+   `unshare` with working user and PID namespaces. A machine without NVMe
+   needs only CPU temperature readings. An unreadable inventory, missing
+   supervisor on the placed commit or unavailable namespace refuses the host.
+   Each NVMe block device needs a sensor on its own controller. The
+   worker checks before preparing the graph, before every lane, file and
+   retry, and every five seconds during work. A hot or missing reading at
+   dispatch immediately notifies the supervisor through a private pipe.
+   The first hold or lost input stops the worker including detached descendants.
+   The wrapper keeps its locks until the namespace exits. A private worker
+   treats host controller reservations as read-only. Only a host-side owner
+   can establish that a host PID is stale and prune its lease. Reported file
+   verdicts keep their ordinary treatment. An interrupted file without a
+   verdict remains unproved. Tests require namespace-compatible execution,
+   with the caller's mapped user and a private process table. This boundary
+   covers descendant processes only. It cannot stop workloads launched
+   outside the namespace through an external service. Files declaring a
+   Docker prerequisite cannot run on this SSH worker.
 2. `lab harness run` holds every node of a formation before any node starts,
    one at a time in name order within one 30-minute budget, with purpose
    `formation:SCENARIO`. A held node refuses the whole formation, releasing
@@ -919,7 +939,7 @@ Preview the generated configuration and tunnel commands:
 ```bash
 node scripts/lab.js harness run rolling-restart \
   --base test/distributed/config/local.json \
-  --nodes main-linux,small-linux \
+  --nodes main-linux,small-linux,third-linux \
   --dry-run
 ```
 
@@ -928,7 +948,7 @@ Run it:
 ```bash
 node scripts/lab.js harness run rolling-restart \
   --base test/distributed/config/local.json \
-  --nodes main-linux,small-linux
+  --nodes main-linux,small-linux,third-linux
 ```
 
 Omit the scenario to run the canonical scenario matrix for the selected base
@@ -937,7 +957,7 @@ configuration:
 ```bash
 node scripts/lab.js harness run \
   --base test/distributed/config/local-three-node.json \
-  --nodes main-linux,small-linux
+  --nodes main-linux,small-linux,third-linux
 ```
 
 Pass unchanged distributed-runner arguments after `--`:
@@ -1077,10 +1097,30 @@ never `0`. The same placement without `--certify` is an ordinary run: it may
 run five nodes on four machines, and two child leaders on the shared machine
 remain a real failure of the host gate, never classified away.
 
-A remote physical harness run needs at least two Linux Docker hosts. A
-single-host distributed run should continue to use the existing local Docker
-configuration, because the distributed harness only switches to host-network
-addressing when more than one Docker provider is present.
+The founding seed declares the number of machines assigned nodes. A
+multi-host formation needs at least three distinct Linux Docker machines.
+The product rejects a declaration of two hosts. Use the existing local Docker
+configuration for a single-host run.
+
+For a diagnostic with seven nodes on three machines, the round-robin
+assignment is 3+2+2. Preview it with the following command.
+
+```bash
+node scripts/lab.js harness run seven-node-table-partition-distribution \
+  --base test/distributed/config/local-benchmark-7node.json \
+  --nodes main-linux,small-linux,third-linux --nodes-per-host 3 --dry-run
+```
+
+The preview writes addresses without observing live boot IDs. A physical
+run requires available capacity, machine locks, distinct observed boot IDs,
+and reachable REST, Admin and transport ports. Each node uses its own port
+block. This scenario uses Admin queries and leaves PostgreSQL wire disabled.
+Scaling a listener on the same address and port twice on one machine would
+conflict. A packed diagnostic does not establish certification.
+
+Use `--base` to choose a template. The harness owns the runner's `--config`
+so the nodes it locks and observes are the nodes it starts. Passthrough
+options such as `--scenario` must include their values.
 
 All selected Linux machines must be able to reach each other's advertised LAN
 addresses and the harness port range. Keep this traffic on the trusted home LAN;

@@ -61,12 +61,14 @@ import {
   DISPATCH_GATE_REFUSAL_FILE_ENV,
   DISPATCH_GATE_THERMAL_ENABLED,
   DISPATCH_GATE_THERMAL_ENV,
+  DISPATCH_GATE_WORKER,
   GATE_DECISION,
   THERMAL_ONCE_OUTCOMES,
   UNKNOWN_ADMISSION_REFUSAL,
   allocateDispatchRefusalPath,
   consumeDispatchRefusal,
   parseDispatchGateIntervalMs,
+  workerAdmission, workerLaneStdio,
 } from './test-dispatch-gate.js';
 import {parseLaneArgs, planLane} from './plan-test-lane.js';
 import {placementDeps, runPlacedTestFiles} from './lab/probe.js';
@@ -457,6 +459,7 @@ function laneJobsCap(env) {
 // reservation to clear, then ask the one thermal owner. Either exhaustion
 // refuses with its typed diagnostic and exit code before starting any test.
 function createBatchGate({env, write, sources, sleep, reservation}) {
+  const admitWorker = workerAdmission(env, write, sources);
   let announced = false;
   return () => {
     const window = waitForControllerReservationClear({
@@ -471,6 +474,7 @@ function createBatchGate({env, write, sources, sleep, reservation}) {
         status: CONTROLLER_RESERVATION_REFUSAL_EXIT,
       };
     }
+    if (admitWorker) return admitWorker();
     const result = waitForThermalHeadroom({env, sleep,
       read: () => readThermalHeadroom(sources),
       log: (line) => write(`${line}${NEWLINE}`)});
@@ -517,7 +521,9 @@ function laneEnv(env, resourceClass, gateIntervalMs, checkThermal, refusalFile) 
     [DISPATCH_GATE_REFUSAL_FILE_ENV]: refusalFile,
   };
   delete gated[LANE_JOBS_CAP_ENV];
-  if (checkThermal) {
+  if (env[DISPATCH_GATE_THERMAL_ENV] === DISPATCH_GATE_WORKER) {
+    gated[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_WORKER;
+  } else if (checkThermal) {
     gated[DISPATCH_GATE_THERMAL_ENV] = DISPATCH_GATE_THERMAL_ENABLED;
   } else {
     delete gated[DISPATCH_GATE_THERMAL_ENV];
@@ -615,7 +621,7 @@ export function runClassifiedTestFiles(inputFiles, options = {}) {
         run.spawn(process.execPath, batchArgs(jobs, lane.files), {
           cwd: run.root,
           env: laneEnv(run.env, lane.resourceClass, gateIntervalMs, checkThermal, refusalFile),
-          stdio: 'inherit',
+          stdio: workerLaneStdio(run.env),
         })), plan, laneIndex, run) :
       refuseLane(run.write, plan, laneIndex, admission);
     const settled = settleBatch(firstFailure, outcome, run.failFast);
@@ -670,7 +676,12 @@ export async function runPlacedClassifiedTestFiles(files, options = {}) {
   const root = options.root || ROOT;
   const failFast = Boolean(options.failFast);
   const write = options.write ?? ((text) => process.stdout.write(text));
-  const prepared = prepareSelectedObligations(files, {root, ...options.prerequisites});
+  const host = {root, ...options.prerequisites};
+  // A Docker daemon can create work outside the worker's PID namespace.
+  if ((options.env ?? process.env)[DISPATCH_GATE_THERMAL_ENV] === DISPATCH_GATE_WORKER) {
+    host.probes = {...host.probes, dockerReachable: () => false};
+  }
+  const prepared = prepareSelectedObligations(files, host);
   const wide = prepared.refusals.filter(isMachineWideRefusal);
   if (wide.length > 0) return reportRefusals(write, wide);
   const runLocal = (planned, localOptions) => {

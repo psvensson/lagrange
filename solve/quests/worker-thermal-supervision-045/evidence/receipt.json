@@ -1,0 +1,112 @@
+{
+  "schema": "test-receipt/1",
+  "status": "pass",
+  "baseCommit": "66935546776aa76dd4bd2f3fb71c68b6c5791ceb",
+  "productionFileDigests": {
+    "scripts/checks/thermal-watchdog.js": "660fee5ba0d4a296ad3af2501b719dd4be3d0c7fa4e67741c67bdfda9739c037",
+    "scripts/checks/wait-for-thermal-headroom.js": "5a295cbf0d220ed86d9d88682dbf73d87a861e39e8632d8cf4a2d952c619a936",
+    "scripts/lab/controller-reservation.js": "12394f2427507069e77185d8384fc63575973b0c21d87474aaeb3b8452399e56",
+    "scripts/lab/probe.js": "823a941bb70da8f3b8b27689e9336c697673e8868559e863f237a00b1e36ce29",
+    "scripts/lab/process.js": "5cb5cd09cfb23adf0a320891c267b24996b740e86e173cce420e14eedbec1807",
+    "scripts/run-classified-test-files.js": "2caae05d5cf6658324db364b163c02c959a9502eb55a8c0c0c1e763bfd9c29a6",
+    "scripts/run-test-files.js": "c13833633329412a514a7d3cd0403789b730825887f308d0e55f26bc8dd946dc",
+    "scripts/test-dispatch-gate.js": "d324d69206e0645ae432be9b1b12e916ca5c3d36a9d2d2e195e1893b794174e7",
+    "scripts/lab/placement-worker.js": "ae90ff6ad0288889b9bcfa46e02b626b8f1c02c87282e5e7b728e33917d68a84",
+    "scripts/checks/test-resource-classification-prerequisites.js": "af08652874a21e8b30f9138bcbfa7c18704ef9c06b362a9db876a5c282f79bd6",
+    "scripts/solve/landing-lock.js": "5838f6c36bdba4dfbf88ebf4d40cba661af5e3cb53897456cf017fe7a40c2462"
+  },
+  "testFileDigests": {
+    "test/scripts/worker-thermal-supervision.test.js": "43cb40dbab8818ccdb466233c7325b39e55315de369647454fc4a144ecb65858",
+    "test/scripts/run-test-files.test.js": "e96a18d1fabdc9e1031d9522b6a60a9ffd3efcd6b6348375554826995c28ff17",
+    "test/scripts/thermal-watchdog-and-admission.test.js": "748842dcfa68825e2d9e3ffa689f29816f754ad45d0d969ddd72f617f9e4e821",
+    "test/scripts/test-placement.test.js": "3afbec7a38474a8a71997bdb8c356338a2537d886917357314b8f6546eaf4fe0",
+    "test/scripts/controller-reservation.test.js": "95cf475cc69d483b0d410807f27d7925ddb31380c2ea0902a4bbd4b12f8848c0",
+    "test/scripts/run-classified-test-files.test.js": "f70100eadb59ebf46c61f88aed4c3f92934c065975a66cc03bce47d1effb16ae",
+    "test/scripts/lab-census-benchmark-evidence-custody.test.js": "92c5e9d6743390cea252322969a2c39b66eedbba8947435a3fca75a080d4c615"
+  },
+  "receipts": [
+    {
+      "id": "native-worker-headroom",
+      "passed": true,
+      "summary": "Native CPU plus all detected NVMe Composite and exposed auxiliary inputs, matched by resolved controller and stable channel binding. Disk-only, missing CPU, malformed values, missing inventory, unreadable or lost required channels refuse. A verified Linux host without NVMe and an NVMe with only Composite are supported."
+    },
+    {
+      "id": "worker-dispatch",
+      "passed": true,
+      "summary": "Generated SSH graph and runner launch executed locally with a synthetic root, inert fixtures and nested skip set. Hot graph and unavailable runner refuse before launch. The classified lane and every file claim require native readings, including inside the existing periodic interval. Retries take the same gate before either first output moves. Ordinary nonworker unmeasurable behavior stays available."
+    },
+    {
+      "id": "live-containment",
+      "passed": true,
+      "summary": "Linux private PID namespace with the existing watchdog. Real idle runner, same-group and detached TERM-resistant sleepers all disappeared on CPU hold, critical temperature, missing telemetry and interruption. An actual hot claim through the private lane pipe stopped a detached sleeper while the classified parent was blocked and the watchdog remained cool. Early shell interruption covers startup before the init installs handlers. Unsupported direct invocation refuses. Docker-dependent work is outside this worker."
+    },
+    {
+      "id": "proof-custody",
+      "passed": true,
+      "summary": "Remote green remains settled. Remote red is decided on the controller. Unreported files are re-placed and the first red survives. An actual temporary host reservation survives private worker refusal even via a parent or direct directory alias. Existing controller stale-PID behavior remains covered."
+    }
+  ],
+  "run": {
+    "scope": "Local synthetic Linux readings, owned idle children and fixture-only shell commands. No actual SSH, remote placement, release qualification, external workload, stress test or deployment.",
+    "node": "v22.23.2",
+    "runs": {
+      "candidate": 17,
+      "run-test-files": 4,
+      "thermal-watchdog-and-admission": 3,
+      "test-placement": 3,
+      "controller-reservation": 3,
+      "run-classified-test-files": 3,
+      "lab-census-benchmark-evidence-custody": 1
+    },
+    "reversion": "Against unchanged 669355467 implementation, 16 controls failed and the existing proof-outcome control passed. Against rejected implementation 0f80c059 the same test file had five failures. The independent script reproduced the original log byte for byte on rejected source, and confirmed all four corrected outcomes. Restored source hashes matched. The independent pre-repair sensor and detached-sleeper diagnosis did not depend on new exports.",
+    "incident": {
+      "path": "core-045-20261212/test-output/core-045/original-thermal-samples.json",
+      "sha256": "a32ffd9033b822c6aa4510ba1ab11d26cb4e909ae236ebc2c3348db2c9b6b9a1"
+    },
+    "metadata": {
+      "snapshotDigest": "3d8c418a08eac6e7998f610898efd60f2a540ea025eb751718a5eb47350c21d0",
+      "graphByteDigest": "ed84df158b106df45a6c6e17f446791ba87abb7999e734ebb6ae23480026f8a2",
+      "sealByteDigest": "95c40cac129c12a5538f51018a2737af534a9e74fd1d3ecd5ff49128316746a1"
+    },
+    "raw": "test-output/core-045/worker-thermal/review2/",
+    "digests": {
+      "independent.mjs": "601077b556f55c83a0114bee588e12ba9f1dcfc67efdbfecb90820d7d7c59ae4",
+      "independent.log": "cd7f84e809cedf180f7a13a71921337a7171da3a03be48f6337e5e6649d1b458",
+      "rejected-controls.log": "cd7f84e809cedf180f7a13a71921337a7171da3a03be48f6337e5e6649d1b458",
+      "repaired-controls.log": "14fea78a5f98dba7346af7f26ca6618848fc268d111419705ba548ee1b1599a6",
+      "rejected-source.tap": "3b10afd3aa4424f57640ddb1b6af62e9d7bdd93f93685013fc7be72f529e42f6",
+      "rejected-witness.sha256": "b918a9c521735cbc10ef7f0e3fa81e9b1672100bd333109637c8e427f11864cf",
+      "rejected-receipt.json": "4e173383141eb1752cdb81072968a78628be3cced86dea0511732740c91314cf",
+      "run-checks.sh": "fedea44c839734db54e8afb7b5b48fedab10feca33b03d22cf5b1503a48043a1",
+      "generate.sh": "beb8f4c9fa5abdf1eb4d54be894e0c2e9e93e321ca572d4490bd7e07f26c9a01",
+      "candidate.sha256": "970fb8ce8913b3aca66543a08a2677eb1dd10a8677a87fcd9225c0c2d54e3b89",
+      "reversion.sha256": "b918a9c521735cbc10ef7f0e3fa81e9b1672100bd333109637c8e427f11864cf",
+      "diagnose.mjs": "48c20d7c0c862d189e4e484db1152e21dfe6a6ef7d14b8317144fab271c87150",
+      "diagnostic-recheck.json": "6902f4ba8c28a53201460ee6939640f07ec6607df2c3f6de99f2d81ab720e6d0",
+      "host-owner.mjs": "e55c390f2c26d618adde6bd66887578de7744c11249bba240badb7cc3893afef",
+      "host-owner-red.log": "be01af7793602a45f9e3e8651c6432724469f1e084bb5f4b1a73db8f052fec7e",
+      "host-owner-final.log": "c2e552b3e8a1f9a0001e3c998f5ffa8860c68bcf5e6dcb8017d21c67b047e5e1",
+      "launch-race.mjs": "583900132238e8e8a40b5ea3c9db6d53b8c49d73928183d502185bb257e2e639",
+      "race-before.log": "da220756c5096620b51d24f3c2ba9e30905aebde19f44533646dcf7b14e86970",
+      "reversion.tap": "3985c79e0208aa13549998443a0d395739598dc561730e0fefde6a7d2b0b111b",
+      "metadata.log": "5373bb5740be3d65041361c038e48e1601179a3df16d32932290512acb1ad2a4",
+      "verify-metadata.log": "6f68f257cc6393dd404e84c4ae7738c9ecfcc0987421e73745a3e82e2671458f",
+      "thermal.log": "3868b18d7a9a706e2db25447f88a95eba0dc73d0094e9349fd30c8aae4361898",
+      "gates.log": "4b9df55818f5197e0cdf59e95e6b38d819f3e39cf15842c70649e901c62e4d61",
+      "final-checks.log": "2d220ba05979fc2f98ad809cdab39d2103cab0833041b1f85b0c980499744967",
+      "lint.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "guard-literals.log": "42863b32577c36293a3a160f80e3eda0df88636f13144677417aa97f93ca8d86",
+      "guard-decision-boundaries.log": "b86e829b8da35d90056619ca9834ac642602ea48cc1d242e92c823227a33e2f9",
+      "guard-ambient-intrinsics.log": "036ad3aab9c40f2efdba912f6e7e4f62d7098fd0d1326ed8fda13446d6560850",
+      "guard-silent-catch.log": "417d12dfe287803740c4204fdab3557ceffbcfeffe20d8ebcc2eae9131446bec",
+      "guard-navigability.log": "863952dbc58dc93a41c7226ca63dc05e5349329df0c7951381ad413fac287944",
+      "candidate.tap": "8000875b250e84c8be01b1bc2380290d20f31c4c71efe52e697c4d5a93cc8f0d",
+      "run-test-files.tap": "96501a78e53c6a55ae2c81093cefb9d750282b6386c64b093d328231c3873731",
+      "thermal-watchdog-and-admission.tap": "7ae081fce55b19a1ba1403ae4bb5cececa37a6f4d6f5841af3f89a4b5e1d5878",
+      "test-placement.tap": "f89c3b26ed3cfda795f4682d5d488d58e205854a0c5f9e06502ada26e92404a8",
+      "controller-reservation.tap": "c6230fb3a40a4336f2b1fb5e6779246b791eb8a2b5ff831f89547f8640625ba5",
+      "run-classified-test-files.tap": "d4108c9127aea38fbe77d6cdeeed7920f0f158ebb350fec4c6dd1d223da6c231",
+      "lab-census-benchmark-evidence-custody.tap": "705de8e9c0f30ba595c0840c6cef7d8c22939d1e5eb2de905a0113f105fcb074"
+    }
+  }
+}
