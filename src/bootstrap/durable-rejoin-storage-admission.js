@@ -1,4 +1,10 @@
+import {ENTITY_TYPE} from '../constants/addresses.js';
+import {
+  COMMITTED_MEMBERSHIP_REFUSAL,
+} from '../raft/raft-committed-membership-constants.js';
+import {isConsensusInitRefusal} from '../raft/raft-operation-port.js';
 import {isCatchupLearnerRaftRole} from '../raft/replica-voter-readiness.js';
+import {ReplicaStatus} from '../rebalancer/replica-status.js';
 import {
   claimLearnerDiskRejoin, isLearnerRetirementToken,
 } from '../node/replica-learner-retirement-lifecycle.js';
@@ -9,8 +15,19 @@ const DURABLE_REJOIN_LIFECYCLE_AUTHORITY_MISSING_MSG =
   'Durable rejoin replica refused: lifecycle authority changed';
 const DURABLE_REJOIN_LIFECYCLE_AUTHORITY_UNAVAILABLE_MSG =
   'Durable rejoin replica refused: lifecycle authority unavailable';
+const DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE_MSG =
+  'Durable rejoin replica skipped: authoritatively absent or terminal';
+const DURABLE_REJOIN_RECORD_MISSING_MSG =
+  'Durable rejoin replica refused: no durable consensus record (O4)';
+const DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG =
+  'Durable rejoin disk belongs to placement retirement';
+const DURABLE_REJOIN_EXCLUDED_FENCED = 'DURABLE_REJOIN_EXCLUDED_FENCED';
+const DURABLE_REJOIN_EXCLUDED_FENCED_MSG =
+  'Durable rejoin replica excluded by local membership-recovery fence';
 const DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK =
   'DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK';
+const DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE =
+  'DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE';
 const DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED =
   'DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED';
 const DURABLE_REJOIN_LIFECYCLE_AUTHORITY_UNAVAILABLE =
@@ -18,6 +35,40 @@ const DURABLE_REJOIN_LIFECYCLE_AUTHORITY_UNAVAILABLE =
 const MAX_AUTHORITY_OBSERVATION_ATTEMPTS = 20;
 // ends-on: authoritative services-p1 replica lifecycle observation becomes available
 const AUTHORITY_OBSERVATION_POLL_INTERVAL_MS = 250;
+
+function isDurableRecordMissingRefusal(error) {
+  return isConsensusInitRefusal(error, ENTITY_TYPE.PARTITION) &&
+    error.consensus?.reason ===
+      COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING;
+}
+
+function isAuthoritativelyGoneReplicaRow(row) {
+  return row === null || row === undefined ||
+    row.status === ReplicaStatus.REMOVED ||
+    row.status === ReplicaStatus.FAILED;
+}
+
+function classifySkippedDurableRejoinError(error) {
+  if (error?.code === DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK) {
+    return DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG;
+  }
+  if (error?.code === DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE) {
+    return DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE_MSG;
+  }
+  if (error?.code === DURABLE_REJOIN_EXCLUDED_FENCED) {
+    return DURABLE_REJOIN_EXCLUDED_FENCED_MSG;
+  }
+  return isDurableRecordMissingRefusal(error) ?
+    DURABLE_REJOIN_RECORD_MISSING_MSG : null;
+}
+
+function buildExcludedFencedRejoinError(replicaId) {
+  const error = new Error(
+    `${DURABLE_REJOIN_EXCLUDED_FENCED_MSG}: ${replicaId}`,
+  );
+  error.code = DURABLE_REJOIN_EXCLUDED_FENCED;
+  return error;
+}
 
 function matchesRestoreGeneration(row, authority) {
   return Number.isSafeInteger(authority?.replicaCreatedAt) && row?.created_at ===
@@ -110,17 +161,27 @@ async function assertDurableRejoinStorageAdmission(
       await claimRestoreGeneration(replicaStateMachine, observation.row)) {
     return;
   }
+  const authoritativelyGone =
+    !retirementOwnsDisk && isAuthoritativelyGoneReplicaRow(observation.row);
   const error = new Error(
-    `${DURABLE_REJOIN_LIFECYCLE_AUTHORITY_MISSING_MSG}: ${options.replicaId}`,
+    `${authoritativelyGone ?
+      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE_MSG :
+      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_MISSING_MSG}: ${options.replicaId}`,
   );
-  error.code = retirementOwnsDisk ? DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK :
-    DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED;
-  error.deferRetry = true;
+  error.code = retirementOwnsDisk ?
+    DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK :
+    (authoritativelyGone ?
+      DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE :
+      DURABLE_REJOIN_LIFECYCLE_AUTHORITY_CHANGED);
+  error.deferRetry = !authoritativelyGone;
   throw error;
 }
 
 export {
   DURABLE_REJOIN_LIFECYCLE_AUTHORITY_UNAVAILABLE,
   DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK,
+  DURABLE_REJOIN_REPLICA_AUTHORITATIVELY_GONE,
   assertDurableRejoinStorageAdmission,
+  buildExcludedFencedRejoinError,
+  classifySkippedDurableRejoinError,
 };

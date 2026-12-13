@@ -12,13 +12,11 @@ import {
 import {
   attachSnapshotCatchupDispatcher,
 } from './shared/snapshot-catchup-wiring.js';
-import {ENTITY_TYPE} from '../constants/addresses.js';
-import {isConsensusInitRefusal} from '../raft/raft-operation-port.js';
-import {COMMITTED_MEMBERSHIP_REFUSAL} from
-  '../raft/raft-committed-membership-constants.js';
-import {DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK,
-  assertDurableRejoinStorageAdmission} from
-  './durable-rejoin-storage-admission.js';
+import {
+  assertDurableRejoinStorageAdmission,
+  buildExcludedFencedRejoinError,
+  classifySkippedDurableRejoinError,
+} from './durable-rejoin-storage-admission.js';
 import {nodeStateUpdateOptionsFromLifecycleRequest} from
   '../control-plane/node-lifecycle-publication-wire.js';
 import {initializeGuardedRuntimeServiceHandler} from
@@ -26,42 +24,6 @@ import {initializeGuardedRuntimeServiceHandler} from
 import {PARTICIPANT_CONCURRENCY_GRANULARITY} from
   '../partition/partition-participant-transaction-constants.js';
 import {isLocalReplicaExcludedFenced} from '../partition/partition-membership-recovery-store.js';
-
-// A durable-rejoin replica that holds no durable record is refused at its
-// consensus port (owner decision O4): it is not restored, not activated and
-// not elected; it is left to the rebalancer as an ordinary ADD/REPLACE
-// target. Every other restore failure still aborts the rejoin.
-const DURABLE_REJOIN_RECORD_MISSING_MSG =
-  'Durable rejoin replica refused: no durable consensus record (O4)';
-const DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG =
-  'Durable rejoin disk belongs to placement retirement';
-const DURABLE_REJOIN_EXCLUDED_FENCED = 'DURABLE_REJOIN_EXCLUDED_FENCED';
-const DURABLE_REJOIN_EXCLUDED_FENCED_MSG =
-  'Durable rejoin replica excluded by local membership-recovery fence';
-function isDurableRecordMissingRefusal(error) {
-  return isConsensusInitRefusal(error, ENTITY_TYPE.PARTITION) &&
-    error.consensus?.reason ===
-      COMMITTED_MEMBERSHIP_REFUSAL.DURABLE_RECORD_MISSING;
-}
-
-function classifySkippedDurableRejoinError(error) {
-  if (error?.code === DURABLE_REJOIN_PLACEMENT_RETIREMENT_OWNS_DISK) {
-    return DURABLE_REJOIN_PLACEMENT_RETIREMENT_DISK_MSG;
-  }
-  if (error?.code === DURABLE_REJOIN_EXCLUDED_FENCED) {
-    return DURABLE_REJOIN_EXCLUDED_FENCED_MSG;
-  }
-  return isDurableRecordMissingRefusal(error) ?
-    DURABLE_REJOIN_RECORD_MISSING_MSG : null;
-}
-
-function buildExcludedFencedRejoinError(replicaId) {
-  const error = new Error(
-    `${DURABLE_REJOIN_EXCLUDED_FENCED_MSG}: ${replicaId}`,
-  );
-  error.code = DURABLE_REJOIN_EXCLUDED_FENCED;
-  return error;
-}
 
 function forgetSkippedDurableRejoinReplica(service, replicaId) {
   service.joinDesiredServiceDefinitions?.delete?.(replicaId);
