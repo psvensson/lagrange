@@ -11,7 +11,7 @@ import {
   scheduleRemoteDispatchWakeupVerification,
 } from './replica-dispatch-retained-verification.js';
 import {
-  isActiveReplaceSourceRemovalPhase,
+  isReplaceSourceRemovalReplayPhase,
 } from '../rebalancer/replica-operation-step-policy.js';
 import {STATE_ABSENT, readStateField} from '../utils/state-field-read.js';
 
@@ -46,7 +46,7 @@ function extractOperationDispatchPeerNodeIds(row = null) {
   const targetNodeId = normalizeNonEmptyNodeId(row.target_node_id);
   const sourceNodeId = normalizeNonEmptyNodeId(row.source_node_id);
   const workflowStep = readOperationWorkflowStep(row);
-  if (isActiveReplaceSourceRemovalPhase(row.type, workflowStep)) {
+  if (isReplaceSourceRemovalReplayPhase(row.type, workflowStep)) {
     const peers = [];
     if (sourceNodeId) {
       peers.push(sourceNodeId);

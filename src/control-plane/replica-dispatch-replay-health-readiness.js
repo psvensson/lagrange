@@ -3,7 +3,7 @@ import {ReplicaDispatchOperationExecution} from './replica-dispatch-operation-ex
 import {resolvePublishedActiveNodeIds} from './active-node-publication-snapshots.js';
 import {
   DISPATCH_PENDING_WORKFLOW_STEPS,
-  isActiveReplaceSourceRemovalPhase,
+  isReplaceSourceRemovalReplayPhase,
 } from '../rebalancer/replica-operation-step-policy.js';
 import {reportWaitBoundSpent} from '../logging/wait-bound-spent.js';
 import {CONFIG_KEY} from '../config/config-constants.js';
@@ -89,7 +89,7 @@ class ReplicaDispatchReplayHealthReadiness extends ReplicaDispatchOperationExecu
       return false;
     }
 
-    if (isActiveReplaceSourceRemovalPhase(row.type, row.workflow_step)) {
+    if (isReplaceSourceRemovalReplayPhase(row.type, row.workflow_step)) {
       this.operationDispatchQueue.enqueue(
         row.operation_id,
         reasons.replaceActiveReason,
@@ -137,7 +137,7 @@ class ReplicaDispatchReplayHealthReadiness extends ReplicaDispatchOperationExecu
     const remoteReplayable =
       DISPATCH_PENDING_WORKFLOW_STEPS.has(workflowStep) ||
       this.isDispatchReplayCreateTargetRearmOperation(row) ||
-      isActiveReplaceSourceRemovalPhase(row.type, workflowStep);
+      isReplaceSourceRemovalReplayPhase(row.type, workflowStep);
     if (!remoteReplayable || this.isReplicaOperationLocallyOwned(row)) {
       return false;
     }

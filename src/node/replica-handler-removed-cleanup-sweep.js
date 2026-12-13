@@ -31,6 +31,10 @@ import {
 import {RAFT_CHECKPOINTS_DIRNAME} from '../raft/snapshot-install.js';
 import {finalizeDeferredCleanupRemoval} from './replica-state-machine-recovery.js';
 import {recordReplicaRemovalCompletion} from './replica-removal-completion-record.js';
+import {
+  isStrandedRemovingPartitionRow,
+  resumeDurableRetiringReplicaRemoval,
+} from './replica-retiring-continuation.js';
 
 const LOCAL_DB_EXT_LENGTH = '.db'.length;
 const QUARANTINED_SUFFIX = '.quarantined';
@@ -53,6 +57,7 @@ const ONLINE_DEBT_LIFECYCLE_STATUS = Object.freeze({
   RUNNING: 'running',
 });
 const ONLINE_DEBT_ENTRY_PHASE = Object.freeze({
+  RETIRING: 'retiring',
   CLEANUP: 'cleanup',
   FINALIZE_TRACKING: 'finalize_tracking',
   RELEASE_RECEIPT: 'release_receipt',
@@ -308,6 +313,28 @@ async function sweepSingleOrphanCandidate(
   }
 }
 
+function adoptStrandedRemovingReplicaRows(handler, options) {
+  const {SYSTEM_TABLE_NAME} = options;
+  if (!handler || handler.shuttingDown || !handler.replicaStateMachine) {
+    return;
+  }
+  const rows = handler.systemTableCache.filter(
+    SYSTEM_TABLE_NAME.SERVICES,
+    (row) => isStrandedRemovingPartitionRow(row, handler.nodeId, SERVICE_TYPE.PARTITION),
+  );
+  for (const row of rows) {
+    const replicaId = row.replica_id || row.service_id;
+    enqueueOnlineRetiringReplicaContinuation(handler, options, {
+      replicaId,
+      partitionId: row.partition_id,
+      service: handler.getTrackedService?.(replicaId) ?? null,
+      operationId: null,
+      reason: null,
+      expectedCreatedAt: row.created_at ?? null,
+    });
+  }
+}
+
 async function sweepRemovedReplicaCleanupDebt(
   handler,
   options,
@@ -382,6 +409,7 @@ async function sweepRemovedReplicaCleanupDebt(
       nodeId: handler.nodeId,
     });
   }
+  adoptStrandedRemovingReplicaRows(handler, options);
   return {
     sweepCompleted: true,
     candidates: orphaned.length,
@@ -532,6 +560,9 @@ async function retrySingleOnlineCleanupDebtEntry(handler, options, entry) {
   if (handler.shuttingDown) {
     return {done: true};
   }
+  if (entry.phase === ONLINE_DEBT_ENTRY_PHASE.RETIRING) {
+    return resumeDurableRetiringReplicaRemoval(handler, entry);
+  }
   if (entry.phase === ONLINE_DEBT_ENTRY_PHASE.FINALIZE_TRACKING) {
     return retryTrackingFinalizationOnly(handler, options, entry);
   }
@@ -650,6 +681,42 @@ async function runOnlineCleanupDebtPass(handler, options, state) {
   return promise;
 }
 
+function pickDefined(primary, previous) {
+  if (primary !== undefined && primary !== null) return primary;
+  return previous !== undefined ? previous : null;
+}
+
+function buildRetiringDebtEntry(debt, existing) {
+  return {
+    replicaId: debt.replicaId,
+    partitionId: debt.partitionId,
+    service: pickDefined(debt.service, existing?.service),
+    operationId: pickDefined(debt.operationId, existing?.operationId),
+    reason: pickDefined(debt.reason, existing?.reason),
+    expectedCreatedAt: pickDefined(debt.expectedCreatedAt, existing?.expectedCreatedAt),
+    groupRetirement: pickDefined(debt.groupRetirement, existing?.groupRetirement),
+    groupRetirementEvidence:
+      pickDefined(debt.groupRetirementEvidence, existing?.groupRetirementEvidence),
+    phase: ONLINE_DEBT_ENTRY_PHASE.RETIRING,
+  };
+}
+
+function enqueueOnlineRetiringReplicaContinuation(handler, options, debt) {
+  if (!handler || handler.shuttingDown || !debt?.replicaId ||
+      !debt.partitionId) {
+    return false;
+  }
+  const state = getOnlineCleanupDebtState(handler);
+  const existing = state.entries.get(debt.replicaId);
+  if (existing && existing.phase !== ONLINE_DEBT_ENTRY_PHASE.RETIRING) {
+    return false;
+  }
+  state.entries.set(debt.replicaId, buildRetiringDebtEntry(debt, existing));
+  state.attempt = LOCAL_ZERO;
+  scheduleOnlineCleanupRetry(handler, options, state);
+  return true;
+}
+
 function enqueueOnlineRemovedReplicaCleanupDebt(handler, options, debt) {
   if (!handler || handler.shuttingDown || !debt?.cleanupAuthority ||
       !debt.replicaId || !debt.partitionId) {
@@ -686,5 +753,6 @@ function cancelOnlineRemovedReplicaCleanupDebtRetry(handler) {
 export {
   cancelOnlineRemovedReplicaCleanupDebtRetry,
   enqueueOnlineRemovedReplicaCleanupDebt,
+  enqueueOnlineRetiringReplicaContinuation,
   sweepRemovedReplicaCleanupDebt,
 };

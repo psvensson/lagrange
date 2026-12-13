@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-11T22:44:38.450Z",
-  "rawViolationCount": 1573,
+  "generatedAt": "2026-12-13T13:24:56.070Z",
+  "rawViolationCount": 1571,
   "violations": [
     {
       "filePath": "src/admin/admin-control-snapshot-control-plane-diagnostics.js",
@@ -842,7 +842,7 @@
     },
     {
       "filePath": "src/bootstrap/bootstrap-service-seed-delegates.js",
-      "line": 469,
+      "line": 470,
       "column": 8,
       "functionName": "stopAndClearControlPlaneServices",
       "kind": "two_source_fallback_reads",
@@ -851,7 +851,7 @@
     },
     {
       "filePath": "src/bootstrap/bootstrap-service-seed-delegates.js",
-      "line": 516,
+      "line": 517,
       "column": 8,
       "functionName": "clearReplicaStateMachine",
       "kind": "two_source_fallback_reads",
@@ -2372,7 +2372,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-priority-recovery-planning.js",
-      "line": 357,
+      "line": 353,
       "column": 6,
       "functionName": "hasAckDebtEvidence",
       "kind": "two_source_fallback_reads",
@@ -2381,7 +2381,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-priority-recovery-planning.js",
-      "line": 639,
+      "line": 635,
       "column": 4,
       "functionName": "buildPriorityRecoveryPlanningProjection",
       "kind": "two_source_fallback_reads",
@@ -2390,7 +2390,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-priority-recovery-planning.js",
-      "line": 881,
+      "line": 861,
       "column": 23,
       "functionName": "buildPriorityRecoveryPlanningProjectionUntracked",
       "kind": "two_source_fallback_reads",
@@ -2399,7 +2399,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-priority-recovery-planning.js",
-      "line": 949,
+      "line": 924,
       "column": 21,
       "functionName": "buildPriorityRecoveryPlanningProjectionUntracked",
       "kind": "two_source_fallback_reads",
@@ -2408,7 +2408,7 @@
     },
     {
       "filePath": "src/control-plane/control-plane-readiness-priority-recovery-planning.js",
-      "line": 951,
+      "line": 926,
       "column": 6,
       "functionName": "buildPriorityRecoveryPlanningProjectionUntracked",
       "kind": "two_source_fallback_reads",
@@ -4991,7 +4991,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-operation-execution.js",
-      "line": 503,
+      "line": 508,
       "column": 14,
       "functionName": "dispatchOperationRow",
       "kind": "two_source_fallback_reads",
@@ -5000,7 +5000,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-operation-execution.js",
-      "line": 569,
+      "line": 574,
       "column": 12,
       "functionName": "dispatchOperationRow",
       "kind": "two_source_fallback_reads",
@@ -5027,7 +5027,7 @@
     },
     {
       "filePath": "src/control-plane/replica-dispatch-replay-readiness.js",
-      "line": 625,
+      "line": 622,
       "column": 8,
       "functionName": "isReplicaOperationLocallyOwned",
       "kind": "two_source_fallback_reads",
@@ -6512,7 +6512,7 @@
     },
     {
       "filePath": "src/message-group/message-group-learner-join.js",
-      "line": 307,
+      "line": 313,
       "column": 40,
       "functionName": "openLearner",
       "kind": "two_source_fallback_reads",
@@ -6521,7 +6521,7 @@
     },
     {
       "filePath": "src/message-group/message-group-learner-join.js",
-      "line": 341,
+      "line": 347,
       "column": 20,
       "functionName": "awaitAcknowledgement",
       "kind": "two_source_fallback_reads",
@@ -6530,7 +6530,7 @@
     },
     {
       "filePath": "src/message-group/message-group-learner-join.js",
-      "line": 342,
+      "line": 348,
       "column": 17,
       "functionName": "awaitAcknowledgement",
       "kind": "two_source_fallback_reads",
@@ -6863,7 +6863,7 @@
     },
     {
       "filePath": "src/node/replica-handler-remove-execution-methods.js",
-      "line": 628,
+      "line": 541,
       "column": 16,
       "functionName": "deferReplicaRemovalWithoutDurableRow",
       "kind": "two_source_fallback_reads",
@@ -6899,15 +6899,6 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 449,
-      "column": 10,
-      "functionName": "replaceLocalReplicaService",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/node/replica-handler-runtime-methods.js",
       "line": 453,
       "column": 10,
       "functionName": "replaceLocalReplicaService",
@@ -6917,7 +6908,16 @@
     },
     {
       "filePath": "src/node/replica-handler-runtime-methods.js",
-      "line": 725,
+      "line": 457,
+      "column": 10,
+      "functionName": "replaceLocalReplicaService",
+      "kind": "two_source_fallback_reads",
+      "reason": "one fact read from two sources; read the one authority for that fact",
+      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
+    },
+    {
+      "filePath": "src/node/replica-handler-runtime-methods.js",
+      "line": 729,
       "column": 19,
       "functionName": "setLocalReplica",
       "kind": "two_source_fallback_reads",
@@ -7259,7 +7259,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-dissolution-methods.js",
-      "line": 187,
+      "line": 189,
       "column": 6,
       "functionName": "isDissolutionWitnessPersisted",
       "kind": "two_source_fallback_reads",
@@ -7268,7 +7268,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-execution-gate-methods.js",
-      "line": 192,
+      "line": 198,
       "column": 17,
       "functionName": "evaluatePressure",
       "kind": "two_source_fallback_reads",
@@ -7277,25 +7277,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-persistence-methods.js",
-      "line": 48,
-      "column": 6,
-      "functionName": "assertManagedMergeEpochMutationEffect",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-merge-workflow-persistence-methods.js",
-      "line": 52,
-      "column": 4,
-      "functionName": "assertManagedMergeEpochMutationEffect",
-      "kind": "two_source_fallback_reads",
-      "reason": "one fact read from two sources; read the one authority for that fact",
-      "ruleReference": "docs/development/code-style.md \"Navigability and fallback patterns\": each pattern makes an agent re-derive what an owner is or what a value means; write the replacement form named in the reason instead"
-    },
-    {
-      "filePath": "src/partition/managed-merge-workflow-persistence-methods.js",
-      "line": 99,
+      "line": 119,
       "column": 17,
       "functionName": "persistExecutionFailure",
       "kind": "two_source_fallback_reads",
@@ -7304,7 +7286,7 @@
     },
     {
       "filePath": "src/partition/managed-merge-workflow-persistence-methods.js",
-      "line": 148,
+      "line": 168,
       "column": 25,
       "functionName": "handleRetryablePostAdmissionExecutionFailure",
       "kind": "two_source_fallback_reads",
@@ -7484,7 +7466,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 130,
+      "line": 132,
       "column": 18,
       "functionName": "constructor",
       "kind": "two_source_fallback_reads",
@@ -7493,7 +7475,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 143,
+      "line": 145,
       "column": 6,
       "functionName": "constructor",
       "kind": "two_source_fallback_reads",
@@ -7502,7 +7484,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 220,
+      "line": 230,
       "column": 10,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -7511,7 +7493,7 @@
     },
     {
       "filePath": "src/partition/managed-split-workflow.js",
-      "line": 514,
+      "line": 524,
       "column": 12,
       "functionName": "executeInternal",
       "kind": "two_source_fallback_reads",
@@ -7862,7 +7844,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 241,
+      "line": 233,
       "column": 21,
       "functionName": "forwardStartMergeReplicationToLeader",
       "kind": "two_source_fallback_reads",
@@ -7871,7 +7853,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 242,
+      "line": 234,
       "column": 17,
       "functionName": "forwardStartMergeReplicationToLeader",
       "kind": "two_source_fallback_reads",
@@ -7880,7 +7862,7 @@
     },
     {
       "filePath": "src/partition/partition-service-merge-replication-methods.js",
-      "line": 243,
+      "line": 235,
       "column": 19,
       "functionName": "forwardStartMergeReplicationToLeader",
       "kind": "two_source_fallback_reads",
@@ -7961,7 +7943,7 @@
     },
     {
       "filePath": "src/partition/partition-service-source-replication-start-methods.js",
-      "line": 319,
+      "line": 324,
       "column": 17,
       "functionName": "handleStartSplitReplication",
       "kind": "two_source_fallback_reads",
@@ -7970,7 +7952,7 @@
     },
     {
       "filePath": "src/partition/partition-service-source-replication-start-methods.js",
-      "line": 320,
+      "line": 325,
       "column": 19,
       "functionName": "handleStartSplitReplication",
       "kind": "two_source_fallback_reads",
@@ -7979,7 +7961,7 @@
     },
     {
       "filePath": "src/partition/partition-service-source-replication-start-methods.js",
-      "line": 472,
+      "line": 477,
       "column": 17,
       "functionName": "handleStartMergeReplication",
       "kind": "two_source_fallback_reads",
@@ -7988,7 +7970,7 @@
     },
     {
       "filePath": "src/partition/partition-service-source-replication-start-methods.js",
-      "line": 473,
+      "line": 478,
       "column": 19,
       "functionName": "handleStartMergeReplication",
       "kind": "two_source_fallback_reads",
@@ -7997,7 +7979,7 @@
     },
     {
       "filePath": "src/partition/partition-service-split-accessor-base.js",
-      "line": 288,
+      "line": 286,
       "column": 22,
       "functionName": "submitPartitionSizeMutation",
       "kind": "two_source_fallback_reads",
@@ -8024,7 +8006,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 144,
+      "line": 190,
       "column": 17,
       "functionName": "evaluateSplitPressure",
       "kind": "two_source_fallback_reads",
@@ -8033,7 +8015,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 554,
+      "line": 600,
       "column": 6,
       "functionName": "evaluateSplitCriteria",
       "kind": "two_source_fallback_reads",
@@ -8042,7 +8024,7 @@
     },
     {
       "filePath": "src/partition/partition-split-merge-manager-core-methods.js",
-      "line": 556,
+      "line": 602,
       "column": 6,
       "functionName": "evaluateSplitCriteria",
       "kind": "two_source_fallback_reads",
@@ -8591,7 +8573,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 173,
+      "line": 172,
       "column": 38,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8600,7 +8582,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 604,
+      "line": 603,
       "column": 16,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8609,7 +8591,7 @@
     },
     {
       "filePath": "src/query/query-executor-partition-delivery.js",
-      "line": 625,
+      "line": 624,
       "column": 33,
       "functionName": "executeOnPartition",
       "kind": "two_source_fallback_reads",
@@ -8987,7 +8969,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 163,
+      "line": 166,
       "column": 18,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -8996,7 +8978,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 165,
+      "line": 168,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9005,7 +8987,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 177,
+      "line": 180,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9014,7 +8996,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-instance-initializer.js",
-      "line": 181,
+      "line": 184,
       "column": 4,
       "functionName": "initializeSqlQueryEngineInstance",
       "kind": "two_source_fallback_reads",
@@ -9032,7 +9014,7 @@
     },
     {
       "filePath": "src/query/sql-query-engine-participant-wire.js",
-      "line": 267,
+      "line": 274,
       "column": 28,
       "functionName": "participantFailureOf",
       "kind": "two_source_fallback_reads",
@@ -9428,7 +9410,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-operation-port.js",
-      "line": 723,
+      "line": 726,
       "column": 17,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -9500,7 +9482,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-snapshot-witness.js",
-      "line": 533,
+      "line": 537,
       "column": 22,
       "functionName": "<anonymous>",
       "kind": "two_source_fallback_reads",
@@ -9509,7 +9491,7 @@
     },
     {
       "filePath": "src/raft/raft-rs-status-observation.js",
-      "line": 316,
+      "line": 326,
       "column": 10,
       "functionName": "shapeGroupObservation",
       "kind": "two_source_fallback_reads",
@@ -11912,7 +11894,7 @@
     },
     {
       "filePath": "src/runtime/oci-host-agent-durable-files.js",
-      "line": 287,
+      "line": 289,
       "column": 9,
       "functionName": "lockRecord",
       "kind": "two_source_fallback_reads",

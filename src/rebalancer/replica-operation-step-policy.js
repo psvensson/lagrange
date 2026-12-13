@@ -125,6 +125,17 @@ const REPLACE_OWNER_PHASE_WORKFLOW_STEPS = Object.freeze(
   ]),
 );
 
+// Dispatch replay/retry readiness coverage for REPLACE source removal: both
+// ACTIVE (waiting to issue source removal) and STOPPING (source removal
+// dispatched, waiting on source/owner convergence) wake on source or owner
+// node readiness.
+function isReplaceSourceRemovalReplayPhase(operationType, workflowStep) {
+  return (
+    operationType === OperationType.REPLACE &&
+    REPLACE_OWNER_PHASE_WORKFLOW_STEPS.has(workflowStep)
+  );
+}
+
 /**
  * Whether an operation is a partition REPLACE in its owner phases. An
  * operation with no entity type is a partition's (the row predates the
@@ -672,6 +683,7 @@ export {
   TARGET_CREATING_CREATE_ADMISSION_WORKFLOW_STEPS,
   isActiveReplaceSourceRemovalPhase,
   isPartitionReplaceOwnerPhase,
+  isReplaceSourceRemovalReplayPhase,
   INCOMPLETE_OPERATION_CANDIDATE_WORKFLOW_STEPS,
   isIncompleteOperationRowStep,
   isPriorityOutcomeDeferredLocalProgressCovered,

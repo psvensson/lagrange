@@ -4,7 +4,7 @@
   "counts": {
     "admin-diagnostics": 130,
     "architecture-governance": 21,
-    "bootstrap-membership": 377,
+    "bootstrap-membership": 378,
     "cdc-metadata": 101,
     "cli-tooling": 99,
     "control-plane": 250,
@@ -25,8 +25,8 @@
     "transport-messaging": 126,
     "wasm-toolchain": 75
   },
-  "censusSize": 3095,
-  "digest": "fnv1a32-64ca2bfa",
+  "censusSize": 3096,
+  "digest": "fnv1a32-7fbbb9fc",
   "observationSchemaVersion": 2,
   "observationDigest": "fnv1a32-07db01da",
   "classes": {
@@ -1469,6 +1469,7 @@
     "test/node/replica-removal-deferred-row-write.test.js": "bootstrap-membership",
     "test/node/replica-removal-leader-source.test.js": "bootstrap-membership",
     "test/node/replica-remove-concurrent-cleanup-guard.test.js": "bootstrap-membership",
+    "test/node/replica-removing-continuation-and-rejoin-recovery.test.js": "bootstrap-membership",
     "test/node/replica-retirement-takeover-custody.test.js": "bootstrap-membership",
     "test/node/replica-runtime-cleanup-custody.integration.test.js": "bootstrap-membership",
     "test/node/replica-state-delegation.test.js": "bootstrap-membership",
