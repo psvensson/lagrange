@@ -343,6 +343,54 @@ test('C: a unit cut short resumes only the files still outstanding, not the sett
   assert.deepEqual(report.runs.map((run) => run.runId), ['cut-short', 'cont-1']);
 });
 
+test('C: repeated interruptions fold partial settled files atomically across rounds without ' +
+  'repeating prior passes', (t) => {
+  const fixture = repositoryFixture(t);
+  const start0 = {
+    kind: 'start', runId: 'cut-round-0', planned: fixture.files, argv: fixture.files,
+    checkout: {head: fixture.sha, tree: fixture.tree, clean: true},
+    envelope: describeEnvelope(fixture.root),
+  };
+  plantRetained(fixture, null, {sections: [start0,
+    {kind: 'file', runId: 'cut-round-0', result: passingResult(REPORT_FILE_A)}]});
+
+  const round1Calls = [];
+  const round1Status = runDecision(conePlan(), FULL_CORPUS_DECISION, runners(fixture, {
+    runCone: (files, {env}) => {
+      round1Calls.push([...files]);
+      const sectionsFile = env[EXECUTION_SECTIONS_ENV];
+      const start1 = {
+        kind: 'start', runId: 'cut-round-1', planned: files, argv: files,
+        checkout: {head: fixture.sha, tree: fixture.tree, clean: true},
+        envelope: describeEnvelope(fixture.root),
+      };
+      fs.appendFileSync(sectionsFile, `${JSON.stringify(start1)}\n`, UTF8);
+      fs.appendFileSync(sectionsFile, `${JSON.stringify({
+        kind: 'file', runId: 'cut-round-1', result: passingResult(REPORT_FILE_B),
+      })}\n`, UTF8);
+      return 1;
+    },
+    log: () => {},
+  }));
+  assert.equal(round1Status, 1, 'second interruption leaves C still outstanding');
+  assert.deepEqual(round1Calls, [[REPORT_FILE_B, REPORT_FILE_C]],
+    'round 1 runs only B and C, never repeating A');
+
+  const round2Calls = [];
+  const round2Status = runDecision(conePlan(), FULL_CORPUS_DECISION, runners(fixture, {
+    runCone: sectionsRunner(fixture, round2Calls),
+    log: () => {},
+  }));
+  assert.equal(round2Status, 0, 'round 2 completes remaining C and admits composed proof');
+  assert.deepEqual(round2Calls, [[REPORT_FILE_C]],
+    'round 2 runs only C, never repeating A or B');
+  const report = composedReport(fixture);
+  assert.deepEqual(executionReportProblems(report, {
+    sha: fixture.sha, tree: fixture.tree, retryPolicy: RETRY_POLICY.ADMIT_QUALIFIED,
+  }).problems, []);
+  assert.deepEqual(report.runs.map((run) => run.runId), ['cut-round-0', 'cut-round-1', 'cont-1']);
+});
+
 test('C: a unit never started leaves every file unexecuted: the unit runs whole', (t) => {
   const fixture = repositoryFixture(t);
   plantRetained(fixture, null);

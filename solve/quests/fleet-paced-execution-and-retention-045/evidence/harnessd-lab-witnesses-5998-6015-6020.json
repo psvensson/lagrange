@@ -1,0 +1,172 @@
+{
+  "schema": "lagrange-shared-lab-integration-witnesses/v1",
+  "recordedAt": "2026-12-13T10:18:00Z",
+  "reconciliationOwners": {
+    "lagrange": "psvensson/lagrange",
+    "harnessd": {
+      "repo": "psvensson/harnessd",
+      "installedCommit": "a50c13259",
+      "trackingIssue": "https://github.com/psvensson/harnessd/issues/290"
+    },
+    "lab": {
+      "repo": "psvensson/lagrange-lab",
+      "sourceCommit": "23893ea67a528a0c664511db6335a10e9fbfdb57",
+      "commissioningIssue": "https://github.com/psvensson/lagrange-lab/issues/6043"
+    }
+  },
+  "exactSource": {
+    "repo": "psvensson/lagrange",
+    "ref": "refs/heads/main",
+    "sha": "dee0bcb700d79db489044571a6c3a0cd1120ff71",
+    "tree": "d133bdf9a96e71751dbe21d6232616b4e49d55af"
+  },
+  "witnesses": [
+    {
+      "id": "witness-1-exact-source-batch",
+      "role": "exact-source-execution-and-proof-admission",
+      "requestId": "75e0bfbd-57f1-4e6c-83ef-fb7b39e6906b",
+      "issueNumber": 5998,
+      "issueUrl": "https://github.com/psvensson/lagrange-lab/issues/5998",
+      "payloadSha256": "690096d5b57a0d3acb8b52b5d1d9192513cc254648b7e14553b681d6fd651a1e",
+      "host": "adams-gamla",
+      "placementEnv": "local",
+      "outcome": "OBSERVED_PASS",
+      "exitCode": 0,
+      "reason": null,
+      "physicalClosure": {
+        "scopeClosed": true,
+        "executionScopeClosed": true,
+        "thermalScopeClosed": true,
+        "containersClosed": true
+      },
+      "artifact": {
+        "artifactId": "b7908a12048e920a7fcb6139eef88a24ca5c81fc5238a69470c76e0630c69b9a",
+        "path": "test-output/reports/witness1-sections.ndjson",
+        "bytes": 2165,
+        "sha256": "3fb97fd41a70a7709e3aac28eed104f30bbc56e79fcd8c23b95c13929d8ac64f",
+        "transport": "original-worker-content"
+      },
+      "lagrangeAdmission": {
+        "validator": "scripts/test-execution-report.js#executionReportProblems",
+        "problems": [],
+        "planned": 3,
+        "executed": 3,
+        "assertions": 200,
+        "runs": 1,
+        "passedOnRetry": 0
+      }
+    },
+    {
+      "id": "witness-2-part1-interrupted-cancelled",
+      "role": "mid-flight-cancellation-and-partial-output-capture",
+      "requestId": "98695a10-3b18-4467-8096-2b63ae4dd036",
+      "issueNumber": 6015,
+      "issueUrl": "https://github.com/psvensson/lagrange-lab/issues/6015",
+      "cancelControlId": "9628a9c7-1429-493c-acac-6d0b7d871e45",
+      "cancelIssueNumber": 6016,
+      "cancelIssueUrl": "https://github.com/psvensson/lagrange-lab/issues/6016",
+      "payloadSha256": "9cfb2ca572715b87a4da40184dd42359f5433b2b56fd1d2fab789ba959037ab4",
+      "host": "adams-gamla",
+      "placementEnv": "local",
+      "outcome": "OBSERVED_FAIL",
+      "exitCode": 1,
+      "workerExitCode": -15,
+      "reason": "CANCELLED",
+      "note": "Preserved faithfully as CANCELLED (SIGTERM); never rewritten as a pass.",
+      "physicalClosure": {
+        "scopeClosed": true,
+        "executionScopeClosed": true,
+        "thermalScopeClosed": true,
+        "containersClosed": true
+      },
+      "artifact": {
+        "artifactId": "7f55b2c1b5e1907158876af1d74d1a98cdb07efbc462644a8c8aa88520d85c13",
+        "path": "test-output/reports/witness2-sections.ndjson",
+        "bytes": 6900,
+        "sha256": "b08971742604787ae26e06db17f9bff4f05b3cb1480fd291c635659df3b98f75",
+        "transport": "original-worker-content"
+      },
+      "lagrangeContinuationPlan": {
+        "part1ReportSha256": "566e1448d0211bfd2a428456ca889201ecb7377e8404d298a6d677bc2d54f0cd",
+        "outcome": "continue",
+        "planned": 35,
+        "retainedPassed": 13,
+        "interruptedOutstanding": 22,
+        "failed": 0,
+        "unexecuted": 0
+      }
+    },
+    {
+      "id": "witness-2-part2-outstanding-continuation",
+      "role": "outstanding-only-execution-and-composed-proof-admission",
+      "continuedFromRequestId": "98695a10-3b18-4467-8096-2b63ae4dd036",
+      "requestId": "e2b48b62-c4f9-4a6a-8908-3f0732a57f70",
+      "issueNumber": 6020,
+      "issueUrl": "https://github.com/psvensson/lagrange-lab/issues/6020",
+      "payloadSha256": "0387701869fcf2d59badd4646f34d161accfc5469fa259b2f3d2e1e4cf5e4797",
+      "host": "adams-gamla",
+      "placementEnv": "local",
+      "outcome": "OBSERVED_PASS",
+      "exitCode": 0,
+      "reason": null,
+      "physicalClosure": {
+        "scopeClosed": true,
+        "executionScopeClosed": true,
+        "thermalScopeClosed": true,
+        "containersClosed": true
+      },
+      "artifact": {
+        "artifactId": "6ee2cfefbd58a9fca8c070fd94c1051f7aa236775d7eb625ed502a4546d7cb52",
+        "path": "test-output/reports/witness2-part2-sections.ndjson",
+        "bytes": 11051,
+        "sha256": "282e3079c57a2843e8928879c1a0927f4b1ef3ea1fdabaa9180fa79b935dddb6",
+        "transport": "original-worker-content"
+      },
+      "lagrangeComposedAdmission": {
+        "validator": "scripts/test-execution-report.js#executionReportProblems",
+        "composer": "scripts/test-execution-retention.js#continuedReportInput",
+        "part1SettledCount": 13,
+        "part2ExecutedCount": 22,
+        "repeatedFiles": [],
+        "problems": [],
+        "planned": 35,
+        "executed": 35,
+        "assertions": 1720,
+        "runs": 2,
+        "passedOnRetry": 0
+      }
+    }
+  ],
+  "diagnosticPredecessors": [
+    {
+      "requestId": "3d9efc99-0833-43a1-8cc1-e8cc39840762",
+      "issueNumber": 5988,
+      "host": "lenovo-laptop",
+      "outcome": "OBSERVED_FAIL",
+      "findings": [
+        "369 MB full-history source.bundle took 6m0s over Wi-Fi (input_cache_hit: false)",
+        "isolated HOME hid ~/.nvm, leaving /usr/bin/node v14.17.5 on PATH",
+        "effective_resources.cpu_quota_percent was null (uncommissioned)"
+      ]
+    },
+    {
+      "requestId": "ad74c2db-bce0-411c-9cf1-462ef62ac438",
+      "issueNumber": 5994,
+      "host": "adams-gamla",
+      "outcome": "OBSERVED_FAIL",
+      "findings": [
+        "npm ci --ignore-scripts omitted native better-sqlite3 build (2/3 passed, 1 failed)",
+        "Lab captured declared output witness1-sections.ndjson (2303 bytes, sha256: 21295a41a33151324bf0b1873676ca670e14250b9c0e4dd4cb84e54ec3963efe) cleanly on non-zero exit"
+      ]
+    },
+    {
+      "requestId": "8cc3307f-cf7d-4a99-b177-c4b6255db81e",
+      "issueNumber": 6009,
+      "outcome": "NOT_CONFIRMED",
+      "reason": "THERMAL_ABORT",
+      "findings": [
+        "demonstrated Lab THERMAL_ABORT refusal on transient preparation heat and work submit staying DELIVERING until work wait drives delivery"
+      ]
+    }
+  ]
+}

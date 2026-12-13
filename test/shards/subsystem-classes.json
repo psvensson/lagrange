@@ -28,7 +28,7 @@
   "censusSize": 3094,
   "digest": "fnv1a32-e9e5f72f",
   "observationSchemaVersion": 2,
-  "observationDigest": "fnv1a32-7f4390b8",
+  "observationDigest": "fnv1a32-17890010",
   "classes": {
     "test/active-gate/active-gate-authoritative-repair-convergence.test.js": "convergence-topology",
     "test/address/address-malformed-rejection.property.test.js": "transport-messaging",
@@ -34498,6 +34498,7 @@
       "files": [
         "package-lock.json",
         "package.json",
+        "scripts/checks/thermal-watchdog.js",
         "scripts/checks/wait-for-load-headroom.js",
         "scripts/checks/wait-for-thermal-headroom.js",
         "scripts/generate-global-owner-debt-inventory.js",

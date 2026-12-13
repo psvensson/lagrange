@@ -20,6 +20,10 @@ import {spawnGit} from '../../scripts/checks/git-invocation.js';
 import {gitProcessEnvironment} from '../../scripts/checks/git-process-environment.js';
 import {PROOF_CHECKOUT_GENERATORS} from '../../scripts/checks/proof-checkout-preparation.js';
 import {
+  EXECUTION_REPORT_CONFLICT_ERROR,
+  createLiveExecutionReportRelay,
+} from '../../scripts/lab/placement-execution-report-relay.js';
+import {
   PLACEMENT_EXECUTION_REPORT_PREFIX,
   PLACEMENT_MIN_PLAN_MS,
   placementScript,
@@ -72,9 +76,12 @@ function createRelayFixture(t) {
   // commit so the test exercises the exact candidate before it is committed.
   const candidateFiles = [
     'scripts/lab/probe.js',
+    'scripts/lab/process.js',
+    'scripts/lab/placement-worker.js',
     'scripts/lab/placement-execution-report-relay.js',
     'scripts/lab/controller-reservation.js',
     'scripts/solve/landing-lock.js',
+    'scripts/checks/thermal-watchdog.js',
     'scripts/checks/wait-for-load-headroom.js',
     'scripts/checks/wait-for-thermal-headroom.js',
     'scripts/test-dispatch-gate.js',
@@ -395,3 +402,81 @@ test('runLabTest resolves relative LAGRANGE_EXECUTION_REPORT against root and st
   });
   assert.deepEqual(executionReportProblems(report, {sha, tree}).problems, []);
 });
+
+test('relay deduplicates only canonically identical replay and rejects conflicting duplicates',
+  (t) => {
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lagrange-exec-report-conflict-'));
+    t.after(() => fs.rmSync(scratch, {recursive: true, force: true}));
+    const sectionsFile = openExecutionSections(path.join(scratch, 'sections.ndjson'));
+    const sha = 'a'.repeat(40);
+    const tree = 'b'.repeat(40);
+    const runId = 'remote-run-dedup-conflict';
+    const start = {
+      kind: SECTION_KIND.START,
+      runId,
+      checkout: {head: sha, tree, clean: true},
+      planned: ['test/a.test.js'],
+    };
+    const startSameDifferentKeyOrder = {
+      planned: ['test/a.test.js'],
+      checkout: {clean: true, tree, head: sha},
+      runId,
+      kind: SECTION_KIND.START,
+    };
+    const passA = {
+      kind: SECTION_KIND.FILE,
+      runId,
+      result: {file: 'test/a.test.js', ok: true, assertions: 5,
+        attempts: [{attempt: 1, ok: true, assertions: 5, reasons: []}]},
+    };
+    const conflictFile = {
+      kind: SECTION_KIND.FILE,
+      runId,
+      result: {file: 'test/a.test.js', ok: false, assertions: 5,
+        attempts: [{attempt: 1, ok: false, assertions: 5, reasons: ['diverged']}]},
+    };
+    const conflictStart = {
+      ...start,
+      planned: ['test/a.test.js', 'test/other.test.js'],
+    };
+    const endPass = {
+      kind: SECTION_KIND.END,
+      runId,
+      exitStatus: 0,
+      results: [passA.result],
+    };
+    const endConflict = {
+      kind: SECTION_KIND.END,
+      runId,
+      exitStatus: 1,
+      results: [passA.result],
+    };
+
+    const relay = createLiveExecutionReportRelay(sectionsFile);
+    assert.equal(relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(start)}`), true);
+    assert.equal(
+      relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(startSameDifferentKeyOrder)}`),
+      false,
+      'canonically identical replay is deduplicated cleanly',
+    );
+    assert.equal(relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(passA)}`), true);
+    assert.equal(relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(passA)}`), false);
+    assert.equal(relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(endPass)}`), true);
+    assert.equal(relay.count(), 3);
+
+    assert.throws(
+      () => relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(conflictStart)}`),
+      new RegExp(EXECUTION_REPORT_CONFLICT_ERROR, 'u'),
+      'conflicting duplicate START payload must be rejected',
+    );
+    assert.throws(
+      () => relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(conflictFile)}`),
+      new RegExp(EXECUTION_REPORT_CONFLICT_ERROR, 'u'),
+      'conflicting duplicate FILE payload must be rejected',
+    );
+    assert.throws(
+      () => relay.onLine(`${PLACEMENT_EXECUTION_REPORT_PREFIX}${JSON.stringify(endConflict)}`),
+      new RegExp(EXECUTION_REPORT_CONFLICT_ERROR, 'u'),
+      'conflicting duplicate END payload must be rejected',
+    );
+  });

@@ -313,10 +313,15 @@ function readState(directory) {
   }
 }
 
-function writeState(directory, state) {
-  fs.mkdirSync(directory, {recursive: true});
-  fs.writeFileSync(path.join(directory, RETENTION_FILE.STATE),
-    `${JSON.stringify(state)}${NEWLINE}`, UTF8);
+function writeFileAtomic(filePath, content) {
+  fs.mkdirSync(path.dirname(filePath), {recursive: true});
+  const tmpPath = `${filePath}.tmp-${process.pid}`;
+  fs.writeFileSync(tmpPath, content, UTF8);
+  fs.renameSync(tmpPath, filePath);
+}
+
+function writeState(dir, state) {
+  writeFileAtomic(path.join(dir, RETENTION_FILE.STATE), `${JSON.stringify(state)}${NEWLINE}`);
 }
 
 function readRetained(directory) {
@@ -638,29 +643,34 @@ function continueRetained(ops, reportedRun, unit, directory, verdict, retained) 
   if (request !== null) log(`${LOG_PREFIX} ${RETENTION_TEXT.OPERATOR}${request.reason}${NEWLINE}`);
   const kept = {...retained.state};
   delete kept.rerunRequest;
-  const state = beginRetention({
-    directory, sha, tree: retained.state.tree, unit, checkoutRoot, env, now: now(),
-    prepared: ops.prepared, previous: {...kept, round},
-  });
+  const sectionsFile = path.join(directory, RETENTION_FILE.SECTIONS);
+  const foldedPartial = (retained.partial.length > 0 || retained.report === null) &&
+    Boolean(verdict.report);
+  const persistedText = foldedPartial ? `${JSON.stringify(verdict.report)}${NEWLINE}` :
+    retained.text;
+  if (foldedPartial) {
+    writeFileAtomic(path.join(directory, RETENTION_FILE.REPORT), persistedText);
+    kept.reportDigest = digestOf(persistedText);
+  }
+  const state = beginRetention({directory, sha, tree: retained.state.tree, unit, checkoutRoot, env,
+    now: now(), prepared: ops.prepared, previous: {...kept, round}});
+  if (foldedPartial) fs.rmSync(sectionsFile, {force: true});
   log(`${LOG_PREFIX} continuing ${arrayJoin(files, FILE_SEPARATOR)} of ${sha}${NEWLINE}`);
   const isDeltaFollowUp = verdict.delta === true;
-  const ofDigest = retained.state.reportDigest ?? digestOf(retained.text);
-  const deltaContinued = isDeltaFollowUp ? {
-    report: verdict.report, round, of: ofDigest, planned: unit.planned,
-  } : null;
+  const ofDigest = kept.reportDigest ?? digestOf(persistedText);
+  const deltaContinued = isDeltaFollowUp ?
+    {report: verdict.report, round, of: ofDigest, planned: unit.planned} : null;
   const continued = isDeltaFollowUp ? null : {report: verdict.report, files, round, of: ofDigest};
   const status = admittedStatus(reportedRun({
     checkoutRoot, reportRoot: ops.reportRoot, fullCorpus: unit.fullCorpus, plan, sha,
-    sectionsFile: path.join(directory, RETENTION_FILE.SECTIONS), continued, deltaContinued,
+    sectionsFile, continued, deltaContinued,
   }, (runEnv) => runCone(files, {env: roundEnvironment(runEnv)})), {
     reportFile: ops.reportFile, sha, tree: retained.state.tree, log, allowDelta: isDeltaFollowUp,
   });
   copyOutputs(unit.outputs, files, rerunDirectory(directory));
-  settleOrSay({
-    directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
-    reportFile: ops.reportFile, state, status, continued: continued ?? deltaContinued,
-    log, now: now(),
-  });
+  settleOrSay({directory, allowDelta: unit.allowDelta === true, outputsRoot: unit.outputs,
+    reportFile: ops.reportFile, state, status, continued: continued ?? deltaContinued, log,
+    now: now()});
   sayFindings(log, files, status, {report: verdict.report, reportFile: ops.reportFile, sha},
     directory);
   return status;

@@ -24,6 +24,8 @@ const EMPTY = '';
 const PLACEMENT_LINE = /\r?\n/u;
 const PLACEMENT_RESULTS_PREFIX = 'placement-results=';
 const PLACEMENT_EXECUTION_REPORT_PREFIX = '__lagrange_exec_report__:';
+const EXECUTION_REPORT_CONFLICT_ERROR = 'EXECUTION_REPORT_CONFLICTING_DUPLICATE';
+const KEY_SEP = '\0';
 
 const PLACEMENT_EXECUTION_REPORT_SETUP_LINE =
   'if [ -n "$exec_report" ]; then ' +
@@ -91,30 +93,89 @@ function parseRelayedExecutionSection(line) {
   }
 }
 
+function canonicalValue(value) {
+  if (Array.isArray(value)) return value.map(canonicalValue);
+  if (value && typeof value === 'object') {
+    const sorted = {};
+    for (const key of Object.keys(value).sort()) {
+      sorted[key] = canonicalValue(value[key]);
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalSectionJson(section) {
+  return JSON.stringify(canonicalValue(section));
+}
+
+function sectionIdentityKey(section) {
+  if (section.kind === SECTION_KIND.FILE) {
+    return [section.runId, section.kind, section.result.file,
+      section.result.attempts.length].join(KEY_SEP);
+  }
+  return [section.runId, section.kind].join(KEY_SEP);
+}
+
+/**
+ * Create a live, conflict-checked execution-report relay that appends each
+ * valid relayed section once, deduplicates only canonically identical replay,
+ * and throws `EXECUTION_REPORT_CONFLICTING_DUPLICATE` on any conflicting
+ * duplicate `start`, `file`, or `end` payload.
+ * @param {string} destinationFile
+ * @return {{onLine: Function, flushLines: Function, count: Function}}
+ */
+function createLiveExecutionReportRelay(destinationFile) {
+  const seen = new Map();
+  let appended = 0;
+  const acceptLine = (line) => {
+    if (!destinationFile) return false;
+    const section = parseRelayedExecutionSection(String(line || EMPTY));
+    if (section === null) return false;
+    const key = sectionIdentityKey(section);
+    const canonical = canonicalSectionJson(section);
+    if (seen.has(key)) {
+      if (seen.get(key) === canonical) return false;
+      throw new Error(`${EXECUTION_REPORT_CONFLICT_ERROR}: ${section.kind} (${section.runId})`);
+    }
+    seen.set(key, canonical);
+    appendExecutionSection(destinationFile, section);
+    appended += 1;
+    return true;
+  };
+  return {
+    onLine: (line) => acceptLine(line),
+    flushLines: (lines) => {
+      let added = 0;
+      for (const line of lines) {
+        if (acceptLine(line)) added += 1;
+      }
+      return added;
+    },
+    count: () => appended,
+  };
+}
+
 /**
  * Append validated execution-report sections relayed from a remote shard into
  * the controller's sections file. Malformed or truncated lines are ignored
- * without fabricating a section.
+ * without fabricating a section; genuinely identical replays are deduplicated
+ * while conflicting duplicate payloads are rejected explicitly.
  * @param {Iterable<string>} lines
  * @param {string} destinationFile
+ * @param {{flushLines: Function}|null} [relay]
  * @return {number} Number of valid sections appended.
  */
-function relayExecutionReportLines(lines, destinationFile) {
+function relayExecutionReportLines(lines, destinationFile, relay = null) {
   if (!destinationFile) return 0;
-  let appended = 0;
-  for (const line of lines) {
-    const section = parseRelayedExecutionSection(line);
-    if (section === null) continue;
-    appendExecutionSection(destinationFile, section);
-    appended += 1;
-  }
-  return appended;
+  const target = relay ?? createLiveExecutionReportRelay(destinationFile);
+  return target.flushLines(lines);
 }
 
-function relayOutcomeExecutionReport(outcome, executionReportFile) {
+function relayOutcomeExecutionReport(outcome, executionReportFile, relay = null) {
   if (executionReportFile) {
     relayExecutionReportLines(String(outcome.log || EMPTY).split(PLACEMENT_LINE),
-      executionReportFile);
+      executionReportFile, relay);
   }
 }
 
@@ -126,10 +187,12 @@ function relayRemoteShareExecutionReport(share, executionReportFile, root = EMPT
 }
 
 export {
+  EXECUTION_REPORT_CONFLICT_ERROR,
   PLACEMENT_EXECUTION_REPORT_PREFIX,
   PLACEMENT_EXECUTION_REPORT_RELAY_LINE,
   PLACEMENT_EXECUTION_REPORT_SETUP_LINE,
   PLACEMENT_RESULTS_PREFIX,
+  createLiveExecutionReportRelay,
   executionReportFileOf,
   executionReportOption,
   isRelayedMetadataLine,

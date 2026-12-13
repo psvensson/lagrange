@@ -124,51 +124,81 @@ invalid evidence before integration.
 
 ## Current work
 
-**Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators. It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize implementation. Reconcile incumbent work first.
+**Research continuation (12 December 2026; planning only):** The [consensus and execution economics research brief](../specs/consensus-and-execution-economics/README.md) records the metadata-consensus and revision-watch alternatives, Multi-Raft and recovery investigations, and their required discriminators (merged via PR #261 at `b15710d98`). It does not replace the live integration summary below, establish a new writer, change release acceptance or authorize roadmap reallocation without owner approval.
 
-**Last reconciled:** 26 November 2026, 16:03 CET, against published baseline
-`0e0b32412584357ce098c868f323eca2a83e4021`, under rule-set revision 5.
+**Last reconciled:** 13 December 2026, against published baseline
+`ab57d5f3c953b44f654308d1687495c4be282b42` (`v0.4.4` `dee0bcb70` plus PR #261
+`b15710d98` and PR #262 `ab57d5f3c`), under rule-set revision 6.
 This section indexes current observations and next actions. Linked contracts,
 Quest records and original evidence retain their authority.
 
-**Live assignment:** The current local integration candidate and active runtime
-writer are not established by the checked-in coordination records inspected for
-this update. Preserve incumbent work and reconcile its actual branch, candidate
-and assignment before starting an overlapping repair. Dated assignments below
-do not establish who is working now.
+**Completed December milestones on `main`:**
 
-**Latest observed formation result:** The
-[26 November formation-health run](https://github.com/psvensson/lagrange/actions/runs/45748726137)
-completed with failure on `e26459fe318855aa7bf4fadd0ddf6b9f96dd3312`. The
-trend on the branch `data/formation-health` (`trend.ndjson`) records
-`movielens-lagrange-formation-only-live` as `FAIL`,
-`reason=schema_admission_blocked`, `admissionState=denied`, with a 242,688 ms
-observation window. This is the latest reported blocker, not an established
-causal mechanism. Inspect the original report and run evidence before assigning
-a runtime cause or comparing this result with another profile.
+- **`v0.4.4` published (`dee0bcb70`):** Full exact-SHA corpus (`corpus-full-v1`)
+  and release (`release-full-v1`) proofs qualified and published; do not move
+  its tag, re-qualify, or republish its artifacts.
+- **PR #261 (`b15710d98`) & PR #262 (`ab57d5f3c`):** Persisted the
+  consensus-and-execution-economics research direction with canonical
+  `docs/development/agpl-feature-map.md` authority, and atomically reconciled
+  `architecture/process-{partitioning,replication}.md`,
+  `docs/current-capabilities.json`, generated
+  `docs/current-capabilities-and-limitations.md`, `docs/operations-readiness.md`,
+  and `scripts/check-current-capabilities.js` against real source owners
+  (declared primary-key routing, `2,500`-entry / `16 MiB` cadence on leaders and
+  followers with 4 allowlisted control-plane partitions, and
+  `peer_gated_log_compaction_unqualified` preserving open qualification limits).
+- **PR #257 closed as superseded:** Complete 16-file semantic comparison proved
+  all PR #257 content landed on `main` via `419c03a47` and `158de523a` (with
+  later evolutions `795fc5038`, `401870aaf`, `767f25cf6`). The separate
+  privileged installation, commissioning, live GitHub custody round-trip, and
+  activation obligations remain open in
+  [`nightly-lab-verification`](../quests/nightly-lab-verification/quest.json).
+- **Shared Lab ownership reconciled:** Physical resource limits, `<= 80C`
+  thermal policy, Windows/WSL2 thermal sensor identity/freshness, commissioned
+  Node 22 runtime, incremental Git staging preserving proof ancestry, and
+  affinity/stable allocation are routed to
+  [lagrange-lab#6043](https://github.com/psvensson/lagrange-lab/issues/6043),
+  with Harnessd capability refresh tracked at
+  [harnessd#290](https://github.com/psvensson/harnessd/issues/290). Original
+  live Harnessd/Lab integration witnesses (`#5998`, cancelled `#6015`/`#6016`,
+  and continuation `#6020`) and the preserved 6-machine empirical report are
+  recorded in
+  [`shared-lab-ownership-reconciliation.md`](../quests/fleet-paced-execution-and-retention-045/evidence/shared-lab-ownership-reconciliation.md).
 
-**Most recent composed checkpoint recorded in this epic:** The
-[24 November reconciliation](https://github.com/psvensson/lagrange/blob/e42d9682a6500cda5b534150f44e3a89a54f7550/solve/epics/operation-integrity-and-reliable-formation.md#L159-L195)
-records candidate `b1e097b09912507b3f04d82dfca3bd1cf2e801df`, selected regression
-proof, two local repeated-restart smoke passes, and valid GCP smoke observations
-for Lagrange, TiDB/TiKV and single-primary PostgreSQL. It also records remaining
-corpus, original-profile local formation, Patroni readiness, Wi-Fi readiness and
-capacity-comparison work. These are dated claims with their own evidence and
-limits; reconcile their disposition and applicability to later source.
+**Active December integration stack & parallel tracks:**
 
-**Next action and owner:** The incumbent integration owner first reconciles live
-assignments and subsequent source changes, retrieves the original 26 November
-formation report, and identifies the next discriminating observation within the
-existing formation work. Record the actual owner, candidate, blocker and next
-action here when verified. This documentation update establishes no new runtime
-assignment, test submission or background continuation; no pending run or
-observer is verified here.
+1. **Core v0.4.5 composed stack (this branch):** Reconciles and integrates
+   `raft-quiet-validation-distinct-identities-045` (`27ead8536`),
+   `lab-packed-host-topology-045` (`d461266e0`), transitional
+   `worker-thermal-supervision-045` (`2d6623878`), and Lagrange-owned
+   multi-round partial retention (`scripts/test-execution-retention.js`) +
+   duplicate-conflict rejection
+   (`scripts/lab/placement-execution-report-relay.js`) without introducing a
+   competing physical scheduler (`fleet-scheduler.js` / `fleet-host-policy.js`
+   remain excluded). Next live verification: 7-logical-node formation on 3
+   physical hosts with truthful topology, small-data Scenario A/B oracle
+   qualification, and controlled recovery under stable allocation.
+2. **Release apparatus v0.4.5 (parallel independent track):** Bounded
+   pre-tag `prepare`, build-once verified byte retention, `release-artifact-v1`
+   proof binding, and resumable registry reconciliation from
+   `work/release-apparatus-proposal-045` (`fd93812cb`).
+3. **Substrate performance investigations (next product track):** Inexpensive
+   discriminating experiments for Multi-Raft quiet CPU and active persistence,
+   followed by metadata consensus and remaining substrate priorities.
+4. **Preserved dirty workspace:** Original `/home/peter/projects/lagrange`
+   (`candidate/reconciliation-20261119` @ `edbf84c2d`) remains untouched and
+   durably preserved at
+   `origin/wip/preserve-20261213/candidate-reconciliation-20261119`
+   (`e7d0011b9`); the remaining 2/6 failing receipts on
+   `strict-operation-outcomes` on `main` stay tracked under their existing owner.
 
-Continue through the existing
-[formation Quest](../quests/fresh-formation-user-table-routability/quest.json)
-and [composition acceptance](../quests/canonical-authority-formation-acceptance/quest.json)
-as their current records require. The adopted alpha and implementation-safety
-plans below retain their scope; reconcile later proposals with incumbent work.
+Historical November checkpoints (including the 26 November formation-health
+observation on `e26459fe3` and 24 November checkpoint on `b1e097b09`) retain
+their historical provenance in Git history and the linked Quest records;
+continue formation and composition acceptance through
+[`fresh-formation-user-table-routability`](../quests/fresh-formation-user-table-routability/quest.json)
+and
+[`canonical-authority-formation-acceptance`](../quests/canonical-authority-formation-acceptance/quest.json).
 Bounded repair completion, service success and release acceptance remain
 separate claims.
 
